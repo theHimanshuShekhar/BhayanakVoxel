@@ -41,6 +41,8 @@ struct CameraBasis {
 // The sun-free table as the atmosphere made it, kept apart from `ground_sky_out` (which the cloud
 // pass writes the clouds over black into, #336): the clouds take their ambient light from this one.
 @group(0) @binding(13) var ground_sky_clear_out: texture_storage_2d<rgba16float, write>;
+// x is the share of the sky that the camera sees, 0 to 1 (sky_probe.wgsl, which runs before this).
+@group(0) @binding(14) var<storage, read> camera_sky_share: array<f32>;
 @group(0) @binding(11) var ground_sky_in: texture_2d<f32>;
 @group(0) @binding(12) var<storage, read_write> sky_cdf_out: array<f32>;
 
@@ -48,6 +50,13 @@ const TRANSMITTANCE_STEPS = 64u;
 const SKY_STEPS = 48u;
 const MULTISCATTER_STEPS = 20u;
 const AERIAL_STEPS_PER_SLICE = 4u;
+// The sky share at which the camera is fully outdoors: camera_exposure.rs `OPEN_SKY_SHARE`.
+const OPEN_SKY_SHARE = 0.25;
+// The metres of air round a camera with no sky that neither sun nor sky lights: a cave's. All of it
+// out to half of this, none of it past this, so a landscape seen from a cave's mouth keeps its
+// haze: what it loses is the light of the first stretch of air, 3% of a shaded wall 500 m off
+// against a low sun and less of anything brighter (tests/camera.rs).
+const INDOOR_AIR_METRES = 100.0;
 // How much finer the steps are near the end of a ray that the air is thickest at than at the other
 // end: the k-th step ends at (exp(STEP_CURVE * k / steps) - 1) / (exp(STEP_CURVE) - 1) of the way.
 // The haze is a layer some tens of metres thick, which equal steps along a ray of 100 km miss.
@@ -103,18 +112,58 @@ struct Integral {
     t: vec3<f32>,
 }
 
+// The part of the ray (r, mu) that lies in the Planet's shadow, as distances [from, to] along it
+// (nothing if to <= from): the shadow is a cylinder of the ground's radius behind the Planet, away
+// from the sun, so the ray crosses it once at most. The march splits its steps here: a step that
+// was lit or not as a whole, by its one sample, put the shadow's edge in the sky in jumps of a step,
+// broad bands across a twilight sky (#486).
+fn shadow_span(r: f32, mu: f32, mu_s: f32, nu: f32) -> vec2<f32> {
+    let nowhere = vec2<f32>(0.0, 0.0);
+    // Inside the cylinder: qa t^2 + 2 qb t + qc < 0.
+    let off_axis = r * sqrt(max(1.0 - mu_s * mu_s, 0.0));
+    let qa = 1.0 - nu * nu;
+    let qb = r * (mu - mu_s * nu);
+    let qc = (off_axis - atmo.radii.x) * (off_axis + atmo.radii.x);
+    var span = vec2<f32>(-1e9, 1e9);
+    if qa > 1e-6 {
+        let disc = qb * qb - qa * qc;
+        if disc <= 0.0 {
+            return nowhere;
+        }
+        span = (vec2<f32>(-qb) + vec2<f32>(-1.0, 1.0) * sqrt(disc)) / qa;
+    } else if qc >= 0.0 {
+        return nowhere;
+    }
+    // And behind the Planet: the point's height towards the sun, r mu_s + t nu, is below zero.
+    let towards = r * mu_s;
+    if nu > 1e-6 {
+        span.y = min(span.y, -towards / nu);
+    } else if nu < -1e-6 {
+        span.x = max(span.x, -towards / nu);
+    } else if towards >= 0.0 {
+        return nowhere;
+    }
+    return span;
+}
+
 // One piece [a, b] of a ray (r, mu) whose sun is at zenith cosine mu_s and angle nu from the ray,
 // added to `state`: the sun's single scattering, whose light the air has taken some of on the way
-// in, and the multiple scattering's.
-fn accumulate(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, a: f32, b: f32) -> Integral {
+// in (none where the piece is in the Planet's shadow, `lit` false), and the multiple scattering's.
+fn add_piece(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, a: f32, b: f32, lit: bool) -> Integral {
     let dt = b - a;
+    if dt <= 0.0 {
+        return state;
+    }
     let tm = 0.5 * (a + b);
     let rt = max(radius_at(r, mu, tm), atmo.radii.x);
     let h = altitude(rt);
     let m = medium_at(h);
     let step_t = exp(-m.extinction * dt);
     let mu_s_t = clamp((r * mu_s + tm * nu) / rt, -1.0, 1.0);
-    let sun = sun_transmittance(rt, mu_s_t);
+    var sun = vec3<f32>(0.0);
+    if lit {
+        sun = sun_transmittance(rt, mu_s_t);
+    }
     let phase = m.rayleigh * rayleigh_phase(nu) + m.mie * mie_phase(nu, atmo.mie_absorption.w);
     let e = ATMO_PI * atmo.sun_light.xyz;
     let source = e * (sun * phase + multiscatter_light(h, mu_s_t) * m.scattering);
@@ -122,6 +171,17 @@ fn accumulate(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, a: f32, b: f
     out.l = state.l + state.t * source * step_gain(m.extinction, dt, step_t);
     out.t = state.t * step_t;
     return out;
+}
+
+// One step [a, b] of the march, cut where it crosses into or out of the shadow (`shadow_span`):
+// one sample in sunlight, one in shadow and one in sunlight again at most, so a ray takes at most
+// two samples more than its steps.
+fn accumulate(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, shadow: vec2<f32>, a: f32, b: f32) -> Integral {
+    let into = clamp(shadow.x, a, b);
+    let out_of = clamp(shadow.y, into, b);
+    var next = add_piece(state, r, mu, mu_s, nu, a, into, true);
+    next = add_piece(next, r, mu, mu_s, nu, into, out_of, false);
+    return add_piece(next, r, mu, mu_s, nu, out_of, b, true);
 }
 
 // The light along the ray (r, mu) through all of its air.
@@ -134,9 +194,10 @@ fn integrate_ray(r: f32, mu: f32, mu_s: f32, nu: f32, steps: u32) -> vec3<f32> {
         return state.l;
     }
     let reverse = radius_at(r, mu, seg.y) < radius_at(r, mu, seg.x);
+    let shadow = shadow_span(r, mu, mu_s, nu);
     for (var k = 0u; k < steps; k++) {
         let range = step_range(k, steps, seg.x, seg.y, reverse);
-        state = accumulate(state, r, mu, mu_s, nu, range.x, range.y);
+        state = accumulate(state, r, mu, mu_s, nu, shadow, range.x, range.y);
     }
     return state.l;
 }
@@ -223,20 +284,24 @@ fn multiscatter_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(multiscatter_out, id.xy, vec4<f32>(l_mean / (vec3<f32>(1.0) - f_mean), 1.0));
 }
 
-// The tinted sky at radius r in the direction `angle` from the zenith, at azimuth `dphi` from the
-// sun: held short of the horizon for a camera near the ground; and below the horizon the planet's
-// air, or for a camera near the ground (where nothing below the horizon is drawn) the horizon's
-// sky. The sky-view table and what the extra haze fades to are both this, so the far ground fades
-// into what `sky()` shows in the directions where nothing is drawn.
-fn tinted_sky(r: f32, angle: f32, mu_s: f32, dphi: f32) -> vec3<f32> {
+// The sky at radius r in the direction `angle` from the zenith, at azimuth `dphi` from the sun:
+// held short of the horizon for a camera near the ground; and below the horizon the planet's air,
+// or for a camera near the ground (where nothing below the horizon is drawn) the horizon's sky.
+fn view_sky(r: f32, angle: f32, mu_s: f32, dphi: f32) -> vec3<f32> {
     let soft_mu = cos(soft_angle(r, angle));
-    var sky = tint_sky(integrate_ray(r, soft_mu, mu_s, cos_between(soft_mu, mu_s, dphi), SKY_STEPS), soft_mu) + night_floor(r, soft_mu);
+    var sky = integrate_ray(r, soft_mu, mu_s, cos_between(soft_mu, mu_s, dphi), SKY_STEPS) + night_floor(r, soft_mu);
     if angle > horizon_angles(r).y {
         let mu = cos(angle);
-        let below = tint_sky(integrate_ray(r, mu, mu_s, cos_between(mu, mu_s, dphi), SKY_STEPS), mu) + night_floor(r, mu);
+        let below = integrate_ray(r, mu, mu_s, cos_between(mu, mu_s, dphi), SKY_STEPS) + night_floor(r, mu);
         sky = mix(below, sky, horizon_fill());
     }
     return sky;
+}
+
+// A table's light as it is stored (#488): `ground.w` is the pre-exposure. (The transmittance and
+// multiple-scattering tables are shares of the light, not light, and are stored as they are.)
+fn to_table(light: vec3<f32>) -> vec3<f32> {
+    return min(light * atmo.ground.w, vec3<f32>(65504.0));
 }
 
 @compute @workgroup_size(8, 8)
@@ -249,7 +314,7 @@ fn sky_view_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let angles = sky_view_params(r, unit);
     let mu_s = clamp(dot(atmo.sun_dir.xyz, atmo.up.xyz), -1.0, 1.0);
     let angle = acos(clamp(angles.x, -1.0, 1.0));
-    textureStore(sky_view_out, id.xy, vec4<f32>(tinted_sky(r, angle, mu_s, angles.y), 1.0));
+    textureStore(sky_view_out, id.xy, vec4<f32>(to_table(view_sky(r, angle, mu_s, angles.y)), 1.0));
 }
 
 // The sun-free table: the sky as a surface sees it, over the sky's half of the sphere, in texels
@@ -265,12 +330,17 @@ fn ground_sky_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let mu = (f32(id.y) + 0.5) / f32(GROUND_SKY_H);
     let mu_s = clamp(dot(atmo.sun_dir.xyz, atmo.up.xyz), -1.0, 1.0);
     let nu = cos_between(mu, mu_s, dphi);
-    let sky = vec4<f32>(tint_sky(integrate_ray(r, mu, mu_s, nu, SKY_STEPS), mu) + night_floor(r, mu), 1.0);
+    let sky = vec4<f32>(to_table(integrate_ray(r, mu, mu_s, nu, SKY_STEPS) + night_floor(r, mu)), 1.0);
     textureStore(ground_sky_out, id.xy, sky);
     textureStore(ground_sky_clear_out, id.xy, sky);
 }
 
 var<workgroup> row_sums: array<f32, 32>;
+
+// The weight of a texel of the sun-free table as it is stored.
+fn stored_weight(i: u32, j: u32) -> f32 {
+    return table_weight(textureLoad(ground_sky_in, vec2<u32>(i, j), 0).xyz / atmo.ground.w);
+}
 
 // The sampling distribution of the sun-free table, as two cumulative tables in `sky_cdf_out`: [0, 32)
 // the share of the rows up to and including each, then for each row its 64 texels' share of it.
@@ -280,12 +350,12 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
     let j = lid.x;
     var sum = 0.0;
     for (var i = 0u; i < GROUND_SKY_W; i++) {
-        sum += table_weight(textureLoad(ground_sky_in, vec2<u32>(i, j), 0).xyz);
+        sum += stored_weight(i, j);
     }
     row_sums[j] = sum;
     var run = 0.0;
     for (var i = 0u; i < GROUND_SKY_W; i++) {
-        run += table_weight(textureLoad(ground_sky_in, vec2<u32>(i, j), 0).xyz);
+        run += stored_weight(i, j);
         sky_cdf_out[GROUND_SKY_H + j * GROUND_SKY_W + i] = run / sum;
     }
     workgroupBarrier();
@@ -308,6 +378,12 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
 // ray to that depth, and the share of the light behind it that gets through, for the lookup to
 // apply as `behind * transmittance + added`. A ray that never meets the air has nothing added and
 // lets everything through.
+//
+// The air does not know what is solid, so the sun and the sky would light the air of a cave as they
+// light the open air, and at the night limit that is a grey veil over an unlit cave. The camera's
+// sky share says how far indoors it is: with less sky, less light is added by the air near it, by
+// the same weight that moves its exposure to the night limit (camera_exposure.rs
+// `daylight_weight`). Only the near air: what lies beyond keeps its haze.
 @compute @workgroup_size(8, 8)
 fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = u32(AERIAL_SLICES);
@@ -324,13 +400,15 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
     let nu = clamp(dot(dir, atmo.sun_dir.xyz), -1.0, 1.0);
     let seg = air_segment(r, mu);
     let length_in_air = max(seg.y - seg.x, 0.0);
-    // What the extra haze fades to: the sky in the ray's direction, as the sky-view table has it,
-    // so that the far ground dissolves into the sky behind it and no line is left between them.
-    let sky_angles = dir_to_sky_angles(dir);
-    let fade = tinted_sky(r, acos(sky_angles.x), mu_s, sky_angles.y);
     var state: Integral;
     state.l = vec3<f32>(0.0);
     state.t = vec3<f32>(1.0);
+    let shadow = shadow_span(r, mu, mu_s, nu);
+    let indoors = 1.0 - smoothstep(0.0, OPEN_SKY_SHARE, camera_sky_share[0]);
+    // At night the far ground also dissolves into the floor of the sky: as much of it as the air
+    // has taken of the surface's own light (nothing by day, when the level is 0).
+    let floor_light = night_floor_colour(mu) * atmo.night_horizon.w;
+    var unlit = vec3<f32>(0.0);
     var prev = 0.0;
     for (var k = 0u; k < size; k++) {
         let next = aerial_distance(f32(k + 1u) / AERIAL_SLICES);
@@ -340,15 +418,15 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var s = 0u; s < AERIAL_STEPS_PER_SLICE; s++) {
                 let lo = a + (b - a) * f32(s) / f32(AERIAL_STEPS_PER_SLICE);
                 let hi = a + (b - a) * f32(s + 1u) / f32(AERIAL_STEPS_PER_SLICE);
-                state = accumulate(state, r, mu, mu_s, nu, seg.x + lo, seg.x + hi);
+                let before = state.l - floor_light * state.t;
+                state = accumulate(state, r, mu, mu_s, nu, shadow, seg.x + lo, seg.x + hi);
+                let near = 1.0 - smoothstep(0.5 * INDOOR_AIR_METRES, INDOOR_AIR_METRES, seg.x + 0.5 * (lo + hi));
+                unlit += (state.l - floor_light * state.t - before) * (indoors * near);
             }
         }
-        // The look's tint: the air's light by the ray's elevation, and then the extra haze over the
-        // distance travelled in air, which fades what is behind it and what the air added to its colour.
-        let extra = exp(-atmo.tint_horizon.w * min(next, length_in_air));
-        let added = tint_sky(state.l, mu) * extra + fade * (1.0 - extra);
-        textureStore(aerial_scatter_out, vec3<u32>(id.x, id.y, k), vec4<f32>(added, 0.0));
-        textureStore(aerial_transmittance_out, vec3<u32>(id.x, id.y, k), vec4<f32>(state.t * extra, 1.0));
+        let added = state.l + floor_light * (vec3<f32>(1.0) - state.t) - unlit;
+        textureStore(aerial_scatter_out, vec3<u32>(id.x, id.y, k), vec4<f32>(to_table(added), 0.0));
+        textureStore(aerial_transmittance_out, vec3<u32>(id.x, id.y, k), vec4<f32>(state.t, 1.0));
         prev = next;
     }
 }

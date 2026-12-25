@@ -253,8 +253,22 @@ pub fn assert_agree(label: &str, rays: &[Ray], scene: &Scene) -> usize {
             (Some(g), Some(w)) => {
                 hits += 1;
                 assert_eq!(
-                    (g.voxel, g.normal, g.material, g.water),
-                    (w.voxel, w.normal, w.material, w.water),
+                    (
+                        g.voxel,
+                        g.normal,
+                        g.material,
+                        g.water,
+                        g.too_coarse,
+                        g.level
+                    ),
+                    (
+                        w.voxel,
+                        w.normal,
+                        w.material,
+                        w.water,
+                        w.too_coarse,
+                        w.level
+                    ),
                     "{context}"
                 );
                 assert!((g.t - w.t).abs() <= 1e-3 * (1.0 + w.t.abs()), "{context}");

@@ -35,9 +35,9 @@ use brick_store::VOXELS_PER_METRE;
 use crate::Corners;
 use crate::detail::ridged::Ridged;
 use crate::noise::{
-    Expansion, GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND,
-    centre_gradient_hessian, centre_plus_gradient, gradient_d, lattice_expansion, lattice_gradient,
-    lattice_linear, lattice_range, lattice_taylor,
+    GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND, centre_gradient_hessian,
+    centre_plus_gradient, gradient_d, lattice_gradient, lattice_linear, lattice_range,
+    lattice_taylor,
 };
 use crate::rivers::Near;
 use crate::world_map::{FieldRange, Fields, VOXELS_PER_POINT, WorldMap};
@@ -181,9 +181,12 @@ fn has(o: Octave, size: f64) -> bool {
 #[derive(Default)]
 pub(crate) struct Cache {
     corners: [GradientCache; OCTAVES.len()],
-    /// The corners of the octaves of the Biomes' mixing noise and the reef's patches
-    /// (`planet::surface`, #294).
-    pub(crate) mix: [Option<Corners>; 5],
+    /// The corners of the octaves of the Biomes' mixing noise (4) and the reef's patches (2)
+    /// (`planet::surface`, #294, #362).
+    pub(crate) mix: [Option<Corners>; 6],
+    /// The lattice cells and, for a level-0 brick, the lattice points of the shared map warp
+    /// (#417).
+    pub(crate) warp: crate::world_map::WarpCache,
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
     ridged: ridged::Cache,
@@ -192,6 +195,18 @@ pub(crate) struct Cache {
     /// made as it is asked.
     near: Option<Option<Rc<Near>>>,
     for_brick: bool,
+    /// The box that holds the points beside and above the brick's Voxels, which are asked one at
+    /// a time (`Planet::expose`), if it has been given.
+    pub(crate) around: Option<Around>,
+}
+
+/// A box round a brick's Voxels, for Voxels `size` apart, and whether any added Formation is
+/// allowed in reach of it, once a point in it has asked (`Planet::adds_at`).
+pub(crate) struct Around {
+    pub low: [f64; 3],
+    pub high: [f64; 3],
+    pub size: f64,
+    pub bare: Option<bool>,
 }
 
 /// The octaves' sum at a lattice point, and the ridged layer's there if it has been asked for.
@@ -214,12 +229,26 @@ impl Cache {
     /// ones that it [covers](Near::covers).
     pub fn near(&mut self, map: &WorldMap, point: [f64; 3], size: f64) -> Option<&Near> {
         if !self.for_brick {
-            let covered = matches!(&self.near, Some(Some(n)) if n.covers(map, point, size));
+            let covered =
+                matches!(&self.near, Some(Some(n)) if n.covers(map, point, size, &mut self.warp));
             if !covered {
-                self.near = Some(Near::for_texel(map, point, size).map(Rc::new));
+                self.near = Some(Near::for_texel_shared(map, point, size));
             }
         }
         self.near.as_ref().and_then(|n| n.as_deref())
+    }
+
+    /// [`Cache::near`] with a handle to the rivers and lakes, so that the cache's warp too can be
+    /// borrowed while it is used.
+    pub fn near_rc(&mut self, map: &WorldMap, point: [f64; 3], size: f64) -> Option<Rc<Near>> {
+        if !self.for_brick {
+            let covered =
+                matches!(&self.near, Some(Some(n)) if n.covers(map, point, size, &mut self.warp));
+            if !covered {
+                self.near = Some(Near::for_texel_shared(map, point, size));
+            }
+        }
+        self.near.as_ref().and_then(|n| n.clone())
     }
 
     /// Forgets the rivers and lakes of the last point, so that what is asked next is worked out
@@ -247,6 +276,7 @@ impl Cache {
             } else {
                 Vec::new()
             },
+            warp: crate::world_map::WarpCache::for_brick(size),
             ..Cache::default()
         }
     }
@@ -299,7 +329,7 @@ impl Detail {
     /// centre.
     fn lattice(&self, point: [f64; 3], radius: f64) -> [i32; 3] {
         let scale = self.sea / radius;
-        point.map(|c| (c * scale).round() as i32)
+        point.map(|c| crate::round_i32(c * scale))
     }
 
     /// The detail, in Voxels, at `point`, `radius` from the centre (not zero), where the map's
@@ -384,15 +414,16 @@ impl Detail {
     /// Bounds `(lowest, highest)` on [`Detail::height`] at `point`, `radius` from the centre, where
     /// the map's fields are `fields`, for a brick sampled one Voxel apart (the finest, with every
     /// octave): the first [`COARSE`] octaves as they are there, which the cells of neighbouring
-    /// points share (the cache has them), and the rest, the fine ones, as their extremes, with the
-    /// ridged layer as its extremes. A few metres where [`Detail::height_bounds_at`]'s are tens,
-    /// for the price of a few octaves, which is what a candidate site of a Plant is first judged
+    /// points share (the cache has them), and the rest, the fine ones, as their extremes, and the
+    /// ridged layer the same way ([`ridged::Ridged::bounds_near`]). A few metres where
+    /// [`Detail::height_bounds_at`]'s are tens, for the price of a few octaves, which is what a candidate site of a Plant is first judged
     /// by before its height is worked out (#205).
     pub fn height_bounds_near(
         &self,
         point: [f64; 3],
         radius: f64,
         fields: Fields,
+        map: &WorldMap,
         cache: &mut Cache,
     ) -> (f64, f64) {
         let at = self.lattice(point, radius);
@@ -408,10 +439,16 @@ impl Detail {
             }
         }
         let kept = scale(fields.elevation, fields.rough);
-        let ridge = ridged::REACH * ridged_share(fields.elevation) * ridge_scale(fields.rough);
+        let share = ridged_share(fields.elevation) * ridge_scale(fields.rough);
+        let ridge = if share > 0.0 {
+            let (lo, hi) = self.ridged.bounds_near(at, map, &mut cache.ridged);
+            (lo * share, hi * share)
+        } else {
+            (0.0, 0.0)
+        };
         (
-            (total + below) * kept - SLACK,
-            (total + above) * kept + ridge + SLACK,
+            (total + below) * kept + ridge.0 - SLACK,
+            (total + above) * kept + ridge.1 + SLACK,
         )
     }
 
@@ -554,44 +591,30 @@ impl Detail {
         let (mut sum_lo, mut sum_hi) = (0.0, 0.0);
         let mut joint = Joint::default();
         // A brick's box, a few points wide: the shortcuts below are for it. A wide box (a ring's,
-        // hundreds of points) has the ranges, which are tighter there (the remainder of the
-        // expansion and the linear form's grows with the square of the box, the ranges' by less).
+        // hundreds of points) has the ranges, which are tighter there (the linear form's remainder
+        // grows with the square of the box, the ranges' by less).
         let small = (0..3).all(|a| high[a] - low[a] <= SMALL_BOX);
         for (k, o) in OCTAVES.into_iter().enumerate() {
             if !has(o, size) {
                 continue;
             }
             let seed = salt(self.seed, k);
-            // A box in one cell of an octave of big cells is a small share of it: its noise is its
-            // value and gradient at the centre and a small remainder, one evaluation, which the
-            // sum over the octaves adds up exactly; the ranges below are two to ten times its own
-            // variation and cost two passes of interval arithmetic.
-            let expansion = if o.cell >= EXPAND_FROM && small {
-                with_kept(k, |cache| lattice_expansion(seed, low, high, o.cell, cache))
-            } else {
-                None
-            };
             // A plain octave in one cell has its linear form for the joint, whose own bounds
             // (the value at the centre and the gradient's greatest times the half-extents) are
             // the octave's, so the range of its blend (a pass of interval arithmetic more) is
             // not made: the joint is the bound that counts.
             let mut linear = None;
-            let (n_lo, n_hi) = match &expansion {
-                Some(expansion) => {
-                    let (lo, hi) = expansion.bounds();
-                    ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
-                }
-                None if !o.ridged && small => {
-                    linear = with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache));
-                    match &linear {
-                        Some(linear) => {
-                            let (lo, hi) = linear.bounds();
-                            ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
-                        }
-                        None => noise_range(seed, k, low, high, o.cell),
+            let (n_lo, n_hi) = if !o.ridged && small {
+                linear = with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache));
+                match &linear {
+                    Some(linear) => {
+                        let (lo, hi) = linear.bounds();
+                        ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
                     }
+                    None => noise_range(seed, k, low, high, o.cell),
                 }
-                None => noise_range(seed, k, low, high, o.cell),
+            } else {
+                noise_range(seed, k, low, high, o.cell)
             };
             let (s_lo, s_hi) = shape_bounds(o, n_lo, n_hi);
             sum_lo += amplitude(o) * s_lo;
@@ -607,11 +630,8 @@ impl Detail {
                 None
             };
             let scale = amplitude(o) * UNIT;
-            match (slope, expansion) {
-                (Some(slope), Some(expansion)) => {
-                    joint.add_expansion(scale, slope, o.ridged, &expansion)
-                }
-                (Some(slope), None) => {
+            match slope {
+                Some(slope) => {
                     let linear = linear.or_else(|| {
                         with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache))
                     });
@@ -623,7 +643,7 @@ impl Detail {
                         }
                     }
                 }
-                (None, _) => {
+                None => {
                     joint.other.0 += amplitude(o) * s_lo;
                     joint.other.1 += amplitude(o) * s_hi;
                 }
@@ -656,8 +676,6 @@ struct Joint {
     /// Per axis, the range of the sum of `c ∂ₐ n`.
     gradient: [(f64, f64); 3],
     half: [f64; 3],
-    /// The sum of the expansions' remainders (times the octaves' scales).
-    remainder: f64,
     /// The bounds of the octaves that are not in it, summed.
     other: (f64, f64),
 }
@@ -681,24 +699,6 @@ impl Joint {
         self.half = linear.half;
     }
 
-    /// [`Joint::add`] for an octave whose noise over the box is the expansion `expansion`: its
-    /// gradient is exact, and its remainder is added to the margin.
-    fn add_expansion(&mut self, scale: f64, slope: f64, folded: bool, expansion: &Expansion) {
-        let c = scale * slope;
-        self.any = true;
-        self.centre += c * expansion.value;
-        self.size += (c * expansion.value).abs();
-        if folded {
-            self.centre -= scale / UNIT;
-        }
-        for a in 0..3 {
-            let x = c * expansion.gradient[a];
-            self.gradient[a] = (self.gradient[a].0 + x, self.gradient[a].1 + x);
-        }
-        self.remainder += c.abs() * expansion.remainder;
-        self.half = expansion.half;
-    }
-
     fn bounds(&self) -> (f64, f64) {
         if !self.any {
             return (f64::NEG_INFINITY, f64::INFINITY);
@@ -707,7 +707,6 @@ impl Joint {
             .map(|a| self.gradient[a].0.abs().max(self.gradient[a].1.abs()) * self.half[a])
             .sum::<f64>()
             * (1.0 + 1e-9)
-            + self.remainder
             + 1e-9 * (1.0 + self.size);
         (
             self.centre - margin + self.other.0,
@@ -726,17 +725,7 @@ fn with_kept<T>(k: usize, f: impl FnOnce(&mut GradientCache) -> T) -> T {
     KEPT.with(|kept| f(&mut kept.borrow_mut()[k]))
 }
 
-/// The cells from which the noise over a box is its expansion at the centre ([`lattice_expansion`]),
-/// not the range of its gradient over the box (`lattice_linear`, two passes of interval
-/// arithmetic): a brick's box is 5 lattice points, 0.008 of a cell of 256, where the remainder
-/// (the worst Hessian, the same for every cell) is 0.4 Voxel of ground at the most and falls with
-/// the square of the cell. Below 256 it is more, and more bricks are worked out: measured over
-/// the spawn ring, with the expansion from 128, 256, 512 and never, 4.55, 4.36, 4.64 and 5.39 us a
-/// brick (one thread, about 5% of noise between runs), and the bounds' tightness (the joint over
-/// boxes 4 to 9 points wide, against what their points hold) 4.07, 3.55, 3.27 and 2.78 times (#295).
-const EXPAND_FROM: i32 = 256;
-
-/// The widest box, in lattice points, that has the shortcuts of an expansion and a linear form:
+/// The widest box, in lattice points, that has the shortcut of a linear form:
 /// a brick's is 5 to 8 points wide at level 0 (a ring's or a region's is hundreds).
 const SMALL_BOX: i32 = 16;
 
@@ -994,9 +983,9 @@ mod tests {
             }
         }
         assert!(checked > 50_000, "{checked}");
-        // The boxes of a brick's width (to 9 points) are within 3.55 times what they hold with the
-        // expansion from the cells of 256 (see `EXPAND_FROM`; 2.78 times with none), where the
-        // octaves' own bounds summed are four to five times.
+        // The boxes of a brick's width (to 9 points) are within 2.78 times what they hold with the
+        // expansion off (3.55 times with the noise's expansion from the cells of 256, #295), where the
+        // octaves' own bounds summed are four to five times. The test keeps the old 3.7 margin.
         assert!(width < 3.7 * held, "{width} {held}");
     }
 
@@ -1094,7 +1083,8 @@ mod tests {
                         drainage: 0.0,
                     };
                     let mut cache = Cache::default();
-                    let (low, high) = detail.height_bounds_near(at, radius, fields, &mut cache);
+                    let (low, high) =
+                        detail.height_bounds_near(at, radius, fields, &map, &mut cache);
                     let (low_at, high_at) = Detail::height_bounds_at(fields);
                     let h = detail.height(&map, at, radius, fields, 1.0, &mut Cache::default());
                     assert!(

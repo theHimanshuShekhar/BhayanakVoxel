@@ -28,7 +28,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::atmosphere::AtmosphereTables;
+use crate::atmosphere::{AtmosphereTables, MIRROR_SKY_BINDING};
 use crate::camera::Camera;
 use crate::cloud_cache::{self, CachePlan, MachineClass};
 use crate::cloud_shadow::{FillSchedule, Geometry, MAX_CASCADES, ShadowPlan};
@@ -131,6 +131,27 @@ impl WeatherOverride {
         self.time_s = time_s;
         self
     }
+
+    /// The override a seeded [`planet_gen::weather::WeatherSample`] at `time` gives: the
+    /// dominant regime weight, the cover, the wind vector and the Weather's time. The cloud pass
+    /// does not know where its override values came from.
+    pub fn from_seeded(
+        sample: planet_gen::weather::WeatherSample,
+        time: planet_gen::weather::WeatherTime,
+    ) -> Self {
+        let regime = match sample.dominant_regime() {
+            planet_gen::weather::Regime::Cumulus => Regime::Cumulus,
+            planet_gen::weather::Regime::Deck => Regime::Deck,
+            planet_gen::weather::Regime::Tower => Regime::Tower,
+            planet_gen::weather::Regime::Sea => Regime::Sea,
+        };
+        Self {
+            regime,
+            cover: sample.cover.clamp(0.0, 1.0) as f32,
+            wind: sample.wind.map(|v| v as f32),
+            time_s: time.seconds(),
+        }
+    }
 }
 
 /// The sky the Primary view draws clouds of.
@@ -147,6 +168,16 @@ pub enum Weather {
 impl Weather {
     pub fn is_clear(&self) -> bool {
         matches!(self, Weather::Clear)
+    }
+
+    /// The seeded Weather of `docs/clouds.md`, slice 3a, fed through the override's interface:
+    /// the cloud pass reads the same [`WeatherOverride`] values whether they came from a debug
+    /// key, a golden or the seeded Weather.
+    pub fn seeded(
+        sample: planet_gen::weather::WeatherSample,
+        time: planet_gen::weather::WeatherTime,
+    ) -> Self {
+        Weather::Override(WeatherOverride::from_seeded(sample, time))
     }
 }
 
@@ -740,6 +771,8 @@ pub struct Clouds {
     copy_kernel: Kernel,
     shadow_kernel: Kernel,
     sky_kernel: Kernel,
+    /// The water's mirror table (#487), with the sky kernel's bindings.
+    mirror_kernel: Kernel,
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     counters: wgpu::Buffer,
@@ -750,7 +783,11 @@ pub struct Clouds {
     groups: Option<Groups>,
     /// The history image that the last frame wrote.
     which: usize,
+    /// The stops of pre-exposure the last frame's history was stored at.
+    history_stops: u32,
     frame: u32,
+    /// The next frame fills whole generations (see [`Clouds::reset`]).
+    whole_generations: bool,
     prev: Option<Basis>,
     /// What the clouds in the caches and the history are of (see [`WeatherKey`]), and the Weather's
     /// time of the frame before.
@@ -1016,30 +1053,27 @@ impl Clouds {
                 ),
             ],
         );
-        let sky_kernel = Kernel::new(
-            device,
-            &module,
-            "sky_clouds_pass",
-            &[
-                // The frame: `hazed` (which the march names for its per-step transmittance, an
-                // extra the sky pass never turns on) reads whether there is an atmosphere.
-                uni(2),
-                uni(24),
-                tex3(21),
-                sampler_entry,
-                counters_entry,
-                tex2f(31),
-                store2(32, rgba16),
-                tex3(34),
-            ]
-            .into_iter()
-            .chain(
-                AtmosphereTables::layout_entries()
-                    .into_iter()
-                    .filter(|e| e.binding != 15),
-            )
-            .collect::<Vec<_>>(),
-        );
+        let sky_entries: Vec<wgpu::BindGroupLayoutEntry> = [
+            // The frame: `hazed` (which the march names for its per-step transmittance, an
+            // extra the sky pass never turns on) reads whether there is an atmosphere.
+            uni(2),
+            uni(24),
+            tex3(21),
+            sampler_entry,
+            counters_entry,
+            tex2f(31),
+            store2(32, rgba16),
+            tex3(34),
+        ]
+        .into_iter()
+        .chain(
+            AtmosphereTables::layout_entries()
+                .into_iter()
+                .filter(|e| e.binding != 15 && e.binding != MIRROR_SKY_BINDING),
+        )
+        .collect();
+        let sky_kernel = Kernel::new(device, &module, "sky_clouds_pass", &sky_entries);
+        let mirror_kernel = Kernel::new(device, &module, "sky_mirror_pass", &sky_entries);
         // The density cache's fill (#337): the density function at the cells of the generation being
         // built. It reads the noise and the uniform, and writes the grid.
         let cache_kernel = Kernel::new(
@@ -1140,6 +1174,7 @@ impl Clouds {
             copy_kernel,
             shadow_kernel,
             sky_kernel,
+            mirror_kernel,
             uniform,
             sampler,
             counters,
@@ -1170,7 +1205,9 @@ impl Clouds {
             sized: None,
             groups: None,
             which: 0,
+            history_stops: 0,
             frame: 0,
+            whole_generations: false,
             prev: None,
             last: None,
             last_time: None,
@@ -1181,6 +1218,29 @@ impl Clouds {
     /// Starts the cloud's own history over (a new regime, a jump of the camera).
     pub fn reset_history(&mut self) {
         self.prev = None;
+    }
+
+    /// Starts every frame-to-frame state of the pass over, so that the next frame depends on its own
+    /// Weather, camera and light and on no frame before it: the frame counter (the Bayer block's
+    /// phase and the jitter), the history, the measured fills and the shadow map's and the density
+    /// cache's generations, which the next frame fills whole (and reads in itself) in place of
+    /// over `fill_frames` frames. The offline renders and the look-dev pictures call it for every view.
+    pub fn reset(&mut self) {
+        self.frame = 0;
+        self.which = 0;
+        self.reset_history();
+        self.last = None;
+        self.last_time = None;
+        self.live = None;
+        self.cache_live = None;
+        self.cache_times = [(0.0, 0.0); 2];
+        self.fill_ms = None;
+        self.fill_frames = None;
+        self.last_fill = None;
+        self.cache_fill_ms = None;
+        self.cache_fill_frames = None;
+        self.last_cache = None;
+        self.whole_generations = true;
     }
 
     /// Frees the GPU memory of the pass (the noise, the history and the images) and forgets the
@@ -1194,6 +1254,7 @@ impl Clouds {
         self.last = None;
         self.last_time = None;
         self.which = 0;
+        self.whole_generations = false;
         self.schedule.reset();
         self.maps = None;
         self.live = None;
@@ -1287,6 +1348,8 @@ impl Clouds {
         frame_buffer: &wgpu::Buffer,
         gbuffer: &Plane,
         lit_hdr: &Plane,
+        // The stops of pre-exposure of this frame's half-float images (#488).
+        pre_exposure: u32,
     ) {
         let full = view.internal;
         let block = tier.march_block();
@@ -1331,6 +1394,10 @@ impl Clouds {
             self.live = None;
             self.cache_schedule.reset();
             self.cache_live = None;
+        }
+        if std::mem::take(&mut self.whole_generations) {
+            self.schedule.reset_whole();
+            self.cache_schedule.reset_whole();
         }
         let (lay, count_layers) = layers(weather.regime, weather.cover);
         let had_prev = self.prev.is_some();
@@ -1455,12 +1522,23 @@ impl Clouds {
                 tier.light_steps.clamp(1, 8),
                 tier.near_steps.max(6),
             ],
-            march: [0.016, 1500.0, 0.0, 0.0],
+            march: [
+                0.016,
+                5000.0,
+                crate::cloud_control::light_reuse_for(tier),
+                // What the history, stored at the last frame's pre-exposure, is multiplied by to
+                // be at this one's.
+                crate::camera_exposure::pre_exposure_scale(pre_exposure)
+                    / crate::camera_exposure::pre_exposure_scale(self.history_stops),
+            ],
             layer0: lay[0].0,
             layer0b: lay[0].1,
             layer1: lay[1].0,
             layer1b: lay[1].1,
-            wind: f4(weather.wind, 0.0),
+            wind: f4(
+                weather.wind,
+                crate::camera_exposure::pre_exposure_scale(pre_exposure).recip(),
+            ),
             prev_cam: prev.cam,
             prev_right: prev.right,
             prev_up: prev.up,
@@ -1501,6 +1579,7 @@ impl Clouds {
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
+        self.history_stops = pre_exposure;
         if count {
             encoder.clear_buffer(&self.counters, 0, None);
         }
@@ -1603,6 +1682,7 @@ impl Clouds {
             clear,
             cache_view,
             frame_buffer,
+            true,
         );
         self.sky_clouded = true;
 
@@ -1747,7 +1827,8 @@ impl Clouds {
     }
 
     /// The sky pass: the table the views read, from the clear one (as it is when the uniform's flag
-    /// says there are no clouds). Then the sky's sampling distribution of the result.
+    /// says there are no clouds). Then the sky's sampling distribution of the result. With clouds in
+    /// it (`clouded`), the water's mirror table too, if the tier has one (#487).
     #[allow(clippy::too_many_arguments)]
     fn sky_pass(
         &self,
@@ -1759,6 +1840,7 @@ impl Clouds {
         clear: &wgpu::TextureView,
         cache: &wgpu::TextureView,
         frame_buffer: &wgpu::Buffer,
+        clouded: bool,
     ) {
         let (_, live_table) = atmosphere.sky_tables();
         let entries: Vec<wgpu::BindGroupEntry<'_>> = [
@@ -1775,7 +1857,12 @@ impl Clouds {
             view_entry(34, cache),
         ]
         .into_iter()
-        .chain(atmosphere.entries().into_iter().filter(|e| e.binding != 15))
+        .chain(
+            atmosphere
+                .entries()
+                .into_iter()
+                .filter(|e| e.binding != 15 && e.binding != MIRROR_SKY_BINDING),
+        )
         .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud sky"),
@@ -1790,6 +1877,28 @@ impl Clouds {
             crate::atmosphere::GROUND_SKY_SIZE.1.div_ceil(8),
             1,
         );
+        if clouded && let Some((mirror, size)) = atmosphere.mirror_table() {
+            // The same bindings, with the mirror table where the views' table is written.
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = entries
+                .into_iter()
+                .map(|e| {
+                    if e.binding == 32 {
+                        view_entry(32, mirror)
+                    } else {
+                        e
+                    }
+                })
+                .collect();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud sky mirror"),
+                layout: &self.mirror_kernel.layout,
+                entries: &entries,
+            });
+            pass.set_pipeline(&self.mirror_kernel.pipeline);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            atmosphere.set_mirror_live(true);
+        }
         atmosphere.encode_cdf(device, &mut pass);
     }
 
@@ -1812,7 +1921,8 @@ impl Clouds {
         let mut uniform = CloudUniform::zeroed();
         uniform.sm_fill[3] = 1 << 17;
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        // The pass reads no noise, but its layout has one: a texel to bind.
+        // The pass reads no noise, but its layout has one: a texel to bind. (It writes the clear
+        // table as it is, pre-exposed already.)
         let noise = self.blank_noise(device);
         let (clear, _) = atmosphere.sky_tables();
         self.sky_pass(
@@ -1824,6 +1934,7 @@ impl Clouds {
             clear,
             &self.no_cache,
             frame_buffer,
+            false,
         );
     }
 
@@ -2299,6 +2410,33 @@ mod tests {
         assert_eq!(drift_since([0.0; 3], 99.0, (1.0, 2.0)), [0.0; 4]);
         assert_eq!(drift_since([7.0, 0.0, 3.5], 5.0, (4.0, 6.0)), [0.0; 4]);
         assert_eq!(drift_since([10.0, 0.0, 0.0], 0.0, (4.0, 6.0))[0], -50.0);
+    }
+
+    #[test]
+    fn a_seeded_weather_sample_feeds_the_cloud_pass_through_the_override_interface() {
+        let sample = planet_gen::weather::WeatherSample {
+            cover: 0.63,
+            regimes: [0.1, 0.2, 0.6, 0.1],
+            precipitation: 0.4,
+            precipitation_kind: planet_gen::weather::Precipitation::Rain,
+            wind: [4.0, 0.0, -3.0],
+            fog: 0.2,
+            storm: 0.5,
+        };
+        let time = planet_gen::weather::WeatherTime::new(3, 0.5);
+        let weather = Weather::seeded(sample, time);
+        let Weather::Override(over) = weather else {
+            panic!("the seeded Weather is an override");
+        };
+        assert_eq!(over.regime, Regime::Tower);
+        assert_eq!(over.cover, 0.63);
+        assert_eq!(over.wind, [4.0, 0.0, -3.0]);
+        assert_eq!(over.time_s, time.seconds());
+        assert_eq!(
+            weather,
+            Weather::Override(WeatherOverride::from_seeded(sample, time)),
+            "the pass sees the same interface as any override"
+        );
     }
 
     #[test]

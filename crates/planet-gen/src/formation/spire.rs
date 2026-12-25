@@ -28,7 +28,7 @@
 use std::sync::Arc;
 
 use super::stand::{self, Anchor, Layers, dot, minus, plus};
-use super::{Context, Effect, Ground, Kind, Lattice, SEA_STACKS, SPIRES, Shape, cached};
+use super::{AllowedBy, Context, Effect, Ground, Kind, Lattice, SEA_STACKS, SPIRES, Shape, cached};
 use crate::caves::Dice;
 use crate::planet::tangents;
 use crate::world_map::{Family, SEA_LEVEL, Texel, WorldMap};
@@ -199,6 +199,8 @@ enum Stands {
 pub struct Spires {
     stands: Stands,
     rule: Rule,
+    /// What the rule reads of the Biome rows ([`Kind::allowed_by`]).
+    allowed_by: AllowedBy,
     /// Whether a place with a river or a lake near is skipped: a spire does, a stack is in the sea.
     skip_water: bool,
 }
@@ -218,7 +220,7 @@ fn stack_rule(ground: &Ground<'_>, name: &'static str) -> f64 {
     if t.family != Family::Ocean || !shallow_enough(f64::from(t.elevation) / 4.0) {
         return 0.0;
     }
-    let (face, i, j) = ground.map.locate(ground.direction);
+    let (face, i, j) = ground.location;
     (0..8)
         .filter_map(|slot| ground.map.neighbour8(face, i, j, slot))
         .filter_map(|(f, a, b)| super::row_density(&ground.map.texel(f, a, b), name))
@@ -237,6 +239,7 @@ impl Spires {
         Spires {
             stands: Stands::Spire,
             rule: spire_rule,
+            allowed_by: AllowedBy::OwnRow,
             skip_water: true,
         }
     }
@@ -246,6 +249,7 @@ impl Spires {
         Spires {
             stands: Stands::SeaStack,
             rule: stack_rule,
+            allowed_by: AllowedBy::NeighbourRow,
             skip_water: false,
         }
     }
@@ -253,6 +257,7 @@ impl Spires {
     /// This kind with its own allowance, which the tests put it where they want it with.
     pub fn with_rule(mut self, rule: Rule) -> Spires {
         self.rule = rule;
+        self.allowed_by = AllowedBy::Anywhere;
         self
     }
 
@@ -367,7 +372,7 @@ impl Spires {
         if self.skip_water && stand::near_water(map, anchor.up, foot * (1.0 + STEP + ROUGH)) {
             return None;
         }
-        let texel = map.sample(anchor.up);
+        let texel = map.warped_texel(anchor.up);
         let salt = crate::hash(
             map.seed() ^ self.salt() ^ member.wrapping_mul(0x9e37_79b9_7f4a_7c15),
             cell,
@@ -435,6 +440,10 @@ impl Kind for Spires {
 
     fn allowance(&self, ground: &Ground<'_>) -> f64 {
         (self.rule)(ground, self.name())
+    }
+
+    fn allowed_by(&self) -> AllowedBy {
+        self.allowed_by
     }
 
     fn may_allow(&self, texel: &Texel) -> bool {

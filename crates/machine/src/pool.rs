@@ -66,6 +66,21 @@ pub fn lower_worker_priority() {
     }
 }
 
+/// Puts a lowered worker back at the ordinary priority while something loads, and says whether it
+/// could. Only on Windows: Linux lets no ordinary process raise a thread it has lowered.
+fn restore_worker_priority() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL,
+        };
+        // SAFETY: the pseudo-handle of the calling thread is always valid.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) != 0 }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 fn warn_priority(what: &str) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
@@ -182,7 +197,7 @@ pub(crate) fn workers_started() -> usize {
 }
 
 fn worker_loop(state: &State) {
-    lower_worker_priority();
+    let mut lowered = false;
     loop {
         let (mut job, mut seen) = {
             let mut guard = lock(&state.state);
@@ -199,6 +214,14 @@ fn worker_loop(state: &State) {
             let piece = job.next.fetch_add(1, Ordering::Relaxed);
             if piece >= job.pieces {
                 break;
+            }
+            match (lowered, crate::is_loading()) {
+                (false, false) => {
+                    lower_worker_priority();
+                    lowered = true;
+                }
+                (true, true) => lowered = !restore_worker_priority(),
+                _ => {}
             }
             run_piece(&job, piece);
             if !job.preferred && state.pushed.load(Ordering::Relaxed) != seen {

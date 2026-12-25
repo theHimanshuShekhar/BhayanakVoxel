@@ -235,6 +235,73 @@ fn an_edit((x0, z0): (i32, i32), size: i32, dig: bool) -> (Scene, Scene, RingPat
     (before, scene, patch)
 }
 
+/// An Edit at `(x0, z0)` that rewrites a coarse level-1 brick in place: one solid coarse Voxel
+/// is dug out and an air coarse Voxel directly above it is filled with the same Material, so the
+/// brick keeps its Voxel count and its word length, while its tight box grows.
+fn an_in_place_coarse_edit((x0, z0): (i32, i32)) -> (Scene, Scene, RingPatch) {
+    use crate::lod::Bands;
+    use crate::scene::Bound;
+    let mut store =
+        planet_gen::generate_region(7, BrickCoord([-12, 178, -12]), BrickCoord([12, 193, 12]));
+    store.build_lod(5);
+    let bound = Bound {
+        centre: [0; 3],
+        radius: 1600,
+    };
+    let mut scene = Scene::rings(&store, [0.0, 1565.0, 0.0], Bands::with_d0(64.0), bound).unwrap();
+    let before = scene.mirror();
+    let top = (1400..1650)
+        .rev()
+        .find(|&y| store.get(VoxelCoord([x0, y, z0])).is_some())
+        .unwrap();
+    let level1 = VoxelCoord([x0, top, z0]).brick().parent();
+    let brick = store.brick_at(1, level1);
+    // The highest solid coarse Voxel of the brick, and an air Voxel directly above it.
+    let mut spot = None;
+    for z in 0..8u8 {
+        for y in (0..7u8).rev() {
+            for x in 0..8u8 {
+                if brick.get([x, y, z]).is_some() && brick.get([x, y + 1, z]).is_none() {
+                    spot = Some((x, y, z));
+                    break;
+                }
+            }
+            if spot.is_some() {
+                break;
+            }
+        }
+        if spot.is_some() {
+            break;
+        }
+    }
+    let (lx, ly, lz) = spot.expect("a solid coarse Voxel with air above it");
+    let material = brick.get([lx, ly, lz]).unwrap();
+    let base = [
+        level1.0[0] * 16 + i32::from(lx) * 2,
+        level1.0[1] * 16 + i32::from(ly) * 2,
+        level1.0[2] * 16 + i32::from(lz) * 2,
+    ];
+    let mut changed = BTreeSet::new();
+    for dx in 0..2 {
+        for dy in 0..2 {
+            for dz in 0..2 {
+                let at = VoxelCoord([base[0] + dx, base[1] + dy, base[2] + dz]);
+                let above = VoxelCoord([base[0] + dx, base[1] + 2 + dy, base[2] + dz]);
+                store.set(at, None);
+                store.set(above, Some(material));
+                changed.insert(at.brick());
+                changed.insert(above.brick());
+            }
+        }
+    }
+    let changed: Vec<BrickCoord> = changed.into_iter().collect();
+    store.refresh_lod(changed.iter().copied());
+    let SceneUpdate::Rings(patch) = scene.update(&store, &changed).unwrap() else {
+        panic!("an Edit of rings is a patch of rings");
+    };
+    (before, scene, patch)
+}
+
 /// The groups whose boxes differ between two scenes (the boxes, not the words they were made
 /// from): what a patch's groups must hold every one of.
 fn groups_that_differ(before: &Scene, after: &Scene) -> BTreeSet<GroupKey> {
@@ -345,7 +412,7 @@ fn a_dig_that_exposes_the_interior_lists_its_group_as_grown() {
 /// probe of #233: without it the hardware backend draws the ground that the block stands on).
 #[test]
 fn a_coarse_brick_written_in_place_lists_its_group() {
-    let (before, after, patch) = a_block_placed((100, 100), 4);
+    let (before, after, patch) = an_in_place_coarse_edit((100, 100));
     assert_eq!(
         (
             patch.regions.len(),
@@ -471,7 +538,7 @@ fn a_header_that_says_the_whole_brick_is_the_whole_brick_here_as_on_the_gpu() {
     let mut scene = Scene::new(&store_with(&[[1, 1, 1]]), None);
     let at = scene.brick_refs[0] as usize;
     scene.bricks[at..at + 16].fill(0);
-    scene.bricks[at + 16] = crate::scene::pack_header(1, 1, ([0; 3], [7; 3]));
+    scene.bricks[at + 16] = crate::scene::pack_header(1, 1, ([0; 3], [7; 3]), 0);
     let prims = group_prims(&scene, 0, [0, 0, 0]);
     assert_eq!(prims.len(), 1);
     assert_eq!((prims[0].min, prims[0].max), ([0.0; 3], [8.0; 3]));

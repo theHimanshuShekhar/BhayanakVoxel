@@ -79,12 +79,13 @@ fn sea_level() -> f64 {
     f64::from(SEA_LEVEL)
 }
 
-/// The balls of `kind`, number `index` of `planet`'s kinds, over the texels that `wanted` says,
-/// each once, in the order of the map: at most `limit`.
+/// The balls of `kind`, number `index` of `planet`'s kinds, over the ground whose elevation
+/// (in Voxels above sea level, after the shared warp) `wanted` says, each once, in the order of
+/// the map: at most `limit`.
 fn balls_over(
     planet: &Planet,
     (index, kind): (usize, &Balls),
-    wanted: impl Fn(&Texel) -> bool,
+    wanted: fn(f64) -> bool,
     limit: usize,
 ) -> Vec<Ball> {
     let map = planet.map();
@@ -93,11 +94,12 @@ fn balls_over(
     for face in 0..6 {
         for j in 0..map.size() {
             for i in 0..map.size() {
-                if !wanted(&map.texel(face, i, j)) {
+                let d = map.texel_direction(face, i, j);
+                let elevation = map.elevation_at(d);
+                if !wanted(elevation) {
                     continue;
                 }
-                let d = map.texel_direction(face, i, j);
-                let on = d.map(|c| c * (planet.sea_radius() + map.elevation_at(d)));
+                let on = d.map(|c| c * (planet.sea_radius() + elevation));
                 let (low, high) = (on.map(|c| c - 2500.0), on.map(|c| c + 2500.0));
                 for ball in kind.balls_near(at, low, high, 0.0) {
                     if !found.contains(&ball) && found.len() < limit {
@@ -138,7 +140,7 @@ fn scenes() -> &'static (Pairs, Pairs) {
         let planet = with(&[&add, &carve]);
         // The pairs: an added ball and the carved one of the same site, which is its centre
         // lowered by three quarters of the radius along the same line.
-        let pairs = |wanted: fn(&Texel) -> bool, limit: usize| -> Vec<(Ball, Ball)> {
+        let pairs = |wanted: fn(f64) -> bool, limit: usize| -> Vec<(Ball, Ball)> {
             let added = balls_over(&planet, (1, add.as_ref()), wanted, limit);
             let carved = balls_over(&planet, (2, carve.as_ref()), wanted, limit);
             added
@@ -153,8 +155,9 @@ fn scenes() -> &'static (Pairs, Pairs) {
                 })
                 .collect()
         };
-        let land = pairs(|t| t.elevation >= 40, 14);
-        let shallow = pairs(|t| (-24..=-2).contains(&t.elevation), 14);
+        // Elevation in Voxels: the thresholds of `Texel::elevation` (units of 25 cm, 5 Voxels each).
+        let land = pairs(|e| e >= 40.0 * 5.0, 14);
+        let shallow = pairs(|e| (-24.0 * 5.0..=-2.0 * 5.0).contains(&e), 14);
         assert!(land.len() >= 6, "{} balls over land", land.len());
         assert!(
             shallow.len() >= 4,
@@ -423,6 +426,22 @@ fn the_highest_ground_and_the_sky_shortcuts_take_the_reach_of_a_kind_where_it_is
                     );
                 }
                 widened += usize::from(by_base && !claimed);
+            }
+        }
+    }
+    // And the sky above every reach is still claimed: a grid of bricks just under the Planet's
+    // highest ground, away from the face edges the warp's box reaches across.
+    let map = planet.map();
+    let size = map.size();
+    let margin = (map.warp().most(1.0) * f64::from(size)).ceil() as u32 + 4;
+    for face in 0..6 {
+        for j in (margin..size - margin).step_by(16) {
+            for i in (margin..size - margin).step_by(16) {
+                let d = map.texel_direction(face, i, j);
+                let at = d.map(|c| c * (f64::from(planet.max_radius()) - 1000.0));
+                let coord = VoxelCoord(at.map(|c| c.round() as i32)).brick();
+                let claimed = planet.air_below(0, coord);
+                assert!(is_air_below(&planet, 0, coord));
                 kept += usize::from(claimed);
             }
         }
@@ -456,14 +475,19 @@ fn the_reach_is_widened_only_where_the_kind_is_allowed() {
     let patch = adder(in_patches);
     let planet = with(&[&patch]);
     let map = planet.map();
+    // The shared map warp widens `Allowed::near`'s box by its reach in texels; the
+    // neighbourhood here is wider still, and the margin includes the rounding at the texel's
+    // edge (#417, #362).
+    let reach = (map.warp().most(1.0) * f64::from(map.size())).ceil() as i32 + 3;
     let (mut same, mut near_allowed_differs) = (0, 0);
     for face in 0..6 {
-        for j in (4..map.size() - 4).step_by(9) {
-            for i in (4..map.size() - 4).step_by(9) {
-                let d = map.texel_direction(face, i, j);
-                let neighbourhood = (-3i32..=3).flat_map(|dj| (-3i32..=3).map(move |di| (di, dj)));
+        for j in (reach..map.size() as i32 - reach).step_by(9) {
+            for i in (reach..map.size() as i32 - reach).step_by(9) {
+                let d = map.texel_direction(face, i as u32, j as u32);
+                let neighbourhood =
+                    (-reach..=reach).flat_map(|dj| (-reach..=reach).map(move |di| (di, dj)));
                 let all_not = neighbourhood.clone().all(|(di, dj)| {
-                    !in_patches(&map.texel(face, (i as i32 + di) as u32, (j as i32 + dj) as u32))
+                    !in_patches(&map.texel(face, (i + di) as u32, (j + dj) as u32))
                 });
                 let on = d.map(|c| c * (planet.sea_radius() + map.elevation_at(d)));
                 for height in [0.0, 100.0, 300.0, 500.0] {
@@ -527,16 +551,17 @@ fn a_carving_kind_stops_the_solid_claim_where_it_carves_and_nowhere_else() {
 fn the_spawn_is_not_under_an_allowed_formation() {
     let patch = adder(in_patches);
     let planet = with(&[&patch]);
-    let spawn = planet.spawn(SPAWN_REACH);
+    let spawn = planet.spawn();
     assert!(planet.clear_of_formations(spawn, SPAWN_REACH));
     assert!(planet.clear_of_caves(spawn, SPAWN_REACH));
-    // And it reads the allowances: a Planet where the kind is allowed everywhere has no such place,
-    // and the Spawn is still on land.
+    // And the search reads the allowances: where the kind is allowed everywhere no place is
+    // clear of it, the search falls through to a fallback, and the Spawn is still on land.
     let everywhere = with(&[&adder(anywhere)]);
     assert!(!everywhere.clear_of_formations(spawn, SPAWN_REACH));
-    let fallback = everywhere.spawn(SPAWN_REACH);
-    assert!(everywhere.ground_height(fallback) >= 0.0);
-    // The game's Planet allows none, so its Spawn is what it was.
+    let fallback = crate::planet::spawn::find(&everywhere, machine::threads());
+    assert_eq!(fallback.step, SpawnStep::LeastRelief, "{}", fallback.step);
+    assert!(everywhere.ground_height(fallback.point) >= 0.0);
+    // The game's Planet allows none, so its Spawn has no Formation overhead.
     assert!(base().clear_of_formations(spawn, SPAWN_REACH));
 }
 
@@ -710,7 +735,7 @@ fn a_regions_top_takes_the_reach_of_an_added_kind_where_it_is_allowed_and_holds_
     assert!(checked >= 6, "{checked} regions");
     // The region round the spawn is as tall as its top says, so that the balls' bricks are in it:
     // a brick over the top of the highest ball is not made.
-    let spawn = planet.spawn(SPAWN_REACH);
+    let spawn = planet.spawn();
     let region = planet.region(spawn, SPAWN_REACH);
     let (high, _) = (planet.heights_near(spawn, SPAWN_REACH).1, ());
     assert_eq!(region.top, planet.region_top(high, spawn, across));

@@ -8,12 +8,13 @@
 //! |------|---------------------------------|------------------|
 //! | 0    | base colour (linear RGB)        | roughness        |
 //! | 1    | noise scale (Voxels), hue jitter (radians), value jitter | metalness |
-//! | 2    | emitted light: colour times intensity | unused     |
+//! | 2    | emitted light: colour times intensity | transmission (#402) |
 //! | 3    | transparency, IOR, `defined` (1 if the table has the id) | `smooth` (1 if the surface is shaded with smooth computed normals: every Natural Material, #202; Building and Light ones keep their face normals) |
 //!
 //! The ids are 16 bits, so the table is at most 64 Ki records of 64 bytes. Hardness, density and
 //! the Fluid kind are for the simulation, not the shaders, so they are not here. Keep the layout
-//! in step with `materials` in `common.wgsl`.
+//! in step with `materials` in `common.wgsl`: the shaders read roughness and metalness through its
+//! `roughness()` and `metalness()` accessors (#404).
 
 use materials::{Category, MaterialTable};
 
@@ -28,14 +29,14 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
         let [r, g, b] = d.colour;
         let [er, eg, eb] = d.emissive.map(|c| c * d.emissive_intensity);
         packed[usize::from(d.id) * RECORD_VEC4S..][..RECORD_VEC4S].copy_from_slice(&[
-            [r, g, b, d.roughness],
+            [r, g, b, d.shaded_roughness()],
             [
                 d.noise_scale,
                 d.hue_jitter.to_radians(),
                 d.value_jitter,
                 d.metalness,
             ],
-            [er, eg, eb, 0.0],
+            [er, eg, eb, d.transmission],
             [
                 d.transparency,
                 d.ior,
@@ -79,10 +80,26 @@ mod tests {
         assert_eq!(r[1][0], lava.noise_scale);
         assert!((r[1][1] - lava.hue_jitter.to_radians()).abs() < 1e-6);
         assert_eq!(r[1][2], lava.value_jitter);
-        // Emitted light is colour times intensity.
+        // Emitted light is colour times intensity; transmission is record 2's w.
         assert_eq!(r[2][0], lava.emissive[0] * lava.emissive_intensity);
+        assert_eq!(r[2][3], lava.transmission);
         // Lava is Natural, so smooth.
         assert_eq!(r[3], [lava.transparency, lava.ior, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn every_material_packs_its_transmission_into_record_two_w() {
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        for d in table.defs() {
+            let r = record(&packed, d.id);
+            assert_eq!(r.len(), RECORD_VEC4S);
+            assert_eq!(r[2][3], d.transmission, "{}", d.name);
+        }
+        let leaves = table.by_name("leaves").unwrap();
+        assert!(record(&packed, leaves.id)[2][3] > 0.0);
+        let rock = table.by_name("rock").unwrap();
+        assert_eq!(record(&packed, rock.id)[2][3], 0.0);
     }
 
     #[test]
@@ -113,10 +130,66 @@ mod tests {
     }
 
     #[test]
+    fn roughness_and_metalness_are_what_the_shader_reads() {
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        for name in ["obsidian", "ice", "crystal", "marble", "mud", "granite"] {
+            let d = table.by_name(name).unwrap();
+            assert_eq!(record(&packed, d.id)[0][3], d.roughness, "{name}");
+            assert_eq!(record(&packed, d.id)[1][3], d.metalness, "{name}");
+        }
+        for name in ["iron", "steel", "copper"] {
+            let d = table.by_name(name).unwrap();
+            assert_eq!(record(&packed, d.id)[1][3], 1.0, "{name}");
+        }
+        // Glass is stored smooth and drawn matte while it is opaque.
+        let glass = table.by_name("clear glass").unwrap();
+        assert_eq!(glass.roughness, 0.02);
+        assert_eq!(record(&packed, glass.id)[0][3], 1.0);
+    }
+
+    #[test]
+    fn only_the_polished_things_have_a_lobe() {
+        // `specular_fade` of specular.wgsl is above 0 for a metal and for a roughness below 0.6
+        // (#472). Water has its own reflection (ADR 0014).
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        let shining: Vec<&str> = table
+            .defs()
+            .iter()
+            .filter(|d| d.name != "water")
+            .filter(|d| record(&packed, d.id)[1][3] > 0.0 || record(&packed, d.id)[0][3] < 0.6)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            shining,
+            [
+                "obsidian",
+                "ice",
+                "crystal",
+                "mud",
+                "marble",
+                "iron",
+                "steel",
+                "copper",
+                "crystal blue",
+                "crystal cyan",
+                "crystal green",
+                "crystal magenta",
+                "crystal red",
+                "crystal amber",
+                "crystal white",
+                "crystal violet",
+                "packed ice",
+            ]
+        );
+    }
+
+    #[test]
     fn rock_is_the_colour_the_hardcoded_shader_gave_it() {
         let packed = pack(MaterialTable::built_in());
-        assert_eq!(record(&packed, 1)[0][..3], [0.45, 0.43, 0.40]);
-        assert_eq!(record(&packed, 2)[0][..3], [0.30, 0.50, 0.20]);
+        assert_eq!(record(&packed, 1)[0][..3], [0.315, 0.3, 0.276]);
+        assert_eq!(record(&packed, 2)[0][..3], [0.226, 0.245, 0.126]);
     }
 
     #[test]

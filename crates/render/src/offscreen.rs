@@ -4,6 +4,7 @@ use crate::camera::Camera;
 use crate::composite::Composite;
 use crate::daylight::{DaySky, LocalFrame, Night};
 use crate::debug_view::DebugView;
+use crate::paging::ScenePaging;
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
 use crate::scene::{Scene, SceneUpdate};
@@ -38,9 +39,11 @@ pub(crate) fn read_texture(
     (width, height): (u32, u32),
     bytes: u32,
 ) -> Vec<u8> {
+    // All the slices of a 3D texture, one after another; a 2D texture has one.
+    let layers = texture.depth_or_array_layers();
     // Rows in a texture-to-buffer copy start at multiples of 256 bytes.
     let row = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let size = u64::from(row) * u64::from(height);
+    let size = u64::from(row) * u64::from(height) * u64::from(layers);
     let staging = staging_buffer(device, size);
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
@@ -55,7 +58,7 @@ pub(crate) fn read_texture(
         wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
     );
     let padded = finish_and_read(device, queue, encoder, &staging, size);
@@ -63,7 +66,7 @@ pub(crate) fn read_texture(
     if tight == row as usize {
         return padded;
     }
-    let mut rows = Vec::with_capacity(tight * height as usize);
+    let mut rows = Vec::with_capacity(tight * height as usize * layers as usize);
     for r in padded.chunks(row as usize) {
         rows.extend_from_slice(&r[..tight]);
     }
@@ -201,6 +204,9 @@ pub struct Offscreen {
     /// above while there is one, and the frame that it is in (the camera's own if none is set).
     day_sky: Option<DaySky>,
     sky_frame: Option<LocalFrame>,
+    /// The Moon body that drives the Moon's direction, size and phase, in place of the stand-in
+    /// sky's moon (#405), when #398's Moon body is wired in.
+    moon_body: Option<crate::daylight::MoonBody>,
     /// Whether `update_scene` sends its writes at once; see `set_flush_scene_updates`.
     flush_scene_updates: bool,
     last_update: UpdateTimes,
@@ -226,6 +232,28 @@ impl Offscreen {
     /// says which and why).
     pub fn with_backend(resolution: Resolution, scene: &Scene, backend: RtBackend) -> Result<Self> {
         Self::build_with(resolution, scene, true, None, false, backend, false)
+    }
+
+    /// [`Offscreen::with_backend`] with a forced brick page layout, for tests that force a tiny
+    /// page size to make a small scene span several pages (#438). The scene must be laid out for
+    /// the same or a smaller page (see [`Scene::new_with_page_words`]).
+    #[doc(hidden)]
+    pub fn with_paging(
+        resolution: Resolution,
+        scene: &Scene,
+        backend: RtBackend,
+        paging: ScenePaging,
+    ) -> Result<Self> {
+        Self::build_with_paging(
+            resolution,
+            scene,
+            true,
+            None,
+            false,
+            backend,
+            false,
+            Some(paging),
+        )
     }
 
     /// [`Offscreen::with_backend`] on a device made as if the adapter had no ray queries, as on one
@@ -407,6 +435,29 @@ impl Offscreen {
         backend: RtBackend,
         hide_ray_queries: bool,
     ) -> Result<Self> {
+        Self::build_with_paging(
+            resolution,
+            scene,
+            timers,
+            table,
+            full_reference,
+            backend,
+            hide_ray_queries,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_with_paging(
+        resolution: Resolution,
+        scene: &Scene,
+        timers: bool,
+        table: Option<&materials::MaterialTable>,
+        full_reference: bool,
+        backend: RtBackend,
+        hide_ray_queries: bool,
+        paging: Option<ScenePaging>,
+    ) -> Result<Self> {
         let (adapter, device, queue, rt, rt_device) =
             request_gpu_for(shared_instance(), None, timers, backend, hide_ray_queries)?;
         // A device that was made with fewer demands (the ray queries dropped, or the fewest, #271)
@@ -423,8 +474,26 @@ impl Offscreen {
             driver_info: info.driver_info,
             backend: format!("{:?}", info.backend),
         };
-        let mut tracer = match (rt.active, table) {
-            (backend, table) if backend.is_hardware() => Tracer::hardware(
+        let mut tracer = match (rt.active, table, paging) {
+            (backend, _table, Some(paging)) if backend.is_hardware() => Tracer::on_backend_paged(
+                &device,
+                &queue,
+                scene,
+                scene_centre(scene),
+                backend,
+                paging,
+            )?,
+            (_, Some(table), Some(paging)) => {
+                Tracer::with_materials_paged(&device, &queue, scene, table, paging)?
+            }
+            (_, None, Some(paging)) => Tracer::with_materials_paged(
+                &device,
+                &queue,
+                scene,
+                materials::MaterialTable::built_in(),
+                paging,
+            )?,
+            (backend, table, None) if backend.is_hardware() => Tracer::hardware(
                 &device,
                 &queue,
                 scene,
@@ -432,14 +501,27 @@ impl Offscreen {
                 scene_centre(scene),
                 backend == RtBackend::Hardware,
             )?,
-            (_, Some(table)) => Tracer::with_materials(&device, scene, table)?,
-            (_, None) => Tracer::new(&device, scene)?,
+            (_, Some(table), None) => {
+                Tracer::with_materials_on_queue(&device, &queue, scene, table)?
+            }
+            (_, None, None) => Tracer::with_materials_on_queue(
+                &device,
+                &queue,
+                scene,
+                materials::MaterialTable::built_in(),
+            )?,
         };
         // The flat ambient, not Primary's GI (#54), until a caller asks for GI: most of what
         // renders here is a test of geometry, colours or the sun, whose frames must be a function of
         // the scene alone (GI is a noisy sample that depends on the cache's history), and goldens
         // of them stay as they were. The bench and the look-dev sheet turn GI on.
         tracer.set_adapter_ray_queries(rt_device.unavailable.is_none());
+        // A golden must not depend on the machine's foliage shadow-ray depth: Offscreen starts at
+        // the floor, and a caller that wants another pins it with `set_leaf_transmission_depth`.
+        tracer.set_leaf_transmission_depth(Some(crate::tracer::LEAF_TRANSMISSION_DEPTH_FLOOR));
+        // Nor may it depend on when a thread finishes: the light tree is built where it is asked
+        // for, unless a test turns [`Offscreen::set_background_emitters`] on.
+        tracer.set_background_emitters(false);
         tracer.set_flat_ambient(true);
         // And no denoiser (#55), for the same reason: a frame that is a function of the scene alone
         // is the frame's samples as they are. The bench and the look-dev sheet draw Primary as the
@@ -463,6 +545,7 @@ impl Offscreen {
             local_sun: None,
             day_sky: None,
             sky_frame: None,
+            moon_body: None,
             flush_scene_updates: true,
             last_update: UpdateTimes::default(),
             last_draw: DrawTimes::default(),
@@ -625,16 +708,74 @@ impl Offscreen {
         self.tracer.pin_water_tier(tier);
     }
 
+    /// Pins how far Primary's bounce rays look (#406): the default is the machine's; goldens and
+    /// tests pin one.
+    pub fn set_gi_reach(&mut self, reach: crate::GiReach) {
+        self.tracer.set_gi_reach(reach);
+    }
+
+    /// Pins the bounce reach, or gives it back to the machine with `None`.
+    pub fn pin_gi_reach(&mut self, reach: Option<crate::GiReach>) {
+        self.tracer.pin_gi_reach(reach);
+    }
+
+    /// The bounce reach in use: the pinned one, the `--gi-reach` override, or the machine's for
+    /// the active backend.
+    pub fn gi_reach(&self) -> crate::GiReach {
+        self.tracer.gi_reach()
+    }
+
     /// Sets the wind the water's waves are weighted by (metres a second in the Planet's frame), or
     /// `None` for the Weather's. For look-dev.
     pub fn set_water_wind(&mut self, wind: Option<[f32; 3]>) {
         self.tracer.set_water_wind(wind);
     }
 
+    /// Sets what the specular lobe traces ([`crate::SpecularTier`]): goldens and tests pin it.
+    pub fn set_specular_tier(&mut self, tier: crate::SpecularTier) {
+        self.tracer.set_specular_tier(tier);
+    }
+
+    /// Lifts the pin of [`Offscreen::set_specular_tier`]: the machine's tier again.
+    pub fn pin_specular_tier(&mut self, tier: Option<crate::SpecularTier>) {
+        self.tracer.pin_specular_tier(tier);
+    }
+
+    /// The specular tier this renderer draws at.
+    pub fn specular_tier(&self) -> crate::SpecularTier {
+        self.tracer.specular_tier()
+    }
+
     /// The frame that the day's sky is in, in place of each camera's own: for a view whose sun is
     /// put relative to where it looks (the look-dev sheet's), not to the Planet's zero-yaw heading.
     pub fn set_sky_frame(&mut self, frame: Option<LocalFrame>) {
         self.sky_frame = frame;
+    }
+
+    /// Sets the Moon body that drives the Moon's direction, its size and its phase (#405), or
+    /// `None` for the stand-in sky's moon. #398's Moon body will call this with its body.
+    pub fn set_moon_body(&mut self, body: Option<crate::daylight::MoonBody>) {
+        self.moon_body = body;
+    }
+
+    /// The emitters of the scene as the shaders have them: the boxes and their light tree.
+    pub fn emitters(&self) -> &crate::emitters::Emitters {
+        self.tracer.emitters()
+    }
+
+    /// Builds a big light tree beside the thread that draws, as the game does (off by default).
+    pub fn set_background_emitters(&mut self, background: bool) {
+        self.tracer.set_background_emitters(background);
+    }
+
+    /// Waits until the light tree is that of the emitters as they are now.
+    pub fn wait_for_emitters(&mut self) {
+        self.tracer.wait_for_emitters(&self.device);
+    }
+
+    /// The host's time in the emitter index and light tree of the last scene update.
+    pub fn last_emitters(&self) -> std::time::Duration {
+        self.tracer.last_emitters()
     }
 
     /// The light that casts the shadows of a frame of `camera` now: the sun or the moon, with the
@@ -652,9 +793,13 @@ impl Offscreen {
     /// The sun for a frame seen from `camera`, and (as a side effect) the night's sky given to the
     /// tracer: what every frame of this renderer is lit by.
     fn lit_sun(&mut self, camera: &Camera) -> Sun {
-        let (sun, night) = if let Some(sky) = &self.day_sky {
+        let (sun, night, dawn) = if let Some(sky) = &self.day_sky {
             let frame = self.sky_frame.unwrap_or_else(|| LocalFrame::of(camera));
-            (sky.sun_in(&frame), sky.night_in(&frame))
+            let night = match self.moon_body {
+                Some(body) => sky.night_in(&frame).with_moon_body(body),
+                None => sky.night_in(&frame),
+            };
+            (sky.sun_in(&frame), night, sky.dawn_haze())
         } else {
             let sun = match self.local_sun {
                 Some((azimuth, elevation, radius)) => {
@@ -662,19 +807,27 @@ impl Offscreen {
                 }
                 None => self.sun,
             };
-            (sun, Night::NONE)
+            // A legacy-lit scene has no night: a Moon body does not add one to `Night::NONE`.
+            (sun, Night::NONE, 1.0)
         };
         self.tracer.set_night(night);
+        self.tracer.set_dawn_haze(dawn);
         sun
     }
 
-    /// Starts the upscaler's history over, and the Reference's image: the next frame is the first
+    /// Starts the upscaler's history over, the Reference's image and the cloud pass's frame-to-frame state
+    /// ([`crate::clouds::Clouds::reset`]): the next frame is the first
     /// of a view, whatever came before it.
     pub fn reset_accumulation(&mut self) {
         self.tracer.reset_accumulation();
     }
 
-    /// Sets the light's palette (see [`Look`](crate::Look)): hero light B by default.
+    /// Sets how much the Weather's humidity thickens the haze (see [`Tracer::set_humid_haze`]).
+    pub fn set_humid_haze(&mut self, thickening: f32) {
+        self.tracer.set_humid_haze(thickening);
+    }
+
+    /// Sets the light (see [`Look`](crate::Look)): [`Look::PHYSICAL`](crate::Look) by default.
     pub fn set_look(&mut self, look: crate::look::Look) {
         self.tracer.set_look(look);
     }
@@ -684,6 +837,13 @@ impl Offscreen {
     /// world that is not a Planet.
     pub fn set_ground_level(&mut self, voxels: f64) {
         self.tracer.set_ground_level(voxels);
+    }
+
+    /// Sets the Planet's sea radius to `voxels` Voxels and scales the atmosphere's air with it
+    /// (#397): the ground level and the air's top, scale heights and scattering all follow the
+    /// Planet's radius.
+    pub fn set_planet_radius(&mut self, voxels: f64) {
+        self.tracer.set_planet_radius(voxels);
     }
 
     /// Sets the Weather that the Primary view's clouds draw (#335; [`Weather::Clear`] is the default:
@@ -730,6 +890,13 @@ impl Offscreen {
     /// The tier the clouds draw at: the pinned one, or the controller's ([`crate::cloud_control`]).
     pub fn cloud_tier(&self) -> crate::clouds::CloudTier {
         self.tracer.cloud_tier()
+    }
+
+    /// Pins the foliage shadow-ray depth (#402). An `Offscreen` starts pinned to the floor (the
+    /// goldens and tests do not depend on the machine); `None` lets the active backend's machine
+    /// choose it (`leaf_transmission_depth`).
+    pub fn set_leaf_transmission_depth(&mut self, depth: Option<u32>) {
+        self.tracer.set_leaf_transmission_depth(depth);
     }
 
     /// Sets the player's cap on the clouds' quality (Auto has none).
@@ -853,6 +1020,21 @@ impl Offscreen {
         self.tracer.set_denoise(mode);
     }
 
+    /// Holds the pre-exposure at `stops` (see [`Tracer::pin_pre_exposure`]). For tests.
+    pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
+        self.tracer.pin_pre_exposure(stops);
+    }
+
+    /// The stops of pre-exposure of the last frame.
+    pub fn pre_exposure_stops(&self) -> u32 {
+        self.tracer.pre_exposure_stops()
+    }
+
+    /// What a half-float image of the last frame is multiplied by to be light again.
+    fn unscale(&self) -> f32 {
+        crate::camera_exposure::pre_exposure_scale(self.tracer.pre_exposure_stops()).recip()
+    }
+
     /// Chooses how the sun's shadow rays are weighed (see [`Tracer::set_shadow_weight`]).
     pub fn set_shadow_weight(&mut self, weight: crate::tracer::ShadowWeight) {
         self.tracer.set_shadow_weight(weight);
@@ -863,7 +1045,15 @@ impl Offscreen {
     /// top, after the denoiser (or as the frame's samples are where it is off). For tests.
     pub fn read_light_signals(&mut self) -> Vec<[f32; 4]> {
         let (plane, wide) = self.tracer.light_signals(&self.target);
-        self.read_signals(&plane.texture.clone(), wide)
+        // Only the half-float plane is stored pre-exposed.
+        let unscale = if wide { 1.0 } else { self.unscale() };
+        let mut signals = self.read_signals(&plane.texture.clone(), wide);
+        for [x, y, z, _] in &mut signals {
+            *x *= unscale;
+            *y *= unscale;
+            *z *= unscale;
+        }
+        signals
     }
 
     /// The frame's samples of the same two signals before the denoiser. For tests.
@@ -910,6 +1100,17 @@ impl Offscreen {
         self.tracer.scene_bytes()
     }
 
+    /// How many brick pages the tracing shaders declare: the pages the scene has made, from 1 (a
+    /// scene in one page is read with no page branch).
+    pub fn shader_pages(&self) -> u32 {
+        self.tracer.shader_pages()
+    }
+
+    /// Bytes of staging memory the scene upload belt's chunks take now.
+    pub fn staging_bytes(&self) -> u64 {
+        self.tracer.staging_bytes()
+    }
+
     /// Bytes of the Planet written to the GPU so far, at the start and by each update.
     pub fn uploaded_bytes(&self) -> u64 {
         self.tracer.uploaded_bytes()
@@ -950,10 +1151,15 @@ impl Offscreen {
         self.tracer.peak_rebuild_bytes()
     }
 
-    /// The most words a buffer of the scene may have on this device (see
+    /// The device's brick page layout and scene budget (#438).
+    pub fn scene_paging(&self) -> ScenePaging {
+        self.tracer.paging()
+    }
+
+    /// The most words an unpaged buffer of the scene may have on this device (see
     /// [`Scene::set_buffer_limit`]).
     pub fn buffer_limit_words(&self) -> usize {
-        (self.device.limits().max_storage_buffer_binding_size / 4) as usize
+        self.tracer.paging().single_buffer_words
     }
 
     /// The GPU that this renders on.
@@ -988,12 +1194,29 @@ impl Offscreen {
         (word(2) != 0.0).then(|| word(0))
     }
 
+    /// How much of the sky the camera of the last lit frame saw, 0 to 1 (`sky_probe.wgsl`), which
+    /// the game never reads back: for tests of the camera's exposure.
+    pub fn sky_share(&mut self) -> f32 {
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let bytes = crate::read_buffer(
+            &self.device,
+            &self.queue,
+            encoder,
+            self.tracer.sky_share(),
+            16,
+        );
+        f32::from_le_bytes(bytes[..4].try_into().unwrap())
+    }
+
     /// Primary's last frame as linear light before the display transform, and the bloom the
     /// transform made of it at a quarter of the size: both as RGB, rows from the top, with their
     /// sizes. For tests of the bloom, which the 8-bit image shows only coarsely.
     #[allow(clippy::type_complexity)]
     pub fn read_hdr_and_bloom(&mut self) -> ((u32, u32, Vec<[f32; 3]>), (u32, u32, Vec<[f32; 3]>)) {
         let size = self.target.resolution().internal;
+        let unscale = self.unscale();
         let (hdr, (bloom, bloom_size)) = self.target.lit_hdr_and_bloom();
         let (hdr, bloom) = (hdr.texture.clone(), bloom.texture.clone());
         let read = |texture: &wgpu::Texture, size: (u32, u32)| {
@@ -1007,7 +1230,7 @@ impl Offscreen {
                 .iter()
                 .map(|texel| {
                     std::array::from_fn(|c| {
-                        half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                        half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]])) * unscale
                     })
                 })
                 .collect();
@@ -1018,6 +1241,15 @@ impl Offscreen {
 
     /// A table of the atmosphere as it was last filled, as linear RGB, rows from the top: for tests.
     pub fn read_atmosphere_table(&mut self, id: crate::atmosphere::TableId) -> Vec<[f32; 3]> {
+        use crate::atmosphere::TableId;
+        // The sky's tables hold light and are stored pre-exposed; the other two hold shares of it.
+        let unscale = match id {
+            TableId::Transmittance | TableId::MultiScatter => 1.0,
+            TableId::SkyView
+            | TableId::SunFreeSky
+            | TableId::SunFreeSkyClear
+            | TableId::AerialScatter => self.unscale(),
+        };
         let (texture, size) = self.tracer.atmosphere_tables().texture(id);
         let texture = texture.clone();
         let encoder = self
@@ -1030,7 +1262,7 @@ impl Offscreen {
             .iter()
             .map(|texel| {
                 std::array::from_fn(|c| {
-                    half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                    half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]])) * unscale
                 })
             })
             .collect()
@@ -1054,14 +1286,14 @@ impl Offscreen {
             .collect()
     }
 
-    /// The radiance cache's table as it stands, `GI_SLOT_WORDS` (12) words a slot, for tests of
+    /// The radiance cache's table as it stands, `GI_SLOT_WORDS` words a slot, for tests of
     /// how the table is kept (`cache.wgsl` has the layout).
     pub fn read_radiance_cache(&mut self) -> Vec<u32> {
         let buffer = crate::tracer::radiance_cache_buffer(&self.tracer).clone();
         let encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let size = crate::tracer::GI_CACHE_SLOTS * 12 * 4;
+        let size = crate::tracer::GI_CACHE_SLOTS * crate::tracer::GI_SLOT_WORDS * 4;
         let bytes = crate::read_buffer(&self.device, &self.queue, encoder, &buffer, size);
         bytes
             .as_chunks::<4>()
@@ -1266,6 +1498,34 @@ impl Offscreen {
             });
         }
         gbuffer
+    }
+
+    /// The smooth normals that the `normals` pass wrote for the last Primary frame, at the traced
+    /// resolution, rows from the top: xyz is the unit normal (zero where no hit), w is 1 where
+    /// there was a hit. Reads the shipped G-buffer → level word → normals path (#433).
+    pub fn read_shading_normals(&mut self) -> Vec<[f32; 4]> {
+        let (width, height) = self.target.resolution().internal;
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let bytes = read_texture(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.target.shading_normals().texture,
+            (width, height),
+            8,
+        );
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|texel| {
+                std::array::from_fn(|c| {
+                    half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                })
+            })
+            .collect()
     }
 
     /// Adds `samples` samples of the reference path tracer to the image of `camera` and reads

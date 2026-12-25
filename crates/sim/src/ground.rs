@@ -82,9 +82,12 @@ const RECENTRE: u32 = 3;
 /// 54 a tick in the mean at 10 cm Voxels, in bursts of the most there are while the ball is moved a
 /// few bricks (at 64 it did not keep up, once in a kilometre). At 5 cm it is about 8 times as many
 /// (the ball is 8 times the bricks, and a brick is half as wide): 768 left the character waiting a
-/// tick in a kilometre, so it is 1024. A tick of the server or the client cost 2.2 ms in the mean at
-/// 10 cm and costs 12.8 ms at 5 cm (ADR 0007).
-const RATE: usize = 1024;
+/// tick in a kilometre. The client also has to cover a leash that the server has decided around a
+/// centre a brick off its own ball's; the crescent a one-brick move of the full 160-Voxel ball adds
+/// is at most 1 345 bricks (its cross-section along an axis), which one fill must make so that the
+/// input is not lost to a tick of waiting (#166, #296). So it is 1 345. A tick of the server or the
+/// client cost 2.2 ms in the mean at 10 cm and costs 12.8 ms at 5 cm for 1 024 (ADR 0007).
+const RATE: usize = 1345;
 /// Bricks of a piece of a fill: the next free thread takes the next piece, so a few bricks that
 /// cost more (the surface, against the air above it) leave no thread idle at the end. The same
 /// whatever the machine, as a fixed piece size must be.
@@ -114,7 +117,7 @@ const HEADROOM: f64 = 1.25;
 /// the renderer have the rest.
 const SHARE: f64 = 0.5;
 /// What a brick costs to generate on one thread at the surface of the Planet, in microseconds:
-/// 12.5 (the 12.8 ms of a fill of 1024, in the note on [`RATE`]); the air above it is a third of
+/// 12.5 (the 12.8 ms of a fill of 1 024, in the note on [`RATE`]); the air above it is a third of
 /// that. It sets how many bricks the machine's threads make in a tick, so that the ceiling is bricks
 /// and not time (a time budget would make the leash depend on the clock, and the sim's time is the
 /// inputs).
@@ -538,20 +541,31 @@ impl Occupancy for Footing<'_> {
 /// it: the walk-through ones are in neither mask, as air is.
 fn wet(occupancy: &[u64; 8], palette: &[Material], bits: u32, indices: &[u8]) -> Content<'static> {
     let (mut solid, mut water) = (*occupancy, [0u64; 8]);
-    let read = |i: usize| -> usize {
+    // The palette indices cover only the set Voxels, in rank order (#380); a brick of one
+    // palette entry stores no indices.
+    let read = |rank: usize| -> usize {
+        if palette.len() <= 1 {
+            return 0;
+        }
         match bits {
-            16 => usize::from(u16::from_le_bytes([indices[2 * i], indices[2 * i + 1]])),
+            16 => usize::from(u16::from_le_bytes([
+                indices[2 * rank],
+                indices[2 * rank + 1],
+            ])),
             _ => {
-                let at = i * bits as usize;
+                let at = rank * bits as usize;
                 usize::from(indices[at / 8] >> (at % 8)) & ((1 << bits) - 1)
             }
         }
     };
+    let mut rank = 0usize;
     for i in 0..BRICK_SIZE.pow(3) as usize {
         if occupancy[i / 64] >> (i % 64) & 1 == 0 {
             continue;
         }
-        match palette.get(read(i)) {
+        let index = read(rank);
+        rank += 1;
+        match palette.get(index) {
             Some(&WATER) => {
                 solid[i / 64] &= !(1 << (i % 64));
                 water[i / 64] |= 1 << (i % 64);
@@ -811,7 +825,7 @@ mod tests {
         // The boost needs the bricks of the ball's cross-section for each brick it goes.
         let boost = Ground::rate_at(at(50.0), ceiling);
         assert!((1800..2400).contains(&boost), "{boost}");
-        assert!(boost > 2 * RATE);
+        assert!(boost > 3 * RATE / 2);
         // Not a number, or no speed that a body has: the floor and the ceiling, never a panic.
         assert_eq!(Ground::rate_at(f64::MAX, ceiling), ceiling);
         assert_eq!(Ground::rate_at(f64::NAN, ceiling), RATE);
@@ -1076,5 +1090,76 @@ mod tests {
             }
         }
         assert_eq!((air, solid, mixed), (1, 3, 2));
+    }
+
+    #[test]
+    fn wet_content_reads_sparse_mixed_indices_and_one_entry_bricks() {
+        let leaves = Material(MaterialTable::built_in().by_name("leaves").unwrap().id);
+        // Palette [WATER, STONE, leaves] with set Voxels at bits 1, 2, 3 and 68. Rank order is
+        // the same as bit order; the sparse slots are not the Voxel indices (bit 68 is rank 3).
+        let mut mixed = Brick::AIR;
+        mixed.set([1, 0, 0], Some(WATER));
+        mixed.set([2, 0, 0], Some(STONE));
+        mixed.set([3, 0, 0], Some(leaves));
+        mixed.set([4, 0, 1], Some(WATER));
+        let BrickView::Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        } = mixed.view()
+        else {
+            panic!("expected a mixed brick");
+        };
+        assert_eq!(palette, [WATER, STONE, leaves]);
+        let Content::Wet { solid, water } = wet(occupancy, palette, bits, indices) else {
+            panic!("expected wet content");
+        };
+        let bit = |m: &[u64; 8], i: usize| m[i / 64] >> (i % 64) & 1 == 1;
+        assert_eq!(solid.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
+        assert_eq!(water.iter().map(|w| w.count_ones()).sum::<u32>(), 2);
+        assert!(bit(&solid, 2), "stone stays solid");
+        assert!(bit(&water, 1) && bit(&water, 68), "water moves to water");
+        assert!(
+            !bit(&solid, 3) && !bit(&water, 3),
+            "leaves are walk-through"
+        );
+
+        // One palette entry with no indices: all water, and all walk-through.
+        let mut all_water = Brick::solid(WATER);
+        all_water.set([0, 0, 0], None);
+        let BrickView::Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        } = all_water.view()
+        else {
+            panic!("expected a mixed brick");
+        };
+        assert_eq!(palette, [WATER]);
+        assert!(indices.is_empty());
+        let Content::Wet { solid, water } = wet(occupancy, palette, bits, indices) else {
+            panic!("expected wet content");
+        };
+        assert_eq!(solid, [0; 8]);
+        assert_eq!(water, *occupancy);
+
+        let mut all_leaves = Brick::solid(leaves);
+        all_leaves.set([7, 7, 7], None);
+        let BrickView::Mixed {
+            occupancy,
+            palette,
+            bits,
+            indices,
+        } = all_leaves.view()
+        else {
+            panic!("expected a mixed brick");
+        };
+        let Content::Wet { solid, water } = wet(occupancy, palette, bits, indices) else {
+            panic!("expected wet content");
+        };
+        assert_eq!(solid, [0; 8]);
+        assert_eq!(water, [0; 8]);
     }
 }

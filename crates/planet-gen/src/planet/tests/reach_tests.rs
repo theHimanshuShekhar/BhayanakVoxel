@@ -124,7 +124,7 @@ fn a_brick_of_lake_or_river_water_that_is_within_reach_has_the_surface_within_th
         let planet = at_reach(metres);
         let reach = metres * VPM;
         for level in [0usize, 1] {
-            for coord in bricks_near_water(level, 400, 900 + level as i32) {
+            for coord in bricks_near_water(level, 600, 900 + level as i32) {
                 let brick = planet.generate(level, coord);
                 if !is_clear_water(&brick) {
                     continue;
@@ -185,6 +185,26 @@ fn what_is_within_reach_is_the_same_at_1_4_and_all_threads_at_each_tier() {
                 "{metres} m, {threads} threads"
             );
         }
+    }
+}
+
+#[test]
+fn air_below_is_the_same_at_1_4_and_all_threads_near_water() {
+    let answers = |threads: usize| -> Vec<bool> {
+        let mut all = Vec::new();
+        for level in [0usize, 1, 2, 4] {
+            let coords = bricks_near_water(level, 600, 900 + level as i32);
+            all.extend(machine::par_map(&coords, 4, threads, |&coord| {
+                planet().air_below(level, coord)
+            }));
+        }
+        all
+    };
+    let alone = answers(1);
+    assert!(alone.iter().any(|&air| air));
+    assert!(alone.iter().any(|&air| !air));
+    for threads in [4, machine::threads()] {
+        assert_eq!(answers(threads), alone, "{threads} threads");
     }
 }
 
@@ -303,16 +323,6 @@ fn streamed_water(kind: Kind, metres: f64) -> (BrickStore, Vec<BrickCoord>) {
         }
     }
     assert!(water.len() > 4, "{} bricks of {kind:?} water", water.len());
-    // A few bricks of lake or river water at the edge of the water are proven air by
-    // `air_below` (its ground bound does not take in the water that is sub-Voxel above it), so
-    // the loader never makes them: they read as air today, whatever the reach. Not this ticket's.
-    let planet = planet();
-    water.retain(|&coord| !planet.air_below(0, coord));
-    assert!(
-        water.len() > 4,
-        "{} bricks of {kind:?} water not proven air",
-        water.len()
-    );
     for &coord in &water {
         let parent = coord.parent();
         if !store.holds(1, parent) {
@@ -383,7 +393,7 @@ fn a_brick_over_a_fall_is_within_reach_of_the_lower_pool_when_a_brick_under_it_i
     for metres in [2.0, 8.0] {
         let planet = at_reach(metres);
         for level in 2..7usize {
-            for coord in bricks_near_water(level, 400, 900 + level as i32) {
+            for coord in bricks_near_water(level, 600, 900 + level as i32) {
                 let parent_in = planet.water_surface_in_reach(level, coord);
                 let child_in = coord
                     .children()

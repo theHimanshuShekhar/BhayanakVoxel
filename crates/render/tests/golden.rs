@@ -49,13 +49,14 @@ fn render_view(backend: RtBackend) -> Image {
 /// A context on `backend`, which must run it: the hardware tests skip themselves first
 /// ([`hardware_runs`]).
 fn on(backend: RtBackend, resolution: Resolution, scene: &Scene) -> Offscreen {
-    let offscreen = Offscreen::with_backend(resolution, scene, backend).unwrap();
+    let mut offscreen = Offscreen::with_backend(resolution, scene, backend).unwrap();
     assert_eq!(
         offscreen.rt().active,
         backend,
         "{:?}",
         offscreen.rt().fallback
     );
+    offscreen.set_specular_tier(render::SpecularTier::FLOOR);
     offscreen
 }
 
@@ -96,6 +97,7 @@ fn render_view_with_gi(backend: RtBackend) -> Image {
     let mut offscreen = on(backend, Resolution::native(WIDTH, HEIGHT), &planet_patch());
     offscreen.set_ground_level(GROUND_LEVEL);
     offscreen.set_flat_ambient(false);
+    offscreen.set_gi_reach(render::GiReach::FLOOR);
     let mut image = offscreen.render(&camera);
     for _ in 1..40 {
         image = offscreen.render(&camera);
@@ -205,6 +207,35 @@ fn a_panning_camera_on_the_hardware_backend_matches_the_approved_upscaled_golden
             &PRIMARY,
         );
     }
+}
+
+/// A golden is the same on every machine (ADR 0003): every file that compares against an approved
+/// image pins the specular tier, or the machine's mirror ray would draw another picture.
+#[test]
+fn every_golden_renderer_pins_the_specular_tier() {
+    // Put together so that this file does not pass by naming what it looks for.
+    let pin = concat!("set_specular_tier(render::", "SpecularTier::FLOOR)");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut renderers = 0;
+    for (dir, marks) in [
+        ("tests", &["check_golden(\n", "check_golden(\""][..]),
+        ("../../bins/client/src/bench", &["fn golden_path("][..]),
+    ] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("\r\n", "\n");
+            if marks.iter().any(|mark| source.contains(mark)) {
+                renderers += 1;
+                assert!(source.contains(pin), "{} draws a golden", path.display());
+            }
+        }
+    }
+    assert!(renderers >= 11, "{renderers} golden renderers found");
 }
 
 const SAMPLES: u32 = 64;

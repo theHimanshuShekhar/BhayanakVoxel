@@ -5,7 +5,7 @@
 //! The tone curve, the exposure and the normals have a CPU twin here and in `render::post`, which the
 //! GPU is held to. The goldens are the check that the whole look is what was approved.
 
-use brick_store::{BrickStore, Material, VoxelCoord};
+use brick_store::{Brick, BrickCoord, BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
 use render::reference::{Ray, trace};
 use render::{
@@ -14,6 +14,104 @@ use render::{
 
 const STONE: Material = Material(1);
 const SIZE: u32 = 32;
+
+/// A tilted plane (solid where `2 * y <= x`) held as bricks of one mip `level` of a store's
+/// pyramid, with no finer bricks: a scene of rings then draws every hit at that level. Its top
+/// faces are straight up; its slope's true normal is `(-1, 2, 0) / sqrt(5)`.
+fn coarse_tilted_plane(level: usize) -> (BrickStore, Scene) {
+    let mut store = BrickStore::new();
+    store.build_lod(level);
+    for bx in 0..8 {
+        for bz in 0..8 {
+            for by in -2..=4 {
+                let mut brick = Brick::AIR;
+                for lx in 0..8 {
+                    for ly in 0..8 {
+                        for lz in 0..8 {
+                            let v = [bx * 8 + lx as i32, by * 8 + ly as i32, bz * 8 + lz as i32];
+                            let centre = |a: i32| (a << level) + (1 << (level - 1));
+                            if 2 * centre(v[1]) <= centre(v[0]) {
+                                brick.set([lx, ly, lz], Some(STONE));
+                            }
+                        }
+                    }
+                }
+                if !brick.is_air() {
+                    store.insert_at(level, BrickCoord([bx, by, bz]), brick);
+                }
+            }
+        }
+    }
+    let scale = (1u32 << level) as f64;
+    let camera = [32.5 * scale, 40.5 * scale, 32.5 * scale];
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 64 << level,
+    };
+    let scene = Scene::rings(&store, camera, render::lod::Bands::with_d0(1024.0), bound).unwrap();
+    (store, scene)
+}
+
+/// The same tilted plane drawn at two levels of a store's pyramid: every level-`upper` brick is
+/// held, and all eight level-`lower` children under each are resident, so LOD bands that split a
+/// `upper` brick near the camera draw its `lower` bricks and leave the far ones at `upper`.
+fn two_level_tilted_plane(lower: usize, upper: usize) -> (BrickStore, Scene, Camera) {
+    let mut store = BrickStore::new();
+    store.build_lod(upper);
+    let brick_at = |level: usize, coord: BrickCoord| {
+        let mut brick = Brick::AIR;
+        for lx in 0..8 {
+            for ly in 0..8 {
+                for lz in 0..8 {
+                    let v = [
+                        coord.0[0] * 8 + lx as i32,
+                        coord.0[1] * 8 + ly as i32,
+                        coord.0[2] * 8 + lz as i32,
+                    ];
+                    let centre = |a: i32| (a << level) + (1 << (level - 1));
+                    if 2 * centre(v[1]) <= centre(v[0]) {
+                        brick.set([lx, ly, lz], Some(STONE));
+                    }
+                }
+            }
+        }
+        brick
+    };
+    for bx in 0..8 {
+        for bz in 0..8 {
+            for by in -2..=4 {
+                let coord = BrickCoord([bx, by, bz]);
+                let top = brick_at(upper, coord);
+                if top.is_air() {
+                    continue;
+                }
+                store.insert_at(upper, coord, top);
+                for child in coord.children() {
+                    let brick = brick_at(lower, child);
+                    if !brick.is_air() {
+                        store.insert_at(lower, child, brick);
+                    }
+                }
+            }
+        }
+    }
+    let camera = [128.5, 74.5, 128.5];
+    let target = [128.5, 74.5 - 100.0 * 10f64.to_radians().tan(), 228.5];
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 2048,
+    };
+    // floor(upper) = d0 * 2^upper; at 3.75 that is 60 level-0 Voxels.
+    let scene = Scene::rings(
+        &store,
+        camera,
+        render::lod::Bands::with_d0(60.0 / f64::from(1u32 << upper)),
+        bound,
+    )
+    .unwrap();
+    let camera = Camera::looking_at(camera, target);
+    (store, scene, camera)
+}
 
 /// A flat floor, Voxels y -8..=-1 (its top face is at y = 0), x and z -64..=63.
 fn floor_of(material: Material) -> Scene {
@@ -78,31 +176,43 @@ fn auto_exposure_puts_a_uniform_scene_at_middle_grey() {
 }
 
 #[test]
-fn the_tone_curve_is_khronos_pbr_neutral_then_the_srgb_curve() {
+fn the_display_chain_is_lottes_the_grade_and_one_srgb_encode_as_its_cpu_twin_says() {
+    // Bit 0 of the display transform: Lottes, then the Grade (noon here: no golden hour), then one
+    // sRGB encode. The twin's curve takes the pixel's place for the vignette.
     let curved = lit_floor(Stages { tone: true, ..OFF });
     let plain = lit_floor(OFF);
-    let want = render::post::neutral(linear(&plain, 16, 16).map(|c| c as f32));
-    let got = linear(&curved, 16, 16);
-    for c in 0..3 {
-        assert!(
-            (got[c] - f64::from(want[c])).abs() < 0.004,
-            "channel {c}: {} is not {}",
-            got[c],
-            want[c]
+    let at = |x: u32, y: u32| {
+        let uv = (
+            (x as f32 + 0.5) / SIZE as f32,
+            (y as f32 + 0.5) / SIZE as f32,
         );
+        let light = linear(&plain, x, y).map(|c| c as f32);
+        render::post::display(light, 0.0, 1.0, uv)
+    };
+    for (x, y) in [(16, 16), (2, 2), (29, 5)] {
+        let want = at(x, y);
+        let shown = ((y * curved.width + x) * 4) as usize;
+        for (c, &want) in want.iter().enumerate() {
+            let got = f32::from(curved.rgba[shown + c]) / 255.0;
+            assert!(
+                (got - want).abs() < 0.012,
+                "{x},{y} channel {c}: {got} is not {want}"
+            );
+        }
     }
 }
 
 #[test]
-fn bloom_adds_five_per_cent_of_the_blur_and_spreads_light_past_an_edge() {
-    // A uniform scene blurs to itself: bloom adds 0.05 of it everywhere.
+fn bloom_mixes_three_per_cent_of_the_blur_in_and_spreads_light_past_an_edge() {
+    // A uniform scene blurs to itself, and the mix of a thing with itself is the thing: bloom adds
+    // no light (#486: `mix(scene, bloom, 0.03)`, where it added 0.05 of the blur before).
     let bloomed = lit_floor(Stages { bloom: true, ..OFF });
     let plain = lit_floor(OFF);
     for (x, y) in [(2, 2), (16, 16), (29, 5)] {
         let (b, p) = (linear(&bloomed, x, y), linear(&plain, x, y));
         for c in 0..3 {
             assert!(
-                (b[c] / p[c] - 1.05).abs() < 0.02,
+                (b[c] / p[c] - 1.0).abs() < 0.02,
                 "{x},{y}: {} against {}",
                 b[c],
                 p[c]
@@ -123,10 +233,10 @@ fn bloom_adds_five_per_cent_of_the_blur_and_spreads_light_past_an_edge() {
     // The horizon is at the middle row. Just under it, and near the bottom.
     let (near, far) = (gain(40), gain(70));
     assert!(
-        near > far + 0.03,
+        near > far + 0.01,
         "near the edge x{near:.3}, far from it x{far:.3}"
     );
-    assert!((far - 1.05).abs() < 0.02, "far from the edge x{far:.3}");
+    assert!((far - 1.0).abs() < 0.02, "far from the edge x{far:.3}");
 }
 
 #[test]
@@ -159,9 +269,10 @@ fn staircase(material: Material) -> (BrickStore, Scene) {
     (store, scene)
 }
 
-/// What the shaders do (`smooth_normal` in `common.wgsl`): the solid Voxels of a cube of 5 round
-/// the empty Voxel in front of the face, each weighted by a Gaussian of 1.4 Voxels in its distance,
-/// pushed away from; kept to the face's side with `bias` of its normal.
+/// What the shaders do (`smooth_normal` in `common.wgsl`) for a level 0 Voxel of a single-level
+/// scene: the solid Voxels of a cube of 5 round the empty Voxel in front of the face, each weighted
+/// by a Gaussian of 1.4 Voxels in its distance, pushed away from; kept to the face's side with
+/// `bias` of its normal. (A coarse hit reads its window at its own level, `solid_at_drawn`.)
 fn smooth_normal(store: &BrickStore, voxel: [i32; 3], face: [i32; 3], bias: f64) -> [f64; 3] {
     let front = [0, 1, 2].map(|a| voxel[a] + face[a]);
     let mut sum = [0.0f64; 3];
@@ -287,20 +398,15 @@ fn built_materials_keep_their_hard_faces() {
 }
 
 #[test]
-fn hits_past_thirty_metres_keep_their_face_normals() {
+fn hits_past_thirty_metres_keep_their_smooth_normals() {
     let (_, scene) = staircase(STONE);
-    let size = SIZE;
-    // 30 m is 600 Voxels: from 700 Voxels up the stairs are all further than that.
     let far = over_the_stairs(700.0);
-    let mut gpu = Offscreen::new(size, size, &scene).unwrap();
+    let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
     gpu.set_debug_view(DebugView::Normals);
     let faces = gpu.render(&far);
-    assert_eq!(shading_normals(&scene, &far, Stages::default()), faces);
-    // From 100 up they are smoothed.
-    let near = over_the_stairs(100.0);
-    assert_ne!(shading_normals(&scene, &near, Stages::default()), {
-        gpu.render(&near)
-    });
+    // The smooth normal has no 30 m end: a single-level scene smooths at any distance (and a
+    // coarse level's window reads its own level: `a_coarse_tilted_plane_is_smoothed_at_its_own_level`).
+    assert_ne!(shading_normals(&scene, &far, Stages::default()), faces);
 }
 
 #[test]
@@ -455,6 +561,24 @@ fn the_exposure_moves_one_minus_e_to_the_minus_dt_over_tau_of_the_way_in_stops()
 }
 
 #[test]
+fn render_sets_the_exposure_exactly_to_the_frame_it_shows() {
+    // `render` is a function of the frame alone: nothing carries over from the frame before,
+    // the exposure included. Rate 1 has to set it exactly (not through old + (target - old),
+    // whose rounding can differ by an ulp from a fresh frame's).
+    let mut gpu = exposure_only(BRIGHT_SUN);
+    gpu.render(&overhead());
+    for sun in [NO_SUN, [0.0, 1.0, 1.0], BRIGHT_SUN, NO_SUN] {
+        gpu.set_sun(Sun::new(sun, 0.02).unwrap());
+        gpu.render(&overhead());
+        let after = gpu.exposure_stops(false).unwrap();
+        let mut fresh = exposure_only(sun);
+        fresh.render(&overhead());
+        let target = fresh.exposure_stops(false).unwrap();
+        assert_eq!(after, target, "sun {sun:?}");
+    }
+}
+
+#[test]
 fn primary_keeps_its_own_exposure_through_a_still_view_of_the_reference() {
     use std::time::Duration;
     let mut gpu = exposure_only(BRIGHT_SUN);
@@ -526,8 +650,97 @@ fn the_reference_view_looks_as_bright_at_four_samples_as_at_sixty_four() {
     assert_eq!(later, sixty_four, "the exposure is held");
 }
 
+#[test]
+fn a_coarse_tilted_plane_is_smoothed_at_its_own_level() {
+    let true_normal = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt(), 0.0];
+    for level in 3..=8 {
+        let (_, scene) = coarse_tilted_plane(level);
+        let scale = (1u32 << level) as f64;
+        let camera = Camera::looking_at(
+            [32.5 * scale, 40.5 * scale, 32.5 * scale],
+            [36.5 * scale, 18.5 * scale, 32.5 * scale],
+        );
+        let image = shading_normals(&scene, &camera, Stages::default());
+        let mut angles = Vec::new();
+        for y in 2..SIZE - 2 {
+            for x in 2..SIZE - 2 {
+                let ray = pixel_ray(&camera, (x, y), SIZE);
+                let Some(hit) = trace(&scene, &ray) else {
+                    continue;
+                };
+                assert_eq!(hit.level, level as u32, "level {level} at {x},{y}");
+                if hit.normal != [0, 1, 0] {
+                    continue;
+                }
+                let got = normal_of(&image, (x, y));
+                let dot = (0..3).map(|c| got[c] * true_normal[c]).sum::<f64>();
+                let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+                angles.push(angle);
+            }
+        }
+        assert!(angles.len() > 100, "level {level}: {} values", angles.len());
+        let mean = angles.iter().sum::<f64>() / angles.len() as f64;
+        let max = angles.iter().cloned().fold(0.0, f64::max);
+        eprintln!("level {level}: mean {mean:.1} deg, max {max:.1} deg");
+        assert!(mean < 9.0, "level {level}: mean {mean:.1} deg");
+        assert!(max < 10.0, "level {level}: max {max:.1} deg");
+    }
+}
+
+#[test]
+fn a_border_between_drawn_levels_does_not_read_the_other_level_as_air() {
+    let (_, scene, camera) = two_level_tilted_plane(3, 4);
+    let image = shading_normals(&scene, &camera, Stages::default());
+    let true_normal = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt(), 0.0];
+    let (mut seen, mut compared, mut worst) = ([0usize; 2], 0, 0.0f64);
+    let mut sums = [0.0f64; 2];
+    for y in 2..SIZE - 2 {
+        for x in 2..SIZE - 2 {
+            let ray = pixel_ray(&camera, (x, y), SIZE);
+            let Some(hit) = trace(&scene, &ray) else {
+                continue;
+            };
+            let i = match hit.level {
+                3 => 0,
+                4 => 1,
+                other => panic!("level {other} at {x},{y}"),
+            };
+            seen[i] += 1;
+            if hit.normal != [0, 1, 0] {
+                continue;
+            }
+            let got = normal_of(&image, (x, y));
+            let dot = (0..3).map(|c| got[c] * true_normal[c]).sum::<f64>();
+            let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+            sums[i] += angle;
+            worst = worst.max(angle);
+            compared += 1;
+            assert!(
+                angle <= 12.0,
+                "({x}, {y}) level {}: {angle:.1} deg from the slope's normal (worst bound 12) ({got:?})",
+                hit.level
+            );
+        }
+    }
+    eprintln!(
+        "levels 3/4: {} / {} hits, {compared} top faces, worst {worst:.1} deg, mean {:.1} / {:.1}",
+        seen[0],
+        seen[1],
+        sums[0] / seen[0].max(1) as f64,
+        sums[1] / seen[1].max(1) as f64
+    );
+    assert!(seen[0] > 20 && seen[1] > 20, "both levels: {seen:?}");
+    assert!(compared > 100, "{compared}");
+    let mean = sums.iter().sum::<f64>() / compared as f64;
+    assert!(
+        mean < 10.0,
+        "the smooth norms are close to the slope: {mean:.1}"
+    );
+}
+
 /// A flat ground, Voxels y -4..=-1 (its top face is at y = 0), x and z -120..120, as rings: the
-/// bands' `d0` of 40 puts the end of level 0 at 80 Voxels.
+/// bands' `d0` of 40 puts level 0's end at 80 Voxels, so the view crosses from level 0 into the
+/// next level.
 fn ringed_ground() -> Scene {
     let mut store = BrickStore::new();
     for x in -120..120 {
@@ -552,11 +765,11 @@ fn ringed_ground() -> Scene {
 }
 
 #[test]
-fn the_smooth_normals_end_before_level_zero_does() {
+fn flat_ground_stays_flat_across_every_drawn_level_border() {
     // Level 0 ends at 80 Voxels (a brick is certain to be its own up to 0.95 of that). Smoothed at
-    // the seam, a Voxel's window would hold the next level's bricks, which level 0 does not list,
-    // as air, and the flat ground's normal would tilt along the ring where they begin. On flat
-    // ground every normal is straight up, at every distance.
+    // the seam, a window of level 0 would hold the next level's bricks, which level 0 does not
+    // list, as air, and the flat ground's normal would tilt along the ring where they begin. On
+    // flat ground every normal is straight up, at every distance.
     let scene = ringed_ground();
     let camera = Camera::looking_at([0.5, 20.0, 0.5], [60.5, 8.0, 0.5]);
     let image = shading_normals(&scene, &camera, Stages::default());
@@ -576,34 +789,120 @@ fn the_smooth_normals_end_before_level_zero_does() {
     );
 }
 
-#[test]
-fn the_smooth_normal_fades_into_the_face_normal_over_the_last_fifth_of_its_range() {
-    // Straight down onto the stairs from `t` Voxels over them: the middle of the image is `t`
-    // away, on the tread of the step at x = 32, 33. The tilt (the normal's x) is the smooth normal's
-    // up to 24 m (480 Voxels), is none from 30 m (600), and goes between in a line.
-    let (_, scene) = staircase(STONE);
-    let tilt_at = |t: f64| {
-        let camera = over_the_stairs(17.0 + t);
-        let image = shading_normals(&scene, &camera, Stages::default());
-        normal_of(&image, (SIZE / 2, SIZE / 2))[0]
+/// A flat ground drawn at level 3 beneath one top-level brick, next to a whole level-5 brick that
+/// has no children (a soft miss, as the fill and the horizon cap leave them): a level-3 hit lies
+/// within two Voxels of a level-5 brick, two levels coarser.
+fn flat_ground_next_to_a_two_level_coarser_brick() -> (Scene, Camera) {
+    let mut store = BrickStore::new();
+    store.build_lod(5);
+    // A flat ground across a grid of top-level bricks, with only the brick under the camera
+    // refined to level 3; the others have no children, so the selection leaves them whole even
+    // where their distance would split them.
+    for bx in 0..=2 {
+        for bz in -1..=3 {
+            let coord = BrickCoord([bx, -1, bz]);
+            store.insert_at(5, coord, Brick::solid(STONE));
+            if (bx, bz) == (0, 0) {
+                for child4 in coord.children() {
+                    store.insert_at(4, child4, Brick::solid(STONE));
+                    for child3 in child4.children() {
+                        store.insert_at(3, child3, Brick::solid(STONE));
+                    }
+                }
+            }
+        }
+    }
+    let camera = [200.5, 12.5, 128.5];
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 2048,
     };
-    let full = tilt_at(300.0);
-    assert!(full.abs() > 0.1, "the stairs tilt the normal: {full}");
-    assert!(
-        (tilt_at(470.0) - full).abs() < 0.02,
-        "full smoothing before 24 m"
+    let scene = Scene::rings(&store, camera, render::lod::Bands::with_d0(1.0), bound).unwrap();
+    let camera = Camera::looking_at(camera, [300.5, 0.0, 128.5]);
+    (scene, camera)
+}
+
+#[test]
+fn a_hit_next_to_a_two_level_coarser_brick_is_not_read_as_air() {
+    let (scene, camera) = flat_ground_next_to_a_two_level_coarser_brick();
+    let image = shading_normals(&scene, &camera, Stages::default());
+    let (mut seen, mut ground) = ([0usize; 2], 0);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let ray = pixel_ray(&camera, (x, y), SIZE);
+            let Some(hit) = trace(&scene, &ray) else {
+                continue;
+            };
+            match hit.level {
+                3 => seen[0] += 1,
+                5 => seen[1] += 1,
+                4 => {}
+                other => panic!("level {other} at {x},{y}"),
+            }
+            if hit.normal != [0, 1, 0] {
+                continue;
+            }
+            ground += 1;
+            let n = normal_of(&image, (x, y));
+            assert!(
+                n[1] > 0.98,
+                "({x}, {y}) level {}: the normal {n:?} is tilted",
+                hit.level
+            );
+        }
+    }
+    assert!(seen[0] > 20 && seen[1] > 20, "levels 3 and 5: {seen:?}");
+    assert!(ground > 100, "{ground}");
+}
+
+#[test]
+fn the_primary_normals_pass_reads_the_level_word_and_matches_the_reference_on_a_coarse_plane() {
+    let level = 5;
+    let (_, scene) = coarse_tilted_plane(level);
+    let scale = (1u32 << level) as f64;
+    let camera = Camera::looking_at(
+        [32.5 * scale, 40.5 * scale, 32.5 * scale],
+        [36.5 * scale, 18.5 * scale, 32.5 * scale],
     );
-    let half = tilt_at(540.0);
+    let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
+    gpu.set_stages(Stages::default());
+    gpu.render(&camera);
+    let primary = gpu.read_shading_normals();
+    gpu.set_debug_view(DebugView::ShadingNormals);
+    let reference = gpu.render_reference(&camera, 1);
+    let true_normal = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt(), 0.0];
+    let (mut compared, mut worst) = (0, 0.0f64);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let ray = pixel_ray(&camera, (x, y), SIZE);
+            let Some(hit) = trace(&scene, &ray) else {
+                assert!(primary[(y * SIZE + x) as usize][3] < 0.5, "sky at {x},{y}");
+                continue;
+            };
+            let got = primary[(y * SIZE + x) as usize];
+            assert!(got[3] > 0.5, "no normal pass hit at {x},{y}");
+            let want = normal_of(&reference, (x, y));
+            for c in 0..3 {
+                assert!(
+                    (f64::from(got[c]) - want[c]).abs() < 0.03,
+                    "({x},{y}): primary normal {got:?} is not the reference's {want:?}"
+                );
+            }
+            if hit.normal == [0, 1, 0] {
+                let dot = (0..3)
+                    .map(|c| f64::from(got[c]) * true_normal[c])
+                    .sum::<f64>();
+                let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+                worst = worst.max(angle);
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 100, "{compared}");
     assert!(
-        (half - full / 2.0).abs() < 0.03,
-        "half way: {half} for {full}"
+        worst < 10.0,
+        "the level word reached the normals pass: {worst:.1} deg"
     );
-    let near_end = tilt_at(588.0);
-    assert!(
-        (near_end - full / 10.0).abs() < 0.03,
-        "a tenth left at 29.4 m: {near_end}"
-    );
-    assert!(tilt_at(610.0).abs() < 0.01, "none past 30 m");
 }
 
 /// `image` (RGB, `width` wide) blurred along `axis` by a Gaussian of `sigma` pixels, its edge
@@ -793,10 +1092,10 @@ fn the_reference_view_meters_afresh_after_a_debug_view_instead_of_holding_a_stal
     );
 }
 
-/// The floor under hero light B with its sun's radiance as `sun`, shown under each tone curve with
-/// the exposure off: for each curve, the pixel at the middle of the image, and the linear light
-/// that the pixel was shown from (read from the lit image before the transform).
-fn floor_under_each_curve(sun: [f32; 3]) -> Vec<(render::ToneCurve, [f32; 3], [f32; 3])> {
+/// The floor under hero light B with its sun's radiance as `sun`, shown through the display
+/// transform with the exposure off: the pixel at the middle of the image, and the linear light that
+/// it was shown from (read from the lit image before the transform).
+fn floor_through_the_display(sun: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let mut gpu = Offscreen::new(SIZE, SIZE, &floor_of(material("grassy soil"))).unwrap();
     // Hero light B's gradient with this sun (the atmosphere would make the sun's light itself).
     gpu.set_look(Look {
@@ -804,55 +1103,32 @@ fn floor_under_each_curve(sun: [f32; 3]) -> Vec<(render::ToneCurve, [f32; 3], [f
         ..Look::HERO_B_GRADIENT
     });
     gpu.set_sun(Sun::new([0.3, 0.8, 0.5], 0.12).unwrap());
-    render::ToneCurve::ALL
-        .into_iter()
-        .map(|curve| {
-            gpu.set_stages(Stages {
-                tone: true,
-                curve,
-                ..OFF
-            });
-            let image = gpu.render(&overhead());
-            let at = ((16 * image.width + 16) * 4) as usize;
-            let shown = [0, 1, 2].map(|c| f32::from(image.rgba[at + c]) / 255.0);
-            let ((width, _, light), _) = gpu.read_hdr_and_bloom();
-            (curve, shown, light[(16 * width + 16) as usize])
-        })
-        .collect()
+    gpu.set_stages(Stages { tone: true, ..OFF });
+    let image = gpu.render(&overhead());
+    let at = ((16 * image.width + 16) * 4) as usize;
+    let shown = [0, 1, 2].map(|c| f32::from(image.rgba[at + c]) / 255.0);
+    let ((width, _, light), _) = gpu.read_hdr_and_bloom();
+    (shown, light[(16 * width + 16) as usize])
 }
 
 #[test]
-fn each_tone_curve_shows_the_light_the_way_its_cpu_twin_says_from_the_toe_to_the_shoulder() {
-    // A dim sun, and one so bright that the floor's light is far past 1, where the curves roll off.
+fn the_tone_curve_shows_the_light_the_way_its_cpu_twin_says_from_the_toe_to_the_shoulder() {
+    // A dim sun, and one so bright that the floor's light is far past 1, where the curve rolls off.
     let mut brightest = 0.0f32;
-    for sun in [[0.5, 0.3, 0.1], [60.0, 20.0, 8.0]] {
-        let shown = floor_under_each_curve(sun);
-        for &(curve, got, light) in &shown {
-            brightest = brightest.max(light[0]);
-            let want = curve.apply(light);
-            for c in 0..3 {
-                assert!(
-                    (got[c] - want[c]).abs() < 0.012,
-                    "{curve:?} channel {c}: {} is not {} (light {light:?})",
-                    got[c],
-                    want[c]
-                );
-            }
+    let at = (16.5 / SIZE as f32, 16.5 / SIZE as f32);
+    // The bright sun allows for grassy soil's halfway albedo (#486): 0.13 red, so it takes 100.
+    for sun in [[0.5, 0.3, 0.1], [100.0, 33.0, 13.0]] {
+        let (got, light) = floor_through_the_display(sun);
+        brightest = brightest.max(light[0]);
+        let want = render::post::display(light, 0.0, 1.0, at);
+        for c in 0..3 {
+            assert!(
+                (got[c] - want[c]).abs() < 0.012,
+                "channel {c}: {} is not {} (light {light:?})",
+                got[c],
+                want[c]
+            );
         }
-        // The three are three different pictures: AgX is not Neutral, and the desaturated one is
-        // less colourful than Neutral.
-        let spread = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
-        let by = |curve| shown.iter().find(|s| s.0 == curve).unwrap().1;
-        let (neutral, agx, desat) = (
-            by(render::ToneCurve::Neutral),
-            by(render::ToneCurve::Agx),
-            by(render::ToneCurve::NeutralDesat),
-        );
-        let apart = (0..3)
-            .map(|c| (neutral[c] - agx[c]).abs())
-            .fold(0.0, f32::max);
-        assert!(apart > 0.02, "{shown:?}");
-        assert!(spread(desat) < spread(neutral), "{shown:?}");
     }
     assert!(
         brightest > 8.0,
@@ -896,13 +1172,13 @@ fn without_the_face_bias_the_smooth_normal_is_the_smooth_one_alone_and_the_image
     assert!(a[0] < b[0] - 0.05, "{a:?} against {b:?}");
 
     // The bias is part of what is lit: the Reference image starts over when it changes (and does
-    // not when only the tone curve does).
+    // not when only the display transform does).
     let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
     let camera = over_the_stairs(60.0);
     gpu.reference_batch(&camera, 4);
     assert_eq!(gpu.reference_samples(), 4);
     gpu.set_stages(Stages {
-        curve: render::ToneCurve::Neutral,
+        tone: false,
         ..Stages::default()
     });
     assert_eq!(gpu.reference_samples(), 4);
@@ -911,17 +1187,17 @@ fn without_the_face_bias_the_smooth_normal_is_the_smooth_one_alone_and_the_image
 }
 
 #[test]
-fn the_reference_mean_can_be_shown_again_under_another_curve_without_taking_a_sample() {
+fn the_reference_mean_can_be_shown_again_without_the_tone_curve_without_taking_a_sample() {
     let mut gpu = Offscreen::new(SIZE, SIZE, &floor_of(material("grassy soil"))).unwrap();
     let camera = overhead();
     let first = gpu.render_reference(&camera, 4);
     gpu.set_stages(Stages {
-        curve: render::ToneCurve::Neutral,
+        tone: false,
         ..Stages::default()
     });
-    let neutral = gpu.reshow_reference().unwrap();
+    let plain = gpu.reshow_reference().unwrap();
     assert_eq!(gpu.reference_samples(), 4);
-    assert_ne!(first.rgba, neutral.rgba);
+    assert_ne!(first.rgba, plain.rgba);
     gpu.set_stages(Stages::default());
     let again = gpu.reshow_reference().unwrap();
     assert_eq!(

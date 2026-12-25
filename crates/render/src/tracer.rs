@@ -2,6 +2,8 @@
 //! Windowed and offscreen rendering share this, so the golden image test exercises the same
 //! code path the window does.
 
+use std::collections::HashSet;
+
 use brick_store::{BrickCoord, WaterEntry};
 use bytemuck::{Pod, Zeroable};
 use materials::MaterialTable;
@@ -11,18 +13,24 @@ use crate::accumulation::Accumulator;
 use crate::atmosphere::{AtmosphereTables, AtmosphereView};
 use crate::batch::max_samples;
 use crate::camera::{Camera, CameraUniform};
+use crate::camera_exposure::{self, Outdoors};
 use crate::cloud_control::{self, CloudControl, CloudQuality};
 use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather, WeatherOverride};
 use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
-use crate::emitters::{Applied, EmitterIndex, Emitters, emissive_materials};
+use crate::emitters::{
+    Applied, EmitterIndex, Emitters, INLINE_BOXES, emissive_materials, rank_again,
+};
+use crate::gi::GiReach;
 use crate::gpu_materials;
 use crate::look::{Look, LookUniform};
-use crate::post::{self, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
+use crate::paging::{ScenePaging, ShaderPages};
+use crate::post::{self, CameraLight, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
 use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCost, spare_words};
+use crate::specular::SpecularTier;
 use crate::still::{Cuts, Plan, Still};
 use crate::sun::{Sun, SunUniform};
 use crate::upscale::{History, Resolution, UpscalePass};
@@ -30,7 +38,7 @@ use crate::water::WaterTier;
 use crate::{Result, shaders};
 
 /// Format of the traced image that the upscaler and the copy to the window read: display-encoded
-/// values (AgX-like by default; the true sRGB curve for Neutral and with the transform off), in a
+/// values (Lottes and the Grade, or the plain sRGB curve with the transform off), in a
 /// plain unorm texture. The kernels draw linear light in [`HDR_FORMAT`]
 /// images, and the display transform (`post.wgsl`) turns those into this.
 pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -41,7 +49,10 @@ pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// that was hit in the last (0 for no hit, else 1 + 2 * axis + 1 if it points along the positive
 /// direction). The normals are along the axes, so a byte holds them exactly. The third is the
 /// water entry of the brick the hit is in (`Hit.water`: `NO_WATER` for none, which is also what a
-/// miss has), which the lit image reads to shade water (#368); the fourth is unused.
+/// miss has), which the lit image reads to shade water (#368); the fourth is the hit's level
+/// in bits 0 to 7 (`Hit.level`, 0 for a miss), which the smooth normals read their window at
+/// (#433), and the levels too coarse the hit's brick was drawn in bits 8 to 10 (`Hit.too_coarse`,
+/// #432, for the fill veil).
 pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 /// Format of what primary visibility writes beside the G-buffer: the absolute Voxel that was hit
@@ -59,10 +70,10 @@ pub const SUN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The slots of Primary's radiance cache, a power of two, and the words of a slot (`cache.wgsl`
-/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 24 MiB of storage
+/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 36 MiB of storage
 /// buffer for a table that a frame fills a tenth of at most.
 pub const GI_CACHE_SLOTS: u64 = 1 << 19;
-const GI_SLOT_WORDS: u64 = 12;
+pub const GI_SLOT_WORDS: u64 = 18;
 
 /// The frames after an Edit (or a change of the sun) in which the cache forgets faster, in the cells
 /// of the boost's box (`frame.gi.y`, `frame.boost_min` and `boost_max`): half a second at 60 Hz,
@@ -85,6 +96,9 @@ const EVERYWHERE: ([i32; 3], [i32; 3]) = ([i32::MIN / 2; 3], [i32::MAX / 2; 3]);
 
 /// Format of the upscaler's history: encoded colour, and in alpha the frames it has been through.
 pub const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Format of the upscaler's history depth: the forward distance of the history pixel's surface
+/// from its camera, in Voxels, or 0 where it was sky. R32Float; read and written as one texel.
+pub const HISTORY_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 /// Where `shade_pass` reads the light that it lights the image with (the denoiser's result, or the
 /// frame's samples as they are when it is off): a texture of [`SAMPLES_FORMAT`], the incident light
@@ -95,6 +109,9 @@ const WATER_ALBEDO_BINDING: u32 = 24;
 const WATER_MIRROR_BINDING: u32 = 25;
 const WATER_ALBEDO_OUT_BINDING: u32 = 26;
 const WATER_MIRROR_OUT_BINDING: u32 = 27;
+/// The traced glossy reflection (the `specular` pass writes it, `shade_pass` reads it, #404).
+const GLOSSY_OUT_BINDING: u32 = 32;
+const GLOSSY_BINDING: u32 = 31;
 
 /// How `shadows` weighs the light of each of a pixel's shadow rays (ADR 0005, "Sun and shadows").
 /// The two agree in expectation where the surface faces the sun squarely, and differ by the change of
@@ -225,18 +242,18 @@ pub struct ReferenceOptions {
 /// How the Reference estimates the light of emissive Voxels on a surface. The player's view is
 /// [`EmitterEstimator::Both`]; the other two are for the test that shows that the weights of the two
 /// estimators add up to 1, which is that all three have the same expected value (where every
-/// emitter is in the list of every surface that sees it).
+/// emitter is in the tree).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmitterEstimator {
-    /// One emitter chosen from the cell's list and a direction over the solid angle it covers, and
-    /// the bounce ray that finds an emitter, weighed against each other (multiple importance
-    /// sampling).
+    /// One emitter chosen by importance-sampling the light tree and a direction over the solid
+    /// angle it covers, and the bounce ray that finds an emitter, weighed against each other
+    /// (multiple importance sampling).
     #[default]
     Both,
     /// The bounce rays alone.
     BounceOnly,
-    /// The emitters' own samples alone (an emitter that is not in the list of a surface is still
-    /// found by the bounce ray that hits it).
+    /// The emitters' own samples alone (an emitter that the tree does not hold is still found by
+    /// the bounce ray that hits it).
     SamplesOnly,
 }
 
@@ -328,8 +345,9 @@ struct FrameUniform {
     look_up: [f32; 4],
     /// The light's palette (see [`Look`]).
     look: LookUniform,
-    /// 1 if natural Materials are shaded with smooth computed normals; the end of the smooth range
-    /// in Voxels and the face normal's weight in it (both an f32's bits); one unused.
+    /// 1 if natural Materials are shaded with smooth computed normals; unused; the weight of the
+    /// face's normal that the smooth normal is kept to the face's side with (an f32's bits); 1 if
+    /// the sky and the air are the atmosphere's (0: the gradient sky).
     flags: [u32; 4],
     /// The frame of Primary's sun samples; whether the view has GI (0 no, 1 yes, 2 Primary's flat
     /// ambient, see [`Tracer::set_flat_ambient`]); 1 if it has emitted light; the number of shadow
@@ -337,7 +355,8 @@ struct FrameUniform {
     light: [u32; 4],
     /// Primary's radiance cache: the frame's number, 1 if an Edit or the sun changed lately (in the
     /// cells of the box below), then how `shadows` weighs each ray (0: the cosine at the disc's
-    /// centre, 1: the ray's own cosine, [`ShadowWeight`]), and one unused.
+    /// centre, 1: the ray's own cosine, [`ShadowWeight`]), then the foliage shadow-ray depth
+    /// ([`leaf_transmission_depth`], #402).
     gi: [u32; 4],
     /// The first Voxel of the box that the cache forgets faster in, and one past its last (the
     /// fourth word of each is unused).
@@ -360,6 +379,106 @@ struct FrameUniform {
     /// The water tier's number of wave layers, its reflection mode (0 the sky's tables, 1 traced),
     /// its see-through depth D in metres (the bits of an f32), then one unused.
     water_tier: [u32; 4],
+    /// How far Primary's bounce rays look, in Voxels (see [`GiReach`]), then three unused.
+    gi_reach: [f32; 4],
+    /// The specular tier: 1 if Primary traces the mirror ray of very smooth surfaces, then three
+    /// unused.
+    specular: [f32; 4],
+    /// Pre-exposure ([`camera_exposure::pre_exposure_stops`]): what light is multiplied by when
+    /// it is stored in a half-float image, what a read is multiplied by to be light again, the
+    /// same for `shade`'s read of the denoiser's result (1 where that plane holds 32-bit floats),
+    /// then one unused.
+    pre_exposure: [f32; 4],
+}
+
+/// The WGSL field names `Frame` has, flattened to one entry each in declaration order, with the
+/// byte offset of each field in [`FrameUniform`]. The test in `shaders.rs` holds the WGSL struct to
+/// this field by field, so the uniform cannot be written in another order (#406).
+#[cfg(test)]
+pub(crate) fn frame_wgsl_layout() -> (Vec<(&'static str, usize)>, usize) {
+    use std::mem::{offset_of, size_of};
+    let look = offset_of!(FrameUniform, look);
+    let stars = offset_of!(FrameUniform, star_rows);
+    let fields = vec![
+        ("sun", offset_of!(FrameUniform, sun)),
+        ("params", offset_of!(FrameUniform, params)),
+        ("jitter", offset_of!(FrameUniform, jitter)),
+        ("look_up", offset_of!(FrameUniform, look_up)),
+        ("sun_radiance", look + offset_of!(LookUniform, sun)),
+        ("zenith", look + offset_of!(LookUniform, zenith)),
+        ("horizon", look + offset_of!(LookUniform, horizon_and_haze)),
+        ("flags", offset_of!(FrameUniform, flags)),
+        ("light", offset_of!(FrameUniform, light)),
+        ("gi", offset_of!(FrameUniform, gi)),
+        ("boost_min", offset_of!(FrameUniform, boost_min)),
+        ("boost_max", offset_of!(FrameUniform, boost_max)),
+        ("moon", offset_of!(FrameUniform, moon)),
+        ("moon_disc", offset_of!(FrameUniform, moon_disc)),
+        ("night", offset_of!(FrameUniform, night)),
+        ("star_x", stars),
+        ("star_y", stars + 16),
+        ("star_z", stars + 32),
+        ("water", offset_of!(FrameUniform, water)),
+        ("water_wind", offset_of!(FrameUniform, water_wind)),
+        ("water_tier", offset_of!(FrameUniform, water_tier)),
+        ("gi_reach", offset_of!(FrameUniform, gi_reach)),
+        ("specular", offset_of!(FrameUniform, specular)),
+        ("pre_exposure", offset_of!(FrameUniform, pre_exposure)),
+    ];
+    (fields, size_of::<FrameUniform>())
+}
+
+/// The least and the most foliage Voxels a shadow ray crosses before a foliage surface is treated
+/// as opaque (`leaf_transmission_depth`, #402): the floor for the low-end machine and the compute
+/// tracer, the ceiling for the biggest machines with ray queries. The error of the bound is at
+/// most the largest foliage `transmission` (0.30) to the depth: 0.81 % at the floor, 0.0066 % at
+/// the ceiling (ADR 0005's bias ledger).
+pub const LEAF_TRANSMISSION_DEPTH_FLOOR: u32 = 4;
+/// The middle machine's depth, between the floor and the ceiling.
+pub const LEAF_TRANSMISSION_DEPTH_MID: u32 = 6;
+pub const LEAF_TRANSMISSION_DEPTH_CEILING: u32 = 8;
+
+/// The bounded depth of the leaf-translucency shadow ray (#402) for a machine, from the clouds'
+/// [`crate::cloud_cache::MachineClass`] pattern: the low-end profile, the active compute backend
+/// or no ray queries at the floor, a mid machine between, and the biggest with the active
+/// ray-query backend at the ceiling.
+pub fn leaf_transmission_depth(profile: &machine::Profile, active_ray_queries: bool) -> u32 {
+    if let Some(depth) = leaf_depth_override() {
+        return depth;
+    }
+    match crate::cloud_cache::MachineClass::of(profile, active_ray_queries) {
+        crate::cloud_cache::MachineClass::Floor => LEAF_TRANSMISSION_DEPTH_FLOOR,
+        crate::cloud_cache::MachineClass::Mid => LEAF_TRANSMISSION_DEPTH_MID,
+        crate::cloud_cache::MachineClass::Big => LEAF_TRANSMISSION_DEPTH_CEILING,
+    }
+}
+
+/// The environment variable that pins the foliage shadow-ray depth for A/B runs of what the
+/// bound costs on a device (each Voxel a hardware shadow ray crosses is one more nearest-hit ray
+/// query): a whole number of level-0 Voxels from 1 to [`LEAF_TRANSMISSION_DEPTH_CEILING`].
+/// Anything else is warned about and ignored.
+pub const ENV_LEAF_DEPTH: &str = "BHAYANAK_LEAF_DEPTH";
+
+/// The depth `BHAYANAK_LEAF_DEPTH` pins, read once.
+fn leaf_depth_override() -> Option<u32> {
+    static DEPTH: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *DEPTH.get_or_init(|| {
+        let text = std::env::var(ENV_LEAF_DEPTH).ok()?;
+        let parsed = parse_leaf_depth(&text);
+        if parsed.is_none() {
+            eprintln!(
+                "warning: {ENV_LEAF_DEPTH}={text:?} is not a whole number from 1 to {LEAF_TRANSMISSION_DEPTH_CEILING}; ignored"
+            );
+        }
+        parsed
+    })
+}
+
+fn parse_leaf_depth(text: &str) -> Option<u32> {
+    text.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|depth| (1..=LEAF_TRANSMISSION_DEPTH_CEILING).contains(depth))
 }
 
 /// The period of the water's animation, in seconds, that the water time is wrapped to (docs/water.md,
@@ -481,6 +600,9 @@ pub struct Target {
     /// the lit image's pass at the pixels that are water.
     water_albedo: Plane,
     water_mirror: Plane,
+    /// The traced glossy reflection of polished surfaces (the `specular` pass, #404), read by the lit
+    /// image's pass.
+    glossy: Plane,
     /// The denoiser's samples, history and results (`denoise.rs`).
     denoise: denoise::Buffers,
     reference_size: (u32, u32),
@@ -491,6 +613,8 @@ pub struct Target {
     accum: wgpu::Buffer,
     image: Plane,
     history: [Plane; 2],
+    /// The depth of the surface each history pixel is of, for the upscaler's disocclusion test.
+    history_depth: [Plane; 2],
 }
 
 impl Target {
@@ -525,6 +649,7 @@ impl Target {
             gi_light: Plane::new(device, "gi light", internal, GI_FORMAT),
             water_albedo: Plane::new(device, "water albedo", internal, GI_FORMAT),
             water_mirror: Plane::new(device, "water mirror", internal, GI_FORMAT),
+            glossy: Plane::new(device, "glossy reflection", internal, GI_FORMAT),
             denoise: denoise::Buffers::new(device, internal),
             reference_size,
             reference_hdr: Plane::new(
@@ -539,6 +664,14 @@ impl Target {
             image: Plane::new(device, "upscaled image", output, IMAGE_FORMAT),
             history: [0, 1]
                 .map(|i| Plane::new(device, &format!("history {i}"), output, HISTORY_FORMAT)),
+            history_depth: [0, 1].map(|i| {
+                Plane::new(
+                    device,
+                    &format!("history depth {i}"),
+                    output,
+                    HISTORY_DEPTH_FORMAT,
+                )
+            }),
         }
     }
 
@@ -586,6 +719,12 @@ impl Target {
         &self.gbuffer
     }
 
+    /// The smooth normals that the `normals` pass wrote (`NORMALS_FORMAT`): xyz is the normal and
+    /// w is 1 where there was a hit. For tests that check the shipped G-buffer path (#433).
+    pub(crate) fn shading_normals(&self) -> &Plane {
+        &self.normals
+    }
+
     /// The reference path tracer's running mean: one `vec4<f32>` a pixel (the fourth is 1), rows
     /// from the top, at the reference size.
     pub(crate) fn accum(&self) -> &wgpu::Buffer {
@@ -595,6 +734,11 @@ impl Target {
     /// The upscaler's history image `which` (0 or 1).
     pub(crate) fn history(&self, which: usize) -> &Plane {
         &self.history[which]
+    }
+
+    /// The depth of the surface the upscaler's history `which` is of.
+    pub(crate) fn history_depth(&self, which: usize) -> &Plane {
+        &self.history_depth[which]
     }
 }
 
@@ -607,17 +751,27 @@ pub struct View {
     /// The moon, the night sky's floor and the stars (#203): what the sky is besides the sun. A
     /// running clock moves them as it moves the sun, so a view is not Still while it does.
     night: Night,
+    /// How many times thicker the air's Mie layer is than a clear day's ([`Tracer::haze`]).
+    haze: f32,
     /// The size the reference image is traced at.
     size: (u32, u32),
 }
 
 impl View {
-    /// The view of `camera` and `sun` (with the `night`'s sky) into the reference image of `target`.
-    pub(crate) fn new(camera: &Camera, sun: &Sun, night: &Night, target: &Target) -> Self {
+    /// The view of `camera` and `sun` (with the `night`'s sky, through air whose Mie layer is
+    /// `haze` times as thick) into the reference image of `target`.
+    pub(crate) fn new(
+        camera: &Camera,
+        sun: &Sun,
+        night: &Night,
+        haze: f32,
+        target: &Target,
+    ) -> Self {
         Self {
             camera: *camera,
             sun: *sun,
             night: *night,
+            haze,
             size: target.reference_size,
         }
     }
@@ -698,13 +852,26 @@ struct CloudState {
 pub struct Tracer {
     scene: SceneBuffers,
     scene_layout: wgpu::BindGroupLayout,
+    /// The device's brick page layout and scene budget (#438).
+    paging: ScenePaging,
+    /// How many brick pages the tracing shaders declare and branch over: the pages the scene has
+    /// made, never fewer than 1 and never more than `paging.pages` (the bind group layout always
+    /// has every page's binding). A scene in one page reads the brick buffer directly. The
+    /// pipelines are made again when the scene grows into a new page ([`Tracer::follow_pages`]).
+    shader_pages: u32,
+    /// The Reference's pipeline constants, kept for the pipelines to be made again.
+    reference_options: ReferenceOptions,
+    /// The stops of pre-exposure that the last batch wrote the Reference's image at.
+    reference_pre_exposure: u32,
+    /// The pre-exposure that a test holds the frames to ([`Tracer::pin_pre_exposure`]).
+    pre_exposure_pin: Option<u32>,
     camera_buffer: wgpu::Buffer,
     frame_buffer: wgpu::Buffer,
     /// The Material table (see [`gpu_materials`]), which nothing changes after the upload.
     materials: wgpu::Buffer,
-    /// The emissive Voxels of the scene as lights (see [`crate::emitters`]): which Materials give
-    /// off light, the emitters of the scene as they were last found, and their buffer.
-    emissive: Vec<bool>,
+    /// The emissive Voxels of the scene as lights (see [`crate::emitters`]): each Material's
+    /// emission weight, the emitters of the scene as they were last found, and their buffer.
+    emissive: Vec<f32>,
     emitters: Emitters,
     emitter_buffer: wgpu::Buffer,
     camera_layout: wgpu::BindGroupLayout,
@@ -736,6 +903,18 @@ pub struct Tracer {
     camera_position: [f64; 3],
     /// The emitters of level 0 by region, which an update of the scene takes in region by region.
     emitter_index: EmitterIndex,
+    /// The light tree being built on its own thread, from the index as it was (see
+    /// [`Tracer::refresh_emitters`]), and whether the index has changed since.
+    emitter_job: Option<std::thread::JoinHandle<(Emitters, wgpu::Buffer)>>,
+    emitters_stale: bool,
+    /// Whether a big tree is built beside the frame thread (the game) or on it (renders that
+    /// must be a function of the scene alone).
+    emitters_in_background: bool,
+    /// Whether the scene has more emitters than the budget, and the camera that the tree last
+    /// built ranked them from (`None`: none had drawn yet), and the camera last drawn from.
+    emitters_over_budget: bool,
+    emitters_ranked_from: Option<[f64; 3]>,
+    emitters_drawn_from: Option<[f64; 3]>,
     /// Whether Primary's light has the flat ambient of before #54 in place of its GI (see
     /// [`Tracer::set_flat_ambient`]).
     flat_ambient: bool,
@@ -752,8 +931,14 @@ pub struct Tracer {
     shade: wgpu::ComputePipeline,
     water_layout: wgpu::BindGroupLayout,
     water: wgpu::ComputePipeline,
+    specular_layout: wgpu::BindGroupLayout,
+    specular: wgpu::ComputePipeline,
     /// The display transform and the exposure it keeps from frame to frame.
     post: Post,
+    /// The pass that measures how much of the sky reaches the camera (#486), and its view.
+    sky_probe_layout: wgpu::BindGroupLayout,
+    sky_probe: wgpu::ComputePipeline,
+    sky_probe_view: wgpu::Buffer,
     /// Counts the sun's changes that were asked for ([`Tracer::sun_changed`]), and the count the
     /// upscaler's history has seen: a frame after a new one starts the history over, so that no
     /// shadow of the old sun is carried into the new (#52). A signal and not a comparison of the
@@ -766,14 +951,25 @@ pub struct Tracer {
     /// last frame's key light was the moon (see [`KeyLight`]).
     night: Night,
     key_is_moon: bool,
+    /// How many times thicker the air's Mie layer is: the dawn haze of the sky that was set
+    /// ([`Tracer::set_dawn_haze`]) and the Weather's humidity ([`Tracer::set_humid_haze`]). 1 is
+    /// clear.
+    dawn_haze: f32,
+    humid_haze: f32,
     /// The water time in seconds, in the frame uniform (see [`Tracer::set_water_time`]).
     water_time: f32,
     /// A tier that a caller pinned ([`Tracer::set_water_tier`]: goldens and tests); none draws at
     /// the machine's ([`Tracer::water_tier`]).
     water_pin: Option<WaterTier>,
+    /// A bounce reach that a caller pinned ([`Tracer::set_gi_reach`]: goldens and tests); none draws
+    /// at the machine's ([`Tracer::gi_reach`]).
+    gi_reach_pin: Option<GiReach>,
     /// A wind the look-dev set, in metres a second ([`Tracer::set_water_wind`]); none reads the
     /// Weather's.
     water_wind: Option<[f32; 3]>,
+    /// A tier that a caller pinned ([`Tracer::set_specular_tier`]: goldens and tests); none draws
+    /// at the machine's ([`Tracer::specular_tier`]).
+    specular_pin: Option<SpecularTier>,
     /// Whether the view has neither GI nor emitters (see [`Tracer::set_sun_and_sky_only`]).
     sun_and_sky_only: bool,
     /// The shadow rays a pixel casts (see [`Tracer::set_shadow_rays`]).
@@ -785,8 +981,14 @@ pub struct Tracer {
     /// up), the Planet's radius over the Planet ([`Tracer::set_ground_level`]).
     atmosphere: AtmosphereTables,
     ground_level: f64,
+    /// The Planet's radius in metres for the air's scaling ([`Tracer::set_planet_radius`]), if it
+    /// was set: the air's own ground radius is the home 100 km otherwise.
+    air_radius_m: Option<f64>,
     /// The Weather the clouds draw (#335): clear until something sets it, and then no pass runs.
     weather: Weather,
+    /// A foliage shadow-ray depth a caller pinned ([`Tracer::set_leaf_transmission_depth`]: tests);
+    /// none reads the machine's ([`leaf_transmission_depth`]).
+    leaf_transmission_depth_pin: Option<u32>,
     /// A tier that a caller pinned ([`Tracer::set_cloud_tier`]: goldens and tests); none draws at
     /// the machine's ([`Tracer::cloud_tier`]).
     cloud_pin: Option<CloudTier>,
@@ -804,6 +1006,9 @@ pub struct Tracer {
     /// A hard edge for the cloud shadow map's fill to draw in place of the clouds (tests only).
     cloud_test_edge: Option<(f32, f32)>,
     clouds: std::sync::Mutex<Option<Box<Clouds>>>,
+    /// A reset of the accumulation came before the cloud pass was made: it starts as a reset one
+    /// ([`Clouds::reset`]).
+    clouds_reset: std::sync::atomic::AtomicBool,
     /// What the lit image's kernels bind for the cloud shadow map when there is none this frame: a
     /// uniform of zeros (no map: a place is lit) and a texel (#336).
     unshadowed: (wgpu::Buffer, wgpu::TextureView),
@@ -812,8 +1017,6 @@ pub struct Tracer {
     stages: Stages,
     /// The time of the last frame of [`Tracer::encode_frame`], for how far the exposure adapts.
     last_frame_at: Option<std::time::Duration>,
-    /// Where the smooth normals end, in Voxels from the camera ([`smooth_end`]).
-    smooth_end: f32,
     upscale: UpscalePass,
     /// Decides what each frame of [`Tracer::encode_frame`] draws.
     still: Still<(View, u64)>,
@@ -854,7 +1057,7 @@ pub struct Tracer {
     peak_rebuild_bytes: u64,
     /// The staging memory that patches of rings are written through: a few big chunks, handed back
     /// by the GPU and used again, instead of a staging buffer for each write.
-    belt: wgpu::util::StagingBelt,
+    belt: TrackedBelt,
     /// The hardware ray-tracing backend (#50), if the device runs it: its acceleration structures
     /// and the layout of its bind group. `None` is the compute backend, the default.
     hw: Option<Hardware>,
@@ -885,8 +1088,72 @@ const BELT_CHUNK: u64 = 4 << 20;
 /// 0.4). Three are one in use, one the GPU has, and one to spare; a belt that needs more keeps them.
 const BELT_WARM_CHUNKS: usize = 3;
 
+/// A [`wgpu::util::StagingBelt`] that keeps the total size of the chunks it has made, so that the
+/// bench can report the staging memory (the belt does not expose its chunks). A chunk is kept by
+/// the belt until it is dropped, so counting each buffer once is its size.
+struct TrackedBelt {
+    inner: wgpu::util::StagingBelt,
+    chunks: HashSet<wgpu::Buffer>,
+    bytes: u64,
+}
+
+impl TrackedBelt {
+    fn new(device: wgpu::Device, chunk_size: u64) -> Self {
+        Self {
+            inner: wgpu::util::StagingBelt::new(device, chunk_size),
+            chunks: HashSet::new(),
+            bytes: 0,
+        }
+    }
+
+    fn allocate(
+        &mut self,
+        size: wgpu::BufferSize,
+        alignment: wgpu::BufferSize,
+    ) -> wgpu::BufferSlice<'_> {
+        let Self {
+            inner,
+            chunks,
+            bytes,
+        } = self;
+        let slice = inner.allocate(size, alignment);
+        let buffer = slice.buffer().clone();
+        if chunks.insert(buffer.clone()) {
+            *bytes += buffer.size();
+        }
+        slice
+    }
+
+    fn write_buffer(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Buffer,
+        offset: u64,
+        size: wgpu::BufferSize,
+    ) -> wgpu::BufferViewMut {
+        let alignment = wgpu::BufferSize::new(4).expect("a word");
+        let slice = self.allocate(size, alignment);
+        encoder.copy_buffer_to_buffer(slice.buffer(), slice.offset(), target, offset, size.get());
+        slice
+            .get_mapped_range_mut()
+            .expect("a mapped staging belt slice")
+    }
+
+    fn finish(&mut self) {
+        self.inner.finish();
+    }
+
+    fn recall(&mut self) {
+        self.inner.recall();
+    }
+
+    fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
 /// Gives `belt` [`BELT_WARM_CHUNKS`] chunks that are free to be written to.
-fn warm_belt(device: &wgpu::Device, belt: &mut wgpu::util::StagingBelt) {
+fn warm_belt(device: &wgpu::Device, belt: &mut TrackedBelt) {
     let size = wgpu::BufferSize::new(BELT_CHUNK).expect("a chunk is not empty");
     let align = wgpu::BufferSize::new(4).expect("a word");
     // A request of a whole chunk fills the one it is given, so that the next makes another.
@@ -943,6 +1210,114 @@ pub(crate) const STORAGE_READ: wgpu::BufferBindingType =
 const STORAGE_WRITE: wgpu::BufferBindingType =
     wgpu::BufferBindingType::Storage { read_only: false };
 
+/// What differs between the two passes that trace reflection rays ([`Tracer::dispatch_water`],
+/// [`Tracer::dispatch_specular`]): the name it is timed by, its layout and pipeline, the images it
+/// writes, and whether it traces at all.
+struct ReflectionPass<'a> {
+    name: &'static str,
+    layout: &'a wgpu::BindGroupLayout,
+    pipeline: &'a wgpu::ComputePipeline,
+    outputs: &'a [wgpu::BindGroupEntry<'a>],
+    traces: bool,
+}
+
+/// The bind group layouts of the passes that trace the Planet.
+struct PassLayouts<'a> {
+    camera: &'a wgpu::BindGroupLayout,
+    scene: &'a wgpu::BindGroupLayout,
+    normals: &'a wgpu::BindGroupLayout,
+    shadows: &'a wgpu::BindGroupLayout,
+    gi: &'a wgpu::BindGroupLayout,
+    gi_resolve: &'a wgpu::BindGroupLayout,
+    samples: &'a wgpu::BindGroupLayout,
+    shade: &'a wgpu::BindGroupLayout,
+    water: &'a wgpu::BindGroupLayout,
+    specular: &'a wgpu::BindGroupLayout,
+    sky_probe: &'a wgpu::BindGroupLayout,
+}
+
+/// The pipelines that read the Planet's bricks, made for `pages` of brick pages in the shaders.
+struct PassPipelines {
+    primary: wgpu::ComputePipeline,
+    reference: wgpu::ComputePipeline,
+    normals: wgpu::ComputePipeline,
+    shadows: wgpu::ComputePipeline,
+    gi: wgpu::ComputePipeline,
+    gi_resolve: wgpu::ComputePipeline,
+    samples: wgpu::ComputePipeline,
+    shade: wgpu::ComputePipeline,
+    water: wgpu::ComputePipeline,
+    specular: wgpu::ComputePipeline,
+    sky_probe: wgpu::ComputePipeline,
+}
+
+impl PassPipelines {
+    fn build(
+        device: &wgpu::Device,
+        layouts: &PassLayouts,
+        hw: Option<&HwLayout>,
+        reference: ReferenceOptions,
+        pages: &ShaderPages,
+    ) -> Self {
+        let make = |label, source, entry, group_1, constants: &[(&str, f64)]| {
+            compute_pipeline(
+                device,
+                label,
+                source,
+                entry,
+                group_1,
+                layouts.scene,
+                hw,
+                constants,
+                pages,
+            )
+        };
+        Self {
+            primary: make("primary", shaders::PRIMARY, "primary", layouts.camera, &[]),
+            reference: make(
+                "reference",
+                shaders::PATHTRACE,
+                "reference",
+                layouts.camera,
+                &reference.constants(),
+            ),
+            normals: make("normals", shaders::SHADE, "normals", layouts.normals, &[]),
+            shadows: make("shadows", shaders::SHADE, "shadows", layouts.shadows, &[]),
+            gi: make("gi", shaders::SHADE, "gi_trace", layouts.gi, &[]),
+            gi_resolve: make(
+                "gi resolve",
+                shaders::SHADE,
+                "gi_resolve",
+                layouts.gi_resolve,
+                &[],
+            ),
+            samples: make(
+                "denoise samples",
+                shaders::SHADE,
+                "gi_samples",
+                layouts.samples,
+                &[],
+            ),
+            shade: make("shade", shaders::SHADE, "shade_pass", layouts.shade, &[]),
+            water: make("water", shaders::SHADE, "water_pass", layouts.water, &[]),
+            specular: make(
+                "specular",
+                shaders::SHADE,
+                "specular",
+                layouts.specular,
+                &[],
+            ),
+            sky_probe: make(
+                "sky probe",
+                shaders::SKY_PROBE,
+                "sky_probe",
+                layouts.sky_probe,
+                &[],
+            ),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_pipeline(
     device: &wgpu::Device,
@@ -953,11 +1328,13 @@ fn compute_pipeline(
     group_0: &wgpu::BindGroupLayout,
     hw: Option<&HwLayout>,
     constants: &[(&str, f64)],
+    pages: &ShaderPages,
 ) -> wgpu::ComputePipeline {
+    let source = shaders::paged(source, pages.page_shift, pages.pages);
     // The hardware backend replaces the module's walk of the Planet with ray queries (group 2).
     let source = match hw {
-        Some(hw) => shaders::hardware(source, hw.any_hit_shadows),
-        None => source.to_string(),
+        Some(hw) => shaders::hardware(&source, hw.any_hit_shadows),
+        None => source,
     };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -1102,22 +1479,128 @@ pub fn upload_cost(scene: &Scene, update: &SceneUpdate) -> UploadCost {
 /// since an Edit appends to `brick_refs` and `bricks` (see [`Scene::update`]); those of rings
 /// are as big as the scene's, and one that the scene makes longer is made bigger on its own
 /// ([`SceneBuffers::grow`]).
+///
+/// The bricks are split across `paging.pages` storage buffers, each of `paging.page_words` words
+/// (#438). A page is made when the scene first writes into it, at its full page size: a page that
+/// fills is followed by a new page rather than the old pages being copied into one bigger buffer.
+/// The shaders select the page from the high bits of a brick word offset.
 struct SceneBuffers {
     header: wgpu::Buffer,
     table: wgpu::Buffer,
     regions: wgpu::Buffer,
     brick_refs: wgpu::Buffer,
-    bricks: wgpu::Buffer,
-    /// Sizes of `table`, `regions`, `brick_refs` and `bricks`, in words.
+    /// The brick pages made so far; a page not yet needed is `None` and bound to a zero dummy.
+    pages: Vec<Option<wgpu::Buffer>>,
+    /// Bound to any page that is not made yet, so the bind group is always whole.
+    dummy: wgpu::Buffer,
+    paging: ScenePaging,
+    /// Sizes of `table`, `regions`, `brick_refs` and the words the pages address, in words.
     capacity: [usize; 4],
-    /// Bytes of GPU memory in the five buffers.
+    /// Bytes of GPU memory in the scene's buffers (the pages made count, not the unused address
+    /// space).
     bytes: u64,
-    /// How many times each of `table`, `regions`, `brick_refs` and `bricks` has been replaced by a
-    /// bigger buffer: a buffer that did not grow has the generation it had. **A full
-    /// [`SceneBuffers::new`] (a rebuild) makes all of them again and starts at 0**: a count of
-    /// growths is only meaningful between rebuilds.
+    /// How many times each of `table`, `regions`, `brick_refs` and `bricks` (a page added) has
+    /// been replaced by a bigger one: a buffer that did not grow has the generation it had. **A
+    /// full [`SceneBuffers::new`] (a rebuild) makes all of them again and starts at 0**: a count
+    /// of growths is only meaningful between rebuilds.
     generation: [u32; 4],
     group: wgpu::BindGroup,
+}
+
+/// The usages of a bricks page: read and written by the shaders, written by the host through the
+/// queue, and copied from when a scene is rebuilt.
+const PAGE_BYTES_WRITE: usize = REBUILD_WRITE;
+
+fn bricks_page(
+    device: &wgpu::Device,
+    queue: Option<&wgpu::Queue>,
+    label: &str,
+    capacity_words: usize,
+    filled: Option<&[u32]>,
+) -> wgpu::Buffer {
+    let size = capacity_words as u64 * 4;
+    if let Some(words) = filled {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: STORAGE_USAGE,
+            mapped_at_creation: queue.is_none(),
+        });
+        if let Some(queue) = queue {
+            for (i, part) in bytemuck::cast_slice::<u32, u8>(words)
+                .chunks(PAGE_BYTES_WRITE)
+                .enumerate()
+            {
+                queue.write_buffer(&buffer, (i * PAGE_BYTES_WRITE) as u64, part);
+            }
+        } else if !words.is_empty() {
+            let mut view = buffer
+                .get_mapped_range_mut(..)
+                .expect("a buffer created mapped");
+            view.slice(..words.len() * 4)
+                .copy_from_slice(bytemuck::cast_slice(words));
+            drop(view);
+        }
+        if queue.is_none() {
+            buffer.unmap();
+        }
+        buffer
+    } else {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: STORAGE_USAGE,
+            mapped_at_creation: false,
+        })
+    }
+}
+
+/// The words the pages must address (`required`) and the words they reserve (`reserved`) for
+/// `scene`: a ring scene's own length for both; a flat scene's own length (and `end`, the last
+/// word an update writes) for the required space, and the old single buffer's room
+/// (`spare_words`) as well for the reserve, capped at the page address space for room but never
+/// silently dropping scene words. An over-size scene is an `Err`: its bricks would read past the
+/// last page as air or another brick.
+fn bricks_layout(scene: &Scene, paging: ScenePaging, end: usize) -> Result<(usize, usize, bool)> {
+    if scene.bricks.len() > paging.bricks_words {
+        return Err(format!(
+            "the scene's bricks need {} words, more than the device's {} words in {} pages",
+            scene.bricks.len(),
+            paging.bricks_words,
+            paging.pages
+        )
+        .into());
+    }
+    if end > paging.bricks_words {
+        return Err(format!(
+            "the scene's bricks need {end} words, more than the device's {} words in {} pages",
+            paging.bricks_words, paging.pages
+        )
+        .into());
+    }
+    let rings = scene.is_rings();
+    let required = if rings {
+        scene.bricks.len()
+    } else {
+        scene.bricks.len().max(end)
+    };
+    let reserved = if rings {
+        scene.bricks.len()
+    } else {
+        (scene.bricks.len() + spare_words(scene.bricks.len()))
+            .max(required)
+            .min(paging.bricks_words)
+    };
+    Ok((required, reserved, rings))
+}
+
+/// How many pages `words` need at `paging`'s page size.
+fn pages_for(words: usize, paging: ScenePaging) -> usize {
+    if words == 0 {
+        0
+    } else {
+        (words - 1) / paging.page_words + 1
+    }
 }
 
 impl SceneBuffers {
@@ -1126,7 +1609,16 @@ impl SceneBuffers {
         queue: Option<&wgpu::Queue>,
         layout: &wgpu::BindGroupLayout,
         scene: &Scene,
+        paging: ScenePaging,
     ) -> Result<Self> {
+        if scene.bricks_page_words() > paging.page_words {
+            return Err(format!(
+                "the scene is laid out for pages of {} words, more than the device's {} words",
+                scene.bricks_page_words(),
+                paging.page_words
+            )
+            .into());
+        }
         let header = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("scene header"),
             contents: bytemuck::bytes_of(&SceneHeader::new(scene)),
@@ -1164,34 +1656,71 @@ impl SceneBuffers {
             refs_filled,
             spare(scene.brick_refs.len()),
         )?;
-        let (bricks, bricks_capacity) = storage_buffer(
-            device,
-            queue,
-            "bricks",
-            &scene.bricks,
-            bricks_filled,
-            spare(scene.bricks.len()),
-        )?;
-        let mut buffers = Self {
-            group: Self::bind(
+        let dummy = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bricks dummy page"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // A ring scene's pages are made at the device page size: a page that fills is followed by
+        // a new page, with no old page copied. A flat scene (the patch bench and tests) is packed
+        // in the old single buffer's room (`spare_words`), so its small scenes stay small pages.
+        let (_, total, rings) = bricks_layout(scene, paging, scene.bricks.len())?;
+        let needed_pages = pages_for(total, paging);
+        if needed_pages > paging.pages as usize {
+            return Err(format!(
+                "the scene's bricks need {needed_pages} pages, more than the device's {}",
+                paging.pages
+            )
+            .into());
+        }
+        let mut pages: Vec<Option<wgpu::Buffer>> = (0..paging.pages).map(|_| None).collect();
+        for (i, slot) in pages.iter_mut().take(needed_pages).enumerate() {
+            let start = i * paging.page_words;
+            let capacity = if rings {
+                paging.page_words
+            } else {
+                (total - start).min(paging.page_words)
+            };
+            let end = (start + capacity).min(bricks_filled);
+            let filled = if start < end {
+                &scene.bricks[start..end]
+            } else {
+                &[]
+            };
+            *slot = Some(bricks_page(
                 device,
-                layout,
-                &header,
-                &table,
-                &regions,
-                &brick_refs,
-                &bricks,
-            ),
+                queue,
+                "bricks page",
+                capacity,
+                Some(filled),
+            ));
+        }
+        let group = Self::bind(
+            device,
+            layout,
+            &header,
+            &table,
+            &regions,
+            &brick_refs,
+            &pages,
+            &dummy,
+            paging.pages,
+        );
+        let mut buffers = Self {
+            group,
             header,
             table,
             regions,
             brick_refs,
-            bricks,
+            pages,
+            dummy,
+            paging,
             capacity: [
                 table_capacity,
                 regions_capacity,
                 refs_capacity,
-                bricks_capacity,
+                paging.bricks_words,
             ],
             bytes: 0,
             generation: [0; 4],
@@ -1200,6 +1729,7 @@ impl SceneBuffers {
         Ok(buffers)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
@@ -1207,9 +1737,11 @@ impl SceneBuffers {
         table: &wgpu::Buffer,
         regions: &wgpu::Buffer,
         brick_refs: &wgpu::Buffer,
-        bricks: &wgpu::Buffer,
+        pages: &[Option<wgpu::Buffer>],
+        dummy: &wgpu::Buffer,
+        page_count: u32,
     ) -> wgpu::BindGroup {
-        let entries: Vec<_> = [header, table, regions, brick_refs, bricks]
+        let mut entries: Vec<wgpu::BindGroupEntry> = [header, table, regions, brick_refs]
             .into_iter()
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -1217,6 +1749,16 @@ impl SceneBuffers {
                 resource: buffer.as_entire_binding(),
             })
             .collect();
+        for page in 0..page_count {
+            let buffer = pages
+                .get(page as usize)
+                .and_then(|p| p.as_ref())
+                .unwrap_or(dummy);
+            entries.push(wgpu::BindGroupEntry {
+                binding: 4 + page,
+                resource: buffer.as_entire_binding(),
+            });
+        }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
             layout,
@@ -1224,25 +1766,220 @@ impl SceneBuffers {
         })
     }
 
-    fn measure(&self) -> u64 {
-        [
+    fn rebuild_group(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
+        self.group = Self::bind(
+            device,
+            layout,
             &self.header,
             &self.table,
             &self.regions,
             &self.brick_refs,
-            &self.bricks,
-        ]
-        .iter()
-        .map(|buffer| buffer.size())
-        .sum()
+            &self.pages,
+            &self.dummy,
+            self.paging.pages,
+        );
     }
 
-    /// Makes each buffer that is shorter than the scene's (it grew, see [`RingPatch::sizes`]) a
-    /// new one of the scene's length, and copies what it had into it with `encoder`: on the GPU,
-    /// the host writes none of it. The buffers that did not grow are the same buffers. Returns the
-    /// bytes copied; the bind group is made again if any buffer was replaced. `peak_extra` is
-    /// added the bytes of the new buffers, which exist along with the old ones until the copy is
-    /// done.
+    /// How many pages from the first the scene has made (1 at least): the pages the shaders must
+    /// choose between. Pages are made in order, so this is one past the last one made.
+    fn pages_made(&self) -> u32 {
+        self.pages
+            .iter()
+            .rposition(|page| page.is_some())
+            .map_or(1, |last| last as u32 + 1)
+    }
+
+    fn measure(&self) -> u64 {
+        [&self.header, &self.table, &self.regions, &self.brick_refs]
+            .iter()
+            .map(|buffer| buffer.size())
+            .sum::<u64>()
+            + self.dummy.size()
+            + self
+                .pages
+                .iter()
+                .flatten()
+                .map(|buffer| buffer.size())
+                .sum::<u64>()
+    }
+
+    /// Makes sure the pages that cover the scene's bricks (at least the first `end` words) are
+    /// made, and grow a page whose capacity is too small for its share. A page that grows copies
+    /// only itself, never the older pages; a page that is added has no old words to copy. Returns
+    /// whether any page changed, and the bytes copied on the GPU, and adds the new buffers' bytes
+    /// to `peak_extra`.
+    fn ensure_pages(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        end: usize,
+        peak_extra: &mut u64,
+    ) -> Result<(bool, u64)> {
+        let (required, reserved, rings) = bricks_layout(scene, self.paging, end)?;
+        let need = pages_for(required, self.paging);
+        if need > self.paging.pages as usize {
+            return Err(format!(
+                "the scene's bricks need {need} pages, more than the device's {}",
+                self.paging.pages
+            )
+            .into());
+        }
+        let mut changed = false;
+        let mut copied = 0;
+        for i in 0..need {
+            let start = i * self.paging.page_words;
+            let capacity = if rings {
+                self.paging.page_words
+            } else {
+                (reserved - start).min(self.paging.page_words)
+            };
+            let required_capacity = if rings {
+                self.paging.page_words
+            } else {
+                (required - start).min(self.paging.page_words)
+            };
+            let size = required_capacity as u64 * 4;
+            match &mut self.pages[i] {
+                None => {
+                    let page = bricks_page(device, None, "bricks page", capacity, None);
+                    *peak_extra += page.size();
+                    self.pages[i] = Some(page);
+                    changed = true;
+                }
+                Some(old) if old.size() < size => {
+                    let bigger = bricks_page(device, None, "bricks page", capacity, None);
+                    if old.size() > 0 {
+                        encoder.copy_buffer_to_buffer(old, 0, &bigger, 0, old.size());
+                        copied += old.size();
+                    }
+                    *peak_extra += bigger.size();
+                    self.pages[i] = Some(bigger);
+                    changed = true;
+                }
+                Some(_) => {}
+            }
+        }
+        if changed {
+            self.generation[3] += 1;
+        }
+        Ok((changed, copied))
+    }
+
+    /// Replaces the scene's buffers with `scene` for a rebuild, reusing the existing page buffers
+    /// when they are big enough: a ring page is a fixed device page size, so a rebuild does not
+    /// hold two full sets of pages (#438). The new words are written through `queue`. Returns the
+    /// bytes of the buffers made besides the old ones (for the rebuild peak).
+    fn rebuild(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        scene: &Scene,
+    ) -> Result<u64> {
+        let paging = self.paging;
+        let (_, total, rings) = bricks_layout(scene, paging, scene.bricks.len())?;
+        let needed_pages = pages_for(total, paging);
+        if needed_pages > paging.pages as usize {
+            return Err(format!(
+                "the scene's bricks need {needed_pages} pages, more than the device's {}",
+                paging.pages
+            )
+            .into());
+        }
+        let header = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene header"),
+            contents: bytemuck::bytes_of(&SceneHeader::new(scene)),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let spare = |len| {
+            if scene.is_rings() {
+                0
+            } else {
+                spare_words(len)
+            }
+        };
+        let (refs_filled, bricks_filled) = scene.filled_words();
+        let (table, table_capacity) = storage_buffer(
+            device,
+            Some(queue),
+            "region table",
+            &scene.table,
+            scene.table.len(),
+            0,
+        )?;
+        let (regions, regions_capacity) = storage_buffer(
+            device,
+            Some(queue),
+            "regions",
+            &scene.regions,
+            scene.regions.len(),
+            0,
+        )?;
+        let (brick_refs, refs_capacity) = storage_buffer(
+            device,
+            Some(queue),
+            "brick refs",
+            &scene.brick_refs,
+            refs_filled,
+            spare(scene.brick_refs.len()),
+        )?;
+        let mut extra = header.size() + table.size() + regions.size() + brick_refs.size();
+        let mut old_pages: Vec<Option<wgpu::Buffer>> = std::mem::take(&mut self.pages);
+        let mut pages: Vec<Option<wgpu::Buffer>> = (0..paging.pages).map(|_| None).collect();
+        for (i, slot) in pages.iter_mut().enumerate() {
+            if i >= needed_pages {
+                continue;
+            }
+            let start = i * paging.page_words;
+            let capacity = if rings {
+                paging.page_words
+            } else {
+                (total - start).min(paging.page_words)
+            };
+            let wanted = capacity as u64 * 4;
+            let old = old_pages.get_mut(i).and_then(|page| page.take());
+            let page = match old {
+                Some(old) if old.size() >= wanted => old,
+                _ => {
+                    let page = bricks_page(device, None, "bricks page", capacity, None);
+                    extra += page.size();
+                    page
+                }
+            };
+            let end = (start + capacity).min(bricks_filled);
+            if start < end {
+                let bytes: &[u8] = bytemuck::cast_slice(&scene.bricks[start..end]);
+                for (chunk, part) in bytes.chunks(PAGE_BYTES_WRITE).enumerate() {
+                    queue.write_buffer(&page, (chunk * PAGE_BYTES_WRITE) as u64, part);
+                }
+            }
+            *slot = Some(page);
+        }
+        self.header = header;
+        self.table = table;
+        self.regions = regions;
+        self.brick_refs = brick_refs;
+        self.pages = pages;
+        self.capacity = [
+            table_capacity,
+            regions_capacity,
+            refs_capacity,
+            paging.bricks_words,
+        ];
+        self.generation = [0; 4];
+        self.rebuild_group(device, layout);
+        self.bytes = self.measure();
+        Ok(extra)
+    }
+
+    /// Makes each unpaged buffer that is shorter than the scene's (`table`, `regions`,
+    /// `brick_refs`) a new one of the scene's length, and copies what it had into it with
+    /// `encoder`: on the GPU, the host writes none of it. The buffers that did not grow are the
+    /// same buffers. Returns the bytes copied; the bind group is made again if any buffer was
+    /// replaced. `peak_extra` is added the bytes of the new buffers, which exist along with the
+    /// old ones until the copy is done. The bricks are paged and are grown by
+    /// [`SceneBuffers::ensure_pages`], without copying old pages.
     fn grow(
         &mut self,
         device: &wgpu::Device,
@@ -1251,13 +1988,15 @@ impl SceneBuffers {
         scene: &Scene,
         peak_extra: &mut u64,
     ) -> Result<u64> {
-        let limit = device.limits().max_storage_buffer_binding_size;
+        let limit = device
+            .limits()
+            .max_storage_buffer_binding_size
+            .min(device.limits().max_buffer_size);
         let mut copied = 0;
         for (i, (label, len)) in [
             ("region table", scene.table.len()),
             ("regions", scene.regions.len()),
             ("brick refs", scene.brick_refs.len()),
-            ("bricks", scene.bricks.len()),
         ]
         .into_iter()
         .enumerate()
@@ -1281,8 +2020,7 @@ impl SceneBuffers {
             let old = match i {
                 0 => &mut self.table,
                 1 => &mut self.regions,
-                2 => &mut self.brick_refs,
-                _ => &mut self.bricks,
+                _ => &mut self.brick_refs,
             };
             encoder.copy_buffer_to_buffer(old, 0, &bigger, 0, old.size());
             copied += old.size();
@@ -1293,15 +2031,7 @@ impl SceneBuffers {
             self.generation[i] += 1;
         }
         if copied > 0 {
-            self.group = Self::bind(
-                device,
-                layout,
-                &self.header,
-                &self.table,
-                &self.regions,
-                &self.brick_refs,
-                &self.bricks,
-            );
+            self.rebuild_group(device, layout);
             self.bytes = self.measure();
         }
         Ok(copied)
@@ -1355,7 +2085,7 @@ impl Tracer {
                 backend == crate::RtBackend::Hardware,
             )
         } else {
-            Self::new(device, scene)
+            Self::with_materials_on_queue(device, queue, scene, MaterialTable::built_in())
         }
     }
 
@@ -1383,10 +2113,13 @@ impl Tracer {
         let mut next = Self::on_backend(device, queue, scene, camera, backend)?;
         next.debug_view = self.debug_view;
         next.ground_level = self.ground_level;
+        next.air_radius_m = self.air_radius_m;
         next.weather = self.weather;
         // The tier is not copied: it is the machine's again, read from the adapter's answer that
         // the new tracer is told, unless a caller pinned one.
+        next.leaf_transmission_depth_pin = self.leaf_transmission_depth_pin;
         next.cloud_pin = self.cloud_pin;
+        next.gi_reach_pin = self.gi_reach_pin;
         // The player's cap and the machine's rate are kept; the controller starts again from the
         // top of the new tracer's ladder.
         next.cloud_state = std::sync::Mutex::new(CloudState {
@@ -1402,6 +2135,8 @@ impl Tracer {
         next.shadow_rays = self.shadow_rays;
         next.seed = self.seed;
         next.set_night(self.night);
+        next.dawn_haze = self.dawn_haze;
+        next.humid_haze = self.humid_haze;
         next.key_is_moon = self.key_is_moon;
         // Never back to a count the old tracer's readers have seen.
         next.sun_epoch = self.sun_epoch;
@@ -1424,6 +2159,7 @@ impl Tracer {
     ) -> Result<Self> {
         Self::build(
             device,
+            Some(queue),
             scene,
             table.unwrap_or(MaterialTable::built_in()),
             Some((queue, camera, any_hit_shadows)),
@@ -1437,32 +2173,96 @@ impl Tracer {
         scene: &Scene,
         table: &MaterialTable,
     ) -> Result<Self> {
-        Self::build(device, scene, table, None)
+        Self::build(device, None, scene, table, None)
+    }
+
+    /// [`Tracer::with_materials`] with a queue to upload the scene's initial buffers through,
+    /// rather than wgpu's mapped-at-creation staging copy of the whole buffer.
+    pub(crate) fn with_materials_on_queue(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        table: &MaterialTable,
+    ) -> Result<Self> {
+        Self::build(device, Some(queue), scene, table, None)
+    }
+
+    /// [`Tracer::with_materials`] with a forced page layout (tests of paging, #438).
+    pub(crate) fn with_materials_paged(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        table: &MaterialTable,
+        paging: ScenePaging,
+    ) -> Result<Self> {
+        Self::build_paged(device, Some(queue), scene, table, None, Some(paging))
+    }
+
+    /// [`Tracer::on_backend`] with a forced page layout (for tests that force a tiny page size,
+    /// #438). The scene must be laid out for the same or a smaller page.
+    #[doc(hidden)]
+    pub(crate) fn on_backend_paged(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        camera: [f64; 3],
+        backend: crate::RtBackend,
+        paging: ScenePaging,
+    ) -> Result<Self> {
+        let hardware =
+            backend
+                .is_hardware()
+                .then_some((queue, camera, backend == crate::RtBackend::Hardware));
+        Self::build_paged(
+            device,
+            Some(queue),
+            scene,
+            MaterialTable::built_in(),
+            hardware,
+            Some(paging),
+        )
     }
 
     /// The constructor of all of them: with `hardware`, the queue and the camera, the hardware
     /// backend.
     fn build(
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         scene: &Scene,
         table: &MaterialTable,
         hardware: Option<(&wgpu::Queue, [f64; 3], bool)>,
     ) -> Result<Self> {
+        Self::build_paged(device, queue, scene, table, hardware, None)
+    }
+
+    fn build_paged(
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        scene: &Scene,
+        table: &MaterialTable,
+        hardware: Option<(&wgpu::Queue, [f64; 3], bool)>,
+        paging: Option<ScenePaging>,
+    ) -> Result<Self> {
+        let paging = paging
+            .unwrap_or_else(|| ScenePaging::for_device(&machine::profile(), &device.limits()));
         let hw_layout = hardware.map(|(_, _, any_hit_shadows)| HwLayout {
             layout: crate::hw::bind_group_layout(device),
             any_hit_shadows,
         });
+        let mut scene_entries = vec![
+            layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
+            layout_entry(1, buffer_binding(STORAGE_READ)),
+            layout_entry(2, buffer_binding(STORAGE_READ)),
+            layout_entry(3, buffer_binding(STORAGE_READ)),
+        ];
+        for page in 0..paging.pages {
+            scene_entries.push(layout_entry(4 + page, buffer_binding(STORAGE_READ)));
+        }
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene"),
-            entries: &[
-                layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
-                layout_entry(1, buffer_binding(STORAGE_READ)),
-                layout_entry(2, buffer_binding(STORAGE_READ)),
-                layout_entry(3, buffer_binding(STORAGE_READ)),
-                layout_entry(4, buffer_binding(STORAGE_READ)),
-            ],
+            entries: &scene_entries,
         });
-        let scene_buffers = SceneBuffers::new(device, None, &scene_layout, scene)?;
+        let scene_buffers = SceneBuffers::new(device, queue, &scene_layout, scene, paging)?;
         // The hardware backend makes its boxes on the GPU, from the scene's buffers.
         let hw = match (hardware, &hw_layout) {
             (Some((queue, camera, _)), Some(hw)) => Some(Hardware {
@@ -1474,13 +2274,14 @@ impl Tracer {
                     &scene_buffers.group,
                     scene,
                     camera,
+                    paging,
                 )?,
                 layout: hw.clone(),
             }),
             _ => None,
         };
         let scene_bytes = scene_buffers.bytes;
-        let mut belt = wgpu::util::StagingBelt::new(device.clone(), BELT_CHUNK);
+        let mut belt = TrackedBelt::new(device.clone(), BELT_CHUNK);
         warm_belt(device, &mut belt);
 
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1529,6 +2330,7 @@ impl Tracer {
             entries: &[
                 layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
                 layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(4, buffer_binding(STORAGE_READ)),
                 texture(5, uint),
                 texture(6, uint),
                 texture(8, loaded),
@@ -1571,36 +2373,65 @@ impl Tracer {
                 texture(5, uint),
                 texture(6, uint),
                 texture(8, loaded),
+                layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
                 layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
                 texture(DENOISED_BINDING, loaded),
                 texture(WATER_ALBEDO_BINDING, loaded),
                 texture(WATER_MIRROR_BINDING, loaded),
+                texture(GLOSSY_BINDING, loaded),
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
             .chain(crate::clouds::shadow_layout_entries())
             .collect::<Vec<_>>(),
         });
-        // The water's pass (#369): the camera's rays through the G-buffer, the radiance cache and the
-        // emitters (the mirror's landing is lit as a bounce's is), the air and the clouds' shadows, and
-        // the two images it writes.
-        let water_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("water"),
+        // The two passes that trace reflection rays, `water` (#369) and `specular` (#404): the
+        // camera's rays through the G-buffer, the radiance cache and the emitters (a ray's landing is
+        // lit as a bounce's is), the air and the clouds' shadows, and the images each writes.
+        let reflection_layout = |label, outputs: &[u32]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[
+                    layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                    layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                    layout_entry(4, buffer_binding(STORAGE_READ)),
+                    texture(5, uint),
+                    texture(6, uint),
+                    texture(8, loaded),
+                    layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
+                    layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
+                ]
+                .into_iter()
+                .chain(
+                    outputs
+                        .iter()
+                        .map(|&binding| layout_entry(binding, storage_texture(GI_FORMAT))),
+                )
+                .chain(AtmosphereTables::layout_entries())
+                .chain(crate::clouds::shadow_layout_entries())
+                .collect::<Vec<_>>(),
+            })
+        };
+        let water_layout = reflection_layout(
+            "water",
+            &[WATER_ALBEDO_OUT_BINDING, WATER_MIRROR_OUT_BINDING],
+        );
+        let specular_layout = reflection_layout("specular", &[GLOSSY_OUT_BINDING]);
+        // The camera's sky share (#486): the camera, its up, the Materials and the share it writes.
+        let sky_probe_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky probe"),
             entries: &[
                 layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
-                layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(1, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(2, buffer_binding(STORAGE_WRITE)),
                 layout_entry(4, buffer_binding(STORAGE_READ)),
-                texture(5, uint),
-                texture(6, uint),
-                layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
-                layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
-                layout_entry(WATER_ALBEDO_OUT_BINDING, storage_texture(GI_FORMAT)),
-                layout_entry(WATER_MIRROR_OUT_BINDING, storage_texture(GI_FORMAT)),
-            ]
-            .into_iter()
-            .chain(AtmosphereTables::layout_entries())
-            .chain(crate::clouds::shadow_layout_entries())
-            .collect::<Vec<_>>(),
+            ],
+        });
+        let sky_probe_view = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky probe view"),
+            size: size_of::<[f32; 4]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let samples_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("denoise samples"),
@@ -1632,66 +2463,6 @@ impl Tracer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let primary = compute_pipeline(
-            device,
-            "primary",
-            shaders::PRIMARY,
-            "primary",
-            &camera_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-        );
-        let reference = compute_pipeline(
-            device,
-            "reference",
-            shaders::PATHTRACE,
-            "reference",
-            &camera_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &ReferenceOptions::default().constants(),
-        );
-        let normals = compute_pipeline(
-            device,
-            "normals",
-            shaders::SHADE,
-            "normals",
-            &normals_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-        );
-        let shadows = compute_pipeline(
-            device,
-            "shadows",
-            shaders::SHADE,
-            "shadows",
-            &shadows_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-        );
-        let gi = compute_pipeline(
-            device,
-            "gi",
-            shaders::SHADE,
-            "gi_trace",
-            &gi_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-        );
-        let gi_resolve = compute_pipeline(
-            device,
-            "gi resolve",
-            shaders::SHADE,
-            "gi_resolve",
-            &gi_resolve_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-        );
         let gi_cache = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("radiance cache"),
             size: GI_CACHE_SLOTS * GI_SLOT_WORDS * 4,
@@ -1700,60 +2471,61 @@ impl Tracer {
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let samples = compute_pipeline(
+        // The camera's table of the sky's light (#486), built here and not in the first frame.
+        camera_exposure::sky_light(0.0, 1.0);
+        let shader_pages = scene_buffers.pages_made();
+        let pipelines = PassPipelines::build(
             device,
-            "denoise samples",
-            shaders::SHADE,
-            "gi_samples",
-            &samples_layout,
-            &scene_layout,
+            &PassLayouts {
+                camera: &camera_layout,
+                scene: &scene_layout,
+                normals: &normals_layout,
+                shadows: &shadows_layout,
+                gi: &gi_layout,
+                gi_resolve: &gi_resolve_layout,
+                samples: &samples_layout,
+                shade: &shade_layout,
+                water: &water_layout,
+                specular: &specular_layout,
+                sky_probe: &sky_probe_layout,
+            },
             hw_layout.as_ref(),
-            &[],
+            ReferenceOptions::default(),
+            &paging.shader_pages(shader_pages),
         );
-        let shade = compute_pipeline(
-            device,
-            "shade",
-            shaders::SHADE,
-            "shade_pass",
-            &shade_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-        );
-        let water = compute_pipeline(
-            device,
-            "water",
-            shaders::SHADE,
-            "water_pass",
-            &water_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-        );
+
         let emissive = emissive_materials(table);
+        let emitting = std::time::Instant::now();
         let emitter_index = EmitterIndex::scan(scene, &emissive);
         let emitters = emitter_index.emitters();
+        let last_emitters = emitting.elapsed();
         let emitter_buffer = emitter_buffer(device, &emitters);
+        let emitters_over_budget = emitter_index.boxes() > emitter_index.budget().boxes;
         Ok(Self {
             scene: scene_buffers,
             scene_layout,
+            paging,
             camera_buffer,
             frame_buffer,
             materials,
             emissive,
             emitters,
             emitter_buffer,
+            shader_pages,
+            reference_options: ReferenceOptions::default(),
+            reference_pre_exposure: 0,
+            pre_exposure_pin: None,
             camera_layout,
-            primary,
-            reference,
+            primary: pipelines.primary,
+            reference: pipelines.reference,
             normals_layout,
-            normals,
+            normals: pipelines.normals,
             shadows_layout,
-            shadows,
+            shadows: pipelines.shadows,
             gi_layout,
-            gi,
+            gi: pipelines.gi,
             gi_resolve_layout,
-            gi_resolve,
+            gi_resolve: pipelines.gi_resolve,
             gi_cache,
             gi_frame: 0,
             gi_boost: 0,
@@ -1761,30 +2533,47 @@ impl Tracer {
             gi_boost_box: EVERYWHERE,
             camera_position: [0.0; 3],
             emitter_index,
+            emitter_job: None,
+            emitters_stale: false,
+            emitters_in_background: true,
+            emitters_over_budget,
+            emitters_ranked_from: None,
+            emitters_drawn_from: None,
             flat_ambient: false,
             samples_layout,
-            samples,
+            samples: pipelines.samples,
             denoise_pass: denoise::Pass::new(device),
             denoise: Denoise::default(),
             denoise_written: None,
             shade_layout,
-            shade,
+            shade: pipelines.shade,
             water_layout,
-            water,
+            water: pipelines.water,
+            specular_layout,
+            specular: pipelines.specular,
             post: Post::new(device),
+            sky_probe_layout,
+            sky_probe: pipelines.sky_probe,
+            sky_probe_view,
             sun_epoch: 0,
             history_sun_epoch: 0,
             night: Night::NONE,
             key_is_moon: false,
+            dawn_haze: 1.0,
+            humid_haze: 1.0,
             water_time: 0.0,
             water_pin: None,
+            gi_reach_pin: None,
             water_wind: None,
+            specular_pin: None,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
             shadow_weight: ShadowWeight::default(),
             atmosphere: AtmosphereTables::new(device),
             ground_level: 0.0,
+            air_radius_m: None,
             weather: Weather::Clear,
+            leaf_transmission_depth_pin: None,
             cloud_pin: None,
             cloud_state: std::sync::Mutex::new(CloudState::default()),
             adapter_ray_queries: false,
@@ -1792,11 +2581,11 @@ impl Tracer {
             cloud_view: None,
             cloud_test_edge: None,
             clouds: std::sync::Mutex::new(None),
+            clouds_reset: std::sync::atomic::AtomicBool::new(false),
             unshadowed: crate::clouds::unshadowed(device),
             look: Look::default(),
             stages: Stages::default(),
             last_frame_at: None,
-            smooth_end: smooth_end(scene),
             upscale: UpscalePass::new(device),
             still: Still::new(),
             scene_epoch: 0,
@@ -1812,7 +2601,7 @@ impl Tracer {
             last_grow_time: std::time::Duration::ZERO,
             last_upload_submit: std::time::Duration::ZERO,
             last_queue_submit: std::time::Duration::ZERO,
-            last_emitters: std::time::Duration::ZERO,
+            last_emitters,
             peak_growth_bytes: 0,
             peak_rebuild_bytes: 0,
             belt,
@@ -1820,28 +2609,86 @@ impl Tracer {
         })
     }
 
-    /// Finds the emitters of `scene` again, and makes a new buffer of them if they are not what the
-    /// last buffer held. The scan reads the packed level 0 (a few thousand words in most scenes) and
-    /// is made on every update of the scene, so a dig that opens an emitter to the room is seen by
-    /// the next frame.
+    /// Takes in the emitters of the regions that `update` changed, and builds their light tree
+    /// again if they are not what they were (see [`Tracer::refresh_emitters`]). This is made on
+    /// every update of the scene, so a dig that opens an emitter to the room is seen by the next
+    /// frame's samples.
     fn update_emitters(&mut self, device: &wgpu::Device, scene: &Scene, update: &SceneUpdate) {
         let Applied {
             emitters_changed, ..
         } = self.emitter_index.apply(scene, &self.emissive, update);
-        if emitters_changed {
-            let emitters = self.emitter_index.emitters();
+        self.emitters_stale |= emitters_changed;
+        self.refresh_emitters(device);
+        // What an update takes in is what a scan of all of level 0 would find, and the tree is that
+        // of the index unless one is still being built (a scan is the cost that this avoids; it is
+        // checked where it is cheap, which is everywhere but a scene of thousands of boxes).
+        debug_assert!(
+            self.emitter_index.boxes() > 2048
+                || (self.emitter_index == EmitterIndex::scan(scene, &self.emissive)
+                    && (self.emitter_job.is_some()
+                        || self.emitters_over_budget
+                        || self.emitters == self.emitter_index.emitters())),
+            "the emitters of an update are not those of the scene"
+        );
+    }
+
+    /// Takes the light tree that was being built if it is done, and builds one if the emitters have
+    /// changed: here if it is small (or background builds are off), on its own thread if not, which
+    /// fills the GPU buffer too, so that a frame never waits for either. One build runs at a time, and the tree in use until it is
+    /// done is unbiased (see [`crate::emitters`]).
+    fn refresh_emitters(&mut self, device: &wgpu::Device) {
+        if let Some(job) = self.emitter_job.take() {
+            if self.emitters_in_background && !job.is_finished() {
+                self.emitter_job = Some(job);
+                return;
+            }
+            (self.emitters, self.emitter_buffer) =
+                job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        }
+        if !std::mem::take(&mut self.emitters_stale) {
+            return;
+        }
+        let snapshot = self.emitter_index.snapshot();
+        let boxes = snapshot.boxes();
+        let camera = self.emitters_drawn_from;
+        self.emitters_over_budget = boxes > self.emitter_index.budget().boxes;
+        self.emitters_ranked_from = camera;
+        if self.emitters_in_background && boxes > INLINE_BOXES {
+            let device = device.clone();
+            self.emitter_job = Some(std::thread::spawn(move || {
+                let emitters = snapshot.build(camera);
+                let buffer = emitter_buffer(&device, &emitters);
+                (emitters, buffer)
+            }));
+        } else {
+            let emitters = snapshot.build(camera);
             if emitters != self.emitters {
                 self.emitter_buffer = emitter_buffer(device, &emitters);
                 self.emitters = emitters;
             }
         }
-        // What an update takes in is what a scan of all of level 0 would find (a scan is the cost
-        // that it avoids; this is checked where it is cheap, which is everywhere but a scene
-        // of thousands of boxes).
-        debug_assert!(
-            self.emitters.boxes > 2048 || self.emitters == Emitters::of(scene, &self.emissive),
-            "the emitters of an update are not those of the scene"
-        );
+    }
+
+    /// For a frame drawn from `camera` (in Voxels): takes in a tree that has been built, and ranks
+    /// a scene over its budget again if the camera has moved on.
+    fn follow_emitters(&mut self, device: &wgpu::Device, camera: [f64; 3]) {
+        self.emitters_drawn_from = Some(camera);
+        if self.emitters_over_budget && rank_again(self.emitters_ranked_from, camera) {
+            self.emitters_stale = true;
+        }
+        self.refresh_emitters(device);
+    }
+
+    /// Whether a big light tree is built beside the thread that draws (on by default), or on it.
+    pub fn set_background_emitters(&mut self, background: bool) {
+        self.emitters_in_background = background;
+    }
+
+    /// Waits until the tree is that of the emitters as they are now.
+    pub fn wait_for_emitters(&mut self, device: &wgpu::Device) {
+        let background = std::mem::replace(&mut self.emitters_in_background, false);
+        self.refresh_emitters(device);
+        self.emitters_in_background = background;
     }
 
     /// The emitters of the scene as the shaders have them, for tests.
@@ -1865,6 +2712,7 @@ impl Tracer {
     ) {
         self.gi_frame += 1;
         self.camera_position = camera.position;
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
@@ -1873,6 +2721,9 @@ impl Tracer {
         );
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
+        self.light_camera(camera, sun, &key);
+        // This path runs no denoiser: the frame's uniforms say so (see `write_uniforms`).
+        self.denoise_written = None;
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
         self.encode_atmosphere(
             device,
@@ -1885,7 +2736,6 @@ impl Tracer {
         );
         // Nothing carries over from one call to the next, the exposure included: it settles at
         // once, on this image. (The radiance cache does: it is the world's, not the image's.)
-        self.denoise_written = None;
         self.dispatch_primary(device, queue, profiler, encoder, target, 1.0, None);
         self.gi_boost = self.gi_boost.saturating_sub(1);
     }
@@ -1962,12 +2812,15 @@ impl Tracer {
         frame.light_settling(self.edit_settling > 0);
         self.gi_frame += 1;
         self.camera_position = camera.position;
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
             Some(profiler.frames_begun()),
             camera.position,
         );
+        self.light_camera(camera, sun, &key);
+        self.denoise_written = Some(frame.write());
         self.write_uniforms(
             queue,
             camera,
@@ -1989,8 +2842,8 @@ impl Tracer {
             &frame,
             self.stages.smooth_normals,
             (self.gi_boost > 0).then_some(self.gi_boost_box),
+            self.post.light().pre_exposure,
         );
-        self.denoise_written = Some(denoise.written());
         self.dispatch_primary(
             device,
             queue,
@@ -2046,8 +2899,9 @@ impl Tracer {
         samples: u32,
     ) -> u32 {
         let samples = batch_of(samples, target.reference_size);
-        let view = View::new(camera, sun, &self.night, target);
+        let view = View::new(camera, sun, &self.night, self.haze(), target);
         let first = self.accumulator.begin_batch(&view, samples);
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
@@ -2055,6 +2909,8 @@ impl Tracer {
             camera.position,
         );
         let key = self.settle_key(camera, sun);
+        self.light_camera(camera, sun, &key);
+        self.reference_pre_exposure = self.post.light().pre_exposure;
         self.write_uniforms(queue, camera, &key, (first, CENTRE, samples), 0);
         self.encode_atmosphere(
             device,
@@ -2114,6 +2970,7 @@ impl Tracer {
             !matches!(self.debug_view, DebugView::Lit | DebugView::CacheCells),
             Exposed::Reference,
             metering,
+            self.reference_pre_exposure,
         );
     }
 
@@ -2154,7 +3011,7 @@ impl Tracer {
         });
         self.last_frame_at = Some(now);
         let key = (
-            View::new(camera, sun, &self.night, target),
+            View::new(camera, sun, &self.night, self.haze(), target),
             self.scene_epoch,
         );
         let was_showing = matches!(self.still.last_plan(), Plan::Reference { .. });
@@ -2196,6 +3053,54 @@ impl Tracer {
         plan
     }
 
+    /// Makes the pipelines again when the scene has grown into a page the shaders do not declare:
+    /// a scene in the first page is read with no page branch (`brick_word` of one page is a plain
+    /// index), and each page the scene reaches into adds a branch. It never goes back down, so a
+    /// scene that shrinks and grows does not make them again and again. Called after every change
+    /// of the scene's buffers and before any pass is recorded.
+    fn follow_pages(&mut self, device: &wgpu::Device) {
+        let made = self.scene.pages_made();
+        if made <= self.shader_pages {
+            return;
+        }
+        self.shader_pages = made;
+        let pipelines = PassPipelines::build(
+            device,
+            &PassLayouts {
+                camera: &self.camera_layout,
+                scene: &self.scene_layout,
+                normals: &self.normals_layout,
+                shadows: &self.shadows_layout,
+                gi: &self.gi_layout,
+                gi_resolve: &self.gi_resolve_layout,
+                samples: &self.samples_layout,
+                shade: &self.shade_layout,
+                water: &self.water_layout,
+                specular: &self.specular_layout,
+                sky_probe: &self.sky_probe_layout,
+            },
+            self.hw.as_ref().map(|h| &h.layout),
+            self.reference_options,
+            &self.paging.shader_pages(made),
+        );
+        self.primary = pipelines.primary;
+        self.reference = pipelines.reference;
+        self.normals = pipelines.normals;
+        self.shadows = pipelines.shadows;
+        self.gi = pipelines.gi;
+        self.gi_resolve = pipelines.gi_resolve;
+        self.samples = pipelines.samples;
+        self.shade = pipelines.shade;
+        self.water = pipelines.water;
+        self.specular = pipelines.specular;
+        self.sky_probe = pipelines.sky_probe;
+    }
+
+    /// How many brick pages the tracing shaders declare (see [`Tracer::follow_pages`]).
+    pub fn shader_pages(&self) -> u32 {
+        self.shader_pages
+    }
+
     /// Brings the GPU copy of the Planet up to date with `scene`, which `update` describes the
     /// change to, and starts the reference image over. Only what changed is written, unless it
     /// no longer fits in the buffers, when all of `scene` is uploaded again.
@@ -2207,6 +3112,7 @@ impl Tracer {
         update: &SceneUpdate,
     ) -> Result<()> {
         self.update_scene_buffers(device, queue, scene, update)?;
+        self.follow_pages(device);
         if let Some(hw) = &mut self.hw {
             hw.scene
                 .update(device, queue, &self.scene.group, scene, update);
@@ -2344,7 +3250,7 @@ impl Tracer {
         jobs: &[(u8, [i32; 3], u32)],
         chunk: usize,
     ) -> Vec<Vec<[u32; 8]>> {
-        let mut pass = crate::hw::BoxPass::new(device, &self.scene_layout);
+        let mut pass = crate::hw::BoxPass::new(device, &self.scene_layout, self.paging);
         if chunk != usize::MAX {
             pass.set_chunk(chunk);
         }
@@ -2402,7 +3308,6 @@ impl Tracer {
         update: &SceneUpdate,
     ) -> Result<()> {
         self.restart_reference();
-        self.smooth_end = smooth_end(scene);
         let emitting = std::time::Instant::now();
         self.update_emitters(device, scene, update);
         self.last_emitters = emitting.elapsed();
@@ -2419,8 +3324,10 @@ impl Tracer {
         match update {
             SceneUpdate::Rebuilt => {
                 let before = self.scene.bytes;
-                self.scene = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
-                self.peak_rebuild_bytes = self.peak_rebuild_bytes.max(before + self.scene.bytes);
+                let extra = self
+                    .scene
+                    .rebuild(device, queue, &self.scene_layout, scene)?;
+                self.peak_rebuild_bytes = self.peak_rebuild_bytes.max(before + extra);
                 self.uploaded += self.scene.bytes;
                 return Ok(());
             }
@@ -2430,12 +3337,33 @@ impl Tracer {
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("scene upload"),
                 });
+                let copies = patch.copies();
+                // The highest brick word this patch writes, to make the pages it lands in first.
+                let mut bricks_end = 0;
+                for (part, range) in &copies {
+                    if *part == Part::Bricks {
+                        bricks_end = bricks_end.max(range.end);
+                    }
+                }
                 let grown_at = std::time::Instant::now();
                 let mut extra = 0;
                 let before = self.scene.bytes;
-                self.last_grown =
+                let (pages_grew, page_copied) =
                     self.scene
-                        .grow(device, &self.scene_layout, &mut encoder, scene, &mut extra)?;
+                        .ensure_pages(device, &mut encoder, scene, bricks_end, &mut extra)?;
+                let copied = page_copied
+                    + self.scene.grow(
+                        device,
+                        &self.scene_layout,
+                        &mut encoder,
+                        scene,
+                        &mut extra,
+                    )?;
+                if pages_grew {
+                    self.scene.rebuild_group(device, &self.scene_layout);
+                    self.scene.bytes = self.scene.measure();
+                }
+                self.last_grown = copied;
                 self.last_grow_time = grown_at.elapsed();
                 // Only a growth has a peak: with none, `before` is just the scene's size.
                 if extra > 0 {
@@ -2456,21 +3384,51 @@ impl Tracer {
                 // Each copy is a barrier on the GPU, and a patch is mostly small writes that are
                 // near each other, so they are made as a few long ones (see
                 // `RingPatch::copies`).
-                for (part, range) in patch.copies() {
-                    let (buffer, words) = match part {
-                        Part::Table => (&buffers.table, &scene.table),
-                        Part::Regions => (&buffers.regions, &scene.regions),
-                        Part::BrickRefs => (&buffers.brick_refs, &scene.brick_refs),
-                        Part::Bricks => (&buffers.bricks, &scene.bricks),
-                    };
-                    let bytes: &[u8] = bytemuck::cast_slice(&words[range.clone()]);
-                    let size = wgpu::BufferSize::new(bytes.len() as u64).expect("a range");
-                    self.belt
-                        .write_buffer(&mut encoder, buffer, range.start as u64 * 4, size)
-                        .slice(..)
-                        .copy_from_slice(bytes);
-                    written += bytes.len() as u64;
-                    writes += 1;
+                for (part, range) in copies {
+                    match part {
+                        Part::Bricks => {
+                            let mut start = range.start;
+                            while start < range.end {
+                                let page = start / buffers.paging.page_words;
+                                let page_start = page * buffers.paging.page_words;
+                                let end = range.end.min(page_start + buffers.paging.page_words);
+                                let buffer = buffers.pages[page]
+                                    .as_ref()
+                                    .expect("the bricks pages were made for the write");
+                                let bytes: &[u8] = bytemuck::cast_slice(&scene.bricks[start..end]);
+                                let size =
+                                    wgpu::BufferSize::new(bytes.len() as u64).expect("a range");
+                                self.belt
+                                    .write_buffer(
+                                        &mut encoder,
+                                        buffer,
+                                        (start - page_start) as u64 * 4,
+                                        size,
+                                    )
+                                    .slice(..)
+                                    .copy_from_slice(bytes);
+                                written += bytes.len() as u64;
+                                writes += 1;
+                                start = end;
+                            }
+                        }
+                        _ => {
+                            let (buffer, words) = match part {
+                                Part::Table => (&buffers.table, &scene.table),
+                                Part::Regions => (&buffers.regions, &scene.regions),
+                                Part::BrickRefs => (&buffers.brick_refs, &scene.brick_refs),
+                                Part::Bricks => unreachable!(),
+                            };
+                            let bytes: &[u8] = bytemuck::cast_slice(&words[range.clone()]);
+                            let size = wgpu::BufferSize::new(bytes.len() as u64).expect("a range");
+                            self.belt
+                                .write_buffer(&mut encoder, buffer, range.start as u64 * 4, size)
+                                .slice(..)
+                                .copy_from_slice(bytes);
+                            written += bytes.len() as u64;
+                            writes += 1;
+                        }
+                    }
                 }
                 let submitting = std::time::Instant::now();
                 self.belt.finish();
@@ -2485,17 +3443,42 @@ impl Tracer {
                 brick_refs_from,
                 bricks_from,
             } => {
-                let buffers = &self.scene;
-                if scene.brick_refs.len() > buffers.capacity[2]
-                    || scene.bricks.len() > buffers.capacity[3]
+                if scene.brick_refs.len() > self.scene.capacity[2]
+                    || scene.bricks.len() > self.scene.capacity[3]
                 {
                     let before = self.scene.bytes;
-                    self.scene = SceneBuffers::new(device, Some(queue), &self.scene_layout, scene)?;
-                    self.peak_rebuild_bytes =
-                        self.peak_rebuild_bytes.max(before + self.scene.bytes);
+                    let extra = self
+                        .scene
+                        .rebuild(device, queue, &self.scene_layout, scene)?;
+                    self.peak_rebuild_bytes = self.peak_rebuild_bytes.max(before + extra);
                     self.uploaded += self.scene.bytes;
                     return Ok(());
                 }
+                let bricks_end = if *bricks_from < scene.bricks.len() {
+                    scene.bricks.len()
+                } else {
+                    0
+                };
+                let mut extra = 0;
+                let before = self.scene.bytes;
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("bricks page grow"),
+                });
+                let (pages_grew, page_copied) =
+                    self.scene
+                        .ensure_pages(device, &mut encoder, scene, bricks_end, &mut extra)?;
+                if page_copied > 0 {
+                    queue.submit(std::iter::once(encoder.finish()));
+                    self.last_grown += page_copied;
+                }
+                if pages_grew {
+                    self.scene.rebuild_group(device, &self.scene_layout);
+                    self.scene.bytes = self.scene.measure();
+                }
+                if extra > 0 {
+                    self.peak_growth_bytes = self.peak_growth_bytes.max(before + extra);
+                }
+                let buffers = &self.scene;
                 for &region in regions {
                     let at = region * REGION_WORDS;
                     writes += 1;
@@ -2506,13 +3489,32 @@ impl Tracer {
                         at,
                     );
                 }
-                for (buffer, words, from) in [
-                    (&buffers.brick_refs, &scene.brick_refs, *brick_refs_from),
-                    (&buffers.bricks, &scene.bricks, *bricks_from),
-                ] {
-                    if from < words.len() {
+                if *brick_refs_from < scene.brick_refs.len() {
+                    writes += 1;
+                    written += write_words(
+                        queue,
+                        &buffers.brick_refs,
+                        &scene.brick_refs[*brick_refs_from..],
+                        *brick_refs_from,
+                    );
+                }
+                if bricks_end > 0 {
+                    let mut start = *bricks_from;
+                    while start < scene.bricks.len() {
+                        let page = start / buffers.paging.page_words;
+                        let page_start = page * buffers.paging.page_words;
+                        let end = scene
+                            .bricks
+                            .len()
+                            .min(page_start + buffers.paging.page_words);
+                        let buffer = buffers.pages[page]
+                            .as_ref()
+                            .expect("the bricks pages were made for the write");
+                        let bytes: &[u8] = bytemuck::cast_slice(&scene.bricks[start..end]);
+                        queue.write_buffer(buffer, (start - page_start) as u64 * 4, bytes);
+                        written += bytes.len() as u64;
                         writes += 1;
-                        written += write_words(queue, buffer, &words[from..], from);
+                        start = end;
                     }
                 }
             }
@@ -2542,7 +3544,8 @@ impl Tracer {
         self.last_grow_time
     }
 
-    /// The host's time in the emitter index of the last [`Tracer::update_scene`].
+    /// The host's time in the emitter index and light tree of [`Tracer::build`] or the last
+    /// [`Tracer::update_scene`].
     pub fn last_emitters(&self) -> std::time::Duration {
         self.last_emitters
     }
@@ -2578,9 +3581,20 @@ impl Tracer {
         self.peak_rebuild_bytes
     }
 
-    /// Bytes of GPU memory that the Planet's bricks take: the five buffers of the scene.
+    /// Bytes of GPU memory that the Planet's bricks take: the header, the table, the regions, the
+    /// brick refs, and the pages made so far.
     pub fn scene_bytes(&self) -> u64 {
         self.scene.bytes
+    }
+
+    /// Bytes of staging memory the belt's chunks take now.
+    pub fn staging_bytes(&self) -> u64 {
+        self.belt.bytes()
+    }
+
+    /// The device's brick page layout and the scene budget that fits it (#438).
+    pub fn paging(&self) -> ScenePaging {
+        self.paging
     }
 
     /// Bytes of the Planet written to the GPU so far: what [`Tracer::new`] made its buffers
@@ -2589,11 +3603,15 @@ impl Tracer {
         self.uploaded
     }
 
-    /// Starts the reference image and the upscaler's history over, for what the `View` cannot see:
+    /// Starts the reference image, the upscaler's history and the cloud pass's state over, for what the `View` cannot see:
     /// a new `Target`, whose buffer and history are empty whatever the count says.
     pub fn reset_accumulation(&mut self) {
         self.restart_reference();
         self.history.reset();
+        match self.clouds.get_mut().unwrap().as_mut() {
+            Some(clouds) => clouds.reset(),
+            None => *self.clouds_reset.get_mut() = true,
+        }
     }
 
     pub fn debug_view(&self) -> DebugView {
@@ -2632,6 +3650,62 @@ impl Tracer {
         }
     }
 
+    /// Sets the Planet's sea radius to `voxels` Voxels and scales the atmosphere's air with it
+    /// (#397): [`Tracer::set_ground_level`] as well, so the camera's height and the air agree.
+    /// The air's top and scale heights and its scattering follow the radius, so 50, 100 and
+    /// 200 km look like the approved sky (see [`crate::atmosphere::Atmosphere::at_radius`]).
+    pub fn set_planet_radius(&mut self, voxels: f64) {
+        let metres = voxels / brick_store::VOXELS_PER_METRE;
+        let air_changed = self.air_radius_m != Some(metres);
+        self.air_radius_m = Some(metres);
+        let ground_changed = voxels != self.ground_level;
+        self.ground_level = voxels;
+        if air_changed || ground_changed {
+            self.restart_reference();
+            self.history.reset();
+        }
+    }
+
+    /// Sets how much the dawn haze thickens the air's Mie layer, 1 (clear) and up: what the
+    /// day's sky says ([`crate::DaySky::dawn_haze`]). A sun that was set without a time of day
+    /// has no morning, and its air is clear.
+    pub(crate) fn set_dawn_haze(&mut self, thickening: f32) {
+        self.dawn_haze = thickening;
+    }
+
+    /// Sets how much the Weather's humidity (rain, fog) thickens the air's Mie layer, on top of
+    /// the dawn haze: 1 is dry, the default, and anything under it or not finite is 1. There is
+    /// one haze model, and this is the Weather's input to it (#344).
+    pub fn set_humid_haze(&mut self, thickening: f32) {
+        self.humid_haze = if thickening.is_finite() {
+            thickening.max(1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The Weather's share of the haze ([`Tracer::set_humid_haze`]).
+    pub(crate) fn humid_haze(&self) -> f32 {
+        self.humid_haze
+    }
+
+    /// How many times thicker the air's Mie layer is than a clear day's: the dawn haze times the
+    /// humidity's.
+    pub fn haze(&self) -> f32 {
+        self.dawn_haze * self.humid_haze
+    }
+
+    /// The air the look has, scaled to the Planet's radius if one was set, with the haze of the
+    /// hour and the Weather.
+    fn air(&self) -> Option<crate::atmosphere::Atmosphere> {
+        let air = self.look.atmosphere?;
+        let air = match self.air_radius_m {
+            Some(radius) => air.at_radius(radius as f32),
+            None => air,
+        };
+        Some(air.with_haze(self.haze()))
+    }
+
     /// The atmosphere's view of `camera` and `sun` on an image of `size` pixels.
     fn atmosphere_view(
         &self,
@@ -2647,7 +3721,42 @@ impl Tracer {
             sun_direction: sun.direction(),
             aspect: width as f32 / height.max(1) as f32,
             night_level: self.night.level,
+            // The frame's, once [`Tracer::light_camera`] has set it.
+            pre_exposure: self.post.light().pre_exposure,
         }
+    }
+
+    /// Sets the light that the next frame of `camera` and `sun` is exposed for, and with it the
+    /// frame's pre-exposure: before the frame's uniforms are written.
+    fn light_camera(&mut self, camera: &Camera, sun: &Sun, key: &KeyLight) {
+        let mut light = self.camera_light(camera, sun);
+        // A debug view's colours are not light and are drawn as they are, so its frames are not
+        // pre-exposed: what reads them back reads the colours. (The history length is drawn over
+        // the lit image.)
+        let lit = matches!(self.debug_view, DebugView::Lit | DebugView::HistoryLength);
+        light.pre_exposure = if lit {
+            self.pre_exposure_pin.unwrap_or_else(|| {
+                camera_exposure::pre_exposure_stops(
+                    light.ev100,
+                    key.radiance,
+                    key.light.angular_radius(),
+                )
+            })
+        } else {
+            0
+        };
+        self.post.set_light(light);
+    }
+
+    /// Holds the pre-exposure at `stops` whatever the light is (`None` puts it back), for tests:
+    /// no other value of it may change what is seen.
+    pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
+        self.pre_exposure_pin = stops.map(|s| s.min(camera_exposure::PRE_EXPOSURE_MAX_STOPS));
+    }
+
+    /// The stops of pre-exposure of the last frame.
+    pub fn pre_exposure_stops(&self) -> u32 {
+        self.post.light().pre_exposure
     }
 
     /// Records the atmosphere's pass for the view of `camera` and `sun` on an image of `size`
@@ -2663,7 +3772,12 @@ impl Tracer {
         sun: &Sun,
         size: (u32, u32),
     ) {
-        if let Some(air) = self.look.atmosphere {
+        // The water's mirror table is the water tier's size (#487).
+        let mirror = self.water_tier().mirror_sky;
+        self.atmosphere.set_mirror_size(device, mirror);
+        // Before the air: the aerial perspective reads how much sky the camera sees.
+        self.encode_sky_probe(device, queue, profiler, encoder, camera);
+        if let Some(air) = self.air() {
             let view = self.atmosphere_view(camera, sun, size);
             self.atmosphere.encode(
                 device,
@@ -2671,10 +3785,102 @@ impl Tracer {
                 profiler,
                 encoder,
                 &self.camera_buffer,
+                self.post.sky_share(),
                 &air,
                 &view,
             );
         }
+    }
+
+    /// The light the camera of `camera` and `sun` is exposed for (#486): of the open air at its
+    /// place, which the display pass then narrows by how much sky reaches it.
+    fn camera_light(&self, camera: &Camera, sun: &Sun) -> CameraLight {
+        let view = self.atmosphere_view(camera, sun, (1, 1));
+        let mu_s = view.mu_s();
+        let air = self
+            .air()
+            .unwrap_or(crate::atmosphere::Atmosphere::PHYSICAL);
+        let (moon_light, moon_mu) = match self.night.moon {
+            Some(moon) => {
+                let mu: f32 = (0..3)
+                    .map(|a| view.up[a] * moon.direction[a])
+                    .sum::<f32>()
+                    .clamp(-1.0, 1.0);
+                let through = air.sun_transmittance(air.observer_height, mu);
+                let up = air.disc_up(mu, moon.angular_radius);
+                (std::array::from_fn(|c| moon.light[c] * through[c] * up), mu)
+            }
+            None => ([0.0; 3], 0.0),
+        };
+        let night_level = self.night.level;
+        // A look with no atmosphere is lit in no physical unit: the pixels alone meter it.
+        let physical = self.air().is_some();
+        let elevation = mu_s.clamp(-1.0, 1.0).asin().to_degrees();
+        let ev100 = physical.then(|| {
+            camera_exposure::outdoor_ev100(&Outdoors {
+                air: &air,
+                mu_s,
+                haze: self.haze(),
+                night_level,
+                moon_light,
+                moon_mu,
+            })
+        });
+        let lift = if physical {
+            post::lift_in_the_air(view.camera_height as f32, air.top_height)
+        } else {
+            1.0
+        };
+        CameraLight {
+            ev100,
+            night_level,
+            golden: if physical {
+                crate::post::golden_hour(elevation)
+            } else {
+                0.0
+            },
+            trim_up: camera_exposure::trim_up_stops(elevation),
+            trim_down: ev100.map_or(camera_exposure::TRIM_DOWN_STOPS, |ev100| {
+                camera_exposure::trim_down_stops(ev100, lift)
+            }),
+            lift,
+            // [`Tracer::light_camera`] sets it: it depends on the key light too.
+            pre_exposure: 0,
+        }
+    }
+
+    /// The buffer the sky share's pass writes, the share in its first word.
+    pub(crate) fn sky_share(&self) -> &wgpu::Buffer {
+        self.post.sky_share()
+    }
+
+    /// Records the sky share's pass (`sky_probe.wgsl`): the camera's uniform must have been written.
+    fn encode_sky_probe(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        camera: &Camera,
+    ) {
+        let [x, y, z] = camera.horizon_up.map(|c| c as f32);
+        queue.write_buffer(&self.sky_probe_view, 0, bytemuck::bytes_of(&[x, y, z, 0.0]));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky probe"),
+            layout: &self.sky_probe_layout,
+            entries: &[
+                buffer_entry(0, &self.camera_buffer),
+                buffer_entry(1, &self.sky_probe_view),
+                buffer_entry(2, self.post.sky_share()),
+                buffer_entry(4, &self.materials),
+            ],
+        });
+        let mut pass = profiler.compute_pass(encoder, "sky_probe");
+        pass.set_pipeline(&self.sky_probe);
+        pass.set_bind_group(0, &self.scene.group, &[]);
+        self.bind_hw(&mut pass);
+        pass.set_bind_group(1, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
     }
 
     /// Says that the sun was changed (turned, or another one set), not that it moves with the
@@ -2705,7 +3911,6 @@ impl Tracer {
     /// going; a caller that puts the sky somewhere else says so with [`Tracer::sun_changed`].
     pub fn set_night(&mut self, night: Night) {
         self.night = night;
-        self.post.set_night_level(night.level);
     }
 
     pub fn night(&self) -> Night {
@@ -2744,6 +3949,45 @@ impl Tracer {
         })
     }
 
+    /// Sets what the specular lobe traces ([`SpecularTier`]): goldens and tests pin it; the game
+    /// draws at the machine's ([`Tracer::specular_tier`]).
+    pub fn set_specular_tier(&mut self, tier: SpecularTier) {
+        self.specular_pin = Some(tier);
+    }
+
+    /// Lifts the pin of [`Tracer::set_specular_tier`] with `None`, or sets one.
+    pub fn pin_specular_tier(&mut self, tier: Option<SpecularTier>) {
+        self.specular_pin = tier;
+    }
+
+    /// The tier the specular lobe draws at: the pinned one, or else the machine's.
+    pub fn specular_tier(&self) -> SpecularTier {
+        self.specular_pin.unwrap_or_else(|| {
+            SpecularTier::for_machine(&machine::profile(), self.backend().is_hardware())
+        })
+    }
+
+    /// Sets how far Primary's bounce rays look (#406). The default is the machine's
+    /// ([`GiReach::for_machine`]); goldens and tests pin [`GiReach::FLOOR`].
+    pub fn set_gi_reach(&mut self, reach: GiReach) {
+        self.gi_reach_pin = Some(reach);
+    }
+
+    /// Pins the bounce reach, or lets the machine choose it again with `None`.
+    pub fn pin_gi_reach(&mut self, reach: Option<GiReach>) {
+        self.gi_reach_pin = reach;
+    }
+
+    /// How far Primary's bounce rays look: the pinned reach, the process-wide `--gi-reach` pin,
+    /// or else the machine's, keyed on the active backend (the compute setting is the floor).
+    pub fn gi_reach(&self) -> GiReach {
+        self.gi_reach_pin
+            .or_else(crate::gi::process_gi_reach)
+            .unwrap_or_else(|| {
+                GiReach::for_machine(&machine::profile(), self.backend().is_hardware())
+            })
+    }
+
     /// Sets the wind the water's waves are weighted by, in metres a second in the Planet's frame
     /// (the look-dev's wind control); `None` reads the Weather's wind. The wind only weights the
     /// bank's layers, so changing it moves no layer's phase.
@@ -2766,8 +4010,11 @@ impl Tracer {
     /// [`KeyLight`]).
     pub fn key_light(&self, camera: &Camera, sun: &Sun) -> KeyLight {
         let view = self.atmosphere_view(camera, sun, (1, 1));
-        let sun_radiance = match self.look.atmosphere {
-            Some(air) => air.sun_light_on_ground(view.mu_s()),
+        let sun_radiance = match self.air() {
+            Some(air) => {
+                let up = air.disc_up(view.mu_s(), sun.angular_radius());
+                air.sun_light_on_ground(view.mu_s()).map(|c| c * up)
+            }
             None => self.look.sun,
         };
         let by_the_sun = KeyLight {
@@ -2782,10 +4029,11 @@ impl Tracer {
             .map(|a| view.up[a] * moon.direction[a])
             .sum::<f32>()
             .clamp(-1.0, 1.0);
-        let moon_radiance = match self.look.atmosphere {
+        let moon_radiance = match self.air() {
             Some(air) => {
                 let through = air.sun_transmittance(air.observer_height, mu_moon);
-                std::array::from_fn(|c| moon.light[c] * through[c])
+                let up = air.disc_up(mu_moon, moon.angular_radius);
+                std::array::from_fn(|c| moon.light[c] * through[c] * up)
             }
             None if mu_moon > 0.0 => moon.light,
             None => [0.0; 3],
@@ -2965,6 +4213,7 @@ impl Tracer {
     /// Builds the reference pipeline with `options` (see [`ReferenceOptions`]) and starts its
     /// image over. For tests.
     pub fn set_reference_options(&mut self, device: &wgpu::Device, options: ReferenceOptions) {
+        self.reference_options = options;
         self.reference = compute_pipeline(
             device,
             "reference",
@@ -2974,6 +4223,7 @@ impl Tracer {
             &self.scene_layout,
             self.hw.as_ref().map(|h| &h.layout),
             &options.constants(),
+            &self.paging.shader_pages(self.shader_pages),
         );
         self.restart_reference();
     }
@@ -3031,7 +4281,7 @@ impl Tracer {
             },
             flags: [
                 u32::from(self.stages.smooth_normals),
-                self.smooth_end.to_bits(),
+                0,
                 self.stages.normal_bias.weight().to_bits(),
                 u32::from(self.look.atmosphere.is_some()),
             ],
@@ -3052,7 +4302,9 @@ impl Tracer {
                 self.gi_frame,
                 u32::from(self.gi_boost > 0),
                 self.shadow_weight as u32,
-                0,
+                self.leaf_transmission_depth_pin.unwrap_or_else(|| {
+                    leaf_transmission_depth(&machine::profile(), self.backend().is_hardware())
+                }),
             ],
             boost_min: [
                 self.gi_boost_box.0[0],
@@ -3097,6 +4349,24 @@ impl Tracer {
                     (tier.depth_m as f32).to_bits(),
                     0,
                 ]
+            },
+            gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
+            specular: [
+                f32::from(u8::from(self.specular_tier().mirror_rays)),
+                0.0,
+                0.0,
+                0.0,
+            ],
+            pre_exposure: {
+                let scale = camera_exposure::pre_exposure_scale(self.post.light().pre_exposure);
+                let unscale = scale.recip();
+                // Only the à-trous filter's image is half float, so only it is stored scaled.
+                let denoised = if self.denoise == Denoise::Full && self.denoise_written.is_some() {
+                    unscale
+                } else {
+                    1.0
+                };
+                [scale, unscale, denoised, 0.0]
             },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -3146,6 +4416,7 @@ impl Tracer {
             self.dispatch_shadows(device, profiler, encoder, target);
             self.dispatch_gi(device, profiler, encoder, target, clouds);
             self.dispatch_water(device, profiler, encoder, target, clouds);
+            self.dispatch_specular(device, profiler, encoder, target, clouds);
             let written = self.dispatch_denoise(device, queue, profiler, encoder, target, denoise);
             self.dispatch_shade(device, profiler, encoder, target, written, clouds);
             // The clouds go over the lit image, after `shade` and before `post`.
@@ -3165,6 +4436,7 @@ impl Tracer {
             debug,
             Exposed::Primary,
             Metering::Adapt(rate),
+            self.post.light().pre_exposure,
         );
     }
 
@@ -3186,6 +4458,11 @@ impl Tracer {
 
     pub fn weather(&self) -> Weather {
         self.weather
+    }
+
+    /// Pins the foliage shadow-ray depth (#402), or lets the machine choose it with `None` (tests).
+    pub fn set_leaf_transmission_depth(&mut self, depth: Option<u32>) {
+        self.leaf_transmission_depth_pin = depth;
     }
 
     /// Sets what the cloud pass does. The default is the machine's ([`CloudTier::for_machine`]);
@@ -3435,7 +4712,15 @@ impl Tracer {
             return false;
         };
         let mut guard = self.clouds.lock().unwrap();
+        let made = guard.is_none();
         let clouds = guard.get_or_insert_with(|| Box::new(Clouds::new(device)));
+        if made
+            && self
+                .clouds_reset
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            clouds.reset();
+        }
         clouds.set_test_edge(self.cloud_test_edge);
         // The time the last frames' fill took, which sets how many frames a generation is spread
         // over (unless a test pinned the tier).
@@ -3473,6 +4758,7 @@ impl Tracer {
             &self.frame_buffer,
             &target.gbuffer,
             &target.lit_hdr,
+            self.post.light().pre_exposure,
         );
         true
     }
@@ -3492,6 +4778,8 @@ impl Tracer {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        // No clouds in this frame: the water reads `ground_sky` itself (#487).
+        self.atmosphere.set_mirror_live(false);
         if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
             clouds.restore_sky(
                 device,
@@ -3568,6 +4856,7 @@ impl Tracer {
             entries: &[
                 buffer_entry(0, &self.camera_buffer),
                 buffer_entry(2, &self.frame_buffer),
+                buffer_entry(4, &self.materials),
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
                 view(8, &target.normals),
@@ -3646,9 +4935,8 @@ impl Tracer {
     }
 
     /// The water's pass (`water_pass` in `shade.wgsl`, #369), timed as `water`: the albedo of every
-    /// water pixel seen straight on, and on a tier that traces the reflection one mirror ray's lit hit.
-    /// After `gi`, which folds the frame's samples into the radiance cache the mirror's hit is lit
-    /// from; the lit image's pass reads what it writes.
+    /// water pixel seen straight on, and its mirror ray's lit hit on a tier that traces the
+    /// reflection.
     fn dispatch_water(
         &self,
         device: &wgpu::Device,
@@ -3657,36 +4945,95 @@ impl Tracer {
         target: &Target,
         clouds: bool,
     ) {
+        self.dispatch_reflection(
+            device,
+            profiler,
+            encoder,
+            target,
+            clouds,
+            ReflectionPass {
+                name: "water",
+                layout: &self.water_layout,
+                pipeline: &self.water,
+                outputs: &[
+                    plane_entry(WATER_ALBEDO_OUT_BINDING, &target.water_albedo),
+                    plane_entry(WATER_MIRROR_OUT_BINDING, &target.water_mirror),
+                ],
+                traces: true,
+            },
+        );
+    }
+
+    /// The mirror ray of polished surfaces (`specular` in `shade.wgsl`, #404), timed as
+    /// `specular`. On a tier that traces none the pass is there and empty, so that the frame's
+    /// passes are the same on every machine; `shade_pass` then reads nothing of its image.
+    fn dispatch_specular(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        clouds: bool,
+    ) {
+        self.dispatch_reflection(
+            device,
+            profiler,
+            encoder,
+            target,
+            clouds,
+            ReflectionPass {
+                name: "specular",
+                layout: &self.specular_layout,
+                pipeline: &self.specular,
+                outputs: &[plane_entry(GLOSSY_OUT_BINDING, &target.glossy)],
+                traces: self.specular_tier().mirror_rays,
+            },
+        );
+    }
+
+    /// A pass that traces reflection rays, after `gi`, which folds the frame's samples into the
+    /// radiance cache that a ray's landing is lit from; the lit image's pass reads what it writes.
+    fn dispatch_reflection(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        clouds: bool,
+        reflection: ReflectionPass<'_>,
+    ) {
         let view = plane_entry;
         let guard = self.clouds.lock().unwrap();
         let (shadow_uniform, shadow_map) = self.cloud_shadow_bindings(guard.as_deref(), clouds);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("water"),
-            layout: &self.water_layout,
+            label: Some(reflection.name),
+            layout: reflection.layout,
             entries: &[
                 buffer_entry(0, &self.camera_buffer),
                 buffer_entry(2, &self.frame_buffer),
                 buffer_entry(4, &self.materials),
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
+                view(8, &target.normals),
                 buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
-                view(WATER_ALBEDO_OUT_BINDING, &target.water_albedo),
-                view(WATER_MIRROR_OUT_BINDING, &target.water_mirror),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
             .into_iter()
+            .chain(reflection.outputs.iter().cloned())
             .chain(self.atmosphere.entries())
             .collect::<Vec<_>>(),
         });
         let (width, height) = target.resolution.internal;
-        let mut pass = profiler.compute_pass(encoder, "water");
-        pass.set_pipeline(&self.water);
+        let mut pass = profiler.compute_pass(encoder, reflection.name);
+        pass.set_pipeline(reflection.pipeline);
         pass.set_bind_group(0, &self.scene.group, &[]);
         self.bind_hw(&mut pass);
         pass.set_bind_group(1, &group, &[]);
-        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        if reflection.traces {
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
     }
 
     /// The denoiser (`denoise.rs`, #55), in one timed pass called `denoise`: the frame's samples of
@@ -3777,6 +5124,7 @@ impl Tracer {
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
                 view(8, &target.normals),
+                buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
                 view(
                     DENOISED_BINDING,
@@ -3784,6 +5132,7 @@ impl Tracer {
                 ),
                 view(WATER_ALBEDO_BINDING, &target.water_albedo),
                 view(WATER_MIRROR_BINDING, &target.water_mirror),
+                view(GLOSSY_BINDING, &target.glossy),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
@@ -3961,6 +5310,7 @@ impl Tracer {
             &self.scene_layout,
             self.hw.as_ref().map(|h| &h.layout),
             &[],
+            &self.paging.shader_pages(self.shader_pages),
         );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
@@ -3987,6 +5337,8 @@ impl Tracer {
                     material: c[2][3] as u16,
                     // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
                     water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
+                    level: c[3][2],
+                    too_coarse: c[3][3],
                 });
                 (hit, read)
             })
@@ -3997,26 +5349,6 @@ impl Tracer {
 /// The pixels in an image of `size`.
 fn pixels(size: (u32, u32)) -> u64 {
     u64::from(size.0) * u64::from(size.1)
-}
-
-/// How far from the camera the smooth normals reach, in Voxels: 30 m, the prototype's, and no
-/// further than level 0 does.
-pub const SMOOTH_UP_TO: f32 = 600.0;
-
-/// A smoothed hit looks at the Voxels of a cube of 5 round the one in front of its face: its far
-/// corner is at most `|(4, 3, 3)|`, under 6 Voxels, from the point that was hit.
-const SMOOTH_REACH: f32 = 6.0;
-
-/// Where the smooth normals end for `scene`, in Voxels from the camera: [`SMOOTH_UP_TO`], or
-/// where that is more than level 0 holds, the distance that a brick is certain to be level 0's up
-/// to (a level 1 brick is only split while it is nearer than its boundary less the hysteresis,
-/// [`crate::lod::HYSTERESIS`]) less the reach of the window. A scene that is not made of rings has
-/// one level, and no end but 30 m.
-fn smooth_end(scene: &Scene) -> f32 {
-    scene.bands().map_or(SMOOTH_UP_TO, |bands| {
-        let level_0 = bands.floor(1) * (1.0 - crate::lod::HYSTERESIS);
-        SMOOTH_UP_TO.min(level_0 as f32 - SMOOTH_REACH).max(1.0)
-    })
 }
 
 /// The samples one dispatch takes when `samples` are asked for on an image of `size`: at least 1,
@@ -4094,6 +5426,17 @@ fn merged_boost_box(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_leaf_depth_override_takes_a_whole_number_up_to_the_ceiling() {
+        use super::{LEAF_TRANSMISSION_DEPTH_CEILING, parse_leaf_depth};
+        for depth in 1..=LEAF_TRANSMISSION_DEPTH_CEILING {
+            assert_eq!(parse_leaf_depth(&format!(" {depth} ")), Some(depth));
+        }
+        for text in ["0", "9", "-4", "four", "4.0", ""] {
+            assert_eq!(parse_leaf_depth(text), None, "{text:?}");
+        }
+    }
+
     #[test]
     fn the_water_time_wraps_in_f64_to_the_period_and_keeps_a_millisecond_after_a_day() {
         use super::{WATER_PERIOD, wrapped_water_time};
@@ -4263,7 +5606,7 @@ mod tests {
         );
         let at = |size: (u32, u32), scale: f32| {
             let target = Target::with_full_reference(&device, Resolution::scaled(size, scale));
-            View::new(&camera, &sun, &Night::NONE, &target)
+            View::new(&camera, &sun, &Night::NONE, 1.0, &target)
         };
         assert_eq!(at((64, 36), 0.5), at((64, 36), 0.5));
         assert_ne!(at((64, 36), 0.5), at((96, 54), 0.5), "the window's size");
@@ -4272,8 +5615,8 @@ mod tests {
         let moved = Camera::looking_at([1.0, 5.0, 0.0], [0.0; 3]);
         let target = Target::with_full_reference(&device, Resolution::native(64, 36));
         assert_ne!(
-            View::new(&camera, &sun, &Night::NONE, &target),
-            View::new(&moved, &sun, &Night::NONE, &target)
+            View::new(&camera, &sun, &Night::NONE, 1.0, &target),
+            View::new(&moved, &sun, &Night::NONE, 1.0, &target)
         );
     }
 }

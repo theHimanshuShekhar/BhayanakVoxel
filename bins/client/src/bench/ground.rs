@@ -215,27 +215,27 @@ mod tests {
     /// stretched map's height.
     #[test]
     fn a_stretched_relief_picks_its_own_spawn_and_the_report_says_where() {
-        let reach = 100;
         let spawn_on = |seed: u64, relief: Option<Relief>| {
             let mut map = WorldMap::with_radius(seed, TEST_MAP_SIZE, TEST_RADIUS);
             if let Some(relief) = relief {
                 map = map.with_relief(relief);
             }
-            // As the bench's test Planet is: without the standing Formations (#302), whose rule
-            // moves a Spawn, so that this is the Spawn that its camera is put on.
-            Planet::without_standing_kinds(map).spawn(reach)
+            // As the bench's test Planet is: without the standing Formations (#302) for its
+            // ground. `Planet::spawn` is the world map's Spawn either way, found when the map was
+            // built with the standing kinds' allowances.
+            Planet::without_standing_kinds(map).spawn()
         };
         // The same map and relief give the same Spawn again.
         let stretch = Relief::of_metres(2_000.0, 1_000.0);
-        assert_eq!(spawn_on(6, Some(stretch)), spawn_on(6, Some(stretch)));
-        // Seed 6 of the test map is one whose Spawn moves with the relief (found by a scan of
-        // seeds 1 to 400 at 2 km on the map of #293 with the Spawn clear of water: seed 6 is the
-        // first; before the Spawn skipped water it was seed 62, and before the review's choice
+        assert_eq!(spawn_on(2, Some(stretch)), spawn_on(2, Some(stretch)));
+        // Seed 2 of the test map is one whose Spawn moves with the relief (found by a scan of
+        // seeds 1 to 400 at 2 km on the map of #293 with the Spawn clear of water: seed 6 was the
+        // first, until the terrain wave of #417 made seed 2 the first; before the Spawn skipped water it was seed 62, and before the review's choice
         // seed 48 at 2 km; on the eroded map of #291 it was seed 51 at 2 km,
         // and seeds 3 and 31 at 12 km; on the share 0.48 map of #290 seed 31, at 2 and at 4 km).
         assert!(
-            far(unit(spawn_on(6, None)), unit(spawn_on(6, Some(stretch)))),
-            "the Spawn of seed 6 did not move with the relief: the generator changed, and the \
+            far(unit(spawn_on(2, None)), unit(spawn_on(2, Some(stretch)))),
+            "the Spawn of seed 2 did not move with the relief: the generator changed, and the \
              seed that shows a Spawn that is picked again has to be found again"
         );
         // The bench's test Planet with a relief is on that map's Spawn, at that map's height

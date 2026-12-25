@@ -1,0 +1,273 @@
+//! What kinds there are, what a Biome's names mean, and the layers of Plants.
+
+use super::*;
+
+/// The names that a Biome's `plants` use. "copse" is broadleaf in patches, and "riparian" is
+/// broadleaf only within [`BAND`] of water.
+pub const KIND_NAMES: [&str; 8] = [
+    "conifer",
+    "broadleaf",
+    "jungle",
+    "savanna",
+    "cactus",
+    "log",
+    "copse",
+    "riparian",
+];
+
+/// The names that a Biome's `cover` uses: "flowers" and "mushroom" are in drifts and patches of a
+/// noise, with a few outside them.
+pub const COVER_KINDS: [&str; 7] = [
+    "grass",
+    "dry_grass",
+    "flowers",
+    "fern",
+    "bush",
+    "shrub",
+    "mushroom",
+];
+
+/// A Plant kind: what grows (see the module's text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Conifer,
+    Broadleaf,
+    Jungle,
+    Savanna,
+    Cactus,
+    /// A fallen log or a stump.
+    Log,
+    // Ground cover (#273): a clump of each.
+    Grass,
+    DryGrass,
+    Flowers,
+    Fern,
+    /// A bush: leaves on solid twigs, as high as a person's chest.
+    Bush,
+    /// A shrub: a low bush, dry-leaved or needled.
+    Shrub,
+    Mushroom,
+}
+
+/// Where a kind of a Biome's list is placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Anywhere,
+    /// In patches (a noise of the place).
+    Copse,
+    /// Within [`BAND`] of water.
+    Riparian,
+    /// In the drifts of a noise of the place (flowers) or its patches (mushrooms), and a few
+    /// outside them.
+    Drift,
+    Patch,
+}
+
+impl Kind {
+    /// The kind and where of a name in a Biome's `plants`, if it is one of [`KIND_NAMES`].
+    pub(super) fn parse(name: &str) -> Option<(Kind, Mode)> {
+        Some(match name {
+            "conifer" => (Kind::Conifer, Mode::Anywhere),
+            "broadleaf" => (Kind::Broadleaf, Mode::Anywhere),
+            "jungle" => (Kind::Jungle, Mode::Anywhere),
+            "savanna" => (Kind::Savanna, Mode::Anywhere),
+            "cactus" => (Kind::Cactus, Mode::Anywhere),
+            "log" => (Kind::Log, Mode::Anywhere),
+            "copse" => (Kind::Broadleaf, Mode::Copse),
+            "riparian" => (Kind::Broadleaf, Mode::Riparian),
+            _ => return None,
+        })
+    }
+
+    /// The kind and where of a name in a Biome's `cover`, if it is one of [`COVER_KINDS`].
+    pub(super) fn parse_cover(name: &str) -> Option<(Kind, Mode)> {
+        Some(match name {
+            "grass" => (Kind::Grass, Mode::Anywhere),
+            "dry_grass" => (Kind::DryGrass, Mode::Anywhere),
+            "flowers" => (Kind::Flowers, Mode::Drift),
+            "fern" => (Kind::Fern, Mode::Anywhere),
+            "bush" => (Kind::Bush, Mode::Anywhere),
+            "shrub" => (Kind::Shrub, Mode::Anywhere),
+            "mushroom" => (Kind::Mushroom, Mode::Patch),
+            _ => return None,
+        })
+    }
+
+    /// The layer of the kind: a tree, a cactus or a log, or ground cover.
+    pub(super) fn layer(self) -> Layer {
+        match self {
+            Kind::Conifer
+            | Kind::Broadleaf
+            | Kind::Jungle
+            | Kind::Savanna
+            | Kind::Cactus
+            | Kind::Log => Layer::Trees,
+            _ => Layer::Undergrowth,
+        }
+    }
+
+    /// How many candidates a unit of the Biome's density is: a tree's crown covers some of the
+    /// ground and trees overlap, so the chance of a candidate is the cover wanted times this, and
+    /// tests measure that the cover is what the row says (`tests::the_canopy_is_...`).
+    pub(super) fn pack(self) -> f64 {
+        match self {
+            Kind::Conifer => 1.35,
+            Kind::Broadleaf => 1.8,
+            Kind::Jungle => 2.7,
+            Kind::Savanna => 2.3,
+            Kind::Cactus => 1.0,
+            _ => 1.0,
+        }
+    }
+
+    /// The ground, in square metres, that the crown of a tree of the kind covers on average.
+    pub(super) fn crown_area(self) -> f64 {
+        match self {
+            Kind::Conifer => 40.0,
+            Kind::Broadleaf => 60.0,
+            Kind::Jungle => 220.0,
+            Kind::Savanna => 120.0,
+            _ => 0.0,
+        }
+    }
+
+    /// The steepest ground (the map's slope: a rise over a run) a Plant of the kind grows on.
+    pub(super) fn max_slope(self) -> f64 {
+        match self {
+            Kind::Conifer => 0.5,
+            Kind::Broadleaf => 0.4,
+            Kind::Jungle => 0.55,
+            Kind::Savanna => 0.3,
+            Kind::Cactus => 0.25,
+            Kind::Log => 0.4,
+            Kind::Grass | Kind::DryGrass | Kind::Shrub => 0.6,
+            Kind::Flowers | Kind::Mushroom => 0.45,
+            Kind::Fern | Kind::Bush => 0.5,
+        }
+    }
+
+    /// The two or three leaf Materials of a tree of the kind, for the per-tree shade (R5).
+    pub(super) fn leaf_shades(self) -> &'static [Material] {
+        match self {
+            Kind::Broadleaf | Kind::Bush => &[LEAVES, BRIGHT_LEAVES, DEEP_LEAVES],
+            Kind::Conifer | Kind::Shrub => &[CONIFER_NEEDLES, BLUE_NEEDLES],
+            Kind::Jungle => &[JUNGLE_LEAVES, DEEP_LEAVES, BRIGHT_LEAVES],
+            Kind::Savanna => &[SAVANNA_LEAVES, DRY_LEAVES],
+            _ => &[],
+        }
+    }
+
+    /// The Material of the kind's leaves, if it has any.
+    pub(super) fn leaf(self) -> Option<Material> {
+        match self {
+            Kind::Conifer => Some(CONIFER_NEEDLES),
+            Kind::Broadleaf => Some(LEAVES),
+            Kind::Jungle => Some(JUNGLE_LEAVES),
+            Kind::Savanna => Some(SAVANNA_LEAVES),
+            Kind::Grass => Some(GRASS_TUFT),
+            Kind::DryGrass => Some(DRY_GRASS_TUFT),
+            Kind::Fern => Some(FERN),
+            Kind::Bush => Some(LEAVES),
+            Kind::Shrub => Some(CONIFER_NEEDLES),
+            Kind::Cactus | Kind::Log | Kind::Flowers | Kind::Mushroom => None,
+        }
+    }
+}
+
+/// A layer of the Plants: each has its own lattice of candidates, reach and cache of sites. The
+/// trees are the first; the ground cover (#273) the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::planet) enum Layer {
+    /// Trees, cacti, logs and stumps.
+    Trees,
+    /// Ground cover and undergrowth: clumps of grass, flowers, ferns, bushes and mushrooms.
+    Undergrowth,
+}
+
+/// How far a layer's Plants reach from their anchors, in Voxels.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Reach {
+    pub(super) up: f64,
+    pub(super) side: f64,
+    pub(super) down: f64,
+}
+
+impl Layer {
+    /// The candidates in each cube of sites.
+    pub(super) fn slots(self) -> u64 {
+        match self {
+            Layer::Trees => SLOTS,
+            Layer::Undergrowth => COVER_SLOTS,
+        }
+    }
+
+    pub(super) fn reach(self) -> Reach {
+        match self {
+            Layer::Trees => Reach {
+                up: UP_REACH,
+                side: SIDE_REACH,
+                down: DOWN_REACH,
+            },
+            Layer::Undergrowth => Reach {
+                up: COVER_UP_REACH,
+                side: COVER_SIDE_REACH,
+                down: COVER_DOWN_REACH,
+            },
+        }
+    }
+
+    /// What tells the layer's streams of randomness from the other's (none for the trees, whose
+    /// streams are what they were).
+    pub(super) fn salt(self) -> u64 {
+        match self {
+            Layer::Trees => 0,
+            Layer::Undergrowth => UNDERGROWTH_SALT,
+        }
+    }
+}
+
+/// What a Biome's row grows in the `layer`, as [`Kind::parse`] and [`Kind::parse_cover`] read it.
+pub(super) fn layer_entries(
+    layer: Layer,
+    row: &crate::biomes::Biome,
+) -> impl Iterator<Item = (Kind, Mode, f64)> + '_ {
+    let parse: fn(&str) -> Option<(Kind, Mode)> = match layer {
+        Layer::Trees => Kind::parse,
+        Layer::Undergrowth => Kind::parse_cover,
+    };
+    let list = match layer {
+        Layer::Trees => &row.plants,
+        Layer::Undergrowth => &row.cover,
+    };
+    list.iter()
+        .filter_map(move |a| parse(&a.kind).map(|(k, m)| (k, m, a.density)))
+}
+
+/// What a Biome's row grows as trees, as [`Kind::parse`] reads it.
+pub(super) fn entries(row: &crate::biomes::Biome) -> impl Iterator<Item = (Kind, Mode, f64)> + '_ {
+    layer_entries(Layer::Trees, row)
+}
+
+/// The kind of tree whose leaves a Biome's canopy gives a coarse ground Voxel, if its trees cover
+/// more than half the ground: the kind that covers the most. The cover is read from the row
+/// as the places' share of a crown's area over a cube's (`crown_area`), and a tree's crown covers
+/// more than half the ground where the load, which is the cover that would be if crowns did not
+/// overlap, is over `ln 2` (the share left bare of Poisson crowns is `e` to the minus load).
+pub(super) fn canopy_of(row: &crate::biomes::Biome) -> Option<Kind> {
+    let cell = f64::from(SITE_CELL) / M;
+    let load = |kind: Kind, density: f64| {
+        density * kind.pack() * SLOTS as f64 * kind.crown_area() / (cell * cell)
+    };
+    let trees: Vec<(Kind, f64)> = entries(row)
+        .filter(|(kind, mode, _)| *mode == Mode::Anywhere && kind.leaf().is_some())
+        .map(|(kind, _, density)| (kind, load(kind, density)))
+        .collect();
+    let total: f64 = trees.iter().map(|t| t.1).sum();
+    if total < std::f64::consts::LN_2 {
+        return None;
+    }
+    trees.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|t| t.0)
+}
+
+/// What the ground cover's streams of randomness and noises are salted with.
+pub(super) const UNDERGROWTH_SALT: u64 = 0x6b9d_12e7_c05a_43f1;

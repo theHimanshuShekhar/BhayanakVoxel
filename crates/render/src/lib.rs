@@ -21,6 +21,7 @@ pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
 pub mod camera;
+pub mod camera_exposure;
 pub mod cloud_cache;
 pub mod cloud_control;
 pub mod cloud_shadow;
@@ -32,12 +33,15 @@ mod debug_view;
 pub mod denoise;
 pub mod emitters;
 mod fallback;
+mod gi;
 mod gpu_materials;
 pub mod hw;
 pub mod lod;
 pub mod look;
+pub mod night_stopgap;
 mod offscreen;
 pub mod overlay;
+pub mod paging;
 pub mod post;
 mod profiler;
 pub mod reference;
@@ -45,6 +49,7 @@ pub mod reference;
 mod sampling_tests;
 pub mod scene;
 mod shaders;
+pub mod specular;
 pub mod still;
 pub mod sun;
 pub mod timing;
@@ -60,19 +65,23 @@ use std::error::Error;
 pub use camera::Camera;
 pub use cloud_control::CloudQuality;
 pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
-pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
+pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, MoonBody, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
+pub use gi::{GiReach, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
     BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
 };
-pub use post::{NormalBias, Stages, ToneCurve};
+pub use paging::ScenePaging;
+pub use post::{NormalBias, Stages};
 pub use profiler::Profiler;
 pub use scene::{
-    Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneUpdate, UploadCost,
+    Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,
+    UploadCost,
 };
+pub use specular::SpecularTier;
 pub use sun::Sun;
 pub use timing::Timings;
 pub use tracer::{

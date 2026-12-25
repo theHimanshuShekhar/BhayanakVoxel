@@ -5,7 +5,7 @@ mod common;
 
 use brick_store::{Brick, BrickCoord, BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
-use render::{Camera, DebugView, Image, Offscreen, Resolution, Scene, Sun};
+use render::{Camera, DebugView, Image, Offscreen, Resolution, RtBackend, Scene, Sun};
 
 fn material(name: &str) -> Material {
     Material(MaterialTable::built_in().by_name(name).unwrap().id)
@@ -81,6 +81,8 @@ fn gpu_of(scene: &Scene) -> Offscreen {
     let mut gpu = Offscreen::with_resolution(Resolution::native(W, H), scene).unwrap();
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
@@ -134,7 +136,8 @@ fn a_room_lit_only_by_an_emissive_block_is_lit_as_the_reference_has_it() {
     let reference = gpu.render_reference(&camera, 128);
     let r = mean(&reference);
     eprintln!("primary {p} reference {r}");
-    assert!(r > 0.03, "the room is lit: {r}");
+    // Rock's halfway albedo (#486) takes the Reference's room from 0.050 to 0.029.
+    assert!(r > 0.02, "the room is lit: {r}");
     assert!(
         (p / r - 1.0).abs() < 0.08,
         "Primary's room is {p} bright, the Reference's {r}"
@@ -184,6 +187,11 @@ const STRAFE_FRAMES: u32 = 16;
 /// it, and the mse of that against the view it is of, settled, and against the view of 8 frames
 /// before, settled.
 fn strafe_errors(scene: &Scene, frames: u32) -> (f64, f64) {
+    strafe_errors_at(scene, 0.4, frames)
+}
+
+/// The same at `step` Voxels a frame, for `frames` frames.
+fn strafe_errors_at(scene: &Scene, step: f64, frames: u32) -> (f64, f64) {
     let resolution = Resolution {
         internal: (80, 45),
         output: (W, H),
@@ -198,7 +206,7 @@ fn strafe_errors(scene: &Scene, frames: u32) -> (f64, f64) {
         let mut camera = room_camera();
         let right = camera.right();
         camera.position =
-            std::array::from_fn(|a| camera.position[a] + right[a] * 0.4 * f64::from(frames));
+            std::array::from_fn(|a| camera.position[a] + right[a] * step * f64::from(frames));
         // Inside the room (0..40 in x and z, and the wall is rock): a frame from inside a wall is
         // the same black image whatever the history holds, and says nothing.
         assert!(
@@ -217,14 +225,14 @@ fn strafe_errors(scene: &Scene, frames: u32) -> (f64, f64) {
     for frame in 1..=frames {
         image = moving.render_upscaled(&at(frame));
     }
-    // What the camera sees now, settled; and what it saw 8 frames before, settled.
+    // What the camera sees now, settled; and what it saw 8 frames before (or first), settled.
     let settled_at = |frame: u32| {
         let mut gpu = fresh();
         settled(&mut gpu, &at(frame), 100)
     };
     (
         mse(&image, &settled_at(frames)),
-        mse(&image, &settled_at(frames - 8)),
+        mse(&image, &settled_at(frames.saturating_sub(8))),
     )
 }
 
@@ -435,12 +443,12 @@ fn a_wall_thinner_than_a_cell_keeps_the_light_of_the_lit_side_off_the_dark_one()
     assert!(lit > 0.01, "the lit side is lit: {lit}");
 }
 
-/// The slots of the radiance cache (12 words each, `cache.wgsl`): the cells that hold light
+/// The slots of the radiance cache (`GI_SLOT_WORDS` words each, `cache.wgsl`): the cells that hold light
 /// (check, odd, and a weight), and the tombstones of the cells that were dropped (check 2).
 fn cache_census(gpu: &mut Offscreen) -> (usize, usize, usize) {
     const TOMBSTONE: u32 = 2;
     let words = gpu.read_radiance_cache();
-    let slots = words.chunks(12);
+    let slots = words.chunks(render::tracer::GI_SLOT_WORDS as usize);
     let live: Vec<u32> = slots
         .clone()
         .filter(|s| s[0] & 1 == 1 && f32::from_bits(s[8]) > 0.0)
@@ -559,22 +567,199 @@ fn valley_in_a_far_ridges_shadow(ridge_at: Option<i32>, cone: f32) -> Scene {
     Scene::new(&store, None)
 }
 
-/// Primary's mean luminance and the Reference's, for the valley with and without a ridge `ridge_at`
-/// Voxels off, against truth.
-fn valley_means(ridge_at: i32, cone: f32) -> [(f32, f32); 2] {
+/// Primary's mean luminance of the valley of `scene` at `reach`.
+fn valley_primary(scene: &Scene, camera: &Camera, sun: Sun, reach: render::GiReach) -> f32 {
+    let mut gpu = gpu_of(scene);
+    gpu.set_gi_reach(reach);
+    gpu.set_sun(sun);
+    warmed(&mut gpu, camera, 60);
+    let frames: Vec<Image> = (0..8).map(|_| gpu.render(camera)).collect();
+    frames.iter().map(mean).sum::<f32>() / 8.0
+}
+
+/// The Reference's mean luminance of the valley of `scene`.
+fn valley_reference(scene: &Scene, camera: &Camera, sun: Sun) -> f32 {
+    let mut gpu = gpu_of(scene);
+    gpu.set_gi_reach(render::GiReach::FLOOR);
+    gpu.set_sun(sun);
+    mean(&gpu.render_reference(camera, 128))
+}
+
+/// A valley whose back wall is a coarse-level cliff at `cliff_x` Voxels on +x: the floor is rock
+/// at level 0 and the cliff is solid level-4 bricks (128 Voxels each), so it costs thousands of
+/// bricks instead of millions. The sun is 45 degrees up behind the cliff.
+fn far_valley_wall(cliff_x: i32) -> Scene {
+    let rock = material("rock");
+    let mut store = BrickStore::new();
+    store.build_lod(4);
+    // Level-0 floor and low side walls around the origin.
+    for x in -8..8 {
+        for z in -8..8 {
+            store.insert(BrickCoord([x, -1, z]), Brick::solid(rock));
+        }
+    }
+    for y in 0..6 {
+        for a in -8..8 {
+            store.insert(BrickCoord([-8, y, a]), Brick::solid(rock));
+            store.insert(BrickCoord([a, y, -8]), Brick::solid(rock));
+            store.insert(BrickCoord([a, y, 7]), Brick::solid(rock));
+        }
+    }
+    // The held air ancestors above the level-0 bricks, so the selection reaches them.
+    let mut air = std::collections::BTreeSet::new();
+    for x in -8..8 {
+        for z in -8..8 {
+            for y in [-1, 0, 1, 2, 3, 4, 5] {
+                let mut c = BrickCoord([x, y, z]);
+                for level in 1..=4 {
+                    c = c.parent();
+                    air.insert((level, c));
+                }
+            }
+        }
+    }
+    for (level, coord) in air {
+        store.insert_at(level, coord, Brick::AIR);
+    }
+    // The cliff, one level-4 brick thick at `cliff_brick` and high enough to shade the 45-degree
+    // sun. The near one is wide enough to cover much of the floor's bounce hemisphere; the far one
+    // keeps a similar angular width.
+    let cliff_brick = cliff_x / 128;
+    // The far cliff is low and wide so the whole wall stays within the ceiling's 3.3 km reach:
+    // it blocks the low test sun and fills much of the floor's bounce hemisphere.
+    let (height, across) = if cliff_brick > 300 {
+        (156, 312)
+    } else {
+        (cliff_brick + 8, 63)
+    };
+    for y in 0..height {
+        for z in -across..=across {
+            store.insert_at(4, BrickCoord([cliff_brick, y, z]), Brick::solid(rock));
+        }
+    }
+    let camera = [40.0, 24.0, 0.0];
+    let bands = render::lod::Bands::with_d0(1000.0);
+    let centre = [cliff_brick * 64, height * 64, 0];
+    let radius = ((f64::from(centre[0]).powi(2)
+        + f64::from(centre[1]).powi(2)
+        + f64::from(across * 128).powi(2))
+    .sqrt()
+        + 3000.0)
+        .ceil() as i32;
+    let bound = render::scene::Bound { centre, radius };
+    Scene::rings(&store, camera, bands, bound).expect("the far valley scene")
+}
+
+/// A valley under a cliff past the old 820 m reach is lit by the sky instead of the cliff at the
+/// floor reach, and comes out brighter than the Reference; the machine's reach scales it down.
+/// Measured on lavapipe at 64x36: the floor's reach is 3.26% brighter than the Reference, the
+/// middle and ceiling 1.69% darker. The bound is 5% brighter at every tier, and within 2% at the
+/// middle and ceiling (where the cliff is within the bounce's reach).
+#[test]
+fn a_valley_under_a_cliff_past_the_old_reach_is_not_brighter_than_the_reference() {
     let camera = Camera::looking_at([40.0, 24.0, 0.0], [-60.0, 14.0, 0.0]);
-    let sun = Sun::new([1.0, 1.0, 0.0], cone).expect("a direction");
-    [None, Some(ridge_at)].map(|ridge| {
-        let scene = valley_in_a_far_ridges_shadow(ridge, cone);
-        let mut gpu = gpu_of(&scene);
+    let sun = Sun::new([1.0, 1.0, 0.0], 0.02).expect("a direction");
+    let scene = far_valley_wall(16_896);
+    let gpu_at = |reach| {
+        let mut gpu = Offscreen::with_resolution(Resolution::native(64, 36), &scene).unwrap();
+        gpu.use_legacy_light();
+        gpu.set_flat_ambient(false);
+        gpu.set_gi_reach(reach);
         gpu.set_sun(sun);
-        warmed(&mut gpu, &camera, 60);
-        let frames: Vec<Image> = (0..8).map(|_| gpu.render(&camera)).collect();
-        let primary = frames.iter().map(mean).sum::<f32>() / 8.0;
-        let reference = mean(&gpu.render_reference(&camera, 128));
-        eprintln!("ridge {ridge:?}: primary {primary} reference {reference}");
-        (primary, reference)
-    })
+        gpu
+    };
+    let reference = mean(&gpu_at(render::GiReach::FLOOR).render_reference(&camera, 32));
+    let mut primary = Vec::new();
+    for reach in [
+        render::GiReach::FLOOR,
+        render::GiReach::MID,
+        render::GiReach::CEILING,
+    ] {
+        let mut gpu = gpu_at(reach);
+        for _ in 0..24 {
+            gpu.render(&camera);
+        }
+        let frames: Vec<Image> = (0..2).map(|_| gpu.render(&camera)).collect();
+        let got = frames.iter().map(mean).sum::<f32>() / 2.0;
+        eprintln!(
+            "valley {reach:?}: primary {got:.6} reference {reference:.6} ratio {:.4}%",
+            (got / reference - 1.0) * 100.0
+        );
+        assert!(
+            got <= 1.05 * reference,
+            "{reach:?}: the valley floor is {got}, over 5% brighter than the Reference {reference}"
+        );
+        primary.push(got);
+    }
+    for got in &primary[1..] {
+        assert!(
+            (got / reference - 1.0).abs() < 0.02,
+            "past the old reach the cliff is in reach: {got} against {reference}"
+        );
+        assert!(
+            (got - reference).abs() < (primary[0] - reference).abs(),
+            "the longer reach must not be further from the Reference: {got} and {reference} against {}",
+            primary[0]
+        );
+    }
+}
+
+/// A cliff at 45 000 Voxels (2.25 km) is past both the 820 m floor and the 1.6 km middle: the
+/// floor and middle miss it and come out brighter than the Reference, and only the ceiling reaches
+/// all of it and stays within 2%. This separates the ceiling from the middle.
+#[test]
+fn a_cliff_past_the_middle_is_reached_only_by_the_ceiling() {
+    let camera = Camera::looking_at([40.0, 24.0, 0.0], [-60.0, 14.0, 0.0]);
+    let sun = Sun::new([1.0, 0.1, 0.0], 0.02).expect("a direction");
+    let scene = far_valley_wall(45_000);
+    let gpu_at = |reach| {
+        let mut gpu = Offscreen::with_resolution(Resolution::native(64, 36), &scene).unwrap();
+        gpu.use_legacy_light();
+        gpu.set_flat_ambient(false);
+        gpu.set_gi_reach(reach);
+        gpu.set_sun(sun);
+        gpu
+    };
+    let reference = mean(&gpu_at(render::GiReach::FLOOR).render_reference(&camera, 32));
+    let mut primary = Vec::new();
+    for reach in [
+        render::GiReach::FLOOR,
+        render::GiReach::MID,
+        render::GiReach::CEILING,
+    ] {
+        let mut gpu = gpu_at(reach);
+        for _ in 0..24 {
+            gpu.render(&camera);
+        }
+        let frames: Vec<Image> = (0..2).map(|_| gpu.render(&camera)).collect();
+        let got = frames.iter().map(mean).sum::<f32>() / 2.0;
+        eprintln!(
+            "cliff {reach:?}: primary {got:.6} reference {reference:.6} ratio {:.4}%",
+            (got / reference - 1.0) * 100.0
+        );
+        primary.push(got);
+    }
+    assert!(
+        primary[0] > 1.015 * reference,
+        "the floor must miss the 2.25 km cliff: {} against {reference}",
+        primary[0]
+    );
+    assert!(
+        primary[1] > 1.015 * reference,
+        "the middle (1.6 km) must miss the 2.25 km cliff: {} against {reference}",
+        primary[1]
+    );
+    assert!(
+        (primary[2] / reference - 1.0).abs() < 0.02,
+        "the ceiling reaches the 2.25 km cliff: {} against {reference}",
+        primary[2]
+    );
+    assert!(
+        (primary[2] - reference).abs() < (primary[1] - reference).abs(),
+        "the ceiling must be closer to the Reference than the middle: {} and {} against {reference}",
+        primary[2],
+        primary[1]
+    );
 }
 
 /// The valley is in the shadow of a ridge `ridge_at` Voxels off. The sun's rays of Primary's GI
@@ -582,21 +767,34 @@ fn valley_means(ridge_at: i32, cone: f32) -> [(f32, f32); 2] {
 /// the bounces' reach, or the shadowed walls and floor are lit by the sun in the cache and bounce it
 /// into one another: the valley comes out brighter than the Reference's.
 fn assert_far_ridges_shadow_is_held(ridge_at: i32, cone: f32) {
-    let [(open_p, open_r), (shaded_p, shaded_r)] = valley_means(ridge_at, cone);
+    let camera = Camera::looking_at([40.0, 24.0, 0.0], [-60.0, 14.0, 0.0]);
+    let sun = Sun::new([1.0, 1.0, 0.0], cone).expect("a direction");
+    let open_scene = valley_in_a_far_ridges_shadow(None, cone);
+    let shaded_scene = valley_in_a_far_ridges_shadow(Some(ridge_at), cone);
+    let open_r = valley_reference(&open_scene, &camera, sun);
+    let shaded_r = valley_reference(&shaded_scene, &camera, sun);
     // The sun is what lights the open floor, and the ridge takes it away.
     assert!(
         open_r > 1.5 * shaded_r,
         "the ridge shades: {open_r} against {shaded_r}"
     );
-    // Both are as the Reference has them: the open one (no cap in the way) and the shaded one.
-    assert!(
-        (open_p / open_r - 1.0).abs() < 0.08,
-        "open: {open_p} against {open_r}"
-    );
-    assert!(
-        (shaded_p / shaded_r - 1.0).abs() < 0.015,
-        "in the ridge's shadow: Primary {shaded_p}, the Reference's {shaded_r}"
-    );
+    // Both are as the Reference has them, at the floor's reach and at the ceiling's: the open
+    // one (no cap in the way) and the shaded one.
+    for reach in [render::GiReach::FLOOR, render::GiReach::CEILING] {
+        let open_p = valley_primary(&open_scene, &camera, sun, reach);
+        let shaded_p = valley_primary(&shaded_scene, &camera, sun, reach);
+        eprintln!(
+            "ridge {ridge_at} reach {reach:?}: open {open_p} against {open_r}, shaded {shaded_p} against {shaded_r}"
+        );
+        assert!(
+            (open_p / open_r - 1.0).abs() < 0.08,
+            "open at {reach:?}: {open_p} against {open_r}"
+        );
+        assert!(
+            (shaded_p / shaded_r - 1.0).abs() < 0.015,
+            "in the ridge's shadow at {reach:?}: Primary {shaded_p}, the Reference's {shaded_r}"
+        );
+    }
 }
 
 #[test]
@@ -611,4 +809,51 @@ fn a_ridge_near_the_end_of_the_suns_reach_still_shades_the_valley_for_the_bounce
     // is within its reach (`GI_SUN_REACH`, 65 536 Voxels, 3.3 km). What is further than that is lit
     // as if open in the cache, which ADR 0005 names; this holds the reach itself.
     assert_far_ridges_shadow_is_held(44_000, 0.01);
+}
+
+/// The active backend chooses the default reach: the compute tracer is the floor even on a big
+/// CPU machine, and a pin survives the tracer being rebuilt for a backend change.
+#[test]
+fn the_reach_follows_the_active_backend_and_a_pin_survives_a_rebuild() {
+    let scene = Scene::default();
+    let resolution = Resolution::native(8, 8);
+    let mut gpu = Offscreen::without_ray_queries(resolution, &scene, RtBackend::Hardware).unwrap();
+    assert_eq!(gpu.rt().active, RtBackend::Compute);
+    assert_eq!(gpu.gi_reach(), render::GiReach::FLOOR);
+    gpu.set_gi_reach(render::GiReach::CEILING);
+    assert_eq!(gpu.gi_reach(), render::GiReach::CEILING);
+    gpu.set_backend(&scene, RtBackend::Compute).unwrap();
+    assert_eq!(gpu.gi_reach(), render::GiReach::CEILING);
+}
+
+#[test]
+fn a_pillar_passed_at_speed_does_not_ghost_in_noisy_gi() {
+    // The fast version of the pillar test above: 1.2 Voxels a frame, 6 frames, across the pillar's
+    // front in the lamp-lit room. The wall behind the pillar must not carry the pillar's light
+    // after it passes: the frame is close to the view it is of and far from the first view. With
+    // the upscaler's history carried on the same surface and clamped only by the wide still-view
+    // slack (before #399's fix), the frame is 154 from its view; with the history depth check and
+    // the fast-motion history shortened, it is 43 (the first view is 705 away).
+    let scene = pillared_room();
+    let (now, old) = strafe_errors_at(&scene, 1.2, 6);
+    eprintln!("fast strafe past a pillar: {now:.1} from its view, {old:.1} from the first");
+    assert!(
+        now < 80.0,
+        "the frame is {now} from its view (was 154 before the ghosting fix)"
+    );
+}
+
+#[test]
+fn a_slow_strafe_past_a_close_pillar_does_not_ghost_the_wall_behind_it() {
+    // A strafe at 0.4 Voxels a frame at 160x90: the close pillar (about 2.1 output pixels a
+    // frame) passes the wall behind it, which moves only about 0.85 pixels a frame (under the
+    // first fix's 2-pixel per-pixel gate, so it was a no-op there). The wall must not carry the
+    // pillar's light: main's upscaler gave 104.80 from its view; this head gives 52.76.
+    let scene = pillared_room();
+    let (now, old) = strafe_errors_at(&scene, 0.4, STRAFE_FRAMES);
+    eprintln!("slow strafe past a pillar: {now:.2} from its view, {old:.2} from 8 frames back");
+    assert!(
+        now < 75.0,
+        "the frame is {now} from its view (was 104.80 before the neighbourhood fix)"
+    );
 }
