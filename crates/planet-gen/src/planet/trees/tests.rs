@@ -1845,7 +1845,9 @@ const SPECIES: [Kind; 8] = [
 fn every_species_has_level_bands_and_keeps_its_shape_budget() {
     for kind in SPECIES {
         let budget = kind.form().expect("a species has a row").budget;
-        for crowd in [0.0, 0.5, 1.0] {
+        // The needle trees that stand as spires are taller, with more whorls.
+        let spires = matches!(kind, Kind::Spruce | Kind::Fir).then_some(Extra::Spire(1.0));
+        for extra in [0.0, 0.5, 1.0].map(Extra::Crowd).into_iter().chain(spires) {
             let mut most = 0;
             // Enough trees that each crowding has many of each age (the dice draw it).
             for i in 0..300u64 {
@@ -1861,7 +1863,7 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
                     false,
                     None,
                     &mut dice,
-                    Extra::Crowd(crowd),
+                    extra,
                 );
                 most = most.max(tree.prims.len());
                 for level in 0..=MAX_LEVEL {
@@ -1873,7 +1875,7 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
                     );
                 }
             }
-            eprintln!("{kind:?} crowd {crowd}: {most} shapes most");
+            eprintln!("{kind:?} {extra:?}: {most} shapes most");
             assert!(most <= budget, "{kind:?}: {most} shapes over {budget}");
         }
     }

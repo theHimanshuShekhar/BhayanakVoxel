@@ -46,6 +46,8 @@ pub(super) enum Extra {
     Tilt([f64; 2]),
     /// How crowded a species' tree stands, 0 in the open to 1 in a forest.
     Crowd(f64),
+    /// A species' tree that stands out of its forest, by the same crowding (#522).
+    Spire(f64),
 }
 
 impl Tree {
@@ -100,11 +102,17 @@ impl Tree {
             | Kind::Spruce
             | Kind::Fir
             | Kind::Larch => {
-                let crowd = match extra {
-                    Extra::Crowd(crowd) => crowd,
-                    _ => 0.5,
+                let (crowd, spire) = match extra {
+                    Extra::Crowd(crowd) => (crowd, false),
+                    Extra::Spire(crowd) => (crowd, true),
+                    _ => (0.5, false),
                 };
-                b.species(kind.form().expect("a species has a row"), crowd, leaf);
+                b.species(
+                    kind.form().expect("a species has a row"),
+                    crowd,
+                    spire,
+                    leaf,
+                );
             }
         }
         let Builder {

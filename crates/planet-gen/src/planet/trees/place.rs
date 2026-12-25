@@ -108,6 +108,11 @@ pub(super) const POINT_CELL: f64 = 512.0;
 pub(super) const COPSE_CELL: i32 = 2048;
 /// A copse's patches are where the noise is above this; elsewhere only lone trees.
 pub(super) const COPSE_FROM: f64 = 0.18;
+/// The noise of the groups of spires (#522): its salt, how wide its patches are in Voxels (26 m)
+/// and where a patch starts. Outside them a spire stands alone ([`STRAY`]).
+pub(super) const SPIRE_SALT: u64 = 0x5b1e_9d47_2a6c_f083;
+pub(super) const SPIRE_CELL: i32 = 512;
+pub(super) const SPIRE_FROM: f64 = 0.3;
 /// The share of a copse's chance that a lone tree outside a patch has.
 pub(super) const LONE: f64 = 0.04;
 
@@ -731,6 +736,7 @@ impl Planet {
                 * kind.pack()
                 * match mode {
                     Mode::Copse => self.copse_share(anchor),
+                    Mode::Spire => self.drift_share(anchor, SPIRE_SALT, SPIRE_CELL, SPIRE_FROM),
                     Mode::Drift => self.drift_share(anchor, DRIFT_SALT, DRIFT_CELL, DRIFT_FROM),
                     Mode::Patch => self.drift_share(anchor, PATCH_SALT, PATCH_CELL, PATCH_FROM),
                     _ => 1.0,
@@ -765,7 +771,8 @@ impl Planet {
             if spot.snowy && kind == Kind::Cactus {
                 return None;
             }
-            return Some(self.grow(kind, &spot, crowd_of(row), &mut dice));
+            let spire = mode == Mode::Spire;
+            return Some(self.grow(kind, &spot, crowd_of(row), spire, &mut dice));
         }
         None
     }
@@ -797,7 +804,14 @@ impl Planet {
     }
 
     /// Grows the Plant of `kind` at `spot` from `dice`.
-    pub(super) fn grow(&self, kind: Kind, spot: &Spot, crowd: f64, dice: &mut Dice) -> Tree {
+    pub(super) fn grow(
+        &self,
+        kind: Kind,
+        spot: &Spot,
+        crowd: f64,
+        spire: bool,
+        dice: &mut Dice,
+    ) -> Tree {
         // Leaves are yellower in a dry Climate: a draw against how dry the place is.
         let dry = ((0.65 - spot.moisture) / 0.35).clamp(0.0, 1.0);
         let yellow = dice.next() < dry;
@@ -839,6 +853,7 @@ impl Planet {
         let extra = match log {
             Some((half, heading, rise)) => Extra::Log(half, heading, rise),
             None if kind.layer() == Layer::Undergrowth => Extra::Tilt(self.ground_tilt(spot)),
+            None if spire => Extra::Spire(crowd),
             None if kind.form().is_some() => Extra::Crowd(crowd),
             None => Extra::Nothing,
         };

@@ -12,10 +12,11 @@ use crate::planet::tests::planet;
 /// The kinds, each with the band of the share of the upward rays that reach the sky through one
 /// crown of it.
 const CROWNS: [(Kind, (f64, f64)); 10] = [
-    (Kind::Oak, (0.15, 0.35)),
-    (Kind::Maple, (0.15, 0.35)),
-    (Kind::Birch, (0.15, 0.35)),
-    (Kind::Beech, (0.15, 0.35)),
+    // The broadleaves of #522: the beech closed, the birch the most open.
+    (Kind::Oak, (0.05, 0.20)),
+    (Kind::Maple, (0.07, 0.25)),
+    (Kind::Birch, (0.09, 0.30)),
+    (Kind::Beech, (0.01, 0.12)),
     (Kind::Pine, (0.15, 0.45)),
     (Kind::Spruce, (0.05, 0.20)),
     (Kind::Fir, (0.05, 0.20)),
@@ -162,8 +163,10 @@ fn print_the_porosity() {
 fn sky_shows_through_a_crown_and_reaches_the_forest_floor() {
     // Over the crowns of a kind, and over its smaller and its larger half alone, so that the
     // look holds across the sizes and not only on the whole.
+    let mut of = Vec::new();
     for (kind, (low, high)) in CROWNS {
         let trees = single_crowns(kind, box_of(kind));
+        of.push((kind, mean_sky(&trees)));
         let half = trees.len() / 2;
         for (which, part) in [
             ("all", &trees[..]),
@@ -176,6 +179,12 @@ fn sky_shows_through_a_crown_and_reaches_the_forest_floor() {
                 "{sky:.3} of the rays under the {which} {kind:?} crowns reach the sky"
             );
         }
+    }
+    // Of the four broadleaves the beech's crown is the densest and the birch's the airiest.
+    let of = |kind| of.iter().find(|c| c.0 == kind).expect("measured").1;
+    for other in [Kind::Oak, Kind::Maple] {
+        assert!(of(Kind::Beech) < of(other), "the beech against {other:?}");
+        assert!(of(Kind::Birch) > of(other), "the birch against {other:?}");
     }
     let floor = forest_floor();
     assert!(

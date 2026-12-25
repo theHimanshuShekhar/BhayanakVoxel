@@ -19,6 +19,10 @@ const OLD_SHARE: f64 = 0.1;
 const YOUNG_SHARE: f64 = 0.2;
 /// The least and greatest of a tree's own size, as a share of its row's height.
 const SIZE_VARY: (f64, f64) = (0.86, 1.1);
+/// A spire's height against its species' own, and the most it may be in metres: its crown's top
+/// stays under the trees' reach.
+const SPIRE_TALL: f64 = 1.2;
+const SPIRE_MOST: f64 = 39.5;
 /// Below this share of its height a pine's trunk keeps the dark bark.
 const PINE_FOOT: f64 = 0.45;
 
@@ -135,7 +139,7 @@ const NEEDLE: Form = Form {
 static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Oak,
-        budget: 4000,
+        budget: 780,
         pack: 1.5,
         crown_area: 115.0,
         shades: &[DEEP_LEAVES],
@@ -157,7 +161,7 @@ static FORMS: [Form; 8] = [
     },
     Form {
         kind: Kind::Maple,
-        budget: 4000,
+        budget: 1100,
         pack: 1.2,
         crown_area: 100.0,
         stiffness: 0.65,
@@ -168,12 +172,12 @@ static FORMS: [Form; 8] = [
         angle: [(0.94, 0.34), (0.64, 0.77)],
         clump: (0.68, 0.93),
         flat: 0.9,
-        fill: 0.24,
+        fill: 0.3,
         ..LEAFY
     },
     Form {
         kind: Kind::Birch,
-        budget: 4000,
+        budget: 920,
         pack: 2.4,
         crown_area: 30.0,
         shades: &[PALE_LEAVES, BRIGHT_LEAVES],
@@ -188,16 +192,16 @@ static FORMS: [Form; 8] = [
         leader: 0.92,
         limbs: 14,
         angle: [(0.82, 0.57), (0.5, 0.87)],
-        clump: (0.38, 0.585),
+        clump: (0.39, 0.6),
         flat: 0.9,
-        fill: 0.0,
+        fill: 0.03,
         droop: true,
         mass: 0.25,
         ..LEAFY
     },
     Form {
         kind: Kind::Beech,
-        budget: 4000,
+        budget: 1100,
         pack: 1.3,
         crown_area: 100.0,
         shades: &[BRIGHT_LEAVES],
@@ -211,7 +215,7 @@ static FORMS: [Form; 8] = [
         leader: 0.45,
         limbs: 16,
         angle: [(0.92, 0.39), (0.6, 0.8)],
-        clump: (0.66, 0.98),
+        clump: (0.67, 1.0),
         flat: 0.76,
         fill: 0.45,
         droop: true,
@@ -346,7 +350,7 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 }
 
 impl Grown {
-    fn of(f: &Form, age: Age, crowd: f64, size: f64) -> Grown {
+    fn of(f: &Form, age: Age, crowd: f64, size: f64, spire: bool) -> Grown {
         let c = crowd.clamp(0.0, 1.0);
         let mut h = lerp(f.height.0, f.height.1, c) * size;
         let mut trunk = f.trunk * lerp(1.05, 0.85, c) * size;
@@ -376,6 +380,9 @@ impl Grown {
                 outline[4] = (outline[4] + 0.28).min(0.75);
             }
         }
+        if spire {
+            h = (h * SPIRE_TALL).min(SPIRE_MOST);
+        }
         Grown {
             age,
             height: h,
@@ -398,7 +405,7 @@ impl Grown {
 impl Builder<'_> {
     /// Grows a tree of the species `f`, `crowd` 0 in the open to 1 in a forest, with leaves of
     /// `leaf`.
-    pub(super) fn species(&mut self, f: &Form, crowd: f64, leaf: Material) {
+    pub(super) fn species(&mut self, f: &Form, crowd: f64, spire: bool, leaf: Material) {
         let pick = self.dice.next();
         let age = if pick < OLD_SHARE {
             Age::Old
@@ -408,11 +415,25 @@ impl Builder<'_> {
             Age::Grown
         };
         let size = self.dice.between(SIZE_VARY);
-        self.species_of_age(f, age, crowd, size, leaf);
+        // A spire is a grown or an old tree.
+        let age = if spire && age == Age::Young {
+            Age::Grown
+        } else {
+            age
+        };
+        self.species_of_age(f, age, crowd, size, spire, leaf);
     }
 
-    fn species_of_age(&mut self, f: &Form, age: Age, crowd: f64, size: f64, leaf: Material) {
-        let g = Grown::of(f, age, crowd, size);
+    fn species_of_age(
+        &mut self,
+        f: &Form,
+        age: Age,
+        crowd: f64,
+        size: f64,
+        spire: bool,
+        leaf: Material,
+    ) {
+        let g = Grown::of(f, age, crowd, size, spire);
         self.seed_crown();
         self.wood.reserve(f.budget / 3);
         self.leaf.reserve(f.budget * 2 / 3);

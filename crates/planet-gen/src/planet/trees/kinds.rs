@@ -77,6 +77,9 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
     Anywhere,
+    /// A species' tree grown taller than its forest, singly and in small groups (#522): the
+    /// spires over a broadleaf canopy.
+    Spire,
     /// In patches (a noise of the place).
     Copse,
     /// Within [`BAND`] of water.
@@ -94,10 +97,14 @@ impl Kind {
             let mode = match mode {
                 "copse" => Mode::Copse,
                 "riparian" => Mode::Riparian,
+                "spire" => Mode::Spire,
                 _ => return None,
             };
             let (kind, plain) = Kind::parse(tree)?;
-            return (plain == Mode::Anywhere && kind.leaf().is_some()).then_some((kind, mode));
+            // Only a species has a height to raise.
+            let grows = mode != Mode::Spire || kind.form().is_some();
+            return (plain == Mode::Anywhere && grows && kind.leaf().is_some())
+                .then_some((kind, mode));
         }
         Some(match name {
             "oak" => (Kind::Oak, Mode::Anywhere),

@@ -54,7 +54,9 @@
 #                  "maple", "birch", "beech", "pine", "spruce", "fir" or "larch", #522),
 #                  "jungle", "savanna", "cactus", "log" (a fallen log or a stump), "copse:<tree>"
 #                  (that tree in the patches of a low-frequency noise, and a few lone ones outside
-#                  them) or "riparian:<tree>" (that tree only within 40 m of a river or a lake).
+#                  them), "riparian:<tree>" (that tree only within 40 m of a river or a lake) or
+#                  "spire:<species>" (that species grown taller than its forest, singly and in
+#                  small groups).
 #                  "conifer", "broadleaf", and a bare "copse" or "riparian" (broadleaf trees) are
 #                  the older kinds that no row uses. The densities of a row are shares of 0..1 of
 #                  the ground's candidate places, laid end to end, so a row's sum is at most 1; what
@@ -413,6 +415,8 @@ cover = [
 plants = [
     { kind = "oak", density = 0.5 },
     { kind = "pine", density = 0.15 },
+    { kind = "spire:spruce", density = 0.06 },
+    { kind = "spire:fir", density = 0.05 },
     { kind = "log", density = 0.05 },
 ]
 
