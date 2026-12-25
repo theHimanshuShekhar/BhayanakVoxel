@@ -4262,7 +4262,7 @@ mod tests {
                                     }
                                 })
                             });
-                            let plain = planet.clears_ground_and_water(&corners, near, reach);
+                            let plain = planet.clears_ground_and_water(&corners, near, reach, reach);
                             let ground = planet.ground_range_water(&corners, 1.0, None).high;
                             if rivers::too_wide_to_cut(&corners, f64::from(planet.map.radius()))
                                 && near < planet.shape.sea + ground + reach + SLACK - 1.0
