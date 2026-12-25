@@ -1251,7 +1251,18 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
             let jobs = std::mem::take(&mut state.queue).into_vec();
             let (camera, bands, reach) = (state.camera, state.bands, state.reach);
             drop(state);
+            let (n, began) = (jobs.len(), Instant::now());
             let mut queue = reordered(jobs, camera, bands, reach);
+            {
+                static DIAG: Mutex<(u32, f64, Option<Instant>)> = Mutex::new((0, 0.0, None));
+                let mut d = DIAG.lock().expect("diag");
+                d.0 += 1;
+                d.1 += began.elapsed().as_secs_f64();
+                if d.2.is_none_or(|at| at.elapsed().as_secs() >= 5) {
+                    d.2 = Some(Instant::now());
+                    eprintln!("DIAG resort {} times {:.1} s in all; queue {n}, this one {:.0} ms; ahead {}", d.0, d.1, began.elapsed().as_secs_f64() * 1e3, shared.ahead.load(Atomic::Relaxed));
+                }
+            }
             state = shared.lock();
             // What was queued meanwhile joins it.
             queue.append(&mut state.queue);
