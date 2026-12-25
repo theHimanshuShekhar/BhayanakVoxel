@@ -2583,32 +2583,23 @@ impl Selection {
 
     /// Brings the tree up to date after the held coarse bricks at `keys` changed in place (#431:
     /// a Plant pass rewritten the brick, which may have gained Plants over air ground, or become
-    /// full): the keys, the bricks beside them at their levels, and their parents up to the top,
-    /// rechecked coarsest first so that a brick drawn whole splits when what is under it can be
-    /// drawn. Returns the bricks that came and went, and the keys that are drawn (to be packed
-    /// again: their words changed although they are still drawn).
+    /// full), rechecked coarsest first so that a brick drawn whole splits when what is under it
+    /// can be drawn. Returns the bricks that came and went, and the keys that are drawn (to be
+    /// packed again: their words changed although they are still drawn).
+    ///
+    /// What is rechecked is what reads a brick's Voxels: the brick, the six beside it (which it
+    /// may bury), and its parent, whose split looks at the bricks one level down and no further.
+    /// Widening the set at every level up to the top came to 125 rechecks a brick and most of
+    /// the scene thread's time in a fill (#483).
     pub fn rewrite(&mut self, store: &BrickStore, keys: &[Key]) -> Diff {
         let mut levels: Vec<BTreeSet<BrickCoord>> = vec![BTreeSet::new(); self.top + 1];
         for &(level, coord) in keys {
             if level <= self.top {
                 levels[level].insert(coord);
-            }
-        }
-        // The keys and the bricks beside them at each level, and their parents over them.
-        for level in 0..=self.top {
-            if levels[level].is_empty() {
-                continue;
-            }
-            let here: Vec<BrickCoord> = levels[level].iter().copied().collect();
-            let set: BTreeSet<BrickCoord> = here
-                .iter()
-                .copied()
-                .chain(here.iter().flat_map(|&c| faces(c)))
-                .collect();
-            let parents: BTreeSet<BrickCoord> = set.iter().map(|c| c.parent()).collect();
-            levels[level] = set;
-            if level < self.top {
-                levels[level + 1].extend(parents);
+                levels[level].extend(faces(coord));
+                if level < self.top {
+                    levels[level + 1].insert(coord.parent());
+                }
             }
         }
         let mut diff = Diff::default();
