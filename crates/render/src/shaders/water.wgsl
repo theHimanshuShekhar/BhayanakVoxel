@@ -48,13 +48,20 @@ struct WaterSurface {
     glint: f32,
 }
 
+// Whether a hit on `material` is a hit on water: water, or a Voxel that stands in it (#531), so the
+// surface is unbroken over a sea Plant that reaches it.
 fn is_water(material: u32) -> bool {
-    return material == WATER_MATERIAL;
+    return material == WATER_MATERIAL || is_waterlogged(material);
 }
 
 // Whether what `material_at` found is a solid that is not water: no brick listed, air and water are not.
 fn is_bed_material(material: u32) -> bool {
     return material != NO_MATERIAL && material != AIR_MATERIAL && material != WATER_MATERIAL;
+}
+
+// Whether it is a shore: a solid that reaches out of the water, not one that stands in it (#531).
+fn is_shore_material(material: u32) -> bool {
+    return is_bed_material(material) && !is_waterlogged(material);
 }
 
 // The Planet's up at the hit's Voxel: away from the centre, which is the origin. Where there is no
@@ -167,10 +174,10 @@ fn water_foam(hit: Hit, up: vec3<f32>, offset: vec3<f32>, size: f32, time: f32, 
             // changes with every step of the surface's staircase, and the foam came in stripes.
             let at = material_at(beside, &cache);
             var dry = false;
-            if is_bed_material(at) {
+            if is_shore_material(at) {
                 dry = !is_water(material_at(beside - down, &cache));
             } else if !is_water(at) {
-                dry = is_bed_material(material_at(beside + down, &cache));
+                dry = is_shore_material(material_at(beside + down, &cache));
             }
             if dry {
                 nearest = k;
@@ -282,7 +289,8 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
         let size = water_wave_size(length(wind - up * dot(wind, up)), water_calm(word));
         surface.foam = water_foam(hit, up, offset, size, time, look.foam);
     }
-    let ior = materials[hit.material * RECORD_VEC4S + 3u].y;
+    // A sea Plant's surface is the water's, not its own.
+    let ior = materials[WATER_MATERIAL * RECORD_VEC4S + 3u].y;
     var reflected = reflect(ray.dir, surface.normal);
     // The tilted normal can send the mirror below the surface: keep it to the surface's side (the
     // Planet's up, not the face's), and then to the side of the face it leaves by, which a ray that
@@ -450,8 +458,19 @@ fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool, falloff_m: f
 fn water_see_through(ray: Ray, hit: Hit, deep_material: vec3<f32>, flat: bool, style: WaterStyle) -> vec3<f32> {
     let up = water_surface_up(hit);
     let look = style.look;
-    let deep = look.deep * (deep_material / WATER_D_DEEP);
-    let bed = water_straight_on(ray, hit, up, flat, look.falloff_m);
+    var deep = look.deep * (deep_material / WATER_D_DEEP);
+    var bed: WaterBed;
+    if is_waterlogged(hit.material) {
+        // The hit is a sea Plant at the surface (#531): it is the bed, seen through no water, and
+        // its colour is not the body's.
+        deep = look.deep;
+        bed.found = true;
+        bed.d = 0.0;
+        // lighting: Per-Voxel colour variation
+        bed.albedo = surface_albedo(hit, flat);
+    } else {
+        bed = water_straight_on(ray, hit, up, flat, look.falloff_m);
+    }
     return water_see_through_blend(bed.albedo, deep, look, bed.d, water_see_through_m(look.falloff_m));
 }
 

@@ -115,7 +115,8 @@ fn from_stored(stored: vec3<f32>) -> vec3<f32> {
 //   0: base colour, roughness
 //   1: noise scale (Voxels), hue jitter (radians), value jitter, metalness
 //   2: emitted light (colour times intensity), transmission (#402)
-//   3: transparency, IOR, 1 if the table defines the id, 1 if hits are shaded with smooth normals
+//   3: transparency, IOR, 1 if the table defines the id (2 if it is waterlogged, #531), 1 if hits
+//      are shaded with smooth normals
 // The binding and `RECORD_VEC4S` are declared in trace.wgsl (joined before this file), because the
 // walk's shadow transmittance reads the table too.
 const UNKNOWN = vec3<f32>(1.0, 0.0, 1.0);

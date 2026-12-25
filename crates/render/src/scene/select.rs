@@ -421,7 +421,7 @@ fn classify(
     // the store reads as a stand-in (`read`), has no Voxels to draw, so it stays buried.
     let buried = brick.is_full()
         && faces(coord).all(full_at)
-        && (!faces(coord).any(|n| store.is_clear_water_in_reach(level, n))
+        && (!faces(coord).any(|n| store.is_see_through_water_in_reach(level, n))
             || store.is_clear_water(level, coord)
             || (!held && store.reads_full_from_source(level, coord)));
     if buried {
@@ -4839,6 +4839,21 @@ mod tests {
     /// What a loader and the selection make of `pond`, seen from above it: the column of level 0
     /// bricks at x = z = 0 from the surface down, as `(y, held, drawn)`.
     fn the_pond_column(pond: Pond) -> Vec<(i32, bool, bool)> {
+        let (store, selection) = the_pond(pond);
+        column_of(&store, &selection)
+    }
+
+    fn column_of(store: &BrickStore, selection: &Selection) -> Vec<(i32, bool, bool)> {
+        (-48..0)
+            .map(|y| {
+                let coord = BrickCoord([0, y, 0]);
+                (y, store.holds(0, coord), selection.draws(0, coord))
+            })
+            .collect()
+    }
+
+    /// The store and the selection of `pond`, as [`the_pond_column`] makes them.
+    fn the_pond(pond: Pond) -> (BrickStore, Selection) {
         let mut store = BrickStore::new();
         store.set_source(pond);
         store.build_lod(3);
@@ -4869,12 +4884,7 @@ mod tests {
             }
             selection.arrived(&store, wanted);
         }
-        (-48..0)
-            .map(|y| {
-                let coord = BrickCoord([0, y, 0]);
-                (y, store.holds(0, coord), selection.draws(0, coord))
-            })
-            .collect()
+        (store, selection)
     }
 
     /// The first row y (from the surface down) that is a bed brick drawn, if any, and whether any
@@ -4888,6 +4898,46 @@ mod tests {
             .iter()
             .any(|&(y, held, drawn)| (-depth_rows..-1).contains(&y) && (held || drawn));
         (bed.2, water_under)
+    }
+
+    #[test]
+    fn a_water_brick_that_gains_a_sea_plant_is_drawn_and_its_neighbours_are_rechecked() {
+        // 1.6 m of water, four rows of bricks, over the bed, within the reach.
+        let (mut store, mut selection) = the_pond(Pond {
+            depth: 32,
+            reach: 40,
+            shy: false,
+        });
+        // Row -2 is plain water right under the surface brick: not made and not drawn.
+        let coord = BrickCoord([0, -2, 0]);
+        assert!(!selection.draws(0, coord));
+        let mut planted = Brick::solid(brick_store::WATER_MATERIAL);
+        planted.set([3, 0, 3], Some(brick_store::SEAGRASS_MATERIAL));
+        store.hold(0, coord, planted, true);
+        let diff = selection.rewrite(&store, &[(0, coord)]);
+
+        // It is not only water now, and it has water that is seen through beside it: it is drawn.
+        assert!(
+            selection.draws(0, coord),
+            "{:?}",
+            column_of(&store, &selection)
+        );
+        assert!(diff.added.contains(&(0, coord)), "{diff:?}");
+        // The bed under the water and the surface are still drawn, and the plain water under the
+        // Plant's brick still is not.
+        for (row, drawn) in [(-5, true), (-4, false), (-3, false), (-1, true)] {
+            assert_eq!(
+                selection.draws(0, BrickCoord([0, row, 0])),
+                drawn,
+                "row {row}"
+            );
+        }
+        // As a selection made after the change has it.
+        let fresh = select(&store, [0.5, 20.0, 0.5], 300.0);
+        for row in -5..0 {
+            let at = BrickCoord([0, row, 0]);
+            assert_eq!(selection.draws(0, at), fresh.draws(0, at), "row {row}");
+        }
     }
 
     #[test]

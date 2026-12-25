@@ -27,9 +27,9 @@
 //! spec has it), and a river below the level's cutoff has no channel and so no entry
 //! ([`rivers::CUTOFF`]).
 
-use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry};
+use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry, is_wet};
 
-use super::{ICE_THICKNESS, Planet, SLACK, Samples, WATER, distance, radii_of_box};
+use super::{ICE_THICKNESS, Planet, SLACK, Samples, distance, radii_of_box};
 use crate::biomes;
 use crate::rivers::{Near, WaterAt};
 use crate::world_map::NO_LAKE;
@@ -118,13 +118,29 @@ impl Planet {
         Some(WaterEntry::new(middle, flow, calm, flags))
     }
 
-    /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water, for
-    /// certain and without generating it, at any depth: it is wholly above the ground and wholly
-    /// below sea level, and no ice on a polar sea is in it. It is the sea proof that
-    /// [`Planet::solid_below`] has with the ice left out (the generator makes the same bricks
-    /// `Brick::solid(WATER)` by the same bounds). `false` means that it is not known: the water of
-    /// a lake or a river is not proved here, only the brick says it (ADR 0014, ticket 3a).
+    /// Whether a sea Plant (#531) can stand in the water of the brick at `coord` of mip `level`:
+    /// the one place that says where the sea's water is not only water. Nothing is planted yet,
+    /// so it is "no" everywhere; the planting (seagrass, then kelp) answers here, and every
+    /// uniform-water shortcut and proof asks it.
+    pub fn sea_plants_may_stand(&self, _level: usize, _coord: BrickCoord) -> bool {
+        false
+    }
+
+    /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water and
+    /// nothing else, for certain and without generating it: [`Planet::see_through`], where no sea
+    /// Plant can stand.
     pub fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        !self.sea_plants_may_stand(level, coord) && self.see_through(level, coord)
+    }
+
+    /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water or stands
+    /// in water (a sea Plant), for certain and without generating it, at any depth: it is wholly
+    /// above the ground and wholly below sea level, and no ice on a polar sea is in it. It is the
+    /// sea proof that [`Planet::solid_below`] has with the ice left out (the generator makes the
+    /// same bricks `Brick::solid(WATER)` by the same bounds, where no sea Plant stands). `false`
+    /// means that it is not known: the water of a lake or a river is not proved here, only the
+    /// brick says it (ADR 0014, ticket 3a).
+    pub fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
         let high = low.map(|l| l + width);
@@ -212,12 +228,12 @@ impl Planet {
     }
 }
 
-/// Whether `brick` has any Voxel of water.
+/// Whether `brick` has any Voxel of water, or one that stands in water.
 fn holds_water(brick: &Brick) -> bool {
     match brick.view() {
         BrickView::Air => false,
-        BrickView::Solid(material) => material == WATER,
-        BrickView::Mixed { palette, .. } => palette.contains(&WATER),
+        BrickView::Solid(material) => is_wet(material),
+        BrickView::Mixed { palette, .. } => palette.iter().any(|&m| is_wet(m)),
     }
 }
 
@@ -225,12 +241,13 @@ fn holds_water(brick: &Brick) -> bool {
 fn has_water_above(brick: &Brick, samples: &Samples, sea: f64) -> bool {
     (0..512usize).any(|k| {
         let local = [k & 7, k >> 3 & 7, k >> 6].map(|v| v as u8);
-        brick.get(local) == Some(WATER) && distance(samples.at(local)) >= sea
+        brick.get(local).is_some_and(is_wet) && distance(samples.at(local)) >= sea
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::WATER;
     use super::*;
     use crate::planet::tests::planet;
     use crate::world_map::NO_RECEIVER;
