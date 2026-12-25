@@ -2278,6 +2278,12 @@ impl BrickSource for PlanetSource {
             .trim_pages(machine::profile().map_pages_budget());
     }
 
+    /// Asking [`Planet::air_below`] of a level 0 brick took longer than building it (31 µs
+    /// against 17 µs for one it says yes to), and it says yes to one in twenty (#544).
+    fn builds_to_find_air(&self) -> bool {
+        true
+    }
+
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
         if level == 0 {
             self.planet.brick(coord)
