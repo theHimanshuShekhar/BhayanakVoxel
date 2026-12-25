@@ -6,13 +6,13 @@
 use super::*;
 
 /// The Materials that #522 added: two leaves and five barks. Oak, maple and spruce have [`BARK`].
-pub(crate) const PALE_LEAVES: Material = Material(84);
-pub(crate) const FIR_NEEDLES: Material = Material(85);
-pub(super) const BIRCH_BARK: Material = Material(86);
-pub(super) const PINE_BARK: Material = Material(87);
-pub(super) const LARCH_BARK: Material = Material(88);
-pub(super) const FIR_BARK: Material = Material(89);
-pub(super) const BEECH_BARK: Material = Material(90);
+pub(crate) const PALE_LEAVES: Material = Material(89);
+pub(crate) const FIR_NEEDLES: Material = Material(90);
+pub(super) const BIRCH_BARK: Material = Material(91);
+pub(super) const PINE_BARK: Material = Material(92);
+pub(super) const LARCH_BARK: Material = Material(93);
+pub(super) const FIR_BARK: Material = Material(94);
+pub(super) const BEECH_BARK: Material = Material(95);
 
 /// The share of trees that are very old, and that are young.
 const OLD_SHARE: f64 = 0.1;
@@ -156,7 +156,7 @@ static FORMS: [Form; 8] = [
         clump: (0.75, 1.13),
         flat: 0.8,
         fill: 0.1,
-        mass: 0.9,
+        mass: 0.82,
         ..LEAFY
     },
     Form {

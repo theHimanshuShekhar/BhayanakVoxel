@@ -326,7 +326,9 @@ fn a_brick_has_the_plants_it_has_when_its_country_is_asked_first() {
 
 #[test]
 fn a_plant_only_fills_air() {
-    let planet = planet();
+    // Without the blades of grass (#434): at level 2 they are a colour on the ground, which
+    // their own tests are of.
+    let planet = &planet().clone().without_blades();
     let (mut plant, mut bricks) = (0, 0);
     for site in scan().sites.iter().step_by(40) {
         for level in [0, 2] {
@@ -391,7 +393,8 @@ fn a_shape_has_no_point_further_than_two_voxels_from_its_sphere() {
 /// Plant in turn (`plant_at`, which has no list of shapes and no ranges).
 #[test]
 fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
-    let planet = planet();
+    // `plant_at` has no blades of grass (#434): their point query has its own test.
+    let planet = &planet().clone().without_blades();
     let bare = planet.clone().without_plants();
     let (mut plant, mut checked) = (0, 0);
     for site in scan().sites.iter().step_by(37) {

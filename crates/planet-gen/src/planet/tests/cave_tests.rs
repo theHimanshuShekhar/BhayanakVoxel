@@ -462,9 +462,9 @@ fn a_coarse_brick_with_caves_is_the_planets_downsampled_but_for_a_few_voxels() {
         let most = [150, 100, 60, 20][level - 1];
         let (mut differ, mut total, mut cave_voxels_made, mut cave_voxels_real) = (0, 0, 0, 0);
         for coord in coarse_bricks_with_caves(level, 29, most) {
-            let made = planet().coarse_brick(level, coord);
-            let real = downsampled(level, coord);
-            let ground = planet().evaluate_without_tubes(&Samples::new(level, coord));
+            let made = unbladed_planet().coarse_brick(level, coord);
+            let real = downsampled(unbladed_planet(), level, coord);
+            let ground = unbladed_planet().evaluate_without_tubes(&Samples::new(level, coord));
             for local in locals() {
                 // A Voxel is a cave if the ground there is solid and the brick's is not.
                 cave_voxels_made +=
@@ -505,8 +505,8 @@ fn a_coarse_brick_with_caves_at_levels_5_and_6_is_its_eight_finer_bricks_downsam
     for level in 5..=6 {
         let (mut differ, mut total, mut caves_made, mut caves_real, mut bricks) = (0, 0, 0, 0, 0);
         for coord in coarse_bricks_with_caves(level, 7, 400) {
-            let made = planet().coarse_brick(level, coord);
-            let ground = planet().evaluate_without_tubes(&Samples::new(level, coord));
+            let made = unbladed_planet().coarse_brick(level, coord);
+            let ground = unbladed_planet().evaluate_without_tubes(&Samples::new(level, coord));
             let cave =
                 |brick: &Brick, l: [u8; 3]| ground.get(l).is_some() && brick.get(l).is_none();
             // Only the bricks that have a cave in them: the rest are the ground's, which the
@@ -514,7 +514,7 @@ fn a_coarse_brick_with_caves_at_levels_5_and_6_is_its_eight_finer_bricks_downsam
             if !locals().any(|l| cave(&made, l)) {
                 continue;
             }
-            let real = downsampled_from_finer(level, coord);
+            let real = downsampled_from_finer(unbladed_planet(), level, coord);
             bricks += 1;
             for local in locals() {
                 caves_made += usize::from(cave(&made, local));
