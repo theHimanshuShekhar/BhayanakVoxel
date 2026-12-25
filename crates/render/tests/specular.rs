@@ -435,10 +435,15 @@ const WALL_METALS: [(&str, [f32; 3], f32); 4] = [
     ("gold", [1.0, 0.77, 0.34], 0.3),
 ];
 
-/// Primary over the Reference on the shaded front face of a metal wall that stands on open rock
-/// and mirrors the ground before it (the look-dev sheet's arrangement), per channel, with
-/// the game's light and the sun `elevation` degrees up behind the wall.
-fn wall_ratio(colour: [f32; 3], roughness: f32, elevation: f32, tier: SpecularTier) -> [f64; 3] {
+/// The shaded front face of a metal wall that stands on open rock and mirrors the ground before it
+/// (the look-dev sheet's arrangement), under the game's light with the sun `elevation` degrees up
+/// behind the wall: a renderer and its camera, which sees nothing but the face.
+fn wall(
+    colour: [f32; 3],
+    roughness: f32,
+    elevation: f32,
+    tier: SpecularTier,
+) -> (Offscreen, Camera) {
     const G: i32 = 1535;
     let table = MaterialTable::parse(&format!(
         "{}{}",
@@ -476,12 +481,56 @@ fn wall_ratio(colour: [f32; 3], roughness: f32, elevation: f32, tier: SpecularTi
     gpu.set_sun(sun);
     gpu.set_flat_ambient(false);
     gpu.set_specular_tier(tier);
+    (gpu, camera)
+}
+
+/// Primary over the Reference on the metal wall (`wall`), per channel.
+fn wall_ratio(colour: [f32; 3], roughness: f32, elevation: f32, tier: SpecularTier) -> [f64; 3] {
+    let (mut gpu, camera) = wall(colour, roughness, elevation, tier);
     for _ in 0..63 {
         gpu.render(&camera);
     }
     let primary = mean_primary(&mut gpu, &camera);
     let reference = converged_reference(&mut gpu, &camera);
     std::array::from_fn(|c| primary[c] / reference[c].max(1e-9))
+}
+
+#[test]
+fn the_specular_light_is_the_same_at_two_pre_exposures() {
+    // Every image that the lobe's light goes through holds it times the pre-exposure (#488): a
+    // rough metal (the cache's surroundings) and a smooth one (on the higher tier, the traced
+    // reflection in its half-float image) must come out the same at 0 and at 8 stops.
+    for (roughness, tier) in [
+        (0.3, SpecularTier::FLOOR),
+        (0.05, SpecularTier::FLOOR),
+        (0.05, SpecularTier::CEILING),
+    ] {
+        let seen = |stops: u32| -> Vec<f32> {
+            let (mut gpu, camera) = wall([0.685, 0.679, 0.671], roughness, 55.0, tier);
+            gpu.pin_pre_exposure(Some(stops));
+            for _ in 0..16 {
+                gpu.render(&camera);
+            }
+            let ((_, _, hdr), _) = gpu.read_hdr_and_bloom();
+            assert_eq!(gpu.pre_exposure_stops(), stops);
+            hdr.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
+        };
+        let plain = seen(0);
+        let scaled = seen(8);
+        let mean = plain.iter().map(|&v| f64::from(v)).sum::<f64>() / plain.len() as f64;
+        let off = plain
+            .iter()
+            .zip(&scaled)
+            .map(|(&a, &b)| f64::from((a - b).abs()))
+            .sum::<f64>()
+            / plain.len() as f64;
+        eprintln!("roughness {roughness} {tier:?}: mean {mean:.5}, off by {off:.7}");
+        assert!(mean > 0.01, "the wall is lit: {mean}");
+        assert!(
+            off < 0.002 * mean,
+            "roughness {roughness} {tier:?}: {off} of a mean of {mean}"
+        );
+    }
 }
 
 /// What Primary gets of the Reference on a rough metal wall that mirrors the ground before it, at
