@@ -4983,8 +4983,8 @@ mod tests {
             reach: 40,
             shy: false,
         });
-        // Row -3 is plain water with water over and under it: not made, or at least not drawn.
-        let coord = BrickCoord([0, -3, 0]);
+        // Row -2 is plain water right under the surface brick: not made and not drawn.
+        let coord = BrickCoord([0, -2, 0]);
         assert!(!selection.draws(0, coord));
         let mut planted = Brick::solid(brick_store::WATER_MATERIAL);
         planted.set([3, 0, 3], Some(brick_store::SEAGRASS_MATERIAL));
@@ -4998,9 +4998,9 @@ mod tests {
             column_of(&store, &selection)
         );
         assert!(diff.added.contains(&(0, coord)), "{diff:?}");
-        // The bed under the water is still drawn, and the plain water over and under the Plant's
-        // brick still is not.
-        for (row, drawn) in [(-5, true), (-4, false), (-2, false)] {
+        // The bed under the water and the surface are still drawn, and the plain water under the
+        // Plant's brick still is not.
+        for (row, drawn) in [(-5, true), (-4, false), (-3, false), (-1, true)] {
             assert_eq!(
                 selection.draws(0, BrickCoord([0, row, 0])),
                 drawn,

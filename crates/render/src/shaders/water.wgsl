@@ -390,6 +390,7 @@ fn water_see_through(ray: Ray, hit: Hit, deep_material: vec3<f32>, flat: bool, s
         deep = look.deep;
         bed.found = true;
         bed.d = 0.0;
+        // lighting: Per-Voxel colour variation
         bed.albedo = surface_albedo(hit, flat);
     } else {
         bed = water_straight_on(ray, hit, up, flat, look.falloff_m);
