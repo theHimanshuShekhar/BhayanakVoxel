@@ -202,6 +202,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
+        specular_tier: None,
         d0_shift: options.d0_shift,
         short: options.short,
     };

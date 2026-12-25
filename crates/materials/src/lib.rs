@@ -55,7 +55,7 @@ pub struct MaterialDef {
     pub value_jitter: f32,
     /// 0 mirror-smooth to 1 fully diffuse.
     pub roughness: f32,
-    /// 0 dielectric to 1 metal. Stored now; only M1b shades it.
+    /// 0 dielectric to 1 metal. Read by both views' GGX specular lobe (#404).
     pub metalness: f32,
     /// Colour of the light given off, each channel 0..=1.
     pub emissive: [f32; 3],
@@ -78,6 +78,19 @@ pub struct MaterialDef {
     /// drawn, diggable and casts shadows like any Material; only collision reads this, on the
     /// client and on the server.
     pub walk_through: bool,
+}
+
+impl MaterialDef {
+    /// The roughness that the renderer shades with. A transparent building Material (glass) is
+    /// drawn opaque until M1b-2, and an opaque pane with a mirror's shine reads as polished paint,
+    /// so it is matte until then; every other Material is shaded with its own `roughness`.
+    pub fn shaded_roughness(&self) -> f32 {
+        if self.category == Category::Building && self.transparency > 0.0 {
+            1.0
+        } else {
+            self.roughness
+        }
+    }
 }
 
 /// The shape of the data file.

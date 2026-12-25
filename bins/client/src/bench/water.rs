@@ -138,6 +138,7 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         water_time: WATER_TIME,
         water_wind: None,
         water_tier: None,
+        specular_tier: None,
         d0_shift: 0,
         short: false,
     };
@@ -292,6 +293,7 @@ mod tests {
                             water_time: WATER_TIME,
                             water_wind: None,
                             water_tier: None,
+                            specular_tier: None,
                             d0_shift: 0,
                             short: false,
                         };

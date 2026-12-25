@@ -35,6 +35,9 @@ pub struct View {
     /// [`water_open`] and the full-planet views): those are drawn under their own sun, not the
     /// legacy one, and are measured and not gated.
     pub water: Option<WaterLook>,
+    /// Whether a view on the legacy light draws its own `sun` and not the legacy one
+    /// ([`glossy`]; the water views do by having water).
+    pub own_sun: bool,
     /// How the view is lit: the legacy light of the phase's first numbers, or the game's light at
     /// a pinned time of day, Weather and look (the full-planet views of #399).
     pub light: Light,
@@ -74,8 +77,10 @@ impl View {
         match self.light {
             Light::Legacy => {
                 gpu.use_legacy_light();
-                if let Some(water) = self.water {
+                if self.own_sun || self.water.is_some() {
                     gpu.set_sun(self.sun);
+                }
+                if let Some(water) = self.water {
                     gpu.set_water_tier(water.tier);
                     gpu.set_water_wind(Some(water.wind));
                     gpu.set_water_time(water.time);
@@ -95,11 +100,13 @@ impl View {
                 }
             }
         }
+        // Pinned so that a view is the same on every machine and its truth compares from run to run.
+        gpu.set_specular_tier(render::SpecularTier::CEILING);
     }
 
     /// The description the report names: under the legacy sun unless the view's own is drawn.
     pub fn described(mut self) -> View {
-        if matches!(self.light, Light::Legacy) && self.water.is_none() {
+        if matches!(self.light, Light::Legacy) && self.water.is_none() && !self.own_sun {
             self.description = under_the_legacy_sun(self.description);
         }
         self
@@ -208,6 +215,7 @@ pub fn golden() -> View {
             None,
         ),
         water: None,
+        own_sun: false,
         light: Light::Legacy,
         gated: true,
     }
@@ -334,6 +342,7 @@ pub fn pit() -> View {
             Some(pit),
         ),
         water: None,
+        own_sun: false,
         light: Light::Legacy,
         gated: true,
     }
@@ -383,6 +392,7 @@ fn water_view(
         sun: Sun::from_angles(sun_angles.0, sun_angles.1, sun_angles.2),
         description: description(what, (from, to), &camera, sun_angles, None),
         water: Some(water_look()),
+        own_sun: false,
         light: Light::Legacy,
         gated: true,
     }
@@ -411,6 +421,69 @@ pub fn water_open() -> View {
         ([4.0, 11.0, 20.0], [-40.0, 8.0, 0.0]),
         (-1.99, 0.3, 0.04),
     )
+}
+
+/// The glossy view (#404): a floor of granite with a slab of obsidian in it, and blocks of crystal,
+/// ice, marble, steel, copper and mud round it, under a sun as wide as the game's
+/// ([`render::sun::DEFAULT_ANGULAR_RADIUS`]). The camera is placed so that the slab's mirror
+/// direction at the centre of the view is the sun's direction: the slab shows the sun's disc and
+/// the blocks beside it, and the rough granite sees only the soft sky and bounced light.
+fn glossy_store() -> BrickStore {
+    let mut store = BrickStore::new();
+    let mut block = |name: &str, x: (i32, i32), y: (i32, i32), z: (i32, i32)| {
+        let m = material(name);
+        for x in x.0..x.1 {
+            for y in y.0..y.1 {
+                for z in z.0..z.1 {
+                    store.set(VoxelCoord([x, y, z]), Some(m));
+                }
+            }
+        }
+    };
+    block("granite", (-32, 32), (-4, 0), (-32, 32));
+    block("obsidian", (-6, 6), (-1, 0), (-6, 6));
+    // Beside the line from the slab's centre to the sun, so that none shades the highlight.
+    block("marble", (7, 11), (0, 5), (-4, 0));
+    block("steel", (2, 6), (0, 4), (7, 11));
+    block("copper", (12, 16), (0, 4), (2, 6));
+    block("ice", (-4, 0), (0, 3), (8, 12));
+    block("crystal", (12, 16), (0, 4), (-10, -6));
+    block("mud", (2, 10), (0, 2), (-13, -8));
+    store
+}
+
+/// The glossy view's camera position and the point it looks at, in Voxels.
+const GLOSSY_CAMERA: ([f64; 3], [f64; 3]) = ([-10.0, 7.0, -6.0], [0.0, 0.0, 0.0]);
+
+pub fn glossy() -> View {
+    let (from, to) = GLOSSY_CAMERA;
+    let camera = Camera::looking_at(from, to);
+    // The mirror, about the floor's up, of the direction from the slab's centre to the camera.
+    let mirror: [f64; 3] = [to[0] - from[0], from[1] - to[1], to[2] - from[2]];
+    let azimuth = mirror[0].atan2(mirror[2]) as f32;
+    let elevation = mirror[1].atan2(mirror[0].hypot(mirror[2])) as f32;
+    let radius = render::sun::DEFAULT_ANGULAR_RADIUS;
+    let store = glossy_store();
+    View {
+        name: "glossy",
+        scene_name: "a granite floor with an obsidian slab and blocks of the shining Materials \
+                     (flat test scene)",
+        scene: Scene::new(&store, None),
+        camera,
+        sun: Sun::from_angles(azimuth, elevation, radius),
+        description: description(
+            "an obsidian slab in a granite floor with blocks of crystal, ice, marble, steel, \
+             copper and mud: the slab mirrors the game's 0.03 rad sun and the blocks",
+            (from, to),
+            &camera,
+            (azimuth, elevation, radius),
+            None,
+        ),
+        water: None,
+        own_sun: true,
+        light: Light::Legacy,
+        gated: true,
+    }
 }
 
 /// The rock of the room's walls and the block of light in it.
@@ -476,6 +549,7 @@ pub fn room() -> View {
             None,
         ),
         water: None,
+        own_sun: false,
         light: Light::Legacy,
         gated: true,
     }
@@ -959,6 +1033,7 @@ pub fn build_world_view(
         sun: Sun::default(),
         description,
         water: Some(world_water_look()),
+        own_sun: false,
         light: Light::Game {
             sky,
             ground_level: planet.sea_radius(),
@@ -1130,6 +1205,7 @@ pub fn motion_view() -> View {
             None,
         ),
         water: None,
+        own_sun: false,
         light: Light::Legacy,
         gated: false,
     }
@@ -1177,6 +1253,45 @@ mod tests {
         assert_eq!(store.get(VoxelCoord([30, 10, 0])), Some(rock));
         assert_eq!(store.get(VoxelCoord([0, 7, 0])), Some(material("water")));
         assert!(store.get(VoxelCoord([0, 8, 0])).is_none());
+    }
+
+    #[test]
+    fn the_glossy_view_mirrors_the_games_sun_in_its_slab_among_the_shining_materials() {
+        let view = glossy();
+        assert_eq!(view.name, "glossy");
+        let store = glossy_store();
+        // The shining Materials of the ticket (#404), on a rough floor.
+        for (at, name) in [
+            ([8, 2, -2], "marble"),
+            ([4, 2, 8], "steel"),
+            ([14, 2, 4], "copper"),
+            ([-2, 1, 10], "ice"),
+            ([14, 2, -8], "crystal"),
+            ([6, 1, -10], "mud"),
+            ([0, -1, 0], "obsidian"),
+            ([-20, -1, 0], "granite"),
+        ] {
+            assert_eq!(store.get(VoxelCoord(at)), Some(material(name)), "{name}");
+        }
+        // At the slab's centre the camera's mirror direction is the sun's, and the sun is the
+        // game's width.
+        assert_eq!(
+            view.sun.angular_radius(),
+            render::sun::DEFAULT_ANGULAR_RADIUS
+        );
+        let p = view.camera.position;
+        let len = p.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let mirror = [-p[0] / len, p[1] / len, -p[2] / len];
+        let sun = view.sun.direction().map(f64::from);
+        for a in 0..3 {
+            assert!((mirror[a] - sun[a]).abs() < 1e-6, "{mirror:?} vs {sun:?}");
+        }
+        // Nothing stands between the slab's centre and the sun.
+        for step in 1..400 {
+            let t = f64::from(step) * 0.1;
+            let at: [i32; 3] = std::array::from_fn(|a| (sun[a] * t).floor() as i32);
+            assert_eq!(store.get(VoxelCoord(at)), None, "{at:?} shades the slab");
+        }
     }
 
     #[test]
