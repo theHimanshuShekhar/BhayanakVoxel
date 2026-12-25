@@ -288,11 +288,14 @@ fn section(seed: &Seed, p: [f64; 3], rough: f64) -> f64 {
     let along: [f64; 3] = std::array::from_fn(|k| f64::from(seed.b[k]) - a[k]);
     let from: [f64; 3] = std::array::from_fn(|k| p[k] - a[k]);
     let length = along[0] * along[0] + along[1] * along[1] + along[2] * along[2];
-    let t = if length > 0.0 {
-        ((from[0] * along[0] + from[1] * along[1] + from[2] * along[2]) / length).clamp(0.0, 1.0)
+    let run = if length > 0.0 {
+        (from[0] * along[0] + from[1] * along[1] + from[2] * along[2]) / length
     } else {
         0.0
     };
+    let t = run.clamp(0.0, 1.0);
+    // How far past its upper end, in metres.
+    let beyond = (-run).max(0.0) * length.sqrt();
     let off: [f64; 3] = std::array::from_fn(|k| from[k] - t * along[k]);
     let mut d = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
     let lerp = |v: [f32; 2]| f64::from(v[0]) + (f64::from(v[1]) - f64::from(v[0])) * t;
@@ -321,6 +324,9 @@ fn section(seed: &Seed, p: [f64; 3], rough: f64) -> f64 {
         slope * (e - FOOT / 2.0)
     };
     floor += (lerp(seed.base) - lerp(seed.floor)) * (e / BLEND).clamp(0.0, 1.0);
+    // Past its upper end a length rises as a wall does. A flat round end there would bite a step
+    // into the length above, which has its own end there, and a valley would be a chain of beads.
+    floor += slope * beyond;
     let past = (d - (f64::from(seed.reach) - BEND)).max(0.0);
     (floor + wall + BEND_CURVE * past * past).max(f64::from(seed.least))
 }
