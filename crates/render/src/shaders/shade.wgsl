@@ -195,7 +195,7 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
                 // lighting: Leaf translucency
                 var vis = 0.0;
                 if water_shadow {
-                    vis = occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
+                    vis = occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
                 } else {
                     vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
                 }
@@ -559,7 +559,7 @@ fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         // staircase mirrors the sky alone (water.wgsl), as the Reference's does.
         if surface.fresnel > 0.001 && !surface.riser {
             let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-            traced = traced_reflection(ray, hit, surface.reflected, true, uv, pixel_hash(id.xy, WATER_SEED));
+            traced = traced_reflection(water_leave(ray, hit, surface), hit, true, uv, pixel_hash(id.xy, WATER_SEED));
         }
     }
     textureStore(water_mirror_out, id.xy, vec4<f32>(to_stored(traced.xyz), traced.w));
@@ -590,7 +590,7 @@ fn specular(@builtin(global_invocation_id) id: vec3<u32>) {
             hit = with_position(ray, hit);
             let dir = glossy_reflected(ray, hit, glossy_normal(id.xy, hit));
             let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-            traced = traced_reflection(ray, hit, dir, false, uv, pixel_hash(id.xy, GLOSSY_SEED));
+            traced = traced_reflection(leave(ray, hit, dir), hit, false, uv, pixel_hash(id.xy, GLOSSY_SEED));
             if traced.w < 0.5 {
                 // lighting: Sky and atmosphere
                 traced = vec4<f32>(reflected_sky(dir), 1.0);
@@ -606,8 +606,7 @@ fn specular(@builtin(global_invocation_id) id: vec3<u32>) {
 // bounces', counted once, in the cell), worked out for the pixel (`gi_fill`) and added to the cache
 // where the cell has none, or has not been fed for a while; then the air along the ray's segment
 // (`hazed`), as the Reference hazes the mirror's first hit with its `mirror_t`.
-fn traced_reflection(ray: Ray, hit: Hit, dir: vec3<f32>, skip_stairs: bool, uv: vec2<f32>, pixel_seed: u32) -> vec4<f32> {
-    let start = leave(ray, hit, dir);
+fn traced_reflection(start: Ray, hit: Hit, skip_stairs: bool, uv: vec2<f32>, pixel_seed: u32) -> vec4<f32> {
     // A water mirror that finds its own staircase step traces past it, so a cliff or a fall behind
     // the step still shows (#386). A glossy reflection of a non-water surface does not.
     var mirror = start;

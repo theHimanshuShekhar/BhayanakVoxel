@@ -715,9 +715,10 @@ incremental count, see below), which must be 0. Reported, not gated.
     2026-11-17; it was 5 s, which the 4090's 8.8 to 9.2 s hit with `before_hold.hit_cap` true).
     The release frame is the one frame over the limit that the owner accepted (about 230 ms); the
     frames around it are not: **while the scene thread makes the scene again the threads that read
-    and pack its bricks run at the lowest priority** (`render::scene::select::set_worker_start`,
-    `priority.rs`), because all the cores at the frame thread's priority kept it from waking for
-    30 ms at a time (26 to 43 frames over the limit, update `none`, on the 4090), and **the
+    and pack its bricks run below the frame thread's priority and above the loader's**
+    (`machine::lower_worker_priority`, #359), because all the cores at the frame thread's priority
+    kept it from waking for 30 ms at a time (26 to 43 frames over the limit, update `none`, on the
+    4090), and **the
     frame thread writes only the used words of the rebuilt buffers** (`Scene::filled_words`: the
     rest of the roomy buffers is zero, which the GPU makes itself): a rebuild writes about half of
     what `upload.bytes_max` says (940 MB), which still counts the buffers made, the used words and
