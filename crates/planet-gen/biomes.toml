@@ -60,6 +60,10 @@
 #                  the Temperate forest and the Jungle, 60% for the Boreal valley, 5 to 10% for the
 #                  Savanna away from water, and about 80% in the band of a dry row's "riparian"
 #                  trees, which is 0.65 as in the forests). Empty for a row with no Plants.
+#   blades         the blades of grass fur on its surface (#434), `{ chance, flowers, dry }`: the
+#                  share of the 5 cm columns with a blade (400 columns a square metre; at most
+#                  0.9, 0 for none), the share of those with a flower on top, and whether the
+#                  greens are dry ones (`planet::trees::blades`).
 #   cover          the ground cover and undergrowth it grows (#273), `{ kind, density }`: "grass"
 #                  (tufts), "dry_grass", "flowers" (in drifts), "fern", "bush" (leaves on solid
 #                  twigs), "shrub" (a low, dry or conifer one) or "mushroom" (in patches). Each
@@ -93,6 +97,7 @@ reef_depth = 0.0
 formations = [
     { kind = "leaning cliffs", density = 1.0 },
 ]
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -114,6 +119,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.35, flowers = 0.02, dry = false }
 cover = [
     { kind = "grass", density = 0.35 },
     { kind = "flowers", density = 0.15 },
@@ -142,6 +148,7 @@ roughness = 0.9
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.12 },
     { kind = "shrub", density = 0.1 },
@@ -168,6 +175,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.3, flowers = 0.015, dry = false }
 cover = [
     { kind = "fern", density = 0.35 },
     { kind = "grass", density = 0.2 },
@@ -197,6 +205,7 @@ roughness = 0.75
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.15 },
     { kind = "shrub", density = 0.1 },
@@ -225,6 +234,7 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.6, flowers = 0.02, dry = false }
 cover = [
     { kind = "grass", density = 0.45 },
     { kind = "flowers", density = 0.3 },
@@ -255,6 +265,7 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.25, flowers = 0.01, dry = false }
 cover = [
     { kind = "fern", density = 0.25 },
     { kind = "grass", density = 0.15 },
@@ -284,6 +295,7 @@ roughness = 0.7
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.45, flowers = 0.01, dry = false }
 cover = [
     { kind = "grass", density = 0.3 },
     { kind = "fern", density = 0.15 },
@@ -315,6 +327,7 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "grass", density = 0.1 },
     { kind = "shrub", density = 0.08 },
@@ -341,6 +354,7 @@ roughness = 0.65
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.05 },
     { kind = "shrub", density = 0.06 },
@@ -370,6 +384,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.6, flowers = 0.025, dry = false }
 cover = [
     { kind = "grass", density = 0.55 },
     { kind = "flowers", density = 0.3 },
@@ -398,6 +413,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.4, flowers = 0.01, dry = false }
 cover = [
     { kind = "fern", density = 0.25 },
     { kind = "grass", density = 0.25 },
@@ -429,6 +445,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.3, flowers = 0.015, dry = false }
 cover = [
     { kind = "fern", density = 0.4 },
     { kind = "bush", density = 0.15 },
@@ -459,6 +476,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.45, flowers = 0.01, dry = true }
 cover = [
     { kind = "dry_grass", density = 0.55 },
     { kind = "shrub", density = 0.12 },
@@ -487,6 +505,7 @@ roughness = 0.65
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.02 },
     { kind = "shrub", density = 0.015 },
@@ -514,6 +533,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.25, flowers = 0.01, dry = true }
 cover = [
     { kind = "dry_grass", density = 0.4 },
     { kind = "shrub", density = 0.06 },
@@ -541,6 +561,7 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = [
     { kind = "conifer", density = 0.12 },
@@ -566,6 +587,7 @@ roughness = 0.7
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.05 },
 ]
@@ -593,6 +615,7 @@ formations = [
     { kind = "arches", density = 1.0 },
     { kind = "sea stacks", density = 1.0 },
 ]
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "grass", density = 0.15 },
     { kind = "shrub", density = 0.08 },
@@ -619,6 +642,7 @@ roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -642,6 +666,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 40.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -663,6 +688,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -684,6 +710,7 @@ roughness = 0.8
 sea_ice = true
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -705,6 +732,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -726,6 +754,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -747,5 +776,6 @@ roughness = 0.8
 sea_ice = true
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []

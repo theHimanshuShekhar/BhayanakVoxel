@@ -1691,3 +1691,103 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+
+[[material]]
+id = 83
+name = "bright grass blade"
+category = "natural"
+colour = [0.15, 0.3, 0.06]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 84
+name = "deep grass blade"
+category = "natural"
+colour = [0.065, 0.17, 0.038]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 85
+name = "grass tip"
+category = "natural"
+colour = [0.23, 0.4, 0.095]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 86
+name = "straw blade"
+category = "natural"
+colour = [0.38, 0.3, 0.12]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+
+[[material]]
+id = 87
+name = "straw tip"
+category = "natural"
+colour = [0.52, 0.44, 0.2]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true

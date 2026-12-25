@@ -84,15 +84,15 @@ use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
 pub use trees::{
-    BAND as RIPARIAN_BAND, BARK, BLUE_FLOWERS, BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY,
-    CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS,
-    COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
-    DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT, JUNGLE_LEAVES,
-    KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
+    BAND as RIPARIAN_BAND, BARK, BLADE_REACH, BLUE_FLOWERS, BRIGHT_GRASS, BROWN_CAP, CACTUS,
+    COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH, COVER_KINDS,
+    COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget, DEEP_GRASS,
+    DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TIP, GRASS_TUFT,
+    JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
     MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES,
-    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, SiteCacheMemory,
-    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
-    site_cache_bytes,
+    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP,
+    SiteCacheMemory, UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
+    coarse_cache_bytes, site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -827,9 +827,12 @@ impl Planet {
     /// a brick sampled so far apart has at `point`, with the detail and the caves that it has.
     fn material_sized(&self, point: [f64; 3], size: f64) -> Option<Material> {
         // Only air can be a crystal's or a Plant's (see `crystals`, `trees`): the terrain first.
-        self.terrain_sized(point, size)
+        // The blades of grass (#434) come last: they fill the air left, or paint the ground.
+        let now = self
+            .terrain_sized(point, size)
             .or_else(|| self.crystal_at(point, size))
-            .or_else(|| self.plant_at(point, size))
+            .or_else(|| self.plant_at(point, size));
+        self.blade_at((size as u32).trailing_zeros() as usize, point, now)
     }
 
     /// Whether the Voxel sampled at `point`, a solid one (of the ground or of an added Formation),
@@ -1147,6 +1150,7 @@ impl Planet {
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
+        self.grow_blades(level, coord, &mut brick);
         brick
     }
 
@@ -2071,6 +2075,10 @@ impl Planet {
             if self.tree_reach(at, low, high) != 0.0 {
                 return false;
             }
+        }
+        // Blades of grass (#434) stand on any grassy ground, with no sites to ask.
+        if self.blades_on() && !above(BLADE_REACH) {
+            return false;
         }
         // The ground cover (#273) stands a few metres above the ground at most: only the bricks in
         // that band of air ask where its clumps are.
