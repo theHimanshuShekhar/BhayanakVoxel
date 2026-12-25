@@ -71,6 +71,19 @@ pub const MAX_AHEAD: usize = 512;
 /// How many jobs given up on the loader lets pile up before it takes them out of the queue.
 const PRUNE_FROM: usize = 256;
 
+/// While a worker puts the queue in order again the others go on with the nearest jobs of the old
+/// order (#544): this many are kept out of the sort for each worker, or half of a shorter queue.
+const RESERVE_PER_WORKER: usize = 1024;
+
+/// After a sort the next one waits this many times as long as it took, so that a camera that never
+/// stops does not keep a worker sorting the whole queue back to back (#544). A stepped loader does
+/// not wait: it sorts when it is stale, so that it makes the same bricks every time.
+const REST_AFTER_SORT: u32 = 3;
+
+/// How many jobs a piece of the sort's distances and classes holds. A fixed size: the order does
+/// not depend on the number of threads.
+const SORT_PIECE: usize = 4096;
+
 /// The Guard: the whole Planet at the levels from `first` to the top of `store`'s pyramid, held
 /// in it; from then on the store streams, and a brick of level `first` is split when its children
 /// are resident. Returns how many bricks it holds. The bricks, and whether each is solid all the
@@ -333,9 +346,12 @@ struct State {
     ordered_for: [f64; 3],
     /// Set when the camera has gone far enough that the queue is no longer in order.
     stale: bool,
-    /// A worker has the queue, to put it in order without the lock held (see [`reordered`]): the
-    /// others wait for it, and the queue is not pruned meanwhile.
+    /// A worker has the queue, to put it in order without the lock held (see [`reordered`]). The
+    /// others go on with what is in `queue` meanwhile: the nearest jobs of the old order, kept out
+    /// of the sort, and what was asked for since. The queue is not pruned or forgotten meanwhile.
     reordering: bool,
+    /// Until when a stale queue is not put in order again (see [`REST_AFTER_SORT`]).
+    rest_until: Option<Instant>,
     /// Tickets of jobs that were given up on: skipped when they come to the front. A ticket of a
     /// job that had gone to a worker already stays until the queue is empty.
     cancelled: HashSet<u64>,
@@ -380,6 +396,8 @@ struct Shared {
     /// How many threads make the loader's jobs (a stepped loader's `GUARD_WORKERS + 1`: as many as
     /// the Guard may have, and one more).
     workers: usize,
+    /// No threads: the jobs are done by [`Loader::step`].
+    stepped: bool,
     wake: Condvar,
     source: Arc<dyn BrickSource>,
     /// Bricks the workers have asked the generator for.
@@ -618,7 +636,7 @@ impl Loader {
         workers: usize,
     ) -> Self {
         let workers = workers.max(1);
-        let (shared, sender, arrivals) = Self::parts(source, camera, bands, workers);
+        let (shared, sender, arrivals) = Self::parts(source, camera, bands, workers, false);
         let workers = (0..workers)
             .map(|n| {
                 let (shared, sender) = (Arc::clone(&shared), sender.clone());
@@ -645,7 +663,7 @@ impl Loader {
         bands: Bands,
         workers: usize,
     ) -> Self {
-        let (shared, sender, arrivals) = Self::parts(source, camera, bands, workers);
+        let (shared, sender, arrivals) = Self::parts(source, camera, bands, workers, true);
         let mut loader = Self::with(shared, arrivals, Vec::new(), bands);
         // Kept, so that the channel is open for as long as the loader is.
         loader.stepper = Some(sender);
@@ -694,6 +712,7 @@ impl Loader {
         camera: [f64; 3],
         bands: Bands,
         workers: usize,
+        stepped: bool,
     ) -> Parts {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -704,6 +723,7 @@ impl Loader {
                 ordered_for: camera,
                 stale: false,
                 reordering: false,
+                rest_until: None,
                 cancelled: HashSet::new(),
                 shutdown: false,
                 guard: VecDeque::new(),
@@ -711,6 +731,7 @@ impl Loader {
                 peak_queue: 0,
             }),
             workers,
+            stepped,
             wake: Condvar::new(),
             source,
             generated: AtomicU64::new(0),
@@ -1207,14 +1228,21 @@ impl Drop for Loader {
 /// does it with the lock let go of.
 fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -> BinaryHeap<Job> {
     let at = reach.from(camera);
-    for job in &mut jobs {
-        let (level, coord) = order_key(job);
-        job.distance = brick_distance(camera, level, coord);
-        job.too_coarse = too_coarse(bands, level, job.distance);
-        // One that nothing wants now keeps the class it had: a worker drops it.
-        job.class = at.class(bands, level, coord).unwrap_or(job.class);
-        job.near = near(bands, job.distance);
-    }
+    machine::par_chunks(
+        &mut jobs,
+        SORT_PIECE,
+        machine::bulk_threads(),
+        |_, piece| {
+            for job in piece {
+                let (level, coord) = order_key(job);
+                job.distance = brick_distance(camera, level, coord);
+                job.too_coarse = too_coarse(bands, level, job.distance);
+                // One that nothing wants now keeps the class it had: a worker drops it.
+                job.class = at.class(bands, level, coord).unwrap_or(job.class);
+                job.near = near(bands, job.distance);
+            }
+        },
+    );
     BinaryHeap::from(jobs)
 }
 
@@ -1233,6 +1261,33 @@ enum Next<'a> {
     Shutdown,
 }
 
+/// Puts the queue in order for the camera, with the lock let go of. The nearest jobs of the old
+/// order stay in `queue` for the other workers meanwhile (#544): a camera that moves all the time
+/// makes the queue stale all the time, and workers that waited for each sort would make nothing.
+fn put_in_order<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+    state.stale = false;
+    state.reordering = true;
+    state.ordered_for = state.camera;
+    let mut old = std::mem::take(&mut state.queue);
+    let (camera, bands, reach) = (state.camera, state.bands, state.reach);
+    drop(state);
+    let began = Instant::now();
+    let keep = (old.len() / 2).min(shared.workers * RESERVE_PER_WORKER);
+    let reserve: Vec<Job> = std::iter::from_fn(|| old.pop()).take(keep).collect();
+    shared.lock().queue.extend(reserve);
+    shared.wake.notify_all();
+    let mut queue = reordered(old.into_vec(), camera, bands, reach);
+    let mut state = shared.lock();
+    // What is left of the old order, and what was asked for meanwhile, join it.
+    queue.append(&mut state.queue);
+    state.queue = queue;
+    state.reordering = false;
+    state.rest_until =
+        (!shared.stepped).then(|| Instant::now() + began.elapsed() * REST_AFTER_SORT);
+    shared.wake.notify_all();
+    state
+}
+
 /// What a worker does when it looks at the queue with `state` locked: the queue is put in order
 /// again if the camera has gone far enough, and else the nearest job is taken, if the frame thread
 /// is not too far behind. This is the whole of a worker's deciding. A thread calls it and waits on
@@ -1242,26 +1297,18 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
         if state.shutdown {
             return Next::Shutdown;
         }
-        if state.reordering {
-            // The queue is with the worker that is putting it in order.
-        } else if state.stale {
-            state.stale = false;
-            state.reordering = true;
-            state.ordered_for = state.camera;
-            let jobs = std::mem::take(&mut state.queue).into_vec();
-            let (camera, bands, reach) = (state.camera, state.bands, state.reach);
-            drop(state);
-            let mut queue = reordered(jobs, camera, bands, reach);
-            state = shared.lock();
-            // What was queued meanwhile joins it.
-            queue.append(&mut state.queue);
-            state.queue = queue;
-            state.reordering = false;
-            shared.wake.notify_all();
+        if state.stale
+            && !state.reordering
+            && state.rest_until.is_none_or(|at| Instant::now() >= at)
+        {
+            state = put_in_order(shared, state);
             continue;
-        } else if state.queue.is_empty() && state.guard.is_empty() {
-            // Whatever is left was for jobs that are gone.
-            state.cancelled.clear();
+        }
+        if state.queue.is_empty() && state.guard.is_empty() {
+            // Whatever is left was for jobs that are gone, unless a worker has them to sort.
+            if !state.reordering {
+                state.cancelled.clear();
+            }
         } else if shared.ahead.load(Atomic::Relaxed) < MAX_AHEAD {
             // The Guard has [`GUARD_WORKERS`] while there is other work, and all but one when
             // there is not ([`guard_may_start`]).
@@ -1269,7 +1316,7 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
                 && guard_may_start(
                     shared.workers,
                     shared.guarding.load(Atomic::Relaxed),
-                    state.queue.is_empty(),
+                    state.queue.is_empty() && !state.reordering,
                     state.since_guard,
                 )
             {
@@ -1494,6 +1541,7 @@ mod tests {
             ordered_for: [0.0; 3],
             stale: false,
             reordering: false,
+            rest_until: None,
             cancelled: HashSet::new(),
             shutdown: false,
             guard: VecDeque::new(),
@@ -1792,6 +1840,60 @@ mod tests {
             assert_eq!(machine::with_cores(cores, run), first, "{cores} threads");
         }
         assert!(first.1 > 0, "the loader made bricks");
+    }
+
+    /// A loader that rests between sorts as one with threads does, and has no threads.
+    fn loader_without_its_threads(jobs: usize) -> Loader {
+        let source = Arc::new(Counting::default());
+        let (shared, _, arrivals) = Loader::parts(source, [0.0; 3], bands(), 2, false);
+        let mut loader = Loader::with(shared, arrivals, Vec::new(), bands());
+        let keys = near_the_origin();
+        loader.request(&BrickStore::new(), keys.into_iter().take(jobs), [0.0; 3]);
+        loader.sync([0.0; 3], bands());
+        loader
+    }
+
+    #[test]
+    fn the_workers_go_on_with_the_old_order_while_the_queue_is_put_in_order_again() {
+        let loader = loader_without_its_threads(8);
+        let shared = loader.shared.clone();
+        // A worker has the queue to sort, and left these behind; the camera has moved again.
+        {
+            let mut state = shared.lock();
+            state.reordering = true;
+            state.stale = true;
+        }
+        assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+        assert!(
+            shared.lock().reordering,
+            "the sort is still the other worker's"
+        );
+    }
+
+    #[test]
+    fn a_camera_that_moves_every_frame_still_gets_jobs_run_and_no_sort_after_every_sort() {
+        let loader = loader_without_its_threads(32);
+        let shared = loader.shared.clone();
+        // Just sorted: however often the camera moves, the workers take jobs and do not sort.
+        shared.lock().rest_until = Some(Instant::now() + Duration::from_secs(3600));
+        for frame in 1..=8 {
+            let camera = [f64::from(frame) * 1000.0, 0.0, 0.0];
+            {
+                let mut state = shared.lock();
+                state.camera = camera;
+                state.stale = true;
+            }
+            assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+            assert_eq!(shared.lock().ordered_for, [0.0; 3], "no sort yet");
+        }
+        // Rested: the next poll sorts for where the camera is now, takes a job, and rests again.
+        shared.lock().rest_until = Some(Instant::now());
+        let before = shared.lock().queue.len();
+        assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+        let state = shared.lock();
+        assert_eq!(state.ordered_for, [8000.0, 0.0, 0.0]);
+        assert!(!state.stale && !state.reordering && state.rest_until.is_some());
+        assert_eq!(state.queue.len(), before - 1, "the sort loses no job");
     }
 
     #[test]
