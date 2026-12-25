@@ -1891,29 +1891,36 @@ fn glacier_views(out: &Path, seed: u64, built: Built) {
     const GROUND: V3 = [0.45, 0.33, 0.22];
     const ICE: V3 = [0.15, 0.50, 0.90];
     let mut section = |name: &str, points: &[(f64, V3)]| {
-        let (mut ground, mut ice) = (Vec::new(), Vec::new());
+        // The ice as one line for each stretch of it, so that nothing is drawn where there is none.
+        let (mut ground, mut ice) = (Vec::new(), vec![Vec::new()]);
         let mut thick = 0.0f64;
         for &(x, d) in points {
             let (g, top) = sample(d);
             ground.push((x, g));
-            if let Some(top) = top {
-                ice.push((x, top));
-                thick = thick.max(top - g);
+            match (top, ice.last_mut()) {
+                (Some(top), Some(run)) => {
+                    run.push((x, top));
+                    thick = thick.max(top - g);
+                }
+                (None, Some(run)) if !run.is_empty() => ice.push(Vec::new()),
+                _ => {}
             }
         }
         println!("seed {seed:#x} {name}: thickest {thick:.0} m");
         let span = points.last().map_or(1.0, |p| p.0) - points[0].0;
-        let heights = ground.iter().chain(&ice).map(|p| p.1);
+        let heights = ground.iter().chain(ice.iter().flatten()).map(|p| p.1);
         let rise = heights.clone().fold(f64::MIN, f64::max) - heights.fold(f64::MAX, f64::min);
         let every = [
             if span > 3000.0 { 500.0 } else { 100.0 },
             if rise > 1000.0 { 500.0 } else { 50.0 },
         ];
-        plot(
-            &out.join(format!("{name}-{seed:x}.png")),
-            &[(GROUND, ground), (ICE, ice)],
-            every,
+        let mut lines = vec![(GROUND, ground)];
+        lines.extend(
+            (ice.into_iter())
+                .filter(|run| !run.is_empty())
+                .map(|run| (ICE, run)),
         );
+        plot(&out.join(format!("{name}-{seed:x}.png")), &lines, every);
     };
     let mut along = Vec::new();
     let mut run = 0.0;
