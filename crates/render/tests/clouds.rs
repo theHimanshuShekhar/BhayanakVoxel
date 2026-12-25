@@ -69,6 +69,7 @@ fn gpu_on(backend: RtBackend, width: u32, height: u32) -> Offscreen {
     // The sun 40 degrees up.
     gpu.set_local_sun(0.0, 40f32.to_radians(), DEFAULT_ANGULAR_RADIUS);
     gpu.set_cloud_tier(CloudTier::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
