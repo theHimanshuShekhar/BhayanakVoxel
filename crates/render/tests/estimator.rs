@@ -19,6 +19,16 @@ const WALL: Material = Material(1);
 /// with the given colour variation. The shipped table has no Material of an albedo of 0.9 and
 /// 0.98 that gives off light.
 fn table(albedo: f32, emission: f32, noise_scale: f32, value_jitter: f32) -> MaterialTable {
+    rough_table(albedo, emission, noise_scale, value_jitter, 1.0)
+}
+
+fn rough_table(
+    albedo: f32,
+    emission: f32,
+    noise_scale: f32,
+    value_jitter: f32,
+    roughness: f32,
+) -> MaterialTable {
     MaterialTable::parse(&format!(
         r#"
 [[material]]
@@ -29,7 +39,7 @@ colour = [{albedo}, {albedo}, {albedo}]
 noise_scale = {noise_scale}
 hue_jitter = 0.0
 value_jitter = {value_jitter}
-roughness = 1.0
+roughness = {roughness}
 metalness = 0.0
 emissive = [1.0, 1.0, 1.0]
 emissive_intensity = {emission}
@@ -98,12 +108,12 @@ fn mean_and_error(accumulation: &[f32]) -> (f64, f64) {
 /// standard error, in units of the exact answer.
 fn box_estimate(albedo: f32, fault: Fault, size: u32, samples: u32) -> (f64, f64) {
     let emission = 1.0 - albedo; // so that the exact answer is 1
-    let mut offscreen = Offscreen::with_materials(
-        Resolution::native(size, size),
-        &closed_box(),
-        &table(albedo, emission, 1.0, 0.0),
-    )
-    .unwrap();
+    box_of(&table(albedo, emission, 1.0, 0.0), fault, size, samples)
+}
+
+fn box_of(table: &MaterialTable, fault: Fault, size: u32, samples: u32) -> (f64, f64) {
+    let mut offscreen =
+        Offscreen::with_materials(Resolution::native(size, size), &closed_box(), table).unwrap();
     offscreen.use_legacy_light();
     offscreen.set_reference_options(ReferenceOptions {
         flat_colours: true,
@@ -158,6 +168,24 @@ fn the_box_comes_to_its_answer(albedo: f32) {
     assert!(
         (mean - expected).abs() < 5.0 * error,
         "albedo {albedo}: the box comes to {mean} of its answer, expected {expected} (error {error})"
+    );
+}
+
+/// A glossy lobe's sample can weigh more than 1, so the roulette's survival stops at 1 (#447,
+/// blocker 4): a roulette that divides by more than 1 loses that factor on every long path. There
+/// is no exact answer for a glossy box, but the walls' albedo is 0.9 and they give back a little
+/// more: what the lobe reflects comes out of the diffuse light (`diffuse_kept`, #404), and the
+/// lobe's own colour is white where the diffuse is 0.9. So the box comes to L / 0.1 (1 in these
+/// units) and a little over, and never to the several times that a surface that gives back more
+/// than falls on it would (5 times, before).
+#[test]
+fn a_glossy_closed_box_comes_to_a_little_over_its_diffuse_part() {
+    let table = rough_table(0.9, 0.1, 1.0, 0.0, 0.15);
+    let (mean, error) = box_of(&table, Fault::None, PRECISE_SIZE, SAMPLES);
+    eprintln!("glossy box: {mean:.5} of the diffuse answer, error {error:.5}");
+    assert!(
+        mean - 3.0 * error > answer_at_the_cap(0.9) && mean + 3.0 * error < 1.15,
+        "the glossy box comes to {mean} of the diffuse answer (error {error})"
     );
 }
 
