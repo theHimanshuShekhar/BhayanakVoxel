@@ -80,7 +80,8 @@ struct Frame {
     // bits of an f32, and one unused.
     water_tier: vec4<u32>,
     // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
-    // `GiReach`), then three unused.
+    // `GiReach`); 1 while a pixel's own bounce light of an earlier frame is from before a jump of
+    // the light (#509, `gi_reconstruct`); two unused.
     gi_reach: vec4<f32>,
     // The specular tier (`SpecularTier`): 1 if the `specular` pass traces the mirror ray of polished
     // surfaces (0: the floor, none), then three unused.
