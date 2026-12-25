@@ -242,7 +242,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         384,
         [
             7784279387260801946,
-            3358926507743184055,
+            4707556336210443460,
             16483018010329513572,
             2199752481875605624,
         ],
@@ -502,9 +502,9 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// fourteen levels are `main`'s. The blades of grass (#434, generator 31) moved levels 0 to 4, 6
 /// and 12: the hash of a brick also has what `air_below` says of it, which the blades change.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    6285066491067081554,
-    8630168237928907670,
-    12818733961505448371,
+    14235726304557347056,
+    751671661824744396,
+    14728041780209010698,
     9790566779480590087,
     1651363158945011587,
     5162535268330043426,

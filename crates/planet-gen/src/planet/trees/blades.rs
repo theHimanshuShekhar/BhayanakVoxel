@@ -48,8 +48,9 @@ const MARGIN: f64 = 1e-3;
 const UNDER_CROWN: (f64, f64) = (0.5, 0.8);
 const BLADE_SALT: u64 = 0x626c_6164_6573_0434;
 
-/// The blade greens of grass that is alive, and their tip.
-const GREEN: ([Material; 3], Material) = ([GRASS_TUFT, BRIGHT_GRASS, DEEP_GRASS], GRASS_TIP);
+/// The blade greens of grass that is alive, and their tip: the quiet palette, picked over a
+/// brighter one with its own tip colour.
+const GREEN: ([Material; 3], Material) = ([GRASS_TUFT, GRASS_TUFT, DEEP_GRASS], BRIGHT_GRASS);
 /// The blades of dry ground.
 const DRY: ([Material; 3], Material) = ([DRY_GRASS_TUFT, STRAW_GRASS, DRY_GRASS_TUFT], STRAW_TIP);
 const FLOWERS: [Material; 4] = [PINK_FLOWERS, YELLOW_FLOWERS, WHITE_FLOWERS, BLUE_FLOWERS];

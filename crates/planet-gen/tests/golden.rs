@@ -335,7 +335,7 @@ const REGION_GROUND: [f64; 3] = [
 ];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0x6b61de31c83d9aa8;
+const REGION_HASH: u64 = 0xedfa67d7602e7081;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -1050,33 +1050,34 @@ fn is_cover(material: Option<brick_store::Material>) -> bool {
 
 /// Bricks over a clump of each of the boxes above, at levels 0 to 2 (the cover's levels):
 /// (mip level, brick, how many of its Voxels are the cover's Materials, hash). The blades of
-/// grass (#434) moved them: their flowers are among those Materials.
+/// grass (#434) moved them: their flowers are among those Materials, and so is the tuft's green,
+/// two in three of the blades'.
 #[rustfmt::skip]
 const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179699, -166912, -52092], 10, 0xc388c6c3234769fe),
-    (1, [89849, -83456, -26046], 5, 0x9f31c795be6e551a),
-    (2, [44924, -41728, -13023], 1, 0x3cf45ce27c199d3a),
+    (0, [179699, -166912, -52092], 11, 0x90713a5ede127cc1),
+    (1, [89849, -83456, -26046], 9, 0x1ed0fc4847c1075a),
+    (2, [44924, -41728, -13023], 1, 0xa3b3370346a2a0e0),
     (0, [-8000, -213132, 133142], 65, 0xaba370435e10120f),
     (1, [-4000, -106566, 66571], 17, 0xac4a0c46df6b766d),
     (2, [-2000, -53283, 33285], 5, 0x28c4f7b23ca0c203),
     (0, [-131596, 204585, -59293], 37, 0xf62d5bde00c6aede),
     (1, [-65798, 102292, -29647], 17, 0xe55c4f346f82c9b0),
     (2, [-32899, 51146, -14824], 5, 0x82389ebf5079cf6f),
-    (0, [167747, -36011, -184754], 2, 0xe3a86f1ed61ff4ca),
-    (1, [83873, -18006, -92377], 7, 0xf5e36f643d8e0bbd),
-    (2, [41936, -9003, -46189], 0, 0x123033e36d16394e),
+    (0, [167747, -36011, -184754], 3, 0x84221dfd5433d5bb),
+    (1, [83873, -18006, -92377], 15, 0x862fa973e0301587),
+    (2, [41936, -9003, -46189], 0, 0xc8b461f066ca9ac6),
     (0, [212345, -1169, -132629], 39, 0x25ee41d8b2afce87),
     (1, [106172, -585, -66315], 11, 0x040d4cd7794463af),
     (2, [53086, -293, -33158], 0, 0x6a15826c9ba41758),
     (0, [-199174, 52233, 142435], 26, 0x1962286acc55cb4d),
     (1, [-99587, 26116, 71217], 23, 0xdb292b0b21daa156),
     (2, [-49794, 13058, 35608], 2, 0x4f874dcb25e3e715),
-    (0, [-175786, -149252, 97649], 36, 0xdc59b15276df9efb),
-    (1, [-87893, -74626, 48824], 7, 0x7ab0488782ac6a23),
-    (2, [-43947, -37313, 24412], 1, 0xf1463c077027a351),
-    (0, [205002, 114019, 87044], 16, 0x33e98a3e97d0fb45),
-    (1, [102501, 57009, 43522], 15, 0x6770d0f93b537118),
-    (2, [51250, 28504, 21761], 6, 0xaf5e40815be83a77),
+    (0, [-175786, -149252, 97649], 76, 0x2c6f16b9803d44e5),
+    (1, [-87893, -74626, 48824], 11, 0x97c8b52817f33d89),
+    (2, [-43947, -37313, 24412], 1, 0xd8b3ed7fea8dea93),
+    (0, [205002, 114019, 87044], 50, 0xaaa727bf56cdd5b3),
+    (1, [102501, 57009, 43522], 28, 0x7fb6ec8533de5b0f),
+    (2, [51250, 28504, 21761], 6, 0xd338e70a45aa64e3),
 ];
 
 #[test]
