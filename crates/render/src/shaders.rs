@@ -1078,11 +1078,13 @@ mod tests {
             if name == "shade.wgsl" {
                 assert!(source.contains("trace_past_stairs(start, hit, frame.gi_reach.x)"));
                 assert!(source.contains(
-                    "occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
+                    "occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
                 ));
             } else {
                 assert!(source.contains("trace_past_stairs(ray, mirror_origin, 3.4e38)"));
-                assert!(source.contains("occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w)"));
+                assert!(source.contains(
+                    "occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
+                ));
             }
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
@@ -1128,7 +1130,8 @@ mod tests {
         }
         // The Reference's mirror takes the direction the one function gave it, with no fold of its own.
         let pathtrace = include_str!("shaders/pathtrace.wgsl");
-        assert!(pathtrace.contains("leave(ray, hit, water.reflected)"));
+        assert!(pathtrace.contains("water_leave(ray, hit, water)"));
+        assert!(water.contains("leave(ray, left, surface.reflected)"));
         assert!(!pathtrace.contains("var away"));
     }
 

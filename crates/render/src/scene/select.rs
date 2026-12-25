@@ -252,14 +252,14 @@ fn look_at_due_by(
 }
 
 /// `look` of each of `items`, in their order, shared among `threads` (one: here and now) in pieces
-/// of [`LOOK_PIECE`]. The threads run at the lowest priority the client gives them
-/// ([`set_worker_start`]).
+/// of [`LOOK_PIECE`]. The pool's workers run below the frame thread's priority and above the
+/// loader's (`machine::lower_worker_priority`).
 fn map_shared<T: Sync, R: Send>(
     items: &[T],
     threads: usize,
     look: &(impl Fn(&T) -> R + Sync),
 ) -> Vec<R> {
-    machine::par_map_with(items, LOOK_PIECE, threads, machine::worker_start(), look)
+    machine::par_map(items, LOOK_PIECE, threads, look)
 }
 
 /// A node that is close enough to the edge of its hysteresis to be looked at every frame.
@@ -505,27 +505,12 @@ fn decide(store: &BrickStore, level: usize, coord: BrickCoord, p: impl FnOnce() 
 /// before into the tree.
 const PLAN_CHUNK: usize = 1 << 16;
 
-/// Sets what each thread of [`par_map`], the look at due entries and the look for holes runs before
-/// it starts: the client lowers their priority with it (`priority.rs` there). Making the scene again
-/// from nothing on every core at the frame thread's priority kept the frame thread from waking for
-/// 30 ms at a time (#168): on the 4090, 26 to 31 frames over the limit while the scene thread made
-/// the scene again. Once: a second call changes nothing.
-pub fn set_worker_start(start: fn()) {
-    machine::set_worker_start(start);
-}
-
 /// `f` of each of `items`, in order, on the machine's threads but one (the frame thread's, see
 /// [`machine::bulk_threads`]), in pieces of 16 items that the threads take as they finish one.
 /// Generating the bricks of a Planet is what takes the time, and it does not depend on the order.
 pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     const BLOCK: usize = 16;
-    machine::par_map_with(
-        items,
-        BLOCK,
-        machine::bulk_threads(),
-        machine::worker_start(),
-        f,
-    )
+    machine::par_map(items, BLOCK, machine::bulk_threads(), f)
 }
 
 /// Whether a node `distance` from the camera changes: what is drawn, or (for a whole node) whether
@@ -813,10 +798,6 @@ pub struct Selection {
     /// Bricks that stopped waiting without their children arriving (they were removed, merged or
     /// buried), which nobody has been told of yet.
     cancelled: Vec<Key>,
-    /// Drawn bricks whose membership of `waiting` changed since the last
-    /// [`Selection::take_recounted`] (#432): the scene repacks their records so the levels they
-    /// are drawn too coarse by, which the shade pass fades by, stay current.
-    recounted: Vec<Key>,
 }
 
 impl Selection {
@@ -921,7 +902,6 @@ impl Selection {
             waiting: HashSet::default(),
             fresh: Vec::new(),
             cancelled: Vec::new(),
-            recounted: Vec::new(),
         };
         // Asked for, so that it is on above the sphere itself.
         selection.reach.horizon = horizon;
@@ -979,8 +959,6 @@ impl Selection {
             });
             frontier = next;
         }
-        // The scene packs every drawn brick fresh with its count, so none is stale.
-        selection.recounted.clear();
         (selection, diff)
     }
 
@@ -1020,30 +998,6 @@ impl Selection {
         self.nodes
             .get(&(level, coord))
             .is_some_and(|n| n.state == State::Whole && n.draws)
-    }
-
-    /// How many levels too coarse the brick at `coord` of `level` is drawn (#432): the level less
-    /// the bands' level at its distance, clamped at 0, for a brick that is drawn whole although
-    /// the bands split it because its children are not resident (a soft miss), and else 0. At
-    /// most [`crate::scene::MAX_TOO_COARSE`]. The same count the loader gives the job that brings
-    /// its children (`too_coarse` in loader.rs); the shade pass fades a hit by it.
-    pub fn levels_too_coarse(&self, level: usize, coord: BrickCoord) -> u32 {
-        let key = (level, coord);
-        let Some(node) = self.nodes.get(&key) else {
-            return 0;
-        };
-        if node.state != State::Whole
-            || !node.draws
-            || !self.waiting.contains(&key)
-            || !self.drawn_split(key, None)
-        {
-            return 0;
-        }
-        let distance = brick_distance(self.camera, level, coord);
-        let want = self.bands.level_at(distance, self.top);
-        level
-            .saturating_sub(want)
-            .min(crate::scene::MAX_TOO_COARSE as usize) as u32
     }
 
     /// Whether the brick at `coord` of `level` is held whole, drawn or air (an air brick is
@@ -1298,18 +1252,7 @@ impl Selection {
     fn want(&mut self, key: Key) {
         if self.waiting.insert(key) {
             self.fresh.push(key);
-            self.recounted.push(key);
         }
-    }
-
-    /// The drawn bricks whose membership of `waiting` changed since this was last called, sorted
-    /// and without repeats: their stored levels-too-coarse (#432) may have changed, so the scene
-    /// repacks them.
-    pub fn take_recounted(&mut self) -> Vec<Key> {
-        let mut keys = std::mem::take(&mut self.recounted);
-        keys.sort_unstable();
-        keys.dedup();
-        keys
     }
 
     /// The bricks that are whole although the bands split them, because the bricks under them
@@ -1379,8 +1322,7 @@ impl Selection {
             + self.cancelled.capacity() * std::mem::size_of::<Key>()
             + self.roots.capacity() * std::mem::size_of::<BrickCoord>()
             + self.sweep.capacity() * std::mem::size_of::<Key>()
-            + self.since.capacity() * std::mem::size_of::<Key>()
-            + self.recounted.capacity() * std::mem::size_of::<Key>();
+            + self.since.capacity() * std::mem::size_of::<Key>();
         tables + queued + lists as u64
     }
 
@@ -1399,7 +1341,6 @@ impl Selection {
     fn forget(&mut self, key: Key) {
         if self.waiting.remove(&key) {
             self.cancelled.push(key);
-            self.recounted.push(key);
         }
     }
 
@@ -1494,8 +1435,8 @@ impl Selection {
 
     /// The full look for holes: every split node is checked against `store`. It agrees with
     /// [`Selection::holes`] (the incremental count); it is the oracle, not what a publish calls.
-    /// The look is shared among threads that run at the lowest priority (see
-    /// [`set_worker_start`]): a pass over every node was 90 ms of the scene thread on the 4090,
+    /// The look is shared among the pool's workers, which run below the frame thread's priority and
+    /// above the loader's (#359): a pass over every node was 90 ms of the scene thread on the 4090,
     /// with the store's read lock held, and a flight at 2 m had 17 to 30 frames of misses under the
     /// camera in the second that it came in (#168). The count is the same whatever the threads.
     pub fn look_for_holes(&self, store: &BrickStore) -> usize {
@@ -1522,47 +1463,39 @@ impl Selection {
             return split.filter(|key| hole(key)).count();
         }
         let split: Vec<Key> = split.by_ref().collect();
-        machine::par_map_with(
-            &split,
-            LOOK_PIECE,
-            threads,
-            machine::worker_start(),
-            |key| usize::from(hole(key)),
-        )
-        .into_iter()
-        .sum()
+        machine::par_map(&split, LOOK_PIECE, threads, |key| usize::from(hole(key)))
+            .into_iter()
+            .sum()
     }
 
     /// Takes `key` off the bricks that wait, because its children will not be generated after all (the
     /// camera has gone from it): it is listed again if the bands want it split later.
     pub fn unwant(&mut self, key: Key) {
-        if self.waiting.remove(&key) {
-            self.recounted.push(key);
-            if let Some(node) = self.nodes.get_mut(&key)
-                && node.state == State::Whole
-                && (!watched(node.stamp) || node.margin)
-            {
-                // It is watched again, so that the bands (or the margin) ask for its children again if
-                // they want it split. One that was in the margin is looked at by the next update, not
-                // when the camera has gone as far as it is inside: the loader may have dropped it
-                // for a camera that was behind, and it is in the margin still.
-                let was_margin = node.margin;
-                node.margin = false;
-                if was_margin {
-                    self.rewanted = true;
-                    self.stamps += 1;
-                    node.stamp = self.stamps;
-                    self.hot.push(Hot {
-                        key,
-                        stamp: self.stamps,
-                        split: false,
-                        margin: false,
-                        swept: false,
-                    });
-                } else {
-                    let distance = brick_distance(self.camera, key.0, key.1);
-                    self.queue_node(key, distance, false);
-                }
+        if self.waiting.remove(&key)
+            && let Some(node) = self.nodes.get_mut(&key)
+            && node.state == State::Whole
+            && (!watched(node.stamp) || node.margin)
+        {
+            // It is watched again, so that the bands (or the margin) ask for its children again if
+            // they want it split. One that was in the margin is looked at by the next update, not
+            // when the camera has gone as far as it is inside: the loader may have dropped it
+            // for a camera that was behind, and it is in the margin still.
+            let was_margin = node.margin;
+            node.margin = false;
+            if was_margin {
+                self.rewanted = true;
+                self.stamps += 1;
+                node.stamp = self.stamps;
+                self.hot.push(Hot {
+                    key,
+                    stamp: self.stamps,
+                    split: false,
+                    margin: false,
+                    swept: false,
+                });
+            } else {
+                let distance = brick_distance(self.camera, key.0, key.1);
+                self.queue_node(key, distance, false);
             }
         }
     }
@@ -2125,7 +2058,6 @@ impl Selection {
             // one now, and a brick that splits from here is made with its children in.
             self.update_hole(store, key);
             if self.waiting.remove(&key) {
-                self.recounted.push(key);
                 // It was whole as a new brick that the rule splits is, so it is split as one is.
                 self.revisit_whole_as(store, key, None, &mut diff);
                 // Not split: its children are for the reach to walk down.
@@ -2178,9 +2110,7 @@ impl Selection {
             store.children_resident(key.0, key.1),
             "a split brick's children are resident"
         );
-        if self.waiting.remove(&key) {
-            self.recounted.push(key);
-        }
+        self.waiting.remove(&key);
         self.nodes.insert(
             key,
             Node {
@@ -2347,11 +2277,6 @@ impl Selection {
         };
         let (level, coord) = key;
         let distance = brick_distance(self.camera, level, coord);
-        // A waiting brick that is looked at again may be drawn too coarse by another count (the
-        // bands moved, or it stopped being split): its stored count is refreshed (#432).
-        if self.waiting.contains(&key) {
-            self.recounted.push(key);
-        }
         match node.state {
             State::Whole => {
                 if self.drawn_split(key, whole_was) {

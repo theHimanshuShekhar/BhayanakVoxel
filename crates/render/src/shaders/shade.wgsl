@@ -76,7 +76,6 @@ fn load_hit(pixel: vec2<u32>) -> Hit {
     hit.material = s.w;
     hit.level = g.w & 0xffu;
     hit.water = select(NO_WATER, g.z, hit.hit);
-    hit.too_coarse = select(0u, (g.w >> 8u) & 7u, hit.hit);
     return hit;
 }
 
@@ -195,7 +194,7 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
                 // lighting: Leaf translucency
                 var vis = 0.0;
                 if water_shadow {
-                    vis = occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
+                    vis = occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
                 } else {
                     vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
                 }
@@ -214,14 +213,6 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         weight = select(legacy, own, per_sample);
     }
     textureStore(sun_weights_out, id.xy, vec4<f32>(weight, 0.0, 0.0, 0.0));
-}
-
-// How much the fill veil hides the surface of a brick drawn `too_coarse` levels too coarse (#432):
-// exactly 0 at one level or fewer, rising smoothly to 1 at five or more (a smoothstep between).
-// Keep in step with `veil_strength` in atmosphere.rs.
-fn veil_strength(too_coarse: u32) -> f32 {
-    let t = clamp((f32(too_coarse) - 1.0) / 4.0, 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
 }
 
 // The light leaving the hit, towards the camera; `colour` is its surface_albedo, `sun` the weight of
@@ -268,14 +259,8 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         // lighting: Water
         light = mix(light, mirror, water.fresnel);
     }
-    // The fill veil (#432): a brick drawn too coarse while it waits for its children fades its
-    // light toward the haze along its ray (zero at one level or fewer, so a settled scene is what
-    // it was).
-    // lighting: Fill veil
-    let veil = veil_strength(hit.too_coarse);
-    // lighting: Fill veil
     // lighting: Sky and atmosphere
-    return hazed(light * (1.0 - veil), hit.t, uv, ray.dir);
+    return hazed(light, hit.t, uv, ray.dir);
 }
 
 // The shading normal that the glossy lobe uses: the smooth normal where the normals pass made one,
@@ -559,7 +544,7 @@ fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         // staircase mirrors the sky alone (water.wgsl), as the Reference's does.
         if surface.fresnel > 0.001 && !surface.riser {
             let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-            traced = traced_reflection(ray, hit, surface.reflected, true, uv, pixel_hash(id.xy, WATER_SEED));
+            traced = traced_reflection(water_leave(ray, hit, surface), hit, true, uv, pixel_hash(id.xy, WATER_SEED));
         }
     }
     textureStore(water_mirror_out, id.xy, vec4<f32>(to_stored(traced.xyz), traced.w));
@@ -590,7 +575,7 @@ fn specular(@builtin(global_invocation_id) id: vec3<u32>) {
             hit = with_position(ray, hit);
             let dir = glossy_reflected(ray, hit, glossy_normal(id.xy, hit));
             let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-            traced = traced_reflection(ray, hit, dir, false, uv, pixel_hash(id.xy, GLOSSY_SEED));
+            traced = traced_reflection(leave(ray, hit, dir), hit, false, uv, pixel_hash(id.xy, GLOSSY_SEED));
             if traced.w < 0.5 {
                 // lighting: Sky and atmosphere
                 traced = vec4<f32>(reflected_sky(dir), 1.0);
@@ -606,8 +591,7 @@ fn specular(@builtin(global_invocation_id) id: vec3<u32>) {
 // bounces', counted once, in the cell), worked out for the pixel (`gi_fill`) and added to the cache
 // where the cell has none, or has not been fed for a while; then the air along the ray's segment
 // (`hazed`), as the Reference hazes the mirror's first hit with its `mirror_t`.
-fn traced_reflection(ray: Ray, hit: Hit, dir: vec3<f32>, skip_stairs: bool, uv: vec2<f32>, pixel_seed: u32) -> vec4<f32> {
-    let start = leave(ray, hit, dir);
+fn traced_reflection(start: Ray, hit: Hit, skip_stairs: bool, uv: vec2<f32>, pixel_seed: u32) -> vec4<f32> {
     // A water mirror that finds its own staircase step traces past it, so a cliff or a fall behind
     // the step still shows (#386). A glossy reflection of a non-water surface does not.
     var mirror = start;

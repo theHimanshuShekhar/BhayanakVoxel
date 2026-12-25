@@ -538,7 +538,7 @@ fn a_header_that_says_the_whole_brick_is_the_whole_brick_here_as_on_the_gpu() {
     let mut scene = Scene::new(&store_with(&[[1, 1, 1]]), None);
     let at = scene.brick_refs[0] as usize;
     scene.bricks[at..at + 16].fill(0);
-    scene.bricks[at + 16] = crate::scene::pack_header(1, 1, ([0; 3], [7; 3]), 0);
+    scene.bricks[at + 16] = crate::scene::pack_header(1, 1, ([0; 3], [7; 3]));
     let prims = group_prims(&scene, 0, [0, 0, 0]);
     assert_eq!(prims.len(), 1);
     assert_eq!((prims[0].min, prims[0].max), ([0.0; 3], [8.0; 3]));
