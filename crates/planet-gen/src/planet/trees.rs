@@ -117,6 +117,7 @@ mod place;
 mod porosity;
 mod shape;
 mod sites;
+mod species;
 #[cfg(test)]
 pub(in crate::planet) mod tests;
 mod tree;
@@ -124,6 +125,7 @@ mod tree;
 use build::*;
 use crown::*;
 pub(in crate::planet) use kinds::Layer;
+pub(crate) use kinds::is_plant_kind;
 use kinds::*;
 pub use kinds::{COVER_KINDS, KIND_NAMES, Kind};
 #[cfg(test)]
@@ -145,6 +147,15 @@ pub(super) const M: f64 = VOXELS_PER_METRE;
 /// test checks them against it), and snow, which is [`SNOW`].
 pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
+/// The barks of the trees: the shared one first, then the species' own.
+pub const BARK_MATERIALS: [Material; 6] = [
+    BARK,
+    species::BIRCH_BARK,
+    species::PINE_BARK,
+    species::LARCH_BARK,
+    species::FIR_BARK,
+    species::BEECH_BARK,
+];
 pub const LEAVES: Material = Material(20);
 pub const CACTUS: Material = Material(24);
 pub const CONIFER_NEEDLES: Material = Material(67);
@@ -183,7 +194,9 @@ pub const COVER_MATERIALS: [Material; 10] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 8] = [
+pub const LEAF_MATERIALS: [Material; 10] = [
+    species::PALE_LEAVES,
+    species::FIR_NEEDLES,
     LEAVES,
     CONIFER_NEEDLES,
     JUNGLE_LEAVES,

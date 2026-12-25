@@ -2,9 +2,23 @@
 
 use super::*;
 
+/// Whether a Biome's `plants` may name it.
+pub(crate) fn is_plant_kind(name: &str) -> bool {
+    Kind::parse(name).is_some()
+}
+
 /// The names that a Biome's `plants` use. "copse" is broadleaf in patches, and "riparian" is
-/// broadleaf only within [`BAND`] of water.
-pub const KIND_NAMES: [&str; 8] = [
+/// broadleaf only within [`BAND`] of water; either before a colon and another tree's name places
+/// that tree so ("copse:birch").
+pub const KIND_NAMES: [&str; 16] = [
+    "oak",
+    "maple",
+    "birch",
+    "beech",
+    "pine",
+    "spruce",
+    "fir",
+    "larch",
     "conifer",
     "broadleaf",
     "jungle",
@@ -47,6 +61,16 @@ pub enum Kind {
     /// A shrub: a low bush, dry-leaved or needled.
     Shrub,
     Mushroom,
+    // The species of #522 (`species`), in the order of its rows. They are last, so that the
+    // others keep the number that the Plants' hash takes.
+    Oak,
+    Maple,
+    Birch,
+    Beech,
+    Pine,
+    Spruce,
+    Fir,
+    Larch,
 }
 
 /// Where a kind of a Biome's list is placed.
@@ -66,7 +90,24 @@ pub(super) enum Mode {
 impl Kind {
     /// The kind and where of a name in a Biome's `plants`, if it is one of [`KIND_NAMES`].
     pub(super) fn parse(name: &str) -> Option<(Kind, Mode)> {
+        if let Some((mode, tree)) = name.split_once(':') {
+            let mode = match mode {
+                "copse" => Mode::Copse,
+                "riparian" => Mode::Riparian,
+                _ => return None,
+            };
+            let (kind, plain) = Kind::parse(tree)?;
+            return (plain == Mode::Anywhere && kind.leaf().is_some()).then_some((kind, mode));
+        }
         Some(match name {
+            "oak" => (Kind::Oak, Mode::Anywhere),
+            "maple" => (Kind::Maple, Mode::Anywhere),
+            "birch" => (Kind::Birch, Mode::Anywhere),
+            "beech" => (Kind::Beech, Mode::Anywhere),
+            "pine" => (Kind::Pine, Mode::Anywhere),
+            "spruce" => (Kind::Spruce, Mode::Anywhere),
+            "fir" => (Kind::Fir, Mode::Anywhere),
+            "larch" => (Kind::Larch, Mode::Anywhere),
             "conifer" => (Kind::Conifer, Mode::Anywhere),
             "broadleaf" => (Kind::Broadleaf, Mode::Anywhere),
             "jungle" => (Kind::Jungle, Mode::Anywhere),
@@ -102,6 +143,7 @@ impl Kind {
             | Kind::Savanna
             | Kind::Cactus
             | Kind::Log => Layer::Trees,
+            _ if self.form().is_some() => Layer::Trees,
             _ => Layer::Undergrowth,
         }
     }
@@ -110,6 +152,9 @@ impl Kind {
     /// ground and trees overlap, so the chance of a candidate is the cover wanted times this, and
     /// tests measure that the cover is what the row says (`tests::the_canopy_is_...`).
     pub(super) fn pack(self) -> f64 {
+        if let Some(form) = self.form() {
+            return form.pack;
+        }
         match self {
             Kind::Conifer => 1.35,
             Kind::Broadleaf => 1.8,
@@ -122,6 +167,9 @@ impl Kind {
 
     /// The ground, in square metres, that the crown of a tree of the kind covers on average.
     pub(super) fn crown_area(self) -> f64 {
+        if let Some(form) = self.form() {
+            return form.crown_area;
+        }
         match self {
             Kind::Conifer => 40.0,
             Kind::Broadleaf => 60.0,
@@ -133,6 +181,9 @@ impl Kind {
 
     /// The steepest ground (the map's slope: a rise over a run) a Plant of the kind grows on.
     pub(super) fn max_slope(self) -> f64 {
+        if let Some(form) = self.form() {
+            return form.max_slope;
+        }
         match self {
             Kind::Conifer => 0.5,
             Kind::Broadleaf => 0.4,
@@ -143,11 +194,15 @@ impl Kind {
             Kind::Grass | Kind::DryGrass | Kind::Shrub => 0.6,
             Kind::Flowers | Kind::Mushroom => 0.45,
             Kind::Fern | Kind::Bush => 0.5,
+            _ => 0.0,
         }
     }
 
     /// The two or three leaf Materials of a tree of the kind, for the per-tree shade (R5).
     pub(super) fn leaf_shades(self) -> &'static [Material] {
+        if let Some(form) = self.form() {
+            return form.shades;
+        }
         match self {
             Kind::Broadleaf | Kind::Bush => &[LEAVES, BRIGHT_LEAVES, DEEP_LEAVES],
             Kind::Conifer | Kind::Shrub => &[CONIFER_NEEDLES, BLUE_NEEDLES],
@@ -159,6 +214,9 @@ impl Kind {
 
     /// The Material of the kind's leaves, if it has any.
     pub(super) fn leaf(self) -> Option<Material> {
+        if let Some(form) = self.form() {
+            return form.shades.first().copied();
+        }
         match self {
             Kind::Conifer => Some(CONIFER_NEEDLES),
             Kind::Broadleaf => Some(LEAVES),
@@ -169,7 +227,7 @@ impl Kind {
             Kind::Fern => Some(FERN),
             Kind::Bush => Some(LEAVES),
             Kind::Shrub => Some(CONIFER_NEEDLES),
-            Kind::Cactus | Kind::Log | Kind::Flowers | Kind::Mushroom => None,
+            _ => None,
         }
     }
 }

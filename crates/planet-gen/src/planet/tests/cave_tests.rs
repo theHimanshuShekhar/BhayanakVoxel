@@ -573,8 +573,9 @@ fn the_spawn_is_clear_of_the_caves_and_so_is_the_ring_around_it() {
         for local in locals().filter(|&l| ground.get(l).is_none()) {
             if let Some(m) = held.get(local) {
                 assert!(
-                    [BARK, WOOD, CACTUS, SNOW]
+                    [WOOD, CACTUS, SNOW]
                         .iter()
+                        .chain(&BARK_MATERIALS)
                         .chain(&LEAF_MATERIALS)
                         .chain(&COVER_MATERIALS)
                         .any(|p| *p == m),

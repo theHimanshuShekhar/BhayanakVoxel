@@ -765,7 +765,7 @@ impl Planet {
             if spot.snowy && kind == Kind::Cactus {
                 return None;
             }
-            return Some(self.grow(kind, &spot, &mut dice));
+            return Some(self.grow(kind, &spot, crowd_of(row), &mut dice));
         }
         None
     }
@@ -797,7 +797,7 @@ impl Planet {
     }
 
     /// Grows the Plant of `kind` at `spot` from `dice`.
-    pub(super) fn grow(&self, kind: Kind, spot: &Spot, dice: &mut Dice) -> Tree {
+    pub(super) fn grow(&self, kind: Kind, spot: &Spot, crowd: f64, dice: &mut Dice) -> Tree {
         // Leaves are yellower in a dry Climate: a draw against how dry the place is.
         let dry = ((0.65 - spot.moisture) / 0.35).clamp(0.0, 1.0);
         let yellow = dice.next() < dry;
@@ -814,7 +814,8 @@ impl Planet {
             } else {
                 m
             };
-            if matches!(kind, Kind::Broadleaf | Kind::Bush) && yellow {
+            let yellows = kind.form().is_some_and(|f| f.yellows);
+            if (matches!(kind, Kind::Broadleaf | Kind::Bush) || yellows) && yellow {
                 DRY_LEAVES
             } else if kind == Kind::Shrub && yellow {
                 SAVANNA_LEAVES
@@ -838,6 +839,7 @@ impl Planet {
         let extra = match log {
             Some((half, heading, rise)) => Extra::Log(half, heading, rise),
             None if kind.layer() == Layer::Undergrowth => Extra::Tilt(self.ground_tilt(spot)),
+            None if kind.form().is_some() => Extra::Crowd(crowd),
             None => Extra::Nothing,
         };
         Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
@@ -1371,4 +1373,14 @@ impl Planet {
         }
         hash
     }
+}
+
+/// How crowded the trees of a Biome stand, 0 in the open to 1 in a forest, from the cover that
+/// its row asks of the trees that stand anywhere or in their patches.
+fn crowd_of(row: &crate::biomes::Biome) -> f64 {
+    let cover: f64 = entries(row)
+        .filter(|(kind, _, _)| kind.leaf().is_some())
+        .map(|(_, _, density)| density)
+        .sum();
+    ((cover - 0.15) / 0.4).clamp(0.0, 1.0)
 }

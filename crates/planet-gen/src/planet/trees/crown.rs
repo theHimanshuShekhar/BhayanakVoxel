@@ -500,6 +500,13 @@ impl Builder<'_> {
         for s in &kept {
             self.blob_band(s.c, s.r, leaf, Some(CLUSTER_LEVELS));
         }
+        self.coarse_crown(&kept, leaf, shape.flat);
+    }
+
+    /// A crown's shapes at the coarse levels: one shrunk mass for the clusters of each limb at
+    /// levels 6 and 7, and one envelope round them all at level 8 (R3). `flat` is the clusters'
+    /// flatness.
+    pub(super) fn coarse_crown(&mut self, kept: &[ClusterSite], leaf: Material, flat: f64) {
         let limbs = kept.iter().map(|s| s.limb).max().unwrap_or(0) + 1;
         let mut mass_claimed = false;
         for limb in 0..limbs {
@@ -522,9 +529,9 @@ impl Builder<'_> {
             if boxv <= 1e-9 {
                 continue;
             }
-            let mass_flat = shape.flat.min(MASS_FLAT);
+            let mass_flat = flat.min(MASS_FLAT);
             // A flat crown's masses fill more 3.2 m Voxels than its clusters did 1.6 m ones.
-            let mass_target = if shape.flat < 0.6 {
+            let mass_target = if flat < 0.6 {
                 MASS_TARGET * 0.65
             } else {
                 MASS_TARGET
@@ -549,7 +556,7 @@ impl Builder<'_> {
             self.blob_band(c, r, leaf, Some(levels));
         }
         let (mut low, mut high, mut vol) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0.0);
-        for s in &kept {
+        for s in kept {
             vol += s.r[0] * s.r[1] * s.r[2];
             for a in 0..3 {
                 low[a] = low[a].min(s.c[a] - s.r[a]);

@@ -138,7 +138,18 @@ fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
     for name in KIND_NAMES {
         assert!(Kind::parse(name).is_some(), "{name}");
     }
-    assert!(Kind::parse("oak").is_none());
+    for name in ["copse:birch", "riparian:oak", "riparian:maple"] {
+        assert!(Kind::parse(name).is_some(), "{name}");
+    }
+    for name in [
+        "willow",
+        "copse:cactus",
+        "copse:copse",
+        "forest:oak",
+        "riparian:",
+    ] {
+        assert!(Kind::parse(name).is_none(), "{name}");
+    }
     let by_name = |name: &str| {
         Material(
             materials::MaterialTable::built_in()
@@ -1811,14 +1822,78 @@ fn the_widest_leafy_trees_stay_under_the_side_limit() {
     }
 }
 
+const SPECIES: [Kind; 8] = [
+    Kind::Oak,
+    Kind::Maple,
+    Kind::Birch,
+    Kind::Beech,
+    Kind::Pine,
+    Kind::Spruce,
+    Kind::Fir,
+    Kind::Larch,
+];
+
+/// Every species has leaf clusters, masses and an envelope, so that it holds at every level, and
+/// no tree of it, young to very old, open or in a forest, has more shapes than its row's budget.
+#[test]
+fn every_species_has_level_bands_and_keeps_its_shape_budget() {
+    for kind in SPECIES {
+        let budget = kind.form().expect("a species has a row").budget;
+        for crowd in [0.0, 0.5, 1.0] {
+            let mut most = 0;
+            // Enough trees that each crowding has many of each age (the dice draw it).
+            for i in 0..300u64 {
+                let mut dice = Dice {
+                    seed: 0x9137_55aa_1234_0001 ^ i.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                    cube: [i as i32, 7, 0],
+                    drawn: 5,
+                };
+                let tree = Tree::new(
+                    [0.0, 2.0e6, 0.0],
+                    [0.0, 1.0, 0.0],
+                    kind,
+                    false,
+                    None,
+                    &mut dice,
+                    Extra::Crowd(crowd),
+                );
+                most = most.max(tree.prims.len());
+                for level in 0..=MAX_LEVEL {
+                    assert!(
+                        tree.prims.iter().any(|p| p.leaf
+                            && (usize::from(p.lo & !CENTER_CLAIM)..=usize::from(p.hi))
+                                .contains(&level)),
+                        "{kind:?} {i} has no leaves at level {level}"
+                    );
+                }
+            }
+            eprintln!("{kind:?} crowd {crowd}: {most} shapes most");
+            assert!(most <= budget, "{kind:?}: {most} shapes over {budget}");
+        }
+    }
+}
+
 /// The time to grow one tree of each kind (its shapes, not its bricks) on one thread.
 /// `cargo nextest run -p planet-gen --release --run-ignored only print_the_time_to_grow`
 #[test]
 #[ignore = "prints a measurement"]
 fn print_the_time_to_grow_one_tree() {
-    for kind in [Kind::Broadleaf, Kind::Conifer, Kind::Jungle, Kind::Savanna] {
+    for kind in [
+        Kind::Broadleaf,
+        Kind::Conifer,
+        Kind::Jungle,
+        Kind::Savanna,
+        Kind::Oak,
+        Kind::Maple,
+        Kind::Birch,
+        Kind::Beech,
+        Kind::Pine,
+        Kind::Spruce,
+        Kind::Fir,
+        Kind::Larch,
+    ] {
         let n = 2_000u64;
-        let (mut prims, mut height) = (0usize, 0.0f64);
+        let (mut prims, mut most, mut height) = (0usize, 0usize, 0.0f64);
         let start = std::time::Instant::now();
         for i in 0..n {
             let mut dice = Dice {
@@ -1836,11 +1911,12 @@ fn print_the_time_to_grow_one_tree() {
                 Extra::Nothing,
             );
             prims += tree.prims.len();
+            most = most.max(tree.prims.len());
             height += tree.height;
         }
         let us = start.elapsed().as_secs_f64() * 1e6 / n as f64;
         eprintln!(
-            "{kind:?}: {us:.1} us a tree, {} shapes, {:.1} m tall",
+            "{kind:?}: {us:.1} us a tree, {} shapes ({most} most), {:.1} m tall",
             prims / n as usize,
             height / n as f64 / M
         );

@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 use brick_store::{BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
 use planet_gen::formation::{ARCHES, LEANING_CLIFFS, SEA_STACKS};
 use planet_gen::planet::{
-    BARK, CACTUS, COVER_MATERIALS, COVER_MAX_LEVEL, LEAF_MATERIALS, PLANT_MAX_LEVEL, Planet, WOOD,
-    tangents,
+    BARK_MATERIALS, CACTUS, COVER_MATERIALS, COVER_MAX_LEVEL, LEAF_MATERIALS, PLANT_MAX_LEVEL,
+    Planet, WOOD, tangents,
 };
 use planet_gen::world_map::WorldMap;
 use render::lod::{Bands, brick_distance};
@@ -455,8 +455,9 @@ fn is_formation(voxel: [i32; 3], level: usize) -> bool {
 
 /// Whether the Material is one of a Plant's, the ground cover's included.
 fn is_plant(material: u16) -> bool {
-    [BARK, WOOD, CACTUS]
+    [WOOD, CACTUS]
         .iter()
+        .chain(&BARK_MATERIALS)
         .chain(&LEAF_MATERIALS)
         .chain(&COVER_MATERIALS)
         .any(|m| m.0 == material)

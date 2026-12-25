@@ -44,6 +44,8 @@ pub(super) enum Extra {
     Nothing,
     Log(f64, [f64; 2], f64),
     Tilt([f64; 2]),
+    /// How crowded a species' tree stands, 0 in the open to 1 in a forest.
+    Crowd(f64),
 }
 
 impl Tree {
@@ -90,6 +92,20 @@ impl Tree {
             Kind::Bush => b.bush(leaf, false),
             Kind::Shrub => b.bush(leaf, true),
             Kind::Mushroom => b.mushrooms(leaf),
+            Kind::Oak
+            | Kind::Maple
+            | Kind::Birch
+            | Kind::Beech
+            | Kind::Pine
+            | Kind::Spruce
+            | Kind::Fir
+            | Kind::Larch => {
+                let crowd = match extra {
+                    Extra::Crowd(crowd) => crowd,
+                    _ => 0.5,
+                };
+                b.species(kind.form().expect("a species has a row"), crowd, leaf);
+            }
         }
         let Builder {
             wood,
@@ -356,7 +372,7 @@ impl Tree {
         matches!(
             self.kind,
             Kind::Broadleaf | Kind::Jungle | Kind::Savanna | Kind::Conifer
-        )
+        ) || self.kind.form().is_some()
     }
 
     /// Where in the mask the crown's tunnels are: one set for the whole tree.

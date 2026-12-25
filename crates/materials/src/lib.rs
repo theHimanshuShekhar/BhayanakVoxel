@@ -362,7 +362,7 @@ walk_through = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 82] = [
+    const IDS: [(u16, &str); 89] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -445,6 +445,13 @@ walk_through = false
         (80, "bright leaves"),
         (81, "deep leaves"),
         (82, "blue needles"),
+        (83, "pale leaves"),
+        (84, "fir needles"),
+        (85, "birch bark"),
+        (86, "pine bark"),
+        (87, "larch bark"),
+        (88, "fir bark"),
+        (89, "beech bark"),
     ];
 
     #[test]
@@ -460,6 +467,8 @@ walk_through = false
             "bright leaves",
             "deep leaves",
             "blue needles",
+            "pale leaves",
+            "fir needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -476,6 +485,11 @@ walk_through = false
         // Wood, logs and cactus stay solid, and so does every Material that a Biome's ground is.
         for name in [
             "bark",
+            "birch bark",
+            "pine bark",
+            "larch bark",
+            "fir bark",
+            "beech bark",
             "wood",
             "cactus",
             "rock",
@@ -521,6 +535,8 @@ walk_through = false
             "bright leaves",
             "deep leaves",
             "blue needles",
+            "pale leaves",
+            "fir needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
