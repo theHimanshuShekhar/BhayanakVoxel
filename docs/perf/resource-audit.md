@@ -1089,6 +1089,27 @@ treats it as a blocking hard floor (graceful low end / no out-of-memory) and rec
 - **Ceiling tier only** (`SpecularTier`: ray queries and at least 6 GiB of video memory, unknown counting as enough): the `specular` pass traces one mirror ray for each pixel at roughness under 0.2 that shines. It has its own timer. On the floor tier the pass is begun and dispatches nothing, so the pass list is the same everywhere. No memory budget of its own beyond one internal-size texture. The diffuse part's share (`diffuse_kept`) is one polynomial per shining pixel and per Reference hit.
 - **Not measured:** the cost on the 4090 and the low-end profile; both are owed to the showcase run. Follow-ups: read video memory from the adapter (`machine::Profile::video_memory` is unset on the machines that do not report it, so a small card with ray queries gets the ceiling), and the water tier judges the machine by CPU class.
 
+## Where the first fill's time goes near the player (#544)
+
+Measured with temporary counters and timers (not committed) over the first 73 s of a CPU-only cold
+fill (until the drawn ground within 800 m was at its band's level), standing still,
+`BHAYANAK_MEMORY_MIB=3000`, 14 logical processors shared with other work (load average 23 to 33).
+**The times are wall times of nice-19 workers on an overloaded box, so they are inflated by
+preemption**; the shares are what to read.
+
+- **Jobs.** 303 858 ground jobs, 635 worker-s (2.1 ms a job of eight children); 8 402 Plant jobs,
+  88 worker-s (10.5 ms a job, levels 6 and 7). 192 257 of the ground jobs (63%) gave no brick at
+  all.
+- **Inside the jobs.** Making bricks 334 worker-s (1.79 million, 186 µs each); **`air_below`
+  197 worker-s** (2.40 million calls, 82 µs each); `solid_below` 78 (30 µs); `has_plants` 35
+  (2.2 ms); the water entries 2. At level 0 `air_below` costs 71 µs a call, about a level 0 brick
+  (61 µs), and it is true for only about 13% of them.
+- **Inside the generator** (with the spawn ring and the Guard): terrain 306 worker-s, of which the
+  Voxels are 166 and finding the exposed ones 56; trees 185 (levels 7 and 8 take 4.0 ms and 17 ms
+  a brick: the far Plant passes); rivers 57; undergrowth 7; carvers 2; crystals 1.
+- **Order.** Held-back time was small (26 worker-s; 45 of 3 749 frames at `MAX_AHEAD`), so in this
+  stage the workers, not the scene thread, bound the fill.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a
