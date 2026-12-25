@@ -23,13 +23,13 @@
 // ray counts in full, as it did before.
 //
 // The emissive Voxels (#54, emitters.wgsl) are lights that are sampled directly, as the sky is: at
-// every surface a third next-event estimate chooses one emitter from the bounded list of the cell the
-// surface is in, and a direction over the solid angle that the emitter's faces cover (so that a
+// every surface a third next-event estimate chooses one emitter by importance-sampling the scene's
+// light tree (#405), and a direction over the solid angle that the emitter's faces cover (so that a
 // close emitter makes no speckle), and counts it if nothing is in the way. The bounce ray that
 // finds an emitter is weighed against that sample by the balance heuristic, with the true density of
-// the sampling (`emitter_hit_pdf`) and of the bounce, so the weights add up to 1; an emitter that
-// the list does not hold is found by the bounce rays alone and counted in full. A room that is lit
-// by one emissive Voxel and nothing else converges for that reason.
+// the sampling (`emitter_hit_pdf`) and of the bounce, so the weights add up to 1. An emitter the tree
+// leaves out (over the machine's budget) has no density there, so the bounce rays count it in full.
+// A room that is lit by one emissive Voxel and nothing else converges for that reason.
 //
 // The first surface of a path (the one the camera sees) is shaded with the smooth computed normal
 // of #202 where the Material has one (`shading_normal`, common.wgsl): the sun's cosine and the
@@ -104,9 +104,9 @@ override SKY_MODE = 0u;
 override BOUNCE_HAZE = false;
 // How the emissive Voxels are estimated. 0: both estimators, weighed against each other, which is the
 // estimator. 1: bounce rays only (an emitter is found only by the bounce that hits it). 2: the
-// emitters' own samples only (where the list has the emitter: one the list does not hold is still
-// found by a bounce ray). The three have the same expected value wherever every emitter is in the
-// list of every surface that sees it, which a test holds: it is how the weights are shown to add up.
+// emitters' own samples only (an emitter the tree does not hold is still found by a bounce ray).
+// The three have the same expected value wherever every emitter is in the tree, which a test holds:
+// it is how the weights are shown to add up.
 override EMITTER_MODE = 0u;
 // A fault put into the estimator, to show that the tests that guard it can fail: a test that
 // cannot fail is not a test. 0 is none.
@@ -188,7 +188,7 @@ fn radiance(
     // The normals of the surface that the bounce ray left, for the weight of the sky it finds.
     var bounce_normal = vec3<f32>(0.0, 0.0, 1.0);
     var bounce_face = vec3<f32>(0.0, 0.0, 1.0);
-    // The Voxel that the bounce ray left, whose cell's list of emitters the ray found one of.
+    // The Voxel that the bounce ray left, whose emitter tree sample the ray is weighed against.
     var bounce_voxel = vec3<i32>(0);
     // Whether the ray that is going now is a water mirror's: it found no sky sample to be weighed
     // against (the sun's and the sky's next-event samples of the water leave the mirror lobe out), so
@@ -299,8 +299,8 @@ fn radiance(
         // lighting: Emissive Voxels
         let emitted = emission(hit.material) * f32(frame.light.z);
         // The light that a bounce ray finds on an emitter counts in full, unless the emitter's own
-        // sample could have found it from the surface the ray left (it is in that cell's list):
-        // then the two are weighed against each other. The camera's own ray (depth 0) sees it.
+        // sample could have found it from the surface the ray left (the light tree has it): then
+        // the two are weighed against each other. The camera's own ray (depth 0) sees it.
         var emitted_weight = 1.0;
         if depth > 0u && !mirrored && any(emitted > vec3<f32>(0.0)) && EMITTER_MODE != 1u && FAULT != FAULT_EMITTER_DOUBLE_COUNT {
             let listed = emitter_hit_pdf(ray, hit, bounce_voxel);
@@ -378,8 +378,8 @@ fn radiance(
             }
         }
 
-        // The emitters' next-event estimate: one box of the list of the cell this surface is in, and a
-        // direction over the solid angle it covers, which counts where the first thing the ray
+        // The emitters' next-event estimate: one box chosen by importance-sampling the light tree,
+        // and a direction over the solid angle it covers, which counts where the first thing the ray
         // finds is that box. The surface gives back its colour times the emitter's light times the
         // bounce's density of that direction, over the density that chose it (with the bounce's in
         // the denominator too, unless it is the only estimator): the colour and the density the

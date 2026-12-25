@@ -579,9 +579,9 @@ mod tests {
         "mirror_sky",
         "sky_cdf",
         "sky_sampler",
-        // The emissive Voxels' boxes and the lists of them for each region (#54): the data of the
-        // lights, covered by the "Emissive Voxels" row. The light itself is read through
-        // `emission(`, which is marked wherever it is.
+        // The emissive Voxels' boxes and their light tree (#54, #405): the data of the lights,
+        // covered by the "Emissive Voxels" row. The light itself is read through `emission(`,
+        // which is marked wherever it is.
         "emitters",
         // Primary's radiance cache (#54: `gi_cache`, the light on the world's faces, which `gi_trace`
         // fills and reads and `gi_resolve` folds the frame's samples into), and the incident light

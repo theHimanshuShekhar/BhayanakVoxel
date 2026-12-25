@@ -204,6 +204,9 @@ pub struct Offscreen {
     /// above while there is one, and the frame that it is in (the camera's own if none is set).
     day_sky: Option<DaySky>,
     sky_frame: Option<LocalFrame>,
+    /// The Moon body that drives the Moon's direction, size and phase, in place of the stand-in
+    /// sky's moon (#405), when #398's Moon body is wired in.
+    moon_body: Option<crate::daylight::MoonBody>,
     /// Whether `update_scene` sends its writes at once; see `set_flush_scene_updates`.
     flush_scene_updates: bool,
     last_update: UpdateTimes,
@@ -516,6 +519,9 @@ impl Offscreen {
         // A golden must not depend on the machine's foliage shadow-ray depth: Offscreen starts at
         // the floor, and a caller that wants another pins it with `set_leaf_transmission_depth`.
         tracer.set_leaf_transmission_depth(Some(crate::tracer::LEAF_TRANSMISSION_DEPTH_FLOOR));
+        // Nor may it depend on when a thread finishes: the light tree is built where it is asked
+        // for, unless a test turns [`Offscreen::set_background_emitters`] on.
+        tracer.set_background_emitters(false);
         tracer.set_flat_ambient(true);
         // And no denoiser (#55), for the same reason: a frame that is a function of the scene alone
         // is the frame's samples as they are. The bench and the look-dev sheet draw Primary as the
@@ -539,6 +545,7 @@ impl Offscreen {
             local_sun: None,
             day_sky: None,
             sky_frame: None,
+            moon_body: None,
             flush_scene_updates: true,
             last_update: UpdateTimes::default(),
             last_draw: DrawTimes::default(),
@@ -730,6 +737,32 @@ impl Offscreen {
         self.sky_frame = frame;
     }
 
+    /// Sets the Moon body that drives the Moon's direction, its size and its phase (#405), or
+    /// `None` for the stand-in sky's moon. #398's Moon body will call this with its body.
+    pub fn set_moon_body(&mut self, body: Option<crate::daylight::MoonBody>) {
+        self.moon_body = body;
+    }
+
+    /// The emitters of the scene as the shaders have them: the boxes and their light tree.
+    pub fn emitters(&self) -> &crate::emitters::Emitters {
+        self.tracer.emitters()
+    }
+
+    /// Builds a big light tree beside the thread that draws, as the game does (off by default).
+    pub fn set_background_emitters(&mut self, background: bool) {
+        self.tracer.set_background_emitters(background);
+    }
+
+    /// Waits until the light tree is that of the emitters as they are now.
+    pub fn wait_for_emitters(&mut self) {
+        self.tracer.wait_for_emitters(&self.device);
+    }
+
+    /// The host's time in the emitter index and light tree of the last scene update.
+    pub fn last_emitters(&self) -> std::time::Duration {
+        self.tracer.last_emitters()
+    }
+
     /// The light that casts the shadows of a frame of `camera` now: the sun or the moon, with the
     /// radiance it is given (see [`KeyLight`](crate::tracer::KeyLight)).
     pub fn key_light(&mut self, camera: &Camera) -> crate::tracer::KeyLight {
@@ -747,7 +780,11 @@ impl Offscreen {
     fn lit_sun(&mut self, camera: &Camera) -> Sun {
         let (sun, night, dawn) = if let Some(sky) = &self.day_sky {
             let frame = self.sky_frame.unwrap_or_else(|| LocalFrame::of(camera));
-            (sky.sun_in(&frame), sky.night_in(&frame), sky.dawn_haze())
+            let night = match self.moon_body {
+                Some(body) => sky.night_in(&frame).with_moon_body(body),
+                None => sky.night_in(&frame),
+            };
+            (sky.sun_in(&frame), night, sky.dawn_haze())
         } else {
             let sun = match self.local_sun {
                 Some((azimuth, elevation, radius)) => {
@@ -755,6 +792,7 @@ impl Offscreen {
                 }
                 None => self.sun,
             };
+            // A legacy-lit scene has no night: a Moon body does not add one to `Night::NONE`.
             (sun, Night::NONE, 1.0)
         };
         self.tracer.set_night(night);
