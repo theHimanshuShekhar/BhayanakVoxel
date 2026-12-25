@@ -14,6 +14,12 @@ At 320 km one Planet is 1.3 million km² and 11 hours around at 50 m/s. A save o
 - **Features are mostly metric.** Trees, Caves, strata, river widths and Formations keep their size in metres at any radius. **Continent size, peak height and the Climate's latitude bands scale gently with the radius, clamped**, so a 50 km Planet is not a single mountain and a 200 km one is not flat. The curves and their clamps are set by the shrink ticket and tested at 50, 100 and 200 km. This amends ADR 0008's "features stay metric" and its "a bigger Planet has more continents, not bigger ones".
 - **The Spawn is the best spot the seed offers.** #296's temperate valley with a range in view is a preference, scored, not a requirement. The generator does not reshape the land to make a Spawn, and the seed is not rerolled to find one.
 
+## Amended 2026-12-25: a radius can be set down to 25 km (#543)
+
+- **Two lower limits.** A player can set a radius of **25 to 200 km** (`--radius-km`, the Planet panel). A seed alone still draws **50 to 200 km**, the same radius as before for every seed.
+- **The curves run on below 50 km**: continent size and the Climate's bands stay at their 50 km clamps, and peak height goes on falling with the square root of the radius. Nothing at 50 km or above changes, and neither does the test fixture, so there is no new `GENERATOR_VERSION`.
+- **The 40 km test fixture is one exact Voxel radius** and stays unscaled. A player's 40 km Planet is one Voxel (5 cm) bigger and gets the curves.
+
 ## What stays from ADR 0008
 
 - One world map a Planet, a cube map of 6 × 2048² texels, made once from the seed, with everything finer made per brick.

@@ -58,7 +58,9 @@ const SEED: u64 = 0xB4A7_A9AC;
 
 /// The pinned seed's radius and the home Planet's: 100 km (ADR 0015). Tools, benches, look-dev,
 /// the showcase and tests use this pinned seed and radius unless a flag says otherwise; the game
-/// with no flags draws a random seed and the radius the seed draws (50 to 200 km).
+/// with no flags draws a random seed and the radius the seed draws
+/// ([`planet_gen::world_map::MIN_DRAWN_RADIUS_KM`] to
+/// [`planet_gen::world_map::MAX_RADIUS_KM`] km).
 const HOME_RADIUS_KM: u32 = 100;
 
 /// The `--seed` and `--radius-km` flags (#397), before they are resolved against a default. Each
@@ -110,7 +112,7 @@ impl PlanetFlags {
                     );
                     if !(lo..=hi).contains(&km) {
                         return Err(format!(
-                            "--radius-km {km} is outside the 50 to 200 km a Planet can be"
+                            "--radius-km {km} is outside the {lo} to {hi} km a Planet can be"
                         ));
                     }
                     flags.radius_km = Some(km);
@@ -2916,7 +2918,7 @@ mod tests {
         );
         // Bad values are errors.
         for bad in [
-            vec!["--radius-km", "49"],
+            vec!["--radius-km", "24"],
             vec!["--radius-km", "201"],
             vec!["--radius-km", "abc"],
             vec!["--seed", "nope"],
@@ -2925,6 +2927,28 @@ mod tests {
             let mut args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
             assert!(PlanetFlags::take(&mut args).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_radius_can_be_set_down_to_25_km_and_a_40_km_planet_is_not_the_test_fixture() {
+        use planet_gen::world_map::{Scaling, TEST_RADIUS};
+        for km in [25, 30, 40, 49, 50] {
+            let mut args = vec!["--radius-km".to_string(), km.to_string()];
+            let flags = PlanetFlags::take(&mut args).unwrap();
+            let planet = flags.resolve_pinned();
+            assert_eq!(planet.radius_km(), km);
+            assert_ne!(planet.radius, TEST_RADIUS, "{km} km");
+            assert!(!Scaling::of(planet.radius).fixture, "{km} km");
+            let mut panel = PlanetPanel::of(PlanetConfig::pinned());
+            panel.radius_km = km.to_string();
+            assert_eq!(panel.parse().unwrap().radius, planet.radius);
+        }
+        let mut panel = PlanetPanel::of(PlanetConfig::pinned());
+        panel.radius_km = "24".to_string();
+        assert_eq!(
+            panel.parse().unwrap_err(),
+            "the radius must be 25 to 200 km"
+        );
     }
 
     #[test]
