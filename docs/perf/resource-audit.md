@@ -1856,3 +1856,5 @@ The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m c
   17), publishing (19), coarsen and relax (16). Workers still wait about 1 000 worker-s with jobs
   queued although few frames are at the cap; by elimination this is mostly the queue's re-sort,
   which the other workers wait out, and it was not timed.
+
+**Night precision (#490):** a radiance cache slot grows from 18 words to 24 (the parts of the frame's sums under the day's step of 1/1024 U, kept where the light is pre-exposed, so that moonlight is not rounded to nothing), so the buffer is **48 MiB instead of 36** on every machine. Fixed, as the cache already is (the same follow-up). GPU cost not yet measured (owed at the showcase run).

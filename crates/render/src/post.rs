@@ -324,6 +324,8 @@ pub(crate) struct CameraLight {
     /// no atmosphere, whose light is in no physical unit: the pixels alone meter it, within
     /// [`METERED_ALONE_STOPS`].
     pub ev100: Option<f32>,
+    /// What the light asks in precision ([`camera_exposure::light_precision`]).
+    pub precision: f32,
     /// How dark the sky is, 0 to 1.
     pub night_level: f32,
     /// How much of the Golden hour there is ([`golden_hour`]).
@@ -346,6 +348,7 @@ impl Default for CameraLight {
     fn default() -> Self {
         Self {
             ev100: Some(14.85),
+            precision: 1.0,
             night_level: 0.0,
             golden: 0.0,
             trim_up: camera_exposure::TRIM_UP_STOPS,

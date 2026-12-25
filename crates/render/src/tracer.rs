@@ -70,10 +70,10 @@ pub const SUN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The slots of Primary's radiance cache, a power of two, and the words of a slot (`cache.wgsl`
-/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 36 MiB of storage
+/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 48 MiB of storage
 /// buffer for a table that a frame fills a tenth of at most.
 pub const GI_CACHE_SLOTS: u64 = 1 << 19;
-pub const GI_SLOT_WORDS: u64 = 18;
+pub const GI_SLOT_WORDS: u64 = 24;
 
 /// The frames after an Edit (or a change of the sun) in which the cache forgets faster, in the cells
 /// of the boost's box (`frame.gi.y`, `frame.boost_min` and `boost_max`): half a second at 60 Hz,
@@ -803,7 +803,17 @@ pub struct KeyLight {
 /// low sun's a few hundredths at 0.8 degrees) a key light must be to be at its full radiance: the
 /// twilight window of the swap. It is not limited to the swap: a low moon with the sun still down
 /// is dimmed by it too (the moon under about 4.7 degrees, before dawn), as a low sun is.
+///
+/// It is set in the day's light: at night it is divided by the light's precision
+/// ([`camera_exposure::light_precision`], #490), as everything that is in U and not relative to the
+/// light is.
 pub const KEY_FADE: f32 = 0.006;
+
+/// What the key's radiance is multiplied by where it is `ahead` of the other light (in luminance),
+/// in the light of `ev100`: [`KEY_FADE`] following the pre-exposure scale.
+fn key_fade(ahead: f32, ev100: Option<f32>) -> f32 {
+    smoothstep(ahead * camera_exposure::light_precision(ev100) / KEY_FADE)
+}
 
 fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
@@ -2843,6 +2853,7 @@ impl Tracer {
             self.stages.smooth_normals,
             (self.gi_boost > 0).then_some(self.gi_boost_box),
             self.post.light().pre_exposure,
+            self.post.light().precision,
         );
         self.dispatch_primary(
             device,
@@ -3833,6 +3844,7 @@ impl Tracer {
         };
         CameraLight {
             ev100,
+            precision: camera_exposure::light_precision(ev100),
             night_level,
             golden: if physical {
                 crate::post::golden_hour(elevation)
@@ -4047,7 +4059,10 @@ impl Tracer {
             },
             _ => by_the_sun,
         };
-        let fade = smoothstep((sun_light - moon_light).abs() / KEY_FADE);
+        let fade = key_fade(
+            (sun_light - moon_light).abs(),
+            self.camera_light(camera, sun).ev100,
+        );
         key.radiance = key.radiance.map(|c| c * fade);
         key
     }
@@ -4366,7 +4381,14 @@ impl Tracer {
                 } else {
                     1.0
                 };
-                [scale, unscale, denoised, 0.0]
+                // Where the light asks more precision than day, the radiance cache keeps the
+                // part of a sample under its day's step (#490).
+                let fine = if self.post.light().precision > 1.0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                [scale, unscale, denoised, fine]
             },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -5426,6 +5448,20 @@ fn merged_boost_box(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_key_fade_is_the_same_at_two_scales_of_light() {
+        use super::{KEY_FADE, key_fade};
+        use crate::camera_exposure::{NIGHT_LIMIT_EV100, SUNLIT_FACE_EV100, light_precision};
+        let night = light_precision(Some(NIGHT_LIMIT_EV100));
+        for part in [0.0, 0.1, 0.5, 0.9, 1.0, 2.0] {
+            let day = key_fade(part * KEY_FADE, Some(SUNLIT_FACE_EV100));
+            let dark = key_fade(part * KEY_FADE / night, Some(NIGHT_LIMIT_EV100));
+            assert_eq!(day, dark, "at {part} of the window");
+        }
+        // By day it is what it was.
+        assert_eq!(key_fade(KEY_FADE / 2.0, Some(SUNLIT_FACE_EV100)), 0.5);
+    }
+
     #[test]
     fn the_leaf_depth_override_takes_a_whole_number_up_to_the_ceiling() {
         use super::{LEAF_TRANSMISSION_DEPTH_CEILING, parse_leaf_depth};

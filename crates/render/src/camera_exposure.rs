@@ -88,6 +88,20 @@ pub fn pre_exposure_scale(stops: u32) -> f32 {
     (1u32 << stops.min(PRE_EXPOSURE_MAX_STOPS)) as f32
 }
 
+/// **What the light asks in precision** (#490): 2 to the camera's stops for `ev100`, the
+/// pre-exposure's measure before it is cut to whole stops: 1 by day (and with no atmosphere, whose
+/// light is in no unit), up to 2^[`PRE_EXPOSURE_MAX_STOPS`] at night. What is set in U, and not
+/// relative to the light, is divided by it, so that it means the same in the night's light as in
+/// the day's: the key light's fade, the denoiser's floors and the radiance cache's step. Neither
+/// the room left for the disc nor a test's pin of the pre-exposure moves it.
+pub fn light_precision(ev100: Option<f32>) -> f32 {
+    ev100.map_or(1.0, |ev100| {
+        exposure_stops_for_ev100(ev100)
+            .clamp(0.0, PRE_EXPOSURE_MAX_STOPS as f32)
+            .exp2()
+    })
+}
+
 /// The camera's stops (the power of two that linear radiance in U is multiplied by) at `ev100`:
 /// an exposure of `1 / (1.2 · 2^EV100)` on radiance in cd/m².
 pub fn exposure_stops_for_ev100(ev100: f32) -> f32 {
@@ -565,6 +579,14 @@ fn bilinear(table: &[V], (w, h): (usize, usize), u: f64, v: f64) -> V {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_precision_is_one_by_day_and_the_pre_exposures_scale_at_night() {
+        assert_eq!(light_precision(None), 1.0);
+        assert_eq!(light_precision(Some(SUNLIT_FACE_EV100)), 1.0);
+        let night = light_precision(Some(NIGHT_LIMIT_EV100));
+        assert_eq!(night, pre_exposure_scale(PRE_EXPOSURE_MAX_STOPS));
+    }
 
     fn clear_day_ev100(elevation_degrees: f32) -> f32 {
         outdoor_ev100(&Outdoors {
