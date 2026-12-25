@@ -233,7 +233,16 @@ fn water_leave(ray: Ray, hit: Hit, surface: WaterSurface) -> Ray {
 // beside lit risers. On the Planet it starts over the staircase instead, which lies within 1.75
 // Voxels (of the hit's level) over the hit's own.
 fn water_sun_ray(ray: Ray, hit: Hit, to_sun: vec3<f32>) -> Ray {
-    let level = water_hit_level(hit);
+    // `water_hit_level` written out, as in `water_style`, and not to be folded back into a call:
+    // with the call here llvmpipe's compiled shader reads through a null descriptor and segfaults
+    // (seen with Mesa 25.2.8 and LLVM 20.1, CI's; not with Mesa 25.0 and LLVM 19).
+    var level = scene.level_count;
+    for (var l = 0u; l < scene.level_count; l++) {
+        if find_region(l, hit.voxel >> vec3<u32>(l + 6u)) >= 0 {
+            level = l;
+            break;
+        }
+    }
     if frame.water_wind.w <= 0.0 || level >= scene.level_count {
         return leave(ray, hit, to_sun);
     }
