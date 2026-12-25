@@ -1172,6 +1172,31 @@ preemption**; the shares are what to read.
 - **Order.** Held-back time was small (26 worker-s; 45 of 3 749 frames at `MAX_AHEAD`), so in this
   stage the workers, not the scene thread, bound the fill.
 
+### The split at the default budget, and what the first cut took (#544)
+
+Temporary counters again, after the coarse-first load order (#548): standing still,
+`BHAYANAK_MEMORY_MIB=10000`, 14 logical processors shared with other work (load 23 to 43).
+
+- **Bricks.** 1 733 889 jobs to "near 200 m complete" generated 11.85 million bricks and kept
+  2.02 million (17%): 9.86 million were air (83%), 0.33 million uniform, 1.72 million mixed. 76% of
+  the jobs kept nothing. Level 0 alone was 1.12 million jobs and 8.03 million bricks, 7.0 million
+  of them air. The two-pass levels had 156 Plant jobs, so skipping proved-empty ground there is
+  worth next to nothing.
+- **Time** (inclusive worker wall seconds inside the job's ground half, 3 464 in all): `air_below`
+  1 251, `solid_below` 537, making bricks 1 368 (terrain 711, trees 635, cover 38, crystals 4), the
+  children's answers 40, water 3.
+- **The cut.** `solid_below` and `air_below` now say "not solid" or "not air" from the ground height
+  at the box's middle, before any bound over the whole box. The answers are the same as the bounds
+  alone give (tested over every Biome, water and tree line, levels 0 to 9). A replay of 200 000
+  recorded jobs on 12 threads gave the same output hash and went from about 200 to about 155 CPU
+  seconds (about 860 µs to 660 µs a level 1 job).
+- **What is left**, on a 60 000 job replay with timers (inclusive, so they overlap): making bricks
+  about 55% and `air_below` about 37%. Inside them: `Detail::bounds` (36% of its calls ask for a
+  lattice box already asked for, so a per-thread memo is bit-identical), the exact warped box (2
+  square roots and 6 divides a lattice point: a structure-of-arrays loop), the river `Near::build`,
+  and the trees' query, placing and reach. Columns cannot be shared between sibling bricks
+  bit-identically: a brick's points are on radial columns, not on the job's axis-aligned footprint.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a
@@ -1904,3 +1929,15 @@ The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m c
   17), publishing (19), coarsen and relax (16). Workers still wait about 1 000 worker-s with jobs
   queued although few frames are at the cap; by elimination this is mostly the queue's re-sort,
   which the other workers wait out, and it was not timed.
+
+## The client's ground (#544)
+
+The client used to make a ball of ground of its own around the character, 8 m in radius, on the frame thread, though its store already held nearly all of those bricks from the loader. Every time the ball was moved, one tick made up to 1 345 bricks. Now a tick makes only the bricks that it touches and neither the store nor its ground holds, and is run again from where it began (`sim::ground`, "The client makes only what a tick touches"). The server keeps its ball: its Leash is what it has made.
+
+`cargo run --release -p sim --example ground_fill_cost`, 60 s of steady walk on the dev box (14 threads, busy with other builds), with **no** loader store at all, which is the worst case:
+
+| | Before | After |
+|---|---|---|
+| Most bricks in one tick | 1 345 | 67 (74 at a run) |
+| Slowest fill in one tick | 200 to 230 ms | 4.3 ms (5.6 ms at a run) |
+| Ticks over 4 ms, of 3 600 | 737 | 2 (11 at a run) |
