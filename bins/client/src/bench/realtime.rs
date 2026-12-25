@@ -5789,7 +5789,10 @@ mod tests {
     /// takes nearly all of it; the settle after the flight takes seconds. It holds for a test that
     /// has the machine to itself, which this one takes (#510, `machine_to_itself`): beside other
     /// tests that build a Planet, the fill on a 4-thread runner took longer than this. What each
-    /// settle took is written past the test harness's capture, so that CI's log has it.
+    /// settle took is written past the test harness's capture, so that CI's log has it. The coarse
+    /// Plants' second pass and coarse cache (#431) add Plant-pass arrivals and uploads to the cold
+    /// fill: pinned to four cores alone, the first settle took 1117 paced frames and 18.7 s against
+    /// 903 and 15.1 s before it, still inside the 120 s cap.
     #[test]
     fn the_catch_up_between_paths_ends_with_the_scene_at_the_camera() {
         let _alone = crate::streaming_tests::machine_to_itself();

@@ -68,8 +68,9 @@ fn load_hit(pixel: vec2<u32>) -> Hit {
     hit.normal = face_normal(g.y >> 24u);
     hit.voxel = bitcast<vec3<i32>>(s.xyz);
     hit.material = s.w;
-    hit.level = g.w;
+    hit.level = g.w & 0xffu;
     hit.water = select(NO_WATER, g.z, hit.hit);
+    hit.too_coarse = select(0u, (g.w >> 8u) & 7u, hit.hit);
     return hit;
 }
 
@@ -209,6 +210,14 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(sun_weights_out, id.xy, vec4<f32>(weight, 0.0, 0.0, 0.0));
 }
 
+// How much the fill veil hides the surface of a brick drawn `too_coarse` levels too coarse (#432):
+// exactly 0 at one level or fewer, rising smoothly to 1 at five or more (a smoothstep between).
+// Keep in step with `veil_strength` in atmosphere.rs.
+fn veil_strength(too_coarse: u32) -> f32 {
+    let t = clamp((f32(too_coarse) - 1.0) / 4.0, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 // The light leaving the hit, towards the camera; `colour` is its surface_albedo, `sun` the weight of
 // the sun's light there (`shadows`) and `gi` the incident light from everything else (`gi_trace`,
 // gi.wgsl); `uv` is the pixel's place in the image, 0 to 1, which the air between it and the camera
@@ -247,8 +256,14 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         // lighting: Water
         light = mix(light, mirror, water.fresnel);
     }
+    // The fill veil (#432): a brick drawn too coarse while it waits for its children fades its
+    // light toward the haze along its ray (zero at one level or fewer, so a settled scene is what
+    // it was).
+    // lighting: Fill veil
+    let veil = veil_strength(hit.too_coarse);
+    // lighting: Fill veil
     // lighting: Sky and atmosphere
-    return hazed(light, hit.t, uv, ray.dir);
+    return hazed(light * (1.0 - veil), hit.t, uv, ray.dir);
 }
 
 @compute @workgroup_size(8, 8)
