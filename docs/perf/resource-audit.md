@@ -1137,6 +1137,53 @@ Temporary counters again, after the coarse-first load order (#548): standing sti
   and the trees' query, placing and reach. Columns cannot be shared between sibling bricks
   bit-identically: a brick's points are on radial columns, not on the job's axis-aligned footprint.
 
+### The empty-air check, level by level (#544)
+
+`Planet::air_below` over 408 000 bricks (one piece in four of the jobs a replay recorded about the
+Spawn), each asked and then built, thread CPU time, unmemoised. The brick is built straight after
+the ask, so its own time (the last column) is flattered by a warm cache.
+
+| level | calls | yes | yes % | µs a call | all asks, ms | brick builds the yes ones saved, ms |
+|---|---|---|---|---|---|---|
+| 0 | 26 624 | 1 299 | 4.9 | 31.4 | 836 | 23 |
+| 1 | 30 720 | 2 362 | 7.7 | 34.7 | 1 067 | 45 |
+| 2 | 23 376 | 2 055 | 8.8 | 28.2 | 658 | 47 |
+| 3 | 23 728 | 2 833 | 11.9 | 41.3 | 980 | 61 |
+| 4 | 18 432 | 2 780 | 15.1 | 51.0 | 941 | 71 |
+| 5 | 16 384 | 2 276 | 13.9 | 49.0 | 803 | 66 |
+| 6 | 18 216 | 887 | 4.9 | 59.9 | 1 091 | 62 |
+| 7 | 26 840 | 2 847 | 10.6 | 79.5 | 2 134 | 290 |
+| 8 | 23 976 | 2 681 | 11.2 | 68.1 | 1 632 | 529 |
+| 9 | 31 320 | 6 120 | 19.5 | 62.8 | 1 968 | 288 |
+| 10 | 20 480 | 3 503 | 17.1 | 67.5 | 1 383 | 242 |
+| 11 | 30 720 | 5 232 | 17.0 | 55.3 | 1 698 | 286 |
+| 12 | 30 720 | 5 701 | 18.6 | 61.7 | 1 894 | 365 |
+| 13 | 20 480 | 4 125 | 20.1 | 98.5 | 2 017 | 112 |
+| 14 | 4 096 | 912 | 22.3 | 145.4 | 596 | 15 |
+| 15 | 1 536 | 169 | 11.0 | 12.4 | 19 | 0 |
+| 16 | 512 | 80 | 15.6 | 5.9 | 3 | 0 |
+
+- **Which test refuses.** At levels 0 to 3 it is mostly the trees' reach over a brick that then
+  turns out to be air (level 0: 18 713 of 26 624 calls, 37 µs an ask against 43 µs a build), then
+  the ground at the middle (cheap, 3 to 5 µs; 4 348 calls at level 0). Higher levels add "below the
+  sea" (about 1 µs) and, at levels 6 to 13, the crystals and Formations.
+- **The ask against the build.** At every level the asks cost more than the builds they save. Only
+  at level 0 can the ask be dropped and not just moved: nothing reads the air answer kept for a
+  level 0 brick, while the store reads it for the coarser ones, and a coarse brick built all air
+  does not prove that all the level 0 ground under it is air.
+- **The change.** `PlanetSource::builds_to_find_air`: the loader builds a level 0 brick without
+  asking first. Kept bricks, child answers above level 0 and the output hash are the same; the
+  `generated` count rises by the all-air bricks now built (0.5% of this replay's).
+- **Replay** (21 760 jobs, three runs each, alternating, CPU time, load 45 to 75): a level 1 job
+  went from 735 / 715 / 703 µs to 477 / 510 / 480 µs (**33% less**), and the other levels stayed
+  within the noise. The replay as a whole did not move (74.6 to 74.5 CPU s), because it holds far
+  more coarse jobs than a real fill: there level 1 jobs were 1.12 million of 1.73 million.
+- **Goldens.** Four tests of the stepped run now fail, by design and not re-recorded: the counts
+  hash goes from `4e3bfb3629b3e57f` to `67e21325a16d688a` (the same at 1 and 4 threads), and with
+  the speed scale off from `028fb89b27176c56` to `39fbe2894d85b7ba`. With the frames' `generated`
+  left out of the hash, both are the same with and without this change.
+- **Left.** The trees' test is still the dearest ask at levels 1 and up.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a
