@@ -3,13 +3,19 @@
 // batch of samples per pixel (one, unless the still-frame policy asks for more) to a running
 // mean in `accum`, and shows the mean.
 //
-// A sample follows a path from the camera. At every hit on a Lambertian surface it:
+// A sample follows a path from the camera. At every hit it:
 //   - adds the light the Material itself gives off;
 //   - adds the sun's light, by next-event estimation: a shadow ray to a random point on the sun's
 //     disc, which counts if nothing is in the way;
-//   - continues in a cosine-weighted random direction, so the throughput is just the albedo.
-// A path that escapes collects the sky. The sun is not part of the sky, so it is never counted
-// twice. Every ray goes through trace(), the only thing that knows about the Planet's storage.
+//   - for a non-water Material with a glossy lobe (#404), weights the sun, the sky's and the
+//     emitters' next-event samples against the combined diffuse/GGX BSDF (`specular.wgsl`), and
+//     samples that BSDF (a lobe coin, a half-vector sample and the face fold), so its throughput
+//     is the BSDF response over its density; a matte dielectric keeps the
+//     cosine-weighted bounce and the throughput of its albedo, bit for bit.
+// A path that escapes collects the sky (and the sun's disc, when the sample came from a glossy
+// lobe and escapes into the disc, weighed against the sun's own next-event sample). The sun is
+// not part of the sky table, so it is never counted twice. Every ray goes through trace(), the
+// only thing that knows about the Planet's storage.
 //
 // The sky is the atmosphere's (#53, sky.wgsl): the camera sees it from where the camera is (the
 // sky-view table), and a ray that has bounced and escapes reads the **sun-free** table (the sky as a
@@ -134,19 +140,22 @@ const ROULETTE_COIN_DIM = 0x10000000u;
 // The water's coin at the camera's first hit, whether the path mirrors or takes the body: a single
 // number of its own stream, like the roulette's.
 const WATER_COIN_DIM = 0x20000000u;
+// The glossy lobe's coin at each surface: whether the BSDF sample chooses the specular lobe. A
+// number of its own stream, and only read on a surface with a specular lobe, so the samples of a
+// diffuse-only scene are unchanged (#404).
+const SPECULAR_COIN_DIM = 0x30000000u;
 // The sun's light on a surface facing it head on, as a multiple of albedo (its irradiance
 // divided by pi), is `frame.sun_radiance` (look.rs): a Lambertian surface at angle theta to the
 // sun reflects albedo * cos(theta) times it.
 // How much of the sky `dir` that a bounce ray found counts, against the sky's own samples: its
 // density over the two, the balance heuristic. 1 where the sky is not sampled.
-fn escape_weight(normal: vec3<f32>, face: vec3<f32>, dir: vec3<f32>) -> f32 {
+fn escape_weight(bounce: f32, dir: vec3<f32>) -> f32 {
     if !atmosphere_on() || SKY_MODE == 1u || FAULT == FAULT_SKY_DOUBLE_COUNT {
         return 1.0;
     }
     if SKY_MODE == 2u {
         return 0.0;
     }
-    let bounce = bounce_pdf(normal, face, dir);
     let sky = sky_pdf(dir);
     if bounce + sky <= 0.0 {
         return 1.0;
@@ -190,6 +199,14 @@ fn radiance(
     var bounce_face = vec3<f32>(0.0, 0.0, 1.0);
     // The Voxel that the bounce ray left, whose emitter tree sample the ray is weighed against.
     var bounce_voxel = vec3<i32>(0);
+    // The glossy surface the bounce ray left: its view direction, diffuse colour, F0, GGX alpha
+    // and specular probability, for the PDFs of the sky, the sun and the emitters it finds.
+    var bounce_v = vec3<f32>(0.0, 0.0, 1.0);
+    var bounce_diffuse = vec3<f32>(0.0);
+    var bounce_f0 = vec3<f32>(0.0);
+    var bounce_alpha = 1.0;
+    var bounce_p_spec = 0.0;
+    var bounce_has_spec = false;
     // Whether the ray that is going now is a water mirror's: it found no sky sample to be weighed
     // against (the sun's and the sky's next-event samples of the water leave the mirror lobe out), so
     // what it finds counts in full, the sky with the sun's disc. The distance and the direction of the
@@ -237,8 +254,26 @@ fn radiance(
                 // lighting: Sky and atmosphere
                 light += throughput * sky(ray.dir);
             } else {
+                let bounce_density = surface_pdf(bounce_normal, bounce_face, bounce_v, bounce_alpha, bounce_p_spec, ray.dir);
                 // lighting: Sky and atmosphere
-                light += throughput * escaped_sky(ray.dir) * escape_weight(bounce_normal, bounce_face, ray.dir);
+                light += throughput * escaped_sky(ray.dir) * escape_weight(bounce_density, ray.dir);
+                if bounce_has_spec {
+                    // A BSDF sample that reaches the sun's disc counts it, weighed against the
+                    // sun's own next-event sample by the balance heuristic. The disc's radiance
+                    // is the sun's light over its solid angle, `sun_radiance / sin^2(radius)`.
+                    // lighting: Sun and shadows
+                    let to_sun = normalize(frame.sun.xyz);
+                    // lighting: Sun and shadows
+                    if dot(ray.dir, to_sun) >= frame.sun.w {
+                        // lighting: Sun and shadows
+                        let p_light = 1.0 / (2.0 * PI * max(1.0 - frame.sun.w, 1e-6));
+                        let mis = bounce_density / max(bounce_density + p_light, 1e-6);
+                        // lighting: Sun and shadows
+                        let disc = frame.sun_radiance.xyz / max(1.0 - frame.sun.w * frame.sun.w, 1e-6);
+                        // lighting: Glossy reflections
+                        light += throughput * disc * mis;
+                    }
+                }
             }
             break;
         }
@@ -282,7 +317,7 @@ fn radiance(
             if hashed_f32(pixel_seed, sample, WATER_COIN_DIM) < water.fresnel {
                 mirrored = true;
                 mirror_origin = hit;
-                // A riser of the sea's staircase mirrors the sky alone, as Primary's does (water.wgsl).
+                // A wall of water mirrors the sky alone, as Primary's does (water.wgsl).
                 if water.riser {
                     // lighting: Water
                     light += throughput * water_sky(water.reflected, 1.0, water.glint);
@@ -291,11 +326,26 @@ fn radiance(
                 // The mirror goes on past the sun-and-sky-only view's first surface too.
                 max_depth = max(max_depth, 2u);
                 group = sample_group(pixel_seed, sample, depth + 1u, WHITE_NOISE);
-                // `water.reflected` is already on the face's side (a tread's), as a bounce is (water.wgsl).
-                ray = leave(ray, hit, water.reflected);
+                // `water.reflected` is already on its face's side (a tread's), as a bounce is (water.wgsl).
+                ray = water_leave(ray, hit, water);
                 continue;
             }
         }
+        // The surface's glossy lobe (#404): water keeps its own path (ADR 0014), and a later hit
+        // on water is an ordinary diffuse surface (the first-hit rule), so only non-water surfaces
+        // have the general GGX lobe. A Material at roughness 1.0 has none: `specular_fade` is 0.
+        let on_water = is_water(hit.material);
+        let metal = select(metalness(hit.material), 0.0, on_water);
+        let rough = select(roughness(hit.material), 1.0, on_water);
+        let fade = select(specular_fade(rough, metal), 0.0, on_water);
+        let spec_f0 = specular_f0(colour, metal) * fade;
+        let spec_alpha = specular_alpha(rough);
+        let view_dir = -ray.dir;
+        let diffuse_colour = colour * (1.0 - metal) * diffuse_kept(spec_f0, rough, max(dot(normal, view_dir), 0.0));
+        // A smooth normal that faces away from the view has no lobe to sample: its pdf is 0 there.
+        let p_spec = select(0.0, specular_probability(fade, metal), dot(normal, view_dir) > 0.0);
+        let has_spec = fade > 0.0;
+        let has_spec_mis = has_spec && frame.light.y != 0u;
         // lighting: Emissive Voxels
         let emitted = emission(hit.material) * f32(frame.light.z);
         // The light that a bounce ray finds on an emitter counts in full, unless the emitter's own
@@ -305,7 +355,7 @@ fn radiance(
         if depth > 0u && !mirrored && any(emitted > vec3<f32>(0.0)) && EMITTER_MODE != 1u && FAULT != FAULT_EMITTER_DOUBLE_COUNT {
             let listed = emitter_hit_pdf(ray, hit, bounce_voxel);
             if listed > 0.0 {
-                let bounce = bounce_pdf(bounce_normal, bounce_face, ray.dir);
+                let bounce = surface_pdf(bounce_normal, bounce_face, bounce_v, bounce_alpha, bounce_p_spec, ray.dir);
                 emitted_weight = select(bounce / (bounce + listed), 0.0, EMITTER_MODE == 2u);
             }
         }
@@ -345,7 +395,7 @@ fn radiance(
                 let shadow = leave(ray, hit, to_sun);
                 if water_first {
                     // lighting: Sun and shadows
-                    vis = occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w);
+                    vis = occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
                 } else {
                     // lighting: Sun and shadows
                     vis = occluded(shadow, 3.4e38, frame.gi.w);
@@ -355,9 +405,25 @@ fn radiance(
         // lighting: Sun and shadows
         // lighting: Leaf translucency
         if facing_ok && vis > 0.0 {
-            // lighting: Sun and shadows
-            // lighting: Leaf translucency
-            light += throughput * colour * frame.sun_radiance.xyz * (lobe * vis / (0.5 * (1.0 + frame.sun.w)));
+            if has_spec {
+                // The glossy lobe's sun: sampled against the BSDF's own lobe, by the balance
+                // heuristic. `L_disc / p_light = 2 pi * sun_radiance / (1 + cos radius)`. In the
+                // sun-and-sky-only view the path stops at this surface, so the BSDF lobe samples
+                // nothing: the sun sample counts in full there. So does one that crossed foliage
+                // (`vis` below 1): bounce rays stop at leaves, so no BSDF sample can find it.
+                let response = surface_response(normal, hit.normal, view_dir, diffuse_colour, spec_f0, spec_alpha, to_sun);
+                // lighting: Sun and shadows
+                let p_light = 1.0 / (2.0 * PI * max(1.0 - frame.sun.w, 1e-6));
+                let p_bsdf = surface_pdf(normal, hit.normal, view_dir, spec_alpha, p_spec, to_sun);
+                let mis = select(1.0, p_light / max(p_light + p_bsdf, 1e-6), has_spec_mis && vis >= 1.0);
+                // lighting: Sun and shadows
+                // lighting: Leaf translucency
+                light += throughput * response * frame.sun_radiance.xyz * (vis * mis * 2.0 * PI / (1.0 + frame.sun.w));
+            } else {
+                // lighting: Sun and shadows
+                // lighting: Leaf translucency
+                light += throughput * colour * frame.sun_radiance.xyz * (lobe * vis / (0.5 * (1.0 + frame.sun.w)));
+            }
         }
 
         // The sky's next-event estimate: a direction chosen in proportion to the sky's brightness,
@@ -369,12 +435,18 @@ fn radiance(
         // a surface.
         if atmosphere_on() && frame.light.y != 0u && SKY_MODE != 1u {
             let chosen = sky_sample(sky_uniform(pixel_seed, sample, depth));
-            let toward = bounce_pdf(normal, hit.normal, chosen.dir);
+            let toward = surface_pdf(normal, hit.normal, view_dir, spec_alpha, p_spec, chosen.dir);
+            let response = surface_response(normal, hit.normal, view_dir, diffuse_colour, spec_f0, spec_alpha, chosen.dir);
             // lighting: Sky and atmosphere
             if chosen.pdf > 0.0 && toward > 0.0 && !trace(leave(ray, hit, chosen.dir)).hit {
                 let over = select(toward + chosen.pdf, chosen.pdf, SKY_MODE == 2u || FAULT == FAULT_SKY_DOUBLE_COUNT);
-                // lighting: Sky and atmosphere
-                light += throughput * colour * escaped_sky(chosen.dir) * (toward / over);
+                if has_spec {
+                    // lighting: Sky and atmosphere
+                    light += throughput * response * escaped_sky(chosen.dir) * (1.0 / over);
+                } else {
+                    // lighting: Sky and atmosphere
+                    light += throughput * colour * escaped_sky(chosen.dir) * (toward / over);
+                }
             }
         }
 
@@ -392,6 +464,10 @@ fn radiance(
             let above = dot(lamp.dir, hit.normal) > 0.0;
             if lamp.pdf > 0.0 && ((above && EMITTER_MODE != 1u) || (!above && leaf)) {
                 var toward = bounce_pdf(normal, hit.normal, lamp.dir);
+                if has_spec {
+                    // lighting: Glossy reflections
+                    toward = surface_pdf(normal, hit.normal, view_dir, spec_alpha, p_spec, lamp.dir);
+                }
                 var transmitted = false;
                 if !above {
                     // A foliage Material's diffuse transmission lobe from the far side (#402).
@@ -413,42 +489,80 @@ fn radiance(
                             samples_only,
                             transmitted || seen.crossed > 0u,
                         );
-                        // lighting: Emissive Voxels
-                        // lighting: Leaf translucency
-                        light += throughput * colour * emission(lamp.material) * weight * seen.transmittance;
+                        if has_spec {
+                            // `response` carries its own cosine, so it goes over the density.
+                            let response = surface_response(normal, hit.normal, view_dir, diffuse_colour, spec_f0, spec_alpha, lamp.dir);
+                            // lighting: Emissive Voxels
+                            light += throughput * response * emission(lamp.material) * (weight / toward) * seen.transmittance;
+                        } else {
+                            // lighting: Emissive Voxels
+                            // lighting: Leaf translucency
+                            light += throughput * colour * emission(lamp.material) * weight * seen.transmittance;
+                        }
                     }
                 }
             }
         }
 
-        throughput *= colour;
+        var next_bounce = vec3<f32>(0.0, 0.0, 1.0);
+        if has_spec {
+            // The mixture BSDF sample: the lobe coin, then the direction from that lobe. A path
+            // whose GGX half-vector is behind the view takes no light from the sample and stops.
+            group = sample_group(pixel_seed, sample, depth + 1u, WHITE_NOISE);
+            let choose_spec = hashed_f32(pixel_seed, sample, SPECULAR_COIN_DIM + depth) < p_spec;
+            let sampled = sample_surface(normal, hit.normal, view_dir, spec_alpha, choose_spec, group.xy);
+            if !sampled.valid {
+                break;
+            }
+            next_bounce = sampled.dir;
+            let p_bsdf = surface_pdf(normal, hit.normal, view_dir, spec_alpha, p_spec, next_bounce);
+            let response = surface_response(normal, hit.normal, view_dir, diffuse_colour, spec_f0, spec_alpha, next_bounce);
+            if p_bsdf <= 0.0 {
+                break;
+            }
+            throughput *= response / p_bsdf;
+        } else {
+            throughput *= colour;
+        }
         if FAULT != FAULT_FOUR_BOUNCE_CUT && depth >= ROULETTE_FROM {
             let brightest = max(throughput.x, max(throughput.y, throughput.z));
-            // The colour is at most 1 in every channel (`varied_albedo`), so is the throughput.
-            // The path goes on with probability `brightest`, and then counts for 1 / brightest.
-            if hashed_f32(pixel_seed, sample, ROULETTE_COIN_DIM + depth) >= brightest {
+            // The path goes on with probability `p`, and then counts for 1 / p. A glossy lobe's
+            // sample can weigh more than 1 (the BSDF over the mixture's density), so `p` stops at
+            // 1: dividing by more than 1 with no path lost to pay for it would darken the image.
+            let p = min(brightest, 1.0);
+            if hashed_f32(pixel_seed, sample, ROULETTE_COIN_DIM + depth) >= p {
                 break;
             }
             if FAULT != FAULT_NO_RESCALE {
-                throughput /= brightest;
+                throughput /= p;
             }
         }
         if depth + 1u == max_depth {
             break;
         }
-        group = sample_group(pixel_seed, sample, depth + 1u, WHITE_NOISE);
         bounce_normal = normal;
         bounce_face = hit.normal;
         bounce_voxel = hit.voxel;
+        bounce_v = view_dir;
+        bounce_diffuse = diffuse_colour;
+        bounce_f0 = spec_f0;
+        bounce_alpha = spec_alpha;
+        bounce_p_spec = p_spec;
+        bounce_has_spec = has_spec;
         mirrored = false;
-        var bounce_dir = cosine_hemisphere(normal, group.xy);
-        // A smooth normal tilts the hemisphere, so a direction can point below the face: mirror it
-        // about the face, which keeps it cosine-weighted about the face's side.
-        let below = dot(bounce_dir, hit.normal);
-        if below < 0.0 {
-            bounce_dir -= 2.0 * below * hit.normal;
+        if has_spec {
+            ray = leave(ray, hit, next_bounce);
+        } else {
+            group = sample_group(pixel_seed, sample, depth + 1u, WHITE_NOISE);
+            var bounce_dir = cosine_hemisphere(normal, group.xy);
+            // A smooth normal tilts the hemisphere, so a direction can point below the face: mirror it
+            // about the face, which keeps it cosine-weighted about the face's side.
+            let below = dot(bounce_dir, hit.normal);
+            if below < 0.0 {
+                bounce_dir -= 2.0 * below * hit.normal;
+            }
+            ray = leave(ray, hit, bounce_dir);
         }
-        ray = leave(ray, hit, bounce_dir);
     }
     // The air along the mirror, which the light of the mirror's hit crossed, then the camera's.
     if mirror_t >= 0.0 {

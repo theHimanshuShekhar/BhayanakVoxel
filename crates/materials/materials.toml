@@ -35,8 +35,16 @@
 #                       character. Wood, logs, cactus and the ground stay solid. The ground's
 #                       surface Materials are never walk-through, so "dry grass" (a Biome's
 #                       surface) is not: the grass tufts of #273 are Materials of their own.
+#   waterlogged         whether a Voxel of it stands in water (#531): a sea Plant. It is its own
+#                       shape and Material, and it is also water: you swim through it, the sea's
+#                       surface is unbroken over it, and cutting it leaves water. brick-store
+#                       names the same Materials (`water.rs`), and a test keeps the two in step.
 #
-# Glass (transparency, ior) and metalness are stored now; only M1b shades them.
+# Roughness and metalness drive the GGX specular lobe in both views (#404); the roughness values are
+# research #466's. Only polished things shine (#472): a dielectric loses its lobe from roughness 0.4
+# and has none from 0.6, and one below 0.2 also mirrors its surroundings; metals keep their lobe at
+# every roughness. Glass (transparency, ior) is stored now; transparency is M1b's, and until then a
+# transparent building Material is drawn matte (`MaterialDef::shaded_roughness`).
 
 [[material]]
 id = 1
@@ -57,6 +65,7 @@ hardness = 6.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 2
@@ -77,6 +86,7 @@ hardness = 2.0
 density = 1500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 3
@@ -97,6 +107,7 @@ hardness = 2.0
 density = 1400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 4
@@ -117,6 +128,7 @@ hardness = 2.5
 density = 1800.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 5
@@ -137,6 +149,7 @@ hardness = 3.0
 density = 1700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 6
@@ -146,7 +159,7 @@ colour = [0.565, 0.484, 0.297]
 noise_scale = 1.0
 hue_jitter = 3.0
 value_jitter = 0.06
-roughness = 1.0
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -157,6 +170,7 @@ hardness = 1.0
 density = 1600.0
 fluid = "sand"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 7
@@ -177,6 +191,7 @@ hardness = 4.0
 density = 2300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 8
@@ -197,6 +212,7 @@ hardness = 4.0
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 9
@@ -217,6 +233,7 @@ hardness = 4.5
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 10
@@ -226,7 +243,7 @@ colour = [0.409, 0.348, 0.322]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.7
+roughness = 0.75
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -237,6 +254,7 @@ hardness = 7.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 11
@@ -257,6 +275,7 @@ hardness = 7.0
 density = 3000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 12
@@ -277,6 +296,7 @@ hardness = 8.0
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 13
@@ -297,6 +317,7 @@ hardness = 9.0
 density = 3300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 14
@@ -306,7 +327,7 @@ colour = [0.869, 0.889, 0.923]
 noise_scale = 2.0
 hue_jitter = 0.0
 value_jitter = 0.04
-roughness = 1.0
+roughness = 0.7
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -317,6 +338,7 @@ hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 15
@@ -337,6 +359,7 @@ hardness = 2.0
 density = 920.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 16
@@ -346,7 +369,7 @@ colour = [0.2, 0.077, 0.032]
 noise_scale = 3.0
 hue_jitter = 8.0
 value_jitter = 0.25
-roughness = 0.6
+roughness = 0.8
 metalness = 0.0
 emissive = [1.0, 0.35, 0.08]
 emissive_intensity = 12.0
@@ -357,6 +380,7 @@ hardness = 10.0
 density = 9000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 17
@@ -366,7 +390,7 @@ colour = [0.324, 0.559, 0.899]
 noise_scale = 2.0
 hue_jitter = 6.0
 value_jitter = 0.1
-roughness = 0.05
+roughness = 0.1
 metalness = 0.0
 emissive = [0.3, 0.55, 1.0]
 emissive_intensity = 4.0
@@ -377,6 +401,7 @@ hardness = 6.0
 density = 2600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 18
@@ -386,7 +411,7 @@ colour = [0.159, 0.107, 0.069]
 noise_scale = 1.0
 hue_jitter = 4.0
 value_jitter = 0.18
-roughness = 1.0
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -397,6 +422,7 @@ hardness = 2.5
 density = 600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 19
@@ -406,7 +432,7 @@ colour = [0.42, 0.276, 0.148]
 noise_scale = 1.0
 hue_jitter = 3.0
 value_jitter = 0.1
-roughness = 0.85
+roughness = 0.8
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -417,6 +443,7 @@ hardness = 2.5
 density = 650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 20
@@ -426,7 +453,7 @@ colour = [0.089, 0.222, 0.055]
 noise_scale = 1.0
 hue_jitter = 10.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.7
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -437,6 +464,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 21
@@ -457,6 +485,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 22
@@ -477,6 +506,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 23
@@ -486,7 +516,7 @@ colour = [0.684, 0.158, 0.283]
 noise_scale = 1.0
 hue_jitter = 25.0
 value_jitter = 0.15
-roughness = 0.95
+roughness = 0.8
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -497,6 +527,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 24
@@ -506,7 +537,7 @@ colour = [0.095, 0.242, 0.105]
 noise_scale = 1.0
 hue_jitter = 4.0
 value_jitter = 0.1
-roughness = 0.9
+roughness = 0.6
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -517,6 +548,7 @@ hardness = 1.5
 density = 700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 25
@@ -537,6 +569,7 @@ hardness = 0.5
 density = 200.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 26
@@ -557,6 +590,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # Water is solid to the generator's proofs: a brick wholly under the sea is "solid below" and
 # sealed, so deep water is never generated or drawn (#142). Transparent water (M1b) must revisit
@@ -583,6 +617,7 @@ hardness = 0.0
 density = 1000.0
 fluid = "water"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 28
@@ -592,7 +627,7 @@ colour = [0.2, 0.073, 0.027]
 noise_scale = 3.0
 hue_jitter = 8.0
 value_jitter = 0.25
-roughness = 0.5
+roughness = 0.7
 metalness = 0.0
 emissive = [1.0, 0.3, 0.05]
 emissive_intensity = 8.0
@@ -603,6 +638,7 @@ hardness = 0.0
 density = 2800.0
 fluid = "lava"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 29
@@ -623,6 +659,7 @@ hardness = 1.0
 density = 1600.0
 fluid = "sand"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 30
@@ -632,7 +669,7 @@ colour = [0.049, 0.049, 0.056]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.15
-roughness = 0.7
+roughness = 0.6
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -643,6 +680,7 @@ hardness = 3.0
 density = 1400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 31
@@ -663,6 +701,7 @@ hardness = 1.0
 density = 1700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 32
@@ -683,6 +722,7 @@ hardness = 1.5
 density = 800.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 33
@@ -703,6 +743,7 @@ hardness = 2.5
 density = 650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 34
@@ -723,6 +764,7 @@ hardness = 2.5
 density = 700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 35
@@ -743,6 +785,7 @@ hardness = 6.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 36
@@ -763,6 +806,7 @@ hardness = 5.0
 density = 1900.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 37
@@ -772,7 +816,7 @@ colour = [0.457, 0.457, 0.451]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.03
-roughness = 0.9
+roughness = 0.85
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -783,6 +827,7 @@ hardness = 6.5
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 38
@@ -792,7 +837,7 @@ colour = [0.812, 0.797, 0.771]
 noise_scale = 4.0
 hue_jitter = 1.0
 value_jitter = 0.04
-roughness = 0.25
+roughness = 0.2
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -803,6 +848,7 @@ hardness = 5.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 39
@@ -812,7 +858,7 @@ colour = [0.545, 0.539, 0.533]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.03
-roughness = 0.4
+roughness = 0.45
 metalness = 1.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -823,6 +869,7 @@ hardness = 8.0
 density = 7870.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 40
@@ -832,7 +879,7 @@ colour = [0.685, 0.679, 0.671]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.02
-roughness = 0.25
+roughness = 0.3
 metalness = 1.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -843,6 +890,7 @@ hardness = 9.0
 density = 7850.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 41
@@ -863,6 +911,7 @@ hardness = 5.0
 density = 8960.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 42
@@ -883,6 +932,7 @@ hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 43
@@ -903,6 +953,7 @@ hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 44
@@ -923,6 +974,7 @@ hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 45
@@ -943,6 +995,7 @@ hardness = 4.0
 density = 1900.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 46
@@ -963,6 +1016,7 @@ hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 47
@@ -983,6 +1037,7 @@ hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 48
@@ -1003,6 +1058,7 @@ hardness = 0.5
 density = 400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 49
@@ -1023,6 +1079,7 @@ hardness = 0.5
 density = 200.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 50
@@ -1032,7 +1089,7 @@ colour = [0.894, 0.894, 0.894]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 1.0, 1.0]
 emissive_intensity = 10.0
@@ -1043,6 +1100,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 51
@@ -1052,7 +1110,7 @@ colour = [0.894, 0.671, 0.402]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 0.7, 0.35]
 emissive_intensity = 10.0
@@ -1063,6 +1121,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 52
@@ -1072,7 +1131,7 @@ colour = [0.894, 0.179, 0.134]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 0.15, 0.1]
 emissive_intensity = 10.0
@@ -1083,6 +1142,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 53
@@ -1092,7 +1152,7 @@ colour = [0.224, 0.894, 0.268]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [0.2, 1.0, 0.25]
 emissive_intensity = 10.0
@@ -1103,6 +1163,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 54
@@ -1112,7 +1173,7 @@ colour = [0.224, 0.402, 0.894]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [0.2, 0.4, 1.0]
 emissive_intensity = 10.0
@@ -1123,6 +1184,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 55
@@ -1132,7 +1194,7 @@ colour = [0.581, 0.224, 0.894]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [0.6, 0.2, 1.0]
 emissive_intensity = 10.0
@@ -1143,6 +1205,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # The crystal hues (#135, #148, #204): six to eight opaque, glossy, emissive crystals that the
 # generator's clusters are made of, one Material a hue, in the order of `planet_gen::crystals::HUES`.
@@ -1169,6 +1232,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 57
@@ -1189,6 +1253,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 58
@@ -1209,6 +1274,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 59
@@ -1229,6 +1295,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 60
@@ -1249,6 +1316,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 61
@@ -1269,6 +1337,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 62
@@ -1289,6 +1358,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 63
@@ -1309,6 +1379,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # ---- Added for the Biomes' ground (#294) --------------------------------------------------------
 
@@ -1331,6 +1402,7 @@ hardness = 2.0
 density = 1300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 65
@@ -1351,6 +1423,7 @@ hardness = 3.0
 density = 917.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 66
@@ -1371,6 +1444,7 @@ hardness = 3.0
 density = 1500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 67
@@ -1380,7 +1454,7 @@ colour = [0.039, 0.113, 0.052]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.75
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1391,6 +1465,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 68
@@ -1400,7 +1475,7 @@ colour = [0.042, 0.164, 0.035]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.7
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1411,6 +1486,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 69
@@ -1420,7 +1496,7 @@ colour = [0.19, 0.226, 0.063]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.8
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1431,6 +1507,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 70
@@ -1440,7 +1517,7 @@ colour = [0.25, 0.283, 0.057]
 noise_scale = 1.0
 hue_jitter = 10.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1451,6 +1528,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 71
@@ -1460,7 +1538,7 @@ colour = [0.095, 0.233, 0.046]
 noise_scale = 1.0
 hue_jitter = 9.0
 value_jitter = 0.25
-roughness = 0.95
+roughness = 0.8
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1471,6 +1549,7 @@ hardness = 0.5
 density = 80.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 72
@@ -1480,7 +1559,7 @@ colour = [0.417, 0.339, 0.141]
 noise_scale = 1.0
 hue_jitter = 9.0
 value_jitter = 0.25
-roughness = 0.95
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1491,6 +1570,7 @@ hardness = 0.5
 density = 60.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 73
@@ -1500,7 +1580,7 @@ colour = [0.046, 0.18, 0.06]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.75
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1511,6 +1591,7 @@ hardness = 0.5
 density = 90.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 74
@@ -1520,7 +1601,7 @@ colour = [0.765, 0.55, 0.055]
 noise_scale = 1.0
 hue_jitter = 6.0
 value_jitter = 0.15
-roughness = 0.95
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1531,6 +1612,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 75
@@ -1540,7 +1622,7 @@ colour = [0.812, 0.812, 0.758]
 noise_scale = 1.0
 hue_jitter = 4.0
 value_jitter = 0.1
-roughness = 0.95
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1551,6 +1633,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 76
@@ -1560,7 +1643,7 @@ colour = [0.183, 0.226, 0.64]
 noise_scale = 1.0
 hue_jitter = 6.0
 value_jitter = 0.15
-roughness = 0.95
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1571,6 +1654,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 77
@@ -1580,7 +1664,7 @@ colour = [0.663, 0.616, 0.514]
 noise_scale = 1.0
 hue_jitter = 4.0
 value_jitter = 0.1
-roughness = 0.95
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1591,6 +1675,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 78
@@ -1600,7 +1685,7 @@ colour = [0.522, 0.049, 0.039]
 noise_scale = 1.0
 hue_jitter = 6.0
 value_jitter = 0.15
-roughness = 0.95
+roughness = 0.85
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1611,6 +1696,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 79
@@ -1620,7 +1706,7 @@ colour = [0.253, 0.15, 0.081]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
@@ -1631,6 +1717,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 80
@@ -1651,6 +1738,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 81
@@ -1671,6 +1759,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 82
@@ -1691,10 +1780,32 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
+
+[[material]]
+id = 83
+name = "seagrass"
+category = "natural"
+colour = [0.07, 0.19, 0.055]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.25
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = true
 
 # The species of #522: two leaves and five barks (linear albedo).
 [[material]]
-id = 83
+id = 84
 name = "pale leaves"
 category = "natural"
 colour = [0.158, 0.276, 0.065]
@@ -1712,9 +1823,10 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
-id = 84
+id = 85
 name = "fir needles"
 category = "natural"
 colour = [0.075, 0.15, 0.135]
@@ -1732,9 +1844,10 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
-id = 85
+id = 86
 name = "birch bark"
 category = "natural"
 colour = [0.62, 0.6, 0.54]
@@ -1752,9 +1865,10 @@ hardness = 2.5
 density = 600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
-id = 86
+id = 87
 name = "pine bark"
 category = "natural"
 colour = [0.3, 0.14, 0.06]
@@ -1772,9 +1886,10 @@ hardness = 2.5
 density = 600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
-id = 87
+id = 88
 name = "larch bark"
 category = "natural"
 colour = [0.16, 0.09, 0.055]
@@ -1792,9 +1907,10 @@ hardness = 2.5
 density = 600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
-id = 88
+id = 89
 name = "fir bark"
 category = "natural"
 colour = [0.22, 0.2, 0.165]
@@ -1812,9 +1928,10 @@ hardness = 2.5
 density = 600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
-id = 89
+id = 90
 name = "beech bark"
 category = "natural"
 colour = [0.3, 0.275, 0.23]
@@ -1832,3 +1949,4 @@ hardness = 2.5
 density = 600.0
 fluid = "none"
 walk_through = false
+waterlogged = false

@@ -49,12 +49,14 @@ fn ground_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &planet_patch()).unwrap();
     gpu.set_ground_level(1535.0);
     gpu.set_gi_reach(render::GiReach::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
 fn orbit_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &Scene::default()).unwrap();
     gpu.set_ground_level(GROUND);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
@@ -555,9 +557,11 @@ fn follow(day_seconds: f64, start: f64) -> (f64, f64, f64) {
     }
     let again = settled_gpu.primary_image();
     drop(settled_gpu);
-    // Stale: warmed at the start, then one frame at the end, with nothing to say the sun moved.
+    // Stale: warmed at the start, then one frame at the end, with nothing to say the sun moved, and
+    // the old light kept (#509 drops it for a sun that moved this far in a frame).
     let mut stale_gpu = new_gpu();
     warm(&mut stale_gpu, start);
+    stale_gpu.set_jump_drop(false);
     stale_gpu.set_day_sky(DaySky::at(end), false);
     stale_gpu.draw_upscaled(&camera);
     let stale = stale_gpu.primary_image();

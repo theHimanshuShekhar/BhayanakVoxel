@@ -55,7 +55,7 @@ pub struct MaterialDef {
     pub value_jitter: f32,
     /// 0 mirror-smooth to 1 fully diffuse.
     pub roughness: f32,
-    /// 0 dielectric to 1 metal. Stored now; only M1b shades it.
+    /// 0 dielectric to 1 metal. Read by both views' GGX specular lobe (#404).
     pub metalness: f32,
     /// Colour of the light given off, each channel 0..=1.
     pub emissive: [f32; 3],
@@ -78,6 +78,22 @@ pub struct MaterialDef {
     /// drawn, diggable and casts shadows like any Material; only collision reads this, on the
     /// client and on the server.
     pub walk_through: bool,
+    /// Whether a Voxel of it stands in water (#531): a sea Plant. It is drawn as its own Material
+    /// and read as water by swimming, the water's surface, Dig and the burial rule.
+    pub waterlogged: bool,
+}
+
+impl MaterialDef {
+    /// The roughness that the renderer shades with. A transparent building Material (glass) is
+    /// drawn opaque until M1b-2, and an opaque pane with a mirror's shine reads as polished paint,
+    /// so it is matte until then; every other Material is shaded with its own `roughness`.
+    pub fn shaded_roughness(&self) -> f32 {
+        if self.category == Category::Building && self.transparency > 0.0 {
+            1.0
+        } else {
+            self.roughness
+        }
+    }
 }
 
 /// The shape of the data file.
@@ -262,9 +278,26 @@ impl MaterialTable {
     /// A Material the table does not define is solid.
     pub fn walk_through(material: Material) -> bool {
         static WORDS: OnceLock<Vec<u64>> = OnceLock::new();
-        let words = WORDS.get_or_init(|| {
+        Self::flagged(&WORDS, |d| d.walk_through, material)
+    }
+
+    /// Whether a Voxel of `material` stands in water: its [`MaterialDef::waterlogged`], asked per
+    /// Voxel as [`Self::walk_through`] is. A Material the table does not define does not.
+    pub fn waterlogged(material: Material) -> bool {
+        static WORDS: OnceLock<Vec<u64>> = OnceLock::new();
+        Self::flagged(&WORDS, |d| d.waterlogged, material)
+    }
+
+    /// Whether `material` is one of the built-in Materials with `flag`, from a bit per id that is
+    /// made once, in `words`.
+    fn flagged(
+        words: &OnceLock<Vec<u64>>,
+        flag: fn(&MaterialDef) -> bool,
+        material: Material,
+    ) -> bool {
+        let words = words.get_or_init(|| {
             let mut words = vec![0u64; 1 << 10];
-            for def in Self::built_in().defs().iter().filter(|d| d.walk_through) {
+            for def in Self::built_in().defs().iter().filter(|d| flag(d)) {
                 words[usize::from(def.id) >> 6] |= 1 << (def.id & 63);
             }
             words
@@ -336,6 +369,7 @@ hardness = 6.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 {extra}
 "#
         )
@@ -362,7 +396,7 @@ walk_through = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 89] = [
+    const IDS: [(u16, &str); 90] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -445,13 +479,14 @@ walk_through = false
         (80, "bright leaves"),
         (81, "deep leaves"),
         (82, "blue needles"),
-        (83, "pale leaves"),
-        (84, "fir needles"),
-        (85, "birch bark"),
-        (86, "pine bark"),
-        (87, "larch bark"),
-        (88, "fir bark"),
-        (89, "beech bark"),
+        (83, "seagrass"),
+        (84, "pale leaves"),
+        (85, "fir needles"),
+        (86, "birch bark"),
+        (87, "pine bark"),
+        (88, "larch bark"),
+        (89, "fir bark"),
+        (90, "beech bark"),
     ];
 
     #[test]
@@ -479,6 +514,7 @@ walk_through = false
             "mushroom stem",
             "red cap",
             "brown cap",
+            "seagrass",
         ] {
             assert!(walk(name), "{name}");
         }
@@ -519,6 +555,29 @@ walk_through = false
     fn a_material_without_walk_through_is_a_malformed_error() {
         let text = entry(1, "rock", "").replace("walk_through = false\n", "");
         assert!(load_error(&text).contains("walk_through"));
+    }
+
+    #[test]
+    fn seagrass_alone_is_waterlogged_and_brick_store_names_the_same_materials() {
+        let table = MaterialTable::built_in();
+        let logged: Vec<&str> = table
+            .defs()
+            .iter()
+            .filter(|d| d.waterlogged)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(logged, ["seagrass"]);
+        for id in 0..=u16::MAX {
+            let want = table.get(Material(id)).is_some_and(|d| d.waterlogged);
+            assert_eq!(MaterialTable::waterlogged(Material(id)), want, "id {id}");
+            assert_eq!(brick_store::is_waterlogged(Material(id)), want, "id {id}");
+        }
+    }
+
+    #[test]
+    fn a_material_without_waterlogged_is_a_malformed_error() {
+        let text = entry(1, "rock", "").replace("waterlogged = false\n", "");
+        assert!(load_error(&text).contains("waterlogged"));
     }
 
     #[test]
@@ -631,9 +690,9 @@ walk_through = false
         };
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
-        // the trees (#205), the nine of the ground cover (#273) and the two leaves and five barks
-        // of the species (#522).
-        assert_eq!(count(Category::Natural), 66);
+        // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531) and the two
+        // leaves and five barks of the species (#522).
+        assert_eq!(count(Category::Natural), 67);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

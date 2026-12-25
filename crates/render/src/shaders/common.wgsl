@@ -80,8 +80,12 @@ struct Frame {
     // bits of an f32, and one unused.
     water_tier: vec4<u32>,
     // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
-    // `GiReach`), then three unused.
+    // `GiReach`); 1 while a pixel's own bounce light of an earlier frame is from before a jump of
+    // the light (#509, `gi_reconstruct`); two unused.
     gi_reach: vec4<f32>,
+    // The specular tier (`SpecularTier`): 1 if the `specular` pass traces the mirror ray of polished
+    // surfaces (0: the floor, none), then three unused.
+    specular: vec4<f32>,
     // Pre-exposure (#488): what light is multiplied by when it is stored in a half-float image, what
     // a read of one is multiplied by to be light again, and the latter for `shade`'s read of the
     // denoiser's result (1 where that plane holds 32-bit floats). One unused. All shader maths is
@@ -111,7 +115,8 @@ fn from_stored(stored: vec3<f32>) -> vec3<f32> {
 //   0: base colour, roughness
 //   1: noise scale (Voxels), hue jitter (radians), value jitter, metalness
 //   2: emitted light (colour times intensity), transmission (#402)
-//   3: transparency, IOR, 1 if the table defines the id, 1 if hits are shaded with smooth normals
+//   3: transparency, IOR, 1 if the table defines the id (2 if it is waterlogged, #531), 1 if hits
+//      are shaded with smooth normals
 // The binding and `RECORD_VEC4S` are declared in trace.wgsl (joined before this file), because the
 // walk's shadow transmittance reads the table too.
 const UNKNOWN = vec3<f32>(1.0, 0.0, 1.0);
@@ -136,6 +141,22 @@ fn emission(material: u32) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     return materials[material * RECORD_VEC4S + 2u].xyz;
+}
+
+// The Material's roughness: 0 mirror-smooth to 1 fully diffuse. An unknown Material is matte.
+fn roughness(material: u32) -> f32 {
+    if !is_known(material) {
+        return 1.0;
+    }
+    return clamp(materials[material * RECORD_VEC4S].w, 0.0, 1.0);
+}
+
+// The Material's metalness: 0 dielectric to 1 metal. An unknown Material is a dielectric.
+fn metalness(material: u32) -> f32 {
+    if !is_known(material) {
+        return 0.0;
+    }
+    return clamp(materials[material * RECORD_VEC4S + 1u].w, 0.0, 1.0);
 }
 
 fn hash_voxel(cell: vec3<i32>) -> u32 {

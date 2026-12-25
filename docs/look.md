@@ -67,6 +67,7 @@ These are computed from the coefficients and ignore the Planet's curvature.
   - `exposure = 1 / (1.2 · 2^EV100)`
   - The look sheet had EV100 14.85 at noon, 11.85 at golden hour and 9.99 at dusk.
 - **Eye adaptation:** a trim measured from the picture moves it by at most **5 stops up and 2.5 down** by day, so a walk under the canopy opens up while open land keeps its setting. At 2.5 stops up, shade under trees stayed near black at noon. Once the sun is down it opens by at most **3.5** (fading in as the sun sinks from 6° to 3°): with 5, dusk under dense trees was brighter than noon and night looked like the day's shade. The trim aims the geometric mean luminance of the whole picture (every pixel, the sky too) at middle grey 0.18, and closes in on it with a time constant of 2.5 s. A pixel counts as no darker than 3 stops past the most the camera may open, so a black cave mouth on a quarter of a noon picture opens it by at most 2 stops.
+- **A jump of the light** (the sun further than 2 degrees, or the light by more than 2 stops, in one frame): nothing gathered under the old light is kept (the radiance cache, the denoiser's and upscaler's histories, the clouds' history and shadow map), and if it is the clock that jumped, the exposure is set at once, as on a first frame. A running clock never does this.
 - **From space:** as the camera climbs out of the air, black pixels fade out of the metering, and the trim down grows until the camera can close 2.5 stops below the setting for the Planet's sunlit face (EV100 15), whatever the hour under it.
 - **The night limit:** the camera never opens past **EV100 −1**, and the trim cannot go past that.
 - **Caves and closed rooms:** 256 rays from the camera measure the share of the sky it sees (water and foliage count as sky). Under a quarter of the sky, the less it sees, the more its setting moves from daylight to the night limit. A cave therefore looks the same at noon and at midnight. Near lamps or lava it darkens as far as it needs to, beyond 2.5 stops if necessary. An unlit cave is black.
@@ -96,11 +97,11 @@ The Grade changes how the image is shown, never the light.
 
 ## Shine
 
-**Decided, not built yet** ([Specular](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/404)).
-
-- **Only polished things shine:** crystals, ice, packed ice, obsidian, marble, the metals and mud. The shine is gone by roughness **0.6**, so rock, snow, sand, wood and leaves are matte in both views. Metals keep theirs at any roughness.
-- **Traced mirrors** are for very smooth surfaces only, fading out between roughness **0.05 and 0.2**. Rougher ones reflect a soft sky and the bounce light.
+- **Only polished things shine:** crystals, ice, packed ice, obsidian, marble, the metals and mud. A non-metal's shine fades from roughness **0.4** and is gone by **0.6**, so rock, snow, sand, wood and leaves are matte in both views. Metals keep theirs at any roughness. Glass has none while it is drawn opaque. Lava (0.7) and the molten core (0.8) are matte.
+- **Traced mirrors** are for very smooth surfaces only, on machines with ray queries and the video memory for them, fading out between roughness **0.05 and 0.2**. Elsewhere and for rougher surfaces a soft sky shows where the place sees the sky, and the light of the surfaces around where it does not.
 - **Steady:** the Primary view uses one fixed mirror ray and a sun highlight from a formula, with no random rays. The Reference view stays exact.
+- **Two shortcuts to judge by eye:** how much sky a place sees comes from the light cache, so it changes in blocks and settles over a few frames; and a rough reflection of the sky does not show clouds.
+- A rough metal takes one average of the light around it, not the light from the one direction it mirrors, so it is still bluer than the Reference, most at golden hour.
 - Water keeps its own mirror (ADR 0014).
 
 ## Night

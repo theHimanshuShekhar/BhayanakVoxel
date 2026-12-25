@@ -811,9 +811,9 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// generator 29) replaced the broadleaf and conifer trees: the counts, hashes and plant bricks
 /// all moved (the bricks were picked again, over the new tallest Plants).
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (704, 0x50000925a4763e08),
-    (769, 0x91e6f8d0075cf537),
-    (431, 0x76c0d96211590220),
+    (704, 0x11da4850f6910fd4),
+    (769, 0x0c2c1bafbecc4cc8),
+    (431, 0x5f01e8a4d27b9d5b),
     (363, 0x0c30105969952c80),
     (798, 0x32da23ebfb00e192),
     (778, 0x5cb2ff9def7dad11),
@@ -840,7 +840,7 @@ fn golden_plants_hash() {
 /// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus, the seven leaf
 /// Materials of the older kinds, and the species' two leaves and five barks (#522).
 fn is_plant(material: Option<brick_store::Material>) -> bool {
-    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=89))
+    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 84..=90))
 }
 
 /// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the
@@ -848,8 +848,8 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179821, -166887, -51932], 43, 0xa15848ffa6a701f6),
-    (2, [44956, -41723, -12984], 6, 0x2cb3f825bc3d7831),
+    (0, [179821, -166887, -51932], 43, 0xca27e7af8f0a8591),
+    (2, [44956, -41723, -12984], 6, 0x167ec1e2a5fc7335),
     (4, [11239, -10431, -3246], 115, 0xce9fe7918c949307),
     (7, [1404, -1304, -406], 57, 0x50a8a370e47852d4),
     (0, [-8032, -213156, 133191], 31, 0x92dd105d0cbc3dde),
@@ -857,7 +857,7 @@ const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (4, [-502, -13323, 8324], 60, 0x8cd9b89d0ec0fa5b),
     (7, [-63, -1666, 1040], 101, 0x00e555927825b7f8),
     (0, [-131483, 204755, -59147], 215, 0xc05fea71ccf4d3a2),
-    (2, [-32872, 51190, -14787], 122, 0x53a2f2fa94b5ca09),
+    (2, [-32872, 51190, -14787], 122, 0x174d9ffd79782c15),
     (4, [-8218, 12797, -3697], 60, 0xe3345139d934e805),
     (7, [-1028, 1599, -463], 75, 0xf9dd83b0ac486b60),
     (0, [167864, -35814, -184748], 1, 0x1787fa84df79dcff),

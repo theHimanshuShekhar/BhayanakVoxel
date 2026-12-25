@@ -9,11 +9,12 @@
 //! | 0    | base colour (linear RGB)        | roughness        |
 //! | 1    | noise scale (Voxels), hue jitter (radians), value jitter | metalness |
 //! | 2    | emitted light: colour times intensity | transmission (#402) |
-//! | 3    | transparency, IOR, `defined` (1 if the table has the id) | `smooth` (1 if the surface is shaded with smooth computed normals: every Natural Material, #202; Building and Light ones keep their face normals) |
+//! | 3    | transparency, IOR, `defined` (0 if the table lacks the id, 1 if it has it, 2 if it is `waterlogged` too, #531) | `smooth` (1 if the surface is shaded with smooth computed normals: every Natural Material, #202; Building and Light ones keep their face normals) |
 //!
 //! The ids are 16 bits, so the table is at most 64 Ki records of 64 bytes. Hardness, density and
 //! the Fluid kind are for the simulation, not the shaders, so they are not here. Keep the layout
-//! in step with `materials` in `common.wgsl`.
+//! in step with `materials` in `common.wgsl`: the shaders read roughness and metalness through its
+//! `roughness()` and `metalness()` accessors (#404).
 
 use materials::{Category, MaterialTable};
 
@@ -28,7 +29,7 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
         let [r, g, b] = d.colour;
         let [er, eg, eb] = d.emissive.map(|c| c * d.emissive_intensity);
         packed[usize::from(d.id) * RECORD_VEC4S..][..RECORD_VEC4S].copy_from_slice(&[
-            [r, g, b, d.roughness],
+            [r, g, b, d.shaded_roughness()],
             [
                 d.noise_scale,
                 d.hue_jitter.to_radians(),
@@ -39,7 +40,9 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
             [
                 d.transparency,
                 d.ior,
-                1.0,
+                // Defined, and 2 for a Material that stands in water (`is_waterlogged` in
+                // water.wgsl).
+                if d.waterlogged { 2.0 } else { 1.0 },
                 // Only Natural Materials (the ground, rock, crystals) are shaded smooth. Built
                 // ones keep their face normals (a wall is flat, its edges are meant to be hard),
                 // and so do Lights (the lamps; lava is Natural). A Piece that a player places is
@@ -102,6 +105,18 @@ mod tests {
     }
 
     #[test]
+    fn a_waterlogged_material_packs_2_as_its_defined_number() {
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        for d in table.defs() {
+            let want = if d.waterlogged { 2.0 } else { 1.0 };
+            assert_eq!(record(&packed, d.id)[3][2], want, "{}", d.name);
+        }
+        let seagrass = table.by_name("seagrass").unwrap();
+        assert_eq!(record(&packed, seagrass.id)[3][2], 2.0);
+    }
+
+    #[test]
     fn only_natural_materials_are_shaded_smooth() {
         let table = MaterialTable::built_in();
         let packed = pack(table);
@@ -125,6 +140,62 @@ mod tests {
                 .defs()
                 .iter()
                 .any(|d| record(&packed, d.id)[3][3] == 1.0)
+        );
+    }
+
+    #[test]
+    fn roughness_and_metalness_are_what_the_shader_reads() {
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        for name in ["obsidian", "ice", "crystal", "marble", "mud", "granite"] {
+            let d = table.by_name(name).unwrap();
+            assert_eq!(record(&packed, d.id)[0][3], d.roughness, "{name}");
+            assert_eq!(record(&packed, d.id)[1][3], d.metalness, "{name}");
+        }
+        for name in ["iron", "steel", "copper"] {
+            let d = table.by_name(name).unwrap();
+            assert_eq!(record(&packed, d.id)[1][3], 1.0, "{name}");
+        }
+        // Glass is stored smooth and drawn matte while it is opaque.
+        let glass = table.by_name("clear glass").unwrap();
+        assert_eq!(glass.roughness, 0.02);
+        assert_eq!(record(&packed, glass.id)[0][3], 1.0);
+    }
+
+    #[test]
+    fn only_the_polished_things_have_a_lobe() {
+        // `specular_fade` of specular.wgsl is above 0 for a metal and for a roughness below 0.6
+        // (#472). Water has its own reflection (ADR 0014).
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        let shining: Vec<&str> = table
+            .defs()
+            .iter()
+            .filter(|d| d.name != "water")
+            .filter(|d| record(&packed, d.id)[1][3] > 0.0 || record(&packed, d.id)[0][3] < 0.6)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            shining,
+            [
+                "obsidian",
+                "ice",
+                "crystal",
+                "mud",
+                "marble",
+                "iron",
+                "steel",
+                "copper",
+                "crystal blue",
+                "crystal cyan",
+                "crystal green",
+                "crystal magenta",
+                "crystal red",
+                "crystal amber",
+                "crystal white",
+                "crystal violet",
+                "packed ice",
+            ]
         );
     }
 

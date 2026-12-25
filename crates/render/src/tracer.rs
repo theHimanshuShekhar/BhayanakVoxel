@@ -24,12 +24,14 @@ use crate::emitters::{
 };
 use crate::gi::GiReach;
 use crate::gpu_materials;
+use crate::light_watch::LightWatch;
 use crate::look::{Look, LookUniform};
 use crate::paging::{ScenePaging, ShaderPages};
 use crate::post::{self, CameraLight, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
 use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCost, spare_words};
+use crate::specular::SpecularTier;
 use crate::still::{Cuts, Plan, Still};
 use crate::sun::{Sun, SunUniform};
 use crate::upscale::{History, Resolution, UpscalePass};
@@ -49,9 +51,7 @@ pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// direction). The normals are along the axes, so a byte holds them exactly. The third is the
 /// water entry of the brick the hit is in (`Hit.water`: `NO_WATER` for none, which is also what a
 /// miss has), which the lit image reads to shade water (#368); the fourth is the hit's level
-/// in bits 0 to 7 (`Hit.level`, 0 for a miss), which the smooth normals read their window at
-/// (#433), and the levels too coarse the hit's brick was drawn in bits 8 to 10 (`Hit.too_coarse`,
-/// #432, for the fill veil).
+/// (`Hit.level`, 0 for a miss), which the smooth normals read their window at (#433).
 pub const GBUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 /// Format of what primary visibility writes beside the G-buffer: the absolute Voxel that was hit
@@ -69,15 +69,18 @@ pub const SUN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The slots of Primary's radiance cache, a power of two, and the words of a slot (`cache.wgsl`
-/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 24 MiB of storage
+/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 36 MiB of storage
 /// buffer for a table that a frame fills a tenth of at most.
 pub const GI_CACHE_SLOTS: u64 = 1 << 19;
-const GI_SLOT_WORDS: u64 = 12;
+pub const GI_SLOT_WORDS: u64 = 18;
 
 /// The frames after an Edit (or a change of the sun) in which the cache forgets faster, in the cells
 /// of the boost's box (`frame.gi.y`, `frame.boost_min` and `boost_max`): half a second at 60 Hz,
 /// which is the time that the lit result has to settle in after a dig.
 const GI_BOOST_FRAMES: u32 = 30;
+/// The frames after a jump of the light (#509) in which a pixel's own bounce light of an earlier
+/// frame may be from before it: the lattice comes round every pixel in four.
+const STALE_OWN_LIGHT_FRAMES: u32 = 3;
 /// How far round the regions an Edit wrote the boost reaches, in Voxels: the light that an Edit lets
 /// in or shuts out changes the cells about it most (two regions, 6.4 m).
 const GI_BOOST_MARGIN: i32 = 128;
@@ -108,6 +111,9 @@ const WATER_ALBEDO_BINDING: u32 = 24;
 const WATER_MIRROR_BINDING: u32 = 25;
 const WATER_ALBEDO_OUT_BINDING: u32 = 26;
 const WATER_MIRROR_OUT_BINDING: u32 = 27;
+/// The traced glossy reflection (the `specular` pass writes it, `shade_pass` reads it, #404).
+const GLOSSY_OUT_BINDING: u32 = 32;
+const GLOSSY_BINDING: u32 = 31;
 
 /// How `shadows` weighs the light of each of a pixel's shadow rays (ADR 0005, "Sun and shadows").
 /// The two agree in expectation where the surface faces the sun squarely, and differ by the change of
@@ -377,6 +383,9 @@ struct FrameUniform {
     water_tier: [u32; 4],
     /// How far Primary's bounce rays look, in Voxels (see [`GiReach`]), then three unused.
     gi_reach: [f32; 4],
+    /// The specular tier: 1 if Primary traces the mirror ray of very smooth surfaces, then three
+    /// unused.
+    specular: [f32; 4],
     /// Pre-exposure ([`camera_exposure::pre_exposure_stops`]): what light is multiplied by when
     /// it is stored in a half-float image, what a read is multiplied by to be light again, the
     /// same for `shade`'s read of the denoiser's result (1 where that plane holds 32-bit floats),
@@ -415,6 +424,7 @@ pub(crate) fn frame_wgsl_layout() -> (Vec<(&'static str, usize)>, usize) {
         ("water_wind", offset_of!(FrameUniform, water_wind)),
         ("water_tier", offset_of!(FrameUniform, water_tier)),
         ("gi_reach", offset_of!(FrameUniform, gi_reach)),
+        ("specular", offset_of!(FrameUniform, specular)),
         ("pre_exposure", offset_of!(FrameUniform, pre_exposure)),
     ];
     (fields, size_of::<FrameUniform>())
@@ -592,6 +602,9 @@ pub struct Target {
     /// the lit image's pass at the pixels that are water.
     water_albedo: Plane,
     water_mirror: Plane,
+    /// The traced glossy reflection of polished surfaces (the `specular` pass, #404), read by the lit
+    /// image's pass.
+    glossy: Plane,
     /// The denoiser's samples, history and results (`denoise.rs`).
     denoise: denoise::Buffers,
     reference_size: (u32, u32),
@@ -638,6 +651,7 @@ impl Target {
             gi_light: Plane::new(device, "gi light", internal, GI_FORMAT),
             water_albedo: Plane::new(device, "water albedo", internal, GI_FORMAT),
             water_mirror: Plane::new(device, "water mirror", internal, GI_FORMAT),
+            glossy: Plane::new(device, "glossy reflection", internal, GI_FORMAT),
             denoise: denoise::Buffers::new(device, internal),
             reference_size,
             reference_hdr: Plane::new(
@@ -919,6 +933,8 @@ pub struct Tracer {
     shade: wgpu::ComputePipeline,
     water_layout: wgpu::BindGroupLayout,
     water: wgpu::ComputePipeline,
+    specular_layout: wgpu::BindGroupLayout,
+    specular: wgpu::ComputePipeline,
     /// The display transform and the exposure it keeps from frame to frame.
     post: Post,
     /// The pass that measures how much of the sky reaches the camera (#486), and its view.
@@ -932,6 +948,16 @@ pub struct Tracer {
     /// moves a little in f32 on every frame the camera moves, and a comparison would reset the
     /// history of every frame of a walk.
     sun_epoch: u64,
+    /// The last frame's light and the drops of what a jump of it made stale (#509).
+    light_watch: LightWatch,
+    light_drops: u64,
+    /// Frames from here in which a pixel's own light of an earlier frame is from before a jump of
+    /// the light (#509): `gi.wgsl` shows none of it.
+    own_light_stale: u32,
+    /// The world clock said it jumped since the last upscaled frame ([`Tracer::clock_jumped`]).
+    clock_jumped: bool,
+    /// Off only for a test's control of what stale light looks like ([`Tracer::set_jump_drop`]).
+    jump_drop: bool,
     history_sun_epoch: u64,
     /// The sky besides the sun (#203): the moon, the night floor and the stars; and whether the
     /// last frame's key light was the moon (see [`KeyLight`]).
@@ -953,6 +979,9 @@ pub struct Tracer {
     /// A wind the look-dev set, in metres a second ([`Tracer::set_water_wind`]); none reads the
     /// Weather's.
     water_wind: Option<[f32; 3]>,
+    /// A tier that a caller pinned ([`Tracer::set_specular_tier`]: goldens and tests); none draws
+    /// at the machine's ([`Tracer::specular_tier`]).
+    specular_pin: Option<SpecularTier>,
     /// Whether the view has neither GI nor emitters (see [`Tracer::set_sun_and_sky_only`]).
     sun_and_sky_only: bool,
     /// The shadow rays a pixel casts (see [`Tracer::set_shadow_rays`]).
@@ -1193,6 +1222,17 @@ pub(crate) const STORAGE_READ: wgpu::BufferBindingType =
 const STORAGE_WRITE: wgpu::BufferBindingType =
     wgpu::BufferBindingType::Storage { read_only: false };
 
+/// What differs between the two passes that trace reflection rays ([`Tracer::dispatch_water`],
+/// [`Tracer::dispatch_specular`]): the name it is timed by, its layout and pipeline, the images it
+/// writes, and whether it traces at all.
+struct ReflectionPass<'a> {
+    name: &'static str,
+    layout: &'a wgpu::BindGroupLayout,
+    pipeline: &'a wgpu::ComputePipeline,
+    outputs: &'a [wgpu::BindGroupEntry<'a>],
+    traces: bool,
+}
+
 /// The bind group layouts of the passes that trace the Planet.
 struct PassLayouts<'a> {
     camera: &'a wgpu::BindGroupLayout,
@@ -1204,6 +1244,7 @@ struct PassLayouts<'a> {
     samples: &'a wgpu::BindGroupLayout,
     shade: &'a wgpu::BindGroupLayout,
     water: &'a wgpu::BindGroupLayout,
+    specular: &'a wgpu::BindGroupLayout,
     sky_probe: &'a wgpu::BindGroupLayout,
 }
 
@@ -1218,6 +1259,7 @@ struct PassPipelines {
     samples: wgpu::ComputePipeline,
     shade: wgpu::ComputePipeline,
     water: wgpu::ComputePipeline,
+    specular: wgpu::ComputePipeline,
     sky_probe: wgpu::ComputePipeline,
 }
 
@@ -1270,6 +1312,13 @@ impl PassPipelines {
             ),
             shade: make("shade", shaders::SHADE, "shade_pass", layouts.shade, &[]),
             water: make("water", shaders::SHADE, "water_pass", layouts.water, &[]),
+            specular: make(
+                "specular",
+                shaders::SHADE,
+                "specular",
+                layouts.specular,
+                &[],
+            ),
             sky_probe: make(
                 "sky probe",
                 shaders::SKY_PROBE,
@@ -2336,37 +2385,50 @@ impl Tracer {
                 texture(5, uint),
                 texture(6, uint),
                 texture(8, loaded),
+                layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
                 layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
                 texture(DENOISED_BINDING, loaded),
                 texture(WATER_ALBEDO_BINDING, loaded),
                 texture(WATER_MIRROR_BINDING, loaded),
+                texture(GLOSSY_BINDING, loaded),
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
             .chain(crate::clouds::shadow_layout_entries())
             .collect::<Vec<_>>(),
         });
-        // The water's pass (#369): the camera's rays through the G-buffer, the radiance cache and the
-        // emitters (the mirror's landing is lit as a bounce's is), the air and the clouds' shadows, and
-        // the two images it writes.
-        let water_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("water"),
-            entries: &[
-                layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
-                layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
-                layout_entry(4, buffer_binding(STORAGE_READ)),
-                texture(5, uint),
-                texture(6, uint),
-                layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
-                layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
-                layout_entry(WATER_ALBEDO_OUT_BINDING, storage_texture(GI_FORMAT)),
-                layout_entry(WATER_MIRROR_OUT_BINDING, storage_texture(GI_FORMAT)),
-            ]
-            .into_iter()
-            .chain(AtmosphereTables::layout_entries())
-            .chain(crate::clouds::shadow_layout_entries())
-            .collect::<Vec<_>>(),
-        });
+        // The two passes that trace reflection rays, `water` (#369) and `specular` (#404): the
+        // camera's rays through the G-buffer, the radiance cache and the emitters (a ray's landing is
+        // lit as a bounce's is), the air and the clouds' shadows, and the images each writes.
+        let reflection_layout = |label, outputs: &[u32]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[
+                    layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                    layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                    layout_entry(4, buffer_binding(STORAGE_READ)),
+                    texture(5, uint),
+                    texture(6, uint),
+                    texture(8, loaded),
+                    layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
+                    layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
+                ]
+                .into_iter()
+                .chain(
+                    outputs
+                        .iter()
+                        .map(|&binding| layout_entry(binding, storage_texture(GI_FORMAT))),
+                )
+                .chain(AtmosphereTables::layout_entries())
+                .chain(crate::clouds::shadow_layout_entries())
+                .collect::<Vec<_>>(),
+            })
+        };
+        let water_layout = reflection_layout(
+            "water",
+            &[WATER_ALBEDO_OUT_BINDING, WATER_MIRROR_OUT_BINDING],
+        );
+        let specular_layout = reflection_layout("specular", &[GLOSSY_OUT_BINDING]);
         // The camera's sky share (#486): the camera, its up, the Materials and the share it writes.
         let sky_probe_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky probe"),
@@ -2436,6 +2498,7 @@ impl Tracer {
                 samples: &samples_layout,
                 shade: &shade_layout,
                 water: &water_layout,
+                specular: &specular_layout,
                 sky_probe: &sky_probe_layout,
             },
             hw_layout.as_ref(),
@@ -2498,11 +2561,18 @@ impl Tracer {
             shade: pipelines.shade,
             water_layout,
             water: pipelines.water,
+            specular_layout,
+            specular: pipelines.specular,
             post: Post::new(device),
             sky_probe_layout,
             sky_probe: pipelines.sky_probe,
             sky_probe_view,
             sun_epoch: 0,
+            light_watch: LightWatch::default(),
+            light_drops: 0,
+            own_light_stale: 0,
+            clock_jumped: false,
+            jump_drop: true,
             history_sun_epoch: 0,
             night: Night::NONE,
             key_is_moon: false,
@@ -2512,6 +2582,7 @@ impl Tracer {
             water_pin: None,
             gi_reach_pin: None,
             water_wind: None,
+            specular_pin: None,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
             shadow_weight: ShadowWeight::default(),
@@ -2668,6 +2739,7 @@ impl Tracer {
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
         self.light_camera(camera, sun, &key);
+        self.drop_stale_light(encoder, sun);
         // This path runs no denoiser: the frame's uniforms say so (see `write_uniforms`).
         self.denoise_written = None;
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
@@ -2684,6 +2756,7 @@ impl Tracer {
         // once, on this image. (The radiance cache does: it is the world's, not the image's.)
         self.dispatch_primary(device, queue, profiler, encoder, target, 1.0, None);
         self.gi_boost = self.gi_boost.saturating_sub(1);
+        self.own_light_stale = self.own_light_stale.saturating_sub(1);
     }
 
     /// Records a frame of primary visibility from `camera`, lit by `sun`: the primary pass, one ray
@@ -2746,9 +2819,19 @@ impl Tracer {
         // The key light is settled first: a change of its hands is a new sun (see `KeyLight`).
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
+        self.light_camera(camera, sun, &key);
+        // A jump of the light drops everything of the old one (#509). If it is the clock that
+        // jumped, the eye does not adapt from the old time either: the exposure is set at once, as
+        // for a first frame.
+        let dropped = self.drop_stale_light(encoder, sun);
+        let rate = if std::mem::take(&mut self.clock_jumped) && dropped {
+            1.0
+        } else {
+            rate
+        };
         // A new sun starts the history over, whatever else is the same: the lit image's shadows
         // are the sun's, and nothing of the old sun's is to be carried into the new one.
-        if self.history_sun_epoch != self.sun_epoch {
+        if dropped || self.history_sun_epoch != self.sun_epoch {
             self.history.reset();
             self.history_sun_epoch = self.sun_epoch;
         }
@@ -2765,7 +2848,6 @@ impl Tracer {
             Some(profiler.frames_begun()),
             camera.position,
         );
-        self.light_camera(camera, sun, &key);
         self.denoise_written = Some(frame.write());
         self.write_uniforms(
             queue,
@@ -2800,6 +2882,7 @@ impl Tracer {
             Some(&denoise),
         );
         self.gi_boost = self.gi_boost.saturating_sub(1);
+        self.own_light_stale = self.own_light_stale.saturating_sub(1);
         self.edit_settling = self.edit_settling.saturating_sub(1);
         self.upscale
             .encode(device, queue, profiler, encoder, &frame, target);
@@ -3022,6 +3105,7 @@ impl Tracer {
                 samples: &self.samples_layout,
                 shade: &self.shade_layout,
                 water: &self.water_layout,
+                specular: &self.specular_layout,
                 sky_probe: &self.sky_probe_layout,
             },
             self.hw.as_ref().map(|h| &h.layout),
@@ -3037,6 +3121,7 @@ impl Tracer {
         self.samples = pipelines.samples;
         self.shade = pipelines.shade;
         self.water = pipelines.water;
+        self.specular = pipelines.specular;
         self.sky_probe = pipelines.sky_probe;
     }
 
@@ -3692,6 +3777,43 @@ impl Tracer {
         self.post.set_light(light);
     }
 
+    /// Drops the light gathered under the last frame's sun if the light of this one, set by
+    /// [`Tracer::light_camera`], jumped from it (#509, [`crate::light_watch`]): records the clearing
+    /// of the radiance cache, ahead of every pass that reads it, and has the clouds start over what
+    /// they keep of the light. Says whether it did; the caller drops its own histories.
+    fn drop_stale_light(&mut self, encoder: &mut wgpu::CommandEncoder, sun: &Sun) -> bool {
+        let jumped = self
+            .light_watch
+            .step(sun.direction(), self.post.light().ev100)
+            && self.jump_drop;
+        if jumped {
+            self.light_drops += 1;
+            self.own_light_stale = STALE_OWN_LIGHT_FRAMES;
+            encoder.clear_buffer(&self.gi_cache, 0, None);
+            if let Some(clouds) = self.clouds.get_mut().unwrap().as_mut() {
+                clouds.light_jumped();
+            }
+        }
+        jumped
+    }
+
+    /// The world clock was set, or stepped far ([`crate::daylight::Daylight::step`]'s `jumped`).
+    pub(crate) fn clock_jumped(&mut self) {
+        self.clock_jumped = true;
+    }
+
+    /// Whether a jump of the light drops what was gathered under the old one (on, but for a test
+    /// that needs the old light kept to compare with).
+    pub fn set_jump_drop(&mut self, on: bool) {
+        self.jump_drop = on;
+    }
+
+    /// How many times a jump of the light has dropped what was gathered under the old one (#509).
+    /// A running clock never moves it.
+    pub fn light_drops(&self) -> u64 {
+        self.light_drops
+    }
+
     /// Holds the pre-exposure at `stops` whatever the light is (`None` puts it back), for tests:
     /// no other value of it may change what is seen.
     pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
@@ -3890,6 +4012,24 @@ impl Tracer {
     pub fn water_tier(&self) -> WaterTier {
         self.water_pin.unwrap_or_else(|| {
             WaterTier::for_machine(&machine::profile(), self.adapter_ray_queries)
+        })
+    }
+
+    /// Sets what the specular lobe traces ([`SpecularTier`]): goldens and tests pin it; the game
+    /// draws at the machine's ([`Tracer::specular_tier`]).
+    pub fn set_specular_tier(&mut self, tier: SpecularTier) {
+        self.specular_pin = Some(tier);
+    }
+
+    /// Lifts the pin of [`Tracer::set_specular_tier`] with `None`, or sets one.
+    pub fn pin_specular_tier(&mut self, tier: Option<SpecularTier>) {
+        self.specular_pin = tier;
+    }
+
+    /// The tier the specular lobe draws at: the pinned one, or else the machine's.
+    pub fn specular_tier(&self) -> SpecularTier {
+        self.specular_pin.unwrap_or_else(|| {
+            SpecularTier::for_machine(&machine::profile(), self.backend().is_hardware())
         })
     }
 
@@ -4276,7 +4416,18 @@ impl Tracer {
                     0,
                 ]
             },
-            gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
+            gi_reach: [
+                self.gi_reach().reach(),
+                f32::from(u8::from(self.own_light_stale > 0)),
+                0.0,
+                0.0,
+            ],
+            specular: [
+                f32::from(u8::from(self.specular_tier().mirror_rays)),
+                0.0,
+                0.0,
+                0.0,
+            ],
             pre_exposure: {
                 let scale = camera_exposure::pre_exposure_scale(self.post.light().pre_exposure);
                 let unscale = scale.recip();
@@ -4336,6 +4487,7 @@ impl Tracer {
             self.dispatch_shadows(device, profiler, encoder, target);
             self.dispatch_gi(device, profiler, encoder, target, clouds);
             self.dispatch_water(device, profiler, encoder, target, clouds);
+            self.dispatch_specular(device, profiler, encoder, target, clouds);
             let written = self.dispatch_denoise(device, queue, profiler, encoder, target, denoise);
             self.dispatch_shade(device, profiler, encoder, target, written, clouds);
             // The clouds go over the lit image, after `shade` and before `post`.
@@ -4854,9 +5006,8 @@ impl Tracer {
     }
 
     /// The water's pass (`water_pass` in `shade.wgsl`, #369), timed as `water`: the albedo of every
-    /// water pixel seen straight on, and on a tier that traces the reflection one mirror ray's lit hit.
-    /// After `gi`, which folds the frame's samples into the radiance cache the mirror's hit is lit
-    /// from; the lit image's pass reads what it writes.
+    /// water pixel seen straight on, and its mirror ray's lit hit on a tier that traces the
+    /// reflection.
     fn dispatch_water(
         &self,
         device: &wgpu::Device,
@@ -4865,36 +5016,95 @@ impl Tracer {
         target: &Target,
         clouds: bool,
     ) {
+        self.dispatch_reflection(
+            device,
+            profiler,
+            encoder,
+            target,
+            clouds,
+            ReflectionPass {
+                name: "water",
+                layout: &self.water_layout,
+                pipeline: &self.water,
+                outputs: &[
+                    plane_entry(WATER_ALBEDO_OUT_BINDING, &target.water_albedo),
+                    plane_entry(WATER_MIRROR_OUT_BINDING, &target.water_mirror),
+                ],
+                traces: true,
+            },
+        );
+    }
+
+    /// The mirror ray of polished surfaces (`specular` in `shade.wgsl`, #404), timed as
+    /// `specular`. On a tier that traces none the pass is there and empty, so that the frame's
+    /// passes are the same on every machine; `shade_pass` then reads nothing of its image.
+    fn dispatch_specular(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        clouds: bool,
+    ) {
+        self.dispatch_reflection(
+            device,
+            profiler,
+            encoder,
+            target,
+            clouds,
+            ReflectionPass {
+                name: "specular",
+                layout: &self.specular_layout,
+                pipeline: &self.specular,
+                outputs: &[plane_entry(GLOSSY_OUT_BINDING, &target.glossy)],
+                traces: self.specular_tier().mirror_rays,
+            },
+        );
+    }
+
+    /// A pass that traces reflection rays, after `gi`, which folds the frame's samples into the
+    /// radiance cache that a ray's landing is lit from; the lit image's pass reads what it writes.
+    fn dispatch_reflection(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        clouds: bool,
+        reflection: ReflectionPass<'_>,
+    ) {
         let view = plane_entry;
         let guard = self.clouds.lock().unwrap();
         let (shadow_uniform, shadow_map) = self.cloud_shadow_bindings(guard.as_deref(), clouds);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("water"),
-            layout: &self.water_layout,
+            label: Some(reflection.name),
+            layout: reflection.layout,
             entries: &[
                 buffer_entry(0, &self.camera_buffer),
                 buffer_entry(2, &self.frame_buffer),
                 buffer_entry(4, &self.materials),
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
+                view(8, &target.normals),
                 buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
-                view(WATER_ALBEDO_OUT_BINDING, &target.water_albedo),
-                view(WATER_MIRROR_OUT_BINDING, &target.water_mirror),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
             .into_iter()
+            .chain(reflection.outputs.iter().cloned())
             .chain(self.atmosphere.entries())
             .collect::<Vec<_>>(),
         });
         let (width, height) = target.resolution.internal;
-        let mut pass = profiler.compute_pass(encoder, "water");
-        pass.set_pipeline(&self.water);
+        let mut pass = profiler.compute_pass(encoder, reflection.name);
+        pass.set_pipeline(reflection.pipeline);
         pass.set_bind_group(0, &self.scene.group, &[]);
         self.bind_hw(&mut pass);
         pass.set_bind_group(1, &group, &[]);
-        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        if reflection.traces {
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
     }
 
     /// The denoiser (`denoise.rs`, #55), in one timed pass called `denoise`: the frame's samples of
@@ -4985,6 +5195,7 @@ impl Tracer {
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
                 view(8, &target.normals),
+                buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
                 view(
                     DENOISED_BINDING,
@@ -4992,6 +5203,7 @@ impl Tracer {
                 ),
                 view(WATER_ALBEDO_BINDING, &target.water_albedo),
                 view(WATER_MIRROR_BINDING, &target.water_mirror),
+                view(GLOSSY_BINDING, &target.glossy),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
@@ -5197,7 +5409,6 @@ impl Tracer {
                     // A real entry's top byte has its three reserved bits clear, NO_WATER's does not.
                     water: (c[3][0] != u32::MAX).then(|| WaterEntry::unpack(c[3][0])),
                     level: c[3][2],
-                    too_coarse: c[3][3],
                 });
                 (hit, read)
             })

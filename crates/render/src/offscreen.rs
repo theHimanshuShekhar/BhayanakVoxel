@@ -685,6 +685,9 @@ impl Offscreen {
         if jumped || self.day_sky.is_none() {
             self.tracer.sun_changed();
         }
+        if jumped {
+            self.tracer.clock_jumped();
+        }
         self.day_sky = Some(sky);
         self.local_sun = None;
     }
@@ -731,6 +734,21 @@ impl Offscreen {
         self.tracer.set_water_wind(wind);
     }
 
+    /// Sets what the specular lobe traces ([`crate::SpecularTier`]): goldens and tests pin it.
+    pub fn set_specular_tier(&mut self, tier: crate::SpecularTier) {
+        self.tracer.set_specular_tier(tier);
+    }
+
+    /// Lifts the pin of [`Offscreen::set_specular_tier`]: the machine's tier again.
+    pub fn pin_specular_tier(&mut self, tier: Option<crate::SpecularTier>) {
+        self.tracer.pin_specular_tier(tier);
+    }
+
+    /// The specular tier this renderer draws at.
+    pub fn specular_tier(&self) -> crate::SpecularTier {
+        self.tracer.specular_tier()
+    }
+
     /// The frame that the day's sky is in, in place of each camera's own: for a view whose sun is
     /// put relative to where it looks (the look-dev sheet's), not to the Planet's zero-yaw heading.
     pub fn set_sky_frame(&mut self, frame: Option<LocalFrame>) {
@@ -773,6 +791,16 @@ impl Offscreen {
     /// How many times the sun has jumped: see [`Tracer::sun_epoch`].
     pub fn sun_epoch(&self) -> u64 {
         self.tracer.sun_epoch()
+    }
+
+    /// [`Tracer::set_jump_drop`].
+    pub fn set_jump_drop(&mut self, on: bool) {
+        self.tracer.set_jump_drop(on);
+    }
+
+    /// [`Tracer::light_drops`].
+    pub fn light_drops(&self) -> u64 {
+        self.tracer.light_drops()
     }
 
     /// The sun for a frame seen from `camera`, and (as a side effect) the night's sky given to the
@@ -1271,14 +1299,14 @@ impl Offscreen {
             .collect()
     }
 
-    /// The radiance cache's table as it stands, `GI_SLOT_WORDS` (12) words a slot, for tests of
+    /// The radiance cache's table as it stands, `GI_SLOT_WORDS` words a slot, for tests of
     /// how the table is kept (`cache.wgsl` has the layout).
     pub fn read_radiance_cache(&mut self) -> Vec<u32> {
         let buffer = crate::tracer::radiance_cache_buffer(&self.tracer).clone();
         let encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let size = crate::tracer::GI_CACHE_SLOTS * 12 * 4;
+        let size = crate::tracer::GI_CACHE_SLOTS * crate::tracer::GI_SLOT_WORDS * 4;
         let bytes = crate::read_buffer(&self.device, &self.queue, encoder, &buffer, size);
         bytes
             .as_chunks::<4>()
