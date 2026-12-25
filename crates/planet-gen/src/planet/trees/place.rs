@@ -85,6 +85,17 @@ pub(super) struct Spot {
     pub(super) own: bool,
 }
 
+/// The ground under a direction and the Biome of its column.
+pub(super) struct Footing {
+    /// The ground's distance from the centre along the way up, and the place itself.
+    pub(super) radius: f64,
+    pub(super) anchor: [f64; 3],
+    pub(super) biome: BiomeId,
+    pub(super) snowy: bool,
+    /// Whether the ground is the Biome's own surface.
+    pub(super) own: bool,
+}
+
 /// Salts that tell the Plants' streams of randomness from the other generators'.
 pub(super) const SITE_SALT: u64 = 0x2d71_c3a4_90b5_e861;
 pub(super) const COPSE_SALT: u64 = 0x58e3_0f1d_a2c6_47b9;
@@ -149,6 +160,29 @@ impl Planet {
         cube: Option<[f64; 3]>,
         cache: &mut detail::Cache,
     ) -> Option<Spot> {
+        let footing = self.footing(up, fields, blend, cube, cache)?;
+        let moisture = biomes::moisture_share(self.map.warped_texel(up).moisture);
+        Some(Spot {
+            up,
+            anchor: footing.anchor,
+            slope: blend.slope,
+            biome: footing.biome,
+            snowy: footing.snowy,
+            moisture,
+            own: footing.own,
+        })
+    }
+
+    /// The part of [`Planet::plant_spot_with`] that the blades of grass (#434) ask too: the
+    /// ground along `up` and its column, without what only a Plant wants to know.
+    pub(super) fn footing(
+        &self,
+        up: [f64; 3],
+        fields: crate::world_map::Fields,
+        blend: &crate::world_map::Blend,
+        cube: Option<[f64; 3]>,
+        cache: &mut detail::Cache,
+    ) -> Option<Footing> {
         let relief = self.relief_at(up, 1.0, fields, 1.0, cache);
         let height = fields.elevation + relief.offset;
         if height < LAND_MIN || relief.water > height {
@@ -180,14 +214,11 @@ impl Planet {
         if top == row.bedrock && row.surface != row.bedrock {
             return None;
         }
-        let moisture = biomes::moisture_share(self.map.warped_texel(up).moisture);
-        Some(Spot {
-            up,
+        Some(Footing {
+            radius,
             anchor,
-            slope: blend.slope,
             biome,
             snowy: top == SNOW,
-            moisture,
             own: top == row.surface,
         })
     }
@@ -808,12 +839,16 @@ impl Planet {
         };
         let leaf = kind.leaf().map(|m| {
             let shades = kind.leaf_shades();
-            let shade = if kind.layer() == Layer::Trees && !shades.is_empty() {
-                let i = ((dice.next() * shades.len() as f64) as usize).min(shades.len() - 1);
-                shades[i]
-            } else {
-                m
+            // One shade a tree, and one a bush or shrub (#434): theirs is the clump's colour draw,
+            // so that no other draw moves and they keep their shapes.
+            let draw = match kind {
+                Kind::Bush | Kind::Shrub => Some(flower),
+                _ if kind.layer() == Layer::Trees && !shades.is_empty() => Some(dice.next()),
+                _ => None,
             };
+            let shade = draw.map_or(m, |draw| {
+                shades[((draw * shades.len() as f64) as usize).min(shades.len() - 1)]
+            });
             if matches!(kind, Kind::Broadleaf | Kind::Bush) && yellow {
                 DRY_LEAVES
             } else if kind == Kind::Shrub && yellow {

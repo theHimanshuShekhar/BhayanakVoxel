@@ -954,6 +954,62 @@ The cost is in the **bricks of the ground and of the air within 2.8 m of it, at 
 - **The low-end profile run** (`--profile low-end --streaming --real-time`, the cold fill and the stop after a flight) and the 4090's default run are the owner's; the figures above are the single-thread cost.
 - **The landscape goldens** (`bins/client/golden/landscape_*.png`) and the look-dev tour's shots of a meadow, a forest floor and a savanna at eye height and from 50 m need the GPU; they are not remade in this PR (see its description).
 
+## Grass blades and flowers (#434): what they cost, and what is not cheap
+
+Blades of grass on the grassy Biomes' ground: Voxels at levels 0 and 1, a tint of the ground's surface Voxel at level 2, nothing above (`planet/trees/blades.rs`; `docs/terrain.md`). Generator 31. No image golden was re-recorded and no 4090 or low-end run was made (no gates until the showcase); the streaming, frame-time and FLIP runs are owed at the final run.
+
+### Generator cost: the bricks that hold blades
+
+One thread of the dev box (shared, in use), release, CPU time, the median of 7 rounds after a warm one, the same Planet with and without its blades (`without_blades()`), on a patch of bricks on the ground round the Spawn meadow (-36.3331, 142.9814; about 7,800 bricks a level). "Before" is the blades as first built, "after" with the savings below; the two were run in turn, three times each, and the blade cache starts each round empty. A throwaway example, not committed.
+
+| level (Voxel) | bricks | without, µs a brick | with, before → after, µs a brick | ratio before | ratio after |
+|---|---|---|---|---|---|
+| 0 (5 cm), bricks the blades change | 4,989 | 95 to 97 (125 in a loaded round) | 315 → 159 (209 loaded) | 3.27 to 3.33 | **1.64 to 1.67** |
+| 0, all bricks with anything in them | 7,085 | 98 to 100 | 261 → 145 | 2.61 to 2.62 | **1.44 to 1.48** |
+| 1 (10 cm), bricks the blades change | 4,111 | 267 to 269 | 478 → 328 | 1.76 to 1.80 | 1.18 to 1.22 |
+| 2 (20 cm), bricks the blades change | 3,982 | 311 to 320 | 485 → 370 | 1.55 to 1.56 | 1.16 to 1.19 |
+
+**Level 0 is now under the doubling line**: what the blades add to a brick they change fell from about 218 µs to 63 µs. The same bricks come out, bit for bit (the value goldens did not move with this work, and a test compares it with a plain evaluation over many bricks at 1, 4 and all threads).
+
+What did it:
+
+- A column is asked only if its line, as far as the blade can lean, passes through the brick's box, not a sphere round it.
+- A column's ground is kept by tiles of 8 × 8 columns for the bricks beside and over it (`planet/trees/blade_columns.rs`): a 256th of the machine's memory from 8 to 256 MiB (20 MiB on the low-end reference), 256 locks, direct-mapped. It only saves work. Each column starts from an empty river lookup (`forget_near`), so what is kept does not depend on which column was asked before it.
+- The bricks' Voxels are written in one go (`Brick::fill_masks`), not one `set` at a time.
+- The pass is left out with the looser ground bound, a column the chance or the radius rules out is dropped before its ground or its drawing, and the Plants and carvers are only fetched when a column needs them.
+
+What is left at level 0, from timers put round the parts (µs a brick the blades change, the timers' own cost included): 166 in all, 70 of it the blades: walking about 250 columns (the hash, the column's way up, the box tests, the lean) and the tile lookups about 34, drawing 13, evaluating the columns the cache did not hold 11 (29 a brick), the ground bound 4, the crowns over them 4, writing the Voxels 3, carvers 1.
+
+Wall figures of `gen_cost --runs 3 --stride 4` (every 4th brick of a 20 m ring, level 0, one thread), from **before the savings**: `main` and the branch in turn, twice; both built on the same base (`5b3edfb2`), before the later merge of `main`:
+
+| set | `main`, median µs a brick (two rounds) | branch, round 1 | branch, round 2 (loaded) |
+|---|---|---|---|
+| spawn ring (Meadow, gated figure) | 15.66, 14.26 | 18.64 | 27.41 |
+| forest | 43.74, 46.32 | 42.62 | 68.99 |
+| meadow | 13.36, 13.45 | 25.91 | 37.07 |
+
+The machine was busy, and in the branch's second round every set ran about 1.5 times slower, the forest too, which the blades barely touch, so round 1 is the fair one: **meadow ×1.9, spawn ring ×1.25, forest unchanged**.
+
+### The scene's memory (the hard floor)
+
+*Estimate, not a 4090 figure.* The render probe `print_the_scenes_size_with_and_without_plants` (squeezed bands), here with and without the blades, at 4 m over the ground:
+
+| | without | with | change |
+|---|---|---|---|
+| Meadow, level 0, bricks / words | 3,622 / 81,732 | 3,999 / 115,125 | +10% / +41% |
+| Meadow, level 1, bricks / words | 4,056 / 90,991 | 4,212 / 119,446 | +4% / +31% |
+| Meadow, level 2, bricks / words | 6,441 / 134,855 | 6,441 / 147,831 | 0 / +10% |
+| Meadow, level 3 and up | | | none |
+| Meadow, the scene | 4,710 KiB | 5,004 KiB | **+294 KiB, +6.2%** |
+| Temperate forest, the scene | 6,106 KiB | 6,357 KiB | +251 KiB, +4.1% |
+
+At 50 m over the ground the scene is the same with and without. +6.2% of the recorded 491 MiB full-size scene would be about +30 MiB; the worst case, a whole scene of Meadow reckoned with the word changes above on the older 646 MiB scene's levels 0 to 2 (86, 93 and 79 MiB), is +72 MiB. Both are far under 4 GiB, and under 512 MiB on the low-end profile (279 MiB recorded, and it thins the blades by the cover's density, down to 0.35).
+
+### Not cheap, on the follow-up list (we decide)
+
+- What is left of the blades' cost at level 0 is mostly the walk over the columns. Keeping each column's way up in the tile too would take more of the cache's bytes (not measured). One ground evaluation for 2 × 2 columns would save about 8 µs and move the blades' feet; blades at level 0 only as far as half of its reach would be a second transition to hide.
+- `air_below` now answers "not air" for bricks within 8 Voxels (40 cm) of grassy ground, so the loader makes a few more bricks in the band over the ground. It is in the scene figures above; its wall time is the stream bench's.
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same

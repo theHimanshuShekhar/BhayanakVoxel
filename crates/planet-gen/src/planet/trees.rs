@@ -106,6 +106,8 @@ use crate::caves::Dice;
 use crate::detail::Detail;
 use crate::rivers::Near;
 
+mod blade_columns;
+mod blades;
 mod build;
 mod cover;
 mod crown;
@@ -121,6 +123,7 @@ mod sites;
 pub(in crate::planet) mod tests;
 mod tree;
 
+pub use blades::BLADE_REACH;
 use build::*;
 use crown::*;
 pub(in crate::planet) use kinds::Layer;
@@ -166,10 +169,16 @@ pub const BLUE_FLOWERS: Material = Material(76);
 pub const MUSHROOM_STEM: Material = Material(77);
 pub const RED_CAP: Material = Material(78);
 pub const BROWN_CAP: Material = Material(79);
+// The blades of grass fur (#434).
+pub const BRIGHT_GRASS: Material = Material(84);
+pub const DEEP_GRASS: Material = Material(85);
+pub const GRASS_TIP: Material = Material(86);
+pub const STRAW_GRASS: Material = Material(87);
+pub const STRAW_TIP: Material = Material(88);
 
 /// Every Material that only ground cover is made of: what a Voxel of the cover can be besides the
 /// leaves and twigs of the bushes (the tests read the cover through it).
-pub const COVER_MATERIALS: [Material; 10] = [
+pub const COVER_MATERIALS: [Material; 15] = [
     GRASS_TUFT,
     DRY_GRASS_TUFT,
     FERN,
@@ -180,6 +189,11 @@ pub const COVER_MATERIALS: [Material; 10] = [
     MUSHROOM_STEM,
     RED_CAP,
     BROWN_CAP,
+    BRIGHT_GRASS,
+    DEEP_GRASS,
+    GRASS_TIP,
+    STRAW_GRASS,
+    STRAW_TIP,
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
