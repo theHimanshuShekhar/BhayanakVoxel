@@ -1439,6 +1439,15 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             seconds(c.far_ring_within_1_s),
             seconds(c.far_ring_within_2_s)
         );
+        eprintln!(
+            "    near the camera, complete after the load: {}",
+            realtime::NEAR_RADII_M
+                .iter()
+                .zip(c.near_complete_s)
+                .map(|(m, s)| format!("{m} m {}", seconds(s)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         for p in run.paths.iter().chain([&run.unpaced_control]) {
             eprintln!(
                 "    {:<20} {:>5} frames: frame p99 {:>6.2} worst {:>7.2} ms, cpu p99 {:>6.2} worst {:>7.2} ms, soft misses {:.2} a frame, holes {} at {} publishes ({} with a hole, {:.4} a publish), {} frames over the limit{}",

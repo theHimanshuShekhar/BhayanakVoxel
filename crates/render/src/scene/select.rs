@@ -1057,6 +1057,36 @@ impl Selection {
         true
     }
 
+    /// For each of `radii` (Voxels, ascending), how coarse the ground drawn within it is: the most
+    /// levels a brick drawn whole is over the level the bands use at its distance, and how many
+    /// bricks are over it at all. It looks at every node, so it is for a diagnostic of the
+    /// real-time bench (#544) and no frame.
+    pub fn coarse_within<const N: usize>(&self, radii: [f64; N]) -> [(u8, u32); N] {
+        let (camera, bands, top) = (self.camera, self.bands, self.top);
+        let mut within = [(0u8, 0u32); N];
+        for (&(level, coord), node) in &self.nodes {
+            if node.state != State::Whole || !node.draws {
+                continue;
+            }
+            let distance = brick_distance(camera, level, coord);
+            let over = level.saturating_sub(bands.level_at(distance, top));
+            if over == 0
+                || radii.last().is_none_or(|&last| distance > last)
+                || self.stuck.contains(&(level, coord))
+                || !self.placed.in_cap_at(level, coord, distance, false)
+            {
+                continue;
+            }
+            for (at, &radius) in within.iter_mut().zip(&radii) {
+                if distance <= radius {
+                    at.0 = at.0.max(u8::try_from(over).unwrap_or(u8::MAX));
+                    at.1 += 1;
+                }
+            }
+        }
+        within
+    }
+
     /// For each level, how near the camera the nearest brick drawn at it is, if nearer than the
     /// level is used from: a brick that is drawn whole because there is nothing under it to be
     /// split into (the store holds no Voxels of level 0 there, say). `None` for a level with no
