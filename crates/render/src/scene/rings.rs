@@ -4083,6 +4083,39 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_rechecks_the_neighbour_that_a_rewritten_brick_buries() {
+        // Full bricks all round a gap at CHILD: the brick beside it is drawn through the gap.
+        let beside = BrickCoord([1, 0, 0]);
+        let mut store = BrickStore::new();
+        for x in -1..=2 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    let coord = BrickCoord([x, y, z]);
+                    if coord != CHILD {
+                        store.hold(0, coord, Brick::solid(ROCK), true);
+                    }
+                }
+            }
+        }
+        store.build_lod(1);
+        let (camera, bands) = ([24.0, 40.0, 8.0], Bands::with_d0(64.0));
+        let bound = Bound {
+            centre: [8; 3],
+            radius: 64,
+        };
+        let mut scene = Scene::rings(&store, camera, bands, bound).unwrap();
+        assert!(scene.rings.as_ref().unwrap().selection.draws(0, beside));
+        store.hold(0, CHILD, Brick::solid(LEAF), true);
+        scene.rewrite(&store, &[(0, CHILD)]).unwrap();
+        assert!(!scene.rings.as_ref().unwrap().selection.draws(0, beside));
+        assert_eq!(
+            shown(&scene),
+            shown(&Scene::rings(&store, camera, bands, bound).unwrap()),
+            "the scene after the rewrite is what a fresh one packs"
+        );
+    }
+
+    #[test]
     fn a_paged_pool_never_hands_out_words_across_a_page_boundary() {
         let mut pool = Pool::new(3 * 1024, 1024);
         let mut held = Vec::new();
