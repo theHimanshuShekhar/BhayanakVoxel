@@ -560,6 +560,12 @@ fn trace(ray: Ray) -> Hit {
     return trace_within(ray, 3.4e38);
 }
 
+// Whether a Material stands in water (#531, `waterlogged` in materials.toml): a sea Plant.
+fn is_waterlogged(material: u32) -> bool {
+    let at = material * RECORD_VEC4S;
+    return at + 3u < arrayLength(&materials) && materials[at + 3u].z == 2.0;
+}
+
 // The transmission of a Material (#402): the share of direct light that passes through one Voxel
 // of it, 0 if the table does not define it or it is opaque.
 fn transmission(material: u32) -> f32 {
