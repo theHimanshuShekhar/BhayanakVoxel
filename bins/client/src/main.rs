@@ -1175,6 +1175,9 @@ fn load_planet_for(
         planet.seed,
         planet.radius_km()
     );
+    // The player waits for all of this: the pool's workers run at the ordinary priority until the
+    // world is ready (#417).
+    let _loading = machine::loading();
     publish_progress(progress.as_ref(), "Starting the planet", 0.0);
     let map_reporter = |bp: planet_gen::world_map::BuildProgress| {
         publish_progress(progress.as_ref(), bp.stage, bp.fraction * 0.85);
@@ -2741,8 +2744,7 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    // The threads that read and pack bricks for a scene made again run below the frame thread.
-    machine::set_worker_start(priority::lower_current_thread);
+    // The pool's workers run below the frame thread but not below the loader's (#359).
     // `--profile low-end`, `--threads N` and the rest of the machine's overrides (#264), before
     // anything reads the machine.
     let mut args = machine::take_flags(std::env::args().skip(1).collect())?;

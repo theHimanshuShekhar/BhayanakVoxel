@@ -21,16 +21,24 @@
 //!   tail), and the results come back in piece order, whatever thread ran what. A function that is
 //!   a pure function of its piece's index therefore gives the same answer on 1, 4 or all of the
 //!   threads, which ADR 0003 needs.
+//! * The `par_*` helpers run on one persistent pool, made lazily on the first call that asks for
+//!   more than one thread, of `profile().threads - 1` workers. The caller helps with the pieces at
+//!   its own priority, so no thread is started per call and a call from inside a worker cannot
+//!   deadlock. Workers run below the frame thread's priority but not below the loader's
+//!   ([`lower_worker_priority`]), and at the ordinary one while something is [`loading`].
 //! * [`with_crew`] is the same for work that comes in thousands of small rounds: its threads are
 //!   spawned once for the whole job and each round is handed to them, so a round costs a few
 //!   microseconds and not the spawn of a thread each.
 
 mod crew;
+mod pool;
 pub use crew::{Crew, with_crew};
+pub use pool::lower_worker_priority;
 
+use std::cell::UnsafeCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
 
 /// What a machine has that the game sizes itself from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -648,7 +656,6 @@ static CORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::n
 /// the machine itself. Callers are one at a time. A test in the same process that reads the
 /// machine meanwhile sees the smaller one, which only slows it: nothing here changes a result.
 pub fn with_cores<R>(cores: usize, f: impl FnOnce() -> R) -> R {
-    use std::sync::atomic::Ordering;
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _only = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     CORES.store(cores.max(1), Ordering::SeqCst);
@@ -695,37 +702,25 @@ pub fn loader_workers_for(cores: usize) -> usize {
     cores.saturating_sub(2).max(1)
 }
 
-/// What every thread of [`par_pieces`] runs before it starts: the client lowers their priority
-/// with it, so that bulk work never takes a core from the frame thread (#168).
-static WORKER_START: OnceLock<fn()> = OnceLock::new();
-
-/// Sets what each thread of the `par_*` functions that are given `start` runs before it starts.
-/// Once: a second call changes nothing.
-pub fn set_worker_start(start: fn()) {
-    let _ = WORKER_START.set(start);
-}
-
-/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`]; `None` while
-/// something is [`loading`].
-pub fn worker_start() -> Option<fn()> {
-    if LOADS.load(Ordering::Relaxed) > 0 {
-        return None;
-    }
-    WORKER_START.get().copied()
-}
-
 /// How many [`Loading`]s there are.
 static LOADS: AtomicUsize = AtomicUsize::new(0);
 
-/// Until it is dropped, [`worker_start`] gives nothing: the threads keep their ordinary priority.
+/// Until it is dropped, the pool's workers run at the ordinary priority (see [`loading`]).
 #[must_use]
 pub struct Loading(());
 
 /// Says that a load has begun, for which the player waits: there is no frame to keep out of the way
-/// of, so its threads are not to run below everything else on the machine (#417).
+/// of, so the pool's workers are not to run below the rest of the machine (#417). They look at this
+/// before each piece. On Linux a thread that has been lowered cannot be raised again, so there it
+/// holds for the workers' first load only.
 pub fn loading() -> Loading {
     LOADS.fetch_add(1, Ordering::Relaxed);
     Loading(())
+}
+
+/// Whether something is [`loading`].
+fn is_loading() -> bool {
+    LOADS.load(Ordering::Relaxed) > 0
 }
 
 impl Drop for Loading {
@@ -739,54 +734,53 @@ impl Drop for Loading {
 /// rest of the threads waiting at the end of a fixed share. `f` of a number is what is in the
 /// result at that number, whichever thread ran it.
 pub fn par_pieces<R: Send>(pieces: usize, threads: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    par_pieces_with(pieces, threads, None, f)
+    par_pieces_impl(pieces, threads, false, f)
 }
 
-/// [`par_pieces`] in which each thread runs `start` first, if there is one.
-pub fn par_pieces_with<R: Send>(
+fn par_pieces_impl<R: Send>(
     pieces: usize,
     threads: usize,
-    start: Option<fn()>,
+    preferred: bool,
     f: impl Fn(usize) -> R + Sync,
 ) -> Vec<R> {
-    let threads = threads.clamp(1, pieces.max(1));
+    if pieces == 0 {
+        return Vec::new();
+    }
+    let threads = threads.clamp(1, pieces);
     if threads == 1 {
         return (0..pieces).map(f).collect();
     }
-    let next = AtomicUsize::new(0);
-    let mut made: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    if let Some(start) = start {
-                        start();
-                    }
-                    let mut mine = Vec::new();
-                    loop {
-                        let piece = next.fetch_add(1, Ordering::Relaxed);
-                        if piece >= pieces {
-                            break mine;
-                        }
-                        mine.push((piece, f(piece)));
-                    }
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
+    /// The slots of a call's results. Each piece number is claimed once, so one thread writes
+    /// each slot; the caller reads them only after every piece is done.
+    struct Slots<R>(Vec<UnsafeCell<Option<R>>>);
+    // SAFETY: the slots are disjoint and written once each; all writes happen before the caller
+    // reads, through the job's done counter and condvar.
+    unsafe impl<R: Send> Sync for Slots<R> {}
+    impl<R> Slots<R> {
+        fn set(&self, piece: usize, result: R) {
+            // SAFETY: this piece's slot is touched by no other thread.
+            unsafe {
+                *self.0[piece].get() = Some(result);
+            }
+        }
+    }
+    let slots = Slots((0..pieces).map(|_| UnsafeCell::new(None)).collect());
+    pool::run(pieces, threads, preferred, |piece| {
+        let result = f(piece);
+        slots.set(piece, result);
     });
-    made.sort_unstable_by_key(|&(piece, _)| piece);
-    made.into_iter().map(|(_, r)| r).collect()
+    slots
+        .0
+        .into_iter()
+        .map(|cell| cell.into_inner().expect("every piece has a result"))
+        .collect()
 }
 
-/// Folds the pieces `0..pieces` into one accumulator a thread: each of up to `threads` threads makes
-/// its own with `init` and calls `fold(&mut accumulator, piece)` for each piece it takes. **Which
-/// pieces a thread takes is not fixed**, so the accumulators come back in no particular order and
-/// what is in each depends on the scheduling: combine them only with an operation that is exact in
-/// any order and grouping (a sum of integers, a least, a greatest), never a sum of floats, and
-/// use [`par_pieces`] when the result of each piece has to be kept apart.
+/// Folds the pieces `0..pieces` into `threads` accumulators: each is made with `init` and a
+/// participant takes any free accumulator for a piece. **Which pieces are in which accumulator is
+/// not fixed**, so combine them only with an operation that is exact in any order and grouping (a
+/// sum of integers, a least, a greatest), never a sum of floats, and use [`par_pieces`] when the
+/// result of each piece has to be kept apart.
 pub fn par_fold<A: Send>(
     pieces: usize,
     threads: usize,
@@ -794,27 +788,39 @@ pub fn par_fold<A: Send>(
     fold: impl Fn(&mut A, usize) + Sync,
 ) -> Vec<A> {
     let threads = threads.clamp(1, pieces.max(1));
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut acc = init();
-                    loop {
-                        let piece = next.fetch_add(1, Ordering::Relaxed);
-                        if piece >= pieces {
-                            break acc;
-                        }
+    if threads == 1 {
+        let mut acc = init();
+        for piece in 0..pieces {
+            fold(&mut acc, piece);
+        }
+        return vec![acc];
+    }
+    let accs: Vec<Mutex<A>> = (0..threads).map(|_| Mutex::new(init())).collect();
+    pool::run(pieces, threads, false, |piece| {
+        let mut first = piece % threads;
+        loop {
+            for offset in 0..threads {
+                let index = (first + offset) % threads;
+                match accs[index].try_lock() {
+                    Ok(mut acc) => {
                         fold(&mut acc, piece);
+                        return;
                     }
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    })
+                    Err(TryLockError::Poisoned(poisoned)) => {
+                        let mut acc = poisoned.into_inner();
+                        fold(&mut acc, piece);
+                        return;
+                    }
+                    Err(TryLockError::WouldBlock) => {}
+                }
+            }
+            first = (first + 1) % threads;
+            std::thread::yield_now();
+        }
+    });
+    accs.into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect()
 }
 
 /// The ranges of `0..len` in pieces of `piece` items, the last one shorter: what a fixed piece size
@@ -831,76 +837,37 @@ pub fn par_map<T: Sync, R: Send>(
     threads: usize,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    par_map_with(items, piece, threads, None, f)
+    par_map_impl(items, piece, threads, false, f)
 }
 
-/// [`par_map`] with the calling thread as one of the `threads`, at its own priority: it takes
-/// pieces as the others do, so a caller that must not wait for the machine (the frame thread)
-/// is not idle while the others start, and when they are slow to get a core (an oversubscribed
-/// machine) it has made the pieces they had not taken by then. The others are `threads - 1`
-/// threads that run no `start` (they are at the caller's priority). The result is that of
-/// [`par_map`].
-pub fn par_map_joined<T: Sync, R: Send>(
+fn par_map_impl<T: Sync, R: Send>(
     items: &[T],
     piece: usize,
     threads: usize,
+    preferred: bool,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
     let piece = piece.max(1);
-    let pieces = items.len().div_ceil(piece);
-    let threads = threads.clamp(1, pieces.max(1));
-    let work = |n: usize| {
-        items[n * piece..((n + 1) * piece).min(items.len())]
-            .iter()
-            .map(&f)
-            .collect::<Vec<R>>()
-    };
-    if threads == 1 {
-        return (0..pieces).flat_map(work).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let take = || {
-        let mut mine = Vec::new();
-        loop {
-            let n = next.fetch_add(1, Ordering::Relaxed);
-            if n >= pieces {
-                break mine;
-            }
-            mine.push((n, work(n)));
-        }
-    };
-    let mut made: Vec<(usize, Vec<R>)> = std::thread::scope(|scope| {
-        let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(take)).collect();
-        let mut all = take();
-        for helper in helpers {
-            all.extend(
-                helper
-                    .join()
-                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
-            );
-        }
-        all
-    });
-    made.sort_unstable_by_key(|&(n, _)| n);
-    made.into_iter().flat_map(|(_, part)| part).collect()
-}
-
-/// [`par_map`] in which each thread runs `start` first, if there is one.
-pub fn par_map_with<T: Sync, R: Send>(
-    items: &[T],
-    piece: usize,
-    threads: usize,
-    start: Option<fn()>,
-    f: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
-    let piece = piece.max(1);
-    let parts = par_pieces_with(items.len().div_ceil(piece), threads, start, |n| {
+    let parts = par_pieces_impl(items.len().div_ceil(piece), threads, preferred, |n| {
         let range = n * piece..((n + 1) * piece).min(items.len());
         items[range].iter().map(&f).collect::<Vec<R>>()
     });
     let mut all = Vec::with_capacity(items.len());
     all.extend(parts.into_iter().flatten());
     all
+}
+
+/// [`par_map`] with the caller helping with the pieces at its own priority: it takes pieces as
+/// the pool's workers do, so a caller that must not wait for the machine (the frame thread) is
+/// not idle, and when the workers are slow to get a core (an oversubscribed machine) it has made
+/// the pieces they had not taken by then. The result is that of [`par_map`].
+pub fn par_map_joined<T: Sync, R: Send>(
+    items: &[T],
+    piece: usize,
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    par_map_impl(items, piece, threads, true, f)
 }
 
 /// Sets `out[index]` to `f(index)` for every index, on up to `threads` threads, in pieces of
@@ -926,39 +893,22 @@ pub fn par_chunks<T: Send>(
     threads: usize,
     f: impl Fn(usize, &mut [T]) + Sync,
 ) {
-    par_chunks_with(out, piece, threads, None, f);
-}
-
-/// [`par_chunks`] in which each thread runs `start` first, if there is one.
-pub fn par_chunks_with<T: Send>(
-    out: &mut [T],
-    piece: usize,
-    threads: usize,
-    start: Option<fn()>,
-    f: impl Fn(usize, &mut [T]) + Sync,
-) {
     let piece = piece.max(1);
-    let threads = threads.clamp(1, out.len().div_ceil(piece).max(1));
+    let pieces = out.len().div_ceil(piece);
+    let threads = threads.clamp(1, pieces.max(1));
     if threads == 1 {
         for (n, chunk) in out.chunks_mut(piece).enumerate() {
             f(n * piece, chunk);
         }
         return;
     }
-    // The pieces are handed out in order, a lock a piece: a piece is thousands of slots.
+    // The pieces are handed out in order, a lock a piece: one chunk a pool piece, so a worker
+    // yields between chunks as it would between any pieces.
     let chunks = Mutex::new(out.chunks_mut(piece).enumerate());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                if let Some(start) = start {
-                    start();
-                }
-                loop {
-                    let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
-                    let Some((n, chunk)) = next else { break };
-                    f(n * piece, chunk);
-                }
-            });
+    pool::run(pieces, threads, false, |_| {
+        let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
+        if let Some((n, chunk)) = next {
+            f(n * piece, chunk);
         }
     });
 }
