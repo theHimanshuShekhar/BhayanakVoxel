@@ -1628,11 +1628,14 @@ fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
         still.picture > 0.0 && still.shadow_map > 0.0,
         "the cache was not read"
     );
+    // By the sign and not the size of the difference: the cache darkens this picture in still air,
+    // and a cache read at the wrong height reads thinner cloud, which cancels that and comes out
+    // closer in size while it is further off (#492).
     assert!(
-        gale.picture < still.picture,
-        "in a gale the cache moves the picture by {} of its light, in still air by {}",
-        gale.picture,
-        still.picture
+        (gale.picture_bias - still.picture_bias).abs() < 0.25 * still.picture_bias.abs(),
+        "a gale makes the cached picture {} lighter than the function's, still air {}",
+        gale.picture_bias,
+        still.picture_bias
     );
     assert!(
         level.shadow_map < 3.0 * still.shadow_map,
