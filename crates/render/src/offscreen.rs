@@ -1449,6 +1449,30 @@ impl Offscreen {
         submitted
     }
 
+    /// How many levels too coarse each pixel's hit was drawn (#432: what the fill veil goes by), of
+    /// the last frame of primary visibility, rows from the top; 0 where it hit nothing.
+    pub fn too_coarse(&mut self) -> Vec<u8> {
+        let (width, height) = self.target.resolution().internal;
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let words = read_texture(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.target.gbuffer().texture,
+            (width, height),
+            16,
+        );
+        // The fourth word is the hit's level, and in its bits 8 to 10 how much too coarse it is.
+        words
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|texel| texel[13] & 7)
+            .collect()
+    }
+
     /// The G-buffer of the last frame of primary visibility ([`Offscreen::render`] or
     /// [`Offscreen::render_upscaled`]).
     pub fn gbuffer(&mut self) -> GBuffer {

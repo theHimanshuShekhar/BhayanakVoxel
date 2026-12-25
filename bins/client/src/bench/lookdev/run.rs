@@ -126,7 +126,11 @@ Planet's frame, a light breeze if not given) and --weather-time S (seconds, held
 --water-wind X,Z (#368): the wind the water's waves are weighted by, metres a second in the Planet's frame (the\n  \
 Weather's, a light breeze under a clear sky, if not given); --water-tier floor|ceiling: the tier the water is\n  \
 drawn at (the machine's if not given)\n  \
---d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)";
+--d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)\n  \
+--cold T[,T...] (#432): instead of all of the above, the fill veil's pick board: a cold start at the Spawn, level,\n  \
+and at each T seconds of loading after control the frozen fill drawn with no veil, the veil as built and a veil\n  \
+to the sky at the horizon, then the settled view (board.png, a PNG each, stats.txt); --cold-hour H: the time of\n  \
+day (the game's start, the morning's golden hour, if not given). On the 4090: client.exe lookdev --cold 5,15,30 --out DIR";
 
 /// The smooth-normal settings of the combination sheet, in the order of its columns' groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +232,11 @@ pub struct Options {
     /// Test-only: divide `d0` by 2^this many levels, so every level is drawn that many levels
     /// coarser (look-dev's view of the coarse fill, #433).
     pub d0_shift: u32,
+    /// The veil's pick board (#432, `lookdev::cold`), in place of everything else: the times after
+    /// control, in seconds of loading, to draw the frozen fill at. Empty: not asked.
+    pub cold: Vec<u32>,
+    /// The board's time of day in hours (`--cold-hour`): the game's start if none.
+    pub cold_hour: Option<f64>,
 }
 
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -253,6 +262,8 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         gi_reach: None,
         at: super::at::Request::default(),
         d0_shift: 0,
+        cold: Vec::new(),
+        cold_hour: None,
     };
     let (mut have_out, mut size, mut spp) = (false, None, None);
     let (mut have_date, mut have_latitude) = (false, false);
@@ -390,6 +401,26 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                     .filter(|k| *k <= 10)
                     .ok_or(format!("--d0-shift is levels, 0 to 10\n{USAGE}"))?;
             }
+            "--cold" => {
+                let v = value("times in seconds")?;
+                options.cold = v
+                    .split(',')
+                    .map(|t| t.parse::<u32>().ok().filter(|t| (1..=600).contains(t)))
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|times| times.windows(2).all(|w| w[0] < w[1]))
+                    .ok_or(format!(
+                        "--cold is seconds from 1 to 600, rising, with commas\n{USAGE}"
+                    ))?;
+            }
+            "--cold-hour" => {
+                options.cold_hour = Some(
+                    value("hours")?
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|h| (0.0..24.0).contains(h))
+                        .ok_or(format!("--cold-hour is 0 to 24\n{USAGE}"))?,
+                );
+            }
             "--help" | "-h" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -424,6 +455,23 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         return Err(format!(
             "--at, --at-brick and --shots draw shots of their own: not with --tour\n{USAGE}"
         ));
+    }
+    if !options.cold.is_empty()
+        && (options.tour
+            || options.clouds
+            || options.atmosphere
+            || options.day
+            || options.gi
+            || options.short
+            || options.compare.is_some()
+            || options.at.is_asked())
+    {
+        return Err(format!(
+            "--cold is a board of its own: only with --out, --size and --cold-hour\n{USAGE}"
+        ));
+    }
+    if options.cold_hour.is_some() && options.cold.is_empty() {
+        return Err(format!("--cold-hour needs --cold\n{USAGE}"));
     }
     match regime {
         Some(regime) => {
@@ -466,7 +514,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             if let Some(reach) = options.gi_reach {
                 render::set_process_gi_reach(Some(reach));
             }
-            match if options.clouds {
+            match if !options.cold.is_empty() {
+                super::cold::run(&options)
+            } else if options.clouds {
                 super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
             } else if options.at.is_asked() {
                 super::at::run(&options)
