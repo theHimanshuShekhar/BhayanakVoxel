@@ -79,11 +79,12 @@ const PRUNE_FROM: usize = 256;
 /// does not depend on the number of threads.
 const SHARD: usize = 32 * 1024;
 
-/// At most one part in this many of the workers' time goes into putting the queue in order,
-/// however often the camera moves: the next time waits for this many times what the last one
-/// took them, shared among them (#544). A stepped loader does not wait: it orders when it is
-/// stale, so that it makes the same bricks every time.
-const PASS_SHARE: u32 = 4;
+/// After the queue was put in order the next time waits this many times as long as it took the
+/// workers that were at it side by side (one, for a queue of one shard), so that a camera that
+/// never stops does not keep them at it back to back (#544): at most a quarter of the time. A
+/// stepped loader does not wait: it orders when it is stale, so that it makes the same bricks
+/// every time.
+const REST_AFTER_SORT: u32 = 3;
 
 /// The Guard: the whole Planet at the levels from `first` to the top of `store`'s pyramid, held
 /// in it; from then on the store streams, and a brick of level `first` is split when its children
@@ -468,7 +469,8 @@ struct Pass {
     cancelled: Arc<HashSet<u64>>,
     /// Workers that have a shard out.
     out: usize,
-    began: Instant,
+    /// How many shards have been taken, those joined into one counted once.
+    pieces: u32,
     /// The workers' time on the shards that are back.
     busy: Duration,
 }
@@ -486,7 +488,7 @@ struct State {
     prune: bool,
     /// The pass that the workers are making through the queue, if one is: one at a time.
     pass: Option<Pass>,
-    /// Until when a stale queue is not put in order again (see [`PASS_SHARE`]).
+    /// Until when a stale queue is not put in order again (see [`REST_AFTER_SORT`]).
     rest_until: Option<Instant>,
     /// Tickets of jobs that were given up on: skipped when they come to the front. A ticket of a
     /// job that had gone to a worker already stays until the queue is empty.
@@ -1420,7 +1422,7 @@ fn start_pass(state: &mut State, order: bool) {
         order,
         cancelled: Arc::new(cancelled),
         out: 0,
-        began: Instant::now(),
+        pieces: 0,
         busy: Duration::ZERO,
     });
 }
@@ -1438,6 +1440,7 @@ fn work_on_queue<'a>(
     if !shards.is_empty() {
         let pass = state.pass.as_mut().expect("there is one");
         pass.out += 1;
+        pass.pieces += 1;
         let (order, cancelled) = (pass.order, Arc::clone(&pass.cancelled));
         drop(state);
         let began = Instant::now();
@@ -1466,8 +1469,9 @@ fn work_on_queue<'a>(
     let pass = state.pass.as_ref().expect("the pass goes on");
     if pass.out == 0 && state.queue.stale.is_empty() {
         if pass.order.is_some() && !shared.stepped {
-            let workers = u32::try_from(shared.workers.max(1)).unwrap_or(u32::MAX);
-            state.rest_until = Some(pass.began + pass.busy * PASS_SHARE / workers);
+            let workers = u32::try_from(shared.workers).unwrap_or(u32::MAX);
+            let side_by_side = workers.min(pass.pieces).max(1);
+            state.rest_until = Some(Instant::now() + pass.busy * REST_AFTER_SORT / side_by_side);
         }
         state.pass = None;
     }
@@ -2175,7 +2179,7 @@ mod tests {
     #[test]
     fn no_job_is_lost_or_run_twice_while_the_queue_is_put_in_order_and_pruned() {
         let count = 3 * SHARD as i32;
-        let key = |x: i32| (0, BrickCoord([x % 256, 0, x / 256]));
+        let key = |x: i32| (1, BrickCoord([x % 256, 0, x / 256]));
         let workers = 4;
         let (shared, sender, arrivals) = Loader::parts(
             Arc::new(Counting::default()),
@@ -2195,7 +2199,16 @@ mod tests {
         loader.sync([0.0; 3], bands());
         assert!(shared.lock().prune);
         let mut run: HashMap<Key, u32> = HashMap::new();
+        /// Stops the workers when the test is over, or has failed: the scope waits for them.
+        struct Stop<'a>(&'a Shared);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.lock().shutdown = true;
+                self.0.wake.notify_all();
+            }
+        }
         std::thread::scope(|scope| {
+            let _stop = Stop(&shared);
             for _ in 0..workers {
                 let (shared, sender) = (shared.clone(), sender.clone());
                 scope.spawn(move || work(&shared, &sender));
@@ -2228,8 +2241,6 @@ mod tests {
                     *run.entry(key).or_default() += 1;
                 }
             }
-            shared.lock().shutdown = true;
-            shared.wake.notify_all();
         });
         for x in 0..count {
             let key = key(x);
