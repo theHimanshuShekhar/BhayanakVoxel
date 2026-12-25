@@ -1811,6 +1811,42 @@ fn the_widest_leafy_trees_stay_under_the_side_limit() {
     }
 }
 
+/// The time to grow one tree of each kind (its shapes, not its bricks) on one thread.
+/// `cargo nextest run -p planet-gen --release --run-ignored only print_the_time_to_grow`
+#[test]
+#[ignore = "prints a measurement"]
+fn print_the_time_to_grow_one_tree() {
+    for kind in [Kind::Broadleaf, Kind::Conifer, Kind::Jungle, Kind::Savanna] {
+        let n = 2_000u64;
+        let (mut prims, mut height) = (0usize, 0.0f64);
+        let start = std::time::Instant::now();
+        for i in 0..n {
+            let mut dice = Dice {
+                seed: 0x9137_55aa_1234_0001 ^ i.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                cube: [i as i32, 7, 0],
+                drawn: 5,
+            };
+            let tree = Tree::new(
+                [0.0, 2.0e6, 0.0],
+                [0.0, 1.0, 0.0],
+                kind,
+                false,
+                None,
+                &mut dice,
+                Extra::Nothing,
+            );
+            prims += tree.prims.len();
+            height += tree.height;
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / n as f64;
+        eprintln!(
+            "{kind:?}: {us:.1} us a tree, {} shapes, {:.1} m tall",
+            prims / n as usize,
+            height / n as f64 / M
+        );
+    }
+}
+
 /// The ends of a wood limb in Voxels of the tree's frame.
 fn ends(prim: &Prim) -> Option<([f64; 3], [f64; 3])> {
     match prim.shape {
