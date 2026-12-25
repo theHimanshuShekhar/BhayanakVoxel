@@ -1550,17 +1550,24 @@ fn a_scrub_of_time_a_cycled_wind_or_a_nudged_cover_does_not_read_the_old_clouds_
     }
 }
 
-#[test]
-fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
-    // 10 m of drift a frame or more, so a generation read 8 to 16 frames after it was filled is
-    // well over 80 m behind: several cells of the coarse levels, were the lookup not moved by the
-    // drift (`drift_since`, unit-tested in `clouds.rs`). The cache is an approximation of its own,
-    // which clear air shows (some 4% of the picture's linear light here, in still air too), so a
-    // gale is held to what the same cache does in still air, and not to a count of display levels.
+/// How far a run with the density cache is from the density function's, under a Weather that has
+/// drifted all along: see [`cache_off_in`].
+#[derive(Debug)]
+struct CacheOff {
+    /// The sum of the picture's differences (linear light), as a share of the function's sum.
+    picture: f64,
+    /// The same of the optical depths of the shadow map's finest cascade.
+    shadow_map: f64,
+    /// How much lighter (above 0) or darker the cached picture is than the function's, as a whole.
+    picture_bias: f64,
+}
+
+/// An overcast deck under `wind`, seen from above it, with three levels of cache and with none.
+fn cache_off_in(wind: [f32; 3]) -> CacheOff {
     let n = cache_frames(3) + 2 * 8 + 4;
     let view = view_at(1500.0, 3.0);
     // The picture in linear light, and the optical depths of the shadow map's finest cascade.
-    let run = |tier: CloudTier, wind: [f32; 3]| {
+    let run = |tier: CloudTier| {
         let mut gpu = gpu(WIDTH, HEIGHT);
         gpu.set_cloud_tier(tier);
         for i in 0..n {
@@ -1581,43 +1588,95 @@ fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
             .collect();
         (light, depths)
     };
-    // How far the cached run is from the function's, as a share of the function's sum.
-    let off = |served: &[f64], plain: &[f64]| {
+    let (served, plain) = (run(cached(3)), run(CloudTier::FLOOR));
+    let sum = |plain: &[f64]| {
         let total: f64 = plain.iter().sum();
         assert!(total > 100.0, "nothing to compare: {total}");
+        total
+    };
+    // How far the cached run is from the function's, as a share of the function's sum.
+    let off = |served: &[f64], plain: &[f64]| {
         served
             .iter()
             .zip(plain)
             .map(|(a, b)| (a - b).abs())
             .sum::<f64>()
-            / total
+            / sum(plain)
     };
-    let both = |wind| {
-        let (served, plain) = (run(cached(3), wind), run(CloudTier::FLOOR, wind));
-        (off(&served.0, &plain.0), off(&served.1, &plain.1))
-    };
-    let still = both([0.0; 3]);
+    CacheOff {
+        picture: off(&served.0, &plain.0),
+        shadow_map: off(&served.1, &plain.1),
+        picture_bias: served.0.iter().sum::<f64>() / sum(&plain.0) - 1.0,
+    }
+}
+
+#[test]
+fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
+    // 10 m of drift a frame or more, so a generation read 8 to 16 frames after it was filled is
+    // well over 80 m behind: several cells of the coarse levels, were the lookup not moved by the
+    // drift (`drift_since`, unit-tested in `clouds.rs`). The cache is an approximation of its own,
+    // which clear air shows (some 4% of the picture's linear light here, in still air too), so a
+    // gale is held to what the same cache does in still air, and not to a count of display levels.
+    let still = cache_off_in([0.0; 3]);
     // The camera's up is +x: this gale's x lifts the clouds through their layer as it blows.
-    let gale = both([25.0, 0.0, 12.0]);
+    let gale = cache_off_in([25.0, 0.0, 12.0]);
     // Level at the camera, and hard: the shadow map, which reads the cache all along the light's
     // way, shows a lookup that was not moved by the drift (at five times its still-air distance).
-    let level = both([0.0, 100.0, 48.0]);
-    eprintln!(
-        "the cache off the function (picture, shadow map): still {still:?}, gale {gale:?}, level gale {level:?}"
-    );
-    assert!(still.0 > 0.0 && still.1 > 0.0, "the cache was not read");
+    let level = cache_off_in([0.0, 100.0, 48.0]);
+    eprintln!("the cache off the function: still {still:?}, gale {gale:?}, level gale {level:?}");
     assert!(
-        gale.0 < still.0,
-        "in a gale the cache moves the picture by {} of its light, in still air by {}",
-        gale.0,
-        still.0
+        still.picture > 0.0 && still.shadow_map > 0.0,
+        "the cache was not read"
+    );
+    // By the sign and not the size of the difference: the cache darkens this picture in still air,
+    // and a cache read at the wrong height reads thinner cloud, which cancels that and comes out
+    // closer in size while it is further off (#492).
+    assert!(
+        (gale.picture_bias - still.picture_bias).abs() < 0.25 * still.picture_bias.abs(),
+        "a gale makes the cached picture {} lighter than the function's, still air {}",
+        gale.picture_bias,
+        still.picture_bias
     );
     assert!(
-        level.1 < 3.0 * still.1,
+        level.shadow_map < 3.0 * still.shadow_map,
         "in a gale the cache moves the optical depths by {} of their sum, in still air by {}",
-        level.1,
-        still.1
+        level.shadow_map,
+        still.shadow_map
     );
+}
+
+#[test]
+fn a_cache_that_is_read_in_a_wind_that_blows_up_or_down_reads_each_places_own_height() {
+    // The drift moves the clouds' noise and not their layers (`layer_ext` takes a place's height
+    // from the place itself), so the cache is read at the place's own height, toward where its
+    // noise was. Read at the height of where the noise was, a wind that is vertical at the camera
+    // reads the cloud above or below (#492). The noise itself moves up or down with such a wind,
+    // which a read at the same height cannot follow, so the shadow map is held near a level wind's
+    // of the same speed, not at it.
+    let still = cache_off_in([0.0; 3]);
+    let level = cache_off_in([0.0, 100.0, 48.0]);
+    // The camera's up is +x; 111 m/s, as fast as the level wind.
+    let up = cache_off_in([111.0, 0.0, 0.0]);
+    let down = cache_off_in([-111.0, 0.0, 0.0]);
+    eprintln!(
+        "the cache off the function: still {still:?}, level {level:?}, up {up:?}, down {down:?}"
+    );
+    for (name, wind) in [("up", up), ("down", down)] {
+        assert!(
+            wind.shadow_map < 4.0 * level.shadow_map,
+            "a wind {name} moves the optical depths by {} of their sum, a level one by {}",
+            wind.shadow_map,
+            level.shadow_map
+        );
+        // (By the sign as well as the size: a cache read at the wrong height makes the picture
+        // lighter in one wind and much darker in the other.)
+        assert!(
+            (wind.picture_bias - still.picture_bias).abs() < 0.5 * still.picture_bias.abs(),
+            "a wind {name} makes the cached picture {} lighter than the function's, still air {}",
+            wind.picture_bias,
+            still.picture_bias
+        );
+    }
 }
 
 /// The optical depths of the shadow map's finest cascade under `tier`, with the cache live well before

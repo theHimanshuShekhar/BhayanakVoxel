@@ -492,10 +492,11 @@ fn cache_ext(at: vec3<f32>) -> f32 {
         return -1.0;
     }
     // The clouds have drifted since the generation was filled: what is at `at` now was at `at + shift`
-    // then (the density function reads the field at the place plus the wind's drift).
-    let p = at + cu.cl_shift.xyz;
-    let r = length(p);
-    let dir = p / r;
+    // then (the density function reads the noise at the place plus the wind's drift). Its height in the
+    // layer is the place's own, as the function's is (`layer_ext`), so only the direction is shifted:
+    // a wind that points up or down here moves the noise, not the layer.
+    let dir = normalize(at + cu.cl_shift.xyz);
+    let r = length(at);
     let c = dot(dir, cu.cl_up.xyz);
     if c < 0.5 {
         return -1.0;
