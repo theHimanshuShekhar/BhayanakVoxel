@@ -488,6 +488,9 @@ pub struct MoonBody {
     pub angular_radius: f32,
     /// The lit fraction of the disc, 0 (new) to 1 (full). It scales the body's light.
     pub phase: f32,
+    /// How visible the body's disc is to the sky, 0 to 1: the stand-in fades it into the day, and
+    /// #398's body can give its own.
+    pub visible: f32,
 }
 
 impl MoonBody {
@@ -502,6 +505,7 @@ impl MoonBody {
             direction: direction.map(|c| c / length),
             angular_radius: angular_radius.clamp(0.0, std::f32::consts::FRAC_PI_2),
             phase: phase.clamp(0.0, 1.0),
+            visible: 1.0,
         })
     }
 
@@ -512,13 +516,13 @@ impl MoonBody {
         MOON_LIGHT.map(|c| c * lit)
     }
 
-    /// The Moon as the views read it, with `visible` how much of its disc the sky shows.
-    pub fn moon(&self, visible: f32) -> Moon {
+    /// The Moon as the views read it: its direction, size, light and visibility all from the body.
+    pub fn moon(&self) -> Moon {
         Moon {
             direction: self.direction,
             angular_radius: self.angular_radius,
             light: self.light(),
-            visible,
+            visible: self.visible.clamp(0.0, 1.0),
         }
     }
 }
@@ -560,10 +564,9 @@ impl Night {
     };
 
     /// The same night with its Moon driven by `body` in place of the stand-in sky's moon (#405):
-    /// its direction, its angular size and its phase, with the disc's visibility kept.
+    /// its direction, its angular size, its phase and its visibility all come from the body.
     pub fn with_moon_body(mut self, body: MoonBody) -> Night {
-        let visible = self.moon.map_or(1.0, |m| m.visible);
-        self.moon = Some(body.moon(visible));
+        self.moon = Some(body.moon());
         self
     }
 }
@@ -581,6 +584,7 @@ impl DaySky {
             direction: frame.to_world(self.moon),
             angular_radius: MOON_ANGULAR_RADIUS,
             phase: 1.0,
+            visible: self.moon_visible,
         }
     }
 
@@ -598,7 +602,7 @@ impl DaySky {
             })
         });
         Night {
-            moon: Some(self.moon_body(frame).moon(self.moon_visible)),
+            moon: Some(self.moon_body(frame).moon()),
             level: self.night,
             stars: self.stars,
             star_rows: rows,
@@ -1425,23 +1429,24 @@ mod tests {
             assert_eq!(body.direction, frame.to_world(sky.moon), "t {t}");
             assert_eq!(body.angular_radius, MOON_ANGULAR_RADIUS);
             assert_eq!(body.phase, 1.0, "the stand-in is full");
+            assert_eq!(body.visible, sky.moon_visible);
             assert_eq!(moon.angular_radius, body.angular_radius);
+            assert_eq!(moon.visible, body.visible);
             assert_eq!(moon.light, MOON_LIGHT);
             // The local geometry agrees with `DaySky::at`'s moon.
             let l = sky.moon.iter().map(|c| c * c).sum::<f32>().sqrt();
             assert!((l - 1.0).abs() < 1e-5, "{t}: {l}");
         }
-        // A body of another direction, size and phase drives the Moon the views read: the phase
-        // dims the light, and the visibility is the sky's.
-        let body = MoonBody::new([0.0, 1.0, 0.0], 0.04, 0.5).expect("a body");
+        // A body of another direction, size, phase and visibility drives the Moon the views read:
+        // the phase dims the light, and the visibility is the body's own.
+        let mut body = MoonBody::new([0.0, 1.0, 0.0], 0.04, 0.5).expect("a body");
+        body.visible = 0.25;
         let sky = DaySky::at(0.9);
-        let mut night = sky.night_in(&frame);
-        let visible = night.moon.unwrap().visible;
-        night = night.with_moon_body(body);
+        let night = sky.night_in(&frame).with_moon_body(body);
         let moon = night.moon.unwrap();
         assert_eq!(moon.direction, [0.0, 1.0, 0.0]);
         assert_eq!(moon.angular_radius, 0.04);
-        assert_eq!(moon.visible, visible);
+        assert_eq!(moon.visible, 0.25);
         for (got, want) in moon.light.iter().zip(MOON_LIGHT) {
             assert!((got - want * 0.5).abs() < 1e-6, "{got} {want}");
         }

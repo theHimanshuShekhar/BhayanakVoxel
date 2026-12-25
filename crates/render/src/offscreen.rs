@@ -780,7 +780,11 @@ impl Offscreen {
     fn lit_sun(&mut self, camera: &Camera) -> Sun {
         let (sun, night, dawn) = if let Some(sky) = &self.day_sky {
             let frame = self.sky_frame.unwrap_or_else(|| LocalFrame::of(camera));
-            (sky.sun_in(&frame), sky.night_in(&frame), sky.dawn_haze())
+            let night = match self.moon_body {
+                Some(body) => sky.night_in(&frame).with_moon_body(body),
+                None => sky.night_in(&frame),
+            };
+            (sky.sun_in(&frame), night, sky.dawn_haze())
         } else {
             let sun = match self.local_sun {
                 Some((azimuth, elevation, radius)) => {
@@ -788,11 +792,8 @@ impl Offscreen {
                 }
                 None => self.sun,
             };
+            // A legacy-lit scene has no night: a Moon body does not add one to `Night::NONE`.
             (sun, Night::NONE, 1.0)
-        };
-        let night = match self.moon_body {
-            Some(body) => night.with_moon_body(body),
-            None => night,
         };
         self.tracer.set_night(night);
         self.tracer.set_dawn_haze(dawn);

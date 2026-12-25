@@ -215,21 +215,16 @@ impl Emitters {
                 }
             },
         );
-        machine::par_chunks(
-            box_words,
-            PACK_PIECE * BOX_WORDS,
-            threads,
-            |from, chunk| {
-                let first = from / BOX_WORDS;
-                for (words, b) in chunk.chunks_exact_mut(BOX_WORDS).zip(&boxes[first..]) {
-                    for a in 0..3 {
-                        words[a] = b.min[a] as u32;
-                        words[4 + a] = b.max[a] as u32;
-                    }
-                    words[3] = u32::from(b.material);
+        machine::par_chunks(box_words, PACK_PIECE * BOX_WORDS, threads, |from, chunk| {
+            let first = from / BOX_WORDS;
+            for (words, b) in chunk.chunks_exact_mut(BOX_WORDS).zip(&boxes[first..]) {
+                for a in 0..3 {
+                    words[a] = b.min[a] as u32;
+                    words[4 + a] = b.max[a] as u32;
                 }
-            },
-        );
+                words[3] = u32::from(b.material);
+            }
+        });
         Self {
             words,
             boxes: boxes.len(),
@@ -380,7 +375,10 @@ fn build_tree(boxes: &[EmitterBox], weights: &[f32], threads: usize) -> Vec<Tree
                 }
             }
             machine::par_chunks(&mut splits, 1, threads, |_, slot| {
-                slot[0].1 = slot[0].0.take().and_then(|tree| split(boxes, weights, tree));
+                slot[0].1 = slot[0]
+                    .0
+                    .take()
+                    .and_then(|tree| split(boxes, weights, tree));
             });
             level = splits
                 .into_iter()
@@ -437,11 +435,7 @@ fn build_subtree(boxes: &[EmitterBox], weights: &[f32], tree: Subtree<'_>) {
 /// Writes the root of `tree` and gives its two halves, split at the median along the longest axis
 /// of its bounding box by the boxes' doubled centres and then their fields, a total order. A leaf
 /// has none, and its power and area are written; a node's are its children's, made later.
-fn split<'a>(
-    boxes: &[EmitterBox],
-    weights: &[f32],
-    tree: Subtree<'a>,
-) -> Option<[Subtree<'a>; 2]> {
+fn split<'a>(boxes: &[EmitterBox], weights: &[f32], tree: Subtree<'a>) -> Option<[Subtree<'a>; 2]> {
     let Subtree { ids, nodes, at } = tree;
     let (root, rest) = nodes.split_first_mut()?;
     let mut min = [i32::MAX; 3];
@@ -1291,12 +1285,14 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         let outputs = group(0, &[entry(0, &out)]);
         let inputs = group(
             1,
-            &[entry(4, &materials), entry(crate::tracer::EMITTERS_BINDING, &buffer)],
+            &[
+                entry(4, &materials),
+                entry(crate::tracer::EMITTERS_BINDING, &buffer),
+            ],
         );
-        let mut encoder =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default()); // untimed
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &outputs, &[]);
             pass.set_bind_group(1, &inputs, &[]);
@@ -1316,7 +1312,11 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         // its choices are uneven.
         let boxes: Vec<EmitterBox> = (0..256)
             .map(|i: i32| {
-                let min = [(i * 37) % 97 * (1 + i % 3), i % 5, (i * 53) % 89 * (1 + i % 4)];
+                let min = [
+                    (i * 37) % 97 * (1 + i % 3),
+                    i % 5,
+                    (i * 53) % 89 * (1 + i % 4),
+                ];
                 EmitterBox {
                     min,
                     max: min.map(|m| m + 1 + i % 2 * 3),
@@ -1327,7 +1327,10 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         let (shares, probabilities) = descend_every_number(&Emitters::pack(&boxes));
         let numbers = f64::from(1u32 << 24);
         let total: f64 = probabilities.iter().map(|&p| f64::from(p)).sum();
-        assert!((total - 1.0).abs() < 1e-4, "the probabilities sum to {total}");
+        assert!(
+            (total - 1.0).abs() < 1e-4,
+            "the probabilities sum to {total}"
+        );
         let mut worst = 0.0f64;
         let mut apart = 0.0f64;
         for (i, (&count, &p)) in shares.iter().zip(&probabilities).enumerate() {
@@ -1348,7 +1351,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     #[test]
     #[ignore = "a measurement, not a check"]
     fn time_the_build() {
-        for n in [10_000, 16_384, 131_072] {
+        for n in [1_024, 4_096, 10_000, 16_384, 131_072] {
             let (boxes, weights) = lamp_field(n);
             for cores in [1, 4, machine::threads()] {
                 let mut best = f64::MAX;

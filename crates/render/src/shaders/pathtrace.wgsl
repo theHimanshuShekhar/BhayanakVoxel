@@ -27,9 +27,9 @@
 // light tree (#405), and a direction over the solid angle that the emitter's faces cover (so that a
 // close emitter makes no speckle), and counts it if nothing is in the way. The bounce ray that
 // finds an emitter is weighed against that sample by the balance heuristic, with the true density of
-// the sampling (`emitter_hit_pdf`) and of the bounce, so the weights add up to 1; the tree reaches
-// every emitter, so the bounce rays only add a partition of the same light. A room that is lit by one
-// emissive Voxel and nothing else converges for that reason.
+// the sampling (`emitter_hit_pdf`) and of the bounce, so the weights add up to 1. An emitter the tree
+// leaves out (over the machine's budget) has no density there, so the bounce rays count it in full.
+// A room that is lit by one emissive Voxel and nothing else converges for that reason.
 //
 // The first surface of a path (the one the camera sees) is shaded with the smooth computed normal
 // of #202 where the Material has one (`shading_normal`, common.wgsl): the sun's cosine and the

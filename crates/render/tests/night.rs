@@ -1,10 +1,11 @@
-//! A proper night (#405): dark under the violet sky, lit by the Moon, emitters and many lights.
-//! Needs a Vulkan device (lavapipe in CI).
+//! Many lamps (#405): the light tree finds them at any distance and in a crowd, and the Moon comes
+//! from a body. Needs a Vulkan device (lavapipe in CI).
 
 mod common;
 
 use brick_store::{BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
+use render::daylight::{DaySky, MoonBody};
 use render::{Camera, Image, Offscreen, Resolution, Scene, Stages, Sun};
 
 fn material(table: &MaterialTable, name: &str) -> Material {
@@ -92,6 +93,9 @@ fn lit_floor_with_emitters(emitters: usize) -> Scene {
     assert_eq!(placed, emitters - 1);
     Scene::new(&store, None)
 }
+
+/// The least mean a night with a new Moon may show: its own sky's light on the ground.
+const NEW_MOON_FLOOR: f32 = 0.002;
 
 fn mean_luminance(image: &Image) -> f32 {
     let n = (image.width * image.height) as f64;
@@ -181,9 +185,9 @@ fn a_scene_with_100_1000_and_10000_emitters_lights_the_floor_within_a_lamps_reac
 }
 
 #[test]
-fn the_nights_exposure_keeps_a_dark_night_dark_under_the_violet_sky() {
-    // A flat floor under the night sky at midnight: the sky is violet and the night is dark against
-    // noon, while the Moon still lights the ground.
+fn a_new_moon_night_is_still_above_the_floor_and_dimmer_than_the_full_moon() {
+    // A MoonBody at phase 0 casts no light: only the night sky's own floor is left, and it must
+    // still read, not be pitch black.
     let mut store = BrickStore::new();
     for x in -40..40 {
         for z in -40..40 {
@@ -195,38 +199,141 @@ fn the_nights_exposure_keeps_a_dark_night_dark_under_the_violet_sky() {
     }
     let scene = Scene::new(&store, None);
     let camera = Camera::looking_at([0.0, 22.0, 50.0], [0.0, 28.0, -40.0]);
-    let render = |time: f64| {
+    let render = |phase: f32| {
         let mut gpu = Offscreen::new(96, 54, &scene).unwrap();
         gpu.set_ground_level(0.0);
         gpu.set_stages(Stages::default());
         gpu.set_flat_ambient(false);
-        gpu.set_day_sky(render::DaySky::at(time), true);
-        gpu.render(&camera)
+        gpu.set_day_sky(DaySky::at(0.0), true);
+        gpu.set_moon_body(Some(
+            MoonBody::new([0.0, 1.0, 0.0], 0.04, phase).expect("a moon"),
+        ));
+        let key = gpu.key_light(&camera);
+        (gpu.render(&camera), key)
     };
-    let day = render(0.5);
-    let night = render(0.0);
-    let day_mean = mean_luminance(&day);
-    let night_mean = mean_luminance(&night);
-    eprintln!("day mean {day_mean:.3}, night mean {night_mean:.3}");
+    let (new, new_key) = render(0.0);
+    let (full, full_key) = render(1.0);
+    let new_mean = mean_luminance(&new);
+    let full_mean = mean_luminance(&full);
+    eprintln!("new moon mean {new_mean:.4}, full moon mean {full_mean:.4}");
     assert!(
-        night_mean < 0.35 * day_mean,
-        "the night is not dark: {night_mean} against {day_mean}"
+        new_key.radiance.iter().all(|&c| c == 0.0),
+        "a new Moon casts no light: {:?}",
+        new_key.radiance
     );
-    assert!(night_mean > 0.002, "the night is pitch black: {night_mean}");
-    // The upper rows (the sky) lean violet: blue and red above green.
-    let (mut r, mut g, mut b, mut n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for y in 0..night.height / 5 {
-        for x in 0..night.width {
-            let i = ((y * night.width + x) * 4) as usize;
-            r += f64::from(night.rgba[i]);
-            g += f64::from(night.rgba[i + 1]);
-            b += f64::from(night.rgba[i + 2]);
-            n += 1.0;
+    assert!(
+        full_key.is_moon && full_key.radiance[0] > 0.0,
+        "the full Moon is the key light at midnight: {full_key:?}"
+    );
+    assert!(
+        new_mean > NEW_MOON_FLOOR,
+        "a new-moon night is too dark to read: {new_mean} (full Moon {full_mean})"
+    );
+    assert!(
+        full_mean > 1.2 * new_mean,
+        "the full Moon makes no difference: {full_mean} against {new_mean}"
+    );
+}
+
+/// A crowded cluster of lamps low over a floor, partly hidden by rock pillars: the tree has to
+/// choose among close, similarly important lights with occlusion, not between one bright lamp and
+/// many far ones.
+fn crowded_lamps_scene() -> Scene {
+    let table = night_table();
+    let (rock, bright, dim) = (
+        material(&table, "rock"),
+        material(&table, "bright light"),
+        material(&table, "dim light"),
+    );
+    let mut store = BrickStore::new();
+    for x in -48..96 {
+        for z in -48..96 {
+            store.set(VoxelCoord([x, -1, z]), Some(rock));
         }
     }
-    let (r, g, b) = (r / n, g / n, b / n);
-    assert!(
-        b > g * 1.15 && r > g * 1.02,
-        "night sky is not violet: r {r:.1} g {g:.1} b {b:.1}"
+    // 62 dim lamps and two bright ones in an 8 x 8 cluster 2 m across, 2 to 4 Voxels above the
+    // floor, with pillars between them that hide some lamps from parts of the floor.
+    for i in 0..8 {
+        for j in 0..8 {
+            let x = 16 + i * 5;
+            let z = 16 + j * 5;
+            let y = 2 + (i + j) % 3;
+            let lamp = if (i, j) == (3, 4) || (i, j) == (5, 2) {
+                bright
+            } else {
+                dim
+            };
+            store.set(VoxelCoord([x, y, z]), Some(lamp));
+            if (i + j) % 3 == 0 {
+                for dy in 0..9 {
+                    store.set(VoxelCoord([x + 2, dy, z + 2]), Some(rock));
+                }
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+#[test]
+fn a_crowded_partly_hidden_cluster_agrees_between_primary_and_the_reference() {
+    let scene = crowded_lamps_scene();
+    let table = night_table();
+    let mut gpu = Offscreen::with_materials(Resolution::native(32, 24), &scene, &table).unwrap();
+    gpu.use_legacy_light();
+    gpu.set_sun(Sun::from_angles(0.0, -1.0, 0.04));
+    gpu.set_flat_ambient(false);
+    let camera = Camera::looking_at([2.5, 2.2, 3.2], [2.5, 0.1, 1.9]);
+    let mut image = gpu.render(&camera);
+    for _ in 1..12 {
+        image = gpu.render(&camera);
+    }
+    let reference = gpu.render_reference(&camera, 8);
+    let primary_mean = mean_luminance(&image);
+    let reference_mean = mean_luminance(&reference);
+    let primary_centre = central_luminance(&image);
+    let reference_centre = central_luminance(&reference);
+    eprintln!(
+        "crowded cluster: primary mean {primary_mean:.4} centre {primary_centre:.4}, \
+         reference mean {reference_mean:.4} centre {reference_centre:.4}"
     );
+    assert!(
+        reference_mean > 0.01,
+        "the cluster does not light the floor"
+    );
+    assert!(primary_mean > 0.01, "Primary's floor is dark");
+    assert!(
+        (primary_mean / reference_mean - 1.0).abs() < 0.15,
+        "Primary {primary_mean} against Reference {reference_mean}"
+    );
+    assert!(
+        (primary_centre / reference_centre - 1.0).abs() < 0.25,
+        "Primary centre {primary_centre} against Reference {reference_centre}"
+    );
+}
+
+#[test]
+fn the_tree_built_beside_the_frame_is_the_one_built_in_line() {
+    // More lamps than are built in line, so the update's tree comes from the other thread.
+    let table = night_table();
+    let dim = material(&table, "dim light");
+    let side = 72;
+    assert!(side * side > render::emitters::INLINE_BOXES as i32);
+    let mut store = BrickStore::new();
+    for x in 0..side {
+        for z in 0..side {
+            store.set(VoxelCoord([x * 32, 0, z * 32]), Some(dim));
+        }
+    }
+    let mut scene = Scene::new(&store, None);
+    let mut gpu = Offscreen::with_materials(Resolution::native(16, 16), &scene, &table).unwrap();
+    let before = gpu.emitters().boxes;
+    gpu.set_background_emitters(true);
+    let lamp = VoxelCoord([20, 0, 20]);
+    store.set(lamp, Some(dim));
+    let update = scene.update(&store, &[lamp.brick()]).unwrap();
+    gpu.update_scene(&scene, &update).unwrap();
+    gpu.wait_for_emitters();
+    let fresh = Offscreen::with_materials(Resolution::native(16, 16), &scene, &table).unwrap();
+    assert_eq!(gpu.emitters().boxes, before + 1);
+    assert!(gpu.emitters() == fresh.emitters(), "the two builds differ");
 }

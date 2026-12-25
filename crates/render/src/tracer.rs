@@ -883,7 +883,7 @@ pub struct Tracer {
     emitter_index: EmitterIndex,
     /// The light tree being built on its own thread, from the index as it was (see
     /// [`Tracer::refresh_emitters`]), and whether the index has changed since.
-    emitter_job: Option<std::thread::JoinHandle<Emitters>>,
+    emitter_job: Option<std::thread::JoinHandle<(Emitters, wgpu::Buffer)>>,
     emitters_stale: bool,
     /// Whether a big tree is built beside the frame thread (the game) or on it (renders that
     /// must be a function of the scene alone).
@@ -2567,8 +2567,8 @@ impl Tracer {
     }
 
     /// Takes the light tree that was being built if it is done, and builds one if the emitters have
-    /// changed: here if it is small (or background builds are off), on its own thread if not, so
-    /// that a frame never waits for it. One build runs at a time, and the tree in use until it is
+    /// changed: here if it is small (or background builds are off), on its own thread if not, which
+    /// fills the GPU buffer too, so that a frame never waits for either. One build runs at a time, and the tree in use until it is
     /// done is unbiased (see [`crate::emitters`]).
     fn refresh_emitters(&mut self, device: &wgpu::Device) {
         if let Some(job) = self.emitter_job.take() {
@@ -2576,8 +2576,8 @@ impl Tracer {
                 self.emitter_job = Some(job);
                 return;
             }
-            let emitters = job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-            self.install_emitters(device, emitters);
+            (self.emitters, self.emitter_buffer) =
+                job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
         }
         if !std::mem::take(&mut self.emitters_stale) {
             return;
@@ -2588,16 +2588,18 @@ impl Tracer {
         self.emitters_over_budget = boxes > self.emitter_index.budget().boxes;
         self.emitters_ranked_from = camera;
         if self.emitters_in_background && boxes > INLINE_BOXES {
-            self.emitter_job = Some(std::thread::spawn(move || snapshot.build(camera)));
+            let device = device.clone();
+            self.emitter_job = Some(std::thread::spawn(move || {
+                let emitters = snapshot.build(camera);
+                let buffer = emitter_buffer(&device, &emitters);
+                (emitters, buffer)
+            }));
         } else {
-            self.install_emitters(device, snapshot.build(camera));
-        }
-    }
-
-    fn install_emitters(&mut self, device: &wgpu::Device, emitters: Emitters) {
-        if emitters != self.emitters {
-            self.emitter_buffer = emitter_buffer(device, &emitters);
-            self.emitters = emitters;
+            let emitters = snapshot.build(camera);
+            if emitters != self.emitters {
+                self.emitter_buffer = emitter_buffer(device, &emitters);
+                self.emitters = emitters;
+            }
         }
     }
 
