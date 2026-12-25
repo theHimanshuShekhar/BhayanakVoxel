@@ -223,6 +223,9 @@ const REACH: f64 = 6.5;
 
 /// Slack, in Voxels, so that rounding in the bounds on a brick's depths cannot flip a decision.
 const SLACK: f64 = 1e-6;
+/// A Voxel to spare where a height at one point stands for bounds over a box, for the rounding of
+/// the two.
+const ROUNDING: f64 = 1.0;
 
 /// Two unit vectors along the ground where `up`, a unit vector away from the centre, points: the
 /// way ahead, which is towards the +x axis (towards +y at the poles of x), and the way across it.
@@ -1953,6 +1956,16 @@ impl Planet {
             std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
         });
         let sea = self.shape.sea;
+        // A box that reaches above the sea is not solid where the ground at one point of it is
+        // under its top, since the lowest ground of the box is no higher than that: one column,
+        // where the bounds over the whole box cost ten times as much (#544). Nearly every brick
+        // that is not solid is told so here.
+        if far >= sea
+            && near > sea / 2.0
+            && sea + self.height_in(low, high) + ROUNDING - far - SLACK <= 0.0
+        {
+            return false;
+        }
         // A box that reaches above the sea is not solid where the lowest ground is under its top,
         // as for most bricks of the Guard. That can be told without finding the rivers and lakes
         // over the box, which for a box kilometres wide is most of the work.
@@ -1981,6 +1994,20 @@ impl Planet {
                 1.0,
                 (shallowest, highest, f64::from(SEA_LEVEL)),
             )
+    }
+
+    /// The height of the ground above sea level at the middle of the box from `low` to `high`,
+    /// which is away from the Planet's centre, with the rivers and lakes there: what
+    /// [`Planet::ground_range`] of the box holds between its ends. So a proof that fails for this
+    /// height alone fails for the box's bounds too, without working them out.
+    fn height_in(&self, low: [f64; 3], high: [f64; 3]) -> f64 {
+        let point: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) / 2.0);
+        let mut cache = detail::Cache::default();
+        let fields = self.map.fields_at_sized(point, 1.0, &mut cache.warp);
+        fields.elevation
+            + self
+                .relief_at(point, distance(point), fields, 1.0, &mut cache)
+                .offset
     }
 
     /// Whether a box of `corners`, whose nearest point is `near` from the centre, is `reach` or
@@ -2015,6 +2042,14 @@ impl Planet {
         if near < self.shape.sea {
             return false;
         }
+        // Whether the box reaches into `reach` over the ground at its middle: then it is not that
+        // far above the highest ground under it, whose bounds need not be worked out (#544).
+        let height = self.height_in(low, high);
+        let into = |reach: f64| near < self.shape.sea + height + reach + SLACK - ROUNDING;
+        // In the ground or on it: no reach is above it, so the reaches need not be found.
+        if into(0.0) {
+            return false;
+        }
         // A crystal cluster (#204) stands up to its reach above the ground, in the air of a brick
         // of its levels, and grows on ground that is up to its reach to the side. A Plant (#205)
         // stands up to `PLANT_UP_REACH`.
@@ -2024,6 +2059,9 @@ impl Planet {
         // Plant still leaves it above: only the bricks in the band of air that a Plant can
         // reach need to know whether one does.
         let above = |reach: f64| {
+            if into(reach) {
+                return false;
+            }
             let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
                 std::array::from_fn(|a| {
                     if i >> a & 1 == 0 {
