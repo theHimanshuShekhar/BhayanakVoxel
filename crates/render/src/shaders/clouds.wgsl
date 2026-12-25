@@ -584,21 +584,31 @@ fn hg(c: f32, g: f32) -> f32 {
 }
 
 // The key light's scattering by the cloud with `od` of optical depth between a point and the light,
-// as `octaves` octaves of Wrenninge's sum: each has less extinction, less scattering and a
-// broader phase.
-fn sun_scatter(od: f32, cos_t: f32, octaves: u32) -> f32 {
+// as `octaves` octaves of Wrenninge's sum: each has less extinction and a broader phase, and
+// carries a share of the light of the one before. `puff` is 1 for a cumulus or a tower in
+// daylight and 0 otherwise. A puff's octaves each carry as much as the first (#487), so that its
+// lit side is white by its own scattering; and a puff takes three octaves on every tier, those past
+// the tier's own with no phase of their own (isotropic), so that a small machine's puffs are as
+// white and shaded as softly.
+fn sun_scatter(od: f32, cos_t: f32, octaves: u32, puff: f32) -> f32 {
+    let share = mix(0.62, PUFF_OCTAVE_SHARE, puff);
+    let reach = mix(0.45, PUFF_OCTAVE_EXTINCTION, puff);
+    let count = select(octaves, max(octaves, 3u), puff > 0.5);
     var s = 0.0;
     var a = 1.0;
     var b = 1.0;
     var c = 1.0;
-    for (var k = 0u; k < octaves; k++) {
+    for (var k = 0u; k < count; k++) {
         // The forward lobe and the back one, and a share of isotropic scattering (1 over 4 pi): a puff lit from the
         // side is bright on its lit side and not only when the sun is behind it, so it reads as a round
         // white body with a shaded side.
-        let ph = mix(mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3), 0.0796, ISOTROPIC);
+        var ph = 0.0796;
+        if k < octaves {
+            ph = mix(mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3), 0.0796, ISOTROPIC);
+        }
         s += b * ph * exp(-od * a);
-        a *= 0.45;
-        b *= 0.62;
+        a *= reach;
+        b *= share;
         c *= 0.5;
     }
     return s;
@@ -606,11 +616,11 @@ fn sun_scatter(od: f32, cos_t: f32, octaves: u32) -> f32 {
 
 // The share of a cloud's scattering that goes everywhere alike.
 const ISOTROPIC = 0.4;
-// The key's single scattering on a puff, lifted for the bright white lit bodies of the hand-painted
-// look (the shade stays the sky's pastel, and the moon keeps the key as it was); the decks, cirrus
-// and the sea keep the key as it was.
-const CLOUD_DIRECT = 2.10;
-
+// What each octave of a puff's light carries of the one before (a deck, cirrus and the sea: 0.62).
+const PUFF_OCTAVE_SHARE = 1.0;
+// What is left of the extinction from each octave of a puff to the next (elsewhere: 0.45). The
+// later, stronger octaves are held nearer the lit side, so the shade stays a shade.
+const PUFF_OCTAVE_EXTINCTION = 0.6;
 // The light march's steps: shorter than the first build's so the self-shadow of a lobe (a few
 // hundred metres across) is resolved rather than aliased by a 600 m step.
 const LIGHT_STEPS = array<f32, 8>(10.0, 20.0, 35.0, 70.0, 130.0, 230.0, 380.0, 560.0);
@@ -644,42 +654,34 @@ fn sky_table(mu: f32) -> vec3<f32> {
     return textureSampleLevel(ground_sky_clear, nsamp, vec2<f32>(0.5, clamp(mu, 0.0, 1.0)), 0.0).xyz;
 }
 
-// The tint of the shade: cool, a pastel blue for the decks, cirrus and the sea; the puffs' is a
-// little more lavender, for the hand-painted shade.
-const CLOUD_SHADE = vec3<f32>(0.92, 0.97, 1.08);
-const PUFF_SHADE = vec3<f32>(0.86, 0.93, 1.15);
-
 // The light a cloud sends towards the camera from a point at the height fraction `hf` of its
 // layer, the optical depth `od_l` away from the key light, seen at the cosine `cos_t` from the
 // light: the key's single scattering with the octaves, and the sky's ambient, darker at the base
 // (#319) and brighter on the tops. `puff_weight` is 1 for a cumulus or a tower and 0 for a deck, cirrus
 // or the sea. The one function of the cloud's light, which the Reference view calls too (slice 4).
 fn cloud_light(od_l: f32, cos_t: f32, hf: f32, visible: f32, amb_top: vec3<f32>, amb_hor: vec3<f32>, ground: vec3<f32>, puff_weight: f32) -> vec3<f32> {
-    // Under the moon the sky is violet and the cloud's with it: the wash is a sixth and the shade is not cooled.
+    // The sun is the light every other surface has: no boost of its own for a cloud (#487). The moon,
+    // which is the key at night, keeps its small lift on the puffs until the night look (#490).
     let moon = cu.key_rad.w;
-    let direct_puff = mix(CLOUD_DIRECT, 1.22, moon);
-    let direct = cu.key_rad.xyz * (PI * mix(1.0, direct_puff, puff_weight) * sun_scatter(od_l, cos_t, cu.cfg.x) * visible);
-    // The sky's light on a cloud is the pastel of the sky and not its haze: the table's colour, half
-    // washed towards its own brightness (a hero-lit sky's is peach and mauve, and a cloud's shade
-    // goes brown with it) and cooled a little, so a shaded side reads lavender-blue and the lit side
-    // keeps the key's warmth. The bases are darker than the tops (#319, the Elements reveal's).
-    // The puffs' higher-contrast ambient (darker bases, brighter tops) is daylight only; at night they
-    // keep the sky's violet and the light they had.
+    let direct_puff = mix(1.0, 1.22, moon);
+    // Daylight only: the moon's puffs keep the light they had.
     let puff = puff_weight * (1.0 - moon);
+    let direct = cu.key_rad.xyz * (PI * mix(1.0, direct_puff, puff_weight) * sun_scatter(od_l, cos_t, cu.cfg.x, puff) * visible);
+    // The sky's light on a cloud is the sun-free table's own colour, with no tint and no wash toward
+    // grey (#487): a blue sky gives a blue-grey shade. The bases are darker than the tops (#319, the
+    // Elements reveal's). The puffs' higher-contrast ambient (darker bases, brighter tops) is daylight
+    // only; at night they keep the light they had.
     let sky = mix(
         mix(amb_hor * 1.1, amb_top * 1.9, hf),
         mix(amb_hor * 0.70, amb_top * 1.20, hf),
         puff,
     );
-    let grey = vec3<f32>(dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)));
-    let shade = mix(CLOUD_SHADE, PUFF_SHADE, puff_weight);
     let base_light = mix(
         mix(0.45, 1.0, smoothstep(0.0, 0.6, hf)),
         mix(0.28, 1.0, smoothstep(0.0, 0.65, hf)) * 0.78,
         puff,
     );
-    let ambient = mix(grey, sky, mix(0.5, 0.85, moon)) * mix(shade, vec3<f32>(1.0), moon) * base_light;
-    return direct + ambient + ground;
+    return direct + sky * base_light + ground;
 }
 
 // The light that the ground sends up into a cloud's base (an extra of the ceiling): the ground's albedo
@@ -1284,6 +1286,32 @@ fn sky_clouds_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let t = 0.5 * (ma.t + mb.t);
     // lighting: Clouds
     textureStore(ground_sky_w, id.xy, vec4<f32>(l + t * clear.xyz, clear.w));
+}
+
+// The water's mirror table (#487, `reflected_sky`), bound where `ground_sky_w` is: the clouds over
+// black in the sky in each direction, one march a texel, all the way round in azimuth from the sun (0
+// to 1 across the table is -pi to pi, the seam opposite the sun), so a reflected cloud is where the
+// cloud is. The views' table averages the two sides of the sun's plane into one. The elevation is
+// `ground_sky`'s, and the clear sky behind the clouds is its own, filtered up to this size.
+@compute @workgroup_size(8, 8)
+fn sky_mirror_pass(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(ground_sky_w);
+    if id.x >= size.x || id.y >= size.y {
+        return;
+    }
+    let phi = ((f32(id.x) + 0.5) / f32(size.x) - 0.5) * 2.0 * ATMO_PI;
+    let sin_el = (f32(id.y) + 0.5) / f32(size.y);
+    let cos_el = sqrt(max(1.0 - sin_el * sin_el, 0.0));
+    let up = atmo.up.xyz;
+    let towards = sun_horizontal();
+    let across = cross(up, towards);
+    let d = normalize(cos_el * (cos(phi) * towards + sin(phi) * across) + sin_el * up);
+    let half = 0.5 / vec2<f32>(f32(GROUND_SKY_W), f32(GROUND_SKY_H));
+    let uv = clamp(vec2<f32>(abs(phi) / ATMO_PI, sin_el), half, 1.0 - half);
+    let clear = textureSampleLevel(ground_sky_clear, nsamp, uv, 0.0);
+    let m = march_core(cu.cam.xyz, d, 1.0e9, 0.5, vec2<f32>(0.5), false);
+    // lighting: Clouds
+    textureStore(ground_sky_w, id.xy, vec4<f32>(m.l + m.t * clear.xyz, clear.w));
 }
 
 // ------------------------------------------------------------------------------------------

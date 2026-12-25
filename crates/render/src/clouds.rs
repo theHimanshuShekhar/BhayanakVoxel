@@ -28,7 +28,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::atmosphere::AtmosphereTables;
+use crate::atmosphere::{AtmosphereTables, MIRROR_SKY_BINDING};
 use crate::camera::Camera;
 use crate::cloud_cache::{self, CachePlan, MachineClass};
 use crate::cloud_shadow::{FillSchedule, Geometry, MAX_CASCADES, ShadowPlan};
@@ -771,6 +771,8 @@ pub struct Clouds {
     copy_kernel: Kernel,
     shadow_kernel: Kernel,
     sky_kernel: Kernel,
+    /// The water's mirror table (#487), with the sky kernel's bindings.
+    mirror_kernel: Kernel,
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     counters: wgpu::Buffer,
@@ -1049,30 +1051,27 @@ impl Clouds {
                 ),
             ],
         );
-        let sky_kernel = Kernel::new(
-            device,
-            &module,
-            "sky_clouds_pass",
-            &[
-                // The frame: `hazed` (which the march names for its per-step transmittance, an
-                // extra the sky pass never turns on) reads whether there is an atmosphere.
-                uni(2),
-                uni(24),
-                tex3(21),
-                sampler_entry,
-                counters_entry,
-                tex2f(31),
-                store2(32, rgba16),
-                tex3(34),
-            ]
-            .into_iter()
-            .chain(
-                AtmosphereTables::layout_entries()
-                    .into_iter()
-                    .filter(|e| e.binding != 15),
-            )
-            .collect::<Vec<_>>(),
-        );
+        let sky_entries: Vec<wgpu::BindGroupLayoutEntry> = [
+            // The frame: `hazed` (which the march names for its per-step transmittance, an
+            // extra the sky pass never turns on) reads whether there is an atmosphere.
+            uni(2),
+            uni(24),
+            tex3(21),
+            sampler_entry,
+            counters_entry,
+            tex2f(31),
+            store2(32, rgba16),
+            tex3(34),
+        ]
+        .into_iter()
+        .chain(
+            AtmosphereTables::layout_entries()
+                .into_iter()
+                .filter(|e| e.binding != 15 && e.binding != MIRROR_SKY_BINDING),
+        )
+        .collect();
+        let sky_kernel = Kernel::new(device, &module, "sky_clouds_pass", &sky_entries);
+        let mirror_kernel = Kernel::new(device, &module, "sky_mirror_pass", &sky_entries);
         // The density cache's fill (#337): the density function at the cells of the generation being
         // built. It reads the noise and the uniform, and writes the grid.
         let cache_kernel = Kernel::new(
@@ -1173,6 +1172,7 @@ impl Clouds {
             copy_kernel,
             shadow_kernel,
             sky_kernel,
+            mirror_kernel,
             uniform,
             sampler,
             counters,
@@ -1670,6 +1670,7 @@ impl Clouds {
             clear,
             cache_view,
             frame_buffer,
+            true,
         );
         self.sky_clouded = true;
 
@@ -1814,7 +1815,8 @@ impl Clouds {
     }
 
     /// The sky pass: the table the views read, from the clear one (as it is when the uniform's flag
-    /// says there are no clouds). Then the sky's sampling distribution of the result.
+    /// says there are no clouds). Then the sky's sampling distribution of the result. With clouds in
+    /// it (`clouded`), the water's mirror table too, if the tier has one (#487).
     #[allow(clippy::too_many_arguments)]
     fn sky_pass(
         &self,
@@ -1826,6 +1828,7 @@ impl Clouds {
         clear: &wgpu::TextureView,
         cache: &wgpu::TextureView,
         frame_buffer: &wgpu::Buffer,
+        clouded: bool,
     ) {
         let (_, live_table) = atmosphere.sky_tables();
         let entries: Vec<wgpu::BindGroupEntry<'_>> = [
@@ -1842,7 +1845,12 @@ impl Clouds {
             view_entry(34, cache),
         ]
         .into_iter()
-        .chain(atmosphere.entries().into_iter().filter(|e| e.binding != 15))
+        .chain(
+            atmosphere
+                .entries()
+                .into_iter()
+                .filter(|e| e.binding != 15 && e.binding != MIRROR_SKY_BINDING),
+        )
         .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud sky"),
@@ -1857,6 +1865,28 @@ impl Clouds {
             crate::atmosphere::GROUND_SKY_SIZE.1.div_ceil(8),
             1,
         );
+        if clouded && let Some((mirror, size)) = atmosphere.mirror_table() {
+            // The same bindings, with the mirror table where the views' table is written.
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = entries
+                .into_iter()
+                .map(|e| {
+                    if e.binding == 32 {
+                        view_entry(32, mirror)
+                    } else {
+                        e
+                    }
+                })
+                .collect();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud sky mirror"),
+                layout: &self.mirror_kernel.layout,
+                entries: &entries,
+            });
+            pass.set_pipeline(&self.mirror_kernel.pipeline);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            atmosphere.set_mirror_live(true);
+        }
         atmosphere.encode_cdf(device, &mut pass);
     }
 
@@ -1891,6 +1921,7 @@ impl Clouds {
             clear,
             &self.no_cache,
             frame_buffer,
+            false,
         );
     }
 

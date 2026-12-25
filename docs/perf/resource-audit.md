@@ -1771,3 +1771,19 @@ records the generator and cache measurements that were run.
   30 s after control, bearing 128° and level) and timed cold-start shots at t = 5, 15, 30, 60 s
   need the real-time window/bench run and are likewise left for the user. The shipped default is
   the recommended smoothstep above; the code is ready to swap the curve after the board pick.
+
+## The water mirror's sky table (#487)
+
+Clouds reflected in water are read from a table of their own on strong machines (`WaterTier::mirror_sky`, by `cloud_cache::MachineClass`): 64 × 32 at the floor (the views' own table: nothing made, nothing marched), 256 × 64 at mid and 512 × 128 at big. It is filled every frame that draws clouds, one march a texel, on the GPU.
+
+**Measured** on the 4090, a 256 × 144 view, the ceiling's cloud tier, cover 0.6, the compute tracer, the median of 60 frames of the whole `cloud_sky` pass (which also builds the sky's sampling distribution):
+
+| Regime | floor 64 × 32 | mid 256 × 64 | big 512 × 128 |
+| --- | --- | --- | --- |
+| Cumulus | 0.69 ms | 1.01 ms (+0.33) | 1.06 ms (+0.37) |
+| Deck | 0.39 ms | 0.63 ms (+0.24) | 0.76 ms (+0.36) |
+| Tower | 1.22 ms | 1.86 ms (+0.63) | 1.90 ms (+0.68) |
+
+Memory is 0.1 MiB at mid and 0.5 MiB at big.
+
+**Follow-up (not done):** the table is marched whole every frame. Filling it over several frames, as the shadow map is filled, or only in frames where water is on screen, would take most of the +0.2 to +0.7 ms back.

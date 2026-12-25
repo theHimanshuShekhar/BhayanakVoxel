@@ -3578,6 +3578,9 @@ impl Tracer {
         size: (u32, u32),
     ) {
         self.post.set_light(self.camera_light(camera, sun));
+        // The water's mirror table is the water tier's size (#487).
+        let mirror = self.water_tier().mirror_sky;
+        self.atmosphere.set_mirror_size(device, mirror);
         // Before the air: the aerial perspective reads how much sky the camera sees.
         self.encode_sky_probe(device, queue, profiler, encoder, camera);
         if let Some(air) = self.air() {
@@ -4541,6 +4544,8 @@ impl Tracer {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        // No clouds in this frame: the water reads `ground_sky` itself (#487).
+        self.atmosphere.set_mirror_live(false);
         if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
             clouds.restore_sky(
                 device,

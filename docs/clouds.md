@@ -247,14 +247,24 @@ The sea's Weather follows the Climate, like the land:
 
 ### The look (#319, #323)
 
-- **The art direction is [`look.md`](look.md)** (2026-12-22): the clouds take their light, haze, Camera exposure and Grade from there. **Decided, not built yet** ([Clouds and water retuned to the new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/487)):
+- **The art direction is [`look.md`](look.md)** (2026-12-22): the clouds take their light, haze, Camera exposure and Grade from there. **Built** ([Clouds and water retuned to the new light](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/487), "As built (#487)"):
   - **White at noon** with blue-grey shade, **gold at sunset**, **violet at night**. The gold and the violet come from the Grade and the low sun, never from a tint on the cloud.
   - The cumulus shapes, the cover, the darker bases and the absence of dark hollows (#452) stay.
-  - The shading made for the old peach sky goes: the 2.1× sun boost (`CLOUD_DIRECT`), the shade tints (`CLOUD_SHADE`, `PUFF_SHADE`) and the wash toward grey. If the clouds then look dull, their own scattering is corrected, never the sun.
+  - The shading made for the old peach sky is gone: the 2.1× sun boost (`CLOUD_DIRECT`), the shade tints (`CLOUD_SHADE`, `PUFF_SHADE`) and the wash toward grey. If the clouds then look dull, their own scattering is corrected, never the sun.
 - **The board's two notes** (#319): the night is darker, with the violet kept; and the cloud bases are darker, for more contrast under the lit tops, as in the Elements reveal.
 - **The spike's clouds read brown and murky (tuned in 1d, #338),** and broken cumulus looked like overcast, because the haze and the ambient term flatten it. The board is bright. Tuning to the board was slice 1d. It does not change any cost.
 - **The cumulus regime's 1d target is Ghibli-style puffy cumulus** (owner, 2026-12-11: "Love the look of ghibli style clouds in planetsmith"; `INSPIRATION.md`). Bright white bodies, crisp billowy cauliflower tops and soft shading. The other regimes keep their spec (the deck with cirrus, the towers with anvils, the sea of clouds). It is a target for the owner's eye, with no automatic gate (#328).
 - **The owner judges the look by eye** on the look-dev contact sheet, next to the board's images. There is no automatic look gate (#328).
+
+### As built (#487)
+
+The cloud's light under the new clear sky (`cloud_light`, `shaders/clouds.wgsl`). Where it differs from slice 1d's light above, this one holds.
+
+- **No sun boost and no tints.** The key's single scattering is the sun's (the moon keeps the puffs' 1.22 lift). The sky's light on a cloud is the sun-free table's own colour, by day and by night, with no cooling and no wash toward grey. `CLOUD_DIRECT`, `CLOUD_SHADE` and `PUFF_SHADE` are removed.
+- **The puffs' own scattering is stronger in daylight.** Without the boost a cumulus was grey at noon (a lit side about 0.39 of the key, under half of a white wall). Each octave of a puff now carries as much light as the first (`PUFF_OCTAVE_SHARE` 1.0, was 0.62), about 0.60 of the key, and each later octave keeps more of the extinction (`PUFF_OCTAVE_EXTINCTION` 0.6, was 0.45), so the shade stays a shade. A tier with one or two octaves takes the rest of the three as isotropic ones, so a low-end machine's puffs are as white. Decks, cirrus, the sea and the moon's light are as before. The value is for your eye (#487).
+- **Kept:** the phase function, `ISOTROPIC` (0.4), the octave count of each tier, the darker bases, the puffs' more contrasted day ambient, the ground bounce, and every shape, cover and cost of the march.
+- **Reflected clouds** on strong machines are read from a larger sky table of the water mirror's own, filled by `sky_mirror_pass` in the `cloud_sky` pass (`water.md` "As built in #487").
+- **Violet at night** comes with the night look (#490).
 
 ## The sun and the sky (#329)
 
