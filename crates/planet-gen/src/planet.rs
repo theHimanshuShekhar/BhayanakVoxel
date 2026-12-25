@@ -730,16 +730,6 @@ impl Planet {
         self.ground_range_near(corners, size, near.as_ref())
     }
 
-    /// A height that the lower bound of [`Planet::ground_range`] at Voxels 1 wide is not above,
-    /// whatever rivers and lakes are there. A river only cuts the ground down, except that it
-    /// damps the detail towards the map's own elevation, which lifts no more than to that: so the
-    /// lowest elevation with the detail's rise and none of its dip (and a Voxel for rounding).
-    fn lowest_at_most(&self, corners: &[[f64; 3]]) -> f64 {
-        let fields = self.map.field_range_sized(corners, 1.0);
-        let (below, _) = self.detail.bounds(&self.map, corners, 1.0, fields);
-        fields.elevation.0 + below.max(0.0) + 1.0
-    }
-
     /// [`Planet::ground_range`] with the loose bound on the shared warp (a few Voxels wider than
     /// the tight one, and much cheaper): for what only prunes work, as the Plants' blocks that the
     /// ground cannot be in, which a looser bound only sends to be looked at and found empty.
@@ -1966,12 +1956,6 @@ impl Planet {
         {
             return false;
         }
-        // A box that reaches above the sea is not solid where the lowest ground is under its top,
-        // as for most bricks of the Guard. That can be told without finding the rivers and lakes
-        // over the box, which for a box kilometres wide is most of the work.
-        if far >= sea && sea + self.lowest_at_most(&corners) - far - SLACK <= 0.0 {
-            return false;
-        }
         let (lowest, highest) = self.ground_range(&corners, 1.0);
         // Wholly above the ground and below the sea: water, or ice on a polar sea, which are
         // solid, and no cave is there (the deep sea is most of the bricks that no ground proves).
@@ -2092,31 +2076,37 @@ impl Planet {
         let crystals = self
             .crystal_reach(level, low, high)
             .max(self.formation_reach(low, high));
-        if !above(crystals) {
-            return false;
-        }
         if !self.plants {
+            return above(crystals);
+        }
+        // A box that far above the ground as a Plant reaches is as far above it as anything
+        // shorter reaches: the sky is told so by one bound over a box, not three (#544).
+        let longest = crystals.max(PLANT_UP_REACH);
+        if above(longest) {
             return true;
+        }
+        // Likewise the ground cover's reach and the crystals' on their own.
+        let clear_of_cover = above(crystals.max(COVER_UP_REACH));
+        if !clear_of_cover && !above(crystals) {
+            return false;
         }
         // Each layer of Plants asks at its own levels: above the last level with its shapes the
         // layer has no Voxels in the brick itself, but the bricks under it do (the loader skips a
         // whole subtree on this answer), so the box is asked at the layer's last level, not
         // answered `true` for it. (A box above the layer's own reach is air at once, whatever its
         // level.)
-        let longest = crystals.max(PLANT_UP_REACH);
-        if !above(longest) {
-            let at = level.min(self.plant_levels);
-            if self.tree_reach(at, low, high) != 0.0 {
-                return false;
-            }
+        if self.tree_reach(level.min(self.plant_levels), low, high) != 0.0 {
+            return false;
         }
         // The ground cover (#273) stands a few metres above the ground at most: only the bricks in
         // that band of air ask where its clumps are.
-        if !above(crystals.max(COVER_UP_REACH)) {
-            let at = level.min(COVER_MAX_LEVEL);
-            return self.plant_reach(trees::Layer::Undergrowth, at, low, high) == 0.0;
-        }
-        true
+        clear_of_cover
+            || self.plant_reach(
+                trees::Layer::Undergrowth,
+                level.min(COVER_MAX_LEVEL),
+                low,
+                high,
+            ) == 0.0
     }
 
     /// A brick of the Guard, if `coord` of `level` is one: as [`Planet::coarse_brick`] makes it,
@@ -3933,10 +3923,11 @@ mod tests {
         }
     }
 
-    /// [`Planet::solid_below`] answers "no" early, before the rivers are found, from a height
-    /// that the range's low end is not above: over rivers and lakes too, at every level.
+    /// [`Planet::solid_below`] and [`Planet::air_below`] answer "no" early from the height at the
+    /// middle of the box, which the bounds over the whole box hold between their ends: over rivers
+    /// and lakes too, at every level.
     #[test]
-    fn solid_belows_early_answer_is_the_full_ones() {
+    fn the_height_at_a_boxs_middle_is_between_the_boxs_bounds() {
         let planet = planet();
         let map = planet.map();
         let size = map.size();
@@ -3961,11 +3952,13 @@ mod tests {
                 });
                 let near = Near::build(&planet.map, &corners, 1.0);
                 watered += usize::from(near.is_some());
-                let (lowest, _) = planet.ground_range_near(&corners, 1.0, near.as_ref());
-                let bound = planet.lowest_at_most(&corners);
+                let bounds = planet.ground_range_water(&corners, 1.0, near.as_ref());
+                let height = planet.height_in(low, low.map(|l| l + width));
+                let highest = bounds.high.max(bounds.water);
                 assert!(
-                    lowest <= bound,
-                    "level {level} at {direction:?}: {lowest} above {bound}"
+                    bounds.low <= height + ROUNDING && height <= highest + ROUNDING,
+                    "level {level} at {direction:?}: {height} out of {} to {highest}",
+                    bounds.low
                 );
             }
         }
@@ -4221,6 +4214,139 @@ mod tests {
             proven > 100 && not > 100 && in_band > 100,
             "{proven} {not} {in_band}"
         );
+    }
+
+    /// [`Planet::solid_below`] by the bounds over the whole box alone, with no answer from the
+    /// height at its middle (#544).
+    fn solid_below_by_the_bounds(planet: &Planet, level: usize, coord: BrickCoord) -> bool {
+        if planet.shape.inside_interior(level, coord) {
+            return true;
+        }
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let low = coord.0.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        let (near, far) = radii_of_box(low, high);
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
+        });
+        let sea = planet.shape.sea;
+        let (lowest, highest) = planet.ground_range(&corners, 1.0);
+        if far < sea && sea + highest - near + SLACK <= 0.0 {
+            return true;
+        }
+        let shallowest = sea + lowest - far - SLACK;
+        shallowest > 0.0
+            && !planet.formations.may_carve_box(
+                &planet.map,
+                (low, high),
+                1.0,
+                (shallowest, highest, f64::from(SEA_LEVEL)),
+            )
+    }
+
+    /// [`Planet::air_below`] by the bounds over a box for each reach, with no answer from the
+    /// height at the brick's middle and none from a longer reach for a shorter one (#544).
+    fn air_below_by_the_bounds(planet: &Planet, level: usize, coord: BrickCoord) -> bool {
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let low = coord.0.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        let (near, _) = radii_of_box(low, high);
+        if near >= f64::from(planet.shape.max) {
+            return true;
+        }
+        if near < planet.shape.sea {
+            return false;
+        }
+        let above = |reach: f64| {
+            let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+                std::array::from_fn(|a| {
+                    if i >> a & 1 == 0 {
+                        low[a] - reach
+                    } else {
+                        high[a] + reach
+                    }
+                })
+            });
+            planet.clears_ground_and_water(&corners, near, reach)
+        };
+        let crystals = planet
+            .crystal_reach(level, low, high)
+            .max(planet.formation_reach(low, high));
+        if !above(crystals) {
+            return false;
+        }
+        if !planet.plants {
+            return true;
+        }
+        if !above(crystals.max(PLANT_UP_REACH))
+            && planet.tree_reach(level.min(planet.plant_levels), low, high) != 0.0
+        {
+            return false;
+        }
+        above(crystals.max(COVER_UP_REACH))
+            || planet.plant_reach(
+                trees::Layer::Undergrowth,
+                level.min(COVER_MAX_LEVEL),
+                low,
+                high,
+            ) == 0.0
+    }
+
+    /// The answers from one height and from the longest reach are the ones of every bound, brick
+    /// by brick: in every Biome and by the water, from under the ground to over the crowns, at
+    /// every level a loader asks.
+    #[test]
+    fn the_proofs_from_one_height_are_the_ones_from_the_boxs_bounds() {
+        let planet = planet();
+        let map = planet.map();
+        let size = map.size();
+        let mut places = lines().to_vec();
+        let mut of_biome = std::collections::BTreeMap::new();
+        let mut water = 0;
+        for (f, j, i) in
+            (0..6).flat_map(|f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, j, i))))
+        {
+            let texel = map.texel(f, i, j);
+            let found = of_biome.entry(format!("{:?}", texel.biome)).or_insert(0);
+            let wet = texel.lake != NO_LAKE || (texel.drainage >= 112 && texel.elevation >= 0);
+            water += usize::from(wet);
+            if *found < 3 || (wet && water % 97 == 0) {
+                *found += 1;
+                places.push(map.texel_direction(f, i, j));
+            }
+        }
+        assert!(of_biome.len() > 5, "{of_biome:?}");
+        // [solid, not solid, air, not air]
+        let mut counts = [0; 4];
+        for &direction in &places {
+            let surface = planet.ground_height(direction).max(0.0);
+            for level in 0..=9 {
+                let width = f64::from(BRICK_SIZE << level);
+                let near_it = (-6..=8).map(|step| f64::from(step) * width / 2.0);
+                let crowns = [3.0, 12.0, 25.0, 38.0, 45.0, 70.0, 400.0].map(|m| m * trees::M);
+                for over in near_it.chain(crowns) {
+                    let coord = ancestor(
+                        along(direction, planet.sea_radius() + surface + over).brick(),
+                        level,
+                    );
+                    let solid = planet.solid_below(level, coord);
+                    assert_eq!(
+                        solid,
+                        solid_below_by_the_bounds(planet, level, coord),
+                        "solid, level {level} {coord:?}"
+                    );
+                    let air = planet.air_below(level, coord);
+                    assert_eq!(
+                        air,
+                        air_below_by_the_bounds(planet, level, coord),
+                        "air, level {level} {coord:?}"
+                    );
+                    counts[usize::from(!solid)] += 1;
+                    counts[2 + usize::from(!air)] += 1;
+                }
+            }
+        }
+        assert!(counts.iter().all(|&n| n > 1000), "{counts:?}");
     }
 
     /// The wide boxes that are answered from the ground alone get the answer that looking for
