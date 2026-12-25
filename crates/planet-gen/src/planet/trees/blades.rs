@@ -1,6 +1,7 @@
 //! **Grass fur and flowers** (#434): blades of grass on the grassy ground, one Voxel wide, as a
 //! function of the column's ground and a hash. They are generated with the ground of a brick, not
-//! as Plants: nothing is cached and there are no sites.
+//! as Plants: there are no sites. Only the columns whose line passes through the brick are asked,
+//! and what a column's ground gives is kept for the bricks beside it (`blade_columns.rs`).
 //!
 //! **The columns** are a lattice on each face of a cube, in the face's Lambert azimuthal
 //! equal-area projection, so that a column is one level-0 Voxel squared of the sea's sphere
@@ -24,6 +25,7 @@ use brick_store::Material;
 
 use super::super::crystals::{dot, unit};
 use super::super::*;
+use super::blade_columns::{Columns, Eval, Key, TILE, Tile};
 use super::{Layer, Tree};
 use crate::biomes;
 
@@ -38,6 +40,9 @@ pub(crate) const BLADE_CHANCE_MOST: f64 = 0.9;
 const CLUMP_CELL: i32 = 32;
 /// How far from the middle of its column a blade stands at most, in columns.
 const JITTER: f64 = 0.35;
+/// What the box a column's line is tested against is widened by, for the rounding of the test, in
+/// Voxels.
+const MARGIN: f64 = 1e-3;
 /// The share of the blade's chance left under a tree's crown, and the share of a crown's width that
 /// counts as under it.
 const UNDER_CROWN: (f64, f64) = (0.5, 0.8);
@@ -58,6 +63,17 @@ pub(in crate::planet) struct Mark {
     /// `None` for a blade, which fills air; `Some` to take the place of that Material only, the
     /// ground's surface (level 2).
     on: Option<Material>,
+}
+
+/// Puts the `marks` of a box of 8 cubed Voxels into its brick.
+fn apply(marks: Vec<Mark>, brick: &mut Brick) {
+    for mark in marks {
+        let local = [mark.at % 8, mark.at / 8 % 8, mark.at / 64].map(|c| c as u8);
+        let now = brick.get(local);
+        if mark.on.map_or(now.is_none(), |on| now == Some(on)) {
+            brick.set(local, Some(mark.material));
+        }
+    }
 }
 
 /// One column's blade.
@@ -104,6 +120,17 @@ impl Planet {
         coord: BrickCoord,
         brick: &mut Brick,
     ) {
+        self.grow_blades_with(Columns::of_machine(), level, coord, brick);
+    }
+
+    /// [`Planet::grow_blades`] through the cache of columns `columns`.
+    fn grow_blades_with(
+        &self,
+        columns: &Columns,
+        level: usize,
+        coord: BrickCoord,
+        brick: &mut Brick,
+    ) {
         if !self.blades_on() || level > COVER_MAX_LEVEL {
             return;
         }
@@ -126,14 +153,8 @@ impl Planet {
         if near > sea + high + slack || far < sea + low - slack {
             return;
         }
-        let marks = self.blade_marks(level, samples.corner([0; 3]), 8, (low, high));
-        for mark in marks {
-            let local = [mark.at % 8, mark.at / 8 % 8, mark.at / 64].map(|c| c as u8);
-            let now = brick.get(local);
-            if mark.on.map_or(now.is_none(), |on| now == Some(on)) {
-                brick.set(local, Some(mark.material));
-            }
-        }
+        let marks = self.blade_marks(columns, level, samples.corner([0; 3]), 8, (low, high));
+        apply(marks, brick);
     }
 
     /// The Material that the blades give the Voxel of `level` at `point`, where the terrain and the
@@ -157,7 +178,7 @@ impl Planet {
         if radius > self.shape.sea + high + slack || radius < self.shape.sea + low - slack {
             return now;
         }
-        self.blade_marks(level, point, 1, (low, high))
+        self.blade_marks(Columns::of_machine(), level, point, 1, (low, high))
             .into_iter()
             .find(|mark| mark.on.map_or(now.is_none(), |on| now == Some(on)))
             .map_or(now, |mark| Some(mark.material))
@@ -168,6 +189,7 @@ impl Planet {
     /// that where two meet in a Voxel the first wins, in any box that holds it.
     fn blade_marks(
         &self,
+        columns: &Columns,
         level: usize,
         first: [f64; 3],
         n: usize,
@@ -175,27 +197,144 @@ impl Planet {
     ) -> Vec<Mark> {
         let w = f64::from(1u32 << level);
         let sea = self.shape.sea;
+        let seed = self.map.seed() ^ BLADE_SALT;
+        // The least and the greatest middle of a Voxel of the level that the box takes (see
+        // `draw`), along each axis.
+        let offset = (w - 1.0) / 2.0;
+        let least = first.map(|f| ((f - offset) / w).ceil() * w + offset);
+        let most = first.map(|f| (((f + n as f64 * w - offset) / w).ceil() - 1.0) * w + offset);
+        // What a column's line must pass through to mark a Voxel of the box.
+        let holds = (
+            least.map(|c| c - w / 2.0 - MARGIN),
+            most.map(|c| c + w / 2.0 + MARGIN),
+        );
+        // What only the box asks, found when a column first needs it.
+        let mut trees = None;
+        let mut carvers = None;
+        let mut tiles: Vec<([i32; 3], Arc<Tile>)> = Vec::new();
+        let mut cache = detail::Cache::default();
+        let mut marks = Vec::new();
+        self.columns_near(level, first, n, |face, cell, column, h, up| {
+            // A column whose line misses the box marks nothing in it, unless its tip leans in.
+            let lean = || {
+                (level == 0)
+                    .then(|| lean_of(up, crate::hash(seed ^ 1, [column[0], column[1], face])))
+                    .flatten()
+            };
+            if !meets(up, holds.0, holds.1)
+                && !lean().is_some_and(|lean| {
+                    // The tip is the Voxel of the line, moved by the lean and rounded again.
+                    meets(
+                        up,
+                        std::array::from_fn(|a| least[a] - 1.0 - lean[a] - MARGIN),
+                        std::array::from_fn(|a| most[a] + 1.0 - lean[a] + MARGIN),
+                    )
+                })
+            {
+                return;
+            }
+            let tile = [face, cell[0].div_euclid(TILE), cell[1].div_euclid(TILE)];
+            let at = match tiles.iter().position(|(held, _)| *held == tile) {
+                Some(at) => at,
+                None => {
+                    let key = Key {
+                        planet: self.caves.id(),
+                        density: self.cover_density.to_bits(),
+                        level: level as u32,
+                        face,
+                        tile: [tile[1], tile[2]],
+                    };
+                    tiles.push((tile, columns.tile(key)));
+                    tiles.len() - 1
+                }
+            };
+            let eval = tiles[at]
+                .1
+                .column(cell, || self.blade(face, column, h, up, &mut cache));
+            let Some(eval) = eval else {
+                return;
+            };
+            let anchor = up.map(|u| u * eval.radius);
+            let blade = Blade {
+                up,
+                ground: distance(anchor),
+                height: u64::from(eval.height),
+                lean: lean(),
+                body: eval.body,
+                tip: eval.tip,
+                surface: eval.surface,
+            };
+            let drawn = marks.len();
+            draw(&blade, level, first, n, &mut marks);
+            if marks.len() == drawn {
+                return;
+            }
+            // Under a crown, only the hardy half stays.
+            if !eval.hardy {
+                let trees = trees.get_or_insert_with(|| self.crowns_over(level, first, n));
+                if under_crown(trees, anchor, up) {
+                    marks.truncate(drawn);
+                    return;
+                }
+            }
+            let carvers = carvers.get_or_insert_with(|| {
+                let span = (n - 1) as f64 * w / 2.0;
+                let radius = distance(first.map(|c| c + span));
+                let half = (span + w / 2.0) * 3f64.sqrt();
+                let shallowest = sea + bounds.0 - (radius + half) - SLACK;
+                self.carvers_near(&Samples { size: w, first }, shallowest, bounds.1)
+            });
+            if !carvers.is_empty()
+                && self.carved(
+                    up.map(|u| u * (blade.ground - 1.0)),
+                    (w - 1.0) / 2.0,
+                    carvers,
+                    &mut None,
+                )
+            {
+                marks.truncate(drawn);
+            }
+        });
+        marks
+    }
+
+    /// The trees whose crown may stand over a blade of the box of [`Planet::blade_marks`].
+    fn crowns_over(&self, level: usize, first: [f64; 3], n: usize) -> Vec<Arc<Vec<Tree>>> {
+        let w = f64::from(1u32 << level);
+        let span = (n - 1) as f64 * w / 2.0;
+        let half = (span + w / 2.0) * 3f64.sqrt();
+        let centre = first.map(|c| c + span);
+        self.plants_reaching(
+            Layer::Trees,
+            0,
+            centre.map(|c| c - half - BLADE_REACH),
+            centre.map(|c| c + half + BLADE_REACH),
+        )
+    }
+
+    /// Calls `each` with every column of `level` that could mark a Voxel of the box of
+    /// [`Planet::blade_marks`], in the order of the marks: the face, the cell of the level's
+    /// lattice on it, the column (the cell in Voxels of level 0, which its hash is of), the hash
+    /// and the way up.
+    fn columns_near(
+        &self,
+        level: usize,
+        first: [f64; 3],
+        n: usize,
+        mut each: impl FnMut(i32, [i32; 2], [i32; 2], u64, [f64; 3]),
+    ) {
+        let w = f64::from(1u32 << level);
+        let sea = self.shape.sea;
         let span = (n - 1) as f64 * w / 2.0;
         let centre = first.map(|c| c + span);
         let radius = distance(centre);
         let Some(dir) = unit(centre) else {
-            return Vec::new();
+            return;
         };
         // From the box's middle to the farthest point of its Voxels.
         let half = (span + w / 2.0) * 3f64.sqrt();
         let reach = half + 1.5 * w + 1.0;
         let margin = (half + 2.0 * BLADE_REACH + 4.0 * w) / radius;
-        let trees = self.plants_reaching(
-            Layer::Trees,
-            0,
-            centre.map(|c| c - half - BLADE_REACH),
-            centre.map(|c| c + half + BLADE_REACH),
-        );
-        let trees: Vec<&Tree> = trees.iter().flat_map(|cube| cube.iter()).collect();
-        let shallowest = sea + bounds.0 - (radius + half) - SLACK;
-        let carvers = self.carvers_near(&Samples { size: w, first }, shallowest, bounds.1);
-        let mut cache = detail::Cache::default();
-        let mut marks = Vec::new();
         for axis in 0..3 {
             let others = [(axis + 1) % 3, (axis + 2) % 3];
             let most = dir[others[0]].abs().max(dir[others[1]].abs());
@@ -235,61 +374,64 @@ impl Planet {
                     if dot(apart, apart) > reach * reach {
                         continue;
                     }
-                    let Some(blade) = self.blade(face, column, h, up, &trees, &mut cache) else {
-                        continue;
-                    };
-                    if !carvers.is_empty()
-                        && self.carved(
-                            blade.up.map(|u| u * (blade.ground - 1.0)),
-                            (w - 1.0) / 2.0,
-                            &carvers,
-                            &mut None,
-                        )
-                    {
-                        continue;
-                    }
-                    draw(&blade, level, first, n, &mut marks);
+                    each(face, [i, j], column, h, up);
                 }
             }
         }
-        marks
     }
 
-    /// The blade of the column whose way up is `up`, if it has one.
+    /// What the ground gives the column whose way up is `up`, if it has a blade: a function of the
+    /// column alone, whatever `cache` was asked before.
     fn blade(
         &self,
         face: i32,
         column: [i32; 2],
         h: u64,
         up: [f64; 3],
-        trees: &[&Tree],
         cache: &mut detail::Cache,
-    ) -> Option<Blade> {
+    ) -> Option<Eval> {
+        // The rivers kept from the last column would move this one's height in its last digits.
+        cache.forget_near();
         let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
-        let spot = self.plant_spot_with(up, fields, &blend, None, cache)?;
-        if !spot.own || spot.snowy {
+        let chance_hit = part(h, 0);
+        // The column's Biome is one of the blend's: with none that would have a blade here, its
+        // ground need not be found.
+        let table = biomes::table();
+        if blend
+            .biomes
+            .iter()
+            .all(|&b| chance_hit >= table.get(b).blades.chance * self.cover_density)
+        {
             return None;
         }
-        let row = biomes::table().get(spot.biome);
-        let mut chance = row.blades.chance * self.cover_density;
-        let chance_hit = part(h, 0);
+        let footing = self.footing(up, fields, &blend, None, cache)?;
+        if !footing.own || footing.snowy {
+            return None;
+        }
+        let row = table.get(footing.biome);
+        let chance = row.blades.chance * self.cover_density;
         if chance_hit >= chance {
             return None;
         }
-        let ground = distance(spot.anchor);
-        let under = trees.iter().any(|tree| {
-            let to = [0, 1, 2].map(|a| spot.anchor[a] - tree.anchor[a]);
-            let rise = dot(to, up);
-            let aside = [0, 1, 2].map(|a| to[a] - rise * up[a]);
-            let width = UNDER_CROWN.1 * tree.width;
-            dot(aside, aside) < width * width
-        });
-        if under {
-            chance *= UNDER_CROWN.0;
-            if chance_hit >= chance {
-                return None;
-            }
-        }
+        let (height, body, tip) = self.looks(row, face, column, h);
+        Some(Eval {
+            radius: footing.radius,
+            height,
+            body,
+            tip,
+            surface: row.surface,
+            hardy: chance_hit < chance * UNDER_CROWN.0,
+        })
+    }
+
+    /// The height and the colours of the blade of a column of the Biome of `row`.
+    fn looks(
+        &self,
+        row: &biomes::Biome,
+        face: i32,
+        column: [i32; 2],
+        h: u64,
+    ) -> (u8, Material, Material) {
         let seed = self.map.seed() ^ BLADE_SALT;
         let tall = 0.6 * clump(seed, face, column[0], column[1]) + 0.4 * part(h, 16);
         let height = SHORTEST + (tall * (BLADE_REACH as u64 - SHORTEST + 1) as f64) as u64;
@@ -301,27 +443,53 @@ impl Planet {
         } else {
             tip
         };
-        // Half of them lean, one of four ways along the ground.
-        let lean = (more >> 32 & 1 == 0).then_some(()).and_then(|()| {
-            let axis = if up[0].abs() < 0.5 { 0 } else { 1 };
-            let mut side = up.map(|u| -u * up[axis]);
-            side[axis] += 1.0;
-            let side = unit(side)?;
-            let other = crate::planet::crystals::cross(up, side);
-            let way = if more >> 33 & 1 == 0 { side } else { other };
-            let turn = if more >> 34 & 1 == 0 { 1.0 } else { -1.0 };
-            Some(way.map(|c| c * turn))
-        });
-        Some(Blade {
-            up,
-            ground,
-            height: height.min(BLADE_REACH as u64),
-            lean,
-            body,
-            tip,
-            surface: row.surface,
-        })
+        (height.min(BLADE_REACH as u64) as u8, body, tip)
     }
+}
+
+/// The way the tip of the blade along `up` leans, of the hash `more` of its column: half of them
+/// lean, one of four ways along the ground.
+fn lean_of(up: [f64; 3], more: u64) -> Option<[f64; 3]> {
+    if more >> 32 & 1 != 0 {
+        return None;
+    }
+    let axis = if up[0].abs() < 0.5 { 0 } else { 1 };
+    let mut side = up.map(|u| -u * up[axis]);
+    side[axis] += 1.0;
+    let side = unit(side)?;
+    let other = crate::planet::crystals::cross(up, side);
+    let way = if more >> 33 & 1 == 0 { side } else { other };
+    let turn = if more >> 34 & 1 == 0 { 1.0 } else { -1.0 };
+    Some(way.map(|c| c * turn))
+}
+
+/// Whether the line from the centre along `up` passes through the box from `low` to `high`.
+fn meets(up: [f64; 3], low: [f64; 3], high: [f64; 3]) -> bool {
+    let (mut near, mut far) = (0.0f64, f64::INFINITY);
+    for a in 0..3 {
+        if up[a] == 0.0 {
+            if low[a] > 0.0 || high[a] < 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let (t0, t1) = (low[a] / up[a], high[a] / up[a]);
+        near = near.max(t0.min(t1));
+        far = far.min(t0.max(t1));
+    }
+    near <= far
+}
+
+/// Whether the column that stands at `anchor`, whose way up is `up`, is under one of the crowns of
+/// `trees`.
+fn under_crown(trees: &[Arc<Vec<Tree>>], anchor: [f64; 3], up: [f64; 3]) -> bool {
+    trees.iter().flat_map(|cube| cube.iter()).any(|tree| {
+        let to = [0, 1, 2].map(|a| anchor[a] - tree.anchor[a]);
+        let rise = dot(to, up);
+        let aside = [0, 1, 2].map(|a| to[a] - rise * up[a]);
+        let width = UNDER_CROWN.1 * tree.width;
+        dot(aside, aside) < width * width
+    })
 }
 
 /// The way up of the column `cell` of the face of `axis` and `sign`, whose cells are `wide` radians
@@ -451,6 +619,73 @@ mod tests {
         })
     }
 
+    /// The blade of a column worked out the plain way, from nothing: the whole spot of its ground,
+    /// as a Plant's, then the chance and the crowns over it.
+    fn plain_blade(
+        planet: &Planet,
+        face: i32,
+        column: [i32; 2],
+        h: u64,
+        up: [f64; 3],
+        trees: &[Arc<Vec<Tree>>],
+    ) -> Option<Blade> {
+        let spot = planet.plant_spot(up)?;
+        if !spot.own || spot.snowy {
+            return None;
+        }
+        let row = biomes::table().get(spot.biome);
+        let mut chance = row.blades.chance * planet.cover_density;
+        if under_crown(trees, spot.anchor, up) {
+            chance *= UNDER_CROWN.0;
+        }
+        if part(h, 0) >= chance {
+            return None;
+        }
+        let (height, body, tip) = planet.looks(row, face, column, h);
+        let more = crate::hash(
+            planet.map.seed() ^ BLADE_SALT ^ 1,
+            [column[0], column[1], face],
+        );
+        Some(Blade {
+            up,
+            ground: distance(spot.anchor),
+            height: u64::from(height),
+            lean: lean_of(up, more),
+            body,
+            tip,
+            surface: row.surface,
+        })
+    }
+
+    /// The brick with its blades as a plain evaluation makes it: every column near it, with no
+    /// test against its box and nothing kept.
+    fn plain(planet: &Planet, level: usize, coord: BrickCoord) -> Brick {
+        let (mut brick, _) = grown_bare(planet, level, coord);
+        let samples = Samples::new(level, coord);
+        let first = samples.corner([0; 3]);
+        let corners: [[f64; 3]; 8] =
+            std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+        let bounds = planet.ground_range(&corners, samples.size);
+        let (w, span) = (samples.size, 3.5 * samples.size);
+        let radius = distance(first.map(|c| c + span));
+        let half = (span + w / 2.0) * 3f64.sqrt();
+        let shallowest = planet.shape.sea + bounds.0 - (radius + half) - SLACK;
+        let carvers = planet.carvers_near(&Samples { size: w, first }, shallowest, bounds.1);
+        let trees = planet.crowns_over(level, first, 8);
+        let mut marks = Vec::new();
+        planet.columns_near(level, first, 8, |face, _, column, h, up| {
+            let Some(blade) = plain_blade(planet, face, column, h, up, &trees) else {
+                return;
+            };
+            let foot = up.map(|u| u * (blade.ground - 1.0));
+            if carvers.is_empty() || !planet.carved(foot, (w - 1.0) / 2.0, &carvers, &mut None) {
+                draw(&blade, level, first, 8, &mut marks);
+            }
+        });
+        apply(marks, &mut brick);
+        brick
+    }
+
     /// The blades of a patch of 10 by 10 m round `up`: the columns on the surface of `name`, the
     /// blades on them and those with a flower on top.
     fn patch(planet: &Planet, name: &str, up: [f64; 3]) -> (u32, u32, u32) {
@@ -465,7 +700,6 @@ mod tests {
         let sea = planet.shape.sea;
         let scale = (2.0 / (1.0 + up[axis].abs())).sqrt() * sea;
         let middle = [(axis + 1) % 3, (axis + 2) % 3].map(|a| crate::round_i32(up[a] * scale));
-        let mut cache = detail::Cache::default();
         let (mut ground, mut blades, mut flowers) = (0, 0, 0);
         for j in middle[1] - 100..middle[1] + 100 {
             for i in middle[0] - 100..middle[0] + 100 {
@@ -486,8 +720,7 @@ mod tests {
                     spot.anchor.map(|c| c - 16.0),
                     spot.anchor.map(|c| c + 16.0),
                 );
-                let trees: Vec<&Tree> = trees.iter().flat_map(|cube| cube.iter()).collect();
-                let blade = planet.blade(face, [i, j], h, way, &trees, &mut cache);
+                let blade = plain_blade(planet, face, [i, j], h, way, &trees);
                 if let Some(blade) = blade {
                     blades += 1;
                     flowers += u32::from(FLOWERS.contains(&blade.tip));
@@ -567,13 +800,19 @@ mod tests {
         found
     }
 
-    /// A brick without and with its blades.
-    fn grown(planet: &Planet, level: usize, coord: BrickCoord) -> (Brick, Brick) {
+    /// A brick without its blades, and the samples of its Voxels.
+    fn grown_bare(planet: &Planet, level: usize, coord: BrickCoord) -> (Brick, Samples) {
         let mut bare = planet.terrain(level, coord);
         if bare.is_air() || !bare.is_uniform() {
             planet.plant_crystals(level, coord, &mut bare);
             planet.plant_trees(level, coord, &mut bare);
         }
+        (bare, Samples::new(level, coord))
+    }
+
+    /// A brick without and with its blades.
+    fn grown(planet: &Planet, level: usize, coord: BrickCoord) -> (Brick, Brick) {
+        let (bare, _) = grown_bare(planet, level, coord);
         let mut with = bare.clone();
         planet.grow_blades(level, coord, &mut with);
         (bare, with)
@@ -725,6 +964,97 @@ mod tests {
         let one = made(1);
         for threads in [4, machine::threads()] {
             assert!(made(threads) == one, "{threads} threads");
+        }
+    }
+
+    /// Two directions on a cube face's edge, where the columns of two faces meet, on ground that
+    /// has blades.
+    fn edges() -> Vec<[f64; 3]> {
+        let table = biomes::table();
+        let mut found = Vec::new();
+        'faces: for axis in 0..6 {
+            let (a, b, c) = (axis % 3, (axis + 1) % 3, (axis + 2) % 3);
+            let sign = if axis < 3 { 1.0 } else { -1.0 };
+            for k in -90..90 {
+                let mut up = [0.0; 3];
+                (up[a], up[b], up[c]) = (sign, 1.0, f64::from(k) / 100.0);
+                let up = unit(up).expect("not the centre");
+                let grassy = planet().plant_spot(up).is_some_and(|spot| {
+                    spot.own && !spot.snowy && table.get(spot.biome).blades.chance > 0.2
+                });
+                if grassy {
+                    found.push(up);
+                    if found.len() == 2 {
+                        break 'faces;
+                    }
+                    continue 'faces;
+                }
+            }
+        }
+        found
+    }
+
+    /// The bricks of level 0 that stand side by side over the ground at `up`, which share their
+    /// columns' tiles.
+    fn block(up: [f64; 3]) -> Vec<BrickCoord> {
+        let spot = planet().plant_spot(up).expect("a place on land");
+        let middle = VoxelCoord(spot.anchor.map(|c| c.round() as i32)).brick();
+        let mut found = Vec::new();
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let [x, y, z] = middle.0;
+                    found.push(BrickCoord([x + dx, y + dy, z + dz]));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_blades_are_what_a_plain_evaluation_makes_whatever_is_kept() {
+        let full = planet().clone().with_cover_density(1.0);
+        let thin = planet().clone().with_cover_density(FLOOR);
+        let edges = edges();
+        assert!(!edges.is_empty(), "no grass on a face's edge");
+        let mut coords: Vec<(usize, BrickCoord)> = (0..=COVER_MAX_LEVEL)
+            .flat_map(|level| bricks(level).into_iter().map(move |c| (level, c)))
+            .collect();
+        for &up in places().iter().map(|(_, up)| up).take(2).chain(&edges) {
+            coords.extend(block(up).into_iter().map(|c| (0, c)));
+        }
+        let expected: Vec<[Brick; 2]> =
+            machine::par_map(&coords, 1, machine::threads(), |&(l, c)| {
+                [plain(&full, l, c), plain(&thin, l, c)]
+            });
+        let bare = |&(level, coord): &(usize, BrickCoord)| grown_bare(&full, level, coord).0;
+        let with_blades = coords
+            .iter()
+            .zip(&expected)
+            .filter(|(at, brick)| bare(at) != brick[0])
+            .count();
+        assert!(with_blades > 50, "{with_blades} bricks with blades");
+        // A cache of a tile a shard, which pushes columns out all the time, and one that keeps
+        // them all; each cold at first and warm after, and shared by both Planets.
+        for bytes in [0, 64 * machine::MIB] {
+            for threads in [1, 4, machine::threads()] {
+                let columns = Columns::new(bytes);
+                for pass in ["cold", "warm"] {
+                    let made = machine::par_map(&coords, 1, threads, |&(level, coord)| {
+                        [&full, &thin].map(|planet| {
+                            let (mut brick, _) = grown_bare(planet, level, coord);
+                            planet.grow_blades_with(&columns, level, coord, &mut brick);
+                            brick
+                        })
+                    });
+                    for ((made, expected), at) in made.iter().zip(&expected).zip(&coords) {
+                        assert!(
+                            made == expected,
+                            "{at:?} at {threads} threads, {bytes} bytes, {pass}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

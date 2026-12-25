@@ -106,6 +106,7 @@ use crate::caves::Dice;
 use crate::detail::Detail;
 use crate::rivers::Near;
 
+mod blade_columns;
 mod blades;
 mod build;
 mod cover;
