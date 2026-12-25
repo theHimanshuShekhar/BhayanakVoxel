@@ -135,7 +135,7 @@ impl Pair {
         lag: usize,
     ) -> Self {
         let (link, server_end) = loopback();
-        let (mut client, mut server) = (
+        let (client, mut server) = (
             Predictor::new(client),
             Server::new(server, [0.0; 3])
                 .with_debug_client(0)
@@ -1030,7 +1030,7 @@ fn an_edit_taken_back_beyond_the_spawn_in_a_client_that_streams_leaves_it_readin
  {
     let (centre, up) = ground_200_m_away();
     // The client streams the Planet in, as the game's does, and the server does not.
-    let client = real_planet();
+    let mut client = real_planet();
     client.build_lod(2);
     client.stream_from(1);
     let mut pair = Pair::with_stores(client, real_planet(), None, 2);

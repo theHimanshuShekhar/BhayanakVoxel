@@ -156,7 +156,7 @@ fn main() {
         }
         let to = pair.client.character().unwrap().state().position;
         let went: f64 = (0..3)
-            .map(|a| (to[a] - from[a]).powi(2))
+            .map(|a| (to[a] - from[a]) * (to[a] - from[a]))
             .sum::<f64>()
             .sqrt();
         println!("{}", steady.report(&format!("{what}: steady {seconds} s")));
