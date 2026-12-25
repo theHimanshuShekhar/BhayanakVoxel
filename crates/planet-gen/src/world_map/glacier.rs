@@ -51,6 +51,10 @@ const THICK: [f64; 2] = [20.0, 120.0];
 /// Its half width, in metres: the least, and more for the greatest.
 const HALF_WIDTH: [f64; 2] = [50.0, 250.0];
 /// How far the top falls from the centreline to the half width, as a share of the thickness.
+/// The share of its thickness a tongue on land keeps at its end, and how far under the ground the
+/// ice's top goes at its rim, in metres.
+const SNOUT: f64 = 0.35;
+const RIM_METRES: f64 = 4.0;
 const CROWN: f64 = 0.25;
 /// The fall of the top beyond the half width, metres a metre: it meets flat ground at a slope.
 const MARGIN: f64 = 0.8;
@@ -89,6 +93,8 @@ pub(super) fn key() -> u64 {
         DEEPEST_METRES.to_bits(),
         CLIFF_METRES.to_bits(),
         UNDER_METRES.to_bits(),
+        SNOUT.to_bits(),
+        RIM_METRES.to_bits(),
     ];
     numbers
         .into_iter()
@@ -472,12 +478,22 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
         return none();
     }
 
+    let into_water = |t: usize| {
+        let r = receiver[t];
+        r != NONE && {
+            let at = low[r as usize] as usize;
+            depth(at).is_some_and(|d| d > WATER_METRES)
+        }
+    };
     let node = |t: usize| {
         let at = low[t] as usize;
         let size = size_of(q[t]);
         // The tongue thins over its last 2 °C.
         let thins = ((END_DEGREES - f64::from(degrees[t])) / 2.0).clamp(0.4, 1.0);
-        let thick = (THICK[0] + THICK[1] * size) * thins;
+        let r = receiver[t];
+        // The last node of a tongue on land is thin, so the ice slopes down to its snout.
+        let snout = !(r != NONE && ice(r as usize)) && !into_water(t);
+        let thick = (THICK[0] + THICK[1] * size) * thins * if snout { SNOUT } else { 1.0 };
         let floor = f64::from(surface[t].max(i32::from(texel(at).elevation))) / per_metre;
         Node {
             at: up(at).map(|c| c * radius),
@@ -488,13 +504,6 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     };
     // The pieces of the centrelines: from each node to the one downstream, into the water where
     // that is what is downstream, or a round end.
-    let into_water = |t: usize| {
-        let r = receiver[t];
-        r != NONE && {
-            let at = low[r as usize] as usize;
-            depth(at).is_some_and(|d| d > WATER_METRES)
-        }
-    };
     let pieces: Vec<(Node, Node)> = nodes
         .iter()
         .map(|&t| {
@@ -633,7 +642,15 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                 let across = (d / here.half).min(1.0);
                 let mut top =
                     sum / weight - CROWN * here.thick * across * across - MARGIN * out.max(0.0);
-                top = top.min(elevation.max(water.unwrap_or(elevation)) + 1.2 * here.thick);
+                // Towards its rim the ice thins to the ground, so it never ends in a wall where
+                // the ground falls away under it.
+                let rim = (d / (here.half + here.thick / MARGIN)).min(1.0);
+                let rim = rim * rim * rim * rim;
+                top = top.min(
+                    elevation.max(water.unwrap_or(elevation))
+                        + (1.2 * here.thick + RIM_METRES) * (1.0 - rim)
+                        - RIM_METRES,
+                );
                 if let Some(water) = water.filter(|_| deep > WATER_METRES) {
                     top = top.clamp(water + 20.0, water + 40.0);
                 }

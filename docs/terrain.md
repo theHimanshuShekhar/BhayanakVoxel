@@ -885,6 +885,15 @@ Settled with you on 2026-12-24 (#418):
 - **Its end.** In the sea or a lake it is an ice cliff 20 to 40 m high standing on the bed. On land the valley's river starts at the tongue; there is no open water on, in or under the ice.
 - **Not in this wave:** icebergs, meltwater tunnels, ice caps and ice sheets.
 
+### Built in #418: where the Glaciers lie (slice 3a)
+
+`world_map/glacier.rs`, after the climate, on a grid of at most 1024² a face:
+
+- **Mass balance** down the carved valleys and cirques: snow is gained where today's temperature is below 0 °C (more where it is moist and colder), and melted on the way down where it is above. The snowline is the height of 0 °C itself, not the 1,000 m the surface snow starts at, so near the poles it lies under the sea and Glaciers reach the shore. A tongue on land ends by 6.5 °C, about 1 km below the snowline.
+- **The ice body** is 20 to 140 m thick on its spine and 100 to 600 m wide, wider and thicker with its flux, with a gently convex top across the valley. It thins to the ground at its snout and rim, and stands as a cliff of about 30 m where it ends in the sea or a lake.
+- **Stored** beside the texels as tiles of 32² tops (25 cm units), only where there is ice, and in the map's cache. `content_hash` covers it.
+- **In the Planet** it is packed ice with snow on its upper part, over the Relief and the water; no Plant and no Spawn stands on it. Its looks (bare tongue, rubble stripes, crevasses) are slice 3b.
+
 ### The gully pass
 
 - **Stream-power erosion with no uplift on an 8 m grid**, in **1 km tiles with 256 m margins**, keeping only its high-pass result (the change minus its blur), so it never moves the map's valleys or rivers. It reads the hardness, so badlands get ribs and hard rock stays clean.

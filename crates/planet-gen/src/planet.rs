@@ -2778,6 +2778,87 @@ mod tests {
             .expect("the test map has such a texel")
     }
 
+    /// The ice of a Glacier (#418): solid from the ground to its top with no hole in it and air
+    /// over it (so no Plant on it), its Bricks as its Voxels, and the bounds knowing it.
+    #[test]
+    fn a_glacier_stands_on_its_ground_with_no_hole_and_air_over_it() {
+        let planet = planet();
+        let map = planet.map();
+        let sea = planet.sea_radius();
+        let mut cache = PictureGround::default();
+        let (mut columns, mut thickest) = (0, 0.0f64);
+        for (f, i, j, top) in map.glaciers().texels().step_by(7) {
+            let texel = map.texel(f, i, j);
+            if texel.elevation <= 0 || texel.lake != NO_LAKE || top <= texel.elevation {
+                continue;
+            }
+            let d = map.texel_direction(f, i, j);
+            let ice = map.fields_at(d).ice;
+            let ground = planet.ground_height_cached(d, &mut cache);
+            if ice - ground < 8.0 {
+                continue;
+            }
+            let at = |height: f64| planet.voxel(along(d, sea + height));
+            // An added Formation stands out of the ice as it does out of the ground: its Voxels
+            // are its own.
+            let formation = |height: f64| {
+                let point = along(d, sea + height).0.map(f64::from);
+                let adds = planet.adds_at(point, 1.0, &mut detail::Cache::default());
+                planet.added_depth(&adds, point, 1.0).is_some()
+            };
+            // Air from just over the top to well over it.
+            for k in 0..40 {
+                let over = ice + 2.0 + f64::from(k) * 4.0;
+                assert!(
+                    at(over).is_none() || formation(over),
+                    "{:?} over the ice at {f} {i} {j}, {over} of {ground}..{ice}",
+                    at(over)
+                );
+            }
+            // Ice, or the snow on it, all the way down to the ground, and solid under it.
+            let mut height = ice - 2.0;
+            while height > ground + 4.0 {
+                let voxel = at(height);
+                assert!(
+                    matches!(voxel, Some(m) if m == GLACIER_ICE || m == SNOW) || formation(height),
+                    "{voxel:?} in the ice at {f} {i} {j}, {height} of {ground}..{ice}"
+                );
+                height -= 1.0;
+            }
+            assert!(
+                at(ground - 3.0).is_some(),
+                "air under the ice at {f} {i} {j}"
+            );
+            // The Brick at the top says what the Voxels say, and the bounds do not take it for
+            // air.
+            let coord = along(d, sea + ice - 2.0).brick();
+            assert!(!planet.air_below(0, coord), "{f} {i} {j}");
+            if columns % 16 == 0 {
+                let brick = planet.brick(coord);
+                for k in 0..(BRICK_SIZE * BRICK_SIZE * BRICK_SIZE) {
+                    let local = [
+                        k % BRICK_SIZE,
+                        k / BRICK_SIZE % BRICK_SIZE,
+                        k / BRICK_SIZE / BRICK_SIZE,
+                    ]
+                    .map(|c| c as u8);
+                    assert_eq!(
+                        brick.get(local),
+                        planet.voxel(coord.voxel(local)),
+                        "{coord:?}"
+                    );
+                }
+            }
+            columns += 1;
+            thickest = thickest.max(ice - ground);
+        }
+        println!("{columns} columns of ice, the thickest {thickest} Voxels");
+        assert!(
+            columns > 20,
+            "only {columns} columns of ice on the test map"
+        );
+    }
+
     /// The Voxels of a column along `direction`, from `from` to `to` Voxels above sea level, as
     /// runs of equal ones, bottom first, with the height where each starts. Rounding a point to
     /// a Voxel moves it up to a Voxel off the column, which can flip a Voxel next to a boundary
