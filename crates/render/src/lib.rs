@@ -21,6 +21,7 @@ pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
 pub mod camera;
+pub mod camera_exposure;
 pub mod cloud_cache;
 pub mod cloud_control;
 pub mod cloud_shadow;
@@ -37,6 +38,7 @@ mod gpu_materials;
 pub mod hw;
 pub mod lod;
 pub mod look;
+pub mod night_stopgap;
 mod offscreen;
 pub mod overlay;
 pub mod paging;
@@ -62,7 +64,7 @@ use std::error::Error;
 pub use camera::Camera;
 pub use cloud_control::CloudQuality;
 pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
-pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
+pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, MoonBody, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
 pub use gi::{GiReach, set_process_gi_reach};
@@ -72,7 +74,7 @@ pub use offscreen::{
     BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
 };
 pub use paging::ScenePaging;
-pub use post::{NormalBias, Stages, ToneCurve};
+pub use post::{NormalBias, Stages};
 pub use profiler::Profiler;
 pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,

@@ -2,29 +2,31 @@
 //! which Biome a point takes where the Biomes meet, and the Material at a depth below the ground
 //! there.
 //!
-//! **The blend.** A point's ground is of the Biomes of the four texels whose centres surround it
-//! ([`Blend`]), each weighed by the bilinear weight that the elevation has of its texel less
+//! **The blend.** A point's ground is of the Biomes of the four texels whose centres surround the
+//! place the shared map warp moves it to ([`Blend`], #417), each weighed by the bilinear weight
+//! that the elevation has of its texel less
 //! [`BLEND_FLOOR`](crate::world_map::BLEND_FLOOR) (and then scaled to sum to 1). So the weights
 //! are continuous across the map, and a texel's centre, and the tenth of the cell about it, is
 //! wholly its own Biome: the Biomes mix in a band across the cell and not over all of it (at most
-//! 80% of a texel, 196 m of 245, between two centres; the floor was a fifth until #362). That is
-//! what lets the bounds decide the bricks that are not in the band: a ring of bricks at a texel's
-//! centre costs what it did before the blend, and a brick in the band is worked out Voxel by Voxel
-//! (`gen_cost`'s border set). The Landform settings blend with them already: the detail's `rough`
-//! is the Biome's roughness baked into the texel and interpolated like the elevation, so the
-//! Relief has no step at a border (`the_relief_has_no_step_at_a_border`).
+//! 80% of a texel, 196 m of the 245 m test map, 30 m of 38 m at 100 km; the floor was a fifth
+//! until #362). That is what lets the bounds decide the bricks that are not in the band: a ring
+//! of bricks at a texel's centre costs what it did before the blend, and a brick in the band is
+//! worked out Voxel by Voxel (`gen_cost`'s border set). The Landform settings blend with them
+//! already: the detail's `rough` is the Biome's roughness baked into the texel and interpolated
+//! like the elevation, so the Relief has no step at a border
+//! (`the_relief_has_no_step_at_a_border`).
 //!
 //! A point's **column** takes one of the weighed Biomes, chosen by a smooth noise of the point's
 //! place ([`Column::biome`]) against the cumulative weights: the share of a Biome among the
 //! columns of a place is its weight, and the border is patches and tongues within the band (the
-//! noise's cells are 819 m, 410 m, 51 m and 13 m), where the prototype's was a straight line along
-//! the texels' edges. The noise is of the place and not of the depth, so a column keeps its Biome
-//! from the surface to the deep rock, and the strata, their Materials and their depths, are its
-//! Biome's own: the depths do not blend across the band (`docs/terrain.md`, "Built in #294":
-//! blending them costs the border's bricks their shortcuts). A coarse Voxel samples the same noise
-//! at the point it stands for, the cells narrower than a few Voxels left out; the two coarse
-//! octaves are kept at level 11, so a coarse border is a band of both Biomes and not only the line
-//! where the weights are even.
+//! noise's cells are 819 m, 410 m, 51 m and 13 m), where the prototype's was a straight line
+//! along the texels' edges. The noise is of the place and not of the depth, so a column keeps
+//! its Biome from the surface to the deep rock, and the strata, their Materials and their depths,
+//! are its Biome's own: the depths do not blend across the band (`docs/terrain.md`, "Built in
+//! #294": blending them costs the border's bricks their shortcuts). A coarse Voxel samples the
+//! same noise at the point it stands for, the cells narrower than a few Voxels left out; the two
+//! coarse octaves are kept at level 11, so a coarse border is a band of both Biomes and not only
+//! the line where the weights are even.
 //!
 //! **The ground of a column** is its Biome's layers (the surface Material, a subsoil of the
 //! row's depth, its strata bands, then the bedrock to [`STRATA_DEPTH`], deep rock below), and
@@ -51,7 +53,7 @@ use crate::biomes::{self, BiomeId, SNOW_DEPTH, SNOWLINE_METRES};
 use crate::detail::Cache;
 use crate::rivers;
 use crate::value_noise;
-use crate::world_map::border::noise_range;
+use crate::world_map::warp::noise_range;
 use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
 
 use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
@@ -224,7 +226,7 @@ impl Mixer {
         kept: &mut [Option<crate::Corners>],
     ) -> f64 {
         let scale = self.sea / radius;
-        let at = point.map(|c| (c * scale).round() as i32);
+        let at = point.map(|c| crate::round_i32(c * scale));
         let mut total = 0.0;
         for (k, (&(cell, weight), kept)) in octaves.iter().zip(kept).enumerate() {
             if f64::from(cell) * VOXELS_PER_POINT >= 4.0 * size {

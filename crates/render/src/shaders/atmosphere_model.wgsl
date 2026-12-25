@@ -35,23 +35,13 @@ struct Atmo {
     // The sun's light above the atmosphere: the radiance of a surface that faces it, as a
     // multiple of the surface's colour (look.rs's sun is this, less what the air takes), rgb.
     sun_light: vec4<f32>,
-    // The ground's albedo for the multiple scattering's bounce off it, rgb.
+    // The ground's albedo for the multiple scattering's bounce off it, rgb; then what a table of
+    // light is multiplied by when it is stored (the pre-exposure, #488).
     ground: vec4<f32>,
-    // The look's tint (atmosphere.rs `Tint`): what the sky's radiance is multiplied by at the
-    // horizon (rgb) and the extra haze's density per metre (w), at the zenith (rgb), and how far
-    // the tinted light is taken toward grey, which makes it pastel (w).
-    tint_horizon: vec4<f32>,
-    tint_zenith: vec4<f32>,
     // The night sky's own light (atmosphere.rs `NightFloor`, #203): its radiance at the horizon
     // (rgb) and how much of it there is, 0 (day) to 1 (night) (w), then at the zenith (rgb).
     night_horizon: vec4<f32>,
     night_zenith: vec4<f32>,
-    // The extra haze's shape (#422): its scale height above the ground in metres (x), and how far
-    // its far colour turns to `haze_far` (y).
-    haze: vec4<f32>,
-    // The extra haze's far colour chroma per time-of-day key (linear RGB, normalised to the near
-    // luminance in `aerial_kernel`): violet and lilac at night and dusk, pale blue-violet by day.
-    haze_far: vec4<f32>,
 }
 
 // The tables' sizes. Keep in step with atmosphere.rs.
@@ -70,11 +60,6 @@ const AERIAL_T_REF = 1.0;
 const AERIAL_T_CAP = 400000.0;
 // ln(1 + AERIAL_T_CAP / AERIAL_T_REF).
 const AERIAL_LOG_SPAN = 12.899222;
-// The sine of the elevation over which the extra haze's far colour blends from the sky at the
-// horizon to its full cool chroma (#422 review); keep in step with HAZE_HORIZON_SOFT in
-// atmosphere.rs.
-const HAZE_HORIZON_SOFT = 0.08;
-
 // A table's coordinate that reaches the texel centres at the ends, which a linear filter needs.
 fn to_sub_uv(u: f32, n: f32) -> f32 {
     return (u * (n - 1.0) + 0.5) / n;
@@ -82,17 +67,6 @@ fn to_sub_uv(u: f32, n: f32) -> f32 {
 
 fn from_sub_uv(u: f32, n: f32) -> f32 {
     return (u * n - 0.5) / (n - 1.0);
-}
-
-// The look's tint on the sky's radiance `l` in a direction whose cosine with the up is `mu` (the
-// sine of its elevation): `l` multiplied by the horizon's colour at and below the horizon, by the
-// zenith's overhead, and by a smoothstep of the sine between (a soft, wide gradient, with no band
-// at the horizon), and then taken part of the way to the grey of the same luminance, which is what
-// makes the sky milky and pastel.
-fn tint_sky(l: vec3<f32>, mu: f32) -> vec3<f32> {
-    let s = clamp(mu, 0.0, 1.0);
-    let c = l * mix(atmo.tint_horizon.xyz, atmo.tint_zenith.xyz, s * s * (3.0 - 2.0 * s));
-    return mix(c, vec3<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722))), atmo.tint_zenith.w);
 }
 
 // The altitude of radius r: below the ground it is the ground's.
@@ -141,10 +115,10 @@ fn air_segment(r: f32, mu: f32) -> vec2<f32> {
 // the air has all of it, and a graze of the limb a part.
 const NIGHT_AIR_SCALE = 15000.0;
 
-// The night sky's own light along the ray (r, mu): a lilac gradient by the elevation (the sine, as
-// the tint's), as much of it as the night level says and as the ray has air. Added to the tinted
-// sky wherever the sky is made, so the sky, the haze that far ground fades into and what a surface
-// sees of the sky all hold it, and both views read it from the tables.
+// The night sky's own light along the ray (r, mu): a lilac gradient by the elevation (its sine),
+// as much of it as the night level says and as the ray has air. Added to the sky wherever the sky
+// is made, so the sky and what a surface sees of it hold it, and both views read it from the
+// tables.
 fn night_floor(r: f32, mu: f32) -> vec3<f32> {
     let level = atmo.night_horizon.w;
     if level <= 0.0 {
@@ -152,9 +126,13 @@ fn night_floor(r: f32, mu: f32) -> vec3<f32> {
     }
     let seg = air_segment(r, mu);
     let air = 1.0 - exp(-max(seg.y - seg.x, 0.0) / NIGHT_AIR_SCALE);
+    return night_floor_colour(mu) * (level * air);
+}
+
+// The floor's colour in a direction whose cosine with the up is `mu`, at its full level.
+fn night_floor_colour(mu: f32) -> vec3<f32> {
     let s = clamp(mu, 0.0, 1.0);
-    let colour = mix(atmo.night_horizon.xyz, atmo.night_zenith.xyz, s * s * (3.0 - 2.0 * s));
-    return colour * (level * air);
+    return mix(atmo.night_horizon.xyz, atmo.night_zenith.xyz, s * s * (3.0 - 2.0 * s));
 }
 
 struct Medium {
@@ -343,67 +321,4 @@ fn aerial_distance(w: f32) -> f32 {
 
 fn aerial_depth(distance: f32) -> f32 {
     return log(1.0 + max(distance, 0.0) / AERIAL_T_REF) / AERIAL_LOG_SPAN;
-}
-
-// ---- The extra haze's altitude layer (#422): its optical depth along a camera ray in closed
-// form, no marching. The density at altitude h is `exp(-h / H)`, and the column from distance a
-// to b along the ray is `integral exp(-(h_low + mu u + c u^2) / H) du` from the lower end (closer
-// to the tangent), whose integral is an `erfcx` closed form. For no layer (H <= 0) it is `b - a`.
-
-// `erfcx(x) = exp(x^2) erfc(x)` for x >= 0, from Numerical Recipes' `erfc` approximation (relative
-// error about 1e-7), without the overflowing exp(x^2). The CPU twin is `erfcx` in atmosphere.rs.
-fn erfcx(x_in: f32) -> f32 {
-    let x = max(x_in, 0.0);
-    let t = 2.0 / (2.0 + x);
-    let poly = -1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277))))))));
-    return t * exp(poly);
-}
-
-fn haze_integral_piece(ground: f32, r: f32, mu: f32, a: f32, b: f32, height: f32) -> f32 {
-    let d = b - a;
-    if d <= 0.0 {
-        return 0.0;
-    }
-    let ra = radius_at(r, mu, a);
-    let rb = radius_at(r, mu, b);
-    let r_low = min(ra, rb);
-    let h_low = max(r_low - ground, 0.0);
-    if h_low / height > 30.0 {
-        return 0.0;
-    }
-    let s0 = sqrt(max(1.0 - mu * mu, 0.0));
-    let sin_low = (r * s0) / r_low;
-    let mu_low = sqrt(max(1.0 - sin_low * sin_low, 0.0));
-    let c = (sin_low * sin_low) / (2.0 * r_low);
-    let a_coef = c / height;
-    let b_coef = mu_low / height;
-    let exp_h = exp(-h_low / height);
-    if a_coef <= 1e-30 || a_coef * d * d < 1e-3 {
-        let bd = b_coef * d;
-        if bd < 1e-4 {
-            return d * exp_h;
-        }
-        return exp_h * (1.0 - exp(-bd)) / b_coef;
-    }
-    let sqrt_a = sqrt(a_coef);
-    let x1 = b_coef / (2.0 * sqrt_a);
-    let x2 = x1 + sqrt_a * d;
-    let span = a_coef * d * d + b_coef * d;
-    let integral = sqrt(ATMO_PI / (4.0 * a_coef)) * (erfcx(x1) - exp(-span) * erfcx(x2));
-    return exp_h * integral;
-}
-
-fn haze_layer_integral(ground: f32, r: f32, mu: f32, a: f32, b: f32, height: f32) -> f32 {
-    if b <= a {
-        return 0.0;
-    }
-    if height <= 0.0 {
-        return b - a;
-    }
-    let tangent = -r * mu;
-    if tangent > a && tangent < b {
-        return haze_integral_piece(ground, r, mu, a, tangent, height)
-            + haze_integral_piece(ground, r, mu, tangent, b, height);
-    }
-    return haze_integral_piece(ground, r, mu, a, b, height);
 }

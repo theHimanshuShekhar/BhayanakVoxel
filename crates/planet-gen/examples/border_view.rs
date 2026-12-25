@@ -5,10 +5,10 @@
 //! `cargo run --release -p planet-gen --example border_view -- LAT LON KM LEVEL OUT.png [PX]`
 //!
 //! The picture is KM kilometres across and PX pixels (default 1000), centred on the place at LAT
-//! and LON (degrees; the Planet is the client's, 320 km, from the cache or built). LEVEL is the
+//! and LON (degrees; the Planet is the client's own, from the cache or built). LEVEL is the
 //! mip level whose Voxels sample it: a pixel is the Biome of the Voxel it is in, so level 11 shows
 //! the border that 100 m Voxels draw (about what the far ground of a 20 km view is made of) and 0
-//! the finest. A texel of the world map is 245 m.
+//! the finest. A texel of the world map is 38 m.
 
 use std::path::Path;
 

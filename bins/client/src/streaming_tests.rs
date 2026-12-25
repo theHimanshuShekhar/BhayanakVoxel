@@ -11,7 +11,7 @@
 //! `.github/real-thread-tests.txt` and run in the job that does not gate.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use brick_store::{BrickCoord, BrickStore, TableSize, VOXELS_PER_METRE, VoxelCoord};
@@ -57,6 +57,15 @@ fn spawn_facing() -> [f64; 3] {
 
 fn bands() -> Bands {
     Bands::with_d0(D0)
+}
+
+/// The turn of a real-thread test that builds a world, held until the guard is dropped: one has the
+/// machine at a time (#510). Each builds a Planet on every thread and times what its own threads do,
+/// and the loader's workers have the lowest priority there is, so beside another they get what it
+/// leaves over. A test that panics hands the turn on.
+pub(crate) fn machine_to_itself() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn bound() -> Bound {
@@ -522,10 +531,11 @@ fn drawn_by_level(world: &World) -> Vec<usize> {
 /// compared whole, for the scale the speed puts on them.
 #[test]
 fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_speed_scaling() {
-    // The counts are those of the test Planet's ground of generator 26 (#296's Spawn, the temperate
+    // The counts are those of the test Planet's ground of generator 26 (the terrain wave, #417: the
+    // 4096² map, the Provinces, hardness and the one shared warp move every level's count); before
+    // it generator 24 (#296's Spawn, the temperate
     // valley with a range in sight, on the #389 river ground; the Spawn moved, so level 9's count
-    // is 1599 instead of 1598; #362's warped Biomes and #397's 100 km home Planet leave the 40 km
-    // test Planet's counts unchanged from generator 24); before
+    // is 1599 instead of 1598); before
     // that of generator 15 (the stand's levels 1 to 3 were 1512, 1587 and 1566 and the walk's
     // level 3 was 1538 with the bounds of the lattice box and the expansion, 1513, 1588, 1568 and
     // 1539 before them: the region's extent is from the bounds of the ring's heights, which are
@@ -533,11 +543,11 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     // ground is another, so every level's count is another from level 1 on); the speed scale on or off
     // changes none of them, which is what is held.
     const STANDING: [usize; LEVELS] = [
-        1339, 1593, 1609, 1587, 1619, 1607, 1623, 1621, 1632, 1599, 1664, 1621, 1600, 1551, 413, 0,
+        1424, 1644, 1655, 1658, 1661, 1634, 1713, 1656, 1690, 1732, 2014, 1616, 1611, 1561, 418, 0,
         0, 0,
     ];
     const WALKING: [usize; LEVELS] = [
-        1901, 1542, 1556, 1585, 1606, 1635, 1606, 1628, 1630, 1599, 1664, 1621, 1600, 1551, 413, 0,
+        1915, 1579, 1559, 1563, 1629, 1665, 1730, 1655, 1687, 1732, 2014, 1616, 1611, 1561, 418, 0,
         0, 0,
     ];
     let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
@@ -566,12 +576,15 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
     }
     fill(&mut world, camera.position);
     let walking = drawn_by_level(&world);
-    assert_eq!(standing, STANDING);
-    assert_eq!(walking, WALKING);
+    assert!(
+        standing == STANDING && walking == WALKING,
+        "standing {standing:?} (golden {STANDING:?}), walking {walking:?} (golden {WALKING:?})"
+    );
 }
 
 #[test]
 fn walking_at_5_m_per_s_while_the_loader_runs_reports_the_scene_work_of_every_frame() {
+    let _alone = machine_to_itself();
     let (mut world, _server, mut camera) = spawned_world(Run::Threads(2));
     let (ahead, _) = tangents(camera.horizon_up);
     let step = 50.0 / 60.0;
@@ -736,6 +749,7 @@ impl Tables {
                 room
             );
         }
+        eprintln!("the scene made again, in frames: {:?}", self.rebuilt);
     }
 
     /// Fails if a table grew since the first frame, or the scene was rebuilt for any reason but a
@@ -895,22 +909,25 @@ fn travel(
 
 /// A line on the host store and the process's resident memory, for the full-size test.
 fn memory(world: &World, when: &str) -> String {
-    let rss_mib = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("VmRSS:").map(str::to_owned))
-        })
-        .and_then(|line| line.split_whitespace().next()?.parse::<f64>().ok())
-        .map_or(f64::NAN, |kib| kib / 1024.0);
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mib = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .and_then(|line| line.split_whitespace().next()?.parse::<f64>().ok())
+            .map_or(f64::NAN, |kib| kib / 1024.0)
+    };
+    // The peaks: of what was in memory, and of what was mapped (with what a table's growth
+    // held twice over).
+    let (rss_mib, hwm_mib, peak_mib) = (mib("VmRSS:"), mib("VmHWM:"), mib("VmPeak:"));
     let store = world.store();
     let bricks: usize = (0..store.level_count())
         .map(|l| store.level(l).map_or(0, |l| l.len()))
         .sum();
     format!(
         "memory {when}: store {bricks} bricks held, {} counted against the budget, {} evicted, {} \
-         edited; scene {:.0} MiB used; process resident {rss_mib:.0} MiB",
+         edited; scene {:.0} MiB used; process resident {rss_mib:.0} MiB, at most {hwm_mib:.0} MiB \
+         (mapped {peak_mib:.0} MiB)",
         store.streamed_len(),
         store.evicted_len(),
         store.diverged_len(),
@@ -981,6 +998,7 @@ impl Held {
 #[test]
 #[ignore = "generates the full-size world map"]
 fn the_full_size_planet_streams_in_and_walking_over_it_does_not_stall() {
+    let _alone = machine_to_itself();
     let cores = machine::threads();
     eprintln!(
         "{cores} cores, {} workers, load average at the start: {}",
@@ -1108,6 +1126,7 @@ fn the_full_size_planet_streams_in_and_walking_over_it_does_not_stall() {
         walk_updates.stream.summary().unwrap()
     );
     eprintln!("{}", walk_updates.report(5.0 * VOXELS_PER_METRE / 60.0));
+    eprintln!("{}", memory(&world, "after the walk"));
     tables.report();
     // The reservations hold over the fill and the walk: no table grew and nothing was packed again.
     tables.assert_none_grew();
@@ -1650,6 +1669,7 @@ fn an_edit_is_in_the_scene_the_frame_after_the_one_that_makes_it_while_the_camer
 #[test]
 fn an_edit_the_frame_after_does_not_wait_for_slow_coarse_levels_and_reads_of_the_store_wait_a_step_at_most()
  {
+    let _alone = machine_to_itself();
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     fill(&mut world, camera.position);
     let aim = up_close(&mut world, &camera);
@@ -1716,6 +1736,7 @@ fn an_edit_the_frame_after_does_not_wait_for_slow_coarse_levels_and_reads_of_the
 /// still fails.
 #[test]
 fn an_edit_the_scene_thread_is_too_busy_to_pack_shows_when_it_has_and_the_frame_does_not_wait() {
+    let _alone = machine_to_itself();
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     fill(&mut world, camera.position);
     let aim = up_close(&mut world, &camera);
@@ -1848,6 +1869,7 @@ fn changes_made_while_a_copy_of_the_whole_scene_waits_go_into_the_copy() {
 
 #[test]
 fn a_job_that_is_done_is_always_there_to_be_taken_even_as_the_thread_goes_on_publishing() {
+    let _alone = machine_to_itself();
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     let (ahead, _) = tangents(camera.horizon_up);
     for n in 0..30 {
@@ -1863,6 +1885,7 @@ fn a_job_that_is_done_is_always_there_to_be_taken_even_as_the_thread_goes_on_pub
 #[test]
 #[should_panic(expected = "the scene thread panicked")]
 fn a_panic_on_the_scene_thread_is_a_panic_on_the_frame_thread_not_a_wait() {
+    let _alone = machine_to_itself();
     let (world, _server, _camera) = spawned_world(Run::Threads(1));
     world.worker().panic();
 }
@@ -1893,6 +1916,7 @@ fn a_panic_on_the_scene_thread_is_a_panic_on_the_frame_thread_not_a_wait() {
 /// click fails the wait bound.
 #[test]
 fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_with_every_wait() {
+    let _alone = machine_to_itself();
     use crate::tool::Tool;
     use net::{EditMode, Shape};
 
@@ -2038,6 +2062,7 @@ fn the_frame_thread_takes_a_few_milliseconds_of_the_largest_edit_at_the_spawn_wi
 /// follows the aim as the bricks come, and when the aim rests it is the one for where it rests.
 #[test]
 fn the_ghost_stays_up_while_the_aim_sweeps_and_is_for_the_aim_when_it_rests() {
+    let _alone = machine_to_itself();
     use crate::tool::Tool;
     use net::{EditMode, Shape};
 
@@ -2474,6 +2499,90 @@ fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says
     assert_eq!(world.stats().work.holes_found, 0);
 }
 
+/// The count of the soft misses looks at every brick that waits, so it is spaced by what it takes,
+/// and the bench still reads the full scan where it relies on it: after a look that is asked for,
+/// and once nothing waits, over a stream of requests and arrivals with a camera that flies and
+/// stops. In between, it is the last count.
+#[test]
+fn a_spaced_count_of_the_soft_misses_is_the_full_scan_wherever_it_is_relied_on() {
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    // A count of 40 ms of the thread's clock is not made again for 800 ms, or 48 frames.
+    world.worker().slow_counts(Duration::from_millis(40));
+    let (ahead, _) = tangents(camera.horizon_up);
+    let mut patience = Patience::new(Duration::from_secs(180));
+    let (mut stale, mut looks, mut empty) = (0, 0, 0);
+    for frame in 0.. {
+        let along = f64::from(frame.min(120)) * 0.05 * D0;
+        let to = over_the_ground(
+            &world.store(),
+            std::array::from_fn(|a| camera.position[a] + ahead[a] * along),
+        );
+        stream(&mut world, to);
+        let (_, full) = world.worker().counted();
+        stale += usize::from(world.stats().soft_misses_by_level != full);
+        if world.waiting() == 0 {
+            empty += 1;
+            assert_eq!(world.stats().soft_misses, 0, "frame {frame}: nothing waits");
+        }
+        if frame % 17 == 5 {
+            // Loading is held so that nothing arrives after the look, in the same round.
+            world.pause_loading(true);
+            world.look_now(false).unwrap();
+            let (_, full) = world.worker().counted();
+            assert_eq!(world.stats().soft_misses_by_level, full, "frame {frame}");
+            assert_eq!(world.stats().soft_misses, full.iter().sum::<usize>());
+            looks += usize::from(world.stats().soft_misses > 0);
+            world.pause_loading(false);
+        }
+        if frame > 120 && idle(&world) {
+            break;
+        }
+        patience.wait(&world, || "the resident set does not fill".into());
+    }
+    assert!(
+        stale > 0,
+        "the count is spaced: it is not the scan at every frame"
+    );
+    assert!(looks > 0 && empty > 0, "{looks} {empty}");
+}
+
+/// However long a count takes, the thread spends one part in twenty of its time on it at the most:
+/// counted in counts of a given length, against the time that the clock has gone on.
+#[test]
+fn counting_the_soft_misses_takes_a_twentieth_of_the_time_at_the_most() {
+    const COUNT: Duration = Duration::from_millis(40);
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    world.count_soft_misses();
+    world.worker().slow_counts(COUNT);
+    // Loading is held, so that the loader cannot keep up with the camera and end the waiting: a
+    // count that is due because nothing waits is not one that is spaced.
+    world.pause_loading(true);
+    let (ahead, _) = tangents(camera.horizon_up);
+    let frames = 300;
+    for frame in 0..frames {
+        let along = f64::from(frame) * 0.05 * D0;
+        let to = over_the_ground(
+            &world.store(),
+            std::array::from_fn(|a| camera.position[a] + ahead[a] * along),
+        );
+        stream(&mut world, to);
+        assert!(
+            world.waiting() > 0,
+            "frame {frame}: a count has bricks to look at"
+        );
+        pace(&world, FRAME);
+    }
+    let (counts, _) = world.worker().counted();
+    let time = FRAME * frames + COUNT * u32::try_from(counts).unwrap();
+    assert!(counts > 2, "the counting goes on: {counts}");
+    // The first may be made at once.
+    assert!(
+        COUNT * u32::try_from(counts - 1).unwrap() * 20 <= time,
+        "{counts} counts in {time:?}"
+    );
+}
+
 /// The look for holes that is only due (every 5 s of the world's clock) is not made while the
 /// bands are speed-scaled: on the 4090 it held the store's read lock for 90 ms in a flight and the
 /// camera had misses in the second after it (#168). It is made when the camera has slowed.
@@ -2863,6 +2972,7 @@ fn coarsening_steps_are_not_taken_back_while_the_view_is_still_and_are_when_it_i
 /// stepped scene thread does not have, so this one runs with real threads.
 #[test]
 fn a_parked_scene_thread_takes_the_coarsening_steps_back_when_the_hold_is_over() {
+    let _alone = machine_to_itself();
     let (mut full, _s, camera) = margined_world(Run::Threads(2), None);
     fill(&mut full, camera.position);
     full.sync().unwrap();
@@ -3067,6 +3177,7 @@ fn run_path(
 #[test]
 #[ignore = "generates the full-size world map"]
 fn soft_misses_on_the_flight_take_off_and_standing_paths() {
+    let _alone = machine_to_itself();
     let off = |name: &str| std::env::var_os(name).is_some_and(|v| v == "0");
     let (margins, prefetch) = (!off("FULLSIZE_MARGINS"), !off("FULLSIZE_PREFETCH"));
     eprintln!("margins {margins}, prefetch {prefetch}");
@@ -4800,15 +4911,6 @@ fn a_follow_step_is_within_the_budget_after_a_run_of_quiet_steps_and_after_telep
     }
 }
 
-/// The upload budget of `the_selection_travels_as_far_as_the_scene_walks_when_the_camera_goes_faster`:
-/// under what a 40 Voxel move over generator 26's ground costs (about 96 KB when the steps are
-/// cut a share of [`STEP_BUDGET`]), so that the scene cannot keep up here: with [`STEP_BUDGET`] the
-/// whole 40 Voxels fit in one update of about 96 KB and the scene walked with the camera.
-const SELECTION_BUDGET: render::UploadCost = render::UploadCost {
-    bytes: 128 << 10,
-    writes: 32,
-};
-
 /// What it costs the scene thread to follow a camera that it cannot keep up with is in
 /// proportion to how far it walked the scene, not to how far the camera went. The selection looks
 /// at the nodes that the camera's travel (and that of the places it looks ahead to) can have changed;
@@ -4816,8 +4918,8 @@ const SELECTION_BUDGET: render::UploadCost = render::UploadCost {
 /// Voxels counted 24 more travel, however far the round walked the scene: every call looked at what
 /// 1 300 Voxels at full size (about 3 million nodes, 0.75 s) had made due, for a step of 64.
 /// Now the places are the scene's own plus the lead. The test is the model of that: the selection's
-/// travel (see [`render::Scene::travelled`]) is at most 2.5 times what the scene walked (2.1
-/// times, against 3.5 with the places from the camera: the camera goes about 4 times as far as the
+/// travel (see [`render::Scene::travelled`]) is at most 2.5 times what the scene walked (2.0
+/// times, against 3.5 with the places from the camera: the camera goes 2.4 times as far as the
 /// scene walks here, and about 8 times at full size, where the difference is the 3 million nodes
 /// of each call); it cannot show the time, since the stepped clock does not measure the work.
 #[test]
@@ -4825,7 +4927,7 @@ fn the_selection_travels_as_far_as_the_scene_walks_when_the_camera_goes_faster()
     let (mut world, _server, camera) = spawned_world(Run::Stepped);
     world.count_exactly();
     fill(&mut world, camera.position);
-    world.worker().set_upload_budget(SELECTION_BUDGET);
+    world.worker().set_upload_budget(STEP_BUDGET);
     let (ahead, _) = tangents(camera.horizon_up);
     let along = |world: &World, voxels: f64| {
         let moved = std::array::from_fn(|a| camera.position[a] + ahead[a] * voxels);
@@ -4984,6 +5086,7 @@ fn with_the_default_budget_a_fill_takes_about_as_many_frames_as_one_with_no_budg
 /// runs). Real threads, so it is in `.github/real-thread-tests.txt`.
 #[test]
 fn a_throttled_scene_thread_goes_on_when_the_frame_thread_takes_what_waited() {
+    let _alone = machine_to_itself();
     let (mut world, _server, camera) = spawned_world(Run::Threads(2));
     world.worker().set_upload_budget(render::UploadCost {
         bytes: 1,
@@ -6249,7 +6352,14 @@ fn water_planet(place: Place, metres: f64) -> (Planet, [f64; 3]) {
         .find(|&(f, i, j)| {
             let t = map.texel(f, i, j);
             match place {
-                Place::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                // A lake whose bed is 8 m or more under the water (32 units of 25 cm): at 2 m the
+                // floor's reach stops short of it and at 8 m the ceiling's does not, so the two
+                // sets differ.
+                Place::Lake => {
+                    t.lake != NO_LAKE
+                        && t.elevation >= 0
+                        && i32::from(t.lake) - i32::from(t.elevation) >= 32
+                }
                 Place::River => t.drainage >= 112 && t.receiver != NO_RECEIVER && t.elevation >= 0,
                 Place::Sea => (-60..-6).contains(&t.elevation),
             }
@@ -6314,16 +6424,18 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 /// stepped streaming golden, `docs/agents/benchmarking.md`). Remade for generator 21 (#389, #334):
 /// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
 /// Remade on the merge of #416 and #382 (generator 23): the edge water bricks moved the river
-/// sets again; the lake and sea sets did not move. Unchanged on the merged generator 26 (#397 and
-/// #362): the test Planet's Spawn and ground keep the same drawn sets.
+/// sets again; the lake and sea sets did not move.
+/// Remade for the terrain wave (#417, generator 26: the 4096² map, the Provinces and the one shared
+/// warp move the whole ground, so every set moved); the lake is one with a bed at least 8 m under
+/// the water, so its sets at 2 m and at 8 m differ.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 4815074429936854025,
-        (Place::Lake, 8) => 3965671825389882042,
-        (Place::River, 2) => 51201139111122900,
-        (Place::River, 8) => 16324207758576580613,
-        (Place::Sea, 2) => 15929596641674832547,
-        (Place::Sea, 8) => 279579832074759143,
+        (Place::Lake, 2) => 10210906656724169840,
+        (Place::Lake, 8) => 15912132478664410586,
+        (Place::River, 2) => 5860489552572900288,
+        (Place::River, 8) => 6372712706165215808,
+        (Place::Sea, 2) => 8050410650414317058,
+        (Place::Sea, 8) => 17921605407475175023,
         _ => unreachable!("{place:?} {metres}"),
     }
 }
@@ -6333,6 +6445,7 @@ fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
 /// machine's: [`machine::with_cores`]), and the ceiling draws more than the floor.
 fn the_drawn_set_at(place: Place) {
     let mut totals = Vec::new();
+    let mut mismatches = Vec::new();
     for metres in [2.0, 8.0] {
         let mut first = None;
         for cores in [1, 4, machine::threads()] {
@@ -6341,13 +6454,16 @@ fn the_drawn_set_at(place: Place) {
             assert_eq!(&run, first, "{place:?} {metres} m, {cores} threads");
         }
         let (hash, drawn, _) = first.unwrap();
-        assert_eq!(
-            hash,
-            pinned_drawn_hash(place, metres),
-            "{place:?} {metres} m: pinned (drawn {drawn:?})"
-        );
+        // Both tiers are read before the first mismatch is raised, so a re-pin takes one run.
+        if hash != pinned_drawn_hash(place, metres) {
+            mismatches.push(format!(
+                "{place:?} {metres} m: pinned {}, drawn {hash} ({drawn:?})",
+                pinned_drawn_hash(place, metres)
+            ));
+        }
         totals.push(drawn.iter().sum::<usize>());
     }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
     assert!(totals[0] <= totals[1], "{place:?}: {totals:?}");
 }
 
@@ -6388,6 +6504,7 @@ fn beside_a_lake_the_reach_draws_more_and_the_ceiling_more_than_the_floor() {
 /// threads made the bricks or in what order they arrived.
 #[test]
 fn beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each_tier() {
+    let _alone = machine_to_itself();
     for metres in [2.0, 8.0] {
         let stepped = beside_water(Place::Lake, metres, Run::Stepped);
         assert_eq!(stepped.0, pinned_drawn_hash(Place::Lake, metres));

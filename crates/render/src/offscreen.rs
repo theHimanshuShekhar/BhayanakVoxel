@@ -39,9 +39,11 @@ pub(crate) fn read_texture(
     (width, height): (u32, u32),
     bytes: u32,
 ) -> Vec<u8> {
+    // All the slices of a 3D texture, one after another; a 2D texture has one.
+    let layers = texture.depth_or_array_layers();
     // Rows in a texture-to-buffer copy start at multiples of 256 bytes.
     let row = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let size = u64::from(row) * u64::from(height);
+    let size = u64::from(row) * u64::from(height) * u64::from(layers);
     let staging = staging_buffer(device, size);
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
@@ -56,7 +58,7 @@ pub(crate) fn read_texture(
         wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
     );
     let padded = finish_and_read(device, queue, encoder, &staging, size);
@@ -64,7 +66,7 @@ pub(crate) fn read_texture(
     if tight == row as usize {
         return padded;
     }
-    let mut rows = Vec::with_capacity(tight * height as usize);
+    let mut rows = Vec::with_capacity(tight * height as usize * layers as usize);
     for r in padded.chunks(row as usize) {
         rows.extend_from_slice(&r[..tight]);
     }
@@ -202,6 +204,9 @@ pub struct Offscreen {
     /// above while there is one, and the frame that it is in (the camera's own if none is set).
     day_sky: Option<DaySky>,
     sky_frame: Option<LocalFrame>,
+    /// The Moon body that drives the Moon's direction, size and phase, in place of the stand-in
+    /// sky's moon (#405), when #398's Moon body is wired in.
+    moon_body: Option<crate::daylight::MoonBody>,
     /// Whether `update_scene` sends its writes at once; see `set_flush_scene_updates`.
     flush_scene_updates: bool,
     last_update: UpdateTimes,
@@ -514,6 +519,9 @@ impl Offscreen {
         // A golden must not depend on the machine's foliage shadow-ray depth: Offscreen starts at
         // the floor, and a caller that wants another pins it with `set_leaf_transmission_depth`.
         tracer.set_leaf_transmission_depth(Some(crate::tracer::LEAF_TRANSMISSION_DEPTH_FLOOR));
+        // Nor may it depend on when a thread finishes: the light tree is built where it is asked
+        // for, unless a test turns [`Offscreen::set_background_emitters`] on.
+        tracer.set_background_emitters(false);
         tracer.set_flat_ambient(true);
         // And no denoiser (#55), for the same reason: a frame that is a function of the scene alone
         // is the frame's samples as they are. The bench and the look-dev sheet draw Primary as the
@@ -537,6 +545,7 @@ impl Offscreen {
             local_sun: None,
             day_sky: None,
             sky_frame: None,
+            moon_body: None,
             flush_scene_updates: true,
             last_update: UpdateTimes::default(),
             last_draw: DrawTimes::default(),
@@ -728,6 +737,32 @@ impl Offscreen {
         self.sky_frame = frame;
     }
 
+    /// Sets the Moon body that drives the Moon's direction, its size and its phase (#405), or
+    /// `None` for the stand-in sky's moon. #398's Moon body will call this with its body.
+    pub fn set_moon_body(&mut self, body: Option<crate::daylight::MoonBody>) {
+        self.moon_body = body;
+    }
+
+    /// The emitters of the scene as the shaders have them: the boxes and their light tree.
+    pub fn emitters(&self) -> &crate::emitters::Emitters {
+        self.tracer.emitters()
+    }
+
+    /// Builds a big light tree beside the thread that draws, as the game does (off by default).
+    pub fn set_background_emitters(&mut self, background: bool) {
+        self.tracer.set_background_emitters(background);
+    }
+
+    /// Waits until the light tree is that of the emitters as they are now.
+    pub fn wait_for_emitters(&mut self) {
+        self.tracer.wait_for_emitters(&self.device);
+    }
+
+    /// The host's time in the emitter index and light tree of the last scene update.
+    pub fn last_emitters(&self) -> std::time::Duration {
+        self.tracer.last_emitters()
+    }
+
     /// The light that casts the shadows of a frame of `camera` now: the sun or the moon, with the
     /// radiance it is given (see [`KeyLight`](crate::tracer::KeyLight)).
     pub fn key_light(&mut self, camera: &Camera) -> crate::tracer::KeyLight {
@@ -743,9 +778,13 @@ impl Offscreen {
     /// The sun for a frame seen from `camera`, and (as a side effect) the night's sky given to the
     /// tracer: what every frame of this renderer is lit by.
     fn lit_sun(&mut self, camera: &Camera) -> Sun {
-        let (sun, night) = if let Some(sky) = &self.day_sky {
+        let (sun, night, dawn) = if let Some(sky) = &self.day_sky {
             let frame = self.sky_frame.unwrap_or_else(|| LocalFrame::of(camera));
-            (sky.sun_in(&frame), sky.night_in(&frame))
+            let night = match self.moon_body {
+                Some(body) => sky.night_in(&frame).with_moon_body(body),
+                None => sky.night_in(&frame),
+            };
+            (sky.sun_in(&frame), night, sky.dawn_haze())
         } else {
             let sun = match self.local_sun {
                 Some((azimuth, elevation, radius)) => {
@@ -753,9 +792,11 @@ impl Offscreen {
                 }
                 None => self.sun,
             };
-            (sun, Night::NONE)
+            // A legacy-lit scene has no night: a Moon body does not add one to `Night::NONE`.
+            (sun, Night::NONE, 1.0)
         };
         self.tracer.set_night(night);
+        self.tracer.set_dawn_haze(dawn);
         sun
     }
 
@@ -766,7 +807,12 @@ impl Offscreen {
         self.tracer.reset_accumulation();
     }
 
-    /// Sets the light's palette (see [`Look`](crate::Look)): hero light B by default.
+    /// Sets how much the Weather's humidity thickens the haze (see [`Tracer::set_humid_haze`]).
+    pub fn set_humid_haze(&mut self, thickening: f32) {
+        self.tracer.set_humid_haze(thickening);
+    }
+
+    /// Sets the light (see [`Look`](crate::Look)): [`Look::PHYSICAL`](crate::Look) by default.
     pub fn set_look(&mut self, look: crate::look::Look) {
         self.tracer.set_look(look);
     }
@@ -959,6 +1005,21 @@ impl Offscreen {
         self.tracer.set_denoise(mode);
     }
 
+    /// Holds the pre-exposure at `stops` (see [`Tracer::pin_pre_exposure`]). For tests.
+    pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
+        self.tracer.pin_pre_exposure(stops);
+    }
+
+    /// The stops of pre-exposure of the last frame.
+    pub fn pre_exposure_stops(&self) -> u32 {
+        self.tracer.pre_exposure_stops()
+    }
+
+    /// What a half-float image of the last frame is multiplied by to be light again.
+    fn unscale(&self) -> f32 {
+        crate::camera_exposure::pre_exposure_scale(self.tracer.pre_exposure_stops()).recip()
+    }
+
     /// Chooses how the sun's shadow rays are weighed (see [`Tracer::set_shadow_weight`]).
     pub fn set_shadow_weight(&mut self, weight: crate::tracer::ShadowWeight) {
         self.tracer.set_shadow_weight(weight);
@@ -969,7 +1030,15 @@ impl Offscreen {
     /// top, after the denoiser (or as the frame's samples are where it is off). For tests.
     pub fn read_light_signals(&mut self) -> Vec<[f32; 4]> {
         let (plane, wide) = self.tracer.light_signals(&self.target);
-        self.read_signals(&plane.texture.clone(), wide)
+        // Only the half-float plane is stored pre-exposed.
+        let unscale = if wide { 1.0 } else { self.unscale() };
+        let mut signals = self.read_signals(&plane.texture.clone(), wide);
+        for [x, y, z, _] in &mut signals {
+            *x *= unscale;
+            *y *= unscale;
+            *z *= unscale;
+        }
+        signals
     }
 
     /// The frame's samples of the same two signals before the denoiser. For tests.
@@ -1110,12 +1179,29 @@ impl Offscreen {
         (word(2) != 0.0).then(|| word(0))
     }
 
+    /// How much of the sky the camera of the last lit frame saw, 0 to 1 (`sky_probe.wgsl`), which
+    /// the game never reads back: for tests of the camera's exposure.
+    pub fn sky_share(&mut self) -> f32 {
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let bytes = crate::read_buffer(
+            &self.device,
+            &self.queue,
+            encoder,
+            self.tracer.sky_share(),
+            16,
+        );
+        f32::from_le_bytes(bytes[..4].try_into().unwrap())
+    }
+
     /// Primary's last frame as linear light before the display transform, and the bloom the
     /// transform made of it at a quarter of the size: both as RGB, rows from the top, with their
     /// sizes. For tests of the bloom, which the 8-bit image shows only coarsely.
     #[allow(clippy::type_complexity)]
     pub fn read_hdr_and_bloom(&mut self) -> ((u32, u32, Vec<[f32; 3]>), (u32, u32, Vec<[f32; 3]>)) {
         let size = self.target.resolution().internal;
+        let unscale = self.unscale();
         let (hdr, (bloom, bloom_size)) = self.target.lit_hdr_and_bloom();
         let (hdr, bloom) = (hdr.texture.clone(), bloom.texture.clone());
         let read = |texture: &wgpu::Texture, size: (u32, u32)| {
@@ -1129,7 +1215,7 @@ impl Offscreen {
                 .iter()
                 .map(|texel| {
                     std::array::from_fn(|c| {
-                        half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                        half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]])) * unscale
                     })
                 })
                 .collect();
@@ -1140,6 +1226,15 @@ impl Offscreen {
 
     /// A table of the atmosphere as it was last filled, as linear RGB, rows from the top: for tests.
     pub fn read_atmosphere_table(&mut self, id: crate::atmosphere::TableId) -> Vec<[f32; 3]> {
+        use crate::atmosphere::TableId;
+        // The sky's tables hold light and are stored pre-exposed; the other two hold shares of it.
+        let unscale = match id {
+            TableId::Transmittance | TableId::MultiScatter => 1.0,
+            TableId::SkyView
+            | TableId::SunFreeSky
+            | TableId::SunFreeSkyClear
+            | TableId::AerialScatter => self.unscale(),
+        };
         let (texture, size) = self.tracer.atmosphere_tables().texture(id);
         let texture = texture.clone();
         let encoder = self
@@ -1152,7 +1247,7 @@ impl Offscreen {
             .iter()
             .map(|texel| {
                 std::array::from_fn(|c| {
-                    half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]))
+                    half_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]])) * unscale
                 })
             })
             .collect()

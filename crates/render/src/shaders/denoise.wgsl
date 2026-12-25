@@ -49,7 +49,7 @@ struct Denoise {
     // The camera of the frame before, whose pixels the history is of.
     previous: Camera,
     // How far `camera` is from `previous`, in Voxels (the CPU takes the difference in f64), then
-    // one unused.
+    // the scale that `signal_out`'s half floats are stored at (the frame's pre-exposure, #488).
     shift: vec4<f32>,
     // 1 if there is a history (0 on the first frame, after a new sun or a resize), 1 if the smooth
     // normals pass ran, the most samples a history has (an f32's bits), and the most it has in the
@@ -410,6 +410,15 @@ fn load_variance(p: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
     return textureLoad(variance, clamp(p, vec2<i32>(0), size - 1), 0).xy;
 }
 
+// A texel of `signal` with its light absolute. The first iteration reads the accumulated light,
+// which is 32-bit and not scaled; the others read what the one before stored. The sun's weight
+// is a share of the light and is never scaled.
+fn load_signal(q: vec2<i32>) -> vec4<f32> {
+    let s = textureLoad(signal, q, 0);
+    let unscale = select(1.0, 1.0 / denoise.shift.w, ATROUS_STEP > 1);
+    return vec4<f32>(s.xyz * unscale, s.w);
+}
+
 @compute @workgroup_size(8, 8)
 fn denoise_atrous(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<i32>(textureDimensions(signal));
@@ -424,7 +433,7 @@ fn denoise_atrous(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let sizef = vec2<f32>(size);
-    let centre = textureLoad(signal, p, 0);
+    let centre = load_signal(p);
 
     // The centre's variance, blurred by a 3 x 3 so that one pixel's chance low does not stop the
     // filter, as SVGF does.
@@ -456,7 +465,7 @@ fn denoise_atrous(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
             let kernel = ATROUS_KERNEL[abs(dx)] * ATROUS_KERNEL[abs(dy)];
-            let s = textureLoad(signal, q, 0);
+            let s = load_signal(q);
             var w_light = kernel;
             var w_sun = kernel;
             if dx != 0 || dy != 0 {
@@ -482,6 +491,7 @@ fn denoise_atrous(@builtin(global_invocation_id) id: vec3<u32>) {
     // The centre's own weight is never zero, so the totals are positive.
     let filtered = vec4<f32>(sum_light / total_light, max(sum_sun / total_sun, 0.0));
     let filtered_variance = vec2<f32>(var_light / (total_light * total_light), var_sun / (total_sun * total_sun));
-    textureStore(signal_out, p, filtered);
+    let stored = min(filtered.xyz * denoise.shift.w, vec3<f32>(65504.0));
+    textureStore(signal_out, p, vec4<f32>(stored, filtered.w));
     textureStore(variance_next, p, vec4<f32>(filtered_variance, 0.0, 0.0));
 }

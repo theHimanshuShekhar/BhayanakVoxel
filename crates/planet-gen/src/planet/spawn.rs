@@ -34,7 +34,7 @@ use std::fmt;
 use brick_store::VOXELS_PER_METRE;
 
 use crate::biomes::BiomeId;
-use crate::world_map::{Family, NO_LAKE, SEA_LEVEL, WorldMap, voxels};
+use crate::world_map::{Family, NO_LAKE, SEA_LEVEL, WarpCache, WorldMap, voxels};
 use crate::{distance, hash};
 
 use super::Planet;
@@ -496,7 +496,13 @@ fn seeded_tries(
             (rest % u64::from(size)) as u32,
             (rest / u64::from(size)) as u32,
         );
-        if !accept(&map.texel(face, i, j)) {
+        // The map is read at the shared warp's place (#417): a candidate is accepted by the
+        // texel the map reads at its direction, not the raw one.
+        let direction = map.texel_direction(face, i, j);
+        let mut cache = WarpCache::default();
+        let moved = map.warped_direction(direction, 1.0, &mut cache);
+        let (wf, wi, wj) = map.locate(moved);
+        if !accept(&map.texel(wf, wi, wj)) {
             continue;
         }
         tries.push(Try { order, face, i, j });
@@ -518,7 +524,10 @@ fn indices(evals: &[Evaluated], want: &dyn Fn(&Evaluated) -> bool) -> Vec<usize>
 fn evaluate(planet: &Planet, t: &Try) -> Evaluated {
     let map = planet.map();
     let direction = map.texel_direction(t.face, t.i, t.j);
-    let texel = map.texel(t.face, t.i, t.j);
+    let mut cache = WarpCache::default();
+    let moved = map.warped_direction(direction, 1.0, &mut cache);
+    let (wf, wi, wj) = map.locate(moved);
+    let texel = map.texel(wf, wi, wj);
     let (mut land, mut point, mut biome) = (false, [0.0; 3], None);
     if texel.elevation >= SEA_LEVEL {
         let p = planet.ground_point(direction);
@@ -652,17 +661,20 @@ fn range_targets(map: &WorldMap, threads: usize) -> Vec<Target> {
     let rows = 6 * size as usize;
     let rows = machine::par_pieces(rows, threads, |row| {
         let (face, j) = (row / size as usize, (row % size as usize) as u32);
+        let mut cache = WarpCache::for_brick(1.0);
         (0..size)
             .filter_map(|i| {
-                let texel = map.texel(face, i, j);
+                let direction = map.texel_direction(face, i, j);
+                let moved = map.warped_direction(direction, 1.0, &mut cache);
+                let (wf, wi, wj) = map.locate(moved);
+                let texel = map.texel(wf, wi, wj);
                 if texel.family != Family::Range || map.elevation_of(&texel) < min {
                     return None;
                 }
-                let direction = map.texel_direction(face, i, j);
                 let order = ((face as u64 * u64::from(size) + u64::from(j)) * u64::from(size)
                     + u64::from(i)) as u32;
                 Some(Target {
-                    height: map.elevation_of(&texel),
+                    height: map.fields_at_map(moved).elevation,
                     direction,
                     order,
                 })
@@ -743,11 +755,17 @@ fn visible(map: &WorldMap, up: [f64; 3], eye_height: f64, target: &Target) -> bo
 
 /// Whether a river or a lake is within a few km of `up`.
 fn water_within(map: &WorldMap, up: [f64; 3]) -> bool {
-    let reach = f64::from(voxels(WATER_M));
-    let reach2 = reach * reach;
     let radius = f64::from(map.radius());
-    let texels = (reach / map.chord() * 2.0).ceil() as i32 + 2;
-    let (face, i, j) = map.locate(up);
+    // The map is read at the shared warp's place (#417). A water texel's physical place can be a
+    // warp's reach away from its own direction, so allow for the warp's most in the reach.
+    let warp = map.warp();
+    let slack = 2.0 * warp.most(1.0) * radius;
+    let reach = f64::from(voxels(WATER_M)) + slack;
+    let reach2 = reach * reach;
+    let texels = ((reach / map.chord()) * 2.0).ceil() as i32 + 2;
+    let mut cache = WarpCache::default();
+    let moved = map.warped_direction(up, 1.0, &mut cache);
+    let (face, i, j) = map.locate(moved);
     for dj in -texels..=texels {
         for di in -texels..=texels {
             let (f, a, b) = map.resolve(face, i as i32 + di, j as i32 + dj);
@@ -756,7 +774,7 @@ fn water_within(map: &WorldMap, up: [f64; 3]) -> bool {
                 continue;
             }
             let direction = map.texel_direction(f, a, b);
-            let dot = dot3(up, direction);
+            let dot = dot3(moved, direction);
             let chord2 = 2.0 * radius * radius * (1.0 - dot).max(0.0);
             if chord2 <= reach2 {
                 return true;
@@ -844,9 +862,10 @@ mod tests {
         Planet::new(WorldMap::with_radius(seed, size, radius))
     }
 
-    fn assert_spawn_rules(planet: &Planet, spawn: &Spawn) {
+    fn assert_every_rule(planet: &Planet, spawn: &Spawn) {
+        assert_eq!(spawn.step, SpawnStep::Full, "{}", spawn.step);
         let map = planet.map();
-        let texel = map.sample(spawn.point);
+        let texel = map.warped_texel(spawn.point);
         assert!(
             matches!(texel.family, Family::Valley | Family::Plains),
             "family {:?}",
@@ -877,12 +896,8 @@ mod tests {
             spawn.direction,
             map.active_volcanoes()
         ));
-    }
 
-    fn assert_every_rule(planet: &Planet, spawn: &Spawn) {
-        assert_eq!(spawn.step, SpawnStep::Full, "{}", spawn.step);
-        assert_spawn_rules(planet, spawn);
-        let map = planet.map();
+        // The view: a range of 2 km or more in sight within 30 km, and the facing toward it.
         assert!(spawn.has_range_in_sight());
         let view = spawn.view.expect("a view");
         assert!(view.range && !view.landmark);
@@ -892,7 +907,7 @@ mod tests {
             "{}",
             view.elevation_m
         );
-        let target = map.sample(view.toward);
+        let target = map.warped_texel(view.toward);
         assert_eq!(target.family, Family::Range);
         assert!(map.elevation_of(&target) >= f64::from(voxels(RANGE_MIN_M)) - 0.5);
         let target = Target {
@@ -914,16 +929,12 @@ mod tests {
     }
 
     #[test]
-    fn the_golden_seed_spawn_falls_back_to_no_view_on_the_warped_coarse_map() {
-        // #362's warped Biomes move the coarse 128-texel map's temperate candidates off a range
-        // view; the Spawn still keeps the Biome, height band and safety, and drops only the view.
+    fn the_golden_seed_spawn_passes_every_rule_at_step_zero() {
         let planet = planet(0x5EED_B41A_2024, 128, WORLD_RADIUS);
         let spawn = *planet.spawn_info();
-        assert_eq!(spawn.step, SpawnStep::NoView, "{}", spawn.step);
-        assert_spawn_rules(&planet, &spawn);
-        assert!(!spawn.has_range_in_sight());
-        assert_eq!(spawn.score & SCORE_RANGE, 0);
-        assert_eq!(spawn.score & !SCORE_KNOWN, 0);
+        assert_every_rule(&planet, &spawn);
+        // The golden seed has a range in sight; its score, view and step are posted on #296's PR.
+        assert!(spawn.has_range_in_sight());
     }
 
     #[test]

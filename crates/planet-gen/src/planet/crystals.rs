@@ -1109,11 +1109,11 @@ pub(super) mod tests {
             for face in 0..6 {
                 for j in 0..map.size() {
                     for i in 0..map.size() {
-                        let t = map.texel(face, i, j);
+                        let d = map.texel_direction(face, i, j);
+                        let t = map.warped_texel(d);
                         if t.elevation < 8 || !t.extra.contains(crate::world_map::Extra::CRYSTALS) {
                             continue;
                         }
-                        let d = map.texel_direction(face, i, j);
                         if planet.sunlit_at(d).is_lit() {
                             lit.push(d);
                         }
@@ -1136,7 +1136,7 @@ pub(super) mod tests {
             }
             // Caves go 300 m down: more of their clusters, from boxes of 256 m at 75 m and 175 m
             // under the ground, which are few near the surface.
-            for d in lit.iter().step_by(lit.len() / 12) {
+            for d in lit.iter().step_by(lit.len() / 24) {
                 let up = unit(*d).unwrap();
                 for depth in [1500.0, 3500.0] {
                     let at =
@@ -1660,7 +1660,7 @@ pub(super) mod tests {
         let map = planet.map();
         for site in scan.all() {
             assert!(
-                map.sample(site.anchor)
+                map.warped_texel(site.anchor)
                     .extra
                     .contains(crate::world_map::Extra::CRYSTALS),
                 "{site:?}"
@@ -1671,11 +1671,11 @@ pub(super) mod tests {
         'faces: for face in 0..6 {
             for j in (0..map.size()).step_by(4) {
                 for i in (0..map.size()).step_by(4) {
-                    let t = map.texel(face, i, j);
+                    let up = unit(map.texel_direction(face, i, j)).unwrap();
+                    let t = map.warped_texel(up);
                     if t.elevation < 8 || t.extra.contains(crate::world_map::Extra::CRYSTALS) {
                         continue;
                     }
-                    let up = unit(map.texel_direction(face, i, j)).unwrap();
                     if !planet.sunlit_at(up).is_lit() {
                         continue;
                     }
@@ -1686,7 +1686,7 @@ pub(super) mod tests {
                     if Planet::box_points(low.map(|c| c - REACH), high.map(|c| c + REACH))
                         .iter()
                         .any(|&p| {
-                            map.sample(p)
+                            map.warped_texel(p)
                                 .extra
                                 .contains(crate::world_map::Extra::CRYSTALS)
                         })
@@ -1787,16 +1787,16 @@ pub(super) mod tests {
         // at a fifth of the height (a 1.5 km peak, on a seed that has some: the landform model's
         // crystal country (#290) is high ground, and only so squashed, on a few seeds, does any
         // of it lie lit within 2 m of the sea; with the relief drama of #383 (the default preset,
-        // `strong`) seed + 292 has 7 such texels, and of 400 seeds only it and + 20, + 31, + 229
-        // and + 345 have 5 or more; the seeds moved with the map, and with the gradient-noise
-        // detail of #295 it was + 139).
+        // `strong`) seed + 345 squashed to 1200 m has 5 such texels (it had 7 at + 292 until the erosion's receivers were jittered (#417); #417 moved the relief and
+        // the map's thresholds; at 1500 m it had 1, at 1000 m 6; the seeds moved with the map,
+        // and with the gradient-noise detail of #295 it was + 139).
         let squashed = Planet::new(
             WorldMap::with_radius(
-                planet().map().seed() + 292,
+                planet().map().seed() + 345,
                 planet().map().size(),
                 planet().map().radius(),
             )
-            .with_relief(crate::world_map::Relief::of_metres(1500.0, 750.0)),
+            .with_relief(crate::world_map::Relief::of_metres(1200.0, 600.0)),
         );
         let planet = &squashed;
         let map = planet.map();
@@ -1804,14 +1804,14 @@ pub(super) mod tests {
         for face in 0..6 {
             for j in 0..map.size() {
                 for i in 0..map.size() {
+                    let d = map.texel_direction(face, i, j);
                     if !map
-                        .texel(face, i, j)
+                        .warped_texel(d)
                         .extra
                         .contains(crate::world_map::Extra::CRYSTALS)
                     {
                         continue;
                     }
-                    let d = map.texel_direction(face, i, j);
                     let height = planet.ground_height(d);
                     if (0.0..LAND_MIN).contains(&height) && planet.sunlit_at(d).is_lit() {
                         low_lit.push(d);
@@ -1855,7 +1855,7 @@ pub(super) mod tests {
                 let country = |d: f64| {
                     planet
                         .map()
-                        .sample(plus(site.anchor, direction, d))
+                        .warped_texel(plus(site.anchor, direction, d))
                         .extra
                         .contains(crate::world_map::Extra::CRYSTALS)
                 };
@@ -1885,7 +1885,7 @@ pub(super) mod tests {
                     Planet::box_points(low, high).iter().any(|p| {
                         planet
                             .map()
-                            .sample(*p)
+                            .warped_texel(*p)
                             .extra
                             .contains(crate::world_map::Extra::CRYSTALS)
                     })

@@ -56,10 +56,8 @@ fn some_borders(step: usize) -> Vec<Border> {
 fn top_voxel(direction: [f64; 3]) -> Option<Material> {
     let surface = planet().ground_height(direction);
     (-3..=3).rev().find_map(|k| {
-        planet().voxel(along(
-            direction,
-            planet().sea_radius() + surface + f64::from(k),
-        ))
+        let at = along(direction, planet().sea_radius() + surface + f64::from(k));
+        planet().terrain_sized(at.0.map(f64::from), 1.0)
     })
 }
 
@@ -151,11 +149,11 @@ fn the_relief_has_no_step_at_a_border() {
 #[test]
 fn a_border_weighs_each_biome_by_where_the_place_is_between_the_texels() {
     // The weights are the bilinear ones of the four texels round a place: of the point itself
-    // here, with no warp (#362: the Biomes of a column are weighed at the place the point is moved
-    // to, which has the same weights between its own four texels).
+    // here, with no warp (#362/#417: the Biomes of a column are weighed at the place the point
+    // is moved to, which has the same weights between its own four texels).
     let map = planet().map();
     for border in some_borders(40) {
-        let (_, blend) = map.fields_and_blend_unwarped(border.middle);
+        let (_, blend) = map.fields_and_blend_map(border.middle);
         assert!((blend.weights.iter().sum::<f64>() - 1.0).abs() < 1e-9);
         let weight_of = |id: BiomeId| -> f64 {
             blend
@@ -176,28 +174,57 @@ fn a_border_weighs_each_biome_by_where_the_place_is_between_the_texels() {
 
 #[test]
 fn the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show() {
+    // The border is moved by the shared warp (#417): look a few texels either side of the middle
+    // of the two texels, at a fortieth of a texel, and at each place the surface is one of the
+    // Biomes the blend there holds.
+    let map = planet().map();
     let table = biomes::table();
+    let chord = map.chord();
     let mut seen_both = 0;
-    let borders = some_borders(25);
+    let borders = some_borders(10);
     assert!(borders.len() > 20, "{} borders", borders.len());
     let mut checked = 0;
     for border in &borders {
         let mut shown = std::collections::BTreeSet::new();
-        // The border is warped by up to a few texels (#362): look 6 texels either side of the
-        // middle of the two texels, at the spacing of a fifth of one.
-        for s in -15..=15 {
-            for t in -15..=15 {
-                let d = offset(border.middle, f64::from(s) * 40.0, f64::from(t) * 40.0);
-                let (_, blend) = planet().map().fields_and_blend_at(d);
+        for s in -60..=60 {
+            for t in -60..=60 {
+                let d = offset(
+                    border.middle,
+                    f64::from(s) * chord / 40.0,
+                    f64::from(t) * chord / 40.0,
+                );
+                if Near::build(map, &[d], 1.0).is_some() {
+                    continue;
+                }
+                let (_, blend) = map.fields_and_blend_at(d);
                 let tops: Vec<Option<Material>> = blend
                     .biomes
                     .iter()
                     .map(|&id| Some(table.get(id).strata[0].1))
                     .collect();
                 let top = top_voxel(d);
-                shown.insert(top.map(|m| m.0));
-                // Any other rule (the snow, a bank, the bedrock) is out of the way on this land.
-                assert!(tops.contains(&top), "{top:?} not in {tops:?} at {s} {t}");
+                // A warped sample near the coast can be over the sea (its column is water), and
+                // one at a cave mouth is air; neither is a Biome's surface.
+                if top == Some(WATER) || top.is_none() {
+                    continue;
+                }
+                if tops.contains(&top) {
+                    shown.insert(top.map(|m| m.0));
+                    continue;
+                }
+                // The top rules that come before the Biome's surface: a bank, the snow, a reef
+                // or the bedrock of steep ground (a warped scan can reach the coast or a slope).
+                let overridden = top == Some(surface::REEF)
+                    || top == Some(SNOW)
+                    || blend.biomes.iter().any(|&id| {
+                        let row = table.get(id);
+                        top == Some(row.bank) || top == Some(row.bedrock)
+                    });
+                assert!(
+                    overridden,
+                    "{top:?} not in {tops:?} at {s} {t} of {:?} ({:?})",
+                    border.middle, border.biomes
+                );
             }
         }
         checked += 1;
@@ -221,20 +248,23 @@ fn a_coarse_voxel_at_a_border_takes_the_surface_of_one_of_the_biomes_there() {
     // The top of the land is what an exposed coarse Voxel takes (ADR 0002), with the blend's
     // choice as at the finest level: one of the Biomes of the four texels' surface.
     let table = biomes::table();
-    let borders = some_borders(40);
+    let borders = some_borders(10);
     assert!(borders.len() > 10, "{} borders", borders.len());
     for border in &borders {
         let (_, blend) = planet().map().fields_and_blend_at(border.middle);
-        let tops: Vec<Option<Material>> = blend
+        // At levels 3 and 4 a coarse Voxel's middle can be below the surface layer (its surface
+        // is 8 to 20 Voxels thick), so any layer of one of the Biomes there is enough; the
+        // material must be one of the Biomes the blend holds and of no other.
+        let layers: Vec<Option<Material>> = blend
             .biomes
             .iter()
-            .map(|&id| Some(table.get(id).strata[0].1))
+            .flat_map(|&id| table.get(id).strata.iter().map(|&(_, m)| Some(m)))
             .collect();
         for level in 1..=4 {
             let top = top_of_the_ground(border.middle, level);
             assert!(
-                tops.contains(&top),
-                "level {level}: {top:?} is none of {tops:?}"
+                layers.contains(&top),
+                "level {level}: {top:?} is none of {layers:?}"
             );
         }
     }
@@ -416,22 +446,10 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
         let ground = planet().sea_radius() + planet().ground_height(up);
         // Along the row of texels, which is along one tangent or the other: try both.
         for way in [ahead, tangents(up).1] {
-            // The band is where the warp has put it (#362), up to a few texels from the middle
-            // of the two texels: look along six texels either side, for the bricks where the
-            // blend weighs two Biomes.
-            for step in -1200..=1200 {
+            for step in -90..=90 {
                 let along = f64::from(step) * 25.0;
                 let point: [f64; 3] =
                     std::array::from_fn(|a| up[a] * (ground - 3.0) + way[a] * along);
-                let (_, blend) = map.fields_and_blend_at(point);
-                let mixed = blend
-                    .biomes
-                    .iter()
-                    .zip(blend.weights)
-                    .any(|(&b, w)| w > 0.0 && b != blend.biomes[0]);
-                if !mixed {
-                    continue;
-                }
                 let coord = VoxelCoord(point.map(|c| c.round() as i32)).brick();
                 let samples = Samples::new(0, coord);
                 let corners: [[f64; 3]; 8] =
@@ -471,10 +489,7 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
         }
     }
     assert!(bricks > 500, "{bricks} bricks");
-    // Measured: 23% (906 of 3 892) with the stronger texel-scale warp and wider mixing band
-    // (#362), 65% before the warp: a brick in the wider band keeps more of the Biomes that the
-    // mixing noise can pick, so fewer are narrowed, but the shortcuts still decide most bricks.
-    assert!(narrowed * 5 > bricks, "{narrowed} of {bricks} narrowed");
+    assert!(narrowed * 2 > bricks, "{narrowed} of {bricks} narrowed");
     assert!(
         two > 0,
         "no brick keeps two Biomes: the test does not reach a threshold"
@@ -545,10 +560,15 @@ fn crossing(cell: &BorderCell, size: f64) -> Option<f64> {
 }
 
 /// How far the border between two Biomes is from the middle of their two texels, in texels, along
-/// many lines across it, at the width of Voxel that `size` says. Before #362 the Biomes of a
-/// column were weighed between the four texels round it, so a border ran along the texels' own
-/// edges: a stair of 245 m steps, with a coarse Voxel's Biome picked by the weights alone (the
-/// noise that breaks the line up has no octave as wide as four such Voxels).
+/// many lines across it, at the width of Voxel that `size` says. Without the shared map warp
+/// (#417, which carries #362's Biome warp) a border runs along the texels' own edges: a stair of
+/// one texel a step, with a coarse Voxel's Biome picked by the weights alone (the noise that
+/// breaks the line up has no octave as wide as four such Voxels). With the warp switched off a
+/// third of these lines cross at the middle of their two texels (63 of 178 far off); with it,
+/// under a tenth (15 of 177).
+///
+/// The test map's texel is 245 m and the warp moves a point 403 m at most (1.6 texels). On the
+/// game's 100 km map the texel is 38 m, so the same warp is about 10 texels there.
 fn border_offsets(size: f64) -> Vec<f64> {
     border_cells(40)
         .iter()
@@ -559,9 +579,8 @@ fn border_offsets(size: f64) -> Vec<f64> {
 #[test]
 fn a_far_border_is_not_the_stair_of_the_texels() {
     // At 100 m a Voxel (level 11) the Biome of a column is the weighed majority of its place, with
-    // no noise: the old border was the line where the weights are even, which is the middle
-    // of the two texels (an offset of 0) wherever a border runs straight along a row of texels, and
-    // a texel's step wherever it does not. Warped, the line wanders by about a texel either side.
+    // no noise: the unwarped border is the line where the weights are even, which is the middle
+    // of the two texels (an offset of 0) wherever a border runs straight along a row of texels.
     let offsets = border_offsets(2048.0);
     assert!(offsets.len() > 60, "{} borders", offsets.len());
     let mean = offsets.iter().sum::<f64>() / offsets.len() as f64;
@@ -590,8 +609,10 @@ fn a_far_border_is_not_the_stair_of_the_texels() {
 #[test]
 fn a_border_at_every_level_is_not_the_stair_of_the_texels() {
     // The same, for the Voxels of a few levels between the finest and the far ground's: the
-    // octaves of the warp that a level keeps are the ones as wide as four of its Voxels.
-    for level in [0u32, 3, 6, 9, 11, 13] {
+    // octaves of the warp that a level keeps are the ones as wide as four of its Voxels. Level 13
+    // is not here: its Voxel (410 m) is wider than the test map's texel (245 m), so it cannot show
+    // that map's grid (on the game's map it is 10 texels wide).
+    for level in [0u32, 3, 6, 9, 11] {
         let offsets = border_offsets(f64::from(1u32 << level));
         assert!(
             offsets.len() > 40,
@@ -661,8 +682,7 @@ fn crossing_near(
 /// The RMS residual, in texels, of a straight line fitted to the warp's displacement of a border
 /// from the texel grid, along `n` consecutive rows of the border: for each row the crossing of
 /// the warped border minus the crossing of the unwarped texel grid. A border that is the grid, or
-/// the grid shifted sideways by a constant or a slow slope, has a residual near zero; the warp's
-/// 819 m and 410 m octaves, kept at level 11, make it wander within the run.
+/// the grid shifted sideways by a constant or a slow slope, has a residual near zero.
 fn straightness_residuals(n: usize) -> Vec<f64> {
     let map = planet().map();
     let planet = planet();
@@ -717,10 +737,10 @@ fn straightness_residuals(n: usize) -> Vec<f64> {
 
 #[test]
 fn a_level_11_border_bends_away_from_the_texel_grid_within_a_dozen_texels() {
-    // The far ground's Voxels at level 11 are 102 m, 0.42 of a texel. A warp that only bends
-    // slowly from texel to texel, or shifts the border sideways, leaves a straight line fitted
-    // over 12 texels with a residual near zero; the 819 m and 410 m octaves make it wander
-    // within the run, so the border is not a straight stair at that distance.
+    // The far ground's Voxels at level 11 are 102 m, 0.42 of a texel. A border that is the texel
+    // grid, or the grid shifted sideways or sloped, leaves a straight line fitted over 12 texels
+    // with a small residual: 0.124 texels with the warp switched off (the mixing noise and the
+    // blend alone), 0.485 with it.
     let n = 12;
     let mut residuals = straightness_residuals(n);
     assert!(residuals.len() > 8, "{} borders traced", residuals.len());
@@ -732,9 +752,9 @@ fn a_level_11_border_bends_away_from_the_texel_grid_within_a_dozen_texels() {
         residuals.len()
     );
     assert!(
-        median > 0.6,
+        median > 0.3,
         "the level 11 border is a straight stair: median residual {median:.3} texels \
-         (the old warp measured 0.440, this one 0.812)"
+         (0.124 with no warp, 0.485 with it)"
     );
 }
 
@@ -847,14 +867,15 @@ fn the_biomes_over_a_box_are_those_of_every_column_in_it_at_every_size() {
 #[test]
 fn the_warp_box_holds_every_place_the_warp_moves_a_hull_to_and_is_tighter_at_mid_face() {
     // The box of texels that `Allowed::near` scans is the face position of the hull grown by
-    // the warp's reach (#362), not the widest texel's constant margin: at the middle of a face
-    // the equal-area projection stretches a displacement to about 6.2 texels for the 5.25 texels
-    // of the warp's reach (the old constant margin took 10); near a cube corner two parts of the
-    // displacement and the projection's factor push the coordinate up to about 10.7 texels.
+    // the warp's reach (#362, #417), not the widest texel's constant margin: at the middle of a
+    // face the equal-area projection stretches the reach a little, and near a cube corner two
+    // parts of the displacement and the projection's factor push the coordinate further.
     let map = planet().map();
     let size = f64::from(map.size());
     let warp = map.warp();
-    let mut cache = crate::world_map::border::Cache::default();
+    let mut cache = crate::world_map::warp::Cache::default();
+    // The warp's reach in texels of an arc along the middle of a face.
+    let linear = warp.most(1.0) * size / std::f64::consts::FRAC_PI_2;
     let half = 4.0;
     let (middle, corner) = (
         map.warp_box(
@@ -869,8 +890,14 @@ fn the_warp_box_holds_every_place_the_warp_moves_a_hull_to_and_is_tighter_at_mid
     println!(
         "warp box reach at mid face {reach:.2} texels (from the 4-texel box), near a corner {at_corner:.2}"
     );
-    assert!((5.0..8.0).contains(&reach), "mid-face reach {reach}");
-    assert!(at_corner > 5.0, "corner reach {at_corner}");
+    assert!(
+        (linear..1.5 * linear).contains(&reach),
+        "mid-face reach {reach}, the warp moves {linear} texels"
+    );
+    assert!(
+        at_corner > reach,
+        "corner reach {at_corner}, mid face {reach}"
+    );
 
     // Every warped sample of a box is in the box, on this face; a sample that the warp moves
     // across a face's edge has a box that reaches beyond the face (where the lookup says
@@ -890,8 +917,7 @@ fn the_warp_box_holds_every_place_the_warp_moves_a_hull_to_and_is_tighter_at_mid
                     let px = x.0 + (x.1 - x.0) * f64::from(a) / 6.0;
                     let py = y.0 + (y.1 - y.0) * f64::from(b) / 6.0;
                     let d = map.node_of(face, px - 0.5, py - 0.5);
-                    let moved = warp.displacement(d, 1.0, &mut cache);
-                    let place: [f64; 3] = std::array::from_fn(|k| d[k] + moved[k]);
+                    let place = warp.warped_direction(d, 1.0, &mut cache);
                     let (f, pxw, pyw) = map.position_of(place);
                     if f == face {
                         assert!(

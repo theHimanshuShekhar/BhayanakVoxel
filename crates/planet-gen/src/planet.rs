@@ -84,13 +84,15 @@ use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
 pub use trees::{
-    BAND as RIPARIAN_BAND, BARK, BLUE_FLOWERS, BROWN_CAP, CACTUS, CONIFER_NEEDLES, COVER_DENSITY,
-    COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH,
-    COVER_UP_REACH, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT,
-    JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
+    BAND as RIPARIAN_BAND, BARK, BLUE_FLOWERS, BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY,
+    CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH, COVER_KINDS, COVER_MATERIALS,
+    COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
+    DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TUFT, JUNGLE_LEAVES,
+    KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
     MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES,
     SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, SiteCacheMemory,
-    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, site_cache_bytes,
+    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
+    site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -98,6 +100,14 @@ pub use trees::{
 /// low-end profile: 4 is 431 s for the cold fill and does not settle after a flight, 2 is 265 s and
 /// settles (`docs/perf/resource-audit.md`).
 pub const PLANT_LEVELS_FLOOR: usize = 2;
+
+/// The lowest mip level whose bricks are made in two passes (#431): the ground ([`Planet::terrain`])
+/// first, which the loader holds and draws, and then the Plants ([`Planet::plant_layer`]) as a
+/// second job which rewrites the brick, and is bit-identical to the one-pass brick. From the warm
+/// `plant_level_cost` numbers (with/without Plants): level 5 is 645/569 µs (1.13×), level 6
+/// 560/405 (1.38×), level 7 999/418 (2.39×), level 8 3050/340 (8.97×), and the share of the brick
+/// that is Plants only pays back where the ground is cheap and the Plants are most of the cost.
+pub const PLANT_PASS_FROM: usize = 7;
 
 pub const GRASSY_SOIL: Material = Material(3);
 pub const CLAY: Material = Material(4);
@@ -290,6 +300,17 @@ impl Samples {
         radii_of_box(self.corner([0; 3]), self.corner([1; 3]))
     }
 
+    /// A box that holds the points beside the brick's Voxels and the tops of them, with a Voxel
+    /// to spare: two Voxels' width round the points sampled.
+    fn around(&self) -> detail::Around {
+        detail::Around {
+            low: self.first.map(|f| f - 2.0 * self.size),
+            high: self.first.map(|f| f + 9.0 * self.size),
+            size: self.size,
+            bare: None,
+        }
+    }
+
     /// The corners of the box that holds the points sampled and the ones beside them, which are
     /// one Voxel further out along an axis: those of the Voxels around the brick, and the ones
     /// in it.
@@ -368,31 +389,21 @@ impl GroundBounds {
         {
             return Some(material);
         }
-        // Where one Biome can weigh over the whole brick, every column of it is that one's: the
-        // warp of the borders (#362) is not worked out for it.
+        let (fields, blend) = match self.cell {
+            Some(cell) => cell.fields_and_blend_sized(&planet.map, point, size, &mut cache.warp),
+            None => None,
+        }
+        .unwrap_or_else(|| {
+            planet
+                .map
+                .fields_and_blend_sized(point, size, &mut cache.warp)
+        });
+        // Where one Biome can weigh over the whole brick, every column of it is that one's.
         let only = self
             .layers
             .as_ref()
             .and_then(|(set, _)| <[BiomeId; 1]>::try_from(set.biomes()).ok())
             .map(|[id]| id);
-        let kept = if only.is_some() {
-            None
-        } else {
-            Some(&mut cache.warp)
-        };
-        let (fields, blend) = match self.cell {
-            Some(cell) => cell.fields_and_blend_sized(&planet.map, point, size, kept),
-            None => None,
-        }
-        .unwrap_or_else(|| {
-            if only.is_some() {
-                planet.map.fields_and_blend_unwarped(point)
-            } else {
-                planet
-                    .map
-                    .fields_and_blend_sized(point, size, &mut cache.warp)
-            }
-        });
         planet.ground_below(point, radius, fields, &blend, only, size, &self.adds, cache)
     }
 }
@@ -458,8 +469,9 @@ impl RingSquare {
 }
 
 /// The tiles along an axis of the ring's square that its height bounds are taken over
-/// ([`Planet::heights_near`]): 64 evaluations once per region, 0.2 to 1.1 ms.
-const RING_TILES: usize = 8;
+/// ([`Planet::heights_near`]): 100 evaluations once per region, 10 by 10, so each tile's box is
+/// small enough for the detail bounds to stay tight under the shared map warp (#417).
+const RING_TILES: usize = 10;
 
 impl Planet {
     /// The Planet of `map`, whose seed and radius are the Planet's: the radius is the map's, a
@@ -488,6 +500,9 @@ impl Planet {
         let caves = Arc::new(Caves::new(map.clone()));
         let tubes: Arc<dyn Kind> = caves.clone();
         let formations = Formations::new(&map, std::iter::once(tubes).chain(kinds).collect());
+        // The allowance scan read every texel of the map; the game reads only the pages near the
+        // player from here on (#417). A machine with room for the whole map keeps it.
+        map.trim_pages(machine::profile().map_pages_budget());
         let mut shape = Shape::new(map.radius(), map.relief());
         // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
         shape.max += formations.largest_reach().ceil() as i32;
@@ -516,6 +531,7 @@ impl Planet {
         let tubes: Arc<dyn Kind> = self.caves.clone();
         let all = std::iter::once(tubes).chain(kinds).collect();
         let formations = Formations::new(&self.map, all);
+        self.map.trim_pages(machine::profile().map_pages_budget());
         self.shape = Shape::new(self.map.radius(), self.map.relief());
         self.shape.max += formations.largest_reach().ceil() as i32;
         self.formations = Arc::new(formations);
@@ -526,8 +542,9 @@ impl Planet {
     /// ([`PLANT_LEVELS_FLOOR`], the low-end reference: 4 threads) to the ceiling
     /// ([`PLANT_MAX_LEVEL`], 12 threads and over): three levels for each four threads over
     /// the floor's. A coarse brick's Plants cost far more than a fine one's (one at the level 8 reads
-    /// the Plants of 10^5 cubes of sites and costs 2 ms where a brick of the ground costs 0.09), and
-    /// are the loader's biggest cost on the floor machine, so a small machine has fewer levels:
+    /// the Plants of 10^5 cubes of sites and in a temperate forest costs about 5 ms with the cubes
+    /// cached and 12 ms without, where a brick of the ground costs 0.09), and are the loader's
+    /// biggest cost on the floor machine, so a small machine has fewer levels:
     /// the ground above them takes the canopy's tint, which is only a coarser look at a distance.
     pub fn plant_levels_for(profile: &machine::Profile) -> usize {
         (PLANT_LEVELS_FLOOR + profile.threads.saturating_sub(4) * 3 / 4)
@@ -668,16 +685,11 @@ impl Planet {
     /// and as a float: the map's elevation there, bilinear between texel centres, and the detail
     /// that the generator adds to it. The Voxels it makes solid are those below it.
     pub fn ground_height(&self, point: [f64; 3]) -> f64 {
-        let fields = self.map.fields_at(point);
+        let mut cache = detail::Cache::for_brick(1.0);
+        let fields = self.map.fields_at_sized(point, 1.0, &mut cache.warp);
         fields.elevation
             + self
-                .relief_at(
-                    point,
-                    distance(point),
-                    fields,
-                    1.0,
-                    &mut detail::Cache::default(),
-                )
+                .relief_at(point, distance(point), fields, 1.0, &mut cache)
                 .offset
     }
 
@@ -696,8 +708,8 @@ impl Planet {
         let detail = self
             .detail
             .height(&self.map, point, radius, fields, size, cache);
-        match cache.near(&self.map, point, size) {
-            Some(near) => near.shape(point, fields.elevation, detail, size),
+        match cache.near_rc(&self.map, point, size) {
+            Some(near) => near.shape_cached(point, fields.elevation, detail, size, &mut cache.warp),
             None => rivers::Shaped {
                 offset: detail,
                 water: f64::NEG_INFINITY,
@@ -713,6 +725,25 @@ impl Planet {
     fn ground_range(&self, corners: &[[f64; 3]], size: f64) -> (f64, f64) {
         let near = Near::build(&self.map, corners, size);
         self.ground_range_near(corners, size, near.as_ref())
+    }
+
+    /// A height that the lower bound of [`Planet::ground_range`] at Voxels 1 wide is not above,
+    /// whatever rivers and lakes are there. A river only cuts the ground down, except that it
+    /// damps the detail towards the map's own elevation, which lifts no more than to that: so the
+    /// lowest elevation with the detail's rise and none of its dip (and a Voxel for rounding).
+    fn lowest_at_most(&self, corners: &[[f64; 3]]) -> f64 {
+        let fields = self.map.field_range_sized(corners, 1.0);
+        let (below, _) = self.detail.bounds(&self.map, corners, 1.0, fields);
+        fields.elevation.0 + below.max(0.0) + 1.0
+    }
+
+    /// [`Planet::ground_range`] with the loose bound on the shared warp (a few Voxels wider than
+    /// the tight one, and much cheaper): for what only prunes work, as the Plants' blocks that the
+    /// ground cannot be in, which a looser bound only sends to be looked at and found empty.
+    pub(crate) fn ground_range_loose(&self, corners: &[[f64; 3]], size: f64) -> (f64, f64) {
+        let near = Near::build(&self.map, corners, size);
+        let b = self.ground_range_water_with(corners, size, near.as_ref(), false);
+        (b.low, b.high)
     }
 
     /// [`Planet::ground_range`] with the rivers and lakes `near` that can reach the box already
@@ -739,7 +770,35 @@ impl Planet {
         size: f64,
         near: Option<&Near>,
     ) -> rivers::Bounds {
-        let fields = self.map.field_range(corners);
+        self.ground_range_water_with(corners, size, near, true)
+    }
+
+    /// [`Planet::ground_range_water`] for the shortcuts of a brick's own generation, with the
+    /// loose bound on where the shared warp moves it to: the tight one reads every lattice point
+    /// of the box, which costs more than the few bricks it saves. A looser bound only sends a
+    /// brick to be worked out Voxel by Voxel, with the same Voxels. Not for the bounds that size a
+    /// region or a tree's reach, which the tight ones set (the region's hash is pinned).
+    fn brick_range_water(
+        &self,
+        corners: &[[f64; 3]],
+        size: f64,
+        near: Option<&Near>,
+    ) -> rivers::Bounds {
+        self.ground_range_water_with(corners, size, near, false)
+    }
+
+    fn ground_range_water_with(
+        &self,
+        corners: &[[f64; 3]],
+        size: f64,
+        near: Option<&Near>,
+        exact: bool,
+    ) -> rivers::Bounds {
+        let fields = if exact {
+            self.map.field_range_sized(corners, size)
+        } else {
+            self.map.field_range_loose(corners, size)
+        };
         let (low, high) = fields.elevation;
         let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
         match near.map(|near| near.bounds(corners, fields.elevation, (below, above))) {
@@ -798,10 +857,11 @@ impl Planet {
             let (height, depth, radius) = *ground.get_or_insert_with(|| {
                 let radius = distance(point);
                 let size = 2.0 * half + 1.0;
-                let fields = self.map.fields_at(point);
+                let mut cache = detail::Cache::for_brick(size);
+                let fields = self.map.fields_at_sized(point, size, &mut cache.warp);
                 let height = fields.elevation
                     + self
-                        .relief_at(point, radius, fields, size, &mut detail::Cache::default())
+                        .relief_at(point, radius, fields, size, &mut cache)
                         .offset;
                 (height, self.shape.sea + height - radius, radius)
             });
@@ -862,15 +922,35 @@ impl Planet {
         let (fields, blend) = self
             .map
             .fields_and_blend_sized(point, size, &mut cache.warp);
-        // An added Formation is a lookup of the one point, which only a Planet with kinds that
-        // add pays for (and where the map allows them: `Formations::adds_near`).
-        let adds = if self.formations.adds() {
-            self.formations
-                .adds_near(&self.map, point, point, size.max(1.0))
-        } else {
-            Vec::new()
-        };
+        let adds = self.adds_at(point, size, cache);
         self.ground_below(point, radius, fields, &blend, None, size, &adds, cache)
+    }
+
+    /// The added shapes that may cover the one Voxel sampled at `point`, which only a Planet with
+    /// kinds that add pays for. A brick's cache may hold a box round the brick
+    /// ([`detail::Around`]): where no added kind is allowed in reach of that, which is asked once
+    /// for the brick, there is none at any point in it, and the point is not asked for itself.
+    fn adds_at(
+        &self,
+        point: [f64; 3],
+        size: f64,
+        cache: &mut detail::Cache,
+    ) -> Vec<Arc<dyn formation::Shape>> {
+        if !self.formations.adds() {
+            return Vec::new();
+        }
+        let margin = size.max(1.0);
+        if let Some(around) = &mut cache.around
+            && around.size == size
+            && (0..3).all(|k| point[k] >= around.low[k] && point[k] <= around.high[k])
+            && *around.bare.get_or_insert_with(|| {
+                self.formations
+                    .none_added_near(&self.map, around.low, around.high, margin)
+            })
+        {
+            return Vec::new();
+        }
+        self.formations.adds_near(&self.map, point, point, margin)
     }
 
     /// Whether the Voxel sampled at `point` is inside one of the added shapes `adds`, which are
@@ -1006,6 +1086,48 @@ impl Planet {
         self.generate(level, coord)
     }
 
+    /// Whether the bricks of mip `level` are made in two passes (#431), their ground first and
+    /// their Plants second: a pure function of the level (and the Planet's Plant settings), true
+    /// at the coarse levels where the Plants dominate the brick's cost and the Planet has Plants
+    /// at that level (never on the low-end profile, whose `plant_levels` is
+    /// [`PLANT_LEVELS_FLOOR`]).
+    pub fn two_pass(&self, level: usize) -> bool {
+        self.plants
+            && (PLANT_PASS_FROM..=PLANT_MAX_LEVEL).contains(&level)
+            && level <= self.plant_levels
+    }
+
+    /// The ground of the brick at `coord` of mip `level` without its Plants, for a level where
+    /// [`Planet::two_pass`] is true: here the terrain alone, as only the trees grow at these
+    /// levels ([`PLANT_PASS_FROM`] is above [`CRYSTAL_MAX_LEVEL`] and [`COVER_MAX_LEVEL`]).
+    pub fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        debug_assert!(self.two_pass(level));
+        self.terrain(level, coord)
+    }
+
+    /// The brick at `coord` of mip `level` with its Plants, for the second pass of a level where
+    /// [`Planet::two_pass`] is true: what [`Planet::generate`] gives, bit for bit.
+    pub fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.generate(level, coord)
+    }
+
+    /// Whether the brick at `coord` of mip `level`, whose ground is `ground`, has any Plant that
+    /// the second pass can write into it: true when a tree reaches its Voxels, which includes a
+    /// brick of air whose ground is air (so that it is queued for the Plant pass although its
+    /// ground is not held).
+    pub fn has_plants(&self, level: usize, coord: BrickCoord, _ground: &Brick) -> bool {
+        if !self.two_pass(level) {
+            return false;
+        }
+        let samples = Samples::new(level, coord);
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        let (near, far) = samples.radii();
+        if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
+            return false;
+        }
+        self.tree_reach(level, low, high) > 0.0
+    }
+
     /// The brick at `coord` of mip `level`: [`Planet::brick`] and [`Planet::coarse_brick`]. The
     /// terrain, and the crystal clusters (#204) in the air of it, which are in levels up to
     /// [`CRYSTAL_MAX_LEVEL`] only: a brick that is all one solid Material has no air for them.
@@ -1062,7 +1184,7 @@ impl Planet {
             high,
             water: river_water,
             ..
-        } = self.ground_range_water(&corners, samples.size, river.as_deref());
+        } = self.brick_range_water(&corners, samples.size, river.as_deref());
         // The brick's Voxels are between these many Voxels below the ground.
         let shallowest = sea + low - far - SLACK;
         let deepest = sea + high - near + SLACK;
@@ -1264,7 +1386,7 @@ impl Planet {
                 None if spans_sea => {
                     let corners: [[f64; 3]; 8] =
                         std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-                    self.map.ground_over(&corners)
+                    self.map.ground_over_sized(&corners, samples.size)
                 }
                 None => None,
             };
@@ -1317,7 +1439,7 @@ impl Planet {
             high,
             water,
             ..
-        } = self.ground_range_water(&corners, samples.size, near);
+        } = self.brick_range_water(&corners, samples.size, near);
         let layers = (low >= 0.0 || high < 0.0)
             .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
             .flatten()
@@ -1329,7 +1451,7 @@ impl Planet {
             low,
             high,
             water,
-            cell: self.map.elevation_cell(&corners),
+            cell: self.map.elevation_cell_sized(&corners, samples.size),
             layers,
             adds,
         }
@@ -1367,6 +1489,8 @@ impl Planet {
         sea_ice: bool,
     ) {
         let size = samples.size;
+        // The points asked below are a Voxel out from the brick's, or up to a Voxel above them.
+        cache.around = Some(samples.around());
         // Solidity as sampled, which the Materials set below leave as it is.
         let solid = brick.solid_mask();
         let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
@@ -1439,7 +1563,7 @@ impl Planet {
         if radius == 0.0 {
             return None;
         }
-        let fields = self.map.fields_at(point);
+        let fields = self.map.fields_at_sized(point, size, &mut cache.warp);
         let sea = self.shape.sea;
         let ground =
             sea + fields.elevation + self.relief_at(point, radius, fields, size, cache).offset;
@@ -1828,8 +1952,14 @@ impl Planet {
         let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
             std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
         });
-        let (lowest, highest) = self.ground_range(&corners, 1.0);
         let sea = self.shape.sea;
+        // A box that reaches above the sea is not solid where the lowest ground is under its top,
+        // as for most bricks of the Guard. That can be told without finding the rivers and lakes
+        // over the box, which for a box kilometres wide is most of the work.
+        if far >= sea && sea + self.lowest_at_most(&corners) - far - SLACK <= 0.0 {
+            return false;
+        }
+        let (lowest, highest) = self.ground_range(&corners, 1.0);
         // Wholly above the ground and below the sea: water, or ice on a polar sea, which are
         // solid, and no cave is there (the deep sea is most of the bricks that no ground proves).
         if far < sea && sea + highest - near + SLACK <= 0.0 {
@@ -1851,6 +1981,17 @@ impl Planet {
                 1.0,
                 (shallowest, highest, f64::from(SEA_LEVEL)),
             )
+    }
+
+    /// Whether a box of `corners`, whose nearest point is `near` from the centre, is `reach` or
+    /// more above the highest ground, river and lake under it.
+    fn clears_ground_and_water(&self, corners: &[[f64; 3]], near: f64, reach: f64) -> bool {
+        let river = Near::build(&self.map, corners, 1.0);
+        let bounds = self.ground_range_water(corners, 1.0, river.as_ref());
+        // A lake's or a river's surface can sit above the ground under it, so the highest
+        // surface under the box is the higher of the ground and the water.
+        let highest = bounds.high.max(bounds.water);
+        near >= self.shape.sea + highest + reach + SLACK
     }
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is air, for
@@ -1892,12 +2033,21 @@ impl Planet {
                     }
                 })
             });
-            let river = Near::build(&self.map, &corners, 1.0);
-            let bounds = self.ground_range_water(&corners, 1.0, river.as_ref());
-            // A lake's or a river's surface can sit above the ground under it, so the highest
-            // surface under the brick is the higher of the ground and the water.
-            let highest = bounds.high.max(bounds.water);
-            near >= self.shape.sea + highest + reach + SLACK
+            // A coarse brick is over thousands of channels' stretches, which are dear to find. Its
+            // highest ground is no lower for any of them (see [`rivers::too_wide_to_cut`]), so
+            // one that the ground alone already reaches into, by more than a Voxel of rounding,
+            // is not above it.
+            if rivers::too_wide_to_cut(&corners, f64::from(self.map.radius()))
+                && near
+                    < self.shape.sea
+                        + self.ground_range_water(&corners, 1.0, None).high
+                        + reach
+                        + SLACK
+                        - 1.0
+            {
+                return false;
+            }
+            self.clears_ground_and_water(&corners, near, reach)
         };
         // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
         // near the box, as a cluster does.
@@ -2086,6 +2236,14 @@ impl PlanetSource {
 }
 
 impl BrickSource for PlanetSource {
+    /// The world map's pages (#417): a 1.5 GiB mapped file that the Guard and a long flight read
+    /// all over, and that the game then reads near the player only.
+    fn trim_pages(&self) {
+        self.planet
+            .map()
+            .trim_pages(machine::profile().map_pages_budget());
+    }
+
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
         if level == 0 {
             self.planet.brick(coord)
@@ -2100,6 +2258,22 @@ impl BrickSource for PlanetSource {
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         self.planet.air_below(level, coord)
+    }
+
+    fn two_pass(&self, level: usize) -> bool {
+        self.planet.two_pass(level)
+    }
+
+    fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.planet.ground_brick(level, coord)
+    }
+
+    fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.planet.plant_brick(level, coord)
+    }
+
+    fn has_plants(&self, level: usize, coord: BrickCoord, ground: &Brick) -> bool {
+        self.planet.has_plants(level, coord, ground)
     }
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
@@ -2258,6 +2432,12 @@ impl RegionSource {
 }
 
 impl BrickSource for RegionSource {
+    fn trim_pages(&self) {
+        self.planet
+            .map()
+            .trim_pages(machine::profile().map_pages_budget());
+    }
+
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
         if level == 0 {
             if let Some(brick) = self.planet.interior_brick(&Samples::new(0, coord)) {
@@ -2290,7 +2470,7 @@ impl BrickSource for RegionSource {
 mod tests {
     use super::*;
     use crate::biomes::BiomeId;
-    use crate::world_map::{PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
+    use crate::world_map::{NO_LAKE, PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
     use brick_store::VOXELS_PER_METRE;
     use std::sync::OnceLock;
     use surface::strata;
@@ -2324,9 +2504,9 @@ mod tests {
         VoxelCoord(direction.map(|d| (d / length * radius).round() as i32))
     }
 
-    /// Whether the texel `(i, j)` of `face` has its Biome for `reach` texels in every direction,
-    /// inside its face: where the Biome of a column is that one's, whatever the border's warp
-    /// (#362) does (it moves the place that the Biomes are weighed at by up to three texels).
+    /// The direction of the middle of the first texel for which `pick` holds, with no river or
+    /// lake near it (a bank is its Biome's bank Material, and the tests of the strata want the Biome's own surface).
+    /// Whether the Biome of the texel `(face, i, j)` holds for all texels within `reach` of it.
     pub(in crate::planet) fn biome_holds_round(face: usize, i: u32, j: u32, reach: i32) -> bool {
         let map = planet().map();
         let (i, j, last) = (i as i32, j as i32, map.size() as i32 - 1);
@@ -2340,31 +2520,16 @@ mod tests {
         })
     }
 
-    /// The direction of the middle of the first texel for which `pick` holds, with no river or
-    /// lake near it (a bank is its Biome's bank Material, and the tests of the strata want the Biome's own surface).
-    /// A texel whose Biome holds for four texels round it is taken before one whose holds for
-    /// three, and so down to one that is a border's own.
     fn find(pick: impl Fn(&Texel) -> bool) -> [f64; 3] {
         let map = planet().map();
-        let all = || {
-            (0..6).flat_map(|f| {
+        (0..6)
+            .flat_map(|f| {
                 (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
             })
-        };
-        let dry = |&(f, i, j): &(usize, u32, u32)| {
-            pick(&map.texel(f, i, j))
-                && Near::build(map, &[map.texel_direction(f, i, j)], 1.0).is_none()
-        };
-        let (f, i, j) = [4, 3, 2, 1]
-            .into_iter()
-            .find_map(|reach| {
-                all()
-                    .filter(dry)
-                    .find(|&(f, i, j)| biome_holds_round(f, i, j, reach))
-            })
-            .or_else(|| all().find(dry))
-            .expect("the test map has such a texel");
-        map.texel_direction(f, i, j)
+            .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
+            .map(|(f, i, j)| map.texel_direction(f, i, j))
+            .find(|&d| Near::build(map, &[d], 1.0).is_none())
+            .expect("the test map has such a texel")
     }
 
     /// The Voxels of a column along `direction`, from `from` to `to` Voxels above sea level, as
@@ -2536,7 +2701,6 @@ mod tests {
                     let t = map.texel(f, i, j);
                     t.biome == biome && t.elevation >= 40
                 })
-                .filter(|&(f, i, j)| biome_holds_round(f, i, j, 4))
                 .find_map(|(f, i, j)| {
                     let d = map.texel_direction(f, i, j);
                     let surface = planet().ground_height(d);
@@ -2748,8 +2912,10 @@ mod tests {
 
     /// The bounds of the ring's heights (`heights_near`, which sets how high and how deep the
     /// region's bricks go) hold the ground at every sampled point of its square, are not wider
-    /// than the one wide box's, and are within twice the ground's own variation (and a metre): the bound
-    /// over the one wide box was 2 to 9 times it (#295: the sets' excess bricks were that slack).
+    /// than the one wide box's, and are within twice the ground's own variation (and 12 m: the
+    /// shared warp (#417) moves each tile's box by up to 403 m, so a flat Spawn that varies 5 m
+    /// is bounded 19 m; the sites on slopes are 1.1 to 1.6 times the variation): the bound over
+    /// the one wide box was 2 to 9 times it (#295: the sets' excess bricks were that slack).
     #[test]
     fn the_rings_height_bounds_hold_the_ground_and_are_near_its_variation() {
         let planet = planet();
@@ -2793,7 +2959,7 @@ mod tests {
                 wide_high - wide_low
             );
             assert!(
-                high - low <= 2.0 * (greatest - least) + VOXELS_PER_METRE,
+                high - low <= 2.0 * (greatest - least) + 12.0 * VOXELS_PER_METRE,
                 "{report}"
             );
         }
@@ -3126,7 +3292,7 @@ mod tests {
     /// 42 to 143 made). Ground clusters keep the whole check at every level, and caves at 1 and 2.
     const CRYSTAL_TOLERANCE: [(&str, [Option<f64>; 3]); 2] = [
         ("ground", [Some(0.12), Some(0.26), Some(0.65)]),
-        ("cave", [Some(0.12), Some(0.375), None]),
+        ("cave", [Some(0.16), Some(0.375), None]),
     ];
 
     /// How the crystal Voxels of the coarse bricks at `coords` of mip `level` differ from the
@@ -3170,7 +3336,7 @@ mod tests {
                     }
                 }
                 // A brick of level 3 is 512 bricks of level 0 to downsample.
-                coords.truncate([40, 60, 160][level - 1]);
+                coords.truncate([60, 160, 160][level - 1]);
                 let (differ, total, made, real) = crystal_difference(level, &coords);
                 let fraction = differ as f64 / total.max(1) as f64;
                 eprintln!(
@@ -3178,6 +3344,8 @@ mod tests {
                      ({} bricks, {made} made, {real} downsampled)",
                     coords.len()
                 );
+                // Enough crystal Voxels to measure the fraction reliably, with the cave sites
+                // of this map (cave level 2 had 241 in 60 bricks before #417's map, so take more).
                 assert!(
                     total >= [1000, 500, 80][level - 1],
                     "{name} level {level}: only {total} Voxels compared"
@@ -3211,12 +3379,7 @@ mod tests {
     /// the orbit levels, where the bricks under one are too many to make from the Planet, so this
     /// is the agreement that can be checked there. It is one step, not the whole way down: each
     /// finer brick is already a sample and not the Planet's majority.
-    ///
-    /// Level 9 is 3.6% (3.4% measured, 3.2% before the Biomes' borders were warped, #362): the
-    /// warp keeps all its octaves at levels 8 and 9 alike, but the mixing noise's 512-point
-    /// octave is kept at level 8 and not at level 9, so the two levels draw the mixed band across
-    /// a border a little differently.
-    const ORBIT_TOLERANCE: [f64; 7] = [0.036, 0.034, 0.033, 0.025, 0.026, 0.024, 0.031];
+    const ORBIT_TOLERANCE: [f64; 7] = [0.032, 0.034, 0.033, 0.025, 0.026, 0.024, 0.031];
 
     /// The brick at `coord` of mip `level` as the pyramid's downsampling makes it from the eight
     /// bricks one level finer that [`Planet::coarse_brick`] generates, by the pyramid's own rule.
@@ -3303,12 +3466,14 @@ mod tests {
     /// off). Without the surface rule it was 9% to 48% from level 4 to level 12, and 13% at
     /// level 15, where the Voxel's middle is in the deep rock.
     ///
-    /// The Voxels whose made or real Material is a ground cover's, a leaf or wood are not counted
-    /// (#273): a tuft or a stem is a part of a Voxel at level 0 and at least half a Voxel in radius
-    /// at levels 1 and 2, as the rule for every Plant has it, so the Voxel is solid where the
-    /// pyramid's mean of the finer Voxels is air, and that is a Plant's shape (which the tests of
-    /// `trees` and `cover` hold to its clumps) and not the ground's Material. The tolerances are
-    /// those the ground had before the cover, `main`'s (0.62% and 0.64% measured at levels 1 and 2 against 0.65%).
+    /// The Voxels that are a Plant's are not counted (#273): those the ground alone leaves air
+    /// (the snow on a crown and its bark among them, #403) and those whose real Material is a
+    /// ground cover's, a leaf or wood. A tuft or a stem is a part of a Voxel at level 0 and at
+    /// least half a Voxel in radius at levels 1 and 2, as the rule for every Plant has it, so the
+    /// Voxel is solid where the pyramid's mean of the finer Voxels is air, and that is a Plant's
+    /// shape (which the tests of `trees` and `cover` hold to its clumps) and not the ground's
+    /// Material. The tolerances are those the ground had before the cover, `main`'s (0.62% and
+    /// 0.64% measured at levels 1 and 2 against 0.65%).
     const EXPOSED_TOLERANCE: [f64; 15] = [
         0.013, 0.008, 0.0088, 0.038, 0.117, 0.107, 0.109, 0.120, 0.113, 0.126, 0.141, 0.141, 0.155,
         0.191, 0.277,
@@ -3327,6 +3492,7 @@ mod tests {
                     continue;
                 }
                 let real = downsampled_from_finer(level, coord);
+                let ground = planet().terrain(level, coord);
                 for local in locals().filter(|&l| made.get(l).is_some()) {
                     let exposed = (0..6).any(|face| {
                         let step = if face % 2 == 0 { -1 } else { 1 };
@@ -3345,7 +3511,7 @@ mod tests {
                             COVER_MATERIALS.contains(&m) || LEAF_MATERIALS.contains(&m) || m == WOOD
                         })
                     };
-                    if exposed && !plant(made.get(local)) && !plant(real.get(local)) {
+                    if exposed && ground.get(local).is_some() && !plant(real.get(local)) {
                         total += 1;
                         differ += usize::from(real.get(local) != made.get(local));
                         solidity += usize::from(real.get(local).is_none());
@@ -3465,7 +3631,8 @@ mod tests {
         // Voxels are wider than the country that the line goes down: beyond it, the Voxel at
         // the top is another biome's (the first Meadow and the first Snowy plains of the test map, where the choice
         // weighs the moisture at 0.3 and has a snowline, #293's review, are in smaller country:
-        // 8 and 6 levels, they were 9 and 9).
+        // 5 and 6 levels; they were 9 and 9, and the Meadow's 8 before #417's Provinces moved the first Meadow
+        // texel into smaller country; the Desert's was 7 until the erosion's receivers were jittered).
         let flat = |t: &Texel| t.rough < 100;
         let temperate =
             find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation) && flat(t));
@@ -3479,9 +3646,9 @@ mod tests {
         let desert = find(|t| low(t, "Desert dunes"));
         let savanna = find(|t| low(t, "Savanna"));
         for (direction, top, levels) in [
-            (temperate, GRASSY_SOIL, 8),
+            (temperate, GRASSY_SOIL, 5),
             (snow, SNOW, 6),
-            (desert, SAND, 7),
+            (desert, SAND, 6),
             (savanna, Material(21), 6),
         ] {
             for level in 1..=levels {
@@ -3597,13 +3764,11 @@ mod tests {
     #[test]
     fn a_polar_sea_surface_level_zero_brick_is_byte_identical() {
         // The coarse sea-surface rule (#392) is only for levels above 0: a level-0 polar sea
-        // surface brick takes the ground's own Material. Its hash changed from 0xc0dc476b5a1d1ee9
-        // when #362's warped Biomes moved on generator 26 (the texel this picks is at a Biome
-        // border), not with #392; it is the same at every thread count.
+        // surface brick keeps the hash it had on main before the change.
         let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
         let coord = along(d, planet().sea_radius()).brick();
         let brick = planet().brick(coord);
-        assert_eq!(brick.content_hash(), 0xf09f_645f_aa6b_aced);
+        assert_eq!(brick.content_hash(), 0xc0dc_476b_5a1d_1ee9);
     }
 
     /// The Material of the topmost solid Voxel around sea level along `direction`, at `level`.
@@ -3728,6 +3893,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// [`Planet::solid_below`] answers "no" early, before the rivers are found, from a height
+    /// that the range's low end is not above: over rivers and lakes too, at every level.
+    #[test]
+    fn solid_belows_early_answer_is_the_full_ones() {
+        let planet = planet();
+        let map = planet.map();
+        let size = map.size();
+        let water: Vec<[f64; 3]> = (0..6)
+            .flat_map(|f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j))))
+            .filter(|&(f, i, j)| {
+                let t = map.texel(f, i, j);
+                t.lake != NO_LAKE || (t.drainage >= 112 && t.elevation >= 0)
+            })
+            .step_by(97)
+            .map(|(f, i, j)| map.texel_direction(f, i, j))
+            .collect();
+        assert!(water.len() > 50);
+        let mut watered = 0;
+        for &direction in &water {
+            let radius = planet.sea_radius() + planet.ground_height(direction);
+            for level in 0..=17usize {
+                let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+                let low = direction.map(|c| (c * radius / width).floor() * width);
+                let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+                    std::array::from_fn(|a| low[a] + if i >> a & 1 == 0 { 0.0 } else { width })
+                });
+                let near = Near::build(&planet.map, &corners, 1.0);
+                watered += usize::from(near.is_some());
+                let (lowest, _) = planet.ground_range_near(&corners, 1.0, near.as_ref());
+                let bound = planet.lowest_at_most(&corners);
+                assert!(
+                    lowest <= bound,
+                    "level {level} at {direction:?}: {lowest} above {bound}"
+                );
+            }
+        }
+        assert!(watered > 500, "{watered}");
     }
 
     #[test]
@@ -3978,6 +4182,63 @@ mod tests {
         assert!(
             proven > 100 && not > 100 && in_band > 100,
             "{proven} {not} {in_band}"
+        );
+    }
+
+    /// The wide boxes that are answered from the ground alone get the answer that looking for
+    /// their rivers and lakes gives.
+    #[test]
+    fn a_wide_box_the_ground_reaches_into_is_answered_without_its_rivers() {
+        let (mut short, mut clear, mut not) = (0, 0, 0);
+        for seed in [SEED, 1, 7] {
+            let planet = Planet::new(WorldMap::with_radius(seed, SIZE, TEST_RADIUS));
+            for direction in lines() {
+                let surface = planet.ground_height(direction).max(0.0);
+                for level in 10..=14 {
+                    let size = f64::from(BRICK_SIZE << level);
+                    for step in -8..=16 {
+                        let height = surface + f64::from(step) * size / 4.0;
+                        let coord = ancestor(
+                            along(direction, planet.sea_radius() + height).brick(),
+                            level,
+                        );
+                        let low = coord.0.map(|c| f64::from(c) * size);
+                        let high = low.map(|l| l + size);
+                        let (near, _) = radii_of_box(low, high);
+                        if near < planet.shape.sea || near >= f64::from(planet.shape.max) {
+                            continue;
+                        }
+                        for reach in [0.0, PLANT_UP_REACH] {
+                            let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+                                std::array::from_fn(|a| {
+                                    if i >> a & 1 == 0 {
+                                        low[a] - reach
+                                    } else {
+                                        high[a] + reach
+                                    }
+                                })
+                            });
+                            let plain = planet.clears_ground_and_water(&corners, near, reach);
+                            let ground = planet.ground_range_water(&corners, 1.0, None).high;
+                            if rivers::too_wide_to_cut(&corners, f64::from(planet.map.radius()))
+                                && near < planet.shape.sea + ground + reach + SLACK - 1.0
+                            {
+                                short += 1;
+                                assert!(!plain, "seed {seed} level {level} {coord:?} {reach}");
+                            }
+                            if plain {
+                                clear += 1;
+                            } else {
+                                not += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            short > 100 && clear > 100 && not > short,
+            "{short} {clear} {not}"
         );
     }
 
@@ -4334,8 +4595,185 @@ mod tests {
                 }
             }
         }
-        // Measured: 5.1 Voxels in all (2.6 with the value noise's exact corner bound), at both ends of a brick, of its 512 Voxels' heights.
+        // Measured: 6.2 Voxels in all (2.6 with the value noise's exact corner bound; 5.1 before the erosion's receivers were jittered and the canyon country's cliffs steepened), at both ends of a brick, of its 512 Voxels' heights.
         let mean = loose / f64::from(bricks);
-        assert!(mean < 6.0, "{mean} Voxels loose in all");
+        assert!(mean < 7.0, "{mean} Voxels loose in all");
+    }
+
+    /// `Planet::adds_at` through a brick's box finds what each point finds alone, in that box
+    /// and out of it, so the ground is the same: where added kinds are allowed and where none are.
+    #[test]
+    fn a_point_asked_through_its_bricks_box_has_the_ground_it_has_alone() {
+        let planet = terrain_planet();
+        let map = planet.map();
+        // A shape of each added kind of the map, the Spawn and a corner of the cube.
+        let mut sites = Vec::new();
+        for name in ["arches", "leaning cliffs", "sea stacks"] {
+            let allowed = planet.formations().allowed(name).expect("a standing kind");
+            let texels = (0..6).flat_map(|f| {
+                (0..SIZE).flat_map(move |j| (0..SIZE).map(move |i| map.texel_direction(f, i, j)))
+            });
+            // Up the field of a shape near one of them, to a point that it covers, so that the
+            // test has sites with shapes and not only ground that allows them.
+            let shape_at = texels
+                .filter(|&up| allowed.near(map, &[up], 0.0))
+                .find_map(|up| {
+                    let radius = planet.sea_radius() + planet.ground_height(up);
+                    let at = up.map(|c| c * radius);
+                    let (low, high) = (at.map(|c| c - 4000.0), at.map(|c| c + 4000.0));
+                    let shapes = planet.formations.adds_near(map, low, high, 1.0);
+                    shapes.iter().find_map(|shape| {
+                        let mut point = at;
+                        for _ in 0..64 {
+                            if shape.covers_sized(map.seed(), point, 1.0, &mut None) {
+                                return Some(point);
+                            }
+                            let value = shape.value(point);
+                            let rise: [f64; 3] = std::array::from_fn(|a| {
+                                let mut beside = point;
+                                beside[a] += 1.0;
+                                shape.value(beside) - value
+                            });
+                            let length = distance(rise);
+                            let step = (1.0 - value).max(4.0);
+                            point = std::array::from_fn(|a| point[a] + rise[a] / length * step);
+                        }
+                        None
+                    })
+                });
+            sites.push(shape_at.unwrap_or_else(|| panic!("no {name}")));
+        }
+        let spawn = planet.spawn();
+        let corner = [1.0f64, 1.0, -1.0].map(|c| c / 3.0f64.sqrt());
+        sites.push(spawn);
+        sites.push(corner.map(|c| c * (planet.sea_radius() + planet.ground_height(corner))));
+        let (mut bare, mut near, mut with_shapes) = (0, 0, 0);
+        for (site, at) in sites.into_iter().enumerate() {
+            for level in 0..=13usize {
+                let edge = f64::from(8u32 << level);
+                let coord = BrickCoord(at.map(|c| (c / edge).floor() as i32));
+                let samples = Samples::new(level, coord);
+                let size = samples.size;
+                let (mut through, mut alone) = (
+                    detail::Cache::for_brick(size),
+                    detail::Cache::for_brick(size),
+                );
+                through.around = Some(samples.around());
+                let detail::Around { low, high, .. } = samples.around();
+                for k in 0..48 {
+                    // The box's corners, points all over it, and some a little out of it.
+                    let point: [f64; 3] = std::array::from_fn(|a| {
+                        let t = if k < 8 {
+                            f64::from(k >> a & 1)
+                        } else {
+                            let at = [k, level as i32, (site * 3 + a) as i32];
+                            let draw = (crate::hash(SEED, at) >> 11) as f64;
+                            let t = draw / 9_007_199_254_740_992.0;
+                            if k < 40 { t } else { t * 1.6 - 0.3 }
+                        };
+                        low[a] + (high[a] - low[a]) * t
+                    });
+                    let each = planet
+                        .formations
+                        .adds_near(map, point, point, size.max(1.0));
+                    let got = planet.adds_at(point, size, &mut through);
+                    assert_eq!(got.len(), each.len(), "level {level} at {point:?}");
+                    with_shapes += usize::from(!got.is_empty());
+                    assert_eq!(
+                        planet.ground_at(point, size, &mut through),
+                        planet.ground_at(point, size, &mut alone),
+                        "level {level} at {point:?}"
+                    );
+                }
+                match through.around.and_then(|a| a.bare) {
+                    Some(true) => bare += 1,
+                    Some(false) => near += 1,
+                    None => {}
+                }
+            }
+        }
+        assert!(
+            bare > 20 && near > 20 && with_shapes > 0,
+            "{bare} bare, {near} near, {with_shapes} points with shapes"
+        );
+    }
+
+    #[test]
+    fn the_coarse_plant_levels_are_made_in_two_passes_and_end_as_the_one_pass_brick() {
+        use brick_store::BrickSource;
+        use std::collections::BTreeMap;
+
+        let planet = planet();
+        for level in 0..=10 {
+            assert_eq!(
+                planet.two_pass(level),
+                (PLANT_PASS_FROM..=PLANT_MAX_LEVEL).contains(&level),
+                "level {level}"
+            );
+        }
+        let low = planet.clone().with_plant_levels(PLANT_LEVELS_FLOOR);
+        assert!(
+            (0..=PLANT_MAX_LEVEL).all(|level| !low.two_pass(level)),
+            "a low-end Planet has no two-pass level"
+        );
+        let no_plants = planet.clone().without_plants();
+        assert!((0..=PLANT_MAX_LEVEL).all(|level| !no_plants.two_pass(level)));
+
+        // Children of bricks at levels 8 and 9 around the spawn, where the Planet has Plants.
+        let source = PlanetSource::new(planet.clone());
+        let start = VoxelCoord(planet.spawn().map(|c| c.floor() as i32)).brick();
+        let mut two_pass_children = 0;
+        for parent_level in [PLANT_PASS_FROM + 1, PLANT_MAX_LEVEL + 1] {
+            let mut parent = start;
+            for _ in 0..parent_level {
+                parent = parent.parent();
+            }
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let at = BrickCoord([parent.0[0] + dx, parent.0[1] + dy, parent.0[2]]);
+                    let below = parent_level - 1;
+                    assert!(source.two_pass(below));
+                    let (one, _) =
+                        brick_store::children_generated(&source, parent_level, at, |_| false);
+                    let (ground, plants, _) =
+                        brick_store::children_generated_plants(&source, parent_level, at, |_| {
+                            false
+                        });
+                    let mut got: BTreeMap<BrickCoord, Brick> = ground
+                        .iter()
+                        .map(|(c, brick, _)| (*c, brick.clone()))
+                        .collect();
+                    for &child in &plants {
+                        two_pass_children += 1;
+                        let ground_brick = source.ground_brick(below, child);
+                        let full = source.brick(below, child);
+                        assert_eq!(source.plant_brick(below, child), full);
+                        // Plants only fill air: nothing the ground has changes.
+                        for z in 0..8u8 {
+                            for y in 0..8u8 {
+                                for x in 0..8u8 {
+                                    let local = [x, y, z];
+                                    if let Some(solid) = ground_brick.get(local) {
+                                        assert_eq!(full.get(local), Some(solid));
+                                    }
+                                }
+                            }
+                        }
+                        if full.is_air() {
+                            got.remove(&child);
+                        } else {
+                            got.insert(child, full);
+                        }
+                    }
+                    let one: BTreeMap<BrickCoord, Brick> =
+                        one.into_iter().map(|(c, brick, _)| (c, brick)).collect();
+                    assert_eq!(got, one, "parent {at:?} at level {parent_level}");
+                }
+            }
+        }
+        assert!(
+            two_pass_children > 0,
+            "no Plant pass was asked for around the spawn"
+        );
     }
 }

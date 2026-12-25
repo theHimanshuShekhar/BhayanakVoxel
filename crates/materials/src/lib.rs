@@ -362,7 +362,7 @@ walk_through = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 79] = [
+    const IDS: [(u16, &str); 82] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -442,6 +442,9 @@ walk_through = false
         (77, "mushroom stem"),
         (78, "red cap"),
         (79, "brown cap"),
+        (80, "bright leaves"),
+        (81, "deep leaves"),
+        (82, "blue needles"),
     ];
 
     #[test]
@@ -454,6 +457,9 @@ walk_through = false
             "jungle leaves",
             "savanna leaves",
             "dry leaves",
+            "bright leaves",
+            "deep leaves",
+            "blue needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -512,6 +518,9 @@ walk_through = false
             "jungle leaves",
             "savanna leaves",
             "dry leaves",
+            "bright leaves",
+            "deep leaves",
+            "blue needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",

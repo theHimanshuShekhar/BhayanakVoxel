@@ -82,8 +82,11 @@ struct Shaped {
     family: u8,
     variant: u8,
     /// How hard the plates push the land up here, as a share of 255: the collision belts
-    /// (`range`, harder where `conv` says the plates collide hardest). The erosion's uplift.
+    /// (`range`, harder where `conv` says the plates collide hardest), shaped by the Province's
+    /// uplift. The erosion's uplift.
     uplift: u8,
+    /// The Province's hardness at the texel, 0 (soft) to 255 (hard) (#417).
+    hardness: u8,
 }
 
 /// How long the stages of the model took.
@@ -101,8 +104,13 @@ pub struct Landform {
     pub elevation: Vec<i16>,
     pub family: Vec<u8>,
     pub variant: Vec<u8>,
-    /// The uplift of each texel (see [`Shaped::uplift`]): the plates' collision belts.
+    /// The uplift of each texel (see [`Shaped::uplift`]): the plates' collision belts, shaped by
+    /// the Province.
     pub uplift: Vec<u8>,
+    /// The Province hardness of each texel, 0 (soft) to 255 (hard) (#417).
+    pub hardness: Vec<u8>,
+    /// The Provinces this land was made under.
+    pub provinces: super::Provinces,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -135,9 +143,9 @@ impl Field {
 }
 
 /// Every noise the model uses, made once from the seed.
-struct Noises {
+pub(super) struct Noises {
     /// Moves the plates' edges.
-    plates: Warp,
+    pub(super) plates: Warp,
     /// Moves the coasts, the archipelagos' chains.
     coast: Warp,
     coast_noise: Field,
@@ -165,7 +173,7 @@ struct Noises {
 }
 
 impl Noises {
-    fn new(seed: u64) -> Noises {
+    pub(super) fn new(seed: u64) -> Noises {
         let s = seed ^ 0x6C61_6E64_666F_726D;
         let spline = |points: &[(f64, f64)]| Spline::pchip(0, points).expect("the model's splines");
         Noises {
@@ -513,8 +521,17 @@ impl Giants {
 }
 
 /// What a texel is made into, from its fields and the noise at its position.
-fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) -> Shaped {
+fn shape(
+    model: &Model,
+    giants: &Giants,
+    f: &Fields,
+    p: [f64; 3],
+    up: [f64; 3],
+    provinces: &super::Provinces,
+) -> Shaped {
     let n = &model.noises;
+    let province = provinces.sample(up);
+    let hardness = (province.hardness.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let c = f.c;
     let e = f.e;
     let ps = f.plateau_selector;
@@ -536,6 +553,7 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
             family: COAST,
             variant: (variant * 255.0 + 0.5) as u8,
             uplift: 0,
+            hardness,
         };
     }
     let land = smoothstep(-0.02, 0.05, c);
@@ -557,7 +575,10 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
     let plat = pm * (1050.0 + 450.0 * terrace + 120.0 * n.plateau_top.at(p));
     // Canyons: narrow cuts along the zero line of a warped noise, inside tablelands and uplands.
     let cg = n.canyon_line.at(n.canyon_warp.apply(p, up));
-    let gate = smoothstep(-0.3, -0.05, n.canyon_gate.at(p));
+    // A plateau Province (canyon country, badlands) opens the gate: its tablelands are cut by the
+    // canyons wherever the cut noise runs, not only where the gate noise allows them (#417).
+    let plateau_province = province.uplift[2].clamp(0.0, 1.2);
+    let gate = (smoothstep(-0.3, -0.05, n.canyon_gate.at(p)) + 0.9 * plateau_province).min(1.0);
     let cmask = smoothstep(
         0.25,
         0.6,
@@ -565,15 +586,33 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
     ) * gate;
     let canyon = cmask * (1.0 - smoothstep(0.0, 0.05, cg.abs()));
     // Valleys: broad cuts along the foot and through the middle of the ranges.
-    let vg = n.valley_line.at(n.valley_warp.apply(p, up));
+    // The Province's valley spacing stretches the valley noise's wavelength: wider spacing,
+    // farther apart valleys (#417).
+    let wide = (province.valley_spacing_km / 6.0).clamp(0.5, 1.8);
+    let vq = n.valley_warp.apply(p, up);
+    let vg = n.valley_line.at(vq.map(|x| x / wide));
     let vmask = smoothstep(0.03, 0.2, rugged * inland) * (1.0 - smoothstep(0.55, 0.95, mt));
     let valley = vmask * (1.0 - smoothstep(0.0, 0.06, vg.abs()));
     let base = n.base.eval(&[c]);
-    let hills = n.hills_fine.at(p) + 1.6 * n.hills_broad.at(p);
+    let hills_broad = n.hills_broad.at(p);
+    let hills = n.hills_fine.at(p) + 1.6 * hills_broad;
     let rough = 70.0 + 220.0 * (1.0 - smoothstep(-0.3, 0.2, e));
     let mut h = base + crest + plat * land + hills * rough * land
         - 1300.0 * canyon
         - 750.0 * valley * (1.0 - canyon);
+    // The Province's uplift style and strength shape the land it lifted (#417): folds raise the
+    // ridges, blocks step uplands, plateaus lift tablelands, swells and domes broaden the land.
+    // The styles are blended continuously across a Province border, so the height is too.
+    let [fold, block, plateau_style, swell, dome] = province.uplift;
+    // Not at the coast: the plates alone decide where the coast is, so that a Province never
+    // joins two land masses with a neck (ADR 0008's continents hold on the pinned seed).
+    h += land
+        * smoothstep(0.03, 0.14, c)
+        * (fold * 280.0 * (0.35 + 0.65 * rid)
+            + block * 210.0 * (0.4 + 0.6 * smoothstep(0.15, 0.7, c))
+            + plateau_style * 300.0 * (0.4 + 0.6 * pm.max(smoothstep(0.12, 0.4, c)))
+            + swell * 85.0
+            + dome * 150.0 * (0.6 + 0.4 * hills_broad.max(0.0)));
     // Island arcs and trenches, and the ridges of the sea floor.
     h += f.arc * (700.0 + 900.0 * rid) * smoothstep(-0.2, 0.02, c).max(0.5);
     let ocean = 1.0 - smoothstep(-0.12, -0.02, c);
@@ -598,12 +637,15 @@ fn shape(model: &Model, giants: &Giants, f: &Fields, p: [f64; 3], up: [f64; 3]) 
         PLAINS
     };
     let variant = ((n.variant.at(p) / 0.8) * 0.5 + 0.5).clamp(0.0, 1.0);
-    let uplift = (f.range * (0.5 + 0.5 * f.conv)).clamp(0.0, 1.0) * land;
+    let plate_uplift = (f.range * (0.5 + 0.5 * f.conv)).clamp(0.0, 1.0) * land;
+    let strength = province.uplift_strength.clamp(0.0, 1.5);
+    let uplift = (plate_uplift * (0.7 + 0.4 * strength)).clamp(0.0, 1.0);
     Shaped {
         height: (h * model.height_scale) as f32,
         family,
         variant: (variant * 255.0 + 0.5) as u8,
         uplift: (uplift * 255.0 + 0.5) as u8,
+        hardness,
     }
 }
 
@@ -617,13 +659,34 @@ pub fn model_size(size: u32) -> u32 {
 
 /// Runs the model on a map of `size` texels a face: the elevation, family and variant of every
 /// texel, `threads` threads at most. The result does not depend on `threads`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn build(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> (Landform, Times) {
+    build_with_progress(seed, size, radius_voxels, threads, None)
+}
+
+/// [`build`], calling `progress` with a stage name and a fraction from 0 to 1 of this stage's
+/// work at each stage boundary (#417): the client's progress screen while a new map builds.
+pub fn build_with_progress(
+    seed: u64,
+    size: u32,
+    radius_voxels: i32,
+    threads: usize,
+    progress: Option<&(dyn Fn(&'static str, f64) + Send + Sync)>,
+) -> (Landform, Times) {
+    let report = |stage: &'static str, fraction: f64| {
+        if let Some(progress) = progress {
+            progress(stage, fraction);
+        }
+    };
+    report("Raising the plates", 0.0);
     let radius_km = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE / 1000.0;
     let scaling = super::Scaling::for_radius_km(radius_km);
     let feature_radius = scaling.feature_radius_km(radius_km);
     let started = Instant::now();
     let noises = Noises::new(seed);
     let plates = Plates::new(seed, feature_radius, &noises.plates, threads);
+    let provinces =
+        super::Provinces::new(seed, radius_voxels, feature_radius, &plates, &noises.plates);
     let model = Model {
         size,
         radius_km: feature_radius,
@@ -636,6 +699,7 @@ pub fn build(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> (Landf
     let mut cells = vec![Cell::default(); count];
     par_fill(&mut cells, PIECE, threads, |index| model.cell(index));
     let plates_took = started.elapsed();
+    report("Raising the plates", 0.25);
 
     let shape_started = Instant::now();
     let weights = area_weights(size, threads);
@@ -679,27 +743,41 @@ pub fn build(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> (Landf
         plateau: merged.2.into_rank(),
     };
     let giants = find_giants(&model, &cells, &ranks);
+    report("Shaping the land", 0.35);
     let mut shaped = vec![Shaped::default(); count];
     par_fill(&mut shaped, PIECE, threads, |index| {
         let (p, up) = model.place(index);
-        shape(&model, &giants, &ranks.fields(&cells[index]), p, up)
+        shape(
+            &model,
+            &giants,
+            &ranks.fields(&cells[index]),
+            p,
+            up,
+            &provinces,
+        )
     });
     drop(cells);
     let shape_took = shape_started.elapsed();
+    report("Shaping the land", 0.85);
 
     let normalise_started = Instant::now();
     let elevation = place_sea(&shaped, &weights, threads);
-    let (family, variant, uplift) = (
+    report("Placing sea level", 0.95);
+    let (family, variant, uplift, hardness) = (
         shaped.iter().map(|s| s.family).collect(),
         shaped.iter().map(|s| s.variant).collect(),
         shaped.iter().map(|s| s.uplift).collect(),
+        shaped.iter().map(|s| s.hardness).collect(),
     );
+    report("Placing sea level", 1.0);
     (
         Landform {
             elevation,
             family,
             variant,
             uplift,
+            hardness,
+            provinces,
         },
         Times {
             plates: plates_took,

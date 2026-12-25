@@ -22,8 +22,8 @@ mod world;
 
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bindings::{Action, Bindings, Mods};
@@ -401,14 +401,10 @@ const HEADROOM: f64 = 1.25;
 /// Planet, whose ground is not as steep a share of its bricks, until the full-size run measures
 /// it there (`streaming.sizing.measured.bricks_per_d0_squared` of the 4090's real-time run).
 ///
-/// The test Planet measures 4.612 on the merged generator 26 (#296's Spawn, #362's warped Biomes
-/// and #397's 100 km home Planet; #362 alone measured 4.939 on generator 24 and 4.613 was #296's
-/// Spawn), over the limit of 4.06. The test Planet is rougher than the 100 km Planet, so its
-/// check uses its own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`, 4.0); this
-/// one stays 3.25 for the client until the full-size run measures it: it sizes the scene's
-/// reserved GPU buffers on every machine, including the 4 GB low end, and raising it by 25%
-/// would add about 200 MiB at full bands to fit a test Planet that is rougher than the 100 km
-/// Planet.
+/// #296's Spawn moves the test Planet into a rougher valley and it measures 4.613 there, over
+/// the limit of 4.06. The test Planet is rougher than the 320 km Planet, so its check uses its
+/// own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`); this one stays 3.25
+/// for the client until the full-size run measures it (`needs-stream-bench`, low-end run).
 const BRICKS_PER_D0_SQUARED: f64 = 3.25;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44
 /// million and 117.6 million words of them. The scene's first reservation, 28 words a brick and a
@@ -453,23 +449,23 @@ const REFS_PER_BRICK: f64 = 1.0;
 /// shrink by 23% for the same bands, so a 4 GB card gains the memory.
 const WORDS_PER_BRICK: f64 = 30.0;
 
-/// What the tables that hold the Planet are made roomy for at the start, for the full bands at a
-/// bias of 1: the most each held in the measurement of [`BRICKS_PER_D0_SQUARED`], with
-/// [`HEADROOM`], and scaled with `d0` squared like the bricks drawn. A table that grows in the
-/// middle of a frame moves every entry: 45 to 190 ms for the store's and the resident set, 0.4 and
-/// 0.9 s for the selection's nodes, and the fill before this grew 16 of them.
+/// What the tables that hold the Planet are made roomy for at the start. A table that grows in the
+/// middle of a frame moves every entry (2 s for a store table and 1 s for the selection's nodes on
+/// a loaded box, #494).
+///
+/// Sized from [`measured`]: the most each held over the fill and the walk at the low end's band
+/// and at the full one, with [`HEADROOM`], and never under the climb's figures of #167
+/// ([`CLIMB_HELD`] and the like), which the #494 runs did not measure again.
 ///
 /// Reserving is not free: allocating a table commits only its control bytes on Linux, but hashing
 /// spreads the entries over every page, so a table is in memory in full once a few percent of it
 /// is used; and on Windows the allocation commits all of it at startup. The startup log gives the
 /// total.
-///
-/// The measurement had the coarse bricks that read as air and are not proven to be in the tree
-/// (see `BrickStore::may_have_ground_below`): they are split and read like any other, and make
-/// the tree, the resident set and the bricks waiting 11 to 26% larger than without them.
 struct Room {
     /// Bricks held at each level, from level 0.
     held: Vec<usize>,
+    /// Water entries held at each level, from level 0.
+    water: Vec<usize>,
     /// Bricks whose children are resident.
     resident: usize,
     /// Nodes of the selection, and bricks waiting, stuck, and asked of the loader at once.
@@ -478,63 +474,104 @@ struct Room {
     stuck: usize,
 }
 
+/// `(d0 / 1028.2)²` of the low-end profile's band (`d0` of 527.3 Voxels): where the lower of the
+/// two figures of each [`measured`] pair was taken. The upper is at 1.
+const LOW_END_SCALE: f64 = 0.263;
+
+/// The most each table held over the fill and the 150 m walk of the full-size test (#494,
+/// generator 26, the 100 km Planet), as (low-end band, full band). The levels from 10 up and the
+/// Guard hold the same at both: the horizon bounds them, not `d0`.
+const MEASURED_HELD: [(f64, f64); RING_LEVELS] = [
+    (1_534_816.0, 2_583_583.0),
+    (318_481.0, 1_057_287.0),
+    (269_776.0, 1_111_782.0),
+    (233_631.0, 1_117_263.0),
+    (233_647.0, 1_115_746.0),
+    (239_096.0, 1_099_058.0),
+    (271_922.0, 2_194_752.0),
+    (550_503.0, 1_567_708.0),
+    (380_151.0, 816_761.0),
+    (210_945.0, 317_400.0),
+    (85_646.0, 85_646.0),
+    (25_377.0, 25_377.0),
+    (8_339.0, 8_564.0),
+    (30_768.0, 30_768.0),
+    (5_809.0, 5_809.0),
+    (1_236.0, 1_236.0),
+    (279.0, 279.0),
+    (56.0, 56.0),
+];
+const MEASURED_RESIDENT: (f64, f64) = (1_528_506.0, 6_511_608.0);
+const MEASURED_NODES: (f64, f64) = (4_462_974.0, 20_226_529.0);
+/// Waiting, and asked of the loader (its set and its queue): the same bricks, the frontier of the
+/// fill. 2.3 per `d0²` at the low end and 2.6 at the full band, so it is the reservation of #167
+/// (1.0 per `d0²`) that was out of date, not the low end asking for more than it can use.
+const MEASURED_WAITING: (f64, f64) = (641_299.0, 2_715_901.0);
+
+/// The most bricks a level held in the fill, the walk, the 5 km flight and the climb to 5 km over
+/// the spawn at the full band, from level 1, with [`HEADROOM`] (#167, 320 km): the climb, not the
+/// fill, is the peak from level 7 up, as a camera that rises sees the horizon's levels move out.
+const CLIMB_HELD: [f64; 12] = [
+    1_110_000.0,
+    1_010_000.0,
+    1_040_000.0,
+    1_030_000.0,
+    1_140_000.0,
+    1_120_000.0,
+    1_150_000.0,
+    1_450_000.0,
+    1_250_000.0,
+    955_000.0,
+    290_000.0,
+    86_000.0,
+];
+
+/// Water entries each level below and at the Guard is made roomy for. They depend on the rivers
+/// and lakes round the camera more than on `d0`; the most a level held was 3 626 (#494), and a
+/// table of this size is 0.3 MB.
+const WATER_HELD: usize = 8_192;
+
+/// The figure of a [`MEASURED_HELD`]-like pair at `s`, which is `(d0 / 1028.2)²`: the line
+/// between the two measurements, and in proportion to `s` below the lower and above the upper.
+fn measured((low, full): (f64, f64), s: f64) -> f64 {
+    if s <= LOW_END_SCALE {
+        low * s / LOW_END_SCALE
+    } else if s <= 1.0 {
+        low + (full - low) * (s - LOW_END_SCALE) / (1.0 - LOW_END_SCALE)
+    } else {
+        full * s
+    }
+}
+
 fn room_for(bands: Bands) -> Room {
     let s = (bands.d0() / 1028.2).powi(2);
     let scaled = |n: f64| (n * s) as usize + 1024;
-    // The most each level held in the fill, the walk, the 5 km flight and the climb to 5 km over
-    // the spawn (#167, 320 km, 18 levels, the Guard from level 13, the horizon cap), from level 1,
-    // with `HEADROOM` (the table of which are solid below is reserved the same). The peaks, in
-    // millions of bricks, at levels 1 to 12: 0.89, 0.81, 0.83, 0.82, 0.91, 0.90, 0.92, 1.16, 1.00,
-    // 0.76, 0.23 and 0.069 (the climb, not the fill, is the peak from level 7 up: a camera that
-    // rises sees the horizon's levels move out, and their bricks are held on the way); with the
-    // headroom, 1.11, 1.01, 1.04, 1.03, 1.14, 1.12, 1.15, 1.45, 1.25, 0.95, 0.29 and 0.086. The
-    // cap leaves the bricks beyond the horizon whole, so the levels from 9 up hold far fewer than
-    // the 720 000, 110 000 and 20 000 that main reserved for levels 9, 10 and 11 and 12 held at
-    // 14 levels. A table is a power of two less an eighth, so the figures between 0.92 and 1.84
-    // million reserve the same.
-    const HELD_AT_LEVELS_1_TO_12: [f64; 12] = [
-        1_110_000.0,
-        1_010_000.0,
-        1_040_000.0,
-        1_030_000.0,
-        1_140_000.0,
-        1_120_000.0,
-        1_150_000.0,
-        1_450_000.0,
-        1_250_000.0,
-        955_000.0,
-        290_000.0,
-        86_000.0,
-    ];
-    let mut held = vec![1_500_000 + scaled(1_700_000.0)];
-    held.extend((1..RING_LEVELS).map(|level| match level {
-        1..GUARD_FIRST => scaled(HELD_AT_LEVELS_1_TO_12[level - 1]),
-        // 212 000 at level 13 (the Guard's 197 000 and the few the walk and the flight split),
-        // 47 600 at level 14, 11 300 at level 15 and fewer above: each with `HEADROOM`.
-        GUARD_FIRST => 270_000,
-        14 => 60_000,
-        _ => 20_000,
-    }));
+    let roomy = |pair| (measured(pair, s) * HEADROOM) as usize + 1024;
+    let held = (0..RING_LEVELS)
+        .map(|level| {
+            let climb = match level {
+                0 => 1_500_000 + scaled(1_700_000.0),
+                1..GUARD_FIRST => scaled(CLIMB_HELD[level - 1]),
+                // 212 000 at level 13 (the Guard's 197 000 and the few the walk and the flight
+                // split), 47 600 at level 14, 11 300 at level 15 and fewer above (#167).
+                GUARD_FIRST => 270_000,
+                14 => 60_000,
+                _ => 20_000,
+            };
+            climb.max(roomy(MEASURED_HELD[level]))
+        })
+        .collect();
+    let water = (0..RING_LEVELS)
+        .map(|level| if level <= GUARD_FIRST { WATER_HELD } else { 0 })
+        .collect();
     Room {
         held,
-        // 2.44 million bricks had their children resident at the most, in the climb to 5 km (#167;
-        // 3.70 million in #143's walk, before the cap left the bricks beyond the horizon whole).
-        resident: scaled(3_050_000.0),
-        // The tree held 4.99 million nodes after a fill and 5.05 million at the most (the scene
-        // thread's sample, every 250 ms), and the table has to be twice that for the entries that
-        // are taken out and put in again (a hash table cleans its deleted entries out in place only
-        // while it is at most half full, else it doubles): the 11.8 million, which is room for
-        // 14.68 million, that it was reserved for before the cap. The selection's reserve is for
-        // that many **in all** (see `Selection::reserve`): it asked for that many more, on the 5
-        // million of a scene just rebuilt, and doubled the table in a climb.
-        nodes: scaled(11_800_000.0),
-        // Waiting, and asked of the loader, were 442 000 at the most (the loader's queue 564 000,
-        // the margins' children included), and stuck 250 000. The same rule: twice the peak with
-        // `HEADROOM` (1.1 million, 640 000), so that neither table is over half full where it
-        // would double rather than clean in place; the 700 000 and 320 000 of the first sizing
-        // had 458 000 and 229 000 in place (3% and -9% over the peaks). 1.1 million is main's
-        // figure for waiting.
-        waiting: scaled(1_100_000.0),
+        water,
+        // No [`HEADROOM`]: the store's resident set adds a tenth to each of its shards itself, and
+        // the next size of a shard's table is twice this one.
+        resident: scaled(3_050_000.0).max(measured(MEASURED_RESIDENT, s) as usize + 1024),
+        nodes: scaled(11_800_000.0).max(roomy(MEASURED_NODES)),
+        waiting: scaled(1_100_000.0).max(roomy(MEASURED_WAITING)),
         stuck: scaled(640_000.0),
     }
 }
@@ -580,7 +617,13 @@ fn room_for(bands: Bands) -> Room {
 /// climb or flight goes on from there). Reserving for the whole budget would be tables for a
 /// store that no path of the benches fills, so they are left to grow beyond what was measured; a
 /// lower budget would make eviction start where the paths go and is for a run that measures it.
-const STREAMED_PER_D0_SQUARED: f64 = 19.8;
+///
+/// The terrain wave (#417, generator 26) raised it to 20.5: its ground has more bricks with ground in
+/// them (the canyon country's cliffs, the ridged Provinces), and the test Planet's measure is
+/// 16.55 against a limit of 16.49 at 19.8 (13.09 before the wave); at 20.5 the limit is
+/// (20.5 - 5.33 - 1.29) x 1.25 = 17.35. The full-size Planet's count (12.73 at 2 m, 14.11 after
+/// the 5 km flight) is the 4090's to re-measure; the budget is 3.5% more bricks.
+const STREAMED_PER_D0_SQUARED: f64 = 20.5;
 /// The spawn ring's share of what the store counted at full size: 5.63 million of the 20.90 million
 /// (level 0's bricks round the spawn, held before the fill starts), at the `d0` of 1028.2 Voxels
 /// that the constant was measured at. It does not scale with `d0`.
@@ -845,6 +888,7 @@ fn generate_ground(
     // above them takes the canopy's tint): the Voxels of the levels below are the same on every
     // machine. The ground cover's share of candidates is the machine's too (#273): a small one has
     // a thinner cover, a subset of the full one's clumps.
+    let making = Instant::now();
     let mut planet = Planet::new(map)
         .with_water_reach(reach_metres(water))
         .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
@@ -852,8 +896,13 @@ fn generate_ground(
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
+    // The Spawn is the world map's: it was searched for when the map was built.
     let ground = planet.spawn();
     let facing = planet.spawn_facing();
+    eprintln!(
+        "Planet made (Formations' allowance, Spawn) in {:.2?}",
+        making.elapsed()
+    );
     let started = Instant::now();
     let store = planet.crust_around(ground, reach, levels - 1);
     eprintln!(
@@ -867,8 +916,10 @@ fn generate_ground(
     // give; copying it is quicker. The server draws nothing, so it has no pyramid (an Edit there
     // would remake its coarse bricks for nothing, on the simulation thread), and it reads the
     // Planet itself beyond the ring, which the character cannot leave.
+    let copying = Instant::now();
     let mut server_store = store.clone();
     server_store.build_lod(0);
+    eprintln!("server store copied in {:.2?}", copying.elapsed());
     Ground {
         planet,
         store,
@@ -962,11 +1013,14 @@ fn load(
         ground,
         took: ring_took,
     } = generate_ground(map, reach, RING_LEVELS, extra, water);
+    let reserving = Instant::now();
     let bands = Bands::standard(f64::from(default_bias()));
     let room = room_for(bands);
     store.reserve(&room.held);
+    store.reserve_water(&room.water);
     store.reserve_resident(room.resident);
     store.set_budget(budget_for(bands));
+    eprintln!("store's tables reserved in {:.2?}", reserving.elapsed());
     let guarded = Instant::now();
     // The Guard is made in two parts (#220): the cells that a camera within `GUARD_REACH` of the
     // Spawn could see, which the window waits for, and the rest, which the loader makes while
@@ -989,13 +1043,17 @@ fn load(
     );
     let guard_cells = (visible.len(), later.len());
     let selected = Instant::now();
+    // The player waits for this one: at the ordinary priority, as the ring and the Guard are made.
+    let loading = machine::loading();
     let mut scene = planet_scene(&store, camera.position, bands, planet.max_radius())?;
+    let scene_took = selected.elapsed();
     let cores = machine::threads();
     scene.reserve(room.nodes, room.waiting, room.stuck);
     // The horizon cap and the margins of ADR 0004, on from the start: the selection is only the
     // Guard and the spawn ring now, so looking at its bricks again is cheap.
     scene.set_horizon(&store, horizon(&planet))?;
     scene.set_margins(&store, margins());
+    drop(loading);
     let mut loader = Loader::new(
         store.source().expect("the ring's store has a source"),
         camera.position,
@@ -1037,11 +1095,17 @@ fn load(
     );
     let bricks: Vec<usize> = (0..RING_LEVELS).map(|l| scene.level_bricks(l)).collect();
     eprintln!(
-        "selected and packed {} bricks in {:.1?} (per level {bricks:?}, {:.1} MiB)",
+        "selected and packed {} bricks in {:.1?}, {scene_took:.1?} of it the scene (per level {bricks:?}, {:.1} MiB)",
         bricks.iter().sum::<usize>(),
         selected.elapsed(),
         scene.used_bytes() as f64 / (1024.0 * 1024.0)
     );
+    // The Guard and the selection read the world map all over the Planet; from here the game reads it
+    // near the player, and the rest of the Guard's cells in the background (#417). Not between the
+    // two: the selection would fault all of it in again.
+    planet
+        .map()
+        .trim_pages(machine::profile().map_pages_budget());
     eprintln!("planet ready after {:.1?}", started.elapsed());
     Ok(Loaded {
         store,
@@ -1059,29 +1123,83 @@ fn load(
     })
 }
 
+/// The progress of the loading thread's work for the progress screen (#417): the stage it is at,
+/// the fraction of the world map build done (0 to 1, then the packing of the Planet's bricks),
+/// and when this load started.
+#[derive(Clone, Debug)]
+struct LoadProgress {
+    label: String,
+    fraction: f64,
+    started: Instant,
+}
+
+impl LoadProgress {
+    fn new() -> Self {
+        Self {
+            label: "Preparing the planet".to_string(),
+            fraction: 0.0,
+            started: Instant::now(),
+        }
+    }
+}
+
+type ProgressHandle = Arc<Mutex<LoadProgress>>;
+
+/// Publishes a loading stage to the progress screen.
+fn publish_progress(progress: Option<&ProgressHandle>, label: &str, fraction: f64) {
+    if let Some(progress) = progress
+        && let Ok(mut p) = progress.lock()
+    {
+        p.label = label.to_string();
+        p.fraction = fraction.clamp(0.0, 1.0);
+    }
+}
+
 /// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
 /// cores in a release build (several times that in debug), so this runs on its own threads while
 /// the window is already up.
 #[cfg(test)]
 fn load_planet() -> Loaded {
-    load_planet_for(None, PlanetConfig::pinned())
+    load_planet_for(None, PlanetConfig::pinned(), None)
 }
 
-/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364).
-fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> Loaded {
+/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364), and an
+/// optional progress handle for the loading screen (#417).
+fn load_planet_for(
+    script: Option<std::path::PathBuf>,
+    planet: PlanetConfig,
+    progress: Option<ProgressHandle>,
+) -> Loaded {
     eprintln!(
         "planet: seed {:#x}, radius {} km",
         planet.seed,
         planet.radius_km()
     );
-    let (map, _) = world_map_for(planet.seed, planet.radius);
+    publish_progress(progress.as_ref(), "Starting the planet", 0.0);
+    let map_reporter = |bp: planet_gen::world_map::BuildProgress| {
+        publish_progress(progress.as_ref(), bp.stage, bp.fraction * 0.85);
+    };
+    let reported: Option<&(dyn Fn(planet_gen::world_map::BuildProgress) + Send + Sync)> =
+        if progress.is_some() {
+            Some(&map_reporter)
+        } else {
+            None
+        };
+    let (map, _) = world_map_for_reported(planet.seed, planet.radius, reported);
+    publish_progress(
+        progress.as_ref(),
+        "Packing the Planet's ring of bricks",
+        0.86,
+    );
     let water = game_tier();
     eprintln!("water tier: {water:?}");
     let mut loaded = load(map, SPAWN_REACH, None, water)
         .expect("the ground around the spawn fits the rings' buffers");
     // The flight's places are found here, on the loading thread, once the map is made: the tour's
     // searches take a few seconds and the window is not waiting on them.
+    publish_progress(progress.as_ref(), "Finding the flight's places", 0.96);
     loaded.flight = script.map(|path| showcase::window::flight_of(&path, loaded.map.clone()));
+    publish_progress(progress.as_ref(), "Ready", 1.0);
     loaded
 }
 
@@ -1090,15 +1208,35 @@ fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> 
 /// `planet_gen::world_map::cache`). Says which, and how long it took, on stderr. The cache is
 /// the client's: a server builds its own map.
 pub(crate) fn world_map_for(seed: u64, radius: i32) -> (WorldMap, Duration) {
+    world_map_for_reported(seed, radius, None)
+}
+
+/// [`world_map_for`], calling `progress` with each build stage for the loading screen (#417).
+fn world_map_for_reported(
+    seed: u64,
+    radius: i32,
+    progress: Option<&(dyn Fn(planet_gen::world_map::BuildProgress) + Send + Sync)>,
+) -> (WorldMap, Duration) {
     use planet_gen::world_map::cache;
     let dir = cache::default_dir();
-    let made = cache::load_or_build(
-        dir.as_deref(),
-        seed,
-        WORLD_MAP_SIZE,
-        radius,
-        machine::threads(),
-    );
+    let made = match progress {
+        Some(progress) => cache::load_or_build_progress(
+            dir.as_deref(),
+            seed,
+            WORLD_MAP_SIZE,
+            radius,
+            // The frame thread draws the progress while the map builds: it keeps a core.
+            machine::bulk_threads(),
+            progress,
+        ),
+        None => cache::load_or_build(
+            dir.as_deref(),
+            seed,
+            WORLD_MAP_SIZE,
+            radius,
+            machine::threads(),
+        ),
+    };
     match (&made.outcome, &made.stages) {
         (cache::Outcome::Hit, _) => eprintln!("world map read from the cache in {:.2?}", made.took),
         (cache::Outcome::Built(why), stages) => {
@@ -1172,6 +1310,50 @@ impl PlanetPanel {
     }
 }
 
+/// Draws the loading screen while a new save's world map is built and its bricks are packed
+/// (#417): a dimmed window, the seed and radius, the current stage, a progress bar and the time
+/// since the load began. It is painted over the sky rather than blocking the frame loop, so the
+/// window keeps redrawing and stays responsive while the map builds on the loading thread.
+fn loading_screen(ctx: &egui::Context, progress: &LoadProgress, planet: PlanetConfig) {
+    let screen = ctx.content_rect();
+    ctx.layer_painter(egui::LayerId::background()).rect_filled(
+        screen,
+        0.0,
+        egui::Color32::from_black_alpha(185),
+    );
+    egui::Area::new(egui::Id::unique("loading-screen"))
+        .order(egui::Order::Middle)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(430.0);
+                ui.heading("Generating the Planet");
+                ui.add_space(6.0);
+                ui.label(format!(
+                    "seed {:#x}, {} km radius",
+                    planet.seed,
+                    planet.radius_km()
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(&progress.label);
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(progress.fraction as f32)
+                        .desired_width(410.0)
+                        .show_percentage(),
+                );
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "{:.0} s elapsed. The window stays responsive while the world map builds on the loading thread.",
+                    progress.started.elapsed().as_secs_f64()
+                ));
+            });
+        });
+}
+
 struct App {
     window: Option<Arc<Window>>,
     /// The display's refresh rate that the clouds' budget is aimed at, as the window's monitor last said.
@@ -1188,6 +1370,8 @@ struct App {
     planet_panel: PlanetPanel,
     /// The Planet, while it is still being generated.
     loading: Option<Receiver<Loaded>>,
+    /// What the loading thread is doing, for the progress screen (#417).
+    loading_progress: ProgressHandle,
     /// The Planet and the link to the server, once loaded.
     world: Option<World>,
     /// The in-process server, which runs the same simulation as the dedicated one.
@@ -1360,9 +1544,11 @@ impl App {
             planet.seed,
             planet.radius_km()
         );
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
         std::thread::spawn(move || {
             // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet_for(script, planet));
+            let _ = sender.send(load_planet_for(script, planet, Some(progress)));
         });
         let settings_path = settings::path();
         let settings = settings_path
@@ -1387,6 +1573,7 @@ impl App {
             planet,
             planet_panel: PlanetPanel::of(planet),
             loading: Some(receiver),
+            loading_progress,
             world: None,
             server: None,
             filling_since: None,
@@ -1580,9 +1767,12 @@ impl App {
         self.eyes = None;
         self.filling_since = None;
         let (sender, receiver) = mpsc::channel();
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(load_planet_for(None, planet));
+            let _ = sender.send(load_planet_for(None, planet, Some(progress)));
         });
+        self.loading_progress = loading_progress;
         self.loading = Some(receiver);
     }
 
@@ -2056,57 +2246,68 @@ impl App {
         let mut panel = self.planet_panel.clone();
         let current_planet = self.planet;
         let loading = self.loading.is_some();
+        let progress = loading.then(|| {
+            self.loading_progress
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_else(|e| e.into_inner().clone())
+        });
         let mut output = gui.ctx.run_pass(input, |ctx| {
-            if gui.visible {
-                overlay::show(ctx, &info, &mut controls);
-                egui::Window::new("Planet")
-                    .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
-                    .collapsible(true)
-                    .show(ctx, |ui| {
-                        ui.label(format!(
-                            "now: seed {:#x}, {} km",
-                            current_planet.seed,
-                            current_planet.radius_km()
-                        ));
-                        ui.horizontal(|ui| {
-                            ui.label("seed");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut panel.seed).desired_width(110.0),
-                            );
+            if let Some(progress) = &progress {
+                loading_screen(ctx, progress, current_planet);
+            } else {
+                if gui.visible {
+                    overlay::show(ctx, &info, &mut controls);
+                    egui::Window::new("Planet")
+                        .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
+                        .collapsible(true)
+                        .show(ctx, |ui| {
+                            ui.label(format!(
+                                "now: seed {:#x}, {} km",
+                                current_planet.seed,
+                                current_planet.radius_km()
+                            ));
+                            ui.horizontal(|ui| {
+                                ui.label("seed");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut panel.seed)
+                                        .desired_width(110.0),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("radius km");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut panel.radius_km)
+                                        .desired_width(60.0),
+                                );
+                            });
+                            if let Some(error) = &panel.error {
+                                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                            }
+                            if ui
+                                .add_enabled(!loading, egui::Button::new("Make this Planet"))
+                                .clicked()
+                            {
+                                panel.requested = true;
+                            }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("radius km");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut panel.radius_km)
-                                    .desired_width(60.0),
-                            );
-                        });
-                        if let Some(error) = &panel.error {
-                            ui.colored_label(egui::Color32::LIGHT_RED, error);
-                        }
-                        if ui
-                            .add_enabled(!loading, egui::Button::new("Make this Planet"))
-                            .clicked()
-                        {
-                            panel.requested = true;
-                        }
-                    });
+                }
+                if let Some(ghost) = ghost {
+                    ghost.paint(ctx, camera);
+                }
+                events = overlay::hud(
+                    ctx,
+                    Hud {
+                        slots: &slots,
+                        selected,
+                        status: &status,
+                        material,
+                        dig,
+                        stamina,
+                        palette: palette.as_deref_mut(),
+                    },
+                );
             }
-            if let Some(ghost) = ghost {
-                ghost.paint(ctx, camera);
-            }
-            events = overlay::hud(
-                ctx,
-                Hud {
-                    slots: &slots,
-                    selected,
-                    status: &status,
-                    material,
-                    dig,
-                    stamina,
-                    palette: palette.as_deref_mut(),
-                },
-            );
         });
         gui.state
             .handle_platform_output(window, std::mem::take(&mut output.platform_output));
@@ -2613,6 +2814,41 @@ mod tests {
 
     use super::*;
 
+    /// A load-only driver for time to control (#480): the client's [`load`] on the pinned seed's
+    /// full-size map, with the machine's profile (`BHAYANAK_PROFILE`), printing each step and
+    /// hashes of what was made, so that two builds can be compared step for step and seen to make
+    /// the same. `BHAYANAK_PROFILE=low-end cargo test --release -p client --bin client --
+    /// --ignored --nocapture a_full_size_load_reports`
+    #[test]
+    #[ignore = "reads the full-size world map: a profile, not a test"]
+    fn a_full_size_load_reports_its_steps_and_hashes() {
+        machine::pin_to_profile();
+        let (map, _) = world_map();
+        let began = Instant::now();
+        let loaded = load(map, SPAWN_REACH, None, bench_tier()).expect("the Planet loads");
+        let took = began.elapsed();
+        let bits = |p: [f64; 3]| p.map(f64::to_bits);
+        eprintln!(
+            "LOAD {:.2} s (ring {:.2}, Guard {:.2}) on {} threads",
+            took.as_secs_f64(),
+            loaded.ring_took.as_secs_f64(),
+            loaded.guard_took.as_secs_f64(),
+            machine::threads()
+        );
+        eprintln!(
+            "HASHES spawn {:x?} camera {:x?} store {:016x} water {:016x} server {:016x} scene {:?} guard {:?}",
+            bits(loaded.ground),
+            bits(loaded.camera.position),
+            loaded.store.content_hash(),
+            loaded.store.water_hash(),
+            loaded.server_store.content_hash(),
+            (0..RING_LEVELS)
+                .map(|l| loaded.scene.level_bricks(l))
+                .collect::<Vec<_>>(),
+            loaded.guard_cells
+        );
+    }
+
     #[test]
     fn the_seed_and_radius_flags_parse_and_resolve_and_the_launch_draws_both_randomly() {
         let mut args: Vec<String> = [
@@ -2804,9 +3040,43 @@ mod tests {
         assert_eq!(bias_for(0), bias_for(gib));
     }
 
+    /// #494: what the full-size Planet's fill and walk held, at the low end's band and at the full
+    /// one, has its room from the start. The figures are the full-size test's peaks; the
+    /// reservation of #167 was as little as a third of them, which only that test (a quarter of an
+    /// hour and more) showed.
+    #[test]
+    fn the_tables_are_made_roomy_for_the_full_size_planet_at_both_bands() {
+        let low = f64::from(bias_for(machine::Profile::LOW_END.memory));
+        for (bias, levels, resident, nodes, waiting) in [
+            (
+                low,
+                [271_922, 550_503, 380_151],
+                1_528_506,
+                4_462_974,
+                641_299,
+            ),
+            (
+                f64::from(DEFAULT_BIAS),
+                [2_194_752, 1_567_708, 816_761],
+                6_511_608,
+                20_226_529,
+                2_715_901,
+            ),
+        ] {
+            let room = room_for(Bands::standard(bias));
+            for (level, held) in (6..).zip(levels) {
+                assert!(room.held[level] >= held, "bias {bias}, level {level}");
+            }
+            assert!(room.resident >= resident, "bias {bias}: {}", room.resident);
+            assert!(room.nodes >= nodes, "bias {bias}: {}", room.nodes);
+            assert!(room.waiting >= waiting, "bias {bias}: {}", room.waiting);
+            assert!(room.water[..=GUARD_FIRST].iter().all(|&n| n >= 3_626));
+        }
+    }
+
     #[test]
     fn the_store_budget_holds_the_low_end_store_at_its_bias() {
-        // The low end keeps 19.8 per d0² (no floor cut): its #395 measurement was 8.53 M bricks
+        // The low end keeps 20.5 per d0² (19.8 before #417) (no floor cut): its #395 measurement was 8.53 M bricks
         // at bias 1.5, which scales by d0² to about 5.05 M at the starting bias 1.95; the limit
         // (budget × 1.1) is ~6.06 M, so the bias alone is what brings the low end under the floor.
         let low = f64::from(bias_for(machine::Profile::LOW_END.memory));
@@ -2823,7 +3093,7 @@ mod tests {
             budget.bricks,
             (STREAMED_PER_D0_SQUARED * bands.d0() * bands.d0()) as usize
         );
-        // The default profile's budget is unchanged: the same 19.8 per d0².
+        // The default profile's budget is unchanged: the same 20.5 per d0² (19.8 before #417).
         let default = Bands::standard(f64::from(DEFAULT_BIAS));
         assert_eq!(
             budget_for(default).bricks,

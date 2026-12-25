@@ -15,14 +15,17 @@
 //! **Classes** (#143, ADR 0004): the scene also wants the children of bricks that the bands do not
 //! split yet, the margin about the camera and, at the lowest priority, the places it is going. A job
 //! is of the class of what wants it ([`render::lod::Class`]): the bricks the bands split first,
-//! then the margin, then prefetch. Within a class the coarsest is done first, by how many whole
-//! levels too coarse the brick is drawn against the bands at its distance, and then the nearest,
-//! so that a fill is coarse to fine everywhere (#430). A steady walk or flight keeps the nearest
-//! first order it had, because its drawn bricks are all about one level too coarse.
+//! then the margin, then prefetch. Within a class the bricks in the near bubble (where the bands
+//! want levels 0 and 1, so the ground under the camera) come first, nearest first (#459); the rest
+//! come coarsest first, by how many whole levels too coarse the brick is drawn against the bands at
+//! its distance, and then the nearest, so that a fill is coarse to fine everywhere (#430). A steady
+//! walk or flight keeps the nearest first order it had, because its drawn bricks are all about one
+//! level too coarse.
 //!
 //! **Coarse to fine, end to end.** The workers run only [`MAX_AHEAD`] jobs ahead of what the frame
 //! thread has taken in. Past that they wait, and the jobs stay in the queue, which is ordered by
-//! the coarsest brick and then distance from the camera, and put in order again as it moves. So a
+//! the near bubble's bricks nearest first and the rest by the coarsest brick and then distance
+//! from the camera, and put in order again as it moves. So a
 //! brick that is wanted newly and is coarse is generated within a few frames, not after everything
 //! that was asked for before.
 //! (Without the bound the workers finish far faster than a frame can take bricks in, and what is
@@ -53,7 +56,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    Brick, BrickCoord, BrickSource, BrickStore, TableSize, WaterEntry, children_generated,
+    Brick, BrickCoord, BrickSource, BrickStore, TableSize, WaterEntry, children_generated_plants,
     children_water, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Reach, brick_distance};
@@ -222,13 +225,18 @@ struct Job {
     class: Class,
     /// How far `key` was from the camera when this was queued or last ordered.
     distance: f64,
-    /// Whether this is a Drawn job within `Bands::floor(2)` of the camera: the player's own
-    /// ground, which comes before every other job of its class whatever its levels too coarse
-    /// (#430).
+    /// Whether this job is in the near bubble: where the bands want levels 0 and 1 at
+    /// [`Job::distance`], so the ground near the camera, which comes before every other job of
+    /// its class by distance (#459). A whole-number test of the bands, so it follows the camera's
+    /// speed and the machine's profile.
     near: bool,
     /// How many whole levels coarser than the bands ask `key`'s brick is drawn at `distance`, at
     /// least 0 (#430). A whole number, so that ties fall through to [`Job::distance`].
     too_coarse: u8,
+    /// Whether this is the Plant pass of `key` (#431), which runs after the ground jobs of the
+    /// same class and levels too coarse. Its class, distance and `too_coarse` are its parent's,
+    /// the brick whose ground pass asked for it (see [`order_key`]).
+    plant: bool,
     key: Key,
     /// Which request this is: a brick can be asked for again after it was given up on.
     ticket: u64,
@@ -255,17 +263,36 @@ impl PartialOrd for Job {
     }
 }
 
-/// The most urgent class, and in it the most levels too coarse, then the nearest, is greatest,
-/// for the max-heap that [`BinaryHeap`] is (#430). The view's direction is not in it: it would
-/// order refinement, and the loader is not told it.
+/// The most urgent class, and in it the near bubble nearest first, or outside the bubble the most
+/// levels too coarse and then the nearest, is greatest, for the max-heap that [`BinaryHeap`] is
+/// (#430, #459). The view's direction is not in it: it would order refinement, and the loader is
+/// not told it. A Plant pass (#431) comes after the ground jobs of the same class and levels too
+/// coarse, whatever their distance.
 impl Ord for Job {
     fn cmp(&self, other: &Self) -> Ordering {
         self.class
             .cmp(&other.class)
             .then_with(|| self.near.cmp(&other.near))
-            .then_with(|| self.too_coarse.cmp(&other.too_coarse))
+            .then_with(|| {
+                if self.near {
+                    Ordering::Equal
+                } else {
+                    self.too_coarse.cmp(&other.too_coarse)
+                }
+            })
+            .then_with(|| self.plant.cmp(&other.plant).reverse())
             .then_with(|| other.distance.total_cmp(&self.distance))
             .then_with(|| other.key.cmp(&self.key))
+    }
+}
+
+/// The brick whose distance and class order `job`: the brick itself for a ground job, and the
+/// brick over it for a Plant pass of one of its children (#431).
+fn order_key(job: &Job) -> Key {
+    if job.plant {
+        (job.key.0 + 1, job.key.1.parent())
+    } else {
+        job.key
     }
 }
 
@@ -275,11 +302,17 @@ fn too_coarse(bands: Bands, level: usize, distance: f64) -> u8 {
     u8::try_from(level.saturating_sub(bands.level_at(distance, LEVELS - 1))).unwrap_or(u8::MAX)
 }
 
-/// Whether a `class` job at `distance` is the Drawn near ground: the player's own ground, inside
-/// the level-2 band's floor (`Bands::floor(2)`, about 200 m at rest and scaled with the speed,
-/// #430). It comes first in the Drawn class by distance, before any far coarse job.
-fn near(bands: Bands, class: Class, distance: f64) -> bool {
-    class == Class::Drawn && distance < bands.floor(2)
+/// Whether a job at `distance` is in the near bubble: where the bands want levels 0 and 1, so the
+/// ground under the camera (#459). A whole-number test of the bands (`Bands::level_at`), not a
+/// fixed radius, so it follows the speed and the machine's profile.
+///
+/// **How far it reaches is what the far ring waits for.** Every drawn job of the bubble comes
+/// before every one outside it. The bubble ends at `floor(2)`, as the near set of #430 did, so a
+/// cold fill's far ring comes at the same place in the queue as before #459, and only the order
+/// inside the bubble differs. With the level-2 band in it too (to `floor(3)`), the low end's far
+/// ring came 100 000 jobs later.
+fn near(bands: Bands, distance: f64) -> bool {
+    bands.level_at(distance, LEVELS - 1) <= 1
 }
 
 struct State {
@@ -317,6 +350,7 @@ pub struct LoaderMemory {
     pub job_bytes: u64,
     pub outbox_bytes: u64,
     pub requested_bytes: u64,
+    pub plant_requested_bytes: u64,
     pub cancelled_bytes: u64,
     pub guard_bytes: u64,
     pub total_bytes: u64,
@@ -348,6 +382,8 @@ struct Shared {
     /// Jobs of the Guard that a worker has taken and not yet sent the arrival of (see
     /// [`GUARD_WORKERS`]).
     guarding: AtomicUsize,
+    /// When the source was last asked to trim its pages (see [`PAGES_TRIMMED_EVERY`]).
+    trimmed: Mutex<Option<Instant>>,
     /// Nanoseconds the workers have spent generating (summed over them), and waiting with jobs
     /// queued because they were [`MAX_AHEAD`] ahead: how much of their time the frame thread's
     /// taking in is what limits (see [`Loader::busy`]).
@@ -494,7 +530,15 @@ pub enum Arrival {
         /// ([`brick_store::children_water`]): for [`brick_store::BrickStore::hold_water`] at the level
         /// below `key`'s.
         water: Vec<(BrickCoord, WaterEntry)>,
+        /// The children whose ground is held (or air) and that have a Plant pass to come (#431),
+        /// in [`BrickCoord::children`] order: [`brick_store::BrickStore::hold_ground_children_with_water`]
+        /// holds their ground and marks them pending.
+        plants: Vec<BrickCoord>,
     },
+    /// The Plant pass of the brick at `key` (#431), rewritten with its Plants: what
+    /// [`brick_store::BrickStore::apply_plant`] takes. Never dropped for the reach: a ground-only
+    /// brick is still drawn, and the brick is made full from the source.
+    Plant { key: Key, brick: Brick, solid: bool },
     /// The camera went before the children of `key` were generated: they were not.
     Dropped(Key),
     /// The Guard under `cell`, a brick of the top level, as
@@ -530,6 +574,9 @@ pub struct Loader {
     cancels: Vec<u64>,
     /// Bricks asked for whose children have not been received, and the request.
     requested: HashMap<Key, u64>,
+    /// Coarse bricks asked for whose Plant pass (#431) has not been received: the ground pass
+    /// came, the Plants are still to come. A Plant pass is never given up on.
+    plant_requested: HashMap<Key, u64>,
     /// Cells of the Guard not handed to the workers yet.
     guard_outbox: Vec<GuardJob>,
     /// Cells of the Guard asked for whose bricks have not been received (#220).
@@ -663,6 +710,7 @@ impl Loader {
             held_back_ns: AtomicU64::new(0),
             working: AtomicUsize::new(0),
             guarding: AtomicUsize::new(0),
+            trimmed: Mutex::new(None),
         });
         let (sender, arrivals) = mpsc::channel();
         (shared, sender, arrivals)
@@ -682,6 +730,7 @@ impl Loader {
             outbox: Vec::new(),
             cancels: Vec::new(),
             requested: HashMap::new(),
+            plant_requested: HashMap::new(),
             guard_outbox: Vec::new(),
             guard_asked: HashSet::new(),
             next_ticket: 0,
@@ -712,6 +761,7 @@ impl Loader {
     /// not double in the middle of a frame.
     pub fn reserve(&mut self, n: usize) {
         self.requested.reserve(n);
+        self.plant_requested.reserve(n / 8);
         self.outbox.reserve(n.min(1 << 16));
         self.shared.lock().queue.reserve(n);
     }
@@ -725,6 +775,11 @@ impl Loader {
                 "loader requested",
                 self.requested.len(),
                 self.requested.capacity(),
+            ),
+            TableSize::hash::<(Key, u64)>(
+                "loader plant requested",
+                self.plant_requested.len(),
+                self.plant_requested.capacity(),
             ),
             TableSize::list::<Job>("loader queue", state.queue.len(), state.queue.capacity()),
         ]
@@ -741,6 +796,12 @@ impl Loader {
             "loader requested",
             self.requested.len(),
             self.requested.capacity(),
+        )
+        .bytes as u64;
+        let plant_requested_bytes = TableSize::hash::<(Key, u64)>(
+            "loader plant requested",
+            self.plant_requested.len(),
+            self.plant_requested.capacity(),
         )
         .bytes as u64;
         let cancelled_bytes = TableSize::hash::<u64>(
@@ -760,6 +821,7 @@ impl Loader {
         let total_bytes = queue_bytes
             + outbox_bytes
             + requested_bytes
+            + plant_requested_bytes
             + cancelled_bytes
             + guard_bytes
             + self.cancels.capacity() as u64 * std::mem::size_of::<u64>() as u64;
@@ -772,6 +834,7 @@ impl Loader {
             job_bytes,
             outbox_bytes,
             requested_bytes,
+            plant_requested_bytes,
             cancelled_bytes,
             guard_bytes,
             total_bytes,
@@ -779,9 +842,9 @@ impl Loader {
     }
 
     /// Asks for the children of `keys`, the bricks that [`render::Scene::take_wanted`] says wait
-    /// for them. The jobs are ordered by class, then the Drawn near ground by distance, then how
-    /// many whole levels too coarse the brick is drawn, then distance (`Job::cmp`). A brick already
-    /// asked for is not asked for again.
+    /// for them. The jobs are ordered by class, then in the near bubble by distance, then outside
+    /// it by how many whole levels too coarse the brick is drawn, then distance (`Job::cmp`). A
+    /// brick already asked for is not asked for again.
     pub fn request(
         &mut self,
         store: &BrickStore,
@@ -813,11 +876,48 @@ impl Loader {
             self.outbox.push(Job {
                 class,
                 distance,
-                near: near(self.bands, class, distance),
+                near: near(self.bands, distance),
                 too_coarse: too_coarse(self.bands, level, distance),
+                plant: false,
                 key,
                 ticket,
                 held,
+                asked,
+                synced: asked,
+            });
+        }
+    }
+
+    /// Asks for the Plant passes (#431) of the bricks at `keys`, the children of bricks whose
+    /// ground passes came in ([`brick_store::BrickStore::hold_ground_children_with_water`]
+    /// returned them). A child's Plant pass is ordered by its parent's class, distance and
+    /// levels too coarse (`Job::cmp` puts it after the ground jobs of its class and levels too
+    /// coarse), and is never cancelled: a ground-only brick is a valid drawn brick, and the pass
+    /// rewrites it when it comes. One already asked for is not asked for again.
+    pub fn request_plants(&mut self, keys: impl IntoIterator<Item = Key>, camera: [f64; 3]) {
+        let asked = Instant::now();
+        for key in keys {
+            if self.plant_requested.contains_key(&key) {
+                continue;
+            }
+            let ticket = self.next_ticket;
+            self.next_ticket += 1;
+            self.plant_requested.insert(key, ticket);
+            let (level, coord) = (key.0 + 1, key.1.parent());
+            let class = self
+                .reach
+                .class(self.bands, camera, level, coord)
+                .unwrap_or(Class::Drawn);
+            let distance = brick_distance(camera, level, coord);
+            self.outbox.push(Job {
+                class,
+                distance,
+                near: near(self.bands, distance),
+                too_coarse: too_coarse(self.bands, level, distance),
+                plant: true,
+                key,
+                ticket,
+                held: 0,
                 asked,
                 synced: asked,
             });
@@ -940,13 +1040,30 @@ impl Loader {
                         self.latency.add(&stamps, Instant::now());
                     }
                     match arrival {
-                        Arrival::Children { key, bricks, water } => {
+                        Arrival::Children {
+                            key,
+                            bricks,
+                            water,
+                            plants,
+                        } => {
                             counted += 1;
                             if self.requested.get(&key) == Some(&ticket) {
                                 self.requested.remove(&key);
                             }
                             // Held either way: the children are what the generator makes.
-                            out.push(Arrival::Children { key, bricks, water });
+                            out.push(Arrival::Children {
+                                key,
+                                bricks,
+                                water,
+                                plants,
+                            });
+                        }
+                        Arrival::Plant { key, brick, solid } => {
+                            counted += 1;
+                            if self.plant_requested.get(&key) == Some(&ticket) {
+                                self.plant_requested.remove(&key);
+                                out.push(Arrival::Plant { key, brick, solid });
+                            }
                         }
                         Arrival::Dropped(key) => {
                             // A brick asked for again since is not given up on by the old
@@ -993,7 +1110,7 @@ impl Loader {
     /// whose bricks have not: queued, being generated, or waiting to be taken in. Nothing is queued
     /// once it is zero and the scene waits for nothing.
     pub fn pending(&self) -> usize {
-        self.requested.len() + self.guard_asked.len()
+        self.requested.len() + self.plant_requested.len() + self.guard_asked.len()
     }
 
     /// Cells of the Guard asked for whose bricks have not been received (#220): part of
@@ -1002,9 +1119,10 @@ impl Loader {
         self.guard_asked.len()
     }
 
-    /// Whether the children of `key` are asked for and not received (see [`Loader::pending`]).
+    /// Whether the children of `key` are asked for and not received, or its Plant pass is
+    /// (#431): what eviction keeps a unit for (see [`Loader::pending`]).
     pub fn is_requested(&self, key: Key) -> bool {
-        self.requested.contains_key(&key)
+        self.requested.contains_key(&key) || self.plant_requested.contains_key(&key)
     }
 
     /// Bricks the workers have asked the generator for, since the start.
@@ -1076,16 +1194,18 @@ impl Drop for Loader {
     }
 }
 
-/// `jobs` in order for `camera`: in each class the coarsest first, then nearest first. Working out
-/// the classes of a million jobs takes long enough that a worker does it with the lock let go of.
+/// `jobs` in order for `camera`: in each class the near bubble nearest first, the rest coarsest
+/// first, then nearest. Working out the classes of a million jobs takes long enough that a worker
+/// does it with the lock let go of.
 fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -> BinaryHeap<Job> {
     let at = reach.from(camera);
     for job in &mut jobs {
-        job.distance = brick_distance(camera, job.key.0, job.key.1);
-        job.too_coarse = too_coarse(bands, job.key.0, job.distance);
+        let (level, coord) = order_key(job);
+        job.distance = brick_distance(camera, level, coord);
+        job.too_coarse = too_coarse(bands, level, job.distance);
         // One that nothing wants now keeps the class it had: a worker drops it.
-        job.class = at.class(bands, job.key.0, job.key.1).unwrap_or(job.class);
-        job.near = near(bands, job.class, job.distance);
+        job.class = at.class(bands, level, coord).unwrap_or(job.class);
+        job.near = near(bands, job.distance);
     }
     BinaryHeap::from(jobs)
 }
@@ -1175,6 +1295,18 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
 /// from it. Runs with no lock held.
 fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: Reach) -> Arrival {
     let (level, coord) = job.key;
+    if job.plant {
+        // A Plant pass is never dropped: the brick is ground-only and drawn until it comes,
+        // and it is made from the source, whatever the camera has done since.
+        let brick = shared.source.plant_brick(level, coord);
+        let solid = level > 0 && shared.source.solid_below(level, coord);
+        shared.generated.fetch_add(1, Atomic::Relaxed);
+        return Arrival::Plant {
+            key: job.key,
+            brick,
+            solid,
+        };
+    }
     // The bands split a brick nearer than its level is used from, and the margin and the lead
     // want its children before; with the hysteresis that a brick that is split keeps (see
     // `Bands::split`), so that a job is only dropped for a brick that the camera has really
@@ -1186,7 +1318,8 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
                 .position(|&k| k == c)
                 .is_some_and(|i| job.held >> i & 1 == 1)
         };
-        let (bricks, generated) = children_generated(&*shared.source, level, coord, held);
+        let (bricks, plants, generated) =
+            children_generated_plants(&*shared.source, level, coord, held);
         shared
             .generated
             .fetch_add(generated as u64, Atomic::Relaxed);
@@ -1195,6 +1328,7 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
             key: job.key,
             bricks,
             water,
+            plants,
         }
     } else {
         Arrival::Dropped(job.key)
@@ -1212,11 +1346,30 @@ fn complete(
 ) -> bool {
     let guard = matches!(arrival, Arrival::Guard { .. });
     let sent = arrivals.send((ticket, arrival, stamps));
+    trim_pages(shared);
     if guard {
         shared.guarding.fetch_sub(1, Atomic::Release);
     }
     shared.working.fetch_sub(1, Atomic::Release);
     sent.is_ok()
+}
+
+/// How long at least between two asks that the source give back the pages it holds to read again
+/// ([`BrickSource::trim_pages`]). How much it may hold is the machine's budget, which the source
+/// knows; this is only how often it is looked at.
+const PAGES_TRIMMED_EVERY: Duration = Duration::from_millis(250);
+
+/// Asks the source to trim its pages, unless it was asked less than [`PAGES_TRIMMED_EVERY`] ago or
+/// another worker is asking. Runs with the queue's lock not held.
+fn trim_pages(shared: &Shared) {
+    let Ok(mut last) = shared.trimmed.try_lock() else {
+        return;
+    };
+    if last.is_some_and(|at| at.elapsed() < PAGES_TRIMMED_EVERY) {
+        return;
+    }
+    shared.source.trim_pages();
+    *last = Some(Instant::now());
 }
 
 /// What a worker makes of a cell of the Guard: its bricks. Runs with no lock held.
@@ -1301,11 +1454,25 @@ mod tests {
             distance,
             near: false,
             too_coarse: 0,
+            plant: false,
             key: (3, BrickCoord([x, 0, 0])),
             ticket: 0,
             held: 0,
             asked: Instant::now(),
             synced: Instant::now(),
+        }
+    }
+
+    /// A job of `level` at `distance`, with its near bubble and levels too coarse worked out from
+    /// `bands` as [`Loader::request`] does.
+    fn job_for(bands: Bands, class: Class, level: usize, distance: f64, x: i32) -> Job {
+        Job {
+            class,
+            distance,
+            near: near(bands, distance),
+            too_coarse: too_coarse(bands, level, distance),
+            key: (level, BrickCoord([x, 0, 0])),
+            ..job(distance, x)
         }
     }
 
@@ -1338,8 +1505,12 @@ mod tests {
         state.camera = [30.0 * 64.0, 0.0, 0.0];
         let jobs = std::mem::take(&mut state.queue).into_vec();
         state.queue = reordered(jobs, state.camera, state.bands, state.reach);
-        assert_eq!(state.queue.pop().unwrap().key.1.0[0], 30);
-        assert_eq!(state.queue.pop().unwrap().key.1.0[0], 10);
+        let nearest = state.queue.pop().unwrap();
+        assert_eq!(nearest.key.1.0[0], 30);
+        assert!(nearest.near, "the reorder worked out the near bubble");
+        let next = state.queue.pop().unwrap();
+        assert_eq!(next.key.1.0[0], 10);
+        assert!(!next.near);
     }
 
     #[test]
@@ -1384,7 +1555,65 @@ mod tests {
     }
 
     #[test]
-    fn near_drawn_jobs_come_before_coarser_far_jobs_and_by_distance_in_the_drawn_class() {
+    fn the_cold_fill_ground_in_the_near_bubble_comes_before_the_guard_ring() {
+        // With the real bands (d0 = 51.4 m, 1 028 Voxels), a level-1 brick at 60 m is in the near
+        // bubble and 1 level too coarse, and a Guard-level-13 brick 3 km out is level 5's, 8 levels
+        // too coarse and outside the bubble. The bubble's ground goes first (#459).
+        let bands = Bands::standard(1.0);
+        let ground = job_for(bands, Class::Drawn, 1, 60.0 * 20.0, 1);
+        let guard = job_for(bands, Class::Drawn, 13, 3_000.0 * 20.0, 2);
+        assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 0);
+        assert_eq!(ground.too_coarse, 1);
+        assert!(ground.near);
+        assert_eq!(bands.level_at(guard.distance, LEVELS - 1), 5);
+        assert_eq!(guard.too_coarse, 8);
+        assert!(!guard.near);
+        let mut queue = BinaryHeap::from([guard, ground]);
+        assert_eq!(queue.pop().unwrap().key.0, 1);
+        assert_eq!(queue.pop().unwrap().key.0, 13);
+    }
+
+    #[test]
+    fn the_guard_ring_still_comes_before_a_one_level_too_coarse_brick_outside_the_bubble() {
+        let bands = Bands::standard(1.0);
+        // 600 m is in level 3's band (floor(3) is 411 m, floor(4) is 823 m): a level-4 brick
+        // there is 1 level too coarse and outside the bubble, and the Guard-level brick 3 km out
+        // is 8 levels too coarse. Outside the bubble #440's coarse-to-fine order stands (#459).
+        let finer = job_for(bands, Class::Drawn, 4, 600.0 * 20.0, 1);
+        let guard = job_for(bands, Class::Drawn, 13, 3_000.0 * 20.0, 2);
+        assert_eq!(bands.level_at(finer.distance, LEVELS - 1), 3);
+        assert_eq!(finer.too_coarse, 1);
+        assert!(!finer.near);
+        assert!(!guard.near);
+        let mut queue = BinaryHeap::from([finer, guard]);
+        assert_eq!(queue.pop().unwrap().key.0, 13);
+        assert_eq!(queue.pop().unwrap().key.0, 4);
+    }
+
+    #[test]
+    fn the_far_ring_does_not_wait_behind_the_level_two_band() {
+        // The low end's bands (bias 1.95): `floor(2)` is 105 m, `floor(3)` 211 m. A level-3 brick
+        // at 150 m is 1 level too coarse, in the level-2 band; a level-8 brick of the far ring at
+        // 2 km is 2 levels too coarse, and comes before it. Ground in the level-1 band (90 m)
+        // comes before both (#459).
+        let bands = Bands::standard(1.95);
+        let ground = job_for(bands, Class::Drawn, 2, 90.0 * 20.0, 1);
+        let middle = job_for(bands, Class::Drawn, 3, 150.0 * 20.0, 2);
+        let far = job_for(bands, Class::Drawn, 8, 2_000.0 * 20.0, 3);
+        assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 1);
+        assert_eq!(bands.level_at(middle.distance, LEVELS - 1), 2);
+        assert_eq!(middle.too_coarse, 1);
+        assert_eq!(far.too_coarse, 2);
+        assert!(ground.near && !middle.near && !far.near);
+        let mut queue = BinaryHeap::from([middle, far, ground]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        assert_eq!(order, [1, 3, 2]);
+    }
+
+    #[test]
+    fn near_bubble_jobs_come_before_coarser_far_jobs_and_by_distance_in_each_class() {
         let with = |too_coarse, near, distance, x| Job {
             too_coarse,
             near,
@@ -1399,20 +1628,140 @@ mod tests {
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
             .collect();
-        // The near Drawn jobs first, nearest first, whatever the far jobs' levels too coarse; then
-        // the far ones, coarsest first, then nearest.
+        // The bubble's jobs first, nearest first, whatever the far jobs' levels too coarse; then
+        // the ones outside it, coarsest first, then nearest.
         assert_eq!(order, [3, 2, 1, 4]);
     }
 
     #[test]
-    fn near_is_the_level_two_band_floor_for_drawn_jobs_only() {
-        // d0 = 64 Voxels: floor(2) = 256 Voxels, about 12.8 m in the test's units.
+    fn the_near_bubble_is_where_the_bands_want_levels_zero_and_one() {
+        // d0 = 64 Voxels: level 0 owns [0, 128), level 1 [128, 256), level 2 [256, 512), and
+        // level 3 starts at 512.
         let bands = bands();
         assert_eq!(bands.floor(2), 256.0);
-        assert!(near(bands, Class::Drawn, 128.0));
-        assert!(!near(bands, Class::Drawn, 256.0));
-        assert!(!near(bands, Class::Margin, 128.0));
-        assert!(!near(bands, Class::Prefetch, 128.0));
+        assert!(near(bands, 0.0));
+        assert!(near(bands, 127.0));
+        assert!(near(bands, 128.0));
+        assert!(near(bands, 255.0));
+        assert!(!near(bands, 256.0));
+        for distance in [0.0, 127.0, 128.0, 255.0] {
+            assert!(bands.level_at(distance, LEVELS - 1) <= 1, "{distance}");
+        }
+        assert_eq!(bands.level_at(256.0, LEVELS - 1), 2);
+    }
+
+    #[test]
+    fn the_near_bubble_follows_the_speed_and_the_profile_of_the_bands() {
+        let rest = Bands::standard(1.0);
+        let fast = rest.speed_scaled(1.0);
+        let low_end = Bands::standard(3.0);
+        // The edge of levels 0 and 1 is `floor(2)`, a whole-number test of the bands: it halves at
+        // one level of speed (a fast camera asks for coarser levels sooner) and shrinks with the
+        // profile's bias too.
+        assert_eq!(rest.floor(2), 4.0 * rest.d0());
+        assert_eq!(fast.floor(2), 2.0 * rest.d0());
+        assert!(low_end.d0() < rest.d0());
+        assert_eq!(low_end.floor(2), 4.0 * low_end.d0());
+        assert!(near(rest, rest.floor(2) - 1.0));
+        assert!(!near(rest, rest.floor(2)));
+        assert!(near(fast, fast.floor(2) - 1.0));
+        assert!(!near(fast, fast.floor(2)));
+        // Between the two edges the bands decide: a distance in level 1 at rest is level 2 at
+        // speed, so it is in the rest bubble and outside the fast one.
+        let between = 1.5 * fast.floor(2);
+        assert!(between < rest.floor(2) && between > fast.floor(2));
+        assert_eq!(rest.level_at(between, LEVELS - 1), 1);
+        assert!(near(rest, between));
+        assert_eq!(fast.level_at(between, LEVELS - 1), 2);
+        assert!(!near(fast, between));
+    }
+
+    #[test]
+    fn a_steady_walk_where_every_drawn_job_is_one_level_too_coarse_keeps_its_order() {
+        let with = |distance, x| Job {
+            too_coarse: 1,
+            near: near(bands(), distance),
+            ..job(distance, x)
+        };
+        let mut queue = BinaryHeap::from([
+            with(900.0, 3),
+            with(800.0, 5),
+            with(800.0, 2),
+            with(1.0, 1),
+            with(100.0, 4),
+        ]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        // All one level too coarse, so bubble or not the order is nearest first, and a smaller key
+        // first for a tie, as the old key gave (#430, #459).
+        assert_eq!(order, [1, 4, 2, 5, 3]);
+    }
+
+    #[test]
+    fn the_loader_output_is_the_same_at_1_4_and_all_threads() {
+        let all = machine::threads();
+        let run = || {
+            let source = Arc::new(Counting::default());
+            let bands = Bands::standard(1.0);
+            let mut loader = Loader::stepped_for(source.clone(), [0.0; 3], bands, 3);
+            let mut keys: Vec<Key> = near_the_origin().into_iter().take(60).collect();
+            // A level-1 brick at 60 m (in the bubble) and coarser bricks outside it.
+            for (level, x) in [(1, 75), (5, 1), (9, 1), (13, 1)] {
+                keys.push((level, BrickCoord([x, 0, 0])));
+            }
+            loader.request(&BrickStore::new(), keys, [0.0; 3]);
+            let mut digest = Vec::new();
+            let drain = |loader: &mut Loader, digest: &mut Vec<u64>| {
+                for arrival in loader.receive(usize::MAX) {
+                    match arrival {
+                        Arrival::Children {
+                            key,
+                            bricks,
+                            water,
+                            plants,
+                        } => {
+                            digest.push(0);
+                            digest.push(key.0 as u64);
+                            digest.extend(key.1.0.into_iter().map(|b| b as u32 as u64));
+                            digest.push(bricks.len() as u64);
+                            digest.push(water.len() as u64);
+                            digest.push(plants.len() as u64);
+                        }
+                        Arrival::Dropped(key) => {
+                            digest.push(1);
+                            digest.push(key.0 as u64);
+                            digest.extend(key.1.0.into_iter().map(|b| b as u32 as u64));
+                        }
+                        Arrival::Plant { key, .. } => {
+                            digest.push(2);
+                            digest.push(key.0 as u64);
+                            digest.extend(key.1.0.into_iter().map(|b| b as u32 as u64));
+                        }
+                        Arrival::Guard { .. } => panic!("no Guard was asked for"),
+                    }
+                }
+            };
+            loader.sync([0.0; 3], bands);
+            loader.step(20);
+            drain(&mut loader, &mut digest);
+            // The camera moves, and the queue is put in order again by `reordered` (which works
+            // out the near bubble again).
+            loader.sync([60.0 * 20.0, 0.0, 0.0], bands);
+            while loader.step(256) > 0 {}
+            drain(&mut loader, &mut digest);
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for word in digest {
+                hash ^= word;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            (hash, source.made.load(Atomic::Relaxed), loader.generated())
+        };
+        let first = machine::with_cores(1, run);
+        for cores in [4, all] {
+            assert_eq!(machine::with_cores(cores, run), first, "{cores} threads");
+        }
+        assert!(first.1 > 0, "the loader made bricks");
     }
 
     #[test]
@@ -1434,26 +1783,6 @@ mod tests {
             .map(|j| j.key.1.0[0])
             .collect();
         assert_eq!(order, [3, 5, 2, 4, 1, 6]);
-    }
-
-    #[test]
-    fn a_queue_where_every_drawn_job_is_one_level_too_coarse_orders_as_before() {
-        let with = |distance, x| Job {
-            too_coarse: 1,
-            ..job(distance, x)
-        };
-        let mut queue = BinaryHeap::from([
-            with(900.0, 3),
-            with(800.0, 5),
-            with(800.0, 2),
-            with(1.0, 1),
-            with(100.0, 4),
-        ]);
-        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
-            .map(|j| j.key.1.0[0])
-            .collect();
-        // Nearest first, and a smaller key first for a tie, as the old key gave.
-        assert_eq!(order, [1, 4, 2, 5, 3]);
     }
 
     #[test]
@@ -1516,22 +1845,24 @@ mod tests {
         let source = Arc::new(Counting::default());
         let mut loader = Loader::stepped(source.clone(), [0.0; 3], bands());
         let mut keys = near_the_origin();
-        // The order the queue is documented to have: coarsest first, then nearest, and the key
-        // for a tie.
+        // The order the queue is documented to have: in the near bubble nearest first, outside it
+        // coarsest first then nearest, and the key for a tie.
         keys.sort_by(|a, b| {
             let order = |&(l, c): &Key| {
                 let d = brick_distance([0.0; 3], l, c);
-                (
-                    u8::from(near(bands(), Class::Drawn, d)),
-                    too_coarse(bands(), l, d),
-                    d,
-                )
+                (near(bands(), d), too_coarse(bands(), l, d), d)
             };
             let (a_order, b_order) = (order(a), order(b));
             b_order
                 .0
                 .cmp(&a_order.0)
-                .then_with(|| b_order.1.cmp(&a_order.1))
+                .then_with(|| {
+                    if a_order.0 {
+                        Ordering::Equal
+                    } else {
+                        b_order.1.cmp(&a_order.1)
+                    }
+                })
                 .then_with(|| a_order.2.total_cmp(&b_order.2))
                 .then_with(|| a.cmp(b))
         });
@@ -1548,6 +1879,7 @@ mod tests {
                 Arrival::Children { key, .. } => key,
                 Arrival::Dropped(key) => panic!("{key:?} was dropped"),
                 Arrival::Guard { .. } => panic!("no Guard was asked for"),
+                Arrival::Plant { .. } => panic!("no Plant was asked for"),
             })
             .collect();
         assert_eq!(got, keys[..100]);
@@ -1724,9 +2056,14 @@ mod tests {
     struct Counting {
         made: AtomicUsize,
         cells: AtomicUsize,
+        trims: AtomicUsize,
     }
 
     impl BrickSource for Counting {
+        fn trim_pages(&self) {
+            self.trims.fetch_add(1, Atomic::Relaxed);
+        }
+
         fn brick(&self, _: usize, _: BrickCoord) -> Brick {
             self.made.fetch_add(1, Atomic::Relaxed);
             Brick::solid(brick_store::Material(1))
@@ -1747,6 +2084,23 @@ mod tests {
         fn water(&self, _: usize, coord: BrickCoord, _: &Brick) -> Option<WaterEntry> {
             (coord.0[0] % 2 == 0).then(|| river([coord.0[1] as i8, coord.0[2] as i8]))
         }
+    }
+
+    #[test]
+    fn the_source_is_asked_to_trim_its_pages_as_jobs_finish_and_not_at_each_of_them() {
+        let source = Arc::new(Counting::default());
+        let mut loader = new_loader(source.clone());
+        loader.request(&BrickStore::new(), [(3, BrickCoord([0, 0, 0]))], [0.0; 3]);
+        loader.sync([0.0; 3], bands());
+        assert_eq!(source.trims.load(Atomic::Relaxed), 0);
+        let began = Instant::now();
+        loader.request_guard(11, 13, [cell(2), cell(3)]);
+        loader.sync([0.0; 3], bands());
+        assert_eq!(loader.step(100), 3);
+        let trims = source.trims.load(Atomic::Relaxed);
+        // Asked at the first job that finished, and then at most once in each interval since.
+        let most = 1 + began.elapsed().as_nanos() / PAGES_TRIMMED_EVERY.as_nanos();
+        assert!(trims >= 1 && (trims as u128) <= most, "{trims} of {most}");
     }
 
     fn river(flow: [i8; 2]) -> WaterEntry {
@@ -1781,6 +2135,7 @@ mod tests {
                 }
                 Arrival::Guard { cell, water, .. } => cells.push((cell, water.len())),
                 Arrival::Dropped(key) => panic!("{key:?} was dropped"),
+                Arrival::Plant { .. } => panic!("no Plant was asked for"),
             }
         }
         assert_eq!(children, 1);
@@ -2082,6 +2437,7 @@ mod tests {
                     Arrival::Dropped(_) => dropped += 1,
                     Arrival::Children { .. } => children += 1,
                     Arrival::Guard { .. } => panic!("no Guard was asked for"),
+                    Arrival::Plant { .. } => panic!("no Plant was asked for"),
                 }
             }
             steps += 1;
@@ -2089,6 +2445,130 @@ mod tests {
         }
         assert_eq!(dropped, 0, "the old request's drop was not reported");
         assert_eq!(loader.pending(), 0);
+    }
+
+    /// A source whose level-7 bricks are made in two passes (#431): their ground is air, and one
+    /// child of every level-8 brick has Plants.
+    #[derive(Debug, Default)]
+    struct PlantSource {
+        ground: AtomicUsize,
+        planted: AtomicUsize,
+    }
+
+    impl BrickSource for PlantSource {
+        fn brick(&self, _: usize, _: BrickCoord) -> Brick {
+            Brick::solid(brick_store::Material(3))
+        }
+        fn two_pass(&self, level: usize) -> bool {
+            level == 7
+        }
+        fn ground_brick(&self, _: usize, _: BrickCoord) -> Brick {
+            self.ground.fetch_add(1, Atomic::Relaxed);
+            Brick::AIR
+        }
+        fn has_plants(&self, level: usize, coord: BrickCoord, _: &Brick) -> bool {
+            level == 7 && coord == BrickCoord([0, 0, 0])
+        }
+        fn plant_brick(&self, _: usize, _: BrickCoord) -> Brick {
+            self.planted.fetch_add(1, Atomic::Relaxed);
+            Brick::solid(brick_store::Material(3))
+        }
+    }
+
+    #[test]
+    fn a_plant_job_ranks_after_the_ground_jobs_of_its_class_and_levels_too_coarse() {
+        let ground = Job {
+            too_coarse: 4,
+            ..job(100.0, 0)
+        };
+        let plant = Job {
+            too_coarse: 4,
+            plant: true,
+            distance: 1.0,
+            key: (2, BrickCoord([1, 0, 0])),
+            ..job(100.0, 0)
+        };
+        assert_eq!(order_key(&ground), (3, BrickCoord([0, 0, 0])));
+        assert_eq!(order_key(&plant), (3, BrickCoord([0, 0, 0])));
+        assert!(
+            ground > plant,
+            "a nearer Plant pass still ranks after the ground job of the same class and too_coarse"
+        );
+
+        let camera = [0.0; 3];
+        let mut loader = Loader::stepped(Arc::new(Counting::default()), camera, bands());
+        loader.request(&BrickStore::new(), [(8, BrickCoord([0, 0, 0]))], camera);
+        loader.request_plants([(7, BrickCoord([0, 0, 0]))], camera);
+        assert_eq!(loader.outbox.len(), 2);
+        let (g, p) = (&loader.outbox[0], &loader.outbox[1]);
+        assert_eq!(
+            (p.class, p.near, p.too_coarse, p.distance),
+            (g.class, g.near, g.too_coarse, g.distance),
+            "the Plant pass is ordered as its parent's ground job"
+        );
+        assert!(!g.plant && p.plant);
+        assert!(g > p);
+    }
+
+    #[test]
+    fn a_plant_pass_is_asked_for_after_the_ground_arrives_never_cancelled_and_received_apart() {
+        let camera = [0.0; 3];
+        let source = Arc::new(PlantSource::default());
+        let mut loader = Loader::stepped(source.clone(), camera, bands());
+        let parent = (8, BrickCoord([0, 0, 0]));
+        let child = (7, BrickCoord([0, 0, 0]));
+        loader.request(&BrickStore::new(), [parent], camera);
+        loader.sync(camera, bands());
+        assert_eq!(loader.pending(), 1);
+        assert_eq!(loader.step(1), 1);
+        let arrivals = loader.receive(10);
+        let Arrival::Children {
+            key,
+            bricks,
+            water,
+            plants,
+        } = &arrivals[0]
+        else {
+            panic!("the ground pass was not a Children arrival");
+        };
+        assert_eq!(*key, parent);
+        assert!(bricks.is_empty() && water.is_empty());
+        assert_eq!(plants, &vec![child.1]);
+        assert_eq!(source.ground.load(Atomic::Relaxed), 8);
+
+        let mut store = BrickStore::new();
+        store.build_lod(8);
+        let jobs =
+            store.hold_ground_children_with_water(8, parent.1, bricks.clone(), water, plants);
+        assert_eq!(jobs, vec![child.1]);
+        assert!(store.plant_pending(7, child.1));
+        loader.request_plants([child], camera);
+        assert_eq!(loader.pending(), 1);
+        assert!(loader.is_requested(child));
+        // A Plant pass is never given up on: cancel leaves it asked for.
+        loader.cancel([child]);
+        loader.sync(camera, bands());
+        assert_eq!(loader.pending(), 1);
+        assert_eq!(loader.step(10), 1);
+        let arrivals = loader.receive(10);
+        assert_eq!(arrivals.len(), 1);
+        let Arrival::Plant { key, brick, solid } = &arrivals[0] else {
+            panic!("the Plant pass was not a Plant arrival");
+        };
+        assert_eq!(*key, child);
+        assert_eq!(*brick, Brick::solid(brick_store::Material(3)));
+        assert!(store.apply_plant(key.0, key.1, brick.clone(), *solid));
+        assert_eq!(store.plant_pending_len(), 0);
+        assert_eq!(loader.pending(), 0);
+        assert_eq!(source.planted.load(Atomic::Relaxed), 1);
+        // The table of the Plant passes is reported and reserved with the loader's own.
+        assert!(
+            loader
+                .table_sizes()
+                .iter()
+                .any(|s| s.name == "loader plant requested")
+        );
+        assert!(loader.memory_bytes().plant_requested_bytes >= 1);
     }
 
     #[derive(Debug)]

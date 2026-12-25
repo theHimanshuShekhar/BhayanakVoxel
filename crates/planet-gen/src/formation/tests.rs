@@ -278,20 +278,19 @@ fn a_biome_rows_density_is_what_the_kind_reads_and_crystals_stand_in_the_crystal
         for j in (0..map.size()).step_by(3) {
             for i in (0..map.size()).step_by(3) {
                 let texel = map.texel(face, i, j);
-                let direction = map.texel_direction(face, i, j);
-                let warped = map.warped_texel(direction);
                 // No Biome row lists crystals or tubes yet (the rows that list a kind list the
                 // standing ones of #302): the allowance is the stand-in's, which is the crystal
-                // country as the warped map marks it, and the tubes' is all of it.
+                // country as the map marks it, and the tubes' is all of it.
                 assert!(
                     (table.get(texel.biome).formations.iter())
                         .all(|a| a.kind != CRYSTALS && a.kind != TUBES)
                 );
-                let stand_in = warped.extra.contains(crate::world_map::Extra::CRYSTALS);
-                assert_eq!(crystal_allowance(&warped), if stand_in { 1.0 } else { 0.0 });
+                let stand_in = texel.extra.contains(crate::world_map::Extra::CRYSTALS);
+                assert_eq!(crystal_allowance(&texel), if stand_in { 1.0 } else { 0.0 });
+                let direction = map.texel_direction(face, i, j);
                 let ground = Ground::new(&map, TUBES, direction);
                 assert_eq!(ground.density, None);
-                assert_eq!(ground.texel, warped);
+                assert_eq!(ground.texel, map.warped_texel(direction));
                 country += usize::from(stand_in);
                 elsewhere += usize::from(!stand_in);
             }
@@ -336,6 +335,7 @@ fn the_one_budget_holds_at_the_floor_and_at_the_ceiling() {
         let mut kept = Kept {
             next: 0,
             entries: Vec::new(),
+            hints: [0; HINTS],
         };
         for x in 0..3 * budget as i32 {
             kept.keep(budget, 1, 0, [x, 0, 0], Arc::new(Marker([x, 0, 0])));
@@ -344,4 +344,144 @@ fn the_one_budget_holds_at_the_floor_and_at_the_ceiling() {
         }
         assert_eq!(kept.entries.len(), budget);
     }
+}
+
+/// The plain lookup the hints stand in for: the whole ring, read from the front.
+fn searched<T: Send + Sync + 'static>(
+    kept: &Kept,
+    planet: u64,
+    kind: u8,
+    cell: [i32; 3],
+) -> Option<Arc<T>> {
+    let id = TypeId::of::<T>();
+    let found =
+        (kept.entries.iter()).find(|e| e.0 == planet && e.1 == kind && e.2 == cell && e.3 == id)?;
+    found.4.clone().downcast::<T>().ok()
+}
+
+/// A hint may be of another cube, another type or a place since taken by another: a lookup finds
+/// what the plain search finds, through a ring that is full and replacing from the first.
+#[test]
+fn a_cube_looked_up_by_its_hint_is_the_one_the_search_finds() {
+    fn ask<T: Send + Sync + PartialEq + std::fmt::Debug + 'static>(
+        kept: &mut Kept,
+        planet: u64,
+        kind: u8,
+        cell: [i32; 3],
+        made: T,
+    ) -> bool {
+        let plain = searched::<T>(kept, planet, kind, cell);
+        match (kept.find::<T>(planet, kind, cell), plain) {
+            (Some(found), Some(plain)) => {
+                assert!(Arc::ptr_eq(&found, &plain));
+                assert_eq!(*found, made);
+                true
+            }
+            (None, None) => {
+                kept.keep(48, planet, kind, cell, Arc::new(made));
+                false
+            }
+            (found, plain) => panic!("{found:?} by the hint, {plain:?} by the search"),
+        }
+    }
+    let mut kept = Kept {
+        next: 0,
+        entries: Vec::new(),
+        hints: [0; HINTS],
+    };
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % below
+    };
+    let (mut found, mut made, mut shared) = (0, 0, 0);
+    let mut slots = std::collections::BTreeMap::new();
+    for ask_number in 0..200_000 {
+        // Mostly a few cubes over and over, sometimes one of very many.
+        let span = if ask_number % 7 == 0 { 40 } else { 2 };
+        let cell = [(); 3].map(|()| next(span) as i32 - (span / 2) as i32);
+        let (planet, kind) = (next(2), next(3) as u8);
+        let value = [cell[0], cell[1], cell[2], planet as i32, i32::from(kind)];
+        let other = slots
+            .entry(hint_of(planet, kind, cell))
+            .or_insert((planet, kind, cell));
+        shared += usize::from(*other != (planet, kind, cell));
+        // Two types under one cube share its hint.
+        let had = if next(4) == 0 {
+            ask(&mut kept, planet, kind, cell, value.to_vec())
+        } else {
+            ask(&mut kept, planet, kind, cell, value)
+        };
+        found += usize::from(had);
+        made += usize::from(!had);
+    }
+    assert!(
+        found > 10_000 && made > 10_000,
+        "{found} found, {made} made"
+    );
+    assert!(shared > 1_000, "{shared} asks met another cube's hint");
+}
+
+/// The plain scan ([`texel_allows`], every texel asked for its allowance) says of every texel what
+/// the bits made in one pass with the Biome rows asked first say (#417): of the standing kinds and
+/// of kinds with another rule, over several maps and at any thread count.
+#[test]
+fn the_allowed_bits_are_what_each_texels_allowance_says() {
+    fn everywhere(_: &Ground<'_>, _: &'static str) -> f64 {
+        1.0
+    }
+    let mut kinds = standing_kinds();
+    kinds.retain(|k| k.effect() == Effect::Add);
+    // With a rule of their own they are asked of every texel, whatever its row says.
+    kinds.push(Arc::new(spire::Spires::land().with_rule(everywhere)));
+    kinds.push(Arc::new(cliff::LeaningCliffs::new().with_rule(everywhere)));
+    let kinds: Vec<&dyn Kind> = kinds.iter().map(|k| k.as_ref()).collect();
+    let mut counts = vec![0; kinds.len()];
+    for seed in [1, 7, 0xB4A7_A9AC] {
+        let map = WorldMap::with_radius(seed, 192, 2_000_000);
+        let size = map.size();
+        let want: Vec<Vec<bool>> = (kinds.iter())
+            .map(|&kind| {
+                (0..6)
+                    .flat_map(|face| (0..size).map(move |j| (face, j)))
+                    .flat_map(|(face, j)| (0..size).map(move |i| (face, i, j)))
+                    .map(|(face, i, j)| texel_allows(kind, &map, face, i, j))
+                    .collect()
+            })
+            .collect();
+        for threads in [1, 4, machine::threads()] {
+            let made = Allowed::of_each(&kinds, &map, threads);
+            assert_eq!(made.len(), kinds.len());
+            for ((allowed, want), count) in made.iter().zip(&want).zip(&mut counts) {
+                let got: Vec<bool> = (0..6)
+                    .flat_map(|face| (0..size).map(move |j| (face, j)))
+                    .flat_map(|(face, j)| (0..size).map(move |i| (face, i, j)))
+                    .map(|(face, i, j)| allowed.get(face, i, j))
+                    .collect();
+                assert!(got == *want, "seed {seed}, {threads} threads");
+                assert!(allowed.made());
+                assert_eq!(allowed.anywhere(), want.contains(&true));
+                *count += allowed.count();
+            }
+        }
+    }
+    // Kinds that a row lists are allowed somewhere, and so are the two with their own rule.
+    let [
+        _,
+        stacks,
+        arches,
+        cliffs,
+        spires_everywhere,
+        cliffs_everywhere,
+    ] = counts[..]
+    else {
+        panic!("six kinds: {counts:?}");
+    };
+    assert!(
+        stacks > 0 && arches > 0 && cliffs > 0 && spires_everywhere > 0,
+        "{counts:?}"
+    );
+    assert!(cliffs_everywhere > cliffs, "{counts:?}");
 }

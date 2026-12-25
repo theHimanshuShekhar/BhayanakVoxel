@@ -28,7 +28,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::atmosphere::AtmosphereTables;
+use crate::atmosphere::{AtmosphereTables, MIRROR_SKY_BINDING};
 use crate::camera::Camera;
 use crate::cloud_cache::{self, CachePlan, MachineClass};
 use crate::cloud_shadow::{FillSchedule, Geometry, MAX_CASCADES, ShadowPlan};
@@ -771,6 +771,8 @@ pub struct Clouds {
     copy_kernel: Kernel,
     shadow_kernel: Kernel,
     sky_kernel: Kernel,
+    /// The water's mirror table (#487), with the sky kernel's bindings.
+    mirror_kernel: Kernel,
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     counters: wgpu::Buffer,
@@ -781,6 +783,8 @@ pub struct Clouds {
     groups: Option<Groups>,
     /// The history image that the last frame wrote.
     which: usize,
+    /// The stops of pre-exposure the last frame's history was stored at.
+    history_stops: u32,
     frame: u32,
     /// The next frame fills whole generations (see [`Clouds::reset`]).
     whole_generations: bool,
@@ -1049,30 +1053,27 @@ impl Clouds {
                 ),
             ],
         );
-        let sky_kernel = Kernel::new(
-            device,
-            &module,
-            "sky_clouds_pass",
-            &[
-                // The frame: `hazed` (which the march names for its per-step transmittance, an
-                // extra the sky pass never turns on) reads whether there is an atmosphere.
-                uni(2),
-                uni(24),
-                tex3(21),
-                sampler_entry,
-                counters_entry,
-                tex2f(31),
-                store2(32, rgba16),
-                tex3(34),
-            ]
-            .into_iter()
-            .chain(
-                AtmosphereTables::layout_entries()
-                    .into_iter()
-                    .filter(|e| e.binding != 15),
-            )
-            .collect::<Vec<_>>(),
-        );
+        let sky_entries: Vec<wgpu::BindGroupLayoutEntry> = [
+            // The frame: `hazed` (which the march names for its per-step transmittance, an
+            // extra the sky pass never turns on) reads whether there is an atmosphere.
+            uni(2),
+            uni(24),
+            tex3(21),
+            sampler_entry,
+            counters_entry,
+            tex2f(31),
+            store2(32, rgba16),
+            tex3(34),
+        ]
+        .into_iter()
+        .chain(
+            AtmosphereTables::layout_entries()
+                .into_iter()
+                .filter(|e| e.binding != 15 && e.binding != MIRROR_SKY_BINDING),
+        )
+        .collect();
+        let sky_kernel = Kernel::new(device, &module, "sky_clouds_pass", &sky_entries);
+        let mirror_kernel = Kernel::new(device, &module, "sky_mirror_pass", &sky_entries);
         // The density cache's fill (#337): the density function at the cells of the generation being
         // built. It reads the noise and the uniform, and writes the grid.
         let cache_kernel = Kernel::new(
@@ -1173,6 +1174,7 @@ impl Clouds {
             copy_kernel,
             shadow_kernel,
             sky_kernel,
+            mirror_kernel,
             uniform,
             sampler,
             counters,
@@ -1203,6 +1205,7 @@ impl Clouds {
             sized: None,
             groups: None,
             which: 0,
+            history_stops: 0,
             frame: 0,
             whole_generations: false,
             prev: None,
@@ -1345,6 +1348,8 @@ impl Clouds {
         frame_buffer: &wgpu::Buffer,
         gbuffer: &Plane,
         lit_hdr: &Plane,
+        // The stops of pre-exposure of this frame's half-float images (#488).
+        pre_exposure: u32,
     ) {
         let full = view.internal;
         let block = tier.march_block();
@@ -1521,13 +1526,19 @@ impl Clouds {
                 0.016,
                 5000.0,
                 crate::cloud_control::light_reuse_for(tier),
-                0.0,
+                // What the history, stored at the last frame's pre-exposure, is multiplied by to
+                // be at this one's.
+                crate::camera_exposure::pre_exposure_scale(pre_exposure)
+                    / crate::camera_exposure::pre_exposure_scale(self.history_stops),
             ],
             layer0: lay[0].0,
             layer0b: lay[0].1,
             layer1: lay[1].0,
             layer1b: lay[1].1,
-            wind: f4(weather.wind, 0.0),
+            wind: f4(
+                weather.wind,
+                crate::camera_exposure::pre_exposure_scale(pre_exposure).recip(),
+            ),
             prev_cam: prev.cam,
             prev_right: prev.right,
             prev_up: prev.up,
@@ -1568,6 +1579,7 @@ impl Clouds {
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
+        self.history_stops = pre_exposure;
         if count {
             encoder.clear_buffer(&self.counters, 0, None);
         }
@@ -1670,6 +1682,7 @@ impl Clouds {
             clear,
             cache_view,
             frame_buffer,
+            true,
         );
         self.sky_clouded = true;
 
@@ -1814,7 +1827,8 @@ impl Clouds {
     }
 
     /// The sky pass: the table the views read, from the clear one (as it is when the uniform's flag
-    /// says there are no clouds). Then the sky's sampling distribution of the result.
+    /// says there are no clouds). Then the sky's sampling distribution of the result. With clouds in
+    /// it (`clouded`), the water's mirror table too, if the tier has one (#487).
     #[allow(clippy::too_many_arguments)]
     fn sky_pass(
         &self,
@@ -1826,6 +1840,7 @@ impl Clouds {
         clear: &wgpu::TextureView,
         cache: &wgpu::TextureView,
         frame_buffer: &wgpu::Buffer,
+        clouded: bool,
     ) {
         let (_, live_table) = atmosphere.sky_tables();
         let entries: Vec<wgpu::BindGroupEntry<'_>> = [
@@ -1842,7 +1857,12 @@ impl Clouds {
             view_entry(34, cache),
         ]
         .into_iter()
-        .chain(atmosphere.entries().into_iter().filter(|e| e.binding != 15))
+        .chain(
+            atmosphere
+                .entries()
+                .into_iter()
+                .filter(|e| e.binding != 15 && e.binding != MIRROR_SKY_BINDING),
+        )
         .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud sky"),
@@ -1857,6 +1877,28 @@ impl Clouds {
             crate::atmosphere::GROUND_SKY_SIZE.1.div_ceil(8),
             1,
         );
+        if clouded && let Some((mirror, size)) = atmosphere.mirror_table() {
+            // The same bindings, with the mirror table where the views' table is written.
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = entries
+                .into_iter()
+                .map(|e| {
+                    if e.binding == 32 {
+                        view_entry(32, mirror)
+                    } else {
+                        e
+                    }
+                })
+                .collect();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud sky mirror"),
+                layout: &self.mirror_kernel.layout,
+                entries: &entries,
+            });
+            pass.set_pipeline(&self.mirror_kernel.pipeline);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            atmosphere.set_mirror_live(true);
+        }
         atmosphere.encode_cdf(device, &mut pass);
     }
 
@@ -1879,7 +1921,8 @@ impl Clouds {
         let mut uniform = CloudUniform::zeroed();
         uniform.sm_fill[3] = 1 << 17;
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        // The pass reads no noise, but its layout has one: a texel to bind.
+        // The pass reads no noise, but its layout has one: a texel to bind. (It writes the clear
+        // table as it is, pre-exposed already.)
         let noise = self.blank_noise(device);
         let (clear, _) = atmosphere.sky_tables();
         self.sky_pass(
@@ -1891,6 +1934,7 @@ impl Clouds {
             clear,
             &self.no_cache,
             frame_buffer,
+            false,
         );
     }
 

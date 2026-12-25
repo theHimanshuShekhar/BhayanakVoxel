@@ -959,8 +959,10 @@ pub struct PathReport {
     pub scene_level_bricks_end: Vec<usize>,
     /// What the frames' uploads came to, and how often the budget cut them.
     pub upload: PathUpload,
-    /// Soft misses a frame reported (counted by the scene thread a few times a second, so a frame
-    /// reports the last count).
+    /// Soft misses a frame reported. The scene thread counts them ten times a second at the most,
+    /// and less often when a count takes long (a twentieth of its time at the most: every few
+    /// seconds with millions of bricks waiting, as in the cold start), so a frame reports the last
+    /// count.
     pub soft_misses: Series,
     pub soft_misses_per_frame: f64,
     /// Frames in which the ground straight below **the frame's camera** (one ray down from it) was
@@ -3039,10 +3041,16 @@ impl<'a> Session<'a> {
                 break;
             }
             if began.elapsed() > cap {
+                // What the workers did says whether they had the machine (#510).
+                let loader = self.world.stats().loader;
                 return Err(format!(
-                    "the loader has not caught up after {:.0?}: {} bricks wait",
+                    "the loader has not caught up after {:.0?}: {} bricks wait ({} asked of the \
+                     generator, {:.0} s of the workers' time generating, {:.0} s held back)",
                     cap,
-                    self.world.waiting()
+                    self.world.waiting(),
+                    loader.generated,
+                    loader.generating_us as f64 / 1e6,
+                    loader.held_back_us as f64 / 1e6,
                 )
                 .into());
             }
@@ -5574,7 +5582,7 @@ mod tests {
             spawn.position.map(|c| c / length)
         };
         let spawn = Camera {
-            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 240.0),
+            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 1200.0),
             ..spawn
         };
         let tool = Tool::default();
@@ -5776,18 +5784,40 @@ mod tests {
     /// learnt that the camera is back until a frame has run at it, so stats from the path before
     /// say "idle" while the scene is still where that path left it (the 180 degree turn was left
     /// about 300 m up).
+    ///
+    /// The cap is a completion check, not a bound. The first settle is the whole cold fill, which
+    /// takes nearly all of it; the settle after the flight takes seconds. It holds for a test that
+    /// has the machine to itself, which this one takes (#510, `machine_to_itself`): beside other
+    /// tests that build a Planet, the fill on a 4-thread runner took longer than this. What each
+    /// settle took is written past the test harness's capture, so that CI's log has it. The coarse
+    /// Plants' second pass and coarse cache (#431) add Plant-pass arrivals and uploads to the cold
+    /// fill: pinned to four cores alone, the first settle took 1117 paced frames and 18.7 s against
+    /// 903 and 15.1 s before it, still inside the 120 s cap.
     #[test]
     fn the_catch_up_between_paths_ends_with_the_scene_at_the_camera() {
+        let _alone = crate::streaming_tests::machine_to_itself();
+        use std::io::Write as _;
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
         let Built { world, setup, .. } = built;
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
         let spawn = setup.spawn;
-        // A completion check, not a performance bound: the test Planet's ground after #362 has
-        // more bricks near the Spawn, and loaded CI runners took over 120 s on the cold settle
-        // (both Linux and Windows); 300 s leaves them room while an endless catch-up still fails.
-        let cap = Duration::from_secs(300);
-        session.settle(&spawn, cap, "the start").expect("settles");
+        let cap = Duration::from_secs(120);
+        let settle = |session: &mut Session<'_>, after: &str| {
+            let began = Instant::now();
+            session.settle(&spawn, cap, after).expect("settles");
+            let loader = session.world.stats().loader;
+            writeln!(
+                std::io::stderr(),
+                "#510: caught up after {after} in {:.1?}; since the start {} bricks asked of the \
+                 generator, {:.1} s of the workers' time generating",
+                began.elapsed(),
+                loader.generated,
+                loader.generating_us as f64 / 1e6,
+            )
+            .expect("writes to stderr");
+        };
+        settle(&mut session, "the start");
         // The camera goes up and the scene follows it there and goes idle.
         let mut away = spawn;
         for a in 0..3 {
@@ -5800,7 +5830,7 @@ mod tests {
         }
         assert!(session.world.lag(spawn.position) > 0.0);
         // The catch-up at the Spawn does not return on the stats of the place it came from.
-        session.settle(&spawn, cap, "the flight").expect("settles");
+        settle(&mut session, "the flight");
         assert_eq!(session.world.lag(spawn.position), 0.0);
         assert!(session.idle());
     }
@@ -5840,6 +5870,7 @@ mod tests {
     /// `.github/real-thread-tests.txt`, and does not gate.
     #[test]
     fn the_real_time_run_with_both_hooks_on_the_test_planet_completes_and_charges_the_bricks() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let hooks = GenHooks {
             extra_us: Some(25),
             relief_m: Some((2000.0, 1000.0)),
@@ -5883,6 +5914,7 @@ mod tests {
     /// catch-up that never finishes pass. Twenty copies at once passed 20 of 20.
     #[test]
     fn the_real_time_run_on_the_test_planet_completes_with_every_path_and_field() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let cap = Duration::from_secs(120);
         let script = Script {
             settle_cap: cap,
@@ -6287,11 +6319,35 @@ mod tests {
         world.time_scene_thread();
         let mut no_gpu = NoGpu;
         let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
-        let (cold, _) = session
+        let (cold, path) = session
             .cold_start(&setup, &script)
             .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
         let ended = began.elapsed().as_secs_f64();
         eprintln!("SCENE THREAD {:?}", session.world.scene_thread_time());
+        let peak_mib = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|t| {
+                let line = t.lines().find(|l| l.starts_with("VmHWM:"))?;
+                line.split_whitespace().nth(1)?.parse::<u64>().ok()
+            })
+            .map_or(0, |kib| kib / 1024);
+        // The fill's loader and scene-thread costs (#483).
+        eprintln!(
+            "FILL: held back {:.1} worker-s, generating {:.1} worker-s, frames {} ({} at MAX_AHEAD, \
+             ahead mean {:.0}), bricks generated {} arrived {}, publishes {}, far ring within 2 {:?} s \
+             within 1 {:?} s, peak resident {peak_mib} MiB",
+            path.loader_held_back_s,
+            path.loader_generating_s,
+            path.frames,
+            path.loader_frames_at_max_ahead,
+            path.loader_ahead_mean,
+            path.generated_bricks,
+            path.arrived_bricks,
+            path.publishes,
+            cold.far_ring_within_2_s,
+            cold.far_ring_within_1_s,
+        );
+        eprintln!("FILL SCENE THREAD {:?}", path.scene_thread);
         stop.store(true, Ordering::Relaxed);
         let samples = sampler.join().expect("the sampler ran");
         eprintln!(
@@ -6727,6 +6783,7 @@ mod tests {
     /// fill. It is in `.github/real-thread-tests.txt` with the smoke test (it has threads).
     #[test]
     fn a_run_that_stops_names_the_step_it_was_at() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
         let script = Script {
             fill_cap: Duration::ZERO,

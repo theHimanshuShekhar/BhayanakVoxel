@@ -10,7 +10,7 @@ use render::{Camera, DebugView, Image, Offscreen, Scene, ShadowWeight, Sun};
 
 const STONE: Material = Material(1);
 /// Rock in `materials.toml`.
-const STONE_ALBEDO: [f64; 3] = [0.45, 0.43, 0.40];
+const STONE_ALBEDO: [f64; 3] = [0.315, 0.3, 0.276];
 const SIZE: u32 = 32;
 
 /// A floor of `material`, Voxels y -8..=-1 (its top face is at y = 0), x and z -64..=63.

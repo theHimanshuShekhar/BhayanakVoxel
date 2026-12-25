@@ -63,6 +63,18 @@ pub const SCENE_FLOOR: u64 = 512 * MIB;
 /// bigger machine (#438; the owner's decision of 2026-12-16).
 pub const SCENE_CEILING: u64 = 4 * GIB;
 
+/// The least of a memory-mapped world map a profile lets stay resident before it is given back
+/// ([`Profile::map_pages_budget`]): enough for the ground round the camera, so that a very small
+/// machine does not fault the same pages in again and again.
+pub const MAP_PAGES_FLOOR: u64 = 128 * MIB;
+/// The most: a map of 4 GiB, more than twice today's, stays whole on a machine with 64 GiB free.
+pub const MAP_PAGES_CEILING: u64 = 4 * GIB;
+/// The share of a profile's free memory, up to the low-end reference's, that the mapped map's pages
+/// may take.
+const MAP_PAGES_SHARE: u64 = 16;
+/// The share of the free memory over the low-end reference's that they may take besides.
+const MAP_PAGES_SPARE_SHARE: u64 = 8;
+
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
     /// RX 570 class PC, 4 threads, 8 GB of RAM, 4 GB of video memory, no ray queries, so the
@@ -132,6 +144,20 @@ impl Profile {
         let available = vram.saturating_sub(driver).saturating_sub(non_scene);
         let by_vram = available / 2;
         tier.min(by_vram.max(SCENE_FLOOR))
+    }
+
+    /// How many bytes of a memory-mapped world map may stay resident before the pages are given
+    /// back to the operating system (#417): a sixteenth of the free memory up to the low-end
+    /// reference's and an eighth of what is over it, between [`MAP_PAGES_FLOOR`] (128 MiB) and
+    /// [`MAP_PAGES_CEILING`] (4 GiB). The low-end reference (5 GiB free) keeps 320 MiB; a machine
+    /// with 15 GiB free or more keeps the whole of a 1.5 GiB map and never gives any of it back:
+    /// what is given back is faulted in again a page at a time by every thread that reads it, which
+    /// is dear on Windows.
+    pub fn map_pages_budget(&self) -> u64 {
+        let tight = self.memory.min(Profile::LOW_END.memory);
+        let spare = self.memory - tight;
+        (tight / MAP_PAGES_SHARE + spare / MAP_PAGES_SPARE_SHARE)
+            .clamp(MAP_PAGES_FLOOR, MAP_PAGES_CEILING)
     }
 
     /// This profile in one line, for the log and the benchmark's notes.
@@ -679,9 +705,33 @@ pub fn set_worker_start(start: fn()) {
     let _ = WORKER_START.set(start);
 }
 
-/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`].
+/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`]; `None` while
+/// something is [`loading`].
 pub fn worker_start() -> Option<fn()> {
+    if LOADS.load(Ordering::Relaxed) > 0 {
+        return None;
+    }
     WORKER_START.get().copied()
+}
+
+/// How many [`Loading`]s there are.
+static LOADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Until it is dropped, [`worker_start`] gives nothing: the threads keep their ordinary priority.
+#[must_use]
+pub struct Loading(());
+
+/// Says that a load has begun, for which the player waits: there is no frame to keep out of the way
+/// of, so its threads are not to run below everything else on the machine (#417).
+pub fn loading() -> Loading {
+    LOADS.fetch_add(1, Ordering::Relaxed);
+    Loading(())
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADS.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// `f` of each piece number in `0..pieces`, on up to `threads` threads, in piece order. The

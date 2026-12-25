@@ -79,12 +79,13 @@ fn sea_level() -> f64 {
     f64::from(SEA_LEVEL)
 }
 
-/// The balls of `kind`, number `index` of `planet`'s kinds, over the texels that `wanted` says,
-/// each once, in the order of the map: at most `limit`.
+/// The balls of `kind`, number `index` of `planet`'s kinds, over the ground whose elevation
+/// (in Voxels above sea level, after the shared warp) `wanted` says, each once, in the order of
+/// the map: at most `limit`.
 fn balls_over(
     planet: &Planet,
     (index, kind): (usize, &Balls),
-    wanted: impl Fn(&Texel) -> bool,
+    wanted: fn(f64) -> bool,
     limit: usize,
 ) -> Vec<Ball> {
     let map = planet.map();
@@ -93,11 +94,12 @@ fn balls_over(
     for face in 0..6 {
         for j in 0..map.size() {
             for i in 0..map.size() {
-                if !wanted(&map.texel(face, i, j)) {
+                let d = map.texel_direction(face, i, j);
+                let elevation = map.elevation_at(d);
+                if !wanted(elevation) {
                     continue;
                 }
-                let d = map.texel_direction(face, i, j);
-                let on = d.map(|c| c * (planet.sea_radius() + map.elevation_at(d)));
+                let on = d.map(|c| c * (planet.sea_radius() + elevation));
                 let (low, high) = (on.map(|c| c - 2500.0), on.map(|c| c + 2500.0));
                 for ball in kind.balls_near(at, low, high, 0.0) {
                     if !found.contains(&ball) && found.len() < limit {
@@ -138,7 +140,7 @@ fn scenes() -> &'static (Pairs, Pairs) {
         let planet = with(&[&add, &carve]);
         // The pairs: an added ball and the carved one of the same site, which is its centre
         // lowered by three quarters of the radius along the same line.
-        let pairs = |wanted: fn(&Texel) -> bool, limit: usize| -> Vec<(Ball, Ball)> {
+        let pairs = |wanted: fn(f64) -> bool, limit: usize| -> Vec<(Ball, Ball)> {
             let added = balls_over(&planet, (1, add.as_ref()), wanted, limit);
             let carved = balls_over(&planet, (2, carve.as_ref()), wanted, limit);
             added
@@ -153,8 +155,9 @@ fn scenes() -> &'static (Pairs, Pairs) {
                 })
                 .collect()
         };
-        let land = pairs(|t| t.elevation >= 40, 14);
-        let shallow = pairs(|t| (-24..=-2).contains(&t.elevation), 14);
+        // Elevation in Voxels: the thresholds of `Texel::elevation` (units of 25 cm, 5 Voxels each).
+        let land = pairs(|e| e >= 40.0 * 5.0, 14);
+        let shallow = pairs(|e| (-24.0 * 5.0..=-2.0 * 5.0).contains(&e), 14);
         assert!(land.len() >= 6, "{} balls over land", land.len());
         assert!(
             shallow.len() >= 4,
@@ -472,9 +475,9 @@ fn the_reach_is_widened_only_where_the_kind_is_allowed() {
     let patch = adder(in_patches);
     let planet = with(&[&patch]);
     let map = planet.map();
-    // The warp widens `Allowed::near`'s box by about 6.2 texels at the middle of a face and up
-    // to about 10.7 near a cube corner (#362); the neighbourhood here is wider still, and the
-    // margin includes the rounding at the texel's edge.
+    // The shared map warp widens `Allowed::near`'s box by its reach in texels; the
+    // neighbourhood here is wider still, and the margin includes the rounding at the texel's
+    // edge (#417, #362).
     let reach = (map.warp().most(1.0) * f64::from(map.size())).ceil() as i32 + 3;
     let (mut same, mut near_allowed_differs) = (0, 0);
     for face in 0..6 {

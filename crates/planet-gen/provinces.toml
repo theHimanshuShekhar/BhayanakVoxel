@@ -1,0 +1,82 @@
+# The Province kinds of the world map: each row is one kind of large geological area that
+# a Province can be (#417, ADR 0016, `docs/terrain.md` "Provinces").
+#
+# Every property is required and an unknown property is a load error (`src/provinces.rs`):
+#   name             the kind's name, one of the eight wave-1 kinds, unique
+#   hardness         the rock's hardness range, 0 (soft) to 1 (hard); it scales erodibility
+#   uplift.style     how the land was lifted: fold, block, plateau, swell or dome
+#   uplift.strength  how strongly it was lifted, relative to the plates' own uplift
+#   valley_spacing_km  the range of spacing between valleys, in kilometres
+#   strata.thickness_m  the range of a stratum's thickness, in metres
+#   strata.hard      the hardness range of a hard stratum, 0 to 1
+#   strata.soft      the hardness range of a soft stratum, 0 to 1
+#   strata.dip_degrees  the range of the strata's dip, degrees
+#   past_ice         how much the past ice age carved, 0 (none) to 1 (most)
+#
+# The order of the rows is the order of `ProvinceKind` in `src/provinces.rs`; rows are looked up
+# by name as well, so a row may be moved only with that table. A row's numbers are ranges: each
+# Province draws its own value from them from the seed.
+
+[[kind]]
+name = "alpine"
+hardness = [0.72, 0.96]
+valley_spacing_km = [3.0, 6.0]
+past_ice = [0.35, 0.70]
+uplift = { style = "fold", strength = [0.85, 1.20] }
+strata = { thickness_m = [15.0, 55.0], hard = [0.75, 0.95], soft = [0.35, 0.55], dip_degrees = [10.0, 35.0] }
+
+[[kind]]
+name = "fjordland"
+hardness = [0.55, 0.80]
+valley_spacing_km = [4.0, 8.0]
+past_ice = [0.75, 1.00]
+uplift = { style = "block", strength = [0.55, 0.90] }
+strata = { thickness_m = [20.0, 70.0], hard = [0.65, 0.88], soft = [0.28, 0.50], dip_degrees = [5.0, 25.0] }
+
+[[kind]]
+name = "canyon country"
+hardness = [0.62, 0.92]
+valley_spacing_km = [9.0, 16.0]
+past_ice = [0.05, 0.25]
+uplift = { style = "plateau", strength = [0.70, 1.05] }
+strata = { thickness_m = [12.0, 45.0], hard = [0.72, 0.95], soft = [0.22, 0.42], dip_degrees = [2.0, 12.0] }
+
+[[kind]]
+name = "rolling lowland"
+hardness = [0.25, 0.50]
+valley_spacing_km = [5.0, 10.0]
+past_ice = [0.00, 0.20]
+uplift = { style = "swell", strength = [0.15, 0.35] }
+strata = { thickness_m = [25.0, 80.0], hard = [0.42, 0.62], soft = [0.18, 0.35], dip_degrees = [0.0, 8.0] }
+
+[[kind]]
+name = "karst towers"
+hardness = [0.72, 0.93]
+valley_spacing_km = [2.0, 4.5]
+past_ice = [0.00, 0.15]
+uplift = { style = "block", strength = [0.35, 0.60] }
+strata = { thickness_m = [8.0, 28.0], hard = [0.80, 0.98], soft = [0.30, 0.55], dip_degrees = [0.0, 10.0] }
+
+[[kind]]
+name = "coastal ranges"
+hardness = [0.50, 0.82]
+valley_spacing_km = [3.5, 7.0]
+past_ice = [0.15, 0.40]
+uplift = { style = "fold", strength = [0.55, 0.90] }
+strata = { thickness_m = [18.0, 60.0], hard = [0.60, 0.86], soft = [0.28, 0.48], dip_degrees = [8.0, 28.0] }
+
+[[kind]]
+name = "badlands"
+hardness = [0.35, 0.72]
+valley_spacing_km = [1.5, 3.5]
+past_ice = [0.00, 0.10]
+uplift = { style = "plateau", strength = [0.30, 0.55] }
+strata = { thickness_m = [5.0, 22.0], hard = [0.55, 0.85], soft = [0.12, 0.30], dip_degrees = [3.0, 14.0] }
+
+[[kind]]
+name = "highland moor"
+hardness = [0.42, 0.70]
+valley_spacing_km = [5.0, 9.0]
+past_ice = [0.30, 0.60]
+uplift = { style = "dome", strength = [0.30, 0.55] }
+strata = { thickness_m = [20.0, 65.0], hard = [0.50, 0.75], soft = [0.25, 0.45], dip_degrees = [4.0, 18.0] }
