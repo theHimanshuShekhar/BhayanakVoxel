@@ -93,7 +93,10 @@ pub use caves::Tube;
 /// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
 /// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
 /// raising their chances 1.35 to 2.7 times.
-pub const GENERATOR_VERSION: u32 = 27;
+/// 29 is the species of #522 (28 is #418's): oak, maple, birch, beech, pine, spruce, fir and
+/// larch, each young, grown or very old and as crowded as its Biome's cover, take the place of
+/// the one broadleaf and conifer in every Biome row, with leaf and bark Materials of their own.
+pub const GENERATOR_VERSION: u32 = 29;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

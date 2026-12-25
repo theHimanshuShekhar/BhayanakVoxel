@@ -41,6 +41,12 @@
 //! past the trunk's tip. It has a fine core at levels 0 to 4, a mass per tier at 5 to 7 and one
 //! envelope at 8.
 //!
+//! **Species (#522,** `species`, `docs/plants/kinds.md`**).** Oak, maple, birch, beech, pine,
+//! spruce, fir and larch are what the Biomes' rows name; the broadleaf and conifer above are no
+//! row's now. A species is a row of numbers and one of two body plans (a leafy crown, or whorls
+//! round a straight trunk), and a tree of it is young (a fifth), grown or very old (a tenth) and
+//! as open or as crowded as its Biome's cover. Each row has a shape budget that a test holds.
+//!
 //! The trees are denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is
 //! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a conifer (whorled
 //! tiers), a broadleaf (a trunk, branches to leaf clusters), a jungle tree (buttress roots, limbs

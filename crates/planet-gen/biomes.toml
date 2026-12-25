@@ -206,7 +206,8 @@ cover = [
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "riparian:birch", density = 0.65 },
+    { kind = "riparian:oak", density = 0.2 },
+    { kind = "riparian:maple", density = 0.6 },
 ]
 
 # ---- Valley -----------------------------------------------------------------------------------
@@ -523,7 +524,8 @@ cover = [
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian:birch", density = 0.65 },
+    { kind = "riparian:maple", density = 0.5 },
+    { kind = "riparian:birch", density = 0.15 },
     { kind = "larch", density = 0.01 },
 ]
 

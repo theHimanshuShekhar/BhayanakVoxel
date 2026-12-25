@@ -631,8 +631,9 @@ walk_through = false
         };
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
-        // the trees (#205) and the nine of the ground cover (#273).
-        assert!((28..=60).contains(&count(Category::Natural)));
+        // the trees (#205), the nine of the ground cover (#273) and the two leaves and five barks
+        // of the species (#522).
+        assert_eq!(count(Category::Natural), 66);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

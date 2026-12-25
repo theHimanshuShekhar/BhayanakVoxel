@@ -402,7 +402,7 @@ impl Tree {
             return false;
         }
         if prim.claims_center()
-            && level >= 6
+            && level >= 5
             && let Some(center) = prim.center_local()
         {
             let center = self.world_of_local(center);

@@ -75,6 +75,9 @@ pub(super) struct Form {
     flat: f64,
     /// Leafy: the share of the gaps seen from above that are filled.
     fill: f64,
+    /// The size of the coarse masses against the usual rule: under 1 for a crown so open that
+    /// its solid masses would hold too much beside its clusters.
+    mass: f64,
     /// Leafy: whether side shoots droop rather than lift.
     droop: bool,
     /// Whorled: metres between whorls.
@@ -108,6 +111,7 @@ const LEAFY: Form = Form {
     clump: (0.6, 1.0),
     flat: 0.85,
     fill: 0.3,
+    mass: 1.0,
     droop: false,
     gap: 0.0,
     sag: (0.0, 0.0),
@@ -132,7 +136,7 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Oak,
         budget: 560,
-        pack: 0.9,
+        pack: 1.5,
         crown_area: 115.0,
         shades: &[DEEP_LEAVES],
         stiffness: 0.8,
@@ -144,15 +148,16 @@ static FORMS: [Form; 8] = [
         outline: [0.82, 1.0, 0.98, 0.8, 0.38],
         leader: 0.18,
         angle: [(0.99, 0.12), (0.62, 0.78)],
-        clump: (0.85, 1.3),
+        clump: (0.61, 0.94),
         flat: 0.8,
-        fill: 0.32,
+        fill: 0.0,
+        mass: 0.9,
         ..LEAFY
     },
     Form {
         kind: Kind::Maple,
         budget: 850,
-        pack: 1.0,
+        pack: 1.2,
         crown_area: 100.0,
         stiffness: 0.65,
         autumn: Some([0.45, 0.09, 0.015]),
@@ -160,14 +165,14 @@ static FORMS: [Form; 8] = [
         outline: [0.7, 0.98, 1.0, 0.82, 0.42],
         limbs: 11,
         angle: [(0.94, 0.34), (0.64, 0.77)],
-        clump: (0.7, 0.95),
+        clump: (0.6, 0.81),
         flat: 0.9,
-        fill: 0.55,
+        fill: 0.1,
         ..LEAFY
     },
     Form {
         kind: Kind::Birch,
-        budget: 600,
+        budget: 660,
         pack: 2.4,
         crown_area: 30.0,
         shades: &[PALE_LEAVES, BRIGHT_LEAVES],
@@ -176,22 +181,23 @@ static FORMS: [Form; 8] = [
         autumn: Some([0.5, 0.34, 0.02]),
         height: (14.0, 21.0),
         trunk: 0.32,
-        width: (6.5, 4.0),
+        width: (7.8, 4.8),
         share: (0.75, 0.4),
         outline: [0.55, 0.95, 0.92, 0.65, 0.2],
         leader: 0.92,
-        limbs: 11,
+        limbs: 14,
         angle: [(0.82, 0.57), (0.5, 0.87)],
-        clump: (0.35, 0.55),
+        clump: (0.37, 0.58),
         flat: 0.9,
-        fill: 0.05,
+        fill: 0.0,
         droop: true,
+        mass: 0.25,
         ..LEAFY
     },
     Form {
         kind: Kind::Beech,
         budget: 780,
-        pack: 1.0,
+        pack: 1.3,
         crown_area: 100.0,
         shades: &[BRIGHT_LEAVES],
         bark: BEECH_BARK,
@@ -204,9 +210,9 @@ static FORMS: [Form; 8] = [
         leader: 0.45,
         limbs: 13,
         angle: [(0.92, 0.39), (0.6, 0.8)],
-        clump: (0.65, 1.0),
+        clump: (0.49, 0.75),
         flat: 0.5,
-        fill: 0.4,
+        fill: 0.0,
         droop: true,
         ..LEAFY
     },
@@ -235,17 +241,17 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Spruce,
         budget: 1100,
-        pack: 1.1,
+        pack: 1.8,
         crown_area: 50.0,
         shades: &[CONIFER_NEEDLES],
         stiffness: 0.65,
         height: (24.0, 31.0),
         trunk: 0.7,
-        width: (8.0, 5.0),
+        width: (8.0, 6.0),
         share: (0.96, 0.58),
         limbs: 6,
         angle: [(0.93, -0.36), (0.8, 0.6)],
-        clump: (0.42, 0.6),
+        clump: (0.46, 0.66),
         flat: 0.5,
         gap: 0.95,
         sag: (0.1, 0.12),
@@ -290,11 +296,12 @@ static FORMS: [Form; 8] = [
         outline: [1.0, 0.85, 0.66, 0.42, 0.1],
         limbs: 4,
         angle: [(1.0, -0.08), (0.8, 0.6)],
-        clump: (0.28, 0.42),
+        clump: (0.31, 0.47),
         flat: 0.65,
         gap: 1.1,
         sag: (0.1, 0.1),
         bare: 0.2,
+        mass: 0.5,
         ..NEEDLE
     },
 ];
@@ -413,7 +420,13 @@ impl Builder<'_> {
             Plan::Leafy => self.leafy_species(f, &g, leaf),
             Plan::Whorled => self.whorled_species(f, &g, leaf),
         }
-        if g.age != Age::Young {
+        if g.age == Age::Young {
+            // Smaller than a Voxel of level 5, which its clusters can miss: it claims the one at
+            // its crown's middle, as a mass does from level 6.
+            let mid = 0.5 * (g.foot + g.height);
+            let r = [g.radius, g.radius, 0.5 * (g.height - g.foot)];
+            self.blob_band([0.0, 0.0, mid], r, leaf, Some((CENTER_CLAIM | 5, 5)));
+        } else {
             self.root_flare(&g);
         }
         if f.bark != BARK {
@@ -450,6 +463,7 @@ impl Builder<'_> {
             clump: g.clump,
             flat: f.flat,
             fill: (fill, fill),
+            mass: f.mass,
             ..BROADLEAF_CROWN
         };
         let leader = if young { 0.85 } else { f.leader };
@@ -653,11 +667,25 @@ impl Builder<'_> {
                 });
             }
         }
+        // The leader (an old pine's stump of one too) is leafy to its end, whatever the whorls
+        // leave of it (#403).
+        // No smaller than what the holes' cut-back leaves joined to the next one.
+        let shoot = c.max(0.6);
+        let mut lz = 0.86 * h;
+        while lz < top {
+            let p = point_at_height(&path, lz);
+            self.clusters.push(ClusterSite {
+                limb: 3,
+                c: p,
+                r: [shoot, shoot, shoot],
+            });
+            lz += shoot;
+        }
         let clusters = std::mem::take(&mut self.clusters);
         for s in &clusters {
             self.blob_band(s.c, s.r, leaf, Some(CLUSTER_LEVELS));
         }
-        self.coarse_crown(&clusters, leaf, f.flat);
+        self.coarse_crown(&clusters, leaf, f.flat, f.mass);
     }
 
     /// The flare of an old or grown trunk's foot.
@@ -670,9 +698,9 @@ impl Builder<'_> {
             self.golden_step(&mut heading);
             let foot = r * spread * self.rnd_between((0.8, 1.2));
             self.limb(
-                [0.0, 0.0, (r * tall).min(2.2)],
                 [heading[0] * foot, heading[1] * foot, -0.15],
-                (r * 0.5, r * 0.28),
+                [0.0, 0.0, (r * tall).min(2.2)],
+                (r * 0.28, r * 0.5),
                 BARK,
             );
         }

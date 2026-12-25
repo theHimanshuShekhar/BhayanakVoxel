@@ -26,6 +26,8 @@ pub(super) struct CrownShape {
     /// first height of [`FILL_HEIGHTS`] and at and above the second: a taller tree's limbs are
     /// longer and its clusters no bigger, so it needs more.
     pub(super) fill: (f64, f64),
+    /// The size of the coarse levels' masses against the usual rule, 1 for most crowns.
+    pub(super) mass: f64,
 }
 
 /// Broadleaf: a rounded, open crown on a bending trunk; decurrent (most), excurrent or
@@ -41,6 +43,7 @@ pub(super) const BROADLEAF_CROWN: CrownShape = CrownShape {
     clump: (0.60, 1.00),
     flat: 0.92,
     fill: (0.12, 0.33),
+    mass: 1.0,
 };
 
 /// Jungle: a tall buttressed clear bole with limbs only in its upper part and large clumps.
@@ -55,6 +58,7 @@ pub(super) const JUNGLE_CROWN: CrownShape = CrownShape {
     clump: (0.90, 1.45),
     flat: 0.92,
     fill: (0.38, 0.38),
+    mass: 1.0,
 };
 
 /// Savanna: a short trunk forking low into a flat, wide crown of sinuous limbs.
@@ -500,13 +504,19 @@ impl Builder<'_> {
         for s in &kept {
             self.blob_band(s.c, s.r, leaf, Some(CLUSTER_LEVELS));
         }
-        self.coarse_crown(&kept, leaf, shape.flat);
+        self.coarse_crown(&kept, leaf, shape.flat, shape.mass);
     }
 
     /// A crown's shapes at the coarse levels: one shrunk mass for the clusters of each limb at
     /// levels 6 and 7, and one envelope round them all at level 8 (R3). `flat` is the clusters'
-    /// flatness.
-    pub(super) fn coarse_crown(&mut self, kept: &[ClusterSite], leaf: Material, flat: f64) {
+    /// flatness and `mass` the masses' size against the usual rule.
+    pub(super) fn coarse_crown(
+        &mut self,
+        kept: &[ClusterSite],
+        leaf: Material,
+        flat: f64,
+        mass: f64,
+    ) {
         let limbs = kept.iter().map(|s| s.limb).max().unwrap_or(0) + 1;
         let mut mass_claimed = false;
         for limb in 0..limbs {
@@ -536,7 +546,7 @@ impl Builder<'_> {
             } else {
                 MASS_TARGET
             };
-            let mass_target = mass_target * holes::COARSE_SHARE;
+            let mass_target = mass_target * holes::COARSE_SHARE * mass;
             let ratio = (vol * mass_target / (boxv * mass_flat)).clamp(0.0, 1.0);
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * mass_flat];
