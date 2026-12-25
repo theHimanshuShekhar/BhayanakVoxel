@@ -589,13 +589,14 @@ mod tests {
         // The ground cover's Materials are there, from tufts to twigs, and no others.
         let allowed: Vec<u16> = COVER_MATERIALS
             .iter()
-            .chain(&[WOOD, LEAVES, DRY_LEAVES, CONIFER_NEEDLES, SAVANNA_LEAVES])
+            .chain(&[WOOD, CONIFER_NEEDLES, BLUE_NEEDLES, SAVANNA_LEAVES])
+            .chain(&[LEAVES, BRIGHT_LEAVES, DEEP_LEAVES, DRY_LEAVES])
             .map(|m| m.0)
             .collect();
         for (m, n) in &kinds {
             assert!(allowed.contains(m), "material {m} x{n}");
         }
-        for m in [GRASS_TUFT, FERN, WOOD, LEAVES] {
+        for m in [GRASS_TUFT, FERN, WOOD, LEAVES, BRIGHT_LEAVES, DEEP_LEAVES] {
             assert!(kinds.get(&m.0).copied().unwrap_or(0) > 30, "{kinds:?}");
         }
     }

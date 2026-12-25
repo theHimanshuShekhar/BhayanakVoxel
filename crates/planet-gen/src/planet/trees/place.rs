@@ -808,7 +808,9 @@ impl Planet {
         };
         let leaf = kind.leaf().map(|m| {
             let shades = kind.leaf_shades();
-            let shade = if kind.layer() == Layer::Trees && !shades.is_empty() {
+            // One shade a tree, and one a bush or drift of bushes (#434).
+            let shaded = kind.layer() == Layer::Trees || matches!(kind, Kind::Bush | Kind::Shrub);
+            let shade = if shaded && !shades.is_empty() {
                 let i = ((dice.next() * shades.len() as f64) as usize).min(shades.len() - 1);
                 shades[i]
             } else {
