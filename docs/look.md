@@ -105,13 +105,13 @@ The Grade changes how the image is shown, never the light.
 
 ## Night
 
-**Decided, not built yet** ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490), after [Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)). No night has been rendered under the new light, so these are starting points to settle by eye.
+**Decided, not built yet, except pre-exposure** ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490)). No night has been rendered under the new light, so these are starting points to settle by eye.
 
 Until then `main` draws a **stopgap**, all of it in `night_stopgap.rs`: the Moon's light, disc and night sky floor from before, none of them physical; the camera counts the night's light 15 times over; and at full night the trim aims at 0.42 of middle grey, so night in open land is about as bright on screen as it was. Under dense trees it stays below that aim: the trim's +3.5-stop limit after sunset holds it, not the night limit.
 
 - **Dark but readable:** a violet sky over silver-blue ground. The night limit above sets how dark.
 - **The Moon** gives about **0.16 lux** (about 7e-6 U). Its radius is 0.03 rad, larger than life, until its orbit sets the size.
-- **Pre-exposure:** light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure.
+- **Pre-exposure** (built, [Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)): light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure, by its whole stops, from none by day to at most 10 (×1024). It changes nothing you can see.
 - **No Moon:** the ground is nearly black, and the skyline shows against the faint starry sky.
 - **Emitters** have real strengths, per Material:
   - a 20 cm lamp matches full moonlight at about 15 m (about 900 cd/m²)

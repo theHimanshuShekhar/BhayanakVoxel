@@ -64,7 +64,7 @@ use std::error::Error;
 pub use camera::Camera;
 pub use cloud_control::CloudQuality;
 pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
-pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
+pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, MoonBody, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
 pub use gi::{GiReach, set_process_gi_reach};

@@ -22,6 +22,8 @@
 //!
 //! Distances here are metres, the Planet's; the shaders of the views work in Voxels.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use bytemuck::{Pod, Zeroable};
 
 use crate::profiler::Profiler;
@@ -32,6 +34,8 @@ pub const TRANSMITTANCE_SIZE: (u32, u32) = (256, 64);
 pub const MULTISCATTER_SIZE: u32 = 32;
 pub const SKY_VIEW_SIZE: (u32, u32) = (192, 108);
 pub const GROUND_SKY_SIZE: (u32, u32) = (64, 32);
+/// The binding the views read the water's mirror sky at (#487, `sky.wgsl`).
+pub(crate) const MIRROR_SKY_BINDING: u32 = 30;
 pub const AERIAL_SIZE: u32 = 32;
 /// Words of the sky's cumulative distribution: the rows', each row's texels', then the total.
 pub const SKY_CDF_WORDS: u64 =
@@ -275,6 +279,9 @@ pub struct AtmosphereView {
     pub aspect: f32,
     /// How much of the night sky's floor there is, 0 to 1 (see [`NightFloor`]).
     pub night_level: f32,
+    /// The stops of pre-exposure that the tables which hold light are stored at
+    /// ([`crate::camera_exposure::pre_exposure_stops`]).
+    pub pre_exposure: u32,
 }
 
 impl AtmosphereView {
@@ -342,7 +349,10 @@ impl Atmosphere {
             sun_direction: v3(view.sun_direction, self.ozone_half_width),
             up: v3(view.up, self.observer_height),
             sun_light: v3(self.sun_light, 0.0),
-            ground: v3(self.ground_albedo, 0.0),
+            ground: v3(
+                self.ground_albedo,
+                crate::camera_exposure::pre_exposure_scale(view.pre_exposure),
+            ),
             night_horizon: v3(self.night_floor.horizon, view.night_level),
             night_zenith: v3(self.night_floor.zenith, 0.0),
         }
@@ -360,6 +370,11 @@ pub struct AtmosphereTables {
     /// The sun-free sky as the air made it, with no clouds (#336): the clouds' pass composites
     /// them over black into `ground_sky`, which the views read, from this.
     ground_sky_clear: Table,
+    /// The water's mirror table (#487): the clouds over the clear sky all the way round in azimuth,
+    /// of the size of [`crate::WaterTier::mirror_sky`]. None where that is `ground_sky`'s.
+    mirror: Option<Table>,
+    /// Whether `mirror` holds this frame's clouds: the views read it then, and `ground_sky` else.
+    mirror_live: AtomicBool,
     aerial_scatter: Table,
     aerial_transmittance: Table,
     /// The cumulative distribution of the sun-free sky's brightness (see `sky.wgsl`).
@@ -367,7 +382,7 @@ pub struct AtmosphereTables {
     kernels: Kernels,
     /// What the once-only and the slow tables were filled for: the air, and the sun's cosine.
     filled_for: Option<Atmosphere>,
-    ground_filled_for: Option<(Atmosphere, u32, u32)>,
+    ground_filled_for: Option<(Atmosphere, u32, u32, u32)>,
 }
 
 /// A table's texture and a view of all of it.
@@ -579,6 +594,7 @@ impl AtmosphereTables {
                 device,
                 "cdf_kernel",
                 &[
+                    uniform_entry(0),
                     sampled(11, D2),
                     layout_entry(
                         12,
@@ -613,6 +629,8 @@ impl AtmosphereTables {
             sky_view: table_2d(device, "sky view", SKY_VIEW_SIZE),
             ground_sky: table_2d(device, "sun-free sky", GROUND_SKY_SIZE),
             ground_sky_clear: table_2d(device, "sun-free sky, clear", GROUND_SKY_SIZE),
+            mirror: None,
+            mirror_live: AtomicBool::new(false),
             aerial_scatter: table_3d(device, "aerial perspective (added)", AERIAL_SIZE),
             aerial_transmittance: table_3d(device, "aerial perspective (let through)", AERIAL_SIZE),
             cdf,
@@ -622,9 +640,34 @@ impl AtmosphereTables {
         }
     }
 
-    /// The layout entries of the bindings 11 to 17 of the views' bind groups, which
+    /// Makes the water's mirror table the size the tier says, or drops it at `ground_sky`'s size.
+    pub(crate) fn set_mirror_size(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        let want = (size != GROUND_SKY_SIZE).then_some(size);
+        let have = self
+            .mirror
+            .as_ref()
+            .map(|t| (t.texture.width(), t.texture.height()));
+        if want != have {
+            self.mirror = want.map(|size| table_2d(device, "sun-free sky, mirror", size));
+            self.set_mirror_live(false);
+        }
+    }
+
+    /// The water's mirror table, if the tier has one of its own, and its size.
+    pub(crate) fn mirror_table(&self) -> Option<(&wgpu::TextureView, (u32, u32))> {
+        self.mirror
+            .as_ref()
+            .map(|t| (&t.view, (t.texture.width(), t.texture.height())))
+    }
+
+    /// Whether the views read the mirror table (the clouds' pass filled it) or `ground_sky`.
+    pub(crate) fn set_mirror_live(&self, live: bool) {
+        self.mirror_live.store(live, Ordering::Relaxed);
+    }
+
+    /// The layout entries of the bindings 11 to 17 and 30 of the views' bind groups, which
     /// [`AtmosphereTables::entries`] fills (`sky.wgsl`).
-    pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 7] {
+    pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 8] {
         use wgpu::TextureViewDimension::{D2, D3};
         [
             layout_entry(11, buffer_binding(wgpu::BufferBindingType::Uniform)),
@@ -637,11 +680,16 @@ impl AtmosphereTables {
                 17,
                 wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             ),
+            sampled(MIRROR_SKY_BINDING, D2),
         ]
     }
 
     /// The bind group entries for [`AtmosphereTables::layout_entries`].
-    pub fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 7] {
+    pub fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 8] {
+        let mirror = match &self.mirror {
+            Some(table) if self.mirror_live.load(Ordering::Relaxed) => &table.view,
+            _ => &self.ground_sky.view,
+        };
         let view = |binding, view| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
@@ -663,6 +711,7 @@ impl AtmosphereTables {
                 binding: 17,
                 resource: wgpu::BindingResource::Sampler(&self.sampler),
             },
+            view(MIRROR_SKY_BINDING, mirror),
         ]
     }
 
@@ -687,7 +736,12 @@ impl AtmosphereTables {
     ) {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&air.uniform(view)));
         let once = self.filled_for != Some(*air);
-        let ground_key = (*air, view.mu_s().to_bits(), view.night_level.to_bits());
+        let ground_key = (
+            *air,
+            view.mu_s().to_bits(),
+            view.night_level.to_bits(),
+            view.pre_exposure,
+        );
         let ground = once || self.ground_filled_for != Some(ground_key);
         self.filled_for = Some(*air);
         self.ground_filled_for = Some(ground_key);
@@ -744,6 +798,7 @@ impl AtmosphereTables {
         let cdf = group(
             &k.cdf,
             &[
+                entry(0, uniform.clone()),
                 entry(11, tex(&self.ground_sky.view)),
                 entry(12, self.cdf.as_entire_binding()),
             ],
@@ -832,6 +887,10 @@ impl AtmosphereTables {
             label: None,
             layout: &self.kernels.cdf.layout,
             entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: wgpu::BindingResource::TextureView(&self.ground_sky.view),

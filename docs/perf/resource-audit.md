@@ -1772,6 +1772,47 @@ records the generator and cache measurements that were run.
   need the real-time window/bench run and are likewise left for the user. The shipped default is
   the recommended smoothstep above; the code is ready to swap the curve after the board pick.
 
+## The water mirror's sky table (#487)
+
+Clouds reflected in water are read from a table of their own on strong machines (`WaterTier::mirror_sky`, by `cloud_cache::MachineClass`): 64 × 32 at the floor (the views' own table: nothing made, nothing marched), 256 × 64 at mid and 512 × 128 at big. It is filled every frame that draws clouds, one march a texel, on the GPU.
+
+**Measured** on the 4090, a 256 × 144 view, the ceiling's cloud tier, cover 0.6, the compute tracer, the median of 60 frames of the whole `cloud_sky` pass (which also builds the sky's sampling distribution):
+
+| Regime | floor 64 × 32 | mid 256 × 64 | big 512 × 128 |
+| --- | --- | --- | --- |
+| Cumulus | 0.69 ms | 1.01 ms (+0.33) | 1.06 ms (+0.37) |
+| Deck | 0.39 ms | 0.63 ms (+0.24) | 0.76 ms (+0.36) |
+| Tower | 1.22 ms | 1.86 ms (+0.63) | 1.90 ms (+0.68) |
+
+Memory is 0.1 MiB at mid and 0.5 MiB at big.
+
+**Follow-up (not done):** the table is marched whole every frame. Filling it over several frames, as the shadow map is filled, or only in frames where water is on screen, would take most of the +0.2 to +0.7 ms back.
+
+## Many lamps: the emitter light tree (#405)
+
+The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m cell and its 26 neighbours. It holds every emitter box of level 0 up to the machine's budget, and both views sample it.
+
+- **Budget, by threads** (`EmitterBudget::for_machine`): 16 384 boxes at 4 threads or fewer (the low end) to 131 072 at 16 or more, linear between. Over it, boxes are ranked by emitted power over squared distance to the camera, and ranked again when the camera has moved 10 m.
+- **Memory:** 112 bytes a box (two nodes of 10 words less one, 8 words a box): 1.8 MiB at the floor, 14 MiB at the ceiling, in one storage buffer.
+- **Build** (release, dev box, 14 threads and shared with other work; best of 7 runs of `time_the_build`). The nodes of one depth are split in parallel, the words are packed in fixed pieces of 4 096, and the tree is the same at 1, 4 and all threads.
+
+  | boxes | 1 thread | 4 threads | 14 threads |
+  |---:|---:|---:|---:|
+  | 1 024 | 0.19 ms | 0.20 ms | 0.19 ms |
+  | 4 096 | 0.83 ms | 0.58 ms | 0.55 ms |
+  | 10 000 | 2.37 ms | 1.34 ms | 1.11 ms |
+  | 16 384 | 5.38 ms | 3.72 ms | 3.28 ms |
+  | 131 072 | 60.53 ms | 33.33 ms | 25.32 ms |
+
+  A second run, on a busier box, took 88.9 / 55.0 / 48.7 ms at 131 072. Up to 4 096 boxes the tree is built in line; above that it is built, and its GPU buffer filled, on its own thread and swapped in, so no frame waits for it.
+- **The frame thread when a lamp is added** (release, dev box, lavapipe, five updates each): 0.21–0.25 ms in the update and about 9 µs to swap the tree in at 10 200 boxes; 1.6–4.0 ms in the update and 9 µs to 1.3 ms to swap at 102 400 boxes. With the buffer filled on the frame thread the swap was 0.3–1.3 ms and 2.8–13.7 ms.
+- **Noise at equal work against the old lists** (measured by #448 on the base before #486's light, not measured again): a 4 m closed room, a bright lamp 4 m up beyond the old lists' reach and up to 10 000 dim emitters over 420 m, 32×24, 16-sample Reference with three seeds. Mean-luminance spread across seeds 0.00226 → 0.00016, floor-centre spread 0.01062 → 0.00076, per-pixel RMSE between seeds 0.0785 → 0.0112. Wall time 0.51–0.58 s → 0.53–0.66 s (about 1.0× at 100 and 1 000 boxes, 1.3× at 10 000).
+- **Owed to the 4090 run:** `passes[gi]` and the other passes, the night streaming run on both profiles (`update_times.emitters`, `scene_emitters`, box and node counts, frame-thread max) and the settled FLIP.
+- **Not cheap, on the follow-up list:**
+  - A sample reads a path of the tree, about log₂ N nodes of two children each, where it read one short list. `emitter_hit_pdf` visits every node whose box holds the hit and reads both its children, so overlapping boxes cost more; watch `passes[gi]`.
+  - What is left on the frame thread when lamps change: the index's update and a copy of its region map. A rebuilt scene (`SceneUpdate::Rebuilt`) still rescans all of level 0 there, as before #405.
+  - The tree is rebuilt whole after any change to an emitter. A tree kept per region, under a small top tree, would rebuild only what changed.
+
 ## Fill throughput: the Plant rewrite on the scene thread (#483)
 
 - **What bounded the fill on main after #456.** Thread CPU timers in a CPU-only full cold fill

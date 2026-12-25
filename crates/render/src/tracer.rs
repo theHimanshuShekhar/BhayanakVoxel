@@ -19,7 +19,9 @@ use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather, WeatherOver
 use crate::daylight::{MOON_DISC, Night};
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
-use crate::emitters::{Applied, EmitterIndex, Emitters, emissive_materials};
+use crate::emitters::{
+    Applied, EmitterIndex, Emitters, INLINE_BOXES, emissive_materials, rank_again,
+};
 use crate::gi::GiReach;
 use crate::gpu_materials;
 use crate::look::{Look, LookUniform};
@@ -236,18 +238,18 @@ pub struct ReferenceOptions {
 /// How the Reference estimates the light of emissive Voxels on a surface. The player's view is
 /// [`EmitterEstimator::Both`]; the other two are for the test that shows that the weights of the two
 /// estimators add up to 1, which is that all three have the same expected value (where every
-/// emitter is in the list of every surface that sees it).
+/// emitter is in the tree).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmitterEstimator {
-    /// One emitter chosen from the cell's list and a direction over the solid angle it covers, and
-    /// the bounce ray that finds an emitter, weighed against each other (multiple importance
-    /// sampling).
+    /// One emitter chosen by importance-sampling the light tree and a direction over the solid
+    /// angle it covers, and the bounce ray that finds an emitter, weighed against each other
+    /// (multiple importance sampling).
     #[default]
     Both,
     /// The bounce rays alone.
     BounceOnly,
-    /// The emitters' own samples alone (an emitter that is not in the list of a surface is still
-    /// found by the bounce ray that hits it).
+    /// The emitters' own samples alone (an emitter that the tree does not hold is still found by
+    /// the bounce ray that hits it).
     SamplesOnly,
 }
 
@@ -375,6 +377,11 @@ struct FrameUniform {
     water_tier: [u32; 4],
     /// How far Primary's bounce rays look, in Voxels (see [`GiReach`]), then three unused.
     gi_reach: [f32; 4],
+    /// Pre-exposure ([`camera_exposure::pre_exposure_stops`]): what light is multiplied by when
+    /// it is stored in a half-float image, what a read is multiplied by to be light again, the
+    /// same for `shade`'s read of the denoiser's result (1 where that plane holds 32-bit floats),
+    /// then one unused.
+    pre_exposure: [f32; 4],
 }
 
 /// The WGSL field names `Frame` has, flattened to one entry each in declaration order, with the
@@ -408,6 +415,7 @@ pub(crate) fn frame_wgsl_layout() -> (Vec<(&'static str, usize)>, usize) {
         ("water_wind", offset_of!(FrameUniform, water_wind)),
         ("water_tier", offset_of!(FrameUniform, water_tier)),
         ("gi_reach", offset_of!(FrameUniform, gi_reach)),
+        ("pre_exposure", offset_of!(FrameUniform, pre_exposure)),
     ];
     (fields, size_of::<FrameUniform>())
 }
@@ -841,13 +849,17 @@ pub struct Tracer {
     shader_pages: u32,
     /// The Reference's pipeline constants, kept for the pipelines to be made again.
     reference_options: ReferenceOptions,
+    /// The stops of pre-exposure that the last batch wrote the Reference's image at.
+    reference_pre_exposure: u32,
+    /// The pre-exposure that a test holds the frames to ([`Tracer::pin_pre_exposure`]).
+    pre_exposure_pin: Option<u32>,
     camera_buffer: wgpu::Buffer,
     frame_buffer: wgpu::Buffer,
     /// The Material table (see [`gpu_materials`]), which nothing changes after the upload.
     materials: wgpu::Buffer,
-    /// The emissive Voxels of the scene as lights (see [`crate::emitters`]): which Materials give
-    /// off light, the emitters of the scene as they were last found, and their buffer.
-    emissive: Vec<bool>,
+    /// The emissive Voxels of the scene as lights (see [`crate::emitters`]): each Material's
+    /// emission weight, the emitters of the scene as they were last found, and their buffer.
+    emissive: Vec<f32>,
     emitters: Emitters,
     emitter_buffer: wgpu::Buffer,
     camera_layout: wgpu::BindGroupLayout,
@@ -879,6 +891,18 @@ pub struct Tracer {
     camera_position: [f64; 3],
     /// The emitters of level 0 by region, which an update of the scene takes in region by region.
     emitter_index: EmitterIndex,
+    /// The light tree being built on its own thread, from the index as it was (see
+    /// [`Tracer::refresh_emitters`]), and whether the index has changed since.
+    emitter_job: Option<std::thread::JoinHandle<(Emitters, wgpu::Buffer)>>,
+    emitters_stale: bool,
+    /// Whether a big tree is built beside the frame thread (the game) or on it (renders that
+    /// must be a function of the scene alone).
+    emitters_in_background: bool,
+    /// Whether the scene has more emitters than the budget, and the camera that the tree last
+    /// built ranked them from (`None`: none had drawn yet), and the camera last drawn from.
+    emitters_over_budget: bool,
+    emitters_ranked_from: Option<[f64; 3]>,
+    emitters_drawn_from: Option<[f64; 3]>,
     /// Whether Primary's light has the flat ambient of before #54 in place of its GI (see
     /// [`Tracer::set_flat_ambient`]).
     flat_ambient: bool,
@@ -2420,9 +2444,12 @@ impl Tracer {
         );
 
         let emissive = emissive_materials(table);
+        let emitting = std::time::Instant::now();
         let emitter_index = EmitterIndex::scan(scene, &emissive);
         let emitters = emitter_index.emitters();
+        let last_emitters = emitting.elapsed();
         let emitter_buffer = emitter_buffer(device, &emitters);
+        let emitters_over_budget = emitter_index.boxes() > emitter_index.budget().boxes;
         Ok(Self {
             scene: scene_buffers,
             scene_layout,
@@ -2435,6 +2462,8 @@ impl Tracer {
             emitter_buffer,
             shader_pages,
             reference_options: ReferenceOptions::default(),
+            reference_pre_exposure: 0,
+            pre_exposure_pin: None,
             camera_layout,
             primary: pipelines.primary,
             reference: pipelines.reference,
@@ -2453,6 +2482,12 @@ impl Tracer {
             gi_boost_box: EVERYWHERE,
             camera_position: [0.0; 3],
             emitter_index,
+            emitter_job: None,
+            emitters_stale: false,
+            emitters_in_background: true,
+            emitters_over_budget,
+            emitters_ranked_from: None,
+            emitters_drawn_from: None,
             flat_ambient: false,
             samples_layout,
             samples: pipelines.samples,
@@ -2512,7 +2547,7 @@ impl Tracer {
             last_grow_time: std::time::Duration::ZERO,
             last_upload_submit: std::time::Duration::ZERO,
             last_queue_submit: std::time::Duration::ZERO,
-            last_emitters: std::time::Duration::ZERO,
+            last_emitters,
             peak_growth_bytes: 0,
             peak_rebuild_bytes: 0,
             belt,
@@ -2520,28 +2555,86 @@ impl Tracer {
         })
     }
 
-    /// Finds the emitters of `scene` again, and makes a new buffer of them if they are not what the
-    /// last buffer held. The scan reads the packed level 0 (a few thousand words in most scenes) and
-    /// is made on every update of the scene, so a dig that opens an emitter to the room is seen by
-    /// the next frame.
+    /// Takes in the emitters of the regions that `update` changed, and builds their light tree
+    /// again if they are not what they were (see [`Tracer::refresh_emitters`]). This is made on
+    /// every update of the scene, so a dig that opens an emitter to the room is seen by the next
+    /// frame's samples.
     fn update_emitters(&mut self, device: &wgpu::Device, scene: &Scene, update: &SceneUpdate) {
         let Applied {
             emitters_changed, ..
         } = self.emitter_index.apply(scene, &self.emissive, update);
-        if emitters_changed {
-            let emitters = self.emitter_index.emitters();
+        self.emitters_stale |= emitters_changed;
+        self.refresh_emitters(device);
+        // What an update takes in is what a scan of all of level 0 would find, and the tree is that
+        // of the index unless one is still being built (a scan is the cost that this avoids; it is
+        // checked where it is cheap, which is everywhere but a scene of thousands of boxes).
+        debug_assert!(
+            self.emitter_index.boxes() > 2048
+                || (self.emitter_index == EmitterIndex::scan(scene, &self.emissive)
+                    && (self.emitter_job.is_some()
+                        || self.emitters_over_budget
+                        || self.emitters == self.emitter_index.emitters())),
+            "the emitters of an update are not those of the scene"
+        );
+    }
+
+    /// Takes the light tree that was being built if it is done, and builds one if the emitters have
+    /// changed: here if it is small (or background builds are off), on its own thread if not, which
+    /// fills the GPU buffer too, so that a frame never waits for either. One build runs at a time, and the tree in use until it is
+    /// done is unbiased (see [`crate::emitters`]).
+    fn refresh_emitters(&mut self, device: &wgpu::Device) {
+        if let Some(job) = self.emitter_job.take() {
+            if self.emitters_in_background && !job.is_finished() {
+                self.emitter_job = Some(job);
+                return;
+            }
+            (self.emitters, self.emitter_buffer) =
+                job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        }
+        if !std::mem::take(&mut self.emitters_stale) {
+            return;
+        }
+        let snapshot = self.emitter_index.snapshot();
+        let boxes = snapshot.boxes();
+        let camera = self.emitters_drawn_from;
+        self.emitters_over_budget = boxes > self.emitter_index.budget().boxes;
+        self.emitters_ranked_from = camera;
+        if self.emitters_in_background && boxes > INLINE_BOXES {
+            let device = device.clone();
+            self.emitter_job = Some(std::thread::spawn(move || {
+                let emitters = snapshot.build(camera);
+                let buffer = emitter_buffer(&device, &emitters);
+                (emitters, buffer)
+            }));
+        } else {
+            let emitters = snapshot.build(camera);
             if emitters != self.emitters {
                 self.emitter_buffer = emitter_buffer(device, &emitters);
                 self.emitters = emitters;
             }
         }
-        // What an update takes in is what a scan of all of level 0 would find (a scan is the cost
-        // that it avoids; this is checked where it is cheap, which is everywhere but a scene
-        // of thousands of boxes).
-        debug_assert!(
-            self.emitters.boxes > 2048 || self.emitters == Emitters::of(scene, &self.emissive),
-            "the emitters of an update are not those of the scene"
-        );
+    }
+
+    /// For a frame drawn from `camera` (in Voxels): takes in a tree that has been built, and ranks
+    /// a scene over its budget again if the camera has moved on.
+    fn follow_emitters(&mut self, device: &wgpu::Device, camera: [f64; 3]) {
+        self.emitters_drawn_from = Some(camera);
+        if self.emitters_over_budget && rank_again(self.emitters_ranked_from, camera) {
+            self.emitters_stale = true;
+        }
+        self.refresh_emitters(device);
+    }
+
+    /// Whether a big light tree is built beside the thread that draws (on by default), or on it.
+    pub fn set_background_emitters(&mut self, background: bool) {
+        self.emitters_in_background = background;
+    }
+
+    /// Waits until the tree is that of the emitters as they are now.
+    pub fn wait_for_emitters(&mut self, device: &wgpu::Device) {
+        let background = std::mem::replace(&mut self.emitters_in_background, false);
+        self.refresh_emitters(device);
+        self.emitters_in_background = background;
     }
 
     /// The emitters of the scene as the shaders have them, for tests.
@@ -2565,6 +2658,7 @@ impl Tracer {
     ) {
         self.gi_frame += 1;
         self.camera_position = camera.position;
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
@@ -2573,6 +2667,9 @@ impl Tracer {
         );
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
+        self.light_camera(camera, sun, &key);
+        // This path runs no denoiser: the frame's uniforms say so (see `write_uniforms`).
+        self.denoise_written = None;
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
         self.encode_atmosphere(
             device,
@@ -2585,7 +2682,6 @@ impl Tracer {
         );
         // Nothing carries over from one call to the next, the exposure included: it settles at
         // once, on this image. (The radiance cache does: it is the world's, not the image's.)
-        self.denoise_written = None;
         self.dispatch_primary(device, queue, profiler, encoder, target, 1.0, None);
         self.gi_boost = self.gi_boost.saturating_sub(1);
     }
@@ -2662,12 +2758,15 @@ impl Tracer {
         frame.light_settling(self.edit_settling > 0);
         self.gi_frame += 1;
         self.camera_position = camera.position;
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
             Some(profiler.frames_begun()),
             camera.position,
         );
+        self.light_camera(camera, sun, &key);
+        self.denoise_written = Some(frame.write());
         self.write_uniforms(
             queue,
             camera,
@@ -2689,8 +2788,8 @@ impl Tracer {
             &frame,
             self.stages.smooth_normals,
             (self.gi_boost > 0).then_some(self.gi_boost_box),
+            self.post.light().pre_exposure,
         );
-        self.denoise_written = Some(denoise.written());
         self.dispatch_primary(
             device,
             queue,
@@ -2748,6 +2847,7 @@ impl Tracer {
         let samples = batch_of(samples, target.reference_size);
         let view = View::new(camera, sun, &self.night, self.haze(), target);
         let first = self.accumulator.begin_batch(&view, samples);
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
@@ -2755,6 +2855,8 @@ impl Tracer {
             camera.position,
         );
         let key = self.settle_key(camera, sun);
+        self.light_camera(camera, sun, &key);
+        self.reference_pre_exposure = self.post.light().pre_exposure;
         self.write_uniforms(queue, camera, &key, (first, CENTRE, samples), 0);
         self.encode_atmosphere(
             device,
@@ -2814,6 +2916,7 @@ impl Tracer {
             !matches!(self.debug_view, DebugView::Lit | DebugView::CacheCells),
             Exposed::Reference,
             metering,
+            self.reference_pre_exposure,
         );
     }
 
@@ -3385,7 +3488,8 @@ impl Tracer {
         self.last_grow_time
     }
 
-    /// The host's time in the emitter index of the last [`Tracer::update_scene`].
+    /// The host's time in the emitter index and light tree of [`Tracer::build`] or the last
+    /// [`Tracer::update_scene`].
     pub fn last_emitters(&self) -> std::time::Duration {
         self.last_emitters
     }
@@ -3561,7 +3665,42 @@ impl Tracer {
             sun_direction: sun.direction(),
             aspect: width as f32 / height.max(1) as f32,
             night_level: self.night.level,
+            // The frame's, once [`Tracer::light_camera`] has set it.
+            pre_exposure: self.post.light().pre_exposure,
         }
+    }
+
+    /// Sets the light that the next frame of `camera` and `sun` is exposed for, and with it the
+    /// frame's pre-exposure: before the frame's uniforms are written.
+    fn light_camera(&mut self, camera: &Camera, sun: &Sun, key: &KeyLight) {
+        let mut light = self.camera_light(camera, sun);
+        // A debug view's colours are not light and are drawn as they are, so its frames are not
+        // pre-exposed: what reads them back reads the colours. (The history length is drawn over
+        // the lit image.)
+        let lit = matches!(self.debug_view, DebugView::Lit | DebugView::HistoryLength);
+        light.pre_exposure = if lit {
+            self.pre_exposure_pin.unwrap_or_else(|| {
+                camera_exposure::pre_exposure_stops(
+                    light.ev100,
+                    key.radiance,
+                    key.light.angular_radius(),
+                )
+            })
+        } else {
+            0
+        };
+        self.post.set_light(light);
+    }
+
+    /// Holds the pre-exposure at `stops` whatever the light is (`None` puts it back), for tests:
+    /// no other value of it may change what is seen.
+    pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
+        self.pre_exposure_pin = stops.map(|s| s.min(camera_exposure::PRE_EXPOSURE_MAX_STOPS));
+    }
+
+    /// The stops of pre-exposure of the last frame.
+    pub fn pre_exposure_stops(&self) -> u32 {
+        self.post.light().pre_exposure
     }
 
     /// Records the atmosphere's pass for the view of `camera` and `sun` on an image of `size`
@@ -3577,7 +3716,9 @@ impl Tracer {
         sun: &Sun,
         size: (u32, u32),
     ) {
-        self.post.set_light(self.camera_light(camera, sun));
+        // The water's mirror table is the water tier's size (#487).
+        let mirror = self.water_tier().mirror_sky;
+        self.atmosphere.set_mirror_size(device, mirror);
         // Before the air: the aerial perspective reads how much sky the camera sees.
         self.encode_sky_probe(device, queue, profiler, encoder, camera);
         if let Some(air) = self.air() {
@@ -3647,6 +3788,8 @@ impl Tracer {
                 camera_exposure::trim_down_stops(ev100, lift)
             }),
             lift,
+            // [`Tracer::light_camera`] sets it: it depends on the key light too.
+            pre_exposure: 0,
         }
     }
 
@@ -4134,6 +4277,17 @@ impl Tracer {
                 ]
             },
             gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
+            pre_exposure: {
+                let scale = camera_exposure::pre_exposure_scale(self.post.light().pre_exposure);
+                let unscale = scale.recip();
+                // Only the à-trous filter's image is half float, so only it is stored scaled.
+                let denoised = if self.denoise == Denoise::Full && self.denoise_written.is_some() {
+                    unscale
+                } else {
+                    1.0
+                };
+                [scale, unscale, denoised, 0.0]
+            },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }
@@ -4201,6 +4355,7 @@ impl Tracer {
             debug,
             Exposed::Primary,
             Metering::Adapt(rate),
+            self.post.light().pre_exposure,
         );
     }
 
@@ -4522,6 +4677,7 @@ impl Tracer {
             &self.frame_buffer,
             &target.gbuffer,
             &target.lit_hdr,
+            self.post.light().pre_exposure,
         );
         true
     }
@@ -4541,6 +4697,8 @@ impl Tracer {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        // No clouds in this frame: the water reads `ground_sky` itself (#487).
+        self.atmosphere.set_mirror_live(false);
         if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
             clouds.restore_sky(
                 device,

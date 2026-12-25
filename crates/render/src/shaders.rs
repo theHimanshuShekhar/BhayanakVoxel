@@ -252,6 +252,7 @@ mod tests {
                 "copy_pass",
                 "shadow_fill",
                 "sky_clouds_pass",
+                "sky_mirror_pass",
                 "cache_fill"
             ]
         );
@@ -498,7 +499,7 @@ mod tests {
     }
 
     /// What reads a source of light, and the feature it is: an identifier of the shaders.
-    const READS: [(&str, &str); 21] = [
+    const READS: [(&str, &str); 22] = [
         ("frame.sun", "sun and shadows"),
         // The sun's light at the hit, which `shadows` wrote: the lit image's read of it.
         ("textureLoad(sun_weights", "sun and shadows"),
@@ -514,6 +515,7 @@ mod tests {
         // The sun-free table that a ray that has bounced reads, and the air between the camera and
         // its first hit.
         ("escaped_sky(", "sky and atmosphere"),
+        ("reflected_sky(", "sky and atmosphere"),
         ("hazed(", "sky and atmosphere"),
         // The Primary's cloud pass (#335): a Cloud's light is one function, `cloud_light`, which the
         // march calls, and the sun-free sky's light at the cloud's height is read from the
@@ -542,7 +544,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 61] = [
+    const BINDINGS: [&str; 62] = [
         "scene",
         "table",
         "regions",
@@ -574,11 +576,12 @@ mod tests {
         "aerial_scatter",
         "aerial_transmittance",
         "ground_sky",
+        "mirror_sky",
         "sky_cdf",
         "sky_sampler",
-        // The emissive Voxels' boxes and the lists of them for each region (#54): the data of the
-        // lights, covered by the "Emissive Voxels" row. The light itself is read through
-        // `emission(`, which is marked wherever it is.
+        // The emissive Voxels' boxes and their light tree (#54, #405): the data of the lights,
+        // covered by the "Emissive Voxels" row. The light itself is read through `emission(`,
+        // which is marked wherever it is.
         "emitters",
         // Primary's radiance cache (#54: `gi_cache`, the light on the world's faces, which `gi_trace`
         // fills and reads and `gi_resolve` folds the frame's samples into), and the incident light
@@ -1100,14 +1103,14 @@ mod tests {
 
     #[test]
     fn the_water_mirror_sees_the_surfaces_sky_with_the_moon_counted_once() {
-        // `water_sky` reads the sky as the water's own surface sees it (`escaped_sky`: the camera's
+        // `water_sky` reads the sky as the water's own surface sees it (`reflected_sky`, the finer table of `escaped_sky`'s sky: the camera's
         // `sky` is the sky from the camera's height and up, and has the moon's disc, which the mirror
         // also gets from the key light's disc), the stars alone from the night's marks, and the one disc.
         let water = include_str!("shaders/water.wgsl").replace("\r\n", "\n");
         let from = water.find("fn water_sky(").expect("water_sky");
         let body = &water[from..];
         let body = &body[..body.find("\n}\n").expect("its end")];
-        assert!(body.contains("escaped_sky("), "{body}");
+        assert!(body.contains("reflected_sky("), "{body}");
         assert!(body.contains("water_night_stars("), "{body}");
         assert!(body.contains("water_sun_disc("), "{body}");
         for not in [" sky(", "night_marks(", "moon_light("] {

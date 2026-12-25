@@ -7,13 +7,14 @@
 // it in the same pass.
 //
 // For each pixel with a surface:
-//   * one emitter sample (the Reference's `sample_emitter`, from the cell's list of emitters), which
-//     counts where the first thing along it is that emitter;
+//   * one emitter sample (the Reference's `sample_emitter`, from the scene's light tree of
+//     emitters), which counts where the first thing along it is that emitter;
 //   * one bounce ray, cosine-weighted about the shading normal as the Reference's first bounce is.
 //     Where it lands: on nothing, the sky as a surface sees it (`escaped_sky`); on an emitter,
-//     its light, unless the list the emitter sample came from holds that emitter (then the sample
-//     counted it: the two share the light, as the Reference's weights do, by a partition here
-//     rather than a weighing, which has the same mean); on a surface, the light the cache has
+//     its light, shared with the emitter sample by the balance heuristic if the light tree holds
+//     that emitter, as the Reference shares it, so that no sample's value passes the lamp's own
+//     light (the sample alone counts where no bounce ray reaches: behind foliage, on a leaf's far
+//     side, past the reach of these rays); on a surface, the light the cache has
 //     there times its colour. Where the cache has nothing there yet, or has a cell that no one has
 //     fed for a while, the pixel works out the landing's light itself (`gi_fill`: the sun, an
 //     emitter sample and one more bounce, read from the cache) and adds it to the cache. The
@@ -84,9 +85,11 @@ fn gi_bounce(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec2<f32>) -> Ray {
     return leave(ray, hit, dir);
 }
 
-// The light of the emitter that one sample of the cell's list found from `hit`, as incident light:
-// its emission times the bounce's density of the direction over the density it was chosen with, if
-// the first opaque thing the ray finds is that emitter through any foliage on the way (#402).
+// The light of the emitter that one sample of the light tree found from `hit`, as incident light:
+// its emission times the bounce's density of the direction over that density and the one it was
+// chosen with (the balance heuristic), if the first opaque thing the ray finds is that emitter
+// through any foliage on the way (#402). Where no bounce ray can find the emitter the sample counts
+// it alone.
 fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32> {
     if frame.light.z == 0u {
         return vec3<f32>(0.0);
@@ -109,8 +112,14 @@ fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32>
     // lighting: Leaf translucency
     let seen = trace_through(shadow, 3.4e38, frame.gi.w);
     if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
+        // A bounce ray goes above the face only, stops at foliage and reaches no further than
+        // Primary's rays do.
+        // lighting: Leaf translucency
+        let alone = dot(lamp.dir, hit.normal) <= 0.0 || seen.crossed > 0u
+            || seen.hit.t > frame.gi_reach.x;
+        let weight = select(toward / (toward + lamp.pdf), toward / lamp.pdf, alone);
         // lighting: Emissive Voxels
-        return emission(lamp.material) * (toward / lamp.pdf) * seen.transmittance;
+        return emission(lamp.material) * weight * seen.transmittance;
     }
     return vec3<f32>(0.0);
 }
@@ -150,14 +159,18 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(0.0);
 }
 
-// The emitted light of `landed`, which a bounce ray (`ray`) from the surface of `voxel` found: all
-// of it, unless the emitter is one that the sample of `voxel`'s cell's list could choose, which
-// counted it already.
-fn gi_emitted(ray: Ray, landed: Hit, voxel: vec3<i32>) -> vec3<f32> {
+// The emitted light of `landed`, which a bounce ray (`ray`) found from the surface of `voxel` with
+// shading normal `normal` and face `face`: all of it, unless the emitter is one that the light
+// tree's sample could choose, and then the bounce's share of the two by the balance heuristic.
+fn gi_emitted(ray: Ray, landed: Hit, voxel: vec3<i32>, normal: vec3<f32>, face: vec3<f32>) -> vec3<f32> {
     // lighting: Emissive Voxels
     let light = emission(landed.material) * f32(frame.light.z);
-    if any(light > vec3<f32>(0.0)) && emitter_hit_pdf(ray, landed, voxel) > 0.0 {
-        return vec3<f32>(0.0);
+    if any(light > vec3<f32>(0.0)) {
+        let listed = emitter_hit_pdf(ray, landed, voxel);
+        if listed > 0.0 {
+            let bounce = bounce_pdf(normal, face, ray.dir);
+            return light * (bounce / (bounce + listed));
+        }
     }
     return light;
 }
@@ -187,7 +200,7 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> vec3<f32> {
         // lighting: Sky and atmosphere
         return light + escaped_sky(next.dir) * dim;
     }
-    light += gi_emitted(next, landed, hit.voxel);
+    light += gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
     // lighting: Bounce light
     let cell = cache_incident(landed.voxel, landed.normal, gi_distance(next, landed));
     if cell.known {
@@ -212,7 +225,7 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec3<f32
         // lighting: Sky and atmosphere
         return light + escaped_sky(next.dir) * dim;
     }
-    light += gi_emitted(next, landed, hit.voxel);
+    light += gi_emitted(next, landed, hit.voxel, normal, hit.normal);
     // lighting: Bounce light
     let cell = cache_incident(landed.voxel, landed.normal, gi_distance(next, landed));
     var incident = cell.light;
@@ -247,6 +260,14 @@ fn gi_normal(pixel: vec2<u32>, hit: Hit) -> vec3<f32> {
         return smoothed.xyz;
     }
     return hit.normal;
+}
+
+// The bounce light at `at` as `gi_gather` left it, which may be some frames old: the scale it was
+// stored with is in its w, so that a change of the pre-exposure since (#488) does not touch it.
+fn gi_light_at(at: vec2<u32>) -> vec3<f32> {
+    // lighting: bounce light
+    let stored = textureLoad(gi_light, at, 0);
+    return stored.xyz / max(stored.w, 1.0);
 }
 
 // The light of the pixel `id` of `hit`, from the samples that `gi_trace` wrote this frame: the
@@ -285,7 +306,7 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
             continue;
         }
         // lighting: Bounce light
-        let light = textureLoad(gi_light, vec2<u32>(at), 0).xyz;
+        let light = gi_light_at(vec2<u32>(at));
         let plane = abs(dot(normal, vec3<f32>(other.voxel - hit.voxel)));
         if plane < nearest_plane {
             nearest_plane = plane;
@@ -306,7 +327,7 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
         return nearest;
     }
     // lighting: Bounce light
-    return textureLoad(gi_light, id, 0).xyz;
+    return gi_light_at(id);
 }
 
 // The frame's samples at every pixel, for the denoiser: the incident light the lattice's samples give
@@ -368,5 +389,5 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
             cache_add(own, incident);
         }
     }
-    textureStore(gi_out, id.xy, vec4<f32>(gi, 0.0));
+    textureStore(gi_out, id.xy, vec4<f32>(to_stored(gi), frame.pre_exposure.x));
 }

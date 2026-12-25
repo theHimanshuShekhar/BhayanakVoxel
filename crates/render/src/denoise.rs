@@ -170,7 +170,8 @@ pub(crate) struct DenoiseUniform {
     camera: CameraUniform,
     /// The camera of the frame before: the one the history is of.
     previous: CameraUniform,
-    /// How far this camera is from that one, in Voxels; the fourth lane is unused.
+    /// How far this camera is from that one, in Voxels; in w the scale that the à-trous filter's
+    /// half-float images are stored at (`camera_exposure::pre_exposure_scale`).
     shift: [f32; 4],
     /// 1 if there is a history; 1 if the smooth normals pass ran; the most samples a history has
     /// and the most it has in the cells that are settling, both as `f32`'s bits.
@@ -197,13 +198,16 @@ impl Frame {
         frame: &upscale::Frame,
         smooth_normals: bool,
         boost: Option<([i32; 3], [i32; 3])>,
+        pre_exposure: u32,
     ) -> Self {
         let ([lx, ly, lz], [hx, hy, hz]) = boost.unwrap_or(([0; 3], [0; 3]));
+        let [sx, sy, sz, _] = frame.shift();
+        let scale = crate::camera_exposure::pre_exposure_scale(pre_exposure);
         Self {
             uniform: DenoiseUniform {
                 camera: frame.camera(),
                 previous: frame.previous(),
-                shift: frame.shift(),
+                shift: [sx, sy, sz, scale],
                 params: [
                     u32::from(frame.has_history()),
                     u32::from(smooth_normals),

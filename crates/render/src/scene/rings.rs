@@ -3168,8 +3168,8 @@ mod tests {
         // lists words of `bricks` and nothing else, and the region's record and list of entries are
         // not written (`rewritten` names the region).
         use crate::emitters::{EmitterIndex, Touched};
-        let mut emissive = vec![false; 8];
-        emissive[7] = true;
+        let mut emissive = vec![0.0f32; 8];
+        emissive[7] = 1.0;
         let lamp = Material(7);
         let mut store = ground().clone();
         // The ground's surface at one column, and a place above it in the same brick.

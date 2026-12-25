@@ -35,7 +35,8 @@ struct Atmo {
     // The sun's light above the atmosphere: the radiance of a surface that faces it, as a
     // multiple of the surface's colour (look.rs's sun is this, less what the air takes), rgb.
     sun_light: vec4<f32>,
-    // The ground's albedo for the multiple scattering's bounce off it, rgb.
+    // The ground's albedo for the multiple scattering's bounce off it, rgb; then what a table of
+    // light is multiplied by when it is stored (the pre-exposure, #488).
     ground: vec4<f32>,
     // The night sky's own light (atmosphere.rs `NightFloor`, #203): its radiance at the horizon
     // (rgb) and how much of it there is, 0 (day) to 1 (night) (w), then at the zenith (rgb).
