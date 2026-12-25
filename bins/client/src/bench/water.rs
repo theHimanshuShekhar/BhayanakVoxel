@@ -296,6 +296,7 @@ mod tests {
                             water_tier: None,
                             specular_tier: None,
                             d0_shift: 0,
+                            date: render::daylight::PINNED_DATE,
                             short: false,
                         };
                         let (_, scene) = build(

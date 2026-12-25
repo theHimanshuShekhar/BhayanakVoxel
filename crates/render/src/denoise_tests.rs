@@ -530,6 +530,7 @@ fn a_new_history_is_the_samples_and_so_is_one_a_fast_turn_leaves() {
                 previous: previous.or(Some(before)),
                 boost: None,
                 smooth: false,
+                scale: 1.0,
             },
         );
         let light = rig.light(Denoise::Temporal, written);
@@ -586,6 +587,7 @@ fn a_surface_a_voxel_nearer_does_not_inherit_the_history_of_the_one_behind() {
                 previous: Some(before),
                 boost: None,
                 smooth: false,
+                scale: 1.0,
             },
         );
         let light = rig.light(Denoise::Temporal, written);
