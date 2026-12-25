@@ -148,6 +148,10 @@ fn shot_of(view: &View, lat: f64, lon: f64, bearing: f64, elevation: f64) -> Sho
             from: view.altitude.then(|| "sea".to_string()),
             ..Spot::default()
         },
+        time: None,
+        moon: None,
+        moon_bearing: None,
+        lamps: Vec::new(),
         look: Spot {
             bearing: Some(bearing),
             pitch: Some(view.case.pitch_deg),
@@ -204,6 +208,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         water_tier: None,
         specular_tier: None,
         d0_shift: options.d0_shift,
+        date: options.date,
         short: options.short,
     };
     let t = Instant::now();
@@ -243,7 +248,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                 }
                 Light::Night => {
                     let sky = DaySky::on(&fit, NIGHT_TIME, PINNED_DATE, lat);
-                    gpu.set_sky_frame(Some(sky_frame(&camera, &sky, true)));
+                    gpu.set_sky_frame(Some(sky_frame(&camera, &sky, Some(25.0))));
                     gpu.set_day_sky(sky, true);
                 }
             }

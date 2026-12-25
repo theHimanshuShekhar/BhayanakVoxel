@@ -14,7 +14,8 @@
 //! - `--sun DEGREES`: the sun's elevation (default 60, the tour's noon).
 //!
 //! A shot list is TOML: `[[shot]]` with `name`, `at` and `look` as in `docs/showcase.md` (a `brick` or
-//! `voxel` here is the direction, and takes a `height`), and optionally `sun`.
+//! `voxel` here is the direction, and takes a `height`), and optionally `sun`. A night shot gives a
+//! `time` of day instead, and may give the `moon`'s phase, its `moon_bearing` and `lamps` (#490).
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -33,6 +34,8 @@ use crate::showcase::script::{self, Places, Spot};
 
 /// The tour's noon.
 const NOON: f64 = 60.0;
+/// Where a night shot turns the Moon to unless it says: in view, to the side.
+const MOON_BEARING: f64 = 25.0;
 /// Metres at which a camera is "at eye height", and so looks level, not down.
 const EYE_BELOW: f64 = 300.0;
 
@@ -45,6 +48,17 @@ pub struct Shot {
     #[serde(default)]
     pub look: Spot,
     pub sun: Option<f64>,
+    /// The World clock's time of day (0 is midnight, 0.5 noon): the shot is drawn under that sky,
+    /// its sun, Moon, night and stars (#490), in place of `sun`.
+    pub time: Option<f64>,
+    /// The Moon's lit fraction, 0 (new) to 1 (full, the default). With `time` only.
+    pub moon: Option<f64>,
+    /// Degrees to the right of the way the camera looks that the Moon is turned to (default 25).
+    /// With `time` only.
+    pub moon_bearing: Option<f64>,
+    /// Warm lamps on posts, each `[ahead, right]` in metres from the camera over the ground.
+    #[serde(default)]
+    pub lamps: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +120,10 @@ impl Request {
                     },
                     look: Spot::default(),
                     sun: None,
+                    time: None,
+                    moon: None,
+                    moon_bearing: None,
+                    lamps: Vec::new(),
                 });
             }
             "--at-brick" => {
@@ -119,6 +137,10 @@ impl Request {
                     },
                     look: Spot::default(),
                     sun: None,
+                    time: None,
+                    moon: None,
+                    moon_bearing: None,
+                    lamps: Vec::new(),
                 });
             }
             "--look" => {
@@ -225,7 +247,14 @@ pub fn found(shot: &Shot, places: &dyn Places) -> Result<Found, String> {
         camera: TourSpot::At(position),
         target: TourSpot::At(target),
         site: TourSpot::At(position),
-        sun: Sun::Elevation(shot.sun.unwrap_or(NOON)),
+        sun: match shot.time {
+            Some(time) => Sun::Day {
+                time,
+                moon: shot.moon.unwrap_or(1.0),
+                moon_bearing: shot.moon_bearing.unwrap_or(MOON_BEARING),
+            },
+            None => Sun::Elevation(shot.sun.unwrap_or(NOON)),
+        },
         cave: false,
     })
 }
@@ -270,7 +299,7 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
         let image = match found(shot, &places) {
             Ok(found) => {
                 eprintln!("[{n}] {name}: {}", found.note);
-                let drawn = draw(&planet, &world, &found, guard_first, options)?;
+                let drawn = draw(&planet, &world, &found, guard_first, options, &shot.lamps)?;
                 let dir = options.out.join(format!("{n:02}-{}", slug(&name)));
                 std::fs::create_dir_all(&dir)?;
                 write_png(&dir.join("primary-settled.png"), &drawn.primary)?;

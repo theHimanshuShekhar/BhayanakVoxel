@@ -14,17 +14,19 @@ use std::time::Instant;
 
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
+use render::daylight::SkyFit;
 use render::lod::Bands;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
-use render::{Image, Look, Offscreen, Resolution, Stages};
+use render::{DaySky, Image, Look, Offscreen, Resolution, Stages};
 
 use super::sheet::{Row, Tone, contact_sheet};
 use super::world::{World, norm};
 use super::{Found, Report, Sun, find};
 use crate::bench::caves;
 use crate::bench::lookdev::run::{
-    CAVE_SPP_FACTOR, Options, ring, settle_frames, still_settled, sun_at,
+    CAVE_SPP_FACTOR, Options, ring, settle_frames, sky_frame, still_settled, sun_at,
 };
+use crate::bench::lookdev::stamps;
 use crate::bench::path::{CameraPath, Keyframe};
 use crate::bench::write_png;
 
@@ -87,6 +89,8 @@ pub struct Settings {
     pub water_tier: Option<render::WaterTier>,
     pub specular_tier: Option<render::SpecularTier>,
     pub d0_shift: u32,
+    /// The date a [`Sun::Day`] shot is on.
+    pub date: u32,
     /// A `--short` run: the small ring.
     pub short: bool,
 }
@@ -101,6 +105,7 @@ impl Settings {
             water_tier: options.water_tier,
             specular_tier: options.specular_tier,
             d0_shift: options.d0_shift,
+            date: options.date,
             short: options.short,
         }
     }
@@ -122,6 +127,7 @@ pub struct Placed {
 
 /// The store and the scene of the place of `found`, for an image of `size`: the level 0 ring round
 /// it, the Guard, and the rings' bricks the camera asks for. No GPU is touched.
+#[cfg(test)]
 pub fn build(
     planet: &Planet,
     world: &World,
@@ -129,12 +135,28 @@ pub fn build(
     guard_first: usize,
     settings: &Settings,
 ) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
+    build_lit(planet, world, found, guard_first, settings, &[])
+}
+
+/// [`build`], with a lamp on a post at each of `lamps` (`[ahead, right]` metres from the camera).
+fn build_lit(
+    planet: &Planet,
+    world: &World,
+    found: &Found,
+    guard_first: usize,
+    settings: &Settings,
+    lamps: &[[f64; 2]],
+) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
     let size = settings.size;
     let d0 =
         f64::from(size.1) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << settings.d0_shift);
     let site = found.site.resolve(world);
     let mut store = planet.crust_around(site, ring(settings.short), crate::RING_LEVELS - 1);
     crate::loader::hold_guard(&mut store, planet, guard_first);
+    if !lamps.is_empty() {
+        let (from, to) = (found.camera.resolve(world), found.target.resolve(world));
+        stamps::lamps(&mut store, from, to, lamps);
+    }
     let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
     caves::fill(&mut scene, &mut store, site)?;
     Ok((store, scene))
@@ -149,9 +171,21 @@ pub fn place(
     guard_first: usize,
     settings: &Settings,
 ) -> Result<Placed, Box<dyn Error>> {
+    place_lit(planet, world, found, guard_first, settings, &[])
+}
+
+/// [`place`], with `lamps` (see [`build_lit`]).
+fn place_lit(
+    planet: &Planet,
+    world: &World,
+    found: &Found,
+    guard_first: usize,
+    settings: &Settings,
+    lamps: &[[f64; 2]],
+) -> Result<Placed, Box<dyn Error>> {
     let (w, h) = settings.size;
     let (position, target) = (found.camera.resolve(world), found.target.resolve(world));
-    let (store, scene) = build(planet, world, found, guard_first, settings)?;
+    let (store, scene) = build_lit(planet, world, found, guard_first, settings, lamps)?;
     let (water_entries, water_bytes) = (store.water_len(), store.water_bytes());
     let drawn_bricks = (0..render::lod::LEVELS)
         .map(|l| scene.level_bricks(l))
@@ -173,11 +207,35 @@ pub fn place(
     gpu.set_stages(stages(found));
     let key = Keyframe { position, target };
     let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
-    gpu.set_sun(match found.sun {
-        Sun::From(d) => render::Sun::new(norm(d).map(|c| c as f32), DEFAULT_ANGULAR_RADIUS)
-            .expect("a direction"),
-        Sun::Elevation(degrees) => sun_at(&camera, degrees),
-    });
+    match found.sun {
+        Sun::From(d) => gpu.set_sun(
+            render::Sun::new(norm(d).map(|c| c as f32), DEFAULT_ANGULAR_RADIUS)
+                .expect("a direction"),
+        ),
+        Sun::Elevation(degrees) => gpu.set_sun(sun_at(&camera, degrees)),
+        Sun::Day {
+            time,
+            moon,
+            moon_bearing,
+        } => {
+            let latitude = render::daylight::latitude_degrees(camera.position);
+            let fit = SkyFit::at_spawn(latitude);
+            let sky = DaySky::on(&fit, time, settings.date, latitude);
+            let frame = sky_frame(&camera, &sky, Some(moon_bearing));
+            gpu.set_sky_frame(Some(frame));
+            gpu.set_day_sky(sky, true);
+            gpu.set_moon_body(Some(render::MoonBody {
+                phase: moon.clamp(0.0, 1.0) as f32,
+                ..sky.moon_body(&frame)
+            }));
+            eprintln!(
+                "    sky at {:.1} h, latitude {latitude:.0}: sun {:+.0} deg, Moon {:+.0} deg, phase {moon}",
+                time * 24.0,
+                sky.sun_elevation_degrees(),
+                sky.moon_elevation_degrees(),
+            );
+        }
+    }
     Ok(Placed {
         gpu,
         camera,
@@ -196,11 +254,19 @@ pub fn draw(
     found: &Found,
     guard_first: usize,
     options: &Options,
+    lamps: &[[f64; 2]],
 ) -> Result<Drawn, Box<dyn Error>> {
     let began = Instant::now();
     let Placed {
         mut gpu, camera, ..
-    } = place(planet, world, found, guard_first, &Settings::of(options))?;
+    } = place_lit(
+        planet,
+        world,
+        found,
+        guard_first,
+        &Settings::of(options),
+        lamps,
+    )?;
     eprintln!(
         "    place ready in {:.0} s; {}",
         began.elapsed().as_secs_f64(),
@@ -283,7 +349,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             Ok(found) => {
                 found_count += 1;
                 eprintln!("[{n}] {}: building the place", r.name);
-                let drawn = draw(&planet, &world, found, guard_first, options)?;
+                let drawn = draw(&planet, &world, found, guard_first, options, &[])?;
                 eprintln!("[{n}] {}: done in {:.0} s", r.name, drawn.seconds);
                 drawn_s += drawn.seconds;
                 let dir = format!("{n:02}-{}", slug(r.name));

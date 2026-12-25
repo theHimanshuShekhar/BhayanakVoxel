@@ -1123,10 +1123,10 @@ fn day_camera(shot: &Shot) -> Camera {
 
 /// The frame that puts the day's sky in a shot's own: the evening's sun [`SUN_FROM_FORWARD`] degrees
 /// from the camera's forward on its left (as [`sun_for`] has it), so that the golden hour is hero
-/// light B's. At night, `face_moon` turns the frame about the up so that the moon is 25 degrees to the
-/// side of forward, in view: the day's turn is where the stars are and not where the camera looks, so
+/// light B's. At night, `face_moon` turns the frame about the up so that the moon is that many degrees to
+/// the side of forward, in view: the day's turn is where the stars are and not where the camera looks, so
 /// the night is shown the way the player would turn to the moon.
-pub(super) fn sky_frame(camera: &Camera, sky: &DaySky, face_moon: bool) -> LocalFrame {
+pub(super) fn sky_frame(camera: &Camera, sky: &DaySky, face_moon: Option<f64>) -> LocalFrame {
     let up = camera.horizon_up;
     let forward = camera.forward();
     let tilt = dot(forward, up);
@@ -1143,10 +1143,11 @@ pub(super) fn sky_frame(camera: &Camera, sky: &DaySky, face_moon: bool) -> Local
         up,
         back: flat.map(|c| -c),
     };
-    if face_moon {
-        // The moon's azimuth from `back` towards `side`, and the turn that puts it at 155 degrees.
+    if let Some(off) = face_moon {
+        // The moon's azimuth from `back` towards `side`, and the turn that puts it `off` degrees
+        // from forward.
         let m = frame.to_local(sky.moon);
-        let turn = f64::from(m[0]).atan2(f64::from(m[2])) - 155f64.to_radians();
+        let turn = f64::from(m[0]).atan2(f64::from(m[2])) - (180.0 - off).to_radians();
         let (s, c) = turn.sin_cos();
         let (back, side) = (frame.back, frame.side);
         frame.back = std::array::from_fn(|a| back[a] * c + side[a] * s);
@@ -1180,7 +1181,8 @@ fn day_strip(
         for (name, time) in day_times(&fit) {
             let t = Instant::now();
             let sky = DaySky::on(&fit, time, options.date, latitude);
-            gpu.set_sky_frame(Some(sky_frame(&camera, &sky, name == "night")));
+            let face = (name == "night").then_some(25.0);
+            gpu.set_sky_frame(Some(sky_frame(&camera, &sky, face)));
             gpu.set_day_sky(sky, true);
             let image = if reference {
                 gpu.render_reference(&camera, spp)

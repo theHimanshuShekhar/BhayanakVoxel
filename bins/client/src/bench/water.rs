@@ -140,6 +140,7 @@ pub fn run(size: (u32, u32), short: bool) -> Result<WaterReport, Box<dyn Error>>
         water_tier: None,
         specular_tier: None,
         d0_shift: 0,
+        date: render::daylight::PINNED_DATE,
         short: false,
     };
     let mut cases = Vec::new();
