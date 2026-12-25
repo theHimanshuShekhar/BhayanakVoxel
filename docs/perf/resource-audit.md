@@ -1137,6 +1137,119 @@ Temporary counters again, after the coarse-first load order (#548): standing sti
   and the trees' query, placing and reach. Columns cannot be shared between sibling bricks
   bit-identically: a brick's points are on radial columns, not on the job's axis-aligned footprint.
 
+### The empty-air check, level by level (#544)
+
+`Planet::air_below` over 408 000 bricks (one piece in four of the jobs a replay recorded about the
+Spawn), each asked and then built, thread CPU time, unmemoised. The brick is built straight after
+the ask, so its own time (the last column) is flattered by a warm cache.
+
+| level | calls | yes | yes % | µs a call | all asks, ms | brick builds the yes ones saved, ms |
+|---|---|---|---|---|---|---|
+| 0 | 26 624 | 1 299 | 4.9 | 31.4 | 836 | 23 |
+| 1 | 30 720 | 2 362 | 7.7 | 34.7 | 1 067 | 45 |
+| 2 | 23 376 | 2 055 | 8.8 | 28.2 | 658 | 47 |
+| 3 | 23 728 | 2 833 | 11.9 | 41.3 | 980 | 61 |
+| 4 | 18 432 | 2 780 | 15.1 | 51.0 | 941 | 71 |
+| 5 | 16 384 | 2 276 | 13.9 | 49.0 | 803 | 66 |
+| 6 | 18 216 | 887 | 4.9 | 59.9 | 1 091 | 62 |
+| 7 | 26 840 | 2 847 | 10.6 | 79.5 | 2 134 | 290 |
+| 8 | 23 976 | 2 681 | 11.2 | 68.1 | 1 632 | 529 |
+| 9 | 31 320 | 6 120 | 19.5 | 62.8 | 1 968 | 288 |
+| 10 | 20 480 | 3 503 | 17.1 | 67.5 | 1 383 | 242 |
+| 11 | 30 720 | 5 232 | 17.0 | 55.3 | 1 698 | 286 |
+| 12 | 30 720 | 5 701 | 18.6 | 61.7 | 1 894 | 365 |
+| 13 | 20 480 | 4 125 | 20.1 | 98.5 | 2 017 | 112 |
+| 14 | 4 096 | 912 | 22.3 | 145.4 | 596 | 15 |
+| 15 | 1 536 | 169 | 11.0 | 12.4 | 19 | 0 |
+| 16 | 512 | 80 | 15.6 | 5.9 | 3 | 0 |
+
+- **Which test refuses.** At levels 0 to 3 it is mostly the trees' reach over a brick that then
+  turns out to be air (level 0: 18 713 of 26 624 calls, 37 µs an ask against 43 µs a build), then
+  the ground at the middle (cheap, 3 to 5 µs; 4 348 calls at level 0). Higher levels add "below the
+  sea" (about 1 µs) and, at levels 6 to 13, the crystals and Formations.
+- **The ask against the build.** At every level the asks cost more than the builds they save. Only
+  at level 0 can the ask be dropped and not just moved: nothing reads the air answer kept for a
+  level 0 brick, while the store reads it for the coarser ones, and a coarse brick built all air
+  does not prove that all the level 0 ground under it is air.
+- **The change.** `PlanetSource::builds_to_find_air`: the loader builds a level 0 brick without
+  asking first. Kept bricks, child answers above level 0 and the output hash are the same; the
+  `generated` count rises by the all-air bricks now built (0.5% of this replay's).
+- **Replay** (21 760 jobs, three runs each, alternating, CPU time, load 45 to 75): a level 1 job
+  went from 735 / 715 / 703 µs to 477 / 510 / 480 µs (**33% less**), and the other levels stayed
+  within the noise. The replay as a whole did not move (74.6 to 74.5 CPU s), because it holds far
+  more coarse jobs than a real fill: there level 1 jobs were 1.12 million of 1.73 million.
+- **Goldens.** Four tests of the stepped run now fail, by design and not re-recorded: the counts
+  hash goes from `4e3bfb3629b3e57f` to `67e21325a16d688a` (the same at 1 and 4 threads), and with
+  the speed scale off from `028fb89b27176c56` to `39fbe2894d85b7ba`. With the frames' `generated`
+  left out of the hash, both are the same with and without this change.
+- **Left.** The trees' test is still the dearest ask at levels 1 and up.
+
+### What is looked at loads first (#544)
+
+The loader's queue puts the jobs in a view cone (70° either side of the way looked, wider than the
+55° to the corner of a 16:9 frame) before the others of their class and coarse rank. The near
+bubble comes first whatever the direction, ground more than two levels too coarse still comes
+before fine ground far off, and the whole circle is still loaded (ADR 0004). A turn of more than
+15° puts the queue in order again. The stepped loader takes no direction, so its order and counts
+are as before.
+
+A simulated cold fill (one job at a time on a bare sphere, a job's children queued when it is done;
+the real `Job` order and `reordered`; 739 436 jobs at the default d0; the camera still). The numbers
+are **jobs done** until everything within the reach is done, so less is sooner:
+
+| within | before | cone first: ahead | cone first: behind |
+|---|---|---|---|
+| 100 m | 110 000 | 74 700 | 348 000 |
+| 400 m | 208 000 | 113 000 | 408 000 |
+| all | 730 000 | 313 000 | 739 000 |
+
+A turn of 180° early on (after 74 000 jobs): the new view's 100 m is done at job 97 000 (before:
+110 000), its 400 m at 135 000 (208 000) and all of it at 335 000 (730 000). Half way through
+(370 000 jobs): 100 m was done already, 400 m at 394 000 (before it was done by 208 000), all at
+595 000 (730 000).
+
+The price is behind the player: the ground there within 100 m finishes 3 times later. Ground more
+than two levels too coarse, behind as well, still comes before any finer ground far off, so a turn
+shows coarser ground and not a hole, and the turn puts it at the front. A softer rule, in which a brick out of view counts as 4 times farther, gives 100 m ahead at 74 700, behind
+at 148 000, but all of the view ahead only at 633 000.
+
+### Release build settings and PGO (#544)
+
+The same replay (21 760 jobs), four runs each, alternating, CPU time, load 38 to 68, Linux,
+rustc 1.99.1. The output hash is the same for every build.
+
+| `[profile.release]` | CPU s (mean) | against now | replay tree build, wall | client clean build: wall, CPU, binary (8 jobs, load 25 to 62) |
+|---|---|---|---|---|
+| as now (16 codegen units, no LTO) | 76.3 | | 42 s | 156 s, 771 CPU s, 27.6 MB |
+| `lto = "thin"` | 77.5 | +1.5% | 42 s | 129 s, 711 CPU s, 27.3 MB |
+| `lto = "fat"` | 75.1 | -1.6% | 59 s | 219 s, 553 CPU s, 21.3 MB |
+| `codegen-units = 1` | 76.7 | +0.5% | 57 s | 159 s, 596 CPU s, 22.2 MB |
+| thin, 1 unit | 78.0 | +2.2% | 63 s | 135 s, 536 CPU s, 22.3 MB |
+| fat, 1 unit | 77.9 | +2.1% | 63 s | 199 s, 497 CPU s, 20.2 MB |
+
+**None is kept**: fat LTO's 1.6% is within the runs' spread, and the rest are slower. One unit and fat
+LTO make the binary a quarter smaller; that alone was not reason enough.
+
+**Profile-guided optimisation** does win: trained on one job in 31 pieces and timed on one in 8, the
+replay took 65.6 CPU s against 75.9, **13.5% less** (5 to 8% at levels 1 to 6, 12 to 21% from
+level 8 up). The output hash is the same, and the `planet-gen` and `sim` golden hashes pass in the
+PGO build (27 tests). It is not built here. For the Windows client job in CI it would be:
+
+1. `rustup component add llvm-tools` (`llvm-profdata` of the pinned toolchain).
+2. A training program to run: the GitHub Windows runners have no GPU and `client bench` needs a
+   Vulkan device. A small headless example that loads the jobs about the Spawn through
+   `planet-gen` and `brick-store`, as this replay does, has to be committed for it.
+3. `RUSTFLAGS="-Cprofile-generate=<dir>"`, build and run the example in `--release`.
+4. `llvm-profdata merge -o pgo.profdata <dir>`.
+5. `RUSTFLAGS="-Cprofile-use=<pgo.profdata>" cargo build --release -p client`.
+6. A determinism job that runs the golden hashes with the same flags, since what ships is then not
+   what the release leg tests (ADR 0003).
+
+The profile has to be made on Windows, with the same toolchain and features; it covers the
+functions the training ran (the generator and the brick code, where the loader's time goes) and
+leaves the rest as now. The cost is two release builds and the training run for each push to main,
+and the dependencies of the two builds cannot share the build cache with the plain ones.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a

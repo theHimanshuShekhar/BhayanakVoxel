@@ -50,7 +50,9 @@ pub use crystals::{
     REACH as CRYSTAL_REACH, Room, SITE_CELL, SUN_FACING_MIN, SUN_OPENNESS_MIN, SUN_SLOPE, Sunlit,
     Wall,
 };
-pub use spawn::{SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, Spawn, SpawnStep, View};
+pub use spawn::{
+    SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, SafetyRule, Spawn, SpawnStep, View,
+};
 
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,
@@ -2275,6 +2277,12 @@ impl BrickSource for PlanetSource {
         self.planet
             .map()
             .trim_pages(machine::profile().map_pages_budget());
+    }
+
+    /// Asking [`Planet::air_below`] of a level 0 brick took longer than building it (31 µs
+    /// against 17 µs for one it says yes to), and it says yes to one in twenty (#544).
+    fn builds_to_find_air(&self) -> bool {
+        true
     }
 
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick {

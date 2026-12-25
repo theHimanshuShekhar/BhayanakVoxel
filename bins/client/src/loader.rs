@@ -23,6 +23,13 @@
 //! flight keeps the nearest first order it had, because its drawn bricks are all about one level
 //! too coarse.
 //!
+//! **What the player looks at first** (#544, ADR 0004). Outside the near bubble, among the jobs of
+//! one class and as far too coarse, those in the view cone about the way the player looks
+//! ([`Loader::look`], [`out_of_view`]) come before those outside it. The direction only orders the
+//! work: the whole circle stays wanted and resident, the ground at the camera's feet comes first
+//! whatever it is, and coarse ground all round still comes before fine ground far off, so turning
+//! round shows no hole. The queue is put in order again once the player has turned [`VIEW_TURN`].
+//!
 //! **Coarse to fine, end to end.** The workers run only [`MAX_AHEAD`] jobs ahead of what the frame
 //! thread has taken in. Past that they wait, and the jobs stay in the queue, which is in the order
 //! above and put in order again as the camera moves. So a brick that is wanted newly and is near or
@@ -58,7 +65,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize, WaterEntry,
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize, WaterEntry,
     children_generated_plants, children_water, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Reach, brick_distance};
@@ -243,6 +250,10 @@ struct Job {
     /// comes before every other job of its class by distance (#459). A share of the bands, so it
     /// follows the camera's speed and the machine's profile.
     near: bool,
+    /// Whether this job is outside the near bubble and out of the view cone ([`out_of_view`]),
+    /// when it was queued or last ordered: it waits behind those of its class and coarse rank that
+    /// are in the cone (#544).
+    outside: bool,
     /// How many whole levels coarser than the bands ask `key`'s brick is drawn at `distance`, at
     /// least 0 (#430). A whole number, so that ties fall through to [`Job::distance`].
     too_coarse: u8,
@@ -302,9 +313,9 @@ fn plant_waits(job: &Job) -> bool {
     job.plant && (job.near || coarse_rank(job) > 0)
 }
 
-/// The most urgent class, in it the near bubble, then the highest [`coarse_rank`], then the
-/// nearest, is greatest, for the max-heap that [`BinaryHeap`] is (#430, #459, #544). The view's
-/// direction is not in it: it would order refinement, and the loader is not told it. A Plant pass
+/// The most urgent class, in it the near bubble, then the highest [`coarse_rank`], then in the
+/// view cone, then the nearest, is greatest, for the max-heap that [`BinaryHeap`] is (#430, #459,
+/// #544). A Plant pass
 /// (#431) that [`plant_waits`] comes after the ground jobs beside it whatever their distance, and
 /// any other after the ground at its own distance.
 impl Ord for Job {
@@ -313,6 +324,7 @@ impl Ord for Job {
             .cmp(&other.class)
             .then_with(|| self.near.cmp(&other.near))
             .then_with(|| coarse_rank(self).cmp(&coarse_rank(other)))
+            .then_with(|| other.outside.cmp(&self.outside))
             .then_with(|| plant_waits(other).cmp(&plant_waits(self)))
             .then_with(|| other.distance.total_cmp(&self.distance))
             .then_with(|| other.plant.cmp(&self.plant))
@@ -350,6 +362,50 @@ const NEAR_SHARE: f64 = 8.0;
 /// stood as the coarsest blocks.
 fn near(bands: Bands, distance: f64) -> bool {
     distance < bands.floor(2) / NEAR_SHARE
+}
+
+/// The half angle, in degrees, of the view cone that orders the queue (#544). Wider than the
+/// frame: at 16:9 and a 70° vertical field of view its corners are 55° off the middle, so after a
+/// turn of up to [`VIEW_TURN`] all the frame shows is still in the cone that the queue was put in
+/// order for.
+const VIEW_CONE: f64 = 70.0;
+
+/// How far, in degrees, the player turns before the queue is put in order again for the way they
+/// look (#544): [`VIEW_CONE`] less the frame's corners. Putting millions of jobs in order costs
+/// the workers time, so it is not done for every move of the mouse.
+const VIEW_TURN: f64 = 15.0;
+
+/// Whether the whole of the brick at `level` and `coord` (of the sphere about it) is outside the
+/// view cone from `camera` along `view`, a unit vector. Without a view nothing is.
+fn out_of_view(view: Option<[f64; 3]>, camera: [f64; 3], level: usize, coord: BrickCoord) -> bool {
+    let Some(view) = view else {
+        return false;
+    };
+    let size = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+    let to: [f64; 3] = std::array::from_fn(|a| (f64::from(coord.0[a]) + 0.5) * size - camera[a]);
+    let distance = dot(to, to).sqrt();
+    let radius = size * 3f64.sqrt() / 2.0;
+    if distance <= radius {
+        return false;
+    }
+    // The angle to the brick's middle is over the cone's half angle and the sphere's together.
+    let sin = radius / distance;
+    let cos = (1.0 - sin * sin).sqrt();
+    let (cone_sin, cone_cos) = VIEW_CONE.to_radians().sin_cos();
+    dot(to, view) / distance < cone_cos * cos - cone_sin * sin
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Whether the player has turned far enough from `ordered`, the way the queue was put in order
+/// for, to `view`, the way they look now, for it to be put in order again.
+fn turned(view: Option<[f64; 3]>, ordered: Option<[f64; 3]>) -> bool {
+    match (view, ordered) {
+        (Some(now), Some(then)) => dot(now, then) < VIEW_TURN.to_radians().cos(),
+        (now, then) => now != then,
+    }
 }
 
 /// The queue: max-heaps of at most [`SHARD`] jobs each. The greatest of their tops is the next job,
@@ -461,9 +517,8 @@ impl Queue {
 
 /// The queue being gone through, shard by shard, by the workers ([`work_on_queue`]).
 struct Pass {
-    /// The camera, bands and reach that it is put in order for; none if the pass only takes out
-    /// the jobs given up on.
-    order: Option<([f64; 3], Bands, Reach)>,
+    /// What it is put in order for; none if the pass only takes out the jobs given up on.
+    order: Option<Viewpoint>,
     /// Tickets given up on before the pass: their jobs are taken out as their shards are come to,
     /// and are not run if they come to the front first.
     cancelled: Arc<HashSet<u64>>,
@@ -482,6 +537,9 @@ struct State {
     reach: Reach,
     /// The camera that the queue was last ordered for.
     ordered_for: [f64; 3],
+    /// Which way the player looks, and looked when the queue was last put in order (#544).
+    view: Option<[f64; 3]>,
+    ordered_view: Option<[f64; 3]>,
     /// Set when the camera has gone far enough that the queue is no longer in order.
     stale: bool,
     /// Set when so many of the queue's jobs are given up on that they are to be taken out.
@@ -753,6 +811,9 @@ pub struct Loader {
     /// The bands and reach that jobs are classed by (the workers' are in their state).
     bands: Bands,
     reach: Reach,
+    /// Which way the player looks ([`Loader::look`]), which the workers are told at
+    /// [`Loader::sync`].
+    view: Option<[f64; 3]>,
     /// How long the jobs taken in waited, by class and where (#251).
     latency: Latency,
     /// A test says the loader is backed up whatever its workers are doing (a stepped one has none).
@@ -862,6 +923,8 @@ impl Loader {
                 bands,
                 reach: Reach::NONE,
                 ordered_for: camera,
+                view: None,
+                ordered_view: None,
                 stale: false,
                 prune: false,
                 pass: None,
@@ -908,6 +971,7 @@ impl Loader {
             next_ticket: 0,
             bands,
             reach: Reach::NONE,
+            view: None,
             latency: Latency::default(),
             #[cfg(test)]
             pretend_backed_up: false,
@@ -1044,10 +1108,12 @@ impl Loader {
                 .class(self.bands, camera, level, coord)
                 .unwrap_or(Class::Drawn);
             let distance = brick_distance(camera, level, coord);
+            let near = near(self.bands, distance);
             self.outbox.push(Job {
                 class,
                 distance,
-                near: near(self.bands, distance),
+                near,
+                outside: !near && out_of_view(self.view, camera, level, coord),
                 too_coarse: too_coarse(self.bands, level, distance),
                 plant: false,
                 key,
@@ -1080,10 +1146,12 @@ impl Loader {
                 .class(self.bands, camera, level, coord)
                 .unwrap_or(Class::Drawn);
             let distance = brick_distance(camera, level, coord);
+            let near = near(self.bands, distance);
             self.outbox.push(Job {
                 class,
                 distance,
-                near: near(self.bands, distance),
+                near,
+                outside: !near && out_of_view(self.view, camera, level, coord),
                 too_coarse: too_coarse(self.bands, level, distance),
                 plant: true,
                 key,
@@ -1137,6 +1205,15 @@ impl Loader {
         }
     }
 
+    /// Which way the player looks, a unit vector: the queue's jobs in the view cone about it come
+    /// first (#544, [`out_of_view`]). A stepped loader takes no notice of it, so that its order,
+    /// and the counts of a run, do not depend on where anything looks.
+    pub fn look(&mut self, view: [f64; 3]) {
+        if !self.shared.stepped {
+            self.view = Some(view);
+        }
+    }
+
     /// Tells the workers where the camera is and what the bands are, and hands them the jobs
     /// asked for and the ones given up on. If they are busy with the queue it waits for the next
     /// frame, rather than holding up this one.
@@ -1148,6 +1225,7 @@ impl Loader {
             Err(TryLockError::Poisoned(_)) => panic!("a ring loader thread panicked"),
         };
         state.camera = camera;
+        state.view = self.view;
         // What the classes are made of changed: the queue is put in order again for it.
         let reclass = state.bands != bands || state.reach != self.reach;
         state.bands = bands;
@@ -1160,7 +1238,8 @@ impl Loader {
         // Moving only puts the work in another order: the workers sort the queue again once the
         // camera has gone a little way, not on every Voxel.
         let queued = !state.queue.is_empty() || !self.outbox.is_empty();
-        if (reclass || moved > bands.d0() / 16.0) && queued {
+        let turned = turned(state.view, state.ordered_view);
+        if (reclass || turned || moved > bands.d0() / 16.0) && queued {
             state.stale = true;
         }
         state.cancelled.extend(self.cancels.drain(..));
@@ -1373,9 +1452,26 @@ impl Drop for Loader {
     }
 }
 
-/// `jobs` in order for `camera` (see [`Job`]'s order): a shard of the queue, which a worker does
+/// What a queue is put in order for.
+#[derive(Clone, Copy)]
+struct Viewpoint {
+    camera: [f64; 3],
+    /// Which way the player looks ([`Loader::look`]); none before it is told, and for a stepped
+    /// loader.
+    view: Option<[f64; 3]>,
+    bands: Bands,
+    reach: Reach,
+}
+
+/// `jobs` in order for `from` (see [`Job`]'s order): a shard of the queue, which a worker does
 /// with the lock let go of.
-fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -> BinaryHeap<Job> {
+fn reordered(mut jobs: Vec<Job>, from: Viewpoint) -> BinaryHeap<Job> {
+    let Viewpoint {
+        camera,
+        view,
+        bands,
+        reach,
+    } = from;
     let at = reach.from(camera);
     for job in &mut jobs {
         let (level, coord) = order_key(job);
@@ -1384,6 +1480,7 @@ fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -
         // One that nothing wants now keeps the class it had: a worker drops it.
         job.class = at.class(bands, level, coord).unwrap_or(job.class);
         job.near = near(bands, job.distance);
+        job.outside = !job.near && out_of_view(view, camera, level, coord);
     }
     BinaryHeap::from(jobs)
 }
@@ -1409,7 +1506,13 @@ fn start_pass(state: &mut State, order: bool) {
     let order = order.then(|| {
         state.stale = false;
         state.ordered_for = state.camera;
-        (state.camera, state.bands, state.reach)
+        state.ordered_view = state.view;
+        Viewpoint {
+            camera: state.camera,
+            view: state.view,
+            bands: state.bands,
+            reach: state.reach,
+        }
     });
     let cancelled = if state.prune {
         std::mem::take(&mut state.cancelled)
@@ -1454,7 +1557,7 @@ fn work_on_queue<'a>(
         }
         let dropped = before - jobs.len();
         let shard = match order {
-            Some((camera, bands, reach)) => reordered(jobs, camera, bands, reach),
+            Some(from) => reordered(jobs, from),
             None => BinaryHeap::from(jobs),
         };
         let busy = began.elapsed();
@@ -1722,6 +1825,7 @@ mod tests {
             class: Class::Drawn,
             distance,
             near: false,
+            outside: false,
             too_coarse: 0,
             plant: false,
             key: (3, BrickCoord([x, 0, 0])),
@@ -1739,6 +1843,7 @@ mod tests {
             class,
             distance,
             near: near(bands, distance),
+            outside: false,
             too_coarse: too_coarse(bands, level, distance),
             key: (level, BrickCoord([x, 0, 0])),
             ..job(distance, x)
@@ -1753,6 +1858,8 @@ mod tests {
             bands: Bands::with_d0(64.0),
             reach: Reach::NONE,
             ordered_for: [0.0; 3],
+            view: None,
+            ordered_view: None,
             stale: false,
             prune: false,
             pass: None,
@@ -1775,9 +1882,15 @@ mod tests {
         // The camera went to brick 30: it is now the nearest (a level 3 brick is 64 Voxels).
         state.camera = [30.0 * 64.0, 0.0, 0.0];
         let jobs = std::iter::from_fn(|| state.queue.pop()).collect();
-        state
-            .queue
-            .extend(reordered(jobs, state.camera, state.bands, state.reach));
+        state.queue.extend(reordered(
+            jobs,
+            Viewpoint {
+                camera: state.camera,
+                view: None,
+                bands: state.bands,
+                reach: state.reach,
+            },
+        ));
         let nearest = state.queue.pop().unwrap();
         assert_eq!(nearest.key.1.0[0], 30);
         assert!(nearest.near, "the reorder worked out the near bubble");
@@ -1990,6 +2103,7 @@ mod tests {
         let with = |distance, x| Job {
             too_coarse: 1,
             near: near(bands(), distance),
+            outside: false,
             ..job(distance, x)
         };
         let mut queue = BinaryHeap::from([
@@ -2672,6 +2786,119 @@ mod tests {
         Bands::with_d0(64.0)
     }
 
+    /// A way to look, `degrees` off +x towards +z.
+    fn looking(degrees: f64) -> [f64; 3] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [cos, 0.0, sin]
+    }
+
+    #[test]
+    fn the_view_cone_holds_the_frame_and_the_bricks_about_the_camera() {
+        let camera = [4.0; 3];
+        // A level 0 brick 10 000 Voxels away, `degrees` off the way the camera looks.
+        let at = |degrees: f64| {
+            let to = looking(degrees).map(|c| ((c * 10_000.0) / 8.0).floor() as i32);
+            out_of_view(Some(looking(0.0)), camera, 0, BrickCoord(to))
+        };
+        assert!(!at(0.0));
+        // The corners of a 16:9 frame, and a turn of less than VIEW_TURN further.
+        assert!(!at(55.0));
+        assert!(!at(-69.0));
+        assert!(at(72.0));
+        assert!(at(-90.0));
+        assert!(at(180.0));
+        // A brick about the camera, and one behind it that is big enough to reach into the cone.
+        assert!(!out_of_view(
+            Some(looking(0.0)),
+            camera,
+            5,
+            BrickCoord([0; 3])
+        ));
+        assert!(!out_of_view(
+            Some(looking(0.0)),
+            camera,
+            10,
+            BrickCoord([-1, 0, 0])
+        ));
+        // Nothing is out of a view that nothing has said.
+        assert!(!out_of_view(None, camera, 0, BrickCoord([-1000, 0, 0])));
+    }
+
+    #[test]
+    fn what_is_looked_at_comes_first_but_after_the_near_bubble_and_the_coarse_ground() {
+        let bands = bands();
+        let camera = [4.0; 3];
+        // The near bubble ends 32 Voxels out, and levels 1 and 2 are wanted within 256.
+        let jobs = [
+            // Behind, in the near bubble.
+            (1, BrickCoord([-2, 0, 0])),
+            // Behind, far too coarse: level 7 is drawn 1 km out, where level 5 is wanted.
+            (7, BrickCoord([-2, 0, 0])),
+            // Behind and near, at about its level.
+            (1, BrickCoord([-8, 0, 0])),
+            // Ahead and farther, at about its level.
+            (1, BrickCoord([16, 0, 0])),
+        ];
+        let order = |view| {
+            let jobs = jobs
+                .into_iter()
+                .enumerate()
+                .map(|(ticket, key)| Job {
+                    key,
+                    ticket: ticket as u64,
+                    ..job(0.0, 0)
+                })
+                .collect();
+            let from = Viewpoint {
+                camera,
+                view,
+                bands,
+                reach: Reach::NONE,
+            };
+            let mut queue = reordered(jobs, from);
+            std::iter::from_fn(|| queue.pop())
+                .map(|job| job.ticket)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(None), [0, 1, 2, 3]);
+        assert_eq!(order(Some(looking(0.0))), [0, 1, 3, 2]);
+        assert_eq!(order(Some(looking(180.0))), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_turn_past_the_margin_of_the_cone_puts_the_queue_in_order_again_and_a_small_one_does_not() {
+        let mut loader = loader_without_its_threads(8);
+        let shared = loader.shared.clone();
+        let mut look = |degrees: f64| {
+            loader.look(looking(degrees));
+            loader.sync([0.0; 3], bands());
+            let stale = shared.lock().stale;
+            if stale {
+                // A worker puts it in order, and rests no longer.
+                shared.lock().rest_until = None;
+                assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+            }
+            stale
+        };
+        assert!(look(0.0), "the first way looked");
+        assert!(!look(0.0));
+        assert!(!look(10.0));
+        assert!(!look(-10.0));
+        assert!(look(20.0));
+        assert!(!look(10.0));
+        assert!(look(180.0));
+    }
+
+    #[test]
+    fn a_stepped_loader_takes_no_notice_of_the_way_looked() {
+        let mut loader = Loader::stepped(Arc::new(Counting::default()), [0.0; 3], bands());
+        loader.look(looking(0.0));
+        loader.request(&BrickStore::new(), near_the_origin(), [0.0; 3]);
+        loader.sync([0.0; 3], bands());
+        assert_eq!(loader.view, None);
+        assert_ne!(loader.shared.lock().queue.len(), 0);
+    }
+
     /// The bricks of level 3 within the band that splits them (512 Voxels) of the origin: 4096 of
     /// them, a brick being 64 Voxels across at level 3.
     fn near_the_origin() -> Vec<Key> {
@@ -3176,7 +3403,15 @@ mod tests {
                 ..job(0.0, 0)
             })
             .collect();
-        reordered(jobs, camera, bands, walking_reach(camera))
+        reordered(
+            jobs,
+            Viewpoint {
+                camera,
+                view: None,
+                bands,
+                reach: walking_reach(camera),
+            },
+        )
     }
 
     fn ms(since: Instant) -> f64 {
