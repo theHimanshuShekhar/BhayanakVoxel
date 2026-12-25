@@ -12,6 +12,7 @@ use crate::formation::testing::{Ball, Balls};
 use crate::formation::{
     Context, Effect, Ground, Kind, MAX_BOX_TEXELS, Shape, TEXEL_EDGE, allowed_near,
 };
+use std::sync::atomic::{AtomicI16, Ordering};
 
 /// The greatest radius of a ball, in Voxels: 15 m.
 const RADIUS: f64 = 300.0;
@@ -558,9 +559,17 @@ fn the_spawn_is_not_under_an_allowed_formation() {
     // clear of it, the search falls through to a fallback, and the Spawn is still on land.
     let everywhere = with(&[&adder(anywhere)]);
     assert!(!everywhere.clear_of_formations(spawn, SPAWN_REACH));
+    // Only the Formation rule is given up for that: the other safety rules still hold (#550).
     let fallback = crate::planet::spawn::find(&everywhere, machine::threads());
-    assert_eq!(fallback.step, SpawnStep::LeastRelief, "{}", fallback.step);
+    assert_eq!(
+        fallback.step,
+        SpawnStep::Dropped(SafetyRule::Formation),
+        "{}",
+        fallback.step
+    );
     assert!(everywhere.ground_height(fallback.point) >= 0.0);
+    assert!(!everywhere.water_in_reach(fallback.point, SPAWN_REACH));
+    assert!(everywhere.clear_of_caves(fallback.point, SPAWN_REACH));
     // The game's Planet allows none, so its Spawn has no Formation overhead.
     assert!(base().clear_of_formations(spawn, SPAWN_REACH));
 }
@@ -702,6 +711,49 @@ fn a_box_wider_than_the_limit_is_taken_to_be_allowed_and_a_narrower_one_is_read(
             0.0
         ));
     }
+}
+
+#[test]
+fn the_spawns_formation_question_reads_a_box_wider_than_the_limit() {
+    // A small Planet's texels are small, so the ring's box grown by the warp and a kind's reach
+    // is well over `MAX_BOX_TEXELS` across (at 25 km on the full map about 200 texels), and it
+    // was taken to be allowed for that alone (#550). The same width on the test map takes a
+    // reach of some km: here a kind that only the highest texel allows, asked about a box three
+    // times the limit wide on another face.
+    static PEAK: AtomicI16 = AtomicI16::new(0);
+    fn on_the_peak(texel: &Texel) -> bool {
+        texel.elevation >= PEAK.load(Ordering::Relaxed)
+    }
+    let base = planet();
+    let map = base.map();
+    let size = map.size();
+    let (mut highest, mut peak_face) = (i16::MIN, 0);
+    for face in 0..6 {
+        for j in 0..size {
+            for i in 0..size {
+                let elevation = map.texel(face, i, j).elevation;
+                if elevation > highest {
+                    (highest, peak_face) = (elevation, face);
+                }
+            }
+        }
+    }
+    PEAK.store(highest, Ordering::Relaxed);
+    let kind = adder(on_the_peak);
+    let planet = with(&[&kind]);
+    let map = planet.map();
+    let up = map.texel_direction((peak_face + 1) % 6, size / 2, size / 2);
+    let texel = TEXEL_EDGE * f64::from(map.radius()) / f64::from(size);
+    let reach = 1.5 * f64::from(MAX_BOX_TEXELS) * texel;
+    assert!(allowed_near(kind.as_ref(), map, &[up], reach), "the limit");
+    assert!(planet.formations.none_allowed_over(map, &[up], reach));
+    // Where a texel of the box does allow the kind, it is found.
+    let everywhere = with(&[&adder(anywhere)]);
+    assert!(
+        !everywhere
+            .formations
+            .none_allowed_over(everywhere.map(), &[up], reach)
+    );
 }
 
 #[test]

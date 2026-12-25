@@ -50,7 +50,9 @@ pub use crystals::{
     REACH as CRYSTAL_REACH, Room, SITE_CELL, SUN_FACING_MIN, SUN_OPENNESS_MIN, SUN_SLOPE, Sunlit,
     Wall,
 };
-pub use spawn::{SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, Spawn, SpawnStep, View};
+pub use spawn::{
+    SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, SafetyRule, Spawn, SpawnStep, View,
+};
 
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,
