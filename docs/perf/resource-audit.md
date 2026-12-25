@@ -1881,3 +1881,36 @@ The client used to make a ball of ground of its own around the character, 8 m in
 | Most bricks in one tick | 1 345 | 67 (74 at a run) |
 | Slowest fill in one tick | 200 to 230 ms | 4.3 ms (5.6 ms at a run) |
 | Ticks over 4 ms, of 3 600 | 737 | 2 (11 at a run) |
+
+## The loader's queue is put in order by every worker (#544)
+
+Since #548 a walk's queue is up to about 2.3 million jobs, and it is put in order again every 3.2 m. One thread did that: the others waited, and giving up jobs went through the whole queue on the frame thread with the lock held. The queue is now max-heaps of at most 32 768 jobs (`SHARD`, a fixed piece size). The next job is the greatest of their tops, so jobs are taken in the order that one heap would give. Each worker puts a shard in order and then takes a job; a worker with no job to take goes on sorting. Jobs given up on are taken out the same way. At most a quarter of the workers' time goes into sorting (`PASS_SHARE`). A stepped loader sorts all of it before a job, so it makes the same bricks as before.
+
+`cargo test --release -p client -- --ignored --nocapture --test-threads=1 the_cost_of_a_long_queue` runs both measurements on 2 300 000 jobs of 80 bytes. Dev box, 14 logical processors, shared and loaded (load average 9 to 34).
+
+**A minute's walk** at 5 m/s: workers that sleep 1 ms for each job, and a frame thread that syncs every 16 ms. About 93 sorts in each minute. Main and this change run back to back, twice (load 15 to 30):
+
+| Threads, workers | Jobs, main | Jobs, after | Longest wait, main | Longest wait, after | Waiting, main | Waiting, after |
+|---|---|---|---|---|---|---|
+| 1, 1 | 40 916, 41 810 | 45 063, 40 188 | 290, 249 ms | 26, 162 ms | 25.5, 23.9 % | 19.3, 24.9 % |
+| 4, 2 | 79 652, 80 318 | 92 735, 92 859 | 257, 252 ms | 34, 57 ms | 26.5, 26.1 % | 13.9, 13.9 % |
+| 14, 12 | 498 327, 531 936 | 616 237, 620 738 | 261, 204 ms | 95, 80 ms | 23.4, 20.3 % | 4.5, 5.0 % |
+
+Time sorting counts as waiting. The longest wait includes being preempted on a loaded machine.
+
+**One sort** (load 21 to 34):
+
+| | Main | After |
+|---|---|---|
+| All of the queue, 1 / 4 / 14 threads | 135 / 122 / 116 ms | 108 / 55 / 35 ms (the best of 3) |
+| Longest that one worker is at it | the whole sort | 2 to 3 ms at 1 and 4 threads, 20 to 24 ms at 14 (preempted) |
+| Popping 14 336 jobs, lock held | 28 ms | 20 ms |
+| Giving up a quarter of the jobs, frame thread, lock held | 215 ms | none: the workers do it |
+
+Keeping back the 1 024 nearest jobs for each worker while one thread sorted the rest (tried first) left waits of 280 to 320 ms.
+
+**Follow-ups, with their cost.**
+
+- On one or two workers sorting is still a large share of the time: about 110 ms of one thread a sort, 1.5 sorts a second at a walk, so up to about a quarter of one worker and an eighth of two. Far jobs change order little in 3.2 m; sorting them less often would cut most of it.
+- On the 4090 a walk leaves the workers idle about half the time, and this harness found 20 to 26 % on main. The sort does not explain all of it: the final 4090 run should read the idle time again.
+- One worker is below the low-end reference (4 threads, 2 workers).
