@@ -1220,6 +1220,14 @@ impl Clouds {
         self.prev = None;
     }
 
+    /// The light jumped (#509): the history and the shadow map are of the old light. The next
+    /// frame fills the map whole, and reads it, rather than shading by the old light's shadows
+    /// until a generation of the new one is filled. (The density cache holds no light.)
+    pub fn light_jumped(&mut self) {
+        self.reset_history();
+        self.schedule.reset_whole();
+    }
+
     /// Starts every frame-to-frame state of the pass over, so that the next frame depends on its own
     /// Weather, camera and light and on no frame before it: the frame counter (the Bayer block's
     /// phase and the jitter), the history, the measured fills and the shadow map's and the density

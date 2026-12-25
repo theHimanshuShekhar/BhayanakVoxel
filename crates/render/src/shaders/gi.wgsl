@@ -326,6 +326,10 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
     if nearest_plane < 1.0e30 {
         return nearest;
     }
+    // Just after a jump of the light that is the old light's (#509): none, as on a first frame.
+    if frame.gi_reach.y > 0.0 {
+        return vec3<f32>(0.0);
+    }
     // lighting: Bounce light
     return gi_light_at(id);
 }

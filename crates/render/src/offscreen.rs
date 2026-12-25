@@ -775,6 +775,16 @@ impl Offscreen {
         self.tracer.sun_epoch()
     }
 
+    /// [`Tracer::set_jump_drop`].
+    pub fn set_jump_drop(&mut self, on: bool) {
+        self.tracer.set_jump_drop(on);
+    }
+
+    /// [`Tracer::light_drops`].
+    pub fn light_drops(&self) -> u64 {
+        self.tracer.light_drops()
+    }
+
     /// The sun for a frame seen from `camera`, and (as a side effect) the night's sky given to the
     /// tracer: what every frame of this renderer is lit by.
     fn lit_sun(&mut self, camera: &Camera) -> Sun {

@@ -24,6 +24,7 @@ use crate::emitters::{
 };
 use crate::gi::GiReach;
 use crate::gpu_materials;
+use crate::light_watch::LightWatch;
 use crate::look::{Look, LookUniform};
 use crate::paging::{ScenePaging, ShaderPages};
 use crate::post::{self, CameraLight, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
@@ -78,6 +79,9 @@ const GI_SLOT_WORDS: u64 = 12;
 /// of the boost's box (`frame.gi.y`, `frame.boost_min` and `boost_max`): half a second at 60 Hz,
 /// which is the time that the lit result has to settle in after a dig.
 const GI_BOOST_FRAMES: u32 = 30;
+/// The frames after a jump of the light (#509) in which a pixel's own bounce light of an earlier
+/// frame may be from before it: the lattice comes round every pixel in four.
+const STALE_OWN_LIGHT_FRAMES: u32 = 3;
 /// How far round the regions an Edit wrote the boost reaches, in Voxels: the light that an Edit lets
 /// in or shuts out changes the cells about it most (two regions, 6.4 m).
 const GI_BOOST_MARGIN: i32 = 128;
@@ -932,6 +936,14 @@ pub struct Tracer {
     /// moves a little in f32 on every frame the camera moves, and a comparison would reset the
     /// history of every frame of a walk.
     sun_epoch: u64,
+    /// The last frame's light and the drops of what a jump of it made stale (#509).
+    light_watch: LightWatch,
+    light_drops: u64,
+    /// Frames from here in which a pixel's own light of an earlier frame is from before a jump of
+    /// the light (#509): `gi.wgsl` shows none of it.
+    own_light_stale: u32,
+    /// Off only for a test's control of what stale light looks like ([`Tracer::set_jump_drop`]).
+    jump_drop: bool,
     history_sun_epoch: u64,
     /// The sky besides the sun (#203): the moon, the night floor and the stars; and whether the
     /// last frame's key light was the moon (see [`KeyLight`]).
@@ -2503,6 +2515,10 @@ impl Tracer {
             sky_probe: pipelines.sky_probe,
             sky_probe_view,
             sun_epoch: 0,
+            light_watch: LightWatch::default(),
+            light_drops: 0,
+            own_light_stale: 0,
+            jump_drop: true,
             history_sun_epoch: 0,
             night: Night::NONE,
             key_is_moon: false,
@@ -2668,6 +2684,7 @@ impl Tracer {
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
         self.light_camera(camera, sun, &key);
+        self.drop_stale_light(encoder, sun);
         // This path runs no denoiser: the frame's uniforms say so (see `write_uniforms`).
         self.denoise_written = None;
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
@@ -2684,6 +2701,7 @@ impl Tracer {
         // once, on this image. (The radiance cache does: it is the world's, not the image's.)
         self.dispatch_primary(device, queue, profiler, encoder, target, 1.0, None);
         self.gi_boost = self.gi_boost.saturating_sub(1);
+        self.own_light_stale = self.own_light_stale.saturating_sub(1);
     }
 
     /// Records a frame of primary visibility from `camera`, lit by `sun`: the primary pass, one ray
@@ -2746,9 +2764,14 @@ impl Tracer {
         // The key light is settled first: a change of its hands is a new sun (see `KeyLight`).
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
+        self.light_camera(camera, sun, &key);
+        // A jump of the light drops everything of the old one (#509), and the eye does not adapt
+        // from it: the exposure is set at once, as for a first frame.
+        let dropped = self.drop_stale_light(encoder, sun);
+        let rate = if dropped { 1.0 } else { rate };
         // A new sun starts the history over, whatever else is the same: the lit image's shadows
         // are the sun's, and nothing of the old sun's is to be carried into the new one.
-        if self.history_sun_epoch != self.sun_epoch {
+        if dropped || self.history_sun_epoch != self.sun_epoch {
             self.history.reset();
             self.history_sun_epoch = self.sun_epoch;
         }
@@ -2765,7 +2788,6 @@ impl Tracer {
             Some(profiler.frames_begun()),
             camera.position,
         );
-        self.light_camera(camera, sun, &key);
         self.denoise_written = Some(frame.write());
         self.write_uniforms(
             queue,
@@ -2800,6 +2822,7 @@ impl Tracer {
             Some(&denoise),
         );
         self.gi_boost = self.gi_boost.saturating_sub(1);
+        self.own_light_stale = self.own_light_stale.saturating_sub(1);
         self.edit_settling = self.edit_settling.saturating_sub(1);
         self.upscale
             .encode(device, queue, profiler, encoder, &frame, target);
@@ -3692,6 +3715,38 @@ impl Tracer {
         self.post.set_light(light);
     }
 
+    /// Drops the light gathered under the last frame's sun if the light of this one, set by
+    /// [`Tracer::light_camera`], jumped from it (#509, [`crate::light_watch`]): records the clearing
+    /// of the radiance cache, ahead of every pass that reads it, and has the clouds start over what
+    /// they keep of the light. Says whether it did; the caller drops its own histories.
+    fn drop_stale_light(&mut self, encoder: &mut wgpu::CommandEncoder, sun: &Sun) -> bool {
+        let jumped = self
+            .light_watch
+            .step(sun.direction(), self.post.light().ev100)
+            && self.jump_drop;
+        if jumped {
+            self.light_drops += 1;
+            self.own_light_stale = STALE_OWN_LIGHT_FRAMES;
+            encoder.clear_buffer(&self.gi_cache, 0, None);
+            if let Some(clouds) = self.clouds.get_mut().unwrap().as_mut() {
+                clouds.light_jumped();
+            }
+        }
+        jumped
+    }
+
+    /// Whether a jump of the light drops what was gathered under the old one (on, but for a test
+    /// that needs the old light kept to compare with).
+    pub fn set_jump_drop(&mut self, on: bool) {
+        self.jump_drop = on;
+    }
+
+    /// How many times a jump of the light has dropped what was gathered under the old one (#509).
+    /// A running clock never moves it.
+    pub fn light_drops(&self) -> u64 {
+        self.light_drops
+    }
+
     /// Holds the pre-exposure at `stops` whatever the light is (`None` puts it back), for tests:
     /// no other value of it may change what is seen.
     pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
@@ -4276,7 +4331,12 @@ impl Tracer {
                     0,
                 ]
             },
-            gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
+            gi_reach: [
+                self.gi_reach().reach(),
+                f32::from(u8::from(self.own_light_stale > 0)),
+                0.0,
+                0.0,
+            ],
             pre_exposure: {
                 let scale = camera_exposure::pre_exposure_scale(self.post.light().pre_exposure);
                 let unscale = scale.recip();
