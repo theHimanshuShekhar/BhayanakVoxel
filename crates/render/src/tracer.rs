@@ -70,10 +70,10 @@ pub const SUN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The slots of Primary's radiance cache, a power of two, and the words of a slot (`cache.wgsl`
-/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 24 MiB of storage
+/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 36 MiB of storage
 /// buffer for a table that a frame fills a tenth of at most.
 pub const GI_CACHE_SLOTS: u64 = 1 << 19;
-const GI_SLOT_WORDS: u64 = 12;
+pub const GI_SLOT_WORDS: u64 = 18;
 
 /// The frames after an Edit (or a change of the sun) in which the cache forgets faster, in the cells
 /// of the boost's box (`frame.gi.y`, `frame.boost_min` and `boost_max`): half a second at 60 Hz,

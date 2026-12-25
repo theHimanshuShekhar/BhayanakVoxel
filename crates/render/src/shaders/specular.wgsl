@@ -65,12 +65,26 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
 }
 
 // The share of a uniform surrounding light that the lobe reflects towards the view: the split-sum
-// DFG term, as Karis's analytic fit ("Physically Based Shading on Mobile", 2014).
+// DFG term, `f0 * A + f90 * B`, as a least-squares polynomial fit of this lobe's own integral
+// (GGX, height-correlated Smith, Schlick, one scattering) over roughness and the view's cosine.
+// Within 0.04 of the integral for a metal. A fit of another lobe (Karis's, "Physically Based
+// Shading on Mobile", 2014) is 30 % low at roughness 0.45 and 40 % high at roughness 1.
 fn specular_dfg(f0: vec3<f32>, rough: f32, ndotv: f32) -> vec3<f32> {
-    let r = rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
-    let a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
-    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
-    return max(f0 * ab.x + vec3<f32>(specular_f90(f0) * ab.y), vec3<f32>(0.0));
+    let r = clamp(rough, 0.0, 1.0);
+    let mu = clamp(ndotv, 0.04, 1.0);
+    // `A + B`, a cubic in roughness and a square in `exp2(-4 mu)`.
+    let t = exp2(-4.0 * mu);
+    let powers = vec4<f32>(1.0, r, r * r, r * r * r);
+    let total = dot(powers, vec4<f32>(0.9609, 0.6648, -1.705, 0.322))
+        + t * dot(powers, vec4<f32>(0.1681, -1.6976, 0.9044, 1.4691))
+        + t * t * dot(powers, vec4<f32>(-0.1267, 0.0553, 3.4802, -3.616));
+    // `B`, the grazing edge: it goes as `(1 - mu)^3`.
+    let m = 1.0 - mu;
+    let edge = dot(powers.xyz, vec3<f32>(-0.5568, 2.6678, -2.2858))
+        + m * dot(powers.xyz, vec3<f32>(1.6266, -5.0684, 3.682));
+    let b = max(m * m * m * edge, 0.0);
+    let a = max(total - b, 0.0);
+    return f0 * a + vec3<f32>(specular_f90(f0) * b);
 }
 
 // How much of a surface's surrounding light its one mirror ray stands for: all of it at roughness

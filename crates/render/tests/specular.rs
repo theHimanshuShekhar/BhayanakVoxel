@@ -425,3 +425,98 @@ fn steel_under_a_leaf_canopy_gets_the_suns_full_highlight_from_the_reference() {
         );
     }
 }
+
+/// The metals of the rough-wall measurement: iron, steel and copper as `materials.toml` has them,
+/// and a gold-like one, over a floor of rock.
+const WALL_METALS: [(&str, [f32; 3], f32); 4] = [
+    ("iron", [0.545, 0.539, 0.533], 0.45),
+    ("steel", [0.685, 0.679, 0.671], 0.3),
+    ("copper", [0.94, 0.63, 0.53], 0.3),
+    ("gold", [1.0, 0.77, 0.34], 0.3),
+];
+
+/// Primary over the Reference on the shaded front face of a metal wall that stands on open rock
+/// and mirrors the ground before it (the look-dev sheet's arrangement), per channel, with
+/// the game's light and the sun `elevation` degrees up behind the wall.
+fn wall_ratio(colour: [f32; 3], roughness: f32, elevation: f32, tier: SpecularTier) -> [f64; 3] {
+    const G: i32 = 1535;
+    let table = MaterialTable::parse(&format!(
+        "{}{}",
+        entry(1, "rock", [0.19, 0.17, 0.15], 0.9, 0.0),
+        entry(2, "metal", colour, roughness, 1.0)
+    ))
+    .unwrap();
+    let mut store = BrickStore::new();
+    for x in -96..96 {
+        for z in -48..128 {
+            for y in -4..0 {
+                store.set(VoxelCoord([x, G + y, z]), Some(Material(1)));
+            }
+        }
+    }
+    for x in -16..16 {
+        for y in 0..16 {
+            for z in -12..0 {
+                store.set(VoxelCoord([x, G + y, z]), Some(Material(2)));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let mut camera = Camera::looking_at(
+        [4.0, f64::from(G) + 30.0, 56.0],
+        [0.0, f64::from(G) + 8.0, 0.0],
+    );
+    // Narrow enough that every pixel is on the front face.
+    camera.fov_y = 0.14;
+    let (s, c) = elevation.to_radians().sin_cos();
+    let n = 1.09f32.sqrt();
+    let sun = Sun::new([0.3 * c / n, s, -c / n], DEFAULT_ANGULAR_RADIUS).unwrap();
+    let mut gpu = Offscreen::with_materials(Resolution::native(48, 48), &scene, &table).unwrap();
+    gpu.set_ground_level(f64::from(G));
+    gpu.set_sun(sun);
+    gpu.set_flat_ambient(false);
+    gpu.set_specular_tier(tier);
+    for _ in 0..63 {
+        gpu.render(&camera);
+    }
+    let primary = mean_primary(&mut gpu, &camera);
+    let reference = converged_reference(&mut gpu, &camera);
+    std::array::from_fn(|c| primary[c] / reference[c].max(1e-9))
+}
+
+/// What Primary gets of the Reference on a rough metal wall that mirrors the ground before it, at
+/// noon (sunlit ground) and at golden hour (the wall's own shadow): the lobe's share of the
+/// surroundings along it (`glossy_surroundings`). Held from both sides, so neither view can move
+/// unnoticed. Where Primary differs from 1: the radiance cache holds one mean for all the surfaces
+/// around a face, not the light from the direction the lobe looks in (ADR 0005's bias ledger). A
+/// metal as rough as this never traces a ray, so both tiers draw it the same.
+#[test]
+fn a_rough_metal_wall_takes_the_light_of_what_it_mirrors() {
+    // (Material, sun's elevation, Primary over the Reference in red, green and blue).
+    let cases = [
+        (WALL_METALS[0], 55.0, [0.995, 0.896, 0.743]),
+        (WALL_METALS[0], 10.0, [0.871, 0.623, 0.495]),
+        (WALL_METALS[1], 55.0, [0.839, 0.807, 0.748]),
+        (WALL_METALS[1], 10.0, [1.298, 0.864, 0.663]),
+        (WALL_METALS[2], 55.0, [0.840, 0.808, 0.748]),
+        (WALL_METALS[2], 10.0, [1.288, 0.865, 0.663]),
+        (WALL_METALS[3], 55.0, [0.841, 0.808, 0.748]),
+        (WALL_METALS[3], 10.0, [1.286, 0.864, 0.664]),
+        // The widest lobe takes the bounce light, and the fit of the lobe's integral holds there.
+        (
+            ("fully rough", [0.5, 0.5, 0.5], 1.0),
+            55.0,
+            [1.078, 1.025, 0.974],
+        ),
+    ];
+    for ((name, colour, roughness), elevation, want) in cases {
+        let ratio = wall_ratio(colour, roughness, elevation, SpecularTier::FLOOR);
+        eprintln!("{name} at {elevation}: ratio {ratio:.3?}");
+        for c in 0..3 {
+            assert!(
+                (ratio[c] - want[c]).abs() < 0.04,
+                "{name} at {elevation} degrees: {ratio:.3?} of the Reference, expected {want:?}"
+            );
+        }
+    }
+}

@@ -1286,14 +1286,14 @@ impl Offscreen {
             .collect()
     }
 
-    /// The radiance cache's table as it stands, `GI_SLOT_WORDS` (12) words a slot, for tests of
+    /// The radiance cache's table as it stands, `GI_SLOT_WORDS` words a slot, for tests of
     /// how the table is kept (`cache.wgsl` has the layout).
     pub fn read_radiance_cache(&mut self) -> Vec<u32> {
         let buffer = crate::tracer::radiance_cache_buffer(&self.tracer).clone();
         let encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let size = crate::tracer::GI_CACHE_SLOTS * 12 * 4;
+        let size = crate::tracer::GI_CACHE_SLOTS * crate::tracer::GI_SLOT_WORDS * 4;
         let bytes = crate::read_buffer(&self.device, &self.queue, encoder, &buffer, size);
         bytes
             .as_chunks::<4>()

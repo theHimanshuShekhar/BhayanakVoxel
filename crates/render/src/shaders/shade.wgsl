@@ -318,11 +318,39 @@ fn glossy_reflected(ray: Ray, hit: Hit, normal: vec3<f32>) -> vec3<f32> {
     return dir;
 }
 
+// The light around a surface along `dir`, for a lobe that sends no ray (#404): the sky above the
+// horizon, as far as the face sees the sky there (the share of its cache cell's samples that
+// escaped, `CacheCell::sky`), and below it the surfaces around the face, the sunlit ground before a
+// wall or the shaded floor at golden hour: what the cell's samples got from them
+// (`CacheCell::surfaces`) over the share of the samples that met one. The edge between them is as
+// wide as the lobe. A face with no cell yet takes the bounce light, so a cave never starts out lit
+// by the sky.
+fn glossy_surroundings(face: vec3<f32>, dir: vec3<f32>, alpha: f32, bounce_env: vec3<f32>, cell: CacheCell) -> vec3<f32> {
+    if !cell.known {
+        return bounce_env;
+    }
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), atmo.up.xyz, atmosphere_on());
+    let facing_up = dot(face, up);
+    // The share of a face's cosine-weighted hemisphere that is above the horizon, over flat ground.
+    let above = 0.5 * (1.0 + facing_up);
+    let surfaces = cell.surfaces / max(1.0 - cell.sky, 0.25);
+    let open = clamp(cell.sky / max(above, 1e-3), 0.0, 1.0);
+    if open <= 0.0 {
+        return surfaces;
+    }
+    let width = clamp(2.0 * alpha, 0.1, 0.8);
+    // A face that looks up has no ground below it: its whole lobe is the sky and what hides it.
+    let window = mix(smoothstep(-width, width, dot(dir, up)), 1.0, max(facing_up, 0.0));
+    // lighting: Sky and atmosphere
+    let sky = reflected_sky(dir);
+    return mix(surfaces, sky, open * window);
+}
+
 // Primary's indirect glossy reflection (#404): the lobe's share of the surrounding light
-// (`specular_dfg`) times that light. The rough part is the sky along the mirror, as far as the place
-// sees the sky (the share of its radiance-cache cell's bounce rays that escaped, `CacheCell::sky`),
-// and the incident bounce light otherwise; the `specular` pass's mirror ray takes over from it as
-// far as `mirror_weight` says (on a tier that traces one).
+// (`specular_dfg`) times that light. The surroundings are `glossy_surroundings` along the lobe's
+// dominant direction, which leans from the mirror toward the normal as the lobe widens; the
+// `specular` pass's mirror ray takes over from them as far as `mirror_weight` says (on a tier that
+// traces one).
 fn glossy_indirect(ray: Ray, hit: Hit, colour: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, bounce_env: vec3<f32>, traced: vec4<f32>) -> vec3<f32> {
     let material = hit.material;
     let metal = metalness(material);
@@ -334,23 +362,20 @@ fn glossy_indirect(ray: Ray, hit: Hit, colour: vec3<f32>, normal: vec3<f32>, vie
     let f0 = specular_f0(colour, metal) * fade;
     let ndotv = max(dot(normal, view_dir), 0.0);
     let dfg = specular_dfg(f0, rough, ndotv);
-    let dir = glossy_reflected(ray, hit, normal);
+    let alpha = specular_alpha(rough);
+    // The peak of a rough GGX lobe (Lagarde and de Rousiers, "Moving Frostbite to PBR", 2014).
+    let lean = (1.0 - alpha) * (sqrt(1.0 - alpha) + alpha);
+    let dir = normalize(mix(normal, glossy_reflected(ray, hit, normal), lean));
+    // Without bounce light there is no cache: the sky along the lobe as it is.
     // lighting: Sky and atmosphere
-    let sky_env = reflected_sky(dir);
-    // Without bounce light there is no cache: the sky along the mirror as it is. A place with no
-    // cell yet sees none, so that a cave never starts out lit by the sky.
-    var sky_visibility = 1.0;
+    var surroundings = reflected_sky(dir);
     if frame.light.y == 1u {
         // lighting: Bounce light
-        sky_visibility = cache_incident(hit.voxel, hit.normal, hit.t).sky;
+        let cell = cache_incident(hit.voxel, hit.normal, hit.t);
+        surroundings = glossy_surroundings(hit.normal, dir, alpha, bounce_env, cell);
     }
-    // The cell's share has no direction, and below the horizon `escaped_sky` is the horizon's sky:
-    // a mirror direction that points into the ground sees the bounce light, not the sky.
-    let elevation = select(dir.y, dot(dir, atmo.up.xyz), atmosphere_on());
-    sky_visibility *= smoothstep(-0.2, 0.2, elevation);
-    // A rough lobe sees mostly the incident light the cache and the bounces already hold.
-    let near_env = mix(bounce_env, sky_env, sky_visibility);
-    let rough_env = mix(near_env, bounce_env, smoothstep(0.35, 0.9, rough));
+    // The widest lobes reach all round: their light is the hemisphere's mean.
+    let rough_env = mix(surroundings, bounce_env, smoothstep(0.5, 1.0, rough));
     // Without the `specular` pass the texture holds nothing of this frame.
     let mirrored = select(0.0, mirror_weight(rough), frame.specular.x > 0.5 && traced.w > 0.5);
     return dfg * mix(rough_env, traced.xyz, mirrored);
@@ -557,9 +582,9 @@ fn traced_reflection(ray: Ray, hit: Hit, dir: vec3<f32>, skip_stairs: bool, uv: 
         let chosen = pixel_hash(vec2<u32>(pixel_seed, frame.gi.x), WATER_SEED) % every == 0u;
         if !cell.known || (cell.age > REFRESH_AGE && chosen) {
             let fresh = gi_fill(mirror, landed, pixel_seed);
-            cache_add(cell, fresh.xyz, fresh.w > 0.5);
+            cache_add(cell, fresh);
             if !cell.known {
-                incident = fresh.xyz;
+                incident = fresh.light;
             }
         }
     }

@@ -194,11 +194,11 @@ fn gi_distance(ray: Ray, landed: Hit) -> f32 {
 // One sample of the light incident on the surface `hit` that a bounce ray landed on: the sun, an
 // emitter, and one more bounce that reads the cache where it lands (what the cache does not have
 // yet it counts as dark). This is what the cache's cells are made of.
-fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> vec4<f32> {
+fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> CacheSample {
     let n = frame.gi.x;
     let g = sample_group(pixel_seed, n, GI_GROUP_FILL, false);
-    var light = gi_sun(ray, hit, g.zw);
-    light += gi_emitters(ray, hit, hit.normal, sample_group(pixel_seed, n, GI_GROUP_FILL_EMITTER, false));
+    let sun = gi_sun(ray, hit, g.zw);
+    var light = gi_emitters(ray, hit, hit.normal, sample_group(pixel_seed, n, GI_GROUP_FILL_EMITTER, false));
     let next = gi_bounce(ray, hit, hit.normal, g.xy);
     // lighting: Bounce light
     let landed = trace_within(next, frame.gi_reach.x);
@@ -208,7 +208,7 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> vec4<f32> {
         // lighting: Clouds
         let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
         // lighting: Sky and atmosphere
-        return vec4<f32>(light + escaped_sky(next.dir) * dim, 1.0);
+        return CacheSample(sun + light + escaped_sky(next.dir) * dim, light, true);
     }
     light += gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
     // lighting: Bounce light
@@ -217,11 +217,11 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> vec4<f32> {
         // lighting: Per-Voxel colour variation
         light += surface_albedo(landed, false) * cell.light;
     }
-    return vec4<f32>(light, 0.0);
+    return CacheSample(sun + light, light, false);
 }
 
 // The light incident on the pixel's surface from the emitters, one bounce and the cache: one sample.
-fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec4<f32> {
+fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> CacheSample {
     let n = frame.gi.x;
     var light = gi_emitters(ray, hit, normal, sample_group(pixel_seed, n, GI_GROUP_EMITTER, false));
     let next = gi_bounce(ray, hit, normal, sample_group(pixel_seed, n, GI_GROUP_BOUNCE, false).xy);
@@ -233,7 +233,7 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec4<f32
         // lighting: Clouds
         let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_place(ray, hit)).y);
         // lighting: Sky and atmosphere
-        return vec4<f32>(light + escaped_sky(next.dir) * dim, 1.0);
+        return CacheSample(light + escaped_sky(next.dir) * dim, light, true);
     }
     light += gi_emitted(next, landed, hit.voxel, normal, hit.normal);
     // lighting: Bounce light
@@ -246,13 +246,14 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec4<f32
     let chosen = pixel_hash(vec2<u32>(pixel_seed, n), GI_SEED) % every == 0u;
     if !cell.known || (cell.age > REFRESH_AGE && chosen) {
         let fresh = gi_fill(next, landed, pixel_seed);
-        cache_add(cell, fresh.xyz, fresh.w > 0.5);
+        cache_add(cell, fresh);
         if !cell.known {
-            incident = fresh.xyz;
+            incident = fresh.light;
         }
     }
     // lighting: Per-Voxel colour variation
-    return vec4<f32>(light + surface_albedo(landed, false) * incident, 0.0);
+    let gathered = light + surface_albedo(landed, false) * incident;
+    return CacheSample(gathered, gathered, false);
 }
 
 // Which pixel of each 2 x 2 block traces in frame `n`: the four in turn, in an order that puts
@@ -384,7 +385,7 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
         }
         let pixel_seed = pixel_hash(id.xy, GI_SEED);
         let gathered = gi_gather(ray, hit, normal, pixel_seed);
-        gi = gathered.xyz;
+        gi = gathered.light;
         if pixel_hash(id.xy, GI_SEED ^ frame.gi.x) % GI_FEED_ONE_IN == 0u {
             // The surface's own sample, with the sun's light there as `shadows` found it, is what
             // the cell holds.
@@ -397,7 +398,7 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
             let incident = gi + frame.sun_radiance.xyz * textureLoad(sun_weights, id.xy, 0).x * through;
             // lighting: Bounce light
             let own = cache_incident(hit.voxel, hit.normal, hit.t);
-            cache_add(own, incident, gathered.w > 0.5);
+            cache_add(own, CacheSample(incident, gathered.surfaces, gathered.escaped));
         }
     }
     textureStore(gi_out, id.xy, vec4<f32>(to_stored(gi), frame.pre_exposure.x));

@@ -443,12 +443,12 @@ fn a_wall_thinner_than_a_cell_keeps_the_light_of_the_lit_side_off_the_dark_one()
     assert!(lit > 0.01, "the lit side is lit: {lit}");
 }
 
-/// The slots of the radiance cache (12 words each, `cache.wgsl`): the cells that hold light
+/// The slots of the radiance cache (`GI_SLOT_WORDS` words each, `cache.wgsl`): the cells that hold light
 /// (check, odd, and a weight), and the tombstones of the cells that were dropped (check 2).
 fn cache_census(gpu: &mut Offscreen) -> (usize, usize, usize) {
     const TOMBSTONE: u32 = 2;
     let words = gpu.read_radiance_cache();
-    let slots = words.chunks(12);
+    let slots = words.chunks(render::tracer::GI_SLOT_WORDS as usize);
     let live: Vec<u32> = slots
         .clone()
         .filter(|s| s[0] & 1 == 1 && f32::from_bits(s[8]) > 0.0)
