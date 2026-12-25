@@ -80,7 +80,8 @@ struct Frame {
     // bits of an f32, and one unused.
     water_tier: vec4<u32>,
     // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
-    // `GiReach`), then three unused.
+    // `GiReach`); 1 while a pixel's own bounce light of an earlier frame is from before a jump of
+    // the light (#509, `gi_reconstruct`); two unused.
     gi_reach: vec4<f32>,
     // The specular tier (`SpecularTier`): 1 if the `specular` pass traces the mirror ray of polished
     // surfaces (0: the floor, none), then three unused.
@@ -114,7 +115,8 @@ fn from_stored(stored: vec3<f32>) -> vec3<f32> {
 //   0: base colour, roughness
 //   1: noise scale (Voxels), hue jitter (radians), value jitter, metalness
 //   2: emitted light (colour times intensity), transmission (#402)
-//   3: transparency, IOR, 1 if the table defines the id, 1 if hits are shaded with smooth normals
+//   3: transparency, IOR, 1 if the table defines the id (2 if it is waterlogged, #531), 1 if hits
+//      are shaded with smooth normals
 // The binding and `RECORD_VEC4S` are declared in trace.wgsl (joined before this file), because the
 // walk's shadow transmittance reads the table too.
 const UNKNOWN = vec3<f32>(1.0, 0.0, 1.0);

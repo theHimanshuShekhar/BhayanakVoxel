@@ -747,10 +747,15 @@ ADR 0015 shrinks the home Planet to **100 km in radius** and draws every launch'
   with no flags draws a random seed and the radius from it; `--seed N` and `--radius-km R` (on the
   client, before or after a tool subcommand) set either alone, and the in-game Planet panel shows
   the drawn pair and makes another Planet from entered values. The seed and radius are printed on
-  launch (`planet: seed 0x…, radius … km`) so a fresh draw can be repeated with the flags.
-- **The three radius curves and clamps** (`world_map/scaling.rs`). Below 50 km they are the
-  identity and the landform model runs on the Planet's own radius, so the 40 km test fixture is
-  main's ground untouched. At the home 100 km radius `horizontal` and `climate` are exactly 1 and
+  launch (`planet: seed 0x…, radius … km`) so a fresh draw can be repeated with the flags. Since #543
+  the seed can be any text, in the panel and in `--seed`: a whole number or `0x` hex means itself,
+  and anything else is hashed, trimmed and in lower case, with a fixed hash
+  (`bins/client/src/seed.rs`); the log prints the hex.
+- **The three radius curves and clamps** (`world_map/scaling.rs`). The 40 km test fixture alone
+  has them all at 1 and runs the landform model on its own radius, so it is main's ground
+  untouched. Below 50 km, where only a player can set a radius (down to 25 km, #543, ADR 0015's
+  amendment), the same curves go on: continents and Climate stay at their 50 km clamps and the
+  height falls with `sqrt(r)`. At the home 100 km radius `horizontal` and `climate` are exactly 1 and
   `height` is `sqrt(100 / 320) = 0.559`. Let `u = radius_km / 100`:
   - **continents** `horizontal = clamp(sqrt(u), 0.75, 1.35)`: the landform model runs on the old
     320 km model sphere scaled by `u / horizontal` (`feature_radius_km`), so every km in its plates,

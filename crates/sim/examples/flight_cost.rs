@@ -13,7 +13,8 @@
 //! time, and the bricks made; and, from `/proc/self/task/*/stat`, the CPU of each live thread, to
 //! see the main thread and the workers apart. Linux only for the CPU figures (zeros elsewhere).
 //! `--cores N` makes the ground as a machine of N threads would (its ceiling and its threads);
-//! `--rate N` fixes the rate, as the game had it before (1024). The flight is as long as it is
+//! `--rate N` fixes the server's rate, as the game had it before (1024); the client has none, since
+//! it makes what its ticks touch. The flight is as long as it is
 //! asked (`--seconds`, 10 by default); `--walk` runs on the ground at 7 m/s instead. `--profile
 //! low-end` (or `BHAYANAK_PROFILE=low-end`) is the machine's low-end profile, as in the game.
 
@@ -173,13 +174,12 @@ fn main() {
     if let Some(cores) = cores {
         let ceiling = Ground::ceiling_for(cores);
         let threads = machine::bulk_threads_for(cores);
-        client = client.with_ground_limits(Some(ceiling), Some(threads));
+        client = client.with_ground_threads(threads);
         server = server
             .with_ground_ceiling(ceiling)
             .with_ground_threads(threads);
     }
     if let Some(rate) = rate {
-        client = client.with_ground_rate(rate);
         server = server.with_ground_rate(rate);
     }
     println!(

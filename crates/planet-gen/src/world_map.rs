@@ -61,7 +61,7 @@ pub mod routing;
 pub(crate) mod warp;
 
 pub mod scaling;
-pub use scaling::{MAX_RADIUS_KM, MIN_RADIUS_KM, Scaling};
+pub use scaling::{MAX_RADIUS_KM, MIN_DRAWN_RADIUS_KM, MIN_RADIUS_KM, Scaling};
 
 pub use crate::biomes::BiomeId;
 pub use crate::planet::spawn::{Spawn, SpawnStep, View};
@@ -119,22 +119,25 @@ pub const WORLD_RADIUS: i32 = voxels(100_000.0);
 /// so that a texel is about 245 m as the old 320 km map's was: the same detail at the same sizes
 /// in metres, the same erosion limit, and a map made in a fraction of a second. At 200 km the
 /// Guard alone (levels 9 to 13) is millions of bricks.
+///
+/// This exact radius is the fixture's alone, with every [`Scaling`] at 1: a Planet a player sets to
+/// 40 km is one Voxel bigger ([`scaling::radius_voxels`], #543).
 pub const TEST_RADIUS: i32 = voxels(40_000.0);
 
 /// The salt of [`radius_from_seed`]: chosen so that the pinned seed (`0xB4A7A9AC`) draws the home
 /// Planet's 100 km, and so that the draw is otherwise the splitmix64 hash of the seed.
 const RADIUS_SALT: u64 = 0x9e37_79b9_7f4a_7c43;
 
-/// The radius in whole kilometres that `seed` draws, between [`MIN_RADIUS_KM`] and
-/// [`MAX_RADIUS_KM`] (ADR 0015): a launch with a seed and no radius, or a save, draws it this
-/// way. Splitmix64's finaliser of the seed and [`RADIUS_SALT`], then the range, so it is the same
+/// The radius in whole kilometres that `seed` draws, between [`MIN_DRAWN_RADIUS_KM`] and
+/// [`MAX_RADIUS_KM`] (ADR 0015; a player can set down to [`MIN_RADIUS_KM`], #543): a launch with
+/// a seed and no radius, or a save, draws it this way. Splitmix64's finaliser of the seed and [`RADIUS_SALT`], then the range, so it is the same
 /// everywhere and the pinned seed draws 100 km.
 pub fn radius_km_from_seed(seed: u64) -> u32 {
     let mut z = seed ^ RADIUS_SALT;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^= z >> 31;
-    MIN_RADIUS_KM + (z % u64::from(MAX_RADIUS_KM - MIN_RADIUS_KM + 1)) as u32
+    MIN_DRAWN_RADIUS_KM + (z % u64::from(MAX_RADIUS_KM - MIN_DRAWN_RADIUS_KM + 1)) as u32
 }
 
 /// The radius in Voxels that `seed` draws ([`radius_km_from_seed`]).
