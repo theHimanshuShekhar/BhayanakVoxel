@@ -24,7 +24,7 @@ use crate::emitters::{
 };
 use crate::gi::GiReach;
 use crate::gpu_materials;
-use crate::light_watch::LightWatch;
+use crate::light_watch::{Light, LightWatch};
 use crate::look::{Look, LookUniform};
 use crate::paging::{ScenePaging, ShaderPages};
 use crate::post::{self, CameraLight, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
@@ -2837,12 +2837,9 @@ impl Tracer {
         // A jump of the light drops everything of the old one (#509). If it is the clock that
         // jumped, the eye does not adapt from the old time either: the exposure is set at once, as
         // for a first frame.
+        let clock_set = self.clock_jumped;
         let dropped = self.drop_stale_light(encoder, sun);
-        let rate = if std::mem::take(&mut self.clock_jumped) && dropped {
-            1.0
-        } else {
-            rate
-        };
+        let rate = if clock_set && dropped { 1.0 } else { rate };
         // A new sun starts the history over, whatever else is the same: the lit image's shadows
         // are the sun's, and nothing of the old sun's is to be carried into the new one.
         if dropped || self.history_sun_epoch != self.sun_epoch {
@@ -3811,10 +3808,14 @@ impl Tracer {
     /// of the radiance cache, ahead of every pass that reads it, and has the clouds start over what
     /// they keep of the light. Says whether it did; the caller drops its own histories.
     fn drop_stale_light(&mut self, encoder: &mut wgpu::CommandEncoder, sun: &Sun) -> bool {
-        let jumped = self
-            .light_watch
-            .step(sun.direction(), self.post.light().ev100)
-            && self.jump_drop;
+        let now = self.post.light();
+        let light = Light {
+            sun: sun.direction(),
+            ev100: now.ev100,
+            unfaded_ev100: now.unfaded_ev100,
+        };
+        let clock_set = std::mem::take(&mut self.clock_jumped);
+        let jumped = self.light_watch.step(light, clock_set) && self.jump_drop;
         if jumped {
             self.light_drops += 1;
             self.own_light_stale = STALE_OWN_LIGHT_FRAMES;
@@ -3910,18 +3911,21 @@ impl Tracer {
         // A look with no atmosphere is lit in no physical unit: the pixels alone meter it.
         let physical = self.air().is_some();
         let elevation = mu_s.clamp(-1.0, 1.0).asin().to_degrees();
-        let ev100 = physical.then(|| {
-            camera_exposure::outdoor_ev100(&Outdoors {
-                air: &air,
-                mu_s,
-                haze: self.haze(),
-                night_level: self.night.level,
-                moon_light,
-                moon_mu,
-                night_limit: self.night_look.limit_ev100,
-                twilight: view.twilight,
+        let metered = |twilight: f32| {
+            physical.then(|| {
+                camera_exposure::outdoor_ev100(&Outdoors {
+                    air: &air,
+                    mu_s,
+                    haze: self.haze(),
+                    night_level: self.night.level,
+                    moon_light,
+                    moon_mu,
+                    night_limit: self.night_look.limit_ev100,
+                    twilight,
+                })
             })
-        });
+        };
+        let ev100 = metered(view.twilight);
         let lift = if physical {
             post::lift_in_the_air(view.camera_height as f32, air.top_height)
         } else {
@@ -3929,6 +3933,7 @@ impl Tracer {
         };
         CameraLight {
             ev100,
+            unfaded_ev100: metered(1.0),
             precision: camera_exposure::light_precision(ev100),
             night: if physical {
                 crate::night::grade_weight(elevation)

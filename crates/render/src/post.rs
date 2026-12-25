@@ -334,6 +334,9 @@ pub(crate) struct CameraLight {
     /// no atmosphere, whose light is in no physical unit: the pixels alone meter it, within
     /// [`METERED_ALONE_STOPS`].
     pub ev100: Option<f32>,
+    /// [`CameraLight::ev100`] with no twilight fade ([`crate::night::twilight`]): what a running
+    /// clock's light is watched for a jump by ([`crate::light_watch`]).
+    pub unfaded_ev100: Option<f32>,
     /// What the light asks in precision ([`camera_exposure::light_precision`]).
     pub precision: f32,
     /// How much of the night Grade there is ([`night::grade_weight`]).
@@ -360,6 +363,7 @@ impl Default for CameraLight {
     fn default() -> Self {
         Self {
             ev100: Some(14.85),
+            unfaded_ev100: Some(14.85),
             precision: 1.0,
             night: 0.0,
             look: night::NightLook::default(),
@@ -944,6 +948,7 @@ mod tests {
         // Space over the dawn: the sunlit face on a sixteenth of the picture.
         let dawn = CameraLight {
             ev100: Some(5.0),
+            unfaded_ev100: Some(5.0),
             trim_down: camera_exposure::trim_down_stops(5.0, 0.0),
             lift: 0.0,
             ..noon
