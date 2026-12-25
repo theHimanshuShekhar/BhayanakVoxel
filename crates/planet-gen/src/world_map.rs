@@ -3084,10 +3084,12 @@ fn erode(
                 let (mut shed, mut gained) = (0, 0);
                 for n in around {
                     let mut talus = talus_here.max(talus_of[usize::from(young[n])]);
-                    if carved_at(index) || carved_at(n) {
+                    let height = i32::from(last[n]);
+                    // The mask is read only where the ground would move without it (a wall's talus
+                    // is no smaller): most texels do not move, and the pass is over all of them.
+                    if (here - height).abs() > talus && (carved_at(index) || carved_at(n)) {
                         talus = talus.max(wall);
                     }
-                    let height = i32::from(last[n]);
                     shed += moved(here, height, talus);
                     gained += moved(height, here, talus);
                 }
