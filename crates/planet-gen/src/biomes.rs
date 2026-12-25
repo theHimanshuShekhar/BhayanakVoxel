@@ -555,6 +555,9 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.roughness.to_bits().to_le_bytes());
         push(&[u8::from(row.sea_ice)]);
         push(&def.reef_depth.to_bits().to_le_bytes());
+        push(&def.blades.chance.to_bits().to_le_bytes());
+        push(&def.blades.flowers.to_bits().to_le_bytes());
+        push(&[u8::from(def.blades.dry)]);
         for list in [&row.formations, &row.plants, &row.cover] {
             push(&(list.len() as u64).to_le_bytes());
             for a in list {
@@ -778,6 +781,15 @@ mod tests {
             ),
             ("roughness = 0.65", "roughness = 0.66"),
             ("name = \"Meadow\"", "name = \"Meadows\""),
+            (
+                "chance = 0.6, flowers = 0.025",
+                "chance = 0.5, flowers = 0.025",
+            ),
+            ("flowers = 0.025", "flowers = 0.03"),
+            (
+                "flowers = 0.025, dry = false",
+                "flowers = 0.025, dry = true",
+            ),
         ] {
             assert!(built_in_text().contains(from), "{from}");
             let edited = built_in_text().replacen(from, to, 1);

@@ -428,6 +428,8 @@ pub struct Planet {
     /// Whether Plants (#205) grow: always, but in the tests of the terrain, which they would
     /// hide (see `tests::terrain_planet`).
     plants: bool,
+    /// Whether the grassy ground has its blades (#434); see [`Planet::without_blades`].
+    blades: bool,
     /// The coarsest mip level whose bricks have the Plants' shapes: [`PLANT_MAX_LEVEL`] (8), or
     /// fewer on a machine that is too small for the coarse Plants (see
     /// [`Planet::plant_levels_for`]); above it a coarse ground Voxel takes the canopy's tint.
@@ -508,6 +510,7 @@ impl Planet {
         shape.max += formations.largest_reach().ceil() as i32;
         Planet {
             plants: true,
+            blades: true,
             plant_levels: PLANT_MAX_LEVEL,
             cover_density: 1.0,
             shape,
@@ -575,6 +578,14 @@ impl Planet {
     /// machine, so that the Planet that a test reads is the same on every machine.
     pub fn with_cover_density(mut self, share: f64) -> Planet {
         self.cover_density = share.clamp(0.0, 1.0);
+        self
+    }
+
+    /// This Planet without the blades of grass (#434), with its ground cover and every other
+    /// Plant: for the tests that hold the coarse levels to a downsample of level 0, which the
+    /// blades' own forms (half as tall a count at level 1, paint at level 2) are not.
+    pub fn without_blades(mut self) -> Planet {
+        self.blades = false;
         self
     }
 
@@ -1988,14 +1999,21 @@ impl Planet {
     }
 
     /// Whether a box of `corners`, whose nearest point is `near` from the centre, is `reach` or
-    /// more above the highest ground, river and lake under it.
-    fn clears_ground_and_water(&self, corners: &[[f64; 3]], near: f64, reach: f64) -> bool {
+    /// more above the highest ground under it and `over_water` or more above the highest river
+    /// and lake.
+    fn clears_ground_and_water(
+        &self,
+        corners: &[[f64; 3]],
+        near: f64,
+        reach: f64,
+        over_water: f64,
+    ) -> bool {
         let river = Near::build(&self.map, corners, 1.0);
         let bounds = self.ground_range_water(corners, 1.0, river.as_ref());
         // A lake's or a river's surface can sit above the ground under it, so the highest
         // surface under the box is the higher of the ground and the water.
-        let highest = bounds.high.max(bounds.water);
-        near >= self.shape.sea + highest + reach + SLACK
+        let highest = (bounds.high + reach).max(bounds.water + over_water);
+        near >= self.shape.sea + highest + SLACK
     }
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is air, for
@@ -2027,7 +2045,7 @@ impl Planet {
         // when the crystals alone leave it not above the ground, or when the longest reach of a
         // Plant still leaves it above: only the bricks in the band of air that a Plant can
         // reach need to know whether one does.
-        let above = |reach: f64| {
+        let above = |reach: f64, over_water: f64| {
             let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
                 std::array::from_fn(|a| {
                     if i >> a & 1 == 0 {
@@ -2051,14 +2069,14 @@ impl Planet {
             {
                 return false;
             }
-            self.clears_ground_and_water(&corners, near, reach)
+            self.clears_ground_and_water(&corners, near, reach, over_water)
         };
         // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
         // near the box, as a cluster does.
         let crystals = self
             .crystal_reach(level, low, high)
             .max(self.formation_reach(low, high));
-        if !above(crystals) {
+        if !above(crystals, crystals) {
             return false;
         }
         if !self.plants {
@@ -2070,19 +2088,21 @@ impl Planet {
         // answered `true` for it. (A box above the layer's own reach is air at once, whatever its
         // level.)
         let longest = crystals.max(PLANT_UP_REACH);
-        if !above(longest) {
+        if !above(longest, longest) {
             let at = level.min(self.plant_levels);
             if self.tree_reach(at, low, high) != 0.0 {
                 return false;
             }
         }
-        // Blades of grass (#434) stand on any grassy ground, with no sites to ask.
-        if self.blades_on() && !above(BLADE_REACH) {
+        // Blades of grass (#434) stand on any grassy ground, with no sites to ask, and never on
+        // water (which the crystals' answer above has already cleared).
+        if self.blades_on() && !above(BLADE_REACH, 0.0) {
             return false;
         }
         // The ground cover (#273) stands a few metres above the ground at most: only the bricks in
         // that band of air ask where its clumps are.
-        if !above(crystals.max(COVER_UP_REACH)) {
+        let cover = crystals.max(COVER_UP_REACH);
+        if !above(cover, cover) {
             let at = level.min(COVER_MAX_LEVEL);
             return self.plant_reach(trees::Layer::Undergrowth, at, low, high) == 0.0;
         }
@@ -2497,6 +2517,12 @@ mod tests {
     pub(super) fn planet() -> &'static Planet {
         static PLANET: OnceLock<Planet> = OnceLock::new();
         PLANET.get_or_init(|| Planet::new(WorldMap::with_radius(SEED, SIZE, TEST_RADIUS)))
+    }
+
+    /// [`planet`] without the blades of grass (#434): see [`Planet::without_blades`].
+    fn unbladed_planet() -> &'static Planet {
+        static PLANET: OnceLock<Planet> = OnceLock::new();
+        PLANET.get_or_init(|| Planet::from_shared_map(planet().shared_map()).without_blades())
     }
 
     /// [`planet`] without Plants (#205): for the tests that hold the ground to what its Biomes
@@ -3189,34 +3215,35 @@ mod tests {
     /// beside the bricks that it makes a coarse brick from, to tell the ones that are exposed.
     #[derive(Debug)]
     struct Ground {
+        planet: &'static Planet,
         above: usize,
     }
 
     impl BrickSource for Ground {
         fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
-            planet_brick(self.above + level, coord)
+            planet_brick(self.planet, self.above + level, coord)
         }
     }
 
     /// The Planet's brick at `coord` of mip `level`, which may be 0.
-    fn planet_brick(level: usize, coord: BrickCoord) -> Brick {
+    fn planet_brick(planet: &Planet, level: usize, coord: BrickCoord) -> Brick {
         match level {
-            0 => planet().brick(coord),
-            n => planet().coarse_brick(n, coord),
+            0 => planet.brick(coord),
+            n => planet.coarse_brick(n, coord),
         }
     }
 
     /// The brick at `coord` of mip `level` as the pyramid's downsampling makes it from the Planet's
     /// bricks of level 0 under it, which are 8 to the power of `level`: the real thing.
-    fn downsampled(level: usize, coord: BrickCoord) -> Brick {
+    fn downsampled(planet: &'static Planet, level: usize, coord: BrickCoord) -> Brick {
         let side = 1 << level;
         let mut store = BrickStore::new();
-        store.set_source(Ground { above: 0 });
+        store.set_source(Ground { planet, above: 0 });
         for i in 0..side * side * side {
             let child = BrickCoord(std::array::from_fn(|a| {
                 coord.0[a] * side + (i >> (level * a) & (side - 1))
             }));
-            let brick = planet().brick(child);
+            let brick = planet.brick(child);
             if !brick.is_air() {
                 store.insert(child, brick);
             }
@@ -3254,8 +3281,8 @@ mod tests {
             while h < surface.max(0.0) + 80.0 {
                 let coord = ancestor(along(d, planet().sea_radius() + h).brick(), level);
                 h += step;
-                let made = planet().coarse_brick(level, coord);
-                let real = downsampled(level, coord);
+                let made = unbladed_planet().coarse_brick(level, coord);
+                let real = downsampled(unbladed_planet(), level, coord);
                 if made.is_uniform() && made == real {
                     continue;
                 }
@@ -3310,7 +3337,7 @@ mod tests {
         let (mut differ, mut total, mut made_crystal, mut real_crystal) = (0, 0, 0, 0);
         for coord in coords {
             let made = planet().coarse_brick(level, *coord);
-            let real = downsampled(level, *coord);
+            let real = downsampled(planet(), level, *coord);
             for l in locals() {
                 let (m, r) = (made.get(l), real.get(l));
                 made_crystal += usize::from(is_crystal(m));
@@ -3391,11 +3418,14 @@ mod tests {
 
     /// The brick at `coord` of mip `level` as the pyramid's downsampling makes it from the eight
     /// bricks one level finer that [`Planet::coarse_brick`] generates, by the pyramid's own rule.
-    fn downsampled_from_finer(level: usize, coord: BrickCoord) -> Brick {
+    fn downsampled_from_finer(planet: &'static Planet, level: usize, coord: BrickCoord) -> Brick {
         let mut store = BrickStore::new();
-        store.set_source(Ground { above: level - 1 });
+        store.set_source(Ground {
+            planet,
+            above: level - 1,
+        });
         for child in coord.children() {
-            let brick = planet_brick(level - 1, child);
+            let brick = planet_brick(planet, level - 1, child);
             if !brick.is_air() {
                 store.insert(child, brick);
             }
@@ -3437,7 +3467,7 @@ mod tests {
             let directions = lines().into_iter().chain(spread()).collect();
             for coord in bricks_over_the_ground(level, directions) {
                 let made = planet().coarse_brick(level, coord);
-                let real = downsampled_from_finer(level, coord);
+                let real = downsampled_from_finer(planet(), level, coord);
                 if made.is_uniform() && made == real {
                     continue;
                 }
@@ -3495,12 +3525,12 @@ mod tests {
             let (mut differ, mut solidity, mut total) = (0, 0, 0);
             let directions = lines().into_iter().chain(spread().step_by(2)).collect();
             for coord in bricks_over_the_ground(level, directions) {
-                let made = planet().coarse_brick(level, coord);
+                let made = unbladed_planet().coarse_brick(level, coord);
                 if made.is_air() {
                     continue;
                 }
-                let real = downsampled_from_finer(level, coord);
-                let ground = planet().terrain(level, coord);
+                let real = downsampled_from_finer(unbladed_planet(), level, coord);
+                let ground = unbladed_planet().terrain(level, coord);
                 for local in locals().filter(|&l| made.get(l).is_some()) {
                     let exposed = (0..6).any(|face| {
                         let step = if face % 2 == 0 { -1 } else { 1 };
@@ -3511,7 +3541,7 @@ mod tests {
                         }
                         let mut beside = middle(level, coord, local);
                         beside[face / 2] += f64::from(step) * size;
-                        planet().material_sized(beside, size).is_none()
+                        unbladed_planet().material_sized(beside, size).is_none()
                     });
                     // A Plant's own Voxels (see above) are not the ground's Material.
                     let plant = |m: Option<Material>| {
@@ -4140,19 +4170,25 @@ mod tests {
             .crystal_reach(level, low, high)
             .max(planet.formation_reach(low, high))
             .max(planet.tree_reach_of_every_tree(level, low, high));
-        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
-            std::array::from_fn(|a| {
-                if i >> a & 1 == 0 {
-                    low[a] - reach
-                } else {
-                    high[a] + reach
-                }
-            })
-        });
-        let river = Near::build(&planet.map, &corners, 1.0);
-        let bounds = planet.ground_range_water(&corners, 1.0, river.as_ref());
-        let highest = bounds.high.max(bounds.water);
+        let bounds = |reach: f64| {
+            let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+                std::array::from_fn(|a| {
+                    if i >> a & 1 == 0 {
+                        low[a] - reach
+                    } else {
+                        high[a] + reach
+                    }
+                })
+            });
+            let river = Near::build(&planet.map, &corners, 1.0);
+            planet.ground_range_water(&corners, 1.0, river.as_ref())
+        };
+        let all = bounds(reach);
+        let highest = all.high.max(all.water);
+        // The blades of grass (#434) stand over ground only.
         near >= planet.shape.sea + highest + reach + SLACK
+            && (!planet.blades_on()
+                || near >= planet.shape.sea + bounds(BLADE_REACH).high + BLADE_REACH + SLACK)
     }
 
     #[test]

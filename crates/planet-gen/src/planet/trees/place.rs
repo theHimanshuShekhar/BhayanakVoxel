@@ -808,14 +808,16 @@ impl Planet {
         };
         let leaf = kind.leaf().map(|m| {
             let shades = kind.leaf_shades();
-            // One shade a tree, and one a bush or drift of bushes (#434).
-            let shaded = kind.layer() == Layer::Trees || matches!(kind, Kind::Bush | Kind::Shrub);
-            let shade = if shaded && !shades.is_empty() {
-                let i = ((dice.next() * shades.len() as f64) as usize).min(shades.len() - 1);
-                shades[i]
-            } else {
-                m
+            // One shade a tree, and one a bush or shrub (#434): theirs is the clump's colour draw,
+            // so that no other draw moves and they keep their shapes.
+            let draw = match kind {
+                Kind::Bush | Kind::Shrub => Some(flower),
+                _ if kind.layer() == Layer::Trees && !shades.is_empty() => Some(dice.next()),
+                _ => None,
             };
+            let shade = draw.map_or(m, |draw| {
+                shades[((draw * shades.len() as f64) as usize).min(shades.len() - 1)]
+            });
             if matches!(kind, Kind::Broadleaf | Kind::Bush) && yellow {
                 DRY_LEAVES
             } else if kind == Kind::Shrub && yellow {

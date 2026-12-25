@@ -92,7 +92,7 @@ fn clump(seed: u64, face: i32, i: i32, j: i32) -> f64 {
 impl Planet {
     /// Whether this Planet grows blades at all.
     pub(in crate::planet) fn blades_on(&self) -> bool {
-        self.plants && self.cover_density > 0.0
+        self.plants && self.blades && self.cover_density > 0.0
     }
 
     /// Makes the blades of `brick`, the brick at `coord` of mip `level`: air only at levels 0 and
@@ -684,6 +684,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_brick_with_blades_is_never_called_air_nor_is_a_brick_over_it() {
+        let full = planet().clone().with_cover_density(1.0);
+        let mut with_blades = 0;
+        for level in 0..=COVER_MAX_LEVEL {
+            for coord in bricks(level) {
+                let (bare, with) = grown(&full, level, coord);
+                if with == bare {
+                    continue;
+                }
+                with_blades += 1;
+                // The loader skips a whole subtree on this answer.
+                let mut above = coord;
+                for up in level..=12 {
+                    assert!(
+                        !full.air_below(up, above),
+                        "a hole: level {up} {above:?} over {coord:?} of level {level}"
+                    );
+                    above = above.parent();
+                }
+            }
+        }
+        assert!(with_blades > 30, "{with_blades} bricks with blades");
     }
 
     #[test]

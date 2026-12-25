@@ -375,7 +375,7 @@ walk_through = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 82] = [
+    const IDS: [(u16, &str); 87] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -458,6 +458,11 @@ walk_through = false
         (80, "bright leaves"),
         (81, "deep leaves"),
         (82, "blue needles"),
+        (83, "bright grass blade"),
+        (84, "deep grass blade"),
+        (85, "grass tip"),
+        (86, "straw blade"),
+        (87, "straw tip"),
     ];
 
     #[test]
@@ -638,8 +643,8 @@ walk_through = false
         };
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
-        // the trees (#205) and the nine of the ground cover (#273).
-        assert!((28..=60).contains(&count(Category::Natural)));
+        // the trees (#205), the nine of the ground cover (#273) and the five of the grass blades (#434).
+        assert!((28..=64).contains(&count(Category::Natural)));
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }
