@@ -438,8 +438,9 @@ impl Ground {
             self.next += 1;
         }
         let source = self.source.as_deref();
-        // A thread is worth its start (some tens of microseconds) from a few hundred microseconds
-        // of bricks: a small fill, which is most of a walker's, is made on this thread.
+        // A pool worker is worth waking from a few hundred microseconds of bricks (64 bricks are
+        // about 250 microseconds at the surface): a small fill, which is most of a walker's, is
+        // made on this thread.
         let threads = self.threads.min(missing.len() / PER_THREAD).max(1);
         let made = machine::par_map_joined(&missing, PIECE, threads, |&coord| {
             source.map_or(Brick::AIR, |source| source.brick(0, coord))
