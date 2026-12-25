@@ -203,7 +203,12 @@ impl Emitters {
             threads,
             |from, chunk| {
                 let first = from / NODE_WORDS;
-                for (words, n) in chunk.chunks_exact_mut(NODE_WORDS).zip(&nodes[first..]) {
+                for (words, n) in chunk
+                    .as_chunks_mut::<NODE_WORDS>()
+                    .0
+                    .iter_mut()
+                    .zip(&nodes[first..])
+                {
                     for a in 0..3 {
                         words[a] = n.min[a] as u32;
                         words[3 + a] = n.max[a] as u32;
@@ -217,7 +222,12 @@ impl Emitters {
         );
         machine::par_chunks(box_words, PACK_PIECE * BOX_WORDS, threads, |from, chunk| {
             let first = from / BOX_WORDS;
-            for (words, b) in chunk.chunks_exact_mut(BOX_WORDS).zip(&boxes[first..]) {
+            for (words, b) in chunk
+                .as_chunks_mut::<BOX_WORDS>()
+                .0
+                .iter_mut()
+                .zip(&boxes[first..])
+            {
                 for a in 0..3 {
                     words[a] = b.min[a] as u32;
                     words[4 + a] = b.max[a] as u32;
