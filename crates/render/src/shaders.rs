@@ -33,6 +33,8 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/sampling.wgsl"),
     "\n",
+    include_str!("shaders/specular.wgsl"),
+    "\n",
     include_str!("shaders/atmosphere_model.wgsl"),
     "\n",
     include_str!("shaders/sky.wgsl"),
@@ -63,6 +65,8 @@ pub const PATHTRACE: &str = concat!(
     include_str!("shaders/common.wgsl"),
     "\n",
     include_str!("shaders/sampling.wgsl"),
+    "\n",
+    include_str!("shaders/specular.wgsl"),
     "\n",
     include_str!("shaders/atmosphere_model.wgsl"),
     "\n",
@@ -306,6 +310,7 @@ mod tests {
                 "shadows",
                 "shade_pass",
                 "water_pass",
+                "specular",
                 "gi_samples",
                 "gi_trace"
             ]
@@ -544,7 +549,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 62] = [
+    const BINDINGS: [&str; 64] = [
         "scene",
         "table",
         "regions",
@@ -603,6 +608,8 @@ mod tests {
         "water_mirror",
         "water_albedo_out",
         "water_mirror_out",
+        "glossy_out",
+        "glossy",
         // The Primary's cloud pass (#335): its uniform (the key light's direction and radiance are
         // read from it by `cloud_light`'s caller, marked there), the lit image it composites over,
         // its history and the noise that erodes the density. They carry the "Clouds" row's light,
@@ -643,7 +650,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 24] = [
+    const FILES: [&str; 25] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -651,6 +658,7 @@ mod tests {
         "trace_hw.wgsl",
         "common.wgsl",
         "sampling.wgsl",
+        "specular.wgsl",
         "primary.wgsl",
         "shade.wgsl",
         "post.wgsl",
@@ -705,10 +713,11 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 12] = [
+    const SHADE_FILES: [(&str, &str); 13] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
+        ("specular.wgsl", include_str!("shaders/specular.wgsl")),
         (
             "atmosphere_model.wgsl",
             include_str!("shaders/atmosphere_model.wgsl"),
@@ -735,10 +744,11 @@ mod tests {
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     ];
-    const PATHTRACE_FILES: [(&str, &str); 9] = [
+    const PATHTRACE_FILES: [(&str, &str); 10] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
+        ("specular.wgsl", include_str!("shaders/specular.wgsl")),
         (
             "atmosphere_model.wgsl",
             include_str!("shaders/atmosphere_model.wgsl"),
@@ -1068,11 +1078,13 @@ mod tests {
             if name == "shade.wgsl" {
                 assert!(source.contains("trace_past_stairs(start, hit, frame.gi_reach.x)"));
                 assert!(source.contains(
-                    "occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
+                    "occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
                 ));
             } else {
                 assert!(source.contains("trace_past_stairs(ray, mirror_origin, 3.4e38)"));
-                assert!(source.contains("occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w)"));
+                assert!(source.contains(
+                    "occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
+                ));
             }
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
@@ -1118,7 +1130,8 @@ mod tests {
         }
         // The Reference's mirror takes the direction the one function gave it, with no fold of its own.
         let pathtrace = include_str!("shaders/pathtrace.wgsl");
-        assert!(pathtrace.contains("leave(ray, hit, water.reflected)"));
+        assert!(pathtrace.contains("water_leave(ray, hit, water)"));
+        assert!(water.contains("leave(ray, left, surface.reflected)"));
         assert!(!pathtrace.contains("var away"));
     }
 

@@ -49,12 +49,14 @@ fn ground_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &planet_patch()).unwrap();
     gpu.set_ground_level(1535.0);
     gpu.set_gi_reach(render::GiReach::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
 fn orbit_gpu() -> Offscreen {
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &Scene::default()).unwrap();
     gpu.set_ground_level(GROUND);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
