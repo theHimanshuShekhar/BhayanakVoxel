@@ -90,9 +90,6 @@ const STAIR_CELL: i32 = 1 << 16;
 const SLOPE_CELL: i32 = 1 << 15;
 /// The rise over run of a wall: from 47° to 57°.
 const WALL_SLOPE: [f64; 2] = [1.07, 1.54];
-/// The least half width of a trough's floor, in texels of the coarse grid: a narrower one is lost
-/// between the texels of a diagonal valley, which leaves sills along it and its river on a wall.
-const FLOOR_TEXELS: f64 = 0.75;
 /// The distance from the floor's edge over which the wall turns up to its slope, in metres.
 const FOOT: f64 = 60.0;
 /// The distance over which the stairs and basins of a floor fade into the walls, which rise from
@@ -171,7 +168,6 @@ pub(super) fn key() -> u64 {
         FEEDS_M,
         FEEDS as f64,
         BLEND,
-        FLOOR_TEXELS,
         MARKED_METRES,
         f64::from(WALL_TALUS_MILLI),
     ];
@@ -531,8 +527,7 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
                     + (WALL_SLOPE[1] - WALL_SLOPE[0])
                         * (0.5 + 0.5 * value_noise(salts[2], lattice(up), SLOPE_CELL, &mut None));
                 let at = position(up);
-                let least = FLOOR_TEXELS * texel;
-                let width = half_width(size, s, fade).max(least) as f32;
+                let width = half_width(size, s, fade) as f32;
                 let r = receiver[t];
                 if r != NONE && surface[r as usize] >= 0 {
                     let r = r as usize;
@@ -542,7 +537,7 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
                         width
                     } else {
                         let (s, size, fade) = shape(r);
-                        half_width(size, s, fade).max(least) as f32
+                        half_width(size, s, fade) as f32
                     };
                     seeds.push((
                         t as u32,
