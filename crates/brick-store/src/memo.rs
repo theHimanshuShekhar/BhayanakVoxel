@@ -44,7 +44,7 @@ struct Slot {
     level: u8,
     /// Bit 0: `solid_below` is known; bit 1: it is true; bit 2: `air_below` is known; bit 3: true;
     /// bit 4: `clear_water` is known; bit 5: true; bit 6: `water_in_reach` is known; bit 7: true;
-    /// bit 15: the slot is in use.
+    /// bit 8: `see_through` is known; bit 9: true; bit 15: the slot is in use.
     bits: u16,
 }
 
@@ -97,7 +97,8 @@ impl<S: BrickSource> Memoized<S> {
     }
 
     /// The answer in the table for `which` (0 for `solid_below`, 2 for `air_below`, 4 for
-    /// `clear_water`, 6 for `water_in_reach`: the bit of "known"), if it is there; else `ask`, remembered.
+    /// `clear_water`, 6 for `water_in_reach`, 8 for `see_through`: the bit of "known"), if it is
+    /// there; else `ask`, remembered.
     fn answer(
         &self,
         which: u16,
@@ -175,6 +176,10 @@ impl<S: BrickSource> BrickSource for Memoized<S> {
 
     fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
         self.answer(6, level, coord, || self.inner.water_in_reach(level, coord))
+    }
+
+    fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        self.answer(8, level, coord, || self.inner.see_through(level, coord))
     }
 
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {

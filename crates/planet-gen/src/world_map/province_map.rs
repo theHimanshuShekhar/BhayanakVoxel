@@ -271,7 +271,7 @@ impl Provinces {
     /// which has the map's texels but not the landform's temporary boxes, and for tests).
     pub fn for_planet(seed: u64, radius_voxels: i32, threads: usize) -> Provinces {
         let radius_km = f64::from(radius_voxels) / VOXELS_PER_METRE / 1000.0;
-        let scaling = Scaling::for_radius_km(radius_km);
+        let scaling = Scaling::of(radius_voxels);
         let feature_radius = scaling.feature_radius_km(radius_km);
         let noises = Noises::new(seed);
         let plates = Plates::new(seed, feature_radius, &noises.plates, threads);

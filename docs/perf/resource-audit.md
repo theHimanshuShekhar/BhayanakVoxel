@@ -1089,6 +1089,54 @@ treats it as a blocking hard floor (graceful low end / no out-of-memory) and rec
 - **Ceiling tier only** (`SpecularTier`: ray queries and at least 6 GiB of video memory, unknown counting as enough): the `specular` pass traces one mirror ray for each pixel at roughness under 0.2 that shines. It has its own timer. On the floor tier the pass is begun and dispatches nothing, so the pass list is the same everywhere. No memory budget of its own beyond one internal-size texture. The diffuse part's share (`diffuse_kept`) is one polynomial per shining pixel and per Reference hit.
 - **Not measured:** the cost on the 4090 and the low-end profile; both are owed to the showcase run. Follow-ups: read video memory from the adapter (`machine::Profile::video_memory` is unset on the machines that do not report it, so a small card with ray queries gets the ceiling), and the water tier judges the machine by CPU class.
 
+## Where the first fill's time goes near the player (#544)
+
+Measured with temporary counters and timers (not committed) over the first 73 s of a CPU-only cold
+fill (until the drawn ground within 800 m was at its band's level), standing still,
+`BHAYANAK_MEMORY_MIB=3000` (which starts the LOD
+bias at 3.0, its most: the bands are a third as far out as at the default, and the near bubble ends
+at about 69 m, not 206 m), 14 logical processors shared with other work (load average 23 to 33).
+**The times are wall times of nice-19 workers on an overloaded box, so they are inflated by
+preemption**; the shares are what to read.
+
+- **Jobs.** 303 858 ground jobs, 635 worker-s (2.1 ms a job of eight children); 8 402 Plant jobs,
+  88 worker-s (10.5 ms a job, levels 6 and 7). 192 257 of the ground jobs (63%) gave no brick at
+  all.
+- **Inside the jobs.** Making bricks 334 worker-s (1.79 million, 186 µs each); **`air_below`
+  197 worker-s** (2.40 million calls, 82 µs each); `solid_below` 78 (30 µs); `has_plants` 35
+  (2.2 ms); the water entries 2. At level 0 `air_below` costs 71 µs a call, about a level 0 brick
+  (61 µs), and it is true for only about 13% of them.
+- **Inside the generator** (with the spawn ring and the Guard): terrain 306 worker-s, of which the
+  Voxels are 166 and finding the exposed ones 56; trees 185 (levels 7 and 8 take 4.0 ms and 17 ms
+  a brick: the far Plant passes); rivers 57; undergrowth 7; carvers 2; crystals 1.
+- **Order.** Held-back time was small (26 worker-s; 45 of 3 749 frames at `MAX_AHEAD`), so in this
+  stage the workers, not the scene thread, bound the fill.
+
+### The split at the default budget, and what the first cut took (#544)
+
+Temporary counters again, after the coarse-first load order (#548): standing still,
+`BHAYANAK_MEMORY_MIB=10000`, 14 logical processors shared with other work (load 23 to 43).
+
+- **Bricks.** 1 733 889 jobs to "near 200 m complete" generated 11.85 million bricks and kept
+  2.02 million (17%): 9.86 million were air (83%), 0.33 million uniform, 1.72 million mixed. 76% of
+  the jobs kept nothing. Level 0 alone was 1.12 million jobs and 8.03 million bricks, 7.0 million
+  of them air. The two-pass levels had 156 Plant jobs, so skipping proved-empty ground there is
+  worth next to nothing.
+- **Time** (inclusive worker wall seconds inside the job's ground half, 3 464 in all): `air_below`
+  1 251, `solid_below` 537, making bricks 1 368 (terrain 711, trees 635, cover 38, crystals 4), the
+  children's answers 40, water 3.
+- **The cut.** `solid_below` and `air_below` now say "not solid" or "not air" from the ground height
+  at the box's middle, before any bound over the whole box. The answers are the same as the bounds
+  alone give (tested over every Biome, water and tree line, levels 0 to 9). A replay of 200 000
+  recorded jobs on 12 threads gave the same output hash and went from about 200 to about 155 CPU
+  seconds (about 860 µs to 660 µs a level 1 job).
+- **What is left**, on a 60 000 job replay with timers (inclusive, so they overlap): making bricks
+  about 55% and `air_below` about 37%. Inside them: `Detail::bounds` (36% of its calls ask for a
+  lattice box already asked for, so a per-thread memo is bit-identical), the exact warped box (2
+  square roots and 6 divides a lattice point: a structure-of-arrays loop), the river `Near::build`,
+  and the trees' query, placing and reach. Columns cannot be shared between sibling bricks
+  bit-identically: a brick's points are on radial columns, not on the job's axis-aligned footprint.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a
@@ -1821,3 +1869,48 @@ The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m c
   17), publishing (19), coarsen and relax (16). Workers still wait about 1 000 worker-s with jobs
   queued although few frames are at the cap; by elimination this is mostly the queue's re-sort,
   which the other workers wait out, and it was not timed.
+
+## The client's ground (#544)
+
+The client used to make a ball of ground of its own around the character, 8 m in radius, on the frame thread, though its store already held nearly all of those bricks from the loader. Every time the ball was moved, one tick made up to 1 345 bricks. Now a tick makes only the bricks that it touches and neither the store nor its ground holds, and is run again from where it began (`sim::ground`, "The client makes only what a tick touches"). The server keeps its ball: its Leash is what it has made.
+
+`cargo run --release -p sim --example ground_fill_cost`, 60 s of steady walk on the dev box (14 threads, busy with other builds), with **no** loader store at all, which is the worst case:
+
+| | Before | After |
+|---|---|---|
+| Most bricks in one tick | 1 345 | 67 (74 at a run) |
+| Slowest fill in one tick | 200 to 230 ms | 4.3 ms (5.6 ms at a run) |
+| Ticks over 4 ms, of 3 600 | 737 | 2 (11 at a run) |
+
+## The loader's queue is put in order by every worker (#544)
+
+Since #548 a walk's queue is up to about 2.3 million jobs, and it is put in order again every 3.2 m. One thread did that: the others waited, and giving up jobs went through the whole queue on the frame thread with the lock held. The queue is now max-heaps of at most 32 768 jobs (`SHARD`, a fixed piece size). The next job is the greatest of their tops, so jobs are taken in the order that one heap would give. Each worker puts a shard in order and then takes a job; a worker with no job to take goes on sorting. Jobs given up on are taken out the same way. After a sort the next one rests three times as long as the sort took the workers at it side by side (`REST_AFTER_SORT`), so that at most a quarter of the time goes into sorting; a queue of one shard is all out while it is sorted. A stepped loader sorts all of it before a job, so it makes the same bricks as before.
+
+`cargo test --release -p client -- --ignored --nocapture --test-threads=1 the_cost_of_a_long_queue` runs both measurements on 2 300 000 jobs of 80 bytes. Dev box, 14 logical processors, shared and loaded (load average 9 to 54).
+
+**A minute's walk** at 5 m/s: workers that sleep 1 ms for each job, and a frame thread that syncs every 16 ms. Main and this change run back to back, twice (load 25 to 54):
+
+| Threads, workers | Jobs, main | Jobs, after | Longest wait, main | Longest wait, after | Waiting, main | Waiting, after |
+|---|---|---|---|---|---|---|
+| 1, 1 | 38 856, 38 540 | 41 951, 41 908 | 330, 290 ms | 21, 36 ms | 30.3, 28.8 % | 22.3, 22.1 % |
+| 4, 2 | 77 458, 78 184 | 90 430, 90 066 | 322, 245 ms | 84, 126 ms | 29.3, 28.3 % | 16.1, 16.0 % |
+| 14, 12 | 471 724, 469 255 | 589 778, 589 218 | 263, 398 ms | 92, 95 ms | 27.3, 28.1 % | 7.0, 6.8 % |
+
+Time sorting counts as waiting. The longest wait includes being preempted on a loaded machine. Sorts in a minute: 92, but 77 and 83 after on one worker, where the rest is longer than the walk takes to move 3.2 m.
+
+**One sort** (main at load 9 to 24, after at load 21 to 50):
+
+| | Main | After |
+|---|---|---|
+| All of the queue, 1 / 4 / 14 threads, best run | 135 / 122 / 116 ms | 108 / 54 / 35 ms |
+| Longest that one worker is at it | the whole sort | 2 to 6 ms at 1 thread, 2 to 11 ms at 4, 20 to 42 ms at 14 (preempted) |
+| Popping 14 336 jobs, lock held | 28 ms | 19 to 20 ms |
+| Giving up a quarter of the jobs, frame thread, lock held | 215 ms | none: the workers do it |
+
+Keeping back the 1 024 nearest jobs for each worker while one thread sorted the rest (tried first) left waits of 280 to 320 ms.
+
+**Follow-ups, with their cost.**
+
+- On one or two workers sorting is still a large share of the time: 110 to 170 ms of one thread a sort, 1.5 sorts a second at a walk, so up to about a quarter of one worker and an eighth of two. Far jobs change order little in 3.2 m; sorting them less often would cut most of it.
+- On the 4090 a walk leaves the workers idle about half the time, and this harness found 18 to 30 % on main, more on a busier machine. The sort does not explain all of it: the final 4090 run should read the idle time again.
+- One worker is below the low-end reference (4 threads, 2 workers).

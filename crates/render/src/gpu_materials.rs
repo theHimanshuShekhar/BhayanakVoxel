@@ -9,7 +9,7 @@
 //! | 0    | base colour (linear RGB)        | roughness        |
 //! | 1    | noise scale (Voxels), hue jitter (radians), value jitter | metalness |
 //! | 2    | emitted light: colour times intensity | transmission (#402) |
-//! | 3    | transparency, IOR, `defined` (1 if the table has the id) | `smooth` (1 if the surface is shaded with smooth computed normals: every Natural Material, #202; Building and Light ones keep their face normals) |
+//! | 3    | transparency, IOR, `defined` (0 if the table lacks the id, 1 if it has it, 2 if it is `waterlogged` too, #531) | `smooth` (1 if the surface is shaded with smooth computed normals: every Natural Material, #202; Building and Light ones keep their face normals) |
 //!
 //! The ids are 16 bits, so the table is at most 64 Ki records of 64 bytes. Hardness, density and
 //! the Fluid kind are for the simulation, not the shaders, so they are not here. Keep the layout
@@ -40,7 +40,9 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
             [
                 d.transparency,
                 d.ior,
-                1.0,
+                // Defined, and 2 for a Material that stands in water (`is_waterlogged` in
+                // water.wgsl).
+                if d.waterlogged { 2.0 } else { 1.0 },
                 // Only Natural Materials (the ground, rock, crystals) are shaded smooth. Built
                 // ones keep their face normals (a wall is flat, its edges are meant to be hard),
                 // and so do Lights (the lamps; lava is Natural). A Piece that a player places is
@@ -100,6 +102,18 @@ mod tests {
         assert!(record(&packed, leaves.id)[2][3] > 0.0);
         let rock = table.by_name("rock").unwrap();
         assert_eq!(record(&packed, rock.id)[2][3], 0.0);
+    }
+
+    #[test]
+    fn a_waterlogged_material_packs_2_as_its_defined_number() {
+        let table = MaterialTable::built_in();
+        let packed = pack(table);
+        for d in table.defs() {
+            let want = if d.waterlogged { 2.0 } else { 1.0 };
+            assert_eq!(record(&packed, d.id)[3][2], want, "{}", d.name);
+        }
+        let seagrass = table.by_name("seagrass").unwrap();
+        assert_eq!(record(&packed, seagrass.id)[3][2], 2.0);
     }
 
     #[test]

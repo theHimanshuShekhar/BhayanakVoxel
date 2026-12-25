@@ -7,7 +7,7 @@ A detailed voxel game set on a spherical planet, where players reshape a finely 
 ### World
 
 **Planet**:
-A spherical world the game takes place on; voxel all the way through and editable at every point. A Save has 4 to 7, each 50 to 200 km in radius, generated procedurally and randomised per save; the home Planet, where the Spawn is, is about 100 km on the showcase's pinned seed (ADR 0015). A Moon is a Planet too.
+A spherical world the game takes place on; voxel all the way through and editable at every point. A Save has 4 to 7, each 50 to 200 km in radius as the seed draws it (a player can set 25 km and up), generated procedurally and randomised per save; the home Planet, where the Spawn is, is about 100 km on the showcase's pinned seed (ADR 0015). A Moon is a Planet too.
 _Avoid_: World, map, level
 
 **World map**:
@@ -325,7 +325,7 @@ _Avoid_: Idle, paused
 ### Walking
 
 **Ground**:
-The part of the Planet around a character that both client and server have generated, which the character stands on and touches. It follows the character; what lies beyond it is not yet known.
+The part of the Planet around a character that has been generated for it, which the character stands on and touches. It follows the character. The server makes a ball of it in advance, and its Leash is inside that ball; the client makes in advance none of it, and only the bricks that a tick touches and the loader does not hold (#544).
 _Avoid_: Terrain cache, collision set
 
 **Leash**:
