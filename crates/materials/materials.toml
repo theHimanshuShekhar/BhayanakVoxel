@@ -35,6 +35,10 @@
 #                       character. Wood, logs, cactus and the ground stay solid. The ground's
 #                       surface Materials are never walk-through, so "dry grass" (a Biome's
 #                       surface) is not: the grass tufts of #273 are Materials of their own.
+#   waterlogged         whether a Voxel of it stands in water (#531): a sea Plant. It is its own
+#                       shape and Material, and it is also water: you swim through it, the sea's
+#                       surface is unbroken over it, and cutting it leaves water. brick-store
+#                       names the same Materials (`water.rs`), and a test keeps the two in step.
 #
 # Glass (transparency, ior) and metalness are stored now; only M1b shades them.
 
@@ -57,6 +61,7 @@ hardness = 6.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 2
@@ -77,6 +82,7 @@ hardness = 2.0
 density = 1500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 3
@@ -97,6 +103,7 @@ hardness = 2.0
 density = 1400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 4
@@ -117,6 +124,7 @@ hardness = 2.5
 density = 1800.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 5
@@ -137,6 +145,7 @@ hardness = 3.0
 density = 1700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 6
@@ -157,6 +166,7 @@ hardness = 1.0
 density = 1600.0
 fluid = "sand"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 7
@@ -177,6 +187,7 @@ hardness = 4.0
 density = 2300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 8
@@ -197,6 +208,7 @@ hardness = 4.0
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 9
@@ -217,6 +229,7 @@ hardness = 4.5
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 10
@@ -237,6 +250,7 @@ hardness = 7.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 11
@@ -257,6 +271,7 @@ hardness = 7.0
 density = 3000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 12
@@ -277,6 +292,7 @@ hardness = 8.0
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 13
@@ -297,6 +313,7 @@ hardness = 9.0
 density = 3300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 14
@@ -317,6 +334,7 @@ hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 15
@@ -337,6 +355,7 @@ hardness = 2.0
 density = 920.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 16
@@ -357,6 +376,7 @@ hardness = 10.0
 density = 9000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 17
@@ -377,6 +397,7 @@ hardness = 6.0
 density = 2600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 18
@@ -397,6 +418,7 @@ hardness = 2.5
 density = 600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 19
@@ -417,6 +439,7 @@ hardness = 2.5
 density = 650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 20
@@ -437,6 +460,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 21
@@ -457,6 +481,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 22
@@ -477,6 +502,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 23
@@ -497,6 +523,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 24
@@ -517,6 +544,7 @@ hardness = 1.5
 density = 700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 25
@@ -537,6 +565,7 @@ hardness = 0.5
 density = 200.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 26
@@ -557,6 +586,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # Water is solid to the generator's proofs: a brick wholly under the sea is "solid below" and
 # sealed, so deep water is never generated or drawn (#142). Transparent water (M1b) must revisit
@@ -583,6 +613,7 @@ hardness = 0.0
 density = 1000.0
 fluid = "water"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 28
@@ -603,6 +634,7 @@ hardness = 0.0
 density = 2800.0
 fluid = "lava"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 29
@@ -623,6 +655,7 @@ hardness = 1.0
 density = 1600.0
 fluid = "sand"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 30
@@ -643,6 +676,7 @@ hardness = 3.0
 density = 1400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 31
@@ -663,6 +697,7 @@ hardness = 1.0
 density = 1700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 32
@@ -683,6 +718,7 @@ hardness = 1.5
 density = 800.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 33
@@ -703,6 +739,7 @@ hardness = 2.5
 density = 650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 34
@@ -723,6 +760,7 @@ hardness = 2.5
 density = 700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 35
@@ -743,6 +781,7 @@ hardness = 6.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 36
@@ -763,6 +802,7 @@ hardness = 5.0
 density = 1900.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 37
@@ -783,6 +823,7 @@ hardness = 6.5
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 38
@@ -803,6 +844,7 @@ hardness = 5.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 39
@@ -823,6 +865,7 @@ hardness = 8.0
 density = 7870.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 40
@@ -843,6 +886,7 @@ hardness = 9.0
 density = 7850.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 41
@@ -863,6 +907,7 @@ hardness = 5.0
 density = 8960.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 42
@@ -883,6 +928,7 @@ hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 43
@@ -903,6 +949,7 @@ hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 44
@@ -923,6 +970,7 @@ hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 45
@@ -943,6 +991,7 @@ hardness = 4.0
 density = 1900.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 46
@@ -963,6 +1012,7 @@ hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 47
@@ -983,6 +1033,7 @@ hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 48
@@ -1003,6 +1054,7 @@ hardness = 0.5
 density = 400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 49
@@ -1023,6 +1075,7 @@ hardness = 0.5
 density = 200.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 50
@@ -1043,6 +1096,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 51
@@ -1063,6 +1117,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 52
@@ -1083,6 +1138,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 53
@@ -1103,6 +1159,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 54
@@ -1123,6 +1180,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 55
@@ -1143,6 +1201,7 @@ hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # The crystal hues (#135, #148, #204): six to eight opaque, glossy, emissive crystals that the
 # generator's clusters are made of, one Material a hue, in the order of `planet_gen::crystals::HUES`.
@@ -1169,6 +1228,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 57
@@ -1189,6 +1249,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 58
@@ -1209,6 +1270,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 59
@@ -1229,6 +1291,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 60
@@ -1249,6 +1312,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 61
@@ -1269,6 +1333,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 62
@@ -1289,6 +1354,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 63
@@ -1309,6 +1375,7 @@ hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # ---- Added for the Biomes' ground (#294) --------------------------------------------------------
 
@@ -1331,6 +1398,7 @@ hardness = 2.0
 density = 1300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 65
@@ -1351,6 +1419,7 @@ hardness = 3.0
 density = 917.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 66
@@ -1371,6 +1440,7 @@ hardness = 3.0
 density = 1500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 67
@@ -1391,6 +1461,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 68
@@ -1411,6 +1482,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 69
@@ -1431,6 +1503,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 70
@@ -1451,6 +1524,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 71
@@ -1471,6 +1545,7 @@ hardness = 0.5
 density = 80.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 72
@@ -1491,6 +1566,7 @@ hardness = 0.5
 density = 60.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 73
@@ -1511,6 +1587,7 @@ hardness = 0.5
 density = 90.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 74
@@ -1531,6 +1608,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 75
@@ -1551,6 +1629,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 76
@@ -1571,6 +1650,7 @@ hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 77
@@ -1591,6 +1671,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 78
@@ -1611,6 +1692,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 79
@@ -1631,6 +1713,7 @@ hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 80
@@ -1651,6 +1734,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 81
@@ -1671,6 +1755,7 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 82
@@ -1691,3 +1776,25 @@ hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
+
+[[material]]
+id = 83
+name = "seagrass"
+category = "natural"
+colour = [0.07, 0.19, 0.055]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.25
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = true

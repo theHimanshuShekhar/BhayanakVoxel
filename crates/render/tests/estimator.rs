@@ -40,6 +40,7 @@ hardness = 1.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 "#
     ))
     .unwrap()
@@ -247,6 +248,7 @@ hardness = 1.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 "#
         )
     };
