@@ -68,6 +68,7 @@ pub use crate::planet::spawn::{Spawn, SpawnStep, View};
 pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
+pub use ice::FjordReport;
 pub use province_map::{PROVINCE_BLEND_KM, PlateSetting, ProvinceSample, ProvinceSite, Provinces};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
@@ -679,6 +680,8 @@ pub struct BuildTimes {
     /// The texels the ice lowered by more than 2 m, and the cirques it cut.
     pub ice_carved: u64,
     pub ice_cirques: u64,
+    /// The fjords it cut.
+    pub fjords: Vec<FjordReport>,
     /// Thermal erosion, the slope limit that follows it.
     pub erode: Duration,
     /// The lakes: the basin graph and the fill (#291).
@@ -1258,6 +1261,7 @@ impl WorldMap {
         drop(uplift);
         drop(young);
         let (ice_carved, ice_cirques) = (carved.texels, carved.cirques);
+        let fjords = carved.fjords.clone();
         let erode_took = lap();
         report("Draining the rivers", 0.77);
         let blank = Texel {
@@ -1377,6 +1381,7 @@ impl WorldMap {
             ice: ice_took,
             ice_carved,
             ice_cirques,
+            fjords,
             erode: erode_took,
             lakes: routed.lakes,
             drainage: routed.drainage_took,
@@ -3751,12 +3756,13 @@ mod tests {
                     threads,
                 },
             );
-            (carved, told.mask, told.texels, told.cirques)
+            (carved, told.mask, told.texels, told.cirques, told.fjords)
         };
         let alone = carve(1);
         assert_eq!(carve(4), alone, "4 threads");
         assert_eq!(carve(all), alone, "{all} threads");
-        let (carved, mask, texels, cirques) = alone;
+        let (carved, mask, texels, cirques, fjords) = alone;
+        println!("{} fjords", fjords.len());
         assert!(
             texels > 0 && cirques > 0,
             "{texels} texels, {cirques} cirques"
@@ -3764,8 +3770,11 @@ mod tests {
         let floor = (ice::FLOOR_METRES * f64::from(ELEVATION_UNITS_PER_METRE)) as i16;
         for (k, (&was, &is)) in heights.iter().zip(&carved).enumerate() {
             assert!(is <= was, "texel {k} rose from {was} to {is}");
-            assert!(was >= 0 || is == was, "sea texel {k} moved");
-            assert!(is >= was.min(floor), "texel {k} carved from {was} to {is}");
+            // Only a fjord cuts below the floor or moves the sea.
+            if mask[k] != ice::FJORD_MASK {
+                assert!(was >= 0 || is == was, "sea texel {k} moved");
+                assert!(is >= was.min(floor), "texel {k} carved from {was} to {is}");
+            }
             assert!(mask[k] == 0 || is < was, "texel {k} marked and not lowered");
         }
         // A carved wall stands no steeper than its limit towards any of its eight neighbours.

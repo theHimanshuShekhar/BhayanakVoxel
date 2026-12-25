@@ -871,7 +871,7 @@ The wave lands **after #397** (the 100 km Planet) and **before the showcase**. E
 
 Settled with you on 2026-12-24 (#418):
 
-- **Where fjords are.** Mostly in fjordland Provinces, which get whole fjord coasts; a rare single one where a big valley of another cold range meets the sea. A typical one is 10 to 25 km long and 0.6 to 2 km wide, with water 150 to 400 m deep inland and walls 500 to 1,200 m high.
+- **Where fjords are.** Mostly in fjordland Provinces, which get whole fjord coasts; rare single ones where a big valley of another cold range meets the sea. A Planet has at least one of those and at least three fjords in all where its valleys allow (decided in the build: fjordland lies only on cold passive coasts, and most Planets have little or none of it under the ice), the highest-walled valleys first, each 20 km or more from any other. A fjord is only cut, so its walls are as high as the land beside it. A typical one is 10 to 25 km long and 0.6 to 2 km wide, with water 150 to 400 m deep inland and walls 500 to 1,200 m high.
 - **Carved walls stand at 45 to 60 degrees**, bare rock over a flat floor, in U-valleys and fjords alike. Carved valleys therefore have their own slope limit: the thermal pass's would flatten them to about 11 degrees on low ground. A wall that is a bug (a seam, a texel edge, a step in the water) is still a defect.
 - **Hanging valleys.** A side valley is carved less deeply than the main one, so its river falls over the wall: several falls a fjord, wherever a real side river meets it.
 - **Ice lakes are common in icy Provinces**: small ones in cirques, long ones in every few big valleys. Their count is recorded against the map without them.

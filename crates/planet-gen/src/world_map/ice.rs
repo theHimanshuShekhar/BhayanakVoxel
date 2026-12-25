@@ -20,12 +20,16 @@
 //! towards all eight neighbours, and their texels marked for the thermal pass, which lets them
 //! stand at up to [`WALL_TALUS_MILLI`].
 //!
+//! **Fjords** ([`fjord`]) are cut by sections of their own, which go below the sea; the side
+//! valleys that meet their water are left to hang above it.
+//!
 //! Everything is a pass in pieces of a fixed size or a round of a river tree with integer sums, so
 //! the map is the same at any number of threads (ADR 0003).
 //!
-//! **Seams for slice 2b.** The floor is clamped at [`FLOOR_METRES`] above the sea (fjords are cut
-//! below it there), and a length of valley ends at its receiver's floor ([`end_floor`]: a hanging
-//! valley would end above it).
+//! A valley's floor is clamped at [`FLOOR_METRES`] above the sea, and a length of it ends at its
+//! receiver's floor ([`end_floor`]), but never below the height its side valley hangs at.
+
+mod fjord;
 
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
@@ -138,6 +142,13 @@ const SKIP_METRES: f64 = 250.0;
 /// those directions it is at most 1.082 times it, which is 58°.
 pub(super) const WALL_LIMIT: f64 = 1.45;
 
+/// How far from its centreline a fjord's cross-section reaches, in metres, and the rise over run
+/// of its walls: at the least and what a draw adds.
+const FJORD_REACH: f64 = 2600.0;
+const FJORD_SLOPE: [f64; 2] = [1.2, 0.23];
+/// The mask's value for a texel cut below the floor, by a fjord.
+pub(super) const FJORD_MASK: u8 = 2;
+
 /// How far a texel must be lowered to stand at the carved walls' own slope limit, in metres.
 const MARKED_METRES: f64 = 2.0;
 /// The slope that carved rock holds, as rise over run in thousandths: 60°.
@@ -198,10 +209,16 @@ pub(super) fn key() -> u64 {
         CIRQUE_ROUGH,
         SKIP_METRES,
         WALL_LIMIT,
+        FJORD_REACH,
+        FJORD_SLOPE[0],
+        FJORD_SLOPE[1],
     ];
-    numbers.iter().fold(0xcbf2_9ce4_8422_2325, |hash, n| {
-        (hash ^ n.to_bits()).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    numbers
+        .iter()
+        .chain(&fjord::numbers())
+        .fold(0xcbf2_9ce4_8422_2325, |hash, n| {
+            (hash ^ n.to_bits()).wrapping_mul(0x0000_0100_0000_01b3)
+        })
 }
 
 /// What the ice carves in.
@@ -219,6 +236,19 @@ pub(super) struct Setting<'a> {
     pub threads: usize,
 }
 
+/// A fjord, for the counts and the pictures.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FjordReport {
+    /// Its centreline from the mouth to the head, as directions.
+    pub path: Vec<[f64; 3]>,
+    /// The half width of its floor at each of those, in metres.
+    pub half: Vec<f32>,
+    /// Its deepest floor below the sea, in metres.
+    pub depth_m: f64,
+    /// Outside fjordland.
+    pub rare: bool,
+}
+
 /// What the carving did.
 #[derive(Default)]
 pub(super) struct Carved {
@@ -229,6 +259,7 @@ pub(super) struct Carved {
     pub texels: u64,
     /// The cirques.
     pub cirques: u64,
+    pub fjords: Vec<FjordReport>,
 }
 
 /// A length of trough from `a` to `b`, or a cirque (`a == b`, `bowl > 0`): positions in metres
@@ -245,6 +276,9 @@ struct Seed {
     /// The radius of a cirque, and the depth of its bowl; 0 for a trough.
     radius: f32,
     bowl: f32,
+    /// The lowest it cuts, and how far from its centreline it reaches.
+    least: f32,
+    reach: f32,
 }
 
 /// The height, in metres above the sea, of the cross-section of `seed` at the point `p`, where the
@@ -267,7 +301,9 @@ fn section(seed: &Seed, p: [f64; 3], rough: f64) -> f64 {
     if seed.radius > 0.0 {
         d *= 1.0 + CIRQUE_ROUGH * rough;
     } else {
-        d += WALL_ROUGH * rough * smooth((d - half) / WALL_ROUGH_FROM);
+        // A wide floor's walls wander further.
+        let wide = WALL_ROUGH * (half / 200.0).clamp(1.0, 2.0);
+        d += wide * rough * smooth((d - half) / WALL_ROUGH_FROM);
     }
     if seed.radius > 0.0 {
         let r = d / f64::from(seed.radius);
@@ -285,17 +321,17 @@ fn section(seed: &Seed, p: [f64; 3], rough: f64) -> f64 {
         slope * (e - FOOT / 2.0)
     };
     floor += (lerp(seed.base) - lerp(seed.floor)) * (e / BLEND).clamp(0.0, 1.0);
-    let past = (d - (REACH - BEND)).max(0.0);
-    (floor + wall + BEND_CURVE * past * past).max(FLOOR_METRES)
+    let past = (d - (f64::from(seed.reach) - BEND)).max(0.0);
+    (floor + wall + BEND_CURVE * past * past).max(f64::from(seed.least))
 }
 
-/// The floor at which a length of valley ends: its receiver's own, if the ice reaches it. Slice
-/// 2b's hanging valleys end a side valley above the main one here.
-fn end_floor(own: f32, receivers: f32) -> f32 {
+/// The floor at which a length of valley ends: its receiver's own, if the ice reaches it, but not
+/// below `hang`, the height a side valley of a fjord hangs at (0 elsewhere).
+fn end_floor(own: f32, receivers: f32, hang: f32) -> f32 {
     if receivers.is_nan() {
-        own
+        own.max(hang)
     } else {
-        receivers.min(own)
+        receivers.min(own).max(hang)
     }
 }
 
@@ -483,7 +519,6 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
             (((arriving as f64) * kept - degrees * MELT * width * area * UNIT) as i64).max(0)
         }
     });
-    drop(units);
 
     // How hard the ice carved: the Province's past ice and the relief around.
     let cirque_q = of_km2(CIRQUE_KM2) as i64;
@@ -507,7 +542,14 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
             0.0
         }
     });
-    drop(high);
+    // The fjords: where the land drains to says where their trunks run.
+    let area = {
+        let face_len = units.len();
+        flux(&surface, &receiver, grid, threads, |t, arriving| {
+            arriving + (f64::from(units[t % face_len]) / 16.0 * UNIT + 0.5) as i64
+        })
+    };
+    drop(units);
 
     // Each carved texel's floor, in metres; not a number where no ice carved.
     let salts = [
@@ -545,13 +587,87 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
         (floor as f32, smooth_floor as f32)
     });
 
+    let land = fjord::Land {
+        grid,
+        surface: &surface,
+        receiver: &receiver,
+        least: &coarse.least,
+        high: &high,
+        ice: &q,
+        area: &area,
+        cold: &cold,
+        provinces,
+        radius,
+        per_km2: UNIT / texel_km2,
+        seed,
+        noise_radius,
+        threads,
+    };
+    let trunks = fjord::find(&land, &floor);
+    let hang = fjord::hanging(&land, &trunks);
+    drop((area, high));
+    // A side valley of a fjord is not cut below where it hangs.
+    par_chunks(&mut floor, PIECE, threads, |from, chunk| {
+        for (k, f) in chunk.iter_mut().enumerate() {
+            let hang = hang[from + k];
+            if hang > 0.0 && !f.0.is_nan() {
+                *f = (f.0.max(hang), f.1.max(hang));
+            }
+        }
+    });
+
     // The cross-sections, in texel order.
     let position = |up: [f64; 3]| up.map(|c| (c * radius) as f32);
+    let mut cut: Vec<(u32, Seed)> = Vec::new();
+    for trunk in &trunks {
+        let at = |p: &fjord::Point| position(direction(p.texel as usize));
+        let slope = |p: &fjord::Point| {
+            let draw = value_noise(
+                salts[2],
+                lattice(direction(p.texel as usize)),
+                SLOPE_CELL,
+                &mut None,
+            );
+            (FJORD_SLOPE[0] + FJORD_SLOPE[1] * (0.5 + 0.5 * draw)) as f32
+        };
+        let seed = |a: &fjord::Point, b: [f32; 3], floor: f32, half: f32| {
+            (
+                a.texel,
+                Seed {
+                    a: at(a),
+                    b,
+                    floor: [a.floor, floor],
+                    base: [a.floor, floor],
+                    half_width: [a.half, half],
+                    slope: slope(a),
+                    radius: 0.0,
+                    bowl: 0.0,
+                    least: f32::MIN,
+                    reach: FJORD_REACH as f32,
+                },
+            )
+        };
+        let mouth = &trunk.points[0];
+        cut.push(seed(mouth, position(trunk.beyond), mouth.floor, mouth.half));
+        for w in trunk.points.windows(2) {
+            cut.push(seed(&w[1], at(&w[0]), w[0].floor, w[0].half));
+        }
+    }
+    // Stable: the sections of a texel keep their order.
+    cut.sort_by_key(|s| s.0);
     let pieces: Vec<(Vec<(u32, Seed)>, u64)> =
         par_pieces(count.div_ceil(PIECE), threads, |piece| {
             let mut seeds = Vec::new();
             let mut cirques = 0;
+            let mut fjord = cut.partition_point(|s| (s.0 as usize) < piece * PIECE);
             for t in piece * PIECE..((piece + 1) * PIECE).min(count) {
+                // A trunk's own sections take the place of its valley's.
+                let mut trunk = false;
+                while let Some(&s) = cut.get(fjord).filter(|s| s.0 as usize == t) {
+                    seeds.push(s);
+                    fjord += 1;
+                    trunk = true;
+                }
                 if floor[t].0.is_nan() {
                     continue;
                 }
@@ -563,10 +679,10 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
                 let at = position(up);
                 let width = half_width(size, s, fade) as f32;
                 let r = receiver[t];
-                if r != NONE && surface[r as usize] >= 0 {
+                if !trunk && r != NONE && surface[r as usize] >= 0 {
                     let r = r as usize;
-                    let end = end_floor(floor[t].0, floor[r].0);
-                    let end_base = end_floor(floor[t].1, floor[r].1);
+                    let end = end_floor(floor[t].0, floor[r].0, hang[t]);
+                    let end_base = end_floor(floor[t].1, floor[r].1, hang[t]);
                     let end_width = if floor[r].0.is_nan() {
                         width
                     } else {
@@ -584,6 +700,8 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
                             slope: slope as f32,
                             radius: 0.0,
                             bowl: 0.0,
+                            least: FLOOR_METRES as f32,
+                            reach: REACH as f32,
                         },
                     ));
                 }
@@ -634,6 +752,8 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
                             slope: slope as f32,
                             radius: cirque as f32,
                             bowl: bowl as f32,
+                            least: FLOOR_METRES as f32,
+                            reach: REACH as f32,
                         },
                     ));
                 }
@@ -642,6 +762,20 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
         });
     let cirques = pieces.iter().map(|p| p.1).sum();
     let seeds: Vec<(u32, Seed)> = pieces.into_iter().flat_map(|p| p.0).collect();
+    let fjords: Vec<FjordReport> = trunks
+        .iter()
+        .map(|trunk| FjordReport {
+            path: trunk
+                .points
+                .iter()
+                .map(|p| direction(p.texel as usize))
+                .collect(),
+            half: trunk.points.iter().map(|p| p.half).collect(),
+            depth_m: trunk.depth,
+            rare: trunk.rare,
+        })
+        .collect();
+    drop((cut, hang, trunks));
     drop((
         q,
         cold,
@@ -674,7 +808,7 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
     let texels = par_pieces(mask.len().div_ceil(PIECE), threads, |piece| {
         let from = piece * PIECE;
         let part = &mask[from..(from + PIECE).min(mask.len())];
-        part.iter().map(|&m| u64::from(m)).sum::<u64>()
+        part.iter().filter(|&&m| m != 0).count() as u64
     })
     .iter()
     .sum();
@@ -682,6 +816,7 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
         mask,
         texels,
         cirques,
+        fjords,
     }
 }
 
@@ -720,7 +855,7 @@ fn envelope(
         }
     });
     let mut next = vec![(f32::MAX, NONE); count];
-    for _ in 0..(REACH / texel).ceil() as usize + 2 {
+    for _ in 0..(FJORD_REACH / texel).ceil() as usize + 2 {
         let last = &lowest;
         par_fill(&mut next, PIECE, threads, |t| {
             let mut best = last[t];
@@ -755,7 +890,8 @@ struct Carving<'a> {
 
 /// Lowers each land texel of the map to the lowest of the sections picked at the nine coarse
 /// texels around it, read at its own point (over the faces' edges), its outlines roughened by
-/// `rough`. Returns the texels lowered by more than [`MARKED_METRES`] as a mask.
+/// `rough`. Returns the texels lowered by more than [`MARKED_METRES`] as a mask,
+/// [`FJORD_MASK`] on those cut below the floor.
 fn apply(
     heights: &mut [i16],
     size: u32,
@@ -776,9 +912,6 @@ fn apply(
     let marked = (MARKED_METRES * per_metre) as i32;
     let lowest = |index: usize| -> i16 {
         let here = heights[index];
-        if here < 0 {
-            return here;
-        }
         let (face, rest) = (index / (width * width), index % (width * width));
         let (i, j) = (rest % width, rest / width);
         let (ci, cj) = ((i / f) as i32, (j / f) as i32);
@@ -813,15 +946,21 @@ fn apply(
         let z = near[..found].iter().fold(f64::MAX, |z, &seed| {
             z.min(section(&seeds[seed as usize].1, p, rough))
         });
-        let z = (z.clamp(FLOOR_METRES, 20_000.0) * per_metre + 0.5) as i32;
+        // Rounded to the nearest unit, below the sea too.
+        let z = (z.min(20_000.0) * per_metre + 100_000.5) as i32 - 100_000;
         i32::from(here).min(z) as i16
     };
     let mut lowered = vec![0i16; heights.len()];
     par_fill(&mut lowered, PIECE, threads, lowest);
     let mut mask = vec![0u8; heights.len()];
     let before: &[i16] = heights;
+    let floor = (FLOOR_METRES * per_metre) as i16;
     par_fill(&mut mask, PIECE, threads, |t| {
-        u8::from(i32::from(before[t]) - i32::from(lowered[t]) > marked)
+        if lowered[t] < before[t] && lowered[t] < floor {
+            FJORD_MASK
+        } else {
+            u8::from(i32::from(before[t]) - i32::from(lowered[t]) > marked)
+        }
     });
     par_chunks(heights, PIECE, threads, |from, chunk| {
         chunk.copy_from_slice(&lowered[from..from + chunk.len()]);
@@ -914,7 +1053,7 @@ fn limit_walls(heights: &mut [i16], mask: &mut [u8], size: u32, radius: f64, thr
         .concat();
         for &(t, z) in &changed {
             heights[t as usize] = z;
-            mask[t as usize] = 1;
+            mask[t as usize] = mask[t as usize].max(1);
         }
         active = changed
             .iter()
