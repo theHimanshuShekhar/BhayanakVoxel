@@ -1804,7 +1804,7 @@ mod tests {
         let mut queue = BinaryHeap::from([
             with(Class::Prefetch, 13, 1.0, 1),
             with(Class::Margin, 12, 2.0, 2),
-            with(Class::Drawn, 1, 900.0, 3),
+            with(Class::Drawn, COARSE_FIRST_OVER + 1, 900.0, 3),
             with(Class::Margin, 11, 3.0, 4),
             with(Class::Drawn, 0, 800.0, 5),
             with(Class::Prefetch, 10, 4.0, 6),
