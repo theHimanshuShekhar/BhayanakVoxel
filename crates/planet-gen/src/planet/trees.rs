@@ -169,11 +169,11 @@ pub const MUSHROOM_STEM: Material = Material(77);
 pub const RED_CAP: Material = Material(78);
 pub const BROWN_CAP: Material = Material(79);
 // The blades of grass fur (#434).
-pub const BRIGHT_GRASS: Material = Material(83);
-pub const DEEP_GRASS: Material = Material(84);
-pub const GRASS_TIP: Material = Material(85);
-pub const STRAW_GRASS: Material = Material(86);
-pub const STRAW_TIP: Material = Material(87);
+pub const BRIGHT_GRASS: Material = Material(84);
+pub const DEEP_GRASS: Material = Material(85);
+pub const GRASS_TIP: Material = Material(86);
+pub const STRAW_GRASS: Material = Material(87);
+pub const STRAW_TIP: Material = Material(88);
 
 /// Every Material that only ground cover is made of: what a Voxel of the cover can be besides the
 /// leaves and twigs of the bushes (the tests read the cover through it).
