@@ -489,6 +489,18 @@ pub struct LodRefresh {
     pub changed: Vec<(usize, BrickCoord)>,
 }
 
+/// Whether every Voxel of `brick` is there and is water or stands in water: what can be seen
+/// through ([`BrickStore::is_see_through`]).
+fn all_wet(brick: &Brick) -> bool {
+    match brick.view() {
+        BrickView::Air => false,
+        BrickView::Solid(material) => crate::water::is_wet(material),
+        BrickView::Mixed { palette, .. } => {
+            brick.is_full() && palette.iter().all(|&m| crate::water::is_wet(m))
+        }
+    }
+}
+
 impl BrickStore {
     pub fn new() -> Self {
         Self::default()
@@ -1326,21 +1338,33 @@ impl BrickStore {
         }
     }
 
-    /// Whether the brick at `coord` of mip `level` is clear water within reach of its surface
-    /// ([`Self::is_clear_water`] and [`BrickSource::water_in_reach`]): the water that does not
+    /// Whether the brick at `coord` of mip `level` can be seen through (every Voxel water or
+    /// standing in water, [`BrickSource::see_through`]), as far as is known without generating it:
+    /// a held brick its Voxels, one that is not held in a store that streams only what the source
+    /// proves. Otherwise the same as reading it.
+    pub fn is_see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        match self.level(level).and_then(|l| l.bricks.get(&coord)) {
+            Some(brick) => all_wet(brick),
+            None if self.streaming.is_some() => self
+                .source
+                .as_ref()
+                .is_some_and(|source| source.see_through(level, coord)),
+            None => all_wet(&self.brick_at(level, coord)),
+        }
+    }
+
+    /// Whether the brick at `coord` of mip `level` is see-through water within reach of its surface
+    /// ([`Self::is_see_through`] and [`BrickSource::water_in_reach`]): the water that does not
     /// bury the bed beside it (ADR 0014). Asked beside every full brick that is looked at, so it
     /// asks what is cheapest first: a held brick its Voxels, one that is not held the geometry
     /// (most are far from any surface) and then the proof.
-    pub fn is_clear_water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+    pub fn is_see_through_water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
         let Some(source) = &self.source else {
             return false;
         };
         match self.level(level).and_then(|l| l.bricks.get(&coord)) {
-            Some(brick) => {
-                matches!(brick.view(), BrickView::Solid(m) if m == crate::water::WATER_MATERIAL)
-                    && source.water_in_reach(level, coord)
-            }
-            None => source.water_in_reach(level, coord) && self.is_clear_water(level, coord),
+            Some(brick) => all_wet(brick) && source.water_in_reach(level, coord),
+            None => source.water_in_reach(level, coord) && self.is_see_through(level, coord),
         }
     }
 

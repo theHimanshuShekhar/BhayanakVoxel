@@ -476,7 +476,7 @@ fn edits_beside_the_bed(kind: Kind) {
                 assert!(store.is_clear_water(0, coord), "{metres} m {coord:?}");
                 let in_reach = at_reach(metres).water_surface_in_reach(0, coord);
                 assert_eq!(
-                    store.is_clear_water_in_reach(0, coord),
+                    store.is_see_through_water_in_reach(0, coord),
                     in_reach,
                     "{metres} m {coord:?}"
                 );
@@ -485,7 +485,7 @@ fn edits_beside_the_bed(kind: Kind) {
                     !store.is_clear_water(0, coord),
                     "{metres} m {coord:?} with rock"
                 );
-                assert!(!store.is_clear_water_in_reach(0, coord));
+                assert!(!store.is_see_through_water_in_reach(0, coord));
                 assert_eq!(store.voxel_at(0, water_voxel), Some(Material(7)));
                 dug += 1;
                 filled += 1;

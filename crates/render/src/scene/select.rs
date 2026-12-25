@@ -421,7 +421,7 @@ fn classify(
     // the store reads as a stand-in (`read`), has no Voxels to draw, so it stays buried.
     let buried = brick.is_full()
         && faces(coord).all(full_at)
-        && (!faces(coord).any(|n| store.is_clear_water_in_reach(level, n))
+        && (!faces(coord).any(|n| store.is_see_through_water_in_reach(level, n))
             || store.is_clear_water(level, coord)
             || (!held && store.reads_full_from_source(level, coord)));
     if buried {

@@ -89,6 +89,16 @@ pub trait BrickSource: Debug + Send + Sync {
         false
     }
 
+    /// Whether every Voxel of level 0 under the brick at `coord` of `level` can be seen through:
+    /// it is water or stands in water (a sea Plant, [`crate::is_wet`]). The burial rule asks it of
+    /// a neighbour, and [`Self::clear_water`] ("is it only water") of the brick itself (#531): a
+    /// brick of water with a Plant in it is drawn, and does not bury the bed beside it. An answer
+    /// of `true` must be exact, as `clear_water`'s is. A pure function of the brick. A source with
+    /// no sea Plants has the one answer for both, which is the default.
+    fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        self.clear_water(level, coord)
+    }
+
     /// Whether some part of the brick at `coord` of `level` is within the reach D (the tier's: 2 m
     /// on the floor, 8 m at the ceiling) under the surface of the water above it: the sea's, a
     /// lake's or a river's. Geometry alone: it says nothing of what is in the brick, so a caller
@@ -138,10 +148,11 @@ pub trait BrickSource: Debug + Send + Sync {
 /// - buried: [`BrickSource::solid_below`] says that of it and of the six bricks that touch its
 ///   faces that every Voxel is solid, so that it is full with full bricks all round, which no ray
 ///   from outside reaches (the bricks that the renderer takes out of its tree for good: see
-///   `render::scene::select`). **A brick of clear water within reach of the surface does not bury
-///   a brick beside it that is not clear water itself** ([`BrickSource::clear_water`] and
-///   [`BrickSource::water_in_reach`]): the bed is drawn to the reach (ADR 0014). Water still buries
-///   water, and what is made stays what `solid_below` proves.
+///   `render::scene::select`). **A brick of water within reach of the surface does not bury a
+///   brick beside it that is not clear water itself** ([`BrickSource::see_through`] of the
+///   neighbour, [`BrickSource::clear_water`] of the brick, and [`BrickSource::water_in_reach`]):
+///   the bed is drawn to the reach (ADR 0014), and so is water with a sea Plant in it (#531).
+///   Water still buries water, and what is made stays what `solid_below` proves.
 ///
 /// A child left out reads as the source gives it, all the same: [`crate::BrickStore`] reads air
 /// for what is not held under a brick whose children are resident and is not proven solid, and
@@ -184,7 +195,7 @@ pub fn children_to_generate(
                 };
                 solid
                     && (!(source.water_in_reach(below, neighbour)
-                        && source.clear_water(below, neighbour))
+                        && source.see_through(below, neighbour))
                         || *itself.get_or_insert_with(|| source.clear_water(below, child)))
             })
         };
@@ -296,7 +307,7 @@ pub fn children_generated_plants(
                 };
                 solid
                     && (!(source.water_in_reach(below, neighbour)
-                        && source.clear_water(below, neighbour))
+                        && source.see_through(below, neighbour))
                         || *itself.get_or_insert_with(|| source.clear_water(below, child)))
             })
         };
