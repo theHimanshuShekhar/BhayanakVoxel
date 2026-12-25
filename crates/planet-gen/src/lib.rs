@@ -65,7 +65,7 @@ pub use caves::Tube;
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
-/// sea level; level 0 is unchanged. 22 is #413's.
+/// sea level; level 0 is unchanged. 22 was held for #413, which is 30.
 /// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
 /// is capped against a higher channel's water across its half-width and eased out beyond it at a
 /// slope under 5 (and held across that half-width while the difference exceeds the junction-wall
@@ -93,7 +93,11 @@ pub use caves::Tube;
 /// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
 /// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
 /// raising their chances 1.35 to 2.7 times.
-pub const GENERATOR_VERSION: u32 = 27;
+/// 30 moves the Biomes by a warp of their own (#362): a border is a ragged band about 30 to 240 m
+/// wide in which the two grounds and their Plants interleave in patches, and the mixing noise
+/// picks a border's Biomes in the order of their ids, which takes out the 40 m sawtooth that the
+/// texel grid left. 28 and 29 are other tickets'.
+pub const GENERATOR_VERSION: u32 = 30;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
