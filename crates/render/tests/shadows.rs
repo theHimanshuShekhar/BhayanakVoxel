@@ -58,6 +58,7 @@ fn gpu(width: u32, height: u32, sun: Sun) -> Offscreen {
     let mut gpu = Offscreen::new(width, height, &scene()).unwrap();
     // The light of the old constants: no exposure to adapt, so a frame is a function of the sun.
     gpu.use_legacy_light();
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu.set_sun(sun);
     gpu
 }
@@ -302,6 +303,7 @@ fn the_pillars_shadow_is_in_the_approved_golden_image() {
     // frame of a view.
     let grass = Material(MaterialTable::built_in().by_name("grassy soil").unwrap().id);
     let mut gpu = Offscreen::new(192, 108, &scene_of(grass)).unwrap();
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu.set_sun(Sun::from_angles(1.0, 0.45, 0.04));
     let image = gpu.render(&Camera::looking_at([-10.0, 12.0, 22.0], [-4.0, 2.0, 3.0]));
     check_golden("shadow_pillar_192x108.png", &image, &PRIMARY);

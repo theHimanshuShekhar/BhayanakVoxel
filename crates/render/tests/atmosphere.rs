@@ -406,6 +406,7 @@ fn the_sky_from_the_side_of_the_planet_is_a_gradient_along_its_local_up() {
     camera.position = [GROUND + 40.0, 0.0, 0.0];
     camera.carry_up([1.0, 0.0, 0.0]);
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &side_floor()).unwrap();
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu.set_ground_level(GROUND);
     gpu.set_local_sun(1.2, 14f32.to_radians(), DEFAULT_ANGULAR_RADIUS);
     check_golden(
@@ -429,6 +430,7 @@ fn planet_patch() -> Scene {
 fn a_sunset_from_the_ground_reddens_the_sky_towards_the_sun() {
     let camera = Camera::looking_at([0.0, 1548.0, 250.0], [0.0, 1538.0, -300.0]);
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &planet_patch()).unwrap();
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     // The ground there is at y = 1535 Voxels.
     gpu.set_ground_level(1535.0);
     // The sun 2 degrees above the horizon, a quarter turn to the right of the view, a little ahead.
@@ -465,6 +467,7 @@ fn from_orbit_the_atmosphere_is_a_bright_rim_round_the_planet() {
     let mut gpu = Offscreen::new(WIDTH, HEIGHT, &Scene::default()).unwrap();
     gpu.set_ground_level(GROUND);
     gpu.set_sun(Sun::from_angles(1.0, 0.4, DEFAULT_ANGULAR_RADIUS));
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     let image = shown(&mut gpu, &camera);
     // The air's glow: some of the image is lit, and some (above the limb, in space) is black.
     let lit = |x: u32, y: u32| {

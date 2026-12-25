@@ -114,7 +114,14 @@ fn check_convergence(convergence: &Value, out: &Path) {
     let names: Vec<&str> = views.iter().map(|v| string(&v["name"])).collect();
     assert_eq!(
         names,
-        ["golden", "pit", "room", "water_shore", "water_open"]
+        [
+            "golden",
+            "pit",
+            "room",
+            "water_shore",
+            "water_open",
+            "glossy"
+        ]
     );
     for view in views {
         let name = string(&view["name"]);
@@ -253,7 +260,7 @@ fn check_convergence(convergence: &Value, out: &Path) {
     }
     // The curve as CSV, one row for each checkpoint of each view.
     let csv = std::fs::read_to_string(out.join(string(&convergence["csv"]))).unwrap();
-    assert_eq!(csv.lines().count(), 1 + 5 * 3, "{csv}");
+    assert_eq!(csv.lines().count(), 1 + 6 * 3, "{csv}");
     assert!(csv.starts_with("view,samples,gpu_s,flip_mean,"), "{csv}");
 
     // The dig and the gates (#54): in a short run the dig is drawn and its frames are there, and no

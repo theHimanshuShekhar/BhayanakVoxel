@@ -207,6 +207,7 @@ fn render(planet: &Planet, views: [(&'static str, Keyframe); 2]) -> Vec<(&'stati
             let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
             let mut gpu = Offscreen::new(WIDTH, HEIGHT, &scene).unwrap();
             gpu.set_planet_radius(planet.sea_radius());
+            gpu.set_specular_tier(render::SpecularTier::FLOOR);
             (name, gpu.render(&camera))
         })
         .collect()

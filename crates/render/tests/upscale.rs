@@ -447,6 +447,7 @@ fn a_frame_runs_the_primary_pass_then_the_upscale_pass_and_times_both() {
             "shadows",
             "gi",
             "water",
+            "specular",
             "denoise",
             "shade",
             "tone",
