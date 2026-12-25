@@ -1291,6 +1291,7 @@ struct Shot {
     rivers: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ground_views(
     out: &Path,
     seed: u64,
@@ -1432,7 +1433,7 @@ fn ground_views(
             800,
             &[""],
         );
-        // From low over the far end of the patch, back up at the fall.
+        // From above the lip's height downstream, back up at the fall.
         let (a, b, _) = below.expect("the fall");
         let lip = local(planet.map(), f, a);
         let next = local(planet.map(), f, b);
@@ -1442,12 +1443,15 @@ fn ground_views(
         let way = [(next[0] - lip[0]) / l, (next[1] - lip[1]) / l];
         let middle = [lip[0] * 0.5 + next[0] * 0.5, lip[1] * 0.5 + next[1] * 0.5];
         let clamp = |p: [f64; 2]| p.map(|c| c.clamp(-125.0, 125.0));
-        let eye = clamp([middle[0] + way[0] * 90.0, middle[1] + way[1] * 90.0]);
-        let target = clamp([middle[0] - way[0] * 40.0, middle[1] - way[1] * 40.0]);
+        let eye = clamp([middle[0] + way[0] * 70.0, middle[1] + way[1] * 70.0]);
+        let target = clamp(middle);
+        let above = patch
+            .surface(eye[0], eye[1])
+            .max(patch.surface(lip[0], lip[1]));
         write_panels(
             &out.join(format!("river-fall-{seed:x}.png")),
             &[patch.view(
-                [eye[0], patch.surface(eye[0], eye[1]) + 45.0, eye[1]],
+                [eye[0], above + 60.0, eye[1]],
                 [target[0], patch.surface(target[0], target[1]), target[1]],
             )],
             GROUND_W,
@@ -1470,12 +1474,21 @@ fn ground_views(
             [p[0], y, p[1]]
         };
         let (eye, target) = (at(shot.eye), at(shot.target));
+        // Without the ice there is no fjord to stand on: that camera would be under the ground.
+        let (panels, labels): (Vec<_>, &[&str]) = if shot.name == "hanging-fall" {
+            (vec![new.view(eye, target)], &[""])
+        } else {
+            (
+                vec![old.view(eye, target), new.view(eye, target)],
+                &["before", "after"],
+            )
+        };
         write_panels(
             &out.join(format!("{}-{seed:x}.png", shot.name)),
-            &[old.view(eye, target), new.view(eye, target)],
+            &panels,
             GROUND_W,
             GROUND_H,
-            &["before", "after"],
+            labels,
         );
     }
     for (((name, _, eye, target, above, aim), old), new) in views.into_iter().zip(before).zip(after)
