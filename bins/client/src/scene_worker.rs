@@ -859,6 +859,9 @@ struct Outbox {
 
 struct Shared {
     inbox: Mutex<Inbox>,
+    /// Which way the player looks, for the loader's order (#544): beside the inbox, since a turn
+    /// alone is no work for the thread.
+    view: Mutex<Option<[f64; 3]>>,
     /// The thread waits here, for the camera and the jobs.
     wake: Condvar,
     outbox: Mutex<Outbox>,
@@ -1046,6 +1049,7 @@ impl SceneWorker {
                 died: false,
             }),
             finished: Condvar::new(),
+            view: Mutex::new(None),
             paused: AtomicBool::new(false),
             count_soft_misses: AtomicBool::new(false),
             measure_far_ring: AtomicU8::new(0),
@@ -1530,6 +1534,14 @@ impl SceneWorker {
             inbox.velocity = velocity;
             inbox.speed = speed;
             self.shared.wake.notify_one();
+        }
+    }
+
+    /// Which way the player looks, a unit vector: the thread tells its loader, which makes what
+    /// is in the view first (#544). A look that the thread is reading is left for the next frame.
+    pub fn look(&self, view: [f64; 3]) {
+        if let Ok(mut held) = self.shared.view.try_lock() {
+            *held = Some(view);
         }
     }
 
@@ -3019,6 +3031,10 @@ impl Engine {
         let request_began = self.began();
         // The reach first: what is asked for is classed by it.
         self.loader.set_reach(self.scene.reach());
+        let view = *self.shared.view.lock().expect("the frame thread panicked");
+        if let Some(view) = view {
+            self.loader.look(view);
+        }
         {
             let store = self.store.read().expect("the store's lock is not poisoned");
             self.loader.cancel(self.scene.take_cancelled());

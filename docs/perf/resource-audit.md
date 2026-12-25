@@ -1184,6 +1184,35 @@ the ask, so its own time (the last column) is flattered by a warm cache.
   left out of the hash, both are the same with and without this change.
 - **Left.** The trees' test is still the dearest ask at levels 1 and up.
 
+### What is looked at loads first (#544)
+
+The loader's queue puts the jobs in a view cone (70° either side of the way looked, wider than the
+55° to the corner of a 16:9 frame) before the others of their class and coarse rank. The near
+bubble comes first whatever the direction, ground more than two levels too coarse still comes
+before fine ground far off, and the whole circle is still loaded (ADR 0004). A turn of more than
+15° puts the queue in order again. The stepped loader takes no direction, so its order and counts
+are as before.
+
+A simulated cold fill (one job at a time on a bare sphere, a job's children queued when it is done;
+the real `Job` order and `reordered`; 739 436 jobs at the default d0; the camera still). The numbers
+are **jobs done** until everything within the reach is done, so less is sooner:
+
+| within | before | cone first: ahead | cone first: behind |
+|---|---|---|---|
+| 100 m | 110 000 | 74 700 | 348 000 |
+| 400 m | 208 000 | 113 000 | 408 000 |
+| all | 730 000 | 313 000 | 739 000 |
+
+A turn of 180° early on (after 74 000 jobs): the new view's 100 m is done at job 97 000 (before:
+110 000), its 400 m at 135 000 (208 000) and all of it at 335 000 (730 000). Half way through
+(370 000 jobs): 100 m was done already, 400 m at 394 000 (before it was done by 208 000), all at
+595 000 (730 000).
+
+The price is behind the player: the ground there within 100 m finishes 3 times later. Ground more
+than two levels too coarse, behind as well, still comes before any finer ground far off, so a turn
+shows coarser ground and not a hole, and the turn puts it at the front. A softer rule, in which a brick out of view counts as 4 times farther, gives 100 m ahead at 74 700, behind
+at 148 000, but all of the view ahead only at 633 000.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a
