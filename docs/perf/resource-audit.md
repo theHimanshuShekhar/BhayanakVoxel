@@ -1213,6 +1213,43 @@ than two levels too coarse, behind as well, still comes before any finer ground 
 shows coarser ground and not a hole, and the turn puts it at the front. A softer rule, in which a brick out of view counts as 4 times farther, gives 100 m ahead at 74 700, behind
 at 148 000, but all of the view ahead only at 633 000.
 
+### Release build settings and PGO (#544)
+
+The same replay (21 760 jobs), four runs each, alternating, CPU time, load 38 to 68, Linux,
+rustc 1.99.1. The output hash is the same for every build.
+
+| `[profile.release]` | CPU s (mean) | against now | replay tree build, wall | client clean build: wall, CPU, binary (8 jobs, load 25 to 62) |
+|---|---|---|---|---|
+| as now (16 codegen units, no LTO) | 76.3 | | 42 s | 156 s, 771 CPU s, 27.6 MB |
+| `lto = "thin"` | 77.5 | +1.5% | 42 s | 129 s, 711 CPU s, 27.3 MB |
+| `lto = "fat"` | 75.1 | -1.6% | 59 s | 219 s, 553 CPU s, 21.3 MB |
+| `codegen-units = 1` | 76.7 | +0.5% | 57 s | 159 s, 596 CPU s, 22.2 MB |
+| thin, 1 unit | 78.0 | +2.2% | 63 s | 135 s, 536 CPU s, 22.3 MB |
+| fat, 1 unit | 77.9 | +2.1% | 63 s | 199 s, 497 CPU s, 20.2 MB |
+
+**None is kept**: fat LTO's 1.6% is within the runs' spread, and the rest are slower. One unit and fat
+LTO make the binary a quarter smaller; that alone was not reason enough.
+
+**Profile-guided optimisation** does win: trained on one job in 31 pieces and timed on one in 8, the
+replay took 65.6 CPU s against 75.9, **13.5% less** (5 to 8% at levels 1 to 6, 12 to 21% from
+level 8 up). The output hash is the same, and the `planet-gen` and `sim` golden hashes pass in the
+PGO build (27 tests). It is not built here. For the Windows client job in CI it would be:
+
+1. `rustup component add llvm-tools` (`llvm-profdata` of the pinned toolchain).
+2. A training program to run: the GitHub Windows runners have no GPU and `client bench` needs a
+   Vulkan device. A small headless example that loads the jobs about the Spawn through
+   `planet-gen` and `brick-store`, as this replay does, has to be committed for it.
+3. `RUSTFLAGS="-Cprofile-generate=<dir>"`, build and run the example in `--release`.
+4. `llvm-profdata merge -o pgo.profdata <dir>`.
+5. `RUSTFLAGS="-Cprofile-use=<pgo.profdata>" cargo build --release -p client`.
+6. A determinism job that runs the golden hashes with the same flags, since what ships is then not
+   what the release leg tests (ADR 0003).
+
+The profile has to be made on Windows, with the same toolchain and features; it covers the
+functions the training ran (the generator and the brick code, where the loader's time goes) and
+leaves the rest as now. The cost is two release builds and the training run for each push to main,
+and the dependencies of the two builds cannot share the build cache with the plain ones.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a
