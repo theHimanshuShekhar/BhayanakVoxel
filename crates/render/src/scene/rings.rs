@@ -1505,6 +1505,14 @@ impl Scene {
             .is_none_or(|rings| rings.selection.far_ring_within(near, far, tolerance))
     }
 
+    /// How coarse the ground drawn within each of `radii` Voxels of the camera is (see
+    /// [`Selection::coarse_within`]; #544). Zeros for a scene that is not rings.
+    pub fn coarse_within<const N: usize>(&self, radii: [f64; N]) -> [(u8, u32); N] {
+        self.rings
+            .as_ref()
+            .map_or([(0, 0); N], |rings| rings.selection.coarse_within(radii))
+    }
+
     /// The level of the brick that is drawn where the Voxel of level 0 at `voxel` is, if one is.
     /// A copy of a scene of rings ([`Scene::mirror`]) finds it in the regions it lists.
     pub fn level_at(&self, voxel: [i32; 3]) -> Option<usize> {

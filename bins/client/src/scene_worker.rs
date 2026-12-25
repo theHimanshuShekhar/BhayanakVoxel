@@ -186,6 +186,9 @@ const MOST_STEPS_FOR_A_JOB: usize = 100_000;
 /// ranges.
 const TABLES_EVERY: Duration = Duration::from_millis(250);
 
+/// The radii in metres of [`Stats::near_levels`] (#544).
+pub const LEVEL_RADII_M: [u16; 4] = [25, 50, 100, 400];
+
 /// Most bricks' children taken in at a time, between looks at the clock. How many a slice takes in
 /// at a time is what its time has left over what one costs, so a slice with room takes in many at
 /// once: the scene packs the regions they are in once, not once for each.
@@ -417,6 +420,9 @@ pub struct Stats {
     /// The last measurement of the near radius being looked at ([`SceneWorker::measure_near`], #544):
     /// the radius in metres, and whether every drawn brick within it is at its band's level.
     pub near_pass: Option<(u16, bool)>,
+    /// How coarse the ground within each of [`LEVEL_RADII_M`] is, about once a second while
+    /// [`SceneWorker::measure_near`] is on (#544): [`Selection::coarse_within`].
+    pub near_levels: Option<[(u8, u32); 4]>,
     pub holes: usize,
     /// What the thread has done, by category, since the start.
     pub work: Done,
@@ -636,6 +642,7 @@ impl Stats {
             && self.soft_misses == other.soft_misses
             && self.far_ring_pass == other.far_ring_pass
             && self.near_pass == other.near_pass
+            && self.near_levels == other.near_levels
             && (self.rebanding > 0) == (other.rebanding > 0)
             && self.speed_releasing == other.speed_releasing
             && self.coarsening == other.coarsening
@@ -667,6 +674,7 @@ fn stats_of(scene: &Scene, loader: &Loader, slow: &Arc<Slow>, eviction: Eviction
         soft_misses_by_level: [0; LEVELS],
         far_ring_pass: None,
         near_pass: None,
+        near_levels: None,
         holes: scene.holes(),
         work: Done::default(),
         throttled: false,
@@ -1115,6 +1123,8 @@ impl SceneWorker {
             counts: 0,
             far_ring_pass: None,
             near_pass: None,
+            near_levels: None,
+            levels_at: clock.now(),
             near_radius: 0,
             near_at: clock.now(),
             far_ring_tolerance: 0,
@@ -1957,6 +1967,9 @@ struct Engine {
     near_pass: Option<(u16, bool)>,
     near_radius: u16,
     near_at: Instant,
+    /// The last [`Stats::near_levels`] and when it was looked at.
+    near_levels: Option<[(u8, u32); 4]>,
+    levels_at: Instant,
     /// When every split brick was last looked at for a hole (see [`HOLES_EVERY`]).
     holes_at: Instant,
     /// A [`Job::Look`] is waiting to be done in the next publish: the count of the soft misses, and
@@ -3775,6 +3788,12 @@ impl Engine {
             self.near_pass = Some((radius, pass));
         }
         stats.near_pass = self.near_pass;
+        if radius > 0 && self.clock.since(self.levels_at) >= Duration::from_secs(1) {
+            self.levels_at = self.clock.now();
+            let radii = LEVEL_RADII_M.map(|m| f64::from(m) * VOXELS_PER_METRE);
+            self.near_levels = Some(self.scene.coarse_within(radii));
+        }
+        stats.near_levels = self.near_levels;
         let changes = std::mem::replace(&mut self.changes, Changes::None);
         let causes = std::mem::take(&mut self.causes);
         if matches!(changes, Changes::None)

@@ -2662,6 +2662,9 @@ impl Course {
 struct Wander {
     metres_per_second: f64,
     seconds: f64,
+    /// Round a circle of this radius in metres beside the Spawn, turning all the way, and never
+    /// stopping; without it straight ahead for `seconds`.
+    circle: Option<f64>,
 }
 
 /// Whether the ground straight below `camera` is drawn at level 0.
@@ -2717,6 +2720,9 @@ struct Session<'a> {
     /// whether it ends as soon as they are all measured: a test's.
     wander: Option<Wander>,
     near_only: bool,
+    /// The seconds after control at which how coarse the ground near the camera is gets said
+    /// (#544); the cold start stops after the last.
+    series: Vec<f64>,
     world: World,
     gpu: &'a mut dyn Gpu,
     /// What the run was doing when it last started on something: for the error of a run that stops.
@@ -2794,6 +2800,7 @@ impl<'a> Session<'a> {
             score_camera: false,
             wander: None,
             near_only: false,
+            series: Vec::new(),
             scene_used_peak_bytes: 0,
             scene_used_peak_in: String::new(),
             scene_used_peak_levels: Vec::new(),
@@ -3110,6 +3117,7 @@ impl<'a> Session<'a> {
         let mut edit_pending = 0;
         let mut near = [None; NEAR_RADII_M.len()];
         let mut near_next = 0;
+        let mut series_next = 0;
         let course = Course::of(&setup.spawn);
         // When the near radii are timed from: the load's start, or the end of the wandering.
         let mut near_from = self.wander.is_none().then_some(Duration::ZERO);
@@ -3120,7 +3128,22 @@ impl<'a> Session<'a> {
                 let now = setup.load + began.elapsed();
                 let t = (now.saturating_sub(control)).as_secs_f64();
                 let metres = wander.metres_per_second * t.min(wander.seconds);
-                camera = course.along(&self.world, course.ahead, metres, 0.0);
+                camera = match wander.circle {
+                    Some(radius) => {
+                        let turned = metres / radius;
+                        let (x, y) = (radius * turned.sin(), radius * (1.0 - turned.cos()));
+                        let out = x.hypot(y);
+                        let direction = if out > 0.0 {
+                            std::array::from_fn(|a| {
+                                (course.ahead[a] * x + course.right[a] * y) / out
+                            })
+                        } else {
+                            course.ahead
+                        };
+                        course.along(&self.world, direction, out, 0.0)
+                    }
+                    None => course.along(&self.world, course.ahead, metres, 0.0),
+                };
                 if t >= wander.seconds {
                     near_from = Some(now);
                 }
@@ -3142,6 +3165,28 @@ impl<'a> Session<'a> {
                 near_next += 1;
                 self.world
                     .measure_near(NEAR_RADII_M.get(near_next).copied());
+            }
+            if let (Some(control), Some(&at)) = (control, self.series.get(series_next)) {
+                let after = (setup.load + began.elapsed()).saturating_sub(control);
+                if after.as_secs_f64() >= at
+                    && let Some(levels) = self.world.stats().near_levels
+                {
+                    let pending = self.world.loader().map_or(0, |l| l.pending);
+                    let text: Vec<String> = crate::scene_worker::LEVEL_RADII_M
+                        .iter()
+                        .zip(levels)
+                        .map(|(m, (over, bricks))| format!("{m} m: {over} over, {bricks} bricks"))
+                        .collect();
+                    eprintln!(
+                        "LEVELS at {at:.0} s: {}; loader pending {pending}; {:.0} CPU s",
+                        text.join("; "),
+                        process_cpu_s() - cpu_from
+                    );
+                    series_next += 1;
+                    if series_next == self.series.len() {
+                        break;
+                    }
+                }
             }
             if self.near_only && control.is_some() && near_next == NEAR_RADII_M.len() {
                 break;
@@ -6404,14 +6449,27 @@ mod tests {
             Ok("walk") => Some(Wander {
                 metres_per_second: 4.0,
                 seconds: 30.0,
+                circle: None,
+            }),
+            Ok("loop") => Some(Wander {
+                metres_per_second: 4.0,
+                seconds: f64::INFINITY,
+                circle: Some(40.0),
             }),
             Ok("flight") => Some(Wander {
                 metres_per_second: FLIGHT_METRES_PER_SECOND,
                 seconds: 10.0,
+                circle: None,
             }),
             _ => None,
         };
         session.near_only = std::env::var_os("NEAR_ONLY").is_some();
+        // `NEAR_SERIES=10,30,60` says how coarse the ground near the camera is at those times.
+        session.series = std::env::var("NEAR_SERIES")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|at| at.parse().ok())
+            .collect();
         let (cold, path) = session
             .cold_start(&setup, &script)
             .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
