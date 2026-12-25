@@ -16,6 +16,7 @@ use render::{Camera, Offscreen, ReferenceOptions, Resolution, Scene, Stages, Sun
 
 const ROCK: Material = Material(1);
 const WATER: Material = Material(27);
+const SEAGRASS: Material = Material(83);
 /// A Material that is the water's twin in every number but its id, so that nothing treats it as water.
 const POND: Material = Material(200);
 /// The molten core: a Material that lights (emissive), so that a bank of it is seen in a mirror by its own light.
@@ -36,7 +37,7 @@ fn table() -> MaterialTable {
             "[[material]]\nid = {}\nname = \"{}\"\ncategory = \"natural\"\ncolour = {:?}\nnoise_scale = 1.0\n\
              hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
              emissive = {:?}\nemissive_intensity = {}\ntransparency = {}\ntransmission = {}\nior = {}\n\
-             hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = {}\n",
+             hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = {}\nwaterlogged = {}\n",
             d.id,
             d.name,
             d.colour,
@@ -46,14 +47,15 @@ fn table() -> MaterialTable {
             d.transparency,
             d.transmission,
             d.ior,
-            d.walk_through
+            d.walk_through,
+            d.waterlogged
         ));
     }
     source.push_str(&format!(
         "[[material]]\nid = {}\nname = \"pond\"\ncategory = \"natural\"\ncolour = {:?}\nnoise_scale = 1.0\n\
          hue_jitter = 0.0\nvalue_jitter = 0.0\nroughness = {}\nmetalness = 0.0\n\
          emissive = [0.0, 0.0, 0.0]\nemissive_intensity = 0.0\ntransparency = {}\ntransmission = 0.0\nior = {}\n\
-         hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = false\n",
+         hardness = 1.0\ndensity = 1000.0\nfluid = \"none\"\nwalk_through = false\nwaterlogged = false\n",
         POND.0, water.colour, 1.0, water.transparency, water.ior
     ));
     MaterialTable::parse(&source).unwrap()
@@ -743,6 +745,88 @@ fn a_near_range_sea_staircase_has_no_dark_mirror_or_sun_stripes() {
         worst < 1.0,
         "a dark stair pixel at {worst_at:?} is {worst:.2} levels below its neighbours"
     );
+}
+
+/// The Reference's view of a pond 8 Voxels deep, looking along `towards` at the middle of its
+/// surface, with a patch of `plant` `height` Voxels tall on the bed under the view.
+fn pond_with_a_patch(plant: Material, height: i32, towards: [f64; 3]) -> [f64; 3] {
+    let mut store = pond_store(8, 6);
+    for x in 16..48 {
+        for z in 16..48 {
+            for y in 0..height {
+                store.set(VoxelCoord([x, y, z]), Some(plant));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let mut image = offscreen(&scene, 16);
+    image.set_sun(Sun::from_angles(0.5, 0.9, 0.1));
+    let camera = camera_along([32.0, 8.0, 32.0], towards, 20.0, 0.02);
+    for _ in 0..64 {
+        image.reference_sample(&camera);
+    }
+    let accumulation = image.read_accumulation();
+    [0, 1, 2].map(|c| channel_mean(&accumulation, c))
+}
+
+#[test]
+fn a_sea_plant_is_seen_under_water_and_the_surface_over_it_is_unbroken() {
+    let apart =
+        |a: [f64; 3], b: [f64; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0f64, f64::max);
+    // Straight down, and at a graze, where the surface is more of a mirror.
+    for towards in [[0.04, -1.0, 0.03], [0.96, -0.28, 0.0]] {
+        let open = pond_with_a_patch(SEAGRASS, 0, towards);
+        let under = pond_with_a_patch(SEAGRASS, 6, towards);
+        let at_the_surface = pond_with_a_patch(SEAGRASS, 8, towards);
+        let rock = pond_with_a_patch(ROCK, 8, towards);
+        eprintln!(
+            "{towards:?}: open {open:?}, under {under:?}, top {at_the_surface:?}, rock {rock:?}"
+        );
+        assert!(
+            apart(under, open) > 0.01,
+            "the Plant does not show under water"
+        );
+        // A Plant that reaches the surface looks as one just under it does: water's surface is over
+        // both. Rock that reaches it is no water.
+        assert!(
+            apart(at_the_surface, under) < 0.25 * apart(rock, under),
+            "the surface is broken"
+        );
+    }
+}
+
+#[test]
+fn a_sea_plant_that_reaches_the_surface_has_no_foam_round_it() {
+    // The view of the foam's test along a bank, which is of rock or of seagrass to the surface.
+    let shore = |bank: Material, height: i32| -> f64 {
+        let mut store = BrickStore::new();
+        slab(&mut store, WATER, -40, 40, 8);
+        for x in 24..40 {
+            for z in -40..40 {
+                for y in 0..height {
+                    store.set(VoxelCoord([x, y, z]), Some(bank));
+                }
+            }
+        }
+        let scene = Scene::new(&store, None);
+        let size = 64;
+        let mut image = offscreen(&scene, size);
+        let mut camera = Camera::looking_at([24.0, 20.0, 20.001], [24.0, 8.0, 20.0]);
+        camera.fov_y = 70f64.to_radians();
+        for _ in 0..16 {
+            image.reference_sample(&camera);
+        }
+        let accumulation = image.read_accumulation();
+        // The half of the middle row that is over the open water.
+        let size = size as usize;
+        (0..size / 2 - 1)
+            .map(|x| whiteness(&accumulation, size / 2 * size + x))
+            .fold(0.0f64, f64::max)
+    };
+    let (rock, plant) = (shore(ROCK, 12), shore(SEAGRASS, 8));
+    eprintln!("whiteness: beside rock {rock:.3}, beside seagrass {plant:.3}");
+    assert!(rock > 0.5, "no foam along the rock: {rock}");
+    assert!(plant < 0.4, "foam round a sea Plant: {plant}");
 }
 
 /// A sea one to three Voxels deep over a bed is not the shore: only a neighbouring column that is

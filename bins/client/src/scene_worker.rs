@@ -2865,10 +2865,6 @@ impl Engine {
         let teleported = self.jumping(camera);
         self.teleported = false;
         let started = self.clock.now();
-        // A step that only refreshes the records of drawn bricks whose levels too coarse changed
-        // with their waiting membership does not stop following: the camera walks on until a
-        // step changes what is drawn, as it did before the counts were recorded (#432).
-        let mut only_recounted = matches!(self.changes, Changes::None);
         loop {
             let target = if teleported {
                 camera
@@ -2889,7 +2885,6 @@ impl Engine {
             } else {
                 self.scene.recentre(&store, target)?
             };
-            let recount_only = update.is_some() && self.scene.last_update_only_recounted();
             drop(store);
             if let Some(began) = step_began {
                 let nanos = u64::try_from(self.clock.since(began).as_nanos()).unwrap_or(u64::MAX);
@@ -2931,9 +2926,6 @@ impl Engine {
                     self.largest_follow.writes = self.largest_follow.writes.max(cost.writes);
                 }
             }
-            if update.is_some() && !recount_only {
-                only_recounted = false;
-            }
             let distance = (0..3)
                 .map(|a| (target[a] - from[a]).powi(2))
                 .sum::<f64>()
@@ -2947,7 +2939,7 @@ impl Engine {
             if self.camera == Some(camera) && !self.scene.absorbing() && !self.scene.tidying() {
                 break;
             }
-            if self.over_budget() && !only_recounted {
+            if self.over_budget() {
                 self.throttled = true;
                 break;
             }

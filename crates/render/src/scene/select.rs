@@ -421,7 +421,7 @@ fn classify(
     // the store reads as a stand-in (`read`), has no Voxels to draw, so it stays buried.
     let buried = brick.is_full()
         && faces(coord).all(full_at)
-        && (!faces(coord).any(|n| store.is_clear_water_in_reach(level, n))
+        && (!faces(coord).any(|n| store.is_see_through_water_in_reach(level, n))
             || store.is_clear_water(level, coord)
             || (!held && store.reads_full_from_source(level, coord)));
     if buried {
@@ -798,10 +798,6 @@ pub struct Selection {
     /// Bricks that stopped waiting without their children arriving (they were removed, merged or
     /// buried), which nobody has been told of yet.
     cancelled: Vec<Key>,
-    /// Drawn bricks whose membership of `waiting` changed since the last
-    /// [`Selection::take_recounted`] (#432): the scene repacks their records so the levels they
-    /// are drawn too coarse by, which the shade pass fades by, stay current.
-    recounted: Vec<Key>,
 }
 
 impl Selection {
@@ -906,7 +902,6 @@ impl Selection {
             waiting: HashSet::default(),
             fresh: Vec::new(),
             cancelled: Vec::new(),
-            recounted: Vec::new(),
         };
         // Asked for, so that it is on above the sphere itself.
         selection.reach.horizon = horizon;
@@ -964,8 +959,6 @@ impl Selection {
             });
             frontier = next;
         }
-        // The scene packs every drawn brick fresh with its count, so none is stale.
-        selection.recounted.clear();
         (selection, diff)
     }
 
@@ -1005,30 +998,6 @@ impl Selection {
         self.nodes
             .get(&(level, coord))
             .is_some_and(|n| n.state == State::Whole && n.draws)
-    }
-
-    /// How many levels too coarse the brick at `coord` of `level` is drawn (#432): the level less
-    /// the bands' level at its distance, clamped at 0, for a brick that is drawn whole although
-    /// the bands split it because its children are not resident (a soft miss), and else 0. At
-    /// most [`crate::scene::MAX_TOO_COARSE`]. The same count the loader gives the job that brings
-    /// its children (`too_coarse` in loader.rs); the shade pass fades a hit by it.
-    pub fn levels_too_coarse(&self, level: usize, coord: BrickCoord) -> u32 {
-        let key = (level, coord);
-        let Some(node) = self.nodes.get(&key) else {
-            return 0;
-        };
-        if node.state != State::Whole
-            || !node.draws
-            || !self.waiting.contains(&key)
-            || !self.drawn_split(key, None)
-        {
-            return 0;
-        }
-        let distance = brick_distance(self.camera, level, coord);
-        let want = self.bands.level_at(distance, self.top);
-        level
-            .saturating_sub(want)
-            .min(crate::scene::MAX_TOO_COARSE as usize) as u32
     }
 
     /// Whether the brick at `coord` of `level` is held whole, drawn or air (an air brick is
@@ -1313,18 +1282,7 @@ impl Selection {
     fn want(&mut self, key: Key) {
         if self.waiting.insert(key) {
             self.fresh.push(key);
-            self.recounted.push(key);
         }
-    }
-
-    /// The drawn bricks whose membership of `waiting` changed since this was last called, sorted
-    /// and without repeats: their stored levels-too-coarse (#432) may have changed, so the scene
-    /// repacks them.
-    pub fn take_recounted(&mut self) -> Vec<Key> {
-        let mut keys = std::mem::take(&mut self.recounted);
-        keys.sort_unstable();
-        keys.dedup();
-        keys
     }
 
     /// The bricks that are whole although the bands split them, because the bricks under them
@@ -1394,8 +1352,7 @@ impl Selection {
             + self.cancelled.capacity() * std::mem::size_of::<Key>()
             + self.roots.capacity() * std::mem::size_of::<BrickCoord>()
             + self.sweep.capacity() * std::mem::size_of::<Key>()
-            + self.since.capacity() * std::mem::size_of::<Key>()
-            + self.recounted.capacity() * std::mem::size_of::<Key>();
+            + self.since.capacity() * std::mem::size_of::<Key>();
         tables + queued + lists as u64
     }
 
@@ -1414,7 +1371,6 @@ impl Selection {
     fn forget(&mut self, key: Key) {
         if self.waiting.remove(&key) {
             self.cancelled.push(key);
-            self.recounted.push(key);
         }
     }
 
@@ -1545,33 +1501,31 @@ impl Selection {
     /// Takes `key` off the bricks that wait, because its children will not be generated after all (the
     /// camera has gone from it): it is listed again if the bands want it split later.
     pub fn unwant(&mut self, key: Key) {
-        if self.waiting.remove(&key) {
-            self.recounted.push(key);
-            if let Some(node) = self.nodes.get_mut(&key)
-                && node.state == State::Whole
-                && (!watched(node.stamp) || node.margin)
-            {
-                // It is watched again, so that the bands (or the margin) ask for its children again if
-                // they want it split. One that was in the margin is looked at by the next update, not
-                // when the camera has gone as far as it is inside: the loader may have dropped it
-                // for a camera that was behind, and it is in the margin still.
-                let was_margin = node.margin;
-                node.margin = false;
-                if was_margin {
-                    self.rewanted = true;
-                    self.stamps += 1;
-                    node.stamp = self.stamps;
-                    self.hot.push(Hot {
-                        key,
-                        stamp: self.stamps,
-                        split: false,
-                        margin: false,
-                        swept: false,
-                    });
-                } else {
-                    let distance = brick_distance(self.camera, key.0, key.1);
-                    self.queue_node(key, distance, false);
-                }
+        if self.waiting.remove(&key)
+            && let Some(node) = self.nodes.get_mut(&key)
+            && node.state == State::Whole
+            && (!watched(node.stamp) || node.margin)
+        {
+            // It is watched again, so that the bands (or the margin) ask for its children again if
+            // they want it split. One that was in the margin is looked at by the next update, not
+            // when the camera has gone as far as it is inside: the loader may have dropped it
+            // for a camera that was behind, and it is in the margin still.
+            let was_margin = node.margin;
+            node.margin = false;
+            if was_margin {
+                self.rewanted = true;
+                self.stamps += 1;
+                node.stamp = self.stamps;
+                self.hot.push(Hot {
+                    key,
+                    stamp: self.stamps,
+                    split: false,
+                    margin: false,
+                    swept: false,
+                });
+            } else {
+                let distance = brick_distance(self.camera, key.0, key.1);
+                self.queue_node(key, distance, false);
             }
         }
     }
@@ -2134,7 +2088,6 @@ impl Selection {
             // one now, and a brick that splits from here is made with its children in.
             self.update_hole(store, key);
             if self.waiting.remove(&key) {
-                self.recounted.push(key);
                 // It was whole as a new brick that the rule splits is, so it is split as one is.
                 self.revisit_whole_as(store, key, None, &mut diff);
                 // Not split: its children are for the reach to walk down.
@@ -2187,9 +2140,7 @@ impl Selection {
             store.children_resident(key.0, key.1),
             "a split brick's children are resident"
         );
-        if self.waiting.remove(&key) {
-            self.recounted.push(key);
-        }
+        self.waiting.remove(&key);
         self.nodes.insert(
             key,
             Node {
@@ -2356,11 +2307,6 @@ impl Selection {
         };
         let (level, coord) = key;
         let distance = brick_distance(self.camera, level, coord);
-        // A waiting brick that is looked at again may be drawn too coarse by another count (the
-        // bands moved, or it stopped being split): its stored count is refreshed (#432).
-        if self.waiting.contains(&key) {
-            self.recounted.push(key);
-        }
         match node.state {
             State::Whole => {
                 if self.drawn_split(key, whole_was) {
@@ -4923,6 +4869,21 @@ mod tests {
     /// What a loader and the selection make of `pond`, seen from above it: the column of level 0
     /// bricks at x = z = 0 from the surface down, as `(y, held, drawn)`.
     fn the_pond_column(pond: Pond) -> Vec<(i32, bool, bool)> {
+        let (store, selection) = the_pond(pond);
+        column_of(&store, &selection)
+    }
+
+    fn column_of(store: &BrickStore, selection: &Selection) -> Vec<(i32, bool, bool)> {
+        (-48..0)
+            .map(|y| {
+                let coord = BrickCoord([0, y, 0]);
+                (y, store.holds(0, coord), selection.draws(0, coord))
+            })
+            .collect()
+    }
+
+    /// The store and the selection of `pond`, as [`the_pond_column`] makes them.
+    fn the_pond(pond: Pond) -> (BrickStore, Selection) {
         let mut store = BrickStore::new();
         store.set_source(pond);
         store.build_lod(3);
@@ -4953,12 +4914,7 @@ mod tests {
             }
             selection.arrived(&store, wanted);
         }
-        (-48..0)
-            .map(|y| {
-                let coord = BrickCoord([0, y, 0]);
-                (y, store.holds(0, coord), selection.draws(0, coord))
-            })
-            .collect()
+        (store, selection)
     }
 
     /// The first row y (from the surface down) that is a bed brick drawn, if any, and whether any
@@ -4972,6 +4928,46 @@ mod tests {
             .iter()
             .any(|&(y, held, drawn)| (-depth_rows..-1).contains(&y) && (held || drawn));
         (bed.2, water_under)
+    }
+
+    #[test]
+    fn a_water_brick_that_gains_a_sea_plant_is_drawn_and_its_neighbours_are_rechecked() {
+        // 1.6 m of water, four rows of bricks, over the bed, within the reach.
+        let (mut store, mut selection) = the_pond(Pond {
+            depth: 32,
+            reach: 40,
+            shy: false,
+        });
+        // Row -2 is plain water right under the surface brick: not made and not drawn.
+        let coord = BrickCoord([0, -2, 0]);
+        assert!(!selection.draws(0, coord));
+        let mut planted = Brick::solid(brick_store::WATER_MATERIAL);
+        planted.set([3, 0, 3], Some(brick_store::SEAGRASS_MATERIAL));
+        store.hold(0, coord, planted, true);
+        let diff = selection.rewrite(&store, &[(0, coord)]);
+
+        // It is not only water now, and it has water that is seen through beside it: it is drawn.
+        assert!(
+            selection.draws(0, coord),
+            "{:?}",
+            column_of(&store, &selection)
+        );
+        assert!(diff.added.contains(&(0, coord)), "{diff:?}");
+        // The bed under the water and the surface are still drawn, and the plain water under the
+        // Plant's brick still is not.
+        for (row, drawn) in [(-5, true), (-4, false), (-3, false), (-1, true)] {
+            assert_eq!(
+                selection.draws(0, BrickCoord([0, row, 0])),
+                drawn,
+                "row {row}"
+            );
+        }
+        // As a selection made after the change has it.
+        let fresh = select(&store, [0.5, 20.0, 0.5], 300.0);
+        for row in -5..0 {
+            let at = BrickCoord([0, row, 0]);
+            assert_eq!(selection.draws(0, at), fresh.draws(0, at), "row {row}");
+        }
     }
 
     #[test]

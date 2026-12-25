@@ -1791,43 +1791,6 @@ records the generator and cache measurements that were run.
   its lock or eviction cost. Existing `streaming-counts` test covers the loader order and arrivals;
   the timed shots and bench are the user's run.
 
-## Fill veil: bricks drawn too coarse (#432)
-
-- **Where the count lives (no new scene bytes).** Each drawn brick's existing record carries how
-  many levels too coarse it is (the brick's level less the bands' level at its distance, clamped to
-  0) in 3 bits: bits 28 to 30 of a mixed brick's header word, bits 16 to 18 of a solid brick's
-  `brick_refs` entry, and the same bits of a one-Material region's first-ref word. The count is at
-  most `MAX_TOO_COARSE = 7`, which covers the full veil at 5 or more. To fit the 3 bits without
-  another word, the mixed header's palette length is 9 bits (`MAX_PALETTE = 511`; the Material table
-  has 79 entries today) and its tight box is packed base 36 into 16 bits (36 `lo <= hi` pairs an
-  axis, `36^3 = 46 656` combinations) at bits 12 to 27; a brick record still takes the same words,
-  so the scene grows by **about 0 MiB**. `scene_used_peak_mib` is expected to stay within noise;
-  the 4090 run's figure is left for the user.
-- **Which bricks get it.** Only drawn whole bricks whose children the bands want and are not
-  resident (a soft miss) have a non-zero count; settled, split, stuck or margin-only bricks read 0.
-  `Selection::recounted` records bricks whose waiting membership changed and the scene repacks
-  those drawn records on `rewrite`, `refresh` and ring updates; `Selection::levels_too_coarse`
-  computes the current count on demand for tests. `Hit.too_coarse` carries it from the compute
-  and hardware walkers and the CPU reference; the probe reads it too.
-- **The veil.** `veil_strength` is a smoothstep from exactly 0 at 1 level too coarse or fewer to 1
-  at 5 or more: `t = clamp((count - 1) / 4, 0, 1)`, `t * t * (3 - 2 * t)` (0.5 at 3 levels).
-  `shade()` multiplies the surface light by `1 - veil_strength(hit.too_coarse)` before calling
-  `hazed` along the ray, so at full veil only the air's in-scatter along the ray remains. The
-  CPU twin is `atmosphere::veil_strength`; the WGSL is `shade.wgsl`'s `veil_strength`. Both are
-  tested to be 0 at 0 and 1, to rise with the count, to reach 1 at 5 or more, and to leave a
-  settled scene (no count over 1) exactly unchanged. No settled golden or convergence view moves.
-- **Reference view.** The Reference does not draw the veil: it is a stand-in for detail on its
-  way, not light in the world, and drawing it would bias the convergence estimate. ADR 0005's
-  feature table records it as Primary only (amended 2026-12-19).
-- **Costs and what is left to the 4090 run.** Per hit the shade pass adds one smoothstep (a
-  compare, multiply, square, cubic blend and multiply) before the existing `hazed` call; the
-  record packing adds base-36 arithmetic at pack/read. The GPU `shade` ms and the compute
-  tracer's frame time on `--profile low-end` are not measured here and are recorded, not gated,
-  by the user's 4090 run. The veil board (2–3 curves beside main at Spawn cold start, t = 5, 15,
-  30 s after control, bearing 128° and level) and timed cold-start shots at t = 5, 15, 30, 60 s
-  need the real-time window/bench run and are likewise left for the user. The shipped default is
-  the recommended smoothstep above; the code is ready to swap the curve after the board pick.
-
 ## The water mirror's sky table (#487)
 
 Clouds reflected in water are read from a table of their own on strong machines (`WaterTier::mirror_sky`, by `cloud_cache::MachineClass`): 64 × 32 at the floor (the views' own table: nothing made, nothing marched), 256 × 64 at mid and 512 × 128 at big. It is filled every frame that draws clouds, one march a texel, on the GPU.
