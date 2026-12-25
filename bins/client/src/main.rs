@@ -11,6 +11,7 @@ mod growth;
 mod loader;
 mod mapbuild;
 mod priority;
+mod scene_trial;
 mod scene_worker;
 mod seed;
 mod settings;
@@ -2803,6 +2804,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         Some("bench") => {
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(bench::main(args));
+        }
+        Some("scene-trial") => {
+            set_tool_planet(planet_flags.resolve_pinned());
+            return Ok(scene_trial::main(args));
         }
         Some("lookdev") => {
             set_tool_planet(planet_flags.resolve_pinned());

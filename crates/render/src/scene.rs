@@ -70,6 +70,7 @@ use brick_store::{Brick, BrickCoord, BrickStore, BrickView, Material, WaterEntry
 
 mod rings;
 pub mod select;
+pub mod trial;
 
 pub use rings::{
     COPY_GAP, JUMP, Lengths, Part, PatchCopy, Rebuild, RingPatch, RingsFull, Room, UploadCost,

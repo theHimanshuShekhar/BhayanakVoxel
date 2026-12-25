@@ -44,7 +44,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
+use std::sync::atomic::Ordering::Relaxed;
 
+use super::trial;
 use brick_store::{Brick, BrickCoord, BrickStore, BrickView, TableSize};
 
 use super::select::{self, Selection};
@@ -1834,6 +1836,28 @@ impl Scene {
         self.show_diff(store, &diff)
     }
 
+    /// Trial (#564): [`Scene::arrive`] and [`Scene::rewrite`] as one patch, each region once.
+    pub fn arrive_group(
+        &mut self,
+        store: &BrickStore,
+        parents: &[(usize, BrickCoord)],
+        rewritten: &[(usize, BrickCoord)],
+    ) -> Result<Option<SceneUpdate>, RingsFull> {
+        let Some(rings) = &mut self.rings else {
+            return Ok(None);
+        };
+        if parents.is_empty() && rewritten.is_empty() {
+            return Ok(None);
+        }
+        let began = std::time::Instant::now();
+        let mut diff = rings.selection.arrived(store, parents.iter().copied());
+        if !rewritten.is_empty() {
+            diff.merge(rings.selection.rewrite(store, rewritten));
+        }
+        trial::add(&trial::SELECT_NS, began);
+        self.show_diff(store, &diff)
+    }
+
     /// Packs again the bricks drawn at `keys`, coarse bricks whose Plant pass rewrote them in
     /// place (#431), and the ones whose come or go the tree saw (see [`Selection::rewrite`]).
     /// Returns what changed, or `None` if nothing did.
@@ -1867,11 +1891,44 @@ impl Scene {
     /// Packs again the regions of `by_region`, in the bricks it lists, and brings the header up
     /// to date, and hands out the patch.
     fn apply(&mut self, store: &BrickStore, by_region: ByRegion) -> Result<RingPatch, RingsFull> {
-        for ((level, key), bricks) in by_region {
-            self.repack_region(store, level, key, &bricks, None)?;
+        if trial::THREADS.load(Relaxed) > 0 {
+            self.repack_in_pieces(store, by_region)?;
+        } else {
+            for ((level, key), bricks) in by_region {
+                self.repack_region(store, level, key, &bricks, None)?;
+            }
         }
         self.sync_header();
         Ok(self.take_patch())
+    }
+
+    /// Trial (#564): the regions are packed on the bulk threads, one piece a region, and linked
+    /// in one by one, in region order, on this thread.
+    fn repack_in_pieces(
+        &mut self,
+        store: &BrickStore,
+        by_region: ByRegion,
+    ) -> Result<(), RingsFull> {
+        let regions: Vec<((usize, [i32; 3]), BTreeSet<BrickCoord>)> =
+            by_region.into_iter().collect();
+        let began = std::time::Instant::now();
+        let scene = &*self;
+        let threads = trial::THREADS.load(Relaxed);
+        let packed = machine::par_pieces(regions.len(), threads, |i| {
+            let ((level, key), touch) = &regions[i];
+            let mut words = Vec::new();
+            let wanted = scene.prepare_region(store, *level, *key, touch, None, &mut words);
+            (wanted, words)
+        });
+        trial::add(&trial::ENCODE_NS, began);
+        let began = std::time::Instant::now();
+        for (((level, key), _), (wanted, words)) in regions.iter().zip(&packed) {
+            let found = self.find_region(*level, *key);
+            let old_entries = found.map(|index| self.region_entries(index));
+            self.write_region(*level, *key, found, old_entries.as_deref(), wanted, words)?;
+        }
+        trial::add(&trial::WRITE_NS, began);
+        Ok(())
     }
 
     /// [`Scene::update`] for rings. The selection takes in what the Edit did to what is drawn
@@ -1944,13 +2001,35 @@ impl Scene {
         touch: &BTreeSet<BrickCoord>,
         read: Option<&HashMap<BrickCoord, Brick>>,
     ) -> Result<(), RingsFull> {
+        let mut words = std::mem::take(&mut self.rings.as_mut().expect("a scene of rings").scratch);
+        words.clear();
+        let began = std::time::Instant::now();
+        let wanted = self.prepare_region(store, level, key, touch, read, &mut words);
+        trial::add(&trial::ENCODE_NS, began);
+        let began = std::time::Instant::now();
+        let found = self.find_region(level, key);
+        let old_entries = found.map(|index| self.region_entries(index));
+        let result = self.write_region(level, key, found, old_entries.as_deref(), &wanted, &words);
+        trial::add(&trial::WRITE_NS, began);
+        words.clear();
+        self.rings.as_mut().expect("a scene of rings").scratch = words;
+        result
+    }
+
+    /// What each touched brick of a region is to be, with the words of the mixed ones appended to
+    /// `words`. Reads only, so that regions can be prepared beside each other.
+    fn prepare_region(
+        &self,
+        store: &BrickStore,
+        level: usize,
+        key: [i32; 3],
+        touch: &BTreeSet<BrickCoord>,
+        read: Option<&HashMap<BrickCoord, Brick>>,
+        words: &mut Vec<u32>,
+    ) -> Vec<(usize, Want)> {
         let found = self.find_region(level, key);
         let old_entries = found.map(|index| self.region_entries(index));
         let old_at = |bit: usize| old_entries.as_ref().and_then(|e| e[bit]);
-        // The words of the bricks that are to be mixed, end to end, and what each touched brick is
-        // to be.
-        let mut words = std::mem::take(&mut self.rings.as_mut().expect("a scene of rings").scratch);
-        words.clear();
         let mut wanted: Vec<(usize, Want)> = Vec::with_capacity(touch.len());
         for &coord in touch {
             let bit = bit_of(coord);
@@ -1968,7 +2047,7 @@ impl Scene {
                     BrickView::Air => Want::Absent,
                     view => {
                         let from = words.len();
-                        match encode_view(&mut words, view, water) {
+                        match encode_view(words, view, water) {
                             Some(entry) => Want::Solid(entry),
                             None => Want::Mixed(from..words.len()),
                         }
@@ -1990,10 +2069,7 @@ impl Scene {
                 }
             }
         });
-        let result = self.write_region(level, key, found, old_entries.as_deref(), &wanted, &words);
-        words.clear();
-        self.rings.as_mut().expect("a scene of rings").scratch = words;
-        result
+        wanted
     }
 
     /// Whether the brick with `brick_refs` entry `entry` is mixed, with these `words`.

@@ -327,6 +327,12 @@ pub struct Diff {
 }
 
 impl Diff {
+    /// Trial (#564): the keys of `later` to pack with these.
+    pub(super) fn merge(&mut self, later: Diff) {
+        later.added.into_iter().for_each(|k| self.add(k));
+        later.removed.into_iter().for_each(|k| self.remove(k));
+    }
+
     fn add(&mut self, key: Key) {
         if !self.removed.remove(&key) {
             self.added.insert(key);

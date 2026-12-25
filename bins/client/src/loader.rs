@@ -742,6 +742,7 @@ impl Latency {
 }
 
 /// What a worker sends back.
+#[derive(Clone)]
 pub enum Arrival {
     /// The children of `key` that are not air, were not held and can be drawn (see
     /// [`brick_store::children_to_generate`]), as
