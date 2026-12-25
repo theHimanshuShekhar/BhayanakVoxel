@@ -4146,12 +4146,14 @@ mod tests {
     }
 
     /// The sampled sibling of [`air_below_is_never_claimed_for_a_brick_near_water`]: a few bricks
-    /// near water at every level 0 to 3, a quick guard.
+    /// near water at every level 0 to 3, a quick guard. 160 bricks of each level: the blades of
+    /// grass (#434) keep the bricks just over grassy ground from being proven air, and 120 left
+    /// too few proven ones.
     #[test]
     fn air_below_is_never_claimed_for_a_sampled_brick_near_water() {
         let mut proven = 0;
         for level in 0..=3 {
-            for coord in river_tests::bricks_near_water(level, 120, 2200 + level as i32) {
+            for coord in river_tests::bricks_near_water(level, 160, 2200 + level as i32) {
                 if planet().air_below(level, coord) {
                     proven += 1;
                     assert_air_under(level, coord);

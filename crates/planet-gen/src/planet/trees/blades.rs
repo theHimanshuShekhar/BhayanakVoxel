@@ -440,7 +440,7 @@ mod tests {
                 let found = texels_of(name, 200).into_iter().find(|&up| {
                     let (fields, blend) = planet().map().fields_and_blend_at(up);
                     blend.slope < rock_from
-                        && fields.elevation > 20.0 * VOXELS_PER_METRE as f64
+                        && fields.elevation > 20.0 * VOXELS_PER_METRE
                         && box_is_biome(up, 320.0, id)
                 });
                 if let Some(up) = found {
