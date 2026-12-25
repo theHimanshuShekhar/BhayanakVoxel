@@ -685,6 +685,9 @@ impl Offscreen {
         if jumped || self.day_sky.is_none() {
             self.tracer.sun_changed();
         }
+        if jumped {
+            self.tracer.clock_jumped();
+        }
         self.day_sky = Some(sky);
         self.local_sun = None;
     }
@@ -788,6 +791,16 @@ impl Offscreen {
     /// How many times the sun has jumped: see [`Tracer::sun_epoch`].
     pub fn sun_epoch(&self) -> u64 {
         self.tracer.sun_epoch()
+    }
+
+    /// [`Tracer::set_jump_drop`].
+    pub fn set_jump_drop(&mut self, on: bool) {
+        self.tracer.set_jump_drop(on);
+    }
+
+    /// [`Tracer::light_drops`].
+    pub fn light_drops(&self) -> u64 {
+        self.tracer.light_drops()
     }
 
     /// The sun for a frame seen from `camera`, and (as a side effect) the night's sky given to the

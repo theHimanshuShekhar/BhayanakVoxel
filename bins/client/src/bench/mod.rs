@@ -43,7 +43,7 @@ use brick_store::BrickStore;
 use net::EditMode;
 use render::{Camera, HwUpdate, Image, Mode, Offscreen, Resolution, RtBackend, Scene};
 
-use args::{Args, Diag, Parsed, USAGE};
+use args::{Args, Diag, Parsed, usage};
 use budget::{Budgets, Status};
 use path::{CameraPath, Keyframe};
 use report::{
@@ -133,7 +133,7 @@ impl Plan {
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args::parse(args) {
         Ok(Parsed::Help) => {
-            println!("{USAGE}");
+            println!("{}", usage());
             ExitCode::SUCCESS
         }
         Ok(Parsed::Run(args)) => {
@@ -149,7 +149,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             }
         }
         Err(err) => {
-            eprintln!("{err}\n\n{USAGE}");
+            eprintln!("{err}\n\n{}", usage());
             ExitCode::FAILURE
         }
     }
@@ -1438,6 +1438,15 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             "    far ring (1–5 km): within 1 level {}, within 2 levels {} after control",
             seconds(c.far_ring_within_1_s),
             seconds(c.far_ring_within_2_s)
+        );
+        eprintln!(
+            "    near the camera, complete after the load: {}",
+            realtime::NEAR_RADII_M
+                .iter()
+                .zip(c.near_complete_s)
+                .map(|(m, s)| format!("{m} m {}", seconds(s)))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         for p in run.paths.iter().chain([&run.unpaced_control]) {
             eprintln!(

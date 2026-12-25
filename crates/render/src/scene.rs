@@ -29,16 +29,11 @@
 //!
 //! The header word has the base 2 logarithm of `bits` (bits per palette index: 1, 2, 4, 8 or 16; 1
 //! for a one-entry palette, which stores no indices) in bits 0 to 2, the palette's length in bits 3
-//! to 11 (at most [`MAX_PALETTE`]), the brick's **tight box** (#50, [`pack_box`]) in bits 12 to
-//! 27, and how many levels too coarse it is drawn in bits 28 to 30 (#432, [`MAX_TOO_COARSE`]).
-//! The tight box is the lowest and highest Voxel its mask sets: each axis is one of the 36
-//! `lo <= hi` pairs (0..=7), numbered with the pairs of lower `lo` first and then by `hi`, and
-//! the three numbers are packed as `x + 36 * y + 1296 * z` (16 bits for the 18 the box would take
-//! unpacked). Both backends
-//! enter a brick through that box and no more of it: the compute walk (`hit_brick`) and the
-//! ray-query boxes (`hw.rs`). A brick is packed whenever an Edit changes it, so the box is as new
-//! as the mask, and a brick's levels-too-coarse the selection gives when its region is packed
-//! (zero for a brick that is not waiting for its children, and for a scene that is not rings).
+//! to 12 (at most [`MAX_PALETTE`]), and in bits 13 to 30
+//! the brick's **tight box** (#50, [`pack_box`]): the lowest and highest Voxel its mask sets,
+//! `lo.x | lo.y << 3 | lo.z << 6 | hi.x << 9 | hi.y << 12 | hi.z << 15`. Both backends enter a brick
+//! through that box and no more of it: the compute walk (`hit_brick`) and the ray-query boxes
+//! (`hw.rs`). A brick is packed whenever an Edit changes it, so the box is as new as the mask.
 //!
 //! **The water entry** (#366, ADR 0014). A brick with river or lake water or a fall has one word more,
 //! at the end of its record, and bit 31 of its header is set ([`WATER_FLAG`]): the entry's four bytes,
@@ -47,9 +42,7 @@
 //! an entry, and some face of which the selection draws, cost that, which is the rare all-water brick
 //! with air above. The tight box and the palette are where they were, since both are read through
 //! masks that leave bit 31 alone. Both backends find the entry through the hit's brick entry
-//! (`water_entry` in `trace.wgsl`). A brick that is one Material throughout is
-//! `SOLID_FLAG | too_coarse << 16 | Material`, and a region that is one Material has the same word
-//! in its record; a hit reads the count from whichever word its brick's entry is (`Hit`).
+//! (`water_entry` in `trace.wgsl`).
 //!
 //! `table` holds 4 words per slot: the region's coordinate (3 × i32 as u32), then its index in
 //! `regions` plus one, or 0 for an empty slot.
@@ -95,14 +88,12 @@ pub const REGION_FIRST_REF: usize = REGION_WORDS - 1;
 pub const BRICK_HEADER_WORD: usize = 16;
 /// Where a mixed brick's palette starts, in words from its start.
 pub const BRICK_PALETTE_WORD: usize = 17;
-/// The longest palette a mixed brick's header can say (9 bits). A brick's palette only grows (an
+/// The longest palette a mixed brick's header can say (10 bits). A brick's palette only grows (an
 /// entry is not taken out when its Voxels are overwritten), so what bounds it is the number of
 /// distinct Materials, which is the Material table's: about 65 now, and the server turns down an
 /// id the table does not define. [`encode_mixed`] asserts it, and the test
 /// `the_material_table_fits_a_bricks_palette` fails long before a table could break it.
-pub const MAX_PALETTE: usize = 511;
-/// The most levels too coarse a drawn brick's record says (3 bits): the veil is full from 5 (#432).
-pub const MAX_TOO_COARSE: u32 = 7;
+pub const MAX_PALETTE: usize = 1023;
 /// Set in a brick entry for a brick that is one Material throughout.
 pub const SOLID_FLAG: u32 = 0x8000_0000;
 /// Set in a mixed brick's header when the last word of its record is a water entry.
@@ -338,50 +329,22 @@ fn bit_of(brick: BrickCoord) -> usize {
     x | y << 3 | z << 6
 }
 
-/// A tight box as the header keeps it (bits 12 to 27), in base 36: one number per axis for the
-/// pair `lo <= hi` among the 36 pairs (lower `lo` first), `x + 36 * y + 1296 * z`.
+/// A tight box as the header keeps it (bits 13 to 30), as `Prim::words` in `hw.rs` has it in its
+/// low 18 bits.
 pub fn pack_box((lo, hi): ([u8; 3], [u8; 3])) -> u32 {
-    let axis = |a: usize| -> u32 {
-        let (lo, hi) = (u32::from(lo[a]), u32::from(hi[a]));
-        debug_assert!(lo <= hi && hi < 8, "the box of a brick's Voxels");
-        // The pairs before `lo` start at `lo * (17 - lo) / 2` (0, 8, 15, 21, 26, 30, 33, 35).
-        lo * (17 - lo) / 2 + (hi - lo)
-    };
-    axis(0) + 36 * axis(1) + 1296 * axis(2)
+    u32::from(lo[0])
+        | u32::from(lo[1]) << 3
+        | u32::from(lo[2]) << 6
+        | u32::from(hi[0]) << 9
+        | u32::from(hi[1]) << 12
+        | u32::from(hi[2]) << 15
 }
 
-/// The lower end of a base-36 box axis `pair` (0..36).
-fn box_pair_lo(pair: u32) -> u32 {
-    match pair {
-        0..=7 => 0,
-        8..=14 => 1,
-        15..=20 => 2,
-        21..=25 => 3,
-        26..=29 => 4,
-        30..=32 => 5,
-        33..=34 => 6,
-        _ => 7,
-    }
-}
-
-/// A mixed brick's header word: `bits` bits per index (1, 2, 4, 8 or 16), `palette_len` Materials,
-/// the tight box and `too_coarse` levels too coarse (#432).
-pub fn pack_header(
-    bits: u32,
-    palette_len: usize,
-    tight: ([u8; 3], [u8; 3]),
-    too_coarse: u32,
-) -> u32 {
+/// A mixed brick's header word: `bits` bits per index (1, 2, 4, 8 or 16), `palette_len` Materials
+/// and the tight box.
+pub fn pack_header(bits: u32, palette_len: usize, tight: ([u8; 3], [u8; 3])) -> u32 {
     debug_assert!(matches!(bits, 1 | 2 | 4 | 8 | 16), "{bits} bits an index");
-    debug_assert!(palette_len <= MAX_PALETTE, "{palette_len} palette entries");
-    debug_assert!(
-        too_coarse <= MAX_TOO_COARSE,
-        "{too_coarse} levels too coarse"
-    );
-    bits.trailing_zeros()
-        | (palette_len as u32) << 3
-        | pack_box(tight) << 12
-        | (too_coarse & MAX_TOO_COARSE) << 28
+    bits.trailing_zeros() | (palette_len as u32) << 3 | pack_box(tight) << 13
 }
 
 /// Whether header word `header` says that the brick's record ends with a water entry.
@@ -396,26 +359,16 @@ pub fn header_bits(header: u32) -> u32 {
 
 /// The length of the palette that header word `header` says.
 pub fn header_palette_len(header: u32) -> usize {
-    (header >> 3 & 0x1ff) as usize
-}
-
-/// How many levels too coarse the brick with header word `header` is drawn (#432): 0 when it is
-/// not a soft miss, at most [`MAX_TOO_COARSE`].
-pub fn header_too_coarse(header: u32) -> u32 {
-    header >> 28 & MAX_TOO_COARSE
+    (header >> 3 & 0x3ff) as usize
 }
 
 /// The tight box (lowest and highest Voxel, as local coordinates) that header word `header` says.
 pub fn header_box(header: u32) -> ([u8; 3], [u8; 3]) {
-    let mut field = header >> 12 & 0xffff;
-    let mut take = || {
-        let pair = field % 36;
-        field /= 36;
-        let lo = box_pair_lo(pair);
-        (lo as u8, (lo + pair - lo * (17 - lo) / 2) as u8)
-    };
-    let (x, y, z) = (take(), take(), take());
-    ([x.0, y.0, z.0], [x.1, y.1, z.1])
+    let field = |shift: u32| (header >> (13 + shift) & 7) as u8;
+    (
+        [field(0), field(3), field(6)],
+        [field(9), field(12), field(15)],
+    )
 }
 
 /// The smallest and largest Voxel (as local coordinates 0..=7) that a brick's 512-bit occupancy
@@ -445,8 +398,7 @@ pub fn tight_box(mask: &[u32]) -> Option<([u8; 3], [u8; 3])> {
 }
 
 /// Appends the words of a mixed brick to `out`, laid out as in the table in the module docs, with
-/// the word of a water entry at the end if it has one and `too_coarse` levels too coarse (#432).
-#[allow(clippy::too_many_arguments)]
+/// the word of a water entry at the end if it has one.
 fn encode_mixed(
     out: &mut Vec<u32>,
     occupancy: &[u64; 8],
@@ -454,7 +406,6 @@ fn encode_mixed(
     bits: u32,
     indices: &[u8],
     water: Option<WaterEntry>,
-    too_coarse: u32,
 ) {
     let mask: [u32; 16] = std::array::from_fn(|i| (occupancy[i / 2] >> (32 * (i % 2))) as u32);
     out.extend(mask);
@@ -465,8 +416,7 @@ fn encode_mixed(
     );
     let tight = tight_box(&mask).unwrap_or(([0; 3], [7; 3]));
     out.push(
-        pack_header(bits, palette.len(), tight, too_coarse)
-            | if water.is_some() { WATER_FLAG } else { 0 },
+        pack_header(bits, palette.len(), tight) | if water.is_some() { WATER_FLAG } else { 0 },
     );
     for pair in palette.chunks(2) {
         let low = u32::from(pair[0].0);
@@ -491,39 +441,18 @@ fn encode_mixed(
 
 /// Appends the record of a brick that is `material` throughout and has a water entry: a mixed
 /// brick with every Voxel set and a palette of one (no index words).
-fn encode_solid_with_water(
-    out: &mut Vec<u32>,
-    material: Material,
-    entry: WaterEntry,
-    too_coarse: u32,
-) {
-    encode_mixed(
-        out,
-        &[u64::MAX; 8],
-        &[material],
-        1,
-        &[],
-        Some(entry),
-        too_coarse,
-    );
+fn encode_solid_with_water(out: &mut Vec<u32>, material: Material, entry: WaterEntry) {
+    encode_mixed(out, &[u64::MAX; 8], &[material], 1, &[], Some(entry));
 }
 
-/// The words that `brick` takes in `bricks` when it has the water entry `water` and is drawn
-/// `too_coarse` levels too coarse (#432): none for a solid brick with none (it is its
-/// `brick_refs` entry), and else a mixed brick's.
-fn encode_view(
-    out: &mut Vec<u32>,
-    view: BrickView<'_>,
-    water: Option<WaterEntry>,
-    too_coarse: u32,
-) -> Option<u32> {
+/// The words that `brick` takes in `bricks` when it has the water entry `water`: none for a solid
+/// brick with none (it is its `brick_refs` entry), and else a mixed brick's.
+fn encode_view(out: &mut Vec<u32>, view: BrickView<'_>, water: Option<WaterEntry>) -> Option<u32> {
     match (view, water) {
         (BrickView::Air, _) => unreachable!("air bricks are skipped"),
-        (BrickView::Solid(material), None) => {
-            Some(SOLID_FLAG | (too_coarse & MAX_TOO_COARSE) << 16 | u32::from(material.0))
-        }
+        (BrickView::Solid(material), None) => Some(SOLID_FLAG | u32::from(material.0)),
         (BrickView::Solid(material), Some(entry)) => {
-            encode_solid_with_water(out, material, entry, too_coarse);
+            encode_solid_with_water(out, material, entry);
             None
         }
         (
@@ -535,7 +464,7 @@ fn encode_view(
             },
             water,
         ) => {
-            encode_mixed(out, occupancy, palette, bits, indices, water, too_coarse);
+            encode_mixed(out, occupancy, palette, bits, indices, water);
             None
         }
     }
@@ -728,12 +657,12 @@ impl Scene {
     }
 
     /// Appends `view`'s data, with the word of its water entry if it has one, and returns its
-    /// entry for `brick_refs`. A flat scene draws no brick too coarse: `too_coarse` is 0. A mixed
+    /// entry for `brick_refs`. A mixed
     /// record that would cross a page boundary is moved to the next page, leaving zeros in the
     /// rest of the old page.
     fn pack_brick(&mut self, view: BrickView<'_>, water: Option<WaterEntry>) -> u32 {
         let start = self.bricks.len();
-        if let Some(entry) = encode_view(&mut self.bricks, view, water, 0) {
+        if let Some(entry) = encode_view(&mut self.bricks, view, water) {
             return entry;
         }
         let len = self.bricks.len() - start;
@@ -1357,7 +1286,7 @@ mod tests {
         assert_eq!(b[8], 1);
         assert_eq!(
             b[16],
-            pack_header(1, 2, ([0, 0, 0], [2, 0, 4]), 0),
+            pack_header(1, 2, ([0, 0, 0], [2, 0, 4])),
             "1 bit per index, two palette entries, the box of Voxels (1, 0, 0), (2, 0, 0) and (0, 0, 4)"
         );
         assert_eq!(header_bits(b[16]), 1);
@@ -1368,113 +1297,6 @@ mod tests {
         // rank 0 (index 0), Voxel 2 rank 1 (index 1) and Voxel 256 rank 2 (index 1).
         assert_eq!(b.len(), 17 + 1 + 1);
         assert_eq!(b[18], 0b110);
-    }
-
-    #[test]
-    fn the_base_36_box_says_every_pair_of_voxels_and_keeps_the_other_header_fields() {
-        let pairs: Vec<(u8, u8)> = (0..8u8)
-            .flat_map(|lo| (lo..8u8).map(move |hi| (lo, hi)))
-            .collect();
-        assert_eq!(pairs.len(), 36);
-        for &(xlo, xhi) in &pairs {
-            for &(ylo, yhi) in &pairs {
-                for &(zlo, zhi) in &pairs {
-                    let tight = ([xlo, ylo, zlo], [xhi, yhi, zhi]);
-                    let header = pack_header(4, 300, tight, 5);
-                    assert_eq!(header_bits(header), 4);
-                    assert_eq!(header_palette_len(header), 300);
-                    assert_eq!(header_box(header), tight, "{tight:?}");
-                    assert_eq!(header_too_coarse(header), 5);
-                    assert!(!header_has_water(header));
-                    assert_eq!(header_box(header | WATER_FLAG), tight);
-                    assert_eq!(header_too_coarse(header | WATER_FLAG), 5);
-                }
-            }
-        }
-        // Each axis alone fills its range of pairs, in the order of the base-36 numbers.
-        for (i, &(lo, hi)) in pairs.iter().enumerate() {
-            let tight = ([lo, 0, 0], [hi, 7, 7]);
-            assert_eq!(pack_box(tight) % 36, i as u32);
-            assert_eq!(header_box(pack_header(1, 2, tight, 0)), tight);
-        }
-        // The top of the palette and of the count meet without touching.
-        let full = pack_header(8, MAX_PALETTE, ([1, 4, 7], [6, 5, 7]), MAX_TOO_COARSE);
-        assert_eq!(full & 0xfff, 3 | (MAX_PALETTE as u32) << 3);
-        assert_eq!(header_box(full), ([1, 4, 7], [6, 5, 7]));
-        assert_eq!(header_too_coarse(full), MAX_TOO_COARSE);
-        assert_eq!(full >> 31, 0);
-    }
-
-    #[test]
-    fn a_brick_record_carries_its_levels_too_coarse_in_solid_mixed_and_watered_bricks() {
-        // Solid without water: the count is in the brick_refs entry, bits 16 to 18.
-        let mut words = Vec::new();
-        let solid = encode_view(&mut words, Brick::solid(ROCK).view(), None, 4).unwrap();
-        assert_eq!(solid, SOLID_FLAG | 4 << 16 | u32::from(ROCK.0));
-        assert_eq!((solid >> 16) & 7, 4);
-        assert!(words.is_empty());
-        // Solid with water: a mixed brick whose header has the count, and the entry last.
-        let mut words = Vec::new();
-        assert_eq!(
-            encode_view(&mut words, Brick::solid(WATER).view(), Some(river(3)), 5),
-            None
-        );
-        assert_eq!(words.len(), 19);
-        assert!(header_has_water(words[16]));
-        assert_eq!(header_too_coarse(words[16]), 5);
-        assert_eq!(header_box(words[16]), ([0; 3], [7; 3]));
-        assert_eq!(words[17], u32::from(WATER.0));
-        assert_eq!(words[18], river(3).pack());
-        // Mixed brick without and with water.
-        let mut mixed = Brick::AIR;
-        mixed.set([1, 0, 0], Some(ROCK));
-        mixed.set([2, 1, 3], Some(SOIL));
-        let tight = ([1, 0, 0], [2, 1, 3]);
-        let mut words = Vec::new();
-        assert_eq!(encode_view(&mut words, mixed.view(), None, 6), None);
-        assert_eq!(words.len(), 19);
-        assert!(!header_has_water(words[16]));
-        assert_eq!(header_too_coarse(words[16]), 6);
-        assert_eq!(header_box(words[16]), tight);
-        assert_eq!(header_palette_len(words[16]), 2);
-        let mut words = Vec::new();
-        assert_eq!(
-            encode_view(&mut words, mixed.view(), Some(river(77)), 2),
-            None
-        );
-        assert_eq!(words.len(), 20);
-        assert!(header_has_water(words[16]));
-        assert_eq!(header_too_coarse(words[16]), 2);
-        assert_eq!(header_box(words[16]), tight);
-        assert_eq!(words[19], river(77).pack());
-    }
-
-    #[test]
-    fn a_scene_that_is_not_rings_marks_no_brick_too_coarse() {
-        let (mut store, wet) = watery();
-        let mut scene = Scene::new(&store, None);
-        assert_eq!(scene.brick_refs[2], SOLID_FLAG | 27);
-        assert_eq!(scene.brick_refs[3], SOLID_FLAG | 1);
-        for entry in [scene.brick_refs[0], scene.brick_refs[1]] {
-            assert_eq!(entry & SOLID_FLAG, 0);
-            assert_eq!(
-                header_too_coarse(scene.bricks[entry as usize + BRICK_HEADER_WORD]),
-                0
-            );
-        }
-        // An Edit repacks the brick with no count too.
-        store.set(VoxelCoord([3, 2, 3]), Some(ROCK));
-        scene.update(&store, &[wet[0]]).unwrap();
-        for c in wet {
-            let region = scene.find_region(0, region_of(c)).unwrap();
-            let entry = scene.entry(region, bit_of(c)).unwrap();
-            let count = if entry & SOLID_FLAG != 0 {
-                (entry >> 16) & 7
-            } else {
-                header_too_coarse(scene.bricks[entry as usize + BRICK_HEADER_WORD])
-            };
-            assert_eq!(count, 0, "{c:?}");
-        }
     }
 
     #[test]

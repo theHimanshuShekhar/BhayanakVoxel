@@ -680,7 +680,7 @@ pub fn build_with_progress(
     };
     report("Raising the plates", 0.0);
     let radius_km = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE / 1000.0;
-    let scaling = super::Scaling::for_radius_km(radius_km);
+    let scaling = super::Scaling::of(radius_voxels);
     let feature_radius = scaling.feature_radius_km(radius_km);
     let started = Instant::now();
     let noises = Noises::new(seed);
@@ -938,7 +938,7 @@ pub(super) fn plates_with_warp(seed: u64, radius_km: f64) -> (Plates, Warp) {
 /// finds them.
 pub fn plate_ids(seed: u64, size: u32, radius_voxels: i32, threads: usize) -> Vec<(u8, bool)> {
     let radius_km = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE / 1000.0;
-    let feature_radius = super::Scaling::for_radius_km(radius_km).feature_radius_km(radius_km);
+    let feature_radius = super::Scaling::of(radius_voxels).feature_radius_km(radius_km);
     let noises = Noises::new(seed);
     let plates = Plates::new(seed, feature_radius, &noises.plates, threads);
     let mut out = vec![(0u8, false); 6 * (size as usize).pow(2)];

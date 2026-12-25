@@ -2499,6 +2499,41 @@ fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says
     assert_eq!(world.stats().work.holes_found, 0);
 }
 
+/// A 25 km Planet, the smallest a player can set (#543), streams around its Spawn with no hole:
+/// at the Spawn, and after the camera has gone on over the ground.
+#[test]
+fn a_planet_of_the_smallest_radius_streams_around_its_spawn_with_no_hole() {
+    let radius =
+        planet_gen::world_map::scaling::radius_voxels(planet_gen::world_map::MIN_RADIUS_KM);
+    let planet = Planet::new(WorldMap::with_radius(SEED, 256, radius));
+    let ground = planet.spawn();
+    let mut store = planet.crust_around(ground, RING, LEVELS - 1);
+    hold_guard(&mut store, &planet, GUARD_FIRST);
+    let mut camera = crate::spawn_camera(ground, planet.spawn_facing());
+    let bound = Bound {
+        centre: [0; 3],
+        radius: planet.max_radius(),
+    };
+    let scene = Scene::rings(&store, camera.position, bands(), bound).unwrap();
+    let (mut world, _server) = streamed(store, scene, camera.position, Run::Stepped);
+    world.measure_scene_thread();
+    let (ahead, _) = tangents(camera.horizon_up);
+    for leg in 0..3 {
+        if leg > 0 {
+            let on =
+                std::array::from_fn(|a| camera.position[a] + ahead[a] * 100.0 * VOXELS_PER_METRE);
+            camera.position = over_the_ground(&world.store(), on);
+        }
+        fill(&mut world, camera.position);
+        let before = world.stats().work;
+        world.look_now(true).unwrap();
+        let after = world.stats().work;
+        assert!(after.hole_scans > before.hole_scans, "leg {leg}: no look");
+        assert_eq!(after.holes_found, 0, "leg {leg}: holes");
+        assert_eq!(world.stats().holes, 0, "leg {leg}: holes");
+    }
+}
+
 /// The count of the soft misses looks at every brick that waits, so it is spaced by what it takes,
 /// and the bench still reads the full scan where it relies on it: after a look that is asked for,
 /// and once nothing waits, over a stream of requests and arrivals with a camera that flies and

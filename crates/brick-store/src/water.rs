@@ -23,6 +23,22 @@ use crate::coord::BrickCoord;
 /// store's readers (ADR 0014, ticket 3a).
 pub const WATER_MATERIAL: Material = Material(27);
 
+/// The Material of seagrass (`materials.toml`, 83), a sea Plant (#531).
+pub const SEAGRASS_MATERIAL: Material = Material(83);
+
+/// Whether a Voxel of `material` stands in water (#531): a sea Plant, which is its own Material
+/// and is also water. The Materials `materials.toml` marks `waterlogged`, named here because the
+/// store is below the table of Materials (a test there keeps the two in step).
+pub const fn is_waterlogged(material: Material) -> bool {
+    material.0 == SEAGRASS_MATERIAL.0
+}
+
+/// Whether a Voxel of `material` is water, or stands in water: what can be seen through, swum
+/// through and looks like the sea from above.
+pub const fn is_wet(material: Material) -> bool {
+    material.0 == WATER_MATERIAL.0 || is_waterlogged(material)
+}
+
 /// Metres a second that one step of a flow byte is: a byte goes to 7.9 m/s either way.
 pub const FLOW_STEP: f32 = 1.0 / 16.0;
 
