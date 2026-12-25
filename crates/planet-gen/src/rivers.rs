@@ -339,6 +339,8 @@ struct Reach {
     half: f64,
     raw_half: f64,
     water: f64,
+    /// Its edge's place in [`Near::edges`].
+    edge: usize,
 }
 
 impl Reach {
@@ -353,6 +355,7 @@ impl Reach {
         half: 0.0,
         raw_half: 0.0,
         water: 0.0,
+        edge: 0,
     };
 }
 
@@ -1077,7 +1080,7 @@ impl Near {
         let mut stack = [Reach::NONE; 12];
         let mut spill: Vec<Reach> = Vec::new();
         let mut count = 0;
-        for e in &self.edges {
+        for (index, e) in self.edges.iter().enumerate() {
             if chord(dir, e.centre) > e.radius + reach {
                 continue;
             }
@@ -1117,7 +1120,6 @@ impl Near {
             let wall = (8.0 / (2.0 * hw)).clamp(0.35, 2.5);
             let floor = if s < hw_e {
                 let q = s / hw_e;
-                water = water.max(w);
                 w - hd * (1.0 - q * q)
             } else {
                 w + wall * (s - hw_e)
@@ -1142,6 +1144,7 @@ impl Near {
                 half: hw_e,
                 raw_half: hw,
                 water: w,
+                edge: index,
             };
             if count < stack.len() {
                 stack[count] = reach;
@@ -1193,6 +1196,20 @@ impl Near {
         // no step where one starts.
         let base = elev_m + detail_m * (1.0 - mask);
         let all = || stack[..count].iter().chain(spill.iter());
+        // Whether `a`'s edge ends where `b`'s starts: one river, `b` downstream of `a`.
+        let flows = |a: &Reach, b: &Reach| {
+            chord(self.edges[a.edge].pts[PARTS], self.edges[b.edge].pts[0]) < 1e-9
+        };
+        // A channel's water stops where its own river goes on below it (the next edge is as near):
+        // past the lip of a fall the water is the lower edge's, not a column held up over it.
+        for r in all() {
+            if r.s < r.half
+                && !all()
+                    .any(|q| q.water < r.water && q.s < q.half && q.s <= r.s + 1e-6 && flows(r, q))
+            {
+                water = water.max(r.water);
+            }
+        }
         let mut cut = 0.0_f64;
         for r in all() {
             cut = cut.min(r.fade * (r.floor - base).min(0.0));
@@ -1230,7 +1247,9 @@ impl Near {
             // cap may stand above the lower water (a dry ledge, #370).
             let mut floor = r.floor;
             for q in all() {
-                if std::ptr::eq(r, q) || q.water <= r.floor {
+                // A river does not cap its own next or last edge: the cap would dam the bed
+                // below each of its falls.
+                if std::ptr::eq(r, q) || q.water <= r.floor || flows(q, r) || flows(r, q) {
                     continue;
                 }
                 let gap = q.water - r.water;
