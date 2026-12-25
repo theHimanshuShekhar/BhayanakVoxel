@@ -294,8 +294,8 @@ fn a_step_of_the_pre_exposure_on_a_still_view_neither_flashes_nor_loses_history(
     }
 }
 
-/// A rock and two lamps of one table: `rock` and `warm light` as they are built in, and a lamp far
-/// past what a half float holds once the camera is open.
+/// A rock and two lamps of one table: a rock, a lamp of 10 U and one far past what a half float
+/// holds once the camera is open.
 fn lamps() -> (MaterialTable, Material, Material, Material) {
     let entry = |id: u32, name: &str, emission: f32| {
         format!(
@@ -371,7 +371,7 @@ fn a_bright_emitter_in_the_night_gives_no_infinity_and_no_nan() {
     for v in signals.iter().flatten() {
         assert!(v.is_finite() && *v >= 0.0, "{v}");
     }
-    // The warm light's kind (10 U) is shown as it is; what is past a half float's most (64 U with
+    // The 10 U lamp is shown as it is; what is past a half float's most (64 U with
     // the camera fully open) is held at it.
     let most = hdr.iter().flatten().copied().fold(0.0, f32::max);
     let held = 65_504.0 / (1u32 << PRE_EXPOSURE_MAX_STOPS) as f32;
