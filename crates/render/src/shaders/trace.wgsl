@@ -119,10 +119,6 @@ struct Hit {
     // `WaterEntry::pack` makes, or NO_WATER for a brick without one (or a hit in a region or a brick of
     // one Material). A look only: nothing in the walk reads it.
     water: u32,
-    // How many levels too coarse the brick the hit is in was drawn (#432): the palette header's
-    // bits, or a solid brick's or region's entry bits, 0 unless it is a soft miss, at most 7. A
-    // look only: the shade pass fades the hit by it.
-    too_coarse: u32,
 }
 
 // `Hit.water` of a hit in a brick that has no water entry. The top byte of a real entry has its
@@ -187,68 +183,22 @@ fn max3(v: vec3<f32>) -> f32 {
 }
 
 // What a mixed brick's header word says (scene.rs, `pack_header`): the bits of a palette index, the
-// palette's length, the tight box (the lowest and highest Voxel its mask sets, as local
-// coordinates 0 to 7), and how many levels too coarse the brick is drawn (#432).
+// palette's length, and the tight box: the lowest and highest Voxel its mask sets, as local
+// coordinates 0 to 7.
 fn header_bits(header: u32) -> u32 {
     return 1u << (header & 7u);
 }
 
 fn header_palette_len(header: u32) -> u32 {
-    return (header >> 3u) & 0x1ffu;
-}
-
-fn header_too_coarse(header: u32) -> u32 {
-    return (header >> 28u) & 7u;
-}
-
-// The lower end of base-36 box axis `pair` (scene.rs, `box_pair_lo`): the 36 pairs of 0..=7 with
-// lo <= hi, lower lo first, whose lower ends start at 0, 8, 15, 21, 26, 30, 33 and 35.
-fn box_pair_lo(pair: u32) -> u32 {
-    if pair < 8u {
-        return 0u;
-    }
-    if pair < 15u {
-        return 1u;
-    }
-    if pair < 21u {
-        return 2u;
-    }
-    if pair < 26u {
-        return 3u;
-    }
-    if pair < 30u {
-        return 4u;
-    }
-    if pair < 33u {
-        return 5u;
-    }
-    if pair < 35u {
-        return 6u;
-    }
-    return 7u;
-}
-
-fn box_pair_hi(pair: u32) -> u32 {
-    let lo = box_pair_lo(pair);
-    return lo + pair - lo * (17u - lo) / 2u;
+    return (header >> 3u) & 0x3ffu;
 }
 
 fn header_box_low(header: u32) -> vec3<i32> {
-    var field = (header >> 12u) & 0xffffu;
-    let x = field % 36u;
-    field /= 36u;
-    let y = field % 36u;
-    field /= 36u;
-    return vec3<i32>(i32(box_pair_lo(x)), i32(box_pair_lo(y)), i32(box_pair_lo(field)));
+    return vec3<i32>(vec3<u32>((header >> 13u) & 7u, (header >> 16u) & 7u, (header >> 19u) & 7u));
 }
 
 fn header_box_high(header: u32) -> vec3<i32> {
-    var field = (header >> 12u) & 0xffffu;
-    let x = field % 36u;
-    field /= 36u;
-    let y = field % 36u;
-    field /= 36u;
-    return vec3<i32>(i32(box_pair_hi(x)), i32(box_pair_hi(y)), i32(box_pair_hi(field)));
+    return vec3<i32>(vec3<u32>((header >> 22u) & 7u, (header >> 25u) & 7u, (header >> 28u) & 7u));
 }
 
 // Material of Voxel `bit` in the mixed brick at `at` in `bricks`. The indices cover only the set
@@ -310,11 +260,10 @@ fn miss() -> Hit {
     h.hit = false;
     h.level = 0u;
     h.water = NO_WATER;
-    h.too_coarse = 0u;
     return h;
 }
 
-fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32, too_coarse: u32, level: u32) -> Hit {
+fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32, level: u32) -> Hit {
     var h: Hit;
     h.hit = true;
     h.t = t;
@@ -324,18 +273,17 @@ fn hit_at(ray: Ray, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32, 
     h.material = material;
     h.level = level;
     h.water = NO_WATER;
-    h.too_coarse = too_coarse;
     return h;
 }
 
 // The hit on the Voxel at `voxel` of `level`, entered at `t` through the face with `normal`: as
 // hit_at, with the Voxel of level 0 that is inside it and on that face, where the ray is.
-fn hit_level_voxel(ray: Ray, w: Walk, level: u32, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32, too_coarse: u32) -> Hit {
+fn hit_level_voxel(ray: Ray, w: Walk, level: u32, t: f32, normal: vec3<f32>, voxel: vec3<i32>, material: u32) -> Hit {
     let low = voxel << vec3<u32>(level);
     let high = low + (1i << level) - 1;
     let at = clamp(voxel_at(ray, w, t), low, high);
     let inner = select(select(at, high, normal > vec3<f32>(0.0)), low, normal < vec3<f32>(0.0));
-    return hit_at(ray, t, normal, inner, material, too_coarse, level);
+    return hit_at(ray, t, normal, inner, material, level);
 }
 
 // The ray with what every level of the walk needs. `d` is the direction with zeros nudged off
@@ -385,12 +333,11 @@ fn walk_brick(ray: Ray, w: Walk, level: u32, entry: u32, brick: vec3<i32>, first
     let delta = abs(w.inv * size);
     var t = t_in;
     var normal = normal_in;
-    let too_coarse = header_too_coarse(brick_word(entry + 16u));
     for (var i = 0; i < BLOCK_STEPS; i++) {
         let local = vec3<u32>(voxel - origin);
         let bit = local.x | (local.y << 3u) | (local.z << 6u);
         if ((brick_word(entry + (bit >> 5u)) >> (bit & 31u)) & 1u) != 0u {
-            var h = hit_level_voxel(ray, w, level, t, normal, voxel, mixed_material(entry, bit), too_coarse);
+            var h = hit_level_voxel(ray, w, level, t, normal, voxel, mixed_material(entry, bit));
             h.water = water_entry(entry);
             return h;
         }
@@ -415,7 +362,7 @@ fn hit_brick(ray: Ray, w: Walk, level: u32, entry: u32, brick: vec3<i32>, t_in: 
     if (entry & SOLID_FLAG) != 0u {
         // The entry point is on the brick's boundary, so rounding can put it a hair outside.
         let voxel = clamp(voxel_at(ray, w, t_in) >> vec3<u32>(level), first, first + 7);
-        return hit_level_voxel(ray, w, level, t_in, normal_in, voxel, entry & 0xffffu, (entry >> 16u) & 7u);
+        return hit_level_voxel(ray, w, level, t_in, normal_in, voxel, entry & 0xffffu);
     }
     let header = brick_word(entry + 16u);
     let low = first + header_box_low(header);
@@ -443,7 +390,7 @@ fn hit_region(ray: Ray, w: Walk, level: u32, region: u32, rc: vec3<i32>, t_in: f
     if (first_ref & SOLID_FLAG) != 0u {
         // The whole region is one Material.
         let voxel = clamp(voxel_at(ray, w, t_in) >> vec3<u32>(level), first * 8, first * 8 + 63);
-        return hit_level_voxel(ray, w, level, t_in, normal_in, voxel, first_ref & 0xffffu, (first_ref >> 16u) & 7u);
+        return hit_level_voxel(ray, w, level, t_in, normal_in, voxel, first_ref & 0xffffu);
     }
     var brick = clamp(voxel_at(ray, w, t_in) >> vec3<u32>(level + 3u), first, first + 7);
     var next = reach(ray, w, ((brick + w.upper) * 8) << vec3<u32>(level));

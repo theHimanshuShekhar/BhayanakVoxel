@@ -293,24 +293,6 @@ impl AtmosphereView {
     }
 }
 
-/// How many levels too coarse a brick must be drawn for the fill veil (#432) to begin: at this
-/// many or fewer its light is untouched.
-pub const VEIL_FROM: u32 = 1;
-
-/// How many levels too coarse a brick must be drawn for the fill veil (#432) to be full: at this
-/// many or more its surface light is hidden and only the haze along its ray remains.
-pub const VEIL_FULL: u32 = 5;
-
-/// How much the fill veil (#432) hides the surface light of a brick drawn `too_coarse` levels too
-/// coarse: exactly 0 at [`VEIL_FROM`] or fewer, rising smoothly (a smoothstep) to 1 at
-/// [`VEIL_FULL`] or more. The CPU twin of `veil_strength` in `shaders/shade.wgsl`, where the shade
-/// pass multiplies the hit's light by `1 - veil_strength` before `hazed` (so it fades toward the
-/// haze along the ray, and a settled scene is exactly what it was).
-pub fn veil_strength(too_coarse: u32) -> f32 {
-    let t =
-        ((too_coarse as f32 - VEIL_FROM as f32) / (VEIL_FULL - VEIL_FROM) as f32).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 /// `Atmo` in `atmosphere_model.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
@@ -1023,37 +1005,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_fill_veil_is_zero_at_one_level_or_less_and_full_at_five() {
-        assert_eq!(veil_strength(0), 0.0);
-        assert_eq!(veil_strength(VEIL_FROM), 0.0);
-        let mut last = 0.0f32;
-        for levels in (VEIL_FROM + 1)..=VEIL_FULL {
-            let veil = veil_strength(levels);
-            assert!(
-                veil > last,
-                "the veil does not rise at {levels}: {veil} <= {last}"
-            );
-            last = veil;
-        }
-        assert_eq!(veil_strength(VEIL_FULL), 1.0);
-        for levels in VEIL_FULL..=crate::scene::MAX_TOO_COARSE {
-            assert_eq!(veil_strength(levels), 1.0, "{levels} levels too coarse");
-        }
-        assert_eq!(veil_strength(3), 0.5);
-        // A settled scene (no brick more than one level too coarse) scales the hit's light by
-        // exactly 1: the veil never darkens it.
-        for c in [0.0f32, 0.25, 1.0, 1234.5] {
-            assert_eq!(c * (1.0 - veil_strength(0)), c);
-            assert_eq!(c * (1.0 - veil_strength(1)), c);
-        }
-        // The shader's twin has the same ends and curve.
-        let shade = include_str!("shaders/shade.wgsl");
-        assert!(shade.contains("fn veil_strength(too_coarse: u32) -> f32 {"));
-        assert!(shade.contains("let t = clamp((f32(too_coarse) - 1.0) / 4.0, 0.0, 1.0);"));
-        assert!(shade.contains("return t * t * (3.0 - 2.0 * t);"));
-        assert_eq!((VEIL_FROM, VEIL_FULL), (1, 5));
     }
 }
