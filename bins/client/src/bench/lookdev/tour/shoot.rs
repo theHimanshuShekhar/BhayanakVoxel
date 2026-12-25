@@ -217,7 +217,9 @@ fn place_lit(
             time,
             moon,
             moon_bearing,
+            look,
         } => {
+            gpu.set_night_look(look);
             let latitude = render::daylight::latitude_degrees(camera.position);
             let fit = SkyFit::at_spawn(latitude);
             let sky = DaySky::on(&fit, time, settings.date, latitude);

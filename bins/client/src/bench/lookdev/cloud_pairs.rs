@@ -152,6 +152,7 @@ fn shot_of(view: &View, lat: f64, lon: f64, bearing: f64, elevation: f64) -> Sho
         moon: None,
         moon_bearing: None,
         lamps: Vec::new(),
+        night: at::Night::default(),
         look: Spot {
             bearing: Some(bearing),
             pitch: Some(view.case.pitch_deg),

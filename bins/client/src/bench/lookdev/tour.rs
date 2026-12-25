@@ -90,6 +90,8 @@ pub enum Sun {
         time: f64,
         moon: f64,
         moon_bearing: f64,
+        /// The night look's variant the shot is drawn with.
+        look: render::night::NightLook,
     },
 }
 
