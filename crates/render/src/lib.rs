@@ -50,6 +50,7 @@ pub mod reference;
 mod sampling_tests;
 pub mod scene;
 mod shaders;
+pub mod specular;
 pub mod still;
 pub mod sun;
 pub mod timing;
@@ -81,6 +82,7 @@ pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,
     UploadCost,
 };
+pub use specular::SpecularTier;
 pub use sun::Sun;
 pub use timing::Timings;
 pub use tracer::{

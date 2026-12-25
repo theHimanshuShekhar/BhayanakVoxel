@@ -85,6 +85,7 @@ pub struct Settings {
     pub water_time: f64,
     pub water_wind: Option<[f32; 3]>,
     pub water_tier: Option<render::WaterTier>,
+    pub specular_tier: Option<render::SpecularTier>,
     pub d0_shift: u32,
     /// A `--short` run: the small ring.
     pub short: bool,
@@ -98,6 +99,7 @@ impl Settings {
             water_time: options.water_time,
             water_wind: options.water_wind,
             water_tier: options.water_tier,
+            specular_tier: options.specular_tier,
             d0_shift: options.d0_shift,
             short: options.short,
         }
@@ -166,6 +168,7 @@ pub fn place(
     gpu.set_water_time(settings.water_time);
     gpu.set_water_wind(settings.water_wind);
     gpu.pin_water_tier(settings.water_tier);
+    gpu.pin_specular_tier(settings.specular_tier);
     gpu.set_look(look(found));
     gpu.set_stages(stages(found));
     let key = Keyframe { position, target };

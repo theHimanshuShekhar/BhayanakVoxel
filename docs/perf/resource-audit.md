@@ -1081,6 +1081,12 @@ treats it as a blocking hard floor (graceful low end / no out-of-memory) and rec
   confounded runs; the third point (plus the default's 10 757 MiB at bias 1.0) will separate
   the hardware/profile terms from `1/bias²`.
 
+## Specular (#404)
+
+- **Every tier:** `shade_pass` shades the lobe for pixels whose Material shines (a dielectric under roughness 0.6, or a metal): the sun's highlight by formula and, with bounce light on, a split-sum term over the sky table and the radiance cache (four cache reads a shining pixel, blended between the cells nearest it, so a metal face is not drawn in 40 cm blocks). Every other pixel returns before any of it. A radiance cache slot grows from 12 words to 18 (word 11, which was padding: the share of bounce rays that escaped; words 12 to 17: the light from surfaces and emitters and its running sum), so the buffer is **36 MiB instead of 24** on every machine. It is a fixed size, as the cache already was: sizing it from the machine is a follow-up. No new ray.
+- **Ceiling tier only** (`SpecularTier`: ray queries and at least 6 GiB of video memory, unknown counting as enough): the `specular` pass traces one mirror ray for each pixel at roughness under 0.2 that shines. It has its own timer. On the floor tier the pass is begun and dispatches nothing, so the pass list is the same everywhere. No memory budget of its own beyond one internal-size texture. The diffuse part's share (`diffuse_kept`) is one polynomial per shining pixel and per Reference hit.
+- **Not measured:** the cost on the 4090 and the low-end profile; both are owed to the showcase run. Follow-ups: read video memory from the adapter (`machine::Profile::video_memory` is unset on the machines that do not report it, so a small card with ray queries gets the ceiling), and the water tier judges the machine by CPU class.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a
@@ -1812,3 +1818,41 @@ The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m c
   - A sample reads a path of the tree, about log₂ N nodes of two children each, where it read one short list. `emitter_hit_pdf` visits every node whose box holds the hit and reads both its children, so overlapping boxes cost more; watch `passes[gi]`.
   - What is left on the frame thread when lamps change: the index's update and a copy of its region map. A rebuilt scene (`SceneUpdate::Rebuilt`) still rescans all of level 0 there, as before #405.
   - The tree is rebuilt whole after any change to an emitter. A tree kept per region, under a small top tree, would rebuild only what changed.
+
+## Fill throughput: the Plant rewrite on the scene thread (#483)
+
+- **What bounded the fill on main after #456.** Thread CPU timers in a CPU-only full cold fill
+  (no GPU) showed the one scene thread as the consumer, and `Selection::rewrite` (#431's Plant
+  pass) as its largest cost: 132 of 230 CPU-seconds. It widened the set it rechecked at every
+  level up to the top (13.9 million rechecks for 111 thousand rewritten bricks), and probing a
+  neighbour that the tree has no node for and the store does not hold generates that brick on the
+  scene thread (about 1.4 ms each at the coarse levels). It now rechecks the brick, its parent,
+  and the neighbours that have a node, and those only if the brick is now full.
+- **Measured** on the dev box (14 logical processors, 12 loader workers, shared and loaded, load
+  average 6 to 15), release, `a_full_size_cold_start` (CPU-only, default profile, memory forced
+  with `BHAYANAK_MEMORY_MIB` to shrink the fill), main `5a4ef8a2` and this change run in turn:
+
+  | Memory, run | `fill_s` | held back, worker-s | frames at `MAX_AHEAD` | pack, s | publish, s | far ring 2 / 1, s | peak MiB |
+  |---|---|---|---|---|---|---|---|
+  | 3000, main | 439, 445 | 1860, 1853 | 22% | 192, 193 | 18.7, 19.0 | 22/50, 24/53 | 2939, 2994 |
+  | 3000, after | 374, 377 | 985, 1008 | 0.3% | 67, 66 | 16.4, 16.5 | 22/46, 21/44 | 2975, 2938 |
+  | 5120, main | 1058 | 2909 | 26% | 543 | 48.6 | 59/114 | 4410 |
+  | 5120, after | 855 | 558 | 0.06% | 176 | 44.1 | 53/99 | 4390 |
+  | 5120, after, distance order without #430 | 849 | 532 | 0.05% | 227 | 43.5 | 172/172 | 4397 |
+
+  Bricks generated and arrived are the same to within 0.7%, and the committed streaming counts are
+  unchanged. At 5120 the workers' generating time (9 600 worker-s over 12 workers, 800 s) is now
+  most of the fill, so generation bounds it and not the scene thread.
+- **The ahead cap stays 512.** With the fix 0.3% of frames or fewer find the loader at the cap, and
+  a run with the cap at 4096 gave 370 s against 374 to 377 s and 955 held-back worker-s against
+  about 1 000: no gain that stands out of the noise. It is still a fixed number; size it from the
+  machine if the 4090 run shows frames at the cap.
+- **Not measured here (owed at the final 4090 run).** `fill_s`, held-back seconds, `Part::Publish`
+  and `far_ring_within_*` on the 4090. The issue's figures (#440: publish 857 → 1939 s) were taken
+  before #456 added the Plant rewrite, and publishing is a small cost in the CPU-only fill here, so
+  this change does not show that the 4090's publish cost is gone.
+- **Follow-ups, with their cost.** The scene thread's remaining work in the 3000 fill (CPU-s of
+  about 100): splitting arrived bricks (`Selection::arrived`, 36), packing what it shows (`show_diff`,
+  17), publishing (19), coarsen and relax (16). Workers still wait about 1 000 worker-s with jobs
+  queued although few frames are at the cap; by elimination this is mostly the queue's re-sort,
+  which the other workers wait out, and it was not timed.

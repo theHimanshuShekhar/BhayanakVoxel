@@ -11,3 +11,7 @@ We chose bricks over a sparse voxel octree, a 64-tree or a sparse voxel DAG, for
 - The structure is simple enough for AI agents to get right.
 
 A DAG compresses best, but makes Edits hard and is inflated about 6× by Materials. It stays a later optimisation for far levels or disk, adopted only if measured memory demands it. A single all-voxel representation avoids seams and a second renderer, and keeps caves and Edits visible at distance. GPU memory stays bounded because each LOD ring holds roughly the same number of bricks.
+
+## Amendment to come
+
+A Plant can stand in water (decided 2026-12-23, #501; built with #531). Such a brick is not plain water, so the uniform-water shortcuts must not take it, and burial asks two questions of a neighbour instead of one: can you see through it, and is it only water. See [`docs/plants.md`](../plants.md), section 8.

@@ -97,11 +97,11 @@ The Grade changes how the image is shown, never the light.
 
 ## Shine
 
-**Decided, not built yet** ([Specular](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/404)).
-
-- **Only polished things shine:** crystals, ice, packed ice, obsidian, marble, the metals and mud. The shine is gone by roughness **0.6**, so rock, snow, sand, wood and leaves are matte in both views. Metals keep theirs at any roughness.
-- **Traced mirrors** are for very smooth surfaces only, fading out between roughness **0.05 and 0.2**. Rougher ones reflect a soft sky and the bounce light.
+- **Only polished things shine:** crystals, ice, packed ice, obsidian, marble, the metals and mud. A non-metal's shine fades from roughness **0.4** and is gone by **0.6**, so rock, snow, sand, wood and leaves are matte in both views. Metals keep theirs at any roughness. Glass has none while it is drawn opaque. Lava (0.7) and the molten core (0.8) are matte.
+- **Traced mirrors** are for very smooth surfaces only, on machines with ray queries and the video memory for them, fading out between roughness **0.05 and 0.2**. Elsewhere and for rougher surfaces a soft sky shows where the place sees the sky, and the light of the surfaces around where it does not.
 - **Steady:** the Primary view uses one fixed mirror ray and a sun highlight from a formula, with no random rays. The Reference view stays exact.
+- **Two shortcuts to judge by eye:** how much sky a place sees comes from the light cache, so it changes in blocks and settles over a few frames; and a rough reflection of the sky does not show clouds.
+- A rough metal takes one average of the light around it, not the light from the one direction it mirrors, so it is still bluer than the Reference, most at golden hour.
 - Water keeps its own mirror (ADR 0014).
 
 ## Night
