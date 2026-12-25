@@ -40,8 +40,8 @@ struct Post {
     // The stops of the light outdoors; the stops of the night limit; the stops of the most the
     // camera closes; how many stops the pixels may open it past the light's setting.
     camera: vec4<f32>,
-    // The share of middle grey the exposure aims at outdoors and with no sky; the share of the sky
-    // at which the camera is fully outdoors; how much of the Golden hour there is (0 to 1).
+    // How much of the night Grade's ground there is outdoors (0 to 1); nothing; the share of the
+    // sky at which the camera is fully outdoors; how much of the Golden hour there is (0 to 1).
     light: vec4<f32>,
 }
 
@@ -92,6 +92,8 @@ const TEAL_HUE_HALF_WIDTH = 20.0;
 const GAIN = 1.05;
 const VIGNETTE = 0.05;
 const LIFT = 0.03;
+const NIGHT_COOL = vec3<f32>(0.83, 1.01, 1.40);
+const NIGHT_DIM = vec2<f32>(0.04, 0.25);
 const GOLDEN_BALANCE = vec3<f32>(0.98, 1.0, 0.95);
 const GOLDEN_SLOPE = vec3<f32>(1.175, 0.99, 0.81);
 
@@ -128,7 +130,7 @@ fn stops_window() -> vec2<f32> {
 
 // The luminance the exposure puts the image's mean at.
 fn grey_luminance() -> f32 {
-    return MIDDLE_GREY * mix(post.light.y, post.light.x, daylight_weight());
+    return MIDDLE_GREY;
 }
 
 // A pixel's log2 luminance times its weight in the mean, and that weight.
@@ -328,6 +330,14 @@ fn photon_gain(x: f32, k: f32) -> f32 {
     return select(1.0 - 0.5 * pow(max(2.0 * (1.0 - x), 0.0), k), 0.5 * pow(max(2.0 * x, 0.0), k), x < 0.5);
 }
 
+// The night Grade's ground (#490): dim things go toward a silver-blue of their own luminance, as
+// eyes see by a Moon; lit things keep their colour. The CPU twin is `post::night_mute`.
+fn night_mute(colour: vec3<f32>, weight: f32) -> vec3<f32> {
+    let y = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let k = weight * (1.0 - smoothstep(NIGHT_DIM.x, NIGHT_DIM.y, y));
+    return mix(colour, y * NIGHT_COOL, k);
+}
+
 // The Grade, in square-root space: the Golden hour's slope, the teal of skies and water, the gain,
 // and the shadow lift where daylight and air reach. Linear display light in and out.
 fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
@@ -379,6 +389,8 @@ fn tone(@builtin(global_invocation_id) id: vec3<u32>) {
     if post.stages.x != 0u {
         // The Golden hour is the daylight's: a cave has none of it.
         let golden = post.light.w * daylight_weight();
+        // The night Grade is the sky's too: a cave has none of it.
+        colour = night_mute(colour, post.light.x * daylight_weight());
         colour *= mix(vec3<f32>(1.0), GOLDEN_BALANCE, golden);
         colour = grade(lottes(colour), golden) * vignette(uv);
     }

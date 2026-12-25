@@ -95,10 +95,6 @@ fn lit_floor_with_emitters(emitters: usize) -> Scene {
     Scene::new(&store, None)
 }
 
-/// The least mean a night with a new Moon may show on the ground: half of what it shows today
-/// (0.086, about 82 of 255).
-const NEW_MOON_FLOOR: f32 = 0.043;
-
 fn mean_luminance(image: &Image) -> f32 {
     let n = (image.width * image.height) as f64;
     let sum: f64 = image
@@ -187,9 +183,9 @@ fn a_scene_with_100_1000_and_10000_emitters_lights_the_floor_within_a_lamps_reac
 }
 
 #[test]
-fn a_new_moon_night_casts_no_moonlight_and_still_reads() {
-    // A MoonBody at phase 0 casts no light: only the night sky's own floor is left, and it must
-    // still read, not be pitch black.
+fn a_new_moon_night_casts_no_moonlight_and_is_darker_than_a_full_moons() {
+    // A MoonBody at phase 0 casts no light: only the night sky's own glow is left. The ground is
+    // nearly black, darker than by a full Moon, and the skyline shows against the sky (#490).
     let mut store = BrickStore::new();
     // Ground fills the view (20 m of it), so the mean is the night on the ground.
     for x in -200..200 {
@@ -201,8 +197,9 @@ fn a_new_moon_night_casts_no_moonlight_and_still_reads() {
         }
     }
     let scene = Scene::new(&store, None);
-    let camera = Camera::looking_at([0.0, 3.0, 4.0], [0.0, 0.0, 0.0]);
-    let render = |phase: f32| {
+    let down = Camera::looking_at([0.0, 3.0, 4.0], [0.0, 0.0, 0.0]);
+    let level = Camera::looking_at([0.0, 30.0, 40.0], [0.0, 30.0, 0.0]);
+    let render = |phase: f32, camera: &Camera| {
         let mut gpu = Offscreen::new(96, 54, &scene).unwrap();
         gpu.set_ground_level(0.0);
         gpu.set_stages(Stages::default());
@@ -211,11 +208,11 @@ fn a_new_moon_night_casts_no_moonlight_and_still_reads() {
         gpu.set_moon_body(Some(
             MoonBody::new([0.0, 1.0, 0.0], 0.04, phase).expect("a moon"),
         ));
-        let key = gpu.key_light(&camera);
-        (gpu.render(&camera), key)
+        let key = gpu.key_light(camera);
+        (gpu.render(camera), key)
     };
-    let (new, new_key) = render(0.0);
-    let (full, full_key) = render(1.0);
+    let (new, new_key) = render(0.0, &down);
+    let (full, full_key) = render(1.0, &down);
     let new_mean = mean_luminance(&new);
     let full_mean = mean_luminance(&full);
     eprintln!("new moon mean {new_mean:.4}, full moon mean {full_mean:.4}");
@@ -229,11 +226,26 @@ fn a_new_moon_night_casts_no_moonlight_and_still_reads() {
         "the full Moon is the key light at midnight: {full_key:?}"
     );
     assert!(
-        new_mean > NEW_MOON_FLOOR,
-        "a new-moon night is too dark to read: {new_mean} (full Moon {full_mean})"
+        new_mean < 0.6 * full_mean,
+        "a new-moon night is as bright as a full Moon's: {new_mean} (full Moon {full_mean})"
     );
-    // The two means are close: the camera's night exposure makes up for the missing moonlight,
-    // which is the night look's to change (#490), not this test's.
+    assert!(new_mean > 0.0, "the night sky's glow lights the ground");
+
+    // Level, over the ground's far edge: the sky at the top against the ground at the bottom.
+    let (view, _) = render(0.0, &level);
+    let quarter = (view.width * (view.height / 4) * 4) as usize;
+    let part = |rgba: &[u8]| Image {
+        rgba: rgba.to_vec(),
+        width: view.width,
+        height: view.height / 4,
+    };
+    let sky = mean_luminance(&part(&view.rgba[..quarter]));
+    let ground = mean_luminance(&part(&view.rgba[view.rgba.len() - quarter..]));
+    eprintln!("new moon: sky {sky:.4}, ground {ground:.4}");
+    assert!(
+        sky > 1.5 * ground,
+        "the skyline does not show at new moon: sky {sky}, ground {ground}"
+    );
 }
 
 /// A crowded cluster of lamps low over a floor, partly hidden by rock pillars: the tree has to

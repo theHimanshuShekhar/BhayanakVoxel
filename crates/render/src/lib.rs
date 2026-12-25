@@ -38,7 +38,7 @@ mod gpu_materials;
 pub mod hw;
 pub mod lod;
 pub mod look;
-pub mod night_stopgap;
+pub mod night;
 mod offscreen;
 pub mod overlay;
 pub mod paging;

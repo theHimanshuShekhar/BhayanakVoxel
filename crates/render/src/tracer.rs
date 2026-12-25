@@ -16,7 +16,7 @@ use crate::camera::{Camera, CameraUniform};
 use crate::camera_exposure::{self, Outdoors};
 use crate::cloud_control::{self, CloudControl, CloudQuality};
 use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather, WeatherOverride};
-use crate::daylight::{MOON_DISC, Night};
+use crate::daylight::Night;
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
 use crate::emitters::{
@@ -799,15 +799,16 @@ pub struct KeyLight {
     pub is_moon: bool,
 }
 
-/// How far ahead of the other light (in luminance; the moon's on the ground is 0.006 to 0.01 and a
-/// low sun's a few hundredths at 0.8 degrees) a key light must be to be at its full radiance: the
-/// twilight window of the swap. It is not limited to the swap: a low moon with the sun still down
-/// is dimmed by it too (the moon under about 4.7 degrees, before dawn), as a low sun is.
+/// How far ahead of the other light (in luminance; a full moon's on the ground is some 7e-6 at
+/// most and a low sun's a few hundredths at 0.8 degrees) a key light must be to be at its full
+/// radiance: the twilight window of the swap. Divided by the night's precision (1024 at the night
+/// limit) it is about 5e-7, so a risen moon is at its full light. It is not limited to the swap: a
+/// moon low enough to be under that with the sun still down is dimmed by it too, as a low sun is.
 ///
 /// It is set in the day's light: at night it is divided by the light's precision
 /// ([`camera_exposure::light_precision`], #490), as everything that is in U and not relative to the
 /// light is.
-pub const KEY_FADE: f32 = 0.006;
+pub const KEY_FADE: f32 = 0.0005;
 
 /// What the key's radiance is multiplied by where it is `ahead` of the other light (in luminance),
 /// in the light of `ev100`: [`KEY_FADE`] following the pre-exposure scale.
@@ -957,6 +958,8 @@ pub struct Tracer {
     /// history of every frame of a walk.
     sun_epoch: u64,
     history_sun_epoch: u64,
+    /// The night look's variants ([`crate::night::NightLook`]).
+    night_look: crate::night::NightLook,
     /// The sky besides the sun (#203): the moon, the night floor and the stars; and whether the
     /// last frame's key light was the moon (see [`KeyLight`]).
     night: Night,
@@ -2594,6 +2597,7 @@ impl Tracer {
             clouds_reset: std::sync::atomic::AtomicBool::new(false),
             unshadowed: crate::clouds::unshadowed(device),
             look: Look::default(),
+            night_look: crate::night::NightLook::default(),
             stages: Stages::default(),
             last_frame_at: None,
             upscale: UpscalePass::new(device),
@@ -3709,7 +3713,12 @@ impl Tracer {
     /// The air the look has, scaled to the Planet's radius if one was set, with the haze of the
     /// hour and the Weather.
     fn air(&self) -> Option<crate::atmosphere::Atmosphere> {
-        let air = self.look.atmosphere?;
+        let mut air = self.look.atmosphere?;
+        let glow = self.night_look.glow;
+        for c in 0..3 {
+            air.night_floor.horizon[c] *= glow;
+            air.night_floor.zenith[c] *= glow;
+        }
         let air = match self.air_radius_m {
             Some(radius) => air.at_radius(radius as f32),
             None => air,
@@ -3726,15 +3735,24 @@ impl Tracer {
     ) -> AtmosphereView {
         let up = camera.horizon_up;
         let above: f64 = (0..3).map(|a| camera.position[a] * up[a]).sum();
-        AtmosphereView {
+        let mut view = AtmosphereView {
             camera_height: (above - self.ground_level) / brick_store::VOXELS_PER_METRE,
             up: up.map(|c| c as f32),
             sun_direction: sun.direction(),
             aspect: width as f32 / height.max(1) as f32,
             night_level: self.night.level,
+            twilight: 1.0,
             // The frame's, once [`Tracer::light_camera`] has set it.
             pre_exposure: self.post.light().pre_exposure,
+        };
+        if let Some(air) = self.look.atmosphere {
+            let air = self.air_radius_m.map_or(air, |r| air.at_radius(r as f32));
+            view.twilight = crate::night::twilight(
+                view.mu_s().asin().to_degrees(),
+                post::lift_in_the_air(view.camera_height as f32, air.top_height),
+            );
         }
+        view
     }
 
     /// Sets the light that the next frame of `camera` and `sun` is exposed for, and with it the
@@ -3823,7 +3841,6 @@ impl Tracer {
             }
             None => ([0.0; 3], 0.0),
         };
-        let night_level = self.night.level;
         // A look with no atmosphere is lit in no physical unit: the pixels alone meter it.
         let physical = self.air().is_some();
         let elevation = mu_s.clamp(-1.0, 1.0).asin().to_degrees();
@@ -3832,9 +3849,11 @@ impl Tracer {
                 air: &air,
                 mu_s,
                 haze: self.haze(),
-                night_level,
+                night_level: self.night.level,
                 moon_light,
                 moon_mu,
+                night_limit: self.night_look.limit_ev100,
+                twilight: view.twilight,
             })
         });
         let lift = if physical {
@@ -3845,7 +3864,12 @@ impl Tracer {
         CameraLight {
             ev100,
             precision: camera_exposure::light_precision(ev100),
-            night_level,
+            night: if physical {
+                crate::night::grade_weight(elevation)
+            } else {
+                0.0
+            },
+            look: self.night_look,
             golden: if physical {
                 crate::post::golden_hour(elevation)
             } else {
@@ -4120,6 +4144,16 @@ impl Tracer {
         }
     }
 
+    /// Sets the night look's variants ([`crate::night::NightLook`]), as [`Tracer::set_look`] does
+    /// the palette.
+    pub fn set_night_look(&mut self, night_look: crate::night::NightLook) {
+        if night_look != self.night_look {
+            self.night_look = night_look;
+            self.restart_reference();
+            self.history.reset();
+        }
+    }
+
     pub fn stages(&self) -> Stages {
         self.stages
     }
@@ -4341,13 +4375,17 @@ impl Tracer {
                 None => [0.0, 1.0, 0.0, 2.0],
             },
             moon_disc: match &self.night.moon {
-                Some(_) => [MOON_DISC[0], MOON_DISC[1], MOON_DISC[2], 1.0],
+                Some(moon) => {
+                    let [r, g, b] = crate::night::disc_radiance(moon.light, moon.angular_radius);
+                    [r, g, b, 1.0]
+                }
                 None => [0.0; 4],
             },
             night: [
                 self.night.stars,
                 self.night.moon.map_or(0.0, |moon| moon.visible),
-                0.0,
+                // How violet the sky, the far haze and the water's mirror are (#490).
+                self.night_look.violet * self.post.light().night,
                 0.0,
             ],
             star_rows: self.night.star_rows.map(|[x, y, z]| [x, y, z, 0.0]),

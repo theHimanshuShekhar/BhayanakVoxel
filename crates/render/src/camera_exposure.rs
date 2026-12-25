@@ -14,7 +14,6 @@ use std::f64::consts::PI;
 use std::sync::OnceLock;
 
 use crate::atmosphere::{Atmosphere, DAWN_HAZE};
-use crate::night_stopgap;
 
 /// The radiance of 1 U (the sun's light is in these: a surface's radiance as a multiple of its
 /// colour), in cd/m².
@@ -112,10 +111,16 @@ pub fn exposure_stops_for_ev100(ev100: f32) -> f32 {
 /// at the sine `sin_elevation` over the horizon), the sky (`sky_u`: its light on level ground,
 /// divided by π) and the night's lights (`night_u`, likewise: see [`night_light`]).
 pub fn ev100_for_light(sun_u: f32, sin_elevation: f32, sky_u: f32, night_u: f32) -> f32 {
-    let light = sun_u * sin_elevation.max(0.0) + sky_u + night_stopgap::CAMERA_WEIGHT * night_u;
+    ev100_within(NIGHT_LIMIT_EV100, sun_u, sin_elevation, sky_u, night_u)
+}
+
+/// [`ev100_for_light`] with the night limit `night_limit` in place of [`NIGHT_LIMIT_EV100`] (the
+/// look-dev variants of the night, [`crate::night::NightLook`]).
+fn ev100_within(night_limit: f32, sun_u: f32, sin_elevation: f32, sky_u: f32, night_u: f32) -> f32 {
+    let light = sun_u * sin_elevation.max(0.0) + sky_u + night_u;
     let reference = 0.18 * light.max(0.0) * CD_PER_M2_PER_U;
     let metered = (reference * 100.0 / 12.5).max(1e-9).log2();
-    (metered - EV100_COMPENSATION).clamp(NIGHT_LIMIT_EV100, EV100_CEILING)
+    (metered - EV100_COMPENSATION).clamp(night_limit, EV100_CEILING)
 }
 
 /// What the light outdoors asks of the camera.
@@ -133,19 +138,23 @@ pub struct Outdoors<'a> {
     /// its angle from the up.
     pub moon_light: [f32; 3],
     pub moon_mu: f32,
+    /// The night limit, [`NIGHT_LIMIT_EV100`] in the game.
+    pub night_limit: f32,
+    /// What the sun's light on the air is multiplied by ([`crate::night::twilight`]).
+    pub twilight: f32,
 }
 
 /// The EV100 outdoors.
 pub fn outdoor_ev100(light: &Outdoors) -> f32 {
     let sun = luminance(light.air.sun_light_on_ground(light.mu_s));
-    let sky = sky_light(light.mu_s, light.haze);
+    let sky = sky_light(light.mu_s, light.haze) * light.twilight;
     let night = night_light(
         light.air,
         light.night_level,
         light.moon_light,
         light.moon_mu,
     );
-    ev100_for_light(sun, light.mu_s, sky, night)
+    ev100_within(light.night_limit, sun, light.mu_s, sky, night)
 }
 
 /// The night's own light on level ground, divided by π, in U: the sky's night floor and the
@@ -590,6 +599,8 @@ mod tests {
 
     fn clear_day_ev100(elevation_degrees: f32) -> f32 {
         outdoor_ev100(&Outdoors {
+            night_limit: NIGHT_LIMIT_EV100,
+            twilight: crate::night::twilight(elevation_degrees, 1.0),
             air: &Atmosphere::PHYSICAL,
             mu_s: elevation_degrees.to_radians().sin(),
             haze: 1.0,

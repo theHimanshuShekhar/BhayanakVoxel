@@ -334,7 +334,7 @@ fn water_sun_disc(dir: vec3<f32>, glint: f32) -> vec3<f32> {
 // traced the ray, passes 1). `glint` is the body's glint scale (`WaterSurface.glint`).
 fn water_sky(dir: vec3<f32>, sun_seen: f32, glint: f32) -> vec3<f32> {
     // lighting: Sky and atmosphere
-    let sky_light = reflected_sky(dir);
+    let sky_light = night_violet(reflected_sky(dir));
     // lighting: Moon and stars
     let stars = water_night_stars(dir, sky_light);
     return sky_light + stars + water_sun_disc(dir, glint) * sun_seen;

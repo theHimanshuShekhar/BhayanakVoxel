@@ -90,8 +90,10 @@ fn star_light(dir: vec3<f32>) -> vec3<f32> {
     let d = q - centre;
     let dot_light = exp(-dot(d, d) / (2.0 * STAR_SIGMA * STAR_SIGMA));
     let rank = unit_of(star_hash(cell, 4u));
-    // Most are dim, a few bright: the fourth power of a uniform number.
-    let brightness = 0.012 + 0.10 * rank * rank * rank * rank;
+    // Most are dim, a few bright: the fourth power of a uniform number. In U, beside a sky glow of
+    // about 2e-6 (night.rs): at the night limit the faintest is a dim point and the brightest near
+    // white.
+    let brightness = 1.0e-5 + 8.0e-5 * rank * rank * rank * rank;
     let warm = unit_of(star_hash(cell, 5u));
     let colour = mix(vec3<f32>(0.85, 0.80, 1.0), vec3<f32>(1.0, 0.88, 0.78), warm);
     return colour * (brightness * dot_light);
@@ -111,7 +113,9 @@ fn moon_light(dir: vec3<f32>) -> vec3<f32> {
     let rho = clamp(angle / max(radius, 1e-4), 0.0, 1.0);
     let limb = 0.78 + 0.22 * sqrt(1.0 - rho * rho);
     let glow = 1.0 / (1.0 + (angle / (2.2 * radius)) * (angle / (2.2 * radius)) * 6.0);
-    let halo = 0.16 * glow * glow;
+    // The disc clips white at night, so the halo is a small share of it: a soft glow at the disc's
+    // edge, gone into the sky about two radii out.
+    let halo = 0.003 * glow * glow;
     return frame.moon_disc.xyz * ((cover * limb + halo) * frame.night.y);
 }
 
@@ -150,6 +154,16 @@ fn water_night_stars(dir: vec3<f32>, sky_light: vec3<f32>) -> vec3<f32> {
     return star_marks(dir, sky_light) * night_veil(dir);
 }
 
+// The night Grade's violet (#490), of luminance 1: it multiplies what the camera sees of the sky,
+// of the far haze and of the water's mirror, `frame.night.z` of it (the sun's elevation and the
+// look's strength), and never a light a surface is lit by. The post's silver-blue (post.wgsl) is
+// over it, which pales it.
+const NIGHT_VIOLET = vec3<f32>(2.2, 0.35, 3.6);
+
+fn night_violet(seen: vec3<f32>) -> vec3<f32> {
+    return seen * mix(vec3<f32>(1.0), NIGHT_VIOLET, frame.night.z);
+}
+
 // What the camera sees where its ray hits nothing.
 fn sky(dir: vec3<f32>) -> vec3<f32> {
     if !atmosphere_on() {
@@ -158,7 +172,7 @@ fn sky(dir: vec3<f32>) -> vec3<f32> {
     let angles = dir_to_sky_angles(dir);
     let uv = sky_view_uv(atmo.radii.z, angles.x, angles.y);
     let at = vec2<f32>(to_sub_uv(uv.x, SKY_VIEW_SIZE.x), to_sub_uv(uv.y, SKY_VIEW_SIZE.y));
-    let table = from_stored(textureSampleLevel(sky_view, sky_sampler, at, 0.0).xyz);
+    let table = night_violet(from_stored(textureSampleLevel(sky_view, sky_sampler, at, 0.0).xyz));
     // lighting: Moon and stars
     return table + night_marks(dir, table);
 }
@@ -216,7 +230,7 @@ fn hazed(light: vec3<f32>, t: f32, uv: vec2<f32>, dir: vec3<f32>) -> vec3<f32> {
     let w = aerial_depth(into_air);
     let z = max(w - 0.5 / AERIAL_SLICES, 0.5 / AERIAL_SLICES);
     let at = vec3<f32>(uv, z);
-    let added = from_stored(textureSampleLevel(aerial_scatter, sky_sampler, at, 0.0).xyz);
+    let added = night_violet(from_stored(textureSampleLevel(aerial_scatter, sky_sampler, at, 0.0).xyz));
     let through = textureSampleLevel(aerial_transmittance, sky_sampler, at, 0.0).xyz;
     let fade = min(w * AERIAL_SLICES, 1.0);
     return light * mix(vec3<f32>(1.0), through, fade) + added * fade;

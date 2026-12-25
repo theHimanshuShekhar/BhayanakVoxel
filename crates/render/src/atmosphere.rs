@@ -84,12 +84,11 @@ pub fn dawn_haze(time_of_day: f64, sun_elevation_degrees: f32) -> f32 {
     1.0 + (DAWN_HAZE - 1.0) * share
 }
 
-/// The night sky's own light (#203): what the air shows when the sun's glow has gone, which the
-/// physical model leaves black. The art direction wants lilac, violet and mauve when it is dark, not
-/// a physical dark blue, so the night has a floor: a soft gradient, as much of it as the sky's
-/// night level ([`AtmosphereView::night_level`]) says, added to the sky and to the haze that far
-/// ground fades into. Both views read it from the tables. The values are the night stopgap's
-/// ([`crate::night_stopgap`]).
+/// The night sky's own light (#203, #490): what the air shows when the sun's glow has gone, which
+/// the physical model leaves black. A soft gradient, as much of it as the sky's night level
+/// ([`AtmosphereView::night_level`]) says, added to the sky and to the haze that far ground fades
+/// into. Both views read it from the tables. It is neutral: the night's violet is a grade
+/// ([`crate::night`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NightFloor {
     /// The floor's radiance at the horizon and at the zenith (linear RGB, in the units of the sun's
@@ -160,7 +159,7 @@ impl Atmosphere {
         sun_light: [4.87, 4.87, 4.87],
         ground_albedo: [0.5, 0.5, 0.5],
         observer_height: 2.0,
-        night_floor: crate::night_stopgap::NIGHT_FLOOR,
+        night_floor: crate::night::SKY_GLOW,
     };
 
     /// The same air on a Planet of `radius_m` radius (metres at sea level, #397): every length
@@ -279,6 +278,8 @@ pub struct AtmosphereView {
     pub aspect: f32,
     /// How much of the night sky's floor there is, 0 to 1 (see [`NightFloor`]).
     pub night_level: f32,
+    /// What the sun's light on the air is multiplied by ([`crate::night::twilight`]).
+    pub twilight: f32,
     /// The stops of pre-exposure that the tables which hold light are stored at
     /// ([`crate::camera_exposure::pre_exposure_stops`]).
     pub pre_exposure: u32,
@@ -348,7 +349,7 @@ impl Atmosphere {
             ozone: v3(self.ozone, self.ozone_height),
             sun_direction: v3(view.sun_direction, self.ozone_half_width),
             up: v3(view.up, self.observer_height),
-            sun_light: v3(self.sun_light, 0.0),
+            sun_light: v3(self.sun_light.map(|c| c * view.twilight), 0.0),
             ground: v3(
                 self.ground_albedo,
                 crate::camera_exposure::pre_exposure_scale(view.pre_exposure),
@@ -382,7 +383,7 @@ pub struct AtmosphereTables {
     kernels: Kernels,
     /// What the once-only and the slow tables were filled for: the air, and the sun's cosine.
     filled_for: Option<Atmosphere>,
-    ground_filled_for: Option<(Atmosphere, u32, u32, u32)>,
+    ground_filled_for: Option<(Atmosphere, u32, u32, u32, u32)>,
 }
 
 /// A table's texture and a view of all of it.
@@ -740,6 +741,7 @@ impl AtmosphereTables {
             *air,
             view.mu_s().to_bits(),
             view.night_level.to_bits(),
+            view.twilight.to_bits(),
             view.pre_exposure,
         );
         let ground = once || self.ground_filled_for != Some(ground_key);

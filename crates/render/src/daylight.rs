@@ -58,7 +58,7 @@ pub const MAX_ELEVATION: f64 = 65.0;
 /// rises 15 degrees of the sky's turn (a 24th of a day) before the sun sets.
 pub const MOON_PHASE_OFFSET: f64 = 15.0;
 
-pub use crate::night_stopgap::{MOON_ANGULAR_RADIUS, MOON_DISC, MOON_LIGHT};
+pub use crate::night::{MOON_ANGULAR_RADIUS, MOON_LIGHT};
 
 /// How far the sun's step in one frame may go, in radians, and still be a drift: 2 degrees. A
 /// clock at the default day moves the sun 0.003 degrees a frame; a sped-up cycle of a minute 0.1.

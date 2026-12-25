@@ -593,14 +593,13 @@ fn the_cache_keeps_up_with_a_drifting_sun_at_the_games_pace_and_at_a_sped_up_one
     }
 }
 
-// ---- The exposure aims lower at night.
+// ---- The night level does not move the exposure's aim.
 
 #[test]
-fn the_exposure_aims_lower_when_the_sky_is_dark_so_a_night_stays_dark() {
+fn the_exposure_aims_at_the_same_grey_by_night_as_by_day() {
     // The same lit floor under the legacy look (no atmosphere, so nothing but the night level
-    // differs): the metered exposure settles lower by the log2 of the grey's share. The night's share is 0.42
-    // since the camera of #486 (it was 0.3: the camera's night limit now does part of that work), so
-    // at half night the share is 0.71: 0.49 stops (1.25 at full night).
+    // differs): the camera meters it the same. A night is dark because of its light and the night
+    // limit (#490), not because the camera aims at a darker grey.
     let camera = Camera::looking_at([4.0, 60.0, 40.0], [4.0, 0.0, 4.0]);
     let stops = |night: f32| {
         let mut gpu = small_gpu();
@@ -616,12 +615,7 @@ fn the_exposure_aims_lower_when_the_sky_is_dark_so_a_night_stays_dark() {
         f64::from(gpu.exposure_stops(false).expect("metered"))
     };
     let (day, night) = (stops(0.0), stops(0.5));
-    let want = 0.71f64.log2();
-    assert!(
-        (night - day - want).abs() < 0.02,
-        "day {day}, night {night}: {} stops, wanted {want}",
-        night - day
-    );
+    assert!((night - day).abs() < 0.02, "day {day}, night {night}");
 }
 
 // ---- The key light changes hands without a flip of the shadows being seen.
@@ -693,10 +687,13 @@ fn the_key_light_fades_out_before_it_changes_hands_at_dusk() {
     // The sun is still up when the moon is stronger; the shadows turn at once, to the other side of
     // the sky, while the sun's light is a thousandth of the day's.
     assert_handoff_is_dark(0.744, 0.752, "dusk");
-    // And the sweep begins in the sun's light of a twilight and ends in the moon's.
+    // And the sweep begins in the sun's light of a twilight and ends in the moon's, which is at its
+    // full light (some millionths, `MOON_LIGHT`) once the night is dark.
     let keys = key_lights(0.744, 0.756, 12);
     assert!(!keys[0].1 && keys[0].2 > 0.05, "{:?}", keys[0]);
-    assert!(keys[12].1 && keys[12].2 > 0.004, "{:?}", keys[12]);
+    assert!(keys[12].1 && keys[12].2 > 0.0, "{:?}", keys[12]);
+    let night = key_lights(0.85, 0.9, 1);
+    assert!(night[0].1 && night[0].2 > 1e-6, "{:?}", night[0]);
 }
 
 #[test]

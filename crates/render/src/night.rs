@@ -1,0 +1,140 @@
+//! The night look (#490, `docs/look.md` "Night"): the real Moon's light and size, the faint glow of
+//! the night sky, and the night Grade's strength, which nothing but the camera's picture reads.
+//!
+//! The light values are in U (1 U is about 7 200 cd/m²), the unit of the sun's 4.87. All of it is
+//! neutral: **no light is tinted**. The violet of the night is a grade of what the camera sees of
+//! the sky, the far haze and the water's mirror (`sky.wgsl`, `water.wgsl`), and the silver-blue of
+//! the ground a grade of dim pixels (`post.wgsl`).
+
+use crate::atmosphere::NightFloor;
+
+/// Half the Moon's angular size in radians, larger than life (the real one's is 0.0045) until its
+/// orbit sets the size (#398).
+pub const MOON_ANGULAR_RADIUS: f32 = 0.03;
+
+/// The full Moon's light above the air on a surface that faces it, as a multiple of the surface's
+/// colour (the sun's `Atmosphere::sun_light` is the same kind of number): about 0.16 lux. A real
+/// full Moon gives 0.05 to 0.3.
+pub const MOON_LIGHT: [f32; 3] = [7.0e-6; 3];
+
+/// The night sky's own glow, which the physical model leaves black: real starlight is nothing at
+/// the night limit. Added to the sky and to the haze far ground fades into, and it lights the
+/// ground as that sky. It is what a new Moon's skyline shows against.
+pub const SKY_GLOW: NightFloor = NightFloor {
+    horizon: [2.0e-6; 3],
+    zenith: [1.2e-6; 3],
+};
+
+/// The sun's elevations, in degrees, between which the night Grade comes in: none of it with the
+/// sun on the horizon or over it, all of it from the first down.
+pub const GRADE_FADE_DEGREES: [f32; 2] = [-8.0, 0.0];
+
+/// How much of the night Grade there is with the sun `elevation_degrees` over the horizon, 0 to 1.
+pub fn grade_weight(elevation_degrees: f32) -> f32 {
+    let [full, none] = GRADE_FADE_DEGREES;
+    let x = ((none - elevation_degrees) / (none - full)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The sun's elevations, in degrees, over which its light leaves the air: all of it at the second
+/// and over it, none from the first down, as on Earth, where the last twilight ends at -18°. This
+/// Planet has 31 km of air over a 100 km radius, so sunlight reaches far round it: without the
+/// fade the midnight sky is as bright as Earth's dusk, thousands of times the Moon's light.
+pub const TWILIGHT_FADE_DEGREES: [f32; 2] = [-18.0, -6.0];
+/// The stops the fade has taken off at the first of [`TWILIGHT_FADE_DEGREES`].
+pub const TWILIGHT_FADE_STOPS: f32 = 16.0;
+
+/// What the sun's light on the air is multiplied by with the sun `elevation_degrees` over the
+/// horizon, for a camera with `lift` of the air over it (1 on the ground, 0 from the top of the
+/// air, whence the lit limb is as the air makes it: `post::lift_in_the_air`).
+pub fn twilight(elevation_degrees: f32, lift: f32) -> f32 {
+    let [gone, full] = TWILIGHT_FADE_DEGREES;
+    let x = ((full - elevation_degrees) / (full - gone)).clamp(0.0, 1.0);
+    (-TWILIGHT_FADE_STOPS * x * x * (3.0 - 2.0 * x) * lift.clamp(0.0, 1.0)).exp2()
+}
+
+/// The radiance of the Moon's disc for its light `light`: a disc of that angular radius that gives
+/// a facing surface that light, so the disc goes dark with the new Moon's light.
+pub fn disc_radiance(light: [f32; 3], angular_radius: f32) -> [f32; 3] {
+    let spread = (2.0 * (1.0 - angular_radius.cos())).max(1.0e-6);
+    light.map(|c| c / spread)
+}
+
+/// What of the night look a look-dev shot may turn (#490): the game draws the default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NightLook {
+    /// The night limit: the camera never opens past this EV100.
+    pub limit_ev100: f32,
+    /// How violet the night's sky, far haze and water mirror are: 0 is neutral.
+    pub violet: f32,
+    /// How silver-blue and muted dim things are: 0 is the light's own colour, 1 grey-blue.
+    pub mute: f32,
+    /// What the night sky's glow ([`SKY_GLOW`]) is multiplied by.
+    pub glow: f32,
+}
+
+impl Default for NightLook {
+    fn default() -> Self {
+        Self {
+            limit_ev100: crate::camera_exposure::NIGHT_LIMIT_EV100,
+            violet: 1.0,
+            mute: 0.65,
+            glow: 1.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_night_grade_is_nothing_by_day_and_full_in_the_dark() {
+        for elevation in [0.0, 6.0, 30.0, 60.0, 90.0] {
+            assert_eq!(grade_weight(elevation), 0.0, "{elevation}");
+        }
+        assert_eq!(grade_weight(GRADE_FADE_DEGREES[0]), 1.0);
+        assert_eq!(grade_weight(-90.0), 1.0);
+        let dusk = grade_weight(-4.0);
+        assert!(dusk > 0.0 && dusk < 1.0, "{dusk}");
+    }
+
+    #[test]
+    fn the_twilight_ends_at_night_and_leaves_day_and_dusk_alone() {
+        let [gone, full] = TWILIGHT_FADE_DEGREES;
+        for elevation in [full, 0.0, 30.0, 90.0] {
+            assert_eq!(twilight(elevation, 1.0), 1.0, "{elevation}");
+        }
+        let night = (-TWILIGHT_FADE_STOPS).exp2();
+        assert_eq!(twilight(gone, 1.0), night);
+        assert_eq!(twilight(-90.0, 1.0), night);
+        let mut before = 1.0;
+        for k in 1..=24 {
+            let here = twilight(full - 0.5 * k as f32, 1.0);
+            assert!(here < before, "{k}: {here} {before}");
+            before = here;
+        }
+        // From the top of the air the Planet's limb is lit as ever.
+        assert_eq!(twilight(-90.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn the_disc_gives_back_the_moons_light() {
+        // The irradiance of a disc of radiance L over its solid angle, divided by π, is the light.
+        let radiance = disc_radiance(MOON_LIGHT, MOON_ANGULAR_RADIUS)[0];
+        let solid_angle = std::f32::consts::TAU * (1.0 - MOON_ANGULAR_RADIUS.cos());
+        let light = radiance * solid_angle / std::f32::consts::PI;
+        assert!((light / MOON_LIGHT[0] - 1.0).abs() < 1e-3, "{light}");
+        assert_eq!(disc_radiance([0.0; 3], MOON_ANGULAR_RADIUS), [0.0; 3]);
+    }
+
+    #[test]
+    fn the_nights_light_is_not_tinted() {
+        for colour in [MOON_LIGHT, SKY_GLOW.horizon, SKY_GLOW.zenith] {
+            assert!(
+                colour[0] == colour[1] && colour[1] == colour[2],
+                "{colour:?}"
+            );
+        }
+    }
+}

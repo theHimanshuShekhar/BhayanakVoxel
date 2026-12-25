@@ -25,7 +25,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::camera_exposure;
-use crate::night_stopgap;
+use crate::night;
 use crate::profiler::Profiler;
 use crate::shaders;
 use crate::tracer::{
@@ -120,13 +120,6 @@ impl NormalBias {
 /// The standard deviations, in pixels of an image `width` wide, of the bloom's three blurs.
 pub fn bloom_sigmas(width: u32) -> [f32; 3] {
     BLOOM_SIGMAS.map(|s| s * width as f32 / BLOOM_WIDTH)
-}
-
-/// The share of [`MIDDLE_GREY`] that the exposure aims at outdoors when the sky is `night_level`
-/// dark (0 to 1: [`crate::DaySky::night`]): 1 by day, the night's share at night, smooth between.
-pub fn grey_share(night_level: f32) -> f32 {
-    let night = night_level.clamp(0.0, 1.0);
-    (1.0 - night) + night_stopgap::GREY_SHARE * night
 }
 
 /// The share of the way to the settled exposure that `dt` seconds covers: `1 - e^(-dt / tau)`.
@@ -271,7 +264,24 @@ pub fn vignette(u: f32, v: f32) -> f32 {
         .powf(GRADE_VIGNETTE)
 }
 
-/// What the display chain shows of a linear, exposed `colour` at (u, v) of the image, with
+/// How silver-blue a dim thing is seen (luminance 1), and the linear, exposed luminances between
+/// which a thing stops being dim: moonlit ground is far under the first, the ground a few metres
+/// from a lamp over the second.
+pub const NIGHT_COOL: [f32; 3] = [0.83, 1.01, 1.40];
+pub const NIGHT_DIM: [f32; 2] = [0.04, 0.25];
+
+/// The night Grade's ground on a linear, exposed `colour`, `weight` of it (the CPU twin of
+/// `night_mute` in `post.wgsl`): dim things go toward a silver-blue of their own luminance, as eyes
+/// see by a Moon, and lit things keep their colour. Nothing is done at weight 0, and black stays
+/// black.
+pub fn night_mute(colour: [f32; 3], weight: f32) -> [f32; 3] {
+    let y = 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
+    let k = weight * (1.0 - smoothstep(NIGHT_DIM[0], NIGHT_DIM[1], y));
+    std::array::from_fn(|c| colour[c] + (y * NIGHT_COOL[c] - colour[c]) * k)
+}
+
+/// What the display chain shows of a linear, exposed `colour` at (u, v) of the image ([`night_mute`]
+/// comes before it, and is nothing by day), with
 /// `golden` of the Golden hour and `daylight` of the shadow lift (the CPU twin of `tone` in
 /// `post.wgsl`), as 0..1 encoded values.
 pub fn display(colour: [f32; 3], golden: f32, daylight: f32, (u, v): (f32, f32)) -> [f32; 3] {
@@ -326,8 +336,10 @@ pub(crate) struct CameraLight {
     pub ev100: Option<f32>,
     /// What the light asks in precision ([`camera_exposure::light_precision`]).
     pub precision: f32,
-    /// How dark the sky is, 0 to 1.
-    pub night_level: f32,
+    /// How much of the night Grade there is ([`night::grade_weight`]).
+    pub night: f32,
+    /// The night Grade's strength and the night limit ([`night::NightLook`]).
+    pub look: night::NightLook,
     /// How much of the Golden hour there is ([`golden_hour`]).
     pub golden: f32,
     /// How far the pixels may open the camera past the setting, in stops
@@ -349,7 +361,8 @@ impl Default for CameraLight {
         Self {
             ev100: Some(14.85),
             precision: 1.0,
-            night_level: 0.0,
+            night: 0.0,
+            look: night::NightLook::default(),
             golden: 0.0,
             trim_up: camera_exposure::TRIM_UP_STOPS,
             trim_down: camera_exposure::TRIM_DOWN_STOPS,
@@ -382,7 +395,7 @@ impl CameraLight {
         match self.ev100 {
             Some(ev100) => [
                 camera_exposure::exposure_stops_for_ev100(ev100),
-                camera_exposure::exposure_stops_for_ev100(camera_exposure::NIGHT_LIMIT_EV100),
+                camera_exposure::exposure_stops_for_ev100(self.look.limit_ev100),
                 camera_exposure::exposure_stops_for_ev100(camera_exposure::EV100_CEILING),
                 self.trim_up,
             ],
@@ -683,8 +696,8 @@ impl Post {
                 ],
                 camera: self.light.window(),
                 light: [
-                    grey_share(self.light.night_level),
-                    night_stopgap::GREY_SHARE,
+                    self.light.night * self.light.look.mute,
+                    0.0,
                     camera_exposure::OPEN_SKY_SHARE,
                     self.light.golden,
                 ],
@@ -952,13 +965,23 @@ mod tests {
     }
 
     #[test]
-    fn the_exposure_aims_lower_the_darker_the_sky() {
-        let night = night_stopgap::GREY_SHARE;
-        assert_eq!(grey_share(0.0), 1.0);
-        assert_eq!(grey_share(1.0), night);
-        assert!(grey_share(0.5) < 1.0 && grey_share(0.5) > night);
-        assert_eq!(grey_share(-3.0), 1.0, "clamped");
-        assert_eq!(grey_share(9.0), night, "clamped");
+    fn the_night_grade_mutes_dim_things_only_and_keeps_black_black() {
+        let green = [0.006, 0.012, 0.004];
+        assert_eq!(night_mute(green, 0.0), green, "noon: nothing");
+        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let dim = night_mute(green, 0.65);
+        assert!(dim[2] > dim[0], "dim green goes silver-blue: {dim:?}");
+        assert!(
+            (luminance(dim) / luminance(green) - 1.0).abs() < 0.01,
+            "{dim:?}"
+        );
+        let lamp_lit = [0.6, 0.4, 0.15];
+        assert_eq!(
+            night_mute(lamp_lit, 1.0),
+            lamp_lit,
+            "lit things keep colour"
+        );
+        assert_eq!(night_mute([0.0; 3], 1.0), [0.0; 3]);
     }
 
     #[test]
@@ -1026,5 +1049,10 @@ mod tests {
         has("LIFT", format!("{GRADE_LIFT:?}"));
         has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
         has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
+        has("NIGHT_COOL", vec3(NIGHT_COOL));
+        has(
+            "NIGHT_DIM",
+            format!("vec2<f32>({:?}, {:?})", NIGHT_DIM[0], NIGHT_DIM[1]),
+        );
     }
 }
