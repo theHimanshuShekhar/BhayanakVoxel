@@ -190,7 +190,7 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
                 // lighting: Leaf translucency
                 var vis = 0.0;
                 if water_shadow {
-                    vis = occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
+                    vis = occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
                 } else {
                     vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
                 }
@@ -376,11 +376,11 @@ fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // The mirror ray's hit, lit and hazed, with 1 in w; or 0 in w where the ray found the sky.
 fn traced_mirror(ray: Ray, hit: Hit, surface: WaterSurface, uv: vec2<f32>, pixel_seed: u32) -> vec4<f32> {
-    // A riser of the sea's staircase mirrors the sky alone (water.wgsl), as the Reference's does.
+    // A wall of water mirrors the sky alone (water.wgsl), as the Reference's does.
     if surface.riser {
         return vec4<f32>(0.0);
     }
-    let start = leave(ray, hit, surface.reflected);
+    let start = water_leave(ray, hit, surface);
     // A water mirror that finds its own staircase step traces past it, so a cliff or a fall behind
     // the step still shows (#386).
     // lighting: Water
