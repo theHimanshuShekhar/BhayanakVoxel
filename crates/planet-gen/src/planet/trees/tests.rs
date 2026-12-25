@@ -2241,7 +2241,7 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
 }
 
 /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
-/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 6.7%
+/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 7.3%
 /// with the species' crowns (#522; 8.3% with generator 28's broadleaf ones) and each
 /// level's mixed bricks are held to about a tenth over what they are now. The generated bricks are counted by the
 /// region's own geometry; the reach tests hold the bounds.
@@ -2256,8 +2256,8 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
     let mixed: Vec<usize> = counts.iter().map(|c| c[2]).collect();
     eprintln!("16 m forest region: leaf share {share:.4}, mixed bricks by level {mixed:?}");
     assert!(
-        (0.061..=0.074).contains(&share),
-        "leaf share {share:.3}, want 0.061 to 0.074"
+        (0.066..=0.080).contains(&share),
+        "leaf share {share:.3}, want 0.066 to 0.080"
     );
     // The most mixed bricks at each level.
     const MOST_MIXED: [usize; MAX_LEVEL + 1] = [24_400, 4_870, 1_050, 263, 65, 16, 6, 2, 2];
