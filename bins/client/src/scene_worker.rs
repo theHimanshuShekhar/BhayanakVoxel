@@ -3132,6 +3132,7 @@ impl Engine {
                             bricks,
                             water,
                             plants,
+                            answers,
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
                             // The children are of the level below the brick's, and only the
@@ -3140,6 +3141,7 @@ impl Engine {
                             let jobs = store.hold_ground_children_with_water(
                                 key.0, key.1, bricks, &water, &plants,
                             );
+                            store.set_children_answers(key.0, key.1, answers);
                             for child in jobs {
                                 plant_jobs.push((key.0 - 1, child));
                             }

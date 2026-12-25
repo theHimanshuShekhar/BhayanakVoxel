@@ -247,6 +247,46 @@ pub fn children_generated(
     (bricks, generated)
 }
 
+/// What a source says of each of the eight bricks under a brick, held or not: whether it is solid
+/// all the way down ([`BrickSource::solid_below`]) and whether it is air all the way down
+/// ([`BrickSource::air_below`]), a bit a child in [`BrickCoord::children`] order. The thread that
+/// generates the children works it out and the store keeps it beside the mark that they are
+/// resident ([`crate::BrickStore::set_children_answers`]), so that a reader of the store does not
+/// ask the source again: the renderer's tree asks these of the same bricks every time the camera
+/// moves (#544). They are the source's alone, so an Edit does not change them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChildAnswers {
+    solid: u8,
+    air: u8,
+}
+
+impl ChildAnswers {
+    /// Asks `source` of each brick under the brick at `coord` of `level` (at least 1).
+    pub fn of(source: &dyn BrickSource, level: usize, coord: BrickCoord) -> Self {
+        let below = level - 1;
+        let mut answers = Self::default();
+        for (i, child) in coord.children().into_iter().enumerate() {
+            answers.solid |= u8::from(source.solid_below(below, child)) << i;
+            answers.air |= u8::from(source.air_below(below, child)) << i;
+        }
+        answers
+    }
+
+    /// The bit of `coord` in these answers, the answers being its parent's.
+    fn bit(coord: BrickCoord) -> u8 {
+        let [x, y, z] = coord.0.map(|c| c & 1);
+        1 << (x | y << 1 | z << 2)
+    }
+
+    pub(crate) fn solid_below(self, coord: BrickCoord) -> bool {
+        self.solid & Self::bit(coord) != 0
+    }
+
+    pub(crate) fn air_below(self, coord: BrickCoord) -> bool {
+        self.air & Self::bit(coord) != 0
+    }
+}
+
 /// [`children_generated`] for the source's two-pass levels (#431): the ground bricks of the
 /// children that are not air, the children that have a Plant pass to come (which may include
 /// ones whose ground is air), and how many ground bricks were generated for it. The children

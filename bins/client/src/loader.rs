@@ -55,8 +55,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    Brick, BrickCoord, BrickSource, BrickStore, TableSize, WaterEntry, children_generated_plants,
-    children_water, guard_water,
+    Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize, WaterEntry,
+    children_generated_plants, children_water, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Reach, brick_distance};
 use render::scene::select::Key;
@@ -543,6 +543,9 @@ pub enum Arrival {
         /// in [`BrickCoord::children`] order: [`brick_store::BrickStore::hold_ground_children_with_water`]
         /// holds their ground and marks them pending.
         plants: Vec<BrickCoord>,
+        /// What the source says of the eight, held or not (#544):
+        /// [`brick_store::BrickStore::set_children_answers`].
+        answers: ChildAnswers,
     },
     /// The Plant pass of the brick at `key` (#431), rewritten with its Plants: what
     /// [`brick_store::BrickStore::apply_plant`] takes. Never dropped for the reach: a ground-only
@@ -1054,6 +1057,7 @@ impl Loader {
                             bricks,
                             water,
                             plants,
+                            answers,
                         } => {
                             counted += 1;
                             if self.requested.get(&key) == Some(&ticket) {
@@ -1065,6 +1069,7 @@ impl Loader {
                                 bricks,
                                 water,
                                 plants,
+                                answers,
                             });
                         }
                         Arrival::Plant { key, brick, solid } => {
@@ -1332,11 +1337,15 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
             .generated
             .fetch_add(generated as u64, Atomic::Relaxed);
         let water = children_water(&*shared.source, level - 1, &bricks);
+        // Asked here, where what generated the bricks has just asked most of it, and not by the
+        // scene thread of the store (#544).
+        let answers = ChildAnswers::of(&*shared.source, level, coord);
         Arrival::Children {
             key: job.key,
             bricks,
             water,
             plants,
+            answers,
         }
     } else {
         Arrival::Dropped(job.key)
@@ -1750,6 +1759,7 @@ mod tests {
                             bricks,
                             water,
                             plants,
+                            ..
                         } => {
                             digest.push(0);
                             digest.push(key.0 as u64);
@@ -2554,6 +2564,7 @@ mod tests {
             bricks,
             water,
             plants,
+            ..
         } = &arrivals[0]
         else {
             panic!("the ground pass was not a Children arrival");
