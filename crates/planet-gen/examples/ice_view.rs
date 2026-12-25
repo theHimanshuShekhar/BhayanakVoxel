@@ -1708,27 +1708,34 @@ fn glacier_views(out: &Path, seed: u64, built: Built) {
         .iter()
         .find(|p| wet_cells(p).is_empty())
         .unwrap_or(&pieces[0]);
-    // A small piece under the highest wall.
-    let wall = |p: &[usize]| {
-        let head = high(p);
-        let (face, i, j) = flat.split(head);
-        let reach = (400.0 / texel_m) as i64;
+    // A small piece in a bowl: how many of 16 ways out from its middle meet a wall 60 m up.
+    let bowl = |p: &[usize]| {
+        let (face, i, j) = flat.split(p[p.len() / 2]);
         let most = built.map.size() as i64 - 1;
-        let mut top = ground(head);
-        for dj in -reach..=reach {
-            for di in -reach..=reach {
-                let a = (i64::from(i) + di).clamp(0, most) as u32;
-                let b = (i64::from(j) + dj).clamp(0, most) as u32;
-                top = top.max(ground(flat.index(face, a, b)));
-            }
-        }
-        top - ground(head)
+        let mean = p.iter().map(|&k| ground(k)).sum::<f64>() / p.len() as f64;
+        (0..16)
+            .filter(|&way| {
+                let angle = f64::from(way) * std::f64::consts::TAU / 16.0;
+                (2..=12).any(|step| {
+                    let out = f64::from(step) * 50.0 / texel_m;
+                    let a = (i64::from(i) + (angle.cos() * out) as i64).clamp(0, most) as u32;
+                    let b = (i64::from(j) + (angle.sin() * out) as i64).clamp(0, most) as u32;
+                    ground(flat.index(face, a, b)) > mean + 60.0
+                })
+            })
+            .count()
     };
     let cell_km2 = texel_m * texel_m / 1e6;
     let cirque = pieces
         .iter()
-        .filter(|p| (0.05..0.5).contains(&(p.len() as f64 * cell_km2)) && wet_cells(p).is_empty())
-        .max_by(|a, b| wall(a).total_cmp(&wall(b)));
+        .filter(|p| (0.1..0.8).contains(&(p.len() as f64 * cell_km2)) && wet_cells(p).is_empty())
+        // Compact: its head within 700 m of its foot.
+        .filter(|p| {
+            let (a, b) = (direction(high(p)), direction(low(p)));
+            let radius = f64::from(built.map.radius()) / VOXELS_PER_METRE;
+            (0..3).map(|n| (a[n] - b[n]).powi(2)).sum::<f64>().sqrt() * radius < 700.0
+        })
+        .max_by_key(|p| (bowl(p), p.len()));
     let water = pieces.iter().find(|p| wet_cells(p).len() > 8);
 
     // The frames to draw, before the Planet takes the map.
@@ -1801,13 +1808,13 @@ fn glacier_views(out: &Path, seed: u64, built: Built) {
     };
     if let Some(piece) = cirque {
         describe("cirque", piece);
-        let head = high(piece);
-        let f = frame(direction(head));
-        let at = local(map, f, direction(head));
-        let to = centre(f, piece);
+        let f = frame(direction(piece[piece.len() / 2]));
+        let at = local(map, f, direction(high(piece)));
+        let to = local(map, f, direction(low(piece)));
+        let middle = centre(f, piece);
         let way = unit([to[0] - at[0], to[1] - at[1]]);
-        let step = |d: f64| [to[0] + way[0] * d, to[1] + way[1] * d];
-        views.push(("cirque", f, 1200.0, step(550.0), step(-100.0), 220.0, 0.0));
+        let step = |d: f64| [middle[0] + way[0] * d, middle[1] + way[1] * d];
+        views.push(("cirque", f, 1600.0, step(800.0), step(-100.0), 350.0, 0.0));
     } else {
         println!("seed {seed:#x}: no cirque of ice");
     }
@@ -1896,7 +1903,12 @@ fn glacier_views(out: &Path, seed: u64, built: Built) {
         }
         println!("seed {seed:#x} {name}: thickest {thick:.0} m");
         let span = points.last().map_or(1.0, |p| p.0) - points[0].0;
-        let every = [if span > 3000.0 { 500.0 } else { 100.0 }, 50.0];
+        let heights = ground.iter().chain(&ice).map(|p| p.1);
+        let rise = heights.clone().fold(f64::MIN, f64::max) - heights.fold(f64::MAX, f64::min);
+        let every = [
+            if span > 3000.0 { 500.0 } else { 100.0 },
+            if rise > 1000.0 { 500.0 } else { 50.0 },
+        ];
         plot(
             &out.join(format!("{name}-{seed:x}.png")),
             &[(GROUND, ground), (ICE, ice)],
