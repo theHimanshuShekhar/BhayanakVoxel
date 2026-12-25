@@ -15,19 +15,18 @@
 //! **Classes** (#143, ADR 0004): the scene also wants the children of bricks that the bands do not
 //! split yet, the margin about the camera and, at the lowest priority, the places it is going. A job
 //! is of the class of what wants it ([`render::lod::Class`]): the bricks the bands split first,
-//! then the margin, then prefetch. Within a class the bricks in the near bubble (where the bands
-//! want levels 0 and 1, so the ground under the camera) come first, nearest first (#459); the rest
-//! come coarsest first, by how many whole levels too coarse the brick is drawn against the bands at
-//! its distance, and then the nearest, so that a fill is coarse to fine everywhere (#430). A steady
-//! walk or flight keeps the nearest first order it had, because its drawn bricks are all about one
-//! level too coarse.
+//! then the margin, then prefetch. Within a class the bricks in the near bubble (a share of the
+//! bands' first levels, about 25 m at rest: the ground at the camera's feet) come first, nearest
+//! first (#459, #544). Outside it, bricks drawn more than [`COARSE_FIRST_OVER`] whole levels too coarse against the bands at
+//! their distance come coarsest first (#430), and all the rest nearest first (#544): so the whole
+//! world is roughly there early, and then finishes outward from the player. A steady walk or
+//! flight keeps the nearest first order it had, because its drawn bricks are all about one level
+//! too coarse.
 //!
 //! **Coarse to fine, end to end.** The workers run only [`MAX_AHEAD`] jobs ahead of what the frame
-//! thread has taken in. Past that they wait, and the jobs stay in the queue, which is ordered by
-//! the near bubble's bricks nearest first and the rest by the coarsest brick and then distance
-//! from the camera, and put in order again as it moves. So a
-//! brick that is wanted newly and is coarse is generated within a few frames, not after everything
-//! that was asked for before.
+//! thread has taken in. Past that they wait, and the jobs stay in the queue, which is in the order
+//! above and put in order again as the camera moves. So a brick that is wanted newly and is near or
+//! far too coarse is generated within a few frames, not after everything that was asked for before.
 //! (Without the bound the workers finish far faster than a frame can take bricks in, and what is
 //! finished piles up in the channel in the order it was asked for.)
 //!
@@ -56,8 +55,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    Brick, BrickCoord, BrickSource, BrickStore, TableSize, WaterEntry, children_generated_plants,
-    children_water, guard_water,
+    Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize, WaterEntry,
+    children_generated_plants, children_water, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Reach, brick_distance};
 use render::scene::select::Key;
@@ -225,16 +224,15 @@ struct Job {
     class: Class,
     /// How far `key` was from the camera when this was queued or last ordered.
     distance: f64,
-    /// Whether this job is in the near bubble: where the bands want levels 0 and 1 at
-    /// [`Job::distance`], so the ground near the camera, which comes before every other job of
-    /// its class by distance (#459). A whole-number test of the bands, so it follows the camera's
-    /// speed and the machine's profile.
+    /// Whether this job is in the near bubble ([`near`]): the ground at the camera's feet, which
+    /// comes before every other job of its class by distance (#459). A share of the bands, so it
+    /// follows the camera's speed and the machine's profile.
     near: bool,
     /// How many whole levels coarser than the bands ask `key`'s brick is drawn at `distance`, at
     /// least 0 (#430). A whole number, so that ties fall through to [`Job::distance`].
     too_coarse: u8,
-    /// Whether this is the Plant pass of `key` (#431), which runs after the ground jobs of the
-    /// same class and levels too coarse. Its class, distance and `too_coarse` are its parent's,
+    /// Whether this is the Plant pass of `key` (#431), which runs after the ground jobs of its
+    /// class that are as near or far too coarse ([`plant_waits`]). Its class, distance and `too_coarse` are its parent's,
     /// the brick whose ground pass asked for it (see [`order_key`]).
     plant: bool,
     key: Key,
@@ -263,25 +261,46 @@ impl PartialOrd for Job {
     }
 }
 
-/// The most urgent class, and in it the near bubble nearest first, or outside the bubble the most
-/// levels too coarse and then the nearest, is greatest, for the max-heap that [`BinaryHeap`] is
-/// (#430, #459). The view's direction is not in it: it would order refinement, and the loader is
-/// not told it. A Plant pass (#431) comes after the ground jobs of the same class and levels too
-/// coarse, whatever their distance.
+/// How many whole levels too coarse a brick outside the near bubble may be drawn and still wait
+/// its turn by distance alone (#544). A brick coarser than that is far from what the bands ask,
+/// and is refined first, coarsest first (#430); one within it is ordered nearest first, so that the
+/// ground a few hundred metres out does not wait for the whole far ring to come within a level.
+/// A count of band levels, not a distance, so it follows the speed and the machine's profile.
+pub const COARSE_FIRST_OVER: u8 = 2;
+
+/// The levels by which `job` is coarser than [`COARSE_FIRST_OVER`] allows: what orders it
+/// coarsest first. None for a brick in the near bubble, which is by distance alone (#459).
+fn coarse_rank(job: &Job) -> u8 {
+    if job.near {
+        0
+    } else {
+        job.too_coarse.saturating_sub(COARSE_FIRST_OVER)
+    }
+}
+
+/// Whether `job` is a Plant pass that waits for all the ground of its class, bubble and coarse rank
+/// (#431), and not only for the ground nearer than it. So it is in the near bubble and among the
+/// bricks far too coarse, where the ground is what the view lacks. The rest is ordered by distance,
+/// and a cold fill has millions of ground jobs there: a Plant pass behind them all would leave the
+/// trees out of the view until the fill ends (#544).
+fn plant_waits(job: &Job) -> bool {
+    job.plant && (job.near || coarse_rank(job) > 0)
+}
+
+/// The most urgent class, in it the near bubble, then the highest [`coarse_rank`], then the
+/// nearest, is greatest, for the max-heap that [`BinaryHeap`] is (#430, #459, #544). The view's
+/// direction is not in it: it would order refinement, and the loader is not told it. A Plant pass
+/// (#431) that [`plant_waits`] comes after the ground jobs beside it whatever their distance, and
+/// any other after the ground at its own distance.
 impl Ord for Job {
     fn cmp(&self, other: &Self) -> Ordering {
         self.class
             .cmp(&other.class)
             .then_with(|| self.near.cmp(&other.near))
-            .then_with(|| {
-                if self.near {
-                    Ordering::Equal
-                } else {
-                    self.too_coarse.cmp(&other.too_coarse)
-                }
-            })
-            .then_with(|| self.plant.cmp(&other.plant).reverse())
+            .then_with(|| coarse_rank(self).cmp(&coarse_rank(other)))
+            .then_with(|| plant_waits(other).cmp(&plant_waits(self)))
             .then_with(|| other.distance.total_cmp(&self.distance))
+            .then_with(|| other.plant.cmp(&self.plant))
             .then_with(|| other.key.cmp(&self.key))
     }
 }
@@ -302,17 +321,20 @@ fn too_coarse(bands: Bands, level: usize, distance: f64) -> u8 {
     u8::try_from(level.saturating_sub(bands.level_at(distance, LEVELS - 1))).unwrap_or(u8::MAX)
 }
 
-/// Whether a job at `distance` is in the near bubble: where the bands want levels 0 and 1, so the
-/// ground under the camera (#459). A whole-number test of the bands (`Bands::level_at`), not a
-/// fixed radius, so it follows the speed and the machine's profile.
+/// The part of the bands' first two levels that is the near bubble: an eighth of `Bands::floor(2)`.
+const NEAR_SHARE: f64 = 8.0;
+
+/// Whether a job at `distance` is in the near bubble, the ground at the camera's feet (#459): an
+/// eighth of the way to where the bands stop wanting levels 0 and 1, which is 25.7 m at rest on the
+/// default bands. A share of the bands and not a fixed radius, so it follows the speed and the
+/// machine's profile.
 ///
-/// **How far it reaches is what the far ring waits for.** Every drawn job of the bubble comes
-/// before every one outside it. The bubble ends at `floor(2)`, as the near set of #430 did, so a
-/// cold fill's far ring comes at the same place in the queue as before #459, and only the order
-/// inside the bubble differs. With the level-2 band in it too (to `floor(3)`), the low end's far
-/// ring came 100 000 jobs later.
+/// **All of the bubble comes before anything outside it, so it must be small** (#544). Out to
+/// `floor(2)` (205 m, as it was) it holds more bricks of levels 0 and 1 than a cold fill makes in
+/// minutes, and until they were done nothing farther out was refined at all: the world beyond 200 m
+/// stood as the coarsest blocks.
 fn near(bands: Bands, distance: f64) -> bool {
-    bands.level_at(distance, LEVELS - 1) <= 1
+    distance < bands.floor(2) / NEAR_SHARE
 }
 
 struct State {
@@ -534,6 +556,9 @@ pub enum Arrival {
         /// in [`BrickCoord::children`] order: [`brick_store::BrickStore::hold_ground_children_with_water`]
         /// holds their ground and marks them pending.
         plants: Vec<BrickCoord>,
+        /// What the source says of the eight, held or not (#544):
+        /// [`brick_store::BrickStore::set_children_answers`].
+        answers: ChildAnswers,
     },
     /// The Plant pass of the brick at `key` (#431), rewritten with its Plants: what
     /// [`brick_store::BrickStore::apply_plant`] takes. Never dropped for the reach: a ground-only
@@ -1045,6 +1070,7 @@ impl Loader {
                             bricks,
                             water,
                             plants,
+                            answers,
                         } => {
                             counted += 1;
                             if self.requested.get(&key) == Some(&ticket) {
@@ -1056,6 +1082,7 @@ impl Loader {
                                 bricks,
                                 water,
                                 plants,
+                                answers,
                             });
                         }
                         Arrival::Plant { key, brick, solid } => {
@@ -1194,8 +1221,7 @@ impl Drop for Loader {
     }
 }
 
-/// `jobs` in order for `camera`: in each class the near bubble nearest first, the rest coarsest
-/// first, then nearest. Working out the classes of a million jobs takes long enough that a worker
+/// `jobs` in order for `camera` (see [`Job`]'s order). Working out the classes of a million jobs takes long enough that a worker
 /// does it with the lock let go of.
 fn reordered(mut jobs: Vec<Job>, camera: [f64; 3], bands: Bands, reach: Reach) -> BinaryHeap<Job> {
     let at = reach.from(camera);
@@ -1324,11 +1350,15 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
             .generated
             .fetch_add(generated as u64, Atomic::Relaxed);
         let water = children_water(&*shared.source, level - 1, &bricks);
+        // Asked here, where what generated the bricks has just asked most of it, and not by the
+        // scene thread of the store (#544).
+        let answers = ChildAnswers::of(&*shared.source, level, coord);
         Arrival::Children {
             key: job.key,
             bricks,
             water,
             plants,
+            answers,
         }
     } else {
         Arrival::Dropped(job.key)
@@ -1556,11 +1586,11 @@ mod tests {
 
     #[test]
     fn the_cold_fill_ground_in_the_near_bubble_comes_before_the_guard_ring() {
-        // With the real bands (d0 = 51.4 m, 1 028 Voxels), a level-1 brick at 60 m is in the near
+        // With the real bands (d0 = 51.4 m, 1 028 Voxels), a level-1 brick at 20 m is in the near
         // bubble and 1 level too coarse, and a Guard-level-13 brick 3 km out is level 5's, 8 levels
         // too coarse and outside the bubble. The bubble's ground goes first (#459).
         let bands = Bands::standard(1.0);
-        let ground = job_for(bands, Class::Drawn, 1, 60.0 * 20.0, 1);
+        let ground = job_for(bands, Class::Drawn, 1, 20.0 * 20.0, 1);
         let guard = job_for(bands, Class::Drawn, 13, 3_000.0 * 20.0, 2);
         assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 0);
         assert_eq!(ground.too_coarse, 1);
@@ -1591,25 +1621,47 @@ mod tests {
     }
 
     #[test]
-    fn the_far_ring_does_not_wait_behind_the_level_two_band() {
+    fn a_far_brick_more_than_two_levels_too_coarse_does_not_wait_behind_the_level_two_band() {
         // The low end's bands (bias 1.95): `floor(2)` is 105 m, `floor(3)` 211 m. A level-3 brick
-        // at 150 m is 1 level too coarse, in the level-2 band; a level-8 brick of the far ring at
-        // 2 km is 2 levels too coarse, and comes before it. Ground in the level-1 band (90 m)
+        // at 150 m is 1 level too coarse, in the level-2 band; a level-9 brick of the far ring at
+        // 2 km is 3 levels too coarse, and comes before it. Ground in the near bubble (10 m)
         // comes before both (#459).
         let bands = Bands::standard(1.95);
-        let ground = job_for(bands, Class::Drawn, 2, 90.0 * 20.0, 1);
+        let ground = job_for(bands, Class::Drawn, 1, 10.0 * 20.0, 1);
         let middle = job_for(bands, Class::Drawn, 3, 150.0 * 20.0, 2);
-        let far = job_for(bands, Class::Drawn, 8, 2_000.0 * 20.0, 3);
-        assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 1);
+        let far = job_for(bands, Class::Drawn, 9, 2_000.0 * 20.0, 3);
+        assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 0);
         assert_eq!(bands.level_at(middle.distance, LEVELS - 1), 2);
         assert_eq!(middle.too_coarse, 1);
-        assert_eq!(far.too_coarse, 2);
+        assert_eq!(far.too_coarse, 3);
         assert!(ground.near && !middle.near && !far.near);
         let mut queue = BinaryHeap::from([middle, far, ground]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
             .collect();
         assert_eq!(order, [1, 3, 2]);
+    }
+
+    #[test]
+    fn ground_within_two_levels_of_its_band_comes_nearest_first_outside_the_bubble() {
+        // With the real bands, 300 m is level 2's and 2 km level 5's. A level-3 brick at 300 m
+        // (1 level too coarse) comes before a level-7 brick at 2 km (2 too coarse), so the middle
+        // distance does not wait for the far ring to come within a level (#544); a level-8 brick
+        // at 2 km (3 too coarse) is still refined first.
+        let bands = Bands::standard(1.0);
+        let middle = job_for(bands, Class::Drawn, 3, 300.0 * 20.0, 1);
+        let two = job_for(bands, Class::Drawn, 7, 2_000.0 * 20.0, 2);
+        let three = job_for(bands, Class::Drawn, 8, 2_000.0 * 20.0, 3);
+        assert_eq!(
+            (middle.too_coarse, two.too_coarse, three.too_coarse),
+            (1, 2, 3)
+        );
+        assert!(!middle.near && !two.near && !three.near);
+        let mut queue = BinaryHeap::from([two, middle, three]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        assert_eq!(order, [3, 1, 2]);
     }
 
     #[test]
@@ -1634,46 +1686,60 @@ mod tests {
     }
 
     #[test]
-    fn the_near_bubble_is_where_the_bands_want_levels_zero_and_one() {
-        // d0 = 64 Voxels: level 0 owns [0, 128), level 1 [128, 256), level 2 [256, 512), and
-        // level 3 starts at 512.
-        let bands = bands();
-        assert_eq!(bands.floor(2), 256.0);
-        assert!(near(bands, 0.0));
-        assert!(near(bands, 127.0));
-        assert!(near(bands, 128.0));
-        assert!(near(bands, 255.0));
-        assert!(!near(bands, 256.0));
-        for distance in [0.0, 127.0, 128.0, 255.0] {
-            assert!(bands.level_at(distance, LEVELS - 1) <= 1, "{distance}");
-        }
-        assert_eq!(bands.level_at(256.0, LEVELS - 1), 2);
-    }
-
-    #[test]
-    fn the_near_bubble_follows_the_speed_and_the_profile_of_the_bands() {
+    fn the_near_bubble_is_a_share_of_the_bands_and_follows_the_speed_and_the_profile() {
         let rest = Bands::standard(1.0);
         let fast = rest.speed_scaled(1.0);
         let low_end = Bands::standard(3.0);
-        // The edge of levels 0 and 1 is `floor(2)`, a whole-number test of the bands: it halves at
-        // one level of speed (a fast camera asks for coarser levels sooner) and shrinks with the
-        // profile's bias too.
-        assert_eq!(rest.floor(2), 4.0 * rest.d0());
-        assert_eq!(fast.floor(2), 2.0 * rest.d0());
         assert!(low_end.d0() < rest.d0());
-        assert_eq!(low_end.floor(2), 4.0 * low_end.d0());
-        assert!(near(rest, rest.floor(2) - 1.0));
-        assert!(!near(rest, rest.floor(2)));
-        assert!(near(fast, fast.floor(2) - 1.0));
-        assert!(!near(fast, fast.floor(2)));
-        // Between the two edges the bands decide: a distance in level 1 at rest is level 2 at
-        // speed, so it is in the rest bubble and outside the fast one.
-        let between = 1.5 * fast.floor(2);
-        assert!(between < rest.floor(2) && between > fast.floor(2));
-        assert_eq!(rest.level_at(between, LEVELS - 1), 1);
-        assert!(near(rest, between));
-        assert_eq!(fast.level_at(between, LEVELS - 1), 2);
-        assert!(!near(fast, between));
+        for bands in [rest, fast, low_end, bands()] {
+            let edge = bands.floor(2) / NEAR_SHARE;
+            assert!(near(bands, 0.0));
+            assert!(near(bands, edge - 1.0));
+            assert!(!near(bands, edge));
+            assert_eq!(bands.level_at(edge, LEVELS - 1), 0, "well inside level 0");
+        }
+        // 25.7 m at rest, half of it one level of speed on.
+        assert!((rest.floor(2) / NEAR_SHARE / 20.0 - 25.7).abs() < 0.1);
+        let between = 1.5 * fast.floor(2) / NEAR_SHARE;
+        assert!(near(rest, between) && !near(fast, between));
+    }
+
+    #[test]
+    fn the_far_view_does_not_wait_for_the_ground_just_past_the_near_bubble() {
+        // #544: at 100 m a level-1 brick is 1 level too coarse, and a level-12 brick at 3 km is 7.
+        let bands = Bands::standard(1.0);
+        let feet = job_for(bands, Class::Drawn, 1, 10.0 * 20.0, 1);
+        let ground = job_for(bands, Class::Drawn, 1, 100.0 * 20.0, 2);
+        let far = job_for(bands, Class::Drawn, 12, 3_000.0 * 20.0, 3);
+        let mut queue = BinaryHeap::from([ground, far, feet]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        assert_eq!(order, [1, 3, 2]);
+    }
+
+    #[test]
+    fn a_plant_pass_near_its_level_waits_only_for_the_ground_nearer_than_it() {
+        let with = |too_coarse, near, plant, distance, x| Job {
+            too_coarse,
+            near,
+            plant,
+            ..job(distance, x)
+        };
+        let mut queue = BinaryHeap::from([
+            with(1, true, true, 1.0, 1),
+            with(1, true, false, 9.0, 2),
+            with(5, false, true, 50.0, 3),
+            with(5, false, false, 90.0, 4),
+            with(1, false, true, 60.0, 5),
+            with(1, false, false, 60.0, 6),
+            with(1, false, false, 70.0, 7),
+        ]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        // In the bubble and far too coarse, the ground first; else by distance, ground first in a tie.
+        assert_eq!(order, [2, 1, 4, 3, 6, 5, 7]);
     }
 
     #[test]
@@ -1706,7 +1772,7 @@ mod tests {
             let bands = Bands::standard(1.0);
             let mut loader = Loader::stepped_for(source.clone(), [0.0; 3], bands, 3);
             let mut keys: Vec<Key> = near_the_origin().into_iter().take(60).collect();
-            // A level-1 brick at 60 m (in the bubble) and coarser bricks outside it.
+            // A level-1 brick at 60 m and coarser bricks, outside the bubble.
             for (level, x) in [(1, 75), (5, 1), (9, 1), (13, 1)] {
                 keys.push((level, BrickCoord([x, 0, 0])));
             }
@@ -1720,6 +1786,7 @@ mod tests {
                             bricks,
                             water,
                             plants,
+                            ..
                         } => {
                             digest.push(0);
                             digest.push(key.0 as u64);
@@ -1774,7 +1841,7 @@ mod tests {
         let mut queue = BinaryHeap::from([
             with(Class::Prefetch, 13, 1.0, 1),
             with(Class::Margin, 12, 2.0, 2),
-            with(Class::Drawn, 1, 900.0, 3),
+            with(Class::Drawn, COARSE_FIRST_OVER + 1, 900.0, 3),
             with(Class::Margin, 11, 3.0, 4),
             with(Class::Drawn, 0, 800.0, 5),
             with(Class::Prefetch, 10, 4.0, 6),
@@ -1846,23 +1913,20 @@ mod tests {
         let mut loader = Loader::stepped(source.clone(), [0.0; 3], bands());
         let mut keys = near_the_origin();
         // The order the queue is documented to have: in the near bubble nearest first, outside it
-        // coarsest first then nearest, and the key for a tie.
+        // coarsest first down to `COARSE_FIRST_OVER` levels and nearest first from there, and the
+        // key for a tie.
         keys.sort_by(|a, b| {
             let order = |&(l, c): &Key| {
                 let d = brick_distance([0.0; 3], l, c);
-                (near(bands(), d), too_coarse(bands(), l, d), d)
+                let near = near(bands(), d);
+                let over = too_coarse(bands(), l, d).saturating_sub(COARSE_FIRST_OVER);
+                (near, if near { 0 } else { over }, d)
             };
             let (a_order, b_order) = (order(a), order(b));
             b_order
                 .0
                 .cmp(&a_order.0)
-                .then_with(|| {
-                    if a_order.0 {
-                        Ordering::Equal
-                    } else {
-                        b_order.1.cmp(&a_order.1)
-                    }
-                })
+                .then_with(|| b_order.1.cmp(&a_order.1))
                 .then_with(|| a_order.2.total_cmp(&b_order.2))
                 .then_with(|| a.cmp(b))
         });
@@ -2527,6 +2591,7 @@ mod tests {
             bricks,
             water,
             plants,
+            ..
         } = &arrivals[0]
         else {
             panic!("the ground pass was not a Children arrival");

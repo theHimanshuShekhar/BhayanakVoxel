@@ -77,6 +77,8 @@ use crate::world::{Hold, STILL_FRAMES, StillCuts, Stillness, World};
 const FRAME: Duration = Duration::from_micros(16_667);
 /// The camera's speed on the flights: 50 m/s, as #143's.
 const FLIGHT_METRES_PER_SECOND: f64 = 50.0;
+/// The radii in metres of [`ColdStart::near_complete_s`] (#544).
+pub const NEAR_RADII_M: [u16; 6] = [25, 50, 100, 200, 400, 800];
 /// How often the store's size is looked at, in frames: it takes the store's read lock.
 const STORE_EVERY: u64 = 6;
 /// Metres above the 2 m flight that the high one flies.
@@ -1188,6 +1190,11 @@ pub struct ColdStart {
     /// far-ring metric.
     pub far_ring_within_1_s: Option<f64>,
     pub far_ring_within_2_s: Option<f64>,
+    /// Seconds from the start of the load until every drawn brick within each of [`NEAR_RADII_M`]
+    /// of the camera is at the level its band wants (#544), with the scene at the camera; `None` if
+    /// it never fired. The Plant pass is the same as the ground alone at these radii: it starts at
+    /// level 7, which no band within 800 m asks for. Recorded, not gated.
+    pub near_complete_s: [Option<f64>; NEAR_RADII_M.len()],
     /// An Edit made at the Spawn while the loader was filling the resident set (#168: a long
     /// slice of taking in is on the scene thread at the time, and the Edit waits for the round to
     /// end or for the slice to give way), timed as the one after the paths is. Null if the fill
@@ -1897,6 +1904,13 @@ pub(crate) struct Setup {
     pub(crate) map: Arc<WorldMap>,
 }
 
+impl Setup {
+    /// How long `load` took: the client has control when it returns.
+    pub(crate) fn load(&self) -> Duration {
+        self.load
+    }
+}
+
 /// The Planet of the client, at full size: made as `main.rs` makes it.
 pub(crate) fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
     eprintln!("real time: making the world map (read from the cache if it is there)...");
@@ -2579,6 +2593,17 @@ struct Course {
     radius: f64,
 }
 
+/// The CPU time the process's threads have used, ended ones included, in seconds: from
+/// `/proc/self/stat` on Linux, whose ticks are a hundredth of a second; 0 elsewhere.
+fn process_cpu_s() -> f64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    // The fields after the command's name, which may hold spaces: the 12th and 13th of them are
+    // the user and system ticks.
+    let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+    let ticks = after.split_whitespace().skip(11).take(2);
+    ticks.filter_map(|t| t.parse::<f64>().ok()).sum::<f64>() / 100.0
+}
+
 fn norm(v: [f64; 3]) -> f64 {
     v.iter().map(|c| c * c).sum::<f64>().sqrt()
 }
@@ -2638,6 +2663,17 @@ impl Course {
     }
 }
 
+/// The camera going ahead from the Spawn for a while after control, and then stopping (#544): the
+/// near radii are timed from the stop.
+#[derive(Clone, Copy, Debug)]
+struct Wander {
+    metres_per_second: f64,
+    seconds: f64,
+    /// Round a circle of this radius in metres beside the Spawn, turning all the way, and never
+    /// stopping; without it straight ahead for `seconds`.
+    circle: Option<f64>,
+}
+
 /// Whether the ground straight below `camera` is drawn at level 0.
 fn level_0_under(scene: &Scene, camera: &Camera) -> bool {
     let (cell, origin) = camera::split(camera.position);
@@ -2687,6 +2723,13 @@ fn soft_miss_under(
 
 /// What the frame thread has on the world and the GPU, and the peaks over the frames.
 struct Session<'a> {
+    /// A walk or flight that the cold start makes before it measures the near radii (#544), and
+    /// whether it ends as soon as they are all measured: a test's.
+    wander: Option<Wander>,
+    near_only: bool,
+    /// The seconds after control at which how coarse the ground near the camera is gets said
+    /// (#544); the cold start stops after the last.
+    series: Vec<f64>,
     world: World,
     gpu: &'a mut dyn Gpu,
     /// What the run was doing when it last started on something: for the error of a run that stops.
@@ -2762,6 +2805,9 @@ impl<'a> Session<'a> {
             step: "starting".to_string(),
             work_before,
             score_camera: false,
+            wander: None,
+            near_only: false,
+            series: Vec::new(),
             scene_used_peak_bytes: 0,
             scene_used_peak_in: String::new(),
             scene_used_peak_levels: Vec::new(),
@@ -3064,6 +3110,7 @@ impl<'a> Session<'a> {
         setup: &Setup,
         script: &Script,
     ) -> Result<(ColdStart, PathReport), Box<dyn Error>> {
+        let cpu_from = process_cpu_s();
         self.step = "cold start".to_string();
         let began = Instant::now();
         // A path's first frame has no frame before it, so its `before_ms` is 0.
@@ -3075,9 +3122,82 @@ impl<'a> Session<'a> {
         let mut far_ring_within_2 = None;
         let mut edit_during_fill = None;
         let mut edit_pending = 0;
-        while !self.idle() || control.is_none() {
-            let frame = self.frame(&setup.spawn, true)?;
+        let mut near = [None; NEAR_RADII_M.len()];
+        let mut near_next = 0;
+        let mut series_next = 0;
+        let course = Course::of(&setup.spawn);
+        // When the near radii are timed from: the load's start, or the end of the wandering.
+        let mut near_from = self.wander.is_none().then_some(Duration::ZERO);
+        let mut camera = setup.spawn;
+        self.world.measure_near(Some(NEAR_RADII_M[0]));
+        while !self.idle() || control.is_none() || (near_from.is_none() && self.wander.is_some()) {
+            if let (Some(wander), Some(control), None) = (self.wander, control, near_from) {
+                let now = setup.load + began.elapsed();
+                let t = (now.saturating_sub(control)).as_secs_f64();
+                let metres = wander.metres_per_second * t.min(wander.seconds);
+                camera = match wander.circle {
+                    Some(radius) => {
+                        let turned = metres / radius;
+                        let (x, y) = (radius * turned.sin(), radius * (1.0 - turned.cos()));
+                        let out = x.hypot(y);
+                        let direction = if out > 0.0 {
+                            std::array::from_fn(|a| {
+                                (course.ahead[a] * x + course.right[a] * y) / out
+                            })
+                        } else {
+                            course.ahead
+                        };
+                        course.along(&self.world, direction, out, 0.0)
+                    }
+                    None => course.along(&self.world, course.ahead, metres, 0.0),
+                };
+                if t >= wander.seconds {
+                    near_from = Some(now);
+                }
+            }
+            let frame = self.frame(&camera, true)?;
             capture.add(&frame);
+            if let Some(from) = near_from
+                && near_next < NEAR_RADII_M.len()
+                && frame.at_camera
+                && self.world.stats().near_pass == Some((NEAR_RADII_M[near_next], true))
+            {
+                near[near_next] = Some((setup.load + began.elapsed() - from).as_secs_f64());
+                eprintln!(
+                    "near {} m complete at {:.1} s ({:.0} CPU s of the process since control)",
+                    NEAR_RADII_M[near_next],
+                    near[near_next].unwrap_or_default(),
+                    process_cpu_s() - cpu_from
+                );
+                near_next += 1;
+                self.world
+                    .measure_near(NEAR_RADII_M.get(near_next).copied());
+            }
+            if let (Some(control), Some(&at)) = (control, self.series.get(series_next)) {
+                let after = (setup.load + began.elapsed()).saturating_sub(control);
+                if after.as_secs_f64() >= at
+                    && let Some(levels) = self.world.stats().near_levels
+                {
+                    let pending = self.world.loader().map_or(0, |l| l.pending);
+                    let text: Vec<String> = crate::scene_worker::LEVEL_RADII_M
+                        .iter()
+                        .zip(levels)
+                        .map(|(m, (over, bricks))| format!("{m} m: {over} over, {bricks} bricks"))
+                        .collect();
+                    eprintln!(
+                        "LEVELS at {at:.0} s: {}; loader pending {pending}; {:.0} CPU s",
+                        text.join("; "),
+                        process_cpu_s() - cpu_from
+                    );
+                    series_next += 1;
+                    if series_next == self.series.len() {
+                        break;
+                    }
+                }
+            }
+            if self.near_only && control.is_some() && near_next == NEAR_RADII_M.len() {
+                break;
+            }
             if control.is_none() && level_0_under(self.world.scene(), &setup.spawn) {
                 control = Some(setup.load + began.elapsed());
                 self.world.measure_far_ring(Some(2));
@@ -3106,7 +3226,11 @@ impl<'a> Session<'a> {
                 .world
                 .loader()
                 .map_or(0, |l| l.pending - l.guard_pending);
-            if control.is_some() && edit_during_fill.is_none() && pending > 0 {
+            if self.wander.is_none()
+                && control.is_some()
+                && edit_during_fill.is_none()
+                && pending > 0
+            {
                 if let Edit::Taken(latency) = self.edit(&setup.spawn)? {
                     edit_during_fill = Some(latency);
                     edit_pending = pending;
@@ -3123,6 +3247,7 @@ impl<'a> Session<'a> {
             }
         }
         self.world.measure_far_ring(None);
+        self.world.measure_near(None);
         let control = control.expect("the loop ends with control");
         let fill = setup.load + began.elapsed();
         let cold = ColdStart {
@@ -3134,12 +3259,15 @@ impl<'a> Session<'a> {
             guard_cells_at_control: setup.guard_cells.1 as u32,
             time_to_control_s: setup.load.as_secs_f64(),
             time_to_level_0_under_camera_s: control.as_secs_f64(),
+            // A run that stops at the near radii may stop with the Guard still being made.
             guard_complete_s: guard_complete
+                .or_else(|| self.near_only.then_some(Duration::ZERO))
                 .expect("the loop ends with the Guard complete")
                 .as_secs_f64(),
             fill_s: fill.as_secs_f64(),
             far_ring_within_1_s: far_ring_within_1,
             far_ring_within_2_s: far_ring_within_2,
+            near_complete_s: near,
             edit_during_fill,
             edit_during_fill_pending: edit_pending,
         };
@@ -4422,6 +4550,7 @@ mod tests {
                 fill_s: 200.0,
                 far_ring_within_1_s: Some(40.0),
                 far_ring_within_2_s: Some(20.0),
+                near_complete_s: [Some(8.0); NEAR_RADII_M.len()],
                 edit_during_fill: None,
                 edit_during_fill_pending: 0,
             },
@@ -5328,6 +5457,7 @@ mod tests {
                 "guard_complete_s",
                 "guard_s",
                 "load_s",
+                "near_complete_s",
                 "spawn_ring_s",
                 "time_to_control_s",
                 "time_to_level_0_under_camera_s",
@@ -6319,6 +6449,34 @@ mod tests {
         world.time_scene_thread();
         let mut no_gpu = NoGpu;
         let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
+        // `NEAR_WANDER=walk|flight` times the near radii from the end of a walk (4 m/s for 30 s)
+        // or a fast flight (50 m/s for 10 s) made after control; `NEAR_ONLY=1` stops once all
+        // are timed (#544).
+        session.wander = match std::env::var("NEAR_WANDER").as_deref() {
+            Ok("walk") => Some(Wander {
+                metres_per_second: 4.0,
+                seconds: 30.0,
+                circle: None,
+            }),
+            Ok("loop") => Some(Wander {
+                metres_per_second: 4.0,
+                seconds: f64::INFINITY,
+                circle: Some(40.0),
+            }),
+            Ok("flight") => Some(Wander {
+                metres_per_second: FLIGHT_METRES_PER_SECOND,
+                seconds: 10.0,
+                circle: None,
+            }),
+            _ => None,
+        };
+        session.near_only = std::env::var_os("NEAR_ONLY").is_some();
+        // `NEAR_SERIES=10,30,60` says how coarse the ground near the camera is at those times.
+        session.series = std::env::var("NEAR_SERIES")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|at| at.parse().ok())
+            .collect();
         let (cold, path) = session
             .cold_start(&setup, &script)
             .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
@@ -6347,6 +6505,7 @@ mod tests {
             cold.far_ring_within_2_s,
             cold.far_ring_within_1_s,
         );
+        eprintln!("NEAR m {NEAR_RADII_M:?} s {:?}", cold.near_complete_s);
         eprintln!("FILL SCENE THREAD {:?}", path.scene_thread);
         stop.store(true, Ordering::Relaxed);
         let samples = sampler.join().expect("the sampler ran");

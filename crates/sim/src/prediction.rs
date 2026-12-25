@@ -111,7 +111,7 @@ struct WarmDone {
 
 /// One thread, kept for the life of the [`Predictor`], that makes the bricks of an Edit's ghost
 /// (see [`Predictor::warm_for`]): it takes one job at a time, the newest if several are waiting,
-/// and makes it on the machine's threads but one, at the lowest priority.
+/// and makes it on the machine's threads but one, below the frame thread and above the loader's.
 struct Warmer {
     jobs: Sender<WarmJob>,
     done: Receiver<WarmDone>,
@@ -131,9 +131,7 @@ impl Warmer {
         std::thread::Builder::new()
             .name("ghost bricks".into())
             .spawn(move || {
-                if let Some(start) = machine::worker_start() {
-                    start();
-                }
+                machine::lower_worker_priority();
                 while let Ok(mut job) = job_rx.recv() {
                     while let Ok(newer) = job_rx.try_recv() {
                         job = newer;
@@ -155,11 +153,10 @@ impl Warmer {
                     // No lock on the store is held here: a thread that the loader's workers
                     // outrank, preempted while it held one, would keep the scene thread's writer
                     // waiting, and the frame thread's read behind that writer (#309).
-                    let made = machine::par_map_with(
+                    let made = machine::par_map(
                         &job.coords,
                         WARM_PIECE,
                         machine::bulk_threads(),
-                        machine::worker_start(),
                         |&coord| {
                             (seen.load(Ordering::Relaxed) == job.id)
                                 .then(|| job.source.brick(0, coord))
@@ -539,9 +536,9 @@ impl Predictor {
     /// thread). If there are few to generate it says yes, and the plan makes them. If there are
     /// many (the largest Brush at the Spawn reads some 700 bricks of ground the generator makes at
     /// 40 microseconds a brick, 13 to 18 ms on the dev box, which a frame cannot spare, #309) it
-    /// has them made on the machine's threads but one, at the lowest priority, and says no until a
-    /// call after they are done, which puts them in the cache that [`Predictor::plan_bricks`]
-    /// reads.
+    /// has them made on the machine's threads but one, below the frame thread and above the
+    /// loader's, and says no until a call after they are done, which puts them in the cache that
+    /// [`Predictor::plan_bricks`] reads.
     ///
     /// One thread, kept, makes them, one job at a time, and holds no lock on the store (it makes
     /// them with the store's source, after one short look at which bricks the store would

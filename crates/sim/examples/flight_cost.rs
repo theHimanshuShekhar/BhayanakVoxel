@@ -295,7 +295,7 @@ fn main() {
             .sqrt()
             / leash.radius
     );
-    // CPU of the threads that are alive (the workers of a fill are made for the fill and gone).
+    // CPU of the threads that are alive, pool workers included (they persist now).
     let mut threads = thread_cpu();
     for (name, cpu) in &mut threads {
         let before = threads_before

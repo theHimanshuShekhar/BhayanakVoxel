@@ -36,6 +36,7 @@ mod fallback;
 mod gi;
 mod gpu_materials;
 pub mod hw;
+pub mod light_watch;
 pub mod lod;
 pub mod look;
 pub mod night_stopgap;

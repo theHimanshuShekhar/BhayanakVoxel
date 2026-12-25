@@ -1238,7 +1238,11 @@ impl Planet {
                                     .all(|&id| !biomes::table().get(id).sea_ice)
                             }))
                 {
-                    return Brick::solid(WATER);
+                    // Where a sea Plant can stand (#531) the water is not plain: it is made
+                    // Voxel by Voxel below, and the Plants are written into it.
+                    if !self.sea_plants_may_stand(level, coord) {
+                        return Brick::solid(WATER);
+                    }
                 }
             }
         } else if carvers.is_empty() && sealed() {
@@ -2306,6 +2310,10 @@ impl BrickSource for PlanetSource {
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
         self.planet.clear_water(level, coord)
+    }
+
+    fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        self.planet.see_through(level, coord)
     }
 
     fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {

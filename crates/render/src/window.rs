@@ -509,6 +509,9 @@ impl Renderer {
         if jumped || self.day_sky.is_none() {
             self.tracer.sun_changed();
         }
+        if jumped {
+            self.tracer.clock_jumped();
+        }
         self.day_sky = Some(sky);
         self.local_sun = None;
     }

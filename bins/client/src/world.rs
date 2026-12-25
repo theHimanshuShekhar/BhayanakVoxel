@@ -721,6 +721,15 @@ impl World {
         }
     }
 
+    /// Has the scene thread measure whether every drawn brick within `metres` of the camera is at
+    /// its band's level, or stop with `None` (`Stats::near_pass`, #544): a diagnostic of the
+    /// real-time bench.
+    pub fn measure_near(&self, metres: Option<u16>) {
+        if let Some(worker) = &self.worker {
+            worker.measure_near(metres);
+        }
+    }
+
     /// Has the scene thread count the holes it finds in [`crate::scene_worker::Done::holes_found`] (at a look it is asked
     /// for, [`World::look_now`], and every few seconds): the scene thread counts none until it is
     /// told to, so that a world that asks for none pays for none.

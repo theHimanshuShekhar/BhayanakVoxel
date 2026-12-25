@@ -59,11 +59,10 @@ use std::sync::{Arc, OnceLock};
 
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, BrickView, Material, VOXELS_PER_METRE,
-    VoxelCoord,
+    VoxelCoord, is_wet,
 };
 use materials::MaterialTable;
 use net::Leash;
-use planet_gen::planet::WATER;
 
 use crate::{Cell, Content, Occupancy};
 
@@ -438,8 +437,9 @@ impl Ground {
             self.next += 1;
         }
         let source = self.source.as_deref();
-        // A thread is worth its start (some tens of microseconds) from a few hundred microseconds
-        // of bricks: a small fill, which is most of a walker's, is made on this thread.
+        // A pool worker is worth waking from a few hundred microseconds of bricks (64 bricks are
+        // about 250 microseconds at the surface): a small fill, which is most of a walker's, is
+        // made on this thread.
         let threads = self.threads.min(missing.len() / PER_THREAD).max(1);
         let made = machine::par_map_joined(&missing, PIECE, threads, |&coord| {
             source.map_or(Brick::AIR, |source| source.brick(0, coord))
@@ -483,7 +483,8 @@ impl Ground {
 /// client or server holds besides) and else the ground's. Nothing else is read, so no query ever
 /// generates a brick: a Voxel that neither holds is [`Cell::Unloaded`], which is solid. Water
 /// ([`planet_gen::planet::WATER`], static until the Fluid Milestone) is [`Cell::Water`], which a
-/// character swims in. A Voxel of a walk-through Material (leaves and flowers: `materials.toml`,
+/// character swims in, and so is a Voxel that stands in water (a sea Plant, `waterlogged`, #531). A
+/// Voxel of a walk-through Material (leaves and flowers: `materials.toml`,
 /// `walk_through`, #205) is [`Cell::Air`] to a character: it is drawn and dug like any other, and
 /// does not stop one.
 pub struct Footing<'a> {
@@ -503,7 +504,7 @@ impl Occupancy for Footing<'_> {
         match self.store.brick(coord).or_else(|| self.ground.get(coord)) {
             None => Cell::Unloaded,
             Some(brick) => match brick.get(voxel.local()) {
-                Some(WATER) => Cell::Water,
+                Some(m) if is_wet(m) => Cell::Water,
                 Some(m) if MaterialTable::walk_through(m) => Cell::Air,
                 Some(_) => Cell::Solid,
                 None => Cell::Air,
@@ -516,7 +517,7 @@ impl Occupancy for Footing<'_> {
             None => Content::Solid,
             Some(brick) => match brick.view() {
                 BrickView::Air => Content::Air,
-                BrickView::Solid(WATER) => Content::Water,
+                BrickView::Solid(m) if is_wet(m) => Content::Water,
                 BrickView::Solid(m) if MaterialTable::walk_through(m) => Content::Air,
                 BrickView::Solid(_) => Content::Solid,
                 BrickView::Mixed {
@@ -526,7 +527,7 @@ impl Occupancy for Footing<'_> {
                     indices,
                 } if palette
                     .iter()
-                    .any(|&m| m == WATER || MaterialTable::walk_through(m)) =>
+                    .any(|&m| is_wet(m) || MaterialTable::walk_through(m)) =>
                 {
                     wet(occupancy, palette, bits, indices)
                 }
@@ -565,7 +566,7 @@ fn wet(occupancy: &[u64; 8], palette: &[Material], bits: u32, indices: &[u8]) ->
         let index = read(rank);
         rank += 1;
         match palette.get(index) {
-            Some(&WATER) => {
+            Some(&m) if is_wet(m) => {
                 solid[i / 64] &= !(1 << (i % 64));
                 water[i / 64] |= 1 << (i % 64);
             }
@@ -581,6 +582,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use brick_store::Material;
+    use planet_gen::planet::WATER;
 
     use super::*;
 
@@ -1160,5 +1162,39 @@ mod tests {
         };
         assert_eq!(solid, [0; 8]);
         assert_eq!(water, [0; 8]);
+    }
+
+    #[test]
+    fn a_sea_plant_is_water_to_a_character() {
+        let seagrass = brick_store::SEAGRASS_MATERIAL;
+        // A brick of seagrass alone, one of water with a blade on stone, and nothing else.
+        let mut shallow = Brick::solid(WATER);
+        shallow.set([1, 0, 0], Some(STONE));
+        shallow.set([2, 0, 0], Some(seagrass));
+        shallow.set([3, 0, 0], None);
+        let mut store = BrickStore::new();
+        store.insert(BrickCoord([0, 0, 0]), shallow);
+        store.insert(BrickCoord([1, 0, 0]), Brick::solid(seagrass));
+        let ground = Ground::new(None);
+        let footing = Footing::new(&store, &ground);
+        for (x, cell) in [
+            (0, Cell::Water),
+            (1, Cell::Solid),
+            (2, Cell::Water),
+            (3, Cell::Air),
+            (8, Cell::Water),
+        ] {
+            assert_eq!(footing.cell(VoxelCoord([x, 0, 0])), cell, "x {x}");
+        }
+        assert!(matches!(
+            footing.content(BrickCoord([1, 0, 0])),
+            Content::Water
+        ));
+        let Content::Wet { solid, water } = footing.content(BrickCoord([0, 0, 0])) else {
+            panic!("expected wet content");
+        };
+        let bit = |m: &[u64; 8], i: usize| m[i / 64] >> (i % 64) & 1 == 1;
+        assert!(bit(&solid, 1) && !bit(&solid, 2) && !bit(&solid, 3));
+        assert!(bit(&water, 0) && bit(&water, 2) && !bit(&water, 1) && !bit(&water, 3));
     }
 }
