@@ -311,6 +311,48 @@ pub fn veil_strength(too_coarse: u32) -> f32 {
         ((too_coarse as f32 - VEIL_FROM as f32) / (VEIL_FULL - VEIL_FROM) as f32).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+/// What the fill veil (#432) fades a too coarse brick toward, for the pick board. The default is
+/// the game's. All use the same curve ([`veil_strength`]), and a settled scene (no brick over
+/// [`VEIL_FROM`] levels too coarse) looks the same with any of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Veil {
+    /// The haze along the ray alone: the surface's light goes, and only what the air adds between
+    /// it and the camera is left.
+    #[default]
+    Built,
+    /// No veil.
+    Off,
+    /// The sky's colour at the horizon, in the direction of the ray.
+    Horizon,
+}
+
+impl Veil {
+    pub const ALL: [Veil; 3] = [Veil::Off, Veil::Built, Veil::Horizon];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Veil::Built => "built",
+            Veil::Off => "off",
+            Veil::Horizon => "horizon",
+        }
+    }
+
+    /// The veil called `slug`, or `None`.
+    pub fn parse(slug: &str) -> Option<Veil> {
+        Veil::ALL.into_iter().find(|v| v.slug() == slug)
+    }
+
+    /// The number the shade pass reads (`frame.flags.y`): 0 as built, 1 off, 2 the horizon.
+    pub(crate) fn uniform(self) -> u32 {
+        match self {
+            Veil::Built => 0,
+            Veil::Off => 1,
+            Veil::Horizon => 2,
+        }
+    }
+}
+
 /// `Atmo` in `atmosphere_model.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
@@ -1023,6 +1065,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_fill_veils_default_is_the_one_built_and_the_shader_reads_the_same_numbers() {
+        assert_eq!(Veil::default(), Veil::Built);
+        assert_eq!(Veil::Built.uniform(), 0);
+        let shader = include_str!("shaders/shade.wgsl");
+        for (name, veil) in [("VEIL_OFF", Veil::Off), ("VEIL_HORIZON", Veil::Horizon)] {
+            let declared = format!("const {name} = {}u;", veil.uniform());
+            assert!(shader.contains(&declared), "{declared}");
+        }
+        for veil in Veil::ALL {
+            assert_eq!(Veil::parse(veil.slug()), Some(veil));
+        }
+        assert_eq!(Veil::parse("fog"), None);
     }
 
     #[test]

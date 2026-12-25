@@ -532,6 +532,11 @@ impl Renderer {
         self.tracer.set_water_tier(tier);
     }
 
+    /// Sets what the fill veil fades toward (#432; see [`Veil`](crate::Veil)).
+    pub fn set_veil(&mut self, veil: crate::Veil) {
+        self.tracer.set_veil(veil);
+    }
+
     /// Pins the water's tier, or gives it back to the machine with `None` (the debug key and the
     /// `BHAYANAK_WATER_TIER` pin).
     pub fn pin_water_tier(&mut self, tier: Option<crate::WaterTier>) {

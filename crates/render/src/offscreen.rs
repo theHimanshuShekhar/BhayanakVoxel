@@ -963,6 +963,11 @@ impl Offscreen {
         self.tracer.set_stages(stages);
     }
 
+    /// Sets what the fill veil fades toward (#432; see [`Veil`](crate::Veil)).
+    pub fn set_veil(&mut self, veil: crate::Veil) {
+        self.tracer.set_veil(veil);
+    }
+
     /// The light and display the renderer had before #202: [`Look::LEGACY`](crate::Look::LEGACY),
     /// no stage of the art direction ([`Stages::NONE`](crate::Stages::NONE)) and the old default
     /// sun (high, 0.04 rad), so that the lit image is the sRGB encoding of the light of the old

@@ -219,6 +219,22 @@ fn veil_strength(too_coarse: u32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
+// What the veil fades toward, `frame.flags.y` (`Veil` in atmosphere.rs): the haze along the ray (0,
+// the default), nothing, or the sky's colour at the horizon.
+const VEIL_OFF = 1u;
+const VEIL_HORIZON = 2u;
+
+// The direction on the horizon that `dir` looks towards: `dir` without its part along the local up.
+// Straight up or down has none, and is `dir`.
+fn horizon_along(dir: vec3<f32>) -> vec3<f32> {
+    let up = frame.look_up.xyz;
+    let flat = dir - up * dot(dir, up);
+    if dot(flat, flat) <= 1e-10 {
+        return dir;
+    }
+    return normalize(flat);
+}
+
 // The light leaving the hit, towards the camera; `colour` is its surface_albedo, `sun` the weight of
 // the sun's light there (`shadows`) and `gi` the incident light from everything else (`gi_trace`,
 // gi.wgsl); `uv` is the pixel's place in the image, 0 to 1, which the air between it and the camera
@@ -258,10 +274,16 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         light = mix(light, mirror, water.fresnel);
     }
     // The fill veil (#432): a brick drawn too coarse while it waits for its children fades its
-    // light toward the haze along its ray (zero at one level or fewer, so a settled scene is what
-    // it was).
+    // light toward the haze along its ray; or, for the pick board (`frame.flags.y`), does not fade,
+    // or fades to the sky at the horizon. Zero at one level or fewer, so a settled scene is what it
+    // was.
     // lighting: Fill veil
-    let veil = veil_strength(hit.too_coarse);
+    let veil = select(veil_strength(hit.too_coarse), 0.0, frame.flags.y == VEIL_OFF);
+    if frame.flags.y == VEIL_HORIZON && veil > 0.0 {
+        // lighting: Fill veil
+        // lighting: Sky and atmosphere
+        return mix(hazed(light, hit.t, uv, ray.dir), sky(horizon_along(ray.dir)), veil);
+    }
     // lighting: Fill veil
     // lighting: Sky and atmosphere
     return hazed(light * (1.0 - veil), hit.t, uv, ray.dir);

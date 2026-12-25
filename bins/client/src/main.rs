@@ -731,6 +731,21 @@ struct Ground {
     took: Duration,
 }
 
+/// The environment variable that picks what the fill veil fades toward in the window (#432's pick
+/// board; see [`render::Veil`]): `built` (the default), `off` or `horizon`.
+const VEIL_VARIABLE: &str = "BHAYANAK_VEIL";
+
+/// The veil that `BHAYANAK_VEIL` names, or the game's own; a value that names none is a warning.
+fn veil_of_the_run() -> render::Veil {
+    let Ok(text) = std::env::var(VEIL_VARIABLE) else {
+        return render::Veil::default();
+    };
+    render::Veil::parse(&text).unwrap_or_else(|| {
+        eprintln!("warning: {VEIL_VARIABLE}={text:?} is not built, off or horizon; built is used");
+        render::Veil::default()
+    })
+}
+
 /// The environment variable that pins the water tier ([`WaterPin`]).
 const WATER_TIER_VARIABLE: &str = "BHAYANAK_WATER_TIER";
 
@@ -1656,6 +1671,7 @@ impl App {
         if let Some(renderer) = &mut self.renderer {
             // The atmosphere measures the camera's height from the Planet's sea level.
             renderer.set_planet_radius(f64::from(self.planet.radius));
+            renderer.set_veil(veil_of_the_run());
             // The clouds take about 8% of a frame at the display's rate, under the player's cap.
             renderer.set_cloud_quality(self.settings.cloud_quality.quality());
         }

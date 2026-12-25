@@ -31,8 +31,8 @@ struct Frame {
     zenith: vec4<f32>,
     // The gradient sky at the horizon and below, then its haze per Voxel along the camera ray.
     horizon: vec4<f32>,
-    // 1 if natural Materials are shaded with smooth computed normals (0: face normals); unused;
-    // the weight of the face's normal that the smooth normal is kept to the face's side with (an
+    // 1 if natural Materials are shaded with smooth computed normals (0: face normals); what the
+    // fill veil fades toward (`Veil` in atmosphere.rs); the weight of the face's normal that the smooth normal is kept to the face's side with (an
     // f32's bits); 1 if the sky and the air are the atmosphere's (sky.wgsl; 0: the gradient above).
     flags: vec4<u32>,
     // The frame that Primary's sun samples are of (0 on the first frame after the upscaler's
