@@ -3,8 +3,9 @@
 // metalness) and sampling.wgsl (PI, the basis and the cosine hemisphere). It has no bindings and
 // reads no source of light by itself.
 //
-// The model is metallic-roughness: `diffuse = albedo * (1 - metalness)`, and the specular term's
-// F0 is 0.04 for a dielectric and the albedo for a metal. Roughness is perceptual (0 mirror-smooth
+// The model is metallic-roughness: `diffuse = albedo * (1 - metalness)`, less the share the lobe
+// reflects (`diffuse_kept`), and the specular term's F0 is 0.04 for a dielectric and the albedo for
+// a metal. Roughness is perceptual (0 mirror-smooth
 // to 1 fully diffuse); the GGX alpha is roughness squared. Only polished things shine (#472): a
 // dielectric's lobe fades from roughness 0.4 and is gone by 0.6, so a matte Material is pure
 // diffuse, and the wet ground of #346 will lower roughness when it lands. Metals keep their lobe at
@@ -85,6 +86,13 @@ fn specular_dfg(f0: vec3<f32>, rough: f32, ndotv: f32) -> vec3<f32> {
     let b = max(m * m * m * edge, 0.0);
     let a = max(total - b, 0.0);
     return f0 * a + vec3<f32>(specular_f90(f0) * b);
+}
+
+// The share of its diffuse light a surface keeps: what the lobe reflects towards the view does not
+// also scatter from beneath it, so a surface never gives back more than falls on it. 1 exactly where
+// there is no lobe (an `f0` of 0, a matte Material's), so matte Materials are unchanged.
+fn diffuse_kept(f0: vec3<f32>, rough: f32, ndotv: f32) -> vec3<f32> {
+    return max(vec3<f32>(1.0) - specular_dfg(f0, rough, ndotv), vec3<f32>(0.0));
 }
 
 // How much of a surface's surrounding light its one mirror ray stands for: all of it at roughness

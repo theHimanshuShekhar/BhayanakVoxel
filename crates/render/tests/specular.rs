@@ -86,6 +86,80 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// The shader's `specular_dfg` (specular.wgsl), one channel: the fit of the share of a uniform
+/// light that the lobe reflects, `f0 * A + f90 * B`.
+fn specular_dfg(f0: f64, f90: f64, roughness: f64, ndotv: f64) -> f64 {
+    let r = roughness.clamp(0.0, 1.0);
+    let mu = ndotv.clamp(0.04, 1.0);
+    let t = (-4.0 * mu).exp2();
+    let cubic = |k: [f64; 4]| k[0] + k[1] * r + k[2] * r * r + k[3] * r * r * r;
+    let total = cubic([0.9609, 0.6648, -1.705, 0.322])
+        + t * cubic([0.1681, -1.6976, 0.9044, 1.4691])
+        + t * t * cubic([-0.1267, 0.0553, 3.4802, -3.616]);
+    let m = 1.0 - mu;
+    let edge = cubic([-0.5568, 2.6678, -2.2858, 0.0]) + m * cubic([1.6266, -5.0684, 3.682, 0.0]);
+    let b = (m * m * m * edge).max(0.0);
+    f0 * (total - b).max(0.0) + f90 * b
+}
+
+/// The integral that the fit stands for, `(A, B)`: the lobe's samples of its own normal
+/// distribution, over an even grid of the two numbers of a sample.
+fn dfg_integral(roughness: f64, mu: f64) -> (f64, f64) {
+    const RINGS: u32 = 256;
+    const TURNS: u32 = 128;
+    let alpha = roughness.max(0.02).powi(2);
+    let a2 = alpha * alpha;
+    let v = [(1.0 - mu * mu).sqrt(), 0.0, mu];
+    let (mut a, mut b) = (0.0, 0.0);
+    for i in 0..RINGS {
+        let u = (f64::from(i) + 0.5) / f64::from(RINGS);
+        let cos = ((1.0 - u) / (1.0 + (a2 - 1.0) * u)).sqrt();
+        let sin = (1.0 - cos * cos).max(0.0).sqrt();
+        for j in 0..TURNS {
+            // Half a turn: the other half mirrors it.
+            let phi = std::f64::consts::PI * (f64::from(j) + 0.5) / f64::from(TURNS);
+            let h = [sin * phi.cos(), sin * phi.sin(), cos];
+            let vh = dot(v, h);
+            let lz = 2.0 * vh * h[2] - v[2];
+            if vh <= 0.0 || lz <= 0.0 {
+                continue;
+            }
+            let gv = lz * (mu * mu * (1.0 - a2) + a2).sqrt();
+            let gl = mu * (lz * lz * (1.0 - a2) + a2).sqrt();
+            let weight = 0.5 / (gv + gl) * lz * 4.0 * vh / h[2];
+            let schlick = (1.0 - vh).powi(5);
+            a += (1.0 - schlick) * weight;
+            b += schlick * weight;
+        }
+    }
+    let n = f64::from(RINGS * TURNS);
+    (a / n, b / n)
+}
+
+#[test]
+fn the_dfg_fit_is_close_to_the_lobes_own_integral() {
+    let (mut metal, mut dielectric) = (0.0_f64, 0.0_f64);
+    for i in 1..=20 {
+        for j in 1..=12 {
+            let (roughness, mu) = (f64::from(i) / 20.0, f64::from(j) / 12.0);
+            let (a, b) = dfg_integral(roughness, mu);
+            metal = metal.max((specular_dfg(1.0, 1.0, roughness, mu) - (a + b)).abs());
+            // A dielectric has a lobe up to roughness 0.6.
+            if roughness <= 0.6 {
+                let want = 0.04 * a + b;
+                dielectric =
+                    dielectric.max((specular_dfg(0.04, 1.0, roughness, mu) / want - 1.0).abs());
+            }
+        }
+    }
+    eprintln!("dfg fit: metal off by {metal:.4} at most, dielectric by {dielectric:.3} of it");
+    assert!(metal < 0.045, "a metal's share is off by {metal}");
+    assert!(
+        dielectric < 0.17,
+        "a dielectric's share is off by {dielectric} of it"
+    );
+}
+
 /// The CPU twin of `specular.wgsl`: the outgoing radiance of a flat floor facing +y under the
 /// point sun, in linear light, for the Material's colour, roughness and metalness.
 fn cpu_twin(colour: [f64; 3], roughness: f64, metalness: f64) -> [f64; 3] {
@@ -113,7 +187,9 @@ fn cpu_twin(colour: [f64; 3], roughness: f64, metalness: f64) -> [f64; 3] {
     std::array::from_fn(|c| {
         let f = f0s[c] + (f90 - f0s[c]) * schlick;
         let brdf = d * vis * f;
-        let diffuse = colour[c] * (1.0 - metalness);
+        // What the lobe reflects comes out of the diffuse light (`diffuse_kept`).
+        let kept = (1.0 - specular_dfg(f0s[c], f90, roughness, ndotv)).max(0.0);
+        let diffuse = colour[c] * (1.0 - metalness) * kept;
         SUN_RADIANCE[c] * ndotl * (diffuse + std::f64::consts::PI * brdf)
     })
 }

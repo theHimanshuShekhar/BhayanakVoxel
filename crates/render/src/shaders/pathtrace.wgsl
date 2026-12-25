@@ -338,10 +338,10 @@ fn radiance(
         let metal = select(metalness(hit.material), 0.0, on_water);
         let rough = select(roughness(hit.material), 1.0, on_water);
         let fade = select(specular_fade(rough, metal), 0.0, on_water);
-        let diffuse_colour = colour * (1.0 - metal);
         let spec_f0 = specular_f0(colour, metal) * fade;
         let spec_alpha = specular_alpha(rough);
         let view_dir = -ray.dir;
+        let diffuse_colour = colour * (1.0 - metal) * diffuse_kept(spec_f0, rough, max(dot(normal, view_dir), 0.0));
         // A smooth normal that faces away from the view has no lobe to sample: its pdf is 0 there.
         let p_spec = select(0.0, specular_probability(fade, metal), dot(normal, view_dir) > 0.0);
         let has_spec = fade > 0.0;

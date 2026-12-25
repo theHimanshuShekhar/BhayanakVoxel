@@ -232,7 +232,7 @@ fn veil_strength(too_coarse: u32) -> f32 {
 // sky takes the rest (ADR 0005's "Water" row). `traced` is the mirror ray's hit, lit (`water_pass`), where
 // the tier traces one and it found a surface: the mirror is that, and not the sky, and the sun's disc is
 // not in it (a surface hides it). A hit that is not on water passes a mirror of nothing.
-fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec2<f32>, water: WaterSurface, traced: vec4<f32>, specular: vec3<f32>) -> vec3<f32> {
+fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec2<f32>, water: WaterSurface, traced: vec4<f32>, specular: vec3<f32>, kept: vec3<f32>) -> vec3<f32> {
     if !hit.hit {
         // lighting: Sky and atmosphere
         return sky(ray.dir);
@@ -242,10 +242,10 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
     // lighting: Bounce light
     // lighting: Ambient term
     let bounce = select(gi, vec3<f32>(0.25), frame.light.y == 2u);
-    // The Lambertian part is the Material's colour less its metallic share; the glossy lobe's
-    // diffuse and specular are both in `specular` (#404).
+    // The Lambertian part is the Material's colour less its metallic share and less the share the
+    // glossy lobe reflects (`kept`, `diffuse_kept`); the lobe's own light is in `specular` (#404).
     // lighting: Glossy reflections
-    let diffuse_colour = colour * (1.0 - metalness(hit.material));
+    let diffuse_colour = colour * (1.0 - metalness(hit.material)) * kept;
     // lighting: Sun and shadows
     let lit = diffuse_colour * (bounce + frame.sun_radiance.xyz * sun);
     // lighting: Emissive Voxels
@@ -422,6 +422,8 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     var water: WaterSurface;
     var traced = vec4<f32>(0.0);
     var specular = vec3<f32>(0.0);
+    // The share of the diffuse light the surface keeps beside its glossy lobe.
+    var kept = vec3<f32>(1.0);
     var normal = vec3<f32>(0.0, 1.0, 0.0);
     var view_dir = vec3<f32>(0.0, 1.0, 0.0);
     if hit.hit {
@@ -457,10 +459,14 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         let bounce_env = select(gi, vec3<f32>(0.25), frame.light.y == 2u);
         var mirrored = textureLoad(glossy, id.xy, 0);
         mirrored = vec4<f32>(from_stored(mirrored.xyz), mirrored.w);
+        let metal = metalness(hit.material);
+        let rough = roughness(hit.material);
+        // lighting: Glossy reflections
+        kept = diffuse_kept(specular_f0(colour, metal) * specular_fade(rough, metal), rough, max(dot(normal, view_dir), 0.0));
         specular = glossy_sun(colour, hit.material, normal, view_dir, sun)
             + glossy_indirect(ray, hit, colour, normal, view_dir, bounce_env, mirrored);
     }
-    textureStore(output, id.xy, vec4<f32>(to_stored(shade(ray, hit, colour, sun, gi, uv, water, traced, specular)), 1.0));
+    textureStore(output, id.xy, vec4<f32>(to_stored(shade(ray, hit, colour, sun, gi, uv, water, traced, specular, kept)), 1.0));
 }
 
 // How the water's pixels are seen (#369, ADR 0005's "Water" row), in a pass of its own, `water`, so

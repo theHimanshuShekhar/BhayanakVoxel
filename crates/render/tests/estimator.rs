@@ -172,15 +172,18 @@ fn the_box_comes_to_its_answer(albedo: f32) {
 
 /// A glossy lobe's sample can weigh more than 1, so the roulette's survival stops at 1 (#447,
 /// blocker 4): a roulette that divides by more than 1 loses that factor on every long path. There
-/// is no exact answer for a glossy box, but the diffuse part alone is albedo 0.9, which comes to
-/// L / 0.1 (1 in these units), and the lobe only adds to it.
+/// is no exact answer for a glossy box, but the walls' albedo is 0.9 and they give back a little
+/// more: what the lobe reflects comes out of the diffuse light (`diffuse_kept`, #404), and the
+/// lobe's own colour is white where the diffuse is 0.9. So the box comes to L / 0.1 (1 in these
+/// units) and a little over, and never to the several times that a surface that gives back more
+/// than falls on it would (5 times, before).
 #[test]
-fn a_glossy_closed_box_comes_to_no_less_than_its_diffuse_part() {
+fn a_glossy_closed_box_comes_to_a_little_over_its_diffuse_part() {
     let table = rough_table(0.9, 0.1, 1.0, 0.0, 0.15);
     let (mean, error) = box_of(&table, Fault::None, PRECISE_SIZE, SAMPLES);
     eprintln!("glossy box: {mean:.5} of the diffuse answer, error {error:.5}");
     assert!(
-        mean - 3.0 * error > answer_at_the_cap(0.9),
+        mean - 3.0 * error > answer_at_the_cap(0.9) && mean + 3.0 * error < 1.15,
         "the glossy box comes to {mean} of the diffuse answer (error {error})"
     );
 }
