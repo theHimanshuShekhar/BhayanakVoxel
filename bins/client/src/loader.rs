@@ -2658,4 +2658,226 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+
+    /// The length of a walk's queue (#544).
+    const LONG_QUEUE: usize = 2_300_000;
+    /// The radius of the 100 km Planet, in Voxels.
+    const PLANET: f64 = 2_000_000.0;
+    /// A walking camera's speed, in Voxels a second (5 m/s).
+    const WALK: f64 = 100.0;
+
+    fn on_the_planet(seconds: f64) -> [f64; 3] {
+        [WALK * seconds, PLANET + 34.0, 0.0]
+    }
+
+    fn walking_reach(camera: [f64; 3]) -> Reach {
+        let ahead = |by: f64| Some([camera[0] + WALK * by, camera[1], camera[2]]);
+        Reach {
+            margins: render::lod::Margins::standard(),
+            ahead: [ahead(1.0), ahead(2.0)],
+            horizon: Some(render::lod::Horizon::new(PLANET)),
+            under: None,
+        }
+    }
+
+    /// A queue of [`LONG_QUEUE`] jobs: bricks of levels 1 to 12, four layers about the ground, each
+    /// level out to where the bands split it, asked for in no order, and then in order for a camera
+    /// that stands at the start of the walk.
+    fn long_queue(bands: Bands) -> BinaryHeap<Job> {
+        let camera = on_the_planet(0.0);
+        let mut keys: Vec<(u64, Key)> = Vec::new();
+        for level in 1..=12usize {
+            let size = (8u64 << level) as f64;
+            let radius = (bands.d0() / 8.0) as i32;
+            let ground = (PLANET / size).floor() as i32;
+            for y in ground - 2..ground + 2 {
+                for x in -radius..=radius {
+                    for z in -radius..=radius {
+                        if x * x + z * z <= radius * radius {
+                            // SplitMix64 of the key's place in the list: no order.
+                            let mut at = (keys.len() as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+                            at = (at ^ (at >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                            at = (at ^ (at >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                            keys.push((at ^ (at >> 31), (level, BrickCoord([x, y, z]))));
+                        }
+                    }
+                }
+            }
+        }
+        keys.sort_unstable();
+        keys.truncate(LONG_QUEUE);
+        let jobs = keys
+            .into_iter()
+            .enumerate()
+            .map(|(ticket, (_, key))| Job {
+                key,
+                ticket: ticket as u64,
+                ..job(0.0, 0)
+            })
+            .collect();
+        reordered(jobs, camera, bands, walking_reach(camera))
+    }
+
+    fn ms(since: Instant) -> f64 {
+        since.elapsed().as_secs_f64() * 1e3
+    }
+
+    fn load_average() -> String {
+        std::fs::read_to_string("/proc/loadavg").unwrap_or_default()
+    }
+
+    /// `cargo test --release -p client -- --ignored --nocapture the_cost_of_a_long_queue` (#544).
+    #[test]
+    #[ignore = "a measurement, not a test"]
+    fn the_cost_of_a_long_queue() {
+        let bands = Bands::standard(1.0);
+        let queue = long_queue(bands);
+        println!(
+            "{} jobs of {} bytes; load {}",
+            queue.len(),
+            std::mem::size_of::<Job>(),
+            load_average()
+        );
+        let camera = on_the_planet(1.0);
+        let reach = walking_reach(camera);
+        for cores in [1, 4, machine::threads()] {
+            machine::with_cores(cores, || {
+                for _ in 0..3 {
+                    let jobs = queue.clone().into_vec();
+                    let began = Instant::now();
+                    let sorted = reordered(jobs, camera, bands, reach);
+                    println!("{cores} threads: in order in {:.1} ms", ms(began));
+                    std::hint::black_box(sorted);
+                }
+            });
+        }
+        // The steps done by one thread, or with the lock held.
+        let mut heap = reordered(queue.clone().into_vec(), camera, bands, reach);
+        let began = Instant::now();
+        let jobs = heap.clone().into_vec();
+        println!("copy of the queue {:.1} ms", ms(began));
+        let began = Instant::now();
+        let built = BinaryHeap::from(jobs);
+        println!("BinaryHeap::from, nearly in order, {:.1} ms", ms(began));
+        drop(built);
+        let began = Instant::now();
+        let first: Vec<Job> = std::iter::from_fn(|| heap.pop()).take(14 * 1024).collect();
+        println!("popping 14 336 jobs {:.1} ms", ms(began));
+        let mut late = BinaryHeap::from(first);
+        let began = Instant::now();
+        heap.append(&mut late);
+        println!("appending them again {:.1} ms", ms(began));
+        let cancelled: HashSet<u64> = (0..heap.len() as u64).step_by(4).collect();
+        let began = Instant::now();
+        heap.retain(|job| !cancelled.contains(&job.ticket));
+        println!("pruning a quarter of them {:.1} ms", ms(began));
+    }
+
+    /// Workers that sleep a millisecond for each job, as long as one takes, and a frame thread
+    /// that syncs a walking camera: how many jobs they are given, and how long they wait (#544).
+    /// `BHAYANAK_WALK_S` sets the length of the walk.
+    #[test]
+    #[ignore = "a measurement, not a test"]
+    fn the_cost_of_a_long_queue_to_a_minutes_walk() {
+        let seconds: f64 = std::env::var("BHAYANAK_WALK_S")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(60.0);
+        let bands = Bands::standard(1.0);
+        let queue = long_queue(bands);
+        for cores in [1, 4, machine::threads()] {
+            machine::with_cores(cores, || {
+                walk_with_workers(cores, seconds, bands, queue.clone())
+            });
+        }
+    }
+
+    fn walk_with_workers(cores: usize, seconds: f64, bands: Bands, queue: BinaryHeap<Job>) {
+        let workers = workers_for(cores);
+        let start = on_the_planet(0.0);
+        let source = Arc::new(Counting::default());
+        let (shared, _sender, arrivals) = Loader::parts(source, start, bands, workers);
+        let mut loader = Loader::with(shared.clone(), arrivals, Vec::new(), bands);
+        loader.set_reach(walking_reach(start));
+        {
+            let mut state = shared.lock();
+            state.queue = queue;
+            state.reach = walking_reach(start);
+        }
+        let mut sorts = 0;
+        let mut longest_sync = Duration::ZERO;
+        let results: Vec<(u64, Duration, Duration)> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..workers)
+                .map(|_| scope.spawn(|| sleeping_worker(&shared)))
+                .collect();
+            let began = Instant::now();
+            let mut lead = start;
+            let mut ordered_for = start;
+            while began.elapsed().as_secs_f64() < seconds {
+                std::thread::sleep(Duration::from_millis(16));
+                let camera = on_the_planet(began.elapsed().as_secs_f64());
+                // The places looked ahead to are renewed every 3.2 m, as the scene thread does.
+                if camera[0] - lead[0] >= 64.0 {
+                    lead = camera;
+                    loader.set_reach(walking_reach(camera));
+                }
+                let syncing = Instant::now();
+                loader.sync(camera, bands);
+                longest_sync = longest_sync.max(syncing.elapsed());
+                if let Ok(state) = shared.state.try_lock()
+                    && state.ordered_for != ordered_for
+                {
+                    ordered_for = state.ordered_for;
+                    sorts += 1;
+                }
+            }
+            shared.lock().shutdown = true;
+            shared.wake.notify_all();
+            threads
+                .into_iter()
+                .map(|t| t.join().expect("a worker"))
+                .collect()
+        });
+        let jobs: u64 = results.iter().map(|r| r.0).sum();
+        let longest = results.iter().map(|r| r.1).max().unwrap_or_default();
+        let waited: f64 = results.iter().map(|r| r.2.as_secs_f64()).sum();
+        println!(
+            "{cores} threads, {workers} workers, {seconds} s: {jobs} jobs, {sorts} sorts seen, longest wait \
+             {:.1} ms, waiting {:.1} % of the workers' time, longest sync {:.1} ms; load {}",
+            longest.as_secs_f64() * 1e3,
+            100.0 * waited / (seconds * workers as f64),
+            longest_sync.as_secs_f64() * 1e3,
+            load_average()
+        );
+    }
+
+    /// The jobs it did, its longest wait for one, and all its waits.
+    fn sleeping_worker(shared: &Shared) -> (u64, Duration, Duration) {
+        let (mut jobs, mut longest, mut waited) = (0, Duration::ZERO, Duration::ZERO);
+        let mut since = Instant::now();
+        loop {
+            let mut state = shared.lock();
+            loop {
+                match poll(shared, state) {
+                    Next::Job(..) => break,
+                    Next::Idle(idle) => {
+                        state = shared
+                            .wake
+                            .wait(idle)
+                            .expect("a ring loader thread panicked");
+                    }
+                    Next::Shutdown => return (jobs, longest, waited),
+                    Next::Guard(_) => unreachable!("no Guard was asked for"),
+                }
+            }
+            let wait = since.elapsed();
+            longest = longest.max(wait);
+            waited += wait;
+            std::thread::sleep(Duration::from_millis(1));
+            shared.working.fetch_sub(1, Atomic::AcqRel);
+            shared.ahead.fetch_sub(1, Atomic::AcqRel);
+            jobs += 1;
+            since = Instant::now();
+        }
+    }
 }
