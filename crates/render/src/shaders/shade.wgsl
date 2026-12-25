@@ -328,6 +328,10 @@ fn glossy_indirect(ray: Ray, hit: Hit, colour: vec3<f32>, normal: vec3<f32>, vie
         // lighting: Bounce light
         sky_visibility = cache_incident(hit.voxel, hit.normal, hit.t).sky;
     }
+    // The cell's share has no direction, and below the horizon `escaped_sky` is the horizon's sky:
+    // a mirror direction that points into the ground sees the bounce light, not the sky.
+    let elevation = select(dir.y, dot(dir, atmo.up.xyz), atmosphere_on());
+    sky_visibility *= smoothstep(-0.2, 0.2, elevation);
     // A rough lobe sees mostly the incident light the cache and the bounces already hold.
     let near_env = mix(bounce_env, sky_env, sky_visibility);
     let rough_env = mix(near_env, bounce_env, smoothstep(0.35, 0.9, rough));
