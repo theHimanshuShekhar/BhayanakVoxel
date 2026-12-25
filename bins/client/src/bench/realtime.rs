@@ -6326,11 +6326,35 @@ mod tests {
         world.time_scene_thread();
         let mut no_gpu = NoGpu;
         let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
-        let (cold, _) = session
+        let (cold, path) = session
             .cold_start(&setup, &script)
             .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
         let ended = began.elapsed().as_secs_f64();
         eprintln!("SCENE THREAD {:?}", session.world.scene_thread_time());
+        let peak_mib = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|t| {
+                let line = t.lines().find(|l| l.starts_with("VmHWM:"))?;
+                line.split_whitespace().nth(1)?.parse::<u64>().ok()
+            })
+            .map_or(0, |kib| kib / 1024);
+        // The fill's loader and scene-thread costs (#483).
+        eprintln!(
+            "FILL: held back {:.1} worker-s, generating {:.1} worker-s, frames {} ({} at MAX_AHEAD, \
+             ahead mean {:.0}), bricks generated {} arrived {}, publishes {}, far ring within 2 {:?} s \
+             within 1 {:?} s, peak resident {peak_mib} MiB",
+            path.loader_held_back_s,
+            path.loader_generating_s,
+            path.frames,
+            path.loader_frames_at_max_ahead,
+            path.loader_ahead_mean,
+            path.generated_bricks,
+            path.arrived_bricks,
+            path.publishes,
+            cold.far_ring_within_2_s,
+            cold.far_ring_within_1_s,
+        );
+        eprintln!("FILL SCENE THREAD {:?}", path.scene_thread);
         stop.store(true, Ordering::Relaxed);
         let samples = sampler.join().expect("the sampler ran");
         eprintln!(
