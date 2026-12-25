@@ -8,11 +8,12 @@
 //! **Every veil is drawn of the same fill.** At each time the loader is paused and no more of what
 //! it made is taken in, so the scene on the GPU is frozen, and it is shaded once with each
 //! [`Veil`](render::Veil), each settled as a still view. The time the capture takes is not counted.
-//! Then loading goes on. When nothing is left to load, the settled view is drawn as the target.
+//! Then loading goes on until nothing is left to load, or [`FILL_CAP`], and that last state is
+//! shaded with each veil too. The target is the last state with no veil.
 //!
-//! It writes `tNN-<veil>.png`, `settled.png`, the sheet `board.png` (rows are the times, columns
-//! the veils and the settled view) and `stats.txt`: how coarse the fill is, and how bright the
-//! too coarse pixels are under each veil.
+//! It writes `tNN-<veil>.png`, `settled-<veil>.png`, the sheet `board.png` (rows are the times and
+//! the last state, columns the veils and the target) and `stats.txt`: how coarse the fill is, and
+//! how bright the too coarse pixels are under each veil.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use render::daylight::{SkyFit, latitude_degrees};
-use render::{Camera, Image, Mode, Offscreen, Veil};
+use render::{Camera, Image, Mode, Offscreen, Scene, Veil};
 use sim::{DEFAULT_DAY_LENGTH_SECONDS, WorldClock};
 
 use super::run::{Options, still_settled};
@@ -33,8 +34,11 @@ use crate::world::World;
 const FRAME: Duration = Duration::from_micros(16_667);
 /// Frames of the frozen fill before the first veil is drawn, for the radiance cache.
 const WARM_FRAMES: u32 = 128;
-/// The longest wait for the fill to finish before the settled view is given up.
-const FILL_CAP: Duration = Duration::from_secs(900);
+/// The longest wait for the fill to finish: the last state is then drawn as it is, and the
+/// statistics say what was left.
+const FILL_CAP: Duration = Duration::from_secs(420);
+/// How often the wait for the fill says what is left.
+const PROGRESS: Duration = Duration::from_secs(20);
 /// The columns, in order, and their names on the sheet.
 const COLUMNS: [(Veil, &str); 3] = [
     (Veil::Off, "A no veil"),
@@ -70,6 +74,19 @@ impl Run {
             && self.world.rebanding() == 0
             && self.world.caught_up(self.camera.position)
             && self.world.loader().is_some_and(|l| l.pending == 0)
+    }
+
+    /// What keeps [`Run::filled`] from being true.
+    fn left(&self) -> String {
+        let loader = self.world.loader().unwrap_or_default();
+        format!(
+            "{} waiting, {} rebanding, {} asked and not received, {} generated, lag {:.1}",
+            self.world.waiting(),
+            self.world.rebanding(),
+            loader.pending,
+            loader.generated,
+            self.world.lag(self.camera.position)
+        )
     }
 
     /// The frozen fill with `veil`, settled, and the exposure it is shown at.
@@ -215,15 +232,18 @@ fn stats_of(
 pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     let out: &Path = &options.out;
     std::fs::create_dir_all(out)?;
+    // As the window does: the renderer is made over an empty scene before loading starts, so that
+    // making it (the shaders' compile) is no part of the time the player has had control.
+    let (w, h) = options.size;
+    let mut gpu = Offscreen::new(w, h, &Scene::default())?;
+    gpu.set_flat_ambient(false);
+    gpu.set_denoise(render::Denoise::Full);
     let built = build_full(&GenHooks::default())?;
     // The player has control when `load` returns: the loader is running from here on.
     let control = Instant::now();
     let mut camera = built.setup.spawn;
     camera.turn(0.0, -camera.pitch);
-    let (w, h) = options.size;
-    let mut gpu = Offscreen::new(w, h, built.world.scene())?;
-    gpu.set_flat_ambient(false);
-    gpu.set_denoise(render::Denoise::Full);
+    gpu.set_scene(built.world.scene())?;
     gpu.set_planet_radius(f64::from(crate::tool_planet().radius));
     let world = built.world;
     world.set_scene_paging(gpu.scene_paging());
@@ -250,7 +270,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     writeln!(
         stats,
         "{gpu_name}; {w}x{h}; {}; time of day {:.2} h; latitude {latitude:.4}; load {:.1} s before control; \
-         GPU made {:.1} s after it (counted in t)",
+         first frame {:.1} s after it (counted in t)",
         machine::profile().describe(),
         time * 24.0,
         built.setup.load().as_secs_f64(),
@@ -295,45 +315,75 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             write_png(&out.join(format!("t{t:02}-{}.png", veil.slug())), image)?;
         }
         rows.push((
-            t,
+            Some(t),
             shades.map(|(_, name, image, _)| labelled(&image, &format!("{name}, t={t}s"))),
         ));
         run.gpu.set_veil(Veil::default());
         run.world.pause_loading(false);
         paused += pause.elapsed();
+        std::fs::write(out.join("stats.txt"), &stats)?;
         eprintln!("cold: t = {t} s drawn");
     }
 
-    while !run.filled() {
+    let mut said = Instant::now();
+    let complete = loop {
+        if run.filled() {
+            break true;
+        }
         if loading(paused) > FILL_CAP {
-            return Err("the resident set is not complete after the cap".into());
+            break false;
+        }
+        if said.elapsed() >= PROGRESS {
+            said = Instant::now();
+            eprintln!(
+                "cold: {:.0} s, {}",
+                loading(paused).as_secs_f64(),
+                run.left()
+            );
         }
         run.frame()?;
-    }
+    };
     let filled = loading(paused).as_secs_f64();
+    let state = if complete {
+        format!("filled at {filled:.1} s")
+    } else {
+        format!("NOT complete at the {filled:.0} s cap: {}", run.left())
+    };
     run.world.pause_loading(true);
     for _ in 0..WARM_FRAMES {
         run.gpu.draw_upscaled_timed(&run.camera);
     }
-    let (settled, stops) = run.shade(Veil::Built, options);
+    // The last state is shaded three ways too: what of it is still coarse shows each veil's work.
+    // The target is the one with no veil, the nearest to the view a complete fill would give.
+    let shades = COLUMNS.map(|(veil, name)| {
+        let (image, stops) = run.shade(veil, options);
+        (veil, name, image, stops)
+    });
     let depth = run.gpu.gbuffer().depth;
     let too_coarse = run.gpu.too_coarse();
-    writeln!(stats, "settled (filled at {filled:.1} s)")?;
-    stats_of(
-        &mut stats,
-        &Masks::of(&depth, &too_coarse),
-        &[("settled", &settled, stops)],
-    )?;
-    write_png(&out.join("settled.png"), &settled)?;
+    writeln!(stats, "settled ({state})")?;
+    let named: Vec<(&str, &Image, f32)> = shades
+        .iter()
+        .map(|(veil, _, image, stops)| (veil.slug(), image, *stops))
+        .collect();
+    stats_of(&mut stats, &Masks::of(&depth, &too_coarse), &named)?;
+    for (veil, _, image, _) in &shades {
+        write_png(&out.join(format!("settled-{}.png", veil.slug())), image)?;
+    }
+    let target = labelled(&shades[0].2, "target: settled, no veil");
+    rows.push((
+        None,
+        shades.map(|(_, name, image, _)| labelled(&image, &format!("{name}, settled"))),
+    ));
 
-    let settled = labelled(&settled, "settled (target)");
     let sheet_rows: Vec<Row> = rows
         .into_iter()
         .map(|(t, images)| {
             let mut all = images.to_vec();
-            all.push(settled.clone());
+            all.push(target.clone());
+            let label = t.map_or_else(|| "last".to_string(), |t| format!("t={t}s"));
             Row {
-                label: vec![(Tone::Heading, format!("t={t}s"))],
+                label: vec![(Tone::Heading, label)],
                 image: Some(side_by_side(&all)),
             }
         })
@@ -342,7 +392,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         "#432 the fill veil: Spawn cold start, bearing 128, level, t = seconds of loading after control"
             .to_string(),
         "each row is one frozen fill shaded three ways; A no veil, B as built (haze along the ray), \
-         C fades to the sky at the horizon; last column: the settled view"
+         C fades to the sky at the horizon; last column: the last state with no veil"
             .to_string(),
     ];
     let sheet = contact_sheet(&title, &sheet_rows, 120, 2600);
