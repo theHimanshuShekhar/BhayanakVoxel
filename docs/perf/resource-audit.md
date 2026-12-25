@@ -1093,7 +1093,9 @@ treats it as a blocking hard floor (graceful low end / no out-of-memory) and rec
 
 Measured with temporary counters and timers (not committed) over the first 73 s of a CPU-only cold
 fill (until the drawn ground within 800 m was at its band's level), standing still,
-`BHAYANAK_MEMORY_MIB=3000`, 14 logical processors shared with other work (load average 23 to 33).
+`BHAYANAK_MEMORY_MIB=3000` (which starts the LOD
+bias at 3.0, its most: the bands are a third as far out as at the default, and the near bubble ends
+at about 69 m, not 206 m), 14 logical processors shared with other work (load average 23 to 33).
 **The times are wall times of nice-19 workers on an overloaded box, so they are inflated by
 preemption**; the shares are what to read.
 
