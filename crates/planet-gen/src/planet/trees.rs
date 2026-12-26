@@ -41,6 +41,12 @@
 //! past the trunk's tip. It has a fine core at levels 0 to 4, a mass per tier at 5 to 7 and one
 //! envelope at 8.
 //!
+//! **Species (#522,** `species`, `docs/plants/kinds.md`**).** Oak, maple, birch, beech, pine,
+//! spruce, fir and larch are what the Biomes' rows name; the broadleaf and conifer above are no
+//! row's now. A species is a row of numbers and one of two body plans (a leafy crown, or whorls
+//! round a straight trunk), and a tree of it is young (a fifth), grown or very old (a tenth) and
+//! as open or as crowded as its Biome's cover. Each row has a shape budget that a test holds.
+//!
 //! The trees are denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is
 //! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a conifer (whorled
 //! tiers), a broadleaf (a trunk, branches to leaf clusters), a jungle tree (buttress roots, limbs
@@ -106,7 +112,11 @@ use crate::caves::Dice;
 use crate::detail::Detail;
 use crate::rivers::Near;
 
+mod blade_columns;
+mod blades;
 mod build;
+#[cfg(test)]
+mod connected;
 mod cover;
 mod crown;
 mod grow;
@@ -117,13 +127,16 @@ mod place;
 mod porosity;
 mod shape;
 mod sites;
+mod species;
 #[cfg(test)]
 pub(in crate::planet) mod tests;
 mod tree;
 
+pub use blades::BLADE_REACH;
 use build::*;
 use crown::*;
 pub(in crate::planet) use kinds::Layer;
+pub(crate) use kinds::is_plant_kind;
 use kinds::*;
 pub use kinds::{COVER_KINDS, KIND_NAMES, Kind};
 #[cfg(test)]
@@ -145,6 +158,15 @@ pub(super) const M: f64 = VOXELS_PER_METRE;
 /// test checks them against it), and snow, which is [`SNOW`].
 pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
+/// The barks of the trees: the shared one first, then the species' own.
+pub const BARK_MATERIALS: [Material; 6] = [
+    BARK,
+    species::BIRCH_BARK,
+    species::PINE_BARK,
+    species::LARCH_BARK,
+    species::FIR_BARK,
+    species::BEECH_BARK,
+];
 pub const LEAVES: Material = Material(20);
 pub const CACTUS: Material = Material(24);
 pub const CONIFER_NEEDLES: Material = Material(67);
@@ -166,10 +188,16 @@ pub const BLUE_FLOWERS: Material = Material(76);
 pub const MUSHROOM_STEM: Material = Material(77);
 pub const RED_CAP: Material = Material(78);
 pub const BROWN_CAP: Material = Material(79);
+// The blades of grass fur (#434).
+pub const BRIGHT_GRASS: Material = Material(84);
+pub const DEEP_GRASS: Material = Material(85);
+pub const GRASS_TIP: Material = Material(86);
+pub const STRAW_GRASS: Material = Material(87);
+pub const STRAW_TIP: Material = Material(88);
 
 /// Every Material that only ground cover is made of: what a Voxel of the cover can be besides the
 /// leaves and twigs of the bushes (the tests read the cover through it).
-pub const COVER_MATERIALS: [Material; 10] = [
+pub const COVER_MATERIALS: [Material; 15] = [
     GRASS_TUFT,
     DRY_GRASS_TUFT,
     FERN,
@@ -180,10 +208,17 @@ pub const COVER_MATERIALS: [Material; 10] = [
     MUSHROOM_STEM,
     RED_CAP,
     BROWN_CAP,
+    BRIGHT_GRASS,
+    DEEP_GRASS,
+    GRASS_TIP,
+    STRAW_GRASS,
+    STRAW_TIP,
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 8] = [
+pub const LEAF_MATERIALS: [Material; 10] = [
+    species::PALE_LEAVES,
+    species::FIR_NEEDLES,
     LEAVES,
     CONIFER_NEEDLES,
     JUNGLE_LEAVES,
@@ -329,6 +364,12 @@ pub(super) const FIFTH_SHRINK: f64 = 0.86;
 /// A trunk above this share of the tree's height keeps a branch's width rule ([`BOUGH_WIDTH`]):
 /// a level too coarse for the leaves round it would draw it brown through the far crown.
 pub(super) const TRUNK_HIDDEN_FROM: f64 = 0.25;
+/// The least radius of a trunk at a coarse level, as a share of a Voxel: half the diagonal of a
+/// Voxel, so that every Voxel the trunk's axis crosses is of it and the trunk is one piece.
+pub(super) const SOLID: f64 = 0.87;
+/// A species' leaf cluster has no holes within this square of its distance from its middle (as
+/// a share of its radius there).
+pub(super) const HEART: f64 = 0.12;
 /// The levels of the leaf prims of a crown: clusters at levels 0 to 5, one mass per limb at 6
 /// and 7, one envelope at 8. Wood keeps the 1/8-width rule at every level.
 pub(super) const CLUSTER_LEVELS: (u8, u8) = (0, 5);

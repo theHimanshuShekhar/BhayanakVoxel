@@ -1802,3 +1802,256 @@ density = 80.0
 fluid = "none"
 walk_through = true
 waterlogged = true
+
+[[material]]
+id = 84
+name = "bright grass blade"
+category = "natural"
+colour = [0.15, 0.3, 0.06]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 85
+name = "deep grass blade"
+category = "natural"
+colour = [0.065, 0.17, 0.038]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 86
+name = "grass tip"
+category = "natural"
+colour = [0.23, 0.4, 0.095]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 87
+name = "straw blade"
+category = "natural"
+colour = [0.38, 0.3, 0.12]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 88
+name = "straw tip"
+category = "natural"
+colour = [0.52, 0.44, 0.2]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+# The species of #522: two leaves and five barks (linear albedo).
+[[material]]
+id = 89
+name = "pale leaves"
+category = "natural"
+colour = [0.158, 0.276, 0.065]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 90
+name = "fir needles"
+category = "natural"
+colour = [0.075, 0.15, 0.135]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.2
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 91
+name = "birch bark"
+category = "natural"
+colour = [0.62, 0.6, 0.54]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 92
+name = "pine bark"
+category = "natural"
+colour = [0.3, 0.14, 0.06]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 93
+name = "larch bark"
+category = "natural"
+colour = [0.16, 0.09, 0.055]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 94
+name = "fir bark"
+category = "natural"
+colour = [0.22, 0.2, 0.165]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 95
+name = "beech bark"
+category = "natural"
+colour = [0.3, 0.275, 0.23]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false

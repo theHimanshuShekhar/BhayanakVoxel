@@ -99,6 +99,15 @@ pub trait BrickSource: Debug + Send + Sync {
         self.clear_water(level, coord)
     }
 
+    /// Whether the loader builds a brick of level 0 to find that it is air, and does not ask
+    /// [`Self::air_below`] of it first: for a source whose question costs more than the building it
+    /// saves (#544). The bricks are the same either way, since a brick of level 0 that is all air is
+    /// not kept, and nothing reads the air answer kept for one ([`ChildAnswers`]). The coarser
+    /// levels are asked whatever this says.
+    fn builds_to_find_air(&self) -> bool {
+        false
+    }
+
     /// Whether some part of the brick at `coord` of `level` is within the reach D (the tier's: 2 m
     /// on the floor, 8 m at the ceiling) under the surface of the water above it: the sea's, a
     /// lake's or a river's. Geometry alone: it says nothing of what is in the brick, so a caller
@@ -264,7 +273,10 @@ pub fn children_generated(
 /// generates the children works it out and the store keeps it beside the mark that they are
 /// resident ([`crate::BrickStore::set_children_answers`]), so that a reader of the store does not
 /// ask the source again: the renderer's tree asks these of the same bricks every time the camera
-/// moves (#544). They are the source's alone, so an Edit does not change them.
+/// moves (#544). They are the source's alone, so an Edit does not change them. Of a brick of level
+/// 0 that the source [builds to find air](BrickSource::builds_to_find_air), the air bit is not
+/// asked and reads as not proven: only the levels above are asked whether they may have ground
+/// under them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChildAnswers {
     solid: u8,
@@ -278,7 +290,7 @@ impl ChildAnswers {
         let mut answers = Self::default();
         for (i, child) in coord.children().into_iter().enumerate() {
             answers.solid |= u8::from(source.solid_below(below, child)) << i;
-            answers.air |= u8::from(source.air_below(below, child)) << i;
+            answers.air |= u8::from(asked_air(source, below, child)) << i;
         }
         answers
     }
@@ -296,6 +308,13 @@ impl ChildAnswers {
     pub(crate) fn air_below(self, coord: BrickCoord) -> bool {
         self.air & Self::bit(coord) != 0
     }
+}
+
+/// Whether the loader is to leave out the brick at `coord` of `level` as air, without building it:
+/// [`BrickSource::air_below`], but at level 0 of a source that
+/// [builds to find air](BrickSource::builds_to_find_air), which is not asked.
+fn asked_air(source: &dyn BrickSource, level: usize, coord: BrickCoord) -> bool {
+    (level > 0 || !source.builds_to_find_air()) && source.air_below(level, coord)
 }
 
 /// [`children_generated`] for the source's two-pass levels (#431): the ground bricks of the
@@ -322,7 +341,7 @@ pub fn children_generated_plants(
         if skip(child) {
             continue;
         }
-        let air = source.air_below(below, child);
+        let air = asked_air(source, below, child);
         // The air shortcut is only for one-pass: at a two-pass level an air-ground brick can
         // still have Plants in it, so it must be asked (`has_plants`) and queued for its Plant
         // pass.

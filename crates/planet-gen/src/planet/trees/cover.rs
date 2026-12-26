@@ -551,7 +551,8 @@ mod tests {
     /// (`plant_at`), at levels 0 to 2.
     #[test]
     fn the_bricks_have_the_voxels_that_asking_the_clumps_says_and_cover_only_fills_air() {
-        let full = planet();
+        // The clumps only: the blades of grass (#434) have their own test of this.
+        let full = &planet().clone().without_blades();
         let bare = full.clone().with_cover_density(0.0);
         let (mut cover, mut checked, mut kinds) = (0, 0, BTreeMap::new());
         for (_, site) in scan().sites.iter().step_by(23) {
@@ -589,13 +590,14 @@ mod tests {
         // The ground cover's Materials are there, from tufts to twigs, and no others.
         let allowed: Vec<u16> = COVER_MATERIALS
             .iter()
-            .chain(&[WOOD, LEAVES, DRY_LEAVES, CONIFER_NEEDLES, SAVANNA_LEAVES])
+            .chain(&[WOOD, CONIFER_NEEDLES, BLUE_NEEDLES, SAVANNA_LEAVES])
+            .chain(&[LEAVES, BRIGHT_LEAVES, DEEP_LEAVES, DRY_LEAVES])
             .map(|m| m.0)
             .collect();
         for (m, n) in &kinds {
             assert!(allowed.contains(m), "material {m} x{n}");
         }
-        for m in [GRASS_TUFT, FERN, WOOD, LEAVES] {
+        for m in [GRASS_TUFT, FERN, WOOD, LEAVES, BRIGHT_LEAVES, DEEP_LEAVES] {
             assert!(kinds.get(&m.0).copied().unwrap_or(0) > 30, "{kinds:?}");
         }
     }
@@ -605,7 +607,8 @@ mod tests {
     /// it, and the region's top must not be under it.
     #[test]
     fn a_brick_with_cover_is_never_called_air_and_a_brick_above_the_reach_is() {
-        let full = planet();
+        // The clumps only: the blades of grass (#434) have their own test of this.
+        let full = &planet().clone().without_blades();
         let bare = full.clone().with_cover_density(0.0);
         let (mut with_cover, mut empty, mut ancestors) = (0, 0, 0);
         for (_, site) in scan().sites.iter().step_by(11) {

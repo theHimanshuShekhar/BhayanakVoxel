@@ -46,6 +46,18 @@ pub struct Allowance {
     pub density: f64,
 }
 
+/// The blades of grass on a Biome's ground (#434, `planet::trees::blades`).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Blades {
+    /// The share of the columns of its surface that have a blade, at most 0.9; 0 for none.
+    pub chance: f64,
+    /// The share of the blades whose top Voxel is a flower.
+    pub flowers: f64,
+    /// Whether they are the blades of dry ground.
+    pub dry: bool,
+}
+
 /// One band of the strata below the subsoil, as the file writes it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +99,7 @@ struct RowDef {
     reef_depth: f64,
     formations: Vec<Allowance>,
     plants: Vec<Allowance>,
+    blades: Blades,
     cover: Vec<Allowance>,
 }
 
@@ -134,6 +147,8 @@ pub struct Biome {
     pub reef_depth: i32,
     pub formations: Vec<Allowance>,
     pub plants: Vec<Allowance>,
+    /// The blades of grass on its ground (#434).
+    pub blades: Blades,
     /// The ground cover and undergrowth it grows (#273): clumps of grass, flowers, ferns, bushes and
     /// mushrooms, a share of the ground's cover candidates each, together at most 1.
     pub cover: Vec<Allowance>,
@@ -335,7 +350,7 @@ impl BiomeTable {
             }
             // The Plants (#205): known kinds, each with a share of 0 to 1, together at most 1.
             for plant in &def.plants {
-                if !crate::planet::PLANT_KINDS.contains(&plant.kind.as_str()) {
+                if !crate::planet::is_plant_kind(&plant.kind) {
                     return Err(bad(format!(
                         "\"{}\" is not a Plant kind ({})",
                         plant.kind,
@@ -348,6 +363,12 @@ impl BiomeTable {
             }
             if def.plants.iter().map(|p| p.density).sum::<f64>() > 1.0 {
                 return Err(bad("the Plants' densities add up to at most 1".into()));
+            }
+            let blades = def.blades;
+            if !(0.0..=0.9).contains(&blades.chance) || !(0.0..=1.0).contains(&blades.flowers) {
+                return Err(bad(
+                    "the blades' chance is from 0 to 0.9 and their flowers from 0 to 1".into(),
+                ));
             }
             // The ground cover (#273): known kinds, shares of 0 to 1, together at most 1.
             for plant in &def.cover {
@@ -410,6 +431,7 @@ impl BiomeTable {
                 reef_depth: voxels(def.reef_depth),
                 formations: def.formations.clone(),
                 plants: def.plants.clone(),
+                blades: def.blades,
                 cover: def.cover.clone(),
             });
         }
@@ -558,6 +580,9 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.roughness.to_bits().to_le_bytes());
         push(&[u8::from(row.sea_ice)]);
         push(&def.reef_depth.to_bits().to_le_bytes());
+        push(&def.blades.chance.to_bits().to_le_bytes());
+        push(&def.blades.flowers.to_bits().to_le_bytes());
+        push(&[u8::from(def.blades.dry)]);
         for list in [&row.formations, &row.plants, &row.cover] {
             push(&(list.len() as u64).to_le_bytes());
             for a in list {
@@ -786,6 +811,15 @@ mod tests {
                 "{ hard = \"sandstone\", soft = \"clay\" }",
             ),
             ("name = \"Meadow\"", "name = \"Meadows\""),
+            (
+                "chance = 0.6, flowers = 0.025",
+                "chance = 0.5, flowers = 0.025",
+            ),
+            ("flowers = 0.025", "flowers = 0.03"),
+            (
+                "flowers = 0.025, dry = false",
+                "flowers = 0.025, dry = true",
+            ),
         ] {
             assert!(built_in_text().contains(from), "{from}");
             let edited = built_in_text().replacen(from, to, 1);

@@ -1256,6 +1256,8 @@ fn world_map_for_reported(
             }
         }
     }
+    // Which fallback step chose the Spawn, so a dropped safety rule is seen (#550).
+    eprintln!("Spawn: {}", made.map.spawn().step);
     let took = made.took;
     (made.map, took)
 }
@@ -1949,6 +1951,7 @@ impl App {
         let Some(world) = &mut self.world else {
             return Ok(());
         };
+        world.look(self.camera.forward());
         // A flight tells the loader where the camera is going, which it knows and need not measure.
         let update = match &self.flying {
             Some(flying) => world.recentre_moving(self.camera.position, flying.velocity())?,

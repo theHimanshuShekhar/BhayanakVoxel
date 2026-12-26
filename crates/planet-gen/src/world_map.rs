@@ -65,7 +65,7 @@ pub mod scaling;
 pub use scaling::{MAX_RADIUS_KM, MIN_DRAWN_RADIUS_KM, MIN_RADIUS_KM, Scaling};
 
 pub use crate::biomes::BiomeId;
-pub use crate::planet::spawn::{Spawn, SpawnStep, View};
+pub use crate::planet::spawn::{SafetyRule, Spawn, SpawnStep, View};
 pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
