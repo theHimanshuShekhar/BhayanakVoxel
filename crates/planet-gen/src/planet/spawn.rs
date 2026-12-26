@@ -557,6 +557,14 @@ fn safe(planet: &Planet, direction: &[f64; 3], point: &[f64; 3]) -> bool {
     if high - low > GENTLE {
         return false;
     }
+    // No Glacier's ice (#418) over any of the ring: a thin one passes the rule above.
+    if map
+        .field_range(&Planet::ring_corners(*point, SPAWN_REACH))
+        .ice
+        > low
+    {
+        return false;
+    }
     // No water, river channel or lake in the ring.
     if planet.water_in_reach(*point, SPAWN_REACH) {
         return false;
@@ -893,6 +901,11 @@ mod tests {
         assert!(!planet.water_in_reach(spawn.point, SPAWN_REACH));
         assert!(planet.clear_of_caves_with_bounds(spawn.point, SPAWN_REACH, low, high));
         assert!(planet.clear_of_formations(spawn.point, SPAWN_REACH));
+        let ring = Planet::ring_corners(spawn.point, SPAWN_REACH);
+        assert!(
+            planet.map().field_range(&ring).ice <= low,
+            "a Glacier at the Spawn"
+        );
         assert!(far_from_volcanoes(
             map,
             spawn.direction,
