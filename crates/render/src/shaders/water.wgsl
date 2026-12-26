@@ -382,8 +382,8 @@ fn water_see_through_m(falloff_m: f32) -> f32 {
 // The straight-on ray of the water hit `hit` (whose `position` is set), the one function both views
 // take it from: the view ray, continued in the same direction with no refraction, through the Voxels of
 // the hit's own level (a Voxel at a coarse level is 2^L wide, so the walk is 2^L times shorter in steps and
-// distant shallows keep their bed) until the first one that is not water, which is the bed, or the
-// see-through depth, which is none. The Voxels of water that are buried under the surface are not in the
+// distant shallows keep their bed; where that level lists nothing, a bed one level coarser counts)
+// until the first one that is not water, which is the bed, or the see-through depth, which is none. The Voxels of water that are buried under the surface are not in the
 // scene's bricks (an all-water brick under the surface is not listed): nothing found where it should be
 // water is water, so a ray goes through them. Air ends it: the ray has left the water (a Voxel that is air in
 // a listed brick, further below the hit than a step of the surface's staircase). A ray that finds neither
@@ -419,6 +419,8 @@ fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool, falloff_m: f
     var voxel = first;
     var cache = new_brick_cache();
     cache_at_level(&cache, level);
+    var above = new_brick_cache();
+    cache_at_level(&above, level + 1u);
     let steps = u32(limit * 1.8) + 4u;
     for (var k = 0u; k < steps; k++) {
         // The axis whose face the ray crosses first, and how far along the ray that is.
@@ -435,7 +437,17 @@ fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool, falloff_m: f
         }
         voxel[axis] += step[axis];
         next[axis] += delta[axis];
-        let material = material_at(voxel, &cache);
+        var material = material_at(voxel, &cache);
+        // Where two levels meet, the bed is listed one level coarser than the surface over it,
+        // being farther from the camera (#584): where this level lists nothing, a bed there counts.
+        var coarser = 0u;
+        if material == NO_MATERIAL && level + 1u < scene.level_count {
+            let wider = material_at(voxel >> vec3<u32>(1u), &above);
+            if is_bed_material(wider) {
+                material = wider;
+                coarser = 1u;
+            }
+        }
         if material == AIR_MATERIAL {
             // On the Planet the surface is a staircase, and a grazing ray comes out over a lower
             // step while still under the plane: air within a Voxel below the hit's own (along `up`)
@@ -447,7 +459,7 @@ fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool, falloff_m: f
         }
         if is_bed_material(material) {
             var found: Hit;
-            found.voxel = voxel << vec3<u32>(level);
+            found.voxel = (voxel >> vec3<u32>(coarser)) << vec3<u32>(level + coarser);
             found.material = material;
             bed.found = true;
             bed.d = t * size / WATER_VOXELS_PER_M;
