@@ -45,6 +45,19 @@ pub struct Prepared {
 pub static LINKED: [std::sync::atomic::AtomicU64; 4] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// The time of a link's parts: the parents, the re-checks and the borders.
+pub static LINK_NS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn timed(part: usize, began: &mut std::time::Instant) {
+    let now = std::time::Instant::now();
+    LINK_NS[part].fetch_add(
+        (now - *began).as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    *began = now;
+}
+
 impl Selection {
     /// What [`Selection::arrived`] would make of `parents`, without touching the tree.
     /// `region` is the edge of the load region in bricks of the children's level.
@@ -179,6 +192,7 @@ impl Selection {
         use std::sync::atomic::Ordering::Relaxed;
         let mut diff = Diff::default();
         let mut rechecks = Vec::new();
+        let mut began = std::time::Instant::now();
         for piece in &pieces {
             let mut children = piece.children.as_slice();
             for (key, verdict) in &piece.parents {
@@ -243,12 +257,14 @@ impl Selection {
             }
             rechecks.extend_from_slice(&piece.rechecks);
         }
+        timed(0, &mut began);
         rechecks.sort_unstable();
         rechecks.dedup();
         LINKED[2].fetch_add(rechecks.len() as u64, Relaxed);
         for key in rechecks {
             self.recheck(store, key, &mut diff);
         }
+        timed(1, &mut began);
         // The borders: a neighbour that has come in full since the worker looked would be a
         // re-check. Here the store had the whole step already, so this is the look alone.
         for piece in &pieces {
@@ -261,6 +277,7 @@ impl Selection {
                 std::hint::black_box(full);
             }
         }
+        timed(2, &mut began);
         diff
     }
 

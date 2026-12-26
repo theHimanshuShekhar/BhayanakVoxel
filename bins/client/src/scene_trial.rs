@@ -318,6 +318,8 @@ impl Busy {
             .map(|t| {
                 let (keys, source, stop) = (keys.clone(), source.clone(), stop.clone());
                 std::thread::spawn(move || {
+                    // As the loader's workers are in a fill.
+                    crate::priority::lower_current_thread();
                     let mut i = t * keys.len() / count;
                     let mut made = 0;
                     while !stop.load(Relaxed) {
@@ -612,6 +614,13 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
         .each_ref()
         .map(|c| c.swap(0, Relaxed));
     if mode.tree {
+        let [parents, rechecks, border] = render::scene::select::prepared::LINK_NS
+            .each_ref()
+            .map(|ns| ns.swap(0, Relaxed) as f64 / 1e3 / recorded.bricks as f64);
+        println!(
+            "ROW {} | link_us: parents {parents:.2} rechecks {rechecks:.2} border {border:.2}",
+            mode.name
+        );
         println!(
             "ROW {} | linked: children {} parents_serial {} rechecks {} border_looks {}",
             mode.name, linked[0], linked[1], linked[2], linked[3]
