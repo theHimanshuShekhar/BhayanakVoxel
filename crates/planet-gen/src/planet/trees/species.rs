@@ -17,6 +17,10 @@ pub(super) const BEECH_BARK: Material = Material(95);
 /// The share of trees that are very old, and that are young.
 const OLD_SHARE: f64 = 0.1;
 const YOUNG_SHARE: f64 = 0.2;
+/// The crowding under which a tree grows in the open, and the share of those whose roots snake
+/// out over the ground (#525).
+const OPEN_GROUND: f64 = 0.35;
+const SNAKING_SHARE: f64 = 0.25;
 /// The least and greatest of a tree's own size, as a share of its row's height.
 const SIZE_VARY: (f64, f64) = (0.86, 1.1);
 /// A spire's height against its species' own, and the most it may be in metres: its crown's top
@@ -246,6 +250,7 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Spruce,
         budget: 1100,
+        bark: bark::SPRUCE_BARK,
         pack: 1.8,
         crown_area: 50.0,
         shades: &[CONIFER_NEEDLES],
@@ -434,6 +439,7 @@ impl Builder<'_> {
         leaf: Material,
     ) {
         let g = Grown::of(f, age, crowd, size, spire);
+        self.old = g.age == Age::Old;
         self.seed_crown();
         self.wood.reserve(f.budget / 3);
         self.leaf.reserve(f.budget * 2 / 3);
@@ -448,17 +454,15 @@ impl Builder<'_> {
             let mid = 0.5 * (g.foot + g.height);
             let r = [g.radius, g.radius, 0.5 * (g.height - g.foot)];
             self.blob_band([0.0, 0.0, mid], r, leaf, Some((CENTER_CLAIM | 5, 5)));
-        } else {
-            self.root_flare(&g);
         }
+        self.roots(&g, crowd);
+        self.shade_crown();
         if f.bark != BARK {
             let foot = (PINE_FOOT * g.height * M) as f32;
-            for p in &mut self.wood {
-                let dark = f.bark == PINE_BARK
+            for p in self.wood.iter_mut().filter(|p| p.material == BARK) {
+                let low = f.bark == PINE_BARK
                     && matches!(p.shape, Shape::Limb { a, ab, .. } if a[2] + ab[2] <= foot);
-                if p.material == BARK && !dark {
-                    p.material = f.bark;
-                }
+                p.material = if low { bark::PINE_FOOT_BARK } else { f.bark };
             }
         }
     }
@@ -717,22 +721,61 @@ impl Builder<'_> {
         self.coarse_crown(&clusters, leaf, f.flat, f.mass);
     }
 
-    /// The flare of an old or grown trunk's foot.
-    fn root_flare(&mut self, g: &Grown) {
+    /// The foot of a trunk (#525): an even flare on a young tree; on the others toes of roots
+    /// (wider and higher on an old one), or on some of those that grow in the open a small flare
+    /// with long roots that snake out over the ground.
+    fn roots(&mut self, g: &Grown, crowd: f64) {
         let r = g.trunk_r;
-        let old = g.age == Age::Old;
-        let (spread, n, tall) = if old { (1.9, 7, 2.6) } else { (1.45, 5, 1.6) };
-        let mut heading = self.crown_heading();
-        for _ in 0..n {
-            self.golden_step(&mut heading);
-            let foot = r * spread * self.rnd_between((0.8, 1.2));
-            self.limb(
-                [heading[0] * foot, heading[1] * foot, -0.15],
-                [0.0, 0.0, (r * tall).min(2.2)],
-                (r * 0.28, r * 0.5),
-                BARK,
+        if g.age == Age::Young {
+            self.flare(
+                [0.0, 0.0, -0.15],
+                [0.0, 0.0, (r * 2.0).min(1.0)],
+                (1.5, 0.8),
+                r,
             );
-            self.wood.last_mut().expect("the flare").trunk = true;
+        } else if crowd < OPEN_GROUND && self.rnd() < SNAKING_SHARE {
+            self.flare(
+                [0.0, 0.0, -0.15],
+                [0.0, 0.0, (r * 1.4).min(1.2)],
+                (1.25, 0.9),
+                r,
+            );
+            let mut heading = self.crown_heading();
+            for _ in 0..7 {
+                self.golden_step(&mut heading);
+                let long = (r * self.rnd_between((4.0, 6.0))).min(2.5);
+                let bend = self.rnd_between((-0.18, 0.18)) * long;
+                let at = |out: f64, side: f64, z: f64| {
+                    [
+                        heading[0] * out - heading[1] * side,
+                        heading[1] * out + heading[0] * side,
+                        z,
+                    ]
+                };
+                let knee = at(long * 0.55, bend, 0.02);
+                self.flare(at(r * 0.5, 0.0, r.min(0.4)), knee, (0.22, 0.13), r);
+                self.flare(knee, at(long, 0.0, -0.35), (0.13, 0.05), r);
+            }
+        } else {
+            let old = g.age == Age::Old;
+            let (spread, tall) = if old { (1.9, 2.6) } else { (1.45, 1.6) };
+            let mut heading = self.crown_heading();
+            for _ in 0..5 {
+                self.golden_step(&mut heading);
+                let foot = r * spread * self.rnd_between((0.8, 1.2));
+                self.flare(
+                    [heading[0] * foot, heading[1] * foot, -0.15],
+                    [0.0, 0.0, (r * tall).min(2.2)],
+                    (0.28, 0.5),
+                    r,
+                );
+            }
         }
+    }
+
+    /// A limb of the foot, `radii` shares of the trunk's radius `r`.
+    fn flare(&mut self, a: [f64; 3], b: [f64; 3], radii: (f64, f64), r: f64) {
+        self.limb(a, b, (r * radii.0, r * radii.1), BARK);
+        self.wood.last_mut().expect("the flare").trunk = true;
     }
 }

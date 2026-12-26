@@ -28,6 +28,17 @@ pub(super) enum Shape {
         height: f32,
         radius: f32,
     },
+    /// A buttress (#525): a thin wall from the trunk's axis at `foot` out along `dir` for
+    /// `length`, `height` above the foot at the trunk and falling in a hollow curve to nothing,
+    /// `half` its half thickness and `wave` how far it snakes to the side.
+    Fin {
+        foot: [f32; 3],
+        dir: [f32; 2],
+        length: f32,
+        height: f32,
+        half: f32,
+        wave: f32,
+    },
 }
 
 pub(super) fn as_f32(l: [f64; 3]) -> [f32; 3] {
@@ -64,6 +75,27 @@ impl Shape {
                 } else {
                     (base, radius)
                 }
+            }
+            Shape::Fin {
+                foot,
+                dir,
+                length,
+                height,
+                half,
+                wave,
+            } => {
+                let (foot, dir) = (foot.map(f64::from), dir.map(f64::from));
+                let (half_long, half_high) = (0.5 * f64::from(length), 0.5 * f64::from(height));
+                (
+                    [
+                        foot[0] + dir[0] * half_long,
+                        foot[1] + dir[1] * half_long,
+                        foot[2] + half_high,
+                    ],
+                    (half_long * half_long + half_high * half_high).sqrt()
+                        + f64::from(half)
+                        + f64::from(wave),
+                )
             }
         }
     }
@@ -141,7 +173,7 @@ impl Prim {
                 c[2] += f64::from(height) * 0.5;
                 Some(c)
             }
-            Shape::Limb { .. } => None,
+            Shape::Limb { .. } | Shape::Fin { .. } => None,
         }
     }
 

@@ -396,7 +396,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 95] = [
+    const IDS: [(u16, &str); 156] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -492,6 +492,67 @@ waterlogged = false
         (93, "larch bark"),
         (94, "fir bark"),
         (95, "beech bark"),
+        (120, "birch white"),
+        (121, "birch black"),
+        (122, "beech dark"),
+        (123, "lichen"),
+        (124, "oak ridge bark"),
+        (125, "oak furrow bark"),
+        (126, "pine foot bark"),
+        (127, "pine plate bark"),
+        (128, "pine groove bark"),
+        (129, "spruce bark"),
+        (130, "spruce scale bark"),
+        (131, "redwood bark"),
+        (132, "redwood light bark"),
+        (133, "redwood dark bark"),
+        (134, "cherry bark"),
+        (135, "cherry band bark"),
+        (136, "cherry curl bark"),
+        (137, "palm bark"),
+        (138, "palm scar bark"),
+        (139, "palm fibre bark"),
+        (140, "jungle bark"),
+        (141, "jungle dark bark"),
+        (142, "vined bark"),
+        (143, "vine"),
+        (144, "dark moss"),
+        (145, "light moss"),
+        (146, "poplar bark"),
+        (147, "baobab bark"),
+        (148, "acacia bark"),
+        (149, "date palm bark"),
+        (150, "olive leaves"),
+        (151, "gold leaves"),
+        (152, "light needles"),
+        (153, "deep needles"),
+        (154, "pale wood"),
+        (155, "red wood"),
+        (156, "dark wood"),
+        (157, "grey wood"),
+        (158, "white wood"),
+        (159, "amber wood"),
+        (160, "rose wood"),
+        (161, "ebony wood"),
+        (162, "olive wood"),
+        (163, "silver wood"),
+        (164, "trunk moss"),
+        (165, "pine orange bark"),
+        (166, "pine grey bark"),
+        (167, "redwood red bark"),
+        (168, "cherry red bark"),
+        (169, "birch cream bark"),
+        (170, "oak plain bark"),
+        (171, "poplar plain bark"),
+        (172, "acacia plain bark"),
+        (173, "beech plain bark"),
+        (174, "fir plain bark"),
+        (175, "baobab plain bark"),
+        (176, "larch plain bark"),
+        (177, "spruce plain bark"),
+        (178, "palm plain bark"),
+        (179, "date palm plain bark"),
+        (180, "jungle plain bark"),
     ];
 
     #[test]
@@ -514,6 +575,10 @@ waterlogged = false
             "straw tip",
             "pale leaves",
             "fir needles",
+            "olive leaves",
+            "gold leaves",
+            "light needles",
+            "deep needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -611,6 +676,10 @@ waterlogged = false
             "straw tip",
             "pale leaves",
             "fir needles",
+            "olive leaves",
+            "gold leaves",
+            "light needles",
+            "deep needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -706,8 +775,9 @@ waterlogged = false
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
         // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531), the five
-        // of the grass blades (#434) and the two leaves and five barks of the species (#522).
-        assert_eq!(count(Category::Natural), 72);
+        // of the grass blades (#434), the two leaves and five barks of the species (#522), and the
+        // bark tones, moss, leaf shades and wood tones of the trees (#525).
+        assert_eq!(count(Category::Natural), 133);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

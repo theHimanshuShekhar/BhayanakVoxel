@@ -206,7 +206,7 @@ impl Builder<'_> {
 
     pub(super) fn jungle(&mut self, leaf: Material) {
         self.seed_crown();
-        let (height, trunk, lean, fins) = {
+        let (height, trunk, lean) = {
             let d = &mut *self;
             let scale = 0.8 + 0.5 * d.rnd() * d.rnd();
             let height = ((20.0 + 18.0 * d.rnd()) * scale).min(38.0);
@@ -215,22 +215,16 @@ impl Builder<'_> {
                 d.rnd_between((-1.0, 1.0)) * 0.03 * height,
                 d.rnd_between((-1.0, 1.0)) * 0.03 * height,
             ];
-            let fins = d.rnd_count((4, 6));
-            (height, trunk, lean, fins)
+            (height, trunk, lean)
         };
-        for _ in 0..fins {
-            let dir = self.crown_heading();
-            let (out, up) = {
-                let d = &mut *self;
-                (d.rnd_between((1.4, 2.4)), d.rnd_between((2.5, 5.0)))
-            };
-            self.limb(
-                [dir[0] * out, dir[1] * out, -EMBED],
-                [dir[0] * trunk * 0.6, dir[1] * trunk * 0.6, up],
-                (0.3, 0.12),
-                BARK,
-            );
-        }
+        let size = if height < 24.0 {
+            Buttress::Small
+        } else if height < 32.0 {
+            Buttress::Tree
+        } else {
+            Buttress::Giant
+        };
+        self.buttresses(size, trunk);
         let side_limit = (SIDE_REACH / M) - JUNGLE_CROWN.clump.1 * 1.8 - 0.8;
         self.leafy_crown(
             height,
@@ -305,19 +299,19 @@ impl Builder<'_> {
             [0.0, 0.0, -EMBED],
             [0.0, 0.0, height],
             (r, r * 0.85),
-            BARK,
+            bark::GREY_WOOD,
             true,
         );
         self.limb(
             [0.0, 0.0, -EMBED],
             [0.0, 0.0, height * 0.3],
             (r * 1.3, r * 1.1),
-            BARK,
+            bark::GREY_WOOD,
         );
     }
 
     /// A log lying along the ground from `from` to `to`, in local metres, `r` thick.
     pub(super) fn log(&mut self, from: [f64; 3], to: [f64; 3], r: f64) {
-        self.limb(from, to, (r, r * 0.9), BARK);
+        self.limb(from, to, (r, r * 0.9), bark::GREY_WOOD);
     }
 }
