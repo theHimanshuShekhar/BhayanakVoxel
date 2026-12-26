@@ -15,20 +15,26 @@
 //! **Classes** (#143, ADR 0004): the scene also wants the children of bricks that the bands do not
 //! split yet, the margin about the camera and, at the lowest priority, the places it is going. A job
 //! is of the class of what wants it ([`render::lod::Class`]): the bricks the bands split first,
-//! then the margin, then prefetch. Within a class the bricks in the near bubble (a share of the
-//! bands' first levels, about 25 m at rest: the ground at the camera's feet) come first, nearest
-//! first (#459, #544). Outside it, bricks drawn more than [`COARSE_FIRST_OVER`] whole levels too coarse against the bands at
-//! their distance come coarsest first (#430), and all the rest nearest first (#544): so the whole
-//! world is roughly there early, and then finishes outward from the player. A steady walk or
-//! flight keeps the nearest first order it had, because its drawn bricks are all about one level
-//! too coarse.
+//! then the margin, then prefetch.
 //!
-//! **What the player looks at first** (#544, ADR 0004). Outside the near bubble, among the jobs of
-//! one class and as far too coarse, those in the view cone about the way the player looks
-//! ([`Loader::look`], [`out_of_view`]) come before those outside it. The direction only orders the
-//! work: the whole circle stays wanted and resident, the ground at the camera's feet comes first
-//! whatever it is, and coarse ground all round still comes before fine ground far off, so turning
-//! round shows no hole. The queue is put in order again once the player has turned [`VIEW_TURN`].
+//! **Three steps in a class** (#587). First the near bubble (a share of the bands' first levels,
+//! about 25 m at rest: the ground at the camera's feet), nearest first (#459, #544). Then what is
+//! in the view cone within [`NEAR_VIEW`] (100 m), ground and trees, nearest first. Then all the
+//! rest: bricks drawn more than [`COARSE_FIRST_OVER`] whole levels too coarse against the bands at
+//! their distance come coarsest first (#430), and all others nearest first (#544), so that the
+//! whole world is roughly there before it is finished outward from the player. A steady walk or
+//! flight keeps the nearest first order it had, because its drawn bricks are all about one level
+//! too coarse. A step only orders the work: a brick stays drawn until its children come, and a
+//! brick over a brick of a step is of that step or an earlier one, so there is no hole and no
+//! fine brick without its coarse cover.
+//!
+//! **What the player looks at first** (#544, ADR 0004). The view cone is about the way the player
+//! looks ([`Loader::look`], [`out_of_view`]). It makes the middle step, and in the last step, among
+//! the jobs as far too coarse, those in the cone come before those outside it. The direction only
+//! orders the work: the whole circle stays wanted and resident, the ground at the camera's feet
+//! comes first whatever it is, and coarse ground all round still comes before fine ground far off,
+//! so turning round shows no hole. The queue is put in order again once the player has turned
+//! [`VIEW_TURN`], and the middle step follows the view.
 //!
 //! **Coarse to fine, end to end.** The workers run only [`MAX_AHEAD`] jobs ahead of what the frame
 //! thread has taken in. Past that they wait, and the jobs stay in the queue, which is in the order
@@ -65,8 +71,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize, WaterEntry,
-    children_generated_plants, children_water, guard_water,
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize,
+    VOXELS_PER_METRE, WaterEntry, children_generated_plants, children_water, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Reach, brick_distance};
 use render::scene::select::Key;
@@ -294,10 +300,24 @@ impl PartialOrd for Job {
 /// A count of band levels, not a distance, so it follows the speed and the machine's profile.
 pub const COARSE_FIRST_OVER: u8 = 2;
 
+/// How far out what the player looks at is made sharp before all else but the near bubble (#587):
+/// 100 m in view, the user's goal for what comes first. A distance of the game, not a budget of the
+/// machine: a small machine takes the jobs in the same order, only later, and the order holds no
+/// memory (the queue is as long either way, and the workers run [`MAX_AHEAD`] jobs ahead).
+const NEAR_VIEW: f64 = 100.0 * VOXELS_PER_METRE;
+
+/// Whether `job` is of the middle step: outside the near bubble, in the view cone and within
+/// [`NEAR_VIEW`]. Without a view (a stepped loader) all the circle counts as in view, as
+/// [`out_of_view`] has it.
+fn seen_near(job: &Job) -> bool {
+    !job.near && !job.outside && job.distance < NEAR_VIEW
+}
+
 /// The levels by which `job` is coarser than [`COARSE_FIRST_OVER`] allows: what orders it
-/// coarsest first. None for a brick in the near bubble, which is by distance alone (#459).
+/// coarsest first. None for a brick in the near bubble or of the middle step ([`seen_near`]),
+/// which are by distance alone (#459, #587).
 fn coarse_rank(job: &Job) -> u8 {
-    if job.near {
+    if job.near || seen_near(job) {
         0
     } else {
         job.too_coarse.saturating_sub(COARSE_FIRST_OVER)
@@ -306,16 +326,17 @@ fn coarse_rank(job: &Job) -> u8 {
 
 /// Whether `job` is a Plant pass that waits for all the ground of its class, bubble and coarse rank
 /// (#431), and not only for the ground nearer than it. So it is in the near bubble and among the
-/// bricks far too coarse, where the ground is what the view lacks. The rest is ordered by distance,
+/// bricks far too coarse, where the ground is what the view lacks. The rest, and the middle step
+/// ([`seen_near`], #587: the trees in view are part of it), is ordered by distance,
 /// and a cold fill has millions of ground jobs there: a Plant pass behind them all would leave the
 /// trees out of the view until the fill ends (#544).
 fn plant_waits(job: &Job) -> bool {
     job.plant && (job.near || coarse_rank(job) > 0)
 }
 
-/// The most urgent class, in it the near bubble, then the highest [`coarse_rank`], then in the
-/// view cone, then the nearest, is greatest, for the max-heap that [`BinaryHeap`] is (#430, #459,
-/// #544). A Plant pass
+/// The most urgent class, in it the near bubble, then the middle step ([`seen_near`]), then the
+/// highest [`coarse_rank`], then in the view cone, then the nearest, is greatest, for the max-heap
+/// that [`BinaryHeap`] is (#430, #459, #544, #587). A Plant pass
 /// (#431) that [`plant_waits`] comes after the ground jobs beside it whatever their distance, and
 /// any other after the ground at its own distance.
 impl Ord for Job {
@@ -323,6 +344,7 @@ impl Ord for Job {
         self.class
             .cmp(&other.class)
             .then_with(|| self.near.cmp(&other.near))
+            .then_with(|| seen_near(self).cmp(&seen_near(other)))
             .then_with(|| coarse_rank(self).cmp(&coarse_rank(other)))
             .then_with(|| other.outside.cmp(&self.outside))
             .then_with(|| plant_waits(other).cmp(&plant_waits(self)))
@@ -1924,8 +1946,9 @@ mod tests {
             too_coarse,
             ..job(distance, x)
         };
-        // 7 levels too coarse, 3 km out, against 1 level too coarse at 60 m: 0.05 m a Voxel.
-        let mut queue = BinaryHeap::from([with(1, 60.0 * 20.0, 1), with(7, 3_000.0 * 20.0, 2)]);
+        // 7 levels too coarse, 3 km out, against 1 level too coarse at 160 m (past NEAR_VIEW):
+        // 0.05 m a Voxel.
+        let mut queue = BinaryHeap::from([with(1, 160.0 * 20.0, 1), with(7, 3_000.0 * 20.0, 2)]);
         assert_eq!(queue.pop().unwrap().key.1.0[0], 2);
         assert_eq!(queue.pop().unwrap().key.1.0[0], 1);
     }
@@ -2031,7 +2054,7 @@ mod tests {
             with(7, false, 60_000.0, 1),
             with(1, true, 1_200.0, 2),
             with(1, true, 800.0, 3),
-            with(2, false, 400.0, 4),
+            with(2, false, 4_000.0, 4),
         ]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
@@ -2085,11 +2108,11 @@ mod tests {
         let mut queue = BinaryHeap::from([
             with(1, true, true, 1.0, 1),
             with(1, true, false, 9.0, 2),
-            with(5, false, true, 50.0, 3),
-            with(5, false, false, 90.0, 4),
-            with(1, false, true, 60.0, 5),
-            with(1, false, false, 60.0, 6),
-            with(1, false, false, 70.0, 7),
+            with(5, false, true, 5_000.0, 3),
+            with(5, false, false, 9_000.0, 4),
+            with(1, false, true, 6_000.0, 5),
+            with(1, false, false, 6_000.0, 6),
+            with(1, false, false, 7_000.0, 7),
         ]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
@@ -2133,7 +2156,11 @@ mod tests {
             for (level, x) in [(1, 75), (5, 1), (9, 1), (13, 1)] {
                 keys.push((level, BrickCoord([x, 0, 0])));
             }
+            // 80 m ahead and behind, for the middle step (#587) when the view turns.
+            keys.extend([100, -101].map(|x| (1, BrickCoord([x, 0, 0]))));
             loader.request(&BrickStore::new(), keys, [0.0; 3]);
+            // A stepped loader takes no notice of `look`, so the view is set as it would set it.
+            loader.view = Some(looking(0.0));
             let mut digest = Vec::new();
             let drain = |loader: &mut Loader, digest: &mut Vec<u64>| {
                 for arrival in loader.receive(usize::MAX) {
@@ -2171,6 +2198,11 @@ mod tests {
             drain(&mut loader, &mut digest);
             // The camera moves, and the queue is put in order again by `reordered` (which works
             // out the near bubble again).
+            loader.sync([60.0 * 20.0, 0.0, 0.0], bands);
+            loader.step(20);
+            drain(&mut loader, &mut digest);
+            // And turns round.
+            loader.view = Some(looking(180.0));
             loader.sync([60.0 * 20.0, 0.0, 0.0], bands);
             while loader.step(256) > 0 {}
             drain(&mut loader, &mut digest);
@@ -2399,9 +2431,9 @@ mod tests {
         let mut queue = BinaryHeap::from([
             with(Class::Prefetch, 13, 1.0, 1),
             with(Class::Margin, 12, 2.0, 2),
-            with(Class::Drawn, COARSE_FIRST_OVER + 1, 900.0, 3),
+            with(Class::Drawn, COARSE_FIRST_OVER + 1, 9_000.0, 3),
             with(Class::Margin, 11, 3.0, 4),
-            with(Class::Drawn, 0, 800.0, 5),
+            with(Class::Drawn, 0, 8_000.0, 5),
             with(Class::Prefetch, 10, 4.0, 6),
         ]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
@@ -2832,12 +2864,12 @@ mod tests {
         let jobs = [
             // Behind, in the near bubble.
             (1, BrickCoord([-2, 0, 0])),
-            // Behind, far too coarse: level 7 is drawn 1 km out, where level 5 is wanted.
-            (7, BrickCoord([-2, 0, 0])),
-            // Behind and near, at about its level.
-            (1, BrickCoord([-8, 0, 0])),
+            // Behind, far too coarse: level 9 is drawn 200 m out, where about level 6 is wanted.
+            (9, BrickCoord([-2, 0, 0])),
+            // Behind, at about its level, 130 m out (past NEAR_VIEW).
+            (6, BrickCoord([-6, 0, 0])),
             // Ahead and farther, at about its level.
-            (1, BrickCoord([16, 0, 0])),
+            (6, BrickCoord([8, 0, 0])),
         ];
         let order = |view| {
             let jobs = jobs
@@ -2863,6 +2895,53 @@ mod tests {
         assert_eq!(order(None), [0, 1, 2, 3]);
         assert_eq!(order(Some(looking(0.0))), [0, 1, 3, 2]);
         assert_eq!(order(Some(looking(180.0))), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn what_is_in_view_within_100_m_comes_after_the_bubble_and_follows_the_view() {
+        // #587. Ground and a Plant pass, at rest on the default bands: the bubble ends 26 m out.
+        let bands = Bands::standard(1.0);
+        let jobs = [
+            // 0: behind, at the camera's feet.
+            (false, (1, BrickCoord([-13, 0, 0]))),
+            // 1: behind, 60 m.
+            (false, (1, BrickCoord([-76, 0, 0]))),
+            // 2: ahead, 80 m.
+            (false, (1, BrickCoord([100, 0, 0]))),
+            // 3: ahead, the trees of the ground 50 m out.
+            (true, (0, BrickCoord([125, 0, 0]))),
+            // 4: ahead, 150 m.
+            (false, (1, BrickCoord([190, 0, 0]))),
+            // 5: ahead, 3 km and far too coarse.
+            (false, (12, BrickCoord([2, 0, 0]))),
+        ];
+        let order = |view| {
+            let jobs = jobs
+                .into_iter()
+                .enumerate()
+                .map(|(ticket, (plant, key))| Job {
+                    plant,
+                    key,
+                    ticket: ticket as u64,
+                    ..job(0.0, 0)
+                })
+                .collect();
+            let from = Viewpoint {
+                camera: [0.0; 3],
+                view: Some(view),
+                bands,
+                reach: Reach::NONE,
+            };
+            let mut queue = reordered(jobs, from);
+            std::iter::from_fn(|| queue.pop())
+                .map(|job| job.ticket)
+                .collect::<Vec<_>>()
+        };
+        // The bubble, though behind; then the ground and trees in view within 100 m, nearest
+        // first; then the rest, the far too coarse first.
+        assert_eq!(order(looking(0.0)), [0, 3, 2, 5, 4, 1]);
+        // Turned round, the middle step is behind, and the rest is as it was, view first.
+        assert_eq!(order(looking(180.0)), [0, 1, 5, 3, 2, 4]);
     }
 
     #[test]
@@ -3231,14 +3310,14 @@ mod tests {
     fn a_plant_job_ranks_after_the_ground_jobs_of_its_class_and_levels_too_coarse() {
         let ground = Job {
             too_coarse: 4,
-            ..job(100.0, 0)
+            ..job(10_000.0, 0)
         };
         let plant = Job {
             too_coarse: 4,
             plant: true,
-            distance: 1.0,
+            distance: 3_000.0,
             key: (2, BrickCoord([1, 0, 0])),
-            ..job(100.0, 0)
+            ..job(10_000.0, 0)
         };
         assert_eq!(order_key(&ground), (3, BrickCoord([0, 0, 0])));
         assert_eq!(order_key(&plant), (3, BrickCoord([0, 0, 0])));
