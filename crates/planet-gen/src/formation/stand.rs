@@ -61,9 +61,14 @@ pub(crate) fn ground_at(map: &WorldMap, up: [f64; 3]) -> Anchor {
     }
 }
 
+/// Whether a Glacier's ice (#418) is over the ground at `ground`: nothing stands there.
+pub(crate) fn iced(map: &WorldMap, ground: &Anchor) -> bool {
+    !map.glaciers().is_empty() && map.fields_at(ground.up).ice > ground.elevation
+}
+
 /// The ground under a random point of the cube `cell` of `edge` Voxels, if the ground point is in
 /// the cube too (so that it is the one cube's, whichever way the ground slopes through the
-/// lattice). The first two numbers of `dice` are not the point's: it takes three.
+/// lattice) and no Glacier's ice is over it. The first two numbers of `dice` are not the point's: it takes three.
 pub(crate) fn anchor_in_cube(
     map: &WorldMap,
     dice: &mut Dice,
@@ -81,6 +86,7 @@ pub(crate) fn anchor_in_cube(
     (0..3)
         .all(|k| anchor.point[k] >= low[k] && anchor.point[k] < low[k] + edge)
         .then_some(anchor)
+        .filter(|anchor| !iced(map, anchor))
 }
 
 /// Whether the water of a river or a lake is within `band` Voxels of the ground in the direction
