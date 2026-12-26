@@ -2057,7 +2057,7 @@ walk_through = false
 waterlogged = false
 
 [[material]]
-id = 200
+id = 209
 name = "seagrass bed"
 category = "natural"
 colour = [0.34, 0.36, 0.2]

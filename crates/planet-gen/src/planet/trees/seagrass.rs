@@ -23,7 +23,7 @@ use super::blades::{Blade, Mark, apply, draw, lean_of, meets, part};
 use crate::biomes;
 
 /// The Material of the bed of a meadow too far to have its strands (`materials.toml`).
-pub const SEAGRASS_BED: Material = Material(200);
+pub const SEAGRASS_BED: Material = Material(209);
 
 /// The depths of sea that seagrass stands in, in Voxels: 1 m to 5 m.
 pub(in crate::planet) const SHALLOWEST: f64 = VOXELS_PER_METRE;

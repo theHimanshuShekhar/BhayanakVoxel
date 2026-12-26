@@ -497,7 +497,7 @@ waterlogged = false
         (93, "larch bark"),
         (94, "fir bark"),
         (95, "beech bark"),
-        (200, "seagrass bed"),
+        (209, "seagrass bed"),
     ];
 
     #[test]
