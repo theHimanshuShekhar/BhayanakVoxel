@@ -24,6 +24,7 @@ use render::scene::{Bound, REGION_WORDS, Rebuild};
 use render::{Camera, Mode, RingsFull, Scene, ScenePaging, SceneUpdate, camera};
 use sim::Predictor;
 
+use crate::intake::{self, Finished, Intake};
 use crate::loader::{Arrival, Loader, hold_guard};
 use crate::world::{STILL_FRAMES, SceneWork, Stillness, World, loading_paused_for};
 
@@ -5164,13 +5165,14 @@ fn a_throttled_scene_thread_goes_on_when_the_frame_thread_takes_what_waited() {
 
 #[test]
 fn after_one_batch_over_the_budget_further_batches_are_taken_again_once_the_backlog_has_drained() {
-    // A budget under what the fill's biggest batch costs, and over what a batch of a flight at a
+    // A budget under what the fill's biggest batch costs (86 KiB when the fill is taken in by
+    // region, #577), and over what a batch of a flight at a
     // walking pace does: the fill goes over it once or more, and the flight after is no reason
     // to take one batch a round. (The estimate that one more batch needs room for was the most a
     // batch had ever cost, so after the fill it was over the budget with nothing waiting, and
     // every round took the one batch that it is given and no more.)
     let budget = render::UploadCost {
-        bytes: 100 << 10,
+        bytes: 64 << 10,
         writes: 200,
     };
     let (mut world, _server, camera) = spawned_world(Run::Stepped);
@@ -6551,4 +6553,161 @@ fn beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each
             );
         }
     }
+}
+
+/// Receives all that `loader` has been asked for and holds it in `store`, as the scene thread does.
+/// Returns the bricks whose children came, in the order they came in.
+fn receive_all(
+    loader: &mut Loader,
+    camera: [f64; 3],
+    store: &mut BrickStore,
+    scene: &mut Scene,
+) -> Vec<Finished> {
+    let began = Instant::now();
+    let mut finished = Vec::new();
+    while loader.pending() > 0 {
+        // Hands the workers what was asked for, if they were busy the last time.
+        loader.sync(camera, bands());
+        for arrival in loader.receive(usize::MAX) {
+            match arrival {
+                Arrival::Children {
+                    key,
+                    bricks,
+                    water,
+                    plants,
+                    answers,
+                    beside,
+                } => {
+                    store.hold_ground_children_with_water(key.0, key.1, bricks, &water, &plants);
+                    store.set_children_answers(key.0, key.1, answers);
+                    finished.push(Finished { key, beside });
+                }
+                Arrival::Dropped(key) => scene.unwant(key),
+                Arrival::Plant { .. } | Arrival::Guard { .. } => unreachable!("not asked for"),
+            }
+        }
+        assert!(began.elapsed() < Duration::from_secs(180), "nothing comes");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    finished
+}
+
+/// Takes `finished` into `scene`, 64 bricks at a step.
+fn arrive_all(scene: &mut Scene, store: &BrickStore, finished: &[Finished]) {
+    for batch in finished.chunks(64) {
+        for Finished { key, beside } in batch {
+            store.remember_beside(key.0, key.1, *beside);
+        }
+        let keys: Vec<_> = batch.iter().map(|brick| brick.key).collect();
+        scene.arrive(store, &keys).unwrap();
+    }
+}
+
+/// The scene right after the spawn once a loader of `workers` threads has made all the selection
+/// asks for, a round of asking at a time: taken in by region, or in the order it came.
+fn spawn_taken_in(workers: usize, by_region: bool) -> Scene {
+    let mut store = spawned_store();
+    let camera = crate::spawn_camera(ground(), spawn_facing());
+    let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
+    let mut loader = Loader::new(store.source().unwrap(), camera.position, bands(), workers);
+    loop {
+        let wanted = scene.take_wanted();
+        if wanted.is_empty() {
+            return scene;
+        }
+        loader.request(&store, wanted, camera.position);
+        let mut finished = receive_all(&mut loader, camera.position, &mut store, &mut scene);
+        if by_region {
+            let mut intake = Intake::default();
+            let now = Instant::now();
+            for brick in finished.drain(..) {
+                intake.push(brick, now);
+            }
+            while !intake.is_empty() {
+                intake.take(
+                    100,
+                    |_| Duration::ZERO,
+                    |_| false,
+                    |key| {
+                        let urgency = loader.urgency(key, camera.position);
+                        let near = urgency.near();
+                        (urgency, near)
+                    },
+                    &mut finished,
+                );
+            }
+        }
+        arrive_all(&mut scene, &store, &finished);
+    }
+}
+
+/// The region step (#577) draws the bricks that arrival order draws, and packs the same words
+/// whatever the number of the loader's threads and so whatever order the bricks came in.
+#[test]
+fn taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers() {
+    let _alone = machine_to_itself();
+    let first = spawn_taken_in(1, true);
+    assert_eq!(drawn_hash(&first), drawn_hash(&spawn_taken_in(1, false)));
+    for workers in [4, machine::threads()] {
+        let scene = spawn_taken_in(workers, true);
+        assert!(scene.table == first.table, "{workers} workers: the table");
+        assert!(
+            scene.regions == first.regions,
+            "{workers} workers: the regions"
+        );
+        assert!(
+            scene.brick_refs == first.brick_refs,
+            "{workers} workers: the references"
+        );
+        assert!(
+            scene.bricks == first.bricks,
+            "{workers} workers: the bricks"
+        );
+    }
+}
+
+/// With the loader part way through what was asked for, what is near is taken in at once and what
+/// has its whole region, and the rest after [`intake::HOLD`].
+#[test]
+fn a_region_that_fills_slowly_does_not_hold_back_the_near_ground() {
+    let store = spawned_store();
+    let camera = crate::spawn_camera(ground(), spawn_facing());
+    let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
+    let mut loader = Loader::stepped(store.source().unwrap(), camera.position, bands());
+    loader.request(&store, scene.take_wanted(), camera.position);
+    loader.sync(camera.position, bands());
+    let asked = loader.pending();
+    let made = loader.step(asked / 3);
+    assert!(made > 0 && loader.pending() == asked, "{made} of {asked}");
+
+    let mut intake = Intake::default();
+    let now = Instant::now();
+    for arrival in loader.receive(usize::MAX) {
+        if let Arrival::Children { key, beside, .. } = arrival {
+            intake.push(Finished { key, beside }, now);
+        }
+    }
+    let held = intake.len();
+    let take = |intake: &mut Intake, age: Duration| {
+        let mut out = Vec::new();
+        intake.take(
+            usize::MAX,
+            |_| age,
+            |region| loader.waiting_in(region),
+            |key| {
+                let urgency = loader.urgency(key, camera.position);
+                let near = urgency.near();
+                (urgency, near)
+            },
+            &mut out,
+        );
+        out
+    };
+    let at_once = take(&mut intake, Duration::ZERO);
+    let near = |key| loader.urgency(key, camera.position).near();
+    assert!(at_once.iter().any(|brick| near(brick.key)), "near ground");
+    assert!(at_once.len() < held, "regions still coming are held");
+    let after = take(&mut intake, intake::HOLD);
+    assert!(after.iter().all(|brick| !near(brick.key)));
+    assert_eq!(at_once.len() + after.len(), held);
 }

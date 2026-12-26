@@ -63,3 +63,6 @@ priority::tests::
 
 # The drawn set beside a lake at each tier is the same with 1, 4 and all the loader's workers (#367).
 streaming_tests::beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each_tier
+
+# The region step packs the same words at 1, 4 and all the loader's workers (#577).
+streaming_tests::taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers

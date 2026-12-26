@@ -310,6 +310,45 @@ impl ChildAnswers {
     }
 }
 
+/// What the generator says ([`BrickSource::solid_below`]) of the bricks that touch the eight under
+/// a brick from outside it: the bricks of the level below in the four places on each of its six
+/// faces. The scene asks of them when it takes the eight in, so the loader's workers send the
+/// answers with the arrival (#577).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BesideAnswers(u32);
+
+impl BesideAnswers {
+    /// The bricks asked of for the brick at `coord`, coordinates of the level below it, in the
+    /// order of the answers' bits.
+    pub fn bricks(coord: BrickCoord) -> [BrickCoord; 24] {
+        let low = coord.0.map(|c| c * 2);
+        std::array::from_fn(|i| {
+            let (face, place) = (i / 4, i % 4);
+            let axis = face / 2;
+            let mut at = low;
+            at[axis] += if face % 2 == 0 { -1 } else { 2 };
+            at[(axis + 1) % 3] += (place & 1) as i32;
+            at[(axis + 2) % 3] += (place >> 1) as i32;
+            BrickCoord(at)
+        })
+    }
+
+    /// Asks `source` of each of [`BesideAnswers::bricks`] of the brick at `coord` of `level` (at
+    /// least 1).
+    pub fn of(source: &dyn BrickSource, level: usize, coord: BrickCoord) -> Self {
+        let mut answers = 0;
+        for (i, brick) in Self::bricks(coord).into_iter().enumerate() {
+            answers |= u32::from(source.solid_below(level - 1, brick)) << i;
+        }
+        Self(answers)
+    }
+
+    /// Whether the brick in place `i` of [`BesideAnswers::bricks`] is solid all the way down.
+    pub fn solid(self, i: usize) -> bool {
+        self.0 >> i & 1 != 0
+    }
+}
+
 /// Whether the loader is to leave out the brick at `coord` of `level` as air, without building it:
 /// [`BrickSource::air_below`], but at level 0 of a source that
 /// [builds to find air](BrickSource::builds_to_find_air), which is not asked.
@@ -799,6 +838,32 @@ mod tests {
         rows.sort_unstable();
         rows.dedup();
         rows
+    }
+
+    #[test]
+    fn the_answers_beside_a_brick_are_those_of_the_bricks_on_the_faces_of_its_children() {
+        let parent = BrickCoord([3, 0, -5]);
+        let beside = BesideAnswers::bricks(parent);
+        let children: Vec<[i32; 3]> = (0..8)
+            .map(|i| std::array::from_fn(|axis| parent.0[axis] * 2 + (i >> axis & 1)))
+            .collect();
+        for (i, brick) in beside.iter().enumerate() {
+            assert!(!beside[..i].contains(brick), "{brick:?} is asked of twice");
+            let faces = children
+                .iter()
+                .filter(|child| (0..3).map(|a| child[a].abs_diff(brick.0[a])).sum::<u32>() == 1);
+            assert_eq!(faces.count(), 1, "{brick:?} is on one face of one child");
+            assert!(
+                !children.contains(&brick.0),
+                "{brick:?} is one of the eight"
+            );
+        }
+        let source = Layers::default();
+        let answers = BesideAnswers::of(&source, 2, parent);
+        for (i, brick) in beside.into_iter().enumerate() {
+            assert_eq!(answers.solid(i), source.solid_below(1, brick), "{brick:?}");
+        }
+        assert_eq!(source.generated(), 0, "no brick is built to answer");
     }
 
     #[test]

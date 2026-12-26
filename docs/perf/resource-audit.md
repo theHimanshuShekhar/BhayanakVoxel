@@ -2083,3 +2083,37 @@ Keeping back the 1 024 nearest jobs for each worker while one thread sorted the 
 - On one or two workers sorting is still a large share of the time: 110 to 170 ms of one thread a sort, 1.5 sorts a second at a walk, so up to about a quarter of one worker and an eighth of two. Far jobs change order little in 3.2 m; sorting them less often would cut most of it.
 - On the 4090 a walk leaves the workers idle about half the time, and this harness found 18 to 30 % on main, more on a busier machine. The sort does not explain all of it: the final 4090 run should read the idle time again.
 - One worker is below the low-end reference (4 threads, 2 workers).
+
+## The scene takes finished ground in by region (#577)
+
+The loader's arrivals used to go into the scene in arrival order, so one batch's bricks were spread over many of the scene's regions (8³ bricks), and each was packed, uploaded and built again for every batch that touched it. Now the bricks wait in the store until their **loading region** (16³ bricks) is ready (`bins/client/src/intake.rs`): nothing of it is still asked for, or it has a brick in the near bubble, or its oldest brick has waited 50 ms. Ready regions are taken in the order of the loader's queue. The workers also ask the generator, for the 24 bricks beside each job, whether each is solid all the way down, so the scene thread no longer does.
+
+**Sizes.** The region and the 50 ms are a shape and a time, the same on every machine; nothing here is a budget. A batch is sized by the measured cost of a brick, as before, so a slow machine takes smaller ones. What waits is a 24-byte key and 4 bytes of answers for each brick, under 100 bytes a brick with the set that finds it (10 000 waiting is under 1 MB). The bricks are the store's, which they were already. The low-end profile does the same as a big machine.
+
+The identity test (`taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers`) holds the scene's buffers equal at 1, 4 and all loader workers, and the drawn bricks equal to arrival order.
+
+
+### In the game, before and after (2026-12-26)
+
+The 4090 PC (16 threads), standing still at the Spawn of seed 0xc83e69ec39b590db, 50 km, release: old is e43263aa, new is 943fcb26, run in turn (old, new, new, old) with nothing else heavy running, about 276 s each. No monitor was attached and the compositor ran at about 13 Hz, which paced the frame loop, so both measuring builds presented without vsync and were held to 144 frames a second. The logging and that change are temporary, not in the branch.
+
+| | Old (runs 1, 4) | New (runs 2, 3) |
+| --- | --: | --: |
+| First ground, s | 0.34, 0.28 | 0.25, 0.25 |
+| Last arrival within 25 m, s | 5.1, 4.9 | 4.7, 5.2 |
+| Last arrival within 50 m, s | 161, 157 | 161, 152 |
+| Last arrival within 100 m, s | 162, 160 | 163, 156 |
+| Bricks taken in by the end, thousands | 325, 325 | 324, 325 |
+| Scene thread µs a brick, within 100 m | 81.3, 84.6 | 63.6, 66.9 |
+| Scene thread µs a brick, all | 85.0, 85.6 | 66.1, 68.7 |
+| Batches, thousands | 77.0, 79.5 | 50.9, 54.7 |
+| Frame-thread publishes over 4 ms, their ms | 5.9; 11.4, 6.1 | 14.2, 10.3; five of 4.0 to 5.1 |
+| Peak working set, MB | 6733, 7243 | 7225, 7180 |
+| Cores used after the first minute | 4.0, 3.9 | 3.8, 3.9 |
+| Loader worker time a job, ms | 4.98, 5.11 | 5.20, 5.02 |
+| of it the 24 neighbour questions, µs | none | 103, 98 |
+
+- The scene thread is 21% cheaper a brick and takes a third fewer batches. **Nothing loads sooner**: 25, 50 and 100 m are within the spread of the runs. The scene thread is not what paces this load: it was busy about a tenth of the time (325,000 bricks at 66 to 86 µs in 276 s).
+- The neighbour questions are about 2% of a worker job, about 25 thread-seconds over 253,938 jobs (wall time at the lowest priority, so the CPU time is at most that). The scene thread saved about 6 s in all.
+- The whole view was not in by the end of any run (about 886,000 pending in all four).
+- **Follow-up, not measured:** after the first minute the load uses about 4 of the 16 threads, old and new alike. What the loader's workers wait for is the next thing to find.
