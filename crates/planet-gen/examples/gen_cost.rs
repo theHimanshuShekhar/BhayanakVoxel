@@ -54,6 +54,9 @@
 //!    round the brick holding the Spawn, at each level (`Planet::coarse_brick`), which is the
 //!    coarse work the client does at start-up around the Spawn.
 //!
+//! 10. **the shallows** (#531), 2.5 m under the sea on the sand of the middle of the warm sandy
+//!     coasts (in the map's order): the sea floor that seagrass grows on.
+//!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
 //!
@@ -448,6 +451,53 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 6] {
     [highest, coast, river, border, forest, meadow]
 }
 
+/// The shallows set (#531): sand 2.5 m under the sea beside a warm coast.
+fn shallows(planet: &Planet) -> [f64; 3] {
+    let map = planet.map();
+    let sea = planet.sea_radius();
+    let unit = |d: [f64; 3]| {
+        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        d.map(|c| c / length)
+    };
+    let height = |d: [f64; 3]| planet.ground_height(d.map(|c| c * sea));
+    let mut found = Vec::new();
+    for face in 0..6 {
+        for j in 1..map.size() - 1 {
+            for i in 1..map.size() - 1 {
+                let here = map.texel(face, i, j).elevation < SEA_LEVEL;
+                if here == (map.texel(face, i + 1, j).elevation < SEA_LEVEL) {
+                    continue;
+                }
+                let mut a = unit(map.texel_direction(face, i, j));
+                let mut b = unit(map.texel_direction(face, i + 1, j));
+                if here {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                if map.fields_and_blend_at(a).1.temperature >= 18.0 {
+                    found.push((a, b));
+                }
+            }
+        }
+    }
+    let sand = planet_gen::planet::SAND;
+    let on_sand = found.into_iter().filter_map(|(mut a, mut b)| {
+        for _ in 0..30 {
+            let middle = unit([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+            if height(middle) > -2.5 * VOXELS_PER_METRE {
+                a = middle;
+            } else {
+                b = middle;
+            }
+        }
+        let at = b.map(|c| c * (sea + height(b) - 1.0));
+        let voxel = VoxelCoord(at.map(|c| c.floor() as i32));
+        (planet.brick(voxel.brick()).get(voxel.local()) == Some(sand))
+            .then(|| b.map(|c| c * (sea + height(b))))
+    });
+    let on_sand: Vec<[f64; 3]> = on_sand.collect();
+    on_sand[on_sand.len() / 2]
+}
+
 /// The steep set (#295): the balls of bricks round the ground of the steepest sites, and the first
 /// of the sites' ground (for its height).
 fn steep_ground(planet: &Planet) -> ([f64; 3], Vec<BrickCoord>) {
@@ -615,6 +665,10 @@ fn main() {
             ("meadow", at, ring(at), 0)
         },
         ("steep", steep_at, steep_bricks, 0),
+        {
+            let at = shallows(&planet);
+            ("shallows", at, ring(at), 0)
+        },
     ];
     let spawn_names = [
         "spawn 11", "spawn 12", "spawn 13", "spawn 14", "spawn 15", "spawn 16", "spawn 17",
