@@ -536,6 +536,39 @@ fn all_wet(brick: &Brick) -> bool {
     }
 }
 
+/// Whether `brick` holds both what is seen through and what is not: water and, in the same brick,
+/// the bed under it ([`BrickStore::water_shows`]). A palette may name a Material no Voxel has any
+/// more, which draws a brick that could have been left out, and never leaves one out.
+fn wet_and_dry(brick: &Brick) -> bool {
+    match brick.view() {
+        BrickView::Mixed { palette, .. } => {
+            palette.iter().any(|&m| crate::water::is_wet(m))
+                && palette.iter().any(|&m| !crate::water::is_wet(m))
+        }
+        BrickView::Air | BrickView::Solid(_) => false,
+    }
+}
+
+/// Whether any Voxel of `brick` in the layer `layer` across `axis` is seen through.
+fn wet_in_layer(brick: &Brick, axis: usize, layer: u8) -> bool {
+    match brick.view() {
+        BrickView::Air => false,
+        BrickView::Solid(material) => crate::water::is_wet(material),
+        BrickView::Mixed { palette, .. } => {
+            palette.iter().any(|&m| crate::water::is_wet(m))
+                && (0..8).any(|a| {
+                    (0..8).any(|b| {
+                        let mut local = [0; 3];
+                        local[axis] = layer;
+                        local[(axis + 1) % 3] = a;
+                        local[(axis + 2) % 3] = b;
+                        brick.get(local).is_some_and(crate::water::is_wet)
+                    })
+                })
+        }
+    }
+}
+
 impl BrickStore {
     pub fn new() -> Self {
         Self::default()
@@ -1428,6 +1461,41 @@ impl BrickStore {
             Some(brick) => all_wet(brick) && source.water_in_reach(level, coord),
             None => source.water_in_reach(level, coord) && self.is_see_through(level, coord),
         }
+    }
+
+    /// Whether water within reach of its surface shows a face of `brick`, the brick at `coord` of
+    /// mip `level`, to a ray: the bed under it is drawn (ADR 0014). That is so where the brick
+    /// holds water and bed together, and where a brick beside it has water against the face they
+    /// share. A sea bed brick seldom has a brick of water alone beside it on a slope, since the
+    /// ground crosses its neighbours too (#584).
+    ///
+    /// A neighbour that is not held is read as [`Self::is_see_through_water_in_reach`] has it in
+    /// a store that streams: what is not proved see-through does not count, and the brick is
+    /// looked at again when the neighbour arrives.
+    pub fn water_shows(&self, level: usize, coord: BrickCoord, brick: &Brick) -> bool {
+        let Some(source) = &self.source else {
+            return false;
+        };
+        if wet_and_dry(brick) && source.water_in_reach(level, coord) {
+            return true;
+        }
+        (0..6).any(|face| {
+            let (axis, up) = (face / 2, face % 2 == 1);
+            let mut beside = coord;
+            beside.0[axis] += if up { 1 } else { -1 };
+            // The layer of the neighbour that is against `coord`.
+            let layer = if up { 0 } else { 7 };
+            match self.level(level).and_then(|l| l.bricks.get(&beside)) {
+                Some(n) => wet_in_layer(n, axis, layer) && source.water_in_reach(level, beside),
+                None if self.streaming.is_some() => {
+                    self.is_see_through_water_in_reach(level, beside)
+                }
+                None => {
+                    source.water_in_reach(level, beside)
+                        && wet_in_layer(&self.brick_at(level, beside), axis, layer)
+                }
+            }
+        })
     }
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is solid, exactly
