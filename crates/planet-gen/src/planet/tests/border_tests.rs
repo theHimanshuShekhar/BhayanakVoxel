@@ -54,7 +54,10 @@ fn some_borders(step: usize) -> Vec<Border> {
 /// The Material of the topmost solid Voxel of the column at `direction`, from 3 Voxels over the
 /// ground down to 3 under it (the Voxels of the column are those along the radial line).
 fn top_voxel(direction: [f64; 3]) -> Option<Material> {
-    let surface = planet().ground_height(direction);
+    // Over a Glacier (#418), the top of the column is the ice's.
+    let surface = planet()
+        .ground_height(direction)
+        .max(planet().map().fields_at(direction).ice);
     (-3..=3).rev().find_map(|k| {
         let at = along(direction, planet().sea_radius() + surface + f64::from(k));
         planet().terrain_sized(at.0.map(f64::from), 1.0)

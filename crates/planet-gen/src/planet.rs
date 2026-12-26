@@ -2774,8 +2774,14 @@ mod tests {
             })
             .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
             .map(|(f, i, j)| map.texel_direction(f, i, j))
-            .find(|&d| Near::build(map, &[d], 1.0).is_none())
+            .find(|&d| Near::build(map, &[d], 1.0).is_none() && !under_ice(d))
             .expect("the test map has such a texel")
+    }
+
+    /// Whether a Glacier (#418) stands on the column of `direction`, so its own ground is not
+    /// the top of it.
+    fn under_ice(direction: [f64; 3]) -> bool {
+        planet().map().fields_at(direction).ice > planet().ground_height(direction)
     }
 
     /// The ice of a Glacier (#418): solid from the ground to its top with no hole in it and air
@@ -3080,7 +3086,11 @@ mod tests {
                         }
                     } else if ground < -20.0 {
                         let sea = planet().voxel(along(d, planet().sea_radius() - 18.0));
-                        assert_eq!(sea, Some(WATER), "{face} {i} {j}");
+                        // A Glacier that reaches the sea (#418) stands on its floor, in place
+                        // of the water.
+                        let glacier = map.fields_at(d).ice > 0.0;
+                        let want = if glacier { GLACIER_ICE } else { WATER };
+                        assert_eq!(sea, Some(want), "{face} {i} {j}");
                     }
                 }
             }
