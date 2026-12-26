@@ -78,7 +78,7 @@ const H: u32 = 90;
 /// An `Offscreen` of `scene` with the light of the old constants (no exposure to adapt, so the
 /// brightness of a frame is the light's) and GI.
 fn gpu_of(scene: &Scene) -> Offscreen {
-    let mut gpu = Offscreen::with_resolution(Resolution::native(W, H), scene).unwrap();
+    let mut gpu = common::with_bright_lamp(Resolution::native(W, H), scene);
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
     gpu.set_gi_reach(render::GiReach::FLOOR);
@@ -197,7 +197,7 @@ fn strafe_errors_at(scene: &Scene, step: f64, frames: u32) -> (f64, f64) {
         output: (W, H),
     };
     let fresh = || {
-        let mut gpu = Offscreen::with_resolution(resolution, scene).unwrap();
+        let mut gpu = common::with_bright_lamp(resolution, scene);
         gpu.use_legacy_light();
         gpu.set_flat_ambient(false);
         gpu

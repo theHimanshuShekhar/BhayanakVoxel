@@ -30,7 +30,7 @@
 
 // Keep in step with GI_CACHE_SLOTS in tracer.rs.
 const CACHE_SLOTS = 524288u;
-const SLOT_WORDS = 18u;
+const SLOT_WORDS = 24u;
 // A slot's words: the cell's check (the hash of its key, never 0: 0 is a free slot), the sums of
 // this frame's samples in fixed point (3) and their count, the light as a float (3) and the
 // samples' weight in it, the frame it was last given samples in, a word of this frame's flags, the
@@ -49,6 +49,11 @@ const SLOT_BOOST = 10u;
 const SLOT_SKY = 11u;
 const SLOT_SURFACES = 12u;
 const SLOT_SURFACES_SUM = 15u;
+// The parts of the frame's sums under CACHE_FIXED's step, in units of 1 / CACHE_FINE of it (#490):
+// filled only where the light asks more precision than day (`frame.pre_exposure.w`), and zero
+// otherwise, so that reading them never depends on the frame.
+const SLOT_SUM_FINE = 18u;
+const SLOT_SURFACES_FINE = 21u;
 const BOOST_FLAG = 1u;
 const BOOST_ESCAPE = 2u;
 const CACHE_PROBE = 8u;
@@ -64,6 +69,10 @@ const CACHE_DROPPED = 2u;
 // holds 65 thousand samples of the most (a cell a frame has a few thousand at the most).
 const CACHE_SAMPLE_MAX = 64.0;
 const CACHE_FIXED = 1024.0;
+// Moonlight (7e-6 U) is far under 1 / CACHE_FIXED, so at night a sample keeps its remainder too,
+// this much finer. A sample's remainder is at most CACHE_FINE, as many of them as the whole parts
+// of the brightest samples fit in a sum.
+const CACHE_FINE = 65536.0;
 // How many samples' weight a cell keeps at most (so it follows a change), and the same in the
 // frames after the scene changed. A cell with more samples a frame than this follows within a
 // frame or two.
@@ -293,9 +302,19 @@ fn cache_add(cell: CacheCell, sample: CacheSample) {
         }
     }
     let v = clamp(sample.light, vec3<f32>(0.0), vec3<f32>(CACHE_SAMPLE_MAX));
-    let fixed = vec3<u32>(round(v * CACHE_FIXED));
+    let fixed = cache_whole(v);
     let surfaces = clamp(sample.surfaces, vec3<f32>(0.0), vec3<f32>(CACHE_SAMPLE_MAX));
-    let surfaces_fixed = vec3<u32>(round(surfaces * CACHE_FIXED));
+    let surfaces_fixed = cache_whole(surfaces);
+    if frame.pre_exposure.w > 0.5 {
+        let rest = cache_rest(v);
+        let surfaces_rest = cache_rest(surfaces);
+        atomicAdd(&gi_cache[at + SLOT_SUM_FINE], rest.x);
+        atomicAdd(&gi_cache[at + SLOT_SUM_FINE + 1u], rest.y);
+        atomicAdd(&gi_cache[at + SLOT_SUM_FINE + 2u], rest.z);
+        atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE], surfaces_rest.x);
+        atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE + 1u], surfaces_rest.y);
+        atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE + 2u], surfaces_rest.z);
+    }
     atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM], surfaces_fixed.x);
     atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM + 1u], surfaces_fixed.y);
     atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM + 2u], surfaces_fixed.z);
@@ -310,6 +329,34 @@ fn cache_add(cell: CacheCell, sample: CacheSample) {
     if sample.escaped {
         atomicAdd(&gi_cache[at + SLOT_BOOST], BOOST_ESCAPE);
     }
+}
+
+// A sample in whole steps of 1 / CACHE_FIXED: the nearest by day, and the one under it where the
+// rest is kept too.
+fn cache_whole(v: vec3<f32>) -> vec3<u32> {
+    let steps = v * CACHE_FIXED;
+    return vec3<u32>(select(round(steps), floor(steps), frame.pre_exposure.w > 0.5));
+}
+
+// What `cache_whole` left of a sample, in 1 / CACHE_FINE of a step.
+fn cache_rest(v: vec3<f32>) -> vec3<u32> {
+    return vec3<u32>(round(fract(v * CACHE_FIXED) * CACHE_FINE));
+}
+
+// A slot's sum of the frame, in steps of 1 / CACHE_FIXED: the whole parts at `whole`, the rest at
+// `rest`.
+fn cache_sum(at: u32, whole: u32, rest: u32) -> vec3<f32> {
+    let steps = vec3<f32>(
+        f32(atomicLoad(&gi_cache[at + whole])),
+        f32(atomicLoad(&gi_cache[at + whole + 1u])),
+        f32(atomicLoad(&gi_cache[at + whole + 2u])),
+    );
+    let under = vec3<f32>(
+        f32(atomicLoad(&gi_cache[at + rest])),
+        f32(atomicLoad(&gi_cache[at + rest + 1u])),
+        f32(atomicLoad(&gi_cache[at + rest + 2u])),
+    );
+    return steps + under / CACHE_FINE;
 }
 
 // Folds the frame's samples into each slot's light, and drops (to a tombstone) the slots that have had none for a
@@ -335,11 +382,7 @@ fn gi_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         return;
     }
-    let sum = vec3<f32>(
-        f32(atomicLoad(&gi_cache[at + SLOT_SUM])),
-        f32(atomicLoad(&gi_cache[at + SLOT_SUM + 1u])),
-        f32(atomicLoad(&gi_cache[at + SLOT_SUM + 2u])),
-    );
+    let sum = cache_sum(at, SLOT_SUM, SLOT_SUM_FINE);
     let mean = sum / (CACHE_FIXED * f32(count));
     let kept = bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_WEIGHT]));
     let flags = atomicLoad(&gi_cache[at + SLOT_BOOST]);
@@ -354,11 +397,7 @@ fn gi_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_LIGHT + 2u])),
     );
     let light = mix(before, mean, share);
-    let surfaces_sum = vec3<f32>(
-        f32(atomicLoad(&gi_cache[at + SLOT_SURFACES_SUM])),
-        f32(atomicLoad(&gi_cache[at + SLOT_SURFACES_SUM + 1u])),
-        f32(atomicLoad(&gi_cache[at + SLOT_SURFACES_SUM + 2u])),
-    );
+    let surfaces_sum = cache_sum(at, SLOT_SURFACES_SUM, SLOT_SURFACES_FINE);
     let surfaces_before = vec3<f32>(
         bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SURFACES])),
         bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SURFACES + 1u])),
@@ -382,6 +421,10 @@ fn gi_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicStore(&gi_cache[at + SLOT_SUM], 0u);
     atomicStore(&gi_cache[at + SLOT_SUM + 1u], 0u);
     atomicStore(&gi_cache[at + SLOT_SUM + 2u], 0u);
+    for (var c = 0u; c < 3u; c++) {
+        atomicStore(&gi_cache[at + SLOT_SUM_FINE + c], 0u);
+        atomicStore(&gi_cache[at + SLOT_SURFACES_FINE + c], 0u);
+    }
     atomicStore(&gi_cache[at + SLOT_COUNT], 0u);
     atomicStore(&gi_cache[at + SLOT_BOOST], 0u);
 }

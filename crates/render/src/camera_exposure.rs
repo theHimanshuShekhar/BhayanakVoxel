@@ -14,7 +14,6 @@ use std::f64::consts::PI;
 use std::sync::OnceLock;
 
 use crate::atmosphere::{Atmosphere, DAWN_HAZE};
-use crate::night_stopgap;
 
 /// The radiance of 1 U (the sun's light is in these: a surface's radiance as a multiple of its
 /// colour), in cd/m².
@@ -22,7 +21,7 @@ pub const CD_PER_M2_PER_U: f32 = 7_200.0;
 /// The stops taken off the metered EV100: the picture is half a stop brighter than a meter's.
 pub const EV100_COMPENSATION: f32 = 0.5;
 /// The night limit: the camera never opens past this EV100, so a darker scene is darker.
-pub const NIGHT_LIMIT_EV100: f32 = -1.0;
+pub const NIGHT_LIMIT_EV100: f32 = -2.0;
 /// The most the camera closes, in EV100.
 pub const EV100_CEILING: f32 = 15.6;
 /// How far the pixels may open the camera past the light's setting, in stops. Dense shade takes
@@ -88,6 +87,20 @@ pub fn pre_exposure_scale(stops: u32) -> f32 {
     (1u32 << stops.min(PRE_EXPOSURE_MAX_STOPS)) as f32
 }
 
+/// **What the light asks in precision** (#490): 2 to the camera's stops for `ev100`, the
+/// pre-exposure's measure before it is cut to whole stops: 1 by day (and with no atmosphere, whose
+/// light is in no unit), up to 2^[`PRE_EXPOSURE_MAX_STOPS`] at night. What is set in U, and not
+/// relative to the light, is divided by it, so that it means the same in the night's light as in
+/// the day's: the key light's fade, the denoiser's floors and the radiance cache's step. Neither
+/// the room left for the disc nor a test's pin of the pre-exposure moves it.
+pub fn light_precision(ev100: Option<f32>) -> f32 {
+    ev100.map_or(1.0, |ev100| {
+        exposure_stops_for_ev100(ev100)
+            .clamp(0.0, PRE_EXPOSURE_MAX_STOPS as f32)
+            .exp2()
+    })
+}
+
 /// The camera's stops (the power of two that linear radiance in U is multiplied by) at `ev100`:
 /// an exposure of `1 / (1.2 · 2^EV100)` on radiance in cd/m².
 pub fn exposure_stops_for_ev100(ev100: f32) -> f32 {
@@ -98,10 +111,16 @@ pub fn exposure_stops_for_ev100(ev100: f32) -> f32 {
 /// at the sine `sin_elevation` over the horizon), the sky (`sky_u`: its light on level ground,
 /// divided by π) and the night's lights (`night_u`, likewise: see [`night_light`]).
 pub fn ev100_for_light(sun_u: f32, sin_elevation: f32, sky_u: f32, night_u: f32) -> f32 {
-    let light = sun_u * sin_elevation.max(0.0) + sky_u + night_stopgap::CAMERA_WEIGHT * night_u;
+    ev100_within(NIGHT_LIMIT_EV100, sun_u, sin_elevation, sky_u, night_u)
+}
+
+/// [`ev100_for_light`] with the night limit `night_limit` in place of [`NIGHT_LIMIT_EV100`] (the
+/// look-dev variants of the night, [`crate::night::NightLook`]).
+fn ev100_within(night_limit: f32, sun_u: f32, sin_elevation: f32, sky_u: f32, night_u: f32) -> f32 {
+    let light = sun_u * sin_elevation.max(0.0) + sky_u + night_u;
     let reference = 0.18 * light.max(0.0) * CD_PER_M2_PER_U;
     let metered = (reference * 100.0 / 12.5).max(1e-9).log2();
-    (metered - EV100_COMPENSATION).clamp(NIGHT_LIMIT_EV100, EV100_CEILING)
+    (metered - EV100_COMPENSATION).clamp(night_limit, EV100_CEILING)
 }
 
 /// What the light outdoors asks of the camera.
@@ -119,19 +138,34 @@ pub struct Outdoors<'a> {
     /// its angle from the up.
     pub moon_light: [f32; 3],
     pub moon_mu: f32,
+    /// The night limit, [`NIGHT_LIMIT_EV100`] in the game.
+    pub night_limit: f32,
+    /// What the sun's light on the air is multiplied by ([`crate::night::twilight`]).
+    pub twilight: f32,
 }
 
 /// The EV100 outdoors.
 pub fn outdoor_ev100(light: &Outdoors) -> f32 {
     let sun = luminance(light.air.sun_light_on_ground(light.mu_s));
-    let sky = sky_light(light.mu_s, light.haze);
+    let sky = sky_light(light.mu_s, light.haze) * light.twilight;
     let night = night_light(
         light.air,
         light.night_level,
         light.moon_light,
         light.moon_mu,
     );
-    ev100_for_light(sun, light.mu_s, sky, night)
+    ev100_within(light.night_limit, sun, light.mu_s, sky, night)
+}
+
+/// How many stops the light outdoors is above the night's own, the sky's night floor and the Moon
+/// with the sun gone: 0 in the night. The camera tells by it how bright the picture in front of it
+/// will be once it is night, which the evening is faded towards (`post.wgsl` `exposure_adapt`).
+pub fn stops_above_night(light: &Outdoors) -> f32 {
+    let night = |level| night_light(light.air, level, light.moon_light, light.moon_mu);
+    let sun = luminance(light.air.sun_light_on_ground(light.mu_s)) * light.mu_s.max(0.0);
+    let sky = sky_light(light.mu_s, light.haze) * light.twilight;
+    let now = sun + sky + night(light.night_level);
+    (now.max(0.0) / night(1.0).max(1e-9)).max(1.0).log2()
 }
 
 /// The night's own light on level ground, divided by π, in U: the sky's night floor and the
@@ -566,8 +600,18 @@ fn bilinear(table: &[V], (w, h): (usize, usize), u: f64, v: f64) -> V {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_precision_is_one_by_day_and_the_pre_exposures_scale_at_night() {
+        assert_eq!(light_precision(None), 1.0);
+        assert_eq!(light_precision(Some(SUNLIT_FACE_EV100)), 1.0);
+        let night = light_precision(Some(NIGHT_LIMIT_EV100));
+        assert_eq!(night, pre_exposure_scale(PRE_EXPOSURE_MAX_STOPS));
+    }
+
     fn clear_day_ev100(elevation_degrees: f32) -> f32 {
         outdoor_ev100(&Outdoors {
+            night_limit: NIGHT_LIMIT_EV100,
+            twilight: crate::night::twilight(elevation_degrees, 1.0),
             air: &Atmosphere::PHYSICAL,
             mu_s: elevation_degrees.to_radians().sin(),
             haze: 1.0,
@@ -610,6 +654,32 @@ mod tests {
             let lowest = here + trim_down_stops(here, 0.0);
             assert!(lowest >= SUNLIT_FACE_EV100 + TRIM_DOWN_STOPS - 1e-3);
         }
+    }
+
+    #[test]
+    fn the_light_is_no_stops_above_the_nights_own_by_night_and_less_as_the_evening_goes() {
+        let above = |elevation: f32| {
+            let level = if elevation < -6.0 { 1.0 } else { 0.0 };
+            stops_above_night(&Outdoors {
+                night_limit: NIGHT_LIMIT_EV100,
+                twilight: crate::night::twilight(elevation, 1.0),
+                air: &Atmosphere::PHYSICAL,
+                mu_s: elevation.to_radians().sin(),
+                haze: 1.0,
+                night_level: level,
+                moon_light: crate::night::MOON_LIGHT,
+                moon_mu: 0.7,
+            })
+        };
+        // What the twilight's fade leaves of the sky is still some hundredths of a stop.
+        assert!(above(-30.0) < 0.1, "{}", above(-30.0));
+        let mut before = f32::MAX;
+        for k in 0..=8 {
+            let here = above(-3.0 * k as f32);
+            assert!(here >= 0.0 && here <= before, "{k}: {here} {before}");
+            before = here;
+        }
+        assert!(above(0.0) > 12.0, "{}", above(0.0));
     }
 
     #[test]

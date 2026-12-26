@@ -19,7 +19,10 @@
 #   roughness           0 mirror-smooth .. 1 fully diffuse.
 #   metalness           0 dielectric .. 1 metal.
 #   emissive            colour of the light it gives off, linear RGB, each 0..1.
-#   emissive_intensity  multiplier on `emissive`, as a multiple of the sun's radiance; 0 for none.
+#   emissive_intensity  multiplier on `emissive`, giving the radiance in U (1 U is about 7200 cd/m2; the
+#                       sun's light is 4.87); 0 for none. Real strengths (#490, docs/look.md): a lamp
+#                       about 900 cd/m2 (0.17), crystals, mushrooms and moss soft glows that barely show
+#                       in daylight, lava much brighter than a lamp.
 #   transparency        0 opaque .. 1 clear.
 #   transmission       0 opaque .. 1 clear: the share of direct light that passes through
 #                       a Voxel of it, and the Material's diffuse transmission lobe (#402).
@@ -393,7 +396,7 @@ value_jitter = 0.1
 roughness = 0.1
 metalness = 0.0
 emissive = [0.3, 0.55, 1.0]
-emissive_intensity = 4.0
+emissive_intensity = 0.0008
 transparency = 0.3
 transmission = 0.0
 ior = 1.55
@@ -561,7 +564,7 @@ value_jitter = 0.12
 roughness = 0.8
 metalness = 0.0
 emissive = [0.25, 0.9, 0.85]
-emissive_intensity = 2.5
+emissive_intensity = 0.0005
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -582,7 +585,7 @@ value_jitter = 0.15
 roughness = 1.0
 metalness = 0.0
 emissive = [0.4, 1.0, 0.3]
-emissive_intensity = 1.5
+emissive_intensity = 0.0002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1092,7 +1095,7 @@ value_jitter = 0.0
 roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 1.0, 1.0]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1113,7 +1116,7 @@ value_jitter = 0.0
 roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 0.7, 0.35]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1134,7 +1137,7 @@ value_jitter = 0.0
 roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 0.15, 0.1]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1155,7 +1158,7 @@ value_jitter = 0.0
 roughness = 0.6
 metalness = 0.0
 emissive = [0.2, 1.0, 0.25]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1176,7 +1179,7 @@ value_jitter = 0.0
 roughness = 0.6
 metalness = 0.0
 emissive = [0.2, 0.4, 1.0]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1197,7 +1200,7 @@ value_jitter = 0.0
 roughness = 0.6
 metalness = 0.0
 emissive = [0.6, 0.2, 1.0]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1209,8 +1212,8 @@ waterlogged = false
 
 # The crystal hues (#135, #148, #204): six to eight opaque, glossy, emissive crystals that the
 # generator's clusters are made of, one Material a hue, in the order of `planet_gen::crystals::HUES`.
-# Deep, saturated colours at an emissive_intensity of 1.5 (owner, 2026-11-25): the game's AgX-like tone curve
-# takes a bright colour towards white, so each hue's emission is kept low in its other channels to stay nameable.
+# Deep, saturated colours: a bright colour goes towards white in the tone curve, so each hue's emission is
+# kept low in its other channels to stay nameable.
 # Opaque for now: one-layer glass is M1b-2. The older `crystal` (id 17) is not placed by the generator.
 
 [[material]]
@@ -1224,7 +1227,7 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.03, 0.2, 0.7]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1245,7 +1248,7 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.02, 0.5, 0.6]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1266,7 +1269,7 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.05, 0.6, 0.08]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1287,7 +1290,7 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.65, 0.03, 0.45]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1308,7 +1311,7 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.65, 0.03, 0.03]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1329,7 +1332,7 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.7, 0.25, 0.015]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1350,7 +1353,7 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.65, 0.66, 0.7]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0
@@ -1371,7 +1374,7 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.3, 0.05, 0.65]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
 transmission = 0.0
 ior = 1.0

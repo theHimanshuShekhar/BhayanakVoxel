@@ -841,6 +841,11 @@ impl Offscreen {
     }
 
     /// Sets the light (see [`Look`](crate::Look)): [`Look::PHYSICAL`](crate::Look) by default.
+    /// See [`Tracer::set_night_look`].
+    pub fn set_night_look(&mut self, night_look: crate::night::NightLook) {
+        self.tracer.set_night_look(night_look);
+    }
+
     pub fn set_look(&mut self, look: crate::look::Look) {
         self.tracer.set_look(look);
     }

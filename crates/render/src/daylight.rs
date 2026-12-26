@@ -58,7 +58,7 @@ pub const MAX_ELEVATION: f64 = 65.0;
 /// rises 15 degrees of the sky's turn (a 24th of a day) before the sun sets.
 pub const MOON_PHASE_OFFSET: f64 = 15.0;
 
-pub use crate::night_stopgap::{MOON_ANGULAR_RADIUS, MOON_DISC, MOON_LIGHT};
+pub use crate::night::{MOON_ANGULAR_RADIUS, MOON_LIGHT};
 
 /// How far the sun's step in one frame may go, in radians, and still be a drift: 2 degrees. A
 /// clock at the default day moves the sun 0.003 degrees a frame; a sped-up cycle of a minute 0.1.
@@ -144,7 +144,7 @@ pub struct DaySky {
     pub sun: [f32; 3],
     pub moon: [f32; 3],
     /// How dark the sky is, 0 (day) to 1 (night): the share of the night sky's own light (the
-    /// lilac floor that the atmosphere adds, `atmosphere::Atmosphere::night_floor`) that is there. It
+    /// faint glow that the atmosphere adds, `atmosphere::Atmosphere::night_floor`) that is there. It
     /// follows the sun's elevation, and is 0 while any of the sun's light is in the air.
     pub night: f32,
     /// How visible the stars are, 0 to 1: they come out as the twilight goes.

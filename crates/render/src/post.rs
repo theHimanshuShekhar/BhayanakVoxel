@@ -25,7 +25,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::camera_exposure;
-use crate::night_stopgap;
+use crate::night;
 use crate::profiler::Profiler;
 use crate::shaders;
 use crate::tracer::{
@@ -122,13 +122,6 @@ pub fn bloom_sigmas(width: u32) -> [f32; 3] {
     BLOOM_SIGMAS.map(|s| s * width as f32 / BLOOM_WIDTH)
 }
 
-/// The share of [`MIDDLE_GREY`] that the exposure aims at outdoors when the sky is `night_level`
-/// dark (0 to 1: [`crate::DaySky::night`]): 1 by day, the night's share at night, smooth between.
-pub fn grey_share(night_level: f32) -> f32 {
-    let night = night_level.clamp(0.0, 1.0);
-    (1.0 - night) + night_stopgap::GREY_SHARE * night
-}
-
 /// The share of the way to the settled exposure that `dt` seconds covers: `1 - e^(-dt / tau)`.
 pub fn adaptation_rate(dt: f32) -> f32 {
     1.0 - (-dt.max(0.0) / ADAPTATION_TAU).exp()
@@ -155,6 +148,15 @@ pub const GRADE_VIGNETTE: f32 = 0.05;
 /// gone by the middle tones. It is the daylight's, faded out with the sky share: an unlit cave stays
 /// black (#486).
 pub const GRADE_LIFT: f32 = 0.03;
+/// The shadow lift the full night adds to [`GRADE_LIFT`], outdoors: a trunk that stands against
+/// the Moon reads as a dark trunk and not as a hole in the picture (#490).
+pub const NIGHT_LIFT: f32 = 0.04;
+
+/// The shadow lift of each channel: `daylight` of it, with `night` of the night's
+/// ([`night::grade_weight`]), `muted` of which is as silver-blue as [`NIGHT_COOL`].
+pub fn shadow_lift(daylight: f32, night: f32, muted: f32) -> [f32; 3] {
+    NIGHT_COOL.map(|c| daylight * (GRADE_LIFT + NIGHT_LIFT * (night + muted * (c.sqrt() - 1.0))))
+}
 
 /// How much of the shadow lift there is with the camera `height` metres above the ground, under
 /// air `top_height` metres high: all of it on the ground, none from the top of the air up, where
@@ -238,6 +240,10 @@ fn hsv_to_rgb([h, s, v]: [f32; 3]) -> [f32; 3] {
 /// shadow lift ([`crate::camera_exposure::daylight_weight`]; 1 in the open), the CPU twin of `grade`
 /// in `post.wgsl`. With no Golden hour, a grey stays grey: nothing is tinted.
 pub fn grade(colour: [f32; 3], golden: f32, daylight: f32) -> [f32; 3] {
+    lifted_grade(colour, golden, shadow_lift(daylight, 0.0, 0.0))
+}
+
+fn lifted_grade(colour: [f32; 3], golden: f32, lift: [f32; 3]) -> [f32; 3] {
     let rgb: [f32; 3] = std::array::from_fn(|c| {
         (colour[c].clamp(0.0, 1.0).sqrt() * (1.0 + (GOLDEN_SLOPE[c] - 1.0) * golden)).min(1.0)
     });
@@ -257,9 +263,10 @@ pub fn grade(colour: [f32; 3], golden: f32, daylight: f32) -> [f32; 3] {
             1.0 - 0.5 * (2.0 * (1.0 - x)).max(0.0).powf(GRADE_GAIN)
         }
     };
-    hsv_to_rgb(hsv).map(|x| {
-        let g = gain(x);
-        let lifted = g + GRADE_LIFT * daylight * (1.0 - g).powi(4);
+    let rgb = hsv_to_rgb(hsv);
+    std::array::from_fn(|c| {
+        let g = gain(rgb[c]);
+        let lifted = g + lift[c] * (1.0 - g).powi(4);
         (lifted * lifted).clamp(0.0, 1.0)
     })
 }
@@ -271,7 +278,24 @@ pub fn vignette(u: f32, v: f32) -> f32 {
         .powf(GRADE_VIGNETTE)
 }
 
-/// What the display chain shows of a linear, exposed `colour` at (u, v) of the image, with
+/// How silver-blue a dim thing is seen (luminance 1), and the linear, exposed luminances between
+/// which a thing stops being dim: moonlit ground is far under the first, the ground a few metres
+/// from a lamp over the second.
+pub const NIGHT_COOL: [f32; 3] = [0.83, 1.01, 1.40];
+pub const NIGHT_DIM: [f32; 2] = [0.04, 0.25];
+
+/// The night Grade's ground on a linear, exposed `colour`, `weight` of it (the CPU twin of
+/// `night_mute` in `post.wgsl`): dim things go toward a silver-blue of their own luminance, as eyes
+/// see by a Moon, and lit things keep their colour. Nothing is done at weight 0, and black stays
+/// black.
+pub fn night_mute(colour: [f32; 3], weight: f32) -> [f32; 3] {
+    let y = 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
+    let k = weight * (1.0 - smoothstep(NIGHT_DIM[0], NIGHT_DIM[1], y));
+    std::array::from_fn(|c| colour[c] + (y * NIGHT_COOL[c] - colour[c]) * k)
+}
+
+/// What the display chain shows of a linear, exposed `colour` at (u, v) of the image ([`night_mute`]
+/// comes before it, and is nothing by day), with
 /// `golden` of the Golden hour and `daylight` of the shadow lift (the CPU twin of `tone` in
 /// `post.wgsl`), as 0..1 encoded values.
 pub fn display(colour: [f32; 3], golden: f32, daylight: f32, (u, v): (f32, f32)) -> [f32; 3] {
@@ -315,7 +339,14 @@ struct PostUniform {
     counts: [u32; 4],
     camera: [f32; 4],
     light: [f32; 4],
+    dusk: [f32; 4],
 }
+
+/// How far the evening has to be for the highlights to close the camera in full ([`night::dusk`]).
+const HIGHLIGHTS_FULL_AT_DUSK: f32 = 0.3;
+
+/// The bins of the histogram of the bright pixels that `post.wgsl` meters (`HIGHLIGHT_BINS`).
+const HIGHLIGHT_BINS: u64 = 32;
 
 /// The light the camera is in, for the frames that follow.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -324,8 +355,20 @@ pub(crate) struct CameraLight {
     /// no atmosphere, whose light is in no physical unit: the pixels alone meter it, within
     /// [`METERED_ALONE_STOPS`].
     pub ev100: Option<f32>,
-    /// How dark the sky is, 0 to 1.
-    pub night_level: f32,
+    /// [`CameraLight::ev100`] with no twilight fade ([`crate::night::twilight`]): what a running
+    /// clock's light is watched for a jump by ([`crate::light_watch`]).
+    pub unfaded_ev100: Option<f32>,
+    /// What the light asks in precision ([`camera_exposure::light_precision`]).
+    pub precision: f32,
+    /// How much of the night Grade there is ([`night::grade_weight`]).
+    pub night: f32,
+    /// The night Grade's strength and the night limit ([`night::NightLook`]).
+    pub look: night::NightLook,
+    /// How far the evening is from day to night ([`night::dusk`]), 0 by day.
+    pub dusk: f32,
+    /// How many stops the light outdoors is above the night's own
+    /// ([`camera_exposure::stops_above_night`]).
+    pub above_night: f32,
     /// How much of the Golden hour there is ([`golden_hour`]).
     pub golden: f32,
     /// How far the pixels may open the camera past the setting, in stops
@@ -346,7 +389,12 @@ impl Default for CameraLight {
     fn default() -> Self {
         Self {
             ev100: Some(14.85),
-            night_level: 0.0,
+            unfaded_ev100: Some(14.85),
+            precision: 1.0,
+            night: 0.0,
+            look: night::NightLook::default(),
+            dusk: 0.0,
+            above_night: 0.0,
             golden: 0.0,
             trim_up: camera_exposure::TRIM_UP_STOPS,
             trim_down: camera_exposure::TRIM_DOWN_STOPS,
@@ -372,6 +420,22 @@ impl CameraLight {
         }
     }
 
+    /// The uniform's `dusk`: how far the evening is, the stops that show what is there now as
+    /// bright as the night will, and how much the highlights close the camera.
+    fn evening(&self) -> [f32; 4] {
+        if self.ev100.is_none() {
+            return [0.0; 4];
+        }
+        let night = camera_exposure::exposure_stops_for_ev100(self.look.limit_ev100);
+        let x = (self.dusk / HIGHLIGHTS_FULL_AT_DUSK).clamp(0.0, 1.0);
+        [
+            self.dusk,
+            night - self.above_night,
+            x * x * (3.0 - 2.0 * x),
+            0.0,
+        ]
+    }
+
     /// The uniform's `camera`: the stops the light outdoors asks for, the night limit's, the
     /// brightest light's and how far the pixels may open past the setting (`post.wgsl` narrows
     /// them by the sky share).
@@ -379,7 +443,7 @@ impl CameraLight {
         match self.ev100 {
             Some(ev100) => [
                 camera_exposure::exposure_stops_for_ev100(ev100),
-                camera_exposure::exposure_stops_for_ev100(camera_exposure::NIGHT_LIMIT_EV100),
+                camera_exposure::exposure_stops_for_ev100(self.look.limit_ev100),
                 camera_exposure::exposure_stops_for_ev100(camera_exposure::EV100_CEILING),
                 self.trim_up,
             ],
@@ -399,6 +463,8 @@ pub(crate) struct Scratch {
     /// One partial sum for each workgroup of the exposure's first pass.
     partials: wgpu::Buffer,
     partial_count: u32,
+    /// The histogram of the bright pixels, which the second pass empties.
+    highlights: wgpu::Buffer,
     down: Plane,
     blurred: [Plane; 3],
     bloom: Plane,
@@ -427,6 +493,13 @@ impl Scratch {
                 mapped_at_creation: false,
             }),
             partial_count,
+            highlights: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("exposure highlights"),
+                // A count and a sum for each bin.
+                size: HIGHLIGHT_BINS * 2 * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             down: plane("bloom down"),
             blurred: [
                 plane("bloom blur 0"),
@@ -570,9 +643,12 @@ impl Post {
             }),
             exposure: pipeline(
                 "exposure",
-                &[uniform, texture(1, false), buffer(2), read(16)],
+                &[uniform, texture(1, false), buffer(2), read(16), buffer(17)],
             ),
-            adapt: pipeline("exposure_adapt", &[uniform, buffer(2), buffer(3), read(16)]),
+            adapt: pipeline(
+                "exposure_adapt",
+                &[uniform, buffer(2), buffer(3), read(16), buffer(17)],
+            ),
             down: pipeline("bloom_down", &[uniform, texture(1, false), storage(4, hdr)]),
             blur_h: pipeline(
                 "bloom_h",
@@ -680,11 +756,12 @@ impl Post {
                 ],
                 camera: self.light.window(),
                 light: [
-                    grey_share(self.light.night_level),
-                    night_stopgap::GREY_SHARE,
+                    self.light.night * self.light.look.mute,
+                    self.light.night,
                     camera_exposure::OPEN_SKY_SHARE,
                     self.light.golden,
                 ],
+                dusk: self.light.evening(),
             }),
         );
         let group = |pipeline: &Pipeline, entries: &[wgpu::BindGroupEntry<'_>]| {
@@ -727,6 +804,7 @@ impl Post {
                             view(1, hdr),
                             buffer(2, &scratch.partials),
                             buffer(16, &self.sky_share),
+                            buffer(17, &scratch.highlights),
                         ],
                     ),
                     scratch.size,
@@ -743,6 +821,7 @@ impl Post {
                             buffer(2, &scratch.partials),
                             buffer(3, state),
                             buffer(16, &self.sky_share),
+                            buffer(17, &scratch.highlights),
                         ],
                     ),
                     (256, 1),
@@ -853,6 +932,17 @@ mod tests {
     /// The stops metered on 64 x 64 pixels in the open under `light`: of each 16 in a row, the first
     /// `black` are black (every other one is not a number), and the rest grey of `lit`.
     fn metered(light: CameraLight, black: usize, lit: f32, view: Exposed) -> f32 {
+        let pixel = |k: usize| match (k % 16 < black, k % 2) {
+            (true, 0) => 0.0,
+            (true, _) => f32::NAN,
+            (false, _) => lit,
+        };
+        metered_frame(light, pixel, view)
+    }
+
+    /// The stops metered on a 64 x 64 frame of greys, `pixel` by its place, in the open, stored at
+    /// `light`'s pre-exposure as the game stores them.
+    fn metered_frame(light: CameraLight, pixel: impl Fn(usize) -> f32, view: Exposed) -> f32 {
         const SIZE: (u32, u32) = (64, 64);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
@@ -869,11 +959,7 @@ mod tests {
         let hdr = Plane::new(&device, "hdr", SIZE, HDR_FORMAT);
         let pixels: Vec<u16> = (0..SIZE.0 as usize * SIZE.1 as usize)
             .flat_map(|k| {
-                let value = match (k % 16 < black, k % 2) {
-                    (true, 0) => 0.0,
-                    (true, _) => f32::NAN,
-                    (false, _) => lit,
-                };
+                let value = pixel(k) * camera_exposure::pre_exposure_scale(light.pre_exposure);
                 [value, value, value, 1.0].map(half_bits)
             })
             .collect();
@@ -907,7 +993,7 @@ mod tests {
             false,
             view,
             Metering::Adapt(1.0),
-            0,
+            light.pre_exposure,
         );
         let bytes = crate::read_buffer(&device, &queue, encoder, post.state(view), 16);
         f32::from_le_bytes(bytes[..4].try_into().unwrap())
@@ -928,6 +1014,7 @@ mod tests {
         // Space over the dawn: the sunlit face on a sixteenth of the picture.
         let dawn = CameraLight {
             ev100: Some(5.0),
+            unfaded_ev100: Some(5.0),
             trim_down: camera_exposure::trim_down_stops(5.0, 0.0),
             lift: 0.0,
             ..noon
@@ -940,6 +1027,75 @@ mod tests {
         );
     }
 
+    /// A light of EV100 `ev100` with the evening `dusk` of the way to night and `above_night` stops
+    /// over the night's own.
+    fn evening(ev100: f32, dusk: f32, above_night: f32) -> CameraLight {
+        CameraLight {
+            ev100: Some(ev100),
+            unfaded_ev100: Some(ev100),
+            dusk,
+            above_night,
+            trim_up: camera_exposure::TRIM_UP_NIGHT_STOPS,
+            // A night's light is too dim for half floats as it is.
+            pre_exposure: camera_exposure::PRE_EXPOSURE_MAX_STOPS,
+            ..CameraLight::default()
+        }
+    }
+
+    #[test]
+    fn the_evening_goes_from_the_days_exposure_to_what_the_night_will_show() {
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 0.02, "{got}, not {want}");
+        let night = camera_exposure::exposure_stops_for_ev100(camera_exposure::NIGHT_LIMIT_EV100);
+        let [setting, ..] = evening(5.0, 0.0, 0.0).window();
+        // A grey ground, which the camera of the day puts at middle grey.
+        let lit = 0.18 * (-setting).exp2();
+        let at = |dusk| metered(evening(5.0, dusk, 10.0), 0, lit, Exposed::Primary);
+        near(at(0.0), setting);
+        // By night the same ground will be ten stops darker, at the night limit's exposure: the
+        // camera goes there evenly, not following the light down in between.
+        near(at(0.5), (setting + night - 10.0) / 2.0);
+        near(at(1.0), night - 10.0);
+        // The night itself is as it was: the camera is at its limit.
+        let dark = 0.18 * (-night - 2.0).exp2();
+        let limit = camera_exposure::NIGHT_LIMIT_EV100;
+        near(
+            metered(evening(limit, 1.0, 0.0), 0, dark, Exposed::Primary),
+            night,
+        );
+    }
+
+    #[test]
+    fn a_lamp_closes_the_camera_after_dusk_and_not_by_day() {
+        let night = camera_exposure::exposure_stops_for_ev100(camera_exposure::NIGHT_LIMIT_EV100);
+        let limit = camera_exposure::NIGHT_LIMIT_EV100;
+        let grey = 0.18 * (-night).exp2();
+        // One pixel in sixteen is `over` times the ground: the lamp's.
+        let with_lamp = |dusk, over: f32| {
+            let pixel = move |k: usize| {
+                if k.is_multiple_of(16) {
+                    grey * over
+                } else {
+                    grey
+                }
+            };
+            metered_frame(evening(limit, dusk, 0.0), pixel, Exposed::Primary)
+        };
+        let open = with_lamp(0.0, 100.0);
+        assert!(
+            (open - (night - 100.0f32.log2() / 16.0)).abs() < 0.02,
+            "{open}"
+        );
+        // Closed until the lamp's pixels are at twice the light that shows as middle grey's.
+        let held = with_lamp(1.0, 100.0);
+        let want = night - (100.0f32 * 0.18 / 2.0).log2();
+        assert!((held - want).abs() < 0.05, "{held}, not {want}");
+        // No further than six stops under the limit's exposure.
+        let glare = with_lamp(1.0, 50_000.0);
+        assert!((glare - (night - 6.0)).abs() < 0.05, "{glare}");
+        // Nothing bright: nothing changes.
+        assert_eq!(with_lamp(1.0, 1.0), with_lamp(0.0, 1.0));
+    }
+
     #[test]
     fn the_bloom_sigmas_are_the_prototypes_scaled_by_the_width_over_640() {
         // The source is the prototype's `width / 640`; the owner picked from a 1280-wide sheet.
@@ -949,13 +1105,37 @@ mod tests {
     }
 
     #[test]
-    fn the_exposure_aims_lower_the_darker_the_sky() {
-        let night = night_stopgap::GREY_SHARE;
-        assert_eq!(grey_share(0.0), 1.0);
-        assert_eq!(grey_share(1.0), night);
-        assert!(grey_share(0.5) < 1.0 && grey_share(0.5) > night);
-        assert_eq!(grey_share(-3.0), 1.0, "clamped");
-        assert_eq!(grey_share(9.0), night, "clamped");
+    fn the_night_grade_mutes_dim_things_only_and_keeps_black_black() {
+        let green = [0.006, 0.012, 0.004];
+        assert_eq!(night_mute(green, 0.0), green, "noon: nothing");
+        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let dim = night_mute(green, 0.65);
+        assert!(dim[2] > dim[0], "dim green goes silver-blue: {dim:?}");
+        assert!(
+            (luminance(dim) / luminance(green) - 1.0).abs() < 0.01,
+            "{dim:?}"
+        );
+        let lamp_lit = [0.6, 0.4, 0.15];
+        assert_eq!(
+            night_mute(lamp_lit, 1.0),
+            lamp_lit,
+            "lit things keep colour"
+        );
+        assert_eq!(night_mute([0.0; 3], 1.0), [0.0; 3]);
+    }
+
+    #[test]
+    fn the_night_lifts_what_the_moon_does_not_light_off_black() {
+        // The linear display light of a trunk's shadow side under a full Moon, before any lift.
+        let trunk = [2.0e-4; 3];
+        assert_eq!(shadow_lift(1.0, 0.0, 0.0), [GRADE_LIFT; 3], "noon");
+        assert_eq!(shadow_lift(0.0, 1.0, 0.65), [0.0; 3], "a cave");
+        let code = |lift| lifted_grade(trunk, 0.0, lift).map(|x| crate::srgb_encode(x) * 255.0);
+        let dusk = code(shadow_lift(1.0, 0.0, 0.0));
+        let night = code(shadow_lift(1.0, 1.0, 0.65));
+        assert!(dusk[1] < 8.0, "black without the night's lift: {dusk:?}");
+        assert!(night[1] > 12.0 && night[1] < 30.0, "{night:?}");
+        assert!(night[2] > night[0], "silver-blue: {night:?}");
     }
 
     #[test]
@@ -1007,6 +1187,7 @@ mod tests {
         };
         let vec3 = |c: [f32; 3]| format!("vec3<f32>({:?}, {:?}, {:.2})", c[0], c[1], c[2]);
         has("MIDDLE_GREY", format!("{MIDDLE_GREY:?}"));
+        has("HIGHLIGHT_BINS", format!("{HIGHLIGHT_BINS}u"));
         has("LOTTES_A", format!("{LOTTES_A:?}"));
         has("LOTTES_D", format!("{LOTTES_D:?}"));
         has("LOTTES_MAX", format!("{LOTTES_HDR_MAX:?}"));
@@ -1021,7 +1202,13 @@ mod tests {
         has("GAIN", format!("{GRADE_GAIN:?}"));
         has("VIGNETTE", format!("{GRADE_VIGNETTE:?}"));
         has("LIFT", format!("{GRADE_LIFT:?}"));
+        has("NIGHT_LIFT", format!("{NIGHT_LIFT:?}"));
         has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
         has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
+        has("NIGHT_COOL", vec3(NIGHT_COOL));
+        has(
+            "NIGHT_DIM",
+            format!("vec2<f32>({:?}, {:?})", NIGHT_DIM[0], NIGHT_DIM[1]),
+        );
     }
 }

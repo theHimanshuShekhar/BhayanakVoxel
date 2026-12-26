@@ -88,6 +88,70 @@ fn moonlit(brightness: f32, pin: Option<u32>) -> (Vec<f32>, u32) {
     )
 }
 
+/// `floor` with a roof over its middle, so that what is under it is lit mostly by light that has
+/// bounced, which comes through the radiance cache.
+fn roofed_floor() -> Scene {
+    let mut store = BrickStore::new();
+    for x in -96..96 {
+        for z in -96..96 {
+            for y in -2..0 {
+                store.set(VoxelCoord([x, y, z]), Some(rock()));
+            }
+        }
+    }
+    for x in -48..48 {
+        for z in -32..16 {
+            store.set(VoxelCoord([x, 28, z]), Some(rock()));
+        }
+    }
+    Scene::new(&store, None)
+}
+
+/// The linear light under [`roofed_floor`] of the night of `moonlit`, `brightness` times as
+/// bright, through the radiance cache and the denoiser.
+fn bounced_moonlight(brightness: f32, pin: Option<u32>) -> Vec<f32> {
+    let mut gpu = Offscreen::new(SIZE.0, SIZE.1, &roofed_floor()).unwrap();
+    let level = 7e-6 * brightness;
+    gpu.set_look(Look {
+        atmosphere: Some(Atmosphere {
+            sun_light: [0.0; 3],
+            night_floor: NightFloor {
+                horizon: [level; 3],
+                zenith: [level; 3],
+            },
+            ..Atmosphere::PHYSICAL
+        }),
+        ..Look::PHYSICAL
+    });
+    gpu.set_day_sky(night(), true);
+    gpu.set_flat_ambient(false);
+    gpu.set_gi_reach(GiReach::FLOOR);
+    gpu.set_denoise(Denoise::Full);
+    gpu.pin_pre_exposure(pin);
+    let camera = Camera::looking_at([0.0, 12.0, 60.0], [0.0, 8.0, -20.0]);
+    for _ in 0..16 {
+        gpu.render(&camera);
+    }
+    let ((_, _, hdr), _) = gpu.read_hdr_and_bloom();
+    hdr.iter().map(luminance).collect()
+}
+
+#[test]
+fn bounced_moonlight_is_the_light_of_a_bright_night_scaled_down() {
+    // The cache's step, the denoiser's floors and the half floats at two scales of light: the
+    // night 2^20 times as bright is in the day's precision, the moonlit one in the night's.
+    const UP: f32 = (1u32 << 20) as f32;
+    let reference: Vec<f32> = bounced_moonlight(UP, Some(0))
+        .iter()
+        .map(|v| v / UP)
+        .collect();
+    let light = bounced_moonlight(1.0, None);
+    let (mean, worst, brightness) = errors(&light, &reference);
+    println!("bounced: error mean {mean:.5} worst {worst:.5} brightness {brightness:.5}");
+    assert!(mean < 0.005, "the pixels are off by {mean} on the mean");
+    assert!((brightness - 1.0).abs() < 0.005, "brightness {brightness}");
+}
+
 /// The mean and the greatest of the pixels' relative errors against `reference`, and the ratio
 /// of the mean light to the reference's, over the pixels that the reference lights.
 fn errors(light: &[f32], reference: &[f32]) -> (f32, f32, f32) {
@@ -230,8 +294,8 @@ fn a_step_of_the_pre_exposure_on_a_still_view_neither_flashes_nor_loses_history(
     }
 }
 
-/// A rock and two lamps of one table: `rock` and `warm light` as they are built in, and a lamp far
-/// past what a half float holds once the camera is open.
+/// A rock and two lamps of one table: a rock, a lamp of 10 U and one far past what a half float
+/// holds once the camera is open.
 fn lamps() -> (MaterialTable, Material, Material, Material) {
     let entry = |id: u32, name: &str, emission: f32| {
         format!(
@@ -308,7 +372,7 @@ fn a_bright_emitter_in_the_night_gives_no_infinity_and_no_nan() {
     for v in signals.iter().flatten() {
         assert!(v.is_finite() && *v >= 0.0, "{v}");
     }
-    // The warm light's kind (10 U) is shown as it is; what is past a half float's most (64 U with
+    // The 10 U lamp is shown as it is; what is past a half float's most (64 U with
     // the camera fully open) is held at it.
     let most = hdr.iter().flatten().copied().fold(0.0, f32::max);
     let held = 65_504.0 / (1u32 << PRE_EXPOSURE_MAX_STOPS) as f32;

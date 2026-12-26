@@ -67,9 +67,11 @@ These are computed from the coefficients and ignore the Planet's curvature.
   - `exposure = 1 / (1.2 · 2^EV100)`
   - The look sheet had EV100 14.85 at noon, 11.85 at golden hour and 9.99 at dusk.
 - **Eye adaptation:** a trim measured from the picture moves it by at most **5 stops up and 2.5 down** by day, so a walk under the canopy opens up while open land keeps its setting. At 2.5 stops up, shade under trees stayed near black at noon. Once the sun is down it opens by at most **3.5** (fading in as the sun sinks from 6° to 3°): with 5, dusk under dense trees was brighter than noon and night looked like the day's shade. The trim aims the geometric mean luminance of the whole picture (every pixel, the sky too) at middle grey 0.18, and closes in on it with a time constant of 2.5 s. A pixel counts as no darker than 3 stops past the most the camera may open, so a black cave mouth on a quarter of a noon picture opens it by at most 2 stops.
-- **A jump of the light** (the sun further than 2 degrees, or the light by more than 2 stops, in one frame): nothing gathered under the old light is kept (the radiance cache, the denoiser's and upscaler's histories, the clouds' history and shadow map), and if it is the clock that jumped, the exposure is set at once, as on a first frame. A running clock never does this.
+- **A jump of the light** (the sun further than 2 degrees, or the light by more than 2 stops, in one frame; a running clock's light is measured without the twilight's fade, which alone moves it by more than that on the fastest day): nothing gathered under the old light is kept (the radiance cache, the denoiser's and upscaler's histories, the clouds' history and shadow map), and if it is the clock that jumped, the exposure is set at once, as on a first frame. A running clock never does this.
 - **From space:** as the camera climbs out of the air, black pixels fade out of the metering, and the trim down grows until the camera can close 2.5 stops below the setting for the Planet's sunlit face (EV100 15), whatever the hour under it.
-- **The night limit:** the camera never opens past **EV100 −1**, and the trim cannot go past that.
+- **The night limit:** the camera never opens past **EV100 −2**, and the trim cannot go past that. Under a full moon the ground and the trunks can be read, and it is still clearly night.
+- **One even evening:** left alone, the camera would make up for the failing light until it met the night limit, so the land stayed day-bright to 12° under and was black 3° later. Instead, from the horizon to 18° below it, the picture's brightness goes in even steps from what the day's metering would show to what the night will show (the light still to go, counted in stops above the night's own). Noon and midnight are unchanged.
+- **Lamps do not blow out:** after dusk the camera also closes until the brightest 2% of the picture's pixels sit at 2.0 in linear light (as their geometric mean), by at most 6 stops under the night limit. It comes in over the first 5° of dusk and does nothing by day. It is measured from a histogram of the whole picture, so it moves smoothly as a lamp enters or leaves the view, at the adaptation's own speed.
 - **Caves and closed rooms:** 256 rays from the camera measure the share of the sky it sees (water and foliage count as sky). Under a quarter of the sky, the less it sees, the more its setting moves from daylight to the night limit. A cave therefore looks the same at noon and at midnight. Near lamps or lava it darkens as far as it needs to, beyond 2.5 stops if necessary. An unlit cave is black.
 
 ## Tone and bloom
@@ -84,10 +86,10 @@ The Grade changes how the image is shown, never the light.
 
 | Time | The Grade | Status |
 | --- | --- | --- |
-| Always | Teal +0.10, gain 1.05, a shadow lift of 0.03 where daylight reaches, then a vignette. The lift is `v + 0.03 · (1 − v)⁴` in square-root space, faded out with the sky share, so an unlit cave stays black, and with the camera's height, so from the top of the air up space is black | Built |
+| Always | Teal +0.10, gain 1.05, a shadow lift of 0.03 where daylight reaches, then a vignette. The lift is `v + 0.03 · (1 − v)⁴` in square-root space, faded out with the sky share, so an unlit cave stays black, and with the camera's height, so from the top of the air up space is black. Night adds to it (see Night) | Built |
 | Noon | Neutral: whites stay white | Built |
 | Golden hour | Clearly warm, rock in shade too, and no brighter: white balance 0.98 / 1 / 0.95 and slope 1.175 / 0.99 / 0.81 (red, green, blue), fitted to the mock-up we picked. In full with the sun 0° to 10° up, gone above 30° and below −6°, and none in caves | Built |
-| Night | Violet in the sky, far haze and reflections; silver-blue, muted ground, scaled by the sun's elevation | Decided, not built yet ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490)) |
+| Night | Violet in the sky, far haze and water's sky mirror; silver-blue, muted ground where the sky reaches. Both come with the dark, a little behind it: from nothing at the horizon to full with the sun 18° under, as the 1.5 power of the way there (about a fifth at 6°, half at 11°). None by day and none in caves. See Night | Built |
 
 ## Material brightness
 
@@ -106,19 +108,29 @@ The Grade changes how the image is shown, never the light.
 
 ## Night
 
-**Decided, not built yet, except pre-exposure** ([The night look](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/490)). No night has been rendered under the new light, so these are starting points to settle by eye.
+No light is tinted at night either: the violet and the silver-blue are the Grade's. Nothing here has been judged by eye on the GPU PC yet, so the strengths marked *to settle* may move.
 
-Until then `main` draws a **stopgap**, all of it in `night_stopgap.rs`: the Moon's light, disc and night sky floor from before, none of them physical; the camera counts the night's light 15 times over; and at full night the trim aims at 0.42 of middle grey, so night in open land is about as bright on screen as it was. Under dense trees it stays below that aim: the trim's +3.5-stop limit after sunset holds it, not the night limit.
-
-- **Dark but readable:** a violet sky over silver-blue ground. The night limit above sets how dark.
-- **The Moon** gives about **0.16 lux** (about 7e-6 U). Its radius is 0.03 rad, larger than life, until its orbit sets the size.
-- **Pre-exposure** (built, [Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)): light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure, by its whole stops, from none by day to at most 10 (×1024). It changes nothing you can see.
+- **Dark but readable:** a violet sky over silver-blue ground. The night limit above sets how dark, and the camera counts the night's light as it is.
+- **The Moon** gives about **0.16 lux** (7e-6 U above the air, neutral), less by its phase. Its radius is 0.03 rad, larger than life, until its orbit sets the size. Its disc is exactly as bright as gives that light, so at night it clips to white and by day it is barely there; a faint halo (0.3% of the disc) goes round it.
+- **Twilight ends:** the sun's light leaves the air between 6° and 18° below the horizon, as it does on Earth (16 stops of fade, *to settle*). This Planet has 31 km of air over a 100 km radius, so without the fade the midnight sky stays as bright as Earth's dusk and drowns the Moon and stars. Seen from above the air, the lit limb is not faded.
+- **The night sky's glow:** 2e-6 U at the horizon and 1.2e-6 U at the zenith, neutral (*to settle*). Stars are 1e-5 to 9e-5 U.
+- **The violet** (*to settle*) multiplies the camera's view of the sky, the haze and water's mirror of the sky by (2.2, 0.35, 3.6), which keeps their luminance. Bounce light does not read it, and glossy reflections are not tinted.
+- **The silver-blue ground** (*to settle*): dim pixels (all of it below 0.04 after exposure, none above 0.25) go 65% of the way to (0.83, 1.01, 1.40) times their own luminance, as eyes see by night. Bright things, such as lamp pools, lava and the Moon, keep their colour.
+- **Shadows are dark, not black** (*to settle*): the shadow lift above gains up to 0.04 more, as the night comes (the night Grade's own way there, unmuted), as silver-blue as the muting. A trunk that stands against a full Moon reads at about 19 of 255, and moonlit snow at about 30; without it the trunk reads 6, which looks like a hole. None by day, none in caves.
+- **The shadow's handoff** between the sun and the Moon (ADR 0005) is over a lead of 0.0005 U by day, divided by the pre-exposure scale at night.
+- **Pre-exposure** ([Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)): light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure, by its whole stops, from none by day to at most 10 (×1024). It changes nothing you can see. The handoff above, the denoiser's floors and the light cache's smallest step follow the same scale. At ×1024 an image holds at most about 64 U; the brightest emitter (the molten core, 12 U) is under it.
 - **No Moon:** the ground is nearly black, and the skyline shows against the faint starry sky.
-- **Emitters** have real strengths, per Material:
-  - a 20 cm lamp matches full moonlight at about 15 m (about 900 cd/m²)
-  - a torch matches it at about 10 m (about 15 cd)
-  - lava is much brighter than lamps
-  - crystals, mushrooms and moss are soft glows that barely show in daylight
+- **Emitters** have real strengths, per Material, in U:
+
+| Material | Strength | What it looks like |
+| --- | --- | --- |
+| Lamps (white, warm and coloured) | 0.17 (about 900 cd/m²) | A 20 cm lamp matches full moonlight at about 15 m. Its face clips to white at night |
+| Hue crystals | 0.002 | Soft glows that barely show in daylight |
+| Crystal | 0.0008 | The same |
+| Glowing mushroom | 0.0005 | The same |
+| Glowing moss | 0.0002 | The same |
+| Lava | 8 | Much brighter than a lamp: clips to white in the open at night, orange in a cave where the camera closes down |
+| Molten core | 12 | The same |
 
 ## Crisp close shots
 

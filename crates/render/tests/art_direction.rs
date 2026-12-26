@@ -983,11 +983,12 @@ fn bloom_at(
 #[test]
 fn the_bloom_of_a_bright_pixel_is_the_prototypes_blur_at_its_sigmas_within_the_quarter_size_error()
 {
-    // One lamp in a black sky, seen from 91 Voxels away, so that it is about a pixel: the image is
-    // black everywhere but there, and what the GPU's bloom is, is the blur of that pixel.
+    // One Voxel of the molten core in a black sky, seen from 91 Voxels away, so that it is about a
+    // pixel: the image is black everywhere but there, and what the GPU's bloom is, is the blur of
+    // that pixel. (A lamp gives 0.17 U since #490, under the 1 U this needs.)
     let (width, height) = (640usize, 360usize);
     let mut store = BrickStore::new();
-    store.set(VoxelCoord([0, 0, 0]), Some(material("white light")));
+    store.set(VoxelCoord([0, 0, 0]), Some(material("molten core")));
     let scene = Scene::new(&store, None);
     let mut gpu = Offscreen::new(width as u32, height as u32, &scene).unwrap();
     gpu.set_stages(Stages { bloom: true, ..OFF });
