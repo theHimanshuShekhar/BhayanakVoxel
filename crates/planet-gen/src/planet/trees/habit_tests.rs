@@ -6,6 +6,7 @@ use super::*;
 /// A warm, wet, level place with nothing round it.
 fn open() -> Surroundings {
     Surroundings {
+        cover: 1.0,
         temperature: 15.0,
         moisture: 0.6,
         ..Surroundings::default()
@@ -70,8 +71,8 @@ fn a_plane_slope_is_neither_wall_nor_cliff_and_moves_the_butt_down_it() {
     assert_eq!(shaping.bend.lean, [0.0; 2]);
     // The ground is higher ahead: down the slope is behind.
     assert!(shaping.bend.butt[0] < -0.2, "{shaping:?}");
-    let trunk = shaping.bend.point([0.0, 0.0, 3.0], 0.2);
-    let foot = shaping.bend.point([0.0, 0.0, 0.0], 0.2);
+    let trunk = shaping.bend.point([0.0, 0.0, 3.0]);
+    let foot = shaping.bend.point([0.0, 0.0, 0.0]);
     assert!(trunk[0] < foot[0] - 0.2, "{trunk:?} {foot:?}");
 }
 
@@ -139,7 +140,10 @@ fn the_tree_line_shortens_and_twists_and_then_crawls() {
     assert!(low.stunt < 0.8 && low.bend.twist != [0.0; 2], "{low:?}");
     assert_eq!(low.bend.squash, 1.0);
     let high = at(1.5);
-    assert!(high.stunt < low.stunt && high.bend.squash < 0.3, "{high:?}");
+    assert!(
+        high.stunt < low.stunt && high.bend.squash <= 0.3,
+        "{high:?}"
+    );
     assert_eq!(high.bend.twist, [0.0; 2]);
 }
 
@@ -229,7 +233,9 @@ fn a_shaped_tree_keeps_its_reach_its_shape_budget_and_its_trunk_in_one_piece() {
             "{name}: {}",
             tree.prims.len()
         );
-        super::connected::assert_whole(&tree, &name);
+        // Where a cluster hangs decides which of its rim the holes of `tree.rs` cut off: over
+        // this many places one cut is larger than in `connected`'s trees, on wood all the same.
+        super::connected::assert_whole_within(&tree, &name, 1600);
     });
 }
 

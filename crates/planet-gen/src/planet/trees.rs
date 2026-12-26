@@ -35,7 +35,7 @@
 //! **Species (#522,** `species`, `docs/plants/kinds.md`**).** Oak, maple, birch, beech, pine,
 //! spruce, fir and larch are what the Biomes' rows name. A species is a row of numbers and one of two body plans (a leafy crown, or whorls
 //! round a straight trunk), and a tree of it is young (a fifth), grown or very old (a tenth) and
-//! as open or as crowded as its Biome's cover. Each row has a shape budget that a test holds.
+//! as open or as crowded as its neighbours. Each row has a shape budget that a test holds.
 //!
 //! The trees are denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is
 //! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a species, a jungle tree (buttress roots, limbs
@@ -64,6 +64,14 @@
 //! mix moves with the Climate, one forest patch in twenty is old (more very old trees and logs),
 //! some trees by water and in small groves are another kind, and a few cells have a tree, a pair
 //! or a row of their own. Only the last adds trees. All of it is a function of the place.
+//!
+//! **A tree answers its place (#526,** `habit`, `docs/plants.md` §3**).** A species tree is crowded
+//! on each side by the neighbouring trees' sites (never their shapes), so a forest's edge has leaves
+//! to the ground on its open side; it leans over fresh water, the wind sweeps it on ridges,
+//! heights and coasts, a slope bends its butt, rock beside it takes its side and a cliff's edge its
+//! lean, it is shorter at the dry or cold end of its range, and at the tree line twisted and then a
+//! mat. The strength of each is data in the kind's row. All of it is worked out from the generated
+//! world round the anchor, so an Edit does not change it.
 //!
 //! **A Plant only fills air**, as a crystal cluster does: the ground, the water and the caves are
 //! what the terrain says, so every shortcut that proves a brick solid stays true and the ones

@@ -30,11 +30,13 @@ const SPIRE_TALL: f64 = 1.2;
 const SPIRE_MOST: f64 = 39.5;
 /// Below this share of its height a pine's trunk keeps the dark bark.
 const PINE_FOOT: f64 = 0.45;
+/// How much larger a mat's leaf clusters are.
+const MAT_CLUMP: f64 = 2.0;
 /// A side of a leafy tree with at most [`OPEN_SIDE`] of crowding, whose opposite side has at
 /// least [`CROWDED_SIDE`], is a forest's edge (#526): boughs hang down it, [`SKIRT_TURN`] to
 /// either hand of straight out (the other leg of 1).
-const OPEN_SIDE: f64 = 0.05;
-const CROWDED_SIDE: f64 = 0.8;
+const OPEN_SIDE: f64 = 0.15;
+const CROWDED_SIDE: f64 = 0.6;
 const SKIRT_TURN: f64 = 0.45;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -306,11 +308,13 @@ static FORMS: [Form; 8] = [
         kind: Kind::Spruce,
         budget: 1100,
         reacts: Reacts {
-            water: 0.04,
+            water: 0.01,
+            // A spire is stiff in the wind.
+            wind: 0.3,
             dry: 0.28,
             cold: -15.0,
             parched: 0.0,
-            slope: 0.5,
+            slope: 0.3,
             rock: 0.6,
             ..REACTS
         },
@@ -324,7 +328,7 @@ static FORMS: [Form; 8] = [
         share: (0.96, 0.58),
         limbs: 6,
         angle: [(0.93, -0.36), (0.8, 0.6)],
-        clump: (0.46, 0.66),
+        clump: (0.5, 0.72),
         flat: 0.5,
         gap: 0.95,
         sag: (0.1, 0.12),
@@ -559,13 +563,20 @@ impl Builder<'_> {
     pub(super) fn species(&mut self, f: &Form, shaping: &Shaping, stand: Stand, leaf: Material) {
         let spire = stand == Stand::Spire;
         let (age, size) = age_and_size(self.dice, spire, stand == Stand::Old);
-        let g = Grown::of(f, age, shaping.mean_crowd(), size, spire, shaping.stunt);
+        let mut g = Grown::of(f, age, shaping.mean_crowd(), size, spire, shaping.stunt);
+        // A mat at the tree line is a dense cushion: its clusters are larger, as they overlap
+        // once it is pressed flat.
+        if shaping.bend.squash < 1.0 {
+            g.clump = (g.clump.0 * MAT_CLUMP, g.clump.1 * MAT_CLUMP);
+        }
+        let widest = shaping.reach.iter().fold(0.0, |a: f64, &b| a.max(b));
         self.bend = Bend {
             sweep_from: g.foot,
             out_rise: (0.35 * g.height).max(0.5),
             turn: (0.4 * g.height).max(0.5),
             ..shaping.bend
-        };
+        }
+        .within(g.height, g.radius * widest);
         self.seed_crown();
         self.wood.reserve(f.budget / 3);
         self.leaf.reserve(f.budget * 2 / 3);
@@ -574,13 +585,20 @@ impl Builder<'_> {
             Plan::Leafy => self.leafy_species(f, &g, shaping, leaf),
             Plan::Whorled => self.whorled_species(f, &g, shaping, leaf),
         }
-        if g.age == Age::Young {
-            // Smaller than a Voxel of level 5, which its clusters can miss: it claims the one at
+        if g.age == Age::Young || shaping.bend.squash < 1.0 {
+            // A young tree, or a mat at the tree line. Smaller than a Voxel of level 5, which its clusters can miss: it claims the one at
             // its crown's middle, as a mass does from level 6.
             let mid = 0.5 * (g.foot + g.height);
-            let r = [g.radius, g.radius, 0.5 * (g.height - g.foot)];
+            // A mat is low and dense: a smaller one, so that it grows by little there.
+            let wide = if shaping.bend.squash < 1.0 {
+                0.7 * g.radius
+            } else {
+                g.radius
+            };
+            let r = [wide, wide, 0.5 * (g.height - g.foot)];
             self.blob_band([0.0, 0.0, mid], r, leaf, Some((CENTER_CLAIM | 5, 5)));
-        } else {
+        }
+        if g.age != Age::Young {
             self.root_flare(&g);
         }
         if f.bark != BARK {
@@ -703,7 +721,8 @@ impl Builder<'_> {
                     d[1] * reach * 0.65,
                     0.5 * (start[2] + low),
                 ];
-                let r0 = (pr * 0.3).max(TIP_RADIUS);
+                // Thick enough that its wood still shows where a bough is thin ([`BOUGH_WIDTH`]).
+                let r0 = (pr * 0.3).max(2.5 * TIP_RADIUS);
                 self.bough(start, mid, (r0, 0.5 * r0));
                 self.bough(mid, end, (0.5 * r0, TIP_RADIUS));
                 let limb = n as usize + 3 + 2 * side + k;

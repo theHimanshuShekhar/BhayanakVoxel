@@ -1533,3 +1533,14 @@ impl Planet {
         hash
     }
 }
+
+/// How crowded the trees of a Biome stand, 0 in the open to 1 in a forest, from the cover that
+/// its row asks of the trees that stand anywhere or in their patches.
+pub(super) fn crowd_of(row: &crate::biomes::Biome) -> f64 {
+    let cover: f64 = entries(row)
+        .filter(|(_, mode, _)| !matches!(mode, Mode::Bank | Mode::Grove | Mode::Row))
+        .filter(|(kind, _, _)| kind.leaf().is_some())
+        .map(|(_, _, density)| density)
+        .sum();
+    ((cover - 0.15) / 0.4).clamp(0.0, 1.0)
+}

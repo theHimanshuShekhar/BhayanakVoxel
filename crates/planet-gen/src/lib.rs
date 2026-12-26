@@ -100,7 +100,9 @@ pub use caves::Tube;
 /// 29 (an earlier number of #522) and 30 (#362) are other branches' numbers.
 /// 33 is where each kind grows (#523): patches of one lead kind, the mix following the Climate,
 /// old-forest patches, riverside kinds, and groves and rows of the Biome table's own.
-pub const GENERATOR_VERSION: u32 = 33;
+/// 34 is where a species tree answers its place (#526): crowding per side from its neighbours, water,
+/// wind, slope, the dry or cold end of its range, the tree line and rock beside it.
+pub const GENERATOR_VERSION: u32 = 34;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

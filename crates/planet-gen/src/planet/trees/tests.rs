@@ -1950,6 +1950,19 @@ fn leaf_at(tree: &Tree, l: [f64; 3]) -> bool {
         .any(|p| p.leaf && tree.prim_has_at(p, l, world, 0, 1.0))
 }
 
+/// The last prim of the trunk or limb that starts with `first`: the pieces that go on from one
+/// another, as a bend cuts them (#526).
+fn last_of_chain(tree: &Tree, first: usize) -> usize {
+    let mut last = first;
+    while let (Some((_, b)), Some(next)) = (ends(&tree.prims[last]), tree.prims.get(last + 1)) {
+        if !(next.trunk && ends(next).is_some_and(|(a, _)| distance(minus(a, b)) < 0.01)) {
+            break;
+        }
+        last += 1;
+    }
+    last
+}
+
 /// Whether there is a leaf within 80 cm of `from` along one of eight level directions.
 fn sides_with_leaf(tree: &Tree, from: [f64; 3]) -> usize {
     [
@@ -1979,8 +1992,11 @@ fn a_conifers_leader_is_covered_to_its_tip() {
     let mut bare = Vec::new();
     for tree in conifers.step_by(7).take(60) {
         // The trunk's capsules are the first of the tree's list.
-        let trunk: Vec<_> = tree.prims.iter().take(4).filter_map(ends).collect();
-        let end = trunk[3].1;
+        let trunk: Vec<_> = tree.prims[..=last_of_chain(tree, 0)]
+            .iter()
+            .filter_map(ends)
+            .collect();
+        let end = trunk[trunk.len() - 1].1;
         let mut z = 0.9 * end[2];
         let (mut sides, mut heights) = (0, 0);
         while z <= end[2] {
@@ -2041,13 +2057,13 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
             .step_by(11)
             .take(40)
         {
-            // A trunk is four capsules from a rooted one.
+            // A trunk is the capsules that go on from a rooted one.
             let rooted: Vec<usize> = (0..tree.prims.len())
                 .filter(|&i| matches!(tree.prims[i].shape, Shape::Limb { rooted: true, .. }))
                 .collect();
             let stem_tops: Vec<usize> = match rooted.len() {
                 0 | 1 => Vec::new(),
-                _ => rooted.iter().map(|i| i + 3).collect(),
+                _ => rooted.iter().map(|&i| last_of_chain(tree, i)).collect(),
             };
             let limbs: Vec<_> = tree
                 .prims
@@ -2075,9 +2091,13 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
                 });
                 assert!(
                     near,
-                    "{kind:?} at {:?}: a bare end {:?} m from the foot",
+                    "{kind:?} at {:?}: a bare end {:?} m from the foot (prim {i} of {}, from {:?}, trunk {}, next {:?}, rooted {rooted:?})",
                     tree.anchor,
-                    b.map(|v| (v / M * 10.0).round() / 10.0)
+                    b.map(|v| (v / M * 10.0).round() / 10.0),
+                    tree.prims.len(),
+                    a.map(|v| (v / M * 10.0).round() / 10.0),
+                    tree.prims[i].trunk,
+                    tree.prims.get(i + 1).and_then(ends)
                 );
             }
         }
@@ -2179,7 +2199,11 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
                 };
                 assert!(
                     hits > 0,
-                    "{kind:?} tree {pick_idx} level {level}: no leaf Voxel (gone)"
+                    "{kind:?} tree {pick_idx} level {level}: no leaf Voxel (gone): {} leaf shapes, {} m high, {} m wide, at {:?}",
+                    leaf_prims.len(),
+                    tree.height / M,
+                    tree.width / M,
+                    tree.anchor
                 );
                 *vol +=
                     hits as f64 / total as f64 * n_vox as f64 * width * width * width / (M * M * M);

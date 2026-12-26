@@ -3,6 +3,9 @@
 //! dry or cold end of its range; the slope; the tree line; and the rock beside it. A kind's
 //! strength for each is data beside its other numbers ([`Reacts`]).
 //!
+//! How crowded a tree is comes from its Biome's cover, as before #526; the neighbours say which
+//! side of it is open, at a forest's edge or in a clearing.
+//!
 //! All of it is a function of the generated world round the anchor (ADR 0003), so a tree is the
 //! same at every level and in any order, and an Edit nearby does not change it. A neighbour is
 //! read as a **site** (where it stands, its kind and its size), never as a shape: the sites of a
@@ -13,27 +16,30 @@
 
 use std::cell::RefCell;
 
-use super::place::{Site, Spot, cube_of};
+use super::place::{Site, Spot, crowd_of, cube_of};
 use super::*;
 use crate::biomes::Biome;
 use crate::detail;
 use crate::world_map::Family;
 
-/// How far to its side a tree looks for neighbours, in metres: the width of a cube of sites, so
-/// that they are all in the 27 cubes round its own.
-const NEAR: f64 = SITE_CELL as f64 / M;
+/// How far to its side a tree looks for neighbours, in metres. A forest's trees stand far enough
+/// apart that within one cube of sites (6.4 m) a third of them have a side with nobody on it;
+/// within this, one in eighty.
+const NEAR: f64 = 9.6;
 /// A neighbour more than this far above or below, in metres, does not shade.
 const NEAR_HIGH: f64 = 8.0;
 /// The height of a neighbour, in metres, that counts as one grown tree.
 const FULL_HEIGHT: f64 = 22.0;
-/// The neighbours' weight on a side that makes that side as crowded as a forest.
-const FULL_SIDE: f64 = 0.22;
+/// The neighbours' weight on a side that closes it; with less, it is that much open.
+const SOME_SIDE: f64 = 0.05;
 /// How far from the anchor the ground is probed, in metres.
 const PROBE_AT: f64 = 4.0;
 /// Ground this much higher than the anchor at a probe, in metres, is rock beside the tree, and
 /// this much lower a cliff's edge; either is full at [`WALL_FULL`] more.
 const WALL_FROM: f64 = 2.5;
 const WALL_FULL: f64 = 3.0;
+/// The slope that the butt takes for level (a rise over a run).
+const SLOPE_LEVEL: f64 = 0.08;
 /// The steepest slope the butt answers to (a rise over a run), how far down the slope, in metres,
 /// a metre of rise a metre puts the trunk, and how high it is upright again.
 const SLOPE_MOST: f64 = 0.8;
@@ -41,6 +47,8 @@ const SLOPE_OUT: f64 = 1.2;
 const SLOPE_RISE: f64 = 1.5;
 /// The wind's speed that sweeps a tree in full, metres a second (the westerlies').
 const WIND_FULL: f64 = 12.0;
+/// The share of that speed below which a wind shapes nothing.
+const WIND_CALM: f64 = 0.2;
 /// A tree stands proud of its surroundings from this many metres above the mean of the probes,
 /// and in full at [`RIDGE_FULL`] more; and is high from [`HIGH_FROM`] metres above the sea.
 const RIDGE_FROM: f64 = 0.6;
@@ -48,7 +56,7 @@ const RIDGE_FULL: f64 = 2.0;
 const HIGH_FROM: f64 = 600.0;
 const HIGH_FULL: f64 = 900.0;
 /// How far a metre of crown above its foot is moved downwind in the hardest wind.
-const SWEEP_MOST: f64 = 0.3;
+const SWEEP_MOST: f64 = 0.12;
 /// Where water is looked for, in metres from the anchor, and how close to its edge counts.
 const WATER_AT: [(f64, f64); 2] = [(3.0, 1.0), (6.5, 0.5)];
 const WATER_BAND: f64 = 1.0;
@@ -70,13 +78,16 @@ const LINE_FROM: f64 = 3.0;
 const LINE_MAT: f64 = 1.9;
 /// The share of its height a tree at the line's top has lost, and what a mat keeps of that.
 const LINE_LOSES: f64 = 0.6;
-const MAT_KEEPS: f64 = 0.18;
+const MAT_KEEPS: f64 = 0.3;
 /// The twist of a tree at the line: metres to the side for a metre of height.
 const TWIST_MOST: f64 = 0.35;
 /// The dry or cold end of a kind's range is full this many degrees below [`Reacts::cold`], or
 /// this much moisture share below [`Reacts::parched`].
 const COLD_FULL: f64 = 5.0;
 const PARCHED_FULL: f64 = 0.15;
+/// The room a bent tree leaves inside the trees' side reach, in metres, for the leaf mass round a
+/// point.
+const EDGE_ROOM: f64 = 2.5;
 /// The draw of a tree's dice that turns its twist.
 const TWIST_DRAW: u64 = 1000;
 
@@ -168,9 +179,36 @@ impl Bend {
             || self.squash != 1.0
     }
 
-    /// The point `p` of the upright tree (metres), with a shape of radius `r` round it, where the
-    /// bent one has it, kept within the trees' side reach.
-    pub(super) fn point(&self, p: [f64; 3], r: f64) -> [f64; 3] {
+    /// This bend, made less where a tree of `height` with a crown `wide` to the side (metres)
+    /// would not fit inside the trees' side reach: the whole bend by one share, so that the clamp
+    /// of [`Bend::point`], which would pull leaf off its wood, stays out of it.
+    pub(super) fn within(self, height: f64, wide: f64) -> Bend {
+        let long = |v: [f64; 2]| (v[0] * v[0] + v[1] * v[1]).sqrt();
+        let shift = long(self.butt)
+            + long(self.out)
+            + long(self.lean) * height
+            + long(self.sweep) * (height - self.sweep_from).max(0.0)
+            + long(self.twist) * self.turn;
+        let room = (SIDE_REACH / M - EDGE_ROOM - wide).max(0.5);
+        if shift <= room {
+            return self;
+        }
+        let [butt, out, lean, sweep, twist] =
+            [self.butt, self.out, self.lean, self.sweep, self.twist]
+                .map(|v| v.map(|c| c * room / shift));
+        Bend {
+            butt,
+            out,
+            lean,
+            sweep,
+            twist,
+            ..self
+        }
+    }
+
+    /// Where the bent tree has the point `p` of the upright one (metres), kept [`EDGE_ROOM`] inside
+    /// the trees' side reach. It goes by the point alone, so that what touched still touches.
+    pub(super) fn point(&self, p: [f64; 3]) -> [f64; 3] {
         if !self.bends() {
             return p;
         }
@@ -186,7 +224,7 @@ impl Bend {
                 + self.sweep[a] * sweep
                 + self.twist[a] * twist
         });
-        let most = (SIDE_REACH / M - r - 0.05).max(0.0);
+        let most = SIDE_REACH / M - EDGE_ROOM;
         let away = (x * x + y * y).sqrt();
         let keep = if away > most { most / away } else { 1.0 };
         let height = if p[2] > 0.0 { p[2] * self.squash } else { p[2] };
@@ -260,6 +298,8 @@ fn onto(sides: &mut [f64; 4], way: [f64; 2], weight: f64) {
 /// Lengths are metres, and vectors are in the tree's frame (ahead, across).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Surroundings {
+    /// How crowded its Biome's trees stand, 0 in the open to 1 in a forest.
+    pub(super) cover: f64,
     /// The neighbours' weight on each side.
     pub(super) crowd: [f64; 4],
     /// How much higher the ground is at [`PROBE_AT`] on each side.
@@ -283,7 +323,9 @@ pub(super) struct Surroundings {
 pub(super) fn shaping_of(k: &Reacts, around: &Surroundings, twist_way: [f64; 2]) -> Shaping {
     let mut shaping = Shaping::even(0.0);
     let bend = &mut shaping.bend;
-    shaping.crowd = around.crowd.map(|w| (w / FULL_SIDE).min(1.0) * k.crowd);
+    shaping.crowd = around
+        .crowd
+        .map(|w| around.cover * (w / SOME_SIDE).min(1.0) * k.crowd);
 
     // Rock beside it: it grows on its free side; at a cliff's edge it leans out.
     let ways: [[f64; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
@@ -306,7 +348,9 @@ pub(super) fn shaping_of(k: &Reacts, around: &Surroundings, twist_way: [f64; 2])
 
     // A slope: the butt leaves the ground down it and turns upright.
     let gradient = [0, 1].map(|a| {
-        ((around.rise[a] - around.rise[a + 2]) / (2.0 * PROBE_AT)).clamp(-SLOPE_MOST, SLOPE_MOST)
+        let g = (around.rise[a] - around.rise[a + 2]) / (2.0 * PROBE_AT);
+        // Ground that is as good as level leaves the trunk straight.
+        (g.abs() - SLOPE_LEVEL).max(0.0).min(SLOPE_MOST) * g.signum()
     });
     bend.butt = gradient.map(|g| -g * k.slope * SLOPE_OUT);
 
@@ -319,10 +363,15 @@ pub(super) fn shaping_of(k: &Reacts, around: &Surroundings, twist_way: [f64; 2])
     // The wind, on ridges, heights and coasts: the crown is swept to one side.
     let proud = -0.25 * around.rise.iter().sum::<f64>();
     let ridge = ((proud - RIDGE_FROM) / RIDGE_FULL).clamp(0.0, 1.0);
-    let high = ((around.height - HIGH_FROM) / HIGH_FULL).clamp(0.0, 1.0);
+    // Height alone does not expose a tree in a hollow, which the slopes around it shelter.
+    let open = (1.0 + proud / RIDGE_FULL).clamp(0.0, 1.0);
+    let high = ((around.height - HIGH_FROM) / HIGH_FULL).clamp(0.0, 1.0) * open;
     let exposed = ridge.max(high).max(if around.coast { 1.0 } else { 0.0 }) * k.wind;
     let wind = around.wind.map(|w| w * exposed);
-    let speed = (wind[0] * wind[0] + wind[1] * wind[1]).sqrt().min(1.0);
+    // A light wind, as height alone gives in a valley, shapes nothing.
+    let blows = (wind[0] * wind[0] + wind[1] * wind[1]).sqrt().min(1.0);
+    let speed = (blows - WIND_CALM).max(0.0) / (1.0 - WIND_CALM);
+    let wind = wind.map(|w| w * speed / blows.max(1e-9));
     if speed > 0.0 {
         bend.sweep = wind.map(|w| w * SWEEP_MOST);
         let downwind = wind.map(|w| w / speed.max(1e-9));
@@ -332,7 +381,7 @@ pub(super) fn shaping_of(k: &Reacts, around: &Surroundings, twist_way: [f64; 2])
             shaping.reach[side] *= if with < 0.0 {
                 1.0 + 0.6 * speed * with
             } else {
-                1.0 + 0.25 * speed * with
+                1.0 + 0.2 * speed * with
             };
         }
     }
@@ -485,6 +534,7 @@ impl Planet {
             0.0
         };
         Surroundings {
+            cover: crowd_of(row),
             crowd: [0.0; 4],
             rise,
             water: self.way_to_water(spot, &along),

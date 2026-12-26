@@ -225,6 +225,11 @@ fn a_species_trunk_is_one_piece_and_its_leaves_hang_on_its_wood() {
 
 /// The trunk is one piece at every level, no wood hangs free, and next to no leaf does.
 pub(super) fn assert_whole(tree: &Tree, name: &str) {
+    assert_whole_within(tree, name, FREE_CLUMP);
+}
+
+/// [`assert_whole`] with a hanging clump of up to `clump` Voxels.
+pub(super) fn assert_whole_within(tree: &Tree, name: &str, clump: usize) {
     for level in 0..3 {
         let trunk = pieces(&grid(tree, level, |p| p.trunk), |c| c == WOOD);
         assert_eq!(
@@ -241,7 +246,7 @@ pub(super) fn assert_whole(tree: &Tree, name: &str) {
         "{name}: {share:.2}% of the leaf hangs free"
     );
     assert!(
-        found.clumps.2 <= FREE_CLUMP,
+        found.clumps.2 <= clump,
         "{name}: a clump of {} Voxels hangs free",
         found.clumps.2
     );
