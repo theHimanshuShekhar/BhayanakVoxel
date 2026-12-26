@@ -841,6 +841,32 @@ mod tests {
     }
 
     #[test]
+    fn the_answers_beside_a_brick_are_those_of_the_bricks_on_the_faces_of_its_children() {
+        let parent = BrickCoord([3, 0, -5]);
+        let beside = BesideAnswers::bricks(parent);
+        let children: Vec<[i32; 3]> = (0..8)
+            .map(|i| std::array::from_fn(|axis| parent.0[axis] * 2 + (i >> axis & 1)))
+            .collect();
+        for (i, brick) in beside.iter().enumerate() {
+            assert!(!beside[..i].contains(brick), "{brick:?} is asked of twice");
+            let faces = children
+                .iter()
+                .filter(|child| (0..3).map(|a| child[a].abs_diff(brick.0[a])).sum::<u32>() == 1);
+            assert_eq!(faces.count(), 1, "{brick:?} is on one face of one child");
+            assert!(
+                !children.contains(&brick.0),
+                "{brick:?} is one of the eight"
+            );
+        }
+        let source = Layers::default();
+        let answers = BesideAnswers::of(&source, 2, parent);
+        for (i, brick) in beside.into_iter().enumerate() {
+            assert_eq!(answers.solid(i), source.solid_below(1, brick), "{brick:?}");
+        }
+        assert_eq!(source.generated(), 0, "no brick is built to answer");
+    }
+
+    #[test]
     fn a_child_that_the_source_proves_air_is_not_generated() {
         let source = Layers::default();
         // Children at y = 4 and 5, both air below.
