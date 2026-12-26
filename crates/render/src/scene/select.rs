@@ -4750,6 +4750,79 @@ mod tests {
         );
     }
 
+    /// Trial (#564): the tree worked out off the scene thread and linked in is the tree that
+    /// [`Selection::arrived`] makes, with a part of what is wanted taken in at a time, at 1, 4 and
+    /// all threads, and with a parent evicted between the working out and the linking.
+    #[test]
+    fn a_prepared_step_links_to_the_tree_that_arrived_makes() {
+        for threads in [1, 4, machine::threads()] {
+            let mut store = flat(4, 4);
+            store.set_source(AsksSolid(Default::default()));
+            store.stream_from(3);
+            let source = store.source().expect("a source");
+            for x in -3..3 {
+                for y in -3..3 {
+                    for z in -3..3 {
+                        let coord = BrickCoord([x, y, z]);
+                        if !store.holds(3, coord) {
+                            let brick = source.brick(3, coord);
+                            if !brick.is_air() {
+                                store.hold(3, coord, brick, source.solid_below(3, coord));
+                            }
+                        }
+                    }
+                }
+            }
+            let camera = [0.5, 20.0, 0.5];
+            let (mut today, mut prepared) =
+                (select(&store, camera, D0), select(&store, camera, D0));
+            let mut pending: Vec<Key> = Vec::new();
+            let (mut rounds, mut evicted) = (0, 0);
+            loop {
+                let wanted = today.take_wanted();
+                assert_eq!(wanted, prepared.take_wanted(), "round {rounds}");
+                pending.extend(wanted);
+                // One level a step, and only some of it, as a part of a region.
+                let Some(level) = pending.iter().map(|k| k.0).max() else {
+                    break;
+                };
+                let mut step: Vec<Key> = pending.iter().copied().filter(|k| k.0 == level).collect();
+                step.truncate(40);
+                pending.retain(|k| !step.contains(k));
+                rounds += 1;
+                for &(level, coord) in &step {
+                    let bricks = brick_store::children_from(&*source, level, coord, |c| {
+                        store.holds(level - 1, c)
+                    });
+                    store.hold_children(level, coord, bricks);
+                }
+                let pieces = machine::par_pieces(step.len().div_ceil(8), threads, |i| {
+                    let piece = &step[i * 8..step.len().min(i * 8 + 8)];
+                    prepared.prepare(&store, piece, 8)
+                });
+                if level == 1
+                    && rounds % 3 == 0
+                    && store
+                        .evict_children(level, step[0].1, |_, _| false)
+                        .is_some()
+                {
+                    evicted += 1;
+                }
+                today.arrived(&store, step);
+                prepared.link(&store, pieces);
+                assert_eq!(
+                    today.trial_lines(),
+                    prepared.trial_lines(),
+                    "round {rounds}, {threads} threads"
+                );
+            }
+            assert!(
+                rounds > 3 && evicted > 0,
+                "{rounds} rounds, {evicted} evicted"
+            );
+        }
+    }
+
     /// Rock under y = -8 (the top of the level 0 bricks at y = -2), at every level: a brick wholly
     /// under it is rock and says so, one that has it in is rock too (a coarse brick's air is not
     /// modelled), one wholly over it is air.

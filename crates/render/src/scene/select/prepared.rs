@@ -207,6 +207,11 @@ impl Selection {
                             self.want_below(store, self.placed, key);
                         }
                     }
+                    // Evicted since the worker looked: the old way waits for it again.
+                    Verdict::Split { .. } if !store.children_resident(level, key.1) => {
+                        self.revisit_whole_as(store, key, None, &mut diff);
+                        self.want_below(store, self.placed, key);
+                    }
                     Verdict::Split { slack, .. } => {
                         if self.nodes.get(&key).is_some_and(|node| node.draws) {
                             self.undraw(level, key, &mut diff);
