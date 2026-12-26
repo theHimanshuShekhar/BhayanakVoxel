@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use brick_store::{Material, TableSize, VoxelCoord};
 use net::{ClientEnd, Disconnected, EditMode, EditOp, MoveInput, TryRecvError};
-use render::reference::{Hit, Ray, trace};
+use render::reference::{Hit, Ray, trace, trace_through};
 use render::{Camera, Mode, RingsFull, Scene, SceneUpdate, camera};
 use sim::{Predictor, dig_seconds, target_hardness};
 
@@ -493,15 +493,17 @@ struct UnshownEdit {
 
 /// The first solid Voxel along the camera's view through the middle of the screen.
 pub(crate) fn centre_hit(scene: &Scene, camera: &Camera) -> Option<Hit> {
+    trace(scene, &centre_ray(camera))
+}
+
+/// The camera's view through the middle of the screen.
+fn centre_ray(camera: &Camera) -> Ray {
     let (cell, origin) = camera::split(camera.position);
-    trace(
-        scene,
-        &Ray {
-            cell,
-            origin,
-            dir: camera.forward().map(|c| c as f32),
-        },
-    )
+    Ray {
+        cell,
+        origin,
+        dir: camera.forward().map(|c| c as f32),
+    }
 }
 
 impl World {
@@ -1325,9 +1327,17 @@ impl World {
         ))
     }
 
-    /// [`World::aim`] with the Voxel that the view hit.
+    /// [`World::aim`] with the Voxel that the view hit. Only Place stops at water: Dig, Flatten
+    /// and Smooth go through it to the bed and to what grows on it (#531).
     fn aim_hit(&self, camera: &Camera, tool: &Tool) -> Option<(EditOp, Hit)> {
-        let hit = centre_hit(&self.scene, camera)?;
+        let hit = match tool.mode {
+            EditMode::Place => centre_hit(&self.scene, camera),
+            EditMode::Dig | EditMode::Flatten | EditMode::Smooth => trace_through(
+                &self.scene,
+                &centre_ray(camera),
+                brick_store::WATER_MATERIAL,
+            ),
+        }?;
         let out = if tool.mode == EditMode::Place {
             i32::from(tool.radius) + 1
         } else {
