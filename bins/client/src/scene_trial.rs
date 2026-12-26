@@ -350,6 +350,7 @@ impl Busy {
 }
 
 /// The order a mode takes the arrivals in, as steps of indices into the recording.
+#[allow(clippy::type_complexity)]
 fn steps(recorded: &Recorded, mode: Mode) -> Vec<Vec<usize>> {
     if mode.region == 0 {
         // Today's batch: at most 128 arrivals.

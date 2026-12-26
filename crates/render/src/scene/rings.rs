@@ -1952,8 +1952,7 @@ impl Scene {
         store: &BrickStore,
         by_region: ByRegion,
     ) -> Result<(), RingsFull> {
-        let regions: Vec<((usize, [i32; 3]), BTreeSet<BrickCoord>)> =
-            by_region.into_iter().collect();
+        let regions: Vec<_> = by_region.into_iter().collect();
         let began = std::time::Instant::now();
         let scene = &*self;
         let threads = trial::THREADS.load(Relaxed);

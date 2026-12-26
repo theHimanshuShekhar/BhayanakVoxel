@@ -1744,6 +1744,28 @@ impl BrickStore {
     }
 }
 
+/// Trial (#564): bricks generated because one that is not held was read, the source's solid-below
+/// answers worked out, and the time of each.
+pub static TRIAL_MADE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TRIAL_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TRIAL_ASK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TRIAL_ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn trial_timed<R>(
+    ns: &std::sync::atomic::AtomicU64,
+    count: &std::sync::atomic::AtomicU64,
+    f: impl FnOnce() -> R,
+) -> R {
+    let began = std::time::Instant::now();
+    let out = f();
+    ns.fetch_add(
+        began.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3619,26 +3641,4 @@ mod tests {
         // The late Plant arrival is ignored now.
         assert!(!store.apply_plant(1, TwoPass::AIR_PLANT, Brick::solid(LEAF), false));
     }
-}
-
-/// Trial (#564): bricks generated because one that is not held was read, the source's solid-below
-/// answers worked out, and the time of each.
-pub static TRIAL_MADE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static TRIAL_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static TRIAL_ASK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static TRIAL_ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn trial_timed<R>(
-    ns: &std::sync::atomic::AtomicU64,
-    count: &std::sync::atomic::AtomicU64,
-    f: impl FnOnce() -> R,
-) -> R {
-    let began = std::time::Instant::now();
-    let out = f();
-    ns.fetch_add(
-        began.elapsed().as_nanos() as u64,
-        std::sync::atomic::Ordering::Relaxed,
-    );
-    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    out
 }

@@ -67,72 +67,72 @@ impl Selection {
             let (level, coord) = key;
             let below = level - 1;
             let mut verdict = Verdict::Serial;
-            if self.waiting.contains(&key) && self.nodes.contains_key(&key) {
-                if self.drawn_split(key, None)
-                    && let Plan::Split(present) =
-                        decide(store, level, coord, || probe(store, level, coord))
-                {
-                    let from = out.children.len();
-                    let mut plain = true;
-                    for (child, p) in present {
-                        let ck = (below, child);
-                        let want = match plan(store, self.bands, self.placed, ck, p) {
-                            Plan::Whole => false,
-                            Plan::Wait => true,
-                            Plan::Split(_) => {
+            if self.waiting.contains(&key)
+                && self.nodes.contains_key(&key)
+                && self.drawn_split(key, None)
+                && let Plan::Split(present) =
+                    decide(store, level, coord, || probe(store, level, coord))
+            {
+                let from = out.children.len();
+                let mut plain = true;
+                for (child, p) in present {
+                    let ck = (below, child);
+                    let want = match plan(store, self.bands, self.placed, ck, p) {
+                        Plan::Whole => false,
+                        Plan::Wait => true,
+                        Plan::Split(_) => {
+                            plain = false;
+                            break;
+                        }
+                    };
+                    let mut margin = false;
+                    let mut margin_want = false;
+                    if !self.reach.is_none() {
+                        let reach = self.placed.distance(below, child);
+                        margin = self.bands.split(below, reach, Some(false))
+                            && self.placed.in_cap_wanted(below, child, false);
+                        if margin {
+                            if store.children_resident(below, child) {
                                 plain = false;
                                 break;
                             }
-                        };
-                        let mut margin = false;
-                        let mut margin_want = false;
-                        if !self.reach.is_none() {
-                            let reach = self.placed.distance(below, child);
-                            margin = self.bands.split(below, reach, Some(false))
-                                && self.placed.in_cap_wanted(below, child, false);
-                            if margin {
-                                if store.children_resident(below, child) {
-                                    plain = false;
-                                    break;
-                                }
-                                margin_want = true;
-                            }
+                            margin_want = true;
                         }
-                        let stuck = self.drawn_split(ck, Some(false));
-                        let slack = (!stuck)
-                            .then(|| {
-                                let distance = brick_distance(self.camera, below, child);
-                                node_slack(self.bands, self.placed, ck, distance, false, margin)
-                            })
-                            .filter(|s| s.is_finite());
-                        out.children.push(Child {
-                            coord: child,
-                            draws: p.draws,
-                            want: want || margin_want,
-                            margin,
-                            stuck,
-                            slack,
-                        });
-                        if p.solid {
-                            for n in faces(child) {
-                                let across = (0..3).any(|a| {
-                                    n.0[a].div_euclid(region) != child.0[a].div_euclid(region)
-                                });
-                                if across {
-                                    out.border.push((below, n));
-                                }
+                    }
+                    let stuck = self.drawn_split(ck, Some(false));
+                    let slack = (!stuck)
+                        .then(|| {
+                            let distance = brick_distance(self.camera, below, child);
+                            node_slack(self.bands, self.placed, ck, distance, false, margin)
+                        })
+                        .filter(|s| s.is_finite());
+                    out.children.push(Child {
+                        coord: child,
+                        draws: p.draws,
+                        want: want || margin_want,
+                        margin,
+                        stuck,
+                        slack,
+                    });
+                    if p.solid {
+                        for n in faces(child) {
+                            let across = (0..3).any(|a| {
+                                n.0[a].div_euclid(region) != child.0[a].div_euclid(region)
+                            });
+                            if across {
+                                out.border.push((below, n));
                             }
                         }
                     }
-                    if plain {
-                        let distance = brick_distance(self.camera, level, coord);
-                        verdict = Verdict::Split {
-                            slack: node_slack(self.bands, self.placed, key, distance, true, false),
-                            children: out.children.len() - from,
-                        };
-                    } else {
-                        out.children.truncate(from);
-                    }
+                }
+                if plain {
+                    let distance = brick_distance(self.camera, level, coord);
+                    verdict = Verdict::Split {
+                        slack: node_slack(self.bands, self.placed, key, distance, true, false),
+                        children: out.children.len() - from,
+                    };
+                } else {
+                    out.children.truncate(from);
                 }
             }
             out.parents.push((key, verdict));
