@@ -9,8 +9,8 @@ otherwise idle PC.
 
 | µs a brick on the scene thread | Within 100 m | Whole view (a quarter of it) |
 | --- | --: | --: |
-| Today | 28.6 | 28.5 |
-| By whole region, 1 thread | 13.3 | 12.7 |
+| Today | 28.6 | 29.8 |
+| By whole region, 1 thread | 13.3 | 13.1 |
 | By whole region, packed on all 16 threads | 14.2 | 13.9 |
 | **Pass mark** | **4.2** | **2.7** |
 
@@ -20,8 +20,10 @@ otherwise idle PC.
 - **What is left is the tree and level-of-detail update**, one brick at a time on the scene thread:
   13 of the 14 µs. About 5 of those are the scene thread asking the generator whether a brick it does
   not hold is solid all the way down.
-- **The frame thread is fine** in every way of taking bricks in: at most 3 ms a publish on the CPU,
-  and about 0.5 ms of GPU structure builds a publish.
+- **The frame thread's CPU part stays within 4 ms** in every way of taking bricks in (worst 3.5 ms a
+  publish), and the GPU's structure builds average about 0.5 ms a publish. In a run where the CPU
+  waited for the GPU after each publish, the two together passed 4 ms in 5 of 269 publishes (worst
+  5.3 ms) by region, and in 151 of 2,822 (worst 17.8 ms) on today's path.
 - The scene is the same: the same drawn bricks and the same picture as today's path, and identical
   buffers at 1, 4 and all threads.
 - **A busy PC doubles these numbers** (today 44 to 76 µs, all threads 28 µs). A real fill generates on
@@ -72,13 +74,13 @@ On a busy PC (one or two other renders beside it) the same replay took, per bric
 
 The recording stopped at 3.5 M bricks: 2.89 M arrivals of the whole view's 11.2 M (a quarter), 1.98 M
 drawn of 4.5 M. The limit is memory: the recording and the replay's own copy of the world are held in
-RAM, on a 32 GB PC with about 15 GB free.
+RAM, on a 32 GB PC with about 15 GB free. Medians of three runs on an idle PC.
 
 | Way in | Scene thread µs | Upload, MB | BLAS builds | Boxes built a brick | Worst publish, ms |
 | --- | --: | --: | --: | --: | --: |
-| Today | 28.5 | 3957 | 69,947 | 286 | 3.6 |
-| Region 32³, 1 thread | 12.7 | 282 | 1,611 | 16 | 2.4 |
-| All threads, 4096 a step | 13.9 | 299 | 3,171 | 26 | 2.9 |
+| Today | 29.8 | 3961 | 70,569 | 287 | 3.5 |
+| Region 32³, 1 thread | 13.1 | 282 | 1,611 | 16 | 3.0 |
+| All threads, 4096 a step | 13.9 | 299 | 3,172 | 26 | 3.0 |
 
 The cost a brick did not grow from 1.2 M to 3.5 M bricks. This says nothing certain about 11.2 M.
 
