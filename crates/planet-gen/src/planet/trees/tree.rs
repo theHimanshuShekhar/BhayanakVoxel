@@ -159,8 +159,6 @@ impl Tree {
         }
         let leaf = leaf.unwrap_or(LEAVES);
         match kind {
-            Kind::Jungle => b.jungle(leaf),
-            Kind::Savanna => b.savanna(leaf),
             Kind::Cactus => b.cactus(),
             Kind::Log => match extra {
                 Extra::Log(half, heading, rise) => {
@@ -188,7 +186,17 @@ impl Tree {
             | Kind::Pine
             | Kind::Spruce
             | Kind::Fir
-            | Kind::Larch => {
+            | Kind::Larch
+            | Kind::Willow
+            | Kind::Poplar
+            | Kind::Cherry
+            | Kind::SwampCypress
+            | Kind::ColumnCypress
+            | Kind::Acacia
+            | Kind::Baobab
+            | Kind::JungleTree
+            | Kind::SmallJungleTree
+            | Kind::Palm => {
                 let (crowd, spire, old) = match extra {
                     Extra::Crowd(crowd) => (crowd, false, false),
                     Extra::Spire(crowd) => (crowd, true, false),
@@ -204,15 +212,9 @@ impl Tree {
                 );
             }
         }
-        // The kinds from before the species take a bark of their own.
-        match kind {
-            Kind::Jungle if seed.is_multiple_of(3) => b.rebark(bark::VINED_BARK),
-            Kind::Jungle => b.rebark(bark::JUNGLE_BARK),
-            Kind::Savanna => b.rebark(bark::ACACIA_BARK),
-            _ => {}
-        }
-        if matches!(kind, Kind::Jungle | Kind::Savanna) {
-            b.shade_crown();
+        // One jungle tree in three has vines on it.
+        if matches!(kind, Kind::JungleTree | Kind::SmallJungleTree) && seed.is_multiple_of(3) {
+            b.rebark(species::JUNGLE_BARK, bark::VINED_BARK);
         }
         let Builder {
             wood,
@@ -463,7 +465,7 @@ impl Tree {
 
     /// Whether the kind's leaf clusters have holes (the ground cover's leaves have none).
     pub(super) fn holed(&self) -> bool {
-        matches!(self.kind, Kind::Jungle | Kind::Savanna) || self.kind.form().is_some()
+        self.kind.form().is_some()
     }
 
     /// Where in the mask the crown's tunnels are: one set for the whole tree.
@@ -584,7 +586,10 @@ impl Tree {
     /// round a foot in a wet or a shady place, none elsewhere (#525).
     pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
         let woody = self.kind.layer() == Layer::Trees
-            && !matches!(self.kind, Kind::Cactus | Kind::Log | Kind::Savanna);
+            && !matches!(
+                self.kind,
+                Kind::Cactus | Kind::Log | Kind::Acacia | Kind::Baobab
+            );
         if !woody || self.snowy {
             return self;
         }

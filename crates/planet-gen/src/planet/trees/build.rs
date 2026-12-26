@@ -563,6 +563,13 @@ pub(super) fn sunlit(leaf: Material) -> Material {
         JUNGLE_LEAVES => bark::LIGHT_JUNGLE,
         SAVANNA_LEAVES => bark::LIGHT_SAVANNA,
         species::PALE_LEAVES => bark::LIGHT_PALE,
+        species::WILLOW_LEAVES => bark::LIGHT_WILLOW,
+        species::POPLAR_LEAVES => bark::LIGHT_POPLAR,
+        species::CHERRY_BLOSSOM => bark::LIGHT_BLOSSOM,
+        species::SWAMP_CYPRESS_NEEDLES => bark::LIGHT_SWAMP_CYPRESS,
+        species::PALM_FRONDS => bark::LIGHT_PALM,
+        species::CYPRESS_NEEDLES => bark::LIGHT_CYPRESS,
+        species::BAOBAB_LEAVES => bark::LIGHT_BAOBAB,
         bark::OAK_LEAVES => bark::LIGHT_OAK,
         bark::MAPLE_LEAVES => bark::LIGHT_MAPLE,
         bark::DEEP_MAPLE => bark::MAPLE_LEAVES,
@@ -582,6 +589,8 @@ fn shaded(leaf: Material) -> Material {
         bark::BEECH_LEAVES => bark::DEEP_BEECH,
         LEAVES | BRIGHT_LEAVES | JUNGLE_LEAVES => DEEP_LEAVES,
         species::PALE_LEAVES | SAVANNA_LEAVES => LEAVES,
+        species::WILLOW_LEAVES | species::BAOBAB_LEAVES => LEAVES,
+        species::POPLAR_LEAVES => DEEP_LEAVES,
         DRY_LEAVES => bark::OLIVE_LEAVES,
         CONIFER_NEEDLES | BLUE_NEEDLES | species::FIR_NEEDLES => bark::DEEP_NEEDLES,
         other => other,
@@ -589,10 +598,10 @@ fn shaded(leaf: Material) -> Material {
 }
 
 impl Builder<'_> {
-    /// Paints the wood that has the shared bark with `bark`.
-    pub(super) fn rebark(&mut self, bark: Material) {
-        for prim in self.wood.iter_mut().filter(|p| p.material == BARK) {
-            prim.material = bark;
+    /// Paints the wood that has the bark `from` with `to`.
+    pub(super) fn rebark(&mut self, from: Material, to: Material) {
+        for prim in self.wood.iter_mut().filter(|p| p.material == from) {
+            prim.material = to;
         }
     }
 

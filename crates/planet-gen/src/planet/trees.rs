@@ -7,20 +7,17 @@
 //! **Growers.** A Plant kind has a parametric grower, seeded per Plant by a [`Dice`] of the cube
 //! of sites it is in, so every tree differs and nothing is authored. A tree's trunk is a leaning
 //! S-curved path of tapering bark capsules, flared at the foot and one bark Material throughout.
-//! **Crowns (#403):** a jungle tree is excurrent, a clear bole with limbs only in its upper
-//! part. Each limb, branch and twig has four, three or two capsules, turns at its joints by an up
+//! **Crowns (#403):** each limb, branch and twig has four, three or two capsules, turns at its joints by an up
 //! tropism for leaders and leading children or by a droop growing with length for laterals, with
 //! a per-tree straightness, and forks its children by the golden angle and a jitter of up to
 //! ±25°; down-angles are drawn by `tan(θ/2)` with no trig, and radii follow the pipe rule down to
-//! one Voxel. A savanna tree is an umbrella: a low fork into 3 or 4 sinuous limbs, each with two
-//! side branches, that climb and spread to one flat canopy. A branch, and the trunk above a
+//! one Voxel. A branch, and the trunk above a
 //! quarter of the height, is there at a level only while it is at least half that level's Voxel
 //! wide, four times what other wood needs ([`BOUGH_WIDTH`]), so that a far crown is not brown.
 //!
 //! **Leaf clusters** sit at the ends of limbs, branches and twigs, never along them. Each is a
 //! flattened ellipsoid, 0.62 to 1.3 times its kind's radius ([`CLUSTER_VARY`]), about 0.6 to
-//! 1.3 m for savanna (flatter for savanna) and 0.85 to 1.8 m for jungle, with a
-//! per-tree leaf shade and scale (R5). More clusters fill the places where the crown is open seen
+//! 1.3 m, as a kind's row says, with a per-tree leaf shade and scale (R5). More clusters fill the places where the crown is open seen
 //! from above, on thin twigs ([`FILL_REACH`]), and bridge clusters that would hang alone
 //! ([`JOIN`]), so a crown is joined masses with sky between them. At levels 0 to 2 (Voxels up to
 //! 20 cm) the clusters have ragged outlines and small holes right through their rims, and a few
@@ -32,14 +29,21 @@
 //! claim the coarse Voxel holding their centre, so every tree keeps at least one Voxel at every
 //! level 0 to 8.
 //!
-//! **Species (#522,** `species`, `docs/plants/kinds.md`**).** Oak, maple, birch, beech, pine,
-//! spruce, fir and larch are what the Biomes' rows name. A species is a row of numbers and one of two body plans (a leafy crown, or whorls
-//! round a straight trunk), and a tree of it is young (a fifth), grown or very old (a tenth) and
-//! as open or as crowded as its Biome's cover. Each row has a shape budget that a test holds.
+//! **Species (#522, #524,** `species`, `docs/plants/kinds.md`**).** The Biomes' rows name the
+//! species. A species is a row of numbers, a
+//! body plan and a foot, and a tree of it is young (a fifth), grown or very old (a tenth) and as
+//! open or as crowded as its Biome's cover. Each row has a shape budget that a test holds. The
+//! plans: a leafy crown (oak, maple, birch, beech, willow, poplar, cherry, column cypress, baobab,
+//! the jungle trees), whorls round a straight trunk (pine, spruce, fir, larch, swamp cypress), an
+//! umbrella (`umbrella`: a low fork into a few limbs that spread to one flat canopy, the acacia)
+//! and a palm (`palm`: a bent ringed trunk and a head of fronds). The feet are a flare, the plank
+//! buttresses of a jungle tree, the fluted base and knees of a swamp cypress and the swollen
+//! bottle of a baobab (`feet`). A willow's curtains are hanging strands (`strands`), a piece of
+//! their own so that vines can use it.
 //!
 //! The trees are denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is
-//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a species, a jungle tree (buttress roots, limbs
-//! near the top), a flat-topped savanna tree, a cactus, and a fallen log or a stump.
+//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a species, a cactus,
+//! and a fallen log or a stump.
 //!
 //! **Where the Plants are** is a lattice of cubes of [`SITE_CELL`] Voxels, as the crystal
 //! clusters' (`crystals`): [`SLOTS`] candidates a cube, each a point of the cube whose direction
@@ -113,11 +117,13 @@ mod build;
 mod connected;
 mod cover;
 mod crown;
+mod feet;
 mod grow;
 mod holes;
 mod kelp;
 mod kinds;
 mod mix;
+mod palm;
 mod place;
 #[cfg(test)]
 mod porosity;
@@ -125,9 +131,11 @@ mod seagrass;
 mod shape;
 mod sites;
 mod species;
+mod strands;
 #[cfg(test)]
 pub(in crate::planet) mod tests;
 mod tree;
+mod umbrella;
 
 pub use blades::BLADE_REACH;
 use build::*;
@@ -147,6 +155,7 @@ use sites::*;
 pub use sites::{
     COARSE_CACHE_MEMORY, CoarseBudget, SiteCacheMemory, coarse_cache_bytes, site_cache_bytes,
 };
+use species::{Age, Form, Grown};
 pub use tree::PlantSite;
 pub(crate) use tree::Tree;
 use tree::*;
@@ -160,13 +169,21 @@ pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
 /// What the wood of a tree is painted with: the barks (the shared one first) and their tones,
 /// the moss on them and the cut wood inside (#525).
-pub const BARK_MATERIALS: [Material; 59] = [
+pub const BARK_MATERIALS: [Material; 63] = [
     BARK,
     species::BIRCH_BARK,
     species::PINE_BARK,
     species::LARCH_BARK,
     species::FIR_BARK,
     species::BEECH_BARK,
+    species::WILLOW_BARK,
+    species::POPLAR_BARK,
+    species::CHERRY_BARK,
+    species::ACACIA_BARK,
+    species::BAOBAB_BARK,
+    species::JUNGLE_BARK,
+    species::PALM_BARK,
+    species::CYPRESS_BARK,
     bark::BIRCH_WHITE,
     bark::BIRCH_BLACK,
     bark::BEECH_DARK,
@@ -181,13 +198,10 @@ pub const BARK_MATERIALS: [Material; 59] = [
     bark::REDWOOD_BARK,
     bark::REDWOOD_LIGHT,
     bark::REDWOOD_DARK,
-    bark::CHERRY_BARK,
     bark::CHERRY_BAND,
     bark::CHERRY_CURL,
-    bark::PALM_BARK,
     bark::PALM_SCAR,
     bark::PALM_FIBRE,
-    bark::JUNGLE_BARK,
     bark::JUNGLE_DARK,
     bark::VINED_BARK,
     bark::VINE,
@@ -211,10 +225,9 @@ pub const BARK_MATERIALS: [Material; 59] = [
     bark::PALM_PLAIN,
     bark::DATE_PALM_PLAIN,
     bark::JUNGLE_PLAIN,
-    bark::POPLAR_BARK,
-    bark::BAOBAB_BARK,
-    bark::ACACIA_BARK,
     bark::DATE_PALM_BARK,
+    bark::WILLOW_PLAIN,
+    bark::CYPRESS_PLAIN,
     WOOD,
     bark::PALE_WOOD,
     bark::RED_WOOD,
@@ -270,7 +283,7 @@ pub const COVER_MATERIALS: [Material; 15] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 30] = [
+pub const LEAF_MATERIALS: [Material; 44] = [
     bark::OAK_LEAVES,
     bark::LIGHT_OAK,
     bark::MAPLE_LEAVES,
@@ -291,6 +304,20 @@ pub const LEAF_MATERIALS: [Material; 30] = [
     bark::GOLD_LEAVES,
     bark::LIGHT_NEEDLES,
     bark::DEEP_NEEDLES,
+    species::WILLOW_LEAVES,
+    species::POPLAR_LEAVES,
+    species::CHERRY_BLOSSOM,
+    species::SWAMP_CYPRESS_NEEDLES,
+    species::PALM_FRONDS,
+    species::CYPRESS_NEEDLES,
+    species::BAOBAB_LEAVES,
+    bark::LIGHT_WILLOW,
+    bark::LIGHT_POPLAR,
+    bark::LIGHT_BLOSSOM,
+    bark::LIGHT_SWAMP_CYPRESS,
+    bark::LIGHT_PALM,
+    bark::LIGHT_CYPRESS,
+    bark::LIGHT_BAOBAB,
     species::PALE_LEAVES,
     species::FIR_NEEDLES,
     LEAVES,
@@ -388,8 +415,6 @@ pub(super) const HOLE_SALT: u64 = 0x2f6a_91d4_c08b_5e37;
 /// level 2). Wider Voxels cannot show holes of 10 to 30 cm, only speckle: there a cluster is
 /// solid and drawn smaller ([`holes::SHRINK`]); at levels 6 to 8 the level-aware crown's limb masses and envelope take over.
 pub(super) const CLUMP_UP_TO: f64 = 4.0;
-/// A savanna's canopy radius as a share of its height, least and greatest.
-pub(super) const UMBRELLA_REACH: (f64, f64) = (0.72, 0.92);
 /// What a cluster's radius is at level 5, where it is not drawn as small as at levels 3 and 4
 /// ([`holes::SHRINK`]).
 pub(super) const FIFTH_SHRINK: f64 = 0.86;
@@ -417,10 +442,9 @@ pub(super) const GOLDEN: [f64; 2] = [-0.737_277_336_810_124, 0.675_590_207_615_6
 /// degrees, and the top of the leading-child down-angle band (10 to 25 degrees).
 pub(super) const TAN_12_5: f64 = 0.221_694_662_642_939_88;
 /// The rational tangent bands `tan(angle / 2)` of the down-angles: lateral 30 to 55 degrees,
-/// leading child 10 to 25, trunk leader 25 to 45, whorl branch 75 to 95 from vertical.
+/// leading child 10 to 25 degrees from their parent.
 pub(super) const TURN_LATERAL: (f64, f64) = (0.267_949_192_431_122_7, 0.520_567_050_551_746_2);
 pub(super) const TURN_DOMINANT: (f64, f64) = (0.087_488_663_525_924_01, TAN_12_5);
-pub(super) const TURN_LEADER: (f64, f64) = (TAN_12_5, 0.414_213_562_373_095_03);
 /// The bend at every joint of a branch: up for a leader or leading child, and down for a lateral,
 /// growing with the length already grown; the jitter is per component; the per-tree straightness
 /// multiplies it (R5).

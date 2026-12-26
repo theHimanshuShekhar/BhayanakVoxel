@@ -402,7 +402,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 177] = [
+    const IDS: [(u16, &str); 195] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -498,6 +498,21 @@ waterlogged = false
         (93, "larch bark"),
         (94, "fir bark"),
         (95, "beech bark"),
+        (96, "willow leaves"),
+        (97, "poplar leaves"),
+        (98, "cherry blossom"),
+        (99, "swamp cypress needles"),
+        (100, "palm fronds"),
+        (101, "cypress needles"),
+        (102, "baobab leaves"),
+        (103, "willow bark"),
+        (104, "poplar bark"),
+        (105, "cherry bark"),
+        (106, "acacia bark"),
+        (107, "baobab bark"),
+        (108, "jungle bark"),
+        (109, "palm bark"),
+        (110, "cypress bark"),
         (120, "birch white"),
         (121, "birch black"),
         (122, "beech dark"),
@@ -512,21 +527,15 @@ waterlogged = false
         (131, "redwood bark"),
         (132, "redwood light bark"),
         (133, "redwood dark bark"),
-        (134, "cherry bark"),
         (135, "cherry band bark"),
         (136, "cherry curl bark"),
-        (137, "palm bark"),
         (138, "palm scar bark"),
         (139, "palm fibre bark"),
-        (140, "jungle bark"),
         (141, "jungle dark bark"),
         (142, "vined bark"),
         (143, "vine"),
         (144, "dark moss"),
         (145, "light moss"),
-        (146, "poplar bark"),
-        (147, "baobab bark"),
-        (148, "acacia bark"),
         (149, "date palm bark"),
         (150, "olive leaves"),
         (151, "gold leaves"),
@@ -576,6 +585,15 @@ waterlogged = false
         (195, "light savanna leaves"),
         (196, "light blue needles"),
         (197, "light fir needles"),
+        (198, "willow plain bark"),
+        (199, "cypress plain bark"),
+        (202, "light willow leaves"),
+        (203, "light poplar leaves"),
+        (204, "light cherry blossom"),
+        (205, "light swamp cypress needles"),
+        (206, "light palm fronds"),
+        (207, "light cypress needles"),
+        (208, "light baobab leaves"),
         (209, "seagrass bed"),
         (210, "kelp"),
         (211, "kelp blade"),
@@ -622,6 +640,20 @@ waterlogged = false
             "light savanna leaves",
             "light blue needles",
             "light fir needles",
+            "willow leaves",
+            "poplar leaves",
+            "cherry blossom",
+            "swamp cypress needles",
+            "palm fronds",
+            "cypress needles",
+            "baobab leaves",
+            "light willow leaves",
+            "light poplar leaves",
+            "light cherry blossom",
+            "light swamp cypress needles",
+            "light palm fronds",
+            "light cypress needles",
+            "light baobab leaves",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -742,6 +774,20 @@ waterlogged = false
             "light savanna leaves",
             "light blue needles",
             "light fir needles",
+            "willow leaves",
+            "poplar leaves",
+            "cherry blossom",
+            "swamp cypress needles",
+            "palm fronds",
+            "cypress needles",
+            "baobab leaves",
+            "light willow leaves",
+            "light poplar leaves",
+            "light cherry blossom",
+            "light swamp cypress needles",
+            "light palm fronds",
+            "light cypress needles",
+            "light baobab leaves",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -838,9 +884,10 @@ waterlogged = false
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
         // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531), the five
         // of the grass blades (#434), the two leaves and five barks of the species (#522), the bed
-        // of a far seagrass meadow (#531), kelp's stipe, blade and far water (#532), and the bark
-        // tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525).
-        assert_eq!(count(Category::Natural), 154);
+        // of a far seagrass meadow (#531), kelp's stipe, blade and far water (#532), the bark
+        // tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525), and
+        // the leaves, barks and sunlit leaves of the kinds of #524.
+        assert_eq!(count(Category::Natural), 172);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

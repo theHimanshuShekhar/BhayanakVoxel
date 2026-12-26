@@ -839,10 +839,12 @@ fn golden_plants_hash() {
 }
 
 /// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus, the seven leaf
-/// Materials of the older kinds, the species' two leaves and five barks (#522), and the barks,
-/// leaves, woods and trunk moss of #525.
+/// Materials of the older kinds, the species' two leaves and five barks (#522), the barks and
+/// leaves of the ten kinds (#524), and the barks, leaves, woods and trunk moss of #525.
 fn is_plant(material: Option<brick_store::Material>) -> bool {
-    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=95 | 120..=197))
+    material.is_some_and(
+        |m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=110 | 120..=199 | 202..=208),
+    )
 }
 
 /// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the
@@ -1017,15 +1019,16 @@ const LUSH_BOX: ([f64; 3], [f64; 3]) = (
 /// `Prim` local coordinates and level bands). Over generator 26's ground the counts are `main`'s;
 /// the hashes differ by the packed prims, and the bricks that moved are those with trees in them.
 /// Generator 31 (#434) moves the boxes with bushes or shrubs: each has one of its leaf shades.
+/// The ten kinds of #524 (generator 33) moved it again; the cover's Voxels did not change.
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (1932, 0x23f65c56a9cbc369),
-    (1494, 0x478af26c77edadd6),
-    (1206, 0xe11d5848049b105b),
-    (2562, 0xa0a2471e82ca6e5b),
-    (2166, 0x0991489bc0f378c0),
-    (2042, 0x2550d84bb77940b3),
-    (2159, 0x708580966ae2a055),
-    (1901, 0xf46511f68394e905),
+    (1932, 0xccbadbd09f6211ed),
+    (1494, 0xbafde87e334379fa),
+    (1206, 0x16af0e9d0584487f),
+    (2562, 0xfab8723d0e4c5d2b),
+    (2166, 0xa660d5d6251368fc),
+    (2042, 0x4b681cb043d00fe3),
+    (2159, 0x5f5fc3413e3d292f),
+    (1901, 0x304cdf4b5daf0403),
 ];
 
 #[test]

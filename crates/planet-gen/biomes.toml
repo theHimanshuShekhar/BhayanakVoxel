@@ -52,7 +52,9 @@
 #                  #300 and #304: the world map's crystal country). Empty for every row until then.
 #   plants         the Plants it grows, `{ kind, density }` (#205, #523, `docs/plants.md` §2): a
 #                  tree of a species ("oak", "maple", "birch", "beech", "pine", "spruce", "fir" or
-#                  "larch", #522), "jungle", "savanna", "cactus" or "log" (a fallen log or a stump).
+#                  "larch", #522; "willow", "poplar", "cherry", "swamp_cypress", "column_cypress",
+#                  "acacia", "baobab", "jungle_tree", "small_jungle_tree" or "palm", #524),
+#                  "cactus" or "log" (a fallen log or a stump).
 #                  Before a tree's name and a colon: "copse:" (in the patches of a low-frequency
 #                  noise, and a few lone ones outside them), "riparian:" (only within 40 m of a
 #                  river or a lake) or "spire:" (grown taller than its forest, singly and in small
@@ -77,7 +79,11 @@
 #                  (5 degrees and 0.2 of moisture); the row's total stays as it was. A "grove:" or
 #                  "row:" entry grows only where that is at least 1.
 #                  `wants`: the tree of `docs/plants.md` that this kind stands in for until it
-#                  grows (#524 swaps `kind` for it).
+#                  grows.
+#   blades         the blades of grass fur on its surface (#434), `{ chance, flowers, dry }`: the
+#                  share of the 5 cm columns with a blade (400 columns a square metre; at most
+#                  0.9, 0 for none), the share of those with a flower on top, and whether the
+#                  greens are dry ones (`planet::trees::blades`).
 #   cover          the ground cover and undergrowth it grows (#273), `{ kind, density }`: "grass"
 #                  (tufts), "dry_grass", "flowers" (in drifts), "fern", "bush" (leaves on solid
 #                  twigs), "shrub" (a low, dry or conifer one) or "mushroom" (in patches). Each
@@ -203,10 +209,10 @@ cover = [
     { kind = "mushroom", density = 0.05 },
 ]
 plants = [
-    { kind = "jungle", density = 0.068, lead = true, wants = "jungle tree" },
-    { kind = "jungle", density = 0.028, wants = "small jungle tree" },
-    { kind = "jungle", density = 0.004, wants = "lone jungle giant" },
-    { kind = "grove:savanna", density = 0.25, wants = "palm" },
+    { kind = "jungle_tree", density = 0.068, lead = true },
+    { kind = "small_jungle_tree", density = 0.028 },
+    { kind = "jungle_tree", density = 0.004, wants = "lone jungle giant" },
+    { kind = "grove:palm", density = 0.25 },
     { kind = "log", density = 0.02 },
 ]
 
@@ -234,10 +240,9 @@ cover = [
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "riparian:oak", density = 0.2, lead = true, wants = "poplar" },
-    { kind = "riparian:maple", density = 0.6, lead = true, wants = "poplar" },
+    { kind = "riparian:poplar", density = 0.8, lead = true },
     { kind = "pine", density = 0.004 },
-    { kind = "row:pine", density = 0.12, wants = "column cypress" },
+    { kind = "row:column_cypress", density = 0.12 },
 ]
 
 # ---- Valley -----------------------------------------------------------------------------------
@@ -273,8 +278,8 @@ plants = [
     { kind = "beech", density = 0.115, cool = 0.3 },
     { kind = "birch", density = 0.033, cool = 0.4 },
     { kind = "log", density = 0.04 },
-    { kind = "bank:birch", density = 0.35, wants = "willow" },
-    { kind = "grove:birch", density = 0.2, wants = "cherry" },
+    { kind = "bank:willow", density = 0.35 },
+    { kind = "grove:cherry", density = 0.2 },
 ]
 
 [[biome]]
@@ -338,11 +343,10 @@ cover = [
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
-    { kind = "larch", density = 0.066, lead = true, wants = "swamp cypress" },
-    { kind = "birch", density = 0.1, lead = true, wants = "swamp cypress" },
-    { kind = "riparian:maple", density = 0.15, lead = true, wants = "willow" },
+    { kind = "swamp_cypress", density = 0.166, lead = true },
+    { kind = "riparian:willow", density = 0.15, lead = true },
     { kind = "log", density = 0.03 },
-    { kind = "grove:savanna", density = 0.15, cool = -1.0, wants = "palm" },
+    { kind = "grove:palm", density = 0.15, cool = -1.0 },
 ]
 
 [[biome]]
@@ -398,8 +402,8 @@ cover = [
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian:oak", density = 0.414, lead = true, wants = "palm" },
-    { kind = "riparian:savanna", density = 0.155, lead = true, wants = "umbrella acacia" },
+    { kind = "riparian:palm", density = 0.414, lead = true },
+    { kind = "riparian:acacia", density = 0.155, lead = true },
     { kind = "cactus", density = 0.015 },
 ]
 
@@ -433,10 +437,10 @@ plants = [
     { kind = "copse:birch", density = 0.35 },
     { kind = "oak", density = 0.003 },
     { kind = "log", density = 0.01 },
-    { kind = "bank:birch", density = 0.55, wants = "poplar" },
-    { kind = "bank:maple", density = 0.1, wants = "willow" },
-    { kind = "grove:birch", density = 0.15, wants = "cherry" },
-    { kind = "row:pine", density = 0.04, cool = -0.6, dry = 1.0, wants = "column cypress" },
+    { kind = "bank:poplar", density = 0.55 },
+    { kind = "bank:willow", density = 0.1 },
+    { kind = "grove:cherry", density = 0.15 },
+    { kind = "row:column_cypress", density = 0.04, cool = -0.6, dry = 1.0 },
 ]
 
 [[biome]]
@@ -504,10 +508,10 @@ cover = [
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
-    { kind = "jungle", density = 0.081, lead = true, wants = "jungle tree" },
-    { kind = "jungle", density = 0.034, wants = "small jungle tree" },
-    { kind = "jungle", density = 0.005, wants = "lone jungle giant" },
-    { kind = "grove:savanna", density = 0.25, wants = "palm" },
+    { kind = "jungle_tree", density = 0.081, lead = true },
+    { kind = "small_jungle_tree", density = 0.034 },
+    { kind = "jungle_tree", density = 0.005, wants = "lone jungle giant" },
+    { kind = "grove:palm", density = 0.25 },
     { kind = "log", density = 0.03 },
 ]
 
@@ -536,10 +540,10 @@ cover = [
     { kind = "flowers", density = 0.03 },
 ]
 plants = [
-    { kind = "savanna", density = 0.009, wants = "umbrella acacia" },
-    { kind = "savanna", density = 0.001, wants = "baobab" },
-    { kind = "riparian:oak", density = 0.414, lead = true, wants = "palm" },
-    { kind = "riparian:savanna", density = 0.155, lead = true, wants = "umbrella acacia" },
+    { kind = "acacia", density = 0.009 },
+    { kind = "baobab", density = 0.001 },
+    { kind = "riparian:palm", density = 0.414, lead = true },
+    { kind = "riparian:acacia", density = 0.155, lead = true },
 ]
 
 [[biome]]
@@ -566,8 +570,8 @@ cover = [
     { kind = "shrub", density = 0.015 },
 ]
 plants = [
-    { kind = "riparian:oak", density = 0.414, lead = true, wants = "palm" },
-    { kind = "riparian:savanna", density = 0.155, lead = true, wants = "umbrella acacia" },
+    { kind = "riparian:palm", density = 0.414, lead = true },
+    { kind = "riparian:acacia", density = 0.155, lead = true },
     { kind = "cactus", density = 0.012 },
 ]
 
@@ -595,8 +599,8 @@ cover = [
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian:maple", density = 0.5, lead = true, dry = -0.3, wants = "willow" },
-    { kind = "riparian:birch", density = 0.15, lead = true, dry = 0.3, wants = "poplar" },
+    { kind = "riparian:willow", density = 0.5, lead = true, dry = -0.3 },
+    { kind = "riparian:poplar", density = 0.15, lead = true, dry = 0.3 },
     { kind = "pine", density = 0.02 },
 ]
 
@@ -682,7 +686,7 @@ cover = [
 plants = [
     { kind = "pine", density = 0.072, lead = true, dry = 0.3 },
     { kind = "spruce", density = 0.008, lead = true, cool = 0.5 },
-    { kind = "row:pine", density = 0.05, cool = -1.0, wants = "column cypress" },
+    { kind = "row:column_cypress", density = 0.05, cool = -1.0 },
 ]
 
 [[biome]]

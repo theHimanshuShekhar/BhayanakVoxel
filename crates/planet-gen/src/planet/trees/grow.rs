@@ -1,66 +1,8 @@
-//! The growers, one for each body plan.
+//! The growers of the Plants that are no species: the cactus, the stump and the fallen log.
 
 use super::*;
 
 impl Builder<'_> {
-    pub(super) fn jungle(&mut self, leaf: Material) {
-        self.seed_crown();
-        let (height, trunk, lean) = {
-            let d = &mut *self;
-            let scale = 0.8 + 0.5 * d.rnd() * d.rnd();
-            let height = ((20.0 + 18.0 * d.rnd()) * scale).min(38.0);
-            let trunk = 0.35 + 0.008 * height;
-            let lean = [
-                d.rnd_between((-1.0, 1.0)) * 0.03 * height,
-                d.rnd_between((-1.0, 1.0)) * 0.03 * height,
-            ];
-            (height, trunk, lean)
-        };
-        let size = if height < 24.0 {
-            Buttress::Small
-        } else if height < 32.0 {
-            Buttress::Tree
-        } else {
-            Buttress::Giant
-        };
-        self.buttresses(size, trunk);
-        let side_limit = (SIDE_REACH / M) - JUNGLE_CROWN.clump.1 * 1.8 - 0.8;
-        self.leafy_crown(
-            height,
-            trunk,
-            lean,
-            leaf,
-            &JUNGLE_CROWN,
-            side_limit,
-            Habit::Excurrent,
-        );
-    }
-
-    pub(super) fn savanna(&mut self, leaf: Material) {
-        self.seed_crown();
-        let (height, trunk, lean) = {
-            let d = &mut *self;
-            let scale = 0.8 + 0.5 * d.rnd() * d.rnd();
-            let height = ((6.0 + 8.0 * d.rnd()) * scale).min(18.0);
-            let trunk = 0.2 + 0.012 * height;
-            let lean = [
-                d.rnd_between((-1.0, 1.0)) * 0.06 * height,
-                d.rnd_between((-1.0, 1.0)) * 0.06 * height,
-            ];
-            (height, trunk, lean)
-        };
-        let side_limit = (SIDE_REACH / M) - SAVANNA_CROWN.clump.1 * 1.8 - 0.8;
-        self.leafy_crown(
-            height,
-            trunk,
-            lean,
-            leaf,
-            &SAVANNA_CROWN,
-            side_limit,
-            Habit::Umbrella,
-        );
-    }
-
     pub(super) fn cactus(&mut self) {
         let d = &mut *self.dice;
         let height = 2.0 + 5.0 * d.next();

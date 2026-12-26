@@ -29,22 +29,16 @@ pub(super) const SPRUCE_SCALE: Material = Material(130);
 pub(super) const REDWOOD_BARK: Material = Material(131);
 pub(super) const REDWOOD_LIGHT: Material = Material(132);
 pub(super) const REDWOOD_DARK: Material = Material(133);
-pub(super) const CHERRY_BARK: Material = Material(134);
 pub(super) const CHERRY_BAND: Material = Material(135);
 pub(super) const CHERRY_CURL: Material = Material(136);
-pub(super) const PALM_BARK: Material = Material(137);
 pub(super) const PALM_SCAR: Material = Material(138);
 pub(super) const PALM_FIBRE: Material = Material(139);
-pub(super) const JUNGLE_BARK: Material = Material(140);
 pub(super) const JUNGLE_DARK: Material = Material(141);
 /// A jungle trunk with vines and moss on it.
 pub(super) const VINED_BARK: Material = Material(142);
 pub(super) const VINE: Material = Material(143);
 pub(super) const DARK_MOSS: Material = Material(144);
 pub(super) const LIGHT_MOSS: Material = Material(145);
-pub(super) const POPLAR_BARK: Material = Material(146);
-pub(super) const BAOBAB_BARK: Material = Material(147);
-pub(super) const ACACIA_BARK: Material = Material(148);
 /// The palm of the oases, with the stubs of its old fronds.
 pub(super) const DATE_PALM_BARK: Material = Material(149);
 pub(super) const OLIVE_LEAVES: Material = Material(150);
@@ -102,10 +96,17 @@ pub(super) const LIGHT_SAVANNA: Material = Material(195);
 pub(super) const LIGHT_BLUE_NEEDLES: Material = Material(196);
 pub(super) const LIGHT_FIR_NEEDLES: Material = Material(197);
 
-// The bark Materials of the kinds that #524 grows, for their rows (a kind whose bark is the
-// oak's, as the willow, the mangrove and the swamp cypress, keeps `BARK`; a column cypress takes
-// `SPRUCE_BARK`; the jungle family `JUNGLE_BARK` or `VINED_BARK`; a buttressed one also calls
-// `Builder::buttresses`, and every crown `Builder::shade_crown`).
+// The kinds of #524: the plain tones of the two barks that have none above, and the sunlit
+// leaf of each. Their bark means are `species`' (ids 103 to 110); the swamp cypress keeps `BARK`.
+pub(super) const WILLOW_PLAIN: Material = Material(198);
+pub(super) const CYPRESS_PLAIN: Material = Material(199);
+pub(super) const LIGHT_WILLOW: Material = Material(202);
+pub(super) const LIGHT_POPLAR: Material = Material(203);
+pub(super) const LIGHT_BLOSSOM: Material = Material(204);
+pub(super) const LIGHT_SWAMP_CYPRESS: Material = Material(205);
+pub(super) const LIGHT_PALM: Material = Material(206);
+pub(super) const LIGHT_CYPRESS: Material = Material(207);
+pub(super) const LIGHT_BAOBAB: Material = Material(208);
 
 // ---- The styles ---------------------------------------------------------------------------
 
@@ -159,25 +160,31 @@ pub(super) fn style(mean: Material) -> Option<Style> {
     use Pattern::*;
     Some(match mean {
         BARK => style_of(Furrowed, [OAK_PLAIN, OAK_RIDGE, OAK_FURROW], WOOD),
-        POPLAR_BARK => style_of(Furrowed, [POPLAR_PLAIN, LICHEN, OAK_FURROW], PALE_WOOD),
-        ACACIA_BARK => style_of(Furrowed, [ACACIA_PLAIN, BEECH_DARK, OAK_FURROW], DARK_WOOD),
+        species::POPLAR_BARK => style_of(Furrowed, [POPLAR_PLAIN, LICHEN, OAK_FURROW], PALE_WOOD),
+        species::ACACIA_BARK => {
+            style_of(Furrowed, [ACACIA_PLAIN, BEECH_DARK, OAK_FURROW], DARK_WOOD)
+        }
+        species::WILLOW_BARK => style_of(Furrowed, [WILLOW_PLAIN, OAK_RIDGE, OAK_FURROW], WOOD),
+        species::CYPRESS_BARK => {
+            style_of(Fibre, [CYPRESS_PLAIN, SPRUCE_SCALE, PINE_GROOVE], RED_WOOD)
+        }
         species::BIRCH_BARK => style_of(Birch, [BIRCH_CREAM, BIRCH_WHITE, BIRCH_BLACK], PALE_WOOD),
         species::BEECH_BARK => style_of(Smooth, [BEECH_PLAIN, BEECH_DARK, LICHEN], PALE_WOOD),
         species::FIR_BARK => style_of(Smooth, [FIR_PLAIN, BEECH_DARK, LICHEN], PALE_WOOD),
-        BAOBAB_BARK => style_of(Smooth, [BAOBAB_PLAIN, BEECH_DARK, LICHEN], PALE_WOOD),
+        species::BAOBAB_BARK => style_of(Smooth, [BAOBAB_PLAIN, BEECH_DARK, LICHEN], PALE_WOOD),
         species::PINE_BARK => style_of(Plated, [PINE_ORANGE, PINE_PLATE, PINE_GROOVE], WOOD),
         PINE_FOOT_BARK => style_of(Plated, [PINE_GREY, PINE_PLATE, PINE_GROOVE], WOOD),
         species::LARCH_BARK => style_of(Plated, [LARCH_PLAIN, PINE_PLATE, PINE_GROOVE], RED_WOOD),
         SPRUCE_BARK => style_of(Scales, [SPRUCE_PLAIN, SPRUCE_SCALE, OAK_FURROW], PALE_WOOD),
         REDWOOD_BARK => style_of(Fibre, [REDWOOD_RED, REDWOOD_LIGHT, REDWOOD_DARK], RED_WOOD),
-        CHERRY_BARK => style_of(Peeling, [CHERRY_RED, CHERRY_BAND, CHERRY_CURL], RED_WOOD),
-        PALM_BARK => style_of(PalmSteps, [PALM_PLAIN, PALM_FIBRE, PALM_SCAR], PALE_WOOD),
+        species::CHERRY_BARK => style_of(Peeling, [CHERRY_RED, CHERRY_BAND, CHERRY_CURL], RED_WOOD),
+        species::PALM_BARK => style_of(PalmSteps, [PALM_PLAIN, PALM_FIBRE, PALM_SCAR], PALE_WOOD),
         DATE_PALM_BARK => style_of(
             PalmStubs,
             [DATE_PALM_PLAIN, PALM_FIBRE, PALM_SCAR],
             PALE_WOOD,
         ),
-        JUNGLE_BARK => style_of(Patched, [JUNGLE_PLAIN, LICHEN, JUNGLE_DARK], DARK_WOOD),
+        species::JUNGLE_BARK => style_of(Patched, [JUNGLE_PLAIN, LICHEN, JUNGLE_DARK], DARK_WOOD),
         VINED_BARK => Style {
             pattern: Vines,
             tones: [JUNGLE_PLAIN, VINE, DARK_MOSS],
@@ -189,23 +196,25 @@ pub(super) fn style(mean: Material) -> Option<Style> {
 
 /// Every mean that [`style`] knows.
 #[cfg(test)]
-pub(super) const MEANS: [Material; 17] = [
+pub(super) const MEANS: [Material; 19] = [
+    species::WILLOW_BARK,
+    species::CYPRESS_BARK,
     BARK,
-    POPLAR_BARK,
-    ACACIA_BARK,
+    species::POPLAR_BARK,
+    species::ACACIA_BARK,
     species::BIRCH_BARK,
     species::BEECH_BARK,
     species::FIR_BARK,
-    BAOBAB_BARK,
+    species::BAOBAB_BARK,
     species::PINE_BARK,
     PINE_FOOT_BARK,
     species::LARCH_BARK,
     SPRUCE_BARK,
     REDWOOD_BARK,
-    CHERRY_BARK,
-    PALM_BARK,
+    species::CHERRY_BARK,
+    species::PALM_BARK,
     DATE_PALM_BARK,
-    JUNGLE_BARK,
+    species::JUNGLE_BARK,
     VINED_BARK,
 ];
 
