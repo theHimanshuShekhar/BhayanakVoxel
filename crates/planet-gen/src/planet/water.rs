@@ -119,11 +119,17 @@ impl Planet {
     }
 
     /// Whether a sea Plant (#531) can stand in the water of the brick at `coord` of mip `level`:
-    /// the one place that says where the sea's water is not only water. Nothing is planted yet,
-    /// so it is "no" everywhere; the planting (seagrass, then kelp) answers here, and every
-    /// uniform-water shortcut and proof asks it.
-    pub fn sea_plants_may_stand(&self, _level: usize, _coord: BrickCoord) -> bool {
-        false
+    /// the one place that says where the sea's water is not only water, and every proof that a
+    /// brick is plain water asks it. It is of the Voxels of level 0 under the brick, so
+    /// geometry, and never `false` where a strand of seagrass is; kelp adds its own answer here.
+    pub fn sea_plants_may_stand(&self, level: usize, coord: BrickCoord) -> bool {
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let low = coord.0.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
+        });
+        self.seagrass_in_box(&corners, radii_of_box(low, high), 0.0)
     }
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water and

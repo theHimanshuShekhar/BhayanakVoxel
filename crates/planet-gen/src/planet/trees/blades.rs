@@ -26,7 +26,7 @@ use brick_store::{Material, VoxelMask};
 use super::super::crystals::{dot, unit};
 use super::super::*;
 use super::blade_columns::{Columns, Eval, Key, TILE, Tile};
-use super::{Layer, Tree};
+use super::{Layer, Tree, seagrass};
 use crate::biomes;
 
 /// How far above its column's ground a blade can be, in Voxels: the most that any shortcut for the
@@ -59,17 +59,17 @@ const FLOWERS: [Material; 4] = [PINK_FLOWERS, YELLOW_FLOWERS, WHITE_FLOWERS, BLU
 #[derive(Clone, Copy)]
 pub(in crate::planet) struct Mark {
     /// The Voxel of the box of `n` cubed, x fastest.
-    at: usize,
-    material: Material,
+    pub(super) at: usize,
+    pub(super) material: Material,
     /// `None` for a blade, which fills air; `Some` to take the place of that Material only, the
-    /// ground's surface (level 2).
-    on: Option<Material>,
+    /// ground's surface (level 2), or the water and the bed of the seagrass (#531).
+    pub(super) on: Option<Material>,
 }
 
 /// Puts the `marks` of a box of 8 cubed Voxels into its brick, the first that a Voxel takes
 /// winning: the same brick as setting them one by one, in one go (`Brick::set` moves every later
 /// Voxel's index up for each Voxel that it adds).
-fn apply(marks: Vec<Mark>, brick: &mut Brick) {
+pub(super) fn apply(marks: Vec<Mark>, brick: &mut Brick) {
     let solid = brick.solid_mask();
     // The Voxels a mark has taken, which are no longer air nor ground: no blade's Material is a
     // ground's surface.
@@ -102,21 +102,25 @@ fn apply(marks: Vec<Mark>, brick: &mut Brick) {
 }
 
 /// One column's blade.
-struct Blade {
-    up: [f64; 3],
+pub(super) struct Blade {
+    pub up: [f64; 3],
     /// The ground's distance from the centre.
-    ground: f64,
+    pub ground: f64,
     /// Voxels of level 0.
-    height: u64,
+    pub height: u64,
     /// The way the tip leans, if it does.
-    lean: Option<[f64; 3]>,
-    body: Material,
-    tip: Material,
-    surface: Material,
+    pub lean: Option<[f64; 3]>,
+    pub body: Material,
+    pub tip: Material,
+    pub surface: Material,
 }
 
+/// The most Voxels a strand is high, of the blades and of the seagrass (#531).
+const MOST_HIGH: usize = 12;
+const _: () = assert!(BLADE_REACH as usize <= MOST_HIGH && seagrass::REACH as usize <= MOST_HIGH);
+
 /// The number in `[0, 1)` of 16 of the bits of `h`, from `shift`.
-fn part(h: u64, shift: u32) -> f64 {
+pub(super) fn part(h: u64, shift: u32) -> f64 {
     ((h >> shift) & 0xffff) as f64 / 65536.0
 }
 
@@ -251,7 +255,8 @@ impl Planet {
         let mut tiles: Vec<([i32; 3], Arc<Tile>)> = Vec::new();
         let mut cache = detail::Cache::default();
         let mut marks = Vec::new();
-        self.columns_near(level, first, n, |face, cell, column, h, up| {
+        let lattice = (BLADE_SALT, BLADE_CHANCE_MOST);
+        self.columns_near(level, first, n, lattice, |face, cell, column, h, up| {
             // A column whose line misses the box marks nothing in it, unless its tip leans in.
             let lean = || {
                 (level == 0)
@@ -310,7 +315,8 @@ impl Planet {
                 surface: eval.surface,
             };
             let drawn = marks.len();
-            draw(&blade, level, first, n, &mut marks);
+            let paint = (level == COVER_MAX_LEVEL).then_some(0.5);
+            draw(&blade, level, paint, first, n, &mut marks);
             if marks.len() == drawn {
                 return;
             }
@@ -360,12 +366,14 @@ impl Planet {
     /// Calls `each` with every column of `level` that could mark a Voxel of the box of
     /// [`Planet::blade_marks`], in the order of the marks: the face, the cell of the level's
     /// lattice on it, the column (the cell in Voxels of level 0, which its hash is of), the hash
-    /// and the way up.
-    fn columns_near(
+    /// and the way up. The `lattice` is the salt of the hash and the greatest chance a column of
+    /// it has: the blades' own, or the seagrass's.
+    pub(super) fn columns_near(
         &self,
         level: usize,
         first: [f64; 3],
         n: usize,
+        (salt, most_chance): (u64, f64),
         mut each: impl FnMut(i32, [i32; 2], [i32; 2], u64, [f64; 3]),
     ) {
         let w = f64::from(1u32 << level);
@@ -405,9 +413,9 @@ impl Planet {
                         continue;
                     }
                     let column = [i << level, j << level];
-                    let h = crate::hash(self.map.seed() ^ BLADE_SALT, [column[0], column[1], face]);
+                    let h = crate::hash(self.map.seed() ^ salt, [column[0], column[1], face]);
                     // No Biome's chance is met: nothing else need be asked.
-                    if part(h, 0) >= BLADE_CHANCE_MOST * self.cover_density {
+                    if part(h, 0) >= most_chance * self.cover_density {
                         continue;
                     }
                     let Some(up) = column_up(axis, sign, [i, j], w / sea, h) else {
@@ -494,7 +502,7 @@ impl Planet {
 
 /// The way the tip of the blade along `up` leans, of the hash `more` of its column: half of them
 /// lean, one of four ways along the ground.
-fn lean_of(up: [f64; 3], more: u64) -> Option<[f64; 3]> {
+pub(super) fn lean_of(up: [f64; 3], more: u64) -> Option<[f64; 3]> {
     if more >> 32 & 1 != 0 {
         return None;
     }
@@ -509,7 +517,7 @@ fn lean_of(up: [f64; 3], more: u64) -> Option<[f64; 3]> {
 }
 
 /// Whether the line from the centre along `up` passes through the box from `low` to `high`.
-fn meets(up: [f64; 3], low: [f64; 3], high: [f64; 3]) -> bool {
+pub(super) fn meets(up: [f64; 3], low: [f64; 3], high: [f64; 3]) -> bool {
     let (mut near, mut far) = (0.0f64, f64::INFINITY);
     for a in 0..3 {
         if up[a] == 0.0 {
@@ -558,8 +566,17 @@ fn column_up(axis: usize, sign: f64, cell: [i32; 2], wide: f64, h: u64) -> Optio
     owned.then_some(up)
 }
 
-/// The marks of `blade` in the box of `n` cubed Voxels of `level` from `first`.
-fn draw(blade: &Blade, level: usize, first: [f64; 3], n: usize, marks: &mut Vec<Mark>) {
+/// The marks of `blade` in the box of `n` cubed Voxels of `level` from `first`. With `paint`, no
+/// shape: the ground's surface under the column takes the tip's Material, from that depth in
+/// Voxels of level 0 (negative is above the ground) to two Voxels of the level under it.
+pub(super) fn draw(
+    blade: &Blade,
+    level: usize,
+    paint: Option<f64>,
+    first: [f64; 3],
+    n: usize,
+    marks: &mut Vec<Mark>,
+) {
     let w = f64::from(1u32 << level);
     // The middle of the Voxel of the level that `p` is in.
     let offset = (w - 1.0) / 2.0;
@@ -579,9 +596,8 @@ fn draw(blade: &Blade, level: usize, first: [f64; 3], n: usize, marks: &mut Vec<
         Some(at)
     };
     let line = |r: f64| blade.up.map(|u| u * r);
-    if level == COVER_MAX_LEVEL {
+    if let Some(mut depth) = paint {
         // The surface Voxel is the one whose middle is just under the ground.
-        let mut depth = 0.5;
         while depth <= 2.0 * w {
             if let Some(at) = index(middle(line(blade.ground - depth))) {
                 marks.push(Mark {
@@ -597,7 +613,7 @@ fn draw(blade: &Blade, level: usize, first: [f64; 3], n: usize, marks: &mut Vec<
     // The Voxels of the line, from the one that holds the ground up to the tip's.
     let steps = blade.height.div_ceil(1 << level);
     let top = blade.ground + blade.height as f64;
-    let mut voxels = [[0.0; 3]; BLADE_REACH as usize + 1];
+    let mut voxels = [[0.0; 3]; MOST_HIGH + 1];
     let mut count = 0;
     for k in 0..=steps {
         let mut voxel = middle(line(blade.ground + (k as f64 - 0.5) * w));
@@ -720,13 +736,15 @@ mod tests {
         let carvers = planet.carvers_near(&Samples { size: w, first }, shallowest, bounds.1);
         let trees = planet.crowns_over(level, first, 8);
         let mut marks = Vec::new();
-        planet.columns_near(level, first, 8, |face, _, column, h, up| {
+        let lattice = (BLADE_SALT, BLADE_CHANCE_MOST);
+        planet.columns_near(level, first, 8, lattice, |face, _, column, h, up| {
             let Some(blade) = plain_blade(planet, face, column, h, up, &trees) else {
                 return;
             };
             let foot = up.map(|u| u * (blade.ground - 1.0));
             if carvers.is_empty() || !planet.carved(foot, (w - 1.0) / 2.0, &carvers, &mut None) {
-                draw(&blade, level, first, 8, &mut marks);
+                let paint = (level == COVER_MAX_LEVEL).then_some(0.5);
+                draw(&blade, level, paint, first, 8, &mut marks);
             }
         });
         // One by one, the first to a Voxel winning: the reference for `apply`.

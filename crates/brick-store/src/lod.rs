@@ -457,7 +457,7 @@ impl BrickSource for Interior {
 
 /// The coarsest level at which a sea Plant (#531) is still a shape (docs/plants.md, section 8):
 /// there its Voxels fold into their parents as any solid ones do, and beyond it they are water.
-const SEA_PLANT_SHAPE_LEVELS: usize = 2;
+pub const SEA_PLANT_SHAPE_LEVELS: usize = 2;
 
 /// What a brick of `level` made by [`downsample`] keeps of the sea Plants under it: the shape up
 /// to [`SEA_PLANT_SHAPE_LEVELS`], and water beyond.
