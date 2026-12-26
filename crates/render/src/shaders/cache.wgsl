@@ -49,9 +49,7 @@ const SLOT_BOOST = 10u;
 const SLOT_SKY = 11u;
 const SLOT_SURFACES = 12u;
 const SLOT_SURFACES_SUM = 15u;
-// The parts of the frame's sums under CACHE_FIXED's step, in units of 1 / CACHE_FINE of it (#490):
-// filled only where the light asks more precision than day (`frame.pre_exposure.w`), and zero
-// otherwise, so that reading them never depends on the frame.
+// The parts of the frame's sums under CACHE_FIXED's step, in units of 1 / CACHE_FINE of it (#490).
 const SLOT_SUM_FINE = 18u;
 const SLOT_SURFACES_FINE = 21u;
 const BOOST_FLAG = 1u;
@@ -69,8 +67,9 @@ const CACHE_DROPPED = 2u;
 // holds 65 thousand samples of the most (a cell a frame has a few thousand at the most).
 const CACHE_SAMPLE_MAX = 64.0;
 const CACHE_FIXED = 1024.0;
-// Moonlight (7e-6 U) is far under 1 / CACHE_FIXED, so at night a sample keeps its remainder too,
-// this much finer. A sample's remainder is at most CACHE_FINE, as many of them as the whole parts
+// Moonlight (7e-6 U) is far under 1 / CACHE_FIXED, and so is the light deep in a cave at any hour,
+// so a sample keeps its remainder too, this much finer. Always: a cave at noon is as dim as a
+// night, and nothing that is known when the frame is made says which cell is in one. A sample's remainder is at most CACHE_FINE, as many of them as the whole parts
 // of the brightest samples fit in a sum.
 const CACHE_FINE = 65536.0;
 // How many samples' weight a cell keeps at most (so it follows a change), and the same in the
@@ -305,16 +304,14 @@ fn cache_add(cell: CacheCell, sample: CacheSample) {
     let fixed = cache_whole(v);
     let surfaces = clamp(sample.surfaces, vec3<f32>(0.0), vec3<f32>(CACHE_SAMPLE_MAX));
     let surfaces_fixed = cache_whole(surfaces);
-    if frame.pre_exposure.w > 0.5 {
-        let rest = cache_rest(v);
-        let surfaces_rest = cache_rest(surfaces);
-        atomicAdd(&gi_cache[at + SLOT_SUM_FINE], rest.x);
-        atomicAdd(&gi_cache[at + SLOT_SUM_FINE + 1u], rest.y);
-        atomicAdd(&gi_cache[at + SLOT_SUM_FINE + 2u], rest.z);
-        atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE], surfaces_rest.x);
-        atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE + 1u], surfaces_rest.y);
-        atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE + 2u], surfaces_rest.z);
-    }
+    let rest = cache_rest(v);
+    let surfaces_rest = cache_rest(surfaces);
+    atomicAdd(&gi_cache[at + SLOT_SUM_FINE], rest.x);
+    atomicAdd(&gi_cache[at + SLOT_SUM_FINE + 1u], rest.y);
+    atomicAdd(&gi_cache[at + SLOT_SUM_FINE + 2u], rest.z);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE], surfaces_rest.x);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE + 1u], surfaces_rest.y);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE + 2u], surfaces_rest.z);
     atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM], surfaces_fixed.x);
     atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM + 1u], surfaces_fixed.y);
     atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM + 2u], surfaces_fixed.z);
@@ -331,11 +328,9 @@ fn cache_add(cell: CacheCell, sample: CacheSample) {
     }
 }
 
-// A sample in whole steps of 1 / CACHE_FIXED: the nearest by day, and the one under it where the
-// rest is kept too.
+// A sample in whole steps of 1 / CACHE_FIXED: the one under it, the rest being kept too.
 fn cache_whole(v: vec3<f32>) -> vec3<u32> {
-    let steps = v * CACHE_FIXED;
-    return vec3<u32>(select(round(steps), floor(steps), frame.pre_exposure.w > 0.5));
+    return vec3<u32>(floor(v * CACHE_FIXED));
 }
 
 // What `cache_whole` left of a sample, in 1 / CACHE_FINE of a step.

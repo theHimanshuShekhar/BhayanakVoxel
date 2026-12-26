@@ -4504,14 +4504,7 @@ impl Tracer {
                 } else {
                     1.0
                 };
-                // Where the light asks more precision than day, the radiance cache keeps the
-                // part of a sample under its day's step (#490).
-                let fine = if self.post.light().precision > 1.0 {
-                    1.0
-                } else {
-                    0.0
-                };
-                [scale, unscale, denoised, fine]
+                [scale, unscale, denoised, 0.0]
             },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
