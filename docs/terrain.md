@@ -890,12 +890,14 @@ Settled with you on 2026-12-24 (#418):
 
 ### Built in #418: where the Glaciers lie (slice 3a)
 
-`world_map/glacier.rs`, after the climate, on a grid of at most 1024² a face:
+`world_map/glacier.rs`, after the climate. The mass balance runs on a grid of at most 1024² a face; the ice's shape is made on the map's own texels.
 
-- **Mass balance** down the carved valleys and cirques: snow is gained where today's temperature is below 0 °C (more where it is moist and colder), and melted on the way down where it is above. The snowline is the height of 0 °C itself, not the 1,000 m the surface snow starts at, so near the poles it lies under the sea and Glaciers reach the shore. A tongue on land ends by 6.5 °C, about 1 km below the snowline.
-- **The ice body** is 20 to 140 m thick on its spine and 100 to 600 m wide, wider and thicker with its flux, with a gently convex top across the valley. It thins to the ground at its snout and rim, and stands as a cliff of about 30 m where it ends in the sea or a lake.
+- **Mass balance** down the carved valleys and cirques: snow is gained where today's temperature is below 0 °C (more where it is moist and colder), and melted on the way down where it is above. The snowline is the height of 0 °C itself, not the 1,000 m the surface snow starts at, so near the poles it lies under the sea and Glaciers reach the shore. A tongue on land ends by 6.5 °C, about 1 km below the snowline. The coarse tree of the balance goes where the map's drainage goes. Ice flows on across a reach the past ice age did not carve, up to 5 km, where the snow still feeds it and carved ground follows, so a Glacier has no break in it.
+- **Centrelines** run from each iced coarse cell to the next along the map's drainage, texel by texel, so the ice turns where its valley turns and does not cross a ridge.
+- **The ice body** is 20 to 120 m thick on its centreline and 100 to 600 m wide, wider and thicker with its flux, gently convex across. A texel's top is the mean of what the centreline pieces near it give it, weighted by nearness, so branches meet with no step. Over the ground it is capped: nothing at the edge, rising at most 0.7 m a metre inwards, so there is no wall beside a narrow tongue. On ground steeper than 0.7 m a metre it thins to the core of the flow, and ice thinner than 8 m thins twice as fast, so there are no ragged patches.
+- **At water** (the sea, or a lake over 10 m deep) only a Glacier that flows into it puts ice over it, within its half width, on a bed up to 60 m deep; the front stands 20 to 40 m above the water. Ice beside other water stops at the shore.
 - **Stored** beside the texels as tiles of 32² tops (25 cm units), only where there is ice, and in the map's cache. `content_hash` covers it.
-- **In the Planet** it is packed ice with snow on its upper part, over the Relief and the water; no Plant and no Spawn stands on it. Its looks (bare tongue, rubble stripes, crevasses) are slice 3b.
+- **In the Planet** it is packed ice with snow on its upper part, over the Relief and the water. No Plant, Formation, crystal cluster or Spawn stands on the ground under it. Its looks (bare tongue, rubble stripes, crevasses) are slice 3b.
 
 ### The gully pass
 

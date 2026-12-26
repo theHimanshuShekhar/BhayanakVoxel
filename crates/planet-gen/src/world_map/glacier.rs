@@ -7,11 +7,13 @@
 //! below the height where today's temperature is 0 °C, or at a lake or the sea.
 //!
 //! What is kept is the height of the ice's top, on tiles of [`TILE`] map texels a side that are
-//! made only where there is ice (a few MB a Planet): each coarse node of ice with a node
-//! downstream is a piece of a centreline, and a tile's texels take their height from the pieces
-//! near them, a little convex across the valley, falling at [`MARGIN`] beyond it. Ice is where
-//! that height is over the ground. It is a pure function of the map's texels, so it is the same at
-//! any thread count.
+//! made only where there is ice (a few MB a Planet). Each coarse node of ice has a centreline down
+//! to the next, along the map's own drainage, in pieces of a few texels. A texel's top is the mean
+//! of what the pieces near it give it (each a little convex across, falling at [`MARGIN`] beyond
+//! its half width), weighted by their nearness, so it has no step where branches meet. Over the
+//! ground it is no thicker than a cap that falls to nothing at the edge, so it ends in no wall, and
+//! it thins away on steep slopes. Ice is where that height is over the ground. It is a pure
+//! function of the map's texels, so it is the same at any thread count.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +21,7 @@ use machine::{par_fill, par_map, par_pieces};
 
 use super::grid::{Grid, NONE};
 use super::routing::{self, Scratch};
-use super::{ELEVATION_UNITS_PER_METRE, NO_LAKE, PIECE, Texel, climate};
+use super::{ELEVATION_UNITS_PER_METRE, NO_LAKE, NO_RECEIVER, PIECE, Texel, climate};
 
 /// Texels of the map along a tile's side.
 const TILE: u32 = 32;
@@ -46,27 +48,36 @@ const END_DEGREES: f64 = 6.5;
 /// The least ice that lies anywhere, and that of the greatest Glaciers, in km² of full snow.
 const LEAST_KM2: f64 = 0.12;
 const FULL_KM2: f64 = 20.0;
+/// The longest uncarved stretch that ice flows across to carved ground, in km.
+const BRIDGE_KM: f64 = 5.0;
 /// A Glacier's thickness on its centreline, in metres: the least, and more for the greatest.
 const THICK: [f64; 2] = [20.0, 120.0];
 /// Its half width, in metres: the least, and more for the greatest.
 const HALF_WIDTH: [f64; 2] = [50.0, 250.0];
-/// How far the top falls from the centreline to the half width, as a share of the thickness.
 /// The share of its thickness a tongue on land keeps at its end, and how far under the ground the
 /// ice's top goes at its rim, in metres.
 const SNOUT: f64 = 0.35;
 const RIM_METRES: f64 = 4.0;
+/// How far the top falls from the centreline to the half width, as a share of the thickness.
 const CROWN: f64 = 0.25;
 /// The fall of the top beyond the half width, metres a metre: it meets flat ground at a slope.
 const MARGIN: f64 = 0.8;
-/// Centrelines whose tops differ by more than this, in metres, are not blended.
-const BLEND_METRES: f64 = 60.0;
-/// Water deeper than this, in metres, ends a Glacier; ice stands on a bed no deeper than
-/// [`DEEPEST_METRES`].
+/// The distance from a centreline under which its height all but alone counts, in metres.
+const SOFT_METRES: f64 = 16.0;
+/// How fast the cap on the ice's thickness grows inwards from its edge, metres a metre: with the
+/// ground's own slope, the steepest the ice's edge falls.
+const EDGE_RISE: f64 = 0.7;
+/// The slopes of the ground, metres a metre, over which the ice beside a centreline thins away.
+const STEEP: [f64; 2] = [0.7, 1.2];
+/// Ice thinner than this, in metres, thins twice as fast, so its edge is not ragged.
+const MIN_ICE: f64 = 8.0;
+/// The sea, and a lake deeper than this in metres, ends a Glacier; the ice of its front stands on a
+/// bed no deeper than [`DEEPEST_METRES`].
 const WATER_METRES: f64 = 10.0;
 const DEEPEST_METRES: f64 = 60.0;
 /// The top of the ice cliff above the water it ends in, in metres.
 const CLIFF_METRES: f64 = 30.0;
-/// A height this far under the ground, in metres, is kept: the margin is bilinear between the
+/// The lowest a height is kept under the ground, in metres: the margin is bilinear between the
 /// texels, so it needs the heights just past where it meets the ground.
 const UNDER_METRES: f64 = 30.0;
 
@@ -82,13 +93,18 @@ pub(super) fn key() -> u64 {
         END_DEGREES.to_bits(),
         LEAST_KM2.to_bits(),
         FULL_KM2.to_bits(),
+        BRIDGE_KM.to_bits(),
         THICK[0].to_bits(),
         THICK[1].to_bits(),
         HALF_WIDTH[0].to_bits(),
         HALF_WIDTH[1].to_bits(),
         CROWN.to_bits(),
         MARGIN.to_bits(),
-        BLEND_METRES.to_bits(),
+        SOFT_METRES.to_bits(),
+        EDGE_RISE.to_bits(),
+        STEEP[0].to_bits(),
+        STEEP[1].to_bits(),
+        MIN_ICE.to_bits(),
         WATER_METRES.to_bits(),
         DEEPEST_METRES.to_bits(),
         CLIFF_METRES.to_bits(),
@@ -372,6 +388,16 @@ struct Node {
     half: f64,
 }
 
+/// A piece of a centreline, from `a` downstream to `b`, and the map texels under its ends.
+#[derive(Clone, Copy)]
+struct Segment {
+    a: Node,
+    b: Node,
+    texels: [usize; 2],
+    /// Whether its centreline ends at the sea or a lake.
+    front: bool,
+}
+
 /// The Glaciers of the finished land `land`, and what they are.
 pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     let &Land {
@@ -421,8 +447,43 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
         false,
     );
     drop(least);
+    let mut steepest = vec![NONE; count];
+    routing::receivers(&surface, grid, threads, &mut steepest);
+
+    // The map's drainage: the texel a texel's water runs to, and the coarse texel of a texel.
+    let fine = Grid::new(size);
+    let downhill = |at: usize| {
+        let slot = texel(at).receiver;
+        let next = (slot != NO_RECEIVER).then(|| fine.neighbours(at)[usize::from(slot)]);
+        next.filter(|&n| n != NONE).map(|n| n as usize)
+    };
+    let cell_of = |at: usize| {
+        let (face, rest) = (at / (s * s), at % (s * s));
+        face * c * c + rest / s / f * c + rest % s / f
+    };
+    // The coarse tree goes where the map's drainage goes: to the coarse texel that the path from
+    // a coarse texel's lowest map texel first leaves it for, where that one is lower (so the tree
+    // has no cycle).
     let mut receiver = vec![NONE; count];
-    routing::receivers(&surface, grid, threads, &mut receiver);
+    par_fill(&mut receiver, PIECE, threads, |t| {
+        let mut at = low[t] as usize;
+        for _ in 0..f * f {
+            let Some(next) = downhill(at) else {
+                break;
+            };
+            let cell = cell_of(next);
+            if cell != t {
+                let lower = surface[cell] < surface[t];
+                if lower && grid.neighbours(t).contains(&(cell as u32)) {
+                    return cell as u32;
+                }
+                break;
+            }
+            at = next;
+        }
+        steepest[t]
+    });
+    drop(steepest);
 
     let up = |at: usize| {
         let (face, rest) = (at / (s * s), at % (s * s));
@@ -442,7 +503,12 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
         let t = texel(at);
         water_over(&t).map(|level| f64::from(level - t.elevation) / per_metre)
     };
-    let wet = |t: usize| depth(low[t] as usize).is_some_and(|d| d > WATER_METRES);
+    // The sea, or a lake deep enough to end a Glacier.
+    let ends_ice = |at: usize| {
+        let t = texel(at);
+        (t.lake == NO_LAKE && t.elevation < 0) || depth(at).is_some_and(|d| d > WATER_METRES)
+    };
+    let wet = |t: usize| ends_ice(low[t] as usize);
     let units = routing::area_units(&super::area_weights(coarse, threads));
     let face_len = units.len();
     let q = super::ice::flux(&surface, &receiver, grid, threads, |t, arriving| {
@@ -467,7 +533,35 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     drop(units);
 
     let least_q = of_km2(LEAST_KM2) as i64;
-    let ice = |t: usize| carved[t] && q[t] >= least_q && !wet(t);
+    let fed = |t: usize| q[t] >= least_q && !wet(t);
+    let carved_ice = |t: usize| carved[t] && fed(t);
+    // Ice flows on through a reach the past ice age did not carve: the nodes of a short stretch
+    // that the snow still feeds, between two carved ones down the tree.
+    let bridge = (BRIDGE_KM * 1000.0 / step_m) as usize;
+    let bridged: Vec<u32> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
+        let mut out = Vec::new();
+        let mut reach = Vec::new();
+        for t in (piece * PIECE..((piece + 1) * PIECE).min(count)).filter(|&t| carved_ice(t)) {
+            reach.clear();
+            let mut at = receiver[t];
+            while at != NONE && reach.len() <= bridge && fed(at as usize) {
+                if carved[at as usize] {
+                    out.extend_from_slice(&reach);
+                    break;
+                }
+                reach.push(at);
+                at = receiver[at as usize];
+            }
+        }
+        out
+    })
+    .concat();
+    let mut iced = vec![false; count];
+    par_fill(&mut iced, PIECE, threads, carved_ice);
+    for t in bridged {
+        iced[t as usize] = true;
+    }
+    let ice = |t: usize| iced[t];
     let nodes: Vec<usize> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
         (piece * PIECE..((piece + 1) * PIECE).min(count))
             .filter(|&t| ice(t))
@@ -480,10 +574,7 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
 
     let into_water = |t: usize| {
         let r = receiver[t];
-        r != NONE && {
-            let at = low[r as usize] as usize;
-            depth(at).is_some_and(|d| d > WATER_METRES)
-        }
+        r != NONE && wet(r as usize)
     };
     let node = |t: usize| {
         let at = low[t] as usize;
@@ -502,31 +593,105 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
             half: HALF_WIDTH[0] + HALF_WIDTH[1] * size,
         }
     };
-    // The pieces of the centrelines: from each node to the one downstream, into the water where
-    // that is what is downstream, or a round end.
-    let pieces: Vec<(Node, Node)> = nodes
-        .iter()
-        .map(|&t| {
-            let mut from = node(t);
-            let r = receiver[t];
-            if r != NONE && ice(r as usize) {
-                (from, node(r as usize))
-            } else if into_water(t) {
-                let at = low[r as usize] as usize;
-                let level = f64::from(water_over(&texel(at)).unwrap_or(0)) / per_metre;
-                let end = Node {
-                    at: up(at).map(|c| c * radius),
-                    top: level + CLIFF_METRES,
-                    thick: CLIFF_METRES,
-                    half: from.half,
-                };
-                from.top = from.top.max(end.top);
-                (from, end)
-            } else {
-                (from, from)
+    // The centreline from each node: along the map's drainage to the node downstream, or into the
+    // water where that is what is downstream (ending at the shore it comes to), or a round end.
+    let spacing = (f / 2).max(1);
+    let line = |t: usize| {
+        let at = low[t] as usize;
+        let from = node(t);
+        let r = receiver[t];
+        let water = into_water(t);
+        if r == NONE || !(water || ice(r as usize)) {
+            let only = Segment {
+                a: from,
+                b: from,
+                texels: [at, at],
+                front: false,
+            };
+            return vec![only];
+        }
+        let r = r as usize;
+        // The map texels of the drainage path to the node downstream, if it goes there.
+        let mut path = vec![at];
+        let mut here = at;
+        let mut end = None;
+        for _ in 0..4 * f {
+            let Some(next) = downhill(here) else {
+                break;
+            };
+            let cell = cell_of(next);
+            here = next;
+            if water && ends_ice(next) {
+                end = Some(next);
+                break;
             }
-        })
-        .collect();
+            if next == low[r] as usize || (!water && cell == r) {
+                end = Some(low[r] as usize);
+                break;
+            }
+            if cell != t && cell != r {
+                break;
+            }
+            path.push(next);
+        }
+        let end = match end {
+            Some(end) => end,
+            None => {
+                path.truncate(1);
+                low[r] as usize
+            }
+        };
+        let to = if water {
+            let level = f64::from(water_over(&texel(end)).unwrap_or(0)) / per_metre;
+            Node {
+                at: up(end).map(|c| c * radius),
+                top: level + CLIFF_METRES,
+                thick: CLIFF_METRES,
+                half: from.half,
+            }
+        } else {
+            node(r)
+        };
+        let steps = path.len();
+        let mut points = vec![(at, from)];
+        for k in (spacing..steps).step_by(spacing) {
+            let q = path[k];
+            let u = k as f64 / steps as f64;
+            let lerp = |a: f64, b: f64| a + (b - a) * u;
+            let thick = lerp(from.thick, to.thick);
+            // Over a step of the valley the ice lies on the ground it flows over.
+            let floor = lerp(from.top - from.thick, to.top - to.thick)
+                .max(f64::from(texel(q).elevation) / per_metre);
+            points.push((
+                q,
+                Node {
+                    at: up(q).map(|c| c * radius),
+                    top: floor + thick,
+                    thick,
+                    half: lerp(from.half, to.half),
+                },
+            ));
+        }
+        points.push((end, to));
+        points
+            .windows(2)
+            .map(|w| Segment {
+                a: w[0].1,
+                b: w[1].1,
+                texels: [w[0].0, w[1].0],
+                front: water,
+            })
+            .collect()
+    };
+    let lines: Vec<Vec<Segment>> = par_pieces(nodes.len().div_ceil(256), threads, |p| {
+        (p * 256..((p + 1) * 256).min(nodes.len()))
+            .map(|k| line(nodes[k]))
+            .collect::<Vec<_>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let pieces: Vec<Segment> = lines.iter().flatten().copied().collect();
 
     // The tiles each piece reaches.
     let texel_m = step_m / f as f64;
@@ -534,15 +699,9 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     let reach = |n: &Node| n.half + n.thick / MARGIN + UNDER_METRES / MARGIN;
     let touched: Vec<Vec<(u32, u32)>> = par_pieces(pieces.len().div_ceil(256), threads, |p| {
         let mut out = Vec::new();
-        for k in p * 256..((p + 1) * 256).min(pieces.len()) {
-            let (a, b) = pieces[k];
-            let t = nodes[k];
-            let r = receiver[t];
-            let ends = [
-                Some((low[t] as usize, a)),
-                (r != NONE).then(|| (low[r as usize] as usize, b)),
-            ];
-            for (at, end) in ends.into_iter().flatten() {
+        for (k, &Segment { a, b, texels, .. }) in pieces.iter().enumerate().skip(p * 256).take(256)
+        {
+            for (at, end) in texels.into_iter().zip([a, b]) {
                 let span = (reach(&end) / texel_m * 1.5) as i32 + 2;
                 let (face, rest) = (at / (s * s), at % (s * s));
                 let (x, y) = ((rest % s) as i32, (rest / s) as i32);
@@ -578,7 +737,12 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
         let (tj, ti) = (rest / along, rest % along);
         let mut tops = vec![BARE; AREA];
         let mut covered = 0u32;
-        let mut near: Vec<(f64, f64, f64, f64)> = Vec::new();
+        // The elevation of the texel `(i, j)`, which may be one beyond the face, in metres.
+        let height = |i: i32, j: i32| {
+            let (face, i, j) = across(size, face as usize, i, j);
+            let at = face * s * s + j as usize * s + i as usize;
+            f64::from(texel(at).elevation) / per_metre
+        };
         for y in 0..TILE {
             for x in 0..TILE {
                 let (i, j) = (ti * TILE + x, tj * TILE + y);
@@ -587,11 +751,15 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                 }
                 let at = face as usize * s * s + j as usize * s + i as usize;
                 let p = super::centre(size, face as usize, i, j).map(|c| c * radius);
-                // Of the piece the point is most inside: how far out it is, and its shape.
-                let mut best: Option<(f64, f64, f64, Node)> = None;
-                near.clear();
+                // The mean of the pieces' tops by nearness, the most the ice may stand over the
+                // ground here (and on a steep slope, by its centreline), and whether this is in
+                // the front of a Glacier at water.
+                let (mut sum, mut weight) = (0.0, 0.0);
+                let (mut cap, mut core) = (f64::NEG_INFINITY, 0.0f64);
+                let mut front = false;
                 for &k in list {
-                    let (a, b) = pieces[k as usize];
+                    let piece = &pieces[k as usize];
+                    let (a, b) = (piece.a, piece.b);
                     let ab: [f64; 3] = std::array::from_fn(|n| b.at[n] - a.at[n]);
                     let ap: [f64; 3] = std::array::from_fn(|n| p[n] - a.at[n]);
                     let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
@@ -602,61 +770,59 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                         0.0
                     };
                     let off: [f64; 3] = std::array::from_fn(|n| ap[n] - t * ab[n]);
-                    let d = dot(off, off).sqrt();
+                    let d2 = dot(off, off);
                     let lerp = |u: f64, v: f64| u + (v - u) * t;
-                    let here = Node {
-                        at: a.at,
-                        top: lerp(a.top, b.top),
-                        thick: lerp(a.thick, b.thick),
-                        half: lerp(a.half, b.half),
-                    };
-                    let far = here.half + here.thick / MARGIN + UNDER_METRES / MARGIN;
-                    if d >= far {
+                    let (thick, half) = (lerp(a.thick, b.thick), lerp(a.half, b.half));
+                    let far = half + (thick + UNDER_METRES) / MARGIN;
+                    if d2 >= far * far {
                         continue;
                     }
-                    let w = 1.0 - (d / far) * (d / far);
-                    near.push((w * w * w, here.top, d, here.half));
-                    let out = d - here.half;
-                    if best.is_none_or(|(o, ..)| out < o) {
-                        let length = dot(ab, ab).sqrt();
-                        best = Some((out, d, length, here));
-                    }
+                    let d = d2.sqrt();
+                    let fade = 1.0 - d2 / (far * far);
+                    let close = d2 + SOFT_METRES * SOFT_METRES;
+                    let w = fade * fade * fade / (close * close);
+                    let across = (d / half).min(1.0);
+                    sum += w
+                        * (lerp(a.top, b.top)
+                            - CROWN * thick * across * across
+                            - MARGIN * (d - half).max(0.0));
+                    weight += w;
+                    let rise = (EDGE_RISE * (half + thick / MARGIN - d)).min(1.2 * thick);
+                    cap = cap.max(rise);
+                    core = core.max(rise * (1.0 - across));
+                    front |= piece.front && d < half;
                 }
-                let Some((out, d, _, here)) = best else {
+                if weight == 0.0 {
                     continue;
-                };
+                }
                 let ground = texel(at);
                 let elevation = f64::from(ground.elevation) / per_metre;
                 let water = water_over(&ground).map(|level| f64::from(level) / per_metre);
-                let deep = water.map_or(0.0, |w| w - elevation);
-                if deep > WATER_METRES && (out > 0.0 || deep > DEEPEST_METRES) {
+                let at_water = ends_ice(at);
+                if at_water && (!front || water.is_some_and(|w| w - elevation > DEEPEST_METRES)) {
                     continue;
                 }
-                let (mut sum, mut weight) = (0.0, 0.0);
-                for &(w, top, ..) in &near {
-                    if (top - here.top).abs() <= BLEND_METRES {
-                        sum += w * top;
-                        weight += w;
-                    }
-                }
-                let across = (d / here.half).min(1.0);
-                let mut top =
-                    sum / weight - CROWN * here.thick * across * across - MARGIN * out.max(0.0);
-                // Towards its rim the ice thins to the ground, so it never ends in a wall where
-                // the ground falls away under it.
-                let rim = (d / (here.half + here.thick / MARGIN)).min(1.0);
-                let rim = rim * rim * rim * rim;
-                top = top.min(
-                    elevation.max(water.unwrap_or(elevation))
-                        + (1.2 * here.thick + RIM_METRES) * (1.0 - rim)
-                        - RIM_METRES,
+                // The ice beside a centreline does not hold on a steep slope.
+                let (i, j) = (i as i32, j as i32);
+                let (east, north) = (
+                    height(i + 1, j) - height(i - 1, j),
+                    height(i, j + 1) - height(i, j - 1),
                 );
-                if let Some(water) = water.filter(|_| deep > WATER_METRES) {
+                let slope = (east * east + north * north).sqrt() / (2.0 * texel_m);
+                let steep = ((slope - STEEP[0]) / (STEEP[1] - STEEP[0])).clamp(0.0, 1.0);
+                let cap = cap + (core - cap) * steep;
+                let base = elevation.max(water.unwrap_or(elevation));
+                let mut top = (sum / weight).min(base + cap - RIM_METRES);
+                if top - base < MIN_ICE {
+                    top -= MIN_ICE - (top - base);
+                }
+                if let Some(water) = water.filter(|_| at_water) {
+                    // One clean cliff at the water.
                     top = top.clamp(water + 20.0, water + 40.0);
                 }
-                if top < elevation - UNDER_METRES {
-                    continue;
-                }
+                // Every texel a piece reaches keeps a height, under the ground where there is no
+                // ice: a corner with none would end the ice beside it in a step.
+                let top = top.max(elevation - UNDER_METRES);
                 let units = (top * per_metre + 0.5).floor() as i16;
                 covered += u32::from(units > ground.elevation);
                 tops[(y * TILE + x) as usize] = units;
@@ -706,11 +872,17 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
             }
             let r = slot(receiver[nodes[k]] as usize).expect("a chain runs through ice");
             end[k] = end[r];
-            let (a, b) = pieces[k];
-            let gone: f64 = (0..3)
-                .map(|n| (a.at[n] - b.at[n]) * (a.at[n] - b.at[n]))
+            let gone: f64 = lines[k]
+                .iter()
+                .map(|piece| {
+                    let (a, b) = (piece.a.at, piece.b.at);
+                    (0..3)
+                        .map(|n| (a[n] - b[n]) * (a[n] - b[n]))
+                        .sum::<f64>()
+                        .sqrt()
+                })
                 .sum();
-            down[k] = down[r] + gone.sqrt();
+            down[k] = down[r] + gone;
         }
     }
     let mut report = GlacierReport {
