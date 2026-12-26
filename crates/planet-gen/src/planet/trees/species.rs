@@ -484,7 +484,7 @@ static FORMS: [Form; 18] = [
         outline: [0.9, 1.0, 1.0, 0.9, 0.6],
         clump: (0.65, 1.0),
         flat: 0.55,
-        fill: 0.55,
+        fill: 0.45,
         mass: 0.35,
         ..LEAFY
     },
