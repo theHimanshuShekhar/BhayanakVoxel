@@ -121,6 +121,36 @@ pub(super) fn box_of(kind: Kind) -> usize {
         .expect("a box")
 }
 
+/// The trees of `kind` to measure: those of the scan's box that has the most of them, or, for a
+/// kind that stands in few places (a cherry in its small groves, a lone baobab) and has not a
+/// dozen there, those of many more boxes of the Biomes whose rows name it.
+fn stand_of(kind: Kind) -> Vec<Tree> {
+    let of = |(low, high): ([f64; 3], [f64; 3])| {
+        planet()
+            .trees_in_box(low, high)
+            .iter()
+            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
+            .filter(move |t| {
+                t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
+            })
+            .collect::<Vec<Tree>>()
+    };
+    let near = of(scan().boxes[box_of(kind)]);
+    if near.len() >= 12 {
+        return near;
+    }
+    let table = biomes::table();
+    COUNTRIES
+        .iter()
+        .filter(|name| {
+            let row = table.get(table.find(name).expect(name));
+            entries(row).any(|(named, _, _)| named == kind)
+        })
+        .flat_map(|name| texels_of(name, 40))
+        .flat_map(|up| of(box_at(up, 1280.0)))
+        .collect()
+}
+
 /// Where the test Planet has Plants: boxes round texels of the Biomes of [`COUNTRIES`], and
 /// the Plants anchored in them.
 pub(in crate::planet) struct Scan {
@@ -2088,14 +2118,14 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
         Kind::JungleTree,
         Kind::SmallJungleTree,
     ] {
-        // The scan's savanna is thin: it holds few acacias and fewer baobabs, so each is taken.
-        let every = if matches!(kind, Kind::Acacia | Kind::Baobab) {
-            1
-        } else {
-            11
-        };
+        // The scan holds few of some kinds: each is taken then, and more are gathered of the
+        // rarest. Its savanna is thin, so each acacia is taken too.
+        let few = trees().iter().filter(|t| t.kind == kind).count() < 12;
+        let more = if few { stand_of(kind) } else { Vec::new() };
+        let stand = if few { &more[..] } else { trees() };
+        let every = if few || kind == Kind::Acacia { 1 } else { 11 };
         let mut tips = 0;
-        for tree in trees()
+        for tree in stand
             .iter()
             .filter(|t| t.kind == kind)
             .step_by(every)
@@ -2157,20 +2187,10 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 /// at most 20 000 Voxels, and a deterministic xorshift samples 4 000 with replacement otherwise.
 #[test]
 fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
-    let planet = planet();
     let mut out_of_band = Vec::new();
     for kind in SPECIES {
-        let index = box_of(kind);
-        let (low, high) = scan().boxes[index];
-        let mut ts: Vec<Tree> = planet
-            .trees_in_box(low, high)
-            .iter()
-            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
-            .filter(|t| {
-                t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
-            })
-            .collect();
-        assert!(!ts.is_empty(), "no {kind:?} in box {index}");
+        let mut ts = stand_of(kind);
+        assert!(!ts.is_empty(), "no {kind:?} in the scan");
         ts.sort_by(|a, b| a.bound.total_cmp(&b.bound));
         let picks: Vec<usize> = (0..12).map(|i| ts.len() * (i + 1) / 13).collect();
         let mut vols = [0.0_f64; MAX_LEVEL + 1];
@@ -2238,10 +2258,15 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
                     }
                     (hits, samples)
                 };
-                assert!(
-                    hits > 0,
-                    "{kind:?} tree {pick_idx} level {level}: no leaf Voxel (gone)"
-                );
+                if hits == 0 {
+                    // Listed with the rest, so that one tree does not hide the other kinds.
+                    out_of_band.push(format!(
+                        "{kind:?} tree {pick_idx} level {level}: no leaf Voxel (gone), {:.1} m \
+                         tall and {:.1} m wide",
+                        tree.height / M,
+                        tree.width / M
+                    ));
+                }
                 *vol +=
                     hits as f64 / total as f64 * n_vox as f64 * width * width * width / (M * M * M);
             }
