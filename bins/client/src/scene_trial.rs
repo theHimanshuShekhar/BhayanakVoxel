@@ -105,7 +105,7 @@ fn bricks_in(arrival: &Arrival) -> u64 {
 }
 
 /// Fills the Planet from a standing start as far as `radius` and keeps every arrival.
-fn record(radius: f64) -> Recorded {
+fn record(radius: f64, most: u64) -> Recorded {
     let started = Instant::now();
     let Start { mut loaded, bands } = start();
     eprintln!("loaded in {:.1} s", started.elapsed().as_secs_f64());
@@ -142,6 +142,9 @@ fn record(radius: f64) -> Recorded {
             std::thread::sleep(Duration::from_millis(1));
             loaded.loader.sync(camera, bands);
             continue;
+        }
+        if bricks >= most {
+            break;
         }
         quiet = Instant::now();
         let mut step = Step::default();
@@ -601,6 +604,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     let mut pictures = None;
     let mut cap_mib = 2.0_f64;
     let mut quiet_min = 0.0_f64;
+    let mut max_bricks = u64::MAX;
     let mut args = args;
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("a value");
@@ -612,6 +616,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             "--pictures" => pictures = Some(std::path::PathBuf::from(value())),
             "--cap-mib" => cap_mib = value().parse().expect("MiB"),
             "--quiet-wait-min" => quiet_min = value().parse().expect("minutes"),
+            "--max-bricks" => max_bricks = value().parse().expect("a count"),
             other => {
                 eprintln!("unknown argument {other}");
                 return ExitCode::FAILURE;
@@ -647,7 +652,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     ];
     let radius = radius_m * VOXELS_PER_METRE;
     eprintln!("recording a fill to {radius_m} m");
-    let recorded = record(radius);
+    let recorded = record(radius, max_bricks);
     let count = |f: fn(&Arrival) -> bool| recorded.arrivals.iter().filter(|a| f(&a.0)).count();
     println!(
         "RECORDED radius_m {radius_m} arrivals {} (children {} plants {} guard {} dropped {}) bricks {} in {:.1} s, last arrival at {:.1} s",
