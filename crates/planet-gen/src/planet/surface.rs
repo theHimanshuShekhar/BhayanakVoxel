@@ -33,8 +33,11 @@
 //! therefore weighed by the blend of the place that the Biomes' own warp
 //! ([`crate::world_map::BIOME_BAND`]) moves it to, on top of the shared warp: the two Biomes
 //! interleave in patches, islands and tongues over tens to hundreds of metres. Only the Biome
-//! moves; the height, slope and temperature are the shared warp's place's. The sea floor keeps its
-//! own place (a column whose Biome is a sea row, at either place, takes its own). The weights are
+//! moves; the height, slope and temperature are the shared warp's place's. And only the top of the
+//! ground follows ([`frayed_depth`]: 2 m, or a coarse level's top Voxel): the rock below, cliff
+//! faces included, is that of the Biome of the column's own place. The sea floor and the valleys
+//! keep their own place (a column whose Biome is a sea or a valley row, at either place, takes
+//! its own): a valley is a strip too thin to shift. The weights are
 //! summed in the order of the Biomes' ids and not of the texels' corners, so which Biome a noise
 //! value picks does not flip from one texel to the next (that drew a sawtooth on diagonal
 //! borders). Ground, cover and trees all ask [`Column::biome`], so they agree.
@@ -65,9 +68,10 @@ use crate::detail::Cache;
 use crate::rivers;
 use crate::value_noise;
 use crate::world_map::warp::noise_range;
-use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT, WorldMap, is_sea_floor};
+use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT, WorldMap, keeps_own_place};
 
 use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
+use crate::world_map::voxels;
 
 /// What the ground is made of, topmost first, as (depth at which the layer ends in Voxels,
 /// Material), the depths written in metres. The last ends at [`STRATA_DEPTH`].
@@ -190,6 +194,14 @@ pub(super) fn one_layer_in(cover: Cover, shallow: f64, deep: f64) -> Option<Mate
     found
 }
 
+/// How deep the ground of a column of Voxels `size` wide follows the Biomes' own warp (#362), in
+/// Voxels: the top 2 m, and never less than the one Voxel that is the top of a coarse column, so
+/// that every level shows the same border. Below it the rock, the faces of cliffs included, is of
+/// the column's own place, so that the ragged border is not a ragged wall as deep as the strata.
+pub fn frayed_depth(size: f64) -> f64 {
+    f64::from(voxels(2.0)).max(size)
+}
+
 /// The octaves of the mixing noise: (cell in lattice points, weight). The two coarse octaves
 /// are kept at the far ground's level 11, so the band across a border is there too (#362).
 const MIX: [(i32, f64); 4] = [(8192, 0.45), (4096, 0.35), (512, 0.12), (128, 0.08)];
@@ -294,8 +306,10 @@ pub(super) struct Column<'a> {
     size: f64,
     mixer: &'a Mixer,
     cache: &'a mut Cache,
-    /// The Biome of the column and the mixing noise, found when first asked for.
+    /// The Biome of the column's ground and the one below it, and the mixing noise, found when
+    /// first asked for.
     biome: Option<BiomeId>,
+    own: Option<BiomeId>,
     mixing: Option<f64>,
 }
 
@@ -324,6 +338,7 @@ impl<'a> Column<'a> {
             mixer,
             cache,
             biome,
+            own: biome,
             mixing: None,
         }
     }
@@ -354,22 +369,33 @@ impl<'a> Column<'a> {
         )
     }
 
-    /// The Biome of the column: the one that the mixing noise picks of the blend where the
-    /// Biomes' own warp moves the column (#362), or of the blend at its own place if either of
-    /// the two is a sea floor.
+    /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
+    /// that the mixing noise picks of the blend there.
+    pub(super) fn own_biome(&mut self) -> BiomeId {
+        if let Some(id) = self.own {
+            return id;
+        }
+        let id = self.pick(self.blend);
+        *self.own.insert(id)
+    }
+
+    /// The Biome of the column, which the top of its ground and what grows there have: the one
+    /// that the mixing noise picks of the blend where the Biomes' own warp moves the column
+    /// (#362), or of the blend at its own place if either of the two is a sea floor or a valley
+    /// ([`keeps_own_place`]).
     pub fn biome(&mut self) -> BiomeId {
         if let Some(id) = self.biome {
             return id;
         }
-        let own = self.pick(self.blend);
-        let id = if is_sea_floor(own) {
+        let own = self.own_biome();
+        let id = if keeps_own_place(own) {
             own
         } else {
             let frayed = self
                 .map
                 .frayed_blend(self.point, self.size, &mut self.cache.warp);
             let moved = self.pick(&frayed);
-            if is_sea_floor(moved) { own } else { moved }
+            if keeps_own_place(moved) { own } else { moved }
         };
         *self.biome.insert(id)
     }
@@ -412,7 +438,12 @@ impl<'a> Column<'a> {
         if depth >= f64::from(STRATA_DEPTH) {
             return DEEP_ROCK;
         }
-        let row = biomes::table().get(self.biome());
+        let id = if depth < frayed_depth(self.size) {
+            self.biome()
+        } else {
+            self.own_biome()
+        };
+        let row = biomes::table().get(id);
         if self.bank && depth < rivers::BANK_DEPTH {
             return row.bank;
         }

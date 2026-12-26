@@ -1048,6 +1048,14 @@ impl World {
         self.predictor.character().map(sim::Character::eye)
     }
 
+    /// Which way the player looks, a unit vector: a world that streams loads what is in the view
+    /// first (#544). It changes nothing of what is loaded.
+    pub fn look(&self, view: [f64; 3]) {
+        if let Some(worker) = &self.worker {
+            worker.look(view);
+        }
+    }
+
     /// Moves the rings of the Planet to centre on `camera`, a position in Voxels. Returns how
     /// the scene changed, if it did. A world that streams only tells the scene thread where the
     /// camera is, and returns what it has made since the last call, which is of an earlier camera:

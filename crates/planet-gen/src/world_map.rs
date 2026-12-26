@@ -64,7 +64,7 @@ pub mod scaling;
 pub use scaling::{MAX_RADIUS_KM, MIN_DRAWN_RADIUS_KM, MIN_RADIUS_KM, Scaling};
 
 pub use crate::biomes::BiomeId;
-pub use crate::planet::spawn::{Spawn, SpawnStep, View};
+pub use crate::planet::spawn::{SafetyRule, Spawn, SpawnStep, View};
 pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
@@ -459,15 +459,29 @@ impl GroundSet {
         set
     }
 
+    /// This set with the Biomes of `other` that it does not have, `None` if they are more than a
+    /// set holds.
+    pub(crate) fn and(mut self, other: &GroundSet) -> Option<GroundSet> {
+        for &id in other.biomes() {
+            if !self.biomes().contains(&id) {
+                *self.ids.get_mut(self.len)? = id;
+                self.len += 1;
+            }
+        }
+        self.cell = None;
+        Some(self)
+    }
+
     /// The Biomes a column over a box can take, of those it weighs at its own place (`own`) and
     /// at the place the Biomes' own warp moves it to (`frayed`): the moved place's, unless that
-    /// or its own place's is a sea floor, when its own place's (`Column::biome`). The rest of the
+    /// or its own place's [keeps its own place](keeps_own_place), when its own place's
+    /// (`Column::biome`). The rest of the
     /// set is `own`'s. `None` if they are more than a set holds.
     pub(crate) fn with_frayed(own: GroundSet, frayed: Option<&GroundSet>) -> Option<GroundSet> {
         let Some(frayed) = frayed else {
             return Some(own);
         };
-        let sea_moved = frayed.biomes().iter().any(|&id| is_sea_floor(id));
+        let held_moved = frayed.biomes().iter().any(|&id| keeps_own_place(id));
         let mut set = GroundSet {
             ids: [BiomeId(0); 16],
             len: 0,
@@ -477,8 +491,8 @@ impl GroundSet {
         let own_ids = own
             .biomes()
             .iter()
-            .filter(|&&id| sea_moved || is_sea_floor(id));
-        let moved_ids = frayed.biomes().iter().filter(|&&id| !is_sea_floor(id));
+            .filter(|&&id| held_moved || keeps_own_place(id));
+        let moved_ids = frayed.biomes().iter().filter(|&&id| !keeps_own_place(id));
         for &id in own_ids.chain(moved_ids) {
             if !set.biomes().contains(&id) {
                 *set.ids.get_mut(set.len)? = id;
@@ -582,9 +596,14 @@ fn by_biome(biomes: [BiomeId; 4]) -> [usize; 4] {
     order
 }
 
-/// Whether `biome` is a row of the sea floor, which the Biomes' own warp leaves alone.
-pub(crate) fn is_sea_floor(biome: BiomeId) -> bool {
-    biomes::table().get(biome).family == Family::Ocean
+/// Whether `biome` is a row that the Biomes' own warp leaves alone: the sea floor's, and the
+/// valleys' (which the canyons take too). A valley is a strip along its channel, most of the time
+/// under 60 m wide, which a shift of hundreds of metres would break into crumbs.
+pub(crate) fn keeps_own_place(biome: BiomeId) -> bool {
+    matches!(
+        biomes::table().get(biome).family,
+        Family::Ocean | Family::Valley
+    )
 }
 
 /// What each texel weighs at `(fx, fy)` before the four are scaled to sum to 1: the bilinear
@@ -2214,17 +2233,21 @@ impl WorldMap {
     /// between, bounded by the warps' ranges over the box; its temperature and slope are those of
     /// the shared warp's places.
     pub fn ground_over_sized(&self, directions: &[[f64; 3]], size: f64) -> Option<GroundSet> {
-        let (own, frayed) = self.ground_parts_over(directions, size)?;
-        GroundSet::with_frayed(own, frayed.as_ref())
+        let (own, frayed) = self.ground_parts_over(directions, size, true)?;
+        let set = GroundSet::with_frayed(own, frayed.as_ref())?;
+        // Below the top of the ground a column keeps its own place's Biome.
+        set.and(&own)
     }
 
     /// The two sets that [`WorldMap::ground_over_sized`] is made of, for a caller that narrows
     /// each by its own cell ([`GroundSet::cell`]): what the points weigh at their own places, and
-    /// at the places the Biomes' own warp moves them to (`None` where that cannot matter).
+    /// at the places the Biomes' own warp moves them to (`None` where that cannot matter, or if
+    /// `moved` is not asked for).
     pub(crate) fn ground_parts_over(
         &self,
         directions: &[[f64; 3]],
         size: f64,
+        moved: bool,
     ) -> Option<(GroundSet, Option<GroundSet>)> {
         let (unit_low, unit_high) = warp::direction_box(directions)?;
         let warp = self.warp();
@@ -2238,8 +2261,8 @@ impl WorldMap {
         if self.one_biome_in(face, x, y) {
             set.cell = None;
         }
-        // A column of the sea floor keeps its own place's Biome.
-        if set.biomes().iter().all(|&id| is_sea_floor(id)) {
+        // A column of the sea floor or of a valley keeps its own place's Biome.
+        if !moved || set.biomes().iter().all(|&id| keeps_own_place(id)) {
             return Some((set, None));
         }
         let (least, most) = self.fray().range(unit_low, unit_high, size);

@@ -954,6 +954,62 @@ The cost is in the **bricks of the ground and of the air within 2.8 m of it, at 
 - **The low-end profile run** (`--profile low-end --streaming --real-time`, the cold fill and the stop after a flight) and the 4090's default run are the owner's; the figures above are the single-thread cost.
 - **The landscape goldens** (`bins/client/golden/landscape_*.png`) and the look-dev tour's shots of a meadow, a forest floor and a savanna at eye height and from 50 m need the GPU; they are not remade in this PR (see its description).
 
+## Grass blades and flowers (#434): what they cost, and what is not cheap
+
+Blades of grass on the grassy Biomes' ground: Voxels at levels 0 and 1, a tint of the ground's surface Voxel at level 2, nothing above (`planet/trees/blades.rs`; `docs/terrain.md`). Generator 31. No image golden was re-recorded and no 4090 or low-end run was made (no gates until the showcase); the streaming, frame-time and FLIP runs are owed at the final run.
+
+### Generator cost: the bricks that hold blades
+
+One thread of the dev box (shared, in use), release, CPU time, the median of 7 rounds after a warm one, the same Planet with and without its blades (`without_blades()`), on a patch of bricks on the ground round the Spawn meadow (-36.3331, 142.9814; about 7,800 bricks a level). "Before" is the blades as first built, "after" with the savings below; the two were run in turn, three times each, and the blade cache starts each round empty. A throwaway example, not committed.
+
+| level (Voxel) | bricks | without, µs a brick | with, before → after, µs a brick | ratio before | ratio after |
+|---|---|---|---|---|---|
+| 0 (5 cm), bricks the blades change | 4,989 | 95 to 97 (125 in a loaded round) | 315 → 159 (209 loaded) | 3.27 to 3.33 | **1.64 to 1.67** |
+| 0, all bricks with anything in them | 7,085 | 98 to 100 | 261 → 145 | 2.61 to 2.62 | **1.44 to 1.48** |
+| 1 (10 cm), bricks the blades change | 4,111 | 267 to 269 | 478 → 328 | 1.76 to 1.80 | 1.18 to 1.22 |
+| 2 (20 cm), bricks the blades change | 3,982 | 311 to 320 | 485 → 370 | 1.55 to 1.56 | 1.16 to 1.19 |
+
+**Level 0 is now under the doubling line**: what the blades add to a brick they change fell from about 218 µs to 63 µs. The same bricks come out, bit for bit (the value goldens did not move with this work, and a test compares it with a plain evaluation over many bricks at 1, 4 and all threads).
+
+What did it:
+
+- A column is asked only if its line, as far as the blade can lean, passes through the brick's box, not a sphere round it.
+- A column's ground is kept by tiles of 8 × 8 columns for the bricks beside and over it (`planet/trees/blade_columns.rs`): a 256th of the machine's memory from 8 to 256 MiB (20 MiB on the low-end reference), 256 locks, direct-mapped. It only saves work. Each column starts from an empty river lookup (`forget_near`), so what is kept does not depend on which column was asked before it.
+- The bricks' Voxels are written in one go (`Brick::fill_masks`), not one `set` at a time.
+- The pass is left out with the looser ground bound, a column the chance or the radius rules out is dropped before its ground or its drawing, and the Plants and carvers are only fetched when a column needs them.
+
+What is left at level 0, from timers put round the parts (µs a brick the blades change, the timers' own cost included): 166 in all, 70 of it the blades: walking about 250 columns (the hash, the column's way up, the box tests, the lean) and the tile lookups about 34, drawing 13, evaluating the columns the cache did not hold 11 (29 a brick), the ground bound 4, the crowns over them 4, writing the Voxels 3, carvers 1.
+
+Wall figures of `gen_cost --runs 3 --stride 4` (every 4th brick of a 20 m ring, level 0, one thread), from **before the savings**: `main` and the branch in turn, twice; both built on the same base (`5b3edfb2`), before the later merge of `main`:
+
+| set | `main`, median µs a brick (two rounds) | branch, round 1 | branch, round 2 (loaded) |
+|---|---|---|---|
+| spawn ring (Meadow, gated figure) | 15.66, 14.26 | 18.64 | 27.41 |
+| forest | 43.74, 46.32 | 42.62 | 68.99 |
+| meadow | 13.36, 13.45 | 25.91 | 37.07 |
+
+The machine was busy, and in the branch's second round every set ran about 1.5 times slower, the forest too, which the blades barely touch, so round 1 is the fair one: **meadow ×1.9, spawn ring ×1.25, forest unchanged**.
+
+### The scene's memory (the hard floor)
+
+*Estimate, not a 4090 figure.* The render probe `print_the_scenes_size_with_and_without_plants` (squeezed bands), here with and without the blades, at 4 m over the ground:
+
+| | without | with | change |
+|---|---|---|---|
+| Meadow, level 0, bricks / words | 3,622 / 81,732 | 3,999 / 115,125 | +10% / +41% |
+| Meadow, level 1, bricks / words | 4,056 / 90,991 | 4,212 / 119,446 | +4% / +31% |
+| Meadow, level 2, bricks / words | 6,441 / 134,855 | 6,441 / 147,831 | 0 / +10% |
+| Meadow, level 3 and up | | | none |
+| Meadow, the scene | 4,710 KiB | 5,004 KiB | **+294 KiB, +6.2%** |
+| Temperate forest, the scene | 6,106 KiB | 6,357 KiB | +251 KiB, +4.1% |
+
+At 50 m over the ground the scene is the same with and without. +6.2% of the recorded 491 MiB full-size scene would be about +30 MiB; the worst case, a whole scene of Meadow reckoned with the word changes above on the older 646 MiB scene's levels 0 to 2 (86, 93 and 79 MiB), is +72 MiB. Both are far under 4 GiB, and under 512 MiB on the low-end profile (279 MiB recorded, and it thins the blades by the cover's density, down to 0.35).
+
+### Not cheap, on the follow-up list (we decide)
+
+- What is left of the blades' cost at level 0 is mostly the walk over the columns. Keeping each column's way up in the tile too would take more of the cache's bytes (not measured). One ground evaluation for 2 × 2 columns would save about 8 µs and move the blades' feet; blades at level 0 only as far as half of its reach would be a second transition to hide.
+- `air_below` now answers "not air" for bricks within 8 Voxels (40 cm) of grassy ground, so the loader makes a few more bricks in the band over the ground. It is in the scene figures above; its wall time is the stream bench's.
+
 ## What the 4090 run has to report
 
 For the `needs-stream-bench` run, on **the default profile and on `--profile low-end`** (the same
@@ -1136,6 +1192,119 @@ Temporary counters again, after the coarse-first load order (#548): standing sti
   square roots and 6 divides a lattice point: a structure-of-arrays loop), the river `Near::build`,
   and the trees' query, placing and reach. Columns cannot be shared between sibling bricks
   bit-identically: a brick's points are on radial columns, not on the job's axis-aligned footprint.
+
+### The empty-air check, level by level (#544)
+
+`Planet::air_below` over 408 000 bricks (one piece in four of the jobs a replay recorded about the
+Spawn), each asked and then built, thread CPU time, unmemoised. The brick is built straight after
+the ask, so its own time (the last column) is flattered by a warm cache.
+
+| level | calls | yes | yes % | µs a call | all asks, ms | brick builds the yes ones saved, ms |
+|---|---|---|---|---|---|---|
+| 0 | 26 624 | 1 299 | 4.9 | 31.4 | 836 | 23 |
+| 1 | 30 720 | 2 362 | 7.7 | 34.7 | 1 067 | 45 |
+| 2 | 23 376 | 2 055 | 8.8 | 28.2 | 658 | 47 |
+| 3 | 23 728 | 2 833 | 11.9 | 41.3 | 980 | 61 |
+| 4 | 18 432 | 2 780 | 15.1 | 51.0 | 941 | 71 |
+| 5 | 16 384 | 2 276 | 13.9 | 49.0 | 803 | 66 |
+| 6 | 18 216 | 887 | 4.9 | 59.9 | 1 091 | 62 |
+| 7 | 26 840 | 2 847 | 10.6 | 79.5 | 2 134 | 290 |
+| 8 | 23 976 | 2 681 | 11.2 | 68.1 | 1 632 | 529 |
+| 9 | 31 320 | 6 120 | 19.5 | 62.8 | 1 968 | 288 |
+| 10 | 20 480 | 3 503 | 17.1 | 67.5 | 1 383 | 242 |
+| 11 | 30 720 | 5 232 | 17.0 | 55.3 | 1 698 | 286 |
+| 12 | 30 720 | 5 701 | 18.6 | 61.7 | 1 894 | 365 |
+| 13 | 20 480 | 4 125 | 20.1 | 98.5 | 2 017 | 112 |
+| 14 | 4 096 | 912 | 22.3 | 145.4 | 596 | 15 |
+| 15 | 1 536 | 169 | 11.0 | 12.4 | 19 | 0 |
+| 16 | 512 | 80 | 15.6 | 5.9 | 3 | 0 |
+
+- **Which test refuses.** At levels 0 to 3 it is mostly the trees' reach over a brick that then
+  turns out to be air (level 0: 18 713 of 26 624 calls, 37 µs an ask against 43 µs a build), then
+  the ground at the middle (cheap, 3 to 5 µs; 4 348 calls at level 0). Higher levels add "below the
+  sea" (about 1 µs) and, at levels 6 to 13, the crystals and Formations.
+- **The ask against the build.** At every level the asks cost more than the builds they save. Only
+  at level 0 can the ask be dropped and not just moved: nothing reads the air answer kept for a
+  level 0 brick, while the store reads it for the coarser ones, and a coarse brick built all air
+  does not prove that all the level 0 ground under it is air.
+- **The change.** `PlanetSource::builds_to_find_air`: the loader builds a level 0 brick without
+  asking first. Kept bricks, child answers above level 0 and the output hash are the same; the
+  `generated` count rises by the all-air bricks now built (0.5% of this replay's).
+- **Replay** (21 760 jobs, three runs each, alternating, CPU time, load 45 to 75): a level 1 job
+  went from 735 / 715 / 703 µs to 477 / 510 / 480 µs (**33% less**), and the other levels stayed
+  within the noise. The replay as a whole did not move (74.6 to 74.5 CPU s), because it holds far
+  more coarse jobs than a real fill: there level 1 jobs were 1.12 million of 1.73 million.
+- **Goldens.** Four tests of the stepped run now fail, by design and not re-recorded: the counts
+  hash goes from `4e3bfb3629b3e57f` to `67e21325a16d688a` (the same at 1 and 4 threads), and with
+  the speed scale off from `028fb89b27176c56` to `39fbe2894d85b7ba`. With the frames' `generated`
+  left out of the hash, both are the same with and without this change.
+- **Left.** The trees' test is still the dearest ask at levels 1 and up.
+
+### What is looked at loads first (#544)
+
+The loader's queue puts the jobs in a view cone (70° either side of the way looked, wider than the
+55° to the corner of a 16:9 frame) before the others of their class and coarse rank. The near
+bubble comes first whatever the direction, ground more than two levels too coarse still comes
+before fine ground far off, and the whole circle is still loaded (ADR 0004). A turn of more than
+15° puts the queue in order again. The stepped loader takes no direction, so its order and counts
+are as before.
+
+A simulated cold fill (one job at a time on a bare sphere, a job's children queued when it is done;
+the real `Job` order and `reordered`; 739 436 jobs at the default d0; the camera still). The numbers
+are **jobs done** until everything within the reach is done, so less is sooner:
+
+| within | before | cone first: ahead | cone first: behind |
+|---|---|---|---|
+| 100 m | 110 000 | 74 700 | 348 000 |
+| 400 m | 208 000 | 113 000 | 408 000 |
+| all | 730 000 | 313 000 | 739 000 |
+
+A turn of 180° early on (after 74 000 jobs): the new view's 100 m is done at job 97 000 (before:
+110 000), its 400 m at 135 000 (208 000) and all of it at 335 000 (730 000). Half way through
+(370 000 jobs): 100 m was done already, 400 m at 394 000 (before it was done by 208 000), all at
+595 000 (730 000).
+
+The price is behind the player: the ground there within 100 m finishes 3 times later. Ground more
+than two levels too coarse, behind as well, still comes before any finer ground far off, so a turn
+shows coarser ground and not a hole, and the turn puts it at the front. A softer rule, in which a brick out of view counts as 4 times farther, gives 100 m ahead at 74 700, behind
+at 148 000, but all of the view ahead only at 633 000.
+
+### Release build settings and PGO (#544)
+
+The same replay (21 760 jobs), four runs each, alternating, CPU time, load 38 to 68, Linux,
+rustc 1.99.1. The output hash is the same for every build.
+
+| `[profile.release]` | CPU s (mean) | against now | replay tree build, wall | client clean build: wall, CPU, binary (8 jobs, load 25 to 62) |
+|---|---|---|---|---|
+| as now (16 codegen units, no LTO) | 76.3 | | 42 s | 156 s, 771 CPU s, 27.6 MB |
+| `lto = "thin"` | 77.5 | +1.5% | 42 s | 129 s, 711 CPU s, 27.3 MB |
+| `lto = "fat"` | 75.1 | -1.6% | 59 s | 219 s, 553 CPU s, 21.3 MB |
+| `codegen-units = 1` | 76.7 | +0.5% | 57 s | 159 s, 596 CPU s, 22.2 MB |
+| thin, 1 unit | 78.0 | +2.2% | 63 s | 135 s, 536 CPU s, 22.3 MB |
+| fat, 1 unit | 77.9 | +2.1% | 63 s | 199 s, 497 CPU s, 20.2 MB |
+
+**None is kept**: fat LTO's 1.6% is within the runs' spread, and the rest are slower. One unit and fat
+LTO make the binary a quarter smaller; that alone was not reason enough.
+
+**Profile-guided optimisation** does win: trained on one job in 31 pieces and timed on one in 8, the
+replay took 65.6 CPU s against 75.9, **13.5% less** (5 to 8% at levels 1 to 6, 12 to 21% from
+level 8 up). The output hash is the same, and the `planet-gen` and `sim` golden hashes pass in the
+PGO build (27 tests). It is not built here. For the Windows client job in CI it would be:
+
+1. `rustup component add llvm-tools` (`llvm-profdata` of the pinned toolchain).
+2. A training program to run: the GitHub Windows runners have no GPU and `client bench` needs a
+   Vulkan device. A small headless example that loads the jobs about the Spawn through
+   `planet-gen` and `brick-store`, as this replay does, has to be committed for it.
+3. `RUSTFLAGS="-Cprofile-generate=<dir>"`, build and run the example in `--release`.
+4. `llvm-profdata merge -o pgo.profdata <dir>`.
+5. `RUSTFLAGS="-Cprofile-use=<pgo.profdata>" cargo build --release -p client`.
+6. A determinism job that runs the golden hashes with the same flags, since what ships is then not
+   what the release leg tests (ADR 0003).
+
+The profile has to be made on Windows, with the same toolchain and features; it covers the
+functions the training ran (the generator and the brick code, where the loader's time goes) and
+leaves the rest as now. The cost is two release builds and the training run for each push to main,
+and the dependencies of the two builds cannot share the build cache with the plain ones.
 
 ## Rules this file keeps
 

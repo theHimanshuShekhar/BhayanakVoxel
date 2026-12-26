@@ -11,8 +11,9 @@
 //! moves a place varies with a fifth noise of 410 m cells, between [`BAND`]'s two ends, which is
 //! how wide the band is there.
 //!
-//! The sea floor does not take part: a column whose Biome is a sea row, at its own place or at
-//! the moved one, keeps the one of its own place ([`crate::planet`]'s `Column::biome`).
+//! The sea floor and the valleys do not take part: a column whose Biome is a sea or a valley
+//! row, at its own place or at the moved one, keeps the one of its own place ([`crate::planet`]'s
+//! `Column::biome`). A valley is a strip too thin to shift.
 
 use super::VOXELS_PER_POINT;
 use super::warp::noise_range_box;
@@ -21,7 +22,7 @@ use brick_store::VOXELS_PER_METRE;
 
 /// The width of the band where both Biomes show, in metres, about: where it is narrowest and
 /// where it is widest. It sets how far the Biome lookup moves (`OCTAVES`' shares are of it).
-pub const BAND: (f64, f64) = (30.0, 240.0);
+pub const BAND: (f64, f64) = (60.0, 480.0);
 
 /// The cell, in lattice points (10 cm), of the noise that says how wide the band is.
 const WIDTH_CELL: i32 = 4096;
@@ -242,11 +243,12 @@ mod tests {
     /// The first and the last metre across the border, `step` metres apart, where the two sides
     /// are not yet, and are no longer, mixed.
     fn mixed(line: usize, along: f64, step: f64, cache: &mut Cache) -> (f64, f64) {
-        let reach = 600.0;
+        // More than the warp can move a place along one axis.
+        let reach = 1200.0;
         let n = (2.0 * reach / step) as i32;
         let at = |k: i32| f64::from(k) * step - reach;
         let mut side = |k: i32| beyond(line, along, at(k), 1.0, cache);
-        assert!(!side(0) && side(n), "the warp moves a place under 600 m");
+        assert!(!side(0) && side(n), "the warp moves a place under 1200 m");
         let first = (0..=n).find(|&k| side(k)).expect("the far side");
         let last = (0..=n).rev().find(|&k| !side(k)).expect("the near side");
         (at(first), at(last))
@@ -336,7 +338,7 @@ mod tests {
     fn zone(line: usize, stretch: usize, cache: &mut Cache) -> f64 {
         const ALONG: usize = 40;
         let mut both = (f64::INFINITY, f64::NEG_INFINITY);
-        for k in -300..=300 {
+        for k in -500..=500 {
             let across = f64::from(k) * 2.0;
             let far = (0..ALONG)
                 .filter(|&i| {

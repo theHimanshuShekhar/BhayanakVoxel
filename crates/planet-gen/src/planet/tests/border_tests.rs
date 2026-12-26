@@ -440,9 +440,11 @@ fn the_bricks_over_a_border_a_steep_face_and_a_summit_are_the_same_at_1_4_and_al
     }
 }
 
-/// Along the band between two texels' centres, brick after brick: the Biome of every Voxel is
-/// one of those that the brick's narrowed set (`Planet::layers_over`: the mixing noise's range over
-/// the brick against the weights) keeps, and the set is often one Biome where the band holds two.
+/// Along the band between two texels' centres, brick after brick: the Biomes of every column, the
+/// one its ground has at the top and the one it has below, are in those that the brick's narrowed
+/// set (`Planet::layers_over`: the mixing noise's range over the brick against the weights) keeps
+/// for a brick at the top, below it and across the two; and the set at the top is often one Biome
+/// where the band holds two.
 #[test]
 fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
     let map = planet().map();
@@ -463,7 +465,10 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
                 let samples = Samples::new(0, coord);
                 let corners: [[f64; 3]; 8] =
                     std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-                let Some(kept) = planet().layers_over(&corners, 1.0) else {
+                let cut = surface::frayed_depth(1.0);
+                let sets = [(0.0, 8.0), (cut + 8.0, cut + 16.0), (cut - 4.0, cut + 4.0)]
+                    .map(|depths| planet().layers_over(&corners, 1.0, depths));
+                let [Some(kept), Some(below), Some(both)] = sets else {
                     continue;
                 };
                 let set = map.ground_over(&corners).unwrap();
@@ -487,13 +492,16 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
                         None,
                         &mut cache,
                     );
-                    let biome = column.biome();
-                    assert!(
-                        kept.biomes().contains(&biome),
-                        "{coord:?} at {local:?}: {biome:?} is not in {:?} (of {:?})",
-                        kept.biomes(),
-                        set.biomes()
-                    );
+                    let (top, own) = (column.biome(), column.own_biome());
+                    for (biome, set_of) in [(top, &kept), (own, &below), (top, &both), (own, &both)]
+                    {
+                        assert!(
+                            set_of.biomes().contains(&biome),
+                            "{coord:?} at {local:?}: {biome:?} is not in {:?} (of {:?})",
+                            set_of.biomes(),
+                            set.biomes()
+                        );
+                    }
                 }
             }
         }
@@ -503,6 +511,62 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
     assert!(
         two > 0,
         "no brick keeps two Biomes: the test does not reach a threshold"
+    );
+}
+
+/// Only the top 2 m of the ground (or the top Voxel of a coarse column) takes the Biome that the
+/// Biomes' own warp moves a column to; below it the column is its own place's, cliff faces
+/// included.
+#[test]
+fn only_the_top_of_the_ground_follows_the_ragged_border() {
+    let map = planet().map();
+    let mut moved = 0;
+    for size in [1.0, 16.0, 128.0] {
+        let cut = surface::frayed_depth(size);
+        assert_eq!(cut, f64::from(voxels(2.0)).max(size));
+        for border in some_borders(30) {
+            let length = border.middle.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let up = border.middle.map(|c| c / length);
+            let ground = planet().sea_radius() + planet().ground_height(up);
+            let (ahead, aside) = tangents(up);
+            for k in 0..40 {
+                let (s, t) = (f64::from(k % 8) * 90.0, f64::from(k / 8) * 110.0);
+                let at: [f64; 3] =
+                    std::array::from_fn(|a| up[a] * ground + ahead[a] * s + aside[a] * t);
+                let (_, blend) = map.fields_and_blend_sized(at, size, &mut Default::default());
+                let mut cache = crate::detail::Cache::default();
+                let mut material = |only: Option<BiomeId>, depth: f64| {
+                    let mut column = Column::new(
+                        map,
+                        &blend,
+                        &planet().mixer,
+                        at,
+                        distance(at),
+                        size,
+                        0.0,
+                        false,
+                        only,
+                        &mut cache,
+                    );
+                    (column.material(depth), column.biome(), column.own_biome())
+                };
+                let (_, top, own) = material(None, 0.5);
+                if top == own {
+                    continue;
+                }
+                moved += 1;
+                for depth in [0.5, cut / 2.0, cut - 0.5] {
+                    assert_eq!(material(None, depth).0, material(Some(top), depth).0);
+                }
+                for depth in [cut, cut + 60.0, cut + 700.0] {
+                    assert_eq!(material(None, depth).0, material(Some(own), depth).0);
+                }
+            }
+        }
+    }
+    assert!(
+        moved > 100,
+        "{moved} columns that the warp moves to another Biome"
     );
 }
 
@@ -574,14 +638,25 @@ fn crossing(cell: &BorderCell, size: f64) -> Option<f64> {
 /// (#417, which carries #362's Biome warp) a border runs along the texels' own edges: a stair of
 /// one texel a step, with a coarse Voxel's Biome picked by the weights alone (the noise that
 /// breaks the line up has no octave as wide as four such Voxels). With the warp switched off a
-/// third of these lines cross at the middle of their two texels (63 of 178 far off); with it,
-/// under a tenth (15 of 177).
+/// third of these lines cross at the middle of their two texels; with it, far fewer: over every
+/// border the Biomes' own warp moves (about 3 100), 6% at the levels with a noise and 10.5% far
+/// off (13.9% there with no Biome warp).
 ///
 /// The test map's texel is 245 m and the warp moves a point 403 m at most (1.6 texels). On the
 /// game's 100 km map the texel is 38 m, so the same warp is about 10 texels there.
+///
+/// Borders with a row that keeps its own place (a valley's: a strip too thin to shift) are not
+/// among them: the Biomes' own warp leaves those alone.
 fn border_offsets(size: f64) -> Vec<f64> {
-    border_cells(40)
+    let map = planet().map();
+    let moves = |c: &&BorderCell| {
+        [c.i, c.i + 1]
+            .iter()
+            .all(|&i| !crate::world_map::keeps_own_place(map.texel(c.face, i, c.j).biome))
+    };
+    border_cells(1)
         .iter()
+        .filter(moves)
         .filter_map(|cell| crossing(cell, size))
         .collect()
 }

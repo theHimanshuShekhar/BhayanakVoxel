@@ -824,11 +824,16 @@ impl Allowed {
     /// Whether the kind is allowed at any texel that a place within `grow` Voxels of the hull of
     /// `directions` can be over: [`allowed_near`] over the bits.
     pub fn near(&self, map: &WorldMap, directions: &[[f64; 3]], grow: f64) -> bool {
+        self.near_within(map, directions, grow, MAX_BOX_TEXELS)
+    }
+
+    /// [`Allowed::near`] reading a box of fewer than `widest` texels across each way.
+    fn near_within(&self, map: &WorldMap, directions: &[[f64; 3]], grow: f64, widest: i32) -> bool {
         // A kind that no texel allows is allowed nowhere near: no need to find the texels.
         if !self.any {
             return false;
         }
-        match texels_near(map, directions, grow) {
+        match texels_within(map, hull_of(map, directions), grow, widest) {
             Near::Unknown(allowed) => allowed,
             Near::Box(face, is, (j0, j1)) => (j0..=j1).any(|j| self.any_in_row(face, j, is)),
         }
@@ -1090,12 +1095,17 @@ impl Formations {
 
     /// Whether no added kind is allowed within reach of the places in `directions` (a Spawn's
     /// ring): so that there is no Formation allowed overhead.
+    ///
+    /// The box of texels is read whole, however wide: a box is never taken to be allowed for the
+    /// texels it spans. A small Planet's texels are small, and a ring's box is more than
+    /// [`MAX_BOX_TEXELS`] of them across, so the limit refused every place (#550). A box that
+    /// leaves its face is still not known and taken to be allowed.
     pub fn none_allowed_over(&self, map: &WorldMap, directions: &[[f64; 3]], reach: f64) -> bool {
         (self.entries.iter())
             .filter(|e| e.kind.effect() == Effect::Add)
             .all(|e| {
-                !e.allowed
-                    .near(map, directions, e.kind.reach_aside() + reach)
+                let grow = e.kind.reach_aside() + reach;
+                !e.allowed.near_within(map, directions, grow, i32::MAX)
             })
     }
 }
@@ -1107,8 +1117,9 @@ fn box_corners(low: [f64; 3], high: [f64; 3]) -> [[f64; 3]; 8] {
 /// Where the texels a place within `grow` Voxels of the hull of some directions can be over are:
 /// the box of them on one face, or not known.
 enum Near {
-    /// The hull is on more than one face, or the texels go over a face's edge, or the box is wider
-    /// than [`MAX_BOX_TEXELS`]: whether the kind is allowed there is taken to be this.
+    /// The hull is on more than one face, or the texels go over a face's edge, or the box is as
+    /// wide as the most the caller reads ([`MAX_BOX_TEXELS`]) or wider: whether the kind is
+    /// allowed there is taken to be this.
     Unknown(bool),
     /// The face, and the texels `(i0, i1)` and `(j0, j1)` of it, both ends included.
     Box(usize, (i32, i32), (i32, i32)),
@@ -1179,6 +1190,11 @@ fn hull_of_box(map: &WorldMap, low: [f64; 3], high: [f64; 3]) -> Hull {
 
 /// The texels that a place within `grow` Voxels of a hull can be over ([`texels_near`]).
 fn texels_of(map: &WorldMap, hull: Hull, grow: f64) -> Near {
+    texels_within(map, hull, grow, MAX_BOX_TEXELS)
+}
+
+/// [`texels_of`] with the box not known from `widest` texels across.
+fn texels_within(map: &WorldMap, hull: Hull, grow: f64, widest: i32) -> Near {
     let size = map.size() as i32;
     let (face, x, y) = match hull {
         Hull::Across => return Near::Unknown(true),
@@ -1195,8 +1211,8 @@ fn texels_of(map: &WorldMap, hull: Hull, grow: f64) -> Near {
     let (j0, j1) = ((y.0 - margin).floor() as i32, (y.1 + margin).floor() as i32);
     // A box wider than the limit is not read texel by texel: the scan is of its width squared, and
     // the answer that holds for any map is "allowed".
-    if i64::from(i1) - i64::from(i0) >= i64::from(MAX_BOX_TEXELS)
-        || i64::from(j1) - i64::from(j0) >= i64::from(MAX_BOX_TEXELS)
+    if i64::from(i1) - i64::from(i0) >= i64::from(widest)
+        || i64::from(j1) - i64::from(j0) >= i64::from(widest)
     {
         return Near::Unknown(true);
     }

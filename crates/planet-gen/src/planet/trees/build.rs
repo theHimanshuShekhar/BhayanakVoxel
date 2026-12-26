@@ -18,6 +18,8 @@ pub(super) struct ClusterSite {
     pub(super) limb: usize,
     pub(super) c: [f64; 3],
     pub(super) r: [f64; 3],
+    /// The end of the wood that carries it: a branch's tip, or a twig's end.
+    pub(super) at: [f64; 3],
 }
 
 /// Builds a tree's shapes in the frame at its anchor, with local coordinates in metres (x ahead,
@@ -492,12 +494,13 @@ impl Builder<'_> {
             ];
             (radii, off)
         };
+        let at = c;
         let c = [
             c[0] + offset[0],
             c[1] + offset[1],
             c[2] + offset[2] + 0.2 * r[2],
         ];
-        self.clusters.push(ClusterSite { limb, c, r });
+        self.clusters.push(ClusterSite { limb, c, r, at });
     }
 
     /// The trunk's S-curved path from the ground (embedded) to `top_z`, ending at `end_xy`.
