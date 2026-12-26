@@ -26,7 +26,7 @@ Height × crown width in metres, open / forest, drawn.
 | swamp cypress | 8×5 / 10×3 | 25×13 / 34×8 | 26×16 / 34×12 | 25 / 35 | 12 / 7 | 1.47 | 1.5 |
 | redwood | 19×10 / 24×8 | 63×27 / 81×20 | 64×33 / 82×24 | 76 | 25–32 | 5.78 | 6 |
 | umbrella acacia | 4×6 / 5×4 | 9×14 / 11×10 | 9×15 / 11×11 | 9 / – | 12 / – | 0.47 | 0.4 |
-| baobab | 7×6 / 8×5 | 24×22 / 27×17 | 24×22 / 28×15 | 17 / – | 18 / – | 3.2 | 6 |
+| baobab | 7×6 / 8×5 | 24×22 / 27×17 | 22×21 / 25×15 | 17 / – | 18 / – | 3.2 | 6 |
 | jungle tree | 7×6 / 10×6 | 25×21 / 31×18 | 25×21 / 32×21 | 30 (forest) | 14 | 0.95 | 0.8 |
 | jungle giant | 15×10 / 17×12 | 50×41 / 58×30 | 52×49 / 60×39 | 50 | 24 | 2.52 | 1.5 |
 | palm | 3×6 / 4×6 | 16×11 / 20×10 | 17×12 / 20×10 | 18 | 9 | 0.44 | 0.4 |
@@ -37,8 +37,10 @@ Height × crown width in metres, open / forest, drawn.
 | mangrove | 4×3 / 4×3 | 9×11 / 14×8 | 10×13 / 15×9 | 10 / 20 | 8 / 5 | 0.44 | 0.4 |
 
 
-The baobab is drawn slimmer and taller than the #496 figures (#524, the user's feedback: the
-bottle trunk made savanna trees look stubby): about 3 m of trunk at the foot, 4.4 m very old.
+Most baobabs are drawn slimmer and taller than the #496 figures (#524, the user's feedback: the
+bottle trunk made savanna trees look stubby): about 3.4 m of trunk when grown. The old ones, one
+tree in ten, thicken evenly with age up to a very old giant about 7 m through, a little shorter and
+fuller in the belly, so only a few in a hundred are giants.
 
 ## 2. Shape
 
