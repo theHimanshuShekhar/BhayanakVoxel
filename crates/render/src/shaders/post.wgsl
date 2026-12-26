@@ -42,7 +42,8 @@ struct Post {
     // The stops of the light outdoors; the stops of the night limit; the stops of the most the
     // camera closes; how many stops the pixels may open it past the light's setting.
     camera: vec4<f32>,
-    // How much of the night Grade's ground there is outdoors (0 to 1); nothing; the share of the
+    // How much of the night Grade's ground there is outdoors (0 to 1); how much of the night's
+    // shadow lift (the same, unmuted); the share of the
     // sky at which the camera is fully outdoors; how much of the Golden hour there is (0 to 1).
     light: vec4<f32>,
     // How far the evening is from day to night (0 to 1); the stops that show what is in front of
@@ -111,6 +112,7 @@ const TEAL_HUE_HALF_WIDTH = 20.0;
 const GAIN = 1.05;
 const VIGNETTE = 0.05;
 const LIFT = 0.03;
+const NIGHT_LIFT = 0.04;
 const NIGHT_COOL = vec3<f32>(0.83, 1.01, 1.40);
 const NIGHT_DIM = vec2<f32>(0.04, 0.25);
 const GOLDEN_BALANCE = vec3<f32>(0.98, 1.0, 0.95);
@@ -419,7 +421,8 @@ fn night_mute(colour: vec3<f32>, weight: f32) -> vec3<f32> {
 }
 
 // The Grade, in square-root space: the Golden hour's slope, the teal of skies and water, the gain,
-// and the shadow lift where daylight and air reach. Linear display light in and out.
+// and the shadow lift where daylight and air reach, more of it at night so that what the Moon does
+// not light is dark but not black. Linear display light in and out.
 fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
     var rgb = sqrt(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)));
     rgb = min(rgb * mix(vec3<f32>(1.0), GOLDEN_SLOPE, golden), vec3<f32>(1.0));
@@ -429,7 +432,10 @@ fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
     }
     rgb = hsv_to_rgb(hsv);
     rgb = vec3<f32>(photon_gain(rgb.r, GAIN), photon_gain(rgb.g, GAIN), photon_gain(rgb.b, GAIN));
-    rgb += LIFT * post.sigmas.w * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
+    // The night's part is silver-blue as the night's dim things are, and nothing by day.
+    let night = post.light.y + post.light.x * (sqrt(NIGHT_COOL) - vec3<f32>(1.0));
+    let lift = LIFT + NIGHT_LIFT * night;
+    rgb += lift * post.sigmas.w * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
     return clamp(rgb * rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 

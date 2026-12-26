@@ -86,7 +86,7 @@ The Grade changes how the image is shown, never the light.
 
 | Time | The Grade | Status |
 | --- | --- | --- |
-| Always | Teal +0.10, gain 1.05, a shadow lift of 0.03 where daylight reaches, then a vignette. The lift is `v + 0.03 · (1 − v)⁴` in square-root space, faded out with the sky share, so an unlit cave stays black, and with the camera's height, so from the top of the air up space is black | Built |
+| Always | Teal +0.10, gain 1.05, a shadow lift of 0.03 where daylight reaches, then a vignette. The lift is `v + 0.03 · (1 − v)⁴` in square-root space, faded out with the sky share, so an unlit cave stays black, and with the camera's height, so from the top of the air up space is black. Night adds to it (see Night) | Built |
 | Noon | Neutral: whites stay white | Built |
 | Golden hour | Clearly warm, rock in shade too, and no brighter: white balance 0.98 / 1 / 0.95 and slope 1.175 / 0.99 / 0.81 (red, green, blue), fitted to the mock-up we picked. In full with the sun 0° to 10° up, gone above 30° and below −6°, and none in caves | Built |
 | Night | Violet in the sky, far haze and water's sky mirror; silver-blue, muted ground where the sky reaches. Both come with the dark, a little behind it: from nothing at the horizon to full with the sun 18° under, as the 1.5 power of the way there (about a fifth at 6°, half at 11°). None by day and none in caves. See Night | Built |
@@ -116,6 +116,7 @@ No light is tinted at night either: the violet and the silver-blue are the Grade
 - **The night sky's glow:** 2e-6 U at the horizon and 1.2e-6 U at the zenith, neutral (*to settle*). Stars are 1e-5 to 9e-5 U.
 - **The violet** (*to settle*) multiplies the camera's view of the sky, the haze and water's mirror of the sky by (2.2, 0.35, 3.6), which keeps their luminance. Bounce light does not read it, and glossy reflections are not tinted.
 - **The silver-blue ground** (*to settle*): dim pixels (all of it below 0.04 after exposure, none above 0.25) go 65% of the way to (0.83, 1.01, 1.40) times their own luminance, as eyes see by night. Bright things, such as lamp pools, lava and the Moon, keep their colour.
+- **Shadows are dark, not black** (*to settle*): the shadow lift above gains up to 0.04 more, as the night comes (the night Grade's own way there, unmuted), as silver-blue as the muting. A trunk that stands against a full Moon reads at about 19 of 255, and moonlit snow at about 30; without it the trunk reads 6, which looks like a hole. None by day, none in caves.
 - **The shadow's handoff** between the sun and the Moon (ADR 0005) is over a lead of 0.0005 U by day, divided by the pre-exposure scale at night.
 - **Pre-exposure** ([Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)): light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure, by its whole stops, from none by day to at most 10 (×1024). It changes nothing you can see. The handoff above, the denoiser's floors and the light cache's smallest step follow the same scale. At ×1024 an image holds at most about 64 U; the brightest emitter (the molten core, 12 U) is under it.
 - **No Moon:** the ground is nearly black, and the skyline shows against the faint starry sky.

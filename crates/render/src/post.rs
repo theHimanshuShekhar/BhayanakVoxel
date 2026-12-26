@@ -148,6 +148,15 @@ pub const GRADE_VIGNETTE: f32 = 0.05;
 /// gone by the middle tones. It is the daylight's, faded out with the sky share: an unlit cave stays
 /// black (#486).
 pub const GRADE_LIFT: f32 = 0.03;
+/// The shadow lift the full night adds to [`GRADE_LIFT`], outdoors: a trunk that stands against
+/// the Moon reads as a dark trunk and not as a hole in the picture (#490).
+pub const NIGHT_LIFT: f32 = 0.04;
+
+/// The shadow lift of each channel: `daylight` of it, with `night` of the night's
+/// ([`night::grade_weight`]), `muted` of which is as silver-blue as [`NIGHT_COOL`].
+pub fn shadow_lift(daylight: f32, night: f32, muted: f32) -> [f32; 3] {
+    NIGHT_COOL.map(|c| daylight * (GRADE_LIFT + NIGHT_LIFT * (night + muted * (c.sqrt() - 1.0))))
+}
 
 /// How much of the shadow lift there is with the camera `height` metres above the ground, under
 /// air `top_height` metres high: all of it on the ground, none from the top of the air up, where
@@ -231,6 +240,10 @@ fn hsv_to_rgb([h, s, v]: [f32; 3]) -> [f32; 3] {
 /// shadow lift ([`crate::camera_exposure::daylight_weight`]; 1 in the open), the CPU twin of `grade`
 /// in `post.wgsl`. With no Golden hour, a grey stays grey: nothing is tinted.
 pub fn grade(colour: [f32; 3], golden: f32, daylight: f32) -> [f32; 3] {
+    lifted_grade(colour, golden, shadow_lift(daylight, 0.0, 0.0))
+}
+
+fn lifted_grade(colour: [f32; 3], golden: f32, lift: [f32; 3]) -> [f32; 3] {
     let rgb: [f32; 3] = std::array::from_fn(|c| {
         (colour[c].clamp(0.0, 1.0).sqrt() * (1.0 + (GOLDEN_SLOPE[c] - 1.0) * golden)).min(1.0)
     });
@@ -250,9 +263,10 @@ pub fn grade(colour: [f32; 3], golden: f32, daylight: f32) -> [f32; 3] {
             1.0 - 0.5 * (2.0 * (1.0 - x)).max(0.0).powf(GRADE_GAIN)
         }
     };
-    hsv_to_rgb(hsv).map(|x| {
-        let g = gain(x);
-        let lifted = g + GRADE_LIFT * daylight * (1.0 - g).powi(4);
+    let rgb = hsv_to_rgb(hsv);
+    std::array::from_fn(|c| {
+        let g = gain(rgb[c]);
+        let lifted = g + lift[c] * (1.0 - g).powi(4);
         (lifted * lifted).clamp(0.0, 1.0)
     })
 }
@@ -743,7 +757,7 @@ impl Post {
                 camera: self.light.window(),
                 light: [
                     self.light.night * self.light.look.mute,
-                    0.0,
+                    self.light.night,
                     camera_exposure::OPEN_SKY_SHARE,
                     self.light.golden,
                 ],
@@ -1111,6 +1125,20 @@ mod tests {
     }
 
     #[test]
+    fn the_night_lifts_what_the_moon_does_not_light_off_black() {
+        // The linear display light of a trunk's shadow side under a full Moon, before any lift.
+        let trunk = [2.0e-4; 3];
+        assert_eq!(shadow_lift(1.0, 0.0, 0.0), [GRADE_LIFT; 3], "noon");
+        assert_eq!(shadow_lift(0.0, 1.0, 0.65), [0.0; 3], "a cave");
+        let code = |lift| lifted_grade(trunk, 0.0, lift).map(|x| crate::srgb_encode(x) * 255.0);
+        let dusk = code(shadow_lift(1.0, 0.0, 0.0));
+        let night = code(shadow_lift(1.0, 1.0, 0.65));
+        assert!(dusk[1] < 8.0, "black without the night's lift: {dusk:?}");
+        assert!(night[1] > 12.0 && night[1] < 30.0, "{night:?}");
+        assert!(night[2] > night[0], "silver-blue: {night:?}");
+    }
+
+    #[test]
     fn the_exposure_adapts_by_its_time_constant() {
         assert_eq!(adaptation_rate(0.0), 0.0);
         assert!((adaptation_rate(ADAPTATION_TAU) - (1.0 - (-1.0f32).exp())).abs() < 1e-6);
@@ -1174,6 +1202,7 @@ mod tests {
         has("GAIN", format!("{GRADE_GAIN:?}"));
         has("VIGNETTE", format!("{GRADE_VIGNETTE:?}"));
         has("LIFT", format!("{GRADE_LIFT:?}"));
+        has("NIGHT_LIFT", format!("{NIGHT_LIFT:?}"));
         has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
         has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
         has("NIGHT_COOL", vec3(NIGHT_COOL));
