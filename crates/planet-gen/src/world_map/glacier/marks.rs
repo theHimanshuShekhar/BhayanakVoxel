@@ -9,7 +9,7 @@
 //!   rubble along the edges needs nothing kept: it is where the ice is thin.
 //! - **Crevasses**: arcs across the flow, in groups where the bed steepens or the flow bends.
 
-use super::{BARE, Glaciers, Node, Segment, TILE, across, tiles_along};
+use super::{BARE, Glaciers, Segment, TILE, across, tiles_along};
 use crate::value_noise;
 
 /// Texels along the side of a block of the snow line.
@@ -24,6 +24,10 @@ const STRIPE_METRES: f64 = 2500.0;
 const STRIPE_SHARE: f64 = 0.08;
 /// The half width of a stripe, in metres: the least, and what the share adds.
 const STRIPE_HALF: [f64; 2] = [2.0, 8.0];
+/// The most a stripe moves to the side for each metre down the line, where the ice widens,
+/// narrows or is joined; and the metres to each side that its direction is taken over.
+const STRIPE_SLANT: f64 = 0.15;
+const STRIPE_SMOOTH: f64 = 120.0;
 /// The steepening of the bed (metres a metre, from one stretch to the next), the slope, and the
 /// cosine of the bend that open a group of crevasses.
 const STEEPENS: f64 = 0.06;
@@ -52,7 +56,7 @@ pub(crate) const THICK_UNDER: f64 = 8.0;
 pub(crate) const DEEPEST: f64 = DEPTH[0] + DEPTH[1];
 
 /// Numbers that change what is made, for the cache key.
-pub(super) fn numbers() -> [u64; 19] {
+pub(super) fn numbers() -> [u64; 21] {
     [
         1, // the layout of the section
         u64::from(BLOCK),
@@ -73,6 +77,8 @@ pub(super) fn numbers() -> [u64; 19] {
         ASIDE.to_bits(),
         KEEP_UNDER.to_bits(),
         THICK_UNDER.to_bits(),
+        STRIPE_SLANT.to_bits(),
+        STRIPE_SMOOTH.to_bits(),
     ]
 }
 
@@ -525,6 +531,84 @@ fn run(line: &[Segment]) -> (V, f64) {
     (unit(along), fall / length)
 }
 
+/// Where the ice of the node `from` lies across the Glacier below its joining into `into`: its
+/// middle and half width, as shares of the Glacier's half width. A side Glacier keeps to the side
+/// it came from, with its share of the ice; the main one takes the rest.
+fn band(reaches: &[Reach<'_>], into: usize, from: usize) -> (f64, f64) {
+    let reach = &reaches[into];
+    let Some(&(main, _)) = reach.donors.first() else {
+        return (0.0, 1.0);
+    };
+    let (down, _) = run(reach.line);
+    let right = unit(cross(reach.line[0].a.at, down));
+    let main_at = reaches[main].line[0].a.at;
+    let total = reach.donors.iter().map(|&(_, ice)| ice).sum::<i64>().max(1) as f64;
+    let side = |d: usize| dot(sub(reaches[d].line[0].a.at, main_at), right).signum();
+    if from != main {
+        let share = (reach.donors.iter().find(|d| d.0 == from)).map_or(0.0, |d| d.1 as f64 / total);
+        return (side(from) * (1.0 - share), share);
+    }
+    (reach.donors[1..].iter()).fold((0.0, 1.0), |(middle, half), &(d, ice)| {
+        let share = ice as f64 / total;
+        (middle - side(d) * share, half - share)
+    })
+}
+
+/// A stripe that starts at the head of the node `k`'s line, `aside` of the half width from its
+/// middle: one line down the Glacier, as lengths.
+fn medial(reaches: &[Reach<'_>], k: usize, mut aside: f64, half: f64, out: &mut Vec<Stripe>) {
+    // The places of the line, with the metres gone and the metres to the side at each.
+    let mut path: Vec<(V, f64, f64)> = Vec::new();
+    let mut gone = 0.0;
+    let mut at = Some(k);
+    while let Some(n) = at.filter(|_| gone < STRIPE_METRES) {
+        for piece in reaches[n].line {
+            if path.is_empty() {
+                path.push((piece.a.at, 0.0, aside * piece.a.half));
+            }
+            let d = sub(piece.b.at, piece.a.at);
+            gone += dot(d, d).sqrt();
+            path.push((piece.b.at, gone, aside * piece.b.half));
+        }
+        at = reaches[n].next;
+        if let Some(next) = at {
+            let (middle, width) = band(reaches, next, n);
+            aside = middle + aside * width;
+        }
+    }
+    let Some(&(_, _, mut off)) = path.first() else {
+        return;
+    };
+    let mut shifted = Vec::with_capacity(path.len());
+    let mut last_gone = 0.0;
+    for (i, &(at, gone, target)) in path.iter().enumerate() {
+        let room = STRIPE_SLANT * (gone - last_gone);
+        off = target.clamp(off - room, off + room);
+        last_gone = gone;
+        // Its direction over a stretch to each side, so a kink does not turn one place alone.
+        let near = |p: &&(V, f64, f64)| (p.1 - gone).abs() <= STRIPE_SMOOTH;
+        let back = path[..i].iter().rev().take_while(near).count();
+        let on = path[i + 1..].iter().take_while(near).count();
+        let from = path[i - back.max(1).min(i)].0;
+        let to = path[(i + on.max(1)).min(path.len() - 1)].0;
+        let right = unit(cross(at, sub(to, from)));
+        shifted.push(add_scaled(at, right, off));
+    }
+    // A place that would double back, on the inside of a bend, is passed over.
+    let mut last = 0;
+    for i in 1..shifted.len() {
+        if dot(sub(shifted[i], shifted[last]), sub(path[i].0, path[last].0)) <= 0.0 {
+            continue;
+        }
+        out.push(Stripe {
+            a: narrow(shifted[last]),
+            b: narrow(shifted[i]),
+            half: half as f32,
+        });
+        last = i;
+    }
+}
+
 /// The stripes of rubble below the node `k`'s joinings, and across its front at water.
 pub(super) fn stripes(reaches: &[Reach<'_>], k: usize) -> Vec<Stripe> {
     let mut out = Vec::new();
@@ -547,22 +631,7 @@ pub(super) fn stripes(reaches: &[Reach<'_>], k: usize) -> Vec<Stripe> {
             // of the width.
             let aside = side * (1.0 - 2.0 * share);
             let half = STRIPE_HALF[0] + STRIPE_HALF[1] * share;
-            let mut run_on = 0.0;
-            let mut at = Some(k);
-            while let Some(n) = at.filter(|_| run_on < STRIPE_METRES) {
-                for piece in reaches[n].line {
-                    let d = sub(piece.b.at, piece.a.at);
-                    let right = unit(cross(piece.a.at, d));
-                    let shift = |node: Node| add_scaled(node.at, right, aside * node.half);
-                    out.push(Stripe {
-                        a: narrow(shift(piece.a)),
-                        b: narrow(shift(piece.b)),
-                        half: half as f32,
-                    });
-                    run_on += dot(d, d).sqrt();
-                }
-                at = reaches[n].next;
-            }
+            medial(reaches, k, aside, half, &mut out);
         }
     }
     if let Some(last) = reach.line.last().filter(|s| s.front) {
@@ -711,5 +780,80 @@ mod tests {
         assert_eq!(Marks::decode(&bytes, 256, 1000.0), Some(marks));
         assert_eq!(Marks::decode(&bytes[..bytes.len() - 4], 256, 1000.0), None);
         assert_eq!(Marks::decode(&[], 256, 1000.0), None);
+    }
+
+    #[test]
+    fn a_stripe_is_one_line_that_never_slants_steeply_or_crosses_another() {
+        // A trunk down the x axis of a huge sphere, its width jumping at two joinings, each of
+        // which brings a side Glacier from the left.
+        let node = |x: f64, y: f64, half: f64| super::super::Node {
+            at: [x, y, 1.0e6],
+            top: 0.0,
+            thick: 50.0,
+            half,
+            firn: 0.0,
+        };
+        let line = |x: f64, y: f64, half: f64, to_y: f64| -> Vec<Segment> {
+            (0..4)
+                .map(|k| {
+                    let at = |k: i32| {
+                        let t = f64::from(k) / 4.0;
+                        node(x + 400.0 * t, y + (to_y - y) * t, half)
+                    };
+                    Segment {
+                        a: at(k),
+                        b: at(k + 1),
+                        texels: [0; 2],
+                        front: false,
+                    }
+                })
+                .collect()
+        };
+        // 0: the head of the trunk. 1: the first side. 2: the trunk below it. 3: the second
+        // side. 4: the trunk below both.
+        let lines = [
+            line(0.0, 0.0, 60.0, 0.0),
+            line(0.0, 200.0, 60.0, 0.0),
+            line(400.0, 0.0, 250.0, 0.0),
+            line(400.0, 300.0, 60.0, 0.0),
+            line(800.0, 0.0, 400.0, 0.0),
+        ];
+        let donors = [
+            vec![],
+            vec![],
+            vec![(0, 3), (1, 2)],
+            vec![],
+            vec![(2, 5), (3, 2)],
+        ];
+        let next = [Some(2), Some(2), Some(4), Some(4), None];
+        let reaches: Vec<Reach<'_>> = (0..5)
+            .map(|k| Reach {
+                id: k,
+                line: &lines[k],
+                next: next[k],
+                donors: donors[k].clone(),
+            })
+            .collect();
+        let (upper, lower) = (stripes(&reaches, 2), stripes(&reaches, 4));
+        assert!(!upper.is_empty() && !lower.is_empty());
+        for stripe in [&upper, &lower] {
+            for pair in stripe.windows(2) {
+                assert_eq!(pair[0].b, pair[1].a);
+            }
+            for s in stripe {
+                let d = sub(wide(s.b), wide(s.a));
+                assert!(d[1].abs() <= 1.1 * STRIPE_SLANT * d[0], "{s:?}");
+            }
+        }
+        // Below the second joining the two keep their order across the ice.
+        let across = |stripe: &[Stripe], x: f32| {
+            let s = stripe.iter().find(|s| s.a[0] <= x && x <= s.b[0]).unwrap();
+            s.a[1] + (s.b[1] - s.a[1]) * (x - s.a[0]) / (s.b[0] - s.a[0])
+        };
+        let first = across(&upper, 801.0) - across(&lower, 801.0);
+        for x in (810..1190).step_by(20) {
+            let apart = across(&upper, x as f32) - across(&lower, x as f32);
+            assert!(apart * first > 0.0, "cross at {x}: {first} then {apart}");
+        }
     }
 }
