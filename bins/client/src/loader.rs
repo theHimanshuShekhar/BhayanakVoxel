@@ -65,11 +65,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize, WaterEntry,
-    children_generated_plants, children_water, guard_water,
+    BRICK_SIZE, BesideAnswers, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize,
+    WaterEntry, children_generated_plants, children_water, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Reach, brick_distance};
 use render::scene::select::Key;
+
+use crate::intake;
 
 pub use render::lod::GUARD_FIRST;
 
@@ -329,6 +331,37 @@ impl Ord for Job {
             .then_with(|| other.distance.total_cmp(&self.distance))
             .then_with(|| other.plant.cmp(&self.plant))
             .then_with(|| other.key.cmp(&self.key))
+    }
+}
+
+/// A brick's place in the queue's order ([`Loader::urgency`]).
+#[derive(Clone)]
+pub struct Urgency(Job);
+
+impl Urgency {
+    /// Whether the brick is in the near bubble, the ground at the camera's feet (#459).
+    pub fn near(&self) -> bool {
+        self.0.near
+    }
+}
+
+impl PartialEq for Urgency {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Urgency {}
+
+impl PartialOrd for Urgency {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Urgency {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.cmp(&other.0)
     }
 }
 
@@ -760,6 +793,9 @@ pub enum Arrival {
         /// What the source says of the eight, held or not (#544):
         /// [`brick_store::BrickStore::set_children_answers`].
         answers: ChildAnswers,
+        /// Those of the bricks beside the eight ([`BesideAnswers`]), which the scene asks as it
+        /// takes them in (#577).
+        beside: BesideAnswers,
     },
     /// The Plant pass of the brick at `key` (#431), rewritten with its Plants: what
     /// [`brick_store::BrickStore::apply_plant`] takes. Never dropped for the reach: a ground-only
@@ -800,6 +836,9 @@ pub struct Loader {
     cancels: Vec<u64>,
     /// Bricks asked for whose children have not been received, and the request.
     requested: HashMap<Key, u64>,
+    /// How many of [`Loader::requested`] lie in each loading region ([`intake::region_of`]):
+    /// while there are any, the region's bricks are still coming (#577).
+    in_region: HashMap<intake::Region, u32>,
     /// Coarse bricks asked for whose Plant pass (#431) has not been received: the ground pass
     /// came, the Plants are still to come. A Plant pass is never given up on.
     plant_requested: HashMap<Key, u64>,
@@ -965,6 +1004,7 @@ impl Loader {
             outbox: Vec::new(),
             cancels: Vec::new(),
             requested: HashMap::new(),
+            in_region: HashMap::new(),
             plant_requested: HashMap::new(),
             guard_outbox: Vec::new(),
             guard_asked: HashSet::new(),
@@ -1094,6 +1134,7 @@ impl Loader {
             let ticket = self.next_ticket;
             self.next_ticket += 1;
             self.requested.insert(key, ticket);
+            *self.in_region.entry(intake::region_of(key)).or_default() += 1;
             let (level, coord) = key;
             let held = coord
                 .children()
@@ -1101,28 +1142,64 @@ impl Loader {
                 .enumerate()
                 .filter(|&(_, child)| store.holds(level - 1, child))
                 .fold(0u8, |mask, (i, _)| mask | 1 << i);
-            // A brick the scene asked for that nothing wants by now (it was wanted a moment ago) is
-            // as urgent as any: it is dropped when a worker comes to it.
-            let class = self
-                .reach
-                .class(self.bands, camera, level, coord)
-                .unwrap_or(Class::Drawn);
-            let distance = brick_distance(camera, level, coord);
-            let near = near(self.bands, distance);
+            let job = self.job_at(key, camera, asked);
             self.outbox.push(Job {
-                class,
-                distance,
-                near,
-                outside: !near && out_of_view(self.view, camera, level, coord),
-                too_coarse: too_coarse(self.bands, level, distance),
-                plant: false,
-                key,
                 ticket,
                 held,
-                asked,
-                synced: asked,
+                ..job
             });
         }
+    }
+
+    /// The ground job of the brick `key` as the queue orders it now, asked for at `asked`: its
+    /// ticket and held children are for the caller to set.
+    fn job_at(&self, key: Key, camera: [f64; 3], asked: Instant) -> Job {
+        let (level, coord) = key;
+        // A brick the scene asked for that nothing wants by now (it was wanted a moment ago) is
+        // as urgent as any: it is dropped when a worker comes to it.
+        let class = self
+            .reach
+            .class(self.bands, camera, level, coord)
+            .unwrap_or(Class::Drawn);
+        let distance = brick_distance(camera, level, coord);
+        let near = near(self.bands, distance);
+        Job {
+            class,
+            distance,
+            near,
+            outside: !near && out_of_view(self.view, camera, level, coord),
+            too_coarse: too_coarse(self.bands, level, distance),
+            plant: false,
+            key,
+            ticket: 0,
+            held: 0,
+            asked,
+            synced: asked,
+        }
+    }
+
+    /// How urgent the children of `key` are for a camera at `camera`, in the queue's own order
+    /// (#544): the greater comes first. The scene takes in regions by it (#577).
+    pub fn urgency(&self, key: Key, camera: [f64; 3]) -> Urgency {
+        Urgency(self.job_at(key, camera, Instant::now()))
+    }
+
+    /// Whether children asked for in the loading region `region` have not been received.
+    pub fn waiting_in(&self, region: intake::Region) -> bool {
+        self.in_region.contains_key(&region)
+    }
+
+    /// No longer waits for the children of `key`: its ticket, if it was waited for.
+    fn forget_requested(&mut self, key: Key) -> Option<u64> {
+        let ticket = self.requested.remove(&key)?;
+        let region = intake::region_of(key);
+        if let Some(count) = self.in_region.get_mut(&region) {
+            *count -= 1;
+            if *count == 0 {
+                self.in_region.remove(&region);
+            }
+        }
+        Some(ticket)
     }
 
     /// Asks for the Plant passes (#431) of the bricks at `keys`, the children of bricks whose
@@ -1193,7 +1270,7 @@ impl Loader {
     /// not generated if they have not been started. They may be asked for again.
     pub fn cancel(&mut self, keys: impl IntoIterator<Item = Key>) {
         for key in keys {
-            let Some(ticket) = self.requested.remove(&key) else {
+            let Some(ticket) = self.forget_requested(key) else {
                 continue;
             };
             match self.outbox.iter().position(|job| job.ticket == ticket) {
@@ -1302,10 +1379,11 @@ impl Loader {
                             water,
                             plants,
                             answers,
+                            beside,
                         } => {
                             counted += 1;
                             if self.requested.get(&key) == Some(&ticket) {
-                                self.requested.remove(&key);
+                                self.forget_requested(key);
                             }
                             // Held either way: the children are what the generator makes.
                             out.push(Arrival::Children {
@@ -1314,6 +1392,7 @@ impl Loader {
                                 water,
                                 plants,
                                 answers,
+                                beside,
                             });
                         }
                         Arrival::Plant { key, brick, solid } => {
@@ -1327,7 +1406,7 @@ impl Loader {
                             // A brick asked for again since is not given up on by the old
                             // request's end.
                             if self.requested.get(&key) == Some(&ticket) {
-                                self.requested.remove(&key);
+                                self.forget_requested(key);
                                 out.push(Arrival::Dropped(key));
                             }
                         }
@@ -1694,12 +1773,14 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
         // Asked here, where what generated the bricks has just asked most of it, and not by the
         // scene thread of the store (#544).
         let answers = ChildAnswers::of(&*shared.source, level, coord);
+        let beside = BesideAnswers::of(&*shared.source, level, coord);
         Arrival::Children {
             key: job.key,
             bricks,
             water,
             plants,
             answers,
+            beside,
         }
     } else {
         Arrival::Dropped(job.key)

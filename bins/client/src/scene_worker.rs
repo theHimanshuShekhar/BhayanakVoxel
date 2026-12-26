@@ -50,6 +50,7 @@ use render::{PatchCopy, RingPatch, RingsFull, Scene, SceneMemory, SceneUpdate, U
 use sim::SharedStore;
 
 use crate::clock::Clock;
+use crate::intake::{self, Finished, Intake};
 use crate::loader::{Arrival, Loader, LoaderMemory};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
@@ -1096,6 +1097,7 @@ impl SceneWorker {
             told: None,
             at_standing_camera: false,
             absorbing_since: None,
+            intake: Intake::default(),
             arrival_cost: ARRIVAL_COST,
             changes: Changes::None,
             causes: Causes::default(),
@@ -1898,6 +1900,8 @@ enum Changes {
 struct Engine {
     scene: Scene,
     loader: Loader,
+    /// What the loader has made that waits for the rest of its region (#577).
+    intake: Intake,
     store: SharedStore,
     shared: Arc<Shared>,
     /// The camera the scene was last moved to.
@@ -2124,6 +2128,7 @@ enum Evicting {
 fn wanted<'a>(
     scene: &'a Scene,
     loader: &'a Loader,
+    intake: &'a Intake,
     bands: Bands,
     camera: [f64; 3],
 ) -> impl Fn(usize, BrickCoord) -> bool + 'a {
@@ -2134,10 +2139,10 @@ fn wanted<'a>(
             Some(Class::Drawn | Class::Margin)
         ) || scene.splits(level, coord)
             || (level > 1
-                && coord
-                    .children()
-                    .iter()
-                    .any(|&child| loader.is_requested((level - 1, child))))
+                && coord.children().iter().any(|&child| {
+                    loader.is_requested((level - 1, child)) || intake.holds((level - 1, child))
+                }))
+            || intake.holds((level, coord))
     }
 }
 
@@ -3069,7 +3074,7 @@ impl Engine {
             // What the loader made waits in its queue, in the order it made it, while the frame
             // thread has more to upload than the budget.
             let estimate = self.batch_estimate();
-            if !std::mem::take(&mut guaranteed) && self.over_budget_with(estimate) {
+            if !guaranteed && self.over_budget_with(estimate) {
                 self.throttled = true;
                 break;
             }
@@ -3087,7 +3092,11 @@ impl Engine {
                 break;
             };
             let batch_started = self.clock.now();
-            let mut resident = Vec::new();
+            // What the regions that are ready hold comes first (#577), and the loader is received
+            // from only when that would not fill the batch: so its workers do not run further
+            // ahead of the scene than [`crate::loader::MAX_AHEAD`].
+            let mut finished: Vec<Finished> = Vec::new();
+            self.take_in(camera, most, &mut finished);
             // The cells of the Guard that came in this batch (#220).
             let mut cells = Vec::new();
             // The coarse bricks whose Plant pass (#431) was applied, to be packed again.
@@ -3096,11 +3105,14 @@ impl Engine {
             // that came in this batch.
             let mut plant_jobs: Vec<(usize, BrickCoord)> = Vec::new();
             let receive_began = self.began();
-            let arrivals = self.loader.receive(most);
+            let arrivals = self.loader.receive(most - finished.len());
             self.spend(Part::PackReceive, receive_began);
-            if arrivals.is_empty() {
+            if arrivals.is_empty() && finished.is_empty() {
                 break;
             }
+            // Held or taken in, it is work for the next round.
+            took = true;
+            let now = self.clock.now();
             #[cfg(test)]
             {
                 self.clock.pause(self.arrival_sleep);
@@ -3141,6 +3153,7 @@ impl Engine {
                             water,
                             plants,
                             answers,
+                            beside,
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
                             // The children are of the level below the brick's, and only the
@@ -3153,18 +3166,23 @@ impl Engine {
                             for child in jobs {
                                 plant_jobs.push((key.0 - 1, child));
                             }
-                            resident.push(key);
+                            self.intake.push(Finished { key, beside }, now);
                         }
                         Arrival::Plant { key, brick, solid } => {
                             self.work.arrived_bricks += 1;
-                            if store.apply_plant(key.0, key.1, brick, solid) {
+                            // A brick whose parent is yet to be taken in is packed then, with
+                            // its Plants.
+                            let parent = intake::parent_of(key);
+                            if store.apply_plant(key.0, key.1, brick, solid)
+                                && (!self.intake.holds(parent)
+                                    || self.scene.splits(parent.0, parent.1))
+                            {
                                 rewritten.push(key);
                             }
                         }
                         Arrival::Dropped(key) => {
+                            // The scene looks at it again.
                             self.scene.unwant(key);
-                            // The scene looks at it again: that is work for the next round.
-                            took = true;
                         }
                         Arrival::Guard {
                             cell,
@@ -3187,12 +3205,24 @@ impl Engine {
                 self.loader.request_plants(plant_jobs, camera);
                 self.loader.sync(camera, bands);
             }
-            if resident.is_empty() && cells.is_empty() && rewritten.is_empty() {
+            self.take_in(camera, most - finished.len(), &mut finished);
+            if finished.is_empty() && cells.is_empty() && rewritten.is_empty() {
                 continue;
             }
-            took = true;
+            guaranteed = false;
             let arrive_began = self.began();
             let store = self.store.read().expect("the store's lock is not poisoned");
+            let mut resident = Vec::with_capacity(finished.len());
+            for Finished { key, beside } in finished {
+                if !store.children_resident(key.0, key.1) {
+                    // Gone while it waited: it is asked for again.
+                    self.scene.unwant(key);
+                    continue;
+                }
+                // Told just before the scene asks, the table being small.
+                store.remember_beside(key.0, key.1, beside);
+                resident.push(key);
+            }
             let before = self.scene.bricks_changed();
             let rooted = if cells.is_empty() {
                 None
@@ -3229,7 +3259,7 @@ impl Engine {
             self.spend(Part::PackArrive, arrive_began);
             worst = worst.max(
                 self.clock.since(batch_started)
-                    / (resident.len() + cells.len() + rewritten.len()) as u32,
+                    / (resident.len() + cells.len() + rewritten.len()).max(1) as u32,
             );
         }
         self.work.stream_slices_used += u64::from(slice_used);
@@ -3240,6 +3270,28 @@ impl Engine {
                 (self.arrival_cost.mul_f64(0.8) + worst.mul_f64(0.2)).min(MOST_ARRIVAL_COST);
         }
         Ok(took)
+    }
+
+    /// Moves up to `most` bricks of the regions that are ready to the end of `out`, the most
+    /// urgent for `camera` first ([`Intake::take`]).
+    fn take_in(&mut self, camera: [f64; 3], most: usize, out: &mut Vec<Finished>) {
+        let Engine {
+            intake,
+            loader,
+            clock,
+            ..
+        } = self;
+        intake.take(
+            most,
+            |since| clock.since(since),
+            |region| loader.waiting_in(region),
+            |key| {
+                let urgency = loader.urgency(key, camera);
+                let near = urgency.near();
+                (urgency, near)
+            },
+            out,
+        );
     }
 
     /// Whether the frame thread is waiting for the thread's next round: it has given it a job, or
@@ -3423,6 +3475,7 @@ impl Engine {
         if self.coarsening == 0
             || self.scene.rebanding() > 0
             || self.loader.pending() != 0
+            || !self.intake.is_empty()
             || self.evicting.is_some()
             || self.clock.since(self.coarsened_at) < COARSEN_HOLD
         {
@@ -3507,7 +3560,7 @@ impl Engine {
         mut next: usize,
         mut found: Vec<Candidate>,
     ) -> (Option<Evicting>, bool) {
-        let wanted = wanted(&self.scene, &self.loader, bands, camera);
+        let wanted = wanted(&self.scene, &self.loader, &self.intake, bands, camera);
         // How many levels a unit's children are from the level the bands use at its distance.
         let gap = |level: usize, coord| {
             let owner = bands.level_at(brick_distance(camera, level, coord), LEVELS - 1);
@@ -3570,7 +3623,7 @@ impl Engine {
         deferred: &mut Vec<(usize, BrickCoord)>,
         took: &mut bool,
     ) -> bool {
-        let wanted = wanted(&self.scene, &self.loader, bands, camera);
+        let wanted = wanted(&self.scene, &self.loader, &self.intake, bands, camera);
         let mut done = false;
         for _ in 0..EVICT_HOLDS {
             let mut store = self
@@ -3699,6 +3752,8 @@ impl Engine {
             }
         }
         let mut stats = stats_of(&self.scene, &self.loader, &self.slow, self.eviction);
+        // What waits for its region is on its way still: the thread is not to sleep over it.
+        stats.loader.pending += self.intake.len();
         stats.coarsening = self.coarsening;
         stats.speed_releasing = self.speed.releasing();
         stats.work = self.work;

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::brick::{Brick, BrickView, Material};
 use crate::coord::{BrickCoord, VoxelCoord};
-use crate::lod::{BrickSource, ChildAnswers, downsample, fold_sea_plants};
+use crate::lod::{BesideAnswers, BrickSource, ChildAnswers, downsample, fold_sea_plants};
 use crate::water::WaterEntry;
 
 /// The Planet's bricks. A brick that is absent reads as air.
@@ -131,11 +131,7 @@ thread_local! {
 /// brick for a source that is used through a store. The table is not borrowed while `ask` runs,
 /// so `ask` may use the store again.
 fn remembered(source: u64, level: usize, coord: BrickCoord, ask: impl FnOnce() -> bool) -> bool {
-    let mut slot = (level as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    for c in coord.0 {
-        slot = (slot.rotate_left(21) ^ u64::from(c as u32)).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-    }
-    let slot = (slot >> 40) as usize & (REMEMBERED - 1);
+    let slot = remembered_slot(level, coord);
     let found = REMEMBERED_SOLID.with(|table| {
         let mut table = table.borrow_mut();
         if table.is_empty() {
@@ -149,15 +145,33 @@ fn remembered(source: u64, level: usize, coord: BrickCoord, ask: impl FnOnce() -
         return solid;
     }
     let solid = ask();
+    remember(source, level, coord, solid);
+    solid
+}
+
+/// The place of a brick in a thread's table of answers.
+fn remembered_slot(level: usize, coord: BrickCoord) -> usize {
+    let mut slot = (level as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for c in coord.0 {
+        slot = (slot.rotate_left(21) ^ u64::from(c as u32)).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    }
+    (slot >> 40) as usize & (REMEMBERED - 1)
+}
+
+/// Writes what the source `source` said of a brick into this thread's table.
+fn remember(source: u64, level: usize, coord: BrickCoord, solid: bool) {
     REMEMBERED_SOLID.with(|table| {
-        table.borrow_mut()[slot] = Remembered {
+        let mut table = table.borrow_mut();
+        if table.is_empty() {
+            table.resize(REMEMBERED, Remembered::default());
+        }
+        table[remembered_slot(level, coord)] = Remembered {
             source,
             coord: coord.0,
             level: level as u8,
             solid,
         };
     });
-    solid
 }
 
 /// How full one table is: its entries, and how many it has room for before it grows (and moves
@@ -1095,6 +1109,19 @@ impl BrickStore {
     }
 
     /// The answers kept beside the parent of the brick at `coord` of `level`, if there are any.
+    /// Remembers, for the calling thread, what this store's source said of the bricks beside the
+    /// eight under the brick at `coord` of `level` ([`BesideAnswers`], asked by the loader's
+    /// workers), so that taking the eight in does not ask the source (#577). The table is small:
+    /// tell it just before they are taken in.
+    pub fn remember_beside(&self, level: usize, coord: BrickCoord, answers: BesideAnswers) {
+        if self.source_id == 0 {
+            return;
+        }
+        for (i, brick) in BesideAnswers::bricks(coord).into_iter().enumerate() {
+            remember(self.source_id, level - 1, brick, answers.solid(i));
+        }
+    }
+
     fn answers_beside(&self, level: usize, coord: BrickCoord) -> Option<ChildAnswers> {
         let s = self.streaming.as_ref()?;
         s.resident.answers(&(level + 1, coord.parent()))

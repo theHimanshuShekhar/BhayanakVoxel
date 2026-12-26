@@ -1,0 +1,284 @@
+//! The region step between the loader and the scene (#577).
+//!
+//! The loader's arrivals are held in the store as they come, and the scene takes them into its
+//! tree a **loading region** at a time: the children of an 8³ block of bricks, 16³ bricks of the
+//! level below. Arrival order scatters the children of one batch over many of the scene's own
+//! regions (8³ bricks), and each is then packed, uploaded and its structure built again for every
+//! batch that touches it.
+//!
+//! A region is taken in when no brick of it is still asked for, when it has a brick in the near
+//! bubble (the ground at the camera's feet is never held), or when its oldest brick has waited
+//! [`HOLD`]. Regions that are ready are taken in the order of the loader's queue: the region with
+//! the most urgent brick first, but one that is begun is finished before the next unless a near
+//! one is ready. Within a region the bricks come a scene region at a time.
+//!
+//! What is held is the keys and 24 bits of answers for each: the bricks are the store's. So it
+//! needs no budget of its own. The scene thread stops receiving while what is ready would fill its
+//! next batch, which keeps the workers from running ahead as before ([`crate::loader::MAX_AHEAD`]).
+//!
+//! The step is all of what a region is here: a builder that makes a region's tree on the loader's
+//! threads would take [`Intake::take`]'s place.
+
+use std::collections::{BTreeMap, HashSet};
+use std::time::{Duration, Instant};
+
+use brick_store::{BesideAnswers, BrickCoord};
+use render::scene::select::Key;
+
+/// The bricks asked for along each edge of a loading region, as a shift: 8, whose children are
+/// 16³ bricks, the size the trial chose (`docs/research/loading-scene-regions-trial.md`).
+const REGION_SHIFT: u32 = 3;
+
+/// The same of one of the scene's regions, 8³ bricks: the children of 4³ bricks.
+const SCENE_SHIFT: u32 = 2;
+
+/// The longest that a brick waits for the rest of its region.
+pub const HOLD: Duration = Duration::from_millis(50);
+
+/// A loading region: the level of the bricks asked for, and their place in units of the region.
+pub type Region = (usize, [i32; 3]);
+
+fn block((level, coord): Key, shift: u32) -> Region {
+    (level, coord.0.map(|c| c >> shift))
+}
+
+/// The loading region of the brick `key`.
+pub fn region_of(key: Key) -> Region {
+    block(key, REGION_SHIFT)
+}
+
+/// A brick whose children the store holds, waiting to be taken into the scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Finished {
+    pub key: Key,
+    pub beside: BesideAnswers,
+}
+
+#[derive(Debug)]
+struct Held {
+    /// When the oldest brick held here arrived.
+    since: Instant,
+    /// Whether it has been ready once: what is left of it stays ready.
+    ready: bool,
+    /// Whether some of it has been taken: the rest comes before other regions.
+    started: bool,
+    bricks: Vec<Finished>,
+    /// Whether `bricks` is in the order it is taken in, from the back.
+    sorted: bool,
+}
+
+/// The bricks that wait for their regions.
+#[derive(Debug)]
+pub struct Intake {
+    /// The longest a brick waits: [`HOLD`], or what a test sets.
+    pub hold: Duration,
+    regions: BTreeMap<Region, Held>,
+    held: HashSet<Key>,
+}
+
+impl Default for Intake {
+    fn default() -> Self {
+        Self {
+            hold: HOLD,
+            regions: BTreeMap::new(),
+            held: HashSet::new(),
+        }
+    }
+}
+
+impl Intake {
+    /// Holds `brick`, which arrived at `now`. One held already is not held twice.
+    pub fn push(&mut self, brick: Finished, now: Instant) {
+        if !self.held.insert(brick.key) {
+            return;
+        }
+        let held = self
+            .regions
+            .entry(region_of(brick.key))
+            .or_insert_with(|| Held {
+                since: now,
+                ready: false,
+                started: false,
+                bricks: Vec::new(),
+                sorted: true,
+            });
+        held.bricks.push(brick);
+        held.sorted = false;
+    }
+
+    /// The bricks held.
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// Whether `key`'s children wait here to be taken in.
+    pub fn holds(&self, key: Key) -> bool {
+        self.held.contains(&key)
+    }
+
+    /// Moves up to `most` bricks of the regions that are ready to the end of `out`: those with a
+    /// brick near first, then one that was begun and not finished, then the most urgent. A region is ready when `waiting` says nothing of it is still coming, when it
+    /// holds a brick whose `urgency` is near (the second of what it returns), or when `age` says
+    /// its oldest brick has waited [`Intake::hold`]. `urgency` is greater for the more urgent.
+    pub fn take<U: Ord>(
+        &mut self,
+        most: usize,
+        age: impl Fn(Instant) -> Duration,
+        waiting: impl Fn(Region) -> bool,
+        urgency: impl Fn(Key) -> (U, bool),
+        out: &mut Vec<Finished>,
+    ) {
+        if most == 0 {
+            return;
+        }
+        let hold = self.hold;
+        let mut ready: Vec<((bool, bool, U), Region)> = Vec::new();
+        for (&region, held) in &mut self.regions {
+            let mut best: Option<U> = None;
+            let mut near = false;
+            for brick in &held.bricks {
+                let (urgent, at_feet) = urgency(brick.key);
+                near |= at_feet;
+                best = best.max(Some(urgent));
+            }
+            held.ready = held.ready || near || !waiting(region) || age(held.since) >= hold;
+            if let Some(best) = best.filter(|_| held.ready) {
+                ready.push(((near, held.started, best), region));
+            }
+        }
+        // Then by place: the same whatever order the bricks came in, and however many are taken at
+        // a time.
+        ready.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut left = most;
+        for (_, region) in ready {
+            if left == 0 {
+                break;
+            }
+            let held = self.regions.get_mut(&region).expect("listed above");
+            if !held.sorted {
+                held.bricks.sort_unstable_by(|a, b| {
+                    (block(b.key, SCENE_SHIFT), b.key).cmp(&(block(a.key, SCENE_SHIFT), a.key))
+                });
+                held.sorted = true;
+            }
+            for _ in 0..left.min(held.bricks.len()) {
+                let brick = held.bricks.pop().expect("as many as it holds");
+                self.held.remove(&brick.key);
+                out.push(brick);
+                left -= 1;
+            }
+            if held.bricks.is_empty() {
+                self.regions.remove(&region);
+            } else {
+                held.started = true;
+            }
+        }
+    }
+}
+
+/// The brick over `key`: the one whose children it is one of.
+pub fn parent_of((level, coord): Key) -> Key {
+    (level + 1, BrickCoord::parent(coord))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brick(level: usize, x: i32, y: i32, z: i32) -> Finished {
+        Finished {
+            key: (level, BrickCoord([x, y, z])),
+            beside: BesideAnswers::default(),
+        }
+    }
+
+    /// Takes all that is ready, nothing having waited `hold`, with `waiting` regions still coming
+    /// and the bricks nearest the origin the most urgent.
+    fn ready(intake: &mut Intake, most: usize, waiting: &[Region]) -> Vec<Key> {
+        let mut out = Vec::new();
+        intake.take(
+            most,
+            |_| Duration::ZERO,
+            |region| waiting.contains(&region),
+            |(_, coord)| (-coord.0.iter().map(|c| c.abs()).sum::<i32>(), false),
+            &mut out,
+        );
+        out.into_iter().map(|b| b.key).collect()
+    }
+
+    #[test]
+    fn a_region_is_held_while_it_is_still_coming_and_taken_whole() {
+        let mut intake = Intake::default();
+        let now = Instant::now();
+        let here = brick(1, 0, 0, 0);
+        let coming = region_of(here.key);
+        intake.push(here, now);
+        intake.push(brick(1, 9, 0, 0), now);
+        assert_eq!(ready(&mut intake, 100, &[coming]), [brick(1, 9, 0, 0).key]);
+        intake.push(brick(1, 7, 7, 7), now);
+        assert_eq!(
+            ready(&mut intake, 100, &[]),
+            [here.key, brick(1, 7, 7, 7).key]
+        );
+        assert!(intake.is_empty());
+    }
+
+    #[test]
+    fn a_slow_region_holds_nothing_back_after_the_hold_or_near_the_camera() {
+        let mut intake = Intake::default();
+        let now = Instant::now();
+        intake.push(brick(1, 0, 0, 0), now);
+        intake.push(brick(1, 20, 0, 0), now);
+        let slow = |_: Region| true;
+        let mut out = Vec::new();
+        let near_the_origin = |(_, coord): Key| (0, coord.0 == [0; 3]);
+        intake.take(8, |_| Duration::ZERO, slow, near_the_origin, &mut out);
+        assert_eq!(out, [brick(1, 0, 0, 0)], "the near one only");
+        intake.take(8, |_| HOLD, slow, near_the_origin, &mut out);
+        assert_eq!(out, [brick(1, 0, 0, 0), brick(1, 20, 0, 0)]);
+    }
+
+    #[test]
+    fn the_order_is_urgency_then_scene_region_whatever_order_they_came_in() {
+        let mut keys: Vec<Finished> = (0..16)
+            .flat_map(|x| (0..3).map(move |y| brick(2, x, y * 5, 0)))
+            .collect();
+        let taken = |keys: &[Finished], most: usize| {
+            let mut intake = Intake::default();
+            let now = Instant::now();
+            for &brick in keys {
+                intake.push(brick, now);
+                intake.push(brick, now);
+            }
+            assert_eq!(intake.len(), keys.len());
+            let mut out = Vec::new();
+            while !intake.is_empty() {
+                out.extend(ready(&mut intake, most, &[]));
+            }
+            out
+        };
+        let first = taken(&keys, 7);
+        keys.reverse();
+        assert_eq!(taken(&keys, 7), first);
+        keys.rotate_left(11);
+        assert_eq!(taken(&keys, 1000), first);
+        assert_eq!(
+            first[0],
+            brick(2, 0, 0, 0).key,
+            "the most urgent region first"
+        );
+        // Each scene region's bricks come together.
+        let mut seen = Vec::new();
+        for &key in &first {
+            let scene = block(key, SCENE_SHIFT);
+            if seen.last() != Some(&scene) {
+                assert!(!seen.contains(&scene), "{scene:?} comes twice");
+                seen.push(scene);
+            }
+        }
+    }
+}

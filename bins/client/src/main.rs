@@ -8,6 +8,7 @@ mod fly;
 mod ghost;
 pub(crate) mod gi_reach;
 mod growth;
+mod intake;
 mod loader;
 mod mapbuild;
 mod priority;
