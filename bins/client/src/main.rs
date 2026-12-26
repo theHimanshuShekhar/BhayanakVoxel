@@ -21,6 +21,13 @@ mod tool;
 mod weather;
 mod world;
 
+/// The Windows process heap is behind one lock. A Plant pass makes about 11,000 allocations, and
+/// 14 threads of them spent 70 to 80% of their time in that heap, so the loader's threads mostly
+/// waited for each other (#587). mimalloc keeps a heap per thread.
+#[cfg(windows)]
+#[global_allocator]
+static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::error::Error;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
