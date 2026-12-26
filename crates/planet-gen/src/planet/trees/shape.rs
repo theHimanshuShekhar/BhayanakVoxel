@@ -105,6 +105,7 @@ impl Prim {
             lo: 0,
             hi,
             width,
+            trunk: false,
         }
     }
 
@@ -148,7 +149,22 @@ impl Prim {
     pub(super) fn sphere(&self) -> ([f64; 3], f64) {
         self.shape.sphere()
     }
+
+    /// How far outside its sphere the prim can still have a sample, for Voxels `size` wide: a
+    /// leaf blob is never drawn past its own radii, unless it claims the Voxel of its centre;
+    /// wood and cones are kept at least half a Voxel wide and a trunk's base goes down a Voxel.
+    pub(super) fn margin(&self, size: f64) -> f64 {
+        match self.shape {
+            Shape::Blob { .. } if self.leaf && !(self.claims_center() && level_of(size) >= 5) => {
+                ROUNDING
+            }
+            _ => 2.0 * size,
+        }
+    }
 }
+
+/// What the cull allows for the rounding of the frame arithmetic, in Voxels.
+const ROUNDING: f64 = 0.01;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Prim {
@@ -160,4 +176,6 @@ pub(super) struct Prim {
     pub(super) hi: u8,
     /// How wide the part is, in Voxels (the wood width rule, and the hash).
     pub(super) width: f32,
+    /// A trunk's wood, which a coarse level keeps thick enough to be one piece.
+    pub(super) trunk: bool,
 }

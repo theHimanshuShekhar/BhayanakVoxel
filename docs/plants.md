@@ -24,7 +24,7 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 
 | Biome | leads | mixed in | rare or special |
 |---|---|---|---|
-| Temperate forest | oak, beech, maple | birch, pine; fir on the cool side | redwood groves |
+| Temperate forest | oak, beech, maple | birch, pine; fir on the cool side; spires of spruce and fir, a few in a hundred | redwood groves |
 | Lush valley | oak, maple | beech, birch; willow by water | cherry groves |
 | Meadow | lone oaks, birch copses | poplar and willow by water | cherry; column cypress on the warm dry side |
 | Boreal valley | spruce | fir, larch, birch | pine |
@@ -57,6 +57,8 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 ## 3. How a tree grows
 
 - **One grower per body plan**, with a table row per kind. About three new growers: fronds, a hanging strand and a water strand.
+- **Crowns are porous, and not all alike.** Beech has the densest, closed and layered; oak and maple are fuller than birch, which stays the airiest.
+- **A tree is in one piece.** Its trunk has no gaps and every leaf clump hangs on a branch, at every Voxel size.
 - **Three ages:** young, grown and very old. 1 tree in 10 is very old, more in old-forest patches.
 - **Colour in autumn and movement in wind** are fields of the kind that shading reads (#152 does the moving). They never change Voxels.
 - **Every kind has level bands and a shape budget**, as `plant_level_cost` measures today. A kind that has no budget fails a test.

@@ -170,6 +170,10 @@ impl<S: BrickSource> BrickSource for Memoized<S> {
         self.answer(2, level, coord, || self.inner.air_below(level, coord))
     }
 
+    fn builds_to_find_air(&self) -> bool {
+        self.inner.builds_to_find_air()
+    }
+
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
         self.answer(4, level, coord, || self.inner.clear_water(level, coord))
     }

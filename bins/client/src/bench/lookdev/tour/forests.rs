@@ -147,7 +147,16 @@ pub(super) fn forest_floor(t: &Tour) -> Result<Found, String> {
     let w = t.world;
     let forests = ids(&["Temperate forest", "Lush valley", "Boreal valley"]);
     let nodes = candidates(t, &forests, (5.0, 700.0), 64);
-    let trees = [PlantKind::Broadleaf, PlantKind::Conifer];
+    let trees = [
+        PlantKind::Oak,
+        PlantKind::Maple,
+        PlantKind::Birch,
+        PlantKind::Beech,
+        PlantKind::Pine,
+        PlantKind::Spruce,
+        PlantKind::Fir,
+        PlantKind::Larch,
+    ];
     let best = t.survey.best_in(1, nodes.len(), |n| {
         let d = t.survey.dirs[nodes[n]];
         let sites = plants_near(w, d, 40.0);
@@ -177,6 +186,13 @@ pub(super) fn forest_floor(t: &Tour) -> Result<Found, String> {
     })
 }
 
+const CONIFERS: [PlantKind; 4] = [
+    PlantKind::Pine,
+    PlantKind::Spruce,
+    PlantKind::Fir,
+    PlantKind::Larch,
+];
+
 /// Snowy conifers from 50 m: the node of the cold Biomes with the most conifers wearing snow
 /// within 80 m, and the highest of them, seen from 50 m away and 6 m up.
 pub(super) fn snowy_conifers(t: &Tour) -> Result<Found, String> {
@@ -194,7 +210,7 @@ pub(super) fn snowy_conifers(t: &Tour) -> Result<Found, String> {
         let sites = plants_near(w, d, 80.0);
         let snowy: Vec<&PlantSite> = sites
             .iter()
-            .filter(|s| s.kind == PlantKind::Conifer && s.snowy)
+            .filter(|s| CONIFERS.contains(&s.kind) && s.snowy)
             .collect();
         let tallest = snowy
             .iter()

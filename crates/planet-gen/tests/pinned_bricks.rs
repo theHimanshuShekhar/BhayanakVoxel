@@ -213,26 +213,30 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 }
 
 /// Pinned with the trees of the crown round (#403, generator 27) on generator 26's ground: its
-/// denser, open crowns moved the Plants, their numbers and levels 6 and 8.
+/// denser, open crowns moved the Plants, their numbers and levels 6 and 8. The one leaf shade a
+/// bush or shrub (#434, generator 31) then moved levels 6 of the river and the plain, and level 8
+/// of the plain.
+/// The species (#522, generator 32) moved the Plants of the ridged and river sites, their numbers
+/// and levels 6 and 8.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
-        79,
+        77,
         [
-            9632525662934085313,
+            16891920411639088554,
             1872894548600579535,
-            16263649032480297272,
-            3807663931850196371,
+            6698846116417840008,
+            9089320255841969637,
         ],
     ),
     (
         "river",
-        124,
+        116,
         [
-            7069060271222333274,
+            11885346244484575498,
             304716367104811694,
-            8776861007685302042,
-            14312573707260501703,
+            5666024912967394565,
+            14439665516550455099,
         ],
     ),
     (
@@ -240,9 +244,9 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         384,
         [
             7784279387260801946,
-            6822844394825742786,
+            4707556336210443460,
             16483018010329513572,
-            15878892065239441572,
+            2199752481875605624,
         ],
     ),
 ];
@@ -497,20 +501,22 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// Pinned from 84b816cd, but for level 10: bricks of level 10 and up have no leaning cliffs since
 /// (14 of its bricks changed, 46 Voxels). Levels 2 to 8 moved with the trees of the crown round
 /// (#403), and level 13 by two Voxels that its denser stand tints as canopy; with Plants off all
-/// fourteen levels are `main`'s.
+/// fourteen levels are `main`'s. The blades of grass (#434, generator 31) moved levels 0 to 4, 6
+/// and 12: the hash of a brick also has what `air_below` says of it, which the blades change.
+/// The species (#522, generator 32) then moved every level but 9.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    3427890844444452394,
-    15353926735526209850,
-    17800102015870496614,
-    12221040939953776155,
-    1438589221136374807,
-    5162535268330043426,
-    3347104606963598508,
-    17750378521825109535,
-    10548545322589753739,
+    1386567505581708242,
+    8002217686179176442,
+    269480933645155932,
+    5922889631029024230,
+    9372977457301219128,
+    10254797534054829493,
+    378313827341255081,
+    7812360372768213726,
+    9308708541828618643,
     12639074829879129440,
-    8927643378251895590,
-    17646971438646005361,
-    8832667662818680676,
-    665606270846722348,
+    18040190732560781496,
+    9361037266562294875,
+    4917756398893573548,
+    5503297683439099516,
 ];

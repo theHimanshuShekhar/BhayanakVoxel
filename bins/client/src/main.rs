@@ -1951,6 +1951,7 @@ impl App {
         let Some(world) = &mut self.world else {
             return Ok(());
         };
+        world.look(self.camera.forward());
         // A flight tells the loader where the camera is going, which it knows and need not measure.
         let update = match &self.flying {
             Some(flying) => world.recentre_moving(self.camera.position, flying.velocity())?,
