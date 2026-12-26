@@ -1795,11 +1795,16 @@ fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
 }
 
 /// The widest leafy trees stay inside [`SIDE_REACH`], which the cubes of sites and the
-/// boxes that are asked for count on: 30 000 trees of each kind.
+/// boxes that are asked for count on: 30 000 trees of each kind, and 200 000 acacias, the
+/// kind with the widest crowns.
 #[test]
 fn the_widest_leafy_trees_stay_under_the_side_limit() {
-    let n = 30_000u64;
     for kind in [Kind::Broadleaf, Kind::Conifer].into_iter().chain(SPECIES) {
+        let n = if kind == Kind::Acacia {
+            200_000u64
+        } else {
+            30_000
+        };
         let ids: Vec<u64> = (0..n).collect();
         let widths = machine::par_map(&ids, 64, machine::threads(), |&i| {
             let mut dice = Dice {
@@ -2207,16 +2212,19 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
             let width = f64::from(1u32 << level);
             width * width * width / (M * M * M)
         };
-        // A narrow crown (a poplar, a column cypress) is smaller than one Voxel of level 6, so
-        // there the bounds on the most give way to two Voxels a tree.
-        let two_voxels = |level: usize| 2.0 * picks.len() as f64 * voxel(level);
+        // A poplar's and a column cypress's narrow crowns are smaller than one Voxel of level
+        // 6, and so is a palm's tuft (about 5 m3 of leaf to the Voxel's 33): for these three
+        // the bounds on the most give way to two Voxels a tree.
+        let narrow = matches!(kind, Kind::Poplar | Kind::ColumnCypress | Kind::Palm);
+        let over =
+            |level: usize, vol: f64| !narrow || vol > 2.0 * picks.len() as f64 * voxel(level);
         const COARSE_MOST: f64 = 3.5;
         for (level, &vol) in vols.iter().enumerate().take(7).skip(1) {
             let ratio = vol / base;
             // Levels 5 and 6 cover the ground as the near crown does; solid Voxels
             // as wide as a cluster need more volume for that than the open leaves hold.
             let most = if level < 5 { 2.0 } else { COARSE_MOST };
-            if ratio < 0.5 || (ratio > most && vol > two_voxels(level)) {
+            if ratio < 0.5 || (ratio > most && over(level, vol)) {
                 out_of_band.push(format!("{kind:?} level {level}: {ratio:.2} times level 0"));
             }
         }
@@ -2227,7 +2235,7 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
             // ground from above.
             let turns_solid = is_conifer(kind) && level == 3;
             let most = if level < 5 && !turns_solid { 1.5 } else { 1.8 };
-            if step < 0.67 || (step > most && vols[level] > two_voxels(level)) {
+            if step < 0.67 || (step > most && over(level, vols[level])) {
                 out_of_band.push(format!(
                     "{kind:?} level {level} / {}: {step:.2} times the level below",
                     level - 1

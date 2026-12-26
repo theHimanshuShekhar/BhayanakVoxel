@@ -22,6 +22,9 @@ const TWELVE: [[f64; 2]; 12] = [
     [0.866, -0.5],
 ];
 
+/// A baobab trunk's radius at its foot, at 0.18, 0.55 and 0.82 of its top and at the top, as
+/// shares of the trunk's: a gentle taper, not a belly and a neck.
+const BOTTLE_RINGS: [f64; 5] = [1.05, 1.0, 0.86, 0.74, 0.6];
 /// The struts of one buttress plank.
 const STRUTS: u32 = 14;
 
@@ -77,20 +80,22 @@ impl Builder<'_> {
         }
     }
 
-    /// The baobab's trunk: a bottle that keeps its girth to its neck, and its path.
+    /// The baobab's trunk: a thick bole that tapers gently to where its limbs leave, and its
+    /// path.
     pub(super) fn bottle_trunk(&mut self, g: &Grown) -> [[f64; 3]; 5] {
         let (r, top) = (g.trunk_r, 0.66 * g.height);
         // The end of a capsule this thick is round and reaches a whole radius below it, past
         // [`DOWN_REACH`]: the two lowest rings are lifted to stay inside, which tucks the foot in.
         let above = |radius: f64, z: f64| z.max(radius - DOWN_REACH / M + 0.05);
-        let low = above(r, -EMBED);
-        let belly = above(r * 1.08, 0.18 * top);
+        let [foot, lower, mid, high, neck] = BOTTLE_RINGS.map(|share| r * share);
+        let low = above(foot, -EMBED);
+        let belly = above(lower, 0.18 * top);
         let rings = [
-            (low, r),
-            (belly, r * 1.08),
-            (0.55 * top, r * 0.98),
-            (0.82 * top, r * 0.72),
-            (top, r * 0.45),
+            (low, foot),
+            (belly, lower),
+            (0.55 * top, mid),
+            (0.82 * top, high),
+            (top, neck),
         ];
         for (i, w) in rings.windows(2).enumerate() {
             let (a, b) = ([0.0, 0.0, w[0].0], [0.0, 0.0, w[1].0]);
@@ -99,14 +104,14 @@ impl Builder<'_> {
         }
         if low > -EMBED {
             // Thinner flutes round the foot, whose own ends stay inside the reach, keep the
-            // bottle's full girth on the ground.
+            // trunk's full girth on the ground.
             let thick = (0.5 * r).min(FLUTE_RADIUS);
             let bottom = (thick - DOWN_REACH / M + 0.05).max(-EMBED);
             for [x, y] in TWELVE {
                 let at = |d: f64, z: f64| [d * x, d * y, z];
                 self.foot_limb(
-                    at(r - thick, bottom),
-                    at(1.08 * r - thick, belly),
+                    at(foot - thick, bottom),
+                    at(lower - thick, belly),
                     (thick, thick),
                 );
             }

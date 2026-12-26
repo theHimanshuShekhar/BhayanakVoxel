@@ -417,7 +417,7 @@ static FORMS: [Form; 18] = [
         clump: (0.45, 0.75),
         flat: 0.65,
         fill: 0.45,
-        mass: 0.82,
+        mass: 0.65,
         ..LEAFY
     },
     Form {
@@ -485,6 +485,7 @@ static FORMS: [Form; 18] = [
         clump: (0.65, 1.0),
         flat: 0.55,
         fill: 0.55,
+        mass: 0.35,
         ..LEAFY
     },
     Form {
@@ -497,14 +498,14 @@ static FORMS: [Form; 18] = [
         bark: BAOBAB_BARK,
         yellows: false,
         stiffness: 0.98,
-        height: (16.0, 19.0),
-        trunk: 5.5,
-        width: (17.0, 13.0),
+        height: (21.5, 24.5),
+        trunk: 3.05,
+        width: (18.0, 14.0),
         share: (0.32, 0.3),
-        outline: [0.75, 1.0, 0.95, 0.8, 0.45],
+        outline: [0.55, 0.85, 1.0, 1.0, 0.8],
         leader: 0.0,
         limbs: 8,
-        angle: [(0.92, 0.4), (0.45, 0.89)],
+        angle: [(0.96, 0.28), (0.6, 0.8)],
         clump: (0.45, 0.8),
         flat: 0.7,
         fill: 0.1,
@@ -556,6 +557,7 @@ static FORMS: [Form; 18] = [
         clump: (0.5, 0.8),
         flat: 0.6,
         fill: 0.35,
+        mass: 0.1,
         ..LEAFY
     },
     Form {
@@ -631,7 +633,7 @@ impl Grown {
                 trunk = (trunk * if small { 0.25 } else { 0.18 }).max(0.09);
                 width *= 0.34;
                 // Narrow, but for a bush, a fan of fronds and a bottle trunk (#502).
-                if !matches!(f.plan, Plan::Palm | Plan::Umbrella) && f.trunk <= 3.0 {
+                if !matches!(f.plan, Plan::Palm | Plan::Umbrella) && f.foot != Foot::Bottle {
                     width = width.min(lerp(0.58, 0.44, c) * h);
                 }
                 share = lerp(0.8, 0.62, c);
@@ -643,7 +645,8 @@ impl Grown {
             Age::Grown => {}
             Age::Old => {
                 h *= 1.03;
-                trunk *= 1.6;
+                // A baobab thickens less: at more it is a barrel.
+                trunk *= if f.foot == Foot::Bottle { 1.27 } else { 1.6 };
                 width *= 1.11;
                 share *= 0.93;
                 // A broad, flat, uneven top.
@@ -782,7 +785,7 @@ impl Builder<'_> {
         let shape = Self::crown_shape(f, g);
         let leader = if young { 0.85 } else { f.leader };
         let axis_top = (g.foot + (h - g.foot) * leader).clamp(0.12 * h, 0.93 * h);
-        // A baobab is a bottle of its own, whose limbs leave from inside its neck (`feet`).
+        // A baobab has a trunk of its own, whose limbs leave from inside its neck (`feet`).
         let bottle = f.foot == Foot::Bottle && !young;
         let many = g.limbs > MANY_LIMBS;
         let (path, lean) = if bottle {
@@ -840,7 +843,15 @@ impl Builder<'_> {
                 start,
                 dir,
                 length(to) * 0.9,
-                (pr * if many { 0.3 } else { 0.55 }).max(TIP_RADIUS),
+                // A baobab's limbs are thick for its trunk.
+                (pr * if bottle {
+                    0.7
+                } else if many {
+                    0.3
+                } else {
+                    0.55
+                })
+                .max(TIP_RADIUS),
                 if young || many { 1 } else { 2 },
                 tropism(),
                 straight,
