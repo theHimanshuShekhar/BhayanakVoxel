@@ -3,6 +3,8 @@
 //! crown's outline, the crown's fill), needle trees [`Plan::Whorled`] (a straight trunk with rings
 //! of branches). A tree has one of three [`Age`]s and a crowding, 0 in the open to 1 in a forest.
 
+use super::habit::{Bend, REACTS, Reacts, Shaping, towards};
+use super::place::Stand;
 use super::*;
 
 /// The Materials that #522 added: two leaves and five barks. Oak, maple and spruce have [`BARK`].
@@ -28,6 +30,12 @@ const SPIRE_TALL: f64 = 1.2;
 const SPIRE_MOST: f64 = 39.5;
 /// Below this share of its height a pine's trunk keeps the dark bark.
 const PINE_FOOT: f64 = 0.45;
+/// A side of a leafy tree with at most [`OPEN_SIDE`] of crowding, whose opposite side has at
+/// least [`CROWDED_SIDE`], is a forest's edge (#526): boughs hang down it, [`SKIRT_TURN`] to
+/// either hand of straight out (the other leg of 1).
+const OPEN_SIDE: f64 = 0.05;
+const CROWDED_SIDE: f64 = 0.8;
+const SKIRT_TURN: f64 = 0.45;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Plan {
@@ -63,6 +71,8 @@ pub(super) struct Form {
     pub(super) autumn: Option<[f32; 3]>,
     /// The most shapes a tree of the kind may be made of: a test holds it.
     pub(super) budget: usize,
+    /// How strongly the tree answers its place (#526).
+    pub(super) reacts: Reacts,
     height: (f64, f64),
     /// Trunk diameter.
     trunk: f64,
@@ -107,6 +117,7 @@ const LEAFY: Form = Form {
     stiffness: 0.6,
     autumn: None,
     budget: 0,
+    reacts: REACTS,
     height: (18.0, 27.0),
     trunk: 0.8,
     width: (15.0, 8.0),
@@ -143,6 +154,12 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Oak,
         budget: 780,
+        reacts: Reacts {
+            dry: 0.32,
+            cold: 4.0,
+            parched: 0.2,
+            ..REACTS
+        },
         pack: 1.5,
         crown_area: 115.0,
         shades: &[DEEP_LEAVES],
@@ -165,6 +182,15 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Maple,
         budget: 1100,
+        reacts: Reacts {
+            water: 0.1,
+            wind: 0.55,
+            dry: 0.32,
+            cold: 4.0,
+            parched: 0.3,
+            slope: 0.7,
+            ..REACTS
+        },
         pack: 1.2,
         crown_area: 100.0,
         stiffness: 0.65,
@@ -182,6 +208,15 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Birch,
         budget: 920,
+        reacts: Reacts {
+            water: 0.12,
+            wind: 0.8,
+            dry: 0.32,
+            cold: -4.0,
+            parched: 0.2,
+            slope: 0.8,
+            ..REACTS
+        },
         pack: 2.4,
         crown_area: 30.0,
         shades: &[PALE_LEAVES, BRIGHT_LEAVES],
@@ -206,6 +241,16 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Beech,
         budget: 1000,
+        reacts: Reacts {
+            water: 0.06,
+            wind: 0.4,
+            dry: 0.4,
+            cold: 4.0,
+            parched: 0.3,
+            slope: 0.7,
+            rock: 1.0,
+            ..REACTS
+        },
         pack: 1.3,
         crown_area: 100.0,
         shades: &[BRIGHT_LEAVES],
@@ -228,6 +273,16 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Pine,
         budget: 220,
+        reacts: Reacts {
+            water: 0.02,
+            wind: 1.0,
+            dry: 0.24,
+            cold: -2.0,
+            parched: 0.15,
+            slope: 0.9,
+            rock: 0.8,
+            ..REACTS
+        },
         pack: 0.9,
         crown_area: 64.0,
         shades: &[BLUE_NEEDLES],
@@ -250,6 +305,15 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Spruce,
         budget: 1100,
+        reacts: Reacts {
+            water: 0.04,
+            dry: 0.28,
+            cold: -15.0,
+            parched: 0.0,
+            slope: 0.5,
+            rock: 0.6,
+            ..REACTS
+        },
         pack: 1.8,
         crown_area: 50.0,
         shades: &[CONIFER_NEEDLES],
@@ -271,6 +335,16 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Fir,
         budget: 680,
+        reacts: Reacts {
+            water: 0.04,
+            wind: 0.4,
+            dry: 0.28,
+            cold: 0.0,
+            parched: 0.25,
+            slope: 0.5,
+            rock: 0.6,
+            ..REACTS
+        },
         pack: 1.4,
         crown_area: 40.0,
         shades: &[FIR_NEEDLES],
@@ -294,6 +368,14 @@ static FORMS: [Form; 8] = [
     Form {
         kind: Kind::Larch,
         budget: 600,
+        reacts: Reacts {
+            water: 0.06,
+            wind: 0.7,
+            dry: 0.24,
+            cold: -10.0,
+            parched: 0.1,
+            ..REACTS
+        },
         pack: 1.8,
         crown_area: 30.0,
         shades: &[PALE_LEAVES],
@@ -338,9 +420,58 @@ impl Kind {
     }
 }
 
+impl Form {
+    /// About how high a tree of `age` and `size` stands, in metres, as its neighbours read it:
+    /// the forest's height, without what its place does to it.
+    pub(super) fn about_height(&self, age: Age, size: f64, spire: bool) -> f64 {
+        let age = match age {
+            Age::Young => 0.35,
+            Age::Grown => 1.0,
+            Age::Old => 1.03,
+        };
+        let height = self.height.1 * size * age;
+        if spire {
+            (height * SPIRE_TALL).min(SPIRE_MOST)
+        } else {
+            height
+        }
+    }
+
+    /// The share of the height that the crown of a tree of `age` takes, `crowd` 0 in the open to 1
+    /// in a forest.
+    fn share_at(&self, age: Age, crowd: f64) -> f64 {
+        match age {
+            Age::Young => lerp(0.8, 0.62, crowd),
+            Age::Grown => lerp(self.share.0, self.share.1, crowd),
+            Age::Old => lerp(self.share.0, self.share.1, crowd) * 0.93,
+        }
+    }
+}
+
+/// The age and the size that a tree of a species draws from `dice`: a spire is a grown or an old
+/// tree, and in an `old` forest more trees are old.
+pub(super) fn age_and_size(dice: &mut Dice, spire: bool, old: bool) -> (Age, f64) {
+    let pick = dice.next();
+    let (elder, young) = if old {
+        (OLD_FOREST_OLD, OLD_FOREST_YOUNG)
+    } else {
+        (OLD_SHARE, YOUNG_SHARE)
+    };
+    let age = if pick < elder {
+        Age::Old
+    } else if pick < elder + young && !spire {
+        Age::Young
+    } else {
+        Age::Grown
+    };
+    (age, dice.between(SIZE_VARY))
+}
+
 /// What the age and the crowding make of a species, in metres.
 struct Grown {
     age: Age,
+    /// How crowded it is all round, the mean of its sides.
+    crowd: f64,
     height: f64,
     /// The crown's radius and the height of its foot.
     radius: f64,
@@ -356,12 +487,12 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 }
 
 impl Grown {
-    fn of(f: &Form, age: Age, crowd: f64, size: f64, spire: bool) -> Grown {
+    /// `stunt` is the share of its height that its place leaves it.
+    fn of(f: &Form, age: Age, crowd: f64, size: f64, spire: bool, stunt: f64) -> Grown {
         let c = crowd.clamp(0.0, 1.0);
         let mut h = lerp(f.height.0, f.height.1, c) * size;
         let mut trunk = f.trunk * lerp(1.05, 0.85, c) * size;
         let mut width = lerp(f.width.0, f.width.1, c) * size;
-        let mut share = lerp(f.share.0, f.share.1, c);
         let (mut clump, mut limbs, mut outline) = (f.clump, f.limbs, f.outline);
         match age {
             Age::Young => {
@@ -370,7 +501,6 @@ impl Grown {
                 h *= if small { 0.45 } else { 0.3 };
                 trunk = (trunk * if small { 0.25 } else { 0.18 }).max(0.09);
                 width = (width * 0.34).min(lerp(0.58, 0.44, c) * h);
-                share = lerp(0.8, 0.62, c);
                 clump = (clump.0 * 0.65, clump.1 * 0.65);
                 limbs = (limbs * 3 / 2).clamp(4, 14);
                 outline = [1.0, 0.86, 0.66, 0.42, 0.1];
@@ -380,7 +510,6 @@ impl Grown {
                 h *= 1.03;
                 trunk *= 1.6;
                 width *= 1.11;
-                share *= 0.93;
                 // A broad, flat, uneven top.
                 outline[3] = (outline[3] * 1.15).min(1.0);
                 outline[4] = (outline[4] + 0.28).min(0.75);
@@ -389,12 +518,16 @@ impl Grown {
         if spire {
             h = (h * SPIRE_TALL).min(SPIRE_MOST);
         }
+        // Stunted, it loses half as much of its width as of its height.
+        let girth = 0.5 * (1.0 + stunt);
+        h *= stunt;
         Grown {
             age,
+            crowd: c,
             height: h,
-            radius: 0.5 * width,
-            foot: h * (1.0 - share),
-            trunk_r: 0.5 * trunk,
+            radius: 0.5 * width * girth,
+            foot: h * (1.0 - f.share_at(age, c)),
+            trunk_r: 0.5 * trunk * girth,
             clump,
             limbs,
             outline,
@@ -406,52 +539,40 @@ impl Grown {
         let i = (t as usize).min(3);
         lerp(self.outline[i], self.outline[i + 1], t - i as f64)
     }
+
+    /// The crown's radius and the height of its foot towards the unit `heading`: by how crowded
+    /// that side is, and by what the wind and the rock leave of it.
+    fn side(&self, f: &Form, shaping: &Shaping, heading: [f64; 2]) -> (f64, f64) {
+        let c = towards(&shaping.crowd, heading);
+        let wide = lerp(f.width.0, f.width.1, c) / lerp(f.width.0, f.width.1, self.crowd);
+        let deeper = f.share_at(self.age, c) - f.share_at(self.age, self.crowd);
+        (
+            self.radius * wide * towards(&shaping.reach, heading),
+            (self.foot - deeper * self.height).clamp(0.0, 0.95 * self.height),
+        )
+    }
 }
 
 impl Builder<'_> {
-    /// Grows a tree of the species `f`, `crowd` 0 in the open to 1 in a forest, with leaves of
-    /// `leaf`; `old` in an old-forest patch.
-    pub(super) fn species(&mut self, f: &Form, crowd: f64, spire: bool, old: bool, leaf: Material) {
-        let pick = self.dice.next();
-        let (elder, young) = if old {
-            (OLD_FOREST_OLD, OLD_FOREST_YOUNG)
-        } else {
-            (OLD_SHARE, YOUNG_SHARE)
+    /// Grows a tree of the species `f` with the `shaping` its place gives it, standing as `stand`
+    /// says, with leaves of `leaf`.
+    pub(super) fn species(&mut self, f: &Form, shaping: &Shaping, stand: Stand, leaf: Material) {
+        let spire = stand == Stand::Spire;
+        let (age, size) = age_and_size(self.dice, spire, stand == Stand::Old);
+        let g = Grown::of(f, age, shaping.mean_crowd(), size, spire, shaping.stunt);
+        self.bend = Bend {
+            sweep_from: g.foot,
+            out_rise: (0.35 * g.height).max(0.5),
+            turn: (0.4 * g.height).max(0.5),
+            ..shaping.bend
         };
-        let age = if pick < elder {
-            Age::Old
-        } else if pick < elder + young {
-            Age::Young
-        } else {
-            Age::Grown
-        };
-        let size = self.dice.between(SIZE_VARY);
-        // A spire is a grown or an old tree.
-        let age = if spire && age == Age::Young {
-            Age::Grown
-        } else {
-            age
-        };
-        self.species_of_age(f, age, crowd, size, spire, leaf);
-    }
-
-    fn species_of_age(
-        &mut self,
-        f: &Form,
-        age: Age,
-        crowd: f64,
-        size: f64,
-        spire: bool,
-        leaf: Material,
-    ) {
-        let g = Grown::of(f, age, crowd, size, spire);
         self.seed_crown();
         self.wood.reserve(f.budget / 3);
         self.leaf.reserve(f.budget * 2 / 3);
         self.clusters.reserve(f.budget / 3);
         match f.plan {
-            Plan::Leafy => self.leafy_species(f, &g, leaf),
-            Plan::Whorled => self.whorled_species(f, &g, leaf),
+            Plan::Leafy => self.leafy_species(f, &g, shaping, leaf),
+            Plan::Whorled => self.whorled_species(f, &g, shaping, leaf),
         }
         if g.age == Age::Young {
             // Smaller than a Voxel of level 5, which its clusters can miss: it claims the one at
@@ -487,7 +608,7 @@ impl Builder<'_> {
         (path, lean)
     }
 
-    fn leafy_species(&mut self, f: &Form, g: &Grown, leaf: Material) {
+    fn leafy_species(&mut self, f: &Form, g: &Grown, shaping: &Shaping, leaf: Material) {
         let young = g.age == Age::Young;
         let h = g.height;
         let fill = if young { 0.0 } else { f.fill };
@@ -524,13 +645,14 @@ impl Builder<'_> {
             } else {
                 self.rnd_between((0.85, 1.1))
             };
-            let tz = g.foot + (h - g.foot - r_clump) * t + r_clump * 0.4;
-            let tr = (g.radius * g.outline_at((tz - g.foot) / (h - g.foot)) * jag - r_clump * 0.6)
+            let (radius, foot) = g.side(f, shaping, [heading[0], heading[1]]);
+            let tz = foot + (h - foot - r_clump) * t + r_clump * 0.4;
+            let tr = (radius * g.outline_at((tz - foot) / (h - foot)) * jag - r_clump * 0.6)
                 .clamp(0.2, side_cap);
             let out = lerp(f.angle[0].0, f.angle[1].0, t);
             let up = lerp(f.angle[0].1, f.angle[1].1, t);
             // Where the limb leaves the trunk: back down its own slope from its tip.
-            let low = (0.75 * g.foot).max(0.08 * h);
+            let low = (0.75 * foot).max(0.08 * h);
             let z0 = (tz - tr * up / out.max(0.2)).clamp(low.min(top), top);
             let start = point_at_height(&path, z0);
             let to = minus([heading[0] * tr, heading[1] * tr, tz], start);
@@ -552,10 +674,42 @@ impl Builder<'_> {
                 tropism(),
                 straight,
                 k as usize,
-                (g.radius * jag).min(side_cap),
+                (radius * jag).min(side_cap),
                 up_limit - r_clump * 0.5,
                 &shape,
             );
+        }
+        // At a forest's edge the open side has leaves to the ground.
+        for (side, way) in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+            .iter()
+            .enumerate()
+        {
+            let behind = shaping.crowd[(side + 2) % 4];
+            if young || shaping.crowd[side] > OPEN_SIDE || behind < CROWDED_SIDE {
+                continue;
+            }
+            for (k, turn) in [-SKIRT_TURN, SKIRT_TURN].into_iter().enumerate() {
+                let d = unit3(
+                    [way[0] - way[1] * turn, way[1] + way[0] * turn, 0.0],
+                    [1.0, 0.0, 0.0],
+                );
+                let (radius, foot) = g.side(f, shaping, [d[0], d[1]]);
+                let reach = (radius * self.rnd_between((0.65, 0.85))).min(side_cap);
+                let start = point_at_height(&path, (foot + 1.5).min(top));
+                let low = (0.3 * foot).clamp(0.9, 3.0);
+                let end = [d[0] * reach, d[1] * reach, low];
+                let mid = [
+                    d[0] * reach * 0.65,
+                    d[1] * reach * 0.65,
+                    0.5 * (start[2] + low),
+                ];
+                let r0 = (pr * 0.3).max(TIP_RADIUS);
+                self.bough(start, mid, (r0, 0.5 * r0));
+                self.bough(mid, end, (0.5 * r0, TIP_RADIUS));
+                let limb = n as usize + 3 + 2 * side + k;
+                self.add_cluster(limb, mid, &shape);
+                self.add_cluster(limb, end, &shape);
+            }
         }
         // Old trees keep a few huge low limbs.
         if g.age == Age::Old {
@@ -599,7 +753,7 @@ impl Builder<'_> {
         self.finish_leafy_crown(leaf, &shape, &axis);
     }
 
-    fn whorled_species(&mut self, f: &Form, g: &Grown, leaf: Material) {
+    fn whorled_species(&mut self, f: &Form, g: &Grown, shaping: &Shaping, leaf: Material) {
         let h = g.height;
         let young = g.age == Age::Young;
         let old = g.age == Age::Old;
@@ -612,23 +766,29 @@ impl Builder<'_> {
         let side_cap = (SIDE_REACH / M) - g.clump.1 * 2.0 - 0.8;
         // The height's share of the crown, in four tiers: a coarse level's masses.
         let tier = |z: f64| ((((z - g.foot) / (h - g.foot)) * 4.0) as usize).min(3);
-        let mut z = g.foot + 0.4;
+        // The lowest branches are on the most open side.
+        let lowest = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+            .map(|way| g.side(f, shaping, way).1)
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        let mut z = lowest + 0.4;
         let mut heading = self.crown_heading();
         while z < top - 0.3 {
             let n = self.rnd_count((g.limbs.saturating_sub(1).max(3), g.limbs + 1));
             for _ in 0..n {
                 self.golden_step(&mut heading);
                 let zj = z + self.rnd_between((-0.4, 0.4)) * gap;
-                if zj < g.foot || zj > top {
+                let (radius, foot) = g.side(f, shaping, [heading[0], heading[1]]);
+                if zj < foot || zj > top {
                     continue;
                 }
-                let t = (zj - g.foot) / (h - g.foot);
+                let t = (zj - foot) / (h - foot);
                 let jag = if f.kind == Kind::Pine || old {
                     self.rnd_between((0.6, 1.2))
                 } else {
                     self.rnd_between((0.85, 1.08))
                 };
-                let reach = (g.radius * g.outline_at(t) * jag).clamp(0.25, side_cap);
+                let reach = (radius * g.outline_at(t) * jag).clamp(0.25, side_cap);
                 let out = lerp(f.angle[0].0, f.angle[1].0, t);
                 let up = lerp(f.angle[0].1, f.angle[1].1, t);
                 let slope = up / out.max(0.2);
@@ -737,13 +897,14 @@ impl Builder<'_> {
         for _ in 0..n {
             self.golden_step(&mut heading);
             let foot = r * spread * self.rnd_between((0.8, 1.2));
+            let first = self.wood.len();
             self.limb(
                 [heading[0] * foot, heading[1] * foot, -0.15],
                 [0.0, 0.0, (r * tall).min(2.2)],
                 (r * 0.28, r * 0.5),
                 BARK,
             );
-            self.wood.last_mut().expect("the flare").trunk = true;
+            self.wood[first..].iter_mut().for_each(|p| p.trunk = true);
         }
     }
 }

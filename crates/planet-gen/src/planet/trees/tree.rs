@@ -1,5 +1,7 @@
 //! A Plant: how it is grown from its kind, and what it says of a Voxel.
 
+use super::habit::Shaping;
+use super::place::Stand;
 use super::*;
 
 /// A Plant: its anchor on the ground, its frame (the way ahead, the way across and up) and its
@@ -88,12 +90,8 @@ pub(super) enum Extra {
     Nothing,
     Log(f64, [f64; 2], f64),
     Tilt([f64; 2]),
-    /// How crowded a species' tree stands, 0 in the open to 1 in a forest.
-    Crowd(f64),
-    /// A species' tree that stands out of its forest, by the same crowding (#522).
-    Spire(f64),
-    /// A species' tree of an old-forest patch, by the same crowding (#523).
-    Old(f64),
+    /// A species' tree as its place has it (#526).
+    Placed(Shaping, Stand),
 }
 
 impl Tree {
@@ -146,17 +144,14 @@ impl Tree {
             | Kind::Spruce
             | Kind::Fir
             | Kind::Larch => {
-                let (crowd, spire, old) = match extra {
-                    Extra::Crowd(crowd) => (crowd, false, false),
-                    Extra::Spire(crowd) => (crowd, true, false),
-                    Extra::Old(crowd) => (crowd, false, true),
-                    _ => (0.5, false, false),
+                let (shaping, stand) = match extra {
+                    Extra::Placed(shaping, stand) => (shaping, stand),
+                    _ => (Shaping::even(0.5), Stand::Plain),
                 };
                 b.species(
                     kind.form().expect("a species has a row"),
-                    crowd,
-                    spire,
-                    old,
+                    &shaping,
+                    stand,
                     leaf,
                 );
             }

@@ -1,3 +1,5 @@
+use super::habit::Shaping;
+use super::place::Stand;
 use super::*;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
@@ -1844,8 +1846,10 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
     for kind in SPECIES {
         let budget = kind.form().expect("a species has a row").budget;
         // The needle trees that stand as spires are taller, with more whorls.
-        let spires = matches!(kind, Kind::Spruce | Kind::Fir).then_some(Extra::Spire(1.0));
-        for extra in [0.0, 0.5, 1.0].map(Extra::Crowd).into_iter().chain(spires) {
+        let spires = matches!(kind, Kind::Spruce | Kind::Fir)
+            .then_some(Extra::Placed(Shaping::even(1.0), Stand::Spire));
+        let plain = |crowd| Extra::Placed(Shaping::even(crowd), Stand::Plain);
+        for extra in [0.0, 0.5, 1.0].map(plain).into_iter().chain(spires) {
             let mut most = 0;
             // Enough trees that each crowding has many of each age (the dice draw it).
             for i in 0..300u64 {

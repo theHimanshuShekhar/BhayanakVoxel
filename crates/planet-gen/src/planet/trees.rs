@@ -113,6 +113,9 @@ mod connected;
 mod cover;
 mod crown;
 mod grow;
+mod habit;
+#[cfg(test)]
+mod habit_tests;
 mod holes;
 mod kinds;
 mod mix;

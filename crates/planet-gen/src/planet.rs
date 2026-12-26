@@ -702,11 +702,16 @@ impl Planet {
     /// and as a float: the map's elevation there, bilinear between texel centres, and the detail
     /// that the generator adds to it. The Voxels it makes solid are those below it.
     pub fn ground_height(&self, point: [f64; 3]) -> f64 {
-        let mut cache = detail::Cache::for_brick(1.0);
+        self.ground_height_with(point, &mut detail::Cache::for_brick(1.0))
+    }
+
+    /// [`Planet::ground_height`] with a `cache` of the caller's, which may hold the rivers of a
+    /// place near by.
+    fn ground_height_with(&self, point: [f64; 3], cache: &mut detail::Cache) -> f64 {
         let fields = self.map.fields_at_sized(point, 1.0, &mut cache.warp);
         fields.elevation
             + self
-                .relief_at(point, distance(point), fields, 1.0, &mut cache)
+                .relief_at(point, distance(point), fields, 1.0, cache)
                 .offset
     }
 
