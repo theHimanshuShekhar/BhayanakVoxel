@@ -551,7 +551,8 @@ fn only_the_top_of_the_ground_follows_the_ragged_border() {
                     (column.material(depth), column.biome(), column.own_biome())
                 };
                 let (_, top, own) = material(None, 0.5);
-                if top == own {
+                // Ground that may show its rock is the test below's.
+                if top == own || blend.slope > planet().mixer.rock().0 {
                     continue;
                 }
                 moved += 1;
@@ -568,6 +569,59 @@ fn only_the_top_of_the_ground_follows_the_ragged_border() {
         moved > 100,
         "{moved} columns that the warp moves to another Biome"
     );
+}
+
+/// A rock face is not moved: where the map's slope makes all the ground rock, every depth is that
+/// of the column's own place, so a cliff at a border is not striped with the other Biome's rock.
+/// (The 2 m are measured straight down, and all that a steep face shows is within them.)
+#[test]
+fn a_rock_face_keeps_the_rock_of_its_own_place() {
+    let map = planet().map();
+    let whole = planet().mixer.rock().1;
+    let mut moved = 0;
+    for border in some_borders(1) {
+        let length = border.middle.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let up = border.middle.map(|c| c / length);
+        let ground = planet().sea_radius() + planet().ground_height(up);
+        let (ahead, aside) = tangents(up);
+        for k in 0..16 {
+            let (s, t) = (f64::from(k % 4) * 180.0, f64::from(k / 4) * 220.0);
+            let at: [f64; 3] =
+                std::array::from_fn(|a| up[a] * ground + ahead[a] * s + aside[a] * t);
+            let (_, mut blend) = map.fields_and_blend_sized(at, 1.0, &mut Default::default());
+            // The map is made a rock face here: the test map has none on its borders.
+            blend.slope = whole + 0.1;
+            let mut cache = crate::detail::Cache::default();
+            let mut material = |only: Option<BiomeId>, depth: f64| {
+                let mut column = Column::new(
+                    map,
+                    &blend,
+                    &planet().mixer,
+                    at,
+                    distance(at),
+                    1.0,
+                    0.0,
+                    false,
+                    only,
+                    &mut cache,
+                );
+                (column.material(depth), column.biome(), column.own_biome())
+            };
+            let (_, top, own) = material(None, 0.5);
+            if top == own {
+                continue;
+            }
+            moved += 1;
+            for depth in [0.5, 10.0, 39.5, 100.0, 700.0] {
+                assert_eq!(
+                    material(None, depth).0,
+                    material(Some(own), depth).0,
+                    "{depth} Voxels down a rock face of {own:?} that the warp calls {top:?}"
+                );
+            }
+        }
+    }
+    assert!(moved > 20, "{moved} rock columns that the warp moves");
 }
 
 /// Points on straight lines across the border of a pair of texels along `i` (their middle), from

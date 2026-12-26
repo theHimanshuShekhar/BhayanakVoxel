@@ -34,8 +34,9 @@
 //! ([`crate::world_map::BIOME_BAND`]) moves it to, on top of the shared warp: the two Biomes
 //! interleave in patches, islands and tongues over tens to hundreds of metres. Only the Biome
 //! moves; the height, slope and temperature are the shared warp's place's. And only the top of the
-//! ground follows ([`frayed_depth`]: 2 m, or a coarse level's top Voxel): the rock below, cliff
-//! faces included, is that of the Biome of the column's own place. The sea floor and the valleys
+//! ground follows ([`frayed_depth`]: 2 m, or a coarse level's top Voxel): the rock below is that of
+//! the Biome of the column's own place, and so is the whole column where steep ground shows its
+//! rock, so that a cliff face is not striped. The sea floor and the valleys
 //! keep their own place (a column whose Biome is a sea or a valley row, at either place, takes
 //! its own): a valley is a strip too thin to shift. The weights are
 //! summed in the order of the Biomes' ids and not of the texels' corners, so which Biome a noise
@@ -196,8 +197,9 @@ pub(super) fn one_layer_in(cover: Cover, shallow: f64, deep: f64) -> Option<Mate
 
 /// How deep the ground of a column of Voxels `size` wide follows the Biomes' own warp (#362), in
 /// Voxels: the top 2 m, and never less than the one Voxel that is the top of a coarse column, so
-/// that every level shows the same border. Below it the rock, the faces of cliffs included, is of
-/// the column's own place, so that the ragged border is not a ragged wall as deep as the strata.
+/// that every level shows the same border. Below it the rock is of the column's own place, so that
+/// the ragged border is not a ragged wall as deep as the strata. A column whose steep ground shows
+/// its rock does not follow at all: its face is within this depth.
 pub fn frayed_depth(size: f64) -> f64 {
     f64::from(voxels(2.0)).max(size)
 }
@@ -311,6 +313,7 @@ pub(super) struct Column<'a> {
     biome: Option<BiomeId>,
     own: Option<BiomeId>,
     mixing: Option<f64>,
+    patches: Option<f64>,
 }
 
 impl<'a> Column<'a> {
@@ -340,6 +343,7 @@ impl<'a> Column<'a> {
             biome,
             own: biome,
             mixing: None,
+            patches: None,
         }
     }
 
@@ -359,14 +363,18 @@ impl<'a> Column<'a> {
     }
 
     fn patches(&mut self) -> f64 {
-        self.mixer.noise(
+        if let Some(p) = self.patches {
+            return p;
+        }
+        let p = self.mixer.noise(
             0x02,
             &PATCHES,
             self.point,
             self.radius,
             self.size,
             &mut self.cache.mix[MIX.len()..],
-        )
+        );
+        *self.patches.insert(p)
     }
 
     /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
@@ -438,7 +446,12 @@ impl<'a> Column<'a> {
         if depth >= f64::from(STRATA_DEPTH) {
             return DEEP_ROCK;
         }
-        let id = if depth < frayed_depth(self.size) {
+        let slope = self.blend.slope;
+        let share = rock_share(slope, self.mixer.rock());
+        let rocky = share > 0.0 && (share >= 1.0 || self.patches() < share);
+        // Rock is never moved (#362): a steep face shows less than the top 2 m of each of its
+        // columns, so a column that shows rock is its own place's all the way down.
+        let id = if !rocky && depth < frayed_depth(self.size) {
             self.biome()
         } else {
             self.own_biome()
@@ -447,9 +460,7 @@ impl<'a> Column<'a> {
         if self.bank && depth < rivers::BANK_DEPTH {
             return row.bank;
         }
-        let slope = self.blend.slope;
-        let share = rock_share(slope, self.mixer.rock());
-        if share > 0.0 && depth < subsoil_end(row) && (share >= 1.0 || self.patches() < share) {
+        if rocky && depth < subsoil_end(row) {
             return row.bedrock;
         }
         if depth < f64::from(SNOW_DEPTH)

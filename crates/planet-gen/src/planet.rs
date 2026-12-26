@@ -1458,7 +1458,12 @@ impl Planet {
         }
         let frayed = frayed.map(&mut narrow);
         let top = GroundSet::with_frayed(own, frayed.as_ref())?;
-        if deep < cut { Some(top) } else { top.and(&own) }
+        // A column that shows rock is its own place's at any depth, so steep bricks have both.
+        if deep < cut && own.steepest <= self.mixer.rock().0 {
+            Some(top)
+        } else {
+            top.and(&own)
+        }
     }
 
     /// What is known of the ground under every Voxel of the brick sampled at `samples`.
