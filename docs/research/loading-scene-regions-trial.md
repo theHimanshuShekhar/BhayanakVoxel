@@ -308,9 +308,10 @@ take most of the preparation's 8 µs of asks (not measured).
 3. Run the preparation ahead of the scene thread only if the game still needs it: it meets 4.2 µs,
    and needs items 1 to 3 above.
 
-2.7 µs for the whole view should not be counted on: what is left is a hash-map insert a node on one
-thread and the store's insert, about 3.2 µs a brick together, and getting under that means another
-shape for the tree's table, not more threads.
+2.7 µs for the whole view should not be counted on. What is left is a hash-map insert a node on one
+thread and the store's insert, about 3.2 µs a brick together under this load, and more threads do not
+shorten it. An idle PC would be faster (not measured for these ways), but a fill does not leave it
+idle.
 
 ### How to run it again
 
