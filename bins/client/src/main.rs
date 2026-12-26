@@ -826,6 +826,7 @@ pub(crate) fn planet_of(map: WorldMap) -> Planet {
         .with_water_reach(reach_metres(bench_tier()))
         .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
         .with_cover_density(Planet::cover_density_for(&machine::profile()))
+        .with_kelp_share(Planet::kelp_share_for(&machine::profile()))
 }
 
 /// Whether the window's adapter has ray queries, which the renderer finds out when it is made (on
@@ -894,7 +895,8 @@ fn generate_ground(
     let mut planet = Planet::new(map)
         .with_water_reach(reach_metres(water))
         .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
-        .with_cover_density(Planet::cover_density_for(&machine::profile()));
+        .with_cover_density(Planet::cover_density_for(&machine::profile()))
+        .with_kelp_share(Planet::kelp_share_for(&machine::profile()));
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }

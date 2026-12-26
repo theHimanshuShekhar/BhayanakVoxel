@@ -2076,3 +2076,66 @@ density = 1600.0
 fluid = "sand"
 walk_through = false
 waterlogged = false
+
+[[material]]
+id = 201
+name = "kelp"
+category = "natural"
+colour = [0.11, 0.075, 0.016]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.2
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = true
+
+[[material]]
+id = 202
+name = "kelp blade"
+category = "natural"
+colour = [0.23, 0.145, 0.022]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.25
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = true
+
+[[material]]
+id = 203
+name = "kelp water"
+category = "natural"
+colour = [0.1, 0.075, 0.018]
+noise_scale = 1.0
+hue_jitter = 5.0
+value_jitter = 0.12
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 0.5
+density = 1000.0
+fluid = "none"
+walk_through = true
+waterlogged = true

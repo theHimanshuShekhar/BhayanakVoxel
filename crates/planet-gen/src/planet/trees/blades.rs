@@ -374,20 +374,36 @@ impl Planet {
         first: [f64; 3],
         n: usize,
         (salt, most_chance): (u64, f64),
+        each: impl FnMut(i32, [i32; 2], [i32; 2], u64, [f64; 3]),
+    ) {
+        let w = f64::from(1u32 << level);
+        let span = (n - 1) as f64 * w / 2.0;
+        let centre = first.map(|c| c + span);
+        // From the box's middle to the farthest point of its Voxels.
+        let half = (span + w / 2.0) * 3f64.sqrt();
+        let near = (half + 1.5 * w + 1.0, (half + 2.0 * BLADE_REACH + 4.0 * w));
+        let lattice = (salt, most_chance * self.cover_density);
+        self.lattice_near(level, centre, near, lattice, each);
+    }
+
+    /// [`Planet::columns_near`] for any lattice: every cell of `level` whose column passes within
+    /// `reach` of `centre`, both in Voxels, on the faces that own a direction within `around` of
+    /// it, and whose hash is under `below`.
+    pub(super) fn lattice_near(
+        &self,
+        level: usize,
+        centre: [f64; 3],
+        (reach, around): (f64, f64),
+        (salt, below): (u64, f64),
         mut each: impl FnMut(i32, [i32; 2], [i32; 2], u64, [f64; 3]),
     ) {
         let w = f64::from(1u32 << level);
         let sea = self.shape.sea;
-        let span = (n - 1) as f64 * w / 2.0;
-        let centre = first.map(|c| c + span);
         let radius = distance(centre);
         let Some(dir) = unit(centre) else {
             return;
         };
-        // From the box's middle to the farthest point of its Voxels.
-        let half = (span + w / 2.0) * 3f64.sqrt();
-        let reach = half + 1.5 * w + 1.0;
-        let margin = (half + 2.0 * BLADE_REACH + 4.0 * w) / radius;
+        let margin = around / radius;
         for axis in 0..3 {
             let others = [(axis + 1) % 3, (axis + 2) % 3];
             let most = dir[others[0]].abs().max(dir[others[1]].abs());
@@ -415,7 +431,7 @@ impl Planet {
                     let column = [i << level, j << level];
                     let h = crate::hash(self.map.seed() ^ salt, [column[0], column[1], face]);
                     // No Biome's chance is met: nothing else need be asked.
-                    if part(h, 0) >= most_chance * self.cover_density {
+                    if part(h, 0) >= below {
                         continue;
                     }
                     let Some(up) = column_up(axis, sign, [i, j], w / sea, h) else {

@@ -365,6 +365,8 @@ struct WaterBed {
     d: f32,
     // The bed's albedo.
     albedo: vec3<f32>,
+    // Whether the bed is a sea Plant standing in the water (#531), not the sea floor.
+    plant: bool,
 }
 
 // The tier's see-through depth D in metres (the frame carries it as the bits of an f32): how far the
@@ -453,6 +455,7 @@ fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool, falloff_m: f
             bed.d = t * size / WATER_VOXELS_PER_M;
             // lighting: Per-Voxel colour variation
             bed.albedo = surface_albedo(found, flat);
+            bed.plant = is_waterlogged(material);
             return bed;
         }
     }
@@ -465,22 +468,24 @@ fn water_straight_on(ray: Ray, hit: Hit, up: vec3<f32>, flat: bool, falloff_m: f
 // the caller (once per pixel, #386); `deep_material` is the hit Voxel's varied albedo, kept relative
 // to D so the body's per-Voxel hue and value jitter stay.
 fn water_see_through(ray: Ray, hit: Hit, deep_material: vec3<f32>, flat: bool, style: WaterStyle) -> vec3<f32> {
+    // A sea Plant at the surface (#531, #532: kelp's tops, and the kelp water) is seen through no
+    // water: the colour is its own, with none of the body's shallows in it (which would wash
+    // brown kelp out to a pale green).
+    if is_waterlogged(hit.material) {
+        // lighting: Per-Voxel colour variation
+        return surface_albedo(hit, flat);
+    }
     let up = water_surface_up(hit);
     let look = style.look;
-    var deep = look.deep * (deep_material / WATER_D_DEEP);
-    var bed: WaterBed;
-    if is_waterlogged(hit.material) {
-        // The hit is a sea Plant at the surface (#531): it is the bed, seen through no water, and
-        // its colour is not the body's.
-        deep = look.deep;
-        bed.found = true;
-        bed.d = 0.0;
-        // lighting: Per-Voxel colour variation
-        bed.albedo = surface_albedo(hit, flat);
-    } else {
-        bed = water_straight_on(ray, hit, up, flat, look.falloff_m);
+    let deep = look.deep * (deep_material / WATER_D_DEEP);
+    let bed = water_straight_on(ray, hit, up, flat, look.falloff_m);
+    // The shallows' colour is light off a sea floor close below: a Plant in open water has none
+    // under it, so it is seen through the deep colour and stays dark (#532).
+    var shown = look;
+    if bed.plant {
+        shown.shallow = deep;
     }
-    return water_see_through_blend(bed.albedo, deep, look, bed.d, water_see_through_m(look.falloff_m));
+    return water_see_through_blend(bed.albedo, deep, shown, bed.d, water_see_through_m(look.falloff_m));
 }
 
 // Whether water hit `other` is a step of the same water body's Voxel staircase as water hit

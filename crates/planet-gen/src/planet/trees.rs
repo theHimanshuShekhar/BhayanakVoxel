@@ -121,6 +121,7 @@ mod cover;
 mod crown;
 mod grow;
 mod holes;
+mod kelp;
 mod kinds;
 mod place;
 #[cfg(test)]
@@ -136,6 +137,7 @@ mod tree;
 pub use blades::BLADE_REACH;
 use build::*;
 use crown::*;
+pub use kelp::{KELP_MEMORY, KELP_WATER};
 pub(in crate::planet) use kinds::Layer;
 pub(crate) use kinds::is_plant_kind;
 use kinds::*;
