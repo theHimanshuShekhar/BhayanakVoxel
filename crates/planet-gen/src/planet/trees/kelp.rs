@@ -6,11 +6,11 @@
 //! **A site** is a cell of the columns' lattice at [`SITE_LEVEL`] (1.6 m). It has a strand where
 //! its ground is rock or gravel between [`SHALLOWEST`] and [`DEEPEST`] under the sea, the sea is
 //! cool ([`COOL`]), it is in a bed (a smooth field of the columns, [`bed`]) and its hash meets the
-//! bed's chance. A strand is a stipe that leans with the bed's current, short blades from it, and
-//! a trail of fronds along the surface.
+//! bed's chance. A site is a clump of two strands from one holdfast; a strand is a stipe that
+//! leans with the bed's current, blades from it, and a trail of fronds along the surface.
 //!
 //! **The levels.** 0: the whole strand. 1 and 2: the stipe and a thin trail, in Voxels of the
-//! level, of fewer strands ([`KEEP`]), so that a coarse level holds about the volume of the fine
+//! level, of fewer sites ([`KEEP`]), so that a coarse level holds about the volume of the fine
 //! one. Up to [`TINT_LEVEL`]: no strands, the sea's surface over a bed takes [`KELP_WATER`] in
 //! patches. Above that the sea is its own.
 //!
@@ -56,19 +56,25 @@ const PATCH_FROM: f64 = 0.5;
 /// The coarsest level whose sea is tinted: Voxels of 3.2 m.
 const TINT_LEVEL: usize = 6;
 /// The share of the strands that levels 0, 1 and 2 have, on a machine that has the whole share.
-const KEEP: [f64; SEA_PLANT_SHAPE_LEVELS + 1] = [1.0, 0.65, 0.2];
+const KEEP: [f64; SEA_PLANT_SHAPE_LEVELS + 1] = [1.0, 0.85, 0.2];
 /// How far a stipe leans with the current at the surface, and wavers about its line, in Voxels.
 const DRIFT: f64 = 24.0;
 const WAVER: f64 = 1.5;
 /// Voxels of height between two turns of a stipe's waver.
 const KNOT: f64 = 16.0;
 /// Voxels of height between two blades of a stipe.
-const BLADE_EVERY: f64 = 5.0;
+const BLADE_EVERY: f64 = 4.0;
 /// The shortest and the longest blade, and trail along the surface, in Voxels.
-const BLADE: (u64, u64) = (4, 8);
-const TRAIL: (u64, u64) = (20, 40);
+const BLADE: (u64, u64) = (8, 14);
+const TRAIL: (u64, u64) = (20, 36);
+/// The stipes of a site: a clump from one holdfast, the second this far from the first at most
+/// along each axis, in Voxels. It stands on the first's ground, so it starts [`FOOT`] under it, for
+/// where the bed falls away (what is in the ground is not drawn).
+const STIPES: u64 = 2;
+const CLUMP: f64 = 9.0;
+const FOOT: f64 = 2.0;
 /// How far to the side of its site's line a strand can be, in Voxels.
-pub(in crate::planet) const ACROSS: f64 = DRIFT + WAVER + TRAIL.1 as f64 + 4.0;
+pub(in crate::planet) const ACROSS: f64 = DRIFT + WAVER + TRAIL.1 as f64 + 1.5 * CLUMP + 4.0;
 /// The cells of the current's direction, in columns: 51 m.
 const FLOW_CELL: i32 = 1024;
 const SALT: u64 = 0x6b65_6c70_5f73_0532;
@@ -135,6 +141,18 @@ struct Strand {
     east: [f64; 3],
     north: [f64; 3],
     flow: [f64; 2],
+    /// Where its foot is from its site's line, east and north.
+    foot: [f64; 2],
+    /// How far under the site's ground it starts.
+    under: f64,
+}
+
+/// How far `at` is from the segment from `from` along the unit `way` for `long`, squared.
+fn off_segment(at: [f64; 2], from: [f64; 2], way: [f64; 2], long: f64) -> f64 {
+    let d = [at[0] - from[0], at[1] - from[1]];
+    let t = (d[0] * way[0] + d[1] * way[1]).clamp(0.0, long);
+    let off = [d[0] - way[0] * t, d[1] - way[1] * t];
+    off[0] * off[0] + off[1] * off[1]
 }
 
 impl Strand {
@@ -146,6 +164,7 @@ impl Strand {
     /// The point `z` Voxels over the bed on the stipe's line, moved `east` and `north` Voxels,
     /// at the radius `radius`.
     fn point(&self, radius: f64, [east, north]: [f64; 2]) -> [f64; 3] {
+        let (east, north) = (self.foot[0] + east, self.foot[1] + north);
         [0, 1, 2].map(|a| self.up[a] * radius + self.east[a] * east + self.north[a] * north)
     }
 
@@ -162,56 +181,33 @@ impl Strand {
         [0, 1].map(|a| from[a] + (to[a] - from[a]) * t + self.flow[a] * lean)
     }
 
-    /// Draws the strand into `canvas`, whose box reaches from radius `low` to `high`, under the
-    /// sea of radius `sea`: at level 0 (`fine`) the stipe, its blades and the trail, above it the
-    /// stipe and a trail one Voxel wide.
-    fn draw(&self, canvas: &mut Canvas, sea: f64, (low, high): (f64, f64), fine: bool) {
+    /// Draws the strand into `canvas`, whose box is within `half` of `centre` and reaches from
+    /// radius `low` to `high`, under the sea of radius `sea`: at level 0 (`fine`) the stipe, its
+    /// blades and the trail, above it the stipe and a narrow trail.
+    fn draw(
+        &self,
+        canvas: &mut Canvas,
+        sea: f64,
+        (centre, half): ([f64; 3], f64),
+        (low, high): (f64, f64),
+        fine: bool,
+    ) {
         let w = canvas.w;
         let height = sea - 1.0 - self.bed;
-        // Only the part of the stipe whose Voxels can be the box's (a blade rises 4 over its root).
-        let from = ((low - self.bed - 8.0 - w) / w).floor().max(0.0);
-        let to = ((high - self.bed + w) / w).ceil().min((height / w).ceil());
-        let mut k = from;
-        while k <= to {
-            let z = (k * w).min(height);
-            let at = self.stipe(z, height);
-            canvas.plot(self.point(self.bed + z, at), KELP_MATERIAL);
-            k += 1.0;
-        }
-        if fine {
-            const WAYS: [[f64; 2]; 8] = [
-                [1.0, 0.0],
-                [0.7, 0.7],
-                [0.0, 1.0],
-                [-0.7, 0.7],
-                [-1.0, 0.0],
-                [-0.7, -0.7],
-                [0.0, -1.0],
-                [0.7, -0.7],
-            ];
-            let first = ((low - self.bed - 8.0) / BLADE_EVERY).floor().max(1.0);
-            let mut k = first;
-            loop {
-                let z = k * BLADE_EVERY;
-                if z > height - 4.0 || self.bed + z > high + 1.0 {
-                    break;
-                }
-                let h = self.word((1 << 32) + k as u64);
-                let way = WAYS[(h % 8) as usize];
-                let long = BLADE.0 + (h >> 8) % (BLADE.1 - BLADE.0 + 1);
-                let root = self.stipe(z, height);
-                for s in 1..=long {
-                    let s_f = s as f64;
-                    let at = [0, 1].map(|a| root[a] + way[a] * s_f);
-                    let radius = self.bed + z + 0.5 * s_f;
-                    canvas.plot(self.point(radius, at), KELP_BLADE_MATERIAL);
-                    if s > 1 && s < long {
-                        let beside = [at[0] - way[1], at[1] + way[0]];
-                        canvas.plot(self.point(radius, beside), KELP_BLADE_MATERIAL);
-                    }
-                }
-                k += 1.0;
-            }
+        // The box's middle across the strand's axes, from its foot: a part of the strand that is
+        // farther off than this marks nothing, and is not walked.
+        let flat = |axis: [f64; 3]| (0..3).map(|a| centre[a] * axis[a]).sum::<f64>();
+        let middle = [
+            flat(self.east) - self.foot[0],
+            flat(self.north) - self.foot[1],
+        ];
+        let near = |from: [f64; 2], long: f64, width: f64| {
+            let reach = half + width + w + 2.0;
+            off_segment(middle, from, self.flow, long) <= reach * reach
+        };
+        let side_of = if fine { BLADE.1 as f64 + 1.0 } else { 0.0 };
+        if near([0.0, 0.0], DRIFT, WAVER + side_of) {
+            self.draw_stipe(canvas, height, (low, high), fine);
         }
         // The trail lies in the top of the water.
         if high < sea - 2.0 * w - 2.0 || low > sea + w {
@@ -220,6 +216,10 @@ impl Strand {
         let top = self.stipe(height, height);
         let h = self.word(2 << 32);
         let long = TRAIL.0 + h % (TRAIL.1 - TRAIL.0 + 1);
+        // A frond goes out 6 and along 3.6.
+        if !near(top, long as f64, 7.0) {
+            return;
+        }
         let side = [-self.flow[1], self.flow[0]];
         let mut s = 0.0;
         while s <= long as f64 {
@@ -231,25 +231,91 @@ impl Strand {
                 let radius = sea - depth * w.max(1.0);
                 canvas.plot(self.point(radius, at), KELP_BLADE_MATERIAL);
                 if !fine {
+                    // Level 1 is two Voxels wide, about the fine trail's middle.
+                    if w < 4.0 {
+                        let beside = [0, 1].map(|a| at[a] + side[a] * w);
+                        canvas.plot(self.point(radius, beside), KELP_BLADE_MATERIAL);
+                    }
                     continue;
                 }
                 for (j, way) in [-1.0, 1.0].into_iter().enumerate() {
+                    let beside = [0, 1].map(|a| at[a] + side[a] * way);
+                    canvas.plot(self.point(radius, beside), KELP_BLADE_MATERIAL);
                     // A ragged edge, and a frond out to the side now and then.
-                    if part(h, 16 * j as u32) < 0.6 {
-                        let beside = [0, 1].map(|a| at[a] + side[a] * way);
-                        canvas.plot(self.point(radius, beside), KELP_BLADE_MATERIAL);
+                    if part(h, 16 * j as u32) < 0.5 {
+                        let edge = [0, 1].map(|a| at[a] + side[a] * 2.0 * way);
+                        canvas.plot(self.point(radius, edge), KELP_BLADE_MATERIAL);
                     }
-                    if (s as u64 + 3 * j as u64).is_multiple_of(7) {
-                        for out in 2..5 {
+                    if (s as u64 + 3 * j as u64).is_multiple_of(5) {
+                        for out in 2..7 {
                             let out = f64::from(out);
-                            let frond = [0, 1]
-                                .map(|a| at[a] + side[a] * way * out + self.flow[a] * 0.6 * out);
-                            canvas.plot(self.point(radius, frond), KELP_BLADE_MATERIAL);
+                            for along in [0.0, 1.0] {
+                                let frond = [0, 1].map(|a| {
+                                    at[a] + side[a] * way * out + self.flow[a] * (0.6 * out + along)
+                                });
+                                canvas.plot(self.point(radius, frond), KELP_BLADE_MATERIAL);
+                            }
                         }
                     }
                 }
             }
             s += w;
+        }
+    }
+
+    /// The stipe of height `height` and, at level 0, its blades, in the radii `low` to `high`.
+    fn draw_stipe(&self, canvas: &mut Canvas, height: f64, (low, high): (f64, f64), fine: bool) {
+        let w = canvas.w;
+        // Only the part of the stipe whose Voxels can be the box's (a blade rises 6 over its root).
+        let from = ((low - self.bed - 8.0 - w) / w)
+            .floor()
+            .max(-(self.under / w).floor());
+        let to = ((high - self.bed + w) / w).ceil().min((height / w).ceil());
+        let mut k = from;
+        while k <= to {
+            let z = (k * w).min(height);
+            let at = self.stipe(z.max(0.0), height);
+            canvas.plot(self.point(self.bed + z, at), KELP_MATERIAL);
+            k += 1.0;
+        }
+        if !fine {
+            return;
+        }
+        const WAYS: [[f64; 2]; 8] = [
+            [1.0, 0.0],
+            [0.7, 0.7],
+            [0.0, 1.0],
+            [-0.7, 0.7],
+            [-1.0, 0.0],
+            [-0.7, -0.7],
+            [0.0, -1.0],
+            [0.7, -0.7],
+        ];
+        let first = ((low - self.bed - 8.0) / BLADE_EVERY).floor().max(1.0);
+        let mut k = first;
+        loop {
+            let z = k * BLADE_EVERY;
+            if z > height - 4.0 || self.bed + z > high + 1.0 {
+                break;
+            }
+            let h = self.word((1 << 32) + k as u64);
+            let way = WAYS[(h % 8) as usize];
+            let long = BLADE.0 + (h >> 8) % (BLADE.1 - BLADE.0 + 1);
+            let root = self.stipe(z, height);
+            for s in 1..=long {
+                let s_f = s as f64;
+                let at = [0, 1].map(|a| root[a] + way[a] * s_f);
+                let radius = self.bed + z + 0.4 * s_f;
+                canvas.plot(self.point(radius, at), KELP_BLADE_MATERIAL);
+                // Narrow at the root and the tip, three wide between.
+                if s > 2 && s < long - 1 {
+                    for edge in [-1.0, 1.0] {
+                        let beside = [at[0] - way[1] * edge, at[1] + way[0] * edge];
+                        canvas.plot(self.point(radius, beside), KELP_BLADE_MATERIAL);
+                    }
+                }
+            }
+            k += 1.0;
         }
     }
 }
@@ -460,15 +526,37 @@ impl Planet {
                 } else {
                     [1.0, 0.0]
                 };
-                let strand = Strand {
-                    up,
-                    bed: eval.radius,
-                    hash: h,
-                    east,
-                    north: cross(up, east),
-                    flow,
-                };
-                strand.draw(&mut canvas, sea, (radius - half, radius + half), level == 0);
+                let north = cross(up, east);
+                for stipe in 0..STIPES {
+                    let hash = match stipe {
+                        0 => h,
+                        _ => crate::hash(h ^ SALT, [stipe as i32, 1, 0]),
+                    };
+                    let (foot, under) = match stipe {
+                        0 => ([0.0, 0.0], 0.0),
+                        _ => (
+                            [8, 24].map(|k| (2.0 * part(hash, k) - 1.0) * CLUMP),
+                            FOOT,
+                        ),
+                    };
+                    let strand = Strand {
+                        up,
+                        bed: eval.radius,
+                        hash,
+                        east,
+                        north,
+                        flow,
+                        foot,
+                        under,
+                    };
+                    strand.draw(
+                        &mut canvas,
+                        sea,
+                        (centre, half),
+                        (radius - half, radius + half),
+                        level == 0,
+                    );
+                }
             },
         );
         canvas.marks
