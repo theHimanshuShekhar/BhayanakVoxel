@@ -25,6 +25,8 @@ impl Builder<'_> {
         // The crown's radius at the far side of a cluster stays inside the reach.
         let radius = g.radius.min((SIDE_REACH / M) - g.clump.1 * 1.8 - 0.8);
         let mut heading = self.crown_heading();
+        // The limbs that hold the pads are drawn at their full width, not as boughs: a coarser
+        // level would drop them and leave the pads floating over the bole.
         if young {
             // A small flat pad on three short limbs.
             for k in 0..3 {
@@ -34,7 +36,7 @@ impl Builder<'_> {
                     fork[1] + heading[1] * radius * 0.7,
                     h - 0.4,
                 ];
-                self.bough(fork, tip, (r0, TIP_RADIUS));
+                self.limb(fork, tip, (r0, TIP_RADIUS), BARK);
                 self.add_cluster(k, tip, shape);
             }
             // At the middle levels the three flat clusters can all fall between Voxel centres:
@@ -61,10 +63,10 @@ impl Builder<'_> {
                     fork[1] + heading[1] * out,
                     foot + (h - foot) * self.rnd_between((0.4, 0.65)),
                 ];
-                self.bough(fork, knee, (r0, r0 * 0.7));
+                self.limb(fork, knee, (r0, r0 * 0.7), BARK);
                 // No thinner than a tip: a thinner capsule breaks up in the Voxels.
                 let (thin, thinner) = ((r0 * 0.45).max(TIP_RADIUS), (r0 * 0.3).max(TIP_RADIUS));
-                self.bough(knee, end, (r0 * 0.7, thin));
+                self.limb(knee, end, (r0 * 0.7, thin), BARK);
                 for _ in 0..5 {
                     let turn = self.crown_heading();
                     let reach = radius * self.rnd_between((0.18, 0.5));

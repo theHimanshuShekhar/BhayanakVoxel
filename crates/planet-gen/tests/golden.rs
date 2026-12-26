@@ -818,8 +818,8 @@ const PLANTS_GOLDEN: [(usize, u64); 6] = [
     (769, 0x9f57e059e09c6590),
     (431, 0x29d64e9b335a592e),
     (573, 0xae65a97bced39b1a),
-    (801, 0xde3becc25c97d58e),
-    (780, 0xed14758750cd2d61),
+    (801, 0xb8d597e0219b0cc3),
+    (780, 0xcb4b5ebc07eea658),
 ];
 
 #[test]

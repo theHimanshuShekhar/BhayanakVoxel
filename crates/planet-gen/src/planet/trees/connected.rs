@@ -239,6 +239,24 @@ fn a_species_trunk_is_one_piece_and_its_leaves_hang_on_its_wood() {
     });
 }
 
+/// An acacia's pads stand clear above its bole: at level 3 (40 cm Voxels, the savanna from
+/// 500 m) its limbs must still be there, or the pads float.
+#[test]
+fn an_acacias_pads_stay_on_its_limbs_from_far_off() {
+    for crowd in [0.0, 1.0] {
+        let (mut free, mut all) = (0, 0);
+        for (i, _) in cases(Kind::Acacia, crowd, 4) {
+            let found = loose(&tree_of(Kind::Acacia, crowd, i).0, 3);
+            free += found.leaf.0;
+            all += found.leaf.1;
+        }
+        assert!(
+            free * 20 <= all,
+            "crowd {crowd}: {free} of {all} leaf Voxels hang free"
+        );
+    }
+}
+
 /// `cargo nextest run -p planet-gen --release --run-ignored only --no-capture print_what_hangs`
 #[test]
 #[ignore = "prints a measurement"]
