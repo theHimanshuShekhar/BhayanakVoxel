@@ -172,9 +172,10 @@ pub fn lamps(store: &mut BrickStore, from: [f64; 3], to: [f64; 3], lamps: &[[f64
         let up = unit(flat);
         let voxel =
             |h: f64| -> [i32; 3] { std::array::from_fn(|a| (flat[a] + up[a] * h).floor() as i32) };
-        // Down from 10 m over the camera's height to the first ground.
+        // Down from 10 m over the camera's height to the first ground, through any tree.
+        let tree = |m| m == bark || m == id("leaves");
         let mut h = 10.0 * metre;
-        while h > -30.0 * metre && w.store.get(VoxelCoord(voxel(h))).is_none() {
+        while h > -30.0 * metre && w.store.get(VoxelCoord(voxel(h))).is_none_or(tree) {
             h -= 0.5;
         }
         for post in 1..=30 {
