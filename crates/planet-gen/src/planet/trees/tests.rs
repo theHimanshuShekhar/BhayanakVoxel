@@ -1798,14 +1798,9 @@ fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
 /// the widest of them.
 #[test]
 fn the_widest_leafy_trees_stay_under_the_side_limit() {
-    for (kind, n) in [
-        (Kind::Broadleaf, 30_000u64),
-        (Kind::Conifer, 30_000),
-        (Kind::Jungle, 30_000),
-        (Kind::Savanna, 200_000),
-    ]
-    .into_iter()
-    .chain(SPECIES.map(|kind| (kind, 30_000)))
+    for (kind, n) in [(Kind::Jungle, 30_000u64), (Kind::Savanna, 200_000)]
+        .into_iter()
+        .chain(SPECIES.map(|kind| (kind, 30_000)))
     {
         let ids: Vec<u64> = (0..n).collect();
         let widths = machine::par_map(&ids, 64, machine::threads(), |&i| {
@@ -1890,8 +1885,6 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
 #[ignore = "prints a measurement"]
 fn print_the_time_to_grow_one_tree() {
     for kind in [
-        Kind::Broadleaf,
-        Kind::Conifer,
         Kind::Jungle,
         Kind::Savanna,
         Kind::Oak,
@@ -2244,9 +2237,10 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
 }
 
 /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
-/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 7.3%
-/// with the species' crowns (#522; 8.3% with generator 28's broadleaf ones) and each
-/// level's mixed bricks are held to about a tenth over what they are now. The generated bricks are counted by the
+/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 8.6%
+/// with the oak patch that stands there (#523; 7.3% with #522's mix, 8.3% with generator 28's
+/// broadleaf crowns) and each level's mixed bricks are held to about a twentieth over what
+/// they are now. The generated bricks are counted by the
 /// region's own geometry; the reach tests hold the bounds.
 #[test]
 fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
@@ -2259,11 +2253,11 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
     let mixed: Vec<usize> = counts.iter().map(|c| c[2]).collect();
     eprintln!("16 m forest region: leaf share {share:.4}, mixed bricks by level {mixed:?}");
     assert!(
-        (0.066..=0.080).contains(&share),
-        "leaf share {share:.3}, want 0.066 to 0.080"
+        (0.079..=0.093).contains(&share),
+        "leaf share {share:.3}, want 0.079 to 0.093"
     );
     // The most mixed bricks at each level.
-    const MOST_MIXED: [usize; MAX_LEVEL + 1] = [24_400, 4_870, 1_050, 263, 65, 16, 6, 2, 2];
+    const MOST_MIXED: [usize; MAX_LEVEL + 1] = [25_500, 5_150, 1_130, 263, 65, 16, 6, 2, 2];
     for (level, &most) in MOST_MIXED.iter().enumerate() {
         let c = counts[level];
         if level == 0 {
@@ -2279,5 +2273,56 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
             c[2],
         );
         assert!(c[3] > 0, "level {level}: no bricks with leaves");
+    }
+}
+
+/// Trees a hectare and crown cover of each Biome away from water and by it (#523: both stay).
+/// `cargo nextest run -p planet-gen --release --run-ignored only --no-capture print_the_trees_and`
+#[test]
+#[ignore = "prints a measurement"]
+fn print_the_trees_and_the_cover_of_every_biome() {
+    let table = biomes::table();
+    for row in table
+        .ids()
+        .map(|id| table.get(id))
+        .filter(|row| !row.plants.is_empty())
+        .filter(|row| std::env::var("ROWS").map_or(true, |r| r.split(',').any(|n| n == row.name)))
+    {
+        let name = row.name.as_str();
+        for wet in [false, true] {
+            let shares = covers(name, 24, wet, 1.0);
+            let places: Vec<[f64; 3]> = texels_of(name, if wet { 3000 } else { 200 })
+                .into_iter()
+                .filter(|&up| planet().by_water(up) == wet)
+                .step_by(if wet { 8 } else { 2 })
+                .take(60)
+                .collect();
+            let half = if wet { 360.0 } else { 1280.0 };
+            let (mut trees, mut area) = (0usize, 0.0);
+            let mut kinds = std::collections::BTreeMap::new();
+            for up in &places {
+                let (low, high) = box_at(*up, half);
+                for site in planet().plant_sites(low, high) {
+                    if site.kind != Kind::Log && site.kind != Kind::Cactus {
+                        trees += 1;
+                        *kinds.entry(format!("{:?}", site.kind)).or_insert(0usize) += 1;
+                    }
+                }
+                area += (2.0 * half / M) * (2.0 * half / M);
+            }
+            let mean = shares.iter().sum::<f64>() / shares.len().max(1) as f64;
+            let kinds: Vec<String> = kinds
+                .iter()
+                .map(|(kind, n)| format!("{kind} {:.0}%", 100.0 * *n as f64 / trees as f64))
+                .collect();
+            eprintln!(
+                "{name} {}: cover {:.3} ({}), {:.1} trees/ha; {}",
+                if wet { "by water" } else { "away" },
+                mean,
+                shares.len(),
+                trees as f64 / area.max(1.0) * 1e4,
+                kinds.join(", ")
+            );
+        }
     }
 }

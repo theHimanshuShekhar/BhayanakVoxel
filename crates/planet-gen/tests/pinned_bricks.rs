@@ -218,12 +218,13 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// of the plain.
 /// The species (#522, generator 32) moved the Plants of the ridged and river sites, their numbers
 /// and levels 6 and 8.
+/// Where each kind grows (#523, generator 33) moved all three sites' Plants again.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
         77,
         [
-            16891920411639088554,
+            9563795742532200496,
             1872894548600579535,
             13696440652326602853,
             17601145994723423268,
@@ -231,12 +232,12 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     ),
     (
         "river",
-        116,
+        117,
         [
-            11885346244484575498,
+            11491308127768634435,
             304716367104811694,
-            5666024912967394565,
-            14439665516550455099,
+            6023350565100421990,
+            12043773323648310509,
         ],
     ),
     (
@@ -504,6 +505,7 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// fourteen levels are `main`'s. The blades of grass (#434, generator 31) moved levels 0 to 4, 6
 /// and 12: the hash of a brick also has what `air_below` says of it, which the blades change.
 /// The species (#522, generator 32) then moved every level but 9.
+/// Where each kind grows (#523, generator 33) moved levels 1 to 8.
 const PINNED_EVERYWHERE: [u64; 14] = [
     1386567505581708242,
     8002217686179176442,

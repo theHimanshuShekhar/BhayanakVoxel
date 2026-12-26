@@ -105,6 +105,9 @@ pub use caves::Tube;
 ///   wide in which the two grounds and their Plants interleave in patches, in the top 2 m of the
 ///   ground (the rock below stays on the border it had), and the mixing noise picks a border's
 ///   Biomes in the order of their ids, which takes out the 40 m sawtooth that the texel grid left.
+/// - #523 grows each kind where docs/plants.md says: patches of one lead kind, the mix following
+///   the Climate, old-forest patches, riverside kinds, and groves and rows of the Biome table's
+///   own.
 pub const GENERATOR_VERSION: u32 = 34;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
