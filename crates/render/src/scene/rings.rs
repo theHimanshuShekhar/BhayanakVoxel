@@ -1618,15 +1618,13 @@ impl Scene {
         diff: &select::Diff,
     ) -> Result<Option<SceneUpdate>, RingsFull> {
         self.changed += (diff.added.len() + diff.removed.len()) as u64;
-        let attempt = self
-            .apply(
-                store,
-                group(diff.added.iter().chain(&diff.removed).copied()),
-            )
-            .map(|patch| {
-                let nothing = patch.words() == 0 && !patch.levels;
-                (!nothing).then_some(patch)
-            });
+        let began = std::time::Instant::now();
+        let by_region = group(diff.added.iter().chain(&diff.removed).copied());
+        trial::add(&trial::GROUP_NS, began);
+        let attempt = self.apply(store, by_region).map(|patch| {
+            let nothing = patch.words() == 0 && !patch.levels;
+            (!nothing).then_some(patch)
+        });
         attempt.map(|patch| patch.map(SceneUpdate::Rings))
     }
 
@@ -1836,6 +1834,49 @@ impl Scene {
         let diff = rings.selection.arrived(store, parents.iter().copied());
         trial::add(&trial::SELECT_NS, began);
         self.show_diff(store, &diff)
+    }
+
+    /// Trial (#564): the tree's part of `parents`' arrival, read only, for a worker.
+    pub fn prepare_tree(
+        &self,
+        store: &BrickStore,
+        parents: &[(usize, BrickCoord)],
+        region: i32,
+    ) -> select::prepared::Prepared {
+        let rings = self.rings.as_ref().expect("a scene of rings");
+        rings.selection.prepare(store, parents, region)
+    }
+
+    /// Trial (#564): [`Scene::arrive_group`] with the tree's part worked out already.
+    pub fn arrive_prepared(
+        &mut self,
+        store: &BrickStore,
+        pieces: Vec<select::prepared::Prepared>,
+        rewritten: &[(usize, BrickCoord)],
+    ) -> Result<Option<SceneUpdate>, RingsFull> {
+        let Some(rings) = &mut self.rings else {
+            return Ok(None);
+        };
+        let began = std::time::Instant::now();
+        let mut diff = rings.selection.link(store, pieces);
+        if !rewritten.is_empty() {
+            diff.merge(rings.selection.rewrite(store, rewritten));
+        }
+        trial::add(&trial::SELECT_NS, began);
+        self.show_diff(store, &diff)
+    }
+
+    /// Trial (#564): the tree's hash and node count.
+    pub fn tree_lines(&self) -> Vec<String> {
+        self.rings
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.selection.trial_lines())
+    }
+
+    pub fn tree_hash(&self) -> (u64, usize) {
+        self.rings
+            .as_ref()
+            .map_or((0, 0), |r| r.selection.trial_hash())
     }
 
     /// Trial (#564): [`Scene::arrive`] and [`Scene::rewrite`] as one patch, each region once.

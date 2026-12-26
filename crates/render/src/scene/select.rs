@@ -40,17 +40,19 @@
 //! travel at which that is first possible, and [`Selection::update`] looks only at those that
 //! are due: the work in a frame is the bricks that may change level, not all of them.
 
-use std::sync::atomic::Ordering::Relaxed;
 use super::trial;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::Ordering::Relaxed;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use brick_store::{Brick, BrickCoord, BrickStore, TableSize, VOXELS_PER_METRE};
 
 use crate::lod::{Bands, HYSTERESIS, Horizon, LEVELS, Margins, Placed, Reach, brick_distance};
+
+pub mod prepared;
 
 /// The distance from `camera` to the farthest point of the box of the brick at `coord` of mip
 /// `level`: the far side of the brick for whether its box overlaps a ring (#430).

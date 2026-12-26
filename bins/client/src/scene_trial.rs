@@ -8,7 +8,9 @@ use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use brick_store::{BrickCoord, TRIAL_ASK_NS, TRIAL_ASKS, TRIAL_MADE, TRIAL_MADE_NS, VOXELS_PER_METRE};
+use brick_store::{
+    BrickCoord, TRIAL_ASK_NS, TRIAL_ASKS, TRIAL_MADE, TRIAL_MADE_NS, VOXELS_PER_METRE,
+};
 use render::scene::trial;
 use render::{Offscreen, Resolution, RingPatch, RtBackend, Scene, SceneUpdate};
 
@@ -32,6 +34,10 @@ struct Mode {
     threads: usize,
     /// Waits for the GPU after each build, to time it. Its wall times are not compared.
     wait_gpu: bool,
+    /// The tree's part of a step is worked out off the scene thread, on `threads` threads.
+    tree: bool,
+    /// Every other thread generates bricks while it runs.
+    busy: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -62,6 +68,9 @@ struct Times {
     boxes: u64,
     rebuilt: u64,
     total_wall: f64,
+    /// Working out the tree off the scene thread, and grouping the changed bricks.
+    prepare: f64,
+    group: f64,
 }
 
 struct Recorded {
@@ -131,7 +140,11 @@ fn record(radius: f64, most: u64) -> Recorded {
         }
         if got.is_empty() {
             // Only the whole view waits for the Guard's far cells.
-            let guard = if radius < 1e9 { loaded.loader.guard_pending() } else { 0 };
+            let guard = if radius < 1e9 {
+                loaded.loader.guard_pending()
+            } else {
+                0
+            };
             if loaded.loader.pending() == guard {
                 if quiet.elapsed() > Duration::from_secs(1) {
                     break;
@@ -157,9 +170,11 @@ fn record(radius: f64, most: u64) -> Recorded {
             step.take(&mut loaded.store, &mut loaded.scene, arrival);
         }
         if !step.plant_jobs.is_empty() {
-            loaded.loader.request_plants(step.plant_jobs.drain(..), camera);
+            loaded
+                .loader
+                .request_plants(step.plant_jobs.drain(..), camera);
         }
-        step.tell(&mut loaded.scene, &loaded.store, true);
+        step.tell(&mut loaded.scene, &loaded.store, true, None);
         let wanted: Vec<Key> = loaded
             .scene
             .take_wanted()
@@ -230,14 +245,30 @@ impl Step {
         scene: &mut Scene,
         store: &brick_store::BrickStore,
         together: bool,
-    ) -> (Vec<SceneUpdate>, f64) {
+        tree: Option<(i32, usize)>,
+    ) -> (Vec<SceneUpdate>, f64, f64) {
         let mut updates = Vec::new();
         let began = Instant::now();
         if !self.cells.is_empty() {
             updates.extend(scene.add_roots(store, &self.cells).expect("the Guard fits"));
         }
         let guard = began.elapsed().as_secs_f64();
-        if together {
+        let mut prepare = 0.0;
+        if let Some((region, threads)) = tree {
+            let began = Instant::now();
+            let shared = &*scene;
+            let pieces = self.resident.len().div_ceil(PIECE);
+            let prepared = machine::par_pieces(pieces, threads, |i| {
+                let parents = &self.resident[i * PIECE..self.resident.len().min((i + 1) * PIECE)];
+                shared.prepare_tree(store, parents, region)
+            });
+            prepare = began.elapsed().as_secs_f64();
+            updates.extend(
+                scene
+                    .arrive_prepared(store, prepared, &self.rewritten)
+                    .expect("the arrivals fit"),
+            );
+        } else if together {
             updates.extend(
                 scene
                     .arrive_group(store, &self.resident, &self.rewritten)
@@ -245,13 +276,74 @@ impl Step {
             );
         } else {
             // As today: the arrivals and the Plant passes are a patch each.
-            updates.extend(scene.arrive(store, &self.resident).expect("the arrivals fit"));
+            updates.extend(
+                scene
+                    .arrive(store, &self.resident)
+                    .expect("the arrivals fit"),
+            );
             updates.extend(scene.rewrite(store, &self.rewritten).expect("they fit"));
         }
         self.resident.clear();
         self.cells.clear();
         self.rewritten.clear();
-        (updates, guard)
+        (updates, guard, prepare)
+    }
+}
+
+/// Parents in a piece of the tree's preparation.
+const PIECE: usize = 64;
+
+/// Every thread but one generating the children of recorded parents, as a fill's workers do.
+struct Busy {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<u64>>,
+}
+
+impl Busy {
+    fn start(recorded: &Recorded, store: &brick_store::BrickStore) -> Self {
+        let keys: std::sync::Arc<Vec<Key>> = std::sync::Arc::new(
+            recorded
+                .arrivals
+                .iter()
+                .filter_map(|a| match &a.0 {
+                    Arrival::Children { key, .. } => Some(*key),
+                    _ => None,
+                })
+                .collect(),
+        );
+        let source = store.source().expect("a source");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let count = machine::threads().saturating_sub(1).max(1);
+        let threads = (0..count)
+            .map(|t| {
+                let (keys, source, stop) = (keys.clone(), source.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut i = t * keys.len() / count;
+                    let mut made = 0;
+                    while !stop.load(Relaxed) {
+                        let (level, coord) = keys[i % keys.len()];
+                        std::hint::black_box(brick_store::children_generated_plants(
+                            &*source,
+                            level,
+                            coord,
+                            |_| false,
+                        ));
+                        i += 1;
+                        made += 1;
+                    }
+                    made
+                })
+            })
+            .collect();
+        Self { stop, threads }
+    }
+
+    fn stop(self) -> u64 {
+        self.stop.store(true, Relaxed);
+        self.threads
+            .into_iter()
+            .map(|t| t.join().expect("it ran"))
+            .sum()
     }
 }
 
@@ -268,12 +360,12 @@ fn steps(recorded: &Recorded, mode: Mode) -> Vec<Vec<usize>> {
     let mut guard = Vec::new();
     for (i, (arrival, _)) in recorded.arrivals.iter().enumerate() {
         let (level, at, plant) = match arrival {
-            Arrival::Children { key, .. } => {
-                (key.0 - 1, key.1.0.map(|c| (c * 2).div_euclid(mode.region)), false)
-            }
-            Arrival::Plant { key, .. } => {
-                (key.0, key.1.0.map(|c| c.div_euclid(mode.region)), true)
-            }
+            Arrival::Children { key, .. } => (
+                key.0 - 1,
+                key.1.0.map(|c| (c * 2).div_euclid(mode.region)),
+                false,
+            ),
+            Arrival::Plant { key, .. } => (key.0, key.1.0.map(|c| c.div_euclid(mode.region)), true),
             Arrival::Guard { .. } => {
                 guard.push(i);
                 continue;
@@ -297,7 +389,13 @@ fn steps(recorded: &Recorded, mode: Mode) -> Vec<Vec<usize>> {
         .collect();
     let mut steps: Vec<Vec<usize>> = Vec::new();
     let mut step = guard;
-    for (_, (ground, plants)) in ordered {
+    let mut level_of_step = None;
+    for ((std::cmp::Reverse(level), _), (ground, plants)) in ordered {
+        // A tree step is of one level, so that no parent waits for another of its own step.
+        if mode.tree && level_of_step.replace(level).is_some_and(|l| l != level) && !step.is_empty()
+        {
+            steps.push(std::mem::take(&mut step));
+        }
         step.extend(ground);
         step.extend(plants);
         if step.len() >= mode.chunk.max(1) {
@@ -320,6 +418,9 @@ struct Replayed {
     times: Times,
     logical: u64,
     raw: u64,
+    tree: (u64, usize),
+    /// The tree a line an entry, with `TRIAL_DUMP` set.
+    lines: Vec<String>,
     drawn: u64,
     picture: Vec<u8>,
 }
@@ -371,12 +472,9 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     // The builds are timed only by a renderer made to wait for them.
     render::hw::set_process_wait(mode.wait_gpu);
     let mirror = scene.mirror();
-    let mut off = Offscreen::with_backend(
-        Resolution::native(1280, 720),
-        &mirror,
-        RtBackend::Hardware,
-    )
-    .expect("a device with ray queries");
+    let mut off =
+        Offscreen::with_backend(Resolution::native(1280, 720), &mirror, RtBackend::Hardware)
+            .expect("a device with ray queries");
     off.set_hardware_wait(mode.wait_gpu);
     off.settle_hardware();
     off.take_hardware_updates();
@@ -394,6 +492,7 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     let _ = generated.map(|c| c.swap(0, Relaxed));
 
     let plan = steps(recorded, mode);
+    let busy = mode.busy.then(|| Busy::start(recorded, &store));
     let mut times = Times::default();
     let mut frames_ms = Vec::new();
     let mut patch: Option<RingPatch> = None;
@@ -425,7 +524,8 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
             step.take(&mut store, &mut scene, arrival);
         }
         let held = began.elapsed().as_secs_f64();
-        let (updates, guard) = step.tell(&mut scene, &store, mode.region > 0);
+        let tree = mode.tree.then_some((mode.region, mode.threads.max(1)));
+        let (updates, guard, prepare) = step.tell(&mut scene, &store, mode.region > 0, tree);
         // The wanted list is emptied as today's scene thread empties it.
         let wanted = scene.take_wanted();
         std::hint::black_box(wanted.len());
@@ -441,7 +541,9 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
                 _ => times.rebuilt += 1,
             }
         }
-        let whole = began.elapsed().as_secs_f64();
+        // The workers' part is not the scene thread's time.
+        let whole = began.elapsed().as_secs_f64() - prepare;
+        times.prepare += prepare;
         times.store += held;
         times.guard += guard;
         // `arrive` less its packing and linking is added after the loop.
@@ -458,6 +560,9 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
             said = Instant::now();
             eprintln!("  {}: step {n} of {}", mode.name, plan.len());
         }
+    }
+    if let Some(n) = busy.map(Busy::stop) {
+        println!("ROW {} | generated beside: {n} parents", mode.name);
     }
     let settle = Instant::now();
     gpu.off.settle_hardware();
@@ -487,7 +592,12 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     times.asked_n = asked_n;
     times.pack = pack;
     times.link = link;
+    times.group = trial::GROUP_NS.swap(0, Relaxed) as f64 * 1e-9;
     times.tree -= pack + link;
+    if mode.tree {
+        // The packing is the workers' too: only the writing into the buffers is left.
+        times.scene_wall -= pack;
+    }
     times.bytes = gpu.off.uploaded_bytes() - uploaded;
     times.frames = frames_ms.len() as u64;
     frames_ms.sort_by(f64::total_cmp);
@@ -498,6 +608,21 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
         .unwrap_or(0.0);
     times.over_4ms = frames_ms.iter().filter(|&&ms| ms > 4.0).count() as u64;
 
+    let linked = render::scene::select::prepared::LINKED
+        .each_ref()
+        .map(|c| c.swap(0, Relaxed));
+    if mode.tree {
+        println!(
+            "ROW {} | linked: children {} parents_serial {} rechecks {} border_looks {}",
+            mode.name, linked[0], linked[1], linked[2], linked[3]
+        );
+    }
+    let tree = scene.tree_hash();
+    let lines = if std::env::var_os("TRIAL_DUMP").is_some() {
+        scene.tree_lines()
+    } else {
+        Vec::new()
+    };
     let (logical, raw, drawn) = trial::hashes(&scene);
     let (mirrored, ..) = trial::hashes(&gpu.mirror);
     assert_eq!(logical, mirrored, "the mirror is the scene");
@@ -510,6 +635,8 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
         times,
         logical,
         raw,
+        tree,
+        lines,
         drawn,
         picture,
     }
@@ -592,8 +719,18 @@ fn report(name: &str, runs: &[Replayed], bricks: u64) {
         t.rebuilt,
     );
     println!(
-        "ROW {name} | drawn {} logical {:016x} raw {:016x}",
-        runs[0].drawn, runs[0].logical, runs[0].raw
+        "ROW {name} | prepare_us {:.2} group_us {:.2} | scene_us range {:.2} to {:.2}",
+        us(of(|t| t.prepare)),
+        us(of(|t| t.group)),
+        us(runs
+            .iter()
+            .map(|r| r.times.scene_wall)
+            .fold(f64::MAX, f64::min)),
+        us(runs.iter().map(|r| r.times.scene_wall).fold(0.0, f64::max)),
+    );
+    println!(
+        "ROW {name} | drawn {} logical {:016x} raw {:016x} tree {:016x} nodes {}",
+        runs[0].drawn, runs[0].logical, runs[0].raw, runs[0].tree.0, runs[0].tree.1
     );
 }
 
@@ -630,6 +767,17 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         chunk,
         threads,
         wait_gpu: false,
+        tree: false,
+        busy: false,
+    };
+    let tree = |name, region, threads| Mode {
+        tree: true,
+        ..mode(name, region, 4096, threads)
+    };
+    let busy = |mode: Mode, name| Mode {
+        name,
+        busy: true,
+        ..mode
     };
     let modes = [
         mode("today", 0, 128, 0),
@@ -649,6 +797,14 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             wait_gpu: true,
             ..mode("par-all-gpu", 16, 4096, all_threads)
         },
+        tree("tree-t1", 16, 1),
+        tree("tree-t4", 16, 4),
+        tree("tree-all", 16, all_threads),
+        tree("tree32-all", 32, all_threads),
+        busy(mode("today", 0, 128, 0), "today-busy"),
+        busy(mode("region32", 32, 0, 0), "region32-busy"),
+        busy(tree("tree-all", 16, all_threads), "tree-busy"),
+        busy(tree("tree32-all", 32, all_threads), "tree32-busy"),
     ];
     let radius = radius_m * VOXELS_PER_METRE;
     eprintln!("recording a fill to {radius_m} m");
@@ -665,11 +821,15 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         recorded.seconds,
         recorded.arrivals.last().map_or(0.0, |a| a.1.as_secs_f64()),
     );
-    let mut reference: Option<(u64, Vec<u8>)> = None;
+    let mut reference: Option<(u64, (u64, usize), Vec<u8>)> = None;
+    let mut first_lines: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
     let chosen: Vec<Mode> = modes
         .into_iter()
-        .filter(|m| only.as_ref().is_none_or(|o| o.iter().any(|name| name == m.name)))
+        .filter(|m| {
+            only.as_ref()
+                .is_none_or(|o| o.iter().any(|name| name == m.name))
+        })
         .collect();
     let mut done: Vec<Vec<Replayed>> = chosen.iter().map(|_| Vec::new()).collect();
     // Round by round, so that the modes are beside the same things and a stopped run has some.
@@ -705,8 +865,11 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             seen.insert((mode.name, replayed.raw));
             report(mode.name, std::slice::from_ref(&replayed), recorded.bricks);
             match &reference {
-                None => reference = Some((replayed.logical, replayed.picture.clone())),
-                Some((logical, picture)) => {
+                None => {
+                    first_lines = replayed.lines.clone();
+                    reference = Some((replayed.logical, replayed.tree, replayed.picture.clone()));
+                }
+                Some((logical, tree, picture)) => {
                     let differ = picture
                         .chunks(4)
                         .zip(replayed.picture.chunks(4))
@@ -719,11 +882,28 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
                         .max()
                         .unwrap_or(0);
                     println!(
-                        "ROW {} | same scene as the first: {} | pixels differing {differ} of {} (largest step {far})",
+                        "ROW {} | same scene as the first: {} | same tree: {} | pixels differing {differ} of {} (largest step {far})",
                         mode.name,
                         *logical == replayed.logical,
+                        *tree == replayed.tree,
                         picture.len() / 4,
                     );
+                    if *tree != replayed.tree && !first_lines.is_empty() {
+                        let a: BTreeSet<&String> = first_lines.iter().collect();
+                        let b: BTreeSet<&String> = replayed.lines.iter().collect();
+                        println!(
+                            "ROW {} | only in the first {}, only here {}",
+                            mode.name,
+                            a.difference(&b).count(),
+                            b.difference(&a).count()
+                        );
+                        for line in a.difference(&b).take(10) {
+                            println!("ROW {} |   first: {line}", mode.name);
+                        }
+                        for line in b.difference(&a).take(10) {
+                            println!("ROW {} |   here:  {line}", mode.name);
+                        }
+                    }
                 }
             }
             if let Some(dir) = &pictures {

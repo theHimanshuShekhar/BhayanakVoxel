@@ -11,6 +11,9 @@ pub static ENCODE_NS: AtomicU64 = AtomicU64::new(0);
 /// Writing a region into the scene's buffers and table.
 pub static WRITE_NS: AtomicU64 = AtomicU64::new(0);
 
+/// Grouping the changed bricks into the scene's regions.
+pub static GROUP_NS: AtomicU64 = AtomicU64::new(0);
+
 pub fn add(counter: &AtomicU64, began: std::time::Instant) {
     counter.fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
 }
