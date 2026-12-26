@@ -92,7 +92,9 @@ fn beside_a_formation() -> &'static World {
                     if planet.ground_height(up) < 4.0 * VOXELS_PER_METRE {
                         continue;
                     }
-                    let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+                    // The top of what stands there: a Glacier's ice (#418) over the ground.
+                    let top = planet.ground_height(up).max(map.fields_at(up).ice);
+                    let at = up.map(|u| u * (planet.sea_radius() + top));
                     let (ahead, _) = tangents(up);
                     let middle: [f64; 3] = std::array::from_fn(|a| at[a] + ahead[a] * 400.0);
                     let (low, high) = (middle.map(|c| c - 500.0), middle.map(|c| c + 500.0));
