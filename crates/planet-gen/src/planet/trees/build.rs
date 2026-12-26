@@ -664,7 +664,6 @@ impl Builder<'_> {
             self.track([0.0, 0.0, height / M], half / M, 0.0);
             let mut prim = Prim::new(
                 Shape::Fin {
-                    foot: as_f32([0.0, 0.0, -EMBED * M]),
                     dir: [heading[0] as f32, heading[1] as f32],
                     length: length as f32,
                     height: (height + EMBED * M) as f32,

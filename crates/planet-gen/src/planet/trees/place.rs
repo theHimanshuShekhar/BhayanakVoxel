@@ -1455,7 +1455,6 @@ impl Planet {
                         );
                     }
                     Shape::Fin {
-                        foot,
                         dir,
                         length,
                         height,
@@ -1463,7 +1462,8 @@ impl Planet {
                         wave,
                     } => {
                         numbers.extend(
-                            foot.into_iter()
+                            [0.0, 0.0, FIN_FOOT]
+                                .into_iter()
                                 .chain(dir)
                                 .chain([length, height, half, wave])
                                 .map(f64::from),
