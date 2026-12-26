@@ -79,6 +79,9 @@ pub(super) const SAVANNA_CROWN: CrownShape = CrownShape {
 
 /// How a leafy tree's trunk is built (R1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// No grower draws the first and the third since the old broadleaf kind went (#523); the new
+// kinds of #524 may.
+#[allow(dead_code)]
 pub(super) enum Habit {
     /// The trunk ends at the fork in 2 to 4 leaders (oak, maple; savanna).
     Decurrent,

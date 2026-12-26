@@ -142,32 +142,6 @@ impl<'a> Builder<'a> {
         self.leaf.push(prim);
     }
 
-    pub(super) fn cone_band(
-        &mut self,
-        base: [f64; 3],
-        height: f64,
-        radius: f64,
-        material: Material,
-        levels: Option<(u8, u8)>,
-    ) {
-        self.track(base, radius, 0.0);
-        self.track([base[0], base[1], base[2] + height], 0.0, 0.0);
-        let mut prim = Prim::new(
-            Shape::Cone {
-                base: as_f32(base.map(|v| v * M)),
-                height: (height * M) as f32,
-                radius: (radius * M) as f32,
-            },
-            material,
-            true,
-            2.0 * M * radius,
-        );
-        if let Some(levels) = levels {
-            prim = prim.banded(levels);
-        }
-        self.leaf.push(prim);
-    }
-
     /// A random direction along the ground, in the frame's x and y.
     pub(super) fn heading(&mut self) -> [f64; 2] {
         let (x, y) = (

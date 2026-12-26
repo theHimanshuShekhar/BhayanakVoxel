@@ -53,9 +53,6 @@ struct Masks {
 /// most that keeps each level's leaf volume within the level test's band of the level below.
 pub(super) const SHRINK: f64 = 0.78;
 
-/// The same for the radius of a conifer's envelope, whose tiers lose less to their holes.
-pub(super) const CONE_SHRINK: f64 = 0.8;
-
 /// The share of the leaf volume of the whole shapes that the levels too coarse for holes keep:
 /// that of a shrunk cluster.
 pub(super) const COARSE_SHARE: f64 = SHRINK * SHRINK * SHRINK;
