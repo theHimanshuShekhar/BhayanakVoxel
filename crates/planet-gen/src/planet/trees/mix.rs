@@ -301,7 +301,8 @@ impl Planet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::planet::trees::tests::{planet, texels_of};
+    use crate::planet::tests::planet;
+    use crate::planet::trees::tests::texels_of;
 
     fn row(name: &str) -> &'static Biome {
         let table = biomes::table();
