@@ -390,14 +390,13 @@ impl Tree {
                 (q <= at).then(|| ((at - q) * slant).min(z))
             }
             Shape::Fin {
-                foot,
                 dir,
                 length,
                 height,
                 half: wall,
                 wave,
             } => {
-                let (foot, dir) = (foot.map(f64::from), dir.map(f64::from));
+                let (foot, dir) = (FIN_FOOT, dir.map(f64::from));
                 let d = [p[0] - foot[0], p[1] - foot[1]];
                 let z = p[2] - foot[2];
                 let x = (d[0] * dir[0] + d[1] * dir[1]) / f64::from(length);
@@ -656,10 +655,8 @@ impl Tree {
                     lies: w[2].abs() <= 0.7,
                 })
             }
-            Shape::Fin {
-                foot, dir, half, ..
-            } => {
-                let d = [p[0] - f64::from(foot[0]), p[1] - f64::from(foot[1])];
+            Shape::Fin { dir, half, .. } => {
+                let d = [p[0] - FIN_FOOT[0], p[1] - FIN_FOOT[1]];
                 let (x, y) = (f64::from(dir[0]), f64::from(dir[1]));
                 let out = x * d[1] - y * d[0];
                 let face = if out >= 0.0 { 1.0 } else { -1.0 };
