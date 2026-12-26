@@ -5,16 +5,24 @@
 //! Only the tests' own helpers and the trees' own shape queries are used, so that the same file
 //! measures `main`.
 
-use super::tests::scan;
+use super::tests::{box_of, scan};
 use super::*;
 use crate::planet::tests::planet;
 
-/// The kinds, each with the box of the scan that the volume test takes its trees from.
-const CROWNS: [(Kind, usize); 4] = [
-    (Kind::Broadleaf, 1),
-    (Kind::Conifer, 7),
-    (Kind::Jungle, 4),
-    (Kind::Savanna, 10),
+/// The kinds, each with the band of the share of the upward rays that reach the sky through one
+/// crown of it.
+const CROWNS: [(Kind, (f64, f64)); 10] = [
+    // The broadleaves of #522: the beech closed, the birch the most open.
+    (Kind::Oak, (0.05, 0.20)),
+    (Kind::Maple, (0.07, 0.25)),
+    (Kind::Birch, (0.09, 0.30)),
+    (Kind::Beech, (0.01, 0.12)),
+    (Kind::Pine, (0.15, 0.45)),
+    (Kind::Spruce, (0.05, 0.20)),
+    (Kind::Fir, (0.05, 0.20)),
+    (Kind::Larch, (0.20, 0.45)),
+    (Kind::Jungle, (0.15, 0.35)),
+    (Kind::Savanna, (0.25, 0.45)),
 ];
 
 /// The share of the upward rays under `tree`'s crown that pass all of its own shapes: rays from
@@ -133,8 +141,8 @@ fn forest_floor() -> f64 {
 #[test]
 #[ignore = "prints the share of sky through crowns and from the forest floor (#403)"]
 fn print_the_porosity() {
-    for (kind, index) in CROWNS {
-        let trees = single_crowns(kind, index);
+    for (kind, _) in CROWNS {
+        let trees = single_crowns(kind, box_of(kind));
         let each: Vec<String> = trees
             .iter()
             .map(|(h, s)| format!("{h:.0} m {:.0}%", 100.0 * s))
@@ -155,9 +163,10 @@ fn print_the_porosity() {
 fn sky_shows_through_a_crown_and_reaches_the_forest_floor() {
     // Over the crowns of a kind, and over its smaller and its larger half alone, so that the
     // look holds across the sizes and not only on the whole.
-    let bands = [(0.15, 0.35), (0.05, 0.20), (0.15, 0.35), (0.25, 0.45)];
-    for ((kind, index), (low, high)) in CROWNS.into_iter().zip(bands) {
-        let trees = single_crowns(kind, index);
+    let mut of = Vec::new();
+    for (kind, (low, high)) in CROWNS {
+        let trees = single_crowns(kind, box_of(kind));
+        of.push((kind, mean_sky(&trees)));
         let half = trees.len() / 2;
         for (which, part) in [
             ("all", &trees[..]),
@@ -170,6 +179,12 @@ fn sky_shows_through_a_crown_and_reaches_the_forest_floor() {
                 "{sky:.3} of the rays under the {which} {kind:?} crowns reach the sky"
             );
         }
+    }
+    // Of the four broadleaves the beech's crown is the densest and the birch's the airiest.
+    let of = |kind| of.iter().find(|c| c.0 == kind).expect("measured").1;
+    for other in [Kind::Oak, Kind::Maple] {
+        assert!(of(Kind::Beech) < of(other), "the beech against {other:?}");
+        assert!(of(Kind::Birch) > of(other), "the birch against {other:?}");
     }
     let floor = forest_floor();
     assert!(

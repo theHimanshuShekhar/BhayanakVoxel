@@ -336,7 +336,7 @@ impl BiomeTable {
             }
             // The Plants (#205): known kinds, each with a share of 0 to 1, together at most 1.
             for plant in &def.plants {
-                if !crate::planet::PLANT_KINDS.contains(&plant.kind.as_str()) {
+                if !crate::planet::is_plant_kind(&plant.kind) {
                     return Err(bad(format!(
                         "\"{}\" is not a Plant kind ({})",
                         plant.kind,

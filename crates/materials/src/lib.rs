@@ -396,7 +396,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 88] = [
+    const IDS: [(u16, &str); 95] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -485,6 +485,13 @@ waterlogged = false
         (86, "grass tip"),
         (87, "straw blade"),
         (88, "straw tip"),
+        (89, "pale leaves"),
+        (90, "fir needles"),
+        (91, "birch bark"),
+        (92, "pine bark"),
+        (93, "larch bark"),
+        (94, "fir bark"),
+        (95, "beech bark"),
     ];
 
     #[test]
@@ -505,6 +512,8 @@ waterlogged = false
             "grass tip",
             "straw blade",
             "straw tip",
+            "pale leaves",
+            "fir needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -522,6 +531,11 @@ waterlogged = false
         // Wood, logs and cactus stay solid, and so does every Material that a Biome's ground is.
         for name in [
             "bark",
+            "birch bark",
+            "pine bark",
+            "larch bark",
+            "fir bark",
+            "beech bark",
             "wood",
             "cactus",
             "rock",
@@ -595,6 +609,8 @@ waterlogged = false
             "grass tip",
             "straw blade",
             "straw tip",
+            "pale leaves",
+            "fir needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -689,8 +705,9 @@ waterlogged = false
         };
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
-        // the trees (#205), the nine of the ground cover (#273) and the five of the grass blades (#434).
-        assert!((28..=65).contains(&count(Category::Natural)));
+        // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531), the five
+        // of the grass blades (#434) and the two leaves and five barks of the species (#522).
+        assert_eq!(count(Category::Natural), 72);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

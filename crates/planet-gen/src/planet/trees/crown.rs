@@ -26,6 +26,11 @@ pub(super) struct CrownShape {
     /// first height of [`FILL_HEIGHTS`] and at and above the second: a taller tree's limbs are
     /// longer and its clusters no bigger, so it needs more.
     pub(super) fill: (f64, f64),
+    /// The size of the coarse levels' masses against the usual rule, 1 for most crowns.
+    pub(super) mass: f64,
+    /// Whether the leaf put between two clusters gets a twig too, so that no clump hangs free of
+    /// the wood.
+    pub(super) twigs: bool,
 }
 
 /// Broadleaf: a rounded, open crown on a bending trunk; decurrent (most), excurrent or
@@ -41,6 +46,8 @@ pub(super) const BROADLEAF_CROWN: CrownShape = CrownShape {
     clump: (0.60, 1.00),
     flat: 0.92,
     fill: (0.12, 0.33),
+    mass: 1.0,
+    twigs: false,
 };
 
 /// Jungle: a tall buttressed clear bole with limbs only in its upper part and large clumps.
@@ -55,6 +62,8 @@ pub(super) const JUNGLE_CROWN: CrownShape = CrownShape {
     clump: (0.90, 1.45),
     flat: 0.92,
     fill: (0.38, 0.38),
+    mass: 1.0,
+    twigs: false,
 };
 
 /// Savanna: a short trunk forking low into a flat, wide crown of sinuous limbs.
@@ -466,10 +475,14 @@ impl Builder<'_> {
                         best = (d2, i);
                     }
                 }
-                let ClusterSite { limb, c: from, .. } = clusters[best.1];
-                self.add_cluster(limb, [x, y, z], shape);
-                let new = self.clusters.pop().expect("a cluster");
+                let near = clusters[best.1];
+                self.add_cluster(near.limb, [x, y, z], shape);
+                let mut new = self.clusters.pop().expect("a cluster");
+                // A cluster's middle is beside the wood that carries it: a twig from there would
+                // hang free of the tree.
+                let from = if shape.twigs { near.at } else { near.c };
                 self.bough(from, new.c, (TIP_RADIUS, TIP_RADIUS));
+                new.at = new.c;
                 clusters.push(new);
             }
         }
@@ -493,13 +506,33 @@ impl Builder<'_> {
                 limb: 0,
                 c: axis[axis.len() - 1],
                 r: [r, r, r * shape.flat],
+                at: axis[axis.len() - 1],
             });
         }
         self.fill_crown(&mut kept, shape, axis);
-        join_clusters(&mut kept);
+        let mut twigs = Vec::new();
+        join_clusters(&mut kept, &mut twigs);
+        if shape.twigs {
+            for (from, to) in twigs {
+                self.bough(from, to, (TIP_RADIUS, TIP_RADIUS));
+            }
+        }
         for s in &kept {
             self.blob_band(s.c, s.r, leaf, Some(CLUSTER_LEVELS));
         }
+        self.coarse_crown(&kept, leaf, shape.flat, shape.mass);
+    }
+
+    /// A crown's shapes at the coarse levels: one shrunk mass for the clusters of each limb at
+    /// levels 6 and 7, and one envelope round them all at level 8 (R3). `flat` is the clusters'
+    /// flatness and `mass` the masses' size against the usual rule.
+    pub(super) fn coarse_crown(
+        &mut self,
+        kept: &[ClusterSite],
+        leaf: Material,
+        flat: f64,
+        mass: f64,
+    ) {
         let limbs = kept.iter().map(|s| s.limb).max().unwrap_or(0) + 1;
         let mut mass_claimed = false;
         for limb in 0..limbs {
@@ -522,14 +555,14 @@ impl Builder<'_> {
             if boxv <= 1e-9 {
                 continue;
             }
-            let mass_flat = shape.flat.min(MASS_FLAT);
+            let mass_flat = flat.min(MASS_FLAT);
             // A flat crown's masses fill more 3.2 m Voxels than its clusters did 1.6 m ones.
-            let mass_target = if shape.flat < 0.6 {
+            let mass_target = if flat < 0.6 {
                 MASS_TARGET * 0.65
             } else {
                 MASS_TARGET
             };
-            let mass_target = mass_target * holes::COARSE_SHARE;
+            let mass_target = mass_target * holes::COARSE_SHARE * mass;
             let ratio = (vol * mass_target / (boxv * mass_flat)).clamp(0.0, 1.0);
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * mass_flat];
@@ -549,7 +582,7 @@ impl Builder<'_> {
             self.blob_band(c, r, leaf, Some(levels));
         }
         let (mut low, mut high, mut vol) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0.0);
-        for s in &kept {
+        for s in kept {
             vol += s.r[0] * s.r[1] * s.r[2];
             for a in 0..3 {
                 low[a] = low[a].min(s.c[a] - s.r[a]);
@@ -583,7 +616,10 @@ impl Builder<'_> {
 
 /// Join each limb's clusters into one leafy mass: along every edge of the shortest tree over
 /// them that is longer than [`JOIN`] allows, more clusters (#403).
-pub(super) fn join_clusters(clusters: &mut Vec<ClusterSite>) {
+pub(super) fn join_clusters(
+    clusters: &mut Vec<ClusterSite>,
+    twigs: &mut Vec<([f64; 3], [f64; 3])>,
+) {
     // The distance of two centres as a share of their radii, height counting for more since a
     // cluster is flatter than it is wide.
     let apart = |a: &ClusterSite, b: &ClusterSite| {
@@ -616,7 +652,7 @@ pub(super) fn join_clusters(clusters: &mut Vec<ClusterSite>) {
             let (share, i) = next;
             done[i] = true;
             let (a, b) = (ids[best[i].1], ids[i]);
-            bridge(&mut more, a, b, share);
+            bridge(&mut more, twigs, a, b, share);
             for (j, s) in ids.iter().enumerate() {
                 if done[j] || over(s, b, best[j].0) {
                     continue;
@@ -668,21 +704,37 @@ pub(super) fn join_clusters(clusters: &mut Vec<ClusterSite>) {
             }
         }
         if near.0.is_finite() {
-            bridge(&mut more, &clusters[near.2], &clusters[near.1], near.0);
+            let (a, b) = (&clusters[near.2], &clusters[near.1]);
+            bridge(&mut more, twigs, a, b, near.0);
         }
     }
     clusters.append(&mut more);
 }
 
-/// The clusters between `a` and `b`, which are `share` of their radii apart, of `b`'s limb.
-pub(super) fn bridge(more: &mut Vec<ClusterSite>, a: &ClusterSite, b: &ClusterSite, share: f64) {
+/// The clusters between `a` and `b`, which are `share` of their radii apart, of `b`'s limb, and
+/// the twig through them from the wood of the one to that of the other.
+pub(super) fn bridge(
+    more: &mut Vec<ClusterSite>,
+    twigs: &mut Vec<([f64; 3], [f64; 3])>,
+    a: &ClusterSite,
+    b: &ClusterSite,
+    share: f64,
+) {
     let n = ((share / JOIN) as usize).min(JOIN_MOST);
+    let mut from = a.at;
     for k in 1..=n {
         let t = k as f64 / (n + 1) as f64;
+        let c = std::array::from_fn(|x| a.c[x] + (b.c[x] - a.c[x]) * t);
         more.push(ClusterSite {
             limb: b.limb,
-            c: std::array::from_fn(|x| a.c[x] + (b.c[x] - a.c[x]) * t),
+            c,
             r: std::array::from_fn(|x| (a.r[x] + (b.r[x] - a.r[x]) * t) * JOIN_SIZE),
+            at: c,
         });
+        twigs.push((from, c));
+        from = c;
+    }
+    if n > 0 {
+        twigs.push((from, b.at));
     }
 }

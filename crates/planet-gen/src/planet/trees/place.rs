@@ -119,6 +119,11 @@ pub(super) const POINT_CELL: f64 = 512.0;
 pub(super) const COPSE_CELL: i32 = 2048;
 /// A copse's patches are where the noise is above this; elsewhere only lone trees.
 pub(super) const COPSE_FROM: f64 = 0.18;
+/// The noise of the groups of spires (#522): its salt, how wide its patches are in Voxels (26 m)
+/// and where a patch starts. Outside them a spire stands alone ([`STRAY`]).
+pub(super) const SPIRE_SALT: u64 = 0x5b1e_9d47_2a6c_f083;
+pub(super) const SPIRE_CELL: i32 = 512;
+pub(super) const SPIRE_FROM: f64 = 0.3;
 /// The share of a copse's chance that a lone tree outside a patch has.
 pub(super) const LONE: f64 = 0.04;
 
@@ -762,6 +767,7 @@ impl Planet {
                 * kind.pack()
                 * match mode {
                     Mode::Copse => self.copse_share(anchor),
+                    Mode::Spire => self.drift_share(anchor, SPIRE_SALT, SPIRE_CELL, SPIRE_FROM),
                     Mode::Drift => self.drift_share(anchor, DRIFT_SALT, DRIFT_CELL, DRIFT_FROM),
                     Mode::Patch => self.drift_share(anchor, PATCH_SALT, PATCH_CELL, PATCH_FROM),
                     _ => 1.0,
@@ -796,7 +802,8 @@ impl Planet {
             if spot.snowy && kind == Kind::Cactus {
                 return None;
             }
-            return Some(self.grow(kind, &spot, &mut dice));
+            let spire = mode == Mode::Spire;
+            return Some(self.grow(kind, &spot, crowd_of(row), spire, &mut dice));
         }
         None
     }
@@ -828,7 +835,14 @@ impl Planet {
     }
 
     /// Grows the Plant of `kind` at `spot` from `dice`.
-    pub(super) fn grow(&self, kind: Kind, spot: &Spot, dice: &mut Dice) -> Tree {
+    pub(super) fn grow(
+        &self,
+        kind: Kind,
+        spot: &Spot,
+        crowd: f64,
+        spire: bool,
+        dice: &mut Dice,
+    ) -> Tree {
         // Leaves are yellower in a dry Climate: a draw against how dry the place is.
         let dry = ((0.65 - spot.moisture) / 0.35).clamp(0.0, 1.0);
         let yellow = dice.next() < dry;
@@ -846,10 +860,11 @@ impl Planet {
                 _ if kind.layer() == Layer::Trees && !shades.is_empty() => Some(dice.next()),
                 _ => None,
             };
+            let yellows = kind.form().is_some_and(|f| f.yellows);
             let shade = draw.map_or(m, |draw| {
                 shades[((draw * shades.len() as f64) as usize).min(shades.len() - 1)]
             });
-            if matches!(kind, Kind::Broadleaf | Kind::Bush) && yellow {
+            if (matches!(kind, Kind::Broadleaf | Kind::Bush) || yellows) && yellow {
                 DRY_LEAVES
             } else if kind == Kind::Shrub && yellow {
                 SAVANNA_LEAVES
@@ -873,6 +888,8 @@ impl Planet {
         let extra = match log {
             Some((half, heading, rise)) => Extra::Log(half, heading, rise),
             None if kind.layer() == Layer::Undergrowth => Extra::Tilt(self.ground_tilt(spot)),
+            None if spire => Extra::Spire(crowd),
+            None if kind.form().is_some() => Extra::Crowd(crowd),
             None => Extra::Nothing,
         };
         Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
@@ -1180,18 +1197,17 @@ impl Planet {
                 (first.max(0.0) as i32, last.clamp(-1.0, 7.0) as i32)
             };
             let bound = [0, 1, 2].map(|a| range(tree.anchor[a], reach, a));
-            // The shapes in order, each over the Voxels in its own sphere (a part is at most a
-            // Voxel and a half further out than the sphere that holds it at level 0, see
-            // `Shape::sphere`): a Voxel is the first shape's that has it, as it is when each Voxel
+            // The shapes in order, each over the Voxels in its own sphere (and the margin past it
+            // that the kind of shape can reach, see `Prim::margin`): a Voxel is the first shape's that has it, as it is when each Voxel
             // asks the shapes in turn, and most Voxels are in none of a crown's hundreds of shapes.
             claimed.fill(None);
             for &k in &live {
                 let prim = &tree.prims[k];
                 let (local_c, r) = prim.sphere();
                 let c = tree.world_of_local(local_c);
-                let margin = r + 2.0 * size;
+                let within = r + prim.margin(size);
                 let [sx, sy, sz] = [0, 1, 2].map(|a| {
-                    let own = range(c[a], margin, a);
+                    let own = range(c[a], within, a);
                     (own.0.max(bound[a].0), own.1.min(bound[a].1))
                 });
                 for z in sz.0..=sz.1 {
@@ -1203,6 +1219,10 @@ impl Planet {
                                 continue;
                             }
                             let p = samples.at(local);
+                            let off = minus(p, c);
+                            if dot(off, off) > within * within {
+                                continue;
+                            }
                             let d = minus(p, tree.anchor);
                             if dot(d, d) > reach * reach {
                                 continue;
@@ -1406,4 +1426,14 @@ impl Planet {
         }
         hash
     }
+}
+
+/// How crowded the trees of a Biome stand, 0 in the open to 1 in a forest, from the cover that
+/// its row asks of the trees that stand anywhere or in their patches.
+fn crowd_of(row: &crate::biomes::Biome) -> f64 {
+    let cover: f64 = entries(row)
+        .filter(|(kind, _, _)| kind.leaf().is_some())
+        .map(|(_, _, density)| density)
+        .sum();
+    ((cover - 0.15) / 0.4).clamp(0.0, 1.0)
 }

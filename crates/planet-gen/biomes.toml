@@ -50,16 +50,21 @@
 #                  dryness of the ground. A row that does not list a kind gives it the kind's own
 #                  default (the tubes: all of it; the crystals, until the crystal and cave rows of
 #                  #300 and #304: the world map's crystal country). Empty for every row until then.
-#   plants         the Plants it grows, `{ kind, density }` (#205): the kind is "conifer",
-#                  "broadleaf", "jungle", "savanna", "cactus", "log" (a fallen log or a stump),
-#                  "copse" (broadleaf trees in the patches of a low-frequency noise, and a few
-#                  lone ones outside them) or "riparian" (broadleaf trees only within 40 m of a
-#                  river or a lake). The densities of a row are shares of 0..1 of the ground's
-#                  candidate places, laid end to end, so a row's sum is at most 1; what share of
-#                  the ground the crowns cover is measured by `planet::trees` tests (about 80% for
-#                  the Temperate forest and the Jungle, 60% for the Boreal valley, 5 to 10% for the
-#                  Savanna away from water, and about 80% in the band of a dry row's "riparian"
-#                  trees, which is 0.65 as in the forests). Empty for a row with no Plants.
+#   plants         the Plants it grows, `{ kind, density }` (#205): a tree of a species ("oak",
+#                  "maple", "birch", "beech", "pine", "spruce", "fir" or "larch", #522),
+#                  "jungle", "savanna", "cactus", "log" (a fallen log or a stump), "copse:<tree>"
+#                  (that tree in the patches of a low-frequency noise, and a few lone ones outside
+#                  them), "riparian:<tree>" (that tree only within 40 m of a river or a lake) or
+#                  "spire:<species>" (that species grown taller than its forest, singly and in
+#                  small groups).
+#                  "conifer", "broadleaf", and a bare "copse" or "riparian" (broadleaf trees) are
+#                  the older kinds that no row uses. The densities of a row are shares of 0..1 of
+#                  the ground's candidate places, laid end to end, so a row's sum is at most 1; what
+#                  share of the ground the crowns cover is measured by `planet::trees` tests (about
+#                  80% for the Temperate forest and the Jungle, 60% for the Boreal valley, 5 to 10%
+#                  for the Savanna away from water, and about 80% in the band of a dry row's
+#                  "riparian" trees, which is 0.65 as in the forests). Empty for a row with no
+#                  Plants.
 #   blades         the blades of grass fur on its surface (#434), `{ chance, flowers, dry }`: the
 #                  share of the 5 cm columns with a blade (400 columns a square metre; at most
 #                  0.9, 0 for none), the share of those with a flower on top, and whether the
@@ -126,7 +131,8 @@ cover = [
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "conifer", density = 0.2 },
+    { kind = "fir", density = 0.12 },
+    { kind = "larch", density = 0.08 },
     { kind = "log", density = 0.02 },
 ]
 
@@ -154,7 +160,7 @@ cover = [
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "conifer", density = 0.12 },
+    { kind = "pine", density = 0.12 },
 ]
 
 [[biome]]
@@ -211,7 +217,8 @@ cover = [
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "riparian", density = 0.65 },
+    { kind = "riparian:oak", density = 0.2 },
+    { kind = "riparian:maple", density = 0.6 },
 ]
 
 # ---- Valley -----------------------------------------------------------------------------------
@@ -242,8 +249,8 @@ cover = [
     { kind = "fern", density = 0.05 },
 ]
 plants = [
-    { kind = "broadleaf", density = 0.45 },
-    { kind = "conifer", density = 0.05 },
+    { kind = "beech", density = 0.45 },
+    { kind = "fir", density = 0.05 },
     { kind = "log", density = 0.04 },
 ]
 
@@ -273,7 +280,7 @@ cover = [
     { kind = "mushroom", density = 0.12 },
 ]
 plants = [
-    { kind = "conifer", density = 0.5 },
+    { kind = "spruce", density = 0.5 },
     { kind = "log", density = 0.05 },
 ]
 
@@ -304,8 +311,8 @@ cover = [
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
-    { kind = "broadleaf", density = 0.15 },
-    { kind = "riparian", density = 0.15 },
+    { kind = "birch", density = 0.15 },
+    { kind = "riparian:maple", density = 0.15 },
     { kind = "log", density = 0.03 },
 ]
 
@@ -333,7 +340,7 @@ cover = [
     { kind = "shrub", density = 0.08 },
 ]
 plants = [
-    { kind = "conifer", density = 0.04 },
+    { kind = "spruce", density = 0.04 },
 ]
 
 [[biome]]
@@ -360,7 +367,7 @@ cover = [
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian", density = 0.65 },
+    { kind = "riparian:oak", density = 0.65 },
     { kind = "cactus", density = 0.015 },
 ]
 
@@ -391,7 +398,7 @@ cover = [
     { kind = "bush", density = 0.04 },
 ]
 plants = [
-    { kind = "copse", density = 0.35 },
+    { kind = "copse:birch", density = 0.35 },
     { kind = "log", density = 0.01 },
 ]
 
@@ -422,8 +429,10 @@ cover = [
     { kind = "flowers", density = 0.04 },
 ]
 plants = [
-    { kind = "broadleaf", density = 0.5 },
-    { kind = "conifer", density = 0.15 },
+    { kind = "oak", density = 0.5 },
+    { kind = "pine", density = 0.15 },
+    { kind = "spire:spruce", density = 0.06 },
+    { kind = "spire:fir", density = 0.05 },
     { kind = "log", density = 0.05 },
 ]
 
@@ -484,7 +493,7 @@ cover = [
 ]
 plants = [
     { kind = "savanna", density = 0.01 },
-    { kind = "riparian", density = 0.65 },
+    { kind = "riparian:oak", density = 0.65 },
 ]
 
 [[biome]]
@@ -511,7 +520,7 @@ cover = [
     { kind = "shrub", density = 0.015 },
 ]
 plants = [
-    { kind = "riparian", density = 0.65 },
+    { kind = "riparian:oak", density = 0.65 },
     { kind = "cactus", density = 0.012 },
 ]
 
@@ -539,8 +548,9 @@ cover = [
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian", density = 0.65 },
-    { kind = "conifer", density = 0.01 },
+    { kind = "riparian:maple", density = 0.5 },
+    { kind = "riparian:birch", density = 0.15 },
+    { kind = "larch", density = 0.01 },
 ]
 
 [[biome]]
@@ -564,7 +574,7 @@ formations = []
 blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = [
-    { kind = "conifer", density = 0.12 },
+    { kind = "spruce", density = 0.12 },
 ]
 
 # ---- Coast ------------------------------------------------------------------------------------
@@ -621,7 +631,7 @@ cover = [
     { kind = "shrub", density = 0.08 },
 ]
 plants = [
-    { kind = "conifer", density = 0.08 },
+    { kind = "pine", density = 0.08 },
 ]
 
 [[biome]]
