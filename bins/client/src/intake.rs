@@ -60,6 +60,8 @@ struct Held {
     since: Instant,
     /// Whether it has been ready once: what is left of it stays ready.
     ready: bool,
+    /// How many of `bricks` have been looked at for a near one, while it is not ready.
+    looked: usize,
     /// Whether some of it has been taken: the rest comes before other regions.
     started: bool,
     bricks: Vec<Finished>,
@@ -98,6 +100,7 @@ impl Intake {
             .or_insert_with(|| Held {
                 since: now,
                 ready: false,
+                looked: 0,
                 started: false,
                 bricks: Vec::new(),
                 sorted: true,
@@ -138,6 +141,20 @@ impl Intake {
         let hold = self.hold;
         let mut ready: Vec<((bool, bool, U), Region)> = Vec::new();
         for (&region, held) in &mut self.regions {
+            if !held.ready {
+                // A region that is still held has only its new bricks looked at, so a call
+                // costs what has come and what is ready, not all that waits. A brick that the
+                // camera comes near to while it is held waits for the hold, at most.
+                held.ready = !waiting(region)
+                    || age(held.since) >= hold
+                    || held.bricks[held.looked..]
+                        .iter()
+                        .any(|brick| urgency(brick.key).1);
+                held.looked = held.bricks.len();
+            }
+            if !held.ready {
+                continue;
+            }
             let mut best: Option<U> = None;
             let mut near = false;
             for brick in &held.bricks {
@@ -145,8 +162,7 @@ impl Intake {
                 near |= at_feet;
                 best = best.max(Some(urgent));
             }
-            held.ready = held.ready || near || !waiting(region) || age(held.since) >= hold;
-            if let Some(best) = best.filter(|_| held.ready) {
+            if let Some(best) = best {
                 ready.push(((near, held.started, best), region));
             }
         }

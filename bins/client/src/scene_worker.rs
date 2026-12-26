@@ -1342,6 +1342,7 @@ impl SceneWorker {
     /// For a test of the slice of the loader's arrivals that a stepped thread takes in: the loader
     /// says it is backed up, each batch takes `arrival` of the thread's clock, and `job_after`
     /// batches into a round a job is waiting in the inbox, as one from the frame thread would be.
+    /// No brick waits for its region (#577): these tests count a batch for each receive.
     #[cfg(test)]
     pub fn back_up_arrivals(&self, arrival: Duration, job_after: Option<u32>) {
         let mut engine = self
@@ -1351,6 +1352,7 @@ impl SceneWorker {
             .lock()
             .expect("the engine is not poisoned");
         engine.loader.pretend_backed_up(true);
+        engine.intake.hold = Duration::ZERO;
         engine.arrival_sleep = arrival;
         engine.job_after = job_after;
     }
@@ -3107,6 +3109,7 @@ impl Engine {
             let receive_began = self.began();
             let arrivals = self.loader.receive(most - finished.len());
             self.spend(Part::PackReceive, receive_began);
+            let received = arrivals.len();
             if arrivals.is_empty() && finished.is_empty() {
                 break;
             }
@@ -3257,10 +3260,11 @@ impl Engine {
             self.note(Cause::Arrival, update);
             self.note(Cause::Arrival, rewrite);
             self.spend(Part::PackArrive, arrive_began);
-            worst = worst.max(
-                self.clock.since(batch_started)
-                    / (resident.len() + cells.len() + rewritten.len()).max(1) as u32,
-            );
+            // Over all that the batch handled: most of what it received may only have been held,
+            // and dividing by the few it took in would make an arrival look many times dearer and
+            // the batches after it that much smaller (#577).
+            let handled = received.max(resident.len() + cells.len() + rewritten.len());
+            worst = worst.max(self.clock.since(batch_started) / handled.max(1) as u32);
         }
         self.work.stream_slices_used += u64::from(slice_used);
         // What the next slice expects one to cost: a running mean of the worst batch of each
