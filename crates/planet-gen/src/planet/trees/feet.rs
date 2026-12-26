@@ -25,6 +25,9 @@ const TWELVE: [[f64; 2]; 12] = [
 /// A baobab trunk's radius at its foot, at 0.18, 0.55 and 0.82 of its top and at the top, as
 /// shares of the trunk's: a gentle taper, not a belly and a neck.
 const BOTTLE_RINGS: [f64; 5] = [1.05, 1.0, 0.86, 0.74, 0.6];
+/// The same for a very old one, which swells above its foot; an old one is in between
+/// ([`Grown::elder`]).
+const ANCIENT_RINGS: [f64; 5] = [1.03, 1.04, 0.92, 0.73, 0.52];
 /// The struts of one buttress plank.
 const STRUTS: u32 = 14;
 
@@ -87,7 +90,9 @@ impl Builder<'_> {
         // The end of a capsule this thick is round and reaches a whole radius below it, past
         // [`DOWN_REACH`]: the two lowest rings are lifted to stay inside, which tucks the foot in.
         let above = |radius: f64, z: f64| z.max(radius - DOWN_REACH / M + 0.05);
-        let [foot, lower, mid, high, neck] = BOTTLE_RINGS.map(|share| r * share);
+        let [foot, lower, mid, high, neck] = std::array::from_fn(|i| {
+            r * (BOTTLE_RINGS[i] + (ANCIENT_RINGS[i] - BOTTLE_RINGS[i]) * g.elder)
+        });
         let low = above(foot, -EMBED);
         let belly = above(lower, 0.18 * top);
         let rings = [

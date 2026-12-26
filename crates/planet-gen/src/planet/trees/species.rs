@@ -611,14 +611,25 @@ pub(super) struct Grown {
     pub(super) clump: (f64, f64),
     limbs: u64,
     outline: [f64; 5],
+    /// How far an old baobab is on from a grown one (0) to a very old giant (1); 0 for every
+    /// other tree.
+    pub(super) elder: f64,
 }
+
+/// A very old baobab against a grown one: a little shorter, twice the trunk, a little wider,
+/// and the outline of its crown.
+const ANCIENT_HEIGHT: f64 = 0.915;
+const ANCIENT_TRUNK: f64 = 2.0;
+const ANCIENT_WIDTH: f64 = 1.075;
+const ANCIENT_OUTLINE: [f64; 5] = [0.65, 0.92, 1.0, 1.0, 0.75];
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
 impl Grown {
-    fn of(f: &Form, age: Age, crowd: f64, size: f64, spire: bool) -> Grown {
+    /// `elder` is [`Grown::elder`] of an old baobab; no other tree goes by it.
+    fn of(f: &Form, age: Age, crowd: f64, size: f64, spire: bool, elder: f64) -> Grown {
         let c = crowd.clamp(0.0, 1.0);
         let mut h = lerp(f.height.0, f.height.1, c) * size;
         let mut trunk = f.trunk * lerp(1.05, 0.85, c) * size;
@@ -643,10 +654,18 @@ impl Grown {
                 outline = [1.0, 0.86, 0.66, 0.42, 0.1];
             }
             Age::Grown => {}
+            // A baobab ages on a scale: it keeps its height and thickens, a little at a time,
+            // so most old ones are between the grown one and the rare giant.
+            Age::Old if f.foot == Foot::Bottle => {
+                h *= lerp(1.0, ANCIENT_HEIGHT, elder);
+                trunk *= lerp(1.0, ANCIENT_TRUNK, elder);
+                width *= lerp(1.0, ANCIENT_WIDTH, elder);
+                share *= lerp(1.0, 0.93, elder);
+                outline = std::array::from_fn(|i| lerp(outline[i], ANCIENT_OUTLINE[i], elder));
+            }
             Age::Old => {
                 h *= 1.03;
-                // A baobab thickens less: at more it is a barrel.
-                trunk *= if f.foot == Foot::Bottle { 1.27 } else { 1.6 };
+                trunk *= 1.6;
                 width *= 1.11;
                 share *= 0.93;
                 // A broad, flat, uneven top.
@@ -671,6 +690,11 @@ impl Grown {
             clump,
             limbs,
             outline,
+            elder: if age == Age::Old && f.foot == Foot::Bottle {
+                elder
+            } else {
+                0.0
+            },
         }
     }
 
@@ -700,27 +724,21 @@ impl Builder<'_> {
         } else {
             age
         };
-        self.species_of_age(f, age, crowd, size, spire, leaf);
+        // Where an old tree fell in the old ones' share: evenly from just old to very old.
+        let elder = (1.0 - pick / OLD_SHARE).max(0.0);
+        let g = Grown::of(f, age, crowd, size, spire, elder);
+        self.species_of_age(f, &g, leaf);
     }
 
-    fn species_of_age(
-        &mut self,
-        f: &Form,
-        age: Age,
-        crowd: f64,
-        size: f64,
-        spire: bool,
-        leaf: Material,
-    ) {
-        let g = Grown::of(f, age, crowd, size, spire);
+    fn species_of_age(&mut self, f: &Form, g: &Grown, leaf: Material) {
         self.seed_crown();
         self.wood.reserve(f.budget / 3);
         self.leaf.reserve(f.budget * 2 / 3);
         self.clusters.reserve(f.budget / 3);
         match f.plan {
-            Plan::Leafy => self.leafy_species(f, &g, leaf),
-            Plan::Whorled => self.whorled_species(f, &g, leaf),
-            Plan::Umbrella => self.umbrella_species(&Self::crown_shape(f, &g), &g, leaf),
+            Plan::Leafy => self.leafy_species(f, g, leaf),
+            Plan::Whorled => self.whorled_species(f, g, leaf),
+            Plan::Umbrella => self.umbrella_species(&Self::crown_shape(f, g), g, leaf),
             Plan::Palm => self.palm_species(f, g.age, g.height, leaf),
         }
         // A young palm has the pads of its own tuft.
@@ -732,9 +750,9 @@ impl Builder<'_> {
             self.blob_band([0.0, 0.0, mid], r, leaf, Some((CENTER_CLAIM | 5, 5)));
         } else {
             match f.foot {
-                Foot::Flare if f.plan != Plan::Palm => self.root_flare(&g),
-                Foot::Buttress => self.buttresses(&g),
-                Foot::Knees => self.knees(&g),
+                Foot::Flare if f.plan != Plan::Palm => self.root_flare(g),
+                Foot::Buttress => self.buttresses(g),
+                Foot::Knees => self.knees(g),
                 Foot::Flare | Foot::Bottle => {}
             }
         }
@@ -845,7 +863,8 @@ impl Builder<'_> {
                 length(to) * 0.9,
                 // A baobab's limbs are thick for its trunk.
                 (pr * if bottle {
-                    0.7
+                    // Thinner against the trunk as the trunk thickens.
+                    lerp(0.7, 0.62, g.elder)
                 } else if many {
                     0.3
                 } else {
@@ -1056,6 +1075,33 @@ impl Builder<'_> {
                 BARK,
             );
             self.wood.last_mut().expect("the flare").trunk = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_baobab_thickens_smoothly_from_the_grown_one_to_a_giant() {
+        let f = FORMS
+            .iter()
+            .find(|f| f.kind == Kind::Baobab)
+            .expect("the baobab");
+        let of = |age, crowd, elder| Grown::of(f, age, crowd, 1.0, false, elder);
+        for crowd in [0.0, 1.0] {
+            let grown = of(Age::Grown, crowd, 0.0);
+            assert!((of(Age::Old, crowd, 0.0).trunk_r - grown.trunk_r).abs() < 1e-9);
+            let mut last = grown.trunk_r;
+            for step in 1..=10 {
+                let g = of(Age::Old, crowd, f64::from(step) / 10.0);
+                // Never a jump: each tenth of the way adds a tenth of the grown trunk.
+                assert!((g.trunk_r - last - 0.1 * grown.trunk_r).abs() < 1e-9);
+                assert!((0.9 * grown.height..=grown.height).contains(&g.height));
+                last = g.trunk_r;
+            }
+            assert!((last - 2.0 * grown.trunk_r).abs() < 1e-9);
         }
     }
 }
