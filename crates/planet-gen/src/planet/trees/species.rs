@@ -21,6 +21,8 @@ const YOUNG_SHARE: f64 = 0.2;
 /// out over the ground (#525).
 const OPEN_GROUND: f64 = 0.35;
 const SNAKING_SHARE: f64 = 0.25;
+/// The thinnest a root is drawn, in Voxels: thinner and its tip breaks into loose Voxels.
+const ROOT_THINNEST: f64 = 1.2;
 /// The least and greatest of a tree's own size, as a share of its row's height.
 const SIZE_VARY: (f64, f64) = (0.86, 1.1);
 /// A spire's height against its species' own, and the most it may be in metres: its crown's top
@@ -775,7 +777,9 @@ impl Builder<'_> {
 
     /// A limb of the foot, `radii` shares of the trunk's radius `r`.
     fn flare(&mut self, a: [f64; 3], b: [f64; 3], radii: (f64, f64), r: f64) {
-        self.limb(a, b, (r * radii.0, r * radii.1), BARK);
+        let thinnest = ROOT_THINNEST / M;
+        let (ra, rb) = ((r * radii.0).max(thinnest), (r * radii.1).max(thinnest));
+        self.limb(a, b, (ra, rb), BARK);
         self.wood.last_mut().expect("the flare").trunk = true;
     }
 }

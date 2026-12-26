@@ -38,6 +38,8 @@ const TAU: f64 = 6.283_185_307_179_586;
 /// The least radius of wood that a bark's pattern is painted on, and that its relief moves, in
 /// Voxels: thinner wood shows the mean.
 const PATTERN_FROM: f64 = 3.0;
+/// And of a trunk, which is known by its bark when it is thin: a birch's.
+const TRUNK_PATTERN_FROM: f64 = 1.2;
 const RELIEF_FROM: f64 = 4.0;
 /// The farthest that a relief stands out: within a shape's margin.
 const RELIEF_OUT: f64 = 1.9;
@@ -754,11 +756,18 @@ impl Tree {
             relief: 0.0,
             material: prim.material,
         };
-        if at.r < PATTERN_FROM {
+        let from = if prim.trunk {
+            TRUNK_PATTERN_FROM
+        } else {
+            PATTERN_FROM
+        };
+        if at.r < from {
             return skin;
         }
         if fine && let Some(style) = bark::style(prim.material) {
             skin = bark::pattern(style, at.wrap, at.u, at.v, at.h);
+        } else if !fine && prim.material == species::BIRCH_BARK && at.h < bark::BIRCH_FOOT_HIGH {
+            skin.material = bark::BIRCH_FOOT;
         }
         if prim.trunk {
             let place = (at.u, at.v, at.h);

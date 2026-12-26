@@ -66,6 +66,10 @@ pub(super) const PINE_GREY: Material = Material(166);
 pub(super) const REDWOOD_RED: Material = Material(167);
 pub(super) const CHERRY_RED: Material = Material(168);
 pub(super) const BIRCH_CREAM: Material = Material(169);
+/// The mean of the dark foot of a birch, below [`BIRCH_FOOT_HIGH`] Voxels.
+pub(super) const BIRCH_FOOT: Material = Material(181);
+/// The average height of that foot.
+pub(super) const BIRCH_FOOT_HIGH: f64 = 6.5;
 pub(super) const OAK_PLAIN: Material = Material(170);
 pub(super) const POPLAR_PLAIN: Material = Material(171);
 pub(super) const ACACIA_PLAIN: Material = Material(172);
@@ -654,6 +658,14 @@ mod tests {
             if (0..3).any(|a| (got[a] - want[a]).abs() > (0.06 * want[a]).max(0.006)) {
                 off.push((mean.0, got));
             }
+        }
+        // The dark foot of a birch has a mean of its own.
+        let birch = style(species::BIRCH_BARK).expect("a bark");
+        let got = average(places().map(|(w, u, v, _)| pattern(birch, w, u, v, 0.5).material));
+        let want = colour(BIRCH_FOOT);
+        eprintln!("birch foot: pattern {got:.3?}, mean {want:.3?}");
+        if (0..3).any(|a| (got[a] - want[a]).abs() > (0.06 * want[a]).max(0.006)) {
+            off.push((BIRCH_FOOT.0, got));
         }
         assert!(
             off.is_empty(),

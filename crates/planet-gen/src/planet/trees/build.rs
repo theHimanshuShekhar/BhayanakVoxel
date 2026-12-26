@@ -599,6 +599,7 @@ fn shaded(leaf: Material) -> Material {
     match leaf {
         LEAVES | BRIGHT_LEAVES | JUNGLE_LEAVES => DEEP_LEAVES,
         species::PALE_LEAVES | SAVANNA_LEAVES => LEAVES,
+        DRY_LEAVES => bark::OLIVE_LEAVES,
         CONIFER_NEEDLES | BLUE_NEEDLES | species::FIR_NEEDLES => bark::DEEP_NEEDLES,
         other => other,
     }

@@ -3336,3 +3336,24 @@ density = 600.0
 fluid = "none"
 walk_through = false
 waterlogged = false
+
+[[material]]
+id = 181
+name = "birch foot bark"
+category = "natural"
+colour = [0.113, 0.095, 0.073]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
