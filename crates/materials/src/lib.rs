@@ -498,10 +498,10 @@ waterlogged = false
         (93, "larch bark"),
         (94, "fir bark"),
         (95, "beech bark"),
-        (200, "seagrass bed"),
-        (201, "kelp"),
-        (202, "kelp blade"),
-        (203, "kelp water"),
+        (209, "seagrass bed"),
+        (210, "kelp"),
+        (211, "kelp blade"),
+        (212, "kelp water"),
     ];
 
     #[test]

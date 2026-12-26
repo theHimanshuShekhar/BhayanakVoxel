@@ -2057,7 +2057,7 @@ walk_through = false
 waterlogged = false
 
 [[material]]
-id = 200
+id = 209
 name = "seagrass bed"
 category = "natural"
 colour = [0.34, 0.36, 0.2]
@@ -2078,7 +2078,7 @@ walk_through = false
 waterlogged = false
 
 [[material]]
-id = 201
+id = 210
 name = "kelp"
 category = "natural"
 colour = [0.11, 0.075, 0.016]
@@ -2099,7 +2099,7 @@ walk_through = true
 waterlogged = true
 
 [[material]]
-id = 202
+id = 211
 name = "kelp blade"
 category = "natural"
 colour = [0.23, 0.145, 0.022]
@@ -2120,7 +2120,7 @@ walk_through = true
 waterlogged = true
 
 [[material]]
-id = 203
+id = 212
 name = "kelp water"
 category = "natural"
 colour = [0.1, 0.075, 0.018]
