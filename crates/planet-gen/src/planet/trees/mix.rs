@@ -446,7 +446,7 @@ mod tests {
         };
         let (bank, away) = (share(true), share(false));
         eprintln!("birch by water {bank:.2}, away {away:.2}");
-        assert!(bank > away + 0.25, "{bank} and {away}");
+        assert!(bank > 2.0 * away && bank > away + 0.15, "{bank} and {away}");
     }
 
     #[test]

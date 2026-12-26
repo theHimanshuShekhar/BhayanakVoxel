@@ -32,17 +32,18 @@ const RUN: usize = 8;
 
 /// A box of a tree's local frame, its least corner and its greatest, in Voxels.
 #[derive(Clone, Copy, Debug)]
-struct Bounds([f32; 3], [f32; 3]);
+struct Bounds([i16; 3], [i16; 3]);
 
 impl Bounds {
-    const NONE: Bounds = Bounds([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    const NONE: Bounds = Bounds([i16::MAX; 3], [i16::MIN; 3]);
 
     /// The box round the spheres of `prims`, rounded outward.
     fn of(prims: &[Prim]) -> Bounds {
         prims.iter().fold(Bounds::NONE, |b, prim| {
             let (c, r) = prim.sphere();
-            let low = c.map(|v| (v - r - 0.01) as f32);
-            let high = c.map(|v| (v + r + 0.01) as f32);
+            // `as` saturates, and no Plant is as long as an `i16` of Voxels.
+            let low = c.map(|v| (v - r - 0.01).floor() as i16);
+            let high = c.map(|v| (v + r + 0.01).ceil() as i16);
             b.join(&Bounds(low, high))
         })
     }

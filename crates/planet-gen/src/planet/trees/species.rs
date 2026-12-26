@@ -176,6 +176,7 @@ static FORMS: [Form; 8] = [
         clump: (0.7, 0.96),
         flat: 0.9,
         fill: 0.45,
+        mass: 0.96,
         ..LEAFY
     },
     Form {
@@ -264,6 +265,7 @@ static FORMS: [Form; 8] = [
         gap: 0.95,
         sag: (0.1, 0.12),
         bare: 0.15,
+        mass: 0.95,
         ..NEEDLE
     },
     Form {
@@ -286,6 +288,7 @@ static FORMS: [Form; 8] = [
         gap: 1.15,
         sag: (0.0, 0.02),
         bare: 0.12,
+        mass: 0.62,
         ..NEEDLE
     },
     Form {
@@ -309,7 +312,7 @@ static FORMS: [Form; 8] = [
         gap: 1.1,
         sag: (0.1, 0.1),
         bare: 0.2,
-        mass: 0.5,
+        mass: 0.47,
         ..NEEDLE
     },
 ];

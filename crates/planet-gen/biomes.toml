@@ -273,7 +273,7 @@ plants = [
     { kind = "beech", density = 0.115, cool = 0.3 },
     { kind = "birch", density = 0.033, cool = 0.4 },
     { kind = "log", density = 0.04 },
-    { kind = "bank:birch", density = 0.5, wants = "willow" },
+    { kind = "bank:birch", density = 0.35, wants = "willow" },
     { kind = "grove:birch", density = 0.2, wants = "cherry" },
 ]
 
@@ -338,7 +338,8 @@ cover = [
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
-    { kind = "larch", density = 0.2, lead = true, wants = "swamp cypress" },
+    { kind = "larch", density = 0.066, lead = true, wants = "swamp cypress" },
+    { kind = "birch", density = 0.1, lead = true, wants = "swamp cypress" },
     { kind = "riparian:maple", density = 0.15, lead = true, wants = "willow" },
     { kind = "log", density = 0.03 },
     { kind = "grove:savanna", density = 0.15, cool = -1.0, wants = "palm" },
@@ -397,7 +398,7 @@ cover = [
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian:savanna", density = 0.27, lead = true, wants = "palm" },
+    { kind = "riparian:oak", density = 0.414, lead = true, wants = "palm" },
     { kind = "riparian:savanna", density = 0.155, lead = true, wants = "umbrella acacia" },
     { kind = "cactus", density = 0.015 },
 ]
@@ -430,10 +431,10 @@ cover = [
 ]
 plants = [
     { kind = "copse:birch", density = 0.35 },
-    { kind = "oak", density = 0.006 },
+    { kind = "oak", density = 0.003 },
     { kind = "log", density = 0.01 },
     { kind = "bank:birch", density = 0.55, wants = "poplar" },
-    { kind = "bank:maple", density = 0.35, wants = "willow" },
+    { kind = "bank:maple", density = 0.1, wants = "willow" },
     { kind = "grove:birch", density = 0.15, wants = "cherry" },
     { kind = "row:pine", density = 0.04, cool = -0.6, dry = 1.0, wants = "column cypress" },
 ]
@@ -537,7 +538,7 @@ cover = [
 plants = [
     { kind = "savanna", density = 0.009, wants = "umbrella acacia" },
     { kind = "savanna", density = 0.001, wants = "baobab" },
-    { kind = "riparian:savanna", density = 0.27, lead = true, wants = "palm" },
+    { kind = "riparian:oak", density = 0.414, lead = true, wants = "palm" },
     { kind = "riparian:savanna", density = 0.155, lead = true, wants = "umbrella acacia" },
 ]
 
@@ -565,7 +566,7 @@ cover = [
     { kind = "shrub", density = 0.015 },
 ]
 plants = [
-    { kind = "riparian:savanna", density = 0.27, lead = true, wants = "palm" },
+    { kind = "riparian:oak", density = 0.414, lead = true, wants = "palm" },
     { kind = "riparian:savanna", density = 0.155, lead = true, wants = "umbrella acacia" },
     { kind = "cactus", density = 0.012 },
 ]

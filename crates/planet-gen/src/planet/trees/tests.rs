@@ -2237,9 +2237,10 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
 }
 
 /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
-/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 7.3%
-/// with the species' crowns (#522; 8.3% with generator 28's broadleaf ones) and each
-/// level's mixed bricks are held to about a tenth over what they are now. The generated bricks are counted by the
+/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 8.6%
+/// with the oak patch that stands there (#523; 7.3% with #522's mix, 8.3% with generator 28's
+/// broadleaf crowns) and each level's mixed bricks are held to about a twentieth over what
+/// they are now. The generated bricks are counted by the
 /// region's own geometry; the reach tests hold the bounds.
 #[test]
 fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
@@ -2252,11 +2253,11 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
     let mixed: Vec<usize> = counts.iter().map(|c| c[2]).collect();
     eprintln!("16 m forest region: leaf share {share:.4}, mixed bricks by level {mixed:?}");
     assert!(
-        (0.066..=0.080).contains(&share),
-        "leaf share {share:.3}, want 0.066 to 0.080"
+        (0.079..=0.093).contains(&share),
+        "leaf share {share:.3}, want 0.079 to 0.093"
     );
     // The most mixed bricks at each level.
-    const MOST_MIXED: [usize; MAX_LEVEL + 1] = [24_400, 4_870, 1_050, 263, 65, 16, 6, 2, 2];
+    const MOST_MIXED: [usize; MAX_LEVEL + 1] = [25_500, 5_150, 1_130, 263, 65, 16, 6, 2, 2];
     for (level, &most) in MOST_MIXED.iter().enumerate() {
         let c = counts[level];
         if level == 0 {
@@ -2285,6 +2286,7 @@ fn print_the_trees_and_the_cover_of_every_biome() {
         .ids()
         .map(|id| table.get(id))
         .filter(|row| !row.plants.is_empty())
+        .filter(|row| std::env::var("ROWS").map_or(true, |r| r.split(',').any(|n| n == row.name)))
     {
         let name = row.name.as_str();
         for wet in [false, true] {
