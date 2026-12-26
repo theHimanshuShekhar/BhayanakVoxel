@@ -124,9 +124,10 @@ impl Intake {
     }
 
     /// Moves up to `most` bricks of the regions that are ready to the end of `out`: those with a
-    /// brick near first, then one that was begun and not finished, then the most urgent. A region is ready when `waiting` says nothing of it is still coming, when it
-    /// holds a brick whose `urgency` is near (the second of what it returns), or when `age` says
-    /// its oldest brick has waited [`Intake::hold`]. `urgency` is greater for the more urgent.
+    /// brick near first, then one that was begun and not finished, then the most urgent. A region
+    /// is ready when `waiting` says nothing of it is still coming, when it holds a brick whose
+    /// `urgency` is near (the second of what it returns), or when `age` says its oldest brick has
+    /// waited [`Intake::hold`]. `urgency` is greater for the more urgent.
     pub fn take<U: Ord>(
         &mut self,
         most: usize,

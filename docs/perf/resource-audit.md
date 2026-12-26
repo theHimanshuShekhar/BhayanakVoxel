@@ -2083,3 +2083,11 @@ Keeping back the 1 024 nearest jobs for each worker while one thread sorted the 
 - On one or two workers sorting is still a large share of the time: 110 to 170 ms of one thread a sort, 1.5 sorts a second at a walk, so up to about a quarter of one worker and an eighth of two. Far jobs change order little in 3.2 m; sorting them less often would cut most of it.
 - On the 4090 a walk leaves the workers idle about half the time, and this harness found 18 to 30 % on main, more on a busier machine. The sort does not explain all of it: the final 4090 run should read the idle time again.
 - One worker is below the low-end reference (4 threads, 2 workers).
+
+## The scene takes finished ground in by region (#577)
+
+The loader's arrivals used to go into the scene in arrival order, so one batch's bricks were spread over many of the scene's regions (8³ bricks), and each was packed, uploaded and built again for every batch that touched it. Now the bricks wait in the store until their **loading region** (16³ bricks) is ready (`bins/client/src/intake.rs`): nothing of it is still asked for, or it has a brick in the near bubble, or its oldest brick has waited 50 ms. Ready regions are taken in the order of the loader's queue. The workers also ask the generator, for the 24 bricks beside each job, whether each is solid all the way down, so the scene thread no longer does.
+
+**Sizes.** The region and the 50 ms are a shape and a time, the same on every machine; nothing here is a budget. A batch is sized by the measured cost of a brick, as before, so a slow machine takes smaller ones. What waits is a 24-byte key and 4 bytes of answers for each brick, under 100 bytes a brick with the set that finds it (10 000 waiting is under 1 MB). The bricks are the store's, which they were already. The low-end profile does the same as a big machine.
+
+The identity test (`taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers`) holds the scene's buffers equal at 1, 4 and all loader workers, and the drawn bricks equal to arrival order.
