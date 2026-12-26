@@ -102,7 +102,6 @@ pub(super) const WILLOW_PLAIN: Material = Material(198);
 pub(super) const CYPRESS_PLAIN: Material = Material(199);
 pub(super) const LIGHT_WILLOW: Material = Material(202);
 pub(super) const LIGHT_POPLAR: Material = Material(203);
-pub(super) const LIGHT_BLOSSOM: Material = Material(204);
 pub(super) const LIGHT_SWAMP_CYPRESS: Material = Material(205);
 pub(super) const LIGHT_PALM: Material = Material(206);
 pub(super) const LIGHT_CYPRESS: Material = Material(207);

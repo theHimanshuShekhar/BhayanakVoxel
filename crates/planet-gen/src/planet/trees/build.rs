@@ -565,7 +565,6 @@ pub(super) fn sunlit(leaf: Material) -> Material {
         species::PALE_LEAVES => bark::LIGHT_PALE,
         species::WILLOW_LEAVES => bark::LIGHT_WILLOW,
         species::POPLAR_LEAVES => bark::LIGHT_POPLAR,
-        species::CHERRY_BLOSSOM => bark::LIGHT_BLOSSOM,
         species::SWAMP_CYPRESS_NEEDLES => bark::LIGHT_SWAMP_CYPRESS,
         species::PALM_FRONDS => bark::LIGHT_PALM,
         species::CYPRESS_NEEDLES => bark::LIGHT_CYPRESS,
