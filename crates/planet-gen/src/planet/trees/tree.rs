@@ -335,9 +335,11 @@ impl Tree {
                     r = r.max(size * SOLID);
                 }
                 let q = distance(minus(p, plus(a, ab, t)));
-                // The bark's relief (#525), at level 0 alone.
+                // The bark's relief (#525), at level 0 alone. Not on the rounded end of the
+                // foot, under the ground: a groove there cuts the end cap off the trunk.
                 if size <= 1.0
                     && prim.trunk
+                    && !(rooted && t <= 0.0)
                     && r >= RELIEF_FROM
                     && (q - r).abs() <= bark::RELIEF_REACH
                 {
