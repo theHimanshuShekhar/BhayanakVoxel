@@ -38,6 +38,8 @@ pub(super) struct Builder<'a> {
     /// How much the ground rises along the frame's ahead and across, a metre a metre (the clump
     /// of ground cover follows it; zero for a tree).
     pub(super) tilt: [f64; 2],
+    /// Whether the tree is a very old one (#525).
+    pub(super) old: bool,
 }
 
 pub(super) fn length(l: [f64; 3]) -> f64 {
@@ -55,6 +57,7 @@ impl<'a> Builder<'a> {
             rng: 0,
             extents: Extents::default(),
             tilt: [0.0; 2],
+            old: false,
         }
     }
 
@@ -559,6 +562,139 @@ impl Builder<'_> {
             if a[2] > TRUNK_HIDDEN_FROM * height {
                 self.wood.last_mut().expect("the trunk").width *= BOUGH_WIDTH;
             }
+        }
+    }
+}
+
+/// How big a jungle tree's buttresses are (#525): the prototype's B, C and A.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Buttress {
+    /// Thick and rounded, on a small tree.
+    Small,
+    /// Thin walls that wave.
+    Tree,
+    /// Tall straight planks.
+    Giant,
+}
+
+/// Leaves in the sun at the top of a crown: a shade lighter and yellower.
+fn sunlit(leaf: Material, gold: bool) -> Material {
+    match leaf {
+        CONIFER_NEEDLES | BLUE_NEEDLES | species::FIR_NEEDLES => bark::LIGHT_NEEDLES,
+        DEEP_LEAVES if !gold => LEAVES,
+        LEAVES if !gold => BRIGHT_LEAVES,
+        JUNGLE_LEAVES if !gold => BRIGHT_LEAVES,
+        LEAVES
+        | DEEP_LEAVES
+        | BRIGHT_LEAVES
+        | SAVANNA_LEAVES
+        | JUNGLE_LEAVES
+        | species::PALE_LEAVES => bark::GOLD_LEAVES,
+        other => other,
+    }
+}
+
+/// Leaves low in a crown or deep inside it, out of the sun.
+fn shaded(leaf: Material) -> Material {
+    match leaf {
+        LEAVES | BRIGHT_LEAVES | JUNGLE_LEAVES => DEEP_LEAVES,
+        species::PALE_LEAVES | SAVANNA_LEAVES => LEAVES,
+        DRY_LEAVES => bark::OLIVE_LEAVES,
+        CONIFER_NEEDLES | BLUE_NEEDLES | species::FIR_NEEDLES => bark::DEEP_NEEDLES,
+        other => other,
+    }
+}
+
+impl Builder<'_> {
+    /// Paints the wood that has the shared bark with `bark`.
+    pub(super) fn rebark(&mut self, bark: Material) {
+        for prim in self.wood.iter_mut().filter(|p| p.material == BARK) {
+            prim.material = bark;
+        }
+    }
+
+    /// Shades the leaf clusters by where they are in the crown (#525, the prototype's C): a
+    /// sunlit top of gold-green, deep leaves low and inside, and a little olive between. The
+    /// coarse masses keep the tree's own shade.
+    pub(super) fn shade_crown(&mut self) {
+        let clusters = |p: &Prim| match p.shape {
+            Shape::Blob { c, .. } if p.lo == CLUSTER_LEVELS.0 => Some(c.map(f64::from)),
+            _ => None,
+        };
+        let (mut low, mut high, mut sum, mut n) = (f64::MAX, f64::MIN, [0.0; 2], 0.0);
+        for c in self.leaf.iter().filter_map(clusters) {
+            low = low.min(c[2]);
+            high = high.max(c[2]);
+            sum = [sum[0] + c[0], sum[1] + c[1]];
+            n += 1.0;
+        }
+        if n < 1.0 || high <= low {
+            return;
+        }
+        let axis = [sum[0] / n, sum[1] / n];
+        let away = |c: [f64; 3]| {
+            let d = [c[0] - axis[0], c[1] - axis[1]];
+            (d[0] * d[0] + d[1] * d[1]).sqrt()
+        };
+        let wide = (self.leaf.iter().filter_map(clusters))
+            .map(away)
+            .fold(1e-6, f64::max);
+        for k in 0..self.leaf.len() {
+            let Some(c) = clusters(&self.leaf[k]) else {
+                continue;
+            };
+            let up = (c[2] - low) / (high - low);
+            let out = away(c) / wide;
+            let pick = self.rnd();
+            let leaf = self.leaf[k].material;
+            // The top, and the rim of the upper half, are in the sun; the foot and the middle
+            // are not.
+            let sun = up > 0.68 || (up > 0.5 && out > 0.75);
+            self.leaf[k].material = if sun {
+                sunlit(leaf, pick < 0.45)
+            } else if up < 0.28 || (out < 0.45 && up < 0.6) {
+                shaded(leaf)
+            } else if pick > 0.85 && matches!(leaf, LEAVES | DEEP_LEAVES | BRIGHT_LEAVES) {
+                bark::OLIVE_LEAVES
+            } else {
+                leaf
+            };
+        }
+    }
+
+    /// The buttresses of a jungle tree with a trunk `r` metres in radius: walls from the trunk
+    /// that fall to the ground.
+    pub(super) fn buttresses(&mut self, size: Buttress, r: f64) {
+        // How many, how far past the trunk and how high, the half thickness and how far each
+        // snakes to the side, in Voxels.
+        let (n, long, high, half, wave) = match size {
+            Buttress::Small => (7, 19.0, 17.0, 1.7, 0.0),
+            Buttress::Tree => (5, 36.0, 28.0, 0.9, 2.6),
+            Buttress::Giant => (4, 30.0, 40.0, 0.9, 0.0),
+        };
+        let mut heading = self.crown_heading();
+        for _ in 0..n {
+            self.golden_step(&mut heading);
+            let length = r * M + long * self.rnd_between((0.8, 1.2));
+            let height = high * self.rnd_between((0.8, 1.2));
+            let end = [heading[0] * length / M, heading[1] * length / M, -EMBED];
+            self.track(end, (wave + half) / M, 0.0);
+            self.track([0.0, 0.0, height / M], half / M, 0.0);
+            let mut prim = Prim::new(
+                Shape::Fin {
+                    foot: as_f32([0.0, 0.0, -EMBED * M]),
+                    dir: [heading[0] as f32, heading[1] as f32],
+                    length: length as f32,
+                    height: (height + EMBED * M) as f32,
+                    half: half as f32,
+                    wave: wave as f32,
+                },
+                BARK,
+                false,
+                2.0 * half,
+            );
+            prim.trunk = true;
+            self.wood.push(prim);
         }
     }
 }

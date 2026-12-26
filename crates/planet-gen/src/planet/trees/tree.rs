@@ -1,6 +1,7 @@
 //! A Plant: how it is grown from its kind, and what it says of a Voxel.
 
 use super::*;
+use std::f64::consts::TAU;
 
 /// A Plant: its anchor on the ground, its frame (the way ahead, the way across and up) and its
 /// shapes, wood first.
@@ -11,6 +12,12 @@ pub(crate) struct Tree {
     pub(super) kind: Kind,
     /// Whether the ground it grows on is snow.
     pub(super) snowy: bool,
+    /// The moss on its trunk (#525).
+    pub(super) moss: bark::Moss,
+    /// Whether it is an old tree, which moss likes.
+    old: bool,
+    /// The radius of its trunk at the foot in Voxels, round which its bark is unrolled.
+    girth: f32,
     /// How deep the broken shell of its leaves goes, in Voxels.
     pub(super) shell: f64,
     pub(super) seed: u64,
@@ -24,6 +31,42 @@ pub(crate) struct Tree {
     /// How high above the anchor and how far to its side the Plant reaches, in Voxels.
     pub(super) height: f64,
     pub(super) width: f64,
+}
+
+/// How far under its surface a trunk is cut wood, not bark, in Voxels.
+const CUT_UNDER: f64 = 3.0;
+/// The least radius of wood that a bark's pattern is painted on, and that its relief moves, in
+/// Voxels: thinner wood shows the mean.
+const PATTERN_FROM: f64 = 3.0;
+/// And of a trunk, which is known by its bark when it is thin: a birch's.
+const TRUNK_PATTERN_FROM: f64 = 1.2;
+const RELIEF_FROM: f64 = 4.0;
+/// The farthest that a relief stands out: within a shape's margin.
+const RELIEF_OUT: f64 = 1.9;
+/// The widest Voxel that takes a bark's pattern, in Voxels: levels 0 and 1.
+const FINE_UP_TO: f64 = 2.0;
+/// Moss grows in a wet place, or in a damp one in the shade of a forest: the moisture and the
+/// crowding.
+const MOSS_WET: f64 = 0.75;
+const MOSS_DAMP: f64 = 0.5;
+const MOSS_SHADE: f64 = 0.75;
+const MOSS_SALT: u64 = 0x6d6f_7373;
+const UNDER_SALT: u64 = 0x756e_6465;
+
+/// Where a point is on a shape's unrolled bark.
+struct Unrolled {
+    /// The point's distance from the shape's axis and the shape's radius there.
+    q: f64,
+    r: f64,
+    wrap: bark::Wrap,
+    /// Voxels round the trunk, up it in the pattern's count and above the anchor.
+    u: f64,
+    v: f64,
+    h: f64,
+    /// 1 on the mossy side and -1 on the dry one.
+    side: f64,
+    /// Whether the wood lies rather than stands: a root on the ground.
+    lies: bool,
 }
 
 /// How many shapes one of [`Tree::runs`] is round: the builder adds a branch's shapes together,
@@ -158,12 +201,31 @@ impl Tree {
                 );
             }
         }
+        // The kinds from before the species take a bark of their own.
+        match kind {
+            Kind::Jungle if seed.is_multiple_of(3) => b.rebark(bark::VINED_BARK),
+            Kind::Jungle => b.rebark(bark::JUNGLE_BARK),
+            Kind::Savanna => b.rebark(bark::ACACIA_BARK),
+            Kind::Conifer => b.rebark(bark::SPRUCE_BARK),
+            _ => {}
+        }
+        if matches!(kind, Kind::Jungle | Kind::Savanna) {
+            b.shade_crown();
+        }
         let Builder {
             wood,
             leaf: leaves,
             extents,
+            old,
             ..
         } = b;
+        let girth = wood
+            .iter()
+            .find_map(|p| match p.shape {
+                Shape::Limb { ra, .. } => Some(ra),
+                _ => None,
+            })
+            .unwrap_or(1.0);
         let reach = kind.layer().reach();
         debug_assert!(extents.side <= reach.side, "{kind:?} {}", extents.side);
         debug_assert!(extents.high <= reach.up, "{kind:?} {}", extents.high);
@@ -178,6 +240,9 @@ impl Tree {
             frame,
             kind,
             snowy,
+            moss: bark::Moss::None,
+            old,
+            girth,
             shell,
             seed,
             prims,
@@ -266,6 +331,14 @@ impl Tree {
                     r = r.max(size * SOLID);
                 }
                 let q = distance(minus(p, plus(a, ab, t)));
+                // The bark's relief (#525), at level 0 alone.
+                if size <= 1.0
+                    && prim.trunk
+                    && r >= RELIEF_FROM
+                    && (q - r).abs() <= bark::RELIEF_REACH
+                {
+                    r = (r + self.relief(prim, p)).max(0.7 * r);
+                }
                 (q <= r).then_some(r - q)
             }
             Shape::Blob { c, r } => {
@@ -321,6 +394,35 @@ impl Tree {
                 let at = radius * (1.0 - z / height);
                 let slant = height / (height * height + radius * radius).sqrt();
                 (q <= at).then(|| ((at - q) * slant).min(z))
+            }
+            Shape::Fin {
+                foot,
+                dir,
+                length,
+                height,
+                half: wall,
+                wave,
+            } => {
+                let (foot, dir) = (foot.map(f64::from), dir.map(f64::from));
+                let d = [p[0] - foot[0], p[1] - foot[1]];
+                let z = p[2] - foot[2];
+                let x = (d[0] * dir[0] + d[1] * dir[1]) / f64::from(length);
+                if !(0.0..=1.0).contains(&x) || z < 0.0 {
+                    return None;
+                }
+                // It falls in a hollow curve to the ground, where its tip is buried.
+                let ground = EMBED * M;
+                let top = ground + (f64::from(height) - ground) * (1.0 - x) * (1.0 - x);
+                // One wave to the side and back over its length.
+                let bend = if x < 0.5 {
+                    16.0 * x * (0.5 - x)
+                } else {
+                    -16.0 * (x - 0.5) * (1.0 - x)
+                };
+                let across = (dir[0] * d[1] - dir[1] * d[0] - f64::from(wave) * bend).abs();
+                // Thick enough for its Voxels to hold together whichever way it runs.
+                let depth = (f64::from(wall).max(size * SOLID) - across).min(top - z);
+                (depth >= 0.0).then_some(depth)
             }
         }
     }
@@ -433,7 +535,7 @@ impl Tree {
                 }
                 false
             }
-            Shape::Limb { .. } => false,
+            Shape::Limb { .. } | Shape::Fin { .. } => false,
         }
     }
 
@@ -516,7 +618,7 @@ impl Tree {
         which
             .map(|k| &self.prims[k])
             .find(|prim| self.prim_has_at(prim, local, p, level, size))
-            .map(|prim| (prim.material, prim.leaf))
+            .map(|prim| (self.painted(prim, local, p, size), prim.leaf))
     }
 
     /// The numbers of the shapes that can be at a point of the box from `low` to `high`, or a
@@ -557,6 +659,188 @@ impl Tree {
                 }
             }
         }
+    }
+
+    /// The moss that the tree takes where it grows: cushions on an old temperate tree, a skirt
+    /// round a foot in a wet or a shady place, none elsewhere (#525).
+    pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
+        let woody = self.kind.layer() == Layer::Trees
+            && !matches!(self.kind, Kind::Cactus | Kind::Log | Kind::Savanna);
+        if !woody || self.snowy {
+            return self;
+        }
+        let temperate = matches!(self.kind, Kind::Oak | Kind::Maple | Kind::Beech);
+        let wet = moisture >= MOSS_WET || (crowd >= MOSS_SHADE && moisture >= MOSS_DAMP);
+        // One draw of the tree's own, apart from those that shape it.
+        let draw = crate::hash(self.seed ^ MOSS_SALT, [0; 3]) % 100;
+        if self.old && temperate && moisture >= MOSS_DAMP && draw < 70 {
+            self.moss = bark::Moss::Cushions;
+        } else if wet && draw < 60 {
+            self.moss = bark::Moss::Skirt;
+        }
+        self
+    }
+
+    /// Where the local point `p` is on the unrolled bark of the wood `prim`.
+    fn unrolled(&self, prim: &Prim, p: [f64; 3]) -> Option<Unrolled> {
+        let wrap = bark::Wrap {
+            around: TAU * f64::from(self.girth).max(1.0),
+        };
+        // Each tree reads the patterns from a place of its own.
+        let du = (self.seed & 1023) as f64 * (1.0 / 1024.0) * wrap.around;
+        let dv = ((self.seed >> 10) & 1023) as f64 * 0.25;
+        // The mossy side: a direction of the tree's own.
+        let mx = ((self.seed >> 20) & 255) as f64 - 127.5;
+        let my = ((self.seed >> 28) & 255) as f64 - 127.5;
+        let toward = (mx * mx + my * my).sqrt();
+        match prim.shape {
+            Shape::Limb { a, ab, ra, rb, .. } => {
+                let (a, ab) = (a.map(f64::from), ab.map(f64::from));
+                let (ra, rb) = (f64::from(ra), f64::from(rb));
+                let len = distance(ab);
+                if len <= 0.0 {
+                    return None;
+                }
+                let t = (dot(minus(p, a), ab) / (len * len)).clamp(0.0, 1.0);
+                let out = minus(p, plus(a, ab, t));
+                let q = distance(out);
+                let w = ab.map(|c| c / len);
+                // Two directions across the axis: the tree's ahead (its across for a limb that
+                // lies along ahead), made square to the axis, and the one square to both.
+                let k = usize::from(w[0].abs() > 0.9);
+                let e1: [f64; 3] =
+                    std::array::from_fn(|i| f64::from(u8::from(i == k)) - w[i] * w[k]);
+                let n = distance(e1);
+                let e1 = e1.map(|c| c / n);
+                let e2 = cross(w, e1);
+                // Up the tree for a trunk, along a limb that lies.
+                let v = if w[2].abs() > 0.7 {
+                    p[2]
+                } else {
+                    dot(minus(p, a), w)
+                };
+                Some(Unrolled {
+                    q,
+                    r: ra + (rb - ra) * t,
+                    wrap,
+                    u: bark::turns(dot(out, e1), dot(out, e2)) * wrap.around + du,
+                    v: v + dv,
+                    h: p[2],
+                    side: (out[0] * mx + out[1] * my) / (toward * q.max(1e-9)),
+                    lies: w[2].abs() <= 0.7,
+                })
+            }
+            Shape::Fin {
+                foot, dir, half, ..
+            } => {
+                let d = [p[0] - f64::from(foot[0]), p[1] - f64::from(foot[1])];
+                let (x, y) = (f64::from(dir[0]), f64::from(dir[1]));
+                let out = x * d[1] - y * d[0];
+                let face = if out >= 0.0 { 1.0 } else { -1.0 };
+                Some(Unrolled {
+                    q: out.abs(),
+                    // A wall is painted whatever its thickness.
+                    r: f64::from(half).max(PATTERN_FROM),
+                    wrap,
+                    u: d[0] * x + d[1] * y + du,
+                    v: p[2] + dv,
+                    h: p[2],
+                    side: face * (x * my - y * mx) / toward,
+                    lies: false,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// What the bark and the moss of `prim` say at the place `at`, in a Voxel fine enough for the
+    /// pattern or not.
+    fn skin(&self, prim: &Prim, at: &Unrolled, fine: bool) -> bark::Skin {
+        let mut skin = bark::Skin {
+            relief: 0.0,
+            material: prim.material,
+        };
+        let from = if prim.trunk {
+            TRUNK_PATTERN_FROM
+        } else {
+            PATTERN_FROM
+        };
+        if at.r < from {
+            return skin;
+        }
+        if fine && let Some(style) = bark::style(prim.material) {
+            skin = bark::pattern(style, at.wrap, at.u, at.v, at.h);
+        } else if !fine && prim.material == species::BIRCH_BARK && at.h < bark::BIRCH_FOOT_HIGH {
+            skin.material = bark::BIRCH_FOOT;
+        }
+        // Moss on a root grows in patches: whole, it would be a green log.
+        if prim.trunk && (!at.lies || at.wrap.noise(at.u, at.v, 5.0, 5.0, 174) > 0.55) {
+            let place = (at.u, at.v, at.h);
+            skin = bark::mossed(self.moss, at.wrap, place, at.side, skin, fine);
+        }
+        skin
+    }
+
+    /// How far the bark of the wood `prim` stands out at the local point `p`, in Voxels.
+    fn relief(&self, prim: &Prim, p: [f64; 3]) -> f64 {
+        match self.unrolled(prim, p) {
+            // No farther out than a shape's margin ([`Prim::margin`]).
+            Some(at) => {
+                // Shallower on a thin trunk, whose plates and ridges would twist it into a rope.
+                let depth = ((at.r - 3.0) * 0.25).min(1.0);
+                (self.skin(prim, &at, true).relief * depth).clamp(-bark::RELIEF_REACH, RELIEF_OUT)
+            }
+            None => 0.0,
+        }
+    }
+
+    /// The Material of a Voxel that `prim` has: its bark's pattern or its moss at the fine
+    /// levels and its mean beyond them, cut wood inside a trunk at level 0, and the pale
+    /// undersides of broad leaves. `p` is the point in the tree's frame and `world` on the
+    /// Planet.
+    pub(super) fn painted(&self, prim: &Prim, p: [f64; 3], world: [f64; 3], size: f64) -> Material {
+        let fine = size <= FINE_UP_TO;
+        if prim.leaf {
+            if fine && self.pale_under(prim, p, world, size) {
+                return species::PALE_LEAVES;
+            }
+            return prim.material;
+        }
+        let mossy = prim.trunk && self.moss != bark::Moss::None;
+        let style = bark::style(prim.material);
+        if style.is_none() && !mossy {
+            return prim.material;
+        }
+        let Some(at) = self.unrolled(prim, p) else {
+            return prim.material;
+        };
+        if size <= 1.0
+            && prim.trunk
+            && at.r - at.q > CUT_UNDER
+            && let Some(style) = style
+        {
+            return style.wood;
+        }
+        self.skin(prim, &at, fine).material
+    }
+
+    /// Whether the Voxel at `p` is on the pale underside of a broad-leaved tree's clump.
+    fn pale_under(&self, prim: &Prim, p: [f64; 3], world: [f64; 3], size: f64) -> bool {
+        let broad = matches!(
+            self.kind,
+            Kind::Oak | Kind::Maple | Kind::Birch | Kind::Beech
+        );
+        let Shape::Blob { c, r } = prim.shape else {
+            return false;
+        };
+        broad
+            && prim.material != DRY_LEAVES
+            && p[2] - f64::from(c[2]) < -0.24 * f64::from(r[2])
+            && crate::hash(
+                self.seed ^ UNDER_SALT,
+                world.map(|c| (c / size).floor() as i32),
+            ) % 100
+                < 55
     }
 
     /// The Material of the tree at `p`, a Voxel `size` wide: [`Tree::claim`], and snow on a leaf

@@ -98,7 +98,7 @@ pub use caves::Tube;
 /// conifer in every Biome row, with leaf and bark Materials of their own. 31 is the grass blades and
 /// flowers of #434 on grassy ground at levels 0 to 2, and a leaf shade a bush or shrub. 28 (#418),
 /// 29 (an earlier number of #522) and 30 (#362) are other branches' numbers.
-pub const GENERATOR_VERSION: u32 = 32;
+pub const GENERATOR_VERSION: u32 = 33;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

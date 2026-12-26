@@ -893,6 +893,7 @@ impl Planet {
             None => Extra::Nothing,
         };
         Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
+            .mossy(spot.moisture, crowd)
     }
 
     /// How much the ground rises along the frame's ahead and across at the clump of cover at `spot`,
@@ -1228,7 +1229,8 @@ impl Planet {
                                 continue;
                             }
                             if tree.prim_has(prim, p, size) {
-                                claimed[at] = Some((prim.material, prim.leaf));
+                                let material = tree.painted(prim, tree.local_of(p), p, size);
+                                claimed[at] = Some((material, prim.leaf));
                             }
                         }
                     }
@@ -1406,6 +1408,21 @@ impl Planet {
                             base.map(f64::from)
                                 .into_iter()
                                 .chain([f64::from(height), f64::from(radius)]),
+                        );
+                    }
+                    Shape::Fin {
+                        foot,
+                        dir,
+                        length,
+                        height,
+                        half,
+                        wave,
+                    } => {
+                        numbers.extend(
+                            foot.into_iter()
+                                .chain(dir)
+                                .chain([length, height, half, wave])
+                                .map(f64::from),
                         );
                     }
                 }

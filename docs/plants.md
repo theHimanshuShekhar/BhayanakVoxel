@@ -95,6 +95,14 @@ At most 255 Materials fit, because a test keeps four entries per Material within
 
 The bark's relief must be measured for memory and tracing cost, and the coarse levels must show its mean colour, so a trunk doesn't change colour with distance.
 
+**How it is built** (`planet/trees/bark.rs`, #525):
+
+- A part of a trunk has one **mean** bark Material, the average colour of its pattern (a test keeps the two equal). Levels 0 and 1 paint the pattern over it; level 2 and above show the mean. A trunk shows its pattern from 1.2 Voxels in radius and other wood from 3; the dark foot of a birch has its own mean.
+- Relief (ridges, plates, frond stubs) is on level 0 only, on standing trunk wood at least 4 Voxels thick in radius. It stands out at most 1.9 Voxels and is full depth from a radius of 7; on thinner trunks it is shallower, so they do not read as twisted rope. Cut wood shows where a level-0 trunk is cut more than 3 Voxels deep.
+- Moss is a skirt round the foot in wet or shaded places (in patches on the roots), or cushions up one side of old temperate trees. Trunk moss is its own Material (not ground moss).
+- Roots: young trees flare evenly, old ones spread wider, and one open-grown tree in four has snaking roots. Roots that run over rock are not built yet (the tree does not know where the boulders are).
+- Jungle trees have buttresses sized by height. New kinds call `Builder::buttresses` and `Builder::shade_crown`.
+
 ## 5. Age and death
 
 - **Dead wood is 1 forest tree in 20:** standing dead, fallen or a broken stump, in equal shares. It is twice that in old forest and Wetlands, and rare at the tree line, in dry lands and on beaches. In the Jungle fewer stand and more lie, and mossier.

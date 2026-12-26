@@ -112,6 +112,7 @@ use crate::caves::Dice;
 use crate::detail::Detail;
 use crate::rivers::Near;
 
+mod bark;
 mod blade_columns;
 mod blades;
 mod build;
@@ -158,14 +159,68 @@ pub(super) const M: f64 = VOXELS_PER_METRE;
 /// test checks them against it), and snow, which is [`SNOW`].
 pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
-/// The barks of the trees: the shared one first, then the species' own.
-pub const BARK_MATERIALS: [Material; 6] = [
+/// What the wood of a tree is painted with: the barks (the shared one first) and their tones,
+/// the moss on them and the cut wood inside (#525).
+pub const BARK_MATERIALS: [Material; 59] = [
     BARK,
     species::BIRCH_BARK,
     species::PINE_BARK,
     species::LARCH_BARK,
     species::FIR_BARK,
     species::BEECH_BARK,
+    bark::BIRCH_WHITE,
+    bark::BIRCH_BLACK,
+    bark::BEECH_DARK,
+    bark::LICHEN,
+    bark::OAK_RIDGE,
+    bark::OAK_FURROW,
+    bark::PINE_FOOT_BARK,
+    bark::PINE_PLATE,
+    bark::PINE_GROOVE,
+    bark::SPRUCE_BARK,
+    bark::SPRUCE_SCALE,
+    bark::REDWOOD_BARK,
+    bark::REDWOOD_LIGHT,
+    bark::REDWOOD_DARK,
+    bark::CHERRY_BARK,
+    bark::CHERRY_BAND,
+    bark::CHERRY_CURL,
+    bark::PALM_BARK,
+    bark::PALM_SCAR,
+    bark::PALM_FIBRE,
+    bark::JUNGLE_BARK,
+    bark::JUNGLE_DARK,
+    bark::VINED_BARK,
+    bark::VINE,
+    bark::DARK_MOSS,
+    bark::LIGHT_MOSS,
+    bark::MOSS,
+    bark::PINE_ORANGE,
+    bark::PINE_GREY,
+    bark::REDWOOD_RED,
+    bark::CHERRY_RED,
+    bark::BIRCH_CREAM,
+    bark::BIRCH_FOOT,
+    bark::OAK_PLAIN,
+    bark::POPLAR_PLAIN,
+    bark::ACACIA_PLAIN,
+    bark::BEECH_PLAIN,
+    bark::FIR_PLAIN,
+    bark::BAOBAB_PLAIN,
+    bark::LARCH_PLAIN,
+    bark::SPRUCE_PLAIN,
+    bark::PALM_PLAIN,
+    bark::DATE_PALM_PLAIN,
+    bark::JUNGLE_PLAIN,
+    bark::POPLAR_BARK,
+    bark::BAOBAB_BARK,
+    bark::ACACIA_BARK,
+    bark::DATE_PALM_BARK,
+    WOOD,
+    bark::PALE_WOOD,
+    bark::RED_WOOD,
+    bark::DARK_WOOD,
+    bark::GREY_WOOD,
 ];
 pub const LEAVES: Material = Material(20);
 pub const CACTUS: Material = Material(24);
@@ -216,7 +271,11 @@ pub const COVER_MATERIALS: [Material; 15] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 10] = [
+pub const LEAF_MATERIALS: [Material; 14] = [
+    bark::OLIVE_LEAVES,
+    bark::GOLD_LEAVES,
+    bark::LIGHT_NEEDLES,
+    bark::DEEP_NEEDLES,
     species::PALE_LEAVES,
     species::FIR_NEEDLES,
     LEAVES,

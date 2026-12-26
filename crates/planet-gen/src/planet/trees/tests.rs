@@ -449,10 +449,9 @@ fn a_voxel_is_what_its_brick_says_in_the_bricks_with_plants() {
                     let local = [x, y, z];
                     let voxel = coord.voxel(local);
                     assert_eq!(brick.get(local), planet.voxel(voxel), "{coord:?} {local:?}");
-                    plant +=
-                        usize::from(brick.get(local).is_some_and(|m| {
-                            m == BARK || m == CACTUS || LEAF_MATERIALS.contains(&m)
-                        }));
+                    plant += usize::from(brick.get(local).is_some_and(|m| {
+                        BARK_MATERIALS.contains(&m) || m == CACTUS || LEAF_MATERIALS.contains(&m)
+                    }));
                 }
             }
         }
@@ -2280,4 +2279,201 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
         );
         assert!(c[3] > 0, "level {level}: no bricks with leaves");
     }
+}
+
+fn colour(material: Material) -> [f64; 3] {
+    let table = materials::MaterialTable::built_in();
+    table.get(material).unwrap().colour.map(f64::from)
+}
+
+/// Points just under the bark of a tree's thick trunk wood, over its length and round it.
+fn on_the_bark(tree: &Tree) -> Vec<(&Prim, [f64; 3])> {
+    let mut points = Vec::new();
+    for prim in tree.prims.iter().filter(|p| p.trunk && !p.leaf) {
+        let Some((a, b)) = ends(prim) else { continue };
+        let Shape::Limb { ra, rb, .. } = prim.shape else {
+            continue;
+        };
+        let along = minus(b, a);
+        // The trunk's standing parts only.
+        if f64::from(ra.min(rb)) < 3.5 || along[2].abs() < 0.9 * distance(along) {
+            continue;
+        }
+        for i in 0..40 {
+            let t = (f64::from(i) + 0.5) / 40.0;
+            let at = plus(a, along, t);
+            let r = f64::from(ra) + (f64::from(rb) - f64::from(ra)) * t - 0.5;
+            for x in -3..=3 {
+                for y in -3..=3 {
+                    let d = [f64::from(x), f64::from(y), 0.0];
+                    let n = distance(d);
+                    if x * x + y * y >= 8 {
+                        points.push((prim, plus(at, d, r / n)));
+                    }
+                }
+            }
+        }
+    }
+    points
+}
+
+/// The coarse levels paint a trunk in the mean colour of what the fine ones paint: a tree's
+/// trunk has no colour step between levels (#525).
+#[test]
+fn a_trunk_has_no_colour_step_between_levels() {
+    let mut checked: Vec<Kind> = Vec::new();
+    for tree in trees() {
+        if checked.iter().filter(|&&k| k == tree.kind).count() >= 3 {
+            continue;
+        }
+        let points = on_the_bark(tree);
+        if points.len() < 400 {
+            continue;
+        }
+        let mean = |size: f64| {
+            let mut sum = [0.0; 3];
+            for &(prim, p) in &points {
+                let c = colour(tree.painted(prim, p, tree.world_of_local(p), size));
+                sum = std::array::from_fn(|i| sum[i] + c[i]);
+            }
+            sum.map(|c| c / points.len() as f64)
+        };
+        let (fine, coarse) = (mean(1.0), mean(4.0));
+        for i in 0..3 {
+            assert!(
+                (fine[i] - coarse[i]).abs() <= (0.15 * coarse[i]).max(0.015),
+                "{:?} moss {:?}, {} points: fine {fine:.3?}, coarse {coarse:.3?}",
+                tree.kind,
+                tree.moss,
+                points.len()
+            );
+        }
+        checked.push(tree.kind);
+    }
+    let mut kinds: Vec<_> = checked.iter().map(|k| format!("{k:?}")).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert!(kinds.len() >= 5, "{kinds:?}");
+}
+
+/// Moss grows on woody trees in wet places at every level, and none grows in dry ones.
+#[test]
+fn moss_grows_on_trunks_in_wet_places_at_every_level() {
+    let woody = |t: &&Tree| is_broadleaf(t.kind) || t.kind == Kind::Jungle;
+    let green = [bark::MOSS, bark::DARK_MOSS, bark::LIGHT_MOSS];
+    let (mut mossy, mut fine, mut coarse) = (0, 0, 0);
+    for tree in trees().iter().filter(woody).take(200) {
+        let mut bare = tree.clone();
+        bare.moss = bark::Moss::None;
+        assert_eq!(bare.clone().mossy(0.0, 0.0).moss, bark::Moss::None);
+        let wet = bare.mossy(1.0, 1.0);
+        if wet.moss == bark::Moss::None {
+            continue;
+        }
+        mossy += 1;
+        for (prim, p) in on_the_bark(&wet) {
+            let has =
+                |size: f64| green.contains(&wet.painted(prim, p, wet.world_of_local(p), size));
+            fine += usize::from(has(1.0));
+            coarse += usize::from(has(4.0));
+        }
+    }
+    assert!(mossy >= 20, "{mossy}");
+    assert!(fine > 0 && coarse > 0, "{fine} {coarse}");
+    let ratio = coarse as f64 / fine as f64;
+    assert!((0.8..1.25).contains(&ratio), "{fine} {coarse}");
+}
+
+/// Every broad-leaved tree stands on roots that are wider than its trunk (#525).
+#[test]
+fn a_broadleaf_trees_roots_flare_past_its_trunk() {
+    let mut checked = 0;
+    for tree in trees().iter().filter(|t| is_broadleaf(t.kind)) {
+        let Some(&Shape::Limb { ra, .. }) = tree.prims.first().map(|p| &p.shape) else {
+            continue;
+        };
+        let widest = (tree.prims.iter().filter(|p| p.trunk))
+            .filter_map(|p| match p.shape {
+                Shape::Limb { ra, rb, .. } => {
+                    let (a, b) = ends(p)?;
+                    let reach =
+                        |e: [f64; 3], r: f32| (e[0] * e[0] + e[1] * e[1]).sqrt() + f64::from(r);
+                    (a[2].min(b[2]) < 0.0).then(|| reach(a, ra).max(reach(b, rb)))
+                }
+                _ => None,
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            widest >= 1.2 * f64::from(ra),
+            "{:?}: {widest} of a trunk of {ra}",
+            tree.kind
+        );
+        checked += 1;
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+/// A jungle tree has buttresses, walls of wood from the foot, and no other kind has (#525).
+#[test]
+fn jungle_trees_have_buttresses() {
+    let mut jungle = 0;
+    for tree in trees() {
+        let fins = (tree.prims.iter())
+            .filter(|p| matches!(p.shape, Shape::Fin { .. }))
+            .inspect(|p| assert!(p.trunk && !p.leaf))
+            .count();
+        if tree.kind == Kind::Jungle {
+            assert!((4..=7).contains(&fins), "{fins}");
+            jungle += 1;
+        } else {
+            assert_eq!(fins, 0, "{:?}", tree.kind);
+        }
+    }
+    assert!(jungle > 10, "{jungle}");
+}
+
+/// A crown is lighter at the top than low down (#525).
+#[test]
+fn a_crowns_top_is_lighter_than_its_foot() {
+    let (mut top, mut foot) = ((0.0, 0), (0.0, 0));
+    for tree in trees().iter().filter(|t| is_broadleaf(t.kind)) {
+        let clusters: Vec<(f64, Material)> = (tree.prims.iter())
+            .filter_map(|p| match p.shape {
+                Shape::Blob { c, .. } if p.leaf && p.lo == 0 => Some((f64::from(c[2]), p.material)),
+                _ => None,
+            })
+            .collect();
+        let low = clusters.iter().map(|c| c.0).fold(f64::MAX, f64::min);
+        let high = clusters.iter().map(|c| c.0).fold(f64::MIN, f64::max);
+        for (z, material) in clusters {
+            let green = colour(material)[1];
+            let sum = if z > low + 0.7 * (high - low) {
+                &mut top
+            } else if z < low + 0.3 * (high - low) {
+                &mut foot
+            } else {
+                continue;
+            };
+            *sum = (sum.0 + green, sum.1 + 1);
+        }
+    }
+    let (top, foot) = (top.0 / f64::from(top.1), foot.0 / f64::from(foot.1));
+    assert!(top > 1.2 * foot, "top {top:.3}, foot {foot:.3}");
+}
+
+/// The pattern of the bark is in the bricks of level 0, not only on a tree asked by itself.
+#[test]
+fn a_birchs_bricks_of_level_0_have_its_white_bark() {
+    let planet = planet();
+    let births = scan().sites.iter().filter(|s| s.kind == Kind::Birch);
+    let (mut asked, mut white) = (0, 0);
+    for site in births.take(20) {
+        let brick = planet.brick(brick_of(on_trunk(site), 0));
+        asked += 1;
+        white += usize::from((0..512).any(|i| {
+            let local = [i % 8, i / 8 % 8, i / 64].map(|c| c as u8);
+            brick.get(local) == Some(bark::BIRCH_WHITE)
+        }));
+    }
+    assert!(asked > 5 && white * 2 > asked, "{white} of {asked}");
 }
