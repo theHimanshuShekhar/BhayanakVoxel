@@ -3799,6 +3799,21 @@ mod tests {
         assert!(!failed, "map hashes:\n{report}");
     }
 
+    /// The Glaciers on a map fine enough to hold many: the same at 1, 4 and all threads. The maps
+    /// of the pinned hashes are too coarse to show much of the stage.
+    #[test]
+    fn the_glaciers_are_the_same_at_1_4_and_all_threads() {
+        let all = machine::threads().max(8);
+        let hashes: Vec<(u64, u64)> = [1, 4, all]
+            .map(|threads| {
+                let (map, _) = WorldMap::with_threads(0x2a, 512, 1_000_000, threads);
+                assert!(!map.glaciers().is_empty(), "no Glaciers to compare");
+                (map.content_hash(), map.glaciers().content_hash())
+            })
+            .into();
+        assert_eq!(hashes, [hashes[0]; 3], "threads changed the Glaciers");
+    }
+
     /// The past ice age's carving (#418) on the test map: it carves, the same at 1, 4 and all
     /// threads; it only lowers land, never below its floor; more lakes come of it, the routing
     /// keeps its promises on the carved ground, and the build is the same at any thread count.
