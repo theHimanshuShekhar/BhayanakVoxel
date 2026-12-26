@@ -93,9 +93,9 @@ pub use trees::{
     DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TIP,
     GRASS_TUFT, JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS,
     LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP,
-    SAVANNA_LEAVES, SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS,
-    STRAW_TIP, SiteCacheMemory, UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
-    coarse_cache_bytes, site_cache_bytes,
+    SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL,
+    STRAW_GRASS, STRAW_TIP, SiteCacheMemory, UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD,
+    YELLOW_FLOWERS, coarse_cache_bytes, site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -839,7 +839,9 @@ impl Planet {
             .terrain_sized(point, size)
             .or_else(|| self.crystal_at(point, size))
             .or_else(|| self.plant_at(point, size));
-        self.blade_at((size as u32).trailing_zeros() as usize, point, now)
+        let level = (size as u32).trailing_zeros() as usize;
+        let now = self.blade_at(level, point, now);
+        self.seagrass_at(level, point, now)
     }
 
     /// Whether the Voxel sampled at `point`, a solid one (of the ground or of an added Formation),
@@ -1158,6 +1160,7 @@ impl Planet {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
         self.grow_blades(level, coord, &mut brick);
+        self.grow_seagrass(level, coord, &mut brick);
         brick
     }
 
@@ -1234,11 +1237,8 @@ impl Planet {
                                     .all(|&id| !biomes::table().get(id).sea_ice)
                             }))
                 {
-                    // Where a sea Plant can stand (#531) the water is not plain: it is made
-                    // Voxel by Voxel below, and the Plants are written into it.
-                    if !self.sea_plants_may_stand(level, coord) {
-                        return Brick::solid(WATER);
-                    }
+                    // The sea Plants (#531) are written into it afterwards.
+                    return Brick::solid(WATER);
                 }
             }
         } else if carvers.is_empty() && sealed() {
