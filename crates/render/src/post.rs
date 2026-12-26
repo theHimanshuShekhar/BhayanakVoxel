@@ -523,8 +523,11 @@ pub(crate) enum Exposed {
 /// The samples after which the Reference view holds the exposure it has metered. The mean of fewer
 /// is too noisy to meter (its dark pixels read as a dark scene and push the exposure up), and the
 /// exposure that settles is the one of a view that has enough for the metering to be steady; from
-/// there on the image converges at the exposure it has, as a settled view should.
-pub const REFERENCE_METERED_UP_TO: u32 = 16;
+/// there on the image converges at the exposure it has, as a settled view should. A sunlit view is
+/// steady within a few samples, but a cave that only a far mouth lights is mostly black for
+/// hundreds: the crystal cave at noon opened 1.5 stops too far when it was held from 16, and is
+/// within 0.05 stops of its converged mean from 1024 (#490).
+pub const REFERENCE_METERED_UP_TO: u32 = 1024;
 
 /// The passes, and the exposure each view keeps from frame to frame.
 pub(crate) struct Post {

@@ -622,8 +622,8 @@ fn courtyard() -> Scene {
 fn the_reference_view_looks_as_bright_at_four_samples_as_at_sixty_four() {
     // Looking into the courtyard: four samples' mean is mostly dark pixels, and a meter that
     // read each of them would push the exposure up. The Reference view meters the mean's 4 x 4 boxes
-    // and holds the exposure from 16 samples, so the brightness the view converges at is the
-    // one it starts at, to within the noise.
+    // and holds the exposure from REFERENCE_METERED_UP_TO samples, so the brightness the view
+    // converges at is the one it starts at, to within the noise.
     let scene = courtyard();
     let camera = Camera::looking_at([0.5, 12.0, 0.5], [0.5, -14.0, 0.5]);
     let mut gpu = Offscreen::new(SIZE * 2, SIZE * 2, &scene).unwrap();
@@ -638,16 +638,80 @@ fn the_reference_view_looks_as_bright_at_four_samples_as_at_sixty_four() {
     };
     let one = stops(&mut gpu, 4);
     let sixty_four = stops(&mut gpu, 60);
+    take(&mut gpu, &camera, render::post::REFERENCE_METERED_UP_TO);
+    let held = stops(&mut gpu, 0);
     let later = stops(&mut gpu, 192);
-    eprintln!("exposure at 4: {one}, 64: {sixty_four}, 256: {later} stops");
+    eprintln!("exposure at 4: {one}, 64: {sixty_four}, held: {held}, later: {later} stops");
     // Within 0.04 stops (3 % in brightness). Metered on pixels, not boxes, the same views differ by
     // 0.065 on lavapipe: the bound is between the two.
     assert!(
         (one - sixty_four).abs() < 0.04,
         "{one} stops at 4 samples, {sixty_four} at 64"
     );
-    // Held from 16 samples: more of them make the noise fall and do not move the brightness.
-    assert_eq!(later, sixty_four, "the exposure is held");
+    // Held: more samples make the noise fall and do not move the brightness.
+    assert_eq!(later, held, "the exposure is held");
+    assert!(
+        (held - sixty_four).abs() < 0.04,
+        "{sixty_four} stops at 64 samples, held at {held}"
+    );
+}
+
+/// Takes samples of the Reference view of `camera` until it has `samples`, in as many dispatches
+/// as that is.
+fn take(gpu: &mut Offscreen, camera: &Camera, samples: u32) {
+    while gpu.reference_samples() < samples {
+        gpu.reference_batch(camera, samples - gpu.reference_samples());
+    }
+}
+
+#[test]
+fn the_reference_view_meters_a_dim_view_on_enough_samples_to_see_it() {
+    // A closed rock room that one window lights: at 16 samples most of its pixels have not yet
+    // found the window and read as black, so a meter that held there opened far too wide (#490).
+    let rock = material("rock");
+    let mut store = BrickStore::new();
+    for x in -16..176 {
+        for y in -16..76 {
+            for z in -16..176 {
+                let inside = (0..160).contains(&x) && (0..60).contains(&y) && (0..160).contains(&z);
+                let window =
+                    (-16..0).contains(&x) && (30..46).contains(&y) && (100..116).contains(&z);
+                if !inside && !window {
+                    store.set(VoxelCoord([x, y, z]), Some(rock));
+                }
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let camera = Camera::looking_at([20.0, 32.0, 20.0], [110.0, 20.0, 110.0]);
+    let room = || {
+        let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
+        gpu.set_stages(Stages {
+            exposure: true,
+            ..OFF
+        });
+        gpu.set_sun(Sun::new([0.5, 0.866, 0.0], 0.03).unwrap());
+        gpu
+    };
+    let mut gpu = room();
+    take(&mut gpu, &camera, 16);
+    let early = gpu.exposure_stops(true).unwrap();
+    take(&mut gpu, &camera, render::post::REFERENCE_METERED_UP_TO);
+    let held = gpu.exposure_stops(true).unwrap();
+    // What a much longer mean meters: a debug view takes its samples without metering them, and
+    // the lit image is then metered afresh.
+    let mut long = room();
+    long.set_debug_view(DebugView::Normals);
+    take(&mut long, &camera, 8192);
+    long.set_debug_view(DebugView::Lit);
+    long.reference_batch(&camera, 1);
+    assert!(long.reference_samples() > 8192);
+    let truth = long.exposure_stops(true).unwrap();
+    eprintln!("the dim room: {early} stops at 16 samples, held at {held}, a long mean {truth}");
+    assert!(
+        (held - truth).abs() < 0.1,
+        "held at {held} stops, and a long mean of the room meters {truth}"
+    );
 }
 
 #[test]
@@ -1053,8 +1117,9 @@ fn the_bloom_of_a_bright_pixel_is_the_prototypes_blur_at_its_sigmas_within_the_q
 #[test]
 fn the_reference_view_meters_afresh_after_a_debug_view_instead_of_holding_a_stale_exposure() {
     // A bright view is metered; a debug view is shown (the exposure passes are skipped); the view
-    // changes, and 20 samples pass (more than the 16 after which the exposure is held); back on the
-    // lit image the Reference view must have metered the new view, not hold the old one.
+    // changes, and more samples pass than the REFERENCE_METERED_UP_TO after which the exposure is
+    // held; back on the lit image the Reference view must have metered the new view, not hold the
+    // old one.
     let scene = floor_of(material("clear glass"));
     let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
     gpu.set_stages(Stages {
@@ -1067,9 +1132,13 @@ fn the_reference_view_meters_afresh_after_a_debug_view_instead_of_holding_a_stal
     let bright = gpu.exposure_stops(true).unwrap();
     gpu.set_debug_view(DebugView::Normals);
     gpu.reference_batch(&overhead(), 1);
-    // The view changes (the sun goes down) and takes 20 samples under the debug view.
+    // The view changes (the sun goes down) and takes its samples under the debug view.
     gpu.set_sun(Sun::new(NO_SUN, 0.02).unwrap());
-    gpu.reference_batch(&overhead(), 20);
+    take(
+        &mut gpu,
+        &overhead(),
+        render::post::REFERENCE_METERED_UP_TO + 4,
+    );
     gpu.set_debug_view(DebugView::Lit);
     gpu.reference_batch(&overhead(), 1);
     let metered = gpu.exposure_stops(true).unwrap();
