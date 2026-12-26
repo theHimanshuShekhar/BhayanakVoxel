@@ -287,10 +287,7 @@ impl Planet {
         // moves it (#362): with no sand in either, its ground need not be found.
         let table = biomes::table();
         let no_sand = |blend: &crate::world_map::Blend| {
-            blend
-                .biomes
-                .iter()
-                .all(|&b| table.get(b).surface != SAND)
+            blend.biomes.iter().all(|&b| table.get(b).surface != SAND)
         };
         if blend.temperature < WARM_FROM
             || (no_sand(&blend) && no_sand(&self.map.frayed_blend(up, 1.0, &mut cache.warp)))
