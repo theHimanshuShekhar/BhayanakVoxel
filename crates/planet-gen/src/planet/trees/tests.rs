@@ -87,6 +87,21 @@ pub(super) fn is_broadleaf(kind: Kind) -> bool {
     matches!(kind, Kind::Oak | Kind::Maple | Kind::Birch | Kind::Beech)
 }
 
+/// Every kind that is a broadleaf by its form, #524's too: not the conifers, the palm, or the
+/// acacia's flat umbrella.
+fn is_broadleaved(kind: Kind) -> bool {
+    is_broadleaf(kind)
+        || matches!(
+            kind,
+            Kind::Willow
+                | Kind::Poplar
+                | Kind::Cherry
+                | Kind::Baobab
+                | Kind::JungleTree
+                | Kind::SmallJungleTree
+        )
+}
+
 pub(super) fn is_conifer(kind: Kind) -> bool {
     matches!(kind, Kind::Pine | Kind::Spruce | Kind::Fir | Kind::Larch)
 }
@@ -1268,11 +1283,19 @@ fn a_dry_biomes_broadleaf_trees_stand_by_water_only() {
             let (low, high) = box_at(up, 2000.0);
             for tree in trees_in_box_of(low, high) {
                 let up = unit(tree.anchor).unwrap();
-                let in_dry = planet.plant_spot(up).is_some_and(|spot| {
-                    ["Desert dunes", "Sandstone valley", "Cold steppe"]
-                        .contains(&biomes::table().get(spot.biome).name.as_str())
-                });
-                if !is_broadleaf(tree.kind) || !in_dry {
+                let Some(row) = (planet.plant_spot(up))
+                    .map(|spot| biomes::table().get(spot.biome))
+                    .filter(|row| {
+                        ["Desert dunes", "Sandstone valley", "Cold steppe"]
+                            .contains(&row.name.as_str())
+                    })
+                else {
+                    continue;
+                };
+                // The palm and the acacia count where a waterside row names them.
+                let named =
+                    entries(row).any(|(kind, mode, _)| mode == Mode::Riparian && kind == tree.kind);
+                if !is_broadleaved(tree.kind) && !named {
                     continue;
                 }
                 trees += 1;
@@ -1381,8 +1404,15 @@ fn a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes() {
     ] {
         let mut tinted = 0;
         // (The Voxels of level 10 are 51 m wide: a few more places, for the slope and the
-        // snow that leave some of them as they were.)
-        for up in texels_of(name, 24) {
+        // snow that leave some of them as they were, all inside the Biome: the Boreal valley's
+        // border texels are steep slopes into the Cold steppe and the snow.)
+        let id = biomes::table().find(name).expect(name);
+        let inside: Vec<[f64; 3]> = texels_of(name, 2000)
+            .into_iter()
+            .filter(|&up| box_is_biome(up, 640.0, id))
+            .collect();
+        let step = (inside.len() / 24).max(1);
+        for up in inside.into_iter().step_by(step).take(24) {
             let radius = planet.sea_radius() + planet.ground_height(up);
             let point = up.map(|u| u * radius);
             let size = f64::from(1u32 << (MAX_LEVEL + 1));
@@ -2503,10 +2533,11 @@ fn a_broadleaf_trees_roots_flare_past_its_trunk() {
 }
 
 /// A jungle tree has buttresses, walls of wood from the foot, and no other kind has (#525): all
-/// but the young ones (#524), which are under 15 m, where a grown one is at least 20.
+/// but the young ones (#524), which are under 15 m, where a grown one is at least 20. A young one
+/// has the root flare of every young tree instead.
 #[test]
 fn jungle_trees_have_buttresses() {
-    let mut jungle = 0;
+    let (mut jungle, mut young) = (0, 0);
     for tree in trees() {
         let fins = (tree.prims.iter())
             .filter(|p| matches!(p.shape, Shape::Fin { .. }))
@@ -2518,8 +2549,29 @@ fn jungle_trees_have_buttresses() {
         } else {
             assert_eq!(fins, 0, "{:?}", tree.kind);
         }
+        if tree.kind == Kind::JungleTree && tree.height < 15.0 * M {
+            // The flare is a short upright limb of trunk at the foot, half again as wide at
+            // the ground as the trunk is there.
+            let trunk = (tree.prims.iter())
+                .find_map(|p| match p.shape {
+                    Shape::Limb { ra, rooted: true, .. } if p.trunk => Some(ra),
+                    _ => None,
+                })
+                .expect("a trunk");
+            let flares = (tree.prims.iter())
+                .filter(|p| {
+                    p.trunk
+                        && matches!(p.shape, Shape::Limb { a, ab, ra, rooted: false, .. }
+                            if a[0] == 0.0 && a[1] == 0.0 && ab[0] == 0.0 && ab[1] == 0.0
+                                && a[2] < 0.0 && ra >= 1.4 * trunk)
+                })
+                .count();
+            assert_eq!(flares, 1, "a young jungle tree of {} m", tree.height / M);
+            young += 1;
+        }
     }
     assert!(jungle > 10, "{jungle}");
+    assert!(young > 0, "a young jungle tree in the scan");
 }
 
 /// A crown is lighter at the top than low down (#525).
