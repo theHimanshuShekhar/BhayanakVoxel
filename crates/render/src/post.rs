@@ -1057,7 +1057,13 @@ mod tests {
         let grey = 0.18 * (-night).exp2();
         // One pixel in sixteen is `over` times the ground: the lamp's.
         let with_lamp = |dusk, over: f32| {
-            let pixel = move |k: usize| if k % 16 == 0 { grey * over } else { grey };
+            let pixel = move |k: usize| {
+                if k.is_multiple_of(16) {
+                    grey * over
+                } else {
+                    grey
+                }
+            };
             metered_frame(evening(limit, dusk, 0.0), pixel, Exposed::Primary)
         };
         let open = with_lamp(0.0, 100.0);
