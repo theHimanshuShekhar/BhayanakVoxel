@@ -2055,3 +2055,24 @@ density = 600.0
 fluid = "none"
 walk_through = false
 waterlogged = false
+
+[[material]]
+id = 200
+name = "seagrass bed"
+category = "natural"
+colour = [0.34, 0.36, 0.2]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.2
+roughness = 0.92
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 1.0
+density = 1600.0
+fluid = "sand"
+walk_through = false
+waterlogged = false

@@ -12,7 +12,7 @@
 
 use std::cell::Cell;
 
-use brick_store::WaterEntry;
+use brick_store::{Material, WaterEntry};
 
 use crate::scene::{
     BRICK_HEADER_WORD, BRICK_PALETTE_WORD, REGION_WORDS, SOLID_FLAG, Scene, header_bits,
@@ -108,7 +108,12 @@ struct Walk {
     inv: [f32; 3],
     step: [i32; 3],
     upper: [i32; 3],
+    /// The Material that the ray goes through as if it were air; [`NOTHING_PASSED`] for none.
+    passed: u32,
 }
+
+/// No Material has this id, which is wider than one.
+const NOTHING_PASSED: u32 = u32::MAX;
 
 /// The axis a DDA steps along: the smallest of `t`, ties to x, then y, then z.
 fn first_axis(t: [f32; 3]) -> usize {
@@ -260,9 +265,11 @@ fn walk_brick(
         let bit = local[0] | local[1] << 3 | local[2] << 6;
         if scene.bricks[entry + (bit >> 5) as usize] >> (bit & 31) & 1 != 0 {
             let material = mixed_material(scene, entry, bit);
-            let mut hit = hit_level_voxel(ray, w, level, t, normal, voxel, material);
-            hit.water = scene.water_entry_at(entry as u32);
-            return Some(hit);
+            if material != w.passed {
+                let mut hit = hit_level_voxel(ray, w, level, t, normal, voxel, material);
+                hit.water = scene.water_entry_at(entry as u32);
+                return Some(hit);
+            }
         }
         let axis = first_axis(next);
         t = min3(next);
@@ -290,6 +297,9 @@ fn hit_brick(
 ) -> Option<Hit> {
     let first = brick.map(|b| b * 8);
     if entry & SOLID_FLAG != 0 {
+        if entry & 0xffff == w.passed {
+            return None;
+        }
         let last = first.map(|f| f + 7);
         let voxel = clamp3(voxel_at(ray, w, enter.t).map(|v| v >> level), first, last);
         return Some(hit_level_voxel(
@@ -372,6 +382,9 @@ fn hit_region(
     let first_ref = scene.regions[base + 16];
     if first_ref & SOLID_FLAG != 0 {
         // The whole region is one Material.
+        if first_ref & 0xffff == w.passed {
+            return None;
+        }
         let voxel = clamp3(
             voxel_at(ray, w, enter.t).map(|v| v >> level),
             first.map(|f| f * 8),
@@ -519,6 +532,16 @@ fn hit_level(scene: &Scene, ray: &Ray, w: &Walk, level: u32, from: f32, limit: f
 
 /// The first solid Voxel along `ray`, if any.
 pub fn trace(scene: &Scene, ray: &Ray) -> Option<Hit> {
+    trace_passing(scene, ray, NOTHING_PASSED)
+}
+
+/// [`trace`] with the Voxels of `passed` not there: what a tool that works under the water looks
+/// at (#531).
+pub fn trace_through(scene: &Scene, ray: &Ray, passed: Material) -> Option<Hit> {
+    trace_passing(scene, ray, u32::from(passed.0))
+}
+
+fn trace_passing(scene: &Scene, ray: &Ray, passed: u32) -> Option<Hit> {
     let d: [f32; 3] = std::array::from_fn(|a| {
         if ray.dir[a].abs() < TINY {
             TINY
@@ -531,6 +554,7 @@ pub fn trace(scene: &Scene, ray: &Ray) -> Option<Hit> {
         inv: d.map(|d| 1.0 / d),
         step: d.map(|d| if d > 0.0 { 1 } else { -1 }),
         upper: d.map(|d| i32::from(d > 0.0)),
+        passed,
     };
 
     // Clip the ray to the ball that has the whole Planet in it: nothing is found outside it.
@@ -630,6 +654,35 @@ mod tests {
         let (hit, _) = trace_counting(&scene, &ray([7, 7, 12], [0.0, 0.0, -1.0]));
         let hit = hit.unwrap();
         assert_eq!((hit.voxel, hit.normal), ([7, 7, 7], [0, 0, 1]));
+    }
+
+    #[test]
+    fn a_ray_through_water_hits_what_stands_in_it_and_under_it() {
+        let water = brick_store::WATER_MATERIAL;
+        // Water from the first brick on, whole bricks of it and a mixed one, with the bed last.
+        let mut store = BrickStore::new();
+        for x in 8..30 {
+            for y in 0..8 {
+                for z in 0..8 {
+                    store.set(VoxelCoord([x, y, z]), Some(water));
+                }
+            }
+        }
+        store.set(VoxelCoord([30, 4, 4]), Some(STONE));
+        store.set(VoxelCoord([20, 2, 2]), Some(STONE));
+        let scene = Scene::new(&store, None);
+        let along = |y, z| ray([0, y, z], [1.0, 0.0, 0.0]);
+        let at = |hit: Option<Hit>| hit.map(|h| (h.voxel[0], h.material));
+        assert_eq!(at(trace(&scene, &along(4, 4))), Some((8, water.0)));
+        assert_eq!(
+            at(trace_through(&scene, &along(4, 4), water)),
+            Some((30, STONE.0))
+        );
+        assert_eq!(
+            at(trace_through(&scene, &along(2, 2), water)),
+            Some((20, STONE.0))
+        );
+        assert_eq!(at(trace_through(&scene, &along(6, 6), water)), None);
     }
 
     #[test]

@@ -125,6 +125,7 @@ mod kinds;
 mod place;
 #[cfg(test)]
 mod porosity;
+mod seagrass;
 mod shape;
 mod sites;
 mod species;
@@ -141,6 +142,7 @@ use kinds::*;
 pub use kinds::{COVER_KINDS, KIND_NAMES, Kind};
 #[cfg(test)]
 use place::*;
+pub use seagrass::SEAGRASS_BED;
 use shape::Shape;
 use shape::*;
 use sites::*;
