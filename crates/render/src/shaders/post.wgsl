@@ -4,11 +4,13 @@
 // Reference view's mean stays the light of its samples, ADR 0005).
 //
 // The passes, each its own line in the GPU timings:
-//   exposure        the mean of the log of the luminance, one partial sum per workgroup;
+//   exposure        the mean of the log of the luminance, one partial sum per workgroup, and after
+//                   dusk the histogram of the bright pixels;
 //   exposure_adapt  those summed, the exposure that puts the mean at middle grey, held within what
-//                   the light allows (the Camera exposure: camera_exposure.rs), and the exposure of
-//                   this frame: the one before it, moved towards that by `k` (1 - e^(-dt / tau))
-//                   in stops;
+//                   the light allows (the Camera exposure: camera_exposure.rs), taken part of the
+//                   way to the night's through the evening and closed further for bright pixels
+//                   after dusk (docs/look.md), and the exposure of this frame: the one before it,
+//                   moved towards that by `k` (1 - e^(-dt / tau)) in stops;
 //   bloom_down      the image at a quarter of its size, a box of 4 x 4;
 //   bloom_h         that blurred along x at three scales, one image each;
 //   bloom_v         those blurred along y and averaged: the bloom, at a quarter of the size;
@@ -43,6 +45,10 @@ struct Post {
     // How much of the night Grade's ground there is outdoors (0 to 1); nothing; the share of the
     // sky at which the camera is fully outdoors; how much of the Golden hour there is (0 to 1).
     light: vec4<f32>,
+    // How far the evening is from day to night (0 to 1); the stops that show what is in front of
+    // the camera now as bright as the night will; how much the highlights close the camera (0 by
+    // day); nothing.
+    dusk: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> post: Post;
@@ -66,6 +72,9 @@ struct Post {
 @group(0) @binding(15) var shown: texture_storage_2d<rgba8unorm, write>;
 // x is the share of the sky that the camera sees, 0 to 1 (sky_probe.wgsl).
 @group(0) @binding(16) var<storage, read> sky_share: array<f32>;
+// The bright pixels, by how far they are over HIGHLIGHT at the night limit's exposure: bins of half
+// a stop from HIGHLIGHT_FIRST, each pixel split between the two nearest in sixteenths.
+@group(0) @binding(17) var<storage, read_write> highlights: array<atomic<u32>, 32>;
 
 // The grey that the exposure puts the image's mean at.
 const MIDDLE_GREY = 0.18;
@@ -76,6 +85,15 @@ const PAST_THE_WINDOW = 3.0;
 // In space, where black pixels do not count, a pixel's weight rises from none at the darkest the
 // metering looks at to all of it this many stops above.
 const SPACE_FADE_STOPS = 2.0;
+// The highlights (#490): after dusk the camera closes until the brightest HIGHLIGHT_SHARE of the
+// picture sits at HIGHLIGHT (linear, before the curve) in the log mean, so that a lamp is not a
+// white patch. No further than HIGHLIGHT_MOST stops under the night limit's exposure.
+const HIGHLIGHT = 2.0;
+const HIGHLIGHT_SHARE = 0.02;
+const HIGHLIGHT_MOST = 6.0;
+const HIGHLIGHT_BINS = 32u;
+const HIGHLIGHT_FIRST = -4.0;
+const HIGHLIGHT_STEP = 0.5;
 
 // The Lottes curve (post.rs `Lottes`): contrast, shoulder, the most light it holds, and the grey
 // it takes to what grey.
@@ -147,6 +165,43 @@ fn metered(pixel: f32) -> vec2<f32> {
 }
 
 var<workgroup> sums: array<vec2<f32>, 256>;
+var<workgroup> bright: array<atomic<u32>, 32>;
+
+// Counts a pixel into the histogram of the highlights.
+fn count_highlight(pixel: f32) {
+    var over = HIGHLIGHT_FIRST;
+    // False for a pixel that is not a number, which counts as black.
+    if pixel > 0.0 {
+        over = log2(pixel / HIGHLIGHT) + post.camera.y;
+    }
+    let at = clamp((over - HIGHLIGHT_FIRST) / HIGHLIGHT_STEP, 0.0, f32(HIGHLIGHT_BINS - 1u));
+    let bin = u32(at);
+    let next = u32(round((at - f32(bin)) * 16.0));
+    atomicAdd(&bright[bin], 16u - next);
+    if next > 0u {
+        atomicAdd(&bright[min(bin + 1u, HIGHLIGHT_BINS - 1u)], next);
+    }
+}
+
+// The mean over HIGHLIGHT, in stops at the night limit's exposure, of the brightest
+// HIGHLIGHT_SHARE of the pixels counted, and empties the histogram.
+fn highlight_mean() -> f32 {
+    var counts: array<u32, 32>;
+    var total = 0.0;
+    for (var i = 0u; i < HIGHLIGHT_BINS; i++) {
+        counts[i] = atomicExchange(&highlights[i], 0u);
+        total += f32(counts[i]);
+    }
+    let wanted = total * HIGHLIGHT_SHARE;
+    var left = wanted;
+    var sum = 0.0;
+    for (var i = i32(HIGHLIGHT_BINS) - 1; i >= 0; i--) {
+        let taken = min(f32(counts[i]), left);
+        sum += taken * (HIGHLIGHT_FIRST + HIGHLIGHT_STEP * f32(i));
+        left -= taken;
+    }
+    return select(HIGHLIGHT_FIRST, sum / wanted, wanted > 0.0);
+}
 
 @compute @workgroup_size(16, 16)
 fn exposure(
@@ -174,7 +229,11 @@ fn exposure(
             } else {
                 c = textureLoad(source, vec2<i32>(id.xy), 0).rgb;
             }
-            value = metered(luminance(light_of(c)));
+            let y = luminance(light_of(c));
+            value = metered(y);
+            if post.dusk.z > 0.0 {
+                count_highlight(y);
+            }
         }
     }
     sums[local] = value;
@@ -187,6 +246,12 @@ fn exposure(
     }
     if local == 0u {
         partials[group.y * groups.x + group.x] = sums[0];
+    }
+    if local < HIGHLIGHT_BINS {
+        let count = atomicLoad(&bright[local]);
+        if count > 0u {
+            atomicAdd(&highlights[local], count);
+        }
     }
 }
 
@@ -211,7 +276,20 @@ fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
         var target_stops = window.y;
         if sums[0].y > 0.0 {
             let mean = sums[0].x / sums[0].y;
-            target_stops = clamp(log2(grey_luminance()) - mean, window.x, window.y);
+            // What the camera would do with no night limit.
+            let w = daylight_weight();
+            let open = mix(post.camera.y, post.camera.x, w) + post.camera.w;
+            var stops = clamp(log2(grey_luminance()) - mean, window.x, open);
+            // The evening (#490): the camera follows the falling light only in part, so that the
+            // picture goes evenly from what it is by day to what it will be by night. No sky, no
+            // evening.
+            stops -= post.dusk.x * w * max(stops - post.dusk.y, 0.0);
+            target_stops = min(stops, window.y);
+        }
+        // The highlights close the camera further once the sun is down: a lamp.
+        if post.dusk.z > 0.0 {
+            let held = post.camera.y - min(highlight_mean(), HIGHLIGHT_MOST);
+            target_stops -= post.dusk.z * max(target_stops - held, 0.0);
         }
         // The eye adapts in stops, so a step of N stops takes the same time to cross whether the
         // image went brighter or darker. The first frame has nothing to adapt from.

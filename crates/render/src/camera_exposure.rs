@@ -21,7 +21,7 @@ pub const CD_PER_M2_PER_U: f32 = 7_200.0;
 /// The stops taken off the metered EV100: the picture is half a stop brighter than a meter's.
 pub const EV100_COMPENSATION: f32 = 0.5;
 /// The night limit: the camera never opens past this EV100, so a darker scene is darker.
-pub const NIGHT_LIMIT_EV100: f32 = -1.0;
+pub const NIGHT_LIMIT_EV100: f32 = -2.0;
 /// The most the camera closes, in EV100.
 pub const EV100_CEILING: f32 = 15.6;
 /// How far the pixels may open the camera past the light's setting, in stops. Dense shade takes
@@ -155,6 +155,17 @@ pub fn outdoor_ev100(light: &Outdoors) -> f32 {
         light.moon_mu,
     );
     ev100_within(light.night_limit, sun, light.mu_s, sky, night)
+}
+
+/// How many stops the light outdoors is above the night's own, the sky's night floor and the Moon
+/// with the sun gone: 0 in the night. The camera tells by it how bright the picture in front of it
+/// will be once it is night, which the evening is faded towards (`post.wgsl` `exposure_adapt`).
+pub fn stops_above_night(light: &Outdoors) -> f32 {
+    let night = |level| night_light(light.air, level, light.moon_light, light.moon_mu);
+    let sun = luminance(light.air.sun_light_on_ground(light.mu_s)) * light.mu_s.max(0.0);
+    let sky = sky_light(light.mu_s, light.haze) * light.twilight;
+    let now = sun + sky + night(light.night_level);
+    (now.max(0.0) / night(1.0).max(1e-9)).max(1.0).log2()
 }
 
 /// The night's own light on level ground, divided by π, in U: the sky's night floor and the
@@ -643,6 +654,31 @@ mod tests {
             let lowest = here + trim_down_stops(here, 0.0);
             assert!(lowest >= SUNLIT_FACE_EV100 + TRIM_DOWN_STOPS - 1e-3);
         }
+    }
+
+    #[test]
+    fn the_light_is_no_stops_above_the_nights_own_by_night_and_less_as_the_evening_goes() {
+        let above = |elevation: f32| {
+            let level = if elevation < -6.0 { 1.0 } else { 0.0 };
+            stops_above_night(&Outdoors {
+                night_limit: NIGHT_LIMIT_EV100,
+                twilight: crate::night::twilight(elevation, 1.0),
+                air: &Atmosphere::PHYSICAL,
+                mu_s: elevation.to_radians().sin(),
+                haze: 1.0,
+                night_level: level,
+                moon_light: crate::night::MOON_LIGHT,
+                moon_mu: 0.7,
+            })
+        };
+        assert!(above(-30.0) < 0.01, "{}", above(-30.0));
+        let mut before = f32::MAX;
+        for k in 0..=8 {
+            let here = above(-3.0 * k as f32);
+            assert!(here >= 0.0 && here <= before, "{k}: {here} {before}");
+            before = here;
+        }
+        assert!(above(0.0) > 12.0, "{}", above(0.0));
     }
 
     #[test]

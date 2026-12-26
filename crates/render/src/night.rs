@@ -25,15 +25,25 @@ pub const SKY_GLOW: NightFloor = NightFloor {
     zenith: [1.2e-6; 3],
 };
 
-/// The sun's elevations, in degrees, between which the night Grade comes in: none of it with the
-/// sun on the horizon or over it, all of it from the first down.
-pub const GRADE_FADE_DEGREES: [f32; 2] = [-8.0, 0.0];
+/// The sun's elevations, in degrees, over which the evening goes from day to night: the
+/// twilight's end (the astronomical one) and sunset.
+pub const DUSK_DEGREES: [f32; 2] = [-18.0, 0.0];
 
-/// How much of the night Grade there is with the sun `elevation_degrees` over the horizon, 0 to 1.
+/// How far the evening is from day (0, the sun on the horizon or over it) to night (1, at the
+/// twilight's end and under it) with the sun `elevation_degrees` over the horizon, evenly in the
+/// sun's elevation. The camera spreads the fall in brightness over it (`post.wgsl`
+/// `exposure_adapt`).
+pub fn dusk(elevation_degrees: f32) -> f32 {
+    let [night, day] = DUSK_DEGREES;
+    ((day - elevation_degrees) / (day - night)).clamp(0.0, 1.0)
+}
+
+/// How much of the night Grade there is with the sun `elevation_degrees` over the horizon: none by
+/// day, all of it at the twilight's end. It comes in behind the dark ([`dusk`] to the power of one
+/// and a half), so that there is no violet sky over bright land.
 pub fn grade_weight(elevation_degrees: f32) -> f32 {
-    let [full, none] = GRADE_FADE_DEGREES;
-    let x = ((none - elevation_degrees) / (none - full)).clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
+    let x = dusk(elevation_degrees);
+    x * x.sqrt()
 }
 
 /// The sun's elevations, in degrees, over which its light leaves the air: all of it at the second
@@ -93,10 +103,26 @@ mod tests {
         for elevation in [0.0, 6.0, 30.0, 60.0, 90.0] {
             assert_eq!(grade_weight(elevation), 0.0, "{elevation}");
         }
-        assert_eq!(grade_weight(GRADE_FADE_DEGREES[0]), 1.0);
+        assert_eq!(grade_weight(DUSK_DEGREES[0]), 1.0);
         assert_eq!(grade_weight(-90.0), 1.0);
-        let dusk = grade_weight(-4.0);
-        assert!(dusk > 0.0 && dusk < 1.0, "{dusk}");
+        let evening = grade_weight(-4.0);
+        assert!(evening > 0.0 && evening < 1.0, "{evening}");
+    }
+
+    #[test]
+    fn the_evening_goes_evenly_from_day_to_night_and_the_grade_comes_behind_it() {
+        assert_eq!(dusk(0.0), 0.0);
+        assert_eq!(dusk(30.0), 0.0);
+        assert_eq!(dusk(-18.0), 1.0);
+        assert_eq!(dusk(-90.0), 1.0);
+        let mut before = 0.0;
+        for k in 1..=6 {
+            let elevation = -3.0 * k as f32;
+            let here = dusk(elevation);
+            assert!((here - before - 1.0 / 6.0).abs() < 1e-6, "{elevation}");
+            assert!(grade_weight(elevation) <= here, "{elevation}");
+            before = here;
+        }
     }
 
     #[test]
