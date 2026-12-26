@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use brick_store::{BrickCoord, VOXELS_PER_METRE};
+use brick_store::{BrickCoord, TRIAL_ASK_NS, TRIAL_ASKS, TRIAL_MADE, TRIAL_MADE_NS, VOXELS_PER_METRE};
 use render::scene::trial;
 use render::{Offscreen, Resolution, RingPatch, RtBackend, Scene, SceneUpdate};
 
@@ -40,6 +40,11 @@ struct Times {
     tree: f64,
     pack: f64,
     link: f64,
+    select: f64,
+    made: f64,
+    made_n: u64,
+    asked: f64,
+    asked_n: u64,
     guard: f64,
     copy: f64,
     upload: f64,
@@ -101,7 +106,9 @@ fn bricks_in(arrival: &Arrival) -> u64 {
 
 /// Fills the Planet from a standing start as far as `radius` and keeps every arrival.
 fn record(radius: f64) -> Recorded {
+    let started = Instant::now();
     let Start { mut loaded, bands } = start();
+    eprintln!("loaded in {:.1} s", started.elapsed().as_secs_f64());
     let camera = loaded.camera.position;
     let began = Instant::now();
     let mut arrivals = Vec::new();
@@ -112,8 +119,20 @@ fn record(radius: f64) -> Recorded {
     trial::THREADS.store(machine::bulk_threads(), Relaxed);
     loop {
         let mut got = loaded.loader.receive(4096);
+        if said.elapsed() > Duration::from_secs(10) {
+            said = Instant::now();
+            eprintln!(
+                "recording: {} arrivals, {bricks} bricks, {} jobs pending ({} of the Guard), {:.0} s",
+                arrivals.len(),
+                loaded.loader.pending(),
+                loaded.loader.guard_pending(),
+                began.elapsed().as_secs_f64()
+            );
+        }
         if got.is_empty() {
-            if loaded.loader.pending() == 0 && loaded.loader.guard_pending() == 0 {
+            // Only the whole view waits for the Guard's far cells.
+            let guard = if radius < 1e9 { loaded.loader.guard_pending() } else { 0 };
+            if loaded.loader.pending() == guard {
                 if quiet.elapsed() > Duration::from_secs(1) {
                     break;
                 }
@@ -127,8 +146,11 @@ fn record(radius: f64) -> Recorded {
         quiet = Instant::now();
         let mut step = Step::default();
         for arrival in got.drain(..) {
-            bricks += bricks_in(&arrival);
-            arrivals.push((arrival.clone(), began.elapsed()));
+            // The Guard is the far view: a near replay is without it.
+            if radius >= 1e9 || !matches!(arrival, Arrival::Guard { .. }) {
+                bricks += bricks_in(&arrival);
+                arrivals.push((arrival.clone(), began.elapsed()));
+            }
             step.take(&mut loaded.store, &mut loaded.scene, arrival);
         }
         if !step.plant_jobs.is_empty() {
@@ -143,15 +165,6 @@ fn record(radius: f64) -> Recorded {
             .collect();
         loaded.loader.request(&loaded.store, wanted, camera);
         loaded.loader.sync(camera, bands);
-        if said.elapsed() > Duration::from_secs(10) {
-            said = Instant::now();
-            eprintln!(
-                "recording: {} arrivals, {bricks} bricks, {} jobs pending, {:.0} s",
-                arrivals.len(),
-                loaded.loader.pending(),
-                began.elapsed().as_secs_f64()
-            );
-        }
     }
     Recorded {
         arrivals,
@@ -352,6 +365,8 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     } = loaded;
     // The loader's workers would generate beside the clock.
     drop(loader);
+    // The builds are timed only by a renderer made to wait for them.
+    render::hw::set_process_wait(mode.wait_gpu);
     let mirror = scene.mirror();
     let mut off = Offscreen::with_backend(
         Resolution::native(1280, 720),
@@ -371,6 +386,8 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     let uploaded = gpu.off.uploaded_bytes();
     trial::THREADS.store(mode.threads, Relaxed);
     trial::take();
+    let generated = [&TRIAL_MADE_NS, &TRIAL_MADE, &TRIAL_ASK_NS, &TRIAL_ASKS];
+    let _ = generated.map(|c| c.swap(0, Relaxed));
 
     let plan = steps(recorded, mode);
     let mut times = Times::default();
@@ -445,7 +462,12 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     tally(&mut gpu, &mut times);
     times.total_wall = replay_began.elapsed().as_secs_f64() - outside;
     let [select, pack, link] = trial::take();
-    let _ = select;
+    let [made, made_n, asked, asked_n] = generated.map(|c| c.swap(0, Relaxed));
+    times.select = select;
+    times.made = made as f64 * 1e-9;
+    times.made_n = made_n;
+    times.asked = asked as f64 * 1e-9;
+    times.asked_n = asked_n;
     times.pack = pack;
     times.link = link;
     times.tree -= pack + link;
@@ -497,6 +519,14 @@ fn report(name: &str, runs: &[Replayed], bricks: u64) {
         us(of(|t| t.structures)),
         us(of(|t| t.frame_wall)),
         us(of(|t| t.total_wall)),
+    );
+    println!(
+        "ROW {name} | of tree: select {:.2} | of all: made_bricks_us {:.2} ({} made) solid_asks_us {:.2} ({} asked)",
+        us(of(|t| t.select)),
+        us(of(|t| t.made)),
+        runs[0].times.made_n,
+        us(of(|t| t.asked)),
+        runs[0].times.asked_n,
     );
     let t = &runs[0].times;
     println!(
@@ -587,49 +617,62 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         recorded.arrivals.last().map_or(0.0, |a| a.1.as_secs_f64()),
     );
     let mut reference: Option<(u64, Vec<u8>)> = None;
-    let mut raws: Vec<(&str, u64)> = Vec::new();
     let mut seen = BTreeSet::new();
-    for mode in modes {
-        if only.as_ref().is_some_and(|o| !o.iter().any(|m| m == mode.name)) {
-            continue;
-        }
-        let times = if mode.wait_gpu { 1 } else { runs };
-        let done: Vec<Replayed> = (0..times)
-            .map(|_| replay(&recorded, mode, (cap_mib * 1048576.0) as usize, true))
-            .collect();
-        for run in &done {
-            seen.insert((mode.name, run.raw));
-        }
-        report(mode.name, &done, recorded.bricks);
-        let first = &done[0];
-        raws.push((mode.name, first.raw));
-        match &reference {
-            None => reference = Some((first.logical, first.picture.clone())),
-            Some((logical, picture)) => {
-                let differ = picture
-                    .chunks(4)
-                    .zip(first.picture.chunks(4))
-                    .filter(|(a, b)| a != b)
-                    .count();
-                let far = picture
-                    .iter()
-                    .zip(&first.picture)
-                    .map(|(a, b)| a.abs_diff(*b))
-                    .max()
-                    .unwrap_or(0);
-                println!(
-                    "ROW {} | same scene as the first mode: {} | pixels differing {differ} of {} (largest step {far})",
-                    mode.name,
-                    *logical == first.logical,
-                    picture.len() / 4,
-                );
+    let chosen: Vec<Mode> = modes
+        .into_iter()
+        .filter(|m| only.as_ref().is_none_or(|o| o.iter().any(|name| name == m.name)))
+        .collect();
+    let mut done: Vec<Vec<Replayed>> = chosen.iter().map(|_| Vec::new()).collect();
+    // Round by round, so that the modes are beside the same things and a stopped run has some.
+    for round in 0..runs {
+        for (mode, done) in chosen.iter().zip(&mut done) {
+            if mode.wait_gpu && round > 0 {
+                continue;
             }
+            let began = Instant::now();
+            let replayed = replay(&recorded, *mode, (cap_mib * 1048576.0) as usize, true);
+            eprintln!(
+                "{} run {round}: scene {:.2} s, replay {:.2} s, with its load {:.0} s",
+                mode.name,
+                replayed.times.scene_wall,
+                replayed.times.total_wall,
+                began.elapsed().as_secs_f64()
+            );
+            seen.insert((mode.name, replayed.raw));
+            report(mode.name, std::slice::from_ref(&replayed), recorded.bricks);
+            match &reference {
+                None => reference = Some((replayed.logical, replayed.picture.clone())),
+                Some((logical, picture)) => {
+                    let differ = picture
+                        .chunks(4)
+                        .zip(replayed.picture.chunks(4))
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    let far = picture
+                        .iter()
+                        .zip(&replayed.picture)
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max()
+                        .unwrap_or(0);
+                    println!(
+                        "ROW {} | same scene as the first: {} | pixels differing {differ} of {} (largest step {far})",
+                        mode.name,
+                        *logical == replayed.logical,
+                        picture.len() / 4,
+                    );
+                }
+            }
+            if let Some(dir) = &pictures {
+                std::fs::create_dir_all(dir).expect("the folder");
+                std::fs::write(dir.join(format!("{}.rgba", mode.name)), &replayed.picture)
+                    .expect("the picture is written");
+            }
+            done.push(replayed);
         }
-        if let Some(dir) = &pictures {
-            std::fs::create_dir_all(dir).expect("the folder");
-            std::fs::write(dir.join(format!("{}.rgba", mode.name)), &first.picture)
-                .expect("the picture is written");
-        }
+    }
+    println!("MEDIANS");
+    for (mode, done) in chosen.iter().zip(&done) {
+        report(mode.name, done, recorded.bricks);
     }
     println!("RAW HASHES {seen:x?}");
     ExitCode::SUCCESS

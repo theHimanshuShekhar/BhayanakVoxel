@@ -1832,7 +1832,9 @@ impl Scene {
         let Some(rings) = &mut self.rings else {
             return Ok(None);
         };
+        let began = std::time::Instant::now();
         let diff = rings.selection.arrived(store, parents.iter().copied());
+        trial::add(&trial::SELECT_NS, began);
         self.show_diff(store, &diff)
     }
 
