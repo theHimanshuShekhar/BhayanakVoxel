@@ -655,7 +655,11 @@ blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.05 },
 ]
-plants = []
+# Small groves above the tide line (`docs/plants.md`: palm where warm, pine where cool).
+plants = [
+    { kind = "copse:palm", density = 0.05, cool = -1.0 },
+    { kind = "copse:pine", density = 0.05, cool = 1.0 },
+]
 
 [[biome]]
 name = "Rocky cliff coast"
