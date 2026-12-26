@@ -351,7 +351,7 @@ static FORMS: [Form; 18] = [
     },
     Form {
         kind: Kind::Willow,
-        budget: 4000,
+        budget: 5200,
         pack: 1.0,
         crown_area: 130.0,
         shades: &[WILLOW_LEAVES],
@@ -376,7 +376,7 @@ static FORMS: [Form; 18] = [
     },
     Form {
         kind: Kind::Poplar,
-        budget: 2000,
+        budget: 750,
         pack: 1.5,
         crown_area: 4.0,
         shades: &[POPLAR_LEAVES],
@@ -399,7 +399,7 @@ static FORMS: [Form; 18] = [
     },
     Form {
         kind: Kind::Cherry,
-        budget: 2000,
+        budget: 750,
         pack: 1.0,
         crown_area: 75.0,
         shades: &[CHERRY_BLOSSOM],
@@ -417,11 +417,12 @@ static FORMS: [Form; 18] = [
         clump: (0.45, 0.75),
         flat: 0.65,
         fill: 0.45,
+        mass: 0.82,
         ..LEAFY
     },
     Form {
         kind: Kind::SwampCypress,
-        budget: 2000,
+        budget: 800,
         pack: 1.2,
         crown_area: 80.0,
         shades: &[SWAMP_CYPRESS_NEEDLES],
@@ -444,7 +445,7 @@ static FORMS: [Form; 18] = [
     },
     Form {
         kind: Kind::ColumnCypress,
-        budget: 4000,
+        budget: 1700,
         pack: 1.0,
         crown_area: 2.0,
         max_slope: 0.5,
@@ -468,7 +469,7 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::Acacia,
         plan: Plan::Umbrella,
-        budget: 1500,
+        budget: 300,
         pack: 2.0,
         crown_area: 110.0,
         max_slope: 0.3,
@@ -488,7 +489,7 @@ static FORMS: [Form; 18] = [
     },
     Form {
         kind: Kind::Baobab,
-        budget: 2000,
+        budget: 800,
         pack: 1.5,
         crown_area: 230.0,
         max_slope: 0.3,
@@ -512,7 +513,7 @@ static FORMS: [Form; 18] = [
     },
     Form {
         kind: Kind::JungleTree,
-        budget: 2500,
+        budget: 750,
         pack: 2.0,
         crown_area: 200.0,
         max_slope: 0.55,
@@ -528,15 +529,15 @@ static FORMS: [Form; 18] = [
         leader: 0.2,
         limbs: 8,
         angle: [(0.87, 0.5), (0.5, 0.87)],
-        clump: (0.9, 1.4),
+        clump: (0.85, 1.32),
         flat: 0.65,
-        fill: 0.45,
+        fill: 0.38,
         foot: Foot::Buttress,
         ..LEAFY
     },
     Form {
         kind: Kind::SmallJungleTree,
-        budget: 1000,
+        budget: 400,
         pack: 1.5,
         crown_area: 30.0,
         max_slope: 0.55,
@@ -560,7 +561,7 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::Palm,
         plan: Plan::Palm,
-        budget: 1500,
+        budget: 700,
         pack: 1.2,
         crown_area: 60.0,
         max_slope: 0.4,
@@ -654,7 +655,12 @@ impl Grown {
             height: h,
             radius: 0.5 * width,
             foot: h * (1.0 - share),
-            trunk_r: 0.5 * trunk,
+            // A trunk's round foot reaches its radius below [`EMBED`]; past [`DOWN_REACH`] it is
+            // held there, but for the baobab, which makes its own foot (`feet`).
+            trunk_r: match f.foot {
+                Foot::Bottle => 0.5 * trunk,
+                _ => (0.5 * trunk).min(DOWN_REACH / M - EMBED - 0.01),
+            },
             clump,
             limbs,
             outline,
@@ -885,7 +891,7 @@ impl Builder<'_> {
         let axis = [[0.0, 0.0, -EMBED], [lean[0] * 0.5, lean[1] * 0.5, h]];
         self.finish_leafy_crown(leaf, &shape, &axis);
         if f.strands > 0.0 && !young {
-            self.weeping(f.strands, g.radius, g.foot, leaf);
+            self.weeping(f.strands, leaf);
         }
     }
 

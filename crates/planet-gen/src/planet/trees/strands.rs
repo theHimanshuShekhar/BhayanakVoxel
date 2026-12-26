@@ -15,8 +15,13 @@ const STRAND_RADII: (f64, f64) = (0.07, 0.05);
 const STRANDS: u64 = 3;
 /// The range of the height that a willow's strands stop at, in metres over the ground.
 const FLOOR: (f64, f64) = (0.6, 2.6);
-/// The levels at which the curtains are one solid skirt: their strands are too thin for them.
-const SKIRT_LEVELS: (u8, u8) = (5, 7);
+/// The levels that draw each strand. Above them a strand thinner than the Voxel would be drawn a
+/// whole Voxel thick, so each clump's strands are one thin curtain.
+const STRAND_LEVELS: (u8, u8) = (0, 2);
+const CURTAIN_LEVELS: (u8, u8) = (3, 5);
+/// The leaf volume of a curtain against its strands': more than theirs, so that it still hides
+/// the sky behind it.
+const CURTAIN_FILL: f64 = 3.0;
 
 impl Builder<'_> {
     /// A capsule of leaves from `a` to `b`, `ra` and `rb` in radius, at `levels` or else at the
@@ -68,14 +73,14 @@ impl Builder<'_> {
             } else {
                 (STRAND_RADII.1, STRAND_RADII.0)
             };
-            self.leaf_limb(p, q, radii, leaf, None);
+            self.leaf_limb(p, q, radii, leaf, Some(STRAND_LEVELS));
             p = q;
         }
     }
 
     /// Curtains of strands, at most `longest` metres, from the finished crown's leaf clusters,
-    /// and the skirt that they are at the coarse levels.
-    pub(super) fn weeping(&mut self, longest: f64, radius: f64, foot: f64, leaf: Material) {
+    /// and the thin curtains that they are at the coarse levels.
+    pub(super) fn weeping(&mut self, longest: f64, leaf: Material) {
         let sites: Vec<([f64; 3], [f64; 3])> = (self.leaf.iter())
             .filter(|p| (p.lo, p.hi) == CLUSTER_LEVELS)
             .filter_map(|p| match p.shape {
@@ -86,8 +91,9 @@ impl Builder<'_> {
                 _ => None,
             })
             .collect();
-        let mut lowest = foot;
         for (c, r) in sites {
+            // The length of this clump's strands, all of them and the longest.
+            let (mut all, mut deepest) = (0.0, 0.0f64);
             for _ in 0..self.rnd_count((0, STRANDS)) {
                 let dir = self.crown_heading();
                 let out = self.rnd_between((0.5, 1.0));
@@ -98,19 +104,23 @@ impl Builder<'_> {
                     continue;
                 }
                 // Out from the cluster's heart, which has no holes, to where it falls.
-                self.leaf_limb(c, from, STRAND_RADII, leaf, None);
+                self.leaf_limb(c, from, STRAND_RADII, leaf, Some(STRAND_LEVELS));
                 self.hanging_strand(from, length, leaf);
-                lowest = lowest.min(from[2] - length);
+                all += length;
+                deepest = deepest.max(length);
             }
-        }
-        let half = 0.5 * (foot - lowest);
-        if half > 0.3 {
-            self.blob_band(
-                [0.0, 0.0, lowest + half],
-                [radius * 0.8, radius * 0.8, half],
-                leaf,
-                Some(SKIRT_LEVELS),
-            );
+            if deepest > 0.0 {
+                let half = 0.5 * deepest;
+                let strand = 0.5 * (STRAND_RADII.0 + STRAND_RADII.1);
+                // A cylinder of the strands' volume, then the ellipsoid of the same volume.
+                let wide = (CURTAIN_FILL * strand * strand * all * 0.75 / half).sqrt();
+                self.blob_band(
+                    [c[0], c[1], c[2] - half],
+                    [wide, wide, half],
+                    leaf,
+                    Some(CURTAIN_LEVELS),
+                );
+            }
         }
     }
 }

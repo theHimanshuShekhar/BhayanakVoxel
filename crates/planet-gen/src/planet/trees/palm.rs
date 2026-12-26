@@ -7,9 +7,14 @@ const MIDRIB: f64 = 0.06;
 const LEAFLET: f64 = 0.055;
 /// A frond at the levels too coarse for its leaflets: one thick capsule along it.
 const COARSE_RADIUS: f64 = 0.16;
-/// The levels of the leaflets, of the thick frond and of the tuft's one mass.
-const FINE_LEVELS: (u8, u8) = (0, 2);
-const FROND_LEVELS: (u8, u8) = (3, 5);
+/// The levels of the leaflets, of the thick frond, of the crown as one flat pad and of the
+/// tuft's one mass. A shape thinner than a Voxel is drawn half a Voxel wide, so each gives way
+/// before that makes the crown much bigger than it is.
+const FINE_LEVELS: (u8, u8) = (0, 1);
+const FROND_LEVELS: (u8, u8) = (2, 3);
+/// At level 3 a frond is drawn thicker than it is, so only every other one is there.
+const ODD_FROND_LEVELS: (u8, u8) = (2, 2);
+const PAD_LEVELS: (u8, u8) = (4, 5);
 const TUFT_LEVELS: (u8, u8) = (6, 8);
 /// The segments of the trunk and of a frond.
 const TRUNK_STEPS: u32 = 8;
@@ -64,11 +69,21 @@ impl Builder<'_> {
             let length = frond * self.rnd_between((0.8, 1.05));
             let step = length / f64::from(FROND_STEPS);
             let side = [-heading[1], heading[0]];
+            let coarse = if k % 2 == 0 {
+                FROND_LEVELS
+            } else {
+                ODD_FROND_LEVELS
+            };
             let mut p = head;
             let mut bend_at = head;
+            let mut rib = head;
             for i in 0..FROND_STEPS {
                 let q = add3(p, scaled(dir, step), [0.0; 3]);
-                self.leaf_limb(p, q, (MIDRIB, MIDRIB), leaf, Some(FINE_LEVELS));
+                // One capsule of midrib for two steps: the leaflets between start inside it.
+                if i % 2 == 1 {
+                    self.leaf_limb(rib, q, (MIDRIB, MIDRIB), leaf, Some(FINE_LEVELS));
+                    rib = q;
+                }
                 let s = f64::from(i + 1) / f64::from(FROND_STEPS);
                 let leaflet = (1.0 - (2.0 * s - 0.9) * (2.0 * s - 0.9) * 0.6).max(0.2);
                 for way in [-1.0, 1.0] {
@@ -82,30 +97,25 @@ impl Builder<'_> {
                 // The thick frond bends once, at its middle.
                 if i + 1 == FROND_STEPS / 2 {
                     bend_at = q;
-                    self.leaf_limb(
-                        head,
-                        q,
-                        (COARSE_RADIUS, COARSE_RADIUS),
-                        leaf,
-                        Some(FROND_LEVELS),
-                    );
+                    self.leaf_limb(head, q, (COARSE_RADIUS, COARSE_RADIUS), leaf, Some(coarse));
                 }
                 p = q;
                 dir = unit3(add3(dir, [0.0, 0.0, -0.15], [0.0; 3]), dir);
             }
-            self.leaf_limb(
-                bend_at,
-                p,
-                (COARSE_RADIUS, LEAFLET),
-                leaf,
-                Some(FROND_LEVELS),
-            );
+            self.leaf_limb(bend_at, p, (COARSE_RADIUS, LEAFLET), leaf, Some(coarse));
         }
-        // The heart of the crown, and the tuft's one mass at the far levels.
+        // The heart of the crown, the pad the fronds make, and the tuft's one mass at the far
+        // levels.
         self.blob_band(head, [0.45, 0.45, 0.7], leaf, Some(CLUSTER_LEVELS));
         self.blob_band(
+            head,
+            [frond * 0.37, frond * 0.37, frond * 0.14],
+            leaf,
+            Some((PAD_LEVELS.0 | CENTER_CLAIM, PAD_LEVELS.1)),
+        );
+        self.blob_band(
             [head[0], head[1], head[2] + 0.2],
-            [frond * 0.6, frond * 0.6, frond * 0.3],
+            [frond * 0.45, frond * 0.45, frond * 0.22],
             leaf,
             Some((TUFT_LEVELS.0 | CENTER_CLAIM, TUFT_LEVELS.1)),
         );

@@ -3,6 +3,25 @@
 
 use super::*;
 
+/// The thickest a flute round a bottle's foot is, in metres: its end stays inside
+/// [`DOWN_REACH`] from the ground.
+const FLUTE_RADIUS: f64 = 1.4;
+/// Twelve even headings, written out: the generator uses no trigonometry.
+const TWELVE: [[f64; 2]; 12] = [
+    [1.0, 0.0],
+    [0.866, 0.5],
+    [0.5, 0.866],
+    [0.0, 1.0],
+    [-0.5, 0.866],
+    [-0.866, 0.5],
+    [-1.0, 0.0],
+    [-0.866, -0.5],
+    [-0.5, -0.866],
+    [0.0, -1.0],
+    [0.5, -0.866],
+    [0.866, -0.5],
+];
+
 /// The struts of one buttress plank.
 const STRUTS: u32 = 14;
 
@@ -61,9 +80,14 @@ impl Builder<'_> {
     /// The baobab's trunk: a bottle that keeps its girth to its neck, and its path.
     pub(super) fn bottle_trunk(&mut self, g: &Grown) -> [[f64; 3]; 5] {
         let (r, top) = (g.trunk_r, 0.66 * g.height);
+        // The end of a capsule this thick is round and reaches a whole radius below it, past
+        // [`DOWN_REACH`]: the two lowest rings are lifted to stay inside, which tucks the foot in.
+        let above = |radius: f64, z: f64| z.max(radius - DOWN_REACH / M + 0.05);
+        let low = above(r, -EMBED);
+        let belly = above(r * 1.08, 0.18 * top);
         let rings = [
-            (-EMBED, r),
-            (0.18 * top, r * 1.08),
+            (low, r),
+            (belly, r * 1.08),
             (0.55 * top, r * 0.98),
             (0.82 * top, r * 0.72),
             (top, r * 0.45),
@@ -72,6 +96,20 @@ impl Builder<'_> {
             let (a, b) = ([0.0, 0.0, w[0].0], [0.0, 0.0, w[1].0]);
             self.limb_rooted(a, b, (w[0].1, w[1].1), BARK, i == 0);
             self.wood.last_mut().expect("the trunk").trunk = true;
+        }
+        if low > -EMBED {
+            // Thinner flutes round the foot, whose own ends stay inside the reach, keep the
+            // bottle's full girth on the ground.
+            let thick = (0.5 * r).min(FLUTE_RADIUS);
+            let bottom = (thick - DOWN_REACH / M + 0.05).max(-EMBED);
+            for [x, y] in TWELVE {
+                let at = |d: f64, z: f64| [d * x, d * y, z];
+                self.foot_limb(
+                    at(r - thick, bottom),
+                    at(1.08 * r - thick, belly),
+                    (thick, thick),
+                );
+            }
         }
         std::array::from_fn(|i| [0.0, 0.0, rings[i].0])
     }

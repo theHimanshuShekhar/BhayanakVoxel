@@ -2111,7 +2111,8 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
-transmission = 0.28
+# Lower than a green leaf: the pale pink leaves less room under the energy bound.
+transmission = 0.16
 ior = 1.0
 hardness = 0.5
 density = 120.0

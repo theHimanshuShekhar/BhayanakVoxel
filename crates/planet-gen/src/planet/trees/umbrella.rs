@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The levels of the young acacia's heart.
+const PAD_LEVELS: (u8, u8) = (4, 5);
+
 impl Builder<'_> {
     pub(super) fn umbrella_species(&mut self, shape: &CrownShape, g: &Grown, leaf: Material) {
         let (h, foot) = (g.height, g.foot);
@@ -15,7 +18,7 @@ impl Builder<'_> {
         } else {
             0.36
         };
-        let (path, lean) = self.species_trunk(g, fork_z);
+        let (path, _) = self.species_trunk(g, fork_z);
         let fork = path[4];
         let pr = trunk_radius(g.trunk_r, h, fork_z);
         let r0 = (pr * 0.62).max(TIP_RADIUS);
@@ -34,6 +37,14 @@ impl Builder<'_> {
                 self.bough(fork, tip, (r0, TIP_RADIUS));
                 self.add_cluster(k, tip, shape);
             }
+            // At the middle levels the three flat clusters can all fall between Voxel centres:
+            // a small round heart, as thick as such a Voxel is wide, is in one.
+            self.blob_band(
+                [fork[0], fork[1], h - 0.6],
+                [0.75; 3],
+                leaf,
+                Some((PAD_LEVELS.0 | CENTER_CLAIM, PAD_LEVELS.1)),
+            );
         } else {
             let limbs = if old { 6 } else { 4 };
             for k in 0..limbs {
@@ -51,7 +62,9 @@ impl Builder<'_> {
                     foot + (h - foot) * self.rnd_between((0.4, 0.65)),
                 ];
                 self.bough(fork, knee, (r0, r0 * 0.7));
-                self.bough(knee, end, (r0 * 0.7, r0 * 0.45));
+                // No thinner than a tip: a thinner capsule breaks up in the Voxels.
+                let (thin, thinner) = ((r0 * 0.45).max(TIP_RADIUS), (r0 * 0.3).max(TIP_RADIUS));
+                self.bough(knee, end, (r0 * 0.7, thin));
                 for _ in 0..5 {
                     let turn = self.crown_heading();
                     let reach = radius * self.rnd_between((0.18, 0.5));
@@ -65,13 +78,13 @@ impl Builder<'_> {
                         let s = (radius - 0.8) / d;
                         tip = [tip[0] * s, tip[1] * s, tip[2]];
                     }
-                    self.bough(end, tip, (r0 * 0.3, TIP_RADIUS));
+                    self.bough(end, tip, (thinner, TIP_RADIUS));
                     self.add_cluster(k, tip, shape);
                     self.add_cluster(k, end, shape);
                 }
             }
         }
-        let axis = [[0.0, 0.0, -EMBED], [lean[0] * 0.5, lean[1] * 0.5, h]];
-        self.finish_leafy_crown(leaf, shape, &axis);
+        // Twigs that fill the crown grow from the trunk, which ends at the fork.
+        self.finish_leafy_crown(leaf, shape, &path);
     }
 }

@@ -2017,7 +2017,8 @@ fn a_conifers_leader_is_covered_to_its_tip() {
 
 /// No bare branch ends (#403): within 60 cm of the far end of every chain of a broadleaf's
 /// or a jungle tree's wood there is a leaf. The tops of a multi-stem tree's stems are left
-/// out: they are trunk ends, not branch tips, and a few are bare stubs.
+/// out: they are trunk ends, not branch tips, and a few are bare stubs. So is the top of a
+/// baobab's bottle, whose limbs leave from inside its neck.
 #[test]
 fn no_broadleaf_or_jungle_branch_ends_bare() {
     for kind in [
@@ -2033,11 +2034,17 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
         Kind::JungleTree,
         Kind::SmallJungleTree,
     ] {
+        // The scan's savanna is thin: it holds few acacias and fewer baobabs, so each is taken.
+        let every = if matches!(kind, Kind::Acacia | Kind::Baobab) {
+            1
+        } else {
+            11
+        };
         let mut tips = 0;
         for tree in trees()
             .iter()
             .filter(|t| t.kind == kind)
-            .step_by(11)
+            .step_by(every)
             .take(40)
         {
             // A trunk is four capsules from a rooted one.
@@ -2060,7 +2067,8 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
                 let goes_on = limbs
                     .iter()
                     .any(|&(_, (c, _))| distance(minus(c, b)) < 0.01);
-                if a[2] < 0.0 || goes_on || stem_tops.contains(&i) {
+                let bottle_top = kind == Kind::Baobab && tree.prims[i].trunk;
+                if a[2] < 0.0 || goes_on || stem_tops.contains(&i) || bottle_top {
                     continue;
                 }
                 tips += 1;
@@ -2195,13 +2203,20 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
                 .join(" ")
         );
         assert!(base > 0.0, "{kind:?} has no leaves at level 0");
+        let voxel = |level: usize| {
+            let width = f64::from(1u32 << level);
+            width * width * width / (M * M * M)
+        };
+        // A narrow crown (a poplar, a column cypress) is smaller than one Voxel of level 6, so
+        // there the bounds on the most give way to two Voxels a tree.
+        let two_voxels = |level: usize| 2.0 * picks.len() as f64 * voxel(level);
         const COARSE_MOST: f64 = 3.5;
         for (level, &vol) in vols.iter().enumerate().take(7).skip(1) {
             let ratio = vol / base;
             // Levels 5 and 6 cover the ground as the near crown does; solid Voxels
             // as wide as a cluster need more volume for that than the open leaves hold.
             let most = if level < 5 { 2.0 } else { COARSE_MOST };
-            if !(0.5..=most).contains(&ratio) {
+            if ratio < 0.5 || (ratio > most && vol > two_voxels(level)) {
                 out_of_band.push(format!("{kind:?} level {level}: {ratio:.2} times level 0"));
             }
         }
@@ -2212,17 +2227,13 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
             // ground from above.
             let turns_solid = is_conifer(kind) && level == 3;
             let most = if level < 5 && !turns_solid { 1.5 } else { 1.8 };
-            if !(0.67..=most).contains(&step) {
+            if step < 0.67 || (step > most && vols[level] > two_voxels(level)) {
                 out_of_band.push(format!(
                     "{kind:?} level {level} / {}: {step:.2} times the level below",
                     level - 1
                 ));
             }
         }
-        let voxel = |level: usize| {
-            let width = f64::from(1u32 << level);
-            width * width * width / (M * M * M)
-        };
         assert!(
             vols[7] >= picks.len() as f64 * voxel(7),
             "{kind:?} level 7: {:.0} m3, under one Voxel a tree",
