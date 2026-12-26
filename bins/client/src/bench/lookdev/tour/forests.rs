@@ -244,7 +244,7 @@ pub(super) fn jungle_canopy(t: &Tour) -> Result<Found, String> {
         let d = t.survey.dirs[nodes[n]];
         let count = plants_near(w, d, 150.0)
             .iter()
-            .filter(|s| s.kind == PlantKind::Jungle)
+            .filter(|s| matches!(s.kind, PlantKind::JungleTree | PlantKind::SmallJungleTree))
             .count();
         (count > 0).then_some((count as f64, (d, count)))
     });

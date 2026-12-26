@@ -396,7 +396,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 95] = [
+    const IDS: [(u16, &str); 110] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -492,6 +492,21 @@ waterlogged = false
         (93, "larch bark"),
         (94, "fir bark"),
         (95, "beech bark"),
+        (96, "willow leaves"),
+        (97, "poplar leaves"),
+        (98, "cherry blossom"),
+        (99, "swamp cypress needles"),
+        (100, "palm fronds"),
+        (101, "cypress needles"),
+        (102, "baobab leaves"),
+        (103, "willow bark"),
+        (104, "poplar bark"),
+        (105, "cherry bark"),
+        (106, "acacia bark"),
+        (107, "baobab bark"),
+        (108, "jungle bark"),
+        (109, "palm bark"),
+        (110, "cypress bark"),
     ];
 
     #[test]
@@ -514,6 +529,13 @@ waterlogged = false
             "straw tip",
             "pale leaves",
             "fir needles",
+            "willow leaves",
+            "poplar leaves",
+            "cherry blossom",
+            "swamp cypress needles",
+            "palm fronds",
+            "cypress needles",
+            "baobab leaves",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -611,6 +633,13 @@ waterlogged = false
             "straw tip",
             "pale leaves",
             "fir needles",
+            "willow leaves",
+            "poplar leaves",
+            "cherry blossom",
+            "swamp cypress needles",
+            "palm fronds",
+            "cypress needles",
+            "baobab leaves",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -706,8 +735,9 @@ waterlogged = false
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
         // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531), the five
-        // of the grass blades (#434) and the two leaves and five barks of the species (#522).
-        assert_eq!(count(Category::Natural), 72);
+        // of the grass blades (#434), the two leaves and five barks of the species (#522) and the
+        // seven leaves and eight barks of #524.
+        assert_eq!(count(Category::Natural), 87);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

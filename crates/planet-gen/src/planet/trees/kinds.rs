@@ -10,7 +10,7 @@ pub(crate) fn is_plant_kind(name: &str) -> bool {
 /// The names that a Biome's `plants` use. "copse" is broadleaf in patches, and "riparian" is
 /// broadleaf only within [`BAND`] of water; either before a colon and another tree's name places
 /// that tree so ("copse:birch").
-pub const KIND_NAMES: [&str; 16] = [
+pub const KIND_NAMES: [&str; 24] = [
     "oak",
     "maple",
     "birch",
@@ -19,10 +19,18 @@ pub const KIND_NAMES: [&str; 16] = [
     "spruce",
     "fir",
     "larch",
+    "willow",
+    "poplar",
+    "cherry",
+    "swamp_cypress",
+    "column_cypress",
+    "acacia",
+    "baobab",
+    "jungle_tree",
+    "small_jungle_tree",
+    "palm",
     "conifer",
     "broadleaf",
-    "jungle",
-    "savanna",
     "cactus",
     "log",
     "copse",
@@ -46,8 +54,6 @@ pub const COVER_KINDS: [&str; 7] = [
 pub enum Kind {
     Conifer,
     Broadleaf,
-    Jungle,
-    Savanna,
     Cactus,
     /// A fallen log or a stump.
     Log,
@@ -71,6 +77,17 @@ pub enum Kind {
     Spruce,
     Fir,
     Larch,
+    // The species of #524.
+    Willow,
+    Poplar,
+    Cherry,
+    SwampCypress,
+    ColumnCypress,
+    Acacia,
+    Baobab,
+    JungleTree,
+    SmallJungleTree,
+    Palm,
 }
 
 /// Where a kind of a Biome's list is placed.
@@ -117,8 +134,16 @@ impl Kind {
             "larch" => (Kind::Larch, Mode::Anywhere),
             "conifer" => (Kind::Conifer, Mode::Anywhere),
             "broadleaf" => (Kind::Broadleaf, Mode::Anywhere),
-            "jungle" => (Kind::Jungle, Mode::Anywhere),
-            "savanna" => (Kind::Savanna, Mode::Anywhere),
+            "willow" => (Kind::Willow, Mode::Anywhere),
+            "poplar" => (Kind::Poplar, Mode::Anywhere),
+            "cherry" => (Kind::Cherry, Mode::Anywhere),
+            "swamp_cypress" => (Kind::SwampCypress, Mode::Anywhere),
+            "column_cypress" => (Kind::ColumnCypress, Mode::Anywhere),
+            "acacia" => (Kind::Acacia, Mode::Anywhere),
+            "baobab" => (Kind::Baobab, Mode::Anywhere),
+            "jungle_tree" => (Kind::JungleTree, Mode::Anywhere),
+            "small_jungle_tree" => (Kind::SmallJungleTree, Mode::Anywhere),
+            "palm" => (Kind::Palm, Mode::Anywhere),
             "cactus" => (Kind::Cactus, Mode::Anywhere),
             "log" => (Kind::Log, Mode::Anywhere),
             "copse" => (Kind::Broadleaf, Mode::Copse),
@@ -144,12 +169,7 @@ impl Kind {
     /// The layer of the kind: a tree, a cactus or a log, or ground cover.
     pub(super) fn layer(self) -> Layer {
         match self {
-            Kind::Conifer
-            | Kind::Broadleaf
-            | Kind::Jungle
-            | Kind::Savanna
-            | Kind::Cactus
-            | Kind::Log => Layer::Trees,
+            Kind::Conifer | Kind::Broadleaf | Kind::Cactus | Kind::Log => Layer::Trees,
             _ if self.form().is_some() => Layer::Trees,
             _ => Layer::Undergrowth,
         }
@@ -165,8 +185,6 @@ impl Kind {
         match self {
             Kind::Conifer => 1.35,
             Kind::Broadleaf => 1.8,
-            Kind::Jungle => 2.7,
-            Kind::Savanna => 2.3,
             Kind::Cactus => 1.0,
             _ => 1.0,
         }
@@ -180,8 +198,6 @@ impl Kind {
         match self {
             Kind::Conifer => 40.0,
             Kind::Broadleaf => 60.0,
-            Kind::Jungle => 220.0,
-            Kind::Savanna => 120.0,
             _ => 0.0,
         }
     }
@@ -194,8 +210,6 @@ impl Kind {
         match self {
             Kind::Conifer => 0.5,
             Kind::Broadleaf => 0.4,
-            Kind::Jungle => 0.55,
-            Kind::Savanna => 0.3,
             Kind::Cactus => 0.25,
             Kind::Log => 0.4,
             Kind::Grass | Kind::DryGrass | Kind::Shrub => 0.6,
@@ -213,8 +227,6 @@ impl Kind {
         match self {
             Kind::Broadleaf | Kind::Bush => &[LEAVES, BRIGHT_LEAVES, DEEP_LEAVES],
             Kind::Conifer | Kind::Shrub => &[CONIFER_NEEDLES, BLUE_NEEDLES],
-            Kind::Jungle => &[JUNGLE_LEAVES, DEEP_LEAVES, BRIGHT_LEAVES],
-            Kind::Savanna => &[SAVANNA_LEAVES, DRY_LEAVES],
             _ => &[],
         }
     }
@@ -227,8 +239,6 @@ impl Kind {
         match self {
             Kind::Conifer => Some(CONIFER_NEEDLES),
             Kind::Broadleaf => Some(LEAVES),
-            Kind::Jungle => Some(JUNGLE_LEAVES),
-            Kind::Savanna => Some(SAVANNA_LEAVES),
             Kind::Grass => Some(GRASS_TUFT),
             Kind::DryGrass => Some(DRY_GRASS_TUFT),
             Kind::Fern => Some(FERN),

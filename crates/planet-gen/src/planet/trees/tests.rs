@@ -67,7 +67,7 @@ pub(in crate::planet) fn box_is_biome(up: [f64; 3], half: f64, id: BiomeId) -> b
 
 /// The Biomes the tests look in: forests, the dry ones with their riparian trees and cacti,
 /// the snowy conifers, the meadows' copses and the larches and firs of the heights.
-const COUNTRIES: [&str; 11] = [
+const COUNTRIES: [&str; 12] = [
     "Temperate forest",
     "Jungle",
     "Boreal valley",
@@ -79,6 +79,7 @@ const COUNTRIES: [&str; 11] = [
     "Sandstone valley",
     "Lush valley",
     "Alpine highlands",
+    "Rocky cliff coast",
 ];
 
 /// The species of #522 by their crowns.
@@ -167,7 +168,7 @@ fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
         assert!(Kind::parse(name).is_some(), "{name}");
     }
     for name in [
-        "willow",
+        "ash",
         "copse:cactus",
         "copse:copse",
         "forest:oak",
@@ -205,7 +206,7 @@ fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
 
 #[test]
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
-    let others = [Kind::Jungle, Kind::Savanna, Kind::Cactus, Kind::Log];
+    let others = [Kind::Cactus, Kind::Log];
     for kind in SPECIES.into_iter().chain(others) {
         assert!(kind_count(kind) > 0, "{kind:?} is in no box of the scan");
     }
@@ -1236,7 +1237,7 @@ fn the_canopys_tint_is_of_the_kind_that_covers_the_most_and_goes_by_its_slope() 
     let kind = |name: &str| canopy_of(biomes::table().get(biomes::table().find(name).unwrap()));
     assert_eq!(kind("Temperate forest"), Some(Kind::Oak));
     assert_eq!(kind("Boreal valley"), Some(Kind::Spruce));
-    assert_eq!(kind("Jungle"), Some(Kind::Jungle));
+    assert_eq!(kind("Jungle"), Some(Kind::JungleTree));
 }
 
 #[test]
@@ -1686,7 +1687,7 @@ fn print_a_forest_regions_leaves_and_bricks() {
 #[test]
 fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
     let all = trees();
-    for kind in SPECIES.into_iter().chain([Kind::Jungle, Kind::Savanna]) {
+    for kind in SPECIES {
         let tree = all
             .iter()
             .filter(|t| t.kind == kind)
@@ -1794,19 +1795,11 @@ fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
 }
 
 /// The widest leafy trees stay inside [`SIDE_REACH`], which the cubes of sites and the
-/// boxes that are asked for count on: 30 000 trees of each kind and 200 000 of the savanna's,
-/// the widest of them.
+/// boxes that are asked for count on: 30 000 trees of each kind.
 #[test]
 fn the_widest_leafy_trees_stay_under_the_side_limit() {
-    for (kind, n) in [
-        (Kind::Broadleaf, 30_000u64),
-        (Kind::Conifer, 30_000),
-        (Kind::Jungle, 30_000),
-        (Kind::Savanna, 200_000),
-    ]
-    .into_iter()
-    .chain(SPECIES.map(|kind| (kind, 30_000)))
-    {
+    let n = 30_000u64;
+    for kind in [Kind::Broadleaf, Kind::Conifer].into_iter().chain(SPECIES) {
         let ids: Vec<u64> = (0..n).collect();
         let widths = machine::par_map(&ids, 64, machine::threads(), |&i| {
             let mut dice = Dice {
@@ -1831,7 +1824,7 @@ fn the_widest_leafy_trees_stay_under_the_side_limit() {
     }
 }
 
-const SPECIES: [Kind; 8] = [
+const SPECIES: [Kind; 18] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -1840,6 +1833,16 @@ const SPECIES: [Kind; 8] = [
     Kind::Spruce,
     Kind::Fir,
     Kind::Larch,
+    Kind::Willow,
+    Kind::Poplar,
+    Kind::Cherry,
+    Kind::SwampCypress,
+    Kind::ColumnCypress,
+    Kind::Acacia,
+    Kind::Baobab,
+    Kind::JungleTree,
+    Kind::SmallJungleTree,
+    Kind::Palm,
 ];
 
 /// Every species has leaf clusters, masses and an envelope, so that it holds at every level, and
@@ -1889,20 +1892,7 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
 #[test]
 #[ignore = "prints a measurement"]
 fn print_the_time_to_grow_one_tree() {
-    for kind in [
-        Kind::Broadleaf,
-        Kind::Conifer,
-        Kind::Jungle,
-        Kind::Savanna,
-        Kind::Oak,
-        Kind::Maple,
-        Kind::Birch,
-        Kind::Beech,
-        Kind::Pine,
-        Kind::Spruce,
-        Kind::Fir,
-        Kind::Larch,
-    ] {
+    for kind in [Kind::Broadleaf, Kind::Conifer].into_iter().chain(SPECIES) {
         let n = 2_000u64;
         let (mut prims, mut most, mut height) = (0usize, 0usize, 0.0f64);
         let start = std::time::Instant::now();
@@ -2027,7 +2017,8 @@ fn a_conifers_leader_is_covered_to_its_tip() {
 
 /// No bare branch ends (#403): within 60 cm of the far end of every chain of a broadleaf's
 /// or a jungle tree's wood there is a leaf. The tops of a multi-stem tree's stems are left
-/// out: they are trunk ends, not branch tips, and a few are bare stubs.
+/// out: they are trunk ends, not branch tips, and a few are bare stubs. So is the top of a
+/// baobab's bottle, whose limbs leave from inside its neck.
 #[test]
 fn no_broadleaf_or_jungle_branch_ends_bare() {
     for kind in [
@@ -2035,13 +2026,25 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
         Kind::Maple,
         Kind::Birch,
         Kind::Beech,
-        Kind::Jungle,
+        Kind::Willow,
+        Kind::Poplar,
+        Kind::Cherry,
+        Kind::Acacia,
+        Kind::Baobab,
+        Kind::JungleTree,
+        Kind::SmallJungleTree,
     ] {
+        // The scan's savanna is thin: it holds few acacias and fewer baobabs, so each is taken.
+        let every = if matches!(kind, Kind::Acacia | Kind::Baobab) {
+            1
+        } else {
+            11
+        };
         let mut tips = 0;
         for tree in trees()
             .iter()
             .filter(|t| t.kind == kind)
-            .step_by(11)
+            .step_by(every)
             .take(40)
         {
             // A trunk is four capsules from a rooted one.
@@ -2064,7 +2067,8 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
                 let goes_on = limbs
                     .iter()
                     .any(|&(_, (c, _))| distance(minus(c, b)) < 0.01);
-                if a[2] < 0.0 || goes_on || stem_tops.contains(&i) {
+                let bottle_top = kind == Kind::Baobab && tree.prims[i].trunk;
+                if a[2] < 0.0 || goes_on || stem_tops.contains(&i) || bottle_top {
                     continue;
                 }
                 tips += 1;
@@ -2101,7 +2105,7 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
     let planet = planet();
     let mut out_of_band = Vec::new();
-    for kind in SPECIES.into_iter().chain([Kind::Jungle, Kind::Savanna]) {
+    for kind in SPECIES {
         let index = box_of(kind);
         let (low, high) = scan().boxes[index];
         let mut ts: Vec<Tree> = planet
@@ -2199,13 +2203,20 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
                 .join(" ")
         );
         assert!(base > 0.0, "{kind:?} has no leaves at level 0");
+        let voxel = |level: usize| {
+            let width = f64::from(1u32 << level);
+            width * width * width / (M * M * M)
+        };
+        // A narrow crown (a poplar, a column cypress) is smaller than one Voxel of level 6, so
+        // there the bounds on the most give way to two Voxels a tree.
+        let two_voxels = |level: usize| 2.0 * picks.len() as f64 * voxel(level);
         const COARSE_MOST: f64 = 3.5;
         for (level, &vol) in vols.iter().enumerate().take(7).skip(1) {
             let ratio = vol / base;
             // Levels 5 and 6 cover the ground as the near crown does; solid Voxels
             // as wide as a cluster need more volume for that than the open leaves hold.
             let most = if level < 5 { 2.0 } else { COARSE_MOST };
-            if !(0.5..=most).contains(&ratio) {
+            if ratio < 0.5 || (ratio > most && vol > two_voxels(level)) {
                 out_of_band.push(format!("{kind:?} level {level}: {ratio:.2} times level 0"));
             }
         }
@@ -2216,17 +2227,13 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
             // ground from above.
             let turns_solid = is_conifer(kind) && level == 3;
             let most = if level < 5 && !turns_solid { 1.5 } else { 1.8 };
-            if !(0.67..=most).contains(&step) {
+            if step < 0.67 || (step > most && vols[level] > two_voxels(level)) {
                 out_of_band.push(format!(
                     "{kind:?} level {level} / {}: {step:.2} times the level below",
                     level - 1
                 ));
             }
         }
-        let voxel = |level: usize| {
-            let width = f64::from(1u32 << level);
-            width * width * width / (M * M * M)
-        };
         assert!(
             vols[7] >= picks.len() as f64 * voxel(7),
             "{kind:?} level 7: {:.0} m3, under one Voxel a tree",

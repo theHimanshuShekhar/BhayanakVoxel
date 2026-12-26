@@ -21,8 +21,8 @@ const CROWNS: [(Kind, (f64, f64)); 10] = [
     (Kind::Spruce, (0.05, 0.20)),
     (Kind::Fir, (0.05, 0.20)),
     (Kind::Larch, (0.20, 0.45)),
-    (Kind::Jungle, (0.15, 0.35)),
-    (Kind::Savanna, (0.25, 0.45)),
+    (Kind::JungleTree, (0.15, 0.35)),
+    (Kind::Acacia, (0.25, 0.45)),
 ];
 
 /// The share of the upward rays under `tree`'s crown that pass all of its own shapes: rays from
