@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use machine::{par_chunks, par_fill, par_pieces};
 
 use super::climate;
+use super::glacier::Head;
 use super::grid::{Grid, NONE};
 use super::province_map::Provinces;
 use super::routing::{self, Scratch, Share, rounds};
@@ -259,6 +260,8 @@ pub(super) struct Carved {
     pub texels: u64,
     /// The cirques.
     pub cirques: u64,
+    /// Where they are, for the Glaciers they may keep today (#418).
+    pub heads: Vec<Head>,
     pub fjords: Vec<FjordReport>,
 }
 
@@ -661,112 +664,118 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
     }
     // Stable: the sections of a texel keep their order.
     cut.sort_by_key(|s| s.0);
-    let pieces: Vec<(Vec<(u32, Seed)>, u64)> =
-        par_pieces(count.div_ceil(PIECE), threads, |piece| {
-            let mut seeds = Vec::new();
-            let mut cirques = 0;
-            let mut fjord = cut.partition_point(|s| (s.0 as usize) < piece * PIECE);
-            for t in piece * PIECE..((piece + 1) * PIECE).min(count) {
-                // A trunk's own sections take the place of its valley's.
-                let mut trunk = false;
-                while let Some(&s) = cut.get(fjord).filter(|s| s.0 as usize == t) {
-                    seeds.push(s);
-                    fjord += 1;
-                    trunk = true;
-                }
-                if floor[t].0.is_nan() {
-                    continue;
-                }
-                let (s, size, fade) = shape(t);
-                let up = direction(t);
-                let slope = WALL_SLOPE[0]
-                    + (WALL_SLOPE[1] - WALL_SLOPE[0])
-                        * (0.5 + 0.5 * value_noise(salts[2], lattice(up), SLOPE_CELL, &mut None));
-                let at = position(up);
-                let width = half_width(size, s, fade) as f32;
-                let r = receiver[t];
-                if !trunk && r != NONE && surface[r as usize] >= 0 {
-                    let r = r as usize;
-                    let end = end_floor(floor[t].0, floor[r].0, hang[t]);
-                    let end_base = end_floor(floor[t].1, floor[r].1, hang[t]);
-                    let end_width = if floor[r].0.is_nan() {
-                        width
-                    } else {
-                        let (s, size, fade) = shape(r);
-                        half_width(size, s, fade) as f32
-                    };
-                    seeds.push((
-                        t as u32,
-                        Seed {
-                            a: at,
-                            b: position(direction(r)),
-                            floor: [floor[t].0, end],
-                            base: [floor[t].1, end_base],
-                            half_width: [width, end_width],
-                            slope: slope as f32,
-                            radius: 0.0,
-                            bowl: 0.0,
-                            least: FLOOR_METRES as f32,
-                            reach: REACH as f32,
-                        },
-                    ));
-                }
-                // A head: cold ground whose ice comes from no neighbour's.
-                let flows = |from: usize, metres: f64| {
-                    let mut at = from;
-                    for _ in 0..(metres / texel).ceil() as usize {
-                        let next = receiver[at];
-                        if next == NONE || surface[next as usize] < 0 {
-                            break;
-                        }
-                        at = next as usize;
-                    }
-                    at
-                };
-                let head = cold[t] < 0.0
-                    && s > 0.2
-                    && !grid.neighbours(t).iter().any(|&n| {
-                        n != NONE && receiver[n as usize] == t as u32 && q[n as usize] >= cirque_q
-                    })
-                    && q[flows(t, FEEDS_M)] >= FEEDS * cirque_q;
-                if head {
-                    cirques += 1;
-                    let cirque = CIRQUE_RADIUS[0] + CIRQUE_RADIUS[1] * s;
-                    // The floor comes down to the lip, a little downstream.
-                    let lip = flows(t, cirque + 150.0);
-                    let head_z = f64::from(coarse.least[t]) / per_metre;
-                    let lip_z = f64::from(coarse.least[lip]) / per_metre;
-                    let level = lip_z
-                        .max(head_z - CIRQUE_DEPTH * s)
-                        .min(head_z)
-                        .max(FLOOR_METRES.min(head_z)) as f32;
-                    // The noise at a fine cell is near even over [-1, 1).
-                    let draw = value_noise(salts[0], lattice(up), 1 << 6, &mut None);
-                    let bowl = if draw > 1.0 - 2.0 * TARNS {
-                        BOWL * s
-                    } else {
-                        0.0
-                    };
-                    seeds.push((
-                        t as u32,
-                        Seed {
-                            a: at,
-                            b: at,
-                            floor: [level, level],
-                            base: [level, level],
-                            half_width: [cirque as f32, cirque as f32],
-                            slope: slope as f32,
-                            radius: cirque as f32,
-                            bowl: bowl as f32,
-                            least: FLOOR_METRES as f32,
-                            reach: REACH as f32,
-                        },
-                    ));
-                }
+    /// A piece's seeds and heads of cirques.
+    type Piece = (Vec<(u32, Seed)>, Vec<Head>);
+    let pieces: Vec<Piece> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
+        let mut seeds = Vec::new();
+        let mut heads = Vec::new();
+        let mut fjord = cut.partition_point(|s| (s.0 as usize) < piece * PIECE);
+        for t in piece * PIECE..((piece + 1) * PIECE).min(count) {
+            // A trunk's own sections take the place of its valley's.
+            let mut trunk = false;
+            while let Some(&s) = cut.get(fjord).filter(|s| s.0 as usize == t) {
+                seeds.push(s);
+                fjord += 1;
+                trunk = true;
             }
-            (seeds, cirques)
-        });
-    let cirques = pieces.iter().map(|p| p.1).sum();
+            if floor[t].0.is_nan() {
+                continue;
+            }
+            let (s, size, fade) = shape(t);
+            let up = direction(t);
+            let slope = WALL_SLOPE[0]
+                + (WALL_SLOPE[1] - WALL_SLOPE[0])
+                    * (0.5 + 0.5 * value_noise(salts[2], lattice(up), SLOPE_CELL, &mut None));
+            let at = position(up);
+            let width = half_width(size, s, fade) as f32;
+            let r = receiver[t];
+            if !trunk && r != NONE && surface[r as usize] >= 0 {
+                let r = r as usize;
+                let end = end_floor(floor[t].0, floor[r].0, hang[t]);
+                let end_base = end_floor(floor[t].1, floor[r].1, hang[t]);
+                let end_width = if floor[r].0.is_nan() {
+                    width
+                } else {
+                    let (s, size, fade) = shape(r);
+                    half_width(size, s, fade) as f32
+                };
+                seeds.push((
+                    t as u32,
+                    Seed {
+                        a: at,
+                        b: position(direction(r)),
+                        floor: [floor[t].0, end],
+                        base: [floor[t].1, end_base],
+                        half_width: [width, end_width],
+                        slope: slope as f32,
+                        radius: 0.0,
+                        bowl: 0.0,
+                        least: FLOOR_METRES as f32,
+                        reach: REACH as f32,
+                    },
+                ));
+            }
+            // A head: cold ground whose ice comes from no neighbour's.
+            let flows = |from: usize, metres: f64| {
+                let mut at = from;
+                for _ in 0..(metres / texel).ceil() as usize {
+                    let next = receiver[at];
+                    if next == NONE || surface[next as usize] < 0 {
+                        break;
+                    }
+                    at = next as usize;
+                }
+                at
+            };
+            let head = cold[t] < 0.0
+                && s > 0.2
+                && !grid.neighbours(t).iter().any(|&n| {
+                    n != NONE && receiver[n as usize] == t as u32 && q[n as usize] >= cirque_q
+                })
+                && q[flows(t, FEEDS_M)] >= FEEDS * cirque_q;
+            if head {
+                let cirque = CIRQUE_RADIUS[0] + CIRQUE_RADIUS[1] * s;
+                // The floor comes down to the lip, a little downstream.
+                let lip = flows(t, cirque + 150.0);
+                heads.push(Head {
+                    at: up,
+                    lip: direction(lip),
+                    radius: cirque,
+                });
+                let head_z = f64::from(coarse.least[t]) / per_metre;
+                let lip_z = f64::from(coarse.least[lip]) / per_metre;
+                let level = lip_z
+                    .max(head_z - CIRQUE_DEPTH * s)
+                    .min(head_z)
+                    .max(FLOOR_METRES.min(head_z)) as f32;
+                // The noise at a fine cell is near even over [-1, 1).
+                let draw = value_noise(salts[0], lattice(up), 1 << 6, &mut None);
+                let bowl = if draw > 1.0 - 2.0 * TARNS {
+                    BOWL * s
+                } else {
+                    0.0
+                };
+                seeds.push((
+                    t as u32,
+                    Seed {
+                        a: at,
+                        b: at,
+                        floor: [level, level],
+                        base: [level, level],
+                        half_width: [cirque as f32, cirque as f32],
+                        slope: slope as f32,
+                        radius: cirque as f32,
+                        bowl: bowl as f32,
+                        least: FLOOR_METRES as f32,
+                        reach: REACH as f32,
+                    },
+                ));
+            }
+        }
+        (seeds, heads)
+    });
+    let heads: Vec<Head> = pieces.iter().flat_map(|p| p.1.iter().copied()).collect();
+    let cirques = heads.len() as u64;
     let seeds: Vec<(u32, Seed)> = pieces.into_iter().flat_map(|p| p.0).collect();
     let fjords: Vec<FjordReport> = trunks
         .iter()
@@ -822,6 +831,7 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
         mask,
         texels,
         cirques,
+        heads,
         fjords,
     }
 }

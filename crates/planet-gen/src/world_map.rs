@@ -52,7 +52,7 @@ pub mod climate;
 pub mod climate_grid;
 pub mod drama;
 mod erosion;
-mod glacier;
+pub(crate) mod glacier;
 mod grid;
 mod ice;
 mod landform;
@@ -74,7 +74,7 @@ pub use ice::FjordReport;
 pub use province_map::{PROVINCE_BLEND_KM, PlateSetting, ProvinceSample, ProvinceSite, Provinces};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
-use super::value_noise;
+use super::{noise, value_noise};
 use crate::biomes;
 use crate::planet::Planet;
 
@@ -1298,7 +1298,8 @@ impl WorldMap {
         drop(weights);
         ice::dry_slivers(&mut eroded, &mut routed.lake, &carved.mask, size, threads);
         let glaciated = glacier::carved_cells(&carved.mask, size, threads);
-        drop(carved);
+        let heads = carved.heads;
+        drop(carved.mask);
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
         // of the sphere, then every texel's temperature, moisture and Biome.
@@ -1370,6 +1371,8 @@ impl WorldMap {
             radius: f64::from(radius) / VOXELS_PER_METRE,
             band_scale: scaling_now.climate,
             threads,
+            heads: &heads,
+            seed: noise::salt(seed, 0x676c_6163_6965),
         });
         drop(glaciated);
         let (river, wet) = derived_water(size, radius, &|i| texels[i], threads);
@@ -2054,6 +2057,23 @@ impl WorldMap {
             } else {
                 self.stretch.1
             }
+    }
+
+    /// The Glaciers' surface (#418) at the Voxel sampled at `point`: the place of the map where
+    /// its ice's height is read.
+    pub(crate) fn glacier_surface(
+        &self,
+        point: [f64; 3],
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> glacier::Surface<'_> {
+        let moved = self.warped_direction(point, size, cache);
+        self.glaciers.surface(moved)
+    }
+
+    /// The snow line at `surface`, in Voxels over the sea.
+    pub(crate) fn snow_line(&self, surface: &glacier::Surface<'_>) -> Option<f64> {
+        surface.firn().map(|units| self.ice_height(units))
     }
 
     /// The Glaciers' ice.
@@ -3840,12 +3860,14 @@ mod tests {
                     threads,
                 },
             );
-            (carved, told.mask, told.texels, told.cirques, told.fjords)
+            assert_eq!(told.heads.len() as u64, told.cirques);
+            (carved, told.mask, told.texels, told.heads, told.fjords)
         };
         let alone = carve(1);
         assert_eq!(carve(4), alone, "4 threads");
         assert_eq!(carve(all), alone, "{all} threads");
-        let (carved, mask, texels, cirques, fjords) = alone;
+        let (carved, mask, texels, heads, fjords) = alone;
+        let cirques = heads.len();
         println!("{} fjords", fjords.len());
         assert!(
             texels > 0 && cirques > 0,

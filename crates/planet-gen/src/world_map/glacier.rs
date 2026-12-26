@@ -19,6 +19,15 @@ use std::collections::BTreeMap;
 
 use machine::{par_fill, par_map, par_pieces};
 
+mod cirques;
+mod marks;
+
+pub(super) use cirques::Head;
+#[cfg(test)]
+pub(crate) use marks::KEEP_UNDER;
+pub use marks::{Crevasse, Marks, Stripe, Surface};
+pub(crate) use marks::{DEEPEST, THICK_UNDER, rubble_noise, snow_noise};
+
 use super::grid::{Grid, NONE};
 use super::routing::{self, Scratch};
 use super::{ELEVATION_UNITS_PER_METRE, NO_LAKE, NO_RECEIVER, PIECE, Texel, climate};
@@ -66,6 +75,9 @@ const CROWN: f64 = 0.25;
 const MARGIN: f64 = 0.8;
 /// The distance from a centreline under which its height all but alone counts, in metres.
 const SOFT_METRES: f64 = 16.0;
+/// The most a centreline's height lies under another's that covers the same place, in metres:
+/// two that run side by side at different heights are one body, with no shelf between them.
+const SHELF_METRES: f64 = 15.0;
 /// How fast the cap on the ice's thickness grows inwards from its edge, metres a metre: with the
 /// ground's own slope, the steepest the ice's edge falls.
 const EDGE_RISE: f64 = 0.7;
@@ -104,6 +116,7 @@ pub(super) fn key() -> u64 {
         CROWN.to_bits(),
         MARGIN.to_bits(),
         SOFT_METRES.to_bits(),
+        SHELF_METRES.to_bits(),
         EDGE_RISE.to_bits(),
         STEEP[0].to_bits(),
         STEEP[1].to_bits(),
@@ -117,6 +130,8 @@ pub(super) fn key() -> u64 {
     ];
     numbers
         .into_iter()
+        .chain(marks::numbers())
+        .chain(cirques::numbers())
         .fold(0x676c_6163_6965_7200, |hash, word| {
             (hash ^ word).wrapping_mul(0x0000_0100_0000_01b3)
         })
@@ -137,6 +152,11 @@ pub struct GlacierReport {
     pub its_snowline_m: f64,
     /// Glaciers that end in a lake or the sea.
     pub at_water: usize,
+    /// Small Glaciers in cirques, apart from those above.
+    pub cirques: usize,
+    /// Lengths of stripes of rubble, and crevasses.
+    pub stripes: usize,
+    pub crevasses: usize,
 }
 
 /// The tops of the ice: see the module's header.
@@ -151,6 +171,12 @@ pub struct Glaciers {
     numbers: Vec<u32>,
     /// Their texels' heights, in units of the map's elevation, or [`BARE`].
     tops: Vec<i16>,
+    /// The snow line of each tile's blocks, in the same units, or [`BARE`].
+    firn: Vec<i16>,
+    /// The stripes of rubble and the crevasses.
+    marks: Marks,
+    /// The Planet's radius in metres.
+    radius: f64,
 }
 
 fn tiles_along(size: u32) -> u32 {
@@ -158,7 +184,14 @@ fn tiles_along(size: u32) -> u32 {
 }
 
 impl Glaciers {
-    fn of_tiles(size: u32, numbers: Vec<u32>, tops: Vec<i16>) -> Glaciers {
+    fn of_tiles(
+        size: u32,
+        radius: f64,
+        numbers: Vec<u32>,
+        tops: Vec<i16>,
+        firn: Vec<i16>,
+        marks: Marks,
+    ) -> Glaciers {
         let mut index = Vec::new();
         if !numbers.is_empty() {
             let n = tiles_along(size) as usize;
@@ -172,6 +205,9 @@ impl Glaciers {
             index,
             numbers,
             tops,
+            firn,
+            marks,
+            radius,
         }
     }
 
@@ -201,7 +237,9 @@ impl Glaciers {
 
     /// The bytes it takes in memory.
     pub fn bytes(&self) -> usize {
-        4 * (self.index.len() + self.numbers.len()) + 2 * self.tops.len()
+        4 * (self.index.len() + self.numbers.len())
+            + 2 * (self.tops.len() + self.firn.len())
+            + self.marks.bytes()
     }
 
     /// The top over texel `(i, j)` of `face`, which are inside the face.
@@ -290,23 +328,33 @@ impl Glaciers {
         most
     }
 
-    /// The bytes of the cache file's section: the count of tiles, their numbers, their tops.
+    /// The bytes of the cache file's section: the radius, the count of tiles, their numbers,
+    /// their tops, their snow lines, and the marks.
     pub(super) fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(4 + 4 * self.numbers.len() + 2 * self.tops.len());
+        let mut out = Vec::with_capacity(12 + self.bytes());
+        out.extend_from_slice(&self.radius.to_le_bytes());
         out.extend_from_slice(&(self.numbers.len() as u32).to_le_bytes());
         out.extend(self.numbers.iter().flat_map(|n| n.to_le_bytes()));
         out.extend(self.tops.iter().flat_map(|t| t.to_le_bytes()));
+        out.extend(self.firn.iter().flat_map(|t| t.to_le_bytes()));
+        self.marks.encode(&mut out);
         out
     }
 
     /// The Glaciers of a map of `size` from [`Glaciers::encode`]'s bytes, if they are whole.
     pub(super) fn decode(size: u32, bytes: &[u8]) -> Option<Glaciers> {
+        let radius = f64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
+        let bytes = &bytes[8..];
         let count = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
         let n = tiles_along(size) as usize;
-        if count > 6 * n * n || bytes.len() != 4 + count * (4 + 2 * AREA) {
+        let each = 4 + 2 * (AREA + marks::BLOCKS);
+        if count > 6 * n * n || bytes.len() < 4 + count * each {
             return None;
         }
-        let (numbers, tops) = bytes[4..].split_at(4 * count);
+        let (tiles, rest) = bytes[4..].split_at(count * each);
+        let marks = Marks::decode(rest, size, radius)?;
+        let (numbers, heights) = tiles.split_at(4 * count);
+        let (tops, firn) = heights.split_at(2 * AREA * count);
         let numbers: Vec<u32> = numbers
             .as_chunks::<4>()
             .0
@@ -318,13 +366,22 @@ impl Glaciers {
         {
             return None;
         }
-        let tops = tops
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&b| i16::from_le_bytes(b))
-            .collect();
-        Some(Glaciers::of_tiles(size, numbers, tops))
+        let shorts = |bytes: &[u8]| {
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| i16::from_le_bytes(b))
+                .collect()
+        };
+        Some(Glaciers::of_tiles(
+            size,
+            radius,
+            numbers,
+            shorts(tops),
+            shorts(firn),
+            marks,
+        ))
     }
 
     /// A hash of every tile and height: the same Planet has the same one at any thread count.
@@ -379,16 +436,21 @@ pub(super) struct Land<'a> {
     pub radius: f64,
     pub band_scale: f64,
     pub threads: usize,
+    /// The past ice age's cirques.
+    pub heads: &'a [Head],
+    /// The seed of the marks' chances.
+    pub seed: u64,
 }
 
 /// A node of a centreline: its place on the sphere in metres, the height of the ice's top there in
-/// metres above the sea, its thickness and half width.
+/// metres above the sea, its thickness and half width, and the height of its snow line.
 #[derive(Clone, Copy)]
 struct Node {
     at: [f64; 3],
     top: f64,
     thick: f64,
     half: f64,
+    firn: f64,
 }
 
 /// A piece of a centreline, from `a` downstream to `b`, and the map texels under its ends.
@@ -410,10 +472,13 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
         radius,
         band_scale,
         threads,
+        heads,
+        seed,
     } = land;
     let none = || {
+        let marks = Marks::default();
         (
-            Glaciers::of_tiles(size, Vec::new(), Vec::new()),
+            Glaciers::of_tiles(size, radius, Vec::new(), Vec::new(), Vec::new(), marks),
             GlacierReport::default(),
         )
     };
@@ -612,7 +677,7 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
             .collect::<Vec<_>>()
     })
     .concat();
-    if nodes.is_empty() {
+    if nodes.is_empty() && heads.is_empty() {
         return none();
     }
 
@@ -635,6 +700,7 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
             top: floor + thick,
             thick,
             half: HALF_WIDTH[0] + HALF_WIDTH[1] * size,
+            firn: 0.0,
         }
     };
     // The centreline from each node: along the map's drainage to the node downstream, or into the
@@ -692,6 +758,7 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                 top: level + CLIFF_METRES,
                 thick: CLIFF_METRES,
                 half: from.half,
+                firn: 0.0,
             }
         } else {
             node(r)
@@ -713,6 +780,7 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                     top: floor + thick,
                     thick,
                     half: lerp(from.half, to.half),
+                    firn: 0.0,
                 },
             ));
         }
@@ -727,7 +795,7 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
             })
             .collect()
     };
-    let lines: Vec<Vec<Segment>> = par_pieces(nodes.len().div_ceil(256), threads, |p| {
+    let mut lines: Vec<Vec<Segment>> = par_pieces(nodes.len().div_ceil(256), threads, |p| {
         (p * 256..((p + 1) * 256).min(nodes.len()))
             .map(|k| line(nodes[k]))
             .collect::<Vec<_>>()
@@ -735,7 +803,120 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     .into_iter()
     .flatten()
     .collect();
-    let pieces: Vec<Segment> = lines.iter().flatten().copied().collect();
+
+    // Each node's Glacier drains to one node: the end of its chain, found downstream first (a
+    // receiver is never higher than what drains into it), with the length of the centreline down
+    // to it.
+    let mut order = nodes.clone();
+    order.sort_unstable_by_key(|&t| (surface[t], t));
+    let slot = |t: usize| nodes.binary_search(&t).ok();
+    let mut end = vec![usize::MAX; nodes.len()];
+    let mut down = vec![0.0f64; nodes.len()];
+    for &t in &order {
+        let mut chain = Vec::new();
+        let mut at = t;
+        while let Some(k) = slot(at) {
+            if end[k] != usize::MAX {
+                break;
+            }
+            chain.push(k);
+            let r = receiver[at];
+            if r == NONE || slot(r as usize).is_none() || chain.len() > nodes.len() {
+                end[k] = at;
+                down[k] = step_m;
+                break;
+            }
+            at = r as usize;
+        }
+        for &k in chain.iter().rev() {
+            if end[k] != usize::MAX {
+                continue;
+            }
+            let r = slot(receiver[nodes[k]] as usize).expect("a chain runs through ice");
+            end[k] = end[r];
+            let gone: f64 = lines[k]
+                .iter()
+                .map(|piece| {
+                    let (a, b) = (piece.a.at, piece.b.at);
+                    (0..3)
+                        .map(|n| (a[n] - b[n]) * (a[n] - b[n]))
+                        .sum::<f64>()
+                        .sqrt()
+                })
+                .sum();
+            down[k] = down[r] + gone;
+        }
+    }
+    // The snow line of a Glacier: part of the way from its end up to its head.
+    let mut head_top = vec![f64::NEG_INFINITY; nodes.len()];
+    for (k, line) in lines.iter().enumerate() {
+        let e = slot(end[k]).expect("an end is a node");
+        head_top[e] = head_top[e].max(line[0].a.top);
+    }
+    for (k, line) in lines.iter_mut().enumerate() {
+        let e = slot(end[k]).expect("an end is a node");
+        let low = node(end[k]).top;
+        let firn = low + marks::FIRN * (head_top[e] - low).max(0.0);
+        for piece in line {
+            piece.a.firn = firn;
+            piece.b.firn = firn;
+        }
+    }
+    let valleys: Vec<[f64; 3]> = (lines.iter())
+        .flat_map(|line| line.iter().map(|piece| piece.a.at))
+        .collect();
+    let cirques = cirques::choose(land, heads, &valleys, marks::FIRN);
+    let mut pieces: Vec<Segment> = lines.iter().flatten().copied().collect();
+    pieces.extend(cirques.iter().map(|c| c.segment));
+
+    // The stripes of rubble and the crevasses.
+    let reaches: Vec<marks::Reach<'_>> = (0..nodes.len())
+        .map(|k| {
+            let t = nodes[k];
+            let mut donors: Vec<(usize, i64)> = (grid.neighbours(t).into_iter())
+                .filter(|&n| n != NONE && receiver[n as usize] == t as u32)
+                .filter_map(|n| slot(n as usize).map(|d| (d, q[n as usize])))
+                .collect();
+            donors.sort_unstable_by_key(|&(d, q)| (std::cmp::Reverse(q), d));
+            let r = receiver[t];
+            marks::Reach {
+                id: t,
+                line: &lines[k],
+                next: (r != NONE).then(|| slot(r as usize)).flatten(),
+                donors,
+            }
+        })
+        .collect();
+    let marked: Vec<(Vec<Stripe>, Vec<Crevasse>)> =
+        par_pieces(nodes.len().div_ceil(256), threads, |p| {
+            (p * 256..((p + 1) * 256).min(nodes.len()))
+                .map(|k| {
+                    (
+                        marks::stripes(&reaches, k),
+                        marks::crevasses(&reaches, k, seed),
+                    )
+                })
+                .fold((Vec::new(), Vec::new()), |(mut s, mut c), (ns, nc)| {
+                    s.extend(ns);
+                    c.extend(nc);
+                    (s, c)
+                })
+        });
+    let stripes: Vec<Stripe> = marked.iter().flat_map(|m| m.0.iter().copied()).collect();
+    let mut crevasses: Vec<Crevasse> = marked.iter().flat_map(|m| m.1.iter().copied()).collect();
+    drop(marked);
+    drop(reaches);
+    // A cirque's Glacier has its crevasse at its head, where it parts from the headwall.
+    for (k, cirque) in cirques.iter().enumerate() {
+        let (a, b) = (cirque.segment.a, cirque.segment.b);
+        let flow: [f64; 3] = std::array::from_fn(|n| b.at[n] - a.at[n]);
+        let middle: [f64; 3] = std::array::from_fn(|n| a.at[n] + flow[n] * 0.3);
+        let length = flow.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if length > 0.0 {
+            let flow = flow.map(|c| c / length);
+            crevasses.push(marks::crevasse(seed ^ k as u64, middle, flow, a.half));
+        }
+    }
 
     // The tiles each piece reaches.
     let texel_m = step_m / f as f64;
@@ -780,6 +961,7 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
         let (face, rest) = (tile / (along * along), tile % (along * along));
         let (tj, ti) = (rest / along, rest % along);
         let mut tops = vec![BARE; AREA];
+        let mut firn = vec![f32::NAN; AREA];
         let mut covered = 0u32;
         // The elevation of the texel `(i, j)`, which may be one beyond the face, in metres.
         let height = |i: i32, j: i32| {
@@ -787,6 +969,8 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
             let at = face * s * s + j as usize * s + i as usize;
             f64::from(texel(at).elevation) / per_metre
         };
+        // Each covering piece's height at a texel and its weight.
+        let mut heights = Vec::new();
         for y in 0..TILE {
             for x in 0..TILE {
                 let (i, j) = (ti * TILE + x, tj * TILE + y);
@@ -801,6 +985,8 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                 let (mut sum, mut weight) = (0.0, 0.0);
                 let (mut cap, mut core) = (f64::NEG_INFINITY, 0.0f64);
                 let mut front = false;
+                let mut snow = 0.0;
+                heights.clear();
                 for &k in list {
                     let piece = &pieces[k as usize];
                     let (a, b) = (piece.a, piece.b);
@@ -826,11 +1012,12 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                     let close = d2 + SOFT_METRES * SOFT_METRES;
                     let w = fade * fade * fade / (close * close);
                     let across = (d / half).min(1.0);
-                    sum += w
-                        * (lerp(a.top, b.top)
-                            - CROWN * thick * across * across
-                            - MARGIN * (d - half).max(0.0));
+                    let here = lerp(a.top, b.top)
+                        - CROWN * thick * across * across
+                        - MARGIN * (d - half).max(0.0);
+                    heights.push((here, w));
                     weight += w;
+                    snow += w * lerp(a.firn, b.firn);
                     let rise = (EDGE_RISE * (half + thick / MARGIN - d)).min(1.2 * thick);
                     cap = cap.max(rise);
                     core = core.max(rise * (1.0 - across));
@@ -838,6 +1025,14 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                 }
                 if weight == 0.0 {
                     continue;
+                }
+                firn[(y * TILE + x) as usize] = (snow / weight * per_metre) as f32;
+                let highest = heights
+                    .iter()
+                    .map(|h| h.0)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                for &(here, w) in &heights {
+                    sum += w * here.max(highest - SHELF_METRES);
                 }
                 let ground = texel(at);
                 let elevation = f64::from(ground.elevation) / per_metre;
@@ -872,68 +1067,30 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                 tops[(y * TILE + x) as usize] = units;
             }
         }
-        (covered, tops)
+        (covered, tops, marks::blocks_of(&firn))
     });
 
     let mut numbers = Vec::new();
     let mut tops = Vec::new();
+    let mut firn = Vec::new();
     let mut covered = 0u64;
-    for ((tile, _), (ice_texels, tile_tops)) in lists.iter().zip(made) {
+    for ((tile, _), (ice_texels, tile_tops, blocks)) in lists.iter().zip(made) {
         if ice_texels > 0 {
             covered += u64::from(ice_texels);
             numbers.push(*tile);
             tops.extend_from_slice(&tile_tops);
+            firn.extend_from_slice(&blocks);
         }
     }
 
-    // What the Glaciers are: each drains to one node, in the order of the heights.
-    let mut order = nodes.clone();
-    order.sort_unstable_by_key(|&t| (surface[t], t));
-    let slot = |t: usize| nodes.binary_search(&t).ok();
-    // The end of each node's Glacier and the length of the centreline down to it, downstream
-    // first: a receiver is never higher than what drains into it.
-    let mut end = vec![usize::MAX; nodes.len()];
-    let mut down = vec![0.0f64; nodes.len()];
-    for &t in &order {
-        let mut chain = Vec::new();
-        let mut at = t;
-        while let Some(k) = slot(at) {
-            if end[k] != usize::MAX {
-                break;
-            }
-            chain.push(k);
-            let r = receiver[at];
-            if r == NONE || slot(r as usize).is_none() || chain.len() > nodes.len() {
-                end[k] = at;
-                down[k] = step_m;
-                break;
-            }
-            at = r as usize;
-        }
-        for &k in chain.iter().rev() {
-            if end[k] != usize::MAX {
-                continue;
-            }
-            let r = slot(receiver[nodes[k]] as usize).expect("a chain runs through ice");
-            end[k] = end[r];
-            let gone: f64 = lines[k]
-                .iter()
-                .map(|piece| {
-                    let (a, b) = (piece.a.at, piece.b.at);
-                    (0..3)
-                        .map(|n| (a[n] - b[n]) * (a[n] - b[n]))
-                        .sum::<f64>()
-                        .sqrt()
-                })
-                .sum();
-            down[k] = down[r] + gone;
-        }
-    }
     let mut report = GlacierReport {
         area_km2: covered as f64 * (texel_m * texel_m) / 1e6,
         longest_km: down.iter().copied().fold(0.0, f64::max) / 1000.0,
         lowest_tongue_m: f64::INFINITY,
         its_snowline_m: f64::NEG_INFINITY,
+        cirques: cirques.len(),
+        stripes: stripes.len(),
+        crevasses: crevasses.len(),
         ..GlacierReport::default()
     };
     for (k, &t) in nodes.iter().enumerate() {
@@ -953,7 +1110,11 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     if report.count == 0 {
         (report.lowest_tongue_m, report.its_snowline_m) = (0.0, 0.0);
     }
-    (Glaciers::of_tiles(size, numbers, tops), report)
+    let marks = Marks::new(stripes, crevasses, size, radius);
+    (
+        Glaciers::of_tiles(size, radius, numbers, tops, firn, marks),
+        report,
+    )
 }
 
 /// The texel `(i, j)` of `face` where either may be far beyond the face's edge: across the edge,

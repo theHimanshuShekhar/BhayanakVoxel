@@ -1,0 +1,715 @@
+//! What a Glacier's surface shows (#418, slice 3b): where its snow ends, its stripes of rubble
+//! and its crevasses. All are worked out from the centrelines when the map is built, and asked
+//! Voxel by Voxel at a place of the map (after the warp, as the ice's height is).
+//!
+//! - **The snow line** of a Glacier is [`FIRN`] of the way from the top of its end to the top of
+//!   its head. It is kept on blocks of [`BLOCK`] texels and ragged by noise where it is drawn.
+//! - **Stripes**: where two Glaciers join, the rubble of their sides runs on down the middle, as
+//!   far to the side as the smaller one's share of the ice; and across the front at water. The
+//!   rubble along the edges needs nothing kept: it is where the ice is thin.
+//! - **Crevasses**: arcs across the flow, in groups where the bed steepens or the flow bends.
+
+use super::{BARE, Glaciers, Node, Segment, TILE, across, tiles_along};
+use crate::value_noise;
+
+/// Texels along the side of a block of the snow line.
+pub(super) const BLOCK: u32 = 8;
+/// Blocks of a tile.
+pub(super) const BLOCKS: usize = ((TILE / BLOCK) * (TILE / BLOCK)) as usize;
+/// The share of a Glacier's height, from its end to its head, below its snow line.
+pub(super) const FIRN: f64 = 0.45;
+/// How far a stripe of rubble runs below the joining that made it, at most, in metres.
+const STRIPE_METRES: f64 = 2500.0;
+/// The least share of the ice a joining Glacier brings to leave a stripe.
+const STRIPE_SHARE: f64 = 0.08;
+/// The half width of a stripe, in metres: the least, and what the share adds.
+const STRIPE_HALF: [f64; 2] = [2.0, 8.0];
+/// The steepening of the bed (metres a metre, from one stretch to the next), the slope, and the
+/// cosine of the bend that open a group of crevasses.
+const STEEPENS: f64 = 0.06;
+const STEEP_BED: f64 = 0.3;
+const BENDS: f64 = 0.86;
+/// The least thickness of ice under a group, in metres.
+const GROUP_THICK: f64 = 25.0;
+/// The part of a hundred such places that have a group.
+const GROUPS_IN_100: u64 = 70;
+/// The crevasses of a group, the metres from one to the next, their half width and their depth:
+/// the least, and what chance adds.
+const GROUP: [u64; 2] = [3, 4];
+const APART: [f64; 2] = [9.0, 12.0];
+const HALF_GAP: [f64; 2] = [0.25, 0.75];
+const DEPTH: [f64; 2] = [3.0, 7.0];
+/// A crevasse's half length and the most it lies to the side of the centreline, as shares of the
+/// Glacier's half width: so it stays in the middle two thirds.
+const HALF_LENGTH: [f64; 2] = [0.22, 0.25];
+const ASIDE: f64 = 0.18;
+
+/// The least ice left under a crevasse, in metres: it never reaches the ground.
+pub(crate) const KEEP_UNDER: f64 = 3.0;
+/// The least ice in a column for a crevasse to be in it, in metres: none at the body's edge.
+pub(crate) const THICK_UNDER: f64 = 8.0;
+/// The deepest a crevasse goes below the ice's top, in metres.
+pub(crate) const DEEPEST: f64 = DEPTH[0] + DEPTH[1];
+
+/// Numbers that change what is made, for the cache key.
+pub(super) fn numbers() -> [u64; 19] {
+    [
+        1, // the layout of the section
+        u64::from(BLOCK),
+        FIRN.to_bits(),
+        STRIPE_METRES.to_bits(),
+        STRIPE_SHARE.to_bits(),
+        STRIPE_HALF[0].to_bits() ^ STRIPE_HALF[1].to_bits().rotate_left(1),
+        STEEPENS.to_bits(),
+        STEEP_BED.to_bits(),
+        BENDS.to_bits(),
+        GROUP_THICK.to_bits(),
+        GROUPS_IN_100,
+        GROUP[0] ^ GROUP[1] << 8,
+        APART[0].to_bits() ^ APART[1].to_bits().rotate_left(1),
+        HALF_GAP[0].to_bits() ^ HALF_GAP[1].to_bits().rotate_left(1),
+        DEPTH[0].to_bits() ^ DEPTH[1].to_bits().rotate_left(1),
+        HALF_LENGTH[0].to_bits() ^ HALF_LENGTH[1].to_bits().rotate_left(1),
+        ASIDE.to_bits(),
+        KEEP_UNDER.to_bits(),
+        THICK_UNDER.to_bits(),
+    ]
+}
+
+/// A length of a stripe of rubble: its ends in metres from the Planet's centre, on the sphere of
+/// the map, and its half width in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stripe {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub half: f32,
+}
+
+/// A crevasse: an arc across the flow, with its middle at `at` (metres, on the sphere of the map),
+/// running `half_length` each way along the unit vector `along`, its ends bowed `bow` metres
+/// downstream (negative: upstream, so the arc is convex downstream). It is `2 * half_gap` wide at
+/// the top and `depth` deep, in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crevasse {
+    pub at: [f32; 3],
+    pub along: [f32; 3],
+    pub half_length: f32,
+    pub half_gap: f32,
+    pub depth: f32,
+    pub bow: f32,
+}
+
+type V = [f64; 3];
+
+fn dot(a: V, b: V) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add_scaled(a: V, b: V, s: f64) -> V {
+    [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
+}
+
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn unit(a: V) -> V {
+    let length = dot(a, a).sqrt();
+    if length > 0.0 {
+        a.map(|c| c / length)
+    } else {
+        [0.0; 3]
+    }
+}
+
+fn wide(a: [f32; 3]) -> V {
+    a.map(f64::from)
+}
+
+fn narrow(a: V) -> [f32; 3] {
+    a.map(|c| c as f32)
+}
+
+impl Stripe {
+    /// The metres from `p`, a place on the map's sphere, to the stripe's middle line, less its
+    /// half width.
+    fn past(&self, p: V) -> f64 {
+        let (a, b) = (wide(self.a), wide(self.b));
+        let ab = sub(b, a);
+        let ap = sub(p, a);
+        let length = dot(ab, ab);
+        let t = if length > 0.0 {
+            (dot(ap, ab) / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let off = add_scaled(ap, ab, -t);
+        dot(off, off).sqrt() - f64::from(self.half)
+    }
+
+    fn middle_and_reach(&self) -> (V, f64) {
+        let (a, b) = (wide(self.a), wide(self.b));
+        let middle = add_scaled(a, sub(b, a), 0.5);
+        let half = dot(sub(b, a), sub(b, a)).sqrt() / 2.0;
+        // The noise of the edge of a stripe moves it a few metres.
+        (middle, half + f64::from(self.half) + 6.0)
+    }
+}
+
+impl Crevasse {
+    /// Whether the point of a Voxel is in this crevasse: `p` on the map's sphere, `below` metres
+    /// under the ice's top, in a column `thick` metres thick; `shrink` metres is what a coarse
+    /// Voxel takes from every side of a hollow, as it does of a cave ([`crate::formation`]).
+    pub fn holds(&self, p: V, below: f64, thick: f64, shrink: f64) -> bool {
+        let at = wide(self.at);
+        let along = wide(self.along);
+        let rel = sub(p, at);
+        let u = dot(rel, along) / f64::from(self.half_length);
+        if u.abs() >= 1.0 {
+            return false;
+        }
+        let u2 = u * u;
+        // Shallower towards its ends, and never near the ground.
+        let depth = (f64::from(self.depth) * (1.0 - 0.6 * u2)).min(thick - KEEP_UNDER);
+        if below + shrink >= depth {
+            return false;
+        }
+        let flow = unit(cross(at, along));
+        let off = dot(rel, flow) - f64::from(self.bow) * u2;
+        // Narrower towards its ends and towards its floor.
+        let gap = f64::from(self.half_gap) * (1.0 - u2 * u2) * (1.0 - 0.6 * below / depth);
+        off.abs() + shrink < gap
+    }
+
+    fn middle_and_reach(&self) -> (V, f64) {
+        let reach = f64::from(self.half_length) + f64::from(self.bow.abs() + self.half_gap);
+        (wide(self.at), reach)
+    }
+}
+
+/// Items on the map, listed by the tiles they reach.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ByTile<T> {
+    pub items: Vec<T>,
+    /// The tiles that any reaches, in order; where each one's list ends in `list`; the lists.
+    tiles: Vec<u32>,
+    ends: Vec<u32>,
+    list: Vec<u32>,
+}
+
+impl<T> Default for ByTile<T> {
+    fn default() -> Self {
+        ByTile {
+            items: Vec::new(),
+            tiles: Vec::new(),
+            ends: Vec::new(),
+            list: Vec::new(),
+        }
+    }
+}
+
+impl<T> ByTile<T> {
+    /// The items listed by the tiles of a map of `size` on a Planet of `radius` metres that each
+    /// reaches, `reach` giving its middle and how far it goes from there in metres.
+    fn new(items: Vec<T>, size: u32, radius: f64, reach: impl Fn(&T) -> (V, f64)) -> ByTile<T> {
+        let along = tiles_along(size);
+        let texel_m = radius * std::f64::consts::FRAC_PI_2 / f64::from(size);
+        let mut pairs = Vec::new();
+        for (k, item) in items.iter().enumerate() {
+            let (middle, far) = reach(item);
+            let (face, x, y) = super::super::locate(size, middle);
+            let (x, y) = (x as i32, y as i32);
+            // Texels are narrower towards a face's corners.
+            let span = (far / texel_m * 1.5) as i32 + 2;
+            let steps = ((2 * span) as u32).div_ceil(TILE / 2).max(1) as i32;
+            for v in 0..=steps {
+                for u in 0..=steps {
+                    let dx = -span + 2 * span * u / steps;
+                    let dy = -span + 2 * span * v / steps;
+                    let (face, i, j) = across(size, face, x + dx, y + dy);
+                    let tile = face as u32 * along * along + (j / TILE) * along + i / TILE;
+                    pairs.push((tile, k as u32));
+                }
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        let (mut tiles, mut ends, mut list) = (Vec::new(), Vec::new(), Vec::new());
+        for (tile, k) in pairs {
+            if tiles.last() != Some(&tile) {
+                tiles.push(tile);
+                ends.push(list.len() as u32);
+            }
+            list.push(k);
+            *ends.last_mut().expect("a tile was just pushed") = list.len() as u32;
+        }
+        ByTile {
+            items,
+            tiles,
+            ends,
+            list,
+        }
+    }
+
+    /// The items that reach `tile`.
+    fn at(&self, tile: u32) -> impl Iterator<Item = &T> + '_ {
+        let range = match self.tiles.binary_search(&tile) {
+            Ok(k) => {
+                let from = if k == 0 { 0 } else { self.ends[k - 1] };
+                from as usize..self.ends[k] as usize
+            }
+            Err(_) => 0..0,
+        };
+        self.list[range].iter().map(|&k| &self.items[k as usize])
+    }
+
+    fn bytes(&self) -> usize {
+        size_of::<T>() * self.items.len()
+            + 4 * (self.tiles.len() + self.ends.len() + self.list.len())
+    }
+}
+
+/// The stripes and crevasses of a Planet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    pub stripes: ByTile<Stripe>,
+    pub crevasses: ByTile<Crevasse>,
+}
+
+impl Marks {
+    pub(super) fn new(
+        stripes: Vec<Stripe>,
+        crevasses: Vec<Crevasse>,
+        size: u32,
+        radius: f64,
+    ) -> Marks {
+        Marks {
+            stripes: ByTile::new(stripes, size, radius, Stripe::middle_and_reach),
+            crevasses: ByTile::new(crevasses, size, radius, Crevasse::middle_and_reach),
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.stripes.bytes() + self.crevasses.bytes()
+    }
+
+    /// The count of stripes, their numbers, the count of crevasses, theirs.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) {
+        let mut put = |words: &[f32]| out.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+        put(&[f32::from_bits(self.stripes.items.len() as u32)]);
+        for s in &self.stripes.items {
+            put(&s.a);
+            put(&s.b);
+            put(&[s.half]);
+        }
+        put(&[f32::from_bits(self.crevasses.items.len() as u32)]);
+        for c in &self.crevasses.items {
+            put(&c.at);
+            put(&c.along);
+            put(&[c.half_length, c.half_gap, c.depth, c.bow]);
+        }
+    }
+
+    /// [`Marks::encode`]'s bytes back, if they are whole.
+    pub(super) fn decode(bytes: &[u8], size: u32, radius: f64) -> Option<Marks> {
+        if !bytes.len().is_multiple_of(4) {
+            return None;
+        }
+        let words: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
+            .collect();
+        let count = words.first()?.to_bits() as usize;
+        let rest = &words[1..];
+        let (stripes, rest) = rest.split_at_checked(count.checked_mul(7)?)?;
+        let stripes = stripes
+            .as_chunks::<7>()
+            .0
+            .iter()
+            .map(|&[a, b, c, d, e, f, half]| Stripe {
+                a: [a, b, c],
+                b: [d, e, f],
+                half,
+            })
+            .collect();
+        let count = rest.first()?.to_bits() as usize;
+        let crevasses = &rest[1..];
+        if crevasses.len() != count.checked_mul(10)? {
+            return None;
+        }
+        let crevasses = crevasses
+            .as_chunks::<10>()
+            .0
+            .iter()
+            .map(
+                |&[a, b, c, d, e, f, half_length, half_gap, depth, bow]| Crevasse {
+                    at: [a, b, c],
+                    along: [d, e, f],
+                    half_length,
+                    half_gap,
+                    depth,
+                    bow,
+                },
+            )
+            .collect();
+        Some(Marks::new(stripes, crevasses, size, radius))
+    }
+}
+
+/// The snow line of each block of a tile, from each texel's (in the map's units, not a number
+/// where no piece reaches): the mean over the block, or over the tile where a block has none.
+pub(super) fn blocks_of(texels: &[f32]) -> [i16; BLOCKS] {
+    let mean = |values: &mut dyn Iterator<Item = f32>| {
+        let (sum, count) = values
+            .filter(|v| !v.is_nan())
+            .fold((0.0f64, 0u32), |(s, n), v| (s + f64::from(v), n + 1));
+        (count > 0).then(|| (sum / f64::from(count) + 0.5).floor() as i16)
+    };
+    let tile = mean(&mut texels.iter().copied()).unwrap_or(BARE);
+    let along = TILE / BLOCK;
+    std::array::from_fn(|b| {
+        let (bx, by) = (b as u32 % along, b as u32 / along);
+        mean(
+            &mut (0..BLOCK * BLOCK).map(|k| {
+                texels[((by * BLOCK + k / BLOCK) * TILE + bx * BLOCK + k % BLOCK) as usize]
+            }),
+        )
+        .unwrap_or(tile)
+    })
+}
+
+/// A place of the map as the Glaciers' surface is asked of it.
+pub struct Surface<'a> {
+    glaciers: &'a Glaciers,
+    /// The place on the map's sphere, metres from the Planet's centre.
+    pub at: [f64; 3],
+    tile: u32,
+    face: usize,
+    /// Its place on the face, in texels from the edges.
+    x: f64,
+    y: f64,
+}
+
+impl Glaciers {
+    /// The surface at `direction` on the map.
+    pub(crate) fn surface(&self, direction: [f64; 3]) -> Surface<'_> {
+        let (face, x, y) = super::super::position(self.size, direction);
+        let last = self.size.max(1) - 1;
+        let (i, j) = ((x as u32).min(last), (y as u32).min(last));
+        let n = tiles_along(self.size.max(1));
+        let length = dot(direction, direction).sqrt();
+        Surface {
+            glaciers: self,
+            at: direction.map(|c| c / length * self.radius),
+            tile: face as u32 * n * n + (j / TILE) * n + i / TILE,
+            face,
+            x,
+            y,
+        }
+    }
+
+    /// The stripes and crevasses.
+    pub fn marks(&self) -> &Marks {
+        &self.marks
+    }
+}
+
+impl Surface<'_> {
+    /// The snow line here, in the map's units over the sea, bilinear between the blocks that
+    /// have one.
+    pub(crate) fn firn(&self) -> Option<f64> {
+        let glaciers = self.glaciers;
+        if glaciers.index.is_empty() {
+            return None;
+        }
+        let along = TILE / BLOCK;
+        let (bx, by) = (
+            self.x / f64::from(BLOCK) - 0.5,
+            self.y / f64::from(BLOCK) - 0.5,
+        );
+        let (i, j) = (bx.floor(), by.floor());
+        let (fx, fy) = (bx - i, by - j);
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (di, dj, w) in [
+            (0, 0, (1.0 - fx) * (1.0 - fy)),
+            (1, 0, fx * (1.0 - fy)),
+            (0, 1, (1.0 - fx) * fy),
+            (1, 1, fx * fy),
+        ] {
+            let middle = |b: i32| b * BLOCK as i32 + BLOCK as i32 / 2;
+            let (face, x, y) = across(
+                glaciers.size,
+                self.face,
+                middle(i as i32 + di),
+                middle(j as i32 + dj),
+            );
+            let n = tiles_along(glaciers.size);
+            let tile = face as u32 * n * n + (y / TILE) * n + x / TILE;
+            let at = glaciers.index[tile as usize];
+            if at == u32::MAX {
+                continue;
+            }
+            let block = (y % TILE) / BLOCK * along + (x % TILE) / BLOCK;
+            let firn = glaciers.firn[at as usize * BLOCKS + block as usize];
+            if firn != BARE {
+                sum += f64::from(firn) * w;
+                weight += w;
+            }
+        }
+        (weight > 1e-9).then(|| sum / weight)
+    }
+
+    /// Whether a stripe of rubble is here, its edges moved out by `ragged` metres.
+    pub(crate) fn striped(&self, ragged: f64) -> bool {
+        self.glaciers
+            .marks
+            .stripes
+            .at(self.tile)
+            .any(|stripe| stripe.past(self.at) < ragged)
+    }
+
+    /// Whether a crevasse holds the Voxel: see [`Crevasse::holds`].
+    pub(crate) fn crevassed(&self, below: f64, thick: f64, shrink: f64) -> bool {
+        self.glaciers
+            .marks
+            .crevasses
+            .at(self.tile)
+            .any(|c| c.holds(self.at, below, thick, shrink))
+    }
+}
+
+/// SplitMix64 of `a` and `b`: the chances of the marks.
+fn mix(a: u64, b: u64) -> u64 {
+    let mut x = a ^ b.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// The `k`th number of `hash`, in 0 to 1.
+fn chance(hash: u64, k: u32) -> f64 {
+    (mix(hash, u64::from(k)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// A node of the Glaciers' tree, as the marks need it.
+pub(super) struct Reach<'a> {
+    /// Its number on the coarse grid, which picks its chances.
+    pub id: usize,
+    /// Its centreline, down to the next.
+    pub line: &'a [Segment],
+    /// The node downstream, where it is ice, and the nodes that flow into this one, by the ice
+    /// each brings, the most first.
+    pub next: Option<usize>,
+    pub donors: Vec<(usize, i64)>,
+}
+
+/// The unit vector down the line from `node`, and the fall of its bed in metres a metre.
+fn run(line: &[Segment]) -> (V, f64) {
+    let (a, b) = (line[0].a, line[line.len() - 1].b);
+    let along = sub(b.at, a.at);
+    let length = dot(along, along).sqrt();
+    if length == 0.0 {
+        return ([0.0; 3], 0.0);
+    }
+    let fall = (a.top - a.thick) - (b.top - b.thick);
+    (unit(along), fall / length)
+}
+
+/// The stripes of rubble below the node `k`'s joinings, and across its front at water.
+pub(super) fn stripes(reaches: &[Reach<'_>], k: usize) -> Vec<Stripe> {
+    let mut out = Vec::new();
+    let reach = &reaches[k];
+    let (down, _) = run(reach.line);
+    if down == [0.0; 3] {
+        return out;
+    }
+    let start = reach.line[0].a;
+    if let Some(&(main, main_ice)) = reach.donors.first() {
+        let right = unit(cross(start.at, down));
+        let main_at = reaches[main].line[0].a.at;
+        for &(donor, ice) in &reach.donors[1..] {
+            let share = ice as f64 / (ice + main_ice).max(1) as f64;
+            if share < STRIPE_SHARE {
+                continue;
+            }
+            let side = dot(sub(reaches[donor].line[0].a.at, main_at), right).signum();
+            // The boundary between the two ices lies as far from the donor's side as its share
+            // of the width.
+            let aside = side * (1.0 - 2.0 * share);
+            let half = STRIPE_HALF[0] + STRIPE_HALF[1] * share;
+            let mut run_on = 0.0;
+            let mut at = Some(k);
+            while let Some(n) = at.filter(|_| run_on < STRIPE_METRES) {
+                for piece in reaches[n].line {
+                    let d = sub(piece.b.at, piece.a.at);
+                    let right = unit(cross(piece.a.at, d));
+                    let shift = |node: Node| add_scaled(node.at, right, aside * node.half);
+                    out.push(Stripe {
+                        a: narrow(shift(piece.a)),
+                        b: narrow(shift(piece.b)),
+                        half: half as f32,
+                    });
+                    run_on += dot(d, d).sqrt();
+                }
+                at = reaches[n].next;
+            }
+        }
+    }
+    if let Some(last) = reach.line.last().filter(|s| s.front) {
+        let along = unit(sub(last.b.at, last.a.at));
+        let back = add_scaled(last.b.at, along, -(STRIPE_HALF[1] + 4.0));
+        let side = unit(cross(back, along));
+        let half = 0.85 * last.b.half;
+        out.push(Stripe {
+            a: narrow(add_scaled(back, side, -half)),
+            b: narrow(add_scaled(back, side, half)),
+            half: (STRIPE_HALF[0] + 2.0) as f32,
+        });
+    }
+    out
+}
+
+/// The group of crevasses at the head of the node `k`'s centreline, if its bed steepens or its
+/// flow bends there.
+pub(super) fn crevasses(reaches: &[Reach<'_>], k: usize, seed: u64) -> Vec<Crevasse> {
+    let reach = &reaches[k];
+    let (down, fall) = run(reach.line);
+    let Some(&(main, _)) = reach.donors.first() else {
+        return Vec::new();
+    };
+    // Not on a snout, nor at a front, whose cliff a crevasse would cut.
+    if reach.next.is_none() || reach.line.iter().any(|s| s.front) || down == [0.0; 3] {
+        return Vec::new();
+    }
+    let (up_down, up_fall) = run(reaches[main].line);
+    let opens = fall - up_fall > STEEPENS
+        || fall > STEEP_BED
+        || (up_down != [0.0; 3] && dot(up_down, down) < BENDS);
+    let hash = mix(seed, reach.id as u64);
+    if !opens || reach.line[0].a.thick < GROUP_THICK || mix(hash, 0) % 100 >= GROUPS_IN_100 {
+        return Vec::new();
+    }
+    let count = GROUP[0] + mix(hash, 1) % GROUP[1];
+    let apart = APART[0] + APART[1] * chance(hash, 2);
+    let mut out = Vec::new();
+    for j in 0..count {
+        // The place `j * apart` metres down the line.
+        let mut gone = j as f64 * apart;
+        let Some((piece, t)) = reach.line.iter().find_map(|piece| {
+            let length = dot(sub(piece.b.at, piece.a.at), sub(piece.b.at, piece.a.at)).sqrt();
+            if gone <= length && length > 0.0 {
+                Some((piece, gone / length))
+            } else {
+                gone -= length;
+                None
+            }
+        }) else {
+            break;
+        };
+        let hash = mix(hash, 16 + j);
+        let half = piece.a.half + (piece.b.half - piece.a.half) * t;
+        let flow = unit(sub(piece.b.at, piece.a.at));
+        let middle = add_scaled(piece.a.at, sub(piece.b.at, piece.a.at), t);
+        let side = unit(cross(flow, middle));
+        let middle = add_scaled(middle, side, (2.0 * chance(hash, 3) - 1.0) * ASIDE * half);
+        out.push(crevasse(hash, middle, flow, half));
+    }
+    out
+}
+
+/// A crevasse of chance `hash` with its middle at `middle`, on ice that flows along `flow` with
+/// half width `half`.
+pub(super) fn crevasse(hash: u64, middle: V, flow: V, half: f64) -> Crevasse {
+    // Across the flow, a little askew; so that the flow is `middle × along`.
+    let up = unit(middle);
+    let side = unit(cross(flow, up));
+    let along = unit(add_scaled(side, flow, 0.5 * (chance(hash, 4) - 0.5)));
+    let half_length = (HALF_LENGTH[0] + HALF_LENGTH[1] * chance(hash, 5)) * half;
+    Crevasse {
+        at: narrow(middle),
+        along: narrow(along),
+        half_length: half_length as f32,
+        half_gap: (HALF_GAP[0] + HALF_GAP[1] * chance(hash, 6)) as f32,
+        depth: (DEPTH[0] + DEPTH[1] * chance(hash, 7)) as f32,
+        bow: (-(0.04 + 0.1 * chance(hash, 8)) * half_length) as f32,
+    }
+}
+
+/// The noise that moves the snow line, in metres: by up to about 25 m up or down, over some
+/// 100 m and 13 m. `point` is on the surface, in Voxels.
+pub(crate) fn snow_noise(seed: u64, point: [i32; 3]) -> f64 {
+    18.0 * value_noise(seed, point, 1 << 11, &mut None)
+        + 7.0 * value_noise(seed ^ 1, point, 1 << 8, &mut None)
+}
+
+/// The noise of the edges of the rubble, in -1 to 1, over some 26 m and 3 m.
+pub(crate) fn rubble_noise(seed: u64, point: [i32; 3]) -> f64 {
+    0.7 * value_noise(seed ^ 2, point, 1 << 9, &mut None)
+        + 0.3 * value_noise(seed ^ 3, point, 1 << 6, &mut None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A crevasse across the `x` axis of a sphere of 1000 m, at its pole.
+    fn one() -> Crevasse {
+        crevasse(7, [0.0, 0.0, 1000.0], [1.0, 0.0, 0.0], 100.0)
+    }
+
+    #[test]
+    fn a_crevasse_is_narrow_shallow_and_stays_off_the_ground_and_closes_when_coarse() {
+        for seed in 0..500 {
+            let c = crevasse(seed, [0.0, 0.0, 1000.0], [1.0, 0.0, 0.0], 100.0);
+            assert!((0.25..=1.0).contains(&c.half_gap), "{c:?}");
+            assert!((3.0..=DEEPEST as f32).contains(&c.depth), "{c:?}");
+            assert!((22.0..=47.0).contains(&c.half_length), "{c:?}");
+        }
+        let c = one();
+        let middle = [0.0, 0.0, 1000.0];
+        assert!(c.holds(middle, 0.5, 50.0, 0.0));
+        assert!(!c.holds(middle, f64::from(c.depth), 50.0, 0.0));
+        // None where the ice is too thin, and none near the ground.
+        assert!(!c.holds(middle, 0.5, KEEP_UNDER + 0.4, 0.0));
+        assert!(!c.holds(middle, 2.0, 2.0 + KEEP_UNDER, 0.0));
+        // Downstream of it is ice, and past its ends.
+        assert!(!c.holds([1.5, 0.0, 1000.0], 0.5, 50.0, 0.0));
+        assert!(!c.holds(
+            [0.0, f64::from(c.half_length) + 1.0, 1000.0],
+            0.5,
+            50.0,
+            0.0
+        ));
+        // A coarse Voxel takes its shrink from each side: the hole only gets smaller.
+        assert!(!c.holds(middle, 0.5, 50.0, f64::from(c.half_gap)));
+        for x in -30..=30 {
+            let p = [f64::from(x) * 0.05, 3.0, 1000.0];
+            assert!(!c.holds(p, 1.0, 50.0, 0.2) || c.holds(p, 1.0, 50.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn marks_are_the_same_after_being_written_and_read() {
+        let stripe = Stripe {
+            a: [0.0, 0.0, 1000.0],
+            b: [50.0, 0.0, 1000.0],
+            half: 3.0,
+        };
+        let marks = Marks::new(vec![stripe], vec![one()], 256, 1000.0);
+        let mut bytes = Vec::new();
+        marks.encode(&mut bytes);
+        assert_eq!(Marks::decode(&bytes, 256, 1000.0), Some(marks));
+        assert_eq!(Marks::decode(&bytes[..bytes.len() - 4], 256, 1000.0), None);
+        assert_eq!(Marks::decode(&[], 256, 1000.0), None);
+    }
+}

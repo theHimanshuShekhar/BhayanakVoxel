@@ -80,7 +80,7 @@ use crate::detail::{self, Detail};
 use crate::formation::{self, Carver, Effect, Formations, Kind};
 use crate::rivers::{self, Near};
 use crate::strata::{self, Strata};
-use crate::world_map::climate::LAPSE_RATE;
+use crate::world_map::glacier;
 use crate::world_map::{
     Blend, ElevationCell, FieldRange, Fields, GroundSet, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap,
     voxels,
@@ -130,6 +130,16 @@ pub const SNOW: Material = Material(14);
 pub const ICE: Material = Material(15);
 /// The ice of a Glacier (#418): packed ice, which is not seen through.
 pub const GLACIER_ICE: Material = Material(65);
+/// A Glacier's blue ice under its surface, and the dark rubble that lies on it.
+pub const BLUE_ICE: Material = Material(214);
+pub const MORAINE: Material = Material(213);
+/// The metres under a Glacier's top where the ice turns blue, the depth of the rubble on it, and
+/// the thickness under which the ice at its edge is covered in rubble.
+/// How far under the ground no Formation hollows the ground beneath a Glacier, in metres.
+const UNDER_ICE_M: f64 = 4.0;
+const ICE_SKIN_M: f64 = 1.2;
+const RUBBLE_DEPTH_M: f64 = 0.5;
+const RUBBLE_THICK_M: f64 = 7.0;
 /// The one Material of the terrain that gives off light.
 pub const MOLTEN_CORE: Material = Material(16);
 pub const WATER: Material = brick_store::WATER_MATERIAL;
@@ -393,15 +403,6 @@ pub(crate) fn glacier_covers(ice: f64, height: f64, water: f64) -> bool {
 /// A Glacier's Material `below` Voxels under its top, where it is `thick` Voxels over the ground
 /// whose yearly temperature is `temperature` °C: snow on top where the top is above the snowline,
 /// else ice.
-fn glacier_material(below: f64, thick: f64, temperature: f64) -> Material {
-    let top = temperature - LAPSE_RATE * thick / VOXELS_PER_METRE / 1000.0;
-    if below < f64::from(SNOW_DEPTH) && top < 0.0 {
-        SNOW
-    } else {
-        GLACIER_ICE
-    }
-}
-
 impl GroundBounds {
     /// What [`Planet::ground_at`] says of `point`, one of the points sampled `size` apart, with
     /// what is known: in the interior, in the air above the ground, or below the ground in one
@@ -994,25 +995,28 @@ impl Planet {
     ) -> bool {
         let seed = self.map.seed();
         let shrink = Effect::Carve.shrink(half);
-        // Where the Voxel is against the Relief, worked out for the first carver that holds it.
+        // Where the Voxel is against the Relief, worked out for the first carver that holds it,
+        // and whether it is in a Glacier or just under one, where none hollows.
         let mut ground = None;
         carvers.iter().any(|carver| {
             if !carver.shape.covers(seed, point, shrink, cache) {
                 return false;
             }
-            let (height, depth, radius) = *ground.get_or_insert_with(|| {
+            let (height, depth, radius, iced) = *ground.get_or_insert_with(|| {
                 let radius = distance(point);
                 let size = 2.0 * half + 1.0;
                 let mut cache = detail::Cache::for_brick(size);
                 let fields = self.map.fields_at_sized(point, size, &mut cache.warp);
-                let height = fields.elevation
-                    + self
-                        .relief_at(point, radius, fields, size, &mut cache)
-                        .offset;
-                (height, self.shape.sea + height - radius, radius)
+                let relief = self.relief_at(point, radius, fields, size, &mut cache);
+                let height = fields.elevation + relief.offset;
+                let depth = self.shape.sea + height - radius;
+                let iced = glacier_covers(fields.ice, height, relief.water)
+                    && depth < UNDER_ICE_M * VOXELS_PER_METRE;
+                (height, depth, radius, iced)
             });
             let (above, below) = carver.band;
-            (height >= f64::from(SEA_LEVEL) || radius >= self.shape.sea)
+            !iced
+                && (height >= f64::from(SEA_LEVEL) || radius >= self.shape.sea)
                 && depth > -above
                 && depth < below
         })
@@ -1070,6 +1074,56 @@ impl Planet {
             .fields_and_blend_sized(point, size, &mut cache.warp);
         let adds = self.adds_at(point, size, cache);
         self.ground_below(point, radius, fields, &blend, None, size, &adds, cache)
+    }
+
+    /// The Voxel of a Glacier's ice (#418) sampled at `point`, `below` Voxels under its top, in
+    /// a column `thick` Voxels thick over the ground, the top `top` Voxels over the sea: `None`
+    /// in a crevasse. On top, snow above the Glacier's snow line, and under it bare ice with
+    /// rubble where the ice is thin, at its edges, and in its stripes; blue ice inside.
+    fn glacier_voxel(
+        &self,
+        point: [f64; 3],
+        size: f64,
+        below: f64,
+        thick: f64,
+        top: f64,
+        cache: &mut detail::Cache,
+    ) -> Option<Material> {
+        let metres = |voxels: f64| voxels / VOXELS_PER_METRE;
+        if metres(below) >= glacier::DEEPEST {
+            return Some(BLUE_ICE);
+        }
+        let surface = self.map.glacier_surface(point, size, &mut cache.warp);
+        let half = (size - 1.0) / 2.0;
+        if metres(thick) >= glacier::THICK_UNDER
+            && surface.crevassed(
+                metres(below),
+                metres(thick),
+                metres(formation::Effect::Carve.shrink(half)),
+            )
+        {
+            return None;
+        }
+        if metres(below) >= ICE_SKIN_M {
+            return Some(BLUE_ICE);
+        }
+        let lattice = surface.at.map(|c| (c * VOXELS_PER_METRE) as i32);
+        let seed = self.map.seed();
+        let snowy = self
+            .map
+            .snow_line(&surface)
+            .is_none_or(|line| metres(top - line) > glacier::snow_noise(seed, lattice));
+        if !snowy && metres(below) < RUBBLE_DEPTH_M {
+            let ragged = glacier::rubble_noise(seed, lattice);
+            if metres(thick) < RUBBLE_THICK_M + 3.0 * ragged || surface.striped(1.5 * ragged) {
+                return Some(MORAINE);
+            }
+        }
+        Some(if snowy && below < f64::from(SNOW_DEPTH) {
+            SNOW
+        } else {
+            GLACIER_ICE
+        })
     }
 
     /// The added shapes that may cover the one Voxel sampled at `point`, which only a Planet with
@@ -1153,11 +1207,8 @@ impl Planet {
             && glacier_covers(fields.ice, height, relief.water)
             && radius <= sea + fields.ice
         {
-            return Some(glacier_material(
-                sea + fields.ice - radius,
-                fields.ice - height,
-                blend.temperature,
-            ));
+            let below = sea + fields.ice - radius;
+            return self.glacier_voxel(point, size, below, fields.ice - height, fields.ice, cache);
         }
         if depth <= 0.0 && radius >= sea && added.is_none() {
             // Above the ground and the sea: air, or the water that a river or lake holds above
@@ -2868,12 +2919,18 @@ mod tests {
                     at(over)
                 );
             }
-            // Ice, or the snow on it, all the way down to the ground, and solid under it.
+            // Ice, or the snow or rubble on it, all the way down to the ground, and solid under
+            // it; air only as a crevasse may be: near the top, well over the ground.
             let mut height = ice - 2.0;
             while height > ground + 4.0 {
                 let voxel = at(height);
+                let crevasse = voxel.is_none()
+                    && ice - height <= glacier::DEEPEST * VOXELS_PER_METRE + 1.0
+                    && height - ground >= glacier::KEEP_UNDER * VOXELS_PER_METRE - 4.0;
                 assert!(
-                    matches!(voxel, Some(m) if m == GLACIER_ICE || m == SNOW) || formation(height),
+                    matches!(voxel, Some(m) if [GLACIER_ICE, BLUE_ICE, MORAINE, SNOW].contains(&m))
+                        || crevasse
+                        || formation(height),
                     "{voxel:?} in the ice at {f} {i} {j}, {height} of {ground}..{ice}"
                 );
                 height -= 1.0;
@@ -2910,6 +2967,206 @@ mod tests {
             columns > 20,
             "only {columns} columns of ice on the test map"
         );
+    }
+
+    /// A shape that holds everything, for a Formation that would hollow any place.
+    struct Everything;
+
+    impl formation::Shape for Everything {
+        fn value(&self, _point: [f64; 3]) -> f64 {
+            1e9
+        }
+
+        fn slope(&self) -> f64 {
+            0.0
+        }
+    }
+
+    #[test]
+    fn no_formation_hollows_a_glacier_or_the_ground_just_under_it() {
+        let planet = planet();
+        let map = planet.map();
+        let sea = planet.sea_radius();
+        let carvers = [formation::Carver {
+            shape: Arc::new(Everything),
+            band: (1000.0 * VOXELS_PER_METRE, 1000.0 * VOXELS_PER_METRE),
+        }];
+        let mut cache = PictureGround::default();
+        let (mut columns, mut deep) = (0, 0);
+        for (f, i, j, _) in map.glaciers().texels().step_by(23) {
+            let d = map.texel_direction(f, i, j);
+            let ice = map.fields_at(d).ice;
+            let ground = planet.ground_height_cached(d, &mut cache);
+            if ground < 0.0 || ice - ground < 8.0 {
+                continue;
+            }
+            let carved = |height: f64| {
+                let point = along(d, sea + height).0.map(f64::from);
+                planet.carved(point, 0.0, &carvers, &mut None)
+            };
+            assert!(!carved(ice - 4.0), "in the ice at {f} {i} {j}");
+            assert!(
+                !carved(ground + 2.0),
+                "at the foot of the ice at {f} {i} {j}"
+            );
+            assert!(
+                !carved(ground - 2.0 * VOXELS_PER_METRE),
+                "under the ice at {f} {i} {j}"
+            );
+            deep += usize::from(carved(ground - 8.0 * VOXELS_PER_METRE));
+            columns += 1;
+        }
+        // Deep under it a cave is as anywhere.
+        assert!(columns > 20 && deep == columns, "{deep} of {columns}");
+    }
+
+    /// The direction from the centre to the place that the map's warp takes to `at`, a place on
+    /// the map's sphere in metres.
+    fn unwarped(at: [f64; 3]) -> [f64; 3] {
+        let planet = planet();
+        let unit = |v: [f64; 3]| {
+            let length = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            v.map(|c| c / length)
+        };
+        let want = unit(at);
+        let mut direction = want;
+        let mut cache = crate::world_map::WarpCache::default();
+        for _ in 0..8 {
+            let point = direction.map(|c| c * planet.sea_radius());
+            let got = unit(planet.map().glacier_surface(point, 1.0, &mut cache).at);
+            direction = unit(std::array::from_fn(|k| direction[k] + want[k] - got[k]));
+        }
+        direction
+    }
+
+    #[test]
+    fn a_crevasse_is_a_gap_in_the_ice_that_never_reaches_the_ground() {
+        let planet = planet();
+        let map = planet.map();
+        let sea = planet.sea_radius();
+        let crevasses = &map.glaciers().marks().crevasses.items;
+        let mut cache = PictureGround::default();
+        let (mut tried, mut open, mut deepest, mut walls) = (0, 0, 0.0f64, 0);
+        let mut holes = Vec::new();
+        for c in crevasses
+            .iter()
+            .step_by(crevasses.len().div_ceil(300).max(1))
+        {
+            let d = unwarped(c.at.map(f64::from));
+            let ice = map.fields_at(d).ice;
+            let ground = planet.ground_height_cached(d, &mut cache);
+            if ice - ground < (glacier::THICK_UNDER + 1.0) * VOXELS_PER_METRE {
+                continue;
+            }
+            tried += 1;
+            let mut found = false;
+            let mut height = ice - 2.0;
+            while height > ground + 4.0 {
+                let coord = along(d, sea + height);
+                if planet.voxel(coord).is_none() {
+                    let below = (ice - height) / VOXELS_PER_METRE;
+                    // Never down to the ground, never deeper than the deepest.
+                    assert!(below <= glacier::DEEPEST + 0.1, "{below} m at {d:?}");
+                    assert!(
+                        (height - ground) / VOXELS_PER_METRE >= glacier::KEEP_UNDER - 0.2,
+                        "{height} over {ground} at {d:?}"
+                    );
+                    // The bounds that skip bricks do not take it for rock or ice.
+                    assert!(!planet.solid_below(0, coord.brick()), "{d:?} {height}");
+                    deepest = deepest.max(below);
+                    if !found {
+                        holes.push(coord);
+                    }
+                    found = true;
+                    // Deep in it, the wall beside is blue ice.
+                    if below > 2.0 && walls < 50 {
+                        let step = |n: i32| {
+                            let mut next = coord;
+                            next.0[0] += n;
+                            next.0[1] += n;
+                            next
+                        };
+                        let wall = (1..80)
+                            .flat_map(|n| [step(n), step(-n)])
+                            .find_map(|next| planet.voxel(next));
+                        if let Some(wall) = wall {
+                            assert_eq!(wall, BLUE_ICE, "{d:?} {height}");
+                            walls += 1;
+                        }
+                    }
+                }
+                height -= 1.0;
+            }
+            open += usize::from(found);
+        }
+        println!("{open} of {tried} crevasses open, the deepest {deepest:.1} m, {walls} walls");
+        assert!(tried >= 20 && open * 2 >= tried, "{open} of {tried}");
+        assert!(
+            (2.5..=glacier::DEEPEST + 0.1).contains(&deepest),
+            "{deepest}"
+        );
+        assert!(walls >= 10, "{walls}");
+
+        // The same Voxels from bricks made in any order, and as `voxel` says.
+        let holes: Vec<_> = holes.into_iter().take(12).collect();
+        let fresh = Planet::from_shared_map(planet.shared_map());
+        let forward: Vec<_> = holes.iter().map(|v| planet.brick(v.brick())).collect();
+        let mut back: Vec<_> = holes.iter().rev().map(|v| fresh.brick(v.brick())).collect();
+        back.reverse();
+        assert_eq!(forward, back);
+        for (hole, brick) in holes.iter().zip(&forward) {
+            let coord = hole.brick();
+            for k in 0..(BRICK_SIZE * BRICK_SIZE * BRICK_SIZE) {
+                let local = [
+                    k % BRICK_SIZE,
+                    k / BRICK_SIZE % BRICK_SIZE,
+                    k / BRICK_SIZE / BRICK_SIZE,
+                ]
+                .map(|c| c as u8);
+                assert_eq!(brick.get(local), planet.voxel(coord.voxel(local)));
+            }
+        }
+
+        // A coarse Voxel is open only where some of the Voxels it stands for are: a crevasse
+        // closes at a coarse level, and is never wider than it is.
+        let mut coarse_air = 0;
+        for level in 1..=3usize {
+            let size = 1i32 << level;
+            for hole in &holes {
+                let coord = BrickCoord(hole.0.map(|c| c >> (3 + level)));
+                let brick = planet.coarse_brick(level, coord);
+                for k in 0..(BRICK_SIZE * BRICK_SIZE * BRICK_SIZE) {
+                    let local = [
+                        k % BRICK_SIZE,
+                        k / BRICK_SIZE % BRICK_SIZE,
+                        k / BRICK_SIZE / BRICK_SIZE,
+                    ];
+                    if brick.get(local.map(|c| c as u8)).is_some() {
+                        continue;
+                    }
+                    let low: [i32; 3] = std::array::from_fn(|a| {
+                        coord.0[a] * BRICK_SIZE as i32 * size + local[a] as i32 * size
+                    });
+                    let middle = low.map(|c| f64::from(c + size / 2));
+                    let length = middle.iter().map(|c| c * c).sum::<f64>().sqrt();
+                    let d = middle.map(|c| c / length);
+                    let ice = map.fields_at(d).ice;
+                    // Air inside the ice, not over it.
+                    if ice - (length - sea) < f64::from(size) + VOXELS_PER_METRE * 0.5 {
+                        continue;
+                    }
+                    coarse_air += 1;
+                    let fine = (0..size * size * size).any(|n| {
+                        let v = [n % size, n / size % size, n / size / size];
+                        planet
+                            .voxel(VoxelCoord(std::array::from_fn(|a| low[a] + v[a])))
+                            .is_none()
+                    });
+                    assert!(fine, "level {level}: air at {low:?} and none under it");
+                }
+            }
+        }
+        assert!(coarse_air > 0, "no crevasse at a coarse level");
     }
 
     /// The Voxels of a column along `direction`, from `from` to `to` Voxels above sea level, as
@@ -3136,8 +3393,15 @@ mod tests {
                         // A Glacier that reaches the sea (#418) stands on its floor, in place
                         // of the water.
                         let glacier = map.fields_at(d).ice > 0.0;
-                        let want = if glacier { GLACIER_ICE } else { WATER };
-                        assert_eq!(sea, Some(want), "{face} {i} {j}");
+                        let want: &[Material] = if glacier {
+                            &[GLACIER_ICE, BLUE_ICE]
+                        } else {
+                            &[WATER]
+                        };
+                        assert!(
+                            sea.is_some_and(|m| want.contains(&m)),
+                            "{sea:?} at {face} {i} {j}"
+                        );
                     }
                 }
             }

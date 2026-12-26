@@ -897,7 +897,17 @@ Settled with you on 2026-12-24 (#418):
 - **The ice body** is 20 to 120 m thick on its centreline and 100 to 600 m wide, wider and thicker with its flux, gently convex across. A texel's top is the mean of what the centreline pieces near it give it, weighted by nearness, so branches meet with no step. Over the ground it is capped: nothing at the edge, rising at most 0.7 m a metre inwards, so there is no wall beside a narrow tongue. On ground steeper than 0.7 m a metre it thins to the core of the flow, and ice thinner than 8 m thins twice as fast, so there are no ragged patches.
 - **At water** (the sea, or a lake over 10 m deep) only a Glacier that flows into it puts ice over it, within its half width, on a bed up to 60 m deep; the front stands 20 to 40 m above the water. Ice beside other water stops at the shore.
 - **Stored** beside the texels as tiles of 32² tops (25 cm units), only where there is ice, and in the map's cache. `content_hash` covers it.
-- **In the Planet** it is packed ice with snow on its upper part, over the Relief and the water. No Plant, Formation, crystal cluster or Spawn stands on the ground under it. Its looks (bare tongue, rubble stripes, crevasses) are slice 3b.
+- **In the Planet** it is packed ice with snow on its upper part, over the Relief and the water. No Plant, Formation, crystal cluster or Spawn stands on the ground under it.
+
+### Built in #418: the Glaciers' surface (slice 3b)
+
+`world_map/glacier/marks.rs` and `cirques.rs`. The marks are worked out from the centrelines when the map is built and asked Voxel by Voxel.
+
+- **Snow and bare ice.** A Glacier is snow above its snow line, 45% of the way from the top of its end to the top of its head, and bare ice below. Noise moves the line by up to 25 m over some 100 m, so it is no contour. The ice is white-blue on top (packed ice) and **blue ice** 1.2 m in.
+- **Rubble** (moraine) lies on the bare ice where it is under about 7 m thick, along its edges and snout; in stripes down the middle below where two Glaciers join, as far to the side as the smaller one's share of the ice, for up to 2.5 km; and across a front at water.
+- **Crevasses** are arcs across the flow, convex downstream, 0.5 to 2 m wide and 3 to 10 m deep, narrowing downwards and to their ends, in groups of 3 to 6 where the bed steepens or the flow bends, and one at the back of each cirque's ice. They are open to the sky in the snow too. They are only in columns of at least 8 m of ice and leave at least 3 m over the ground. A coarse Voxel takes the same shrink from them as from a cave, so they close far away and are never wider than they are.
+- **Cirque Glaciers.** A carved cirque holds a short Glacier of its own, about 22 m thick, where it is high and cold (at most 0.5 °C today), stands apart from the valley Glaciers and from other cirque Glaciers: at most 450 a Planet. It fills the bowl to just over its lip. Valley land under ice rises by under 1 percentage point for them.
+- **No shelf.** Where two centrelines run side by side at different heights, the lower one's height is raised to within 15 m of the higher one's, so they are one body.
 
 ### The gully pass
 
