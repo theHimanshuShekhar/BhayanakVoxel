@@ -103,6 +103,7 @@ pub use caves::Tube;
 ///   own.
 /// - #525 gives each kind its bark, moss, roots and buttresses, its own leaf greens with a lighter
 ///   top, and painted cut wood.
+///
 /// 34 is the kelp of #532 on the rock and gravel of cool seas 3 to 8 m deep: strands at levels 0
 /// to 2 and a tinted sea surface to level 6.
 /// 33 is the seagrass of #531 on warm sand 1 to 5 m under the sea: strands at levels 0 to 2 and a
