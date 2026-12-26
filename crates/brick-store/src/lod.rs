@@ -8,7 +8,7 @@ use std::fmt::Debug;
 
 use crate::brick::{BRICK_VOXELS, Brick, BrickView, Material};
 use crate::coord::BrickCoord;
-use crate::water::{WATER_MATERIAL, WaterEntry, is_waterlogged};
+use crate::water::{WATER_MATERIAL, WaterEntry, is_sea_plant_shape};
 
 /// What a brick reads as where the store holds none, at any mip level. Without one, that is
 /// air. The store asks it for the level 0 bricks that it does not hold, and for the children
@@ -466,13 +466,13 @@ pub(crate) fn fold_sea_plants(level: usize, brick: &mut Brick) {
         return;
     }
     match brick.view() {
-        BrickView::Solid(material) if is_waterlogged(material) => {
+        BrickView::Solid(material) if is_sea_plant_shape(material) => {
             *brick = Brick::solid(WATER_MATERIAL);
         }
-        BrickView::Mixed { palette, .. } if palette.iter().any(|&m| is_waterlogged(m)) => {
+        BrickView::Mixed { palette, .. } if palette.iter().any(|&m| is_sea_plant_shape(m)) => {
             for i in 0..BRICK_VOXELS {
                 let at = [i & 7, i >> 3 & 7, i >> 6].map(|a| a as u8);
-                if brick.get(at).is_some_and(is_waterlogged) {
+                if brick.get(at).is_some_and(is_sea_plant_shape) {
                     brick.set(at, Some(WATER_MATERIAL));
                 }
             }
@@ -988,32 +988,36 @@ mod tests {
 
     #[test]
     fn a_sea_plant_is_a_shape_to_level_2_and_water_beyond() {
-        // A bed of seagrass half a block thick, under water, and a solid brick of it.
-        use crate::water::SEAGRASS_MATERIAL;
-        let mut bed = Brick::solid(WATER_MATERIAL);
-        for i in 0..BRICK_VOXELS {
-            let at = [i & 7, i >> 3 & 7, i >> 6].map(|a| a as u8);
-            if at[0] < 4 || at[1] == 0 {
-                bed.set(at, Some(SEAGRASS_MATERIAL));
+        // A bed of seagrass or kelp half a block thick, under water, and a solid brick of it.
+        use crate::water::{
+            KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, SEAGRASS_MATERIAL,
+        };
+        for plant in [SEAGRASS_MATERIAL, KELP_MATERIAL, KELP_BLADE_MATERIAL] {
+            let mut bed = Brick::solid(WATER_MATERIAL);
+            for i in 0..BRICK_VOXELS {
+                let at = [i & 7, i >> 3 & 7, i >> 6].map(|a| a as u8);
+                if at[0] < 4 || at[1] == 0 {
+                    bed.set(at, Some(plant));
+                }
+            }
+            for level in [1, 2, 3, 5] {
+                let mut folded = bed.clone();
+                fold_sea_plants(level, &mut folded);
+                let kept = if level <= 2 { plant } else { WATER_MATERIAL };
+                assert_eq!(folded.get([0, 0, 0]), Some(kept), "level {level}");
+                assert_eq!(folded.get([7, 7, 7]), Some(WATER_MATERIAL), "level {level}");
+                let mut solid = Brick::solid(plant);
+                fold_sea_plants(level, &mut solid);
+                assert!(
+                    matches!(solid.view(), BrickView::Solid(m) if m == kept),
+                    "level {level}"
+                );
             }
         }
-        for level in [1, 2, 3, 5] {
-            let mut folded = bed.clone();
-            fold_sea_plants(level, &mut folded);
-            let kept = if level <= 2 {
-                SEAGRASS_MATERIAL
-            } else {
-                WATER_MATERIAL
-            };
-            assert_eq!(folded.get([0, 0, 0]), Some(kept), "level {level}");
-            assert_eq!(folded.get([7, 7, 7]), Some(WATER_MATERIAL), "level {level}");
-            let mut solid = Brick::solid(SEAGRASS_MATERIAL);
-            fold_sea_plants(level, &mut solid);
-            assert!(
-                matches!(solid.view(), BrickView::Solid(m) if m == kept),
-                "level {level}"
-            );
-        }
+        // The far kelp's water is not a shape: it stays.
+        let mut far = Brick::solid(KELP_WATER_MATERIAL);
+        fold_sea_plants(5, &mut far);
+        assert!(matches!(far.view(), BrickView::Solid(m) if m == KELP_WATER_MATERIAL));
     }
 
     #[test]

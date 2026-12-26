@@ -48,7 +48,7 @@ const TINT_LEVEL: usize = 6;
 const SALT: u64 = 0x7365_6167_7261_0531;
 
 /// A smooth value in `[0, 1]` over the columns of a face, of cells `cell` columns wide.
-fn value(seed: u64, face: i32, column: [i32; 2], cell: i32) -> f64 {
+pub(super) fn value(seed: u64, face: i32, column: [i32; 2], cell: i32) -> f64 {
     let at = column.map(|c| c.div_euclid(cell));
     let t = column.map(|c| (f64::from(c.rem_euclid(cell)) + 0.5) / f64::from(cell));
     let corner = |a: i32, b: i32| part(crate::hash(seed, [at[0] + a, at[1] + b, face]), 0);

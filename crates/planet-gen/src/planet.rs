@@ -91,11 +91,12 @@ pub use trees::{
     BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,
     COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
     DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TIP,
-    GRASS_TUFT, JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS,
-    LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP,
-    SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL,
-    STRAW_GRASS, STRAW_TIP, SiteCacheMemory, UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD,
-    YELLOW_FLOWERS, coarse_cache_bytes, site_cache_bytes,
+    GRASS_TUFT, JUNGLE_LEAVES, KELP_MEMORY, KELP_WATER, KIND_NAMES as PLANT_KINDS,
+    Kind as PlantKind, LEAF_MATERIALS, LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM,
+    PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH,
+    SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP, SiteCacheMemory,
+    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
+    site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -444,6 +445,9 @@ pub struct Planet {
     /// Planet that a test makes, and a machine's (see [`Planet::cover_density_for`]) for the
     /// game's. The clumps a thin Planet keeps are a subset of the full Planet's, bit for bit.
     cover_density: f64,
+    /// The share of the far strands of kelp (levels 1 and 2, #532) that this Planet draws, from 0
+    /// to 1: 1 for a test's, and a machine's (see [`Planet::kelp_share_for`]) for the game's.
+    kelp_share: f64,
     /// How far under the surface of its water the bed is drawn, in Voxels (the tier's D, ADR 0014);
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
@@ -519,6 +523,7 @@ impl Planet {
             blades: true,
             plant_levels: PLANT_MAX_LEVEL,
             cover_density: 1.0,
+            kelp_share: 1.0,
             shape,
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
@@ -841,7 +846,8 @@ impl Planet {
             .or_else(|| self.plant_at(point, size));
         let level = (size as u32).trailing_zeros() as usize;
         let now = self.blade_at(level, point, now);
-        self.seagrass_at(level, point, now)
+        let now = self.seagrass_at(level, point, now);
+        self.kelp_at(level, point, now)
     }
 
     /// Whether the Voxel sampled at `point`, a solid one (of the ground or of an added Formation),
@@ -1161,6 +1167,7 @@ impl Planet {
         }
         self.grow_blades(level, coord, &mut brick);
         self.grow_seagrass(level, coord, &mut brick);
+        self.grow_kelp(level, coord, &mut brick);
         brick
     }
 
