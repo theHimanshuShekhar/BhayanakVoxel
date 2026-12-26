@@ -57,6 +57,9 @@
 //! 10. **the shallows** (#531), 2.5 m under the sea on the sand of the middle of the warm sandy
 //!     coasts (in the map's order): the sea floor that seagrass grows on.
 //!
+//! 11. **the kelp beds** (#532), the water of a 12.8 m square from the bed to the surface, 5 m
+//!     deep on the rock or gravel of the middle of the cool rocky coasts: what kelp grows in.
+//!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
 //!
@@ -502,6 +505,88 @@ fn shallows(planet: &Planet) -> [f64; 3] {
     on_sand.expect("a warm sandy coast")
 }
 
+/// The kelp set (#532): rock or gravel 5 m under the sea beside a cool coast.
+fn kelp_bed(planet: &Planet) -> [f64; 3] {
+    let map = planet.map();
+    let sea = planet.sea_radius();
+    let unit = |d: [f64; 3]| {
+        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        d.map(|c| c / length)
+    };
+    let height = |d: [f64; 3]| planet.ground_height(d.map(|c| c * sea));
+    let mut found = Vec::new();
+    for face in 0..6 {
+        for j in 1..map.size() - 1 {
+            for i in 1..map.size() - 1 {
+                let here = map.texel(face, i, j).elevation < SEA_LEVEL;
+                if here == (map.texel(face, i + 1, j).elevation < SEA_LEVEL) {
+                    continue;
+                }
+                let mut a = unit(map.texel_direction(face, i, j));
+                let mut b = unit(map.texel_direction(face, i + 1, j));
+                if here {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                if (4.0..14.0).contains(&map.fields_and_blend_at(a).1.temperature) {
+                    found.push((a, b));
+                }
+            }
+        }
+    }
+    // Rock (1), and gravel to basalt (5 to 11) but for the sand (6).
+    let hard = [1, 5, 7, 8, 9, 10, 11];
+    // From the middle of them on: the first that has hard ground under that depth.
+    let middle = found.len() / 2;
+    found.rotate_left(middle);
+    let on_rock = found.into_iter().find_map(|(mut a, mut b)| {
+        for _ in 0..30 {
+            let middle = unit([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+            if height(middle) > -5.0 * VOXELS_PER_METRE {
+                a = middle;
+            } else {
+                b = middle;
+            }
+        }
+        let at = b.map(|c| c * (sea + height(b) - 1.0));
+        let voxel = VoxelCoord(at.map(|c| c.floor() as i32));
+        // A texel of the sea may have its ground over it, and then there is no such depth.
+        (height(b) < -4.0 * VOXELS_PER_METRE
+            && planet
+                .brick(voxel.brick())
+                .get(voxel.local())
+                .is_some_and(|material| hard.contains(&material.0)))
+        .then(|| b.map(|c| c * (sea + height(b))))
+    });
+    on_rock.expect("a cool rocky coast")
+}
+
+/// The bricks of the box `half` Voxels either way of the middle of the water over `at`, from the
+/// ground there to the sea.
+fn water_over(planet: &Planet, at: [f64; 3], half: f64) -> Vec<BrickCoord> {
+    let sea = planet.sea_radius();
+    let ground = at.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let middle = at.map(|c| c * (ground + sea) / 2.0 / ground);
+    let low = middle.map(|c| ((c - half) / f64::from(BRICK_SIZE)).floor() as i32);
+    let high = middle.map(|c| ((c + half) / f64::from(BRICK_SIZE)).floor() as i32);
+    let mut out = Vec::new();
+    for z in low[2]..=high[2] {
+        for y in low[1]..=high[1] {
+            for x in low[0]..=high[0] {
+                let coord = BrickCoord([x, y, z]);
+                let centre = coord
+                    .0
+                    .map(|c| (f64::from(c) + 0.5) * f64::from(BRICK_SIZE));
+                let radius = centre.iter().map(|c| c * c).sum::<f64>().sqrt();
+                if radius >= ground - f64::from(BRICK_SIZE) && radius <= sea + f64::from(BRICK_SIZE)
+                {
+                    out.push(coord);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The steep set (#295): the balls of bricks round the ground of the steepest sites, and the first
 /// of the sites' ground (for its height).
 fn steep_ground(planet: &Planet) -> ([f64; 3], Vec<BrickCoord>) {
@@ -672,6 +757,10 @@ fn main() {
         {
             let at = shallows(&planet);
             ("shallows", at, ring(at), 0)
+        },
+        {
+            let at = kelp_bed(&planet);
+            ("kelp", at, water_over(&planet, at, 128.0), 0)
         },
     ];
     let spawn_names = [
