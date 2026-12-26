@@ -2554,7 +2554,9 @@ fn jungle_trees_have_buttresses() {
             // the ground as the trunk is there.
             let trunk = (tree.prims.iter())
                 .find_map(|p| match p.shape {
-                    Shape::Limb { ra, rooted: true, .. } if p.trunk => Some(ra),
+                    Shape::Limb {
+                        ra, rooted: true, ..
+                    } if p.trunk => Some(ra),
                     _ => None,
                 })
                 .expect("a trunk");
