@@ -2396,7 +2396,8 @@ fn a_broadleaf_trees_roots_flare_past_its_trunk() {
             .filter_map(|p| match p.shape {
                 Shape::Limb { ra, rb, .. } => {
                     let (a, b) = ends(p)?;
-                    let reach = |e: [f64; 3], r: f32| (e[0].hypot(e[1])) + f64::from(r);
+                    let reach =
+                        |e: [f64; 3], r: f32| (e[0] * e[0] + e[1] * e[1]).sqrt() + f64::from(r);
                     (a[2].min(b[2]) < 0.0).then(|| reach(a, ra).max(reach(b, rb)))
                 }
                 _ => None,

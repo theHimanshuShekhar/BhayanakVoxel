@@ -253,7 +253,7 @@ impl Wrap {
     }
 
     /// Value noise in 0..1 with cells of `su` by `sv` Voxels, seamless round the trunk.
-    fn noise(self, u: f64, v: f64, su: f64, sv: f64, salt: u32) -> f64 {
+    pub(super) fn noise(self, u: f64, v: f64, su: f64, sv: f64, salt: u32) -> f64 {
         let (n, w) = self.cells(su);
         let (x, y) = (self.wrap(u) / w, v / sv);
         let (xi, yi) = (x.floor(), y.floor());

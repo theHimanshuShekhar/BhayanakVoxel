@@ -1,6 +1,7 @@
 //! A Plant: how it is grown from its kind, and what it says of a Voxel.
 
 use super::*;
+use std::f64::consts::TAU;
 
 /// A Plant: its anchor on the ground, its frame (the way ahead, the way across and up) and its
 /// shapes, wood first.
@@ -34,7 +35,6 @@ pub(crate) struct Tree {
 
 /// How far under its surface a trunk is cut wood, not bark, in Voxels.
 const CUT_UNDER: f64 = 3.0;
-const TAU: f64 = 6.283_185_307_179_586;
 /// The least radius of wood that a bark's pattern is painted on, and that its relief moves, in
 /// Voxels: thinner wood shows the mean.
 const PATTERN_FROM: f64 = 3.0;
@@ -65,6 +65,8 @@ struct Unrolled {
     h: f64,
     /// 1 on the mossy side and -1 on the dry one.
     side: f64,
+    /// Whether the wood lies rather than stands: a root on the ground.
+    lies: bool,
 }
 
 /// How many shapes one of [`Tree::runs`] is round: the builder adds a branch's shapes together,
@@ -201,7 +203,7 @@ impl Tree {
         }
         // The kinds from before the species take a bark of their own.
         match kind {
-            Kind::Jungle if seed % 3 == 0 => b.rebark(bark::VINED_BARK),
+            Kind::Jungle if seed.is_multiple_of(3) => b.rebark(bark::VINED_BARK),
             Kind::Jungle => b.rebark(bark::JUNGLE_BARK),
             Kind::Savanna => b.rebark(bark::ACACIA_BARK),
             Kind::Conifer => b.rebark(bark::SPRUCE_BARK),
@@ -725,6 +727,7 @@ impl Tree {
                     v: v + dv,
                     h: p[2],
                     side: (out[0] * mx + out[1] * my) / (toward * q.max(1e-9)),
+                    lies: w[2].abs() <= 0.7,
                 })
             }
             Shape::Fin {
@@ -743,6 +746,7 @@ impl Tree {
                     v: p[2] + dv,
                     h: p[2],
                     side: face * (x * my - y * mx) / toward,
+                    lies: false,
                 })
             }
             _ => None,
@@ -769,7 +773,8 @@ impl Tree {
         } else if !fine && prim.material == species::BIRCH_BARK && at.h < bark::BIRCH_FOOT_HIGH {
             skin.material = bark::BIRCH_FOOT;
         }
-        if prim.trunk {
+        // Moss on a root grows in patches: whole, it would be a green log.
+        if prim.trunk && (!at.lies || at.wrap.noise(at.u, at.v, 5.0, 5.0, 174) > 0.55) {
             let place = (at.u, at.v, at.h);
             skin = bark::mossed(self.moss, at.wrap, place, at.side, skin, fine);
         }
@@ -780,10 +785,11 @@ impl Tree {
     fn relief(&self, prim: &Prim, p: [f64; 3]) -> f64 {
         match self.unrolled(prim, p) {
             // No farther out than a shape's margin ([`Prim::margin`]).
-            Some(at) => self
-                .skin(prim, &at, true)
-                .relief
-                .clamp(-bark::RELIEF_REACH, RELIEF_OUT),
+            Some(at) => {
+                // Shallower on a thin trunk, whose plates and ridges would twist it into a rope.
+                let depth = ((at.r - 3.0) * 0.25).min(1.0);
+                (self.skin(prim, &at, true).relief * depth).clamp(-bark::RELIEF_REACH, RELIEF_OUT)
+            }
             None => 0.0,
         }
     }
