@@ -517,7 +517,7 @@ static FORMS: [Form; 18] = [
         pack: 2.0,
         crown_area: 200.0,
         max_slope: 0.55,
-        shades: &[JUNGLE_LEAVES, DEEP_LEAVES],
+        shades: &[JUNGLE_LEAVES, DEEP_LEAVES, BRIGHT_LEAVES],
         bark: JUNGLE_BARK,
         yellows: false,
         stiffness: 0.65,
@@ -629,7 +629,11 @@ impl Grown {
                 let small = h < 13.0;
                 h *= if small { 0.45 } else { 0.3 };
                 trunk = (trunk * if small { 0.25 } else { 0.18 }).max(0.09);
-                width = (width * 0.34).min(lerp(0.58, 0.44, c) * h);
+                width *= 0.34;
+                // Narrow, but for a bush, a fan of fronds and a bottle trunk (#502).
+                if !matches!(f.plan, Plan::Palm | Plan::Umbrella) && f.trunk <= 3.0 {
+                    width = width.min(lerp(0.58, 0.44, c) * h);
+                }
                 share = lerp(0.8, 0.62, c);
                 clump = (clump.0 * 0.65, clump.1 * 0.65);
                 let most = if limbs > MANY_LIMBS { 30 } else { 14 };
@@ -716,7 +720,8 @@ impl Builder<'_> {
             Plan::Umbrella => self.umbrella_species(&Self::crown_shape(f, &g), &g, leaf),
             Plan::Palm => self.palm_species(f, g.age, g.height, leaf),
         }
-        if g.age == Age::Young {
+        // A young palm has the pads of its own tuft.
+        if g.age == Age::Young && f.plan != Plan::Palm {
             // Smaller than a Voxel of level 5, which its clusters can miss: it claims the one at
             // its crown's middle, as a mass does from level 6.
             let mid = 0.5 * (g.foot + g.height);

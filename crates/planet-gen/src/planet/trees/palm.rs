@@ -24,6 +24,8 @@ impl Builder<'_> {
     pub(super) fn palm_species(&mut self, f: &Form, age: Age, height: f64, leaf: Material) {
         let (young, old) = (age == Age::Young, age == Age::Old);
         let frond = if young { 2.8 } else { 4.6 };
+        // A young palm is a tuft near the ground.
+        let height = if young { 0.6 * height } else { height };
         let crown = (height - frond * 0.45).max(0.8);
         // The trunk curves: out at the foot, then straight up to the light.
         let way = self.crown_heading();
