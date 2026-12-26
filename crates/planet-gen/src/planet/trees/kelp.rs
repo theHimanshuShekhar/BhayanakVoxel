@@ -534,10 +534,7 @@ impl Planet {
                     };
                     let (foot, under) = match stipe {
                         0 => ([0.0, 0.0], 0.0),
-                        _ => (
-                            [8, 24].map(|k| (2.0 * part(hash, k) - 1.0) * CLUMP),
-                            FOOT,
-                        ),
+                        _ => ([8, 24].map(|k| (2.0 * part(hash, k) - 1.0) * CLUMP), FOOT),
                     };
                     let strand = Strand {
                         up,

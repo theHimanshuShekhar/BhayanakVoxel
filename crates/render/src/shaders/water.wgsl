@@ -480,10 +480,12 @@ fn water_see_through(ray: Ray, hit: Hit, deep_material: vec3<f32>, flat: bool, s
     let deep = look.deep * (deep_material / WATER_D_DEEP);
     let bed = water_straight_on(ray, hit, up, flat, look.falloff_m);
     // The shallows' colour is light off a sea floor close below: a Plant in open water has none
-    // under it, so it is seen through the deep colour and stays dark (#532).
+    // under it, so it is seen through the deep colour and stays dark (#532). It is fully clear at
+    // the surface, so one just under it looks as one that reaches it does (above).
     var shown = look;
     if bed.plant {
         shown.shallow = deep;
+        shown.transparency = 1.0;
     }
     return water_see_through_blend(bed.albedo, deep, shown, bed.d, water_see_through_m(look.falloff_m));
 }
