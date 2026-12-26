@@ -360,6 +360,7 @@ fn steps(recorded: &Recorded, mode: Mode) -> Vec<Vec<usize>> {
     // its children; within a level by when the region's first arrival came.
     let mut groups: HashMap<(usize, [i32; 3]), (usize, Vec<usize>, Vec<usize>)> = HashMap::new();
     let mut guard = Vec::new();
+    let mut dropped = Vec::new();
     for (i, (arrival, _)) in recorded.arrivals.iter().enumerate() {
         let (level, at, plant) = match arrival {
             Arrival::Children { key, .. } => (
@@ -372,7 +373,10 @@ fn steps(recorded: &Recorded, mode: Mode) -> Vec<Vec<usize>> {
                 guard.push(i);
                 continue;
             }
-            Arrival::Dropped(_) => continue,
+            Arrival::Dropped(_) => {
+                dropped.push(i);
+                continue;
+            }
         };
         let group = groups
             .entry((level, at))
@@ -406,6 +410,10 @@ fn steps(recorded: &Recorded, mode: Mode) -> Vec<Vec<usize>> {
     }
     if !step.is_empty() {
         steps.push(step);
+    }
+    // The jobs the loader dropped, after everything: the scene gives up on them, as today's does.
+    if !dropped.is_empty() {
+        steps.push(dropped);
     }
     steps
 }
@@ -526,7 +534,7 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
             step.take(&mut store, &mut scene, arrival);
         }
         let held = began.elapsed().as_secs_f64();
-        let tree = mode.tree.then_some((mode.region, mode.threads.max(1)));
+        let tree = (mode.tree && mode.threads > 0).then_some((mode.region, mode.threads));
         let (updates, guard, prepare) = step.tell(&mut scene, &store, mode.region > 0, tree);
         // The wanted list is emptied as today's scene thread empties it.
         let wanted = scene.take_wanted();
@@ -596,7 +604,7 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     times.link = link;
     times.group = trial::GROUP_NS.swap(0, Relaxed) as f64 * 1e-9;
     times.tree -= pack + link;
-    if mode.tree {
+    if mode.tree && mode.threads > 0 {
         // The packing is the workers' too: only the writing into the buffers is left.
         times.scene_wall -= pack;
     }
@@ -806,6 +814,8 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             wait_gpu: true,
             ..mode("par-all-gpu", 16, 4096, all_threads)
         },
+        // The tree modes' steps with today's `arrived`: what the order of arrival alone changes.
+        tree("tree-serial", 16, 0),
         tree("tree-t1", 16, 1),
         tree("tree-t4", 16, 4),
         tree("tree-all", 16, all_threads),
