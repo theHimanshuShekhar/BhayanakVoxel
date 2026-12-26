@@ -73,8 +73,9 @@ struct Post {
 // x is the share of the sky that the camera sees, 0 to 1 (sky_probe.wgsl).
 @group(0) @binding(16) var<storage, read> sky_share: array<f32>;
 // The bright pixels, by how far they are over HIGHLIGHT at the night limit's exposure: bins of half
-// a stop from HIGHLIGHT_FIRST, each pixel split between the two nearest in sixteenths.
-@group(0) @binding(17) var<storage, read_write> highlights: array<atomic<u32>, 32>;
+// a stop from HIGHLIGHT_FIRST. The first HIGHLIGHT_BINS words count each bin's pixels, the rest sum
+// how far into the bin they are, in sixteenths of it.
+@group(0) @binding(17) var<storage, read_write> highlights: array<atomic<u32>, 64>;
 
 // The grey that the exposure puts the image's mean at.
 const MIDDLE_GREY = 0.18;
@@ -165,7 +166,7 @@ fn metered(pixel: f32) -> vec2<f32> {
 }
 
 var<workgroup> sums: array<vec2<f32>, 256>;
-var<workgroup> bright: array<atomic<u32>, 32>;
+var<workgroup> bright: array<atomic<u32>, 64>;
 
 // Counts a pixel into the histogram of the highlights.
 fn count_highlight(pixel: f32) {
@@ -174,30 +175,31 @@ fn count_highlight(pixel: f32) {
     if pixel > 0.0 {
         over = log2(pixel / HIGHLIGHT) + post.camera.y;
     }
-    let at = clamp((over - HIGHLIGHT_FIRST) / HIGHLIGHT_STEP, 0.0, f32(HIGHLIGHT_BINS - 1u));
-    let bin = u32(at);
-    let next = u32(round((at - f32(bin)) * 16.0));
-    atomicAdd(&bright[bin], 16u - next);
-    if next > 0u {
-        atomicAdd(&bright[min(bin + 1u, HIGHLIGHT_BINS - 1u)], next);
-    }
+    let at = clamp((over - HIGHLIGHT_FIRST) / HIGHLIGHT_STEP, 0.0, f32(HIGHLIGHT_BINS));
+    let bin = min(u32(at), HIGHLIGHT_BINS - 1u);
+    atomicAdd(&bright[bin], 1u);
+    atomicAdd(&bright[HIGHLIGHT_BINS + bin], u32(round((at - f32(bin)) * 16.0)));
 }
 
 // The mean over HIGHLIGHT, in stops at the night limit's exposure, of the brightest
 // HIGHLIGHT_SHARE of the pixels counted, and empties the histogram.
 fn highlight_mean() -> f32 {
     var counts: array<u32, 32>;
+    var into: array<u32, 32>;
     var total = 0.0;
     for (var i = 0u; i < HIGHLIGHT_BINS; i++) {
         counts[i] = atomicExchange(&highlights[i], 0u);
+        into[i] = atomicExchange(&highlights[HIGHLIGHT_BINS + i], 0u);
         total += f32(counts[i]);
     }
     let wanted = total * HIGHLIGHT_SHARE;
     var left = wanted;
     var sum = 0.0;
     for (var i = i32(HIGHLIGHT_BINS) - 1; i >= 0; i--) {
+        // Part of a bin is taken at the bin's mean.
         let taken = min(f32(counts[i]), left);
-        sum += taken * (HIGHLIGHT_FIRST + HIGHLIGHT_STEP * f32(i));
+        let mean = f32(into[i]) / (16.0 * max(f32(counts[i]), 1.0));
+        sum += taken * (HIGHLIGHT_FIRST + HIGHLIGHT_STEP * (f32(i) + mean));
         left -= taken;
     }
     return select(HIGHLIGHT_FIRST, sum / wanted, wanted > 0.0);
@@ -247,7 +249,7 @@ fn exposure(
     if local == 0u {
         partials[group.y * groups.x + group.x] = sums[0];
     }
-    if local < HIGHLIGHT_BINS {
+    if local < 2u * HIGHLIGHT_BINS {
         let count = atomicLoad(&bright[local]);
         if count > 0u {
             atomicAdd(&highlights[local], count);

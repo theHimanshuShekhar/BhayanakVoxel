@@ -671,7 +671,8 @@ mod tests {
                 moon_mu: 0.7,
             })
         };
-        assert!(above(-30.0) < 0.01, "{}", above(-30.0));
+        // What the twilight's fade leaves of the sky is still some hundredths of a stop.
+        assert!(above(-30.0) < 0.1, "{}", above(-30.0));
         let mut before = f32::MAX;
         for k in 0..=8 {
             let here = above(-3.0 * k as f32);

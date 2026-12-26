@@ -481,7 +481,8 @@ impl Scratch {
             partial_count,
             highlights: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("exposure highlights"),
-                size: HIGHLIGHT_BINS * 4,
+                // A count and a sum for each bin.
+                size: HIGHLIGHT_BINS * 2 * 4,
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
@@ -925,7 +926,8 @@ mod tests {
         metered_frame(light, pixel, view)
     }
 
-    /// The stops metered on a 64 x 64 frame of greys, `pixel` by its place, in the open.
+    /// The stops metered on a 64 x 64 frame of greys, `pixel` by its place, in the open, stored at
+    /// `light`'s pre-exposure as the game stores them.
     fn metered_frame(light: CameraLight, pixel: impl Fn(usize) -> f32, view: Exposed) -> f32 {
         const SIZE: (u32, u32) = (64, 64);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -943,7 +945,7 @@ mod tests {
         let hdr = Plane::new(&device, "hdr", SIZE, HDR_FORMAT);
         let pixels: Vec<u16> = (0..SIZE.0 as usize * SIZE.1 as usize)
             .flat_map(|k| {
-                let value = pixel(k);
+                let value = pixel(k) * camera_exposure::pre_exposure_scale(light.pre_exposure);
                 [value, value, value, 1.0].map(half_bits)
             })
             .collect();
@@ -977,7 +979,7 @@ mod tests {
             false,
             view,
             Metering::Adapt(1.0),
-            0,
+            light.pre_exposure,
         );
         let bytes = crate::read_buffer(&device, &queue, encoder, post.state(view), 16);
         f32::from_le_bytes(bytes[..4].try_into().unwrap())
@@ -1020,6 +1022,8 @@ mod tests {
             dusk,
             above_night,
             trim_up: camera_exposure::TRIM_UP_NIGHT_STOPS,
+            // A night's light is too dim for half floats as it is.
+            pre_exposure: camera_exposure::PRE_EXPOSURE_MAX_STOPS,
             ..CameraLight::default()
         }
     }
