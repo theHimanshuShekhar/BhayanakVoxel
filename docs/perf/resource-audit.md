@@ -2090,6 +2090,6 @@ Measured on the 4090 at 1280×720 over 34 shots, each a corridor of bricks cut f
 
 - **Scene memory** is 14.9 % more than on main in total (339.7 MB to 390.1 MB), from 0.1 % (larch) to 26 % (oak and pine stands). The solid Voxel counts are the same, so it is more Materials in a brick. With one part switched off, on the oak crown and pine trunk shots, the bark patterns were 12 to 16 % of the increase and the crown shading 18 to 22 %; the rest was not split further.
 - **GPU time** is 2.0 % more than on main over the same shots (139.9 ms to 142.7 ms, summed).
-- **The bark relief alone** (level 0) costs nothing measurable: 10 close shots, on and off, are within 0.1 % of memory and within the run-to-run noise in time.
+- **The bark relief alone** (level 0) costs nothing measurable: 10 close shots, on and off, are within 0.15 % of memory and within the run-to-run noise in time.
 
 **Follow-up.** A tighter brick palette, or fewer tones per bark and crown, would win the memory back. Check the 512 MiB low-end floor with an oak and pine forest at the showcase run.
