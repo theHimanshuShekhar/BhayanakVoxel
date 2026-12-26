@@ -483,7 +483,10 @@ fn shallows(planet: &Planet) -> [f64; 3] {
         }
     }
     let sand = planet_gen::planet::SAND;
-    let on_sand = found.into_iter().filter_map(|(mut a, mut b)| {
+    // From the middle of them on: the first that has sand under that depth.
+    let middle = found.len() / 2;
+    found.rotate_left(middle);
+    let on_sand = found.into_iter().find_map(|(mut a, mut b)| {
         for _ in 0..30 {
             let middle = unit([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
             if height(middle) > -2.5 * VOXELS_PER_METRE {
@@ -494,11 +497,12 @@ fn shallows(planet: &Planet) -> [f64; 3] {
         }
         let at = b.map(|c| c * (sea + height(b) - 1.0));
         let voxel = VoxelCoord(at.map(|c| c.floor() as i32));
-        (planet.brick(voxel.brick()).get(voxel.local()) == Some(sand))
-            .then(|| b.map(|c| c * (sea + height(b))))
+        // A texel of the sea may have its ground over it, and then there is no such depth.
+        (height(b) < -2.0 * VOXELS_PER_METRE
+            && planet.brick(voxel.brick()).get(voxel.local()) == Some(sand))
+        .then(|| b.map(|c| c * (sea + height(b))))
     });
-    let on_sand: Vec<[f64; 3]> = on_sand.collect();
-    on_sand[on_sand.len() / 2]
+    on_sand.expect("a warm sandy coast")
 }
 
 /// The kelp set (#532): rock or gravel 5 m under the sea beside a cool coast.
