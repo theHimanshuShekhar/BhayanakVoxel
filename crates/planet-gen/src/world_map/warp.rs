@@ -232,6 +232,17 @@ pub(crate) fn noise_range(
     }
     let low = low.map(|v| (v - margin).round() as i32);
     let high = high.map(|v| (v + margin).round() as i32);
+    noise_range_box(low, high, octaves, salt, size)
+}
+
+/// [`noise_range`] over the box of lattice points from `low` to `high`.
+pub(super) fn noise_range_box(
+    low: [i32; 3],
+    high: [i32; 3],
+    octaves: &[(i32, f64)],
+    salt: impl Fn(usize) -> u64,
+    size: f64,
+) -> (f64, f64) {
     let (mut least, mut most) = (0.0, 0.0);
     for (k, &(cell, weight)) in octaves.iter().enumerate() {
         if f64::from(cell) * VOXELS_PER_POINT < 4.0 * size {

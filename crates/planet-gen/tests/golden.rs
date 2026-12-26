@@ -57,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 32);
+    assert_eq!(GENERATOR_VERSION, 33);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -416,7 +416,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (6, [-19625, -184607, -167604], Mixed, 0x330c85b08a03aa70),
     (9, [-19625, -184607, -167604], Mixed, 0xc04dcf1e0718e792),
     (12, [-19625, -184607, -167604], Mixed, 0xe95fba6e3ad5cd5b),
-    (15, [-19625, -184607, -167604], Mixed, 0x71ecaddfc148cee5),
+    (15, [-19625, -184607, -167604], Mixed, 0x4e5cd5f1919331ec),
     (20, [-19625, -184607, -167604], Mixed, 0xefce645930669918),
     (24, [-19625, -184607, -167604], Air, 0x6ab05ef9aa8b9b25),
     // biome
@@ -424,8 +424,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (4, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
     (6, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
     (9, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
-    (12, [165975, -164251, 92176], Mixed, 0xa6724f86a65c6a74),
-    (15, [165975, -164251, 92176], Mixed, 0x567028b8c77fcfa1),
+    (12, [165975, -164251, 92176], Mixed, 0xb2c7ffb954fc5a21),
+    (15, [165975, -164251, 92176], Mixed, 0x43bef21f93a31a66),
     (20, [165975, -164251, 92176], Mixed, 0x9172ad77c53b1453),
     (24, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
     // ocean
@@ -442,7 +442,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (4, [-7614, 203267, 145341], Mixed, 0x65e445cb98b6811d),
     (6, [-7614, 203267, 145341], Mixed, 0x1bae7b438a6c62fd),
     (9, [-7614, 203267, 145341], Mixed, 0x6014d1877a4abe1d),
-    (12, [-7614, 203267, 145341], Mixed, 0x3b3184d366948c3b),
+    (12, [-7614, 203267, 145341], Mixed, 0xc48f55086d43edf7),
     (15, [-7614, 203267, 145341], Mixed, 0xac6d9ee4dca5a7d9),
     (20, [-7614, 203267, 145341], Mixed, 0xd8cc7ee72e692bea),
     (24, [-7614, 203267, 145341], Air, 0x6ab05ef9aa8b9b25),

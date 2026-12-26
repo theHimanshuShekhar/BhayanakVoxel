@@ -439,14 +439,16 @@ impl Planet {
         cache.forget_near();
         let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
         let chance_hit = part(h, 0);
-        // The column's Biome is one of the blend's: with none that would have a blade here, its
-        // ground need not be found.
+        // The column's Biome is one of the blend's, at its own place or where the Biomes' own warp
+        // moves it (#362): with none that would have a blade here, its ground need not be found.
         let table = biomes::table();
-        if blend
-            .biomes
-            .iter()
-            .all(|&b| chance_hit >= table.get(b).blades.chance * self.cover_density)
-        {
+        let none = |blend: &crate::world_map::Blend| {
+            blend
+                .biomes
+                .iter()
+                .all(|&b| chance_hit >= table.get(b).blades.chance * self.cover_density)
+        };
+        if none(&blend) && none(&self.map.frayed_blend(up, 1.0, &mut cache.warp)) {
             return None;
         }
         let footing = self.footing(up, fields, &blend, None, cache)?;
