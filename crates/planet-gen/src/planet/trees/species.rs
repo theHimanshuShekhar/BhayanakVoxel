@@ -148,7 +148,7 @@ static FORMS: [Form; 8] = [
         budget: 780,
         pack: 1.5,
         crown_area: 115.0,
-        shades: &[DEEP_LEAVES],
+        shades: &[bark::OAK_LEAVES],
         stiffness: 0.8,
         autumn: Some([0.19, 0.07, 0.02]),
         height: (18.0, 27.0),
@@ -170,6 +170,7 @@ static FORMS: [Form; 8] = [
         budget: 1100,
         pack: 1.2,
         crown_area: 100.0,
+        shades: &[bark::MAPLE_LEAVES],
         stiffness: 0.65,
         autumn: Some([0.45, 0.09, 0.015]),
         height: (18.0, 28.0),
@@ -210,7 +211,7 @@ static FORMS: [Form; 8] = [
         budget: 1000,
         pack: 1.3,
         crown_area: 100.0,
-        shades: &[BRIGHT_LEAVES],
+        shades: &[bark::BEECH_LEAVES],
         bark: BEECH_BARK,
         autumn: Some([0.3, 0.11, 0.025]),
         height: (20.0, 29.0),
@@ -442,6 +443,7 @@ impl Builder<'_> {
     ) {
         let g = Grown::of(f, age, crowd, size, spire);
         self.old = g.age == Age::Old;
+        self.gilt = f.kind == Kind::Larch;
         self.seed_crown();
         self.wood.reserve(f.budget / 3);
         self.leaf.reserve(f.budget * 2 / 3);

@@ -396,7 +396,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 157] = [
+    const IDS: [(u16, &str); 173] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -554,6 +554,22 @@ waterlogged = false
         (179, "date palm plain bark"),
         (180, "jungle plain bark"),
         (181, "birch foot bark"),
+        (182, "oak leaves"),
+        (183, "light oak leaves"),
+        (184, "maple leaves"),
+        (185, "light maple leaves"),
+        (186, "deep maple leaves"),
+        (187, "beech leaves"),
+        (188, "light beech leaves"),
+        (189, "deep beech leaves"),
+        (190, "light leaves"),
+        (191, "light deep leaves"),
+        (192, "light pale leaves"),
+        (193, "light bright leaves"),
+        (194, "light jungle leaves"),
+        (195, "light savanna leaves"),
+        (196, "light blue needles"),
+        (197, "light fir needles"),
     ];
 
     #[test]
@@ -580,6 +596,22 @@ waterlogged = false
             "gold leaves",
             "light needles",
             "deep needles",
+            "oak leaves",
+            "light oak leaves",
+            "maple leaves",
+            "light maple leaves",
+            "deep maple leaves",
+            "beech leaves",
+            "light beech leaves",
+            "deep beech leaves",
+            "light leaves",
+            "light deep leaves",
+            "light pale leaves",
+            "light bright leaves",
+            "light jungle leaves",
+            "light savanna leaves",
+            "light blue needles",
+            "light fir needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -681,6 +713,22 @@ waterlogged = false
             "gold leaves",
             "light needles",
             "deep needles",
+            "oak leaves",
+            "light oak leaves",
+            "maple leaves",
+            "light maple leaves",
+            "deep maple leaves",
+            "beech leaves",
+            "light beech leaves",
+            "deep beech leaves",
+            "light leaves",
+            "light deep leaves",
+            "light pale leaves",
+            "light bright leaves",
+            "light jungle leaves",
+            "light savanna leaves",
+            "light blue needles",
+            "light fir needles",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -777,8 +825,8 @@ waterlogged = false
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
         // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531), the five
         // of the grass blades (#434), the two leaves and five barks of the species (#522), and the
-        // bark tones, moss, leaf shades and wood tones of the trees (#525).
-        assert_eq!(count(Category::Natural), 134);
+        // bark tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525).
+        assert_eq!(count(Category::Natural), 150);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

@@ -40,6 +40,8 @@ pub(super) struct Builder<'a> {
     pub(super) tilt: [f64; 2],
     /// Whether the tree is a very old one (#525).
     pub(super) old: bool,
+    /// Whether the crown's sunlit top is gold, as a larch's is; the others keep their own hue.
+    pub(super) gilt: bool,
 }
 
 pub(super) fn length(l: [f64; 3]) -> f64 {
@@ -58,6 +60,7 @@ impl<'a> Builder<'a> {
             extents: Extents::default(),
             tilt: [0.0; 2],
             old: false,
+            gilt: false,
         }
     }
 
@@ -577,26 +580,32 @@ pub(super) enum Buttress {
     Giant,
 }
 
-/// Leaves in the sun at the top of a crown: a shade lighter and yellower.
-fn sunlit(leaf: Material, gold: bool) -> Material {
+/// Leaves in the sun at the top of a crown: the same hue, a shade lighter.
+pub(super) fn sunlit(leaf: Material) -> Material {
     match leaf {
-        CONIFER_NEEDLES | BLUE_NEEDLES | species::FIR_NEEDLES => bark::LIGHT_NEEDLES,
-        DEEP_LEAVES if !gold => LEAVES,
-        LEAVES if !gold => BRIGHT_LEAVES,
-        JUNGLE_LEAVES if !gold => BRIGHT_LEAVES,
-        LEAVES
-        | DEEP_LEAVES
-        | BRIGHT_LEAVES
-        | SAVANNA_LEAVES
-        | JUNGLE_LEAVES
-        | species::PALE_LEAVES => bark::GOLD_LEAVES,
+        LEAVES => bark::LIGHT_LEAVES,
+        DEEP_LEAVES => bark::LIGHT_DEEP,
+        BRIGHT_LEAVES => bark::LIGHT_BRIGHT,
+        JUNGLE_LEAVES => bark::LIGHT_JUNGLE,
+        SAVANNA_LEAVES => bark::LIGHT_SAVANNA,
+        species::PALE_LEAVES => bark::LIGHT_PALE,
+        bark::OAK_LEAVES => bark::LIGHT_OAK,
+        bark::MAPLE_LEAVES => bark::LIGHT_MAPLE,
+        bark::DEEP_MAPLE => bark::MAPLE_LEAVES,
+        bark::BEECH_LEAVES => bark::LIGHT_BEECH,
+        bark::DEEP_BEECH => bark::BEECH_LEAVES,
+        CONIFER_NEEDLES => bark::LIGHT_NEEDLES,
+        BLUE_NEEDLES => bark::LIGHT_BLUE_NEEDLES,
+        species::FIR_NEEDLES => bark::LIGHT_FIR_NEEDLES,
         other => other,
     }
 }
 
-/// Leaves low in a crown or deep inside it, out of the sun.
+/// Leaves low in a crown or deep inside it, out of the sun. An oak's are dark already.
 fn shaded(leaf: Material) -> Material {
     match leaf {
+        bark::MAPLE_LEAVES => bark::DEEP_MAPLE,
+        bark::BEECH_LEAVES => bark::DEEP_BEECH,
         LEAVES | BRIGHT_LEAVES | JUNGLE_LEAVES => DEEP_LEAVES,
         species::PALE_LEAVES | SAVANNA_LEAVES => LEAVES,
         DRY_LEAVES => bark::OLIVE_LEAVES,
@@ -614,8 +623,8 @@ impl Builder<'_> {
     }
 
     /// Shades the leaf clusters by where they are in the crown (#525, the prototype's C): a
-    /// sunlit top of gold-green, deep leaves low and inside, and a little olive between. The
-    /// coarse masses keep the tree's own shade.
+    /// lighter sunlit top (gold for a gilt tree) and deep leaves low and inside. The coarse
+    /// masses keep the tree's own shade.
     pub(super) fn shade_crown(&mut self) {
         let clusters = |p: &Prim| match p.shape {
             Shape::Blob { c, .. } if p.lo == CLUSTER_LEVELS.0 => Some(c.map(f64::from)),
@@ -645,17 +654,16 @@ impl Builder<'_> {
             };
             let up = (c[2] - low) / (high - low);
             let out = away(c) / wide;
-            let pick = self.rnd();
             let leaf = self.leaf[k].material;
             // The top, and the rim of the upper half, are in the sun; the foot and the middle
             // are not.
             let sun = up > 0.68 || (up > 0.5 && out > 0.75);
-            self.leaf[k].material = if sun {
-                sunlit(leaf, pick < 0.45)
+            self.leaf[k].material = if sun && self.gilt {
+                bark::GOLD_LEAVES
+            } else if sun {
+                sunlit(leaf)
             } else if up < 0.28 || (out < 0.45 && up < 0.6) {
                 shaded(leaf)
-            } else if pick > 0.85 && matches!(leaf, LEAVES | DEEP_LEAVES | BRIGHT_LEAVES) {
-                bark::OLIVE_LEAVES
             } else {
                 leaf
             };

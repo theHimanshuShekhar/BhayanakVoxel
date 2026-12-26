@@ -811,12 +811,12 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// generator 32) replaced the broadleaf and conifer trees: the counts, hashes and plant bricks
 /// all moved (the bricks were picked again, over the new tallest Plants).
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (721, 0x21af6deb6151b474),
+    (721, 0x264a400f1c921af7),
     (769, 0x07719b04147ebeca),
     (431, 0x5cf29b9fc1d29a94),
-    (363, 0xcf85b89652197a81),
-    (798, 0xe93a94163a4f1693),
-    (778, 0x369586148b00d276),
+    (363, 0x6a23e5eefc4f3958),
+    (798, 0x1879052c1d487a83),
+    (778, 0x7c79a7b454f6468a),
 ];
 
 #[test]
@@ -841,7 +841,7 @@ fn golden_plants_hash() {
 /// Materials of the older kinds, the species' two leaves and five barks (#522), and the barks,
 /// leaves, woods and trunk moss of #525.
 fn is_plant(material: Option<brick_store::Material>) -> bool {
-    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=95 | 120..=181))
+    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=95 | 120..=197))
 }
 
 /// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the
@@ -851,8 +851,8 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [179793, -166883, -52132], 36, 0x598f33639925eee9),
     (2, [44948, -41721, -13033], 47, 0x19a8671050342837),
-    (4, [11237, -10431, -3259], 55, 0x1a2f81f21273c0c3),
-    (7, [1404, -1304, -408], 184, 0x844d7da7b0aa42f3),
+    (4, [11237, -10431, -3259], 55, 0x453aec0842b68f9b),
+    (7, [1404, -1304, -408], 184, 0x8ff5b14e2a61af45),
     (0, [-8032, -213156, 133191], 17, 0x6e6fed57f113a6c0),
     (2, [-2008, -53289, 33297], 273, 0x8f0c1b8607bc8c58),
     (4, [-502, -13323, 8324], 110, 0x9ffc24181f661fb5),
@@ -862,17 +862,17 @@ const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (4, [-8218, 12797, -3697], 89, 0xd2afdf1e18f8f5d2),
     (7, [-1028, 1599, -463], 93, 0x56c8bd128b7a77e0),
     (0, [167864, -35814, -184748], 13, 0x451d648367e60e3c),
-    (2, [41966, -8954, -46187], 33, 0x1781a8baf3d275eb),
-    (4, [10491, -2239, -11547], 157, 0xf6aaf503fb704e8b),
+    (2, [41966, -8954, -46187], 33, 0xd172b00e493f5eb5),
+    (4, [10491, -2239, -11547], 157, 0x4b6e6c11e10a27bd),
     (7, [1311, -280, -1444], 118, 0x707e38600a6f51ac),
     (0, [212409, -1078, -132610], 275, 0xd6ea8013bf395443),
     (2, [53102, -270, -33153], 107, 0x3196707964cf0cf4),
     (4, [13275, -68, -8289], 143, 0xbbbc402dd7bc1486),
     (7, [1659, -9, -1037], 129, 0xfb9eb6a1a4fe0ad8),
-    (0, [-199316, 51960, 142407], 480, 0x7d54035969e78fd2),
+    (0, [-199316, 51960, 142407], 480, 0x539d5d2b85d2321a),
     (2, [-49829, 12990, 35601], 83, 0x9bf87d39a838e95a),
     (4, [-12458, 3247, 8900], 196, 0x988e16b6b5000341),
-    (7, [-1558, 405, 1112], 173, 0xeda37659a1d4cae8),
+    (7, [-1558, 405, 1112], 173, 0xa62786b863866f74),
 ];
 
 #[test]

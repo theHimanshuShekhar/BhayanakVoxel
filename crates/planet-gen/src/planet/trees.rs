@@ -271,7 +271,23 @@ pub const COVER_MATERIALS: [Material; 15] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 14] = [
+pub const LEAF_MATERIALS: [Material; 30] = [
+    bark::OAK_LEAVES,
+    bark::LIGHT_OAK,
+    bark::MAPLE_LEAVES,
+    bark::LIGHT_MAPLE,
+    bark::DEEP_MAPLE,
+    bark::BEECH_LEAVES,
+    bark::LIGHT_BEECH,
+    bark::DEEP_BEECH,
+    bark::LIGHT_LEAVES,
+    bark::LIGHT_DEEP,
+    bark::LIGHT_PALE,
+    bark::LIGHT_BRIGHT,
+    bark::LIGHT_JUNGLE,
+    bark::LIGHT_SAVANNA,
+    bark::LIGHT_BLUE_NEEDLES,
+    bark::LIGHT_FIR_NEEDLES,
     bark::OLIVE_LEAVES,
     bark::GOLD_LEAVES,
     bark::LIGHT_NEEDLES,

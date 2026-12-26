@@ -204,6 +204,26 @@ fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
 }
 
 #[test]
+fn a_sunlit_leaf_is_lighter_and_keeps_its_own_hue() {
+    let table = materials::MaterialTable::built_in();
+    let mut lit = 0;
+    for leaf in LEAF_MATERIALS {
+        let top = sunlit(leaf);
+        if top == leaf {
+            continue;
+        }
+        lit += 1;
+        let [a, b] = [leaf, top].map(|m| table.get(m).unwrap().colour.map(f64::from));
+        let scale = b[1] / a[1];
+        assert!(scale > 1.15, "{leaf:?} to {top:?}: {scale}");
+        for c in 0..3 {
+            assert!((b[c] - a[c] * scale).abs() < 0.003, "{leaf:?} to {top:?}");
+        }
+    }
+    assert!(lit >= 14, "{lit}");
+}
+
+#[test]
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
     let others = [Kind::Jungle, Kind::Savanna, Kind::Cactus, Kind::Log];
     for kind in SPECIES.into_iter().chain(others) {
@@ -1354,7 +1374,7 @@ fn the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes() {
 fn a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes() {
     let planet = planet();
     for (name, canopy) in [
-        ("Temperate forest", DEEP_LEAVES),
+        ("Temperate forest", bark::OAK_LEAVES),
         ("Jungle", JUNGLE_LEAVES),
         ("Boreal valley", CONIFER_NEEDLES),
     ] {

@@ -82,6 +82,26 @@ pub(super) const PALM_PLAIN: Material = Material(178);
 pub(super) const DATE_PALM_PLAIN: Material = Material(179);
 pub(super) const JUNGLE_PLAIN: Material = Material(180);
 
+// The leaves of the three broad-leaved kinds that fill the mixed forest, a little apart in
+// green so a patch of one is told from the others far away, and the leaf of each kind's sunlit
+// top: the same hue, lighter.
+pub(super) const OAK_LEAVES: Material = Material(182);
+pub(super) const LIGHT_OAK: Material = Material(183);
+pub(super) const MAPLE_LEAVES: Material = Material(184);
+pub(super) const LIGHT_MAPLE: Material = Material(185);
+pub(super) const DEEP_MAPLE: Material = Material(186);
+pub(super) const BEECH_LEAVES: Material = Material(187);
+pub(super) const LIGHT_BEECH: Material = Material(188);
+pub(super) const DEEP_BEECH: Material = Material(189);
+pub(super) const LIGHT_LEAVES: Material = Material(190);
+pub(super) const LIGHT_DEEP: Material = Material(191);
+pub(super) const LIGHT_PALE: Material = Material(192);
+pub(super) const LIGHT_BRIGHT: Material = Material(193);
+pub(super) const LIGHT_JUNGLE: Material = Material(194);
+pub(super) const LIGHT_SAVANNA: Material = Material(195);
+pub(super) const LIGHT_BLUE_NEEDLES: Material = Material(196);
+pub(super) const LIGHT_FIR_NEEDLES: Material = Material(197);
+
 // The bark Materials of the kinds that #524 grows, for their rows (a kind whose bark is the
 // oak's, as the willow, the mangrove and the swamp cypress, keeps `BARK`; a column cypress takes
 // `SPRUCE_BARK`; the jungle family `JUNGLE_BARK` or `VINED_BARK`; a buttressed one also calls

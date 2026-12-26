@@ -87,7 +87,7 @@ The seed picks the tree; the ground and the neighbours then shape it. The shape 
 - **Bark by kind.** Birch, smooth and white with dashes; beech, smooth and pale; oak, ridged and a warmer brown; pine, spruce and redwood, plated, each in its own way; cherry, peeling; palm, ringed, with old frond stubs on the oasis ones; jungle tree, smooth and pale, some with vines and moss.
 - **Moss** in wet and shady places, thicker in old temperate forest.
 - **Roots** flare with age and widen on open ground, and run over rock. Jungle trees and giants have buttresses by size; the mangrove has stilts; the swamp cypress has a wide foot and knees.
-- **Leaves:** light on top, deep inside the crown.
+- **Leaves:** lighter on top in the kind's own hue (a larch's top is gold), deep inside the crown. The oak, the maple and the beech are a little apart in green, so a patch of one shows from far.
 - **Cut wood** has 5 common tones (pale, wood, red, dark, grey) and 6 for builders (white, amber, rose, ebony, olive, silver).
 - **Dead wood** is .213 .196 .171.
 

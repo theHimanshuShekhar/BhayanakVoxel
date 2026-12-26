@@ -507,6 +507,7 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// and 12: the hash of a brick also has what `air_below` says of it, which the blades change.
 /// The species (#522, generator 32) then moved every level but 9.
 /// Bark, roots and leaf shading (#525, generator 33) then moved levels 2 to 7.
+/// The leaves of the oak, the maple and the beech (#525) then moved levels 10 to 13, the tint.
 const PINNED_EVERYWHERE: [u64; 14] = [
     1386567505581708242,
     8002217686179176442,
@@ -518,8 +519,8 @@ const PINNED_EVERYWHERE: [u64; 14] = [
     1390730228883459269,
     9308708541828618643,
     12639074829879129440,
-    18040190732560781496,
-    9361037266562294875,
-    4917756398893573548,
-    5503297683439099516,
+    14589410715053397374,
+    14871399369966069515,
+    5889778023479918704,
+    5637196708913034964,
 ];

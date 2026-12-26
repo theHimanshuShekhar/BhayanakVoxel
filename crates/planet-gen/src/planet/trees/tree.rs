@@ -795,14 +795,14 @@ impl Tree {
     }
 
     /// The Material of a Voxel that `prim` has: its bark's pattern or its moss at the fine
-    /// levels and its mean beyond them, cut wood inside a trunk at level 0, and the pale
+    /// levels and its mean beyond them, cut wood inside a trunk at level 0, and the lighter
     /// undersides of broad leaves. `p` is the point in the tree's frame and `world` on the
     /// Planet.
     pub(super) fn painted(&self, prim: &Prim, p: [f64; 3], world: [f64; 3], size: f64) -> Material {
         let fine = size <= FINE_UP_TO;
         if prim.leaf {
             if fine && self.pale_under(prim, p, world, size) {
-                return species::PALE_LEAVES;
+                return sunlit(prim.material);
             }
             return prim.material;
         }
@@ -824,7 +824,7 @@ impl Tree {
         self.skin(prim, &at, fine).material
     }
 
-    /// Whether the Voxel at `p` is on the pale underside of a broad-leaved tree's clump.
+    /// Whether the Voxel at `p` is on the lighter underside of a broad-leaved tree's clump.
     fn pale_under(&self, prim: &Prim, p: [f64; 3], world: [f64; 3], size: f64) -> bool {
         let broad = matches!(
             self.kind,
