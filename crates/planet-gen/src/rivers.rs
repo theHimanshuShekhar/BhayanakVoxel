@@ -80,6 +80,10 @@ const LAKE_REACH: f64 = 1.25;
 /// How deep the bank Material goes, in Voxels: 50 cm. The Material is the Biome's own `bank` (#294).
 pub(crate) const BANK_DEPTH: f64 = 0.5 * VPM;
 
+/// How steeply a river's own ledge falls from the lip of its fall, in metres a metre: under the
+/// cliff tests' 5.
+const LEDGE_SLOPE: f64 = 4.0;
+
 /// The slope of a river's surface along its edge (metres of fall a metre along) from which a
 /// stretch is a fall (#366, `docs/water.md` "Falls"): the water at 0.3 falls a metre in three, a
 /// gorge's cascade. Where a river reaches a cliff coast the channel cuts down to the sea along
@@ -339,6 +343,8 @@ struct Reach {
     half: f64,
     raw_half: f64,
     water: f64,
+    /// Its edge's place in [`Near::edges`].
+    edge: usize,
 }
 
 impl Reach {
@@ -353,6 +359,7 @@ impl Reach {
         half: 0.0,
         raw_half: 0.0,
         water: 0.0,
+        edge: 0,
     };
 }
 
@@ -374,6 +381,9 @@ pub(crate) struct Bounds {
     /// has the upper pool's surface and the lower one's, and the bed under the lower one is within
     /// the reach of that one (`Planet::water_surface_in_reach`).
     pub water_low: f64,
+    /// The highest the top of a Glacier's ice can be there (#418), negative infinity if there is
+    /// none: what the map says, filled in by `Planet`, not by the channels.
+    pub ice: f64,
 }
 
 /// What the rivers and lakes do at a point.
@@ -386,6 +396,9 @@ pub(crate) struct Shaped {
     pub water: f64,
     /// Whether the ground's top [`BANK_DEPTH`] is the bank Material.
     pub bank: bool,
+    /// The share of the detail (and of the beds' step in it) that the rivers and lakes leave: 1
+    /// away from them, 0 in a channel.
+    pub kept: f64,
 }
 
 /// Texels as (face, i, j).
@@ -896,6 +909,7 @@ impl Near {
         if !reached {
             return Bounds {
                 reached,
+                ice: f64::NEG_INFINITY,
                 low: (elev_lo + detail_lo) * VPM,
                 high: (elev_hi + detail_hi) * VPM,
                 water,
@@ -933,6 +947,7 @@ impl Near {
         }
         Bounds {
             reached,
+            ice: f64::NEG_INFINITY,
             low: (base_lo + pull).min(core_floor) * VPM,
             high: high * VPM,
             water,
@@ -1074,7 +1089,7 @@ impl Near {
         let mut stack = [Reach::NONE; 12];
         let mut spill: Vec<Reach> = Vec::new();
         let mut count = 0;
-        for e in &self.edges {
+        for (index, e) in self.edges.iter().enumerate() {
             if chord(dir, e.centre) > e.radius + reach {
                 continue;
             }
@@ -1139,6 +1154,7 @@ impl Near {
                 half: hw_e,
                 raw_half: hw,
                 water: w,
+                edge: index,
             };
             if count < stack.len() {
                 stack[count] = reach;
@@ -1190,6 +1206,10 @@ impl Near {
         // no step where one starts.
         let base = elev_m + detail_m * (1.0 - mask);
         let all = || stack[..count].iter().chain(spill.iter());
+        // Whether `a`'s edge ends where `b`'s starts: one river, `b` downstream of `a`.
+        let flows = |a: &Reach, b: &Reach| {
+            chord(self.edges[a.edge].pts[PARTS], self.edges[b.edge].pts[0]) < 1e-9
+        };
         let mut cut = 0.0_f64;
         for r in all() {
             cut = cut.min(r.fade * (r.floor - base).min(0.0));
@@ -1214,7 +1234,9 @@ impl Near {
             // 36% of the half-width so its bed keeps its depth (no sill); where another channel is
             // more than the limit higher, the cap is held across that channel's true half-width
             // and eased out over 30% of the drop beyond it, so the dry ledge never steps down as
-            // a cliff. The cap is full wherever the gap between the channels exceeds the
+            // a cliff, but no farther than that channel's fall range (`ledge_near`'s
+            // `3 hw + 10 m`): past it there is no fall to leave a ledge, and after a big drop
+            // the longer ramp dammed the bed of the channel below. The cap is full wherever the gap between the channels exceeds the
             // junction-wall limit, so the water step at the upper channel's bank is always
             // backed by the cap; below the limit it eases in over a spatial band of at least
             // `0.35 * diff` (1 m), so that the ground has no cliff as the gap crosses the limit
@@ -1256,12 +1278,21 @@ impl Near {
                 }
                 let bank = if r.s < r.half {
                     let eased = smoothstep(0.0, 0.36 * r.half, r.s).max(fall_strength);
-                    let cover = 1.0 - smoothstep(q.raw_half, q.raw_half + 0.3 * diff, q.s);
+                    let end = (q.raw_half + 0.3 * diff).min(3.0 * q.raw_half + 10.0);
+                    let cover = 1.0 - smoothstep(q.raw_half, end, q.s);
                     eased.max(cover)
                 } else {
                     1.0
                 };
-                floor = floor.max(r.floor + diff * near * bank * gate);
+                // A river's own fall: its ledge drops from the lip at a fixed slope. The eased
+                // ledge alone grows as the bed below falls away, and dammed it for tens of
+                // metres.
+                let rise = if flows(q, r) {
+                    (diff - LEDGE_SLOPE * (q.s - q.half).max(0.0)).clamp(0.0, diff * near)
+                } else {
+                    diff * near
+                };
+                floor = floor.max(r.floor + rise * bank * gate);
             }
             if let Some((_, _, _, rim)) = lake
                 && rim > floor
@@ -1307,6 +1338,7 @@ impl Near {
             offset: ground * VPM - elevation,
             water: surface,
             bank,
+            kept: 1.0 - mask,
         }
     }
 

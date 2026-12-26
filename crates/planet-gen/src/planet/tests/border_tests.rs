@@ -54,7 +54,10 @@ fn some_borders(step: usize) -> Vec<Border> {
 /// The Material of the topmost solid Voxel of the column at `direction`, from 3 Voxels over the
 /// ground down to 3 under it (the Voxels of the column are those along the radial line).
 fn top_voxel(direction: [f64; 3]) -> Option<Material> {
-    let surface = planet().ground_height(direction);
+    // Over a Glacier (#418), the top of the column is the ice's.
+    let surface = planet()
+        .ground_height(direction)
+        .max(planet().map().fields_at(direction).ice);
     (-3..=3).rev().find_map(|k| {
         let at = along(direction, planet().sea_radius() + surface + f64::from(k));
         planet().terrain_sized(at.0.map(f64::from), 1.0)
@@ -213,12 +216,18 @@ fn the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show() {
                     continue;
                 }
                 // The top rules that come before the Biome's surface: a bank, the snow, a reef
-                // or the bedrock of steep ground (a warped scan can reach the coast or a slope).
+                // or the bare rock of steep ground (a warped scan can reach the coast or a slope).
                 let overridden = top == Some(surface::REEF)
                     || top == Some(SNOW)
                     || blend.biomes.iter().any(|&id| {
                         let row = table.get(id);
-                        top == Some(row.bank) || top == Some(row.bedrock)
+                        // Bare rock shows the beds' layers where it has them (#418).
+                        top == Some(row.bank)
+                            || top == Some(row.bedrock)
+                            || row
+                                .bands
+                                .iter()
+                                .any(|b| top == Some(b.0) || top == Some(b.1))
                     });
                 assert!(
                     overridden,
@@ -469,6 +478,7 @@ fn the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel() {
                     let mut column = Column::new(
                         &blend,
                         &planet().mixer,
+                        planet(),
                         at,
                         distance(at),
                         1.0,

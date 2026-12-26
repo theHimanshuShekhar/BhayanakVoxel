@@ -154,6 +154,12 @@ impl Planet {
         self.plant_spot_with(up, fields, &blend, None, &mut cache)
     }
 
+    /// Whether a Plant can stand on the ground at the direction `up`.
+    #[cfg(test)]
+    pub(crate) fn plant_can_stand(&self, up: [f64; 3]) -> bool {
+        self.plant_spot(up).is_some()
+    }
+
     /// [`Planet::plant_spot`] with the map's fields and blend at `up` already read, and, if `cube`
     /// is the corner of a cube of sites, `None` before the rest is worked out if the ground there
     /// is not in that cube (the anchor of a Plant is in its own cube).
@@ -188,9 +194,10 @@ impl Planet {
         cube: Option<[f64; 3]>,
         cache: &mut detail::Cache,
     ) -> Option<Footing> {
-        let relief = self.relief_at(up, 1.0, fields, 1.0, cache);
+        let (relief, steepening) = self.relief_and_steepening(up, 1.0, fields, 1.0, cache);
         let height = fields.elevation + relief.offset;
-        if height < LAND_MIN || relief.water > height {
+        // No Plant on a Glacier (#418).
+        if height < LAND_MIN || relief.water > height || fields.ice > height {
             return None;
         }
         let radius = self.shape.sea + height;
@@ -204,6 +211,7 @@ impl Planet {
         let mut column = Column::new(
             blend,
             &self.mixer,
+            self,
             anchor,
             radius,
             1.0,
@@ -212,11 +220,12 @@ impl Planet {
             None,
             cache,
         );
+        column.steepening = steepening;
         let biome = column.biome();
         let top = column.material(0.5);
         let row = biomes::table().get(biome);
-        // Steep ground shows the Biome's bedrock in place of its surface, and nothing grows in it.
-        if top == row.bedrock && row.surface != row.bedrock {
+        // Steep ground and the face of a beds' step show bare rock in place of the surface, and nothing grows in it.
+        if row.surface != row.bedrock && column.bare(0.5) {
             return None;
         }
         Some(Footing {
@@ -698,7 +707,8 @@ impl Planet {
         let moved = self.map.warped_direction(up, 1.0, &mut cache.warp);
         let fields = self.map.fields_at_map(moved);
         let ground = self.shape.sea + fields.elevation;
-        let slack = f64::from(DETAIL_REACH) + 2.0;
+        // The beds move the ground no further than this Planet's strongest ones do.
+        let slack = f64::from(DETAIL_REACH) - strata::STEP_REACH + self.strata.most() + 2.0;
         if far < ground - slack
             || near > ground + slack
             || ground + slack < self.shape.sea + LAND_MIN
@@ -710,7 +720,14 @@ impl Planet {
         // brick is decided by): a few metres where the ground is calm, and not the whole reach of
         // the detail. A cube that the ground cannot be in is left out here, before its height is
         // worked out (the dearest part of a candidate).
-        let window = |(down, above): (f64, f64), cache: &mut detail::Cache| {
+        // The beds' step at `up` (#418) rises with the height, so the moved ends bound it.
+        let steps = self
+            .strata
+            .at(&self.map, up, fields.rough, 1.0, &mut cache.strata);
+        let window = |detail: (f64, f64), cache: &mut detail::Cache| {
+            let moved_by_beds =
+                |d: f64| d + steps.map_or(0.0, |steps| steps.shift(fields.elevation + d));
+            let (down, above) = (moved_by_beds(detail.0), moved_by_beds(detail.1));
             let (under, over) = match cache.near(&self.map, up, 1.0).map(|near| {
                 near.bounds_moved(
                     &[moved],
@@ -1335,6 +1352,7 @@ impl Planet {
         let mut column = Column::new(
             &blend,
             &self.mixer,
+            self,
             point,
             radius,
             size,

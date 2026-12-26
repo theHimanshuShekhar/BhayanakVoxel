@@ -18,7 +18,8 @@ pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
     // Texels whose Biome holds for some texels round them: the Biomes of a column are weighed
     // at a place that the shared warp moves (#417, #362), so a texel at a border is not its
     // Biome's. As far in as the map has enough of them, and a Biome too narrow for that has
-    // its own.
+    // its own. Enough is more where many are asked for: a cold valley's Glacier leaves only a
+    // few steep places at the deepest reach (#418).
     let found: Vec<[f64; 3]> = [3, 2, 1, 0]
         .into_iter()
         .map(|reach| {
@@ -27,6 +28,8 @@ pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
                     reach == 0 || crate::planet::tests::biome_holds_round(f, i, j, reach)
                 })
                 .map(|&(f, i, j)| map.texel_direction(f, i, j))
+                // Not under a Glacier's ice (#418), where nothing grows.
+                .filter(|&d| map.fields_at(d).ice <= planet().ground_height(d))
                 // And a place whose own column is the Biome's, which in a strip of one texel the
                 // warp makes of the neighbour's about as often.
                 .filter(|&d| {
@@ -35,7 +38,7 @@ pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
                 })
                 .collect::<Vec<_>>()
         })
-        .find(|found| found.len() >= 6)
+        .find(|found| found.len() >= n.clamp(6, 40))
         .unwrap_or_else(|| {
             land.iter()
                 .map(|&(f, i, j)| map.texel_direction(f, i, j))

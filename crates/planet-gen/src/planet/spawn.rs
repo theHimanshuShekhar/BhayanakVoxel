@@ -129,7 +129,7 @@ pub enum SafetyRule {
     Gentle,
     /// No Cave is within the ring or just below it.
     Cave,
-    /// No river, lake or sea is in the ring.
+    /// No river, lake, sea or Glacier's ice is in the ring.
     Water,
 }
 
@@ -669,8 +669,15 @@ fn keeps(
     match rule {
         // The land across the ring varies by at most 40 m.
         SafetyRule::Gentle => high - low <= GENTLE,
-        // No water, river channel or lake in the ring.
-        SafetyRule::Water => !planet.water_in_reach(*point, SPAWN_REACH),
+        // No water, river channel, lake or Glacier's ice (#418) in the ring: a thin Glacier on
+        // gentle ground passes the rule above.
+        SafetyRule::Water => {
+            !planet.water_in_reach(*point, SPAWN_REACH)
+                && map
+                    .field_range(&Planet::ring_corners(*point, SPAWN_REACH))
+                    .ice
+                    <= low
+        }
         // No Cave, cave mouth or ravine within the ring, or a brick or two below it.
         SafetyRule::Cave => planet.clear_of_caves_with_bounds(*point, SPAWN_REACH, low, high),
         SafetyRule::Formation => planet.clear_of_formations(*point, SPAWN_REACH),
@@ -904,7 +911,9 @@ fn least_relief(planet: &Planet, threads: usize) -> Spawn {
         let direction = map.texel_direction(face, i, j);
         let texel = map.texel(face, i, j);
         let height = planet.ground_height(direction);
-        let land = texel.elevation >= SEA_LEVEL && height >= 0.0;
+        // Not on a Glacier (#418).
+        let iced = map.fields_at(direction).ice > height;
+        let land = texel.elevation >= SEA_LEVEL && height >= 0.0 && !iced;
         let point = direction.map(|c| c * (planet.shape.sea + height));
         let relief = if land {
             let (low, high) = planet.heights_near(point, SPAWN_REACH);
@@ -993,6 +1002,11 @@ mod tests {
         assert!(!planet.water_in_reach(spawn.point, SPAWN_REACH));
         assert!(planet.clear_of_caves_with_bounds(spawn.point, SPAWN_REACH, low, high));
         assert!(planet.clear_of_formations(spawn.point, SPAWN_REACH));
+        let ring = Planet::ring_corners(spawn.point, SPAWN_REACH);
+        assert!(
+            planet.map().field_range(&ring).ice <= low,
+            "a Glacier at the Spawn"
+        );
         assert!(far_from_volcanoes(
             map,
             spawn.direction,

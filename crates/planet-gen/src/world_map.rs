@@ -52,7 +52,9 @@ pub mod climate;
 pub mod climate_grid;
 pub mod drama;
 mod erosion;
+mod glacier;
 mod grid;
+mod ice;
 mod landform;
 mod plates;
 mod province_map;
@@ -67,6 +69,8 @@ pub use crate::planet::spawn::{SafetyRule, Spawn, SpawnStep, View};
 pub use climate_grid::{ClimateCell, ClimateGrid, ClimateGridPlan};
 pub use drama::Strength;
 pub use erosion::{Change, ErosionMode, StreamParts};
+pub use glacier::{GlacierReport, Glaciers};
+pub use ice::FjordReport;
 pub use province_map::{PROVINCE_BLEND_KM, PlateSetting, ProvinceSample, ProvinceSite, Provinces};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
@@ -355,6 +359,9 @@ pub struct Fields {
     pub rough: f64,
     /// [`Texel::drainage`], in `[0, 1]`.
     pub drainage: f64,
+    /// The top of a Glacier's ice over the sea, in Voxels (as `elevation`): negative infinity
+    /// where there is none. The ice is what lies between the ground and it ([`Glaciers`]).
+    pub ice: f64,
 }
 
 /// What the ridged detail layer reads of the ground at a place (#295): see [`WorldMap::grain_at`].
@@ -373,6 +380,8 @@ pub struct FieldRange {
     pub elevation: (f64, f64),
     pub rough: (f64, f64),
     pub drainage: (f64, f64),
+    /// The highest [`Fields::ice`] may be over the box: negative infinity with no Glacier there.
+    pub ice: f64,
 }
 
 impl Texel {
@@ -641,6 +650,7 @@ impl ElevationCell {
                 elevation,
                 rough,
                 drainage,
+                ice: map.ice_in_cell(face, i, j, fx, fy),
             },
             Blend::new(corners, fx, fy),
         ))
@@ -676,6 +686,15 @@ pub struct BuildTimes {
     pub stream: Duration,
     /// What the stream stage's steps spent on each part (summed over the steps).
     pub stream_parts: erosion::StreamParts,
+    /// The past ice age's carved valleys (#418).
+    pub ice: Duration,
+    /// The texels the ice lowered by more than 2 m, and the cirques it cut.
+    pub ice_carved: u64,
+    pub ice_cirques: u64,
+    /// The fjords it cut.
+    pub fjords: Vec<FjordReport>,
+    /// The Glaciers it laid.
+    pub glaciers: GlacierReport,
     /// Thermal erosion, the slope limit that follows it.
     pub erode: Duration,
     /// The lakes: the basin graph and the fill (#291).
@@ -959,6 +978,8 @@ pub struct WorldMap {
     spawn: Spawn,
     /// The Provinces the land was shaped under (#417): their sites and blended fields, not
     /// stored in the cache file (a pure function of the seed and radius, rebuilt on load).
+    /// The Glaciers' ice, beside the texels (they have no room for it).
+    glaciers: Glaciers,
     provinces: Provinces,
 }
 
@@ -1035,6 +1056,7 @@ impl WorldMap {
             ErosionMode::DEFAULT,
             drama::current(),
             ClimateGridPlan::for_radius(radius),
+            true,
             Some(progress),
         )
     }
@@ -1102,6 +1124,27 @@ impl WorldMap {
         )
     }
 
+    /// [`WorldMap::with_threads`] without the past ice age's carving (#418): the map to compare
+    /// against, for the lake counts and the pictures. The map is not the Planet's.
+    pub fn without_past_ice(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on_with_progress(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            drama::current(),
+            ClimateGridPlan::for_radius(radius),
+            false,
+            None,
+        )
+    }
+
     fn generate_on(
         seed: u64,
         size: u32,
@@ -1119,6 +1162,7 @@ impl WorldMap {
             mode,
             strength,
             climate_plan,
+            true,
             None,
         )
     }
@@ -1132,6 +1176,7 @@ impl WorldMap {
         mode: ErosionMode,
         strength: Strength,
         climate_plan: ClimateGridPlan,
+        past_ice: bool,
         progress: Option<&(dyn Fn(BuildProgress) + Send + Sync)>,
     ) -> (WorldMap, BuildTimes) {
         let report = |stage: &'static str, fraction: f64| {
@@ -1199,11 +1244,39 @@ impl WorldMap {
         );
         drop(hardness);
         let stream_took = lap();
+        report("Carving the ice age's valleys", 0.70);
+        let carved = if past_ice {
+            ice::carve(
+                &mut eroded,
+                ice::Setting {
+                    seed,
+                    size,
+                    radius_voxels: radius,
+                    noise_radius: noise,
+                    band_scale: scaling_now.climate,
+                    provinces: &provinces,
+                    threads,
+                },
+            )
+        } else {
+            ice::Carved::default()
+        };
+        let ice_took = lap();
         report("Thermal erosion and the slope limit", 0.71);
         let young = youth(&eroded, &uplift, threads);
-        erode(&mut eroded, size, units, threads, &young, strength.look());
+        erode(
+            &mut eroded,
+            size,
+            units,
+            threads,
+            &young,
+            strength.look(),
+            &carved.mask,
+        );
         drop(uplift);
         drop(young);
+        let (ice_carved, ice_cirques) = (carved.texels, carved.cirques);
+        let fjords = carved.fjords.clone();
         let erode_took = lap();
         report("Draining the rivers", 0.77);
         let blank = Texel {
@@ -1221,8 +1294,11 @@ impl WorldMap {
             flow: 0,
             lake: NO_LAKE,
         };
-        let routed = routing::route(&eroded, size, &weights, threads);
+        let mut routed = routing::route(&eroded, size, &weights, threads);
         drop(weights);
+        ice::dry_slivers(&mut eroded, &mut routed.lake, &carved.mask, size, threads);
+        let glaciated = glacier::carved_cells(&carved.mask, size, threads);
+        drop(carved);
         lap();
         // The Climate runs once, on the land that is left (#293): the winds' moisture on a grid
         // of the sphere, then every texel's temperature, moisture and Biome.
@@ -1287,6 +1363,15 @@ impl WorldMap {
         let climate_grid_took = lap();
         report("Running the rivers", 0.96);
         drop(wind);
+        let (glaciers, glacier_report) = glacier::build(&glacier::Land {
+            texel: &|i| texels[i],
+            carved: &glaciated,
+            size,
+            radius: f64::from(radius) / VOXELS_PER_METRE,
+            band_scale: scaling_now.climate,
+            threads,
+        });
+        drop(glaciated);
         let (river, wet) = derived_water(size, radius, &|i| texels[i], threads);
         let mut blocks = blocks::Blocks::build(size, &|i| Some(texels[i]), threads)
             .expect("every texel of a fresh map is one");
@@ -1299,6 +1384,7 @@ impl WorldMap {
             relief: Relief::DEFAULT,
             stretch: (1.0, 1.0),
             drama: strength,
+            glaciers,
             river,
             blocks: OnceLock::from(blocks),
             wet,
@@ -1318,6 +1404,11 @@ impl WorldMap {
             normalise: shaped.normalise,
             stream: stream_took,
             stream_parts,
+            ice: ice_took,
+            ice_carved,
+            ice_cirques,
+            fjords,
+            glaciers: glacier_report,
             erode: erode_took,
             lakes: routed.lakes,
             drainage: routed.drainage_took,
@@ -1942,7 +2033,32 @@ impl WorldMap {
             elevation,
             rough,
             drainage,
+            ice: self.ice_in_cell(face, i, j, fx, fy),
         }
+    }
+
+    /// [`Fields::ice`] at `(fx, fy)` in the cell `(i, j)` of `face`.
+    #[inline]
+    fn ice_in_cell(&self, face: usize, i: i32, j: i32, fx: f64, fy: f64) -> f64 {
+        self.glaciers
+            .sample(face, i, j, fx, fy)
+            .map_or(f64::NEG_INFINITY, |units| self.ice_height(units))
+    }
+
+    /// A height of ice in the map's units as Voxels over the sea, stretched with the Relief.
+    fn ice_height(&self, units: f64) -> f64 {
+        let voxels = units * VOXELS_PER_UNIT;
+        voxels
+            * if voxels >= 0.0 {
+                self.stretch.0
+            } else {
+                self.stretch.1
+            }
+    }
+
+    /// The Glaciers' ice.
+    pub fn glaciers(&self) -> &Glaciers {
+        &self.glaciers
     }
 
     /// A texel's nominal width in Voxels: a quarter of a great circle over a face's texels, as the
@@ -2053,7 +2169,9 @@ impl WorldMap {
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
-        Self::blended(self.cell_corners(face, i, j), fx, fy)
+        let (mut fields, blend) = Self::blended(self.cell_corners(face, i, j), fx, fy);
+        fields.ice = self.ice_in_cell(face, i, j, fx, fy);
+        (fields, blend)
     }
 
     /// The four corners of the cell `(i, j)` of `face`: at `(i, j)`, `(i + 1, j)`, `(i, j + 1)`
@@ -2100,6 +2218,7 @@ impl WorldMap {
                 elevation,
                 rough,
                 drainage,
+                ice: f64::NEG_INFINITY,
             },
             Blend::new(corners, fx, fy),
         )
@@ -2398,6 +2517,11 @@ impl WorldMap {
             elevation: (-f64::from(self.relief.trench), f64::from(self.relief.peak)),
             rough: (0.0, 1.0),
             drainage: (0.0, 1.0),
+            ice: if self.glaciers.is_empty() {
+                f64::NEG_INFINITY
+            } else {
+                f64::from(self.relief.peak)
+            },
         };
         let Some((unit_low, unit_high)) = warp::direction_box(directions) else {
             return full;
@@ -2466,6 +2590,10 @@ impl WorldMap {
             elevation: (low[0], high[0]),
             rough: (low[1], high[1]),
             drainage: (low[2], high[2]),
+            ice: self
+                .glaciers
+                .highest(face, (i0, i1), (j0, j1))
+                .map_or(f64::NEG_INFINITY, |top| self.ice_height(f64::from(top))),
         }
     }
 
@@ -2478,6 +2606,7 @@ impl WorldMap {
             elevation: (-f64::from(self.relief.trench), f64::from(self.relief.peak)),
             rough: (0.0, 1.0),
             drainage: (0.0, 1.0),
+            ice: f64::NEG_INFINITY,
         };
         let mut places = directions.iter().map(|&d| position(self.size, d));
         let (face, x, y) = places.next().expect("directions must not be empty");
@@ -2537,6 +2666,7 @@ impl WorldMap {
             elevation: (low[0], high[0]),
             rough: (low[1], high[1]),
             drainage: (low[2], high[2]),
+            ice: f64::NEG_INFINITY,
         }
     }
 
@@ -2663,7 +2793,10 @@ impl WorldMap {
                 l1,
             ]
         });
-        for byte in self.size.to_le_bytes().into_iter().chain(texels) {
+        // The Glaciers' ice (#418), where there is any.
+        let ice = (!self.glaciers.is_empty()).then(|| self.glaciers.content_hash().to_le_bytes());
+        let bytes = self.size.to_le_bytes().into_iter().chain(texels);
+        for byte in bytes.chain(ice.into_iter().flatten()) {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
         }
         hash
@@ -2990,6 +3123,7 @@ fn erode(
     threads: usize,
     young: &[u8],
     look: &drama::Look,
+    carved: &[u8],
 ) {
     // A slope of 1 across one texel, which is a quarter of the circumference of sea level (pi / 2
     // of the radius, in the heights' own units) divided by `size`, wide. The talus of each youth
@@ -2998,6 +3132,9 @@ fn erode(
     let run = quarter / i64::from(size);
     let talus_of: [i32; 256] =
         std::array::from_fn(|y| (run * look.talus_milli_of(y as u8) / 1000) as i32);
+    // The walls that the ice carved (`ice::carve`'s mask, empty without it) hold their own slope.
+    let wall = (run * i64::from(ice::WALL_TALUS_MILLI) / 1000) as i32;
+    let carved_at = |t: usize| carved.get(t).is_some_and(|&c| c != 0);
     let moved = |from: i32, to: i32, talus: i32| (from - to - talus).max(0) / 8;
     let width = size as usize;
     let mut next = vec![0i16; heights.len()];
@@ -3021,10 +3158,13 @@ fn erode(
                 };
                 let (mut shed, mut gained) = (0, 0);
                 for n in around {
-                    let (height, talus) = (
-                        i32::from(last[n]),
-                        talus_here.max(talus_of[usize::from(young[n])]),
-                    );
+                    let mut talus = talus_here.max(talus_of[usize::from(young[n])]);
+                    let height = i32::from(last[n]);
+                    // The mask is read only where the ground would move without it (a wall's talus
+                    // is no smaller): most texels do not move, and the pass is over all of them.
+                    if (here - height).abs() > talus && (carved_at(index) || carved_at(n)) {
+                        talus = talus.max(wall);
+                    }
                     shed += moved(here, height, talus);
                     gained += moved(height, here, talus);
                 }
@@ -3371,13 +3511,13 @@ mod tests {
     /// are the 40 km test Planet. A size that is not a multiple of a piece's rows is in the table so
     /// that pieces start inside a face.
     const HASHES: [(u64, u32, i32, u64); 7] = [
-        (SEED, 64, TEST_RADIUS, 0xa555_a04f_4272_b913),
-        (SEED, 128, TEST_RADIUS, 0x256f_0e97_3134_0716),
-        (SEED, 256, TEST_RADIUS, 0xd1d3_7c5d_76d2_3050),
-        (7, 100, TEST_RADIUS, 0xe182_1ab6_584e_8d26),
-        (SEED, 100, WORLD_RADIUS, 0xad18_ae49_86de_1b56),
-        (7, 64, WORLD_RADIUS / 2, 0x9d74_b461_28f9_937b),
-        (SEED, 64, 2 * WORLD_RADIUS, 0x8d07_807b_ad26_e51f),
+        (SEED, 64, TEST_RADIUS, 0x0f10_f410_d1fc_81fe),
+        (SEED, 128, TEST_RADIUS, 0xf6ee_36d8_464f_85c7),
+        (SEED, 256, TEST_RADIUS, 0xd818_9d36_8244_9b66),
+        (7, 100, TEST_RADIUS, 0x51e3_fd85_95ff_40cf),
+        (SEED, 100, WORLD_RADIUS, 0xc058_c274_1b07_efff),
+        (7, 64, WORLD_RADIUS / 2, 0xa389_7b7f_c0ec_07ef),
+        (SEED, 64, 2 * WORLD_RADIUS, 0x01fa_62fc_ba9d_e44d),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
@@ -3495,7 +3635,7 @@ mod tests {
         let run_on = |young: u8, threads: usize| {
             let mut h = cliff.clone();
             let ages = vec![young; h.len()];
-            erode(&mut h, size, units, threads, &ages, look);
+            erode(&mut h, size, units, threads, &ages, look, &[]);
             h
         };
         let (plain, young) = (run_on(0, 4), run_on(255, 4));
@@ -3514,11 +3654,11 @@ mod tests {
             .map(|k| if split(size, k).2 < size / 2 { 0 } else { 255 })
             .collect();
         let mut h = cliff.clone();
-        erode(&mut h, size, units, 4, &mixed, look);
+        erode(&mut h, size, units, 4, &mixed, look, &[]);
         assert_eq!(sum(&h), sum(&cliff));
         for threads in [1, machine::threads()] {
             let mut again = cliff.clone();
-            erode(&mut again, size, units, threads, &mixed, look);
+            erode(&mut again, size, units, threads, &mixed, look, &[]);
             assert_eq!(again, h, "{threads} threads");
         }
     }
@@ -3657,6 +3797,97 @@ mod tests {
             failed |= expected != actual;
         }
         assert!(!failed, "map hashes:\n{report}");
+    }
+
+    /// The past ice age's carving (#418) on the test map: it carves, the same at 1, 4 and all
+    /// threads; it only lowers land, never below its floor; more lakes come of it, the routing
+    /// keeps its promises on the carved ground, and the build is the same at any thread count.
+    #[test]
+    fn the_past_ice_only_lowers_land_holds_lakes_and_is_the_same_at_any_thread_count() {
+        let all = machine::threads().max(8);
+        let (size, radius) = (TEST_MAP_SIZE, TEST_RADIUS);
+        let (before, times) = WorldMap::without_past_ice(SEED, size, radius, all);
+        assert_eq!((times.ice_carved, times.ice_cirques), (0, 0));
+        let heights: Vec<i16> = (0..6 * (size as usize).pow(2))
+            .map(|k| before.texel_at(k).elevation)
+            .collect();
+        let carve = |threads| {
+            let mut carved = heights.clone();
+            let told = ice::carve(
+                &mut carved,
+                ice::Setting {
+                    seed: SEED,
+                    size,
+                    radius_voxels: radius,
+                    noise_radius: lattice_radius(radius),
+                    band_scale: Scaling::of(radius).climate,
+                    provinces: before.provinces(),
+                    threads,
+                },
+            );
+            (carved, told.mask, told.texels, told.cirques, told.fjords)
+        };
+        let alone = carve(1);
+        assert_eq!(carve(4), alone, "4 threads");
+        assert_eq!(carve(all), alone, "{all} threads");
+        let (carved, mask, texels, cirques, fjords) = alone;
+        println!("{} fjords", fjords.len());
+        assert!(
+            texels > 0 && cirques > 0,
+            "{texels} texels, {cirques} cirques"
+        );
+        let floor = (ice::FLOOR_METRES * f64::from(ELEVATION_UNITS_PER_METRE)) as i16;
+        for (k, (&was, &is)) in heights.iter().zip(&carved).enumerate() {
+            assert!(is <= was, "texel {k} rose from {was} to {is}");
+            // Only a fjord cuts below the floor or moves the sea.
+            if mask[k] != ice::FJORD_MASK {
+                assert!(was >= 0 || is == was, "sea texel {k} moved");
+                assert!(is >= was.min(floor), "texel {k} carved from {was} to {is}");
+            }
+            assert!(mask[k] == 0 || is < was, "texel {k} marked and not lowered");
+        }
+        // A carved wall stands no steeper than its limit towards any of its eight neighbours.
+        let metres = |k: usize| {
+            let (face, i, j) = split(size, k);
+            let at = centre(size, face, i, j);
+            at.map(|c| c * f64::from(radius) / brick_store::VOXELS_PER_METRE)
+        };
+        for k in (0..carved.len()).filter(|&k| mask[k] != 0) {
+            for n in ice::around(size, k)
+                .into_iter()
+                .filter(|&n| n != usize::MAX)
+            {
+                let (p, q) = (metres(k), metres(n));
+                let apart: [f64; 3] = std::array::from_fn(|a| p[a] - q[a]);
+                let run = apart.iter().map(|a| a * a).sum::<f64>().sqrt();
+                let rise = f64::from(carved[k] - carved[n].max(floor))
+                    / f64::from(ELEVATION_UNITS_PER_METRE);
+                assert!(
+                    rise <= ice::WALL_LIMIT * run,
+                    "texel {k}: {rise} m over {run} m"
+                );
+            }
+        }
+
+        let (after, times) = WorldMap::with_threads(SEED, size, radius, all);
+        assert!(times.ice_carved > 0);
+        // Today's Glaciers on the carved land (#418, slice 3a): some, the same at any threads.
+        assert!(times.glaciers.count > 0, "{:?}", times.glaciers);
+        println!("{:?}, {} bytes", times.glaciers, after.glaciers().bytes());
+        for threads in [1, 4] {
+            let (other, told) = WorldMap::with_threads(SEED, size, radius, threads);
+            assert_eq!(told.glaciers, times.glaciers, "{threads} threads");
+            assert_eq!(other.glaciers(), after.glaciers(), "{threads} threads");
+        }
+        let without = check_the_routing(&before);
+        let with = check_the_routing(&after);
+        println!("lakes and lake texels: {without:?} without the ice, {with:?} with it");
+        assert!(
+            with.0 > without.0,
+            "the ice made no lakes: {} without it, {} with it",
+            without.0,
+            with.0
+        );
     }
 
     /// The blocks give a rectangle of texels the extremes that reading every texel of it gives,

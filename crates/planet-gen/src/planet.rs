@@ -73,14 +73,17 @@ fn add_mask(masks: &mut Vec<(Material, VoxelMask)>, at: usize, material: Materia
 }
 
 pub use crate::SOIL;
-use crate::biomes::{self, BiomeId};
+use crate::biomes::{self, BiomeId, SNOW_DEPTH};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
 use crate::formation::{self, Carver, Effect, Formations, Kind};
 use crate::rivers::{self, Near};
+use crate::strata::{self, Strata};
+use crate::world_map::climate::LAPSE_RATE;
 use crate::world_map::{
-    Blend, ElevationCell, Fields, GroundSet, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap, voxels,
+    Blend, ElevationCell, FieldRange, Fields, GroundSet, Relief, SEA_LEVEL, WORLD_RADIUS, WorldMap,
+    voxels,
 };
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
@@ -125,6 +128,8 @@ pub const OBSIDIAN: Material = Material(12);
 pub const DEEP_ROCK: Material = Material(13);
 pub const SNOW: Material = Material(14);
 pub const ICE: Material = Material(15);
+/// The ice of a Glacier (#418): packed ice, which is not seen through.
+pub const GLACIER_ICE: Material = Material(65);
 /// The one Material of the terrain that gives off light.
 pub const MOLTEN_CORE: Material = Material(16);
 pub const WATER: Material = brick_store::WATER_MATERIAL;
@@ -135,10 +140,11 @@ const MOLTEN_SHARE: i32 = 5;
 /// Thickness of the strata, in Voxels: 48 m. Deep rock lies below.
 pub const STRATA_DEPTH: i32 = voxels(48.0);
 
-/// The detail's reach, in Voxels, rounded up: how far it moves the ground from the map's.
-const DETAIL_REACH: i32 = detail::REACH as i32 + 1;
-/// The least the detail lowers the ground, in Voxels: without the ridged layer, which only raises it.
-const DETAIL_REACH_DOWN: i32 = detail::REACH_DOWN as i32 + 1;
+/// The Relief's reach, in Voxels, rounded up: how far it moves the ground from the map's, the
+/// detail and the beds' step on it (#418).
+const DETAIL_REACH: i32 = detail::REACH as i32 + 1 + strata::STEP_REACH as i32;
+/// The most the Relief lowers the ground, in Voxels: without the ridged layer, which only raises it.
+const DETAIL_REACH_DOWN: i32 = detail::REACH_DOWN as i32 + 1 + strata::STEP_REACH as i32;
 
 /// Radius of the molten core of a Planet of `radius` Voxels, in Voxels.
 pub const fn molten_radius(radius: i32) -> i32 {
@@ -337,6 +343,25 @@ fn radii_of_box(low: [f64; 3], high: [f64; 3]) -> (f64, f64) {
     (near, far)
 }
 
+/// The Biomes over a brick and whether its rock may take the beds' layers (#418).
+#[derive(Clone, Copy, Debug)]
+struct BrickLayers {
+    set: GroundSet,
+    layered: surface::Layered,
+    /// Whether some of the ground can be stripped to bare rock: it is steep, or a beds' step can
+    /// make it so.
+    bare: bool,
+}
+
+/// What [`GroundBounds`] keeps of a brick's layers: its Biomes, how deep the top rules reach and
+/// whether its rock takes the beds' layers.
+#[derive(Clone, Copy, Debug)]
+struct GroundLayers {
+    set: GroundSet,
+    top: f64,
+    layered: surface::Layered,
+}
+
 /// What is known of the ground under a brick's Voxels, from the corners of the box that holds
 /// the points sampled (see [`Planet::generate`]): the ground there, with its detail, is between
 /// `low` and `high` above sea level and of the Biomes of `set`, so that most of the Voxels are
@@ -349,12 +374,32 @@ struct GroundBounds {
     /// infinity with none): air is above it as well as above the ground.
     water: f64,
     cell: Option<ElevationCell>,
-    /// The Biomes that can weigh over the brick and how deep the rules for the top of the ground
-    /// can reach, if the ground is all land or all sea floor and in a few texels.
-    layers: Option<(GroundSet, f64)>,
+    /// The Biomes that can weigh over the brick, how deep the rules for the top of the ground
+    /// can reach and whether its rock takes the beds' layers, if the ground is all land or all sea
+    /// floor and in a few texels.
+    layers: Option<GroundLayers>,
     /// The added Formation shapes that can cover the brick's Voxels, none for nearly every brick
     /// (see [`Planet::adds_near`]).
     adds: Vec<Arc<dyn formation::Shape>>,
+}
+
+/// Whether a Glacier whose top is `ice` covers the column whose ground is `height` and whose
+/// river or lake, if any, stands at `water`, all in Voxels above the sea: the top is over all of
+/// them, and over the sea where the ground is under it.
+pub(crate) fn glacier_covers(ice: f64, height: f64, water: f64) -> bool {
+    ice > height && ice > water && (height >= 0.0 || ice > 0.0)
+}
+
+/// A Glacier's Material `below` Voxels under its top, where it is `thick` Voxels over the ground
+/// whose yearly temperature is `temperature` °C: snow on top where the top is above the snowline,
+/// else ice.
+fn glacier_material(below: f64, thick: f64, temperature: f64) -> Material {
+    let top = temperature - LAPSE_RATE * thick / VOXELS_PER_METRE / 1000.0;
+    if below < f64::from(SNOW_DEPTH) && top < 0.0 {
+        SNOW
+    } else {
+        GLACIER_ICE
+    }
 }
 
 impl GroundBounds {
@@ -382,12 +427,13 @@ impl GroundBounds {
         {
             return None;
         }
-        if let Some((set, top)) = &self.layers
-            && shallow > *top
+        if let Some(layers) = &self.layers
+            && shallow > layers.top
             && let Some(material) = surface::one_layer_in(
                 Cover {
-                    biomes: set.biomes(),
-                    top: *top,
+                    biomes: layers.set.biomes(),
+                    top: layers.top,
+                    layered: layers.layered,
                 },
                 shallow,
                 deep,
@@ -408,9 +454,20 @@ impl GroundBounds {
         let only = self
             .layers
             .as_ref()
-            .and_then(|(set, _)| <[BiomeId; 1]>::try_from(set.biomes()).ok())
+            .and_then(|layers| <[BiomeId; 1]>::try_from(layers.set.biomes()).ok())
             .map(|[id]| id);
         planet.ground_below(point, radius, fields, &blend, only, size, &self.adds, cache)
+    }
+}
+
+/// Picture-only: caches kept between the points of one piece of a picture tool
+/// ([`Planet::ground_height_cached`]).
+#[doc(hidden)]
+pub struct PictureGround(detail::Cache);
+
+impl Default for PictureGround {
+    fn default() -> Self {
+        PictureGround(detail::Cache::for_brick(1.0))
     }
 }
 
@@ -427,6 +484,7 @@ pub struct Planet {
     formations: Arc<Formations>,
     shape: Shape,
     detail: Detail,
+    strata: Strata,
     /// The noises that mix the Biomes where they meet (#294).
     mixer: Mixer,
     /// The bench's artificial cost of each brick generated (#242); none for the game's Planet.
@@ -514,7 +572,9 @@ impl Planet {
         let mut shape = Shape::new(map.radius(), map.relief());
         // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
         shape.max += formations.largest_reach().ceil() as i32;
+        let strata = Strata::new(&map);
         Planet {
+            strata,
             plants: true,
             blades: true,
             plant_levels: PLANT_MAX_LEVEL,
@@ -625,6 +685,16 @@ impl Planet {
         self.extra_cost = Some(cost);
         self
     }
+
+    /// Picture-only: this Planet with every Province's bed step multiplied by `scale`, clamped
+    /// so that no bed exceeds [`crate::MOST_STRENGTH`] or moves the ground further than
+    /// [`crate::STEP_REACH_M`]. It is for the comparison pictures of #418 and is never
+    /// generator output; the default is 1.
+    #[doc(hidden)]
+    pub fn with_strata_scale(mut self, scale: f64) -> Planet {
+        self.strata = self.strata.scaled(scale);
+        self
+    }
     /// FNV-1a hash of the tubes of the caves of the cubes in the box from `low` to `high`, bit for
     /// bit, in the order of the cubes: what the golden test holds the walk that grows them to,
     /// on every platform.
@@ -687,6 +757,7 @@ impl Planet {
         Column::new(
             &blend,
             &self.mixer,
+            self,
             point,
             distance(point),
             size,
@@ -710,6 +781,18 @@ impl Planet {
                 .offset
     }
 
+    /// Picture-only: [`Planet::ground_height`], keeping the caches between the points of one
+    /// piece of a picture tool. The value at every point is the same as [`Planet::ground_height`]'s.
+    #[doc(hidden)]
+    pub fn ground_height_cached(&self, point: [f64; 3], cache: &mut PictureGround) -> f64 {
+        let cache = &mut cache.0;
+        let fields = self.map.fields_at_sized(point, 1.0, &mut cache.warp);
+        fields.elevation
+            + self
+                .relief_at(point, distance(point), fields, 1.0, cache)
+                .offset
+    }
+
     /// What the ground is at `point`, `radius` from the centre, where the map's fields are
     /// `fields`, in a brick sampled `size` Voxels apart: the detail, and the channels of the
     /// rivers and lakes near it cut through that (#292). The ground's height is the map's
@@ -722,17 +805,44 @@ impl Planet {
         size: f64,
         cache: &mut detail::Cache,
     ) -> rivers::Shaped {
+        self.relief_and_steepening(point, radius, fields, size, cache)
+            .0
+    }
+
+    /// [`Planet::relief_at`], and how many times as steep as the map's slope the beds' step makes
+    /// the ground there: 1 but on the face of a step (#418).
+    fn relief_and_steepening(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        fields: Fields,
+        size: f64,
+        cache: &mut detail::Cache,
+    ) -> (rivers::Shaped, f64) {
         let detail = self
             .detail
             .height(&self.map, point, radius, fields, size, cache);
-        match cache.near_rc(&self.map, point, size) {
+        // The beds step the Relief before the channels are cut through it, which damp the step
+        // as they damp the detail (#418).
+        let (shift, steepening) = self.strata.step(
+            &self.map,
+            point.map(|c| c / radius),
+            fields.rough,
+            fields.elevation + detail,
+            size,
+            &mut cache.strata,
+        );
+        let detail = detail + shift;
+        let shaped = match cache.near_rc(&self.map, point, size) {
             Some(near) => near.shape_cached(point, fields.elevation, detail, size, &mut cache.warp),
             None => rivers::Shaped {
                 offset: detail,
                 water: f64::NEG_INFINITY,
                 bank: false,
+                kept: 1.0,
             },
-        }
+        };
+        (shaped, 1.0 + (steepening - 1.0) * shaped.kept)
     }
 
     /// Bounds `(lowest, highest)` on [`Planet::ground_height`] over every point in the hull of
@@ -742,6 +852,25 @@ impl Planet {
     fn ground_range(&self, corners: &[[f64; 3]], size: f64) -> (f64, f64) {
         let near = Near::build(&self.map, corners, size);
         self.ground_range_near(corners, size, near.as_ref())
+    }
+
+    /// The beds' step over the box of `corners` (#418), where the map's fields are within
+    /// `fields` and the detail within `detail`.
+    fn stepped_range(
+        &self,
+        corners: &[[f64; 3]],
+        size: f64,
+        fields: FieldRange,
+        detail: (f64, f64),
+    ) -> strata::Stepped {
+        self.strata.range(
+            &self.map,
+            corners,
+            size,
+            fields.rough,
+            (fields.elevation.0 + detail.0, fields.elevation.1 + detail.1),
+            &mut strata::Cache::default(),
+        )
     }
 
     /// [`Planet::ground_range`] with the loose bound on the shared warp (a few Voxels wider than
@@ -765,7 +894,8 @@ impl Planet {
         near: Option<&Near>,
     ) -> (f64, f64) {
         let b = self.ground_range_water(corners, size, near);
-        (b.low, b.high)
+        // A Glacier's ice is ground to whatever asks how high the ground can be.
+        (b.low, b.high.max(b.ice))
     }
 
     /// [`Planet::ground_range_near`], and the highest the water of a river or lake can be over
@@ -806,14 +936,20 @@ impl Planet {
         } else {
             self.map.field_range_loose(corners, size)
         };
-        let (low, high) = fields.elevation;
         let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
-        match near.map(|near| near.bounds(corners, fields.elevation, (below, above))) {
-            Some(b) if b.reached => b,
+        let stepped = self.stepped_range(corners, size, fields, (below, above));
+        // The channels damp the detail and the step together.
+        let detail = (below + stepped.down, above + stepped.up);
+        match near.map(|near| near.bounds(corners, fields.elevation, detail)) {
+            Some(b) if b.reached => rivers::Bounds {
+                ice: fields.ice,
+                ..b
+            },
             _ => rivers::Bounds {
+                ice: fields.ice,
                 reached: false,
-                low: low + below,
-                high: high + above,
+                low: stepped.low,
+                high: stepped.high,
                 water: f64::NEG_INFINITY,
                 water_low: f64::INFINITY,
             },
@@ -1001,7 +1137,7 @@ impl Planet {
         cache: &mut detail::Cache,
     ) -> Option<Material> {
         let sea = self.shape.sea;
-        let relief = self.relief_at(point, radius, fields, size, cache);
+        let (relief, steepening) = self.relief_and_steepening(point, radius, fields, size, cache);
         let height = fields.elevation + relief.offset;
         let depth = sea + height - radius;
         // Above the Relief, solid only inside an added Formation.
@@ -1010,6 +1146,19 @@ impl Planet {
         } else {
             None
         };
+        // A Glacier's ice (#418) stands on the ground up to its top, over whatever water would be
+        // there: no water is on it, in it or under it.
+        if depth <= 0.0
+            && added.is_none()
+            && glacier_covers(fields.ice, height, relief.water)
+            && radius <= sea + fields.ice
+        {
+            return Some(glacier_material(
+                sea + fields.ice - radius,
+                fields.ice - height,
+                blend.temperature,
+            ));
+        }
         if depth <= 0.0 && radius >= sea && added.is_none() {
             // Above the ground and the sea: air, or the water that a river or lake holds above
             // the ground, up to its surface.
@@ -1018,6 +1167,7 @@ impl Planet {
         let mut column = Column::new(
             blend,
             &self.mixer,
+            self,
             point,
             radius,
             size,
@@ -1027,7 +1177,7 @@ impl Planet {
             cache,
         );
         if let Some(below_top) = added {
-            return Some(column.material(below_top));
+            return Some(column.material_added(below_top));
         }
         if depth <= 0.0 {
             // Below sea level: water, and ice on a polar sea.
@@ -1035,6 +1185,7 @@ impl Planet {
                 radius >= sea - ICE_THICKNESS && biomes::table().get(column.biome()).sea_ice;
             return Some(if frozen { ICE } else { WATER });
         }
+        column.steepening = steepening;
         Some(column.material(depth))
     }
 
@@ -1182,8 +1333,9 @@ impl Planet {
         }
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-        // The Biomes over the brick, found once if the shortcuts or the Voxels ask for them.
-        let layers = OnceCell::new();
+        // The Biomes over the brick and whether its rock takes the beds' layers, found once if
+        // the shortcuts or the Voxels ask for them.
+        let layers: OnceCell<Option<BrickLayers>> = OnceCell::new();
         // The rivers and lakes that can reach the brick's Voxels, and the ones beside them (#292),
         // found once: a brick with none near costs the scan of the texels.
         let river =
@@ -1194,6 +1346,7 @@ impl Planet {
             low,
             high,
             water: river_water,
+            ice,
             ..
         } = self.brick_range_water(&corners, samples.size, river.as_deref());
         // The brick's Voxels are between these many Voxels below the ground.
@@ -1215,7 +1368,7 @@ impl Planet {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
             // or lake that is near; unless an added Formation is.
             if adds.is_empty() {
-                if (low >= 0.0 || near >= sea) && near > sea + river_water + SLACK {
+                if (low >= 0.0 || near >= sea) && near > sea + river_water.max(ice) + SLACK {
                     return Brick::AIR;
                 }
                 // All water, unless it reaches the ice on a polar sea. A coarse brick near the
@@ -1224,6 +1377,7 @@ impl Planet {
                 // the rule is unchanged.
                 let margin = samples.size - 1.0;
                 if far < sea
+                    && ice == f64::NEG_INFINITY
                     && (far + margin < sea - ICE_THICKNESS
                         || self
                             .map
@@ -1250,9 +1404,12 @@ impl Planet {
                 // that can weigh over the brick has the same one there, below what the rules for
                 // the top of the ground (the banks, snow, reef and bare rock) can reach.
                 if let Some(layers) =
-                    layers.get_or_init(|| self.layers_over(&corners, samples.size))
+                    layers.get_or_init(|| self.brick_layers(&corners, samples.size))
                 {
-                    let cover = Cover::new(layers, river.is_some(), low, high, self.mixer.rock().0);
+                    let cover = Cover {
+                        layered: layers.layered,
+                        ..Cover::new(&layers.set, river.is_some(), low, high, layers.bare)
+                    };
                     if let Some(material) = surface::one_layer_in(cover, shallowest, deepest) {
                         return Brick::solid(material);
                     }
@@ -1355,7 +1512,7 @@ impl Planet {
         carvers: &[Carver],
         adds: Vec<Arc<dyn formation::Shape>>,
         river: Option<Rc<Near>>,
-        layers: &OnceCell<Option<GroundSet>>,
+        layers: &OnceCell<Option<BrickLayers>>,
     ) -> Brick {
         EVALUATED.with(|made| made.set(made.get() + 1));
         let bounds = self.ground_bounds(samples, river.as_deref(), layers, adds);
@@ -1397,7 +1554,7 @@ impl Planet {
             let (near, far) = samples.radii();
             let spans_sea = near < self.shape.sea && far + samples.size >= self.shape.sea;
             let over = match layers.get() {
-                Some(set) => *set,
+                Some(layers) => layers.map(|layers| layers.set),
                 None if spans_sea => {
                     let corners: [[f64; 3]; 8] =
                         std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
@@ -1438,12 +1595,58 @@ impl Planet {
         })
     }
 
+    /// The Biomes over the brick and whether its rock may take the beds' layers (#418), or `None`
+    /// if the map says nothing of them.
+    fn brick_layers(&self, corners: &[[f64; 3]; 8], size: f64) -> Option<BrickLayers> {
+        let set = self.layers_over(corners, size)?;
+        let layered = self.layered_over(corners, size, &set);
+        let bare = self.may_be_bare(corners, size, &set);
+        Some(BrickLayers { set, layered, bare })
+    }
+
+    /// Whether steep ground can be stripped to bare rock somewhere over the box of `corners`,
+    /// whose Biomes and steepest slope are `set`: by the map's slope, or by that of the face of a
+    /// beds' step (#418). The map's `rough` is only asked where the steps could decide it.
+    fn may_be_bare(&self, corners: &[[f64; 3]; 8], size: f64, set: &GroundSet) -> bool {
+        let from = self.mixer.rock().0;
+        let steps = |rough| set.steepest * self.strata.most_steepening(rough, size) > from;
+        set.steepest > from
+            || (steps(1.0) && steps(self.map.field_range_sized(corners, size).rough.1))
+    }
+
+    /// Whether the brick's rock can take the beds' colour bands (#418) over the box of `corners`,
+    /// for the Biomes `set`: none if the layers are too thin anywhere, or no candidate Biome has
+    /// bands, so most bricks pay only two comparisons.
+    fn layered_over(
+        &self,
+        corners: &[[f64; 3]; 8],
+        size: f64,
+        set: &GroundSet,
+    ) -> surface::Layered {
+        if !self.strata.bands_visible(size)
+            || !set
+                .biomes()
+                .iter()
+                .any(|&id| !biomes::table().get(id).bands.is_empty())
+        {
+            return surface::Layered::NONE;
+        }
+        let over = self.strata.layered_over(
+            &self.map,
+            corners,
+            size,
+            || self.mixer.fade_range(corners, size),
+            &mut strata::Cache::default(),
+        );
+        surface::Layered::from_over(&over, &self.strata, set.biomes())
+    }
+
     /// What is known of the ground under every Voxel of the brick sampled at `samples`.
     fn ground_bounds(
         &self,
         samples: &Samples,
         near: Option<&Near>,
-        layers: &OnceCell<Option<GroundSet>>,
+        layers: &OnceCell<Option<BrickLayers>>,
         adds: Vec<Arc<dyn formation::Shape>>,
     ) -> GroundBounds {
         let corners: [[f64; 3]; 8] =
@@ -1453,19 +1656,24 @@ impl Planet {
             low,
             high,
             water,
+            ice,
             ..
         } = self.brick_range_water(&corners, samples.size, near);
         let layers = (low >= 0.0 || high < 0.0)
-            .then(|| *layers.get_or_init(|| self.layers_over(&corners, samples.size)))
+            .then(|| *layers.get_or_init(|| self.brick_layers(&corners, samples.size)))
             .flatten()
-            .map(|set| {
-                let top = Cover::new(&set, reached, low, high, self.mixer.rock().0).top;
-                (set, top)
+            .map(|layers| {
+                let top = Cover::new(&layers.set, reached, low, high, layers.bare).top;
+                GroundLayers {
+                    set: layers.set,
+                    top,
+                    layered: layers.layered,
+                }
             });
         GroundBounds {
             low,
             high,
-            water,
+            water: water.max(ice),
             cell: self.map.elevation_cell_sized(&corners, samples.size),
             layers,
             adds,
@@ -1582,6 +1790,8 @@ impl Planet {
         let sea = self.shape.sea;
         let ground =
             sea + fields.elevation + self.relief_at(point, radius, fields, size, cache).offset;
+        // A Glacier's top is the ground where it is over it.
+        let ground = ground.max(sea + fields.ice);
         let below_ground = ground > radius;
         if !below_ground && (!sea_ice || radius >= sea) {
             return None;
@@ -2030,7 +2240,10 @@ impl Planet {
         let bounds = self.ground_range_water(corners, 1.0, river.as_ref());
         // A lake's or a river's surface can sit above the ground under it, so the highest
         // surface under the box is the higher of the ground and the water.
-        let highest = (bounds.high + reach).max(bounds.water + over_water);
+        // A Glacier's ice (#418) stands on the ground, so it is a surface of its own.
+        let highest = (bounds.high + reach)
+            .max(bounds.water + over_water)
+            .max(bounds.ice + reach);
         near >= self.shape.sea + highest + SLACK
     }
 
@@ -2608,8 +2821,95 @@ mod tests {
             })
             .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
             .map(|(f, i, j)| map.texel_direction(f, i, j))
-            .find(|&d| Near::build(map, &[d], 1.0).is_none())
+            .find(|&d| Near::build(map, &[d], 1.0).is_none() && !under_ice(d))
             .expect("the test map has such a texel")
+    }
+
+    /// Whether a Glacier (#418) stands on the column of `direction`, so its own ground is not
+    /// the top of it.
+    fn under_ice(direction: [f64; 3]) -> bool {
+        planet().map().fields_at(direction).ice > planet().ground_height(direction)
+    }
+
+    /// The ice of a Glacier (#418): solid from the ground to its top with no hole in it and air
+    /// over it (so no Plant on it), its Bricks as its Voxels, and the bounds knowing it.
+    #[test]
+    fn a_glacier_stands_on_its_ground_with_no_hole_and_air_over_it() {
+        let planet = planet();
+        let map = planet.map();
+        let sea = planet.sea_radius();
+        let mut cache = PictureGround::default();
+        let (mut columns, mut thickest) = (0, 0.0f64);
+        for (f, i, j, top) in map.glaciers().texels().step_by(7) {
+            let texel = map.texel(f, i, j);
+            if texel.elevation <= 0 || texel.lake != NO_LAKE || top <= texel.elevation {
+                continue;
+            }
+            let d = map.texel_direction(f, i, j);
+            let ice = map.fields_at(d).ice;
+            let ground = planet.ground_height_cached(d, &mut cache);
+            if ice - ground < 8.0 {
+                continue;
+            }
+            let at = |height: f64| planet.voxel(along(d, sea + height));
+            // An added Formation stands out of the ice as it does out of the ground: its Voxels
+            // are its own.
+            let formation = |height: f64| {
+                let point = along(d, sea + height).0.map(f64::from);
+                let adds = planet.adds_at(point, 1.0, &mut detail::Cache::default());
+                planet.added_depth(&adds, point, 1.0).is_some()
+            };
+            // Air from just over the top to well over it.
+            for k in 0..40 {
+                let over = ice + 2.0 + f64::from(k) * 4.0;
+                assert!(
+                    at(over).is_none() || formation(over),
+                    "{:?} over the ice at {f} {i} {j}, {over} of {ground}..{ice}",
+                    at(over)
+                );
+            }
+            // Ice, or the snow on it, all the way down to the ground, and solid under it.
+            let mut height = ice - 2.0;
+            while height > ground + 4.0 {
+                let voxel = at(height);
+                assert!(
+                    matches!(voxel, Some(m) if m == GLACIER_ICE || m == SNOW) || formation(height),
+                    "{voxel:?} in the ice at {f} {i} {j}, {height} of {ground}..{ice}"
+                );
+                height -= 1.0;
+            }
+            assert!(
+                at(ground - 3.0).is_some(),
+                "air under the ice at {f} {i} {j}"
+            );
+            // The Brick at the top says what the Voxels say, and the bounds do not take it for
+            // air.
+            let coord = along(d, sea + ice - 2.0).brick();
+            assert!(!planet.air_below(0, coord), "{f} {i} {j}");
+            if columns % 16 == 0 {
+                let brick = planet.brick(coord);
+                for k in 0..(BRICK_SIZE * BRICK_SIZE * BRICK_SIZE) {
+                    let local = [
+                        k % BRICK_SIZE,
+                        k / BRICK_SIZE % BRICK_SIZE,
+                        k / BRICK_SIZE / BRICK_SIZE,
+                    ]
+                    .map(|c| c as u8);
+                    assert_eq!(
+                        brick.get(local),
+                        planet.voxel(coord.voxel(local)),
+                        "{coord:?}"
+                    );
+                }
+            }
+            columns += 1;
+            thickest = thickest.max(ice - ground);
+        }
+        println!("{columns} columns of ice, the thickest {thickest} Voxels");
+        assert!(
+            columns > 20,
+            "only {columns} columns of ice on the test map"
+        );
     }
 
     /// The Voxels of a column along `direction`, from `from` to `to` Voxels above sea level, as
@@ -2689,11 +2989,13 @@ mod tests {
         }
         // Nothing the world map decides is inside the interior.
         // The test Planet's: 40 km, less the 4 km trench, the detail's 500 Voxels (the octaves'
-        // reach down, 21.95 m, and the channels' 3 m) and the strata.
-        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - 500 - 960);
+        // reach down, 21.95 m, and the channels' 3 m), the beds' step (40 m, 800 Voxels) and the
+        // strata. Slice 1 added the step to `DETAIL_REACH_DOWN` and missed this number.
+        let down = 500 + strata::STEP_REACH as i32;
+        assert_eq!(planet().interior_radius(), 800_000 - 80_000 - down - 960);
         assert_eq!(
             interior_radius(WORLD_RADIUS),
-            2_000_000 - 80_000 - 500 - 960
+            2_000_000 - 80_000 - down - 960
         );
         assert_eq!(planet().molten_radius(), 160_000);
         assert!(planet().molten_radius() < planet().interior_radius());
@@ -2831,7 +3133,11 @@ mod tests {
                         }
                     } else if ground < -20.0 {
                         let sea = planet().voxel(along(d, planet().sea_radius() - 18.0));
-                        assert_eq!(sea, Some(WATER), "{face} {i} {j}");
+                        // A Glacier that reaches the sea (#418) stands on its floor, in place
+                        // of the water.
+                        let glacier = map.fields_at(d).ice > 0.0;
+                        let want = if glacier { GLACIER_ICE } else { WATER };
+                        assert_eq!(sea, Some(want), "{face} {i} {j}");
                     }
                 }
             }
@@ -4021,6 +4327,114 @@ mod tests {
         assert!(watered > 500, "{watered}");
     }
 
+    /// Directions where the beds step the ground: the middle of each Province that steps it, a
+    /// point halfway to its nearest neighbour (the border), and a river, a lake and a coast.
+    fn stepped_places() -> Vec<[f64; 3]> {
+        let map = planet().map();
+        let sites = map.provinces().sites();
+        let unit = |d: [f64; 3]| d.map(|c| c / distance(d));
+        let mut places = Vec::new();
+        for site in sites {
+            if crate::provinces::table().get(site.kind).step == 0.0 {
+                continue;
+            }
+            places.push(site.direction);
+            let away = |d: [f64; 3]| distance(std::array::from_fn(|a| d[a] - site.direction[a]));
+            let next = sites
+                .iter()
+                .filter(|other| other.direction != site.direction)
+                .map(|other| other.direction)
+                .min_by(|&a, &b| away(a).total_cmp(&away(b)))
+                .expect("two Provinces");
+            places.push(unit(std::array::from_fn(|a| site.direction[a] + next[a])));
+        }
+        let first = |pick: &dyn Fn(&Texel) -> bool| {
+            (0..6)
+                .flat_map(|f| {
+                    (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
+                })
+                .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
+                .map(|(f, i, j)| map.texel_direction(f, i, j))
+                .step_by(211)
+                .take(4)
+                .collect::<Vec<_>>()
+        };
+        places.extend(first(&|t| t.drainage >= 112 && t.elevation > 0));
+        places.extend(first(&|t| t.lake != NO_LAKE));
+        places.extend(first(&|t| (1..20).contains(&t.elevation)));
+        places
+    }
+
+    #[test]
+    fn the_bounds_on_the_ground_hold_where_the_beds_step_it_at_every_level() {
+        let planet = terrain_planet();
+        let (mut stepped, mut points) = (0, 0);
+        let places = stepped_places();
+        for &direction in &places {
+            let radius = planet.sea_radius() + planet.ground_height(direction);
+            let point = direction.map(|c| c * radius);
+            for level in 0..=13usize {
+                let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+                let coord = BrickCoord(point.map(|c| (c / width).floor() as i32));
+                let samples = Samples::new(level, coord);
+                let corners: [[f64; 3]; 8] =
+                    std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
+                let (low, high) = planet.ground_range(&corners, samples.size);
+                let (loose_low, loose_high) = planet.ground_range_loose(&corners, samples.size);
+                let mut cache = detail::Cache::for_brick(samples.size);
+                for k in (0..512).step_by(5) {
+                    let at = samples.at([k & 7, k >> 3 & 7, k >> 6 & 7].map(|v| v as u8));
+                    if distance(at) < 1.0 {
+                        continue;
+                    }
+                    let fields = planet
+                        .map
+                        .fields_at_sized(at, samples.size, &mut cache.warp);
+                    let offset = planet
+                        .relief_at(at, distance(at), fields, samples.size, &mut cache)
+                        .offset;
+                    let h = fields.elevation + offset;
+                    assert!(
+                        low <= h && h <= high,
+                        "level {level} at {direction:?}: {h} not in {low}..{high}"
+                    );
+                    assert!(loose_low <= h && h <= loose_high);
+                    // What a Plant's own window adds to the detail holds the step too.
+                    if level == 0 {
+                        let up = at.map(|c| c / distance(at));
+                        let detail = planet.detail.height(
+                            &planet.map,
+                            at,
+                            distance(at),
+                            fields,
+                            1.0,
+                            &mut cache,
+                        );
+                        let shift = planet.strata.shift(
+                            &planet.map,
+                            up,
+                            fields.rough,
+                            fields.elevation + detail,
+                            1.0,
+                            &mut cache.strata,
+                        );
+                        let steps =
+                            planet
+                                .strata
+                                .at(&planet.map, up, fields.rough, 1.0, &mut cache.strata);
+                        let moved = steps.map_or(0.0, |s| s.shift(fields.elevation + detail));
+                        assert!((shift - moved).abs() < 1e-9);
+                        assert!(shift.abs() <= planet.strata.most());
+                        stepped += usize::from(shift.abs() > 1.0);
+                        points += 1;
+                    }
+                }
+            }
+        }
+        // The places are not all flat sea or steep: the step moves a good share of them.
+        assert!(stepped * 20 > points, "{stepped} of {points} stepped");
+    }
+
     #[test]
     fn solid_below_is_never_claimed_for_a_brick_with_air_under_it_and_holds_a_little_under_the_ground()
      {
@@ -4780,6 +5194,7 @@ mod tests {
         }
     }
 
+    mod bands_tests;
     mod border_tests;
     mod cave_tests;
     mod formation_tests;

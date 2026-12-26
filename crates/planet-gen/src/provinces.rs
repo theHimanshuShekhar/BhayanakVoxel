@@ -131,6 +131,11 @@ pub struct ProvinceRow {
     pub valley_spacing_km: Range,
     pub strata: StrataRange,
     pub past_ice: Range,
+    /// How strongly its beds step the Relief (#418): 0 to [`crate::strata::MOST_STRENGTH`].
+    pub step: f64,
+    /// Whether layered rock takes its colour bands from the beds' layers (#418): true for
+    /// canyon country and badlands.
+    pub bands: bool,
 }
 
 /// Why `provinces.toml` could not be loaded.
@@ -172,6 +177,8 @@ struct RowDef {
     hardness: [f64; 2],
     valley_spacing_km: [f64; 2],
     past_ice: [f64; 2],
+    step: f64,
+    bands: bool,
     uplift: UpliftDef,
     strata: StrataDef,
 }
@@ -255,7 +262,22 @@ impl ProvinceTable {
                     dip_degrees: check(def.strata.dip_degrees, 0.0, 90.0, "strata dip")?,
                 },
                 past_ice: check(def.past_ice, 0.0, 1.0, "past ice")?,
+                step: def.step,
+                bands: def.bands,
             };
+            if !(0.0..=crate::strata::MOST_STRENGTH).contains(&row.step) {
+                return Err(bad(&format!(
+                    "step must be from 0 to {}",
+                    crate::strata::MOST_STRENGTH
+                )));
+            }
+            if crate::strata::most_shift_m(row.step, row.strata.thickness_m.1)
+                > crate::strata::STEP_REACH_M
+            {
+                return Err(bad(
+                    "its beds would move the ground further than the step can",
+                ));
+            }
             if row.strata.hard.0 < row.strata.soft.1 {
                 return Err(bad("the hard stratum is softer than the soft one"));
             }
@@ -344,6 +366,8 @@ fn hash_rows(rows: &[ProvinceRow; 8]) -> u64 {
         range(&mut hash, row.strata.soft);
         range(&mut hash, row.strata.dip_degrees);
         range(&mut hash, row.past_ice);
+        push(&mut hash, &row.step.to_bits().to_le_bytes());
+        push(&mut hash, &[u8::from(row.bands)]);
     }
     hash
 }
@@ -431,6 +455,12 @@ mod tests {
             ProvinceTable::parse(&without),
             Err(LoadError::Malformed(_))
         ));
+        // The bands flag is required too.
+        let without = text().replace("bands = true\n", "");
+        assert!(matches!(
+            ProvinceTable::parse(&without),
+            Err(LoadError::Malformed(_))
+        ));
         // And a missing nested property.
         let without = text().replace(", soft = [0.35, 0.55]", "");
         assert!(matches!(
@@ -485,5 +515,19 @@ mod tests {
         let base = table().content_hash();
         let changed = ProvinceTable::parse(&text().replace("0.72, 0.96", "0.73, 0.96")).unwrap();
         assert_ne!(base, changed.content_hash());
+        // The bands flag is part of the hash too, even when no number changes.
+        let changed =
+            ProvinceTable::parse(&text().replace("bands = true", "bands = false")).unwrap();
+        assert_ne!(base, changed.content_hash());
+    }
+
+    #[test]
+    fn only_canyon_country_and_badlands_take_the_beds_bands() {
+        let flagged: Vec<_> = ProvinceKind::ALL
+            .into_iter()
+            .filter(|&kind| table().get(kind).bands)
+            .map(|kind| kind.name())
+            .collect();
+        assert_eq!(flagged, ["canyon country", "badlands"]);
     }
 }

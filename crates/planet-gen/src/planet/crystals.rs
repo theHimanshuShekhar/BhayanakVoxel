@@ -802,7 +802,9 @@ impl Planet {
             return None;
         }
         let height = self.ground_height(up);
-        if height < LAND_MIN {
+        // No cluster on the ground under a Glacier's ice (#418).
+        let iced = !self.map.glaciers().is_empty() && self.map.fields_at(up).ice > height;
+        if height < LAND_MIN || iced {
             return None;
         }
         let anchor = up.map(|u| u * (sea + height));

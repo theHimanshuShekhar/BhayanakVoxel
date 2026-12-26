@@ -92,7 +92,9 @@ fn beside_a_formation() -> &'static World {
                     if planet.ground_height(up) < 4.0 * VOXELS_PER_METRE {
                         continue;
                     }
-                    let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+                    // The top of what stands there: a Glacier's ice (#418) over the ground.
+                    let top = planet.ground_height(up).max(map.fields_at(up).ice);
+                    let at = up.map(|u| u * (planet.sea_radius() + top));
                     let (ahead, _) = tangents(up);
                     let middle: [f64; 3] = std::array::from_fn(|a| at[a] + ahead[a] * 400.0);
                     let (low, high) = (middle.map(|c| c - 500.0), middle.map(|c| c + 500.0));
@@ -108,14 +110,55 @@ fn beside_a_formation() -> &'static World {
             }
         }
         let ground = found.expect("a standing Formation on the test Planet");
-        let bare = Planet::new(WorldMap::for_tests(SEED)).without_plants();
-        World {
-            planet,
-            guard: OnceLock::new(),
-            bare,
-            ground,
-        }
+        world_at(planet, ground)
     })
+}
+
+/// A world on the same Planet with its ground on a Glacier (#418), so that the walk is on the ice:
+/// the first texel in the map's order with 10 m of ice or more.
+fn on_a_glacier() -> &'static World {
+    static SITE: OnceLock<World> = OnceLock::new();
+    SITE.get_or_init(|| {
+        let planet = Planet::new(WorldMap::for_tests(SEED));
+        let map = planet.map();
+        let ground = map
+            .glaciers()
+            .texels()
+            .find_map(|(face, i, j, _)| {
+                let up = unit(map.texel_direction(face, i, j));
+                let ice = map.fields_at(up).ice;
+                (ice > planet.ground_height(up) + 10.0 * VOXELS_PER_METRE)
+                    .then(|| up.map(|u| u * (planet.sea_radius() + ice)))
+            })
+            .expect("a Glacier on the test Planet");
+        world_at(planet, ground)
+    })
+}
+
+/// The world of `planet` with its ground at `ground`.
+fn world_at(planet: Planet, ground: [f64; 3]) -> World {
+    World {
+        planet,
+        guard: OnceLock::new(),
+        bare: Planet::new(WorldMap::for_tests(SEED)).without_plants(),
+        ground,
+    }
+}
+
+/// Puts the thread's world back at the Spawn when dropped, however a walk elsewhere ends.
+struct At;
+
+impl At {
+    fn site(world: &'static World) -> At {
+        SITE.with(|s| s.set(Some(world)));
+        At
+    }
+}
+
+impl Drop for At {
+    fn drop(&mut self) {
+        SITE.with(|s| s.set(None));
+    }
 }
 
 fn bands() -> Bands {
@@ -516,16 +559,20 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
 /// on the test Planet without them.
 #[test]
 fn walking_toward_a_standing_formation_while_the_loader_keeps_up_leaves_no_hole() {
-    /// Puts the thread's world back at the Spawn however the walk ends.
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            SITE.with(|s| s.set(None));
-        }
-    }
-    SITE.with(|s| s.set(Some(beside_a_formation())));
-    let _reset = Reset;
+    let _at = At::site(beside_a_formation());
     walk_without_a_hole(true);
+}
+
+#[test]
+fn walking_on_a_glacier_while_the_loader_keeps_up_leaves_no_hole() {
+    let _at = At::site(on_a_glacier());
+    let ground = world().ground;
+    let ice = world().planet.map().fields_at(unit(ground)).ice;
+    assert!(
+        ice > world().planet.ground_height(unit(ground)),
+        "not on the ice"
+    );
+    walk_without_a_hole(false);
 }
 
 fn walk_without_a_hole(expect_formations: bool) {

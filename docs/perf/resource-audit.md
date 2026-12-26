@@ -2083,3 +2083,9 @@ Keeping back the 1 024 nearest jobs for each worker while one thread sorted the 
 - On one or two workers sorting is still a large share of the time: 110 to 170 ms of one thread a sort, 1.5 sorts a second at a walk, so up to about a quarter of one worker and an eighth of two. Far jobs change order little in 3.2 m; sorting them less often would cut most of it.
 - On the 4090 a walk leaves the workers idle about half the time, and this harness found 18 to 30 % on main, more on a busier machine. The sort does not explain all of it: the final 4090 run should read the idle time again.
 - One worker is below the low-end reference (4 threads, 2 workers).
+
+## Bricks on a Glacier (#418 slice 3a)
+
+`gen_cost`, 2048 map, one thread, median CPU per brick: a ring on a Glacier 75.7 µs, against 53.1 on a river and 14.1 at the Spawn. Measured on a loaded box, about ±30%.
+
+**Follow-up.** The bounds decide 72.5% of the bricks on a Glacier against about 96% elsewhere. Deciding solid ice bricks from the ice's height would close most of that gap; not tried.

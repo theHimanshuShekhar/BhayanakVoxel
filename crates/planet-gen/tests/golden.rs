@@ -57,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 32);
+    assert_eq!(GENERATOR_VERSION, 33);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -100,7 +100,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0xc221d50ca34177a5;
+const WORLD_MAP_HASH: u64 = 0x490ba606034e056e;
 
 #[test]
 fn golden_world_map_hash() {
@@ -159,7 +159,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([0, 235000, 0], Solid, 0xd97e511494bfdb25),
     // spawn surface (the Spawn of #415)
     ([-19644, -184791, -167772], Air, 0x6ab05ef9aa8b9b25),
-    ([-19625, -184607, -167604], Solid, 0xe0e4f56507851525),
+    ([-19625, -184607, -167604], Mixed, 0xef928f2c63d30dad),
     ([-19625, -184606, -167603], Solid, 0xe0e4f56507851525),
     ([-19624, -184603, -167601], Solid, 0xe0e4f56507851525),
     ([-19623, -184588, -167587], Solid, 0xe0e4f56507851525),
@@ -167,12 +167,12 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-19574, -184127, -167168], Solid, 0xd97e511494bfdb25),
     // Meadow surface
     ([166141, -164414, 92267], Air, 0x6ab05ef9aa8b9b25),
-    ([165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
-    ([165975, -164250, 92175], Air, 0x6ab05ef9aa8b9b25),
-    ([165972, -164247, 92174], Air, 0x6ab05ef9aa8b9b25),
-    ([165959, -164234, 92167], Air, 0x6ab05ef9aa8b9b25),
-    ([165876, -164153, 92121], Air, 0x6ab05ef9aa8b9b25),
-    ([165546, -163825, 91937], Solid, 0xe0e4f56507851525),
+    ([165975, -164251, 92176], Mixed, 0xa9ef4c9a41417ec1),
+    ([165975, -164250, 92175], Solid, 0x6fa64afc62031525),
+    ([165972, -164247, 92174], Solid, 0x6fa64afc62031525),
+    ([165959, -164234, 92167], Solid, 0xe0e4f56507851525),
+    ([165876, -164153, 92121], Solid, 0xd97e511494bfdb25),
+    ([165546, -163825, 91937], Solid, 0xd97e511494bfdb25),
     // Temperate forest surface
     ([177471, -175627, -25365], Air, 0x6ab05ef9aa8b9b25),
     ([177294, -175452, -25340], Solid, 0xe0e4f56507851525),
@@ -265,7 +265,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     ([-47273, -190815, 154450], Mixed, 0x101ac06aef1bf521),
     ([-47273, -190813, 154449], Solid, 0xb812ab782d86a725),
     ([-46761, -188747, 152776], Solid, 0xb812ab782d86a725),
-    ([-46247, -186672, 151097], Mixed, 0x8d379f362cc94729),
+    ([-46247, -186672, 151097], Mixed, 0x12d5882066ed13a3),
     ([-46209, -186519, 150973], Solid, 0xd97e511494bfdb25),
     // A shallow coast, face 0 texel 95, 0: the land at sea level meets the sea, and the strata below it.
     ([170653, -168879, -69776], Air, 0x6ab05ef9aa8b9b25),
@@ -279,7 +279,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
     // a river at face 5 texel 104, 22: water and the bank's soil in one brick
     ([178439, -165608, -56847], Solid, 0xe0e4f56507851525),
     // a lake at face 5 texel 119, 21: water and the shore in one brick
-    ([181036, -171704, -23646], Solid, 0xe0e4f56507851525),
+    ([181036, -171704, -23646], Solid, 0x6fa64afc62031525),
     // caves: mouths near the new Spawn and at the region site
     ([104092, -168180, -153087], Solid, 0xe0e4f56507851525),
     ([-18669, -184697, -167618], Solid, 0xe0e4f56507851525),
@@ -344,9 +344,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    13911287727027537826,
-    13921720969770990435,
-    13922572136118101078,
+    13911287683827422598,
+    13921720941895416990,
+    13922572104004186020,
 ];
 
 #[test]
@@ -411,20 +411,20 @@ fn golden_region_hash() {
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // spawn (#415)
-    (2, [-19625, -184607, -167604], Mixed, 0xe929f8ec6bb58bfd),
-    (4, [-19625, -184607, -167604], Mixed, 0x64db4e1c3babc1f1),
-    (6, [-19625, -184607, -167604], Mixed, 0x330c85b08a03aa70),
-    (9, [-19625, -184607, -167604], Mixed, 0xc04dcf1e0718e792),
+    (2, [-19625, -184607, -167604], Mixed, 0x596d19bcf8ce6eb1),
+    (4, [-19625, -184607, -167604], Mixed, 0x62f7150851fef589),
+    (6, [-19625, -184607, -167604], Mixed, 0x39e4a0eb8fdb5969),
+    (9, [-19625, -184607, -167604], Mixed, 0x8aa5ccfda52236b5),
     (12, [-19625, -184607, -167604], Mixed, 0xe95fba6e3ad5cd5b),
     (15, [-19625, -184607, -167604], Mixed, 0x71ecaddfc148cee5),
     (20, [-19625, -184607, -167604], Mixed, 0xefce645930669918),
     (24, [-19625, -184607, -167604], Air, 0x6ab05ef9aa8b9b25),
     // biome
-    (2, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
-    (4, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
-    (6, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
-    (9, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
-    (12, [165975, -164251, 92176], Mixed, 0xa6724f86a65c6a74),
+    (2, [165975, -164251, 92176], Mixed, 0xf641712e0a7c35d9),
+    (4, [165975, -164251, 92176], Mixed, 0x7a412763bcb42853),
+    (6, [165975, -164251, 92176], Mixed, 0x14d1b85ab0297448),
+    (9, [165975, -164251, 92176], Mixed, 0x092e51f3628e08ae),
+    (12, [165975, -164251, 92176], Mixed, 0x29186c7e9aace45d),
     (15, [165975, -164251, 92176], Mixed, 0x567028b8c77fcfa1),
     (20, [165975, -164251, 92176], Mixed, 0x9172ad77c53b1453),
     (24, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
@@ -467,9 +467,9 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // channel crosses takes the water Material, and at up to level 9 a 5 m-wide river is over an
     // eighth of the Voxel wide (level 3 and 6 here).
     (3, [178439, -165608, -56847], Solid, 0xe0e4f56507851525),
-    (6, [178439, -165608, -56847], Mixed, 0x29ebb2e245223ef9),
-    (3, [181036, -171704, -23646], Solid, 0xe0e4f56507851525),
-    (6, [181036, -171704, -23646], Mixed, 0xcb3bee684da9438d),
+    (6, [178439, -165608, -56847], Mixed, 0x2e35dd061f923c98),
+    (3, [181036, -171704, -23646], Solid, 0x6fa64afc62031525),
+    (6, [181036, -171704, -23646], Mixed, 0x6a73411db690de59),
 ];
 
 #[test]
@@ -517,7 +517,7 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
     (33, 0xeb66678162edf3cf),
     (9, 0x28871eaf46efc7e1),
-    (19, 0x22c1421b46f243cc),
+    (18, 0x1c03b5c3181bc374),
     (0, 0xcbf29ce484222325),
 ];
 
