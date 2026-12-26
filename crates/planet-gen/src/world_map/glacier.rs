@@ -39,17 +39,19 @@ const FULL_COLD: f64 = 3.0;
 /// The part of the snow that falls where the air is driest (the rest goes with the moisture).
 const DRY_SNOW: f64 = 0.4;
 /// Ice lost in a coarse texel of the tongue's width, a °C above 0, in texels of full snow.
-const MELT: f64 = 0.6;
+const MELT: f64 = 3.0;
 /// The share of the ice lost in a kilometre, a °C above 0.
 const DECAY_KM: f64 = 0.012;
-/// The yearly temperature past which no ice lies: 1 km below the height of 0 °C at the air's
-/// lapse rate.
-const END_DEGREES: f64 = 6.5;
+/// The yearly temperature past which no ice lies: about 300 m below the height of 0 °C at the
+/// air's lapse rate.
+const END_DEGREES: f64 = 2.0;
 /// The least ice that lies anywhere, and that of the greatest Glaciers, in km² of full snow.
 const LEAST_KM2: f64 = 0.12;
 const FULL_KM2: f64 = 20.0;
 /// The longest uncarved stretch that ice flows across to carved ground, in km.
 const BRIDGE_KM: f64 = 5.0;
+/// The catchment a flow must reach somewhere for it to be a Glacier at all, in km² of full snow.
+const TRUNK_KM2: f64 = 4.5;
 /// A Glacier's thickness on its centreline, in metres: the least, and more for the greatest.
 const THICK: [f64; 2] = [20.0, 120.0];
 /// Its half width, in metres: the least, and more for the greatest.
@@ -94,6 +96,7 @@ pub(super) fn key() -> u64 {
         LEAST_KM2.to_bits(),
         FULL_KM2.to_bits(),
         BRIDGE_KM.to_bits(),
+        TRUNK_KM2.to_bits(),
         THICK[0].to_bits(),
         THICK[1].to_bits(),
         HALF_WIDTH[0].to_bits(),
@@ -534,7 +537,48 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
 
     let least_q = of_km2(LEAST_KM2) as i64;
     let fed = |t: usize| q[t] >= least_q && !wet(t);
-    let carved_ice = |t: usize| carved[t] && fed(t);
+    // A Glacier is a flow that reaches `TRUNK_KM2` somewhere: it runs from its head, up the donor
+    // that brings most of its snow, down to where it melts out. A side tongue that never reaches
+    // that has no ice, so cold land is not striped.
+    let trunk_q = of_km2(TRUNK_KM2) as i64;
+    let trunk = |t: usize| q[t] >= trunk_q && fed(t);
+    let mut donor = vec![NONE; count];
+    par_fill(&mut donor, PIECE, threads, |t| {
+        (grid.neighbours(t).into_iter())
+            .filter(|&n| n != NONE && receiver[n as usize] == t as u32 && fed(n as usize))
+            .max_by_key(|&n| (q[n as usize], std::cmp::Reverse(n)))
+            .unwrap_or(NONE)
+    });
+    let runs: Vec<u32> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
+        let mut out = Vec::new();
+        for t in (piece * PIECE..((piece + 1) * PIECE).min(count)).filter(|&t| trunk(t)) {
+            out.push(t as u32);
+            // Above the highest trunk node of a stem: its head.
+            if donor[t] == NONE || !trunk(donor[t] as usize) {
+                let mut at = donor[t];
+                while at != NONE {
+                    out.push(at);
+                    at = donor[at as usize];
+                }
+            }
+            // Below the lowest: its tongue.
+            let r = receiver[t];
+            if r != NONE && !trunk(r as usize) {
+                let mut at = r;
+                while at != NONE && fed(at as usize) && !trunk(at as usize) {
+                    out.push(at);
+                    at = receiver[at as usize];
+                }
+            }
+        }
+        out
+    })
+    .concat();
+    let mut glacier = vec![false; count];
+    for t in runs {
+        glacier[t as usize] = true;
+    }
+    let carved_ice = |t: usize| carved[t] && glacier[t];
     // Ice flows on through a reach the past ice age did not carve: the nodes of a short stretch
     // that the snow still feeds, between two carved ones down the tree.
     let bridge = (BRIDGE_KM * 1000.0 / step_m) as usize;
