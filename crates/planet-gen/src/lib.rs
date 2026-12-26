@@ -108,6 +108,8 @@ pub use caves::Tube;
 /// - #523 grows each kind where docs/plants.md says: patches of one lead kind, the mix following
 ///   the Climate, old-forest patches, riverside kinds, and groves and rows of the Biome table's
 ///   own.
+/// - #525 gives each kind its bark, moss, roots and buttresses, its own leaf greens with a lighter
+///   top, and painted cut wood.
 pub const GENERATOR_VERSION: u32 = 34;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.

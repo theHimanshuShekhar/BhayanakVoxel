@@ -839,9 +839,10 @@ fn golden_plants_hash() {
 }
 
 /// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus, the seven leaf
-/// Materials of the older kinds, and the species' two leaves and five barks (#522).
+/// Materials of the older kinds, the species' two leaves and five barks (#522), and the barks,
+/// leaves, woods and trunk moss of #525.
 fn is_plant(material: Option<brick_store::Material>) -> bool {
-    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=95))
+    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=95 | 120..=197))
 }
 
 /// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the

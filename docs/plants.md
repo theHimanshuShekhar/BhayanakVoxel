@@ -87,13 +87,21 @@ The seed picks the tree; the ground and the neighbours then shape it. The shape 
 - **Bark by kind.** Birch, smooth and white with dashes; beech, smooth and pale; oak, ridged and a warmer brown; pine, spruce and redwood, plated, each in its own way; cherry, peeling; palm, ringed, with old frond stubs on the oasis ones; jungle tree, smooth and pale, some with vines and moss.
 - **Moss** in wet and shady places, thicker in old temperate forest.
 - **Roots** flare with age and widen on open ground, and run over rock. Jungle trees and giants have buttresses by size; the mangrove has stilts; the swamp cypress has a wide foot and knees.
-- **Leaves:** light on top, deep inside the crown.
+- **Leaves:** lighter on top in the kind's own hue (a larch's top is gold), deep inside the crown. The oak, the maple and the beech are a little apart in green, so a patch of one shows from far.
 - **Cut wood** has 5 common tones (pale, wood, red, dark, grey) and 6 for builders (white, amber, rose, ebony, olive, silver).
 - **Dead wood** is .213 .196 .171.
 
 At most 255 Materials fit, because a test keeps four entries per Material within 1,023. Today there are about 80; this adds about 39.
 
 The bark's relief must be measured for memory and tracing cost, and the coarse levels must show its mean colour, so a trunk doesn't change colour with distance.
+
+**How it is built** (`planet/trees/bark.rs`, #525):
+
+- A part of a trunk has one **mean** bark Material, the average colour of its pattern (a test keeps the two equal). Levels 0 and 1 paint the pattern over it; level 2 and above show the mean. A trunk shows its pattern from 1.2 Voxels in radius and other wood from 3; the dark foot of a birch has its own mean.
+- Relief (ridges, plates, frond stubs) is on level 0 only, on standing trunk wood at least 4 Voxels thick in radius. It stands out at most 1.9 Voxels and is full depth from a radius of 7; on thinner trunks it is shallower, so they do not read as twisted rope. Cut wood shows where a level-0 trunk is cut more than 3 Voxels deep.
+- Moss is a skirt round the foot in wet or shaded places (in patches on the roots), or cushions up one side of old temperate trees. Trunk moss is its own Material (not ground moss).
+- Roots: young trees flare evenly, old ones spread wider, and one open-grown tree in four has snaking roots. Roots that run over rock are not built yet (the tree does not know where the boulders are).
+- Jungle trees have buttresses sized by height. New kinds call `Builder::buttresses` and `Builder::shade_crown`.
 
 ## 5. Age and death
 
