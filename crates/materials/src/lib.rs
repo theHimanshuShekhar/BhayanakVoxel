@@ -349,6 +349,7 @@ mod tests {
         let all = names("");
         assert!(!all.contains(&"seagrass"));
         assert!(all.contains(&"seagrass bed"));
+        assert!(!all.contains(&"kelp"));
     }
 
     /// A `[[material]]` table with every property, `extra` lines after them (to test overrides
@@ -401,7 +402,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 96] = [
+    const IDS: [(u16, &str); 99] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -498,6 +499,9 @@ waterlogged = false
         (94, "fir bark"),
         (95, "beech bark"),
         (200, "seagrass bed"),
+        (201, "kelp"),
+        (202, "kelp blade"),
+        (203, "kelp water"),
     ];
 
     #[test]
@@ -531,6 +535,9 @@ waterlogged = false
             "red cap",
             "brown cap",
             "seagrass",
+            "kelp",
+            "kelp blade",
+            "kelp water",
         ] {
             assert!(walk(name), "{name}");
         }
@@ -574,7 +581,7 @@ waterlogged = false
     }
 
     #[test]
-    fn seagrass_alone_is_waterlogged_and_brick_store_names_the_same_materials() {
+    fn the_sea_plants_are_waterlogged_and_brick_store_names_the_same_materials() {
         let table = MaterialTable::built_in();
         let logged: Vec<&str> = table
             .defs()
@@ -582,7 +589,7 @@ waterlogged = false
             .filter(|d| d.waterlogged)
             .map(|d| d.name.as_str())
             .collect();
-        assert_eq!(logged, ["seagrass"]);
+        assert_eq!(logged, ["seagrass", "kelp", "kelp blade", "kelp water"]);
         for id in 0..=u16::MAX {
             let want = table.get(Material(id)).is_some_and(|d| d.waterlogged);
             assert_eq!(MaterialTable::waterlogged(Material(id)), want, "id {id}");
@@ -713,8 +720,8 @@ waterlogged = false
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
         // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531), the five
         // of the grass blades (#434), the two leaves and five barks of the species (#522) and the
-        // bed of a far seagrass meadow (#531).
-        assert_eq!(count(Category::Natural), 73);
+        // bed of a far seagrass meadow (#531), and kelp's stipe, blade and far water (#532).
+        assert_eq!(count(Category::Natural), 76);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

@@ -93,6 +93,8 @@ pub use caves::Tube;
 /// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
 /// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
 /// raising their chances 1.35 to 2.7 times.
+/// 34 is the kelp of #532 on the rock and gravel of cool seas 3 to 8 m deep: strands at levels 0
+/// to 2 and a tinted sea surface to level 6.
 /// 33 is the seagrass of #531 on warm sand 1 to 5 m under the sea: strands at levels 0 to 2 and a
 /// tinted bed to level 6.
 /// 32 is the species of #522: oak, maple, birch, beech, pine, spruce, fir and larch, each young,
@@ -100,7 +102,7 @@ pub use caves::Tube;
 /// conifer in every Biome row, with leaf and bark Materials of their own. 31 is the grass blades and
 /// flowers of #434 on grassy ground at levels 0 to 2, and a leaf shade a bush or shrub. 28 (#418),
 /// 29 (an earlier number of #522) and 30 (#362) are other branches' numbers.
-pub const GENERATOR_VERSION: u32 = 33;
+pub const GENERATOR_VERSION: u32 = 34;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

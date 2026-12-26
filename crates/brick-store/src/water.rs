@@ -26,11 +26,25 @@ pub const WATER_MATERIAL: Material = Material(27);
 /// The Material of seagrass (`materials.toml`, 83), a sea Plant (#531).
 pub const SEAGRASS_MATERIAL: Material = Material(83);
 
+/// The Materials of kelp (`materials.toml`, 201 and 202), a sea Plant (#532): its stipe and its
+/// blades.
+pub const KELP_MATERIAL: Material = Material(201);
+pub const KELP_BLADE_MATERIAL: Material = Material(202);
+/// The Material of the sea's surface over a kelp bed too far to have its strands (203): water
+/// with the bed's colour.
+pub const KELP_WATER_MATERIAL: Material = Material(203);
+
+/// Whether a Voxel of `material` is a sea Plant's shape: what a coarse level of the pyramid folds
+/// into water (`lod::fold_sea_plants`), which the far kelp's water is not.
+pub const fn is_sea_plant_shape(material: Material) -> bool {
+    matches!(material.0, 83 | 201 | 202)
+}
+
 /// Whether a Voxel of `material` stands in water (#531): a sea Plant, which is its own Material
 /// and is also water. The Materials `materials.toml` marks `waterlogged`, named here because the
 /// store is below the table of Materials (a test there keeps the two in step).
 pub const fn is_waterlogged(material: Material) -> bool {
-    material.0 == SEAGRASS_MATERIAL.0
+    is_sea_plant_shape(material) || material.0 == KELP_WATER_MATERIAL.0
 }
 
 /// Whether a Voxel of `material` is water, or stands in water: what can be seen through, swum
