@@ -690,10 +690,14 @@ impl BrickStore {
             return answers.solid_below(coord);
         }
         if self.source_id == 0 {
-            return trial_timed(&TRIAL_ASK_NS, &TRIAL_ASKS, || source.solid_below(level, coord));
+            return trial_timed(&TRIAL_ASK_NS, &TRIAL_ASKS, || {
+                source.solid_below(level, coord)
+            });
         }
         remembered(self.source_id, level, coord, || {
-            trial_timed(&TRIAL_ASK_NS, &TRIAL_ASKS, || source.solid_below(level, coord))
+            trial_timed(&TRIAL_ASK_NS, &TRIAL_ASKS, || {
+                source.solid_below(level, coord)
+            })
         })
     }
 
@@ -1703,7 +1707,9 @@ impl BrickStore {
     /// What the brick at `coord` of mip `level` reads as where none is held there.
     fn unheld(&self, level: usize, coord: BrickCoord) -> Brick {
         match &self.source {
-            Some(source) if self.unheld_is_made(level, coord) => trial_timed(&TRIAL_MADE_NS, &TRIAL_MADE, || source.brick(level, coord)),
+            Some(source) if self.unheld_is_made(level, coord) => {
+                trial_timed(&TRIAL_MADE_NS, &TRIAL_MADE, || source.brick(level, coord))
+            }
             _ => Brick::AIR,
         }
     }
@@ -3629,7 +3635,10 @@ fn trial_timed<R>(
 ) -> R {
     let began = std::time::Instant::now();
     let out = f();
-    ns.fetch_add(began.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    ns.fetch_add(
+        began.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     out
 }
