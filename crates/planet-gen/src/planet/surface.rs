@@ -28,6 +28,21 @@
 //! coarse octaves are kept at level 11, so a coarse border is a band of both Biomes and not only
 //! the line where the weights are even.
 //!
+//! **The wide ragged band** (#362, `docs/terrain.md`, "Built in #362"). That blend is one texel
+//! wide at most, 30 m on the game's map, so from 500 m the edge read as a hard line. The column is
+//! therefore weighed by the blend of the place that the Biomes' own warp
+//! ([`crate::world_map::BIOME_BAND`]) moves it to, on top of the shared warp: the two Biomes
+//! interleave in patches, islands and tongues over tens to hundreds of metres. Only the Biome
+//! moves; the height, slope and temperature are the shared warp's place's. And only the top of the
+//! ground follows ([`frayed_depth`]: 2 m, or a coarse level's top Voxel): the rock below is that of
+//! the Biome of the column's own place, and so is the whole column where steep ground shows its
+//! rock, so that a cliff face is not striped. The sea floor and the valleys
+//! keep their own place (a column whose Biome is a sea or a valley row, at either place, takes
+//! its own): a valley is a strip too thin to shift. The weights are
+//! summed in the order of the Biomes' ids and not of the texels' corners, so which Biome a noise
+//! value picks does not flip from one texel to the next (that drew a sawtooth on diagonal
+//! borders). Ground, cover and trees all ask [`Column::biome`], so they agree.
+//!
 //! **The ground of a column** is its Biome's layers (the surface Material, a subsoil of the
 //! row's depth, its strata bands, then the bedrock to [`STRATA_DEPTH`], deep rock below), and
 //! four rules that come first, in this order:
@@ -54,9 +69,10 @@ use crate::detail::Cache;
 use crate::rivers;
 use crate::value_noise;
 use crate::world_map::warp::noise_range;
-use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT};
+use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT, WorldMap, keeps_own_place};
 
 use super::{DEEP_ROCK, SNOW, STRATA_DEPTH};
+use crate::world_map::voxels;
 
 /// What the ground is made of, topmost first, as (depth at which the layer ends in Voxels,
 /// Material), the depths written in metres. The last ends at [`STRATA_DEPTH`].
@@ -179,6 +195,15 @@ pub(super) fn one_layer_in(cover: Cover, shallow: f64, deep: f64) -> Option<Mate
     found
 }
 
+/// How deep the ground of a column of Voxels `size` wide follows the Biomes' own warp (#362), in
+/// Voxels: the top 2 m, and never less than the one Voxel that is the top of a coarse column, so
+/// that every level shows the same border. Below it the rock is of the column's own place, so that
+/// the ragged border is not a ragged wall as deep as the strata. A column whose steep ground shows
+/// its rock does not follow at all: its face is within this depth.
+pub fn frayed_depth(size: f64) -> f64 {
+    f64::from(voxels(2.0)).max(size)
+}
+
 /// The octaves of the mixing noise: (cell in lattice points, weight). The two coarse octaves
 /// are kept at the far ground's level 11, so the band across a border is there too (#362).
 const MIX: [(i32, f64); 4] = [(8192, 0.45), (4096, 0.35), (512, 0.12), (128, 0.08)];
@@ -271,7 +296,10 @@ impl Mixer {
 /// The ground at one point: what the Material of a depth in its column is. See the module
 /// documentation.
 pub(super) struct Column<'a> {
+    /// What the map weighs at the column's own place.
     pub blend: &'a Blend,
+    /// The map, for what it weighs where the Biomes' own warp moves the column to.
+    map: &'a WorldMap,
     /// The ground's height above the sea, in Voxels, and whether a river or a lake's bank is here.
     pub height: f64,
     pub bank: bool,
@@ -280,14 +308,18 @@ pub(super) struct Column<'a> {
     size: f64,
     mixer: &'a Mixer,
     cache: &'a mut Cache,
-    /// The Biome of the column and the mixing noise, found when first asked for.
+    /// The Biome of the column's ground and the one below it, and the mixing noise, found when
+    /// first asked for.
     biome: Option<BiomeId>,
+    own: Option<BiomeId>,
     mixing: Option<f64>,
+    patches: Option<f64>,
 }
 
 impl<'a> Column<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        map: &'a WorldMap,
         blend: &'a Blend,
         mixer: &'a Mixer,
         point: [f64; 3],
@@ -299,6 +331,7 @@ impl<'a> Column<'a> {
         cache: &'a mut Cache,
     ) -> Column<'a> {
         Column {
+            map,
             blend,
             height,
             bank,
@@ -308,7 +341,9 @@ impl<'a> Column<'a> {
             mixer,
             cache,
             biome,
+            own: biome,
             mixing: None,
+            patches: None,
         }
     }
 
@@ -328,33 +363,64 @@ impl<'a> Column<'a> {
     }
 
     fn patches(&mut self) -> f64 {
-        self.mixer.noise(
+        if let Some(p) = self.patches {
+            return p;
+        }
+        let p = self.mixer.noise(
             0x02,
             &PATCHES,
             self.point,
             self.radius,
             self.size,
             &mut self.cache.mix[MIX.len()..],
-        )
+        );
+        *self.patches.insert(p)
     }
 
-    /// The Biome of the column: the first of the four whose cumulative weight is above the mixing
-    /// noise.
+    /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
+    /// that the mixing noise picks of the blend there.
+    pub(super) fn own_biome(&mut self) -> BiomeId {
+        if let Some(id) = self.own {
+            return id;
+        }
+        let id = self.pick(self.blend);
+        *self.own.insert(id)
+    }
+
+    /// The Biome of the column, which the top of its ground and what grows there have: the one
+    /// that the mixing noise picks of the blend where the Biomes' own warp moves the column
+    /// (#362), or of the blend at its own place if either of the two is a sea floor or a valley
+    /// ([`keeps_own_place`]).
     pub fn biome(&mut self) -> BiomeId {
         if let Some(id) = self.biome {
             return id;
         }
-        let [a, b, c, d] = self.blend.biomes;
-        let positive = self.blend.weights.iter().filter(|&&w| w > 0.0).count();
-        let id = if a == b && b == c && c == d {
+        let own = self.own_biome();
+        let id = if keeps_own_place(own) {
+            own
+        } else {
+            let frayed = self
+                .map
+                .frayed_blend(self.point, self.size, &mut self.cache.warp);
+            let moved = self.pick(&frayed);
+            if keeps_own_place(moved) { own } else { moved }
+        };
+        *self.biome.insert(id)
+    }
+
+    /// The first Biome of `blend` whose cumulative weight is above the mixing noise.
+    fn pick(&mut self, blend: &Blend) -> BiomeId {
+        let [a, b, c, d] = blend.biomes;
+        let positive = blend.weights.iter().filter(|&&w| w > 0.0).count();
+        if a == b && b == c && c == d {
             a
         } else if positive <= 1 {
             // Only one Biome has any weight, so the mixing noise cannot pick another (its sum is
             // 1, and a noise in [0, 1] is never above it). Skip the noise.
-            self.blend
+            blend
                 .biomes
                 .into_iter()
-                .zip(self.blend.weights)
+                .zip(blend.weights)
                 .find_map(|(id, w)| (w > 0.0).then_some(id))
                 .unwrap_or(d)
         } else {
@@ -362,7 +428,7 @@ impl<'a> Column<'a> {
             let mut total = 0.0;
             // The last Biome with a weight, if the noise is above the sum (it is below 1).
             let mut chosen = d;
-            for (id, weight) in self.blend.biomes.into_iter().zip(self.blend.weights) {
+            for (id, weight) in blend.biomes.into_iter().zip(blend.weights) {
                 if weight > 0.0 {
                     chosen = id;
                     total += weight;
@@ -372,8 +438,7 @@ impl<'a> Column<'a> {
                 }
             }
             chosen
-        };
-        *self.biome.insert(id)
+        }
     }
 
     /// The Material at `depth` Voxels below the ground, which is more than 0.
@@ -381,13 +446,21 @@ impl<'a> Column<'a> {
         if depth >= f64::from(STRATA_DEPTH) {
             return DEEP_ROCK;
         }
-        let row = biomes::table().get(self.biome());
+        let slope = self.blend.slope;
+        let share = rock_share(slope, self.mixer.rock());
+        let rocky = share > 0.0 && (share >= 1.0 || self.patches() < share);
+        // Rock is never moved (#362): a steep face shows less than the top 2 m of each of its
+        // columns, so a column that shows rock is its own place's all the way down.
+        let id = if !rocky && depth < frayed_depth(self.size) {
+            self.biome()
+        } else {
+            self.own_biome()
+        };
+        let row = biomes::table().get(id);
         if self.bank && depth < rivers::BANK_DEPTH {
             return row.bank;
         }
-        let slope = self.blend.slope;
-        let share = rock_share(slope, self.mixer.rock());
-        if share > 0.0 && depth < subsoil_end(row) && (share >= 1.0 || self.patches() < share) {
+        if rocky && depth < subsoil_end(row) {
             return row.bedrock;
         }
         if depth < f64::from(SNOW_DEPTH)
