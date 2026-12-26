@@ -239,7 +239,7 @@ impl Strand {
                         let beside = [0, 1].map(|a| at[a] + side[a] * way);
                         canvas.plot(self.point(radius, beside), KELP_BLADE_MATERIAL);
                     }
-                    if (s as u64 + 3 * j as u64) % 7 == 0 {
+                    if (s as u64 + 3 * j as u64).is_multiple_of(7) {
                         for out in 2..5 {
                             let out = f64::from(out);
                             let frond = [0, 1]
