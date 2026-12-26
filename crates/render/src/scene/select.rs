@@ -385,11 +385,14 @@ fn faces(coord: BrickCoord) -> impl Iterator<Item = BrickCoord> {
 /// it is in a neighbour, against a face, and the wall across the face is Voxels of this brick (so it
 /// stays too). Only the bricks round a hollow are such nodes, not the volume of rock.
 ///
-/// **Clear water within reach of its surface does not bury a brick beside it that is not clear water
-/// itself** (ADR 0014, ticket 3a): the bed under the water is drawn to the tier's reach. Water still
-/// buries water, so a water brick under the surface is not drawn. Only a brick that has Voxels is
-/// unburied: one that the loader left out (it could prove the brick buried, and not the water
-/// beside it clear) is read as a stand-in, and the stand-in is never drawn.
+/// **Water within reach of its surface does not bury what it touches** (ADR 0014, ticket 3a): the
+/// bed under it is drawn to the tier's reach. That is a brick that holds water and bed together,
+/// and a brick that has water against one of its faces ([`BrickStore::water_shows`]): a voxel of
+/// water is solid, so a brick of sand and water is full, and on a sloping bed the bricks beside it
+/// are full too (#584). Water still buries water, so a brick of water alone under the surface is
+/// not drawn. Only a brick that has Voxels is unburied: one that the loader left out (it could
+/// prove the brick buried, and not the water beside it clear) is read as a stand-in, and the
+/// stand-in is never drawn.
 ///
 /// An Edit that opens a brick is one that changes class, which [`Selection::refresh`] sees: it
 /// looks again at the bricks changed and those beside them.
@@ -412,16 +415,17 @@ fn classify(
         Some(&(_, full)) => full,
         None => store.is_full_known(level, n),
     };
-    // Water within reach of its surface does not bury the bed beside it (ADR 0014): a full brick
-    // that is not clear water itself is not buried by a neighbour that is. Water still buries water.
-    // Asked only of a brick that is full all round, which is most of the ground and the sea, so
-    // the question of what a neighbour is waits until the rest says "buried".
-    // The loader makes such a bed brick only where the source cannot prove it buried, which is
-    // where the water beside it is not proved clear either; a brick that it left out, and that
-    // the store reads as a stand-in (`read`), has no Voxels to draw, so it stays buried.
+    // Water within reach of its surface does not bury what it touches (ADR 0014, #584): a full
+    // brick that holds water and bed, or that has water against a face, is not buried. Water
+    // still buries water, so a brick of clear water is. Asked only of a brick that is full all
+    // round, which is most of the ground and the sea, so the question of what water touches waits
+    // until the rest says "buried".
+    // The loader makes such a bed brick only where the source cannot prove it buried; a brick
+    // that it left out, and that the store reads as a stand-in (`read`), has no Voxels to draw,
+    // so it stays buried.
     let buried = brick.is_full()
         && faces(coord).all(full_at)
-        && (!faces(coord).any(|n| store.is_see_through_water_in_reach(level, n))
+        && (!store.water_shows(level, coord, brick)
             || store.is_clear_water(level, coord)
             || (!held && store.reads_full_from_source(level, coord)));
     if buried {
@@ -2695,7 +2699,7 @@ mod tests {
         assert!(super::map_shared(&[] as &[u64], 4, &|n| *n).is_empty());
     }
 
-    use brick_store::{Interior, Material};
+    use brick_store::{Interior, Material, VoxelCoord};
 
     use super::*;
 
@@ -4884,8 +4888,14 @@ mod tests {
 
     /// The store and the selection of `pond`, as [`the_pond_column`] makes them.
     fn the_pond(pond: Pond) -> (BrickStore, Selection) {
+        loaded(pond)
+    }
+
+    /// A streaming store of `source` with level 3 held round the origin, and what the loader and
+    /// the selection make of it, seen from 1 m above.
+    fn loaded(source: impl brick_store::BrickSource + 'static) -> (BrickStore, Selection) {
         let mut store = BrickStore::new();
-        store.set_source(pond);
+        store.set_source(source);
         store.build_lod(3);
         store.stream_from(3);
         let source = store.source().expect("a source");
@@ -4915,6 +4925,117 @@ mod tests {
             selection.arrived(&store, wanted);
         }
         (store, selection)
+    }
+
+    /// A sea bed that slopes in `x` and in `z`, from 1 to 5 m under a sea at y = 0, with the
+    /// proofs a Planet has of it: a brick is proved solid where it is all rock or all water, and
+    /// no other (#584).
+    #[derive(Debug)]
+    struct Slope;
+
+    impl Slope {
+        /// The first Voxel of water over the bed in the column at `x`, `z`: 20 to 100 Voxels down.
+        fn bed(x: i32, z: i32) -> i32 {
+            -(60 + ((x + z) * 5).div_euclid(16)).clamp(20, 100)
+        }
+
+        /// The least and the greatest [`Self::bed`] of the columns of a brick: the bed falls as
+        /// `x + z` rises.
+        fn beds(level: usize, coord: BrickCoord) -> (i32, i32) {
+            let size = 8i32 << level;
+            let (x, z) = (coord.0[0] * size, coord.0[2] * size);
+            (Self::bed(x + size - 1, z + size - 1), Self::bed(x, z))
+        }
+
+        fn all_rock(level: usize, coord: BrickCoord) -> bool {
+            Pond::span(level, coord).1 <= Self::beds(level, coord).0
+        }
+
+        fn all_water(level: usize, coord: BrickCoord) -> bool {
+            let (low, high) = Pond::span(level, coord);
+            low >= Self::beds(level, coord).1 && high <= 0
+        }
+    }
+
+    impl brick_store::BrickSource for Slope {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            // Each Voxel is what is at its middle, as the Pond's are.
+            let (size, half) = (1 << level, (1 << level) / 2);
+            let at = |axis: usize, i: i32| coord.0[axis] * 8 * size + i * size + half;
+            let mut brick = Brick::AIR;
+            for i in 0..8 {
+                for j in 0..8 {
+                    for k in 0..8 {
+                        let (x, y, z) = (at(0, i), at(1, j), at(2, k));
+                        let material = match y {
+                            0.. => None,
+                            y if y >= Self::bed(x, z) => Some(brick_store::WATER_MATERIAL),
+                            _ => Some(ROCK),
+                        };
+                        brick.set([i as u8, j as u8, k as u8], material);
+                    }
+                }
+            }
+            brick
+        }
+        fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+            Self::all_rock(level, coord) || Self::all_water(level, coord)
+        }
+        fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+            Pond::span(level, coord).0 >= 0
+        }
+        fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+            Self::all_water(level, coord)
+        }
+        fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+            let (low, high) = Pond::span(level, coord);
+            high > -160 && low < 0
+        }
+    }
+
+    /// On a sloping bed most bricks of bed have no brick of water alone beside them, and every
+    /// one that water touches is still drawn (#584): the top of the bed in every column, and the
+    /// side each step shows.
+    #[test]
+    fn every_brick_of_a_sloping_bed_that_water_touches_is_drawn() {
+        let (store, selection) = loaded(Slope);
+        let (mut touched, mut missing) = (BTreeSet::new(), BTreeSet::new());
+        for x in -64..64 {
+            for z in -64..64 {
+                let beside = [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)];
+                let low = beside
+                    .iter()
+                    .map(|&(x, z)| Slope::bed(x, z))
+                    .fold(Slope::bed(x, z) - 1, i32::min);
+                for y in low..Slope::bed(x, z) {
+                    let coord = VoxelCoord([x, y, z]).brick();
+                    touched.insert(coord);
+                    if !selection.draws(0, coord) {
+                        missing.insert(coord);
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "{} of {} bricks of bed that water touches are not drawn, such as {:?}",
+            missing.len(),
+            touched.len(),
+            missing.iter().take(8).collect::<Vec<_>>()
+        );
+        // Water still buries water, and rock that no water touches stays buried.
+        for x in -8..8 {
+            for z in -8..8 {
+                let lowest = Slope::beds(0, BrickCoord([x, 0, z])).0;
+                let under = BrickCoord([x, lowest.div_euclid(8) - 2, z]);
+                assert!(!selection.draws(0, under), "rock under the bed: {under:?}");
+                let water = BrickCoord([x, -2, z]);
+                if Slope::all_water(0, water) && Slope::all_water(0, BrickCoord([x, -3, z])) {
+                    assert!(!selection.draws(0, water), "water under water: {water:?}");
+                    assert!(!store.holds(0, water), "water was made: {water:?}");
+                }
+            }
+        }
     }
 
     /// The first row y (from the surface down) that is a bed brick drawn, if any, and whether any
