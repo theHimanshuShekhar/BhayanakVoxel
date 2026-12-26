@@ -179,7 +179,7 @@ fn cases(kind: Kind, crowd: f64, n: usize) -> Vec<(u64, usize)> {
     out
 }
 
-const SPECIES: [Kind; 8] = [
+const SPECIES: [Kind; 18] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -188,6 +188,16 @@ const SPECIES: [Kind; 8] = [
     Kind::Spruce,
     Kind::Fir,
     Kind::Larch,
+    Kind::Willow,
+    Kind::Poplar,
+    Kind::Cherry,
+    Kind::SwampCypress,
+    Kind::ColumnCypress,
+    Kind::Acacia,
+    Kind::Baobab,
+    Kind::JungleTree,
+    Kind::SmallJungleTree,
+    Kind::Palm,
 ];
 
 /// The most leaf Voxels of a level 0 tree in a hundred with no wood in their piece, and the most
@@ -234,7 +244,7 @@ fn a_species_trunk_is_one_piece_and_its_leaves_hang_on_its_wood() {
 #[ignore = "prints a measurement"]
 fn print_what_hangs_free() {
     for level in [0, 1] {
-        for kind in SPECIES.into_iter().chain([Kind::Jungle]) {
+        for kind in SPECIES {
             for crowd in [0.0, 1.0] {
                 let cases = cases(kind, crowd, 4);
                 let found = machine::par_map(&cases, 1, machine::threads(), |&(i, age)| {

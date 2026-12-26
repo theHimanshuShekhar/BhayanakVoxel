@@ -51,8 +51,10 @@
 #                  default (the tubes: all of it; the crystals, until the crystal and cave rows of
 #                  #300 and #304: the world map's crystal country). Empty for every row until then.
 #   plants         the Plants it grows, `{ kind, density }` (#205): a tree of a species ("oak",
-#                  "maple", "birch", "beech", "pine", "spruce", "fir" or "larch", #522),
-#                  "jungle", "savanna", "cactus", "log" (a fallen log or a stump), "copse:<tree>"
+#                  "maple", "birch", "beech", "pine", "spruce", "fir" or "larch", #522;
+#                  "willow", "poplar", "cherry", "swamp_cypress", "column_cypress", "acacia",
+#                  "baobab", "jungle_tree", "small_jungle_tree" or "palm", #524), "cactus", "log"
+#                  (a fallen log or a stump), "copse:<tree>"
 #                  (that tree in the patches of a low-frequency noise, and a few lone ones outside
 #                  them), "riparian:<tree>" (that tree only within 40 m of a river or a lake) or
 #                  "spire:<species>" (that species grown taller than its forest, singly and in
@@ -189,7 +191,9 @@ cover = [
     { kind = "mushroom", density = 0.05 },
 ]
 plants = [
-    { kind = "jungle", density = 0.1 },
+    { kind = "jungle_tree", density = 0.11 },
+    { kind = "small_jungle_tree", density = 0.13 },
+    { kind = "palm", density = 0.05 },
     { kind = "log", density = 0.02 },
 ]
 
@@ -219,6 +223,7 @@ cover = [
 plants = [
     { kind = "riparian:oak", density = 0.2 },
     { kind = "riparian:maple", density = 0.6 },
+    { kind = "riparian:poplar", density = 0.1 },
 ]
 
 # ---- Valley -----------------------------------------------------------------------------------
@@ -252,6 +257,8 @@ plants = [
     { kind = "beech", density = 0.45 },
     { kind = "fir", density = 0.05 },
     { kind = "log", density = 0.04 },
+    { kind = "riparian:willow", density = 0.2 },
+    { kind = "copse:cherry", density = 0.03 },
 ]
 
 [[biome]]
@@ -314,6 +321,8 @@ plants = [
     { kind = "birch", density = 0.15 },
     { kind = "riparian:maple", density = 0.15 },
     { kind = "log", density = 0.03 },
+    { kind = "willow", density = 0.05 },
+    { kind = "swamp_cypress", density = 0.04 },
 ]
 
 [[biome]]
@@ -400,6 +409,8 @@ cover = [
 plants = [
     { kind = "copse:birch", density = 0.35 },
     { kind = "log", density = 0.01 },
+    { kind = "copse:poplar", density = 0.05 },
+    { kind = "copse:cherry", density = 0.04 },
 ]
 
 [[biome]]
@@ -463,7 +474,9 @@ cover = [
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
-    { kind = "jungle", density = 0.12 },
+    { kind = "jungle_tree", density = 0.13 },
+    { kind = "small_jungle_tree", density = 0.16 },
+    { kind = "palm", density = 0.06 },
     { kind = "log", density = 0.03 },
 ]
 
@@ -492,7 +505,8 @@ cover = [
     { kind = "flowers", density = 0.03 },
 ]
 plants = [
-    { kind = "savanna", density = 0.01 },
+    { kind = "acacia", density = 0.012 },
+    { kind = "baobab", density = 0.0015 },
     { kind = "riparian:oak", density = 0.65 },
 ]
 
@@ -632,6 +646,7 @@ cover = [
 ]
 plants = [
     { kind = "pine", density = 0.08 },
+    { kind = "column_cypress", density = 0.02 },
 ]
 
 [[biome]]

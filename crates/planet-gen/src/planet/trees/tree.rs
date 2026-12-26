@@ -115,8 +115,6 @@ impl Tree {
         match kind {
             Kind::Broadleaf => b.broadleaf(leaf),
             Kind::Conifer => b.conifer(leaf),
-            Kind::Jungle => b.jungle(leaf),
-            Kind::Savanna => b.savanna(leaf),
             Kind::Cactus => b.cactus(),
             Kind::Log => match extra {
                 Extra::Log(half, heading, rise) => {
@@ -144,7 +142,17 @@ impl Tree {
             | Kind::Pine
             | Kind::Spruce
             | Kind::Fir
-            | Kind::Larch => {
+            | Kind::Larch
+            | Kind::Willow
+            | Kind::Poplar
+            | Kind::Cherry
+            | Kind::SwampCypress
+            | Kind::ColumnCypress
+            | Kind::Acacia
+            | Kind::Baobab
+            | Kind::JungleTree
+            | Kind::SmallJungleTree
+            | Kind::Palm => {
                 let (crowd, spire) = match extra {
                     Extra::Crowd(crowd) => (crowd, false),
                     Extra::Spire(crowd) => (crowd, true),
@@ -439,10 +447,7 @@ impl Tree {
 
     /// Whether the kind's leaf clusters have holes (the ground cover's leaves have none).
     pub(super) fn holed(&self) -> bool {
-        matches!(
-            self.kind,
-            Kind::Broadleaf | Kind::Jungle | Kind::Savanna | Kind::Conifer
-        ) || self.kind.form().is_some()
+        matches!(self.kind, Kind::Broadleaf | Kind::Conifer) || self.kind.form().is_some()
     }
 
     /// Where in the mask the crown's tunnels are: one set for the whole tree.

@@ -67,7 +67,7 @@ pub(in crate::planet) fn box_is_biome(up: [f64; 3], half: f64, id: BiomeId) -> b
 
 /// The Biomes the tests look in: forests, the dry ones with their riparian trees and cacti,
 /// the snowy conifers, the meadows' copses and the larches and firs of the heights.
-const COUNTRIES: [&str; 11] = [
+const COUNTRIES: [&str; 12] = [
     "Temperate forest",
     "Jungle",
     "Boreal valley",
@@ -79,6 +79,7 @@ const COUNTRIES: [&str; 11] = [
     "Sandstone valley",
     "Lush valley",
     "Alpine highlands",
+    "Rocky cliff coast",
 ];
 
 /// The species of #522 by their crowns.
@@ -167,7 +168,7 @@ fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
         assert!(Kind::parse(name).is_some(), "{name}");
     }
     for name in [
-        "willow",
+        "ash",
         "copse:cactus",
         "copse:copse",
         "forest:oak",
@@ -205,7 +206,7 @@ fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
 
 #[test]
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
-    let others = [Kind::Jungle, Kind::Savanna, Kind::Cactus, Kind::Log];
+    let others = [Kind::Cactus, Kind::Log];
     for kind in SPECIES.into_iter().chain(others) {
         assert!(kind_count(kind) > 0, "{kind:?} is in no box of the scan");
     }
@@ -1236,7 +1237,7 @@ fn the_canopys_tint_is_of_the_kind_that_covers_the_most_and_goes_by_its_slope() 
     let kind = |name: &str| canopy_of(biomes::table().get(biomes::table().find(name).unwrap()));
     assert_eq!(kind("Temperate forest"), Some(Kind::Oak));
     assert_eq!(kind("Boreal valley"), Some(Kind::Spruce));
-    assert_eq!(kind("Jungle"), Some(Kind::Jungle));
+    assert_eq!(kind("Jungle"), Some(Kind::JungleTree));
 }
 
 #[test]
@@ -1686,7 +1687,7 @@ fn print_a_forest_regions_leaves_and_bricks() {
 #[test]
 fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
     let all = trees();
-    for kind in SPECIES.into_iter().chain([Kind::Jungle, Kind::Savanna]) {
+    for kind in SPECIES {
         let tree = all
             .iter()
             .filter(|t| t.kind == kind)
@@ -1794,19 +1795,11 @@ fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
 }
 
 /// The widest leafy trees stay inside [`SIDE_REACH`], which the cubes of sites and the
-/// boxes that are asked for count on: 30 000 trees of each kind and 200 000 of the savanna's,
-/// the widest of them.
+/// boxes that are asked for count on: 30 000 trees of each kind.
 #[test]
 fn the_widest_leafy_trees_stay_under_the_side_limit() {
-    for (kind, n) in [
-        (Kind::Broadleaf, 30_000u64),
-        (Kind::Conifer, 30_000),
-        (Kind::Jungle, 30_000),
-        (Kind::Savanna, 200_000),
-    ]
-    .into_iter()
-    .chain(SPECIES.map(|kind| (kind, 30_000)))
-    {
+    let n = 30_000u64;
+    for kind in [Kind::Broadleaf, Kind::Conifer].into_iter().chain(SPECIES) {
         let ids: Vec<u64> = (0..n).collect();
         let widths = machine::par_map(&ids, 64, machine::threads(), |&i| {
             let mut dice = Dice {
@@ -1831,7 +1824,7 @@ fn the_widest_leafy_trees_stay_under_the_side_limit() {
     }
 }
 
-const SPECIES: [Kind; 8] = [
+const SPECIES: [Kind; 18] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -1840,6 +1833,16 @@ const SPECIES: [Kind; 8] = [
     Kind::Spruce,
     Kind::Fir,
     Kind::Larch,
+    Kind::Willow,
+    Kind::Poplar,
+    Kind::Cherry,
+    Kind::SwampCypress,
+    Kind::ColumnCypress,
+    Kind::Acacia,
+    Kind::Baobab,
+    Kind::JungleTree,
+    Kind::SmallJungleTree,
+    Kind::Palm,
 ];
 
 /// Every species has leaf clusters, masses and an envelope, so that it holds at every level, and
@@ -1889,20 +1892,7 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
 #[test]
 #[ignore = "prints a measurement"]
 fn print_the_time_to_grow_one_tree() {
-    for kind in [
-        Kind::Broadleaf,
-        Kind::Conifer,
-        Kind::Jungle,
-        Kind::Savanna,
-        Kind::Oak,
-        Kind::Maple,
-        Kind::Birch,
-        Kind::Beech,
-        Kind::Pine,
-        Kind::Spruce,
-        Kind::Fir,
-        Kind::Larch,
-    ] {
+    for kind in [Kind::Broadleaf, Kind::Conifer].into_iter().chain(SPECIES) {
         let n = 2_000u64;
         let (mut prims, mut most, mut height) = (0usize, 0usize, 0.0f64);
         let start = std::time::Instant::now();
@@ -2035,7 +2025,13 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
         Kind::Maple,
         Kind::Birch,
         Kind::Beech,
-        Kind::Jungle,
+        Kind::Willow,
+        Kind::Poplar,
+        Kind::Cherry,
+        Kind::Acacia,
+        Kind::Baobab,
+        Kind::JungleTree,
+        Kind::SmallJungleTree,
     ] {
         let mut tips = 0;
         for tree in trees()
@@ -2101,7 +2097,7 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
     let planet = planet();
     let mut out_of_band = Vec::new();
-    for kind in SPECIES.into_iter().chain([Kind::Jungle, Kind::Savanna]) {
+    for kind in SPECIES {
         let index = box_of(kind);
         let (low, high) = scan().boxes[index];
         let mut ts: Vec<Tree> = planet

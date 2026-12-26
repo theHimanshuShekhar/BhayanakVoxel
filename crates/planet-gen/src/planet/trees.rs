@@ -10,20 +10,17 @@
 //! **Crowns (#403):** the leafy kinds draw their habit per tree. A broadleaf is about 65%
 //! decurrent (the trunk forks at 35 to 55% of the height into 2 to 4 leaders, 25 to 45° from
 //! vertical), about 30% excurrent (a leader to 0.9 of the height with 5 to 9 staggered laterals)
-//! and about 5% multi-stem; a jungle tree is excurrent, a clear bole with limbs only in its upper
-//! part. Each limb, branch and twig has four, three or two capsules, turns at its joints by an up
+//! and about 5% multi-stem. Each limb, branch and twig has four, three or two capsules, turns at its joints by an up
 //! tropism for leaders and leading children or by a droop growing with length for laterals, with
 //! a per-tree straightness, and forks its children by the golden angle and a jitter of up to
 //! ±25°; down-angles are drawn by `tan(θ/2)` with no trig, and radii follow the pipe rule down to
-//! one Voxel. A savanna tree is an umbrella: a low fork into 3 or 4 sinuous limbs, each with two
-//! side branches, that climb and spread to one flat canopy. A branch, and the trunk above a
+//! one Voxel. A branch, and the trunk above a
 //! quarter of the height, is there at a level only while it is at least half that level's Voxel
 //! wide, four times what other wood needs ([`BOUGH_WIDTH`]), so that a far crown is not brown.
 //!
 //! **Leaf clusters** sit at the ends of limbs, branches and twigs, never along them. Each is a
 //! flattened ellipsoid, 0.62 to 1.3 times its kind's radius ([`CLUSTER_VARY`]), about 0.6 to
-//! 1.3 m for broadleaf and savanna (flatter for savanna) and 0.85 to 1.8 m for jungle, with a
-//! per-tree leaf shade and scale (R5). More clusters fill the places where the crown is open seen
+//! 1.3 m for a broadleaf and as its row says for a species, with a per-tree leaf shade and scale (R5). More clusters fill the places where the crown is open seen
 //! from above, on thin twigs ([`FILL_REACH`]), and bridge clusters that would hang alone
 //! ([`JOIN`]), so a crown is joined masses with sky between them. At levels 0 to 2 (Voxels up to
 //! 20 cm) the clusters have ragged outlines and small holes right through their rims, and a few
@@ -41,16 +38,21 @@
 //! past the trunk's tip. It has a fine core at levels 0 to 4, a mass per tier at 5 to 7 and one
 //! envelope at 8.
 //!
-//! **Species (#522,** `species`, `docs/plants/kinds.md`**).** Oak, maple, birch, beech, pine,
-//! spruce, fir and larch are what the Biomes' rows name; the broadleaf and conifer above are no
-//! row's now. A species is a row of numbers and one of two body plans (a leafy crown, or whorls
-//! round a straight trunk), and a tree of it is young (a fifth), grown or very old (a tenth) and
-//! as open or as crowded as its Biome's cover. Each row has a shape budget that a test holds.
+//! **Species (#522, #524,** `species`, `docs/plants/kinds.md`**).** The Biomes' rows name the
+//! species; the broadleaf and conifer above are no row's now. A species is a row of numbers, a
+//! body plan and a foot, and a tree of it is young (a fifth), grown or very old (a tenth) and as
+//! open or as crowded as its Biome's cover. Each row has a shape budget that a test holds. The
+//! plans: a leafy crown (oak, maple, birch, beech, willow, poplar, cherry, column cypress, baobab,
+//! the jungle trees), whorls round a straight trunk (pine, spruce, fir, larch, swamp cypress), an
+//! umbrella (`umbrella`: a low fork into a few limbs that spread to one flat canopy, the acacia)
+//! and a palm (`palm`: a bent ringed trunk and a head of fronds). The feet are a flare, the plank
+//! buttresses of a jungle tree, the fluted base and knees of a swamp cypress and the swollen
+//! bottle of a baobab (`feet`). A willow's curtains are hanging strands (`strands`), a piece of
+//! their own so that vines can use it.
 //!
 //! The trees are denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is
-//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a conifer (whorled
-//! tiers), a broadleaf (a trunk, branches to leaf clusters), a jungle tree (buttress roots, limbs
-//! near the top), a flat-topped savanna tree, a cactus, and a fallen log or a stump.
+//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a species, a cactus,
+//! and a fallen log or a stump.
 //!
 //! **Where the Plants are** is a lattice of cubes of [`SITE_CELL`] Voxels, as the crystal
 //! clusters' (`crystals`): [`SLOTS`] candidates a cube, each a point of the cube whose direction
@@ -119,18 +121,22 @@ mod build;
 mod connected;
 mod cover;
 mod crown;
+mod feet;
 mod grow;
 mod holes;
 mod kinds;
+mod palm;
 mod place;
 #[cfg(test)]
 mod porosity;
 mod shape;
 mod sites;
 mod species;
+mod strands;
 #[cfg(test)]
 pub(in crate::planet) mod tests;
 mod tree;
+mod umbrella;
 
 pub use blades::BLADE_REACH;
 use build::*;
@@ -147,6 +153,7 @@ use sites::*;
 pub use sites::{
     COARSE_CACHE_MEMORY, CoarseBudget, SiteCacheMemory, coarse_cache_bytes, site_cache_bytes,
 };
+use species::{Age, Form, Grown};
 pub use tree::PlantSite;
 pub(crate) use tree::Tree;
 use tree::*;
@@ -159,13 +166,21 @@ pub(super) const M: f64 = VOXELS_PER_METRE;
 pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
 /// The barks of the trees: the shared one first, then the species' own.
-pub const BARK_MATERIALS: [Material; 6] = [
+pub const BARK_MATERIALS: [Material; 14] = [
     BARK,
     species::BIRCH_BARK,
     species::PINE_BARK,
     species::LARCH_BARK,
     species::FIR_BARK,
     species::BEECH_BARK,
+    species::WILLOW_BARK,
+    species::POPLAR_BARK,
+    species::CHERRY_BARK,
+    species::ACACIA_BARK,
+    species::BAOBAB_BARK,
+    species::JUNGLE_BARK,
+    species::PALM_BARK,
+    species::CYPRESS_BARK,
 ];
 pub const LEAVES: Material = Material(20);
 pub const CACTUS: Material = Material(24);
@@ -216,7 +231,14 @@ pub const COVER_MATERIALS: [Material; 15] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 10] = [
+pub const LEAF_MATERIALS: [Material; 17] = [
+    species::WILLOW_LEAVES,
+    species::POPLAR_LEAVES,
+    species::CHERRY_BLOSSOM,
+    species::SWAMP_CYPRESS_NEEDLES,
+    species::PALM_FRONDS,
+    species::CYPRESS_NEEDLES,
+    species::BAOBAB_LEAVES,
     species::PALE_LEAVES,
     species::FIR_NEEDLES,
     LEAVES,
@@ -348,8 +370,6 @@ pub(super) const HOLE_SALT: u64 = 0x2f6a_91d4_c08b_5e37;
 /// solid and drawn smaller ([`holes::SHRINK`]), and so is a conifer's fine tier but for less
 /// ([`CONE_FAR`]); at levels 6 to 8 the level-aware crown's limb masses and envelope take over.
 pub(super) const CLUMP_UP_TO: f64 = 4.0;
-/// A savanna's canopy radius as a share of its height, least and greatest.
-pub(super) const UMBRELLA_REACH: (f64, f64) = (0.72, 0.92);
 /// The level a conifer's mass cones start at, and their radius there as a share of the one at
 /// levels 6 and 7.
 pub(super) const CONE_MASS_FROM: u8 = 5;

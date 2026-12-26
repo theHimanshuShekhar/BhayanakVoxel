@@ -50,44 +50,15 @@ pub(super) const BROADLEAF_CROWN: CrownShape = CrownShape {
     twigs: false,
 };
 
-/// Jungle: a tall buttressed clear bole with limbs only in its upper part and large clumps.
-pub(super) const JUNGLE_CROWN: CrownShape = CrownShape {
-    limbs: (2, 4),
-    laterals: (4, 7),
-    children: (2, 3),
-    fork_from: (0.62, 0.62),
-    fork_to: (0.90, 0.95),
-    limb_len: (0.23, 0.36),
-    order_len: (0.60, 0.75),
-    clump: (0.90, 1.45),
-    flat: 0.92,
-    fill: (0.38, 0.38),
-    mass: 1.0,
-    twigs: false,
-};
-
-/// Savanna: a short trunk forking low into a flat, wide crown of sinuous limbs.
-/// [`Habit::Umbrella`] draws its own limbs, so the fields of the branching habits are not read
-/// (they are the broadleaf's).
-pub(super) const SAVANNA_CROWN: CrownShape = CrownShape {
-    fork_from: (0.30, 0.50),
-    clump: (0.60, 1.00),
-    flat: 0.58,
-    fill: (0.55, 0.55),
-    ..BROADLEAF_CROWN
-};
-
 /// How a leafy tree's trunk is built (R1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Habit {
-    /// The trunk ends at the fork in 2 to 4 leaders (oak, maple; savanna).
+    /// The trunk ends at the fork in 2 to 4 leaders (oak, maple).
     Decurrent,
     /// A leader to near the top with 5 to 9 staggered laterals (ash, birch; broadleaf).
     Excurrent,
     /// Two or three trunks from the foot (rare broadleaf).
     MultiStem,
-    /// The trunk forks low into limbs that climb and spread to one flat canopy (savanna).
-    Umbrella,
 }
 
 pub(super) const MASS_FLAT: f64 = 0.85;
@@ -139,8 +110,7 @@ pub(super) const TALL_CROWN: f64 = 0.6;
 impl Builder<'_> {
     /// A leafy tree's crown: a leaning S-curved trunk in one of the habits, three orders of
     /// curving, drooping or turning-up limbs and twigs (R1), leaf clusters at their ends (R2,
-    /// #403), and the level-aware leaf masses and envelope (R3). The [`Habit::Umbrella`] has
-    /// limbs of its own ([`Builder::umbrella`]).
+    /// #403), and the level-aware leaf masses and envelope (R3).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn leafy_crown(
         &mut self,
@@ -217,7 +187,6 @@ impl Builder<'_> {
                     }
                 }
             }
-            Habit::Umbrella => self.umbrella(height, trunk, lean, shape, side_limit),
             Habit::Decurrent => {
                 let fork_z = height * self.rnd_between(shape.fork_from);
                 let end_xy = [lean[0] * fork_z / height, lean[1] * fork_z / height];
@@ -327,79 +296,6 @@ impl Builder<'_> {
         // round.
         let axis = [[0.0, 0.0, -EMBED], [lean[0] * 0.5, lean[1] * 0.5, height]];
         self.finish_leafy_crown(leaf, shape, &axis);
-    }
-
-    /// A savanna's umbrella: a low fork into limbs that climb and spread to one flat canopy, as
-    /// wide as the tree is high or wider, each limb and its two side branches ending in leaf.
-    /// Returns how many limbs it has.
-    pub(super) fn umbrella(
-        &mut self,
-        height: f64,
-        trunk: f64,
-        lean: [f64; 2],
-        shape: &CrownShape,
-        side_limit: f64,
-    ) {
-        let fork_z = height * self.rnd_between(shape.fork_from);
-        let end_xy = [lean[0] * fork_z / height, lean[1] * fork_z / height];
-        let path = self.trunk_path(height, (fork_z, end_xy), 4);
-        self.trunk_capsules(&path[..], trunk, height);
-        let start = path[4];
-        let pr = trunk_radius(trunk, height, fork_z);
-        let canopy = height * self.rnd_between((0.82, 0.90));
-        let reach = (height * self.rnd_between(UMBRELLA_REACH)).min(side_limit);
-        let n = self.rnd_count((3, 4));
-        let r0 = (pr * 0.6).max(TIP_RADIUS);
-        let mut roll = self.crown_heading();
-        for k in 0..n {
-            if k > 0 {
-                self.golden_step(&mut roll);
-            }
-            let limb = k as usize;
-            let rho = reach * self.rnd_between((0.75, 1.0));
-            let z = canopy + height * self.rnd_between((-0.03, 0.04));
-            // A point `out` along the limb's heading and `turn` to its side, at `z`.
-            let at = |out: f64, turn: f64, z: f64| {
-                [
-                    start[0] + roll[0] * out - roll[1] * turn,
-                    start[1] + roll[1] * out + roll[0] * turn,
-                    z,
-                ]
-            };
-            let rise = z - fork_z;
-            // A sinuous limb: two bends that do not lie on one line.
-            let low = at(
-                rho * 0.20,
-                rho * self.rnd_between((-0.14, 0.14)),
-                fork_z + rise * self.rnd_between((0.35, 0.55)),
-            );
-            let knee = at(
-                rho * 0.48,
-                rho * self.rnd_between((-0.14, 0.14)),
-                fork_z + rise * self.rnd_between((0.68, 0.82)),
-            );
-            self.bough(start, low, (r0, r0 * 0.8));
-            self.bough(low, knee, (r0 * 0.8, r0 * 0.65));
-            let end = at(rho, 0.0, z);
-            self.bough(knee, end, (r0 * 0.6, TIP_RADIUS));
-            self.add_cluster(limb, end, shape);
-            for side in [-1.0, 1.0] {
-                let out = rho * self.rnd_between((0.55, 0.90));
-                let turn = side * rho * self.rnd_between((0.35, 0.60));
-                let tip = at(
-                    out,
-                    turn,
-                    canopy + height * self.rnd_between((-0.035, 0.04)),
-                );
-                self.bough(knee, tip, (r0 * 0.45, TIP_RADIUS));
-                self.add_cluster(limb, tip, shape);
-            }
-        }
-        // The middle of the umbrella, over the fork.
-        let z = canopy + height * self.rnd_between((0.0, 0.06));
-        let top = [start[0], start[1], z];
-        self.bough(start, top, (r0, TIP_RADIUS));
-        self.add_cluster(0, top, shape);
     }
 
     /// Add clusters where the crown is open seen from above (#403), each at the end of a thin
