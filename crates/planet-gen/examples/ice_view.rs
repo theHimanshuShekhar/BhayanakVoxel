@@ -1736,7 +1736,12 @@ fn glacier_views(out: &Path, seed: u64, built: Built) {
             (0..3).map(|n| (a[n] - b[n]).powi(2)).sum::<f64>().sqrt() * radius < 700.0
         })
         .max_by_key(|p| (bowl(p), p.len()));
-    let water = pieces.iter().find(|p| wet_cells(p).len() > 8);
+    // A small Glacier with a wide front: its end at water is what the view shows.
+    let water = pieces
+        .iter()
+        .filter(|p| p.len() as f64 * cell_km2 < 4.0 && wet_cells(p).len() > 8)
+        .max_by_key(|p| wet_cells(p).len())
+        .or_else(|| pieces.iter().find(|p| wet_cells(p).len() > 8));
 
     // The frames to draw, before the Planet takes the map.
     let map = &built.map;
@@ -1843,9 +1848,25 @@ fn glacier_views(out: &Path, seed: u64, built: Built) {
         let way = unit([out_at[0] - cliff[0], out_at[1] - cliff[1]]);
         let step = |d: f64| [cliff[0] + way[0] * d, cliff[1] + way[1] * d];
         views.push(("water", f, 1200.0, step(450.0), step(-50.0), 90.0, 10.0));
+        // The same end from high up, where the whole of its front shows.
+        views.push((
+            "water-above",
+            f,
+            1200.0,
+            step(500.0),
+            step(-100.0),
+            450.0,
+            0.0,
+        ));
+        views.push(("water-front", f, 1200.0, step(600.0), step(0.0), 45.0, 10.0));
     } else {
         println!("seed {seed:#x}: no Glacier ends at water");
     }
+    // The same end from above: the outline of the ice over the water.
+    let water_at = water.map(|piece| {
+        let cells = wet_cells(piece);
+        frame(direction(cells[cells.len() / 2]))
+    });
     // The line down the largest Glacier: from its head along the routing, past its end.
     let mut line = vec![high(big)];
     let mut past = 0;
@@ -1871,14 +1892,18 @@ fn glacier_views(out: &Path, seed: u64, built: Built) {
             &[""],
         );
     }
-    let patch = Patch::of(&planet, &texels, above.0, above.1, false);
-    write_panels(
-        &out.join(format!("above-{seed:x}.png")),
-        &[patch.top(900)],
-        900,
-        900,
-        &[""],
-    );
+    let mut tops = vec![("above", above)];
+    tops.extend(water_at.map(|f| ("water-map", (f, 900.0))));
+    for (name, (f, half)) in tops {
+        let patch = Patch::of(&planet, &texels, f, half, false);
+        write_panels(
+            &out.join(format!("{name}-{seed:x}.png")),
+            &[patch.top(900)],
+            900,
+            900,
+            &[""],
+        );
+    }
 
     // Sections: the ground and the ice's top, in metres above the sea.
     let radius = planet.sea_radius() / VOXELS_PER_METRE;
