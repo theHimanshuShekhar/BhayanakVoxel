@@ -40,6 +40,8 @@
 //! travel at which that is first possible, and [`Selection::update`] looks only at those that
 //! are due: the work in a frame is the bricks that may change level, not all of them.
 
+use std::sync::atomic::Ordering::Relaxed;
+use super::trial;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -2092,8 +2094,13 @@ impl Selection {
         for key in parents {
             // The store has marked the children resident: a split brick that was a hole is not
             // one now, and a brick that splits from here is made with its children in.
+            let began = std::time::Instant::now();
             self.update_hole(store, key);
+            trial::add(&trial::PARTS[0], began);
+            trial::PARTS[4].fetch_add(1, Relaxed);
+            let began = std::time::Instant::now();
             if self.waiting.remove(&key) {
+                trial::PARTS[5].fetch_add(1, Relaxed);
                 // It was whole as a new brick that the rule splits is, so it is split as one is.
                 self.revisit_whole_as(store, key, None, &mut diff);
                 // Not split: its children are for the reach to walk down.
@@ -2105,6 +2112,8 @@ impl Selection {
                     self.want_below(store, self.placed, key);
                 }
             }
+            trial::add(&trial::PARTS[1], began);
+            let began = std::time::Instant::now();
             // The bricks that touch the children just made resident were told, when they were looked
             // at, that these were not known to be full (see [`BrickStore::is_full_known`]), so
             // they may be buried after all.
@@ -2116,9 +2125,14 @@ impl Selection {
                         .map(|n| (level - 1, n)),
                 );
             }
+            trial::add(&trial::PARTS[2], began);
         }
+        let began = std::time::Instant::now();
         beside.sort_unstable();
         beside.dedup();
+        trial::add(&trial::PARTS[2], began);
+        trial::PARTS[6].fetch_add(beside.len() as u64, Relaxed);
+        let began = std::time::Instant::now();
         for key in beside {
             // Only a brick that is full can be buried, which is all that the children have
             // changed for it. The node is looked at first: most of the bricks beside the children
@@ -2126,9 +2140,11 @@ impl Selection {
             // whether it is solid all the way down, which cost 1.1 µs a brick (1.5 s of the
             // scene thread's 10 s in the 2 m flight, 60% of taking the children in, #251).
             if self.nodes.contains_key(&key) && store.is_full_known(key.0, key.1) {
+                trial::PARTS[7].fetch_add(1, Relaxed);
                 self.recheck(store, key, &mut diff);
             }
         }
+        trial::add(&trial::PARTS[3], began);
         diff
     }
 

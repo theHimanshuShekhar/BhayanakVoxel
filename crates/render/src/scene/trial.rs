@@ -66,3 +66,8 @@ pub fn hashes(scene: &super::Scene) -> (u64, u64, u64) {
     scene.bricks.hash(&mut raw);
     (logical.finish(), raw.finish(), bricks)
 }
+
+/// The parts of taking arrivals into the tree: ns in the hole marks, in revisiting a waiting
+/// brick, in listing the bricks beside, in looking at them again; and the counts of parents,
+/// revisits, bricks beside and rechecks.
+pub static PARTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];

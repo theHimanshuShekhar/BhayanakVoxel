@@ -386,6 +386,7 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     let uploaded = gpu.off.uploaded_bytes();
     trial::THREADS.store(mode.threads, Relaxed);
     trial::take();
+    trial::PARTS.iter().for_each(|p| p.store(0, Relaxed));
     let generated = [&TRIAL_MADE_NS, &TRIAL_MADE, &TRIAL_ASK_NS, &TRIAL_ASKS];
     let _ = generated.map(|c| c.swap(0, Relaxed));
 
@@ -462,6 +463,19 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     tally(&mut gpu, &mut times);
     times.total_wall = replay_began.elapsed().as_secs_f64() - outside;
     let [select, pack, link] = trial::take();
+    let parts = std::array::from_fn::<u64, 8, _>(|i| trial::PARTS[i].swap(0, Relaxed));
+    println!(
+        "ROW {} | arrived_us/brick: holes {:.2} revisit {:.2} list_beside {:.2} recheck_beside {:.2} | parents {} revisits {} beside {} rechecks {}",
+        mode.name,
+        parts[0] as f64 / 1e3 / recorded.bricks as f64,
+        parts[1] as f64 / 1e3 / recorded.bricks as f64,
+        parts[2] as f64 / 1e3 / recorded.bricks as f64,
+        parts[3] as f64 / 1e3 / recorded.bricks as f64,
+        parts[4],
+        parts[5],
+        parts[6],
+        parts[7],
+    );
     let [made, made_n, asked, asked_n] = generated.map(|c| c.swap(0, Relaxed));
     times.select = select;
     times.made = made as f64 * 1e-9;
