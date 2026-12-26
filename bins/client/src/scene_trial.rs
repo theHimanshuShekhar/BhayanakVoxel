@@ -498,6 +498,34 @@ fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> R
     }
 }
 
+/// Who else builds or renders, and any game that runs: empty when the machine is quiet.
+fn beside() -> String {
+    let own = std::process::id().to_string();
+    let listed = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let mut others: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut cells = line.split(',').map(|c| c.trim_matches('"'));
+            let (name, pid) = (cells.next()?, cells.next()?);
+            let builds = name == "cargo.exe" || name == "rustc.exe";
+            (builds || (name.starts_with("client") && pid != own)).then_some(name)
+        })
+        .collect();
+    let games = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(r"C:\Users\hshekhar\bvx-agent\games.ps1")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    others.extend(games.lines().filter(|l| l.starts_with("GAME ")));
+    others.sort_unstable();
+    others.join(" ")
+}
+
 fn median(mut values: Vec<f64>) -> f64 {
     values.sort_by(f64::total_cmp);
     values[values.len() / 2]
@@ -558,6 +586,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     let mut only: Option<Vec<String>> = None;
     let mut pictures = None;
     let mut cap_mib = 2.0_f64;
+    let mut quiet_min = 0.0_f64;
     let mut args = args;
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("a value");
@@ -568,6 +597,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             "--modes" => only = Some(value().split(',').map(str::to_owned).collect()),
             "--pictures" => pictures = Some(std::path::PathBuf::from(value())),
             "--cap-mib" => cap_mib = value().parse().expect("MiB"),
+            "--quiet-wait-min" => quiet_min = value().parse().expect("minutes"),
             other => {
                 eprintln!("unknown argument {other}");
                 return ExitCode::FAILURE;
@@ -624,13 +654,28 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         .collect();
     let mut done: Vec<Vec<Replayed>> = chosen.iter().map(|_| Vec::new()).collect();
     // Round by round, so that the modes are beside the same things and a stopped run has some.
+    // Round 0 runs at once; with `--quiet-wait-min`, each replay of a later round waits for a
+    // quiet machine, for that long in all, and the medians leave round 0 out.
+    let mut patience = Duration::from_secs_f64(quiet_min * 60.0);
     for round in 0..runs {
         for (mode, done) in chosen.iter().zip(&mut done) {
-            if mode.wait_gpu && round > 0 {
+            if mode.wait_gpu && round != 1.min(runs - 1) {
                 continue;
             }
+            let waited = Instant::now();
+            let mut before = beside();
+            while round > 0 && !before.is_empty() && waited.elapsed() < patience {
+                std::thread::sleep(Duration::from_secs(20));
+                before = beside();
+            }
+            patience = patience.saturating_sub(waited.elapsed());
             let began = Instant::now();
             let replayed = replay(&recorded, *mode, (cap_mib * 1048576.0) as usize, true);
+            println!(
+                "ROW {} | round {round} | beside before: [{before}] after: [{}]",
+                mode.name,
+                beside()
+            );
             eprintln!(
                 "{} run {round}: scene {:.2} s, replay {:.2} s, with its load {:.0} s",
                 mode.name,
@@ -672,7 +717,8 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     }
     println!("MEDIANS");
     for (mode, done) in chosen.iter().zip(&done) {
-        report(mode.name, done, recorded.bricks);
+        let first = usize::from(quiet_min > 0.0 && done.len() > 1);
+        report(mode.name, &done[first..], recorded.bricks);
     }
     println!("RAW HASHES {seen:x?}");
     ExitCode::SUCCESS
