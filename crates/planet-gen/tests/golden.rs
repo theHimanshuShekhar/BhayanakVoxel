@@ -57,13 +57,13 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 32);
+    assert_eq!(GENERATOR_VERSION, 33);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0xc6a255a5ae92d5b4;
+const BIOME_TABLE_HASH: u64 = 0x483c99712de425a3;
 
 #[test]
 fn golden_biome_table_hash() {
@@ -335,7 +335,7 @@ const REGION_GROUND: [f64; 3] = [
 ];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0xedfa67d7602e7081;
+const REGION_HASH: u64 = 0xcab49b6a7657b23e;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -810,13 +810,14 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// #417's boxes, so the counts, hashes and plant bricks moved once more. The eight species (#522,
 /// generator 32) replaced the broadleaf and conifer trees: the counts, hashes and plant bricks
 /// all moved (the bricks were picked again, over the new tallest Plants).
+/// Where each kind grows (#523, generator 33) moved them all again; the bricks were picked again.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (721, 0x862a38f75627f888),
-    (769, 0x87902aac0d154a1a),
-    (431, 0xbd7fcaa9af0b97cc),
-    (363, 0x0c30105969952c80),
-    (798, 0x09ec86ed6abb56df),
-    (778, 0x09269cba175d00df),
+    (744, 0x4993bbd5c13bca9b),
+    (769, 0x10a9270232c18fb7),
+    (431, 0x5b1a67b17cb26100),
+    (363, 0x646f5049ddd646cd),
+    (801, 0x054e5a0d74548c88),
+    (780, 0xc6ac58fff45fea2d),
 ];
 
 #[test]
@@ -848,30 +849,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179793, -166883, -52132], 36, 0x5c2f21a217f082a9),
-    (2, [44948, -41721, -13033], 47, 0x115dbae85ad28e5c),
-    (4, [11237, -10431, -3259], 55, 0xac4fa278815714f3),
-    (7, [1404, -1304, -408], 184, 0xd1c5dd8a971964aa),
-    (0, [-8032, -213156, 133191], 11, 0x74b7b9ed77105816),
-    (2, [-2008, -53289, 33297], 273, 0x9e1edd7c88b82f98),
-    (4, [-502, -13323, 8324], 110, 0x5e16885c2cfe5ea5),
-    (7, [-63, -1666, 1040], 114, 0x711fb618fa649351),
-    (0, [-131483, 204755, -59147], 215, 0xc05fea71ccf4d3a2),
-    (2, [-32872, 51190, -14787], 148, 0x5864146beaa46e33),
-    (4, [-8218, 12797, -3697], 89, 0x66c303cf46723e32),
-    (7, [-1028, 1599, -463], 93, 0x56c8bd128b7a77e0),
-    (0, [167864, -35814, -184748], 1, 0x1787fa84df79dcff),
-    (2, [41966, -8954, -46187], 86, 0xf72bcf5ea481f247),
-    (4, [10491, -2239, -11547], 169, 0x8a42c53ccde646e1),
-    (7, [1311, -280, -1444], 117, 0x883026f6e0bc2d35),
-    (0, [212409, -1078, -132610], 299, 0x7a5028d0dd50ab1e),
-    (2, [53102, -270, -33153], 107, 0x05b4cafd41b0dc44),
-    (4, [13275, -68, -8289], 143, 0xff18bfa1f1fbea66),
-    (7, [1659, -9, -1037], 129, 0xfb9eb6a1a4fe0ad8),
-    (0, [-199316, 51960, 142407], 480, 0x9121a310b9ae4195),
-    (2, [-49829, 12990, 35601], 83, 0x49b856a984d3ca0a),
-    (4, [-12458, 3247, 8900], 196, 0x34a026db01f36c01),
-    (7, [-1558, 405, 1112], 173, 0xeda37659a1d4cae8),
+    (0, [179755, -166889, -52225], 3, 0x01c75a1f353b1569),
+    (2, [44938, -41723, -13057], 228, 0xbde642b794704701),
+    (4, [11234, -10431, -3265], 74, 0x646f141d39f26906),
+    (7, [1404, -1304, -409], 139, 0xc6fe117259a203a6),
+    (0, [-8011, -213212, 133040], 439, 0xb0ba30dec107340e),
+    (2, [-2003, -53307, 33262], 9, 0x7acf2e7994fd20b0),
+    (4, [-501, -13328, 8316], 14, 0x90457d0c5ed424d5),
+    (7, [-63, -1666, 1039], 70, 0x971033ba4cef5f30),
+    (0, [-131337, 204823, -59225], 262, 0x6b291fca33dab67b),
+    (2, [-32836, 51207, -14807], 76, 0x165d0ed4b1b4cb01),
+    (4, [-8209, 12801, -3702], 96, 0x220ac972c40d98f1),
+    (7, [-1027, 1600, -463], 64, 0xe37c520d26bd1de5),
+    (0, [167770, -35901, -184828], 127, 0xe68fdc66aa7c8988),
+    (2, [41944, -8976, -46209], 25, 0xc1095def9103d59a),
+    (4, [10486, -2244, -11553], 222, 0x7c9ada89c2d404b2),
+    (7, [1310, -281, -1445], 126, 0x1f19d53892d5602d),
+    (0, [212480, -993, -132507], 98, 0x70b0dcfbd6aa1209),
+    (2, [53120, -249, -33127], 155, 0x329e174836f03e06),
+    (4, [13280, -63, -8282], 141, 0x62c7d7ea16e6582c),
+    (7, [1660, -8, -1036], 35, 0xebd58c598581f3fa),
+    (0, [-199346, 52034, 142343], 183, 0xd04dda25a3e67e6e),
+    (2, [-49837, 13008, 35585], 46, 0xdb95387bcf0e778d),
+    (4, [-12460, 3252, 8896], 77, 0x2d2538ebb4c91d50),
+    (7, [-1558, 406, 1112], 97, 0x8389ebcf04c37116),
 ];
 
 #[test]

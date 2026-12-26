@@ -7,26 +7,13 @@ pub(crate) fn is_plant_kind(name: &str) -> bool {
     Kind::parse(name).is_some()
 }
 
-/// The names that a Biome's `plants` use. "copse" is broadleaf in patches, and "riparian" is
-/// broadleaf only within [`BAND`] of water; either before a colon and another tree's name places
-/// that tree so ("copse:birch").
-pub const KIND_NAMES: [&str; 16] = [
-    "oak",
-    "maple",
-    "birch",
-    "beech",
-    "pine",
-    "spruce",
-    "fir",
-    "larch",
-    "conifer",
-    "broadleaf",
-    "jungle",
-    "savanna",
-    "cactus",
-    "log",
-    "copse",
-    "riparian",
+/// The names that a Biome's `plants` use. "copse" is oak in patches, and "riparian" is oak
+/// only within [`BAND`] of water; either before a colon and another tree's name places
+/// that tree so ("copse:birch"). "spire:", "bank:", "grove:" and "row:" go before a tree's name
+/// too ([`Mode`]).
+pub const KIND_NAMES: [&str; 14] = [
+    "oak", "maple", "birch", "beech", "pine", "spruce", "fir", "larch", "jungle", "savanna",
+    "cactus", "log", "copse", "riparian",
 ];
 
 /// The names that a Biome's `cover` uses: "flowers" and "mushroom" are in drifts and patches of a
@@ -44,9 +31,8 @@ pub const COVER_KINDS: [&str; 7] = [
 /// A Plant kind: what grows (see the module's text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Conifer,
-    Broadleaf,
-    Jungle,
+    // (0 and 1 were the old conifer and broadleaf.)
+    Jungle = 2,
     Savanna,
     Cactus,
     /// A fallen log or a stump.
@@ -84,6 +70,12 @@ pub(super) enum Mode {
     Copse,
     /// Within [`BAND`] of water.
     Riparian,
+    /// A share of the trees that grow within [`BAND`] of water are this one (#523).
+    Bank,
+    /// A share of the small groves, and their trees, are this one (#523).
+    Grove,
+    /// A share of the ground's cells have this one alone, as a pair or in a row (#523).
+    Row,
     /// In the drifts of a noise of the place (flowers) or its patches (mushrooms), and a few
     /// outside them.
     Drift,
@@ -98,6 +90,9 @@ impl Kind {
                 "copse" => Mode::Copse,
                 "riparian" => Mode::Riparian,
                 "spire" => Mode::Spire,
+                "bank" => Mode::Bank,
+                "grove" => Mode::Grove,
+                "row" => Mode::Row,
                 _ => return None,
             };
             let (kind, plain) = Kind::parse(tree)?;
@@ -115,14 +110,12 @@ impl Kind {
             "spruce" => (Kind::Spruce, Mode::Anywhere),
             "fir" => (Kind::Fir, Mode::Anywhere),
             "larch" => (Kind::Larch, Mode::Anywhere),
-            "conifer" => (Kind::Conifer, Mode::Anywhere),
-            "broadleaf" => (Kind::Broadleaf, Mode::Anywhere),
             "jungle" => (Kind::Jungle, Mode::Anywhere),
             "savanna" => (Kind::Savanna, Mode::Anywhere),
             "cactus" => (Kind::Cactus, Mode::Anywhere),
             "log" => (Kind::Log, Mode::Anywhere),
-            "copse" => (Kind::Broadleaf, Mode::Copse),
-            "riparian" => (Kind::Broadleaf, Mode::Riparian),
+            "copse" => (Kind::Oak, Mode::Copse),
+            "riparian" => (Kind::Oak, Mode::Riparian),
             _ => return None,
         })
     }
@@ -144,12 +137,7 @@ impl Kind {
     /// The layer of the kind: a tree, a cactus or a log, or ground cover.
     pub(super) fn layer(self) -> Layer {
         match self {
-            Kind::Conifer
-            | Kind::Broadleaf
-            | Kind::Jungle
-            | Kind::Savanna
-            | Kind::Cactus
-            | Kind::Log => Layer::Trees,
+            Kind::Jungle | Kind::Savanna | Kind::Cactus | Kind::Log => Layer::Trees,
             _ if self.form().is_some() => Layer::Trees,
             _ => Layer::Undergrowth,
         }
@@ -163,8 +151,6 @@ impl Kind {
             return form.pack;
         }
         match self {
-            Kind::Conifer => 1.35,
-            Kind::Broadleaf => 1.8,
             Kind::Jungle => 2.7,
             Kind::Savanna => 2.3,
             Kind::Cactus => 1.0,
@@ -178,8 +164,6 @@ impl Kind {
             return form.crown_area;
         }
         match self {
-            Kind::Conifer => 40.0,
-            Kind::Broadleaf => 60.0,
             Kind::Jungle => 220.0,
             Kind::Savanna => 120.0,
             _ => 0.0,
@@ -192,8 +176,6 @@ impl Kind {
             return form.max_slope;
         }
         match self {
-            Kind::Conifer => 0.5,
-            Kind::Broadleaf => 0.4,
             Kind::Jungle => 0.55,
             Kind::Savanna => 0.3,
             Kind::Cactus => 0.25,
@@ -211,8 +193,8 @@ impl Kind {
             return form.shades;
         }
         match self {
-            Kind::Broadleaf | Kind::Bush => &[LEAVES, BRIGHT_LEAVES, DEEP_LEAVES],
-            Kind::Conifer | Kind::Shrub => &[CONIFER_NEEDLES, BLUE_NEEDLES],
+            Kind::Bush => &[LEAVES, BRIGHT_LEAVES, DEEP_LEAVES],
+            Kind::Shrub => &[CONIFER_NEEDLES, BLUE_NEEDLES],
             Kind::Jungle => &[JUNGLE_LEAVES, DEEP_LEAVES, BRIGHT_LEAVES],
             Kind::Savanna => &[SAVANNA_LEAVES, DRY_LEAVES],
             _ => &[],
@@ -225,8 +207,6 @@ impl Kind {
             return form.shades.first().copied();
         }
         match self {
-            Kind::Conifer => Some(CONIFER_NEEDLES),
-            Kind::Broadleaf => Some(LEAVES),
             Kind::Jungle => Some(JUNGLE_LEAVES),
             Kind::Savanna => Some(SAVANNA_LEAVES),
             Kind::Grass => Some(GRASS_TUFT),
@@ -300,12 +280,19 @@ pub(super) fn layer_entries(
         Layer::Trees => Kind::parse,
         Layer::Undergrowth => Kind::parse_cover,
     };
-    let list = match layer {
+    let trees: &[crate::biomes::Plant] = match layer {
         Layer::Trees => &row.plants,
+        Layer::Undergrowth => &[],
+    };
+    let cover: &[crate::biomes::Allowance] = match layer {
+        Layer::Trees => &[],
         Layer::Undergrowth => &row.cover,
     };
-    list.iter()
-        .filter_map(move |a| parse(&a.kind).map(|(k, m)| (k, m, a.density)))
+    let trees = trees.iter().map(|p| (&p.kind, p.density));
+    let cover = cover.iter().map(|a| (&a.kind, a.density));
+    trees
+        .chain(cover)
+        .filter_map(move |(name, density)| parse(name).map(|(k, m)| (k, m, density)))
 }
 
 /// What a Biome's row grows as trees, as [`Kind::parse`] reads it.

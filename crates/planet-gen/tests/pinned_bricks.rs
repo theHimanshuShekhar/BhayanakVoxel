@@ -218,35 +218,36 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// of the plain.
 /// The species (#522, generator 32) moved the Plants of the ridged and river sites, their numbers
 /// and levels 6 and 8.
+/// Where each kind grows (#523, generator 33) moved all three sites' Plants again.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
         77,
         [
-            16891920411639088554,
+            9563795742532200496,
             1872894548600579535,
-            6698846116417840008,
-            9089320255841969637,
+            7212583935208035006,
+            6329144587903688895,
         ],
     ),
     (
         "river",
-        116,
+        117,
         [
-            11885346244484575498,
+            11491308127768634435,
             304716367104811694,
-            5666024912967394565,
-            14439665516550455099,
+            6023350565100421990,
+            12043773323648310509,
         ],
     ),
     (
         "plain",
         384,
         [
-            7784279387260801946,
+            3495129450205349430,
             4707556336210443460,
-            16483018010329513572,
-            2199752481875605624,
+            12808244903030333904,
+            12781153185813366206,
         ],
     ),
 ];
@@ -504,16 +505,17 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// fourteen levels are `main`'s. The blades of grass (#434, generator 31) moved levels 0 to 4, 6
 /// and 12: the hash of a brick also has what `air_below` says of it, which the blades change.
 /// The species (#522, generator 32) then moved every level but 9.
+/// Where each kind grows (#523, generator 33) moved levels 1 to 8.
 const PINNED_EVERYWHERE: [u64; 14] = [
     1386567505581708242,
-    8002217686179176442,
-    269480933645155932,
-    5922889631029024230,
-    9372977457301219128,
-    10254797534054829493,
-    378313827341255081,
-    7812360372768213726,
-    9308708541828618643,
+    5056320005402472187,
+    17321551048653843663,
+    16333183498787583058,
+    17414003171296848587,
+    9924961218228896942,
+    4571486911083727583,
+    16043128747043452723,
+    17351544360412502990,
     12639074829879129440,
     18040190732560781496,
     9361037266562294875,

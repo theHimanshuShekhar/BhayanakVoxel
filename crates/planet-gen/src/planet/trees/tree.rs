@@ -32,17 +32,18 @@ const RUN: usize = 8;
 
 /// A box of a tree's local frame, its least corner and its greatest, in Voxels.
 #[derive(Clone, Copy, Debug)]
-struct Bounds([f32; 3], [f32; 3]);
+struct Bounds([i16; 3], [i16; 3]);
 
 impl Bounds {
-    const NONE: Bounds = Bounds([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    const NONE: Bounds = Bounds([i16::MAX; 3], [i16::MIN; 3]);
 
     /// The box round the spheres of `prims`, rounded outward.
     fn of(prims: &[Prim]) -> Bounds {
         prims.iter().fold(Bounds::NONE, |b, prim| {
             let (c, r) = prim.sphere();
-            let low = c.map(|v| (v - r - 0.01) as f32);
-            let high = c.map(|v| (v + r + 0.01) as f32);
+            // `as` saturates, and no Plant is as long as an `i16` of Voxels.
+            let low = c.map(|v| (v - r - 0.01).floor() as i16);
+            let high = c.map(|v| (v + r + 0.01).ceil() as i16);
             b.join(&Bounds(low, high))
         })
     }
@@ -91,6 +92,8 @@ pub(super) enum Extra {
     Crowd(f64),
     /// A species' tree that stands out of its forest, by the same crowding (#522).
     Spire(f64),
+    /// A species' tree of an old-forest patch, by the same crowding (#523).
+    Old(f64),
 }
 
 impl Tree {
@@ -113,8 +116,6 @@ impl Tree {
         }
         let leaf = leaf.unwrap_or(LEAVES);
         match kind {
-            Kind::Broadleaf => b.broadleaf(leaf),
-            Kind::Conifer => b.conifer(leaf),
             Kind::Jungle => b.jungle(leaf),
             Kind::Savanna => b.savanna(leaf),
             Kind::Cactus => b.cactus(),
@@ -145,15 +146,17 @@ impl Tree {
             | Kind::Spruce
             | Kind::Fir
             | Kind::Larch => {
-                let (crowd, spire) = match extra {
-                    Extra::Crowd(crowd) => (crowd, false),
-                    Extra::Spire(crowd) => (crowd, true),
-                    _ => (0.5, false),
+                let (crowd, spire, old) = match extra {
+                    Extra::Crowd(crowd) => (crowd, false, false),
+                    Extra::Spire(crowd) => (crowd, true, false),
+                    Extra::Old(crowd) => (crowd, false, true),
+                    _ => (0.5, false, false),
                 };
                 b.species(
                     kind.form().expect("a species has a row"),
                     crowd,
                     spire,
+                    old,
                     leaf,
                 );
             }
@@ -297,24 +300,12 @@ impl Tree {
                 height,
                 radius,
             } => {
-                let (base, height, mut radius) =
+                let (base, height, radius) =
                     (base.map(f64::from), f64::from(height), f64::from(radius));
                 let d = minus(p, base);
                 let z = d[2];
                 if z < 0.0 || z > height {
                     return None;
-                }
-                // A conifer's fine tier where it is too coarse for holes.
-                if self.kind == Kind::Conifer && prim.leaf && prim.lo == 0 && size > CLUMP_UP_TO {
-                    radius *= if size < 16.0 { CONE_FAR.0 } else { CONE_FAR.1 };
-                }
-                // A conifer's mass cone at level 5, the first it is drawn at.
-                if self.kind == Kind::Conifer
-                    && prim.leaf
-                    && prim.lo & !CENTER_CLAIM == CONE_MASS_FROM
-                    && size < 64.0
-                {
-                    radius *= FIFTH_CONE;
                 }
                 let radius = if prim.leaf { radius } else { radius.max(half) };
                 let q = (d[0] * d[0] + d[1] * d[1]).sqrt();
@@ -364,85 +355,14 @@ impl Tree {
                 }
                 holes::hole(p, key, self.tunnel_key(), rho2) || holes::past_outline(p, key, rho2)
             }
-            Shape::Cone {
-                base,
-                height,
-                radius,
-            } => {
-                if self.kind != Kind::Conifer || !prim.leaf || prim.lo != 0 {
-                    return false;
-                }
-                let (base, height, radius) =
-                    (base.map(f64::from), f64::from(height), f64::from(radius));
-                let d = minus(p, base);
-                let z = d[2];
-                let across = (radius * (1.0 - z / height)).max(1.0);
-                let rho2 = (d[0] * d[0] + d[1] * d[1]) / (across * across);
-                if size <= CLUMP_UP_TO
-                    && holes::hole(p, self.hole_key(base), self.tunnel_key(), rho2)
-                {
-                    return true;
-                }
-                if z < 0.0 || z > height {
-                    return false;
-                }
-                let at = radius * (1.0 - z / height);
-                if at <= 1e-9 {
-                    return false;
-                }
-                let x = d[0] / at;
-                let y = d[1] / at;
-                let rho = (x * x + y * y).sqrt();
-                if rho <= 1e-9 {
-                    return false;
-                }
-                let key = [
-                    (base[0] * 8.0) as i32,
-                    (base[1] * 8.0) as i32,
-                    (base[2] * 8.0) as i32,
-                ];
-                let h = crate::hash(self.seed ^ CONE_SALT, key);
-                let mut ux = ((h & 0xffff) as f64) * (1.0 / 32767.5) - 1.0;
-                let mut uy = (((h >> 16) & 0xffff) as f64) * (1.0 / 32767.5) - 1.0;
-                let n = (ux * ux + uy * uy).sqrt();
-                if n < 1e-6 {
-                    ux = 1.0;
-                    uy = 0.0;
-                } else {
-                    ux /= n;
-                    uy /= n;
-                }
-                let frac = (((h >> 32) & 0xfff) as f64) * (1.0 / 4095.0);
-                let depth = RAGGED_DEPTH.0 + (RAGGED_DEPTH.1 - RAGGED_DEPTH.0) * frac;
-                if rho <= depth {
-                    return false;
-                }
-                let width = RAGGED_WIDTH.0 + (RAGGED_WIDTH.1 - RAGGED_WIDTH.0) * frac;
-                let (px, py) = (x / rho, y / rho);
-                let count = 5 + ((h >> 44) % 5) as usize;
-                let step = NOTCH_TURNS[count - 5];
-                for _ in 0..count {
-                    let along = ux * px + uy * py;
-                    let across = (ux * py - uy * px).abs();
-                    if along > 0.0 && across < width {
-                        return true;
-                    }
-                    let (nx, ny) = (ux * step[0] - uy * step[1], ux * step[1] + uy * step[0]);
-                    ux = nx;
-                    uy = ny;
-                }
-                false
-            }
+            Shape::Cone { .. } => false,
             Shape::Limb { .. } => false,
         }
     }
 
     /// Whether the kind's leaf clusters have holes (the ground cover's leaves have none).
     pub(super) fn holed(&self) -> bool {
-        matches!(
-            self.kind,
-            Kind::Broadleaf | Kind::Jungle | Kind::Savanna | Kind::Conifer
-        ) || self.kind.form().is_some()
+        matches!(self.kind, Kind::Jungle | Kind::Savanna) || self.kind.form().is_some()
     }
 
     /// Where in the mask the crown's tunnels are: one set for the whole tree.

@@ -17,6 +17,9 @@ pub(super) const BEECH_BARK: Material = Material(95);
 /// The share of trees that are very old, and that are young.
 const OLD_SHARE: f64 = 0.1;
 const YOUNG_SHARE: f64 = 0.2;
+/// The same in an old-forest patch (#523).
+const OLD_FOREST_OLD: f64 = 0.5;
+const OLD_FOREST_YOUNG: f64 = 0.12;
 /// The least and greatest of a tree's own size, as a share of its row's height.
 const SIZE_VARY: (f64, f64) = (0.86, 1.1);
 /// A spire's height against its species' own, and the most it may be in metres: its crown's top
@@ -173,6 +176,7 @@ static FORMS: [Form; 8] = [
         clump: (0.7, 0.96),
         flat: 0.9,
         fill: 0.45,
+        mass: 0.96,
         ..LEAFY
     },
     Form {
@@ -261,6 +265,7 @@ static FORMS: [Form; 8] = [
         gap: 0.95,
         sag: (0.1, 0.12),
         bare: 0.15,
+        mass: 0.95,
         ..NEEDLE
     },
     Form {
@@ -283,6 +288,7 @@ static FORMS: [Form; 8] = [
         gap: 1.15,
         sag: (0.0, 0.02),
         bare: 0.12,
+        mass: 0.62,
         ..NEEDLE
     },
     Form {
@@ -306,7 +312,7 @@ static FORMS: [Form; 8] = [
         gap: 1.1,
         sag: (0.1, 0.1),
         bare: 0.2,
-        mass: 0.5,
+        mass: 0.47,
         ..NEEDLE
     },
 ];
@@ -404,12 +410,17 @@ impl Grown {
 
 impl Builder<'_> {
     /// Grows a tree of the species `f`, `crowd` 0 in the open to 1 in a forest, with leaves of
-    /// `leaf`.
-    pub(super) fn species(&mut self, f: &Form, crowd: f64, spire: bool, leaf: Material) {
+    /// `leaf`; `old` in an old-forest patch.
+    pub(super) fn species(&mut self, f: &Form, crowd: f64, spire: bool, old: bool, leaf: Material) {
         let pick = self.dice.next();
-        let age = if pick < OLD_SHARE {
+        let (elder, young) = if old {
+            (OLD_FOREST_OLD, OLD_FOREST_YOUNG)
+        } else {
+            (OLD_SHARE, YOUNG_SHARE)
+        };
+        let age = if pick < elder {
             Age::Old
-        } else if pick < OLD_SHARE + YOUNG_SHARE {
+        } else if pick < elder + young {
             Age::Young
         } else {
             Age::Grown
