@@ -291,7 +291,8 @@ mod tests {
                     .filter(|&up| box_is_biome(up, HALF, id))
                     .collect();
                 let step = (valid.len() / 3).max(1);
-                for up in valid.into_iter().step_by(step).take(3) {
+                // The middle of each third: the first of each are a dense draw of forest (#418).
+                for up in valid.into_iter().skip(step / 2).step_by(step).take(3) {
                     let (low, high) = box_at(up, HALF);
                     sites.extend(
                         planet()
