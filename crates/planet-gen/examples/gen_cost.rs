@@ -535,7 +535,10 @@ fn kelp_bed(planet: &Planet) -> [f64; 3] {
     }
     // Rock (1), and gravel to basalt (5 to 11) but for the sand (6).
     let hard = [1, 5, 7, 8, 9, 10, 11];
-    let on_rock = found.into_iter().filter_map(|(mut a, mut b)| {
+    // From the middle of them on: the first that has hard ground under that depth.
+    let middle = found.len() / 2;
+    found.rotate_left(middle);
+    let on_rock = found.into_iter().find_map(|(mut a, mut b)| {
         for _ in 0..30 {
             let middle = unit([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
             if height(middle) > -5.0 * VOXELS_PER_METRE {
@@ -546,12 +549,15 @@ fn kelp_bed(planet: &Planet) -> [f64; 3] {
         }
         let at = b.map(|c| c * (sea + height(b) - 1.0));
         let voxel = VoxelCoord(at.map(|c| c.floor() as i32));
-        let material = planet.brick(voxel.brick()).get(voxel.local())?;
-        hard.contains(&material.0)
-            .then(|| b.map(|c| c * (sea + height(b))))
+        // A texel of the sea may have its ground over it, and then there is no such depth.
+        (height(b) < -4.0 * VOXELS_PER_METRE
+            && planet
+                .brick(voxel.brick())
+                .get(voxel.local())
+                .is_some_and(|material| hard.contains(&material.0)))
+        .then(|| b.map(|c| c * (sea + height(b))))
     });
-    let on_rock: Vec<[f64; 3]> = on_rock.collect();
-    on_rock[on_rock.len() / 2]
+    on_rock.expect("a cool rocky coast")
 }
 
 /// The bricks of the box `half` Voxels either way of the middle of the water over `at`, from the

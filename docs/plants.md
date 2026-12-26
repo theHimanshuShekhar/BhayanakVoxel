@@ -124,6 +124,7 @@ In this order:
 - **Seagrass** first: warm sand, 1 to 5 m deep. Measure its memory. **Kelp** next: cool rocky coasts, 3 to 8 m deep, with its tops on the surface.
 - Beds are sparse and thin out with distance.
 - **Seagrass as built (#531):** strands of 4 to 12 Voxels, in beds, on sand in water of 18 °C or more, 1 to 5 m deep. They are Voxels to level 2. To level 6 the sand and subsoil under a bed take the green "seagrass bed" Material (200); beyond that the bed is bare.
+- **Kelp as built (#532):** strands from the bed to the surface, where the blades trail with the current, on rock, gravel and stone in water of 2 to 16 °C, 3 to 8 m deep, in patchy beds. They are Voxels to level 2, fewer at levels 1 and 2 on a machine with less video memory. Under the beds' thickest parts the water is the brown-gold "kelp water" Material (203) at the surface and below it, to level 6.
 - Both stop being shapes after level 2. Then they are colour: a green tint, and a brown-gold "kelp water" Material.
 - **Estimates to check:** kelp at worst about 175 MB on the 4090 and 75 MB on the low end; seagrass at most 70 MB; vines 15 to 100 MB. The caps come from `machine::profile()`.
 - #301 (reefs) places them again.
