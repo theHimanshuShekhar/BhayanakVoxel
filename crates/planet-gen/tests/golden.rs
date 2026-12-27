@@ -335,7 +335,7 @@ const REGION_GROUND: [f64; 3] = [
 ];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0xcab49b6a7657b23e;
+const REGION_HASH: u64 = 0xfa8ff7a131a2b11d;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -811,13 +811,15 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// generator 32) replaced the broadleaf and conifer trees: the counts, hashes and plant bricks
 /// all moved (the bricks were picked again, over the new tallest Plants).
 /// Where each kind grows (#523, generator 33) moved them all again; the bricks were picked again.
+/// A tree answering its place (#526, generator 34) reshaped the trees, not their sites; the plant
+/// bricks were picked again.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (744, 0x4993bbd5c13bca9b),
-    (769, 0x10a9270232c18fb7),
-    (431, 0x5b1a67b17cb26100),
+    (744, 0x912d4d1124232047),
+    (769, 0xce82bd4d5fa19dde),
+    (431, 0x553864199050c3a2),
     (363, 0x646f5049ddd646cd),
-    (801, 0x054e5a0d74548c88),
-    (780, 0xc6ac58fff45fea2d),
+    (801, 0xdb7462dbffd6eeeb),
+    (780, 0x2d33ffda760094e2),
 ];
 
 #[test]
@@ -849,18 +851,18 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179755, -166889, -52225], 3, 0x01c75a1f353b1569),
-    (2, [44938, -41723, -13057], 228, 0xbde642b794704701),
-    (4, [11234, -10431, -3265], 74, 0x646f141d39f26906),
-    (7, [1404, -1304, -409], 139, 0xc6fe117259a203a6),
-    (0, [-8011, -213212, 133040], 439, 0xb0ba30dec107340e),
-    (2, [-2003, -53307, 33262], 9, 0x7acf2e7994fd20b0),
-    (4, [-501, -13328, 8316], 14, 0x90457d0c5ed424d5),
-    (7, [-63, -1666, 1039], 70, 0x971033ba4cef5f30),
-    (0, [-131337, 204823, -59225], 262, 0x6b291fca33dab67b),
-    (2, [-32836, 51207, -14807], 76, 0x165d0ed4b1b4cb01),
-    (4, [-8209, 12801, -3702], 96, 0x220ac972c40d98f1),
-    (7, [-1027, 1600, -463], 64, 0xe37c520d26bd1de5),
+    (0, [179755, -166889, -52225], 4, 0x1bf2902f83ccf455),
+    (2, [44938, -41723, -13057], 221, 0x72b4e58f4f2672d3),
+    (4, [11234, -10431, -3265], 81, 0xf16f661c13e90fb9),
+    (7, [1404, -1304, -409], 141, 0xb6ddd4bef6e3b519),
+    (0, [-8012, -213231, 133052], 15, 0x8ae2bff07cef1846),
+    (2, [-2003, -53308, 33263], 3, 0x28f01c91355cf1d0),
+    (4, [-501, -13328, 8316], 23, 0xe7ae48182e8b01e0),
+    (7, [-63, -1666, 1039], 75, 0x8f2f8fa392d21817),
+    (0, [-131331, 204814, -59222], 20, 0x295e91f3a8740bd3),
+    (2, [-32835, 51206, -14807], 65, 0x694a2aab08fc4686),
+    (4, [-8209, 12801, -3702], 158, 0x9fa71033d524aa8b),
+    (7, [-1027, 1600, -463], 32, 0xe51fd1b996900e59),
     (0, [167770, -35901, -184828], 127, 0xe68fdc66aa7c8988),
     (2, [41944, -8976, -46209], 25, 0xc1095def9103d59a),
     (4, [10486, -2244, -11553], 222, 0x7c9ada89c2d404b2),
@@ -869,10 +871,10 @@ const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (2, [53120, -249, -33127], 155, 0x329e174836f03e06),
     (4, [13280, -63, -8282], 141, 0x62c7d7ea16e6582c),
     (7, [1660, -8, -1036], 35, 0xebd58c598581f3fa),
-    (0, [-199346, 52034, 142343], 183, 0xd04dda25a3e67e6e),
-    (2, [-49837, 13008, 35585], 46, 0xdb95387bcf0e778d),
-    (4, [-12460, 3252, 8896], 77, 0x2d2538ebb4c91d50),
-    (7, [-1558, 406, 1112], 97, 0x8389ebcf04c37116),
+    (0, [-199153, 52185, 142565], 380, 0xe29e7ca1f38330f9),
+    (2, [-49789, 13046, 35641], 363, 0x2ef78aa303a279d6),
+    (4, [-12448, 3261, 8910], 280, 0xd33eb66eb42d8231),
+    (7, [-1556, 407, 1113], 92, 0x11e4582beb92b81e),
 ];
 
 #[test]
@@ -1061,8 +1063,8 @@ const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (1, [89849, -83456, -26046], 9, 0x1ed0fc4847c1075a),
     (2, [44924, -41728, -13023], 1, 0xa3b3370346a2a0e0),
     (0, [-8000, -213132, 133142], 65, 0xaba370435e10120f),
-    (1, [-4000, -106566, 66571], 17, 0xb93e299ef075d7ba),
-    (2, [-2000, -53283, 33285], 5, 0x121590800f648bf3),
+    (1, [-4000, -106566, 66571], 17, 0xac4a0c46df6b766d),
+    (2, [-2000, -53283, 33285], 5, 0x171cc72361cae852),
     (0, [-131596, 204585, -59293], 37, 0xf62d5bde00c6aede),
     (1, [-65798, 102292, -29647], 17, 0xe55c4f346f82c9b0),
     (2, [-32899, 51146, -14824], 5, 0x82389ebf5079cf6f),
@@ -1080,7 +1082,7 @@ const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (2, [-43947, -37313, 24412], 1, 0xd8b3ed7fea8dea93),
     (0, [205002, 114019, 87044], 50, 0xaaa727bf56cdd5b3),
     (1, [102501, 57009, 43522], 28, 0x7fb6ec8533de5b0f),
-    (2, [51250, 28504, 21761], 6, 0xd338e70a45aa64e3),
+    (2, [51250, 28504, 21761], 6, 0x6d40e2c480884d94),
 ];
 
 #[test]

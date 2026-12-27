@@ -219,25 +219,26 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// The species (#522, generator 32) moved the Plants of the ridged and river sites, their numbers
 /// and levels 6 and 8.
 /// Where each kind grows (#523, generator 33) moved all three sites' Plants again.
+/// A tree answering its place (#526, generator 34) moved the trees' shapes: not their number.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
         77,
         [
-            9563795742532200496,
+            5059911626462452034,
             1872894548600579535,
-            7212583935208035006,
-            6329144587903688895,
+            10472716517849481401,
+            5843310242837899864,
         ],
     ),
     (
         "river",
         117,
         [
-            11491308127768634435,
+            10484984434932063621,
             304716367104811694,
-            6023350565100421990,
-            12043773323648310509,
+            1733754184290478998,
+            749157659652600422,
         ],
     ),
     (
@@ -246,8 +247,8 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             3495129450205349430,
             4707556336210443460,
-            12808244903030333904,
-            12781153185813366206,
+            6872046520192053901,
+            7583746891919716699,
         ],
     ),
 ];
@@ -506,16 +507,17 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// and 12: the hash of a brick also has what `air_below` says of it, which the blades change.
 /// The species (#522, generator 32) then moved every level but 9.
 /// Where each kind grows (#523, generator 33) moved levels 1 to 8.
+/// A tree answering its place (#526, generator 34) moved levels 1 to 8 again.
 const PINNED_EVERYWHERE: [u64; 14] = [
     1386567505581708242,
-    5056320005402472187,
-    17321551048653843663,
-    16333183498787583058,
-    17414003171296848587,
-    9924961218228896942,
-    4571486911083727583,
-    16043128747043452723,
-    17351544360412502990,
+    7090444196237836531,
+    7605267502238869041,
+    4515821170825083901,
+    12869261997430186601,
+    4657906140748459612,
+    18035658064166406567,
+    16834020359097467939,
+    3308976958808107523,
     12639074829879129440,
     18040190732560781496,
     9361037266562294875,
