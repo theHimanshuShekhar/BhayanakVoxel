@@ -137,6 +137,8 @@ Add "within about 20–25° of a grid axis (a map face's centre)" to `Planet::sp
 
 ### E. Veil what is waiting
 
+*Tried and removed (#432). The veil was built in #456, compared from a cold start with no veil and with a fade to the sky at the horizon, and taken out: the pick was no veil. `client lookdev --cold` makes the cold-start captures.*
+
 The scene knows which bricks are drawn whole while their children are wanted (a soft miss). Fade such a brick toward the haze or the sky colour by how many levels too coarse it is. The far ring then reads as distance haze, not as boxes, until it arrives.
 
 - **Cost:** a bit per brick in the scene's record, so roughly 0 MiB, and about 0.05 ms in the shade pass.

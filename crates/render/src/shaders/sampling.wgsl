@@ -173,7 +173,19 @@ fn bounce_pdf(normal: vec3<f32>, face: vec3<f32>, dir: vec3<f32>) -> f32 {
     return (max(dot(normal, dir), 0.0) + max(dot(normal, mirrored), 0.0)) / PI;
 }
 
-// A unit vector uniform over the cone of directions within `acos(cos_max)` of the unit vector
+// The cosine of the diffuse lobe that direct light gets at a surface (#402): reflection on the
+// geometric face's side (the shading normal's cosine), and, for a foliage Material (`leaf`), a
+// diffuse transmission lobe from the other side with the same albedo. Light from behind is
+// attenuated through the leaf Voxel by the shadow ray's transmittance, so the lobe itself is just
+// the cosine. Both views call this one function, so their direct light agrees exactly.
+fn leaf_lobe(normal: vec3<f32>, face: vec3<f32>, dir: vec3<f32>, leaf: bool) -> f32 {
+    if dot(dir, face) > 0.0 {
+        return max(dot(normal, dir), 0.0);
+    }
+    return select(0.0, max(-dot(normal, dir), 0.0), leaf);
+}
+
+// The unit vector uniform over the cone of directions within `acos(cos_max)` of the unit vector
 // `axis`. With cos_max = 1 it is exactly `axis`.
 fn sample_cone(axis: vec3<f32>, cos_max: f32, u: vec2<f32>) -> vec3<f32> {
     let cos_theta = 1.0 - u.x * (1.0 - cos_max);

@@ -21,16 +21,24 @@
 //!   tail), and the results come back in piece order, whatever thread ran what. A function that is
 //!   a pure function of its piece's index therefore gives the same answer on 1, 4 or all of the
 //!   threads, which ADR 0003 needs.
+//! * The `par_*` helpers run on one persistent pool, made lazily on the first call that asks for
+//!   more than one thread, of `profile().threads - 1` workers. The caller helps with the pieces at
+//!   its own priority, so no thread is started per call and a call from inside a worker cannot
+//!   deadlock. Workers run below the frame thread's priority but not below the loader's
+//!   ([`lower_worker_priority`]), and at the ordinary one while something is [`loading`].
 //! * [`with_crew`] is the same for work that comes in thousands of small rounds: its threads are
 //!   spawned once for the whole job and each round is handed to them, so a round costs a few
 //!   microseconds and not the spawn of a thread each.
 
 mod crew;
+mod pool;
 pub use crew::{Crew, with_crew};
+pub use pool::lower_worker_priority;
 
+use std::cell::UnsafeCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
 
 /// What a machine has that the game sizes itself from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,8 +50,8 @@ pub struct Profile {
     pub memory: u64,
     /// Video memory, in bytes: only what a flag or the environment says (`--video-memory-mib`) or
     /// [`Profile::LOW_END`]'s 4 GiB, since no adapter's figure is read yet (`wgpu` does not give
-    /// one: `docs/perf/resource-audit.md`). **Nothing sizes a budget from it yet.** `None` is not
-    /// known.
+    /// one: `docs/perf/resource-audit.md`). [`Profile::scene_budget`] and the clouds' budget use
+    /// it where it is known; `None` is not known.
     pub video_memory: Option<u64>,
     /// Whether the adapter has the ray queries that the hardware backend needs. Read by the
     /// renderer, which only ever turns it off here.
@@ -55,6 +63,25 @@ pub const MIB: u64 = 1 << 20;
 
 /// One gibibyte.
 pub const GIB: u64 = 1 << 30;
+
+/// The least scene budget, in bytes, a profile is given: 512 MiB, for the low-end reference
+/// (4 threads, 8 GB RAM, 4 GB VRAM, the compute tracer) and any machine at or below it (#438).
+pub const SCENE_FLOOR: u64 = 512 * MIB;
+/// The most scene budget, in bytes, a profile is given: 4 GiB, for the default profile and every
+/// bigger machine (#438; the owner's decision of 2026-12-16).
+pub const SCENE_CEILING: u64 = 4 * GIB;
+
+/// The least of a memory-mapped world map a profile lets stay resident before it is given back
+/// ([`Profile::map_pages_budget`]): enough for the ground round the camera, so that a very small
+/// machine does not fault the same pages in again and again.
+pub const MAP_PAGES_FLOOR: u64 = 128 * MIB;
+/// The most: a map of 4 GiB, more than twice today's, stays whole on a machine with 64 GiB free.
+pub const MAP_PAGES_CEILING: u64 = 4 * GIB;
+/// The share of a profile's free memory, up to the low-end reference's, that the mapped map's pages
+/// may take.
+const MAP_PAGES_SHARE: u64 = 16;
+/// The share of the free memory over the low-end reference's that they may take besides.
+const MAP_PAGES_SPARE_SHARE: u64 = 8;
 
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
@@ -88,6 +115,57 @@ impl Profile {
     /// end's own start-up limit (#247).
     pub fn is_low_end(&self) -> bool {
         self.threads <= Self::LOW_END.threads
+    }
+
+    /// The scene's memory budget in bytes: the bytes the scene's GPU buffers may hold in use
+    /// (`scene_used_peak_mib`), before the device's own limits cap it (#438). The low end gets
+    /// [`SCENE_FLOOR`] (512 MiB) and the default profile [`SCENE_CEILING`] (4 GiB): the floor is
+    /// enough for the low-end reference's measured 216 MiB plus room for plants, and its 4 GB of
+    /// VRAM cannot hold a bigger scene beside its other buffers; the ceiling is what the 4090's
+    /// 24 GB VRAM and the RAM model allow while the visual scope comes first.
+    ///
+    /// Where the profile knows the card's video memory, the budget is also held to the scene
+    /// that card can carry, by the hardware research's arithmetic (section 11): the card's VRAM
+    /// less the Windows/driver share (512 MiB on a 4 GB card, 1 GiB on a bigger one) and the other
+    /// buffers (about 1.1 GiB on the compute path and 1.9 GiB on the hardware path), half of what
+    /// is left being the scene in use when the allocator reserves about twice that. It is held
+    /// between [`SCENE_FLOOR`] and [`SCENE_CEILING`]. The low end's own budget stays the floor;
+    /// the adapter's VRAM is not read yet (follow-up 4), so a default profile gets this cap only
+    /// when a flag or the environment gives its video memory.
+    pub fn scene_budget(&self) -> u64 {
+        let tier = if self.is_low_end() {
+            SCENE_FLOOR
+        } else {
+            SCENE_CEILING
+        };
+        let Some(vram) = self.video_memory else {
+            return tier;
+        };
+        // The Windows and driver share of the card, from the research's 4 GB and bigger cards.
+        let driver = if vram <= 4 * GIB { 512 * MIB } else { GIB };
+        // The measured non-scene memory of the two paths (about 1.1 GiB compute, 1.9 GiB hardware).
+        let non_scene = if self.ray_queries {
+            1900 * MIB
+        } else {
+            1100 * MIB
+        };
+        let available = vram.saturating_sub(driver).saturating_sub(non_scene);
+        let by_vram = available / 2;
+        tier.min(by_vram.max(SCENE_FLOOR))
+    }
+
+    /// How many bytes of a memory-mapped world map may stay resident before the pages are given
+    /// back to the operating system (#417): a sixteenth of the free memory up to the low-end
+    /// reference's and an eighth of what is over it, between [`MAP_PAGES_FLOOR`] (128 MiB) and
+    /// [`MAP_PAGES_CEILING`] (4 GiB). The low-end reference (5 GiB free) keeps 320 MiB; a machine
+    /// with 15 GiB free or more keeps the whole of a 1.5 GiB map and never gives any of it back:
+    /// what is given back is faulted in again a page at a time by every thread that reads it, which
+    /// is dear on Windows.
+    pub fn map_pages_budget(&self) -> u64 {
+        let tight = self.memory.min(Profile::LOW_END.memory);
+        let spare = self.memory - tight;
+        (tight / MAP_PAGES_SHARE + spare / MAP_PAGES_SPARE_SHARE)
+            .clamp(MAP_PAGES_FLOOR, MAP_PAGES_CEILING)
     }
 
     /// This profile in one line, for the log and the benchmark's notes.
@@ -578,7 +656,6 @@ static CORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::n
 /// the machine itself. Callers are one at a time. A test in the same process that reads the
 /// machine meanwhile sees the smaller one, which only slows it: nothing here changes a result.
 pub fn with_cores<R>(cores: usize, f: impl FnOnce() -> R) -> R {
-    use std::sync::atomic::Ordering;
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _only = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     CORES.store(cores.max(1), Ordering::SeqCst);
@@ -625,19 +702,31 @@ pub fn loader_workers_for(cores: usize) -> usize {
     cores.saturating_sub(2).max(1)
 }
 
-/// What every thread of [`par_pieces`] runs before it starts: the client lowers their priority
-/// with it, so that bulk work never takes a core from the frame thread (#168).
-static WORKER_START: OnceLock<fn()> = OnceLock::new();
+/// How many [`Loading`]s there are.
+static LOADS: AtomicUsize = AtomicUsize::new(0);
 
-/// Sets what each thread of the `par_*` functions that are given `start` runs before it starts.
-/// Once: a second call changes nothing.
-pub fn set_worker_start(start: fn()) {
-    let _ = WORKER_START.set(start);
+/// Until it is dropped, the pool's workers run at the ordinary priority (see [`loading`]).
+#[must_use]
+pub struct Loading(());
+
+/// Says that a load has begun, for which the player waits: there is no frame to keep out of the way
+/// of, so the pool's workers are not to run below the rest of the machine (#417). They look at this
+/// before each piece. On Linux a thread that has been lowered cannot be raised again, so there it
+/// holds for the workers' first load only.
+pub fn loading() -> Loading {
+    LOADS.fetch_add(1, Ordering::Relaxed);
+    Loading(())
 }
 
-/// What [`set_worker_start`] set, to be passed as the `start` of [`par_pieces_with`].
-pub fn worker_start() -> Option<fn()> {
-    WORKER_START.get().copied()
+/// Whether something is [`loading`].
+fn is_loading() -> bool {
+    LOADS.load(Ordering::Relaxed) > 0
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADS.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// `f` of each piece number in `0..pieces`, on up to `threads` threads, in piece order. The
@@ -645,54 +734,53 @@ pub fn worker_start() -> Option<fn()> {
 /// rest of the threads waiting at the end of a fixed share. `f` of a number is what is in the
 /// result at that number, whichever thread ran it.
 pub fn par_pieces<R: Send>(pieces: usize, threads: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    par_pieces_with(pieces, threads, None, f)
+    par_pieces_impl(pieces, threads, false, f)
 }
 
-/// [`par_pieces`] in which each thread runs `start` first, if there is one.
-pub fn par_pieces_with<R: Send>(
+fn par_pieces_impl<R: Send>(
     pieces: usize,
     threads: usize,
-    start: Option<fn()>,
+    preferred: bool,
     f: impl Fn(usize) -> R + Sync,
 ) -> Vec<R> {
-    let threads = threads.clamp(1, pieces.max(1));
+    if pieces == 0 {
+        return Vec::new();
+    }
+    let threads = threads.clamp(1, pieces);
     if threads == 1 {
         return (0..pieces).map(f).collect();
     }
-    let next = AtomicUsize::new(0);
-    let mut made: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    if let Some(start) = start {
-                        start();
-                    }
-                    let mut mine = Vec::new();
-                    loop {
-                        let piece = next.fetch_add(1, Ordering::Relaxed);
-                        if piece >= pieces {
-                            break mine;
-                        }
-                        mine.push((piece, f(piece)));
-                    }
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
+    /// The slots of a call's results. Each piece number is claimed once, so one thread writes
+    /// each slot; the caller reads them only after every piece is done.
+    struct Slots<R>(Vec<UnsafeCell<Option<R>>>);
+    // SAFETY: the slots are disjoint and written once each; all writes happen before the caller
+    // reads, through the job's done counter and condvar.
+    unsafe impl<R: Send> Sync for Slots<R> {}
+    impl<R> Slots<R> {
+        fn set(&self, piece: usize, result: R) {
+            // SAFETY: this piece's slot is touched by no other thread.
+            unsafe {
+                *self.0[piece].get() = Some(result);
+            }
+        }
+    }
+    let slots = Slots((0..pieces).map(|_| UnsafeCell::new(None)).collect());
+    pool::run(pieces, threads, preferred, |piece| {
+        let result = f(piece);
+        slots.set(piece, result);
     });
-    made.sort_unstable_by_key(|&(piece, _)| piece);
-    made.into_iter().map(|(_, r)| r).collect()
+    slots
+        .0
+        .into_iter()
+        .map(|cell| cell.into_inner().expect("every piece has a result"))
+        .collect()
 }
 
-/// Folds the pieces `0..pieces` into one accumulator a thread: each of up to `threads` threads makes
-/// its own with `init` and calls `fold(&mut accumulator, piece)` for each piece it takes. **Which
-/// pieces a thread takes is not fixed**, so the accumulators come back in no particular order and
-/// what is in each depends on the scheduling: combine them only with an operation that is exact in
-/// any order and grouping (a sum of integers, a least, a greatest), never a sum of floats, and
-/// use [`par_pieces`] when the result of each piece has to be kept apart.
+/// Folds the pieces `0..pieces` into `threads` accumulators: each is made with `init` and a
+/// participant takes any free accumulator for a piece. **Which pieces are in which accumulator is
+/// not fixed**, so combine them only with an operation that is exact in any order and grouping (a
+/// sum of integers, a least, a greatest), never a sum of floats, and use [`par_pieces`] when the
+/// result of each piece has to be kept apart.
 pub fn par_fold<A: Send>(
     pieces: usize,
     threads: usize,
@@ -700,27 +788,39 @@ pub fn par_fold<A: Send>(
     fold: impl Fn(&mut A, usize) + Sync,
 ) -> Vec<A> {
     let threads = threads.clamp(1, pieces.max(1));
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut acc = init();
-                    loop {
-                        let piece = next.fetch_add(1, Ordering::Relaxed);
-                        if piece >= pieces {
-                            break acc;
-                        }
+    if threads == 1 {
+        let mut acc = init();
+        for piece in 0..pieces {
+            fold(&mut acc, piece);
+        }
+        return vec![acc];
+    }
+    let accs: Vec<Mutex<A>> = (0..threads).map(|_| Mutex::new(init())).collect();
+    pool::run(pieces, threads, false, |piece| {
+        let mut first = piece % threads;
+        loop {
+            for offset in 0..threads {
+                let index = (first + offset) % threads;
+                match accs[index].try_lock() {
+                    Ok(mut acc) => {
                         fold(&mut acc, piece);
+                        return;
                     }
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    })
+                    Err(TryLockError::Poisoned(poisoned)) => {
+                        let mut acc = poisoned.into_inner();
+                        fold(&mut acc, piece);
+                        return;
+                    }
+                    Err(TryLockError::WouldBlock) => {}
+                }
+            }
+            first = (first + 1) % threads;
+            std::thread::yield_now();
+        }
+    });
+    accs.into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect()
 }
 
 /// The ranges of `0..len` in pieces of `piece` items, the last one shorter: what a fixed piece size
@@ -737,76 +837,37 @@ pub fn par_map<T: Sync, R: Send>(
     threads: usize,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    par_map_with(items, piece, threads, None, f)
+    par_map_impl(items, piece, threads, false, f)
 }
 
-/// [`par_map`] with the calling thread as one of the `threads`, at its own priority: it takes
-/// pieces as the others do, so a caller that must not wait for the machine (the frame thread)
-/// is not idle while the others start, and when they are slow to get a core (an oversubscribed
-/// machine) it has made the pieces they had not taken by then. The others are `threads - 1`
-/// threads that run no `start` (they are at the caller's priority). The result is that of
-/// [`par_map`].
-pub fn par_map_joined<T: Sync, R: Send>(
+fn par_map_impl<T: Sync, R: Send>(
     items: &[T],
     piece: usize,
     threads: usize,
+    preferred: bool,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
     let piece = piece.max(1);
-    let pieces = items.len().div_ceil(piece);
-    let threads = threads.clamp(1, pieces.max(1));
-    let work = |n: usize| {
-        items[n * piece..((n + 1) * piece).min(items.len())]
-            .iter()
-            .map(&f)
-            .collect::<Vec<R>>()
-    };
-    if threads == 1 {
-        return (0..pieces).flat_map(work).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let take = || {
-        let mut mine = Vec::new();
-        loop {
-            let n = next.fetch_add(1, Ordering::Relaxed);
-            if n >= pieces {
-                break mine;
-            }
-            mine.push((n, work(n)));
-        }
-    };
-    let mut made: Vec<(usize, Vec<R>)> = std::thread::scope(|scope| {
-        let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(take)).collect();
-        let mut all = take();
-        for helper in helpers {
-            all.extend(
-                helper
-                    .join()
-                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
-            );
-        }
-        all
-    });
-    made.sort_unstable_by_key(|&(n, _)| n);
-    made.into_iter().flat_map(|(_, part)| part).collect()
-}
-
-/// [`par_map`] in which each thread runs `start` first, if there is one.
-pub fn par_map_with<T: Sync, R: Send>(
-    items: &[T],
-    piece: usize,
-    threads: usize,
-    start: Option<fn()>,
-    f: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
-    let piece = piece.max(1);
-    let parts = par_pieces_with(items.len().div_ceil(piece), threads, start, |n| {
+    let parts = par_pieces_impl(items.len().div_ceil(piece), threads, preferred, |n| {
         let range = n * piece..((n + 1) * piece).min(items.len());
         items[range].iter().map(&f).collect::<Vec<R>>()
     });
     let mut all = Vec::with_capacity(items.len());
     all.extend(parts.into_iter().flatten());
     all
+}
+
+/// [`par_map`] with the caller helping with the pieces at its own priority: it takes pieces as
+/// the pool's workers do, so a caller that must not wait for the machine (the frame thread) is
+/// not idle, and when the workers are slow to get a core (an oversubscribed machine) it has made
+/// the pieces they had not taken by then. The result is that of [`par_map`].
+pub fn par_map_joined<T: Sync, R: Send>(
+    items: &[T],
+    piece: usize,
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    par_map_impl(items, piece, threads, true, f)
 }
 
 /// Sets `out[index]` to `f(index)` for every index, on up to `threads` threads, in pieces of
@@ -832,39 +893,22 @@ pub fn par_chunks<T: Send>(
     threads: usize,
     f: impl Fn(usize, &mut [T]) + Sync,
 ) {
-    par_chunks_with(out, piece, threads, None, f);
-}
-
-/// [`par_chunks`] in which each thread runs `start` first, if there is one.
-pub fn par_chunks_with<T: Send>(
-    out: &mut [T],
-    piece: usize,
-    threads: usize,
-    start: Option<fn()>,
-    f: impl Fn(usize, &mut [T]) + Sync,
-) {
     let piece = piece.max(1);
-    let threads = threads.clamp(1, out.len().div_ceil(piece).max(1));
+    let pieces = out.len().div_ceil(piece);
+    let threads = threads.clamp(1, pieces.max(1));
     if threads == 1 {
         for (n, chunk) in out.chunks_mut(piece).enumerate() {
             f(n * piece, chunk);
         }
         return;
     }
-    // The pieces are handed out in order, a lock a piece: a piece is thousands of slots.
+    // The pieces are handed out in order, a lock a piece: one chunk a pool piece, so a worker
+    // yields between chunks as it would between any pieces.
     let chunks = Mutex::new(out.chunks_mut(piece).enumerate());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                if let Some(start) = start {
-                    start();
-                }
-                loop {
-                    let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
-                    let Some((n, chunk)) = next else { break };
-                    f(n * piece, chunk);
-                }
-            });
+    pool::run(pieces, threads, false, |_| {
+        let next = chunks.lock().unwrap_or_else(|e| e.into_inner()).next();
+        if let Some((n, chunk)) = next {
+            f(n * piece, chunk);
         }
     });
 }

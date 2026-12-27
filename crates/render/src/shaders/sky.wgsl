@@ -7,6 +7,7 @@
 //                       the light it gives, less what the air takes, plus what the air adds);
 //   `escaped_sky(dir)`  the **sun-free** table, the sky as a surface sees it, which a ray that
 //                       escapes after a bounce reads (the Reference's; Primary has no bounces);
+//   `reflected_sky(dir)` the same sky as a water mirror sees it, from a finer table (#487);
 //   `sky_sample(u)`     a direction chosen with a probability proportional to that table's
 //                       brightness, and `sky_pdf(dir)` the probability density of a direction,
 //                       which the Reference weighs the bounce rays against.
@@ -24,6 +25,7 @@
 @group(1) @binding(15) var ground_sky: texture_2d<f32>;
 @group(1) @binding(16) var<storage, read> sky_cdf: array<f32>;
 @group(1) @binding(17) var sky_sampler: sampler;
+@group(1) @binding(30) var mirror_sky: texture_2d<f32>;
 
 // Voxels to the metres that the atmosphere is in. Keep in step with brick_store::VOXELS_PER_METRE
 // (a test holds it).
@@ -88,8 +90,10 @@ fn star_light(dir: vec3<f32>) -> vec3<f32> {
     let d = q - centre;
     let dot_light = exp(-dot(d, d) / (2.0 * STAR_SIGMA * STAR_SIGMA));
     let rank = unit_of(star_hash(cell, 4u));
-    // Most are dim, a few bright: the fourth power of a uniform number.
-    let brightness = 0.012 + 0.10 * rank * rank * rank * rank;
+    // Most are dim, a few bright: the fourth power of a uniform number. In U, beside a sky glow of
+    // about 2e-6 (night.rs): at the night limit the faintest is a dim point and the brightest near
+    // white.
+    let brightness = 1.0e-5 + 8.0e-5 * rank * rank * rank * rank;
     let warm = unit_of(star_hash(cell, 5u));
     let colour = mix(vec3<f32>(0.85, 0.80, 1.0), vec3<f32>(1.0, 0.88, 0.78), warm);
     return colour * (brightness * dot_light);
@@ -109,7 +113,9 @@ fn moon_light(dir: vec3<f32>) -> vec3<f32> {
     let rho = clamp(angle / max(radius, 1e-4), 0.0, 1.0);
     let limb = 0.78 + 0.22 * sqrt(1.0 - rho * rho);
     let glow = 1.0 / (1.0 + (angle / (2.2 * radius)) * (angle / (2.2 * radius)) * 6.0);
-    let halo = 0.16 * glow * glow;
+    // The disc clips white at night, so the halo is a small share of it: a soft glow at the disc's
+    // edge, gone into the sky about two radii out.
+    let halo = 0.003 * glow * glow;
     return frame.moon_disc.xyz * ((cover * limb + halo) * frame.night.y);
 }
 
@@ -148,6 +154,16 @@ fn water_night_stars(dir: vec3<f32>, sky_light: vec3<f32>) -> vec3<f32> {
     return star_marks(dir, sky_light) * night_veil(dir);
 }
 
+// The night Grade's violet (#490), of luminance 1: it multiplies what the camera sees of the sky,
+// of the far haze and of the water's mirror, `frame.night.z` of it (the sun's elevation and the
+// look's strength), and never a light a surface is lit by. The post's silver-blue (post.wgsl) is
+// over it, which pales it.
+const NIGHT_VIOLET = vec3<f32>(2.2, 0.35, 3.6);
+
+fn night_violet(seen: vec3<f32>) -> vec3<f32> {
+    return seen * mix(vec3<f32>(1.0), NIGHT_VIOLET, frame.night.z);
+}
+
 // What the camera sees where its ray hits nothing.
 fn sky(dir: vec3<f32>) -> vec3<f32> {
     if !atmosphere_on() {
@@ -156,7 +172,7 @@ fn sky(dir: vec3<f32>) -> vec3<f32> {
     let angles = dir_to_sky_angles(dir);
     let uv = sky_view_uv(atmo.radii.z, angles.x, angles.y);
     let at = vec2<f32>(to_sub_uv(uv.x, SKY_VIEW_SIZE.x), to_sub_uv(uv.y, SKY_VIEW_SIZE.y));
-    let table = textureSampleLevel(sky_view, sky_sampler, at, 0.0).xyz;
+    let table = night_violet(from_stored(textureSampleLevel(sky_view, sky_sampler, at, 0.0).xyz));
     // lighting: Moon and stars
     return table + night_marks(dir, table);
 }
@@ -169,13 +185,35 @@ fn escaped_sky(dir: vec3<f32>) -> vec3<f32> {
     }
     let angles = dir_to_sky_angles(dir);
     let uv = vec2<f32>(angles.y / ATMO_PI, max(angles.x, 0.0));
-    return textureSampleLevel(ground_sky, sky_sampler, uv, 0.0).xyz;
+    return from_stored(textureSampleLevel(ground_sky, sky_sampler, uv, 0.0).xyz);
+}
+
+// What a mirror reflection sees of that sky (#487): in a frame with clouds, on a machine that has
+// one, the mirror table (`sky_mirror_pass` in clouds.wgsl), bigger and all the way round in azimuth;
+// else `ground_sky` itself is bound here too, and this is `escaped_sky`. The two are told apart by
+// their width.
+fn reflected_sky(dir: vec3<f32>) -> vec3<f32> {
+    if !atmosphere_on() || textureDimensions(mirror_sky).x <= GROUND_SKY_W {
+        // lighting: Sky and atmosphere
+        return escaped_sky(dir);
+    }
+    let up = atmo.up.xyz;
+    let towards = sun_horizontal();
+    let mu = dot(dir, up);
+    let flat = vec2<f32>(dot(dir, towards), dot(dir, cross(up, towards)));
+    // Straight up has no azimuth, and `atan2(0, 0)` none either.
+    var phi = 0.0;
+    if dot(flat, flat) > 1e-10 {
+        phi = atan2(flat.y, flat.x);
+    }
+    let uv = vec2<f32>(phi / (2.0 * ATMO_PI) + 0.5, max(mu, 0.0));
+    // lighting: Sky and atmosphere
+    return from_stored(textureSampleLevel(mirror_sky, sky_sampler, uv, 0.0).xyz);
 }
 
 // The light of a hit `t` Voxels from the camera as the camera sees it: the surface's own light
 // `light` through the air along the ray `dir` (a unit vector), whose pixel is at `uv` (0 to 1 over
-// the image). The air's own in-scattering and the look's extra haze (an altitude layer since
-// #422, whose far colour leans cooler) are read from the aerial-perspective volume. With the
+// the image). The air's own in-scattering is read from the aerial-perspective volume. With the
 // gradient: the horizon's colour fades in as `1 - exp(-haze * t)`. Only for the first hit of the
 // camera ray; the sky itself is not hazed.
 fn hazed(light: vec3<f32>, t: f32, uv: vec2<f32>, dir: vec3<f32>) -> vec3<f32> {
@@ -192,7 +230,7 @@ fn hazed(light: vec3<f32>, t: f32, uv: vec2<f32>, dir: vec3<f32>) -> vec3<f32> {
     let w = aerial_depth(into_air);
     let z = max(w - 0.5 / AERIAL_SLICES, 0.5 / AERIAL_SLICES);
     let at = vec3<f32>(uv, z);
-    let added = textureSampleLevel(aerial_scatter, sky_sampler, at, 0.0).xyz;
+    let added = night_violet(from_stored(textureSampleLevel(aerial_scatter, sky_sampler, at, 0.0).xyz));
     let through = textureSampleLevel(aerial_transmittance, sky_sampler, at, 0.0).xyz;
     let fade = min(w * AERIAL_SLICES, 1.0);
     return light * mix(vec3<f32>(1.0), through, fade) + added * fade;
@@ -236,7 +274,7 @@ fn texel_pdf(i: u32, j: u32) -> f32 {
     if total <= 0.0 {
         return 0.0;
     }
-    let weight = table_weight(textureLoad(ground_sky, vec2<u32>(i, j), 0).xyz);
+    let weight = table_weight(from_stored(textureLoad(ground_sky, vec2<u32>(i, j), 0).xyz));
     return weight / total / SKY_TEXEL_SOLID_ANGLE;
 }
 

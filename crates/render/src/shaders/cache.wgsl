@@ -11,7 +11,11 @@
 // **incident** light on its face, a multiple of the surface's colour (what a lit surface is the
 // colour times, the same unit as `sun_radiance`): not the emitted light of the face itself, which
 // is added where it is seen, and not multiplied by a colour, so that Voxels of different colours
-// in one cell share it.
+// in one cell share it. It is incident **diffuse** light, not directional radiance; a glossy
+// surface reads a cell on a traced reflection's landing as a diffuse landing (`traced_reflection`).
+// For a rough lobe's estimate (`glossy_surroundings`, #404, ADR 0005's bias ledger) a cell also
+// keeps the low order of where its light comes from: the share of its samples that saw the sky and
+// the light that came from surfaces and emitters and not from the sky or the face's own sun.
 //
 // Samples are added to a cell with atomic integer adds of fixed-point numbers, which commute: the
 // sums, and so the cache, are the same whatever order the threads ran in. A frame's samples are
@@ -26,12 +30,15 @@
 
 // Keep in step with GI_CACHE_SLOTS in tracer.rs.
 const CACHE_SLOTS = 524288u;
-const SLOT_WORDS = 12u;
+const SLOT_WORDS = 24u;
 // A slot's words: the cell's check (the hash of its key, never 0: 0 is a free slot), the sums of
 // this frame's samples in fixed point (3) and their count, the light as a float (3) and the
-// samples' weight in it, the frame it was last given samples in, and whether a sample of this frame
-// came from a cell in the Edit's box (`frame.boost_min`, `boost_max`), which the average follows
-// faster.
+// samples' weight in it, the frame it was last given samples in, a word of this frame's flags, the
+// sky fraction (the share of the samples whose bounce ray escaped to the sky) and the light that is
+// not the sky's or the face's own sun (3 floats, and the sums of this frame's in fixed point),
+// both folded as the light is (#404). The flags word's bit 0 says that a sample
+// of this frame came from a cell in the Edit's box (`frame.boost_min`, `boost_max`), which the
+// average follows faster; the bits above it count the frame's samples that escaped.
 const SLOT_CHECK = 0u;
 const SLOT_SUM = 1u;
 const SLOT_COUNT = 4u;
@@ -39,19 +46,32 @@ const SLOT_LIGHT = 5u;
 const SLOT_WEIGHT = 8u;
 const SLOT_LAST = 9u;
 const SLOT_BOOST = 10u;
+const SLOT_SKY = 11u;
+const SLOT_SURFACES = 12u;
+const SLOT_SURFACES_SUM = 15u;
+// The parts of the frame's sums under CACHE_FIXED's step, in units of 1 / CACHE_FINE of it (#490).
+const SLOT_SUM_FINE = 18u;
+const SLOT_SURFACES_FINE = 21u;
+const BOOST_FLAG = 1u;
+const BOOST_ESCAPE = 2u;
 const CACHE_PROBE = 8u;
 // The check of a slot that held a cell that was dropped: not a cell (a check is odd), but not free
 // either, so that a probe goes on past it to the cells that were put after it. A new cell may take
 // it.
 const CACHE_DROPPED = 2u;
-// A sample's channel is at most this: a sun-lit face is 1.6 and an emitter's light 10 to 12 (a
-// lamp, the molten core), and one emitter sample of a cell with several emitters is that times how
-// many times its pick was less likely than the bounce's (the list's total over its weight), up to
+// A sample's channel is at most this: a sun-lit face is at most 4.87 and an emitter's light 10 to 12 (a
+// lamp, the molten core), and one emitter sample of a scene with many emitters is that times how
+// many times its pick was less likely than the bounce's (the tree's total over its weight), up to
 // a few times 10 near a lamp: a lower cap clips the light close to the emitters, where most of it
 // is. The cap is for the rare firefly. The fixed-point scale of a sum is 1/CACHE_FIXED, so a word
 // holds 65 thousand samples of the most (a cell a frame has a few thousand at the most).
 const CACHE_SAMPLE_MAX = 64.0;
 const CACHE_FIXED = 1024.0;
+// Moonlight (some millionths of a U) is far under 1 / CACHE_FIXED, and so is the light deep in a cave at any hour,
+// so a sample keeps its remainder too, this much finer. Always: a cave at noon is as dim as a
+// night, and nothing that is known when the frame is made says which cell is in one. A sample's remainder is at most CACHE_FINE, as many of them as the whole parts
+// of the brightest samples fit in a sum.
+const CACHE_FINE = 65536.0;
 // How many samples' weight a cell keeps at most (so it follows a change), and the same in the
 // frames after the scene changed. A cell with more samples a frame than this follows within a
 // frame or two.
@@ -82,6 +102,20 @@ struct CacheCell {
     home: u32,
     // Whether the cell is within the box that an Edit or a new sun made the cache forget faster in.
     boosted: bool,
+    // The share of the cell's samples that saw the sky; 0 where nothing is known.
+    sky: f32,
+    // The mean over the cell's samples of the light from surfaces and emitters: not the sky's, and
+    // not the face's own sun.
+    surfaces: vec3<f32>,
+}
+
+// One sample of the light that falls on a face.
+struct CacheSample {
+    light: vec3<f32>,
+    // The part of it from surfaces and emitters (`CacheCell::surfaces`).
+    surfaces: vec3<f32>,
+    // Whether the sample's bounce ray saw the sky.
+    escaped: bool,
 }
 
 const CACHE_NONE = 0xffffffffu;
@@ -202,6 +236,8 @@ fn cache_incident(voxel: vec3<i32>, normal: vec3<f32>, distance: f32) -> CacheCe
     cell.check = key.y;
     cell.home = key.x;
     cell.boosted = cache_boosted(voxel);
+    cell.sky = 0.0;
+    cell.surfaces = vec3<f32>(0.0);
     var slot = key.x;
     for (var i = 0u; i < CACHE_PROBE; i++) {
         let at = slot * SLOT_WORDS;
@@ -216,6 +252,12 @@ fn cache_incident(voxel: vec3<i32>, normal: vec3<f32>, distance: f32) -> CacheCe
                 bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_LIGHT + 2u])),
             );
             cell.age = frame.gi.x - atomicLoad(&gi_cache[at + SLOT_LAST]);
+            cell.surfaces = vec3<f32>(
+                bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SURFACES])),
+                bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SURFACES + 1u])),
+                bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SURFACES + 2u])),
+            );
+            cell.sky = bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SKY]));
             return cell;
         }
         if found == 0u {
@@ -228,7 +270,7 @@ fn cache_incident(voxel: vec3<i32>, normal: vec3<f32>, distance: f32) -> CacheCe
 
 // Adds a sample of the incident light to the cell of the key that `cache_incident` found nothing
 // for, or to the slot it found: claims a free slot of the probe if there is no cell yet.
-fn cache_add(cell: CacheCell, sample: vec3<f32>) {
+fn cache_add(cell: CacheCell, sample: CacheSample) {
     var at = cell.slot;
     if at == CACHE_NONE {
         var slot = cell.home;
@@ -258,15 +300,58 @@ fn cache_add(cell: CacheCell, sample: vec3<f32>) {
             return;
         }
     }
-    let v = clamp(sample, vec3<f32>(0.0), vec3<f32>(CACHE_SAMPLE_MAX));
-    let fixed = vec3<u32>(round(v * CACHE_FIXED));
+    let v = clamp(sample.light, vec3<f32>(0.0), vec3<f32>(CACHE_SAMPLE_MAX));
+    let fixed = cache_whole(v);
+    let surfaces = clamp(sample.surfaces, vec3<f32>(0.0), vec3<f32>(CACHE_SAMPLE_MAX));
+    let surfaces_fixed = cache_whole(surfaces);
+    let rest = cache_rest(v);
+    let surfaces_rest = cache_rest(surfaces);
+    atomicAdd(&gi_cache[at + SLOT_SUM_FINE], rest.x);
+    atomicAdd(&gi_cache[at + SLOT_SUM_FINE + 1u], rest.y);
+    atomicAdd(&gi_cache[at + SLOT_SUM_FINE + 2u], rest.z);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE], surfaces_rest.x);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE + 1u], surfaces_rest.y);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_FINE + 2u], surfaces_rest.z);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM], surfaces_fixed.x);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM + 1u], surfaces_fixed.y);
+    atomicAdd(&gi_cache[at + SLOT_SURFACES_SUM + 2u], surfaces_fixed.z);
     atomicAdd(&gi_cache[at + SLOT_SUM], fixed.x);
     atomicAdd(&gi_cache[at + SLOT_SUM + 1u], fixed.y);
     atomicAdd(&gi_cache[at + SLOT_SUM + 2u], fixed.z);
     atomicAdd(&gi_cache[at + SLOT_COUNT], 1u);
+    // Adding an even number leaves bit 0 as it is, so the two commute.
     if cell.boosted {
-        atomicOr(&gi_cache[at + SLOT_BOOST], 1u);
+        atomicOr(&gi_cache[at + SLOT_BOOST], BOOST_FLAG);
     }
+    if sample.escaped {
+        atomicAdd(&gi_cache[at + SLOT_BOOST], BOOST_ESCAPE);
+    }
+}
+
+// A sample in whole steps of 1 / CACHE_FIXED: the one under it, the rest being kept too.
+fn cache_whole(v: vec3<f32>) -> vec3<u32> {
+    return vec3<u32>(floor(v * CACHE_FIXED));
+}
+
+// What `cache_whole` left of a sample, in 1 / CACHE_FINE of a step.
+fn cache_rest(v: vec3<f32>) -> vec3<u32> {
+    return vec3<u32>(round(fract(v * CACHE_FIXED) * CACHE_FINE));
+}
+
+// A slot's sum of the frame, in steps of 1 / CACHE_FIXED: the whole parts at `whole`, the rest at
+// `rest`.
+fn cache_sum(at: u32, whole: u32, rest: u32) -> vec3<f32> {
+    let steps = vec3<f32>(
+        f32(atomicLoad(&gi_cache[at + whole])),
+        f32(atomicLoad(&gi_cache[at + whole + 1u])),
+        f32(atomicLoad(&gi_cache[at + whole + 2u])),
+    );
+    let under = vec3<f32>(
+        f32(atomicLoad(&gi_cache[at + rest])),
+        f32(atomicLoad(&gi_cache[at + rest + 1u])),
+        f32(atomicLoad(&gi_cache[at + rest + 2u])),
+    );
+    return steps + under / CACHE_FINE;
 }
 
 // Folds the frame's samples into each slot's light, and drops (to a tombstone) the slots that have had none for a
@@ -292,14 +377,11 @@ fn gi_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         return;
     }
-    let sum = vec3<f32>(
-        f32(atomicLoad(&gi_cache[at + SLOT_SUM])),
-        f32(atomicLoad(&gi_cache[at + SLOT_SUM + 1u])),
-        f32(atomicLoad(&gi_cache[at + SLOT_SUM + 2u])),
-    );
+    let sum = cache_sum(at, SLOT_SUM, SLOT_SUM_FINE);
     let mean = sum / (CACHE_FIXED * f32(count));
     let kept = bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_WEIGHT]));
-    let boosted = atomicLoad(&gi_cache[at + SLOT_BOOST]) != 0u;
+    let flags = atomicLoad(&gi_cache[at + SLOT_BOOST]);
+    let boosted = (flags & BOOST_FLAG) != 0u;
     let limit = select(CACHE_WEIGHT_MAX, CACHE_WEIGHT_MAX_AFTER_EDIT, boosted);
     let n = f32(count);
     // A cell's first samples are its light; after that each frame moves it by their share.
@@ -310,6 +392,22 @@ fn gi_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_LIGHT + 2u])),
     );
     let light = mix(before, mean, share);
+    let surfaces_sum = cache_sum(at, SLOT_SURFACES_SUM, SLOT_SURFACES_FINE);
+    let surfaces_before = vec3<f32>(
+        bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SURFACES])),
+        bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SURFACES + 1u])),
+        bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SURFACES + 2u])),
+    );
+    let surfaces = mix(surfaces_before, surfaces_sum / (CACHE_FIXED * n), share);
+    let seen_sky = f32(flags / BOOST_ESCAPE) / n;
+    let sky = mix(bitcast<f32>(atomicLoad(&gi_cache[at + SLOT_SKY])), seen_sky, share);
+    atomicStore(&gi_cache[at + SLOT_SKY], bitcast<u32>(sky));
+    atomicStore(&gi_cache[at + SLOT_SURFACES], bitcast<u32>(surfaces.x));
+    atomicStore(&gi_cache[at + SLOT_SURFACES + 1u], bitcast<u32>(surfaces.y));
+    atomicStore(&gi_cache[at + SLOT_SURFACES + 2u], bitcast<u32>(surfaces.z));
+    atomicStore(&gi_cache[at + SLOT_SURFACES_SUM], 0u);
+    atomicStore(&gi_cache[at + SLOT_SURFACES_SUM + 1u], 0u);
+    atomicStore(&gi_cache[at + SLOT_SURFACES_SUM + 2u], 0u);
     atomicStore(&gi_cache[at + SLOT_LIGHT], bitcast<u32>(light.x));
     atomicStore(&gi_cache[at + SLOT_LIGHT + 1u], bitcast<u32>(light.y));
     atomicStore(&gi_cache[at + SLOT_LIGHT + 2u], bitcast<u32>(light.z));
@@ -318,6 +416,10 @@ fn gi_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicStore(&gi_cache[at + SLOT_SUM], 0u);
     atomicStore(&gi_cache[at + SLOT_SUM + 1u], 0u);
     atomicStore(&gi_cache[at + SLOT_SUM + 2u], 0u);
+    for (var c = 0u; c < 3u; c++) {
+        atomicStore(&gi_cache[at + SLOT_SUM_FINE + c], 0u);
+        atomicStore(&gi_cache[at + SLOT_SURFACES_FINE + c], 0u);
+    }
     atomicStore(&gi_cache[at + SLOT_COUNT], 0u);
     atomicStore(&gi_cache[at + SLOT_BOOST], 0u);
 }

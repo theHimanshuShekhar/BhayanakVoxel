@@ -24,8 +24,10 @@ use super::landform::{bell, smoothstep};
 use super::{PIECE, area_weights, centre, join, split, step};
 use crate::noise::Warp;
 
-/// Plates of the reference Planet (320 km), as the prototype had: about 36 000 km² each, 190 km
-/// across.
+/// Plates of the reference Planet (`radius_km` is the feature radius the landform model works
+/// in, see `scaling.rs`): at the tuned 320 km feature sphere, 36 plates, about 36 000 km² each,
+/// 190 km across, and 8 continents. A 50 km Planet's feature sphere is 213 km (16 plates, 4
+/// continents) and a 200 km one's 474 km (79 plates, 18 continents).
 const REFERENCE_PLATES: f64 = 36.0;
 const REFERENCE_RADIUS_KM: f64 = 320.0;
 
@@ -76,8 +78,9 @@ const EDGE_FADE_KM: f64 = 80.0;
 /// The signed distance to the coast is cut to this, in km.
 pub const COAST_LIMIT_KM: f64 = 420.0;
 
-/// How many plates a Planet of `radius_km` has: the reference's, in proportion to the area, and at
-/// least two (so that even a 40 km test Planet has a continental plate and an oceanic one).
+/// How many plates a Planet of feature radius `radius_km` has: the reference's, in proportion to
+/// the area, and at least two (so that even the 40 km test Planet has a continental plate and an
+/// oceanic one).
 pub fn plate_count(radius_km: f64) -> usize {
     let share = radius_km / REFERENCE_RADIUS_KM;
     let n = REFERENCE_PLATES * share * share + 0.5;
@@ -686,9 +689,9 @@ mod tests {
     }
 
     /// No field jumps where a plate's reach ends ([`EDGE_REACH_KM`]), on three seeds. The reach is
-    /// never met on the 320 km Planet (the greatest distance to an edge is 342 km over 24 seeds),
-    /// so this runs on a Planet of 640 km, where a plate has 144 neighbours and most are out of
-    /// reach. The plate's view is compared (`as_if_in`, in f64, bisected to 3 km / 2^40 of the
+    /// never met on the 320 km reference Planet (the greatest distance to an edge is 342 km over 24
+    /// seeds), so this runs on a Planet of 640 km, where its plates are 4 times as many and most
+    /// are out of reach. The plate's view is compared (`as_if_in`, in f64, bisected to 3 km / 2^40 of the
     /// reach), where the other plates' terms are continuous and cancel out. Cut off hard (until
     /// round 3 of #290) the convergence jumped there by up to 0.44 and `range x conv` by 0.18, over
     /// about 68 000 crossings of each seed (the plateau belt's tail, 0.018 at the push of 0.5, is hidden by the nearer

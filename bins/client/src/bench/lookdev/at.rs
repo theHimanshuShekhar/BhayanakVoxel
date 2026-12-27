@@ -1,7 +1,7 @@
 //! Look-dev shots by coordinates (#364): `client lookdev --out DIR --at LAT,LON[,HEIGHT] [--look
 //! BEARING[,PITCH]]`, or a shot list (`--shots FILE.toml`), draw the Primary image (settled) and the
 //! Reference at any place of the Planet, as the tour draws its found ones ([`super::tour::draw`]):
-//! the level 0 ring built round the camera, the Guard, the game's look with the tour's haze.
+//! the level 0 ring built round the camera, the Guard, the game's look.
 //!
 //! - `--at LAT,LON[,HEIGHT]`: degrees, degrees and metres over the ground (default 2 m, eye height); `--from
 //!   sea` makes the height over sea level.
@@ -14,7 +14,9 @@
 //! - `--sun DEGREES`: the sun's elevation (default 60, the tour's noon).
 //!
 //! A shot list is TOML: `[[shot]]` with `name`, `at` and `look` as in `docs/showcase.md` (a `brick` or
-//! `voxel` here is the direction, and takes a `height`), and optionally `sun` and `haze`.
+//! `voxel` here is the direction, and takes a `height`), and optionally `sun`. A night shot gives a
+//! `time` of day instead, and may give the `moon`'s phase, its `moon_bearing`, `lamps` and a `night`
+//! look variant (`{ limit, violet, mute, glow }`) (#490).
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -33,6 +35,8 @@ use crate::showcase::script::{self, Places, Spot};
 
 /// The tour's noon.
 const NOON: f64 = 60.0;
+/// Where a night shot turns the Moon to unless it says: in view, to the side.
+const MOON_BEARING: f64 = 25.0;
 /// Metres at which a camera is "at eye height", and so looks level, not down.
 const EYE_BELOW: f64 = 300.0;
 
@@ -45,7 +49,46 @@ pub struct Shot {
     #[serde(default)]
     pub look: Spot,
     pub sun: Option<f64>,
-    pub haze: Option<f32>,
+    /// The World clock's time of day (0 is midnight, 0.5 noon): the shot is drawn under that sky,
+    /// its sun, Moon, night and stars (#490), in place of `sun`.
+    pub time: Option<f64>,
+    /// The Moon's lit fraction, 0 (new) to 1 (full, the default). With `time` only.
+    pub moon: Option<f64>,
+    /// Degrees to the right of the way the camera looks that the Moon is turned to (default 25).
+    /// With `time` only.
+    pub moon_bearing: Option<f64>,
+    /// Warm lamps on posts, each `[ahead, right]` in metres from the camera over the ground.
+    #[serde(default)]
+    pub lamps: Vec<[f64; 2]>,
+    /// A variant of the night look ([`render::night::NightLook`]); what it leaves out is the
+    /// game's. With `time` only.
+    #[serde(default)]
+    pub night: Night,
+}
+
+/// The night look's variants, as a shot says them: `night = { limit = -2, violet = 1.5 }`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Night {
+    /// The night limit, EV100.
+    pub limit: Option<f32>,
+    pub violet: Option<f32>,
+    pub mute: Option<f32>,
+    pub glow: Option<f32>,
+    pub moon_tint: Option<f32>,
+}
+
+impl Night {
+    fn look(self) -> render::night::NightLook {
+        let game = render::night::NightLook::default();
+        render::night::NightLook {
+            moon_tint: self.moon_tint.unwrap_or(game.moon_tint),
+            limit_ev100: self.limit.unwrap_or(game.limit_ev100),
+            violet: self.violet.unwrap_or(game.violet),
+            mute: self.mute.unwrap_or(game.mute),
+            glow: self.glow.unwrap_or(game.glow),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,7 +150,11 @@ impl Request {
                     },
                     look: Spot::default(),
                     sun: None,
-                    haze: None,
+                    time: None,
+                    moon: None,
+                    moon_bearing: None,
+                    lamps: Vec::new(),
+                    night: Night::default(),
                 });
             }
             "--at-brick" => {
@@ -121,7 +168,11 @@ impl Request {
                     },
                     look: Spot::default(),
                     sun: None,
-                    haze: None,
+                    time: None,
+                    moon: None,
+                    moon_bearing: None,
+                    lamps: Vec::new(),
+                    night: Night::default(),
                 });
             }
             "--look" => {
@@ -178,17 +229,6 @@ fn unit(v: [f64; 3]) -> [f64; 3] {
     v.map(|c| c / n)
 }
 
-/// The tour's haze for a camera `metres` up: the eye-height valley's, a vista's, a high one's.
-fn haze_for(metres: f64) -> f32 {
-    if metres < EYE_BELOW {
-        0.015
-    } else if metres < 3_000.0 {
-        0.01
-    } else {
-        0.0075
-    }
-}
-
 /// A shot found: where the camera is and what it looks at, in the tour's terms.
 pub fn found(shot: &Shot, places: &dyn Places) -> Result<Found, String> {
     let mut at = shot.at.clone();
@@ -239,8 +279,15 @@ pub fn found(shot: &Shot, places: &dyn Places) -> Result<Found, String> {
         camera: TourSpot::At(position),
         target: TourSpot::At(target),
         site: TourSpot::At(position),
-        sun: Sun::Elevation(shot.sun.unwrap_or(NOON)),
-        haze: Some(shot.haze.unwrap_or_else(|| haze_for(metres))),
+        sun: match shot.time {
+            Some(time) => Sun::Day {
+                time,
+                moon: shot.moon.unwrap_or(1.0),
+                moon_bearing: shot.moon_bearing.unwrap_or(MOON_BEARING),
+                look: shot.night.look(),
+            },
+            None => Sun::Elevation(shot.sun.unwrap_or(NOON)),
+        },
         cave: false,
     })
 }
@@ -266,7 +313,7 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
         let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
         (Planet::new(map), crate::loader::GUARD_FIRST + 2)
     } else {
-        eprintln!("making the 320 km world map (about 25 s)...");
+        eprintln!("making the world map (about 25 s)...");
         (
             crate::planet_of(crate::world_map().0),
             crate::loader::GUARD_FIRST,
@@ -285,7 +332,7 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
         let image = match found(shot, &places) {
             Ok(found) => {
                 eprintln!("[{n}] {name}: {}", found.note);
-                let drawn = draw(&planet, &world, &found, guard_first, options)?;
+                let drawn = draw(&planet, &world, &found, guard_first, options, &shot.lamps)?;
                 let dir = options.out.join(format!("{n:02}-{}", slug(&name)));
                 std::fs::create_dir_all(&dir)?;
                 write_png(&dir.join("primary-settled.png"), &drawn.primary)?;
@@ -385,18 +432,16 @@ mod tests {
             height(p)
         );
         assert_eq!(f.sun, Sun::Elevation(60.0));
-        assert_eq!(f.haze, Some(0.015));
     }
 
     #[test]
-    fn from_up_high_the_default_look_is_down_and_the_haze_a_vistas() {
+    fn from_up_high_the_default_look_is_down() {
         let shots = request(&["--at", "10,20,500"]).all().unwrap();
         let f = found(&shots[0], &Sphere).unwrap();
         let (TourSpot::At(p), TourSpot::At(t)) = (f.camera, f.target) else {
             panic!()
         };
         assert!(height(t) < height(p) - 10.0);
-        assert_eq!(f.haze, Some(0.01));
     }
 
     #[test]
@@ -432,12 +477,14 @@ mod tests {
         let file = dir.join("shots.toml");
         std::fs::write(
             &file,
-            "[[shot]]\nname = \"a\"\nat = { brick = [1, 2, 3], height = 2 }\nsun = 30\n[[shot]]\nat = { lat = 1, lon = 2 }\nlook = { bearing = 45, pitch = 5 }\n",
+            "[[shot]]\nname = \"a\"\nat = { brick = [1, 2, 3], height = 2 }\nsun = 30\nnight = { limit = -2.0 }\n[[shot]]\nat = { lat = 1, lon = 2 }\nlook = { bearing = 45, pitch = 5 }\n",
         )
         .unwrap();
         let shots = request(&["--shots", file.to_str().unwrap()]).all().unwrap();
         assert_eq!(shots.len(), 2);
         assert_eq!(shots[0].name.as_deref(), Some("a"));
+        assert_eq!(shots[0].night.look().limit_ev100, -2.0);
+        assert_eq!(shots[1].night.look(), render::night::NightLook::default());
         std::fs::write(&file, "[[shot]]\nat = { lat = 1, lon = 2 }\nbogus = 1\n").unwrap();
         assert!(request(&["--shots", file.to_str().unwrap()]).all().is_err());
         assert!(request(&[]).all().is_err());
@@ -453,7 +500,7 @@ mod tests {
     /// within 150 m. (#294's golden bricks are of the golden test's seed, not the client's, and were
     /// sea here: the file once held them.)
     #[test]
-    #[ignore = "makes the 320 km world map (25 s cold, from the cache after)"]
+    #[ignore = "makes the world map (25 s cold, from the cache after)"]
     fn the_recorded_sites_are_land_of_the_kind_they_name() {
         use crate::bench::lookdev::tour::sites::{SLOPE_BASE_M, ground_m, slope_degrees};
         let planet = Planet::new(crate::world_map().0);

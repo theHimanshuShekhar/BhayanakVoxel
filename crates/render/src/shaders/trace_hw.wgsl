@@ -138,14 +138,21 @@ fn trace_within(ray: Ray, reach_t: f32) -> Hit {
     return nearest;
 }
 
-// Whether a solid Voxel is in the ray's way within `reach_t`, which ends at the first one that any
-// box has (the order the boxes come in is the hardware's, not the ray's): `occluded`, for the
-// backend with early-out shadows (`shaders::hardware`).
-fn occluded_any_hit(ray: Ray, reach_t: f32) -> bool {
+// A shadow ray's transmittance through foliage within `reach_t`, up to `max_depth` level-0 Voxels,
+// by ray queries: `occluded`, for the ray-query backend (`shaders::hardware`). It first runs an
+// any-hit query: a ray that meets no box is clear (1), and an opaque hit anywhere on it is blocked
+// (0). Once it meets a foliage Voxel it stops the any-hit query and runs the nearest-hit walk
+// (`trace_through`, over this module's `trace_within`), which makes the same choice as the compute
+// walk (#402): a level-L foliage Voxel loses `transmission^(2^L)` and counts 2^L toward the cap,
+// and the cap counts level-0 Voxels, so the two backends agree. Stopping at the first foliage hit
+// matters: the any-hit query never commits an intersection, so it would otherwise walk every
+// candidate box left along the whole ray before handing the same ray to `trace_through`.
+fn occluded_any_hit(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
     let w = hw_walk(ray);
     let origin = vec3<f32>(ray.cell - hw_anchor.xyz) + ray.origin;
     var rq: ray_query;
     rayQueryInitialize(&rq, hw_tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, 0.0, reach_t, origin, w.d));
+    var foliage = false;
     loop {
         if !rayQueryProceed(&rq) {
             break;
@@ -156,8 +163,16 @@ fn occluded_any_hit(ray: Ray, reach_t: f32) -> bool {
         }
         let h = hw_candidate(ray, w, c, reach_t);
         if h.hit && h.t < reach_t {
-            return true;
+            if transmission(h.material) <= 0.0 {
+                return 0.0;
+            }
+            foliage = true;
+            break;
         }
     }
-    return false;
+    if !foliage {
+        return 1.0;
+    }
+    let through = trace_through(ray, reach_t, max_depth);
+    return select(through.transmittance, 0.0, through.hit.hit);
 }

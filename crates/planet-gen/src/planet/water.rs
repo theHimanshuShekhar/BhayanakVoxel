@@ -27,9 +27,9 @@
 //! spec has it), and a river below the level's cutoff has no channel and so no entry
 //! ([`rivers::CUTOFF`]).
 
-use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry};
+use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry, is_wet};
 
-use super::{ICE_THICKNESS, Planet, SLACK, Samples, WATER, distance, radii_of_box};
+use super::{ICE_THICKNESS, Planet, SLACK, Samples, distance, radii_of_box};
 use crate::biomes;
 use crate::rivers::{Near, WaterAt};
 use crate::world_map::NO_LAKE;
@@ -118,13 +118,36 @@ impl Planet {
         Some(WaterEntry::new(middle, flow, calm, flags))
     }
 
-    /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water, for
-    /// certain and without generating it, at any depth: it is wholly above the ground and wholly
-    /// below sea level, and no ice on a polar sea is in it. It is the sea proof that
-    /// [`Planet::solid_below`] has with the ice left out (the generator makes the same bricks
-    /// `Brick::solid(WATER)` by the same bounds). `false` means that it is not known: the water of
-    /// a lake or a river is not proved here, only the brick says it (ADR 0014, ticket 3a).
+    /// Whether a sea Plant (#531) can stand in the water of the brick at `coord` of mip `level`:
+    /// the one place that says where the sea's water is not only water, and every proof that a
+    /// brick is plain water asks it. It is of the Voxels of level 0 under the brick, so
+    /// geometry, and never `false` where a strand of seagrass or of kelp is.
+    pub fn sea_plants_may_stand(&self, level: usize, coord: BrickCoord) -> bool {
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let low = coord.0.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
+        });
+        let radii = radii_of_box(low, high);
+        self.seagrass_in_box(&corners, radii, 0.0) || self.kelp_in_box(level, &corners, radii)
+    }
+
+    /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water and
+    /// nothing else, for certain and without generating it: [`Planet::see_through`], where no sea
+    /// Plant can stand.
     pub fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        !self.sea_plants_may_stand(level, coord) && self.see_through(level, coord)
+    }
+
+    /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water or stands
+    /// in water (a sea Plant), for certain and without generating it, at any depth: it is wholly
+    /// above the ground and wholly below sea level, and no ice on a polar sea is in it. It is the
+    /// sea proof that [`Planet::solid_below`] has with the ice left out (the generator makes the
+    /// same bricks `Brick::solid(WATER)` by the same bounds, where no sea Plant stands). `false`
+    /// means that it is not known: the water of a lake or a river is not proved here, only the
+    /// brick says it (ADR 0014, ticket 3a).
+    pub fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
         let high = low.map(|l| l + width);
@@ -136,16 +159,19 @@ impl Planet {
         let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
             std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
         });
-        let (_, highest) = self.ground_range(&corners, 1.0);
+        let (_, highest) = self.ground_range(&corners, width);
         if sea + highest - near + SLACK > 0.0 {
             return false;
         }
         far < sea - ICE_THICKNESS
-            || self.map.ground_over(&corners).is_some_and(|set| {
-                set.biomes()
-                    .iter()
-                    .all(|&id| !biomes::table().get(id).sea_ice)
-            })
+            || self
+                .map
+                .ground_over_sized(&corners, width)
+                .is_some_and(|set| {
+                    set.biomes()
+                        .iter()
+                        .all(|&id| !biomes::table().get(id).sea_ice)
+                })
     }
 
     /// Whether some part of the brick at `coord` of mip `level` is within the reach (the tier's D,
@@ -209,12 +235,12 @@ impl Planet {
     }
 }
 
-/// Whether `brick` has any Voxel of water.
+/// Whether `brick` has any Voxel of water, or one that stands in water.
 fn holds_water(brick: &Brick) -> bool {
     match brick.view() {
         BrickView::Air => false,
-        BrickView::Solid(material) => material == WATER,
-        BrickView::Mixed { palette, .. } => palette.contains(&WATER),
+        BrickView::Solid(material) => is_wet(material),
+        BrickView::Mixed { palette, .. } => palette.iter().any(|&m| is_wet(m)),
     }
 }
 
@@ -222,12 +248,13 @@ fn holds_water(brick: &Brick) -> bool {
 fn has_water_above(brick: &Brick, samples: &Samples, sea: f64) -> bool {
     (0..512usize).any(|k| {
         let local = [k & 7, k >> 3 & 7, k >> 6].map(|v| v as u8);
-        brick.get(local) == Some(WATER) && distance(samples.at(local)) >= sea
+        brick.get(local).is_some_and(is_wet) && distance(samples.at(local)) >= sea
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::WATER;
     use super::*;
     use crate::planet::tests::planet;
     use crate::world_map::NO_RECEIVER;
@@ -244,19 +271,26 @@ mod tests {
             for j in 0..map.size() {
                 for i in 0..map.size() {
                     let t = map.texel(f, i, j);
-                    if t.lake != NO_LAKE || (t.drainage >= 112 && t.receiver != NO_RECEIVER) {
+                    if t.lake != NO_LAKE
+                        || (t.drainage >= map.river_threshold() && t.receiver != NO_RECEIVER)
+                    {
                         texels.push((f, i, j));
                     }
                 }
             }
         }
         let size = f64::from(BRICK_SIZE << level);
+        let voxel = f64::from(1u32 << level);
         (0..count as i32)
             .map(|k| {
                 let h = |n: i32| crate::hash(SEED ^ 0x366, [k, n, salt]);
                 let (f, i, j) = texels[h(0) as usize % texels.len()];
                 let spread = std::f64::consts::FRAC_PI_2 / f64::from(map.size()) * 0.5;
-                let middle = map.texel_direction(f, i, j);
+                // The map is read at the shared warp's place (#417): the physical ground of a
+                // river or lake texel is where the warp moves a point to that texel, so invert it.
+                let middle = map
+                    .warp()
+                    .inverse_direction(map.texel_direction(f, i, j), voxel);
                 let shifted: [f64; 3] = std::array::from_fn(|a| {
                     middle[a] + ((h(1 + a as i32) % 2001) as f64 / 1000.0 - 1.0) * spread
                 });
@@ -361,9 +395,20 @@ mod tests {
                     if t.lake == NO_LAKE {
                         continue;
                     }
+                    // Deep in the lake, away from the inflow and outflow where a river edge can
+                    // still reach the brick with its fall (the lake's shore and streams).
+                    if (0..8).any(|slot| {
+                        map.neighbour8(f, i, j, slot)
+                            .is_none_or(|(nf, ni, nj)| map.texel(nf, ni, nj).lake != t.lake)
+                    }) {
+                        continue;
+                    }
                     let level = map.lake_level(t.lake);
-                    let d = map.texel_direction(f, i, j);
-                    let d = d.map(|c| c / distance(d));
+                    // The map is read at the shared warp's place (#417): the physical ground of
+                    // a lake texel is where the warp moves a point to that texel, so invert it.
+                    let d = map
+                        .warp()
+                        .inverse_direction(map.texel_direction(f, i, j), 1.0);
                     let at = |radius: f64| {
                         let voxel = d.map(|c| (c * radius).round() as i32);
                         let coord = brick_store::VoxelCoord(voxel).brick();
@@ -494,7 +539,7 @@ mod tests {
         let hash = |threads: usize| -> u64 {
             let mut all = Vec::new();
             for level in [0usize, 1, 2, 4, 6, 8] {
-                let coords = bricks_near_water(level, 250, 900 + level as i32);
+                let coords = bricks_near_water(level, 300, 900 + level as i32);
                 let entries = machine::par_map(&coords, 4, threads, |&coord| {
                     let brick = planet().generate(level, coord);
                     planet().water_entry(level, coord, &brick)
@@ -564,6 +609,8 @@ mod tests {
     /// table does, which is on purpose and says so; the terrain's goldens do not. Generator 23
     /// (#389, #334) moved the river's ground and junction water, so the entries of the bricks
     /// near them changed; the reused junction cap and fall edges of the round-3 review moved
-    /// them again.
-    const PINNED_ENTRY_HASH: u64 = 0x7937_fb80_49d2_ae11;
+    /// them again. The Glaciers (#418,
+    /// generator 37) moved the ground, and with it the bricks near water: more are sampled, as 250
+    /// a level gave under 100 entries.
+    const PINNED_ENTRY_HASH: u64 = 0x27d2_2595_aead_dbce;
 }

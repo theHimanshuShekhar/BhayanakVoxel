@@ -1,16 +1,62 @@
 # cargo-nextest settings (docs/agents/ci.md). Nothing here changes what a test checks or whether it
-# runs: only the order in which a shard starts them.
+# runs: only the order in which a shard starts them, and how many of the heavy ones run at once.
+
+# Memory, not order (#461). A broad filter that matches the bench tests used to start one per CPU,
+# and each of these runs a full `client bench` or holds the scene in memory: bench::crystals about
+# 3.2 GB resident, bench::landscape about 1.6 GB, the streaming runs 0.1 to 0.7 GB each plus the
+# `client bench` child's 0.7 GB. On the 14-CPU, 23.6 GB Linux dev box a run filtered to the bench
+# tests reached about 18 GB and the machine thrashed (2026-12-21). This group caps them at two at
+# once on every machine, so a filtered run cannot start a dozen. `priority` is unchanged and still
+# sets the order; the two settings are separate and combine.
+#
+# CI's `linux-tests` shards have 4 vCPUs, so the group can add a test's time to a shard that holds
+# three of these (two run, the third waits); it never makes a shard wait for a test that is not in
+# the group. The tests that are quick and small are left out for that reason: `render::rings` is in
+# the `priority` list for its time as a whole binary, but only its long walk is here, since its
+# golden tests are seconds each. docs/agents/ci.md has the effect on a shard.
+[test-groups]
+heavy-bench = { max-threads = 2 }
+
+# The tests that launch the client bench or hold the scene: the streaming runs, the bench modules
+# whose tests run a short bench (crystals, landscape, caves, water, ground, edits, stream, realtime,
+# lookdev), the rings' walk, the day cycle and the prefetch simulator's path tests (one test a path,
+# 0.7 to 1.5 GB each, #476). Whole modules are listed, so their
+# few quick unit tests queue for a slot too, which costs milliseconds. A new test that launches
+# `client bench` or holds a scene of a gigabyte or more belongs here too.
+[[profile.default.overrides]]
+filter = '''
+test(~streaming_tests::flying_away_and_back_keeps_the_store_within_its_budget)
+| test(~streaming_tests::flying_with_margins_evicts_the_trail)
+| test(~the_day_cycle_reports_a_sped_up_day_with_its_frames_exposure_and_cache)
+| test(~the_hardware_follows_the_rings_as_they_move_with_no_group_stale_and_no_hole)
+| test(~the_short_bench_writes_a_report_and_screenshots)
+| test(~the_streaming_mode_reports_the_counts_of_a_stepped_run)
+| test(~bench::crystals::)
+| test(~bench::landscape::)
+| test(~bench::caves::)
+| test(~bench::water::)
+| test(~bench::ground::)
+| test(~bench::edits::)
+| test(~bench::stream::tests::)
+| test(~bench::realtime::tests::)
+| test(~bench::lookdev::)
+| test(~bench::tests::the_flights_updates_are_logged_by_where_in_the_run_they_were_made)
+| binary_id(prefetch-sim::suite)
+'''
+test-group = 'heavy-bench'
 
 # A shard cannot finish before its longest test does, and nextest starts tests in the order of
 # their binaries, so a test of several minutes that is reached late sets the shard's end. These
 # start first. The times are what the CI shards measured on 2026-11-27 (four vCPUs, lavapipe);
 # when a test that takes this long is added, or one here gets fast, change the list.
 [[profile.default.overrides]]
-# Over five minutes.
+# Over five minutes (a_spawn_is_never_clear_when_a_cave_is_carved_… was 209 s before #417 and
+# is over 10 minutes after: the ring's 100 tiles each bound the ground through the shared warp).
 filter = '''
 test(~streaming_tests::flying_away_and_back_keeps_the_store_within_its_budget)
 | test(~the_day_cycle_reports_a_sped_up_day_with_its_frames_exposure_and_cache)
 | test(~the_hardware_follows_the_rings_as_they_move_with_no_group_stale_and_no_hole)
+| test(~a_spawn_is_never_clear_when_a_cave_is_carved_within_the_reach_whatever_the_ground_does)
 '''
 priority = 100
 
@@ -25,6 +71,7 @@ test(~streaming_tests::flying_with_margins_evicts_the_trail)
 | test(~bench::landscape::the_landscape_from_the_ground_500_m)
 | test(~bench::lookdev::run::tests::a_short_run_writes_a_folder)
 | test(~bench::stream::tests::the_extra_cost_changes_no_count)
+| test(~bench::stream::tests::the_stepped_run_gives_the_golden_counts_at_1_and_4_threads)
 | binary_id(prefetch-sim::suite)
 | test(~the_cache_keeps_up_with_a_drifting_sun)
 '''

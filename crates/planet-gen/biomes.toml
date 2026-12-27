@@ -29,6 +29,13 @@
 #   surface        the topmost Material, `surface_depth` metres thick.
 #   subsoil        the Material under it, down to `subsoil_depth` metres below the ground.
 #   strata         bands below the subsoil, each `{ to = metres below the ground, material }`.
+#   bands          the colour bands of layered rock, for the Biomes of a Province whose kind has
+#                  `bands` in `provinces.toml` (canyon country and badlands, #418): a short list
+#                  of `{ hard = material, soft = material }` pairs. Below the subsoil and above
+#                  the strata's end (48 m), the rock follows the Province's beds by the layer
+#                  coordinate instead of depth; the pair index hashed picks one of these pairs,
+#                  and a hard layer takes the hard Material, a soft one the soft Material. Empty
+#                  for a row whose rock stays by depth everywhere (it never takes layered rock).
 #   bedrock        the Material from the last band down to the strata's end (48 m,
 #                  `planet::STRATA_DEPTH`); deep rock lies below. Granite in a range, basalt on
 #                  the deep sea floor, sandstone or limestone in sediment (#294); also what a
@@ -50,16 +57,40 @@
 #                  dryness of the ground. A row that does not list a kind gives it the kind's own
 #                  default (the tubes: all of it; the crystals, until the crystal and cave rows of
 #                  #300 and #304: the world map's crystal country). Empty for every row until then.
-#   plants         the Plants it grows, `{ kind, density }` (#205): the kind is "conifer",
-#                  "broadleaf", "jungle", "savanna", "cactus", "log" (a fallen log or a stump),
-#                  "copse" (broadleaf trees in the patches of a low-frequency noise, and a few
-#                  lone ones outside them) or "riparian" (broadleaf trees only within 40 m of a
-#                  river or a lake). The densities of a row are shares of 0..1 of the ground's
-#                  candidate places, laid end to end, so a row's sum is at most 1; what share of
-#                  the ground the crowns cover is measured by `planet::trees` tests (about 80% for
-#                  the Temperate forest and the Jungle, 60% for the Boreal valley, 5 to 10% for the
-#                  Savanna away from water, and about 80% in the band of a dry row's "riparian"
-#                  trees, which is 0.65 as in the forests). Empty for a row with no Plants.
+#   plants         the Plants it grows, `{ kind, density }` (#205, #523, `docs/plants.md` §2): a
+#                  tree of a species ("oak", "maple", "birch", "beech", "pine", "spruce", "fir" or
+#                  "larch", #522; "willow", "poplar", "cherry", "swamp_cypress", "column_cypress",
+#                  "acacia", "baobab", "jungle_tree", "small_jungle_tree" or "palm", #524),
+#                  "cactus" or "log" (a fallen log or a stump).
+#                  Before a tree's name and a colon: "copse:" (in the patches of a low-frequency
+#                  noise, and a few lone ones outside them), "riparian:" (only within 40 m of a
+#                  river or a lake) or "spire:" (grown taller than its forest, singly and in small
+#                  groups). A bare "copse" or "riparian" is oak. The densities of these are shares
+#                  of 0..1 of the ground's candidate places, laid end to end, so a row's sum is at
+#                  most 1; what share of the ground the crowns cover is measured by `planet::trees`
+#                  tests (about 80% for the Temperate forest and the Jungle, 60% for the Boreal
+#                  valley, 5 to 10% for the Savanna away from water, and about 80% in the band of a
+#                  dry row's "riparian" trees). Empty for a row with no Plants.
+#                  Three prefixes add no trees of their own but say what some are:
+#                  "bank:" (the density is the share of the trees within 40 m of water that are
+#                  this one), "grove:" (the share of the small groves, 30 m or so across, that are
+#                  of this one) and "row:" (the share of cells 51 m wide with this one alone, as a
+#                  pair or in a row; these do add the few trees of the line).
+#                  An entry may also say:
+#                  `lead = true`: the kind leads patches of the forest, 50 to 150 m across. In a
+#                  patch one of the leading kinds takes most of their chance; over many patches
+#                  each has its own.
+#                  `cool`, `dry`: how much more of it there is where the place is colder, and
+#                  drier, than the row's own `temperature` and `moisture` (negative: less). The
+#                  chance is multiplied by 1 + cool * c + dry * d, where c and d are from -1 to 1
+#                  (5 degrees and 0.2 of moisture); the row's total stays as it was. A "grove:" or
+#                  "row:" entry grows only where that is at least 1.
+#                  `wants`: the tree of `docs/plants.md` that this kind stands in for until it
+#                  grows.
+#   blades         the blades of grass fur on its surface (#434), `{ chance, flowers, dry }`: the
+#                  share of the 5 cm columns with a blade (400 columns a square metre; at most
+#                  0.9, 0 for none), the share of those with a flower on top, and whether the
+#                  greens are dry ones (`planet::trees::blades`).
 #   cover          the ground cover and undergrowth it grows (#273), `{ kind, density }`: "grass"
 #                  (tufts), "dry_grass", "flowers" (in drifts), "fern", "bush" (leaves on solid
 #                  twigs), "shrub" (a low, dry or conifer one) or "mushroom" (in patches). Each
@@ -85,6 +116,7 @@ surface_depth = 0.6
 subsoil = "packed ice"
 subsoil_depth = 4.0
 strata = [{ to = 10.0, material = "gravel" }]
+bands = []
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.8
@@ -93,6 +125,7 @@ reef_depth = 0.0
 formations = [
     { kind = "leaning cliffs", density = 1.0 },
 ]
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -108,19 +141,24 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 6.0, material = "gravel" }]
+bands = []
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.35, flowers = 0.02, dry = false }
 cover = [
     { kind = "grass", density = 0.35 },
     { kind = "flowers", density = 0.15 },
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "conifer", density = 0.2 },
+    { kind = "spruce", density = 0.039, lead = true, cool = 0.3 },
+    { kind = "fir", density = 0.079, lead = true, dry = -0.3 },
+    { kind = "larch", density = 0.061, lead = true, dry = 0.4 },
+    { kind = "pine", density = 0.022, dry = 0.5 },
     { kind = "log", density = 0.02 },
 ]
 
@@ -136,18 +174,23 @@ surface_depth = 0.6
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = []
+bands = []
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.9
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.12 },
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "conifer", density = 0.12 },
+    { kind = "pine", density = 0.089, lead = true, dry = 0.3 },
+    { kind = "fir", density = 0.011, lead = true, cool = 0.3, dry = -0.3 },
+    { kind = "larch", density = 0.0055, lead = true, cool = 0.5 },
+    { kind = "spruce", density = 0.0055, lead = true, cool = 0.5, dry = -0.5 },
 ]
 
 [[biome]]
@@ -162,12 +205,14 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 8.0, material = "clay" }]
+bands = []
 bedrock = "granite"
 bank = "mud"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.3, flowers = 0.015, dry = false }
 cover = [
     { kind = "fern", density = 0.35 },
     { kind = "grass", density = 0.2 },
@@ -175,7 +220,10 @@ cover = [
     { kind = "mushroom", density = 0.05 },
 ]
 plants = [
-    { kind = "jungle", density = 0.1 },
+    { kind = "jungle_tree", density = 0.106, lead = true },
+    { kind = "small_jungle_tree", density = 0.13 },
+    { kind = "jungle_tree", density = 0.004, wants = "lone jungle giant" },
+    { kind = "grove:palm", density = 0.25 },
     { kind = "log", density = 0.02 },
 ]
 
@@ -191,18 +239,24 @@ surface_depth = 0.8
 subsoil = "sandstone"
 subsoil_depth = 6.0
 strata = []
+bands = [{ hard = "sandstone", soft = "red sand" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }]
 bedrock = "granite"
 bank = "sand"
 roughness = 0.75
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.15 },
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "riparian", density = 0.65 },
+    { kind = "riparian:willow", density = 0.53, lead = true },
+    { kind = "riparian:oak", density = 0.255, lead = true },
+    { kind = "riparian:poplar", density = 0.05, lead = true },
+    { kind = "pine", density = 0.004 },
+    { kind = "row:column_cypress", density = 0.12 },
 ]
 
 # ---- Valley -----------------------------------------------------------------------------------
@@ -219,12 +273,14 @@ surface_depth = 0.5
 subsoil = "soil"
 subsoil_depth = 5.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.6, flowers = 0.02, dry = false }
 cover = [
     { kind = "grass", density = 0.45 },
     { kind = "flowers", density = 0.3 },
@@ -232,9 +288,13 @@ cover = [
     { kind = "fern", density = 0.05 },
 ]
 plants = [
-    { kind = "broadleaf", density = 0.45 },
-    { kind = "conifer", density = 0.05 },
+    { kind = "oak", density = 0.133, lead = true, cool = -0.3 },
+    { kind = "maple", density = 0.183, lead = true, dry = -0.3 },
+    { kind = "beech", density = 0.115, cool = 0.3 },
+    { kind = "birch", density = 0.033, cool = 0.4 },
     { kind = "log", density = 0.04 },
+    { kind = "bank:willow", density = 0.35 },
+    { kind = "grove:cherry", density = 0.2 },
 ]
 
 [[biome]]
@@ -249,12 +309,14 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "gravel" }, { hard = "shale", soft = "gravel" }]
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.25, flowers = 0.01, dry = false }
 cover = [
     { kind = "fern", density = 0.25 },
     { kind = "grass", density = 0.15 },
@@ -262,7 +324,11 @@ cover = [
     { kind = "mushroom", density = 0.12 },
 ]
 plants = [
-    { kind = "conifer", density = 0.5 },
+    { kind = "spruce", density = 0.389, lead = true, cool = 0.2 },
+    { kind = "fir", density = 0.071, lead = true, dry = -0.4 },
+    { kind = "larch", density = 0.028, lead = true, cool = 0.5, dry = 0.3 },
+    { kind = "birch", density = 0.0125, lead = true, cool = -0.6 },
+    { kind = "pine", density = 0.044, cool = -0.3, dry = 0.6 },
     { kind = "log", density = 0.05 },
 ]
 
@@ -278,12 +344,14 @@ surface_depth = 0.8
 subsoil = "mud"
 subsoil_depth = 4.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.7
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.45, flowers = 0.01, dry = false }
 cover = [
     { kind = "grass", density = 0.3 },
     { kind = "fern", density = 0.15 },
@@ -292,9 +360,10 @@ cover = [
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
-    { kind = "broadleaf", density = 0.15 },
-    { kind = "riparian", density = 0.15 },
+    { kind = "swamp_cypress", density = 0.166, lead = true },
+    { kind = "riparian:willow", density = 0.15, lead = true },
     { kind = "log", density = 0.03 },
+    { kind = "grove:palm", density = 0.15, cool = -1.0 },
 ]
 
 [[biome]]
@@ -309,18 +378,22 @@ surface_depth = 0.5
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "gravel" }, { hard = "shale", soft = "gravel" }]
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "grass", density = 0.1 },
     { kind = "shrub", density = 0.08 },
 ]
 plants = [
-    { kind = "conifer", density = 0.04 },
+    { kind = "spruce", density = 0.025, lead = true, wants = "small spruce" },
+    { kind = "larch", density = 0.011, lead = true },
+    { kind = "birch", density = 0.003 },
 ]
 
 [[biome]]
@@ -335,18 +408,23 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 14.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = [{ hard = "sandstone", soft = "red sand" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "red sand" }]
 bedrock = "sandstone"
 bank = "red sand"
 roughness = 0.65
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.05 },
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian", density = 0.65 },
+    { kind = "riparian:palm", density = 0.27, lead = true },
+    { kind = "riparian:willow", density = 0.32, lead = true },
+    { kind = "riparian:acacia", density = 0.083, lead = true },
+    { kind = "riparian:oak", density = 0.115, lead = true },
     { kind = "cactus", density = 0.015 },
 ]
 
@@ -364,20 +442,27 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 4.0
 strata = [{ to = 12.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.6, flowers = 0.025, dry = false }
 cover = [
     { kind = "grass", density = 0.55 },
     { kind = "flowers", density = 0.3 },
     { kind = "bush", density = 0.04 },
 ]
 plants = [
-    { kind = "copse", density = 0.35 },
+    { kind = "copse:birch", density = 0.35 },
+    { kind = "oak", density = 0.003 },
     { kind = "log", density = 0.01 },
+    { kind = "bank:poplar", density = 0.55 },
+    { kind = "bank:willow", density = 0.1 },
+    { kind = "grove:cherry", density = 0.15 },
+    { kind = "row:column_cypress", density = 0.04, cool = -0.6, dry = 1.0 },
 ]
 
 [[biome]]
@@ -392,12 +477,14 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 6.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.4, flowers = 0.01, dry = false }
 cover = [
     { kind = "fern", density = 0.25 },
     { kind = "grass", density = 0.25 },
@@ -406,8 +493,14 @@ cover = [
     { kind = "flowers", density = 0.04 },
 ]
 plants = [
-    { kind = "broadleaf", density = 0.5 },
-    { kind = "conifer", density = 0.15 },
+    { kind = "oak", density = 0.293, lead = true, cool = -0.3, dry = 0.2 },
+    { kind = "beech", density = 0.154, lead = true, dry = -0.3 },
+    { kind = "maple", density = 0.133, lead = true, dry = -0.3 },
+    { kind = "birch", density = 0.021, cool = 0.5 },
+    { kind = "pine", density = 0.056, cool = 0.6, dry = 0.5 },
+    { kind = "fir", density = 0.014, cool = 1.0 },
+    { kind = "spire:spruce", density = 0.06 },
+    { kind = "spire:fir", density = 0.05, cool = 0.6 },
     { kind = "log", density = 0.05 },
 ]
 
@@ -423,12 +516,14 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 5.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.3, flowers = 0.015, dry = false }
 cover = [
     { kind = "fern", density = 0.4 },
     { kind = "bush", density = 0.15 },
@@ -437,7 +532,10 @@ cover = [
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
-    { kind = "jungle", density = 0.12 },
+    { kind = "jungle_tree", density = 0.125, lead = true },
+    { kind = "small_jungle_tree", density = 0.16 },
+    { kind = "jungle_tree", density = 0.005, wants = "lone jungle giant" },
+    { kind = "grove:palm", density = 0.25 },
     { kind = "log", density = 0.03 },
 ]
 
@@ -453,20 +551,25 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 10.0, material = "clay" }, { to = 30.0, material = "sandstone" }]
+bands = [{ hard = "sandstone", soft = "clay" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }]
 bedrock = "sandstone"
 bank = "sand"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.45, flowers = 0.01, dry = true }
 cover = [
     { kind = "dry_grass", density = 0.55 },
     { kind = "shrub", density = 0.12 },
     { kind = "flowers", density = 0.03 },
 ]
 plants = [
-    { kind = "savanna", density = 0.01 },
-    { kind = "riparian", density = 0.65 },
+    { kind = "acacia", density = 0.009 },
+    { kind = "baobab", density = 0.001 },
+    { kind = "riparian:palm", density = 0.205, lead = true },
+    { kind = "riparian:acacia", density = 0.21, lead = true },
+    { kind = "riparian:willow", density = 0.31, lead = true },
 ]
 
 [[biome]]
@@ -481,18 +584,23 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 12.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = [{ hard = "sandstone", soft = "red sand" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }]
 bedrock = "sandstone"
 bank = "sand"
 roughness = 0.65
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.02 },
     { kind = "shrub", density = 0.015 },
 ]
 plants = [
-    { kind = "riparian", density = 0.65 },
+    { kind = "riparian:palm", density = 0.3, lead = true },
+    { kind = "riparian:willow", density = 0.27, lead = true },
+    { kind = "riparian:oak", density = 0.1, lead = true },
+    { kind = "riparian:acacia", density = 0.1, lead = true },
     { kind = "cactus", density = 0.012 },
 ]
 
@@ -508,19 +616,22 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "gravel" }, { hard = "shale", soft = "gravel" }]
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.25, flowers = 0.01, dry = true }
 cover = [
     { kind = "dry_grass", density = 0.4 },
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian", density = 0.65 },
-    { kind = "conifer", density = 0.01 },
+    { kind = "riparian:willow", density = 0.815, lead = true, dry = -0.3 },
+    { kind = "riparian:poplar", density = 0.11, lead = true, dry = 0.3 },
+    { kind = "pine", density = 0.02 },
 ]
 
 [[biome]]
@@ -535,15 +646,19 @@ surface_depth = 0.6
 subsoil = "packed ice"
 subsoil_depth = 4.0
 strata = [{ to = 10.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "gravel" }, { hard = "shale", soft = "gravel" }]
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = [
-    { kind = "conifer", density = 0.12 },
+    { kind = "spruce", density = 0.094, lead = true, wants = "small spruce" },
+    { kind = "larch", density = 0.022, lead = true },
+    { kind = "birch", density = 0.004, cool = -0.5 },
 ]
 
 # ---- Coast ------------------------------------------------------------------------------------
@@ -560,16 +675,22 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 10.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = [{ hard = "sandstone", soft = "red sand" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }]
 bedrock = "sandstone"
 bank = "sand"
 roughness = 0.7
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "dry_grass", density = 0.05 },
 ]
-plants = []
+# Small groves above the tide line (`docs/plants.md`: palm where warm, pine where cool).
+plants = [
+    { kind = "copse:palm", density = 0.05, cool = -1.0 },
+    { kind = "copse:pine", density = 0.05, cool = 1.0 },
+]
 
 [[biome]]
 name = "Rocky cliff coast"
@@ -583,6 +704,7 @@ surface_depth = 0.3
 subsoil = "granite"
 subsoil_depth = 3.0
 strata = []
+bands = []
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.9
@@ -593,12 +715,15 @@ formations = [
     { kind = "arches", density = 1.0 },
     { kind = "sea stacks", density = 1.0 },
 ]
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = [
     { kind = "grass", density = 0.15 },
     { kind = "shrub", density = 0.08 },
 ]
 plants = [
-    { kind = "conifer", density = 0.08 },
+    { kind = "pine", density = 0.072, lead = true, dry = 0.3 },
+    { kind = "spruce", density = 0.008, lead = true, cool = 0.5 },
+    { kind = "row:column_cypress", density = 0.05, cool = -1.0 },
 ]
 
 [[biome]]
@@ -613,12 +738,14 @@ surface_depth = 0.5
 subsoil = "packed ice"
 subsoil_depth = 3.0
 strata = [{ to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "shale", soft = "gravel" }, { hard = "limestone", soft = "shale" }]
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.8
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -636,12 +763,14 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "limestone"
 bank = "sand"
 roughness = 0.85
 sea_ice = false
 reef_depth = 40.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -657,12 +786,14 @@ surface_depth = 0.3
 subsoil = "gravel"
 subsoil_depth = 2.5
 strata = [{ to = 8.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -678,12 +809,14 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
 sea_ice = true
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -699,12 +832,14 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "basalt"
 bank = "sand"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -720,12 +855,14 @@ surface_depth = 0.5
 subsoil = "shale"
 subsoil_depth = 8.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "basalt"
 bank = "gravel"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
 
@@ -741,11 +878,13 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "basalt"
 bank = "gravel"
 roughness = 0.8
 sea_ice = true
 reef_depth = 0.0
 formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []

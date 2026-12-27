@@ -472,6 +472,47 @@ pub(super) fn fill(
 /// The receiver of every land texel on the filled `surface`: its steepest lower neighbour, or the
 /// way across the lake it is in; [`NONE`] on the sea and for a sink with no way out.
 pub(super) fn receivers(surface: &[i32], grid: Grid, threads: usize, receiver: &mut [u32]) {
+    receivers_with(surface, grid, threads, receiver, None);
+}
+
+/// [`receivers`] for the erosion's solve (#417): each neighbour's score is scaled by a fixed hash
+/// of the texel, the slot and `seed`, between 0.65 and 1.35, so that the steepest-descent choice
+/// among the eight neighbours is not always the one a grid axis or diagonal favours. With one
+/// receiver a texel, the stream-power solve carves ridges and valleys along the eight directions
+/// (the diagonal combing of an alpine range); jittered, it follows the slope's own direction on
+/// average. The receiver is still strictly lower, so the forest stays acyclic and the order of the
+/// solve is as before. The map's final routing uses [`receivers`], unjittered, so that a river
+/// runs where the elevation goes down the most.
+pub(super) fn receivers_jittered(
+    surface: &[i32],
+    grid: Grid,
+    threads: usize,
+    receiver: &mut [u32],
+    seed: u64,
+) {
+    receivers_with(surface, grid, threads, receiver, Some(seed));
+}
+
+/// A hash of a texel, a slot and a seed to between 665 and 1335 thousandths (a splitmix64 mix:
+/// integers only, so the same on every machine and at any thread count).
+fn jitter_of(index: usize, slot: usize, seed: u64) -> i64 {
+    let mut x = (index as u64)
+        .wrapping_mul(8)
+        .wrapping_add(slot as u64)
+        .wrapping_add(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    665 + (x % 671) as i64
+}
+
+fn receivers_with(
+    surface: &[i32],
+    grid: Grid,
+    threads: usize,
+    receiver: &mut [u32],
+    jitter: Option<u64>,
+) {
     let count = surface.len();
     par_fill(receiver, PIECE, threads, |index| {
         let here = surface[index];
@@ -485,8 +526,15 @@ pub(super) fn receivers(surface: &[i32], grid: Grid, threads: usize, receiver: &
                 continue;
             }
             let drop = i64::from(here - surface[n as usize]);
-            if drop > 0 && drop * SLOPE_WEIGHT[slot] > best.0 {
-                best = (drop * SLOPE_WEIGHT[slot], n);
+            if drop <= 0 {
+                continue;
+            }
+            let mut score = drop * SLOPE_WEIGHT[slot];
+            if let Some(seed) = jitter {
+                score = score * jitter_of(index, slot, seed) / 1000;
+            }
+            if score > best.0 {
+                best = (score, n);
             }
         }
         if best.1 == NONE { FLAT } else { best.1 }

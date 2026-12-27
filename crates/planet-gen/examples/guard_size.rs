@@ -6,7 +6,7 @@
 //!
 //! `cargo run --release -p planet-gen --example guard_size -- [RADIUS_M] [TOP] [FIRSTS] [SIZE]`
 //!
-//! RADIUS_M is the Planet's radius in metres (default 320000), TOP the top level of the pyramid
+//! RADIUS_M is the Planet's radius in metres (default 100000, the home Planet; 200000 is the largest save can draw), TOP the top level of the pyramid
 //! (default 17), FIRSTS the first levels to try, separated by commas (default 9..=TOP), and SIZE
 //! the world map's texels a face (default 2048, the real Planet; a smaller map is faster and
 //! differs from the real Planet's coarse bricks only in detail). Run it with `uptime` beside it:
@@ -24,7 +24,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let radius_m: f64 = args
         .next()
-        .map_or(320_000.0, |s| s.parse().expect("RADIUS_M"));
+        .map_or(100_000.0, |s| s.parse().expect("RADIUS_M"));
     let top: usize = args.next().map_or(17, |s| s.parse().expect("TOP"));
     let firsts: Vec<usize> = match args.next() {
         Some(list) => list

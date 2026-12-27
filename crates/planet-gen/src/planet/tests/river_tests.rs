@@ -185,11 +185,16 @@ fn the_bricks_by_rivers_and_lakes_are_the_same_at_1_4_and_all_threads() {
 }
 
 /// The ground's height in Voxels above sea level and the water's surface at the unit direction
-/// `dir`, detail and all, for Voxels `size` apart.
-fn ground_and_water(dir: [f64; 3], size: f64, cache: &mut detail::Cache) -> (f64, f64) {
-    let point = dir.map(|c| c * planet().sea_radius());
-    let fields = planet().map().fields_at(point);
-    let relief = planet().relief_at(point, distance(point), fields, size, cache);
+/// `dir` on `planet`, detail and all, for Voxels `size` apart.
+fn ground_and_water(
+    planet: &Planet,
+    dir: [f64; 3],
+    size: f64,
+    cache: &mut detail::Cache,
+) -> (f64, f64) {
+    let point = dir.map(|c| c * planet.sea_radius());
+    let fields = planet.map().fields_at_sized(point, size, &mut cache.warp);
+    let relief = planet.relief_at(point, distance(point), fields, size, cache);
     (fields.elevation + relief.offset, relief.water)
 }
 
@@ -200,6 +205,7 @@ fn ground_and_water(dir: [f64; 3], size: f64, cache: &mut detail::Cache) -> (f64
 /// surface by more than 4 m, or by more than half a metre at a lake's shore or a channel junction
 /// (#334). No fall is excused; a fall's water must step down with the ground, not stand up.
 /// Returns the worst of these and its place.
+#[derive(Default)]
 struct Walk {
     profiles: usize,
     cliffs: usize,
@@ -209,11 +215,32 @@ struct Walk {
     worst: (f64, String),
 }
 
+impl Walk {
+    fn add(&mut self, other: Walk) {
+        self.profiles += other.profiles;
+        self.cliffs += other.cliffs;
+        self.steps += other.steps;
+        self.walls += other.walls;
+        self.deep += other.deep;
+        if other.worst.0 > self.worst.0 {
+            self.worst = other.worst;
+        }
+    }
+}
+
 /// The steepest slope, rise over a 2 m window, that the ground across a river may have (#334).
 const CLIFF_SLOPE: f64 = 5.0;
 
-fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool, name: &str) {
-    let metres = f64::from(planet().map().radius()) / VPM;
+fn walk(
+    planet: &Planet,
+    walk: &mut Walk,
+    from: [f64; 3],
+    side: [f64; 3],
+    reach: i32,
+    lakes: bool,
+    name: &str,
+) {
+    let metres = f64::from(planet.map().radius()) / VPM;
     let step = 0.25 / metres;
     let mut cache = detail::Cache::default();
     // The ground a quarter of a metre apart, for the 2 m window.
@@ -225,7 +252,7 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
         // texel's corners and is made again when the walk leaves the points it covers.
         let q: [f64; 3] = std::array::from_fn(|a| from[a] + side[a] * f64::from(m) * step);
         let d = q.map(|c| c / distance(q));
-        let (g, w) = ground_and_water(d, 1.0, &mut cache);
+        let (g, w) = ground_and_water(planet, d, 1.0, &mut cache);
         let lake_now = cache.current_near().is_some_and(|near| near.at_a_lake(d));
         let junction = !lake_now
             && cache
@@ -255,9 +282,17 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             }
             // At a fall the water surface steps down with the ground: the higher water does not
             // stand up over the lower channel (#389).
+            // A ground that moves by under 10 cm is level: the shared warp (#417) puts a fall's
+            // channel on ground that is flat to a centimetre or two, and no fall is to stand up
+            // over ground that really drops.
+            let ground_moved = if (g - lg).abs() < 0.1 * VPM {
+                0.0
+            } else {
+                g - lg
+            };
             if by_fall && w.is_finite() && lw.is_finite() && (w - lw).abs() > 0.5 * VPM {
                 assert!(
-                    (w - lw) * (g - lg) >= -1e-6,
+                    (w - lw) * ground_moved >= -1e-6,
                     "fall water steps against the ground: {name} at {} m ({:.2}->{:.2} m, ground {:.2}->{:.2})",
                     f64::from(m) * 0.25,
                     lw / VPM,
@@ -269,14 +304,18 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
             // The water ends against a bank: the ground where it stops is not far under it, above
             // the sea, which fills what is under it. At a channel junction its surface is capped
             // at half a metre (#334); elsewhere a ledge is 4 m at most.
-            let ledge = if lakes || lake_now || llake || junction || ljunction {
+            let ledge: f64 = if lakes || lake_now || llake || junction || ljunction {
                 0.5
             } else {
                 4.0
             };
-            for (a, b, ground, own_ground, fall) in [(lw, w, g, lg, lfall), (w, lw, lg, g, by_fall)]
-            {
-                let wall = (a - ground.max(0.0)) / VPM;
+            // The ground that the wall is measured from is the higher of the two samples (the
+            // wet one's and the dry one's): on a bank steeper than 1 (over a quarter of a metre
+            // the ground rises more than that) the dry sample is lower by the bank's own drop,
+            // which the cliff checks above bound (a slope of at most 5), and not water.
+            let bank = g.max(lg);
+            for (a, b, own_ground, fall) in [(lw, w, lg, lfall), (w, lw, g, by_fall)] {
+                let wall = (a - bank.max(0.0)) / VPM;
                 // A fall's curtain is a sheet `CURTAIN` Voxels deep that follows the face down
                 // to the lower water; its side over a steep face is the sheet's edge, not a
                 // wall of water standing over the ground below.
@@ -305,6 +344,10 @@ fn walk(walk: &mut Walk, from: [f64; 3], side: [f64; 3], reach: i32, lakes: bool
 /// metre step over 2 m, no fall excused), no wall of water (4 m at most, half a metre at a
 /// junction), at a fall the water steps down with the ground and never stands up over the lower
 /// channel, and no river deeper than its channel.
+///
+/// The beds of a Province may stand as cliffs beside a river (#418, your decision of 2026-12-25),
+/// so the ground's cliffs are looked for on the same ground without the beds' steps, where every
+/// one is the rivers' own; the water is held to its rules on both.
 #[test]
 fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
     let reach = rivers::REACH as i32 + 60;
@@ -313,42 +356,51 @@ fn the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river() {
         for j in 0..planet().map().size() {
             for i in 0..planet().map().size() {
                 let t = planet().map().texel(f, i, j);
-                if t.drainage >= 112 && t.receiver != NO_RECEIVER && t.lake == NO_LAKE {
+                let threshold = planet().map().river_threshold();
+                if t.drainage >= threshold && t.receiver != NO_RECEIVER && t.lake == NO_LAKE {
                     texels.push((f, i, j));
                 }
             }
         }
     }
-    let mut w = Walk {
-        profiles: 0,
-        cliffs: 0,
-        steps: 0,
-        walls: 0,
-        deep: 0,
-        worst: (0.0, String::new()),
-    };
     // The places the review found cliffs at, among every seventh river texel.
     let places = [(1, 78, 233), (2, 189, 114)];
-    for (f, i, j) in places.into_iter().chain(texels.into_iter().step_by(7)) {
+    let places: Vec<_> = places
+        .into_iter()
+        .chain(texels.into_iter().step_by(7))
+        .collect();
+    let plain = planet().clone().with_strata_scale(0.0);
+    let walked = machine::par_map(&places, 1, machine::threads(), |&(f, i, j)| {
+        let mut found = [Walk::default(), Walk::default()];
         let here = planet().map().texel_direction(f, i, j);
         let Some(near) = Near::build(planet().map(), &[here], 1.0) else {
-            continue;
+            return found;
         };
         let lakes = near.has_lakes();
         for (n, (p, side)) in near.probes().into_iter().enumerate() {
-            walk(
-                &mut w,
-                p,
-                side,
-                reach,
-                lakes,
-                &format!("{f} {i} {j} probe {n}"),
-            );
+            let name = format!("{f} {i} {j} probe {n}");
+            for (planet, found) in [&plain, planet()].into_iter().zip(&mut found) {
+                walk(planet, found, p, side, reach, lakes, &name);
+            }
         }
+        found
+    });
+    let (mut w, mut stepped) = (Walk::default(), Walk::default());
+    for [a, b] in walked {
+        w.add(a);
+        stepped.add(b);
     }
-    eprintln!(
-        "{} profiles: {} cliffs, {} steps, {} walls, {} deep, worst {:?}",
-        w.profiles, w.cliffs, w.steps, w.walls, w.deep, w.worst
+    for (name, w) in [("without the beds", &w), ("with the beds", &stepped)] {
+        eprintln!(
+            "{name}: {} profiles: {} cliffs, {} steps, {} walls, {} deep, worst {:?}",
+            w.profiles, w.cliffs, w.steps, w.walls, w.deep, w.worst
+        );
+    }
+    assert_eq!(
+        (stepped.walls, stepped.deep),
+        (0, 0),
+        "with the beds, worst {:?}",
+        stepped.worst
     );
     assert!(w.profiles > 100, "{} profiles", w.profiles);
     assert_eq!(
@@ -388,6 +440,7 @@ fn the_water_of_a_lake_ends_against_a_bank_and_not_a_wall() {
         let (up, _) = tangents(here);
         let side = up;
         walk(
+            planet(),
             &mut w,
             here,
             side,
@@ -434,7 +487,7 @@ fn the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out() {
     for &(f, i, j) in rivers.iter().step_by(rivers.len() / 6) {
         let up = map.texel_direction(f, i, j);
         let length = up.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let up = up.map(|c| c / length);
+        let up = map.warp().inverse_direction(up.map(|c| c / length), 1.0);
         let at = up.map(|c| c * (planet().sea_radius() + planet().ground_height(up)));
         let before = EVALUATED.with(|made| made.get());
         let coords = planet().crust_coords(at, 160);

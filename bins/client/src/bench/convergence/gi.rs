@@ -289,7 +289,13 @@ fn draw(
     gpu.set_flat_ambient(lighting.flat);
     gpu.set_denoise(lighting.denoise);
     gpu.set_shadow_weight(lighting.shadow_weight);
-    let first = gpu.render_upscaled(&view.camera);
+    // A game-lighted view's first frame sets its exposure at once (the window does on a new view);
+    // the legacy views' stages have no exposure, so their first frame is as it was.
+    let first = if matches!(view.light, views::Light::Game { .. }) {
+        gpu.render_upscaled_first(&view.camera)
+    } else {
+        gpu.render_upscaled(&view.camera)
+    };
     let mut settled = first.clone();
     for _ in 1..settings.settle_frames.max(2) {
         settled = gpu.render_upscaled(&view.camera);
@@ -319,8 +325,16 @@ fn converged_image(
     gpu.set_flat_ambient(false);
     gpu.set_denoise(denoise);
     gpu.set_shadow_weight(weight);
-    for _ in 0..settings.settle_frames.max(2) {
-        gpu.render_upscaled(&view.camera);
+    let frames = settings.settle_frames.max(2);
+    if matches!(view.light, views::Light::Game { .. }) {
+        let _ = gpu.render_upscaled_first(&view.camera);
+        for _ in 1..frames {
+            gpu.draw_upscaled(&view.camera);
+        }
+    } else {
+        for _ in 0..frames {
+            gpu.render_upscaled(&view.camera);
+        }
     }
     Ok(score::mean_of_frames(settings.converged_frames, || {
         gpu.render_upscaled(&view.camera)

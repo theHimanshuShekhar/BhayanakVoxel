@@ -26,11 +26,15 @@ mod detail;
 pub mod formation;
 pub mod noise;
 pub mod planet;
+pub mod provinces;
 mod rivers;
+mod strata;
 pub mod weather;
 pub mod world_map;
 
 pub use caves::Tube;
+#[doc(hidden)]
+pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 
 /// Identifies the generation algorithm. Bump it whenever generated bricks change. 5 was the 320 km
 /// Planet of ADR 0008: a different world map, detail made per brick, caves made on demand, and
@@ -64,7 +68,7 @@ pub use caves::Tube;
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
-/// sea level; level 0 is unchanged. 22 is #413's.
+/// sea level; level 0 is unchanged. 22 was held for #413, which is 30.
 /// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
 /// is capped against a higher channel's water across its half-width and eased out beyond it at a
 /// slope under 5 (and held across that half-width while the difference exceeds the junction-wall
@@ -76,12 +80,64 @@ pub use caves::Tube;
 /// thin wet film so only a real >2 m fall leaves a dry ledge; the river ground and water changed.
 /// 24 is the Spawn search (#262): the Spawn is a temperate valley with a range in sight, with
 /// safety rules and a fallback report, kept in the world map and its cache file.
-/// 25 is the falls' curtains (#370): a junction ledge at or over 2 m, with a lower channel's
-/// ground held up by a higher channel's cap, carries a curtain of two Voxels of water over its
-/// face, as wide as the river at the lip, from the upper water down to the lower water or the
-/// ground; the face is water to both tracers and its bricks are in the side table with the fall
-/// flag.
-pub const GENERATOR_VERSION: u32 = 25;
+/// 25 shrinks the home Planet to 100 km in radius and draws a radius of 50 to 200 km with the seed
+/// (#397): continents, peak height and the Climate's latitude bands scale gently with the radius,
+/// and the relief height takes the #397 review's chosen look C (`sqrt(r / 320 km)` on the height
+/// curve), while trees, Caves, strata, river widths and Formations stay metric.
+/// 26 is the terrain wave's first ticket (#417): the world map is 4096 texels a face and
+/// memory-mapped, Provinces shape the land and its hardness, hillslope diffusion joins the
+/// stream-power pass, and one shared warp moves every map lookup.
+/// 27 is the crown round of #403: 3D directions turned by drawn down-angles and the golden angle, curving limbs
+/// with tropism and droop, decurrent, excurrent and multi-stem habits, holed leaf clusters at the
+/// end of every limb, branch and twig (the savanna's in its umbrella) with fill clusters where a
+/// crown is open from above and joins between a limb's clusters, the level-aware crown (clusters
+/// at levels 0 to 5, one mass per limb at 6 and 7, one envelope at 8), per-tree leaf shades and
+/// scale, conifer whorls of needle pads with a notch yaw and count per tier, a presence Voxel for
+/// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
+/// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
+/// raising their chances 1.35 to 2.7 times.
+/// 36 is where a species tree answers its place (#526, 34 on its own branch): crowding per side from
+/// its neighbours, water, wind, slope, the dry or cold end of its range, the tree line and rock
+/// beside it; the ten kinds of #524 answer it too, each by its own `Reacts` line.
+/// 35 is the train of 2026-12-27, one note a change:
+/// - #362 moves the Biomes by a warp of their own: a border is a ragged band about 60 to 480 m
+///   wide in which the two grounds and their Plants interleave in patches, in the top 2 m of the
+///   ground (the rock below stays on the border it had), and the mixing noise picks a border's
+///   Biomes in the order of their ids, which takes out the 40 m sawtooth that the texel grid left.
+/// - #523 grows each kind where docs/plants.md says: patches of one lead kind, the mix following
+///   the Climate, old-forest patches, riverside kinds, and groves and rows of the Biome table's
+///   own.
+/// - #525 gives each kind its bark, moss, roots and buttresses, its own leaf greens with a lighter
+///   top, and painted cut wood.
+/// - #524 adds ten kinds (willow, poplar, cherry, swamp cypress, column cypress, umbrella acacia,
+///   baobab, jungle tree, small jungle tree and palm), with fronds and hanging strands; they take
+///   the place of the jungle and savanna growers.
+///
+///
+/// 34 is the kelp of #532 on the rock and gravel of cool seas 3 to 8 m deep: strands at levels 0
+/// to 2 and a tinted sea surface to level 6.
+/// 33 is the seagrass of #531 on warm sand 1 to 5 m under the sea: strands at levels 0 to 2 and a
+/// tinted bed to level 6.
+/// 32 is the species of #522: oak, maple, birch, beech, pine, spruce, fir and larch, each young,
+/// grown or very old and as crowded as its Biome's cover, take the place of the one broadleaf and
+/// conifer in every Biome row, with leaf and bark Materials of their own. 31 is the grass blades and
+/// flowers of #434 on grassy ground at levels 0 to 2, and a leaf shade a bush or shrub. 28 (#418),
+/// 29 (an earlier number of #522) and 30 (an earlier number of #362) are not used.
+///
+/// 37 is the terrain wave's second ticket (#418): the valley noise is sampled at each
+/// Province's own width and blended, not at one blended width, which drew straight ridges along
+/// the borders (#511), each Province's beds step the Relief into cliffs and benches (`strata`),
+/// the rock colour bands of canyon country and badlands follow those beds' layers instead of
+/// depth, the past ice age carves the valleys, cirques and fjords, and Glaciers lie in them
+/// today, with stripes of rubble and crevasses. No Plant, Formation, crystal cluster or Spawn
+/// stands under their ice.
+///
+/// Not yet numbered (a train gives it its version): the falls' curtains (#370). A junction ledge at
+/// or over 2 m, with a lower channel's ground held up by a higher channel's cap, carries a curtain
+/// of water over its face, as wide as the river at the lip, from the upper water down to the lower
+/// water or the ground; the face is water to both tracers and its bricks are in the side table with
+/// the fall flag.
+pub const GENERATOR_VERSION: u32 = 37;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
@@ -128,6 +184,22 @@ fn hash(seed: u64, point: [i32; 3]) -> u64 {
         .fold(mix(seed), |h, c| mix(h ^ u64::from(c as u32)))
 }
 
+/// `x.round() as i32`, for every `x`, without the call to the maths library that `round` is on
+/// baseline x86-64: the points of the noises' lattices are rounded for every Voxel. The largest
+/// number under a half, added towards `x`'s side, carries a half or more to the next whole number
+/// and nothing less, and the cast cuts the fraction off.
+#[inline]
+pub(crate) fn round_i32(x: f64) -> i32 {
+    (x + 0.499_999_999_999_999_94_f64.copysign(x)) as i32
+}
+
+/// `x.floor() as i32` for `x` within an `i32`'s reach, without the call that `floor` is there.
+#[inline]
+pub(crate) fn floor_i32(x: f64) -> i32 {
+    let cut = x as i32;
+    cut.saturating_sub(i32::from(x < f64::from(cut)))
+}
+
 /// The eight lattice-corner values around one lattice cell, x fastest. Opaque: a noise lattice that a
 /// Formation shape ([`formation::Shape::covers`]) keeps between the Voxels of a brick.
 #[derive(Clone, Copy)]
@@ -161,21 +233,28 @@ fn value_noise(seed: u64, point: [i32; 3], cell: i32, cache: &mut Option<Corners
     let inverse = 1.0 / f64::from(cell);
     let frac = point.map(|p| f64::from(p & (cell - 1)) * inverse);
     let fade = frac.map(|t| t * t * (3.0 - 2.0 * t));
-    let corners = match cache {
-        Some(corners) if corners.lattice == lattice => *corners,
-        _ => {
-            let values = std::array::from_fn(|i| {
-                let [dx, dy, dz] = [i & 1, i >> 1 & 1, i >> 2].map(|d| d as i32);
-                corner_value(seed, [lattice[0] + dx, lattice[1] + dy, lattice[2] + dz])
-            });
-            *cache.insert(Corners { lattice, values })
-        }
+    lattice_noise(seed, lattice, fade, cache)
+}
+
+/// [`value_noise`] from the lattice cell and the faded fractions in it, which the noises of one
+/// point at the same cell size (the warp's three parts) share.
+#[inline]
+fn lattice_noise(seed: u64, lattice: [i32; 3], fade: [f64; 3], cache: &mut Option<Corners>) -> f64 {
+    if !matches!(cache, Some(corners) if corners.lattice == lattice) {
+        let values = std::array::from_fn(|i| {
+            let [dx, dy, dz] = [i & 1, i >> 1 & 1, i >> 2].map(|d| d as i32);
+            corner_value(seed, [lattice[0] + dx, lattice[1] + dy, lattice[2] + dz])
+        });
+        *cache = Some(Corners { lattice, values });
+    }
+    let Some(corners) = cache.as_ref() else {
+        unreachable!("filled above")
     };
-    let corner = |dx: usize, dy: usize, dz: usize| corners.values[dx | dy << 1 | dz << 2];
+    let v = &corners.values;
     let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-    let x = |dy, dz| lerp(corner(0, dy, dz), corner(1, dy, dz), fade[0]);
-    let y = |dz| lerp(x(0, dz), x(1, dz), fade[1]);
-    lerp(y(0), y(1), fade[2]) * 2.0 - 1.0
+    let x = |i: usize| lerp(v[i], v[i + 1], fade[0]);
+    let y = |i: usize| lerp(x(i), x(i + 2), fade[1]);
+    lerp(y(0), y(4), fade[2]) * 2.0 - 1.0
 }
 
 /// How far the surface at `point` is from the mean radius, in Voxels.
@@ -327,6 +406,46 @@ mod tests {
     use super::*;
 
     const SEED: u64 = 0xB4A7_A9AC;
+
+    /// The inline rounding and flooring are the library's, at every half and its neighbours, over
+    /// numbers of every size, and past what an `i32` holds.
+    #[test]
+    fn rounding_and_flooring_inline_are_the_librarys() {
+        let check = |x: f64| {
+            assert_eq!(round_i32(x), x.round() as i32, "round {x:e}");
+            assert_eq!(floor_i32(x), x.floor() as i32, "floor {x:e}");
+        };
+        let beside = |x: f64| {
+            for v in [x.next_down().next_down(), x.next_down(), x, x.next_up()] {
+                check(v);
+                check(-v);
+            }
+        };
+        for n in 0..100_000 {
+            beside(f64::from(n));
+            beside(f64::from(n) + 0.5);
+        }
+        let mut two = 1.0;
+        for _ in 0..70 {
+            beside(two);
+            beside(two + 0.5);
+            beside(two - 0.5);
+            two *= 2.0;
+        }
+        for x in [0.0, f64::MIN_POSITIVE, f64::MAX, f64::INFINITY, f64::NAN] {
+            check(x);
+            check(-x);
+        }
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..1_000_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            check(f64::from_bits(state));
+            check((state >> 24) as f64 / 1024.0 - (1u64 << 29) as f64);
+        }
+    }
+
     /// Brick coordinate range along +x that crosses the surface (voxel x = 1440 to 1559).
     const SURFACE_SPAN: std::ops::RangeInclusive<i32> = 180..=194;
 

@@ -4,11 +4,15 @@
 //! with a floor and a ceiling and none between them. Ticket 3a has one knob: the see-through
 //! depth D, which is also how far under the surface of the water the bed is made and drawn.
 //! Ticket 2 extends it with the wave layers and the reflection mode, and ticket 3b reads the
-//! reflection mode for its traced ray (until then every machine reflects the sky).
+//! reflection mode for its traced ray (until then every machine reflects the sky). #487 adds the
+//! size of the sky table that reflections read the clouds from, which is the one knob with a size
+//! between the two ends (a mid machine's).
 //!
 //! What is drawn depends on the tier (the bed to D is made and drawn, the rest of the deep sea is
 //! not), so every run that is hashed pins one: the stepped streaming run, its hash, the selection
 //! tests and the goldens.
+
+use crate::cloud_cache::MachineClass;
 
 /// The side of the tile, in metres, that every wave layer and the river's detail repeat in: the
 /// shaders read a hit's level-0 Voxel modulo this many Voxels (`WATER_TILE_VOXELS` in
@@ -89,6 +93,11 @@ pub struct WaterTier {
     pub wave_layers: u32,
     /// How the reflection is found.
     pub reflection: Reflection,
+    /// The sky table that a reflection reads the clouds from (#487), as azimuth by elevation. At
+    /// [`crate::atmosphere::GROUND_SKY_SIZE`], the floor, it is the views' own sun-free table (half
+    /// the azimuths, mirrored), and nothing more is made. Any other size is a table of its own, all
+    /// the way round in azimuth, filled each frame with clouds in it at one march a texel.
+    pub mirror_sky: (u32, u32),
 }
 
 impl WaterTier {
@@ -98,6 +107,7 @@ impl WaterTier {
         depth_m: 2,
         wave_layers: 4,
         reflection: Reflection::Sky,
+        mirror_sky: crate::atmosphere::GROUND_SKY_SIZE,
     };
 
     /// The most: 8 m, on the 4090.
@@ -105,16 +115,22 @@ impl WaterTier {
         depth_m: 8,
         wave_layers: 8,
         reflection: Reflection::Traced,
+        mirror_sky: (512, 128),
     };
 
     /// The tier for a machine: the floor on the low end, and the ceiling elsewhere, as
     /// [`crate::CloudTier::for_machine`] says it (the low-end profile, a profile that holds ray
-    /// queries off, or an adapter that has none are the floor).
+    /// queries off, or an adapter that has none are the floor). Between them only the mirror's sky
+    /// table has a size of its own: a machine that is not big ([`MachineClass::Mid`]) has half the
+    /// ceiling's on each side.
     pub fn for_machine(profile: &machine::Profile, adapter_ray_queries: bool) -> WaterTier {
-        if profile.is_low_end() || !profile.ray_queries || !adapter_ray_queries {
-            Self::FLOOR
-        } else {
-            Self::CEILING
+        match MachineClass::of(profile, adapter_ray_queries) {
+            MachineClass::Floor => Self::FLOOR,
+            MachineClass::Mid => WaterTier {
+                mirror_sky: (256, 64),
+                ..Self::CEILING
+            },
+            MachineClass::Big => Self::CEILING,
         }
     }
 
@@ -242,6 +258,34 @@ mod tests {
     #[test]
     fn a_big_machine_with_ray_queries_is_at_the_ceiling() {
         assert_eq!(WaterTier::for_machine(&big(), true), WaterTier::CEILING);
+    }
+
+    #[test]
+    fn the_mirrors_sky_table_is_the_views_at_the_floor_and_grows_with_the_machine() {
+        let floor = WaterTier::for_machine(&machine::Profile::LOW_END, true).mirror_sky;
+        assert_eq!(floor, crate::atmosphere::GROUND_SKY_SIZE);
+        let mid = WaterTier::for_machine(
+            &machine::Profile {
+                threads: 8,
+                memory: 16 * machine::GIB,
+                ..big()
+            },
+            true,
+        );
+        assert_eq!(mid.mirror_sky, (256, 64));
+        assert_eq!(
+            mid,
+            WaterTier {
+                mirror_sky: mid.mirror_sky,
+                ..WaterTier::CEILING
+            }
+        );
+        let ceiling = WaterTier::for_machine(&big(), true).mirror_sky;
+        assert_eq!(ceiling, (512, 128));
+        // All the way round, so each side of the table is at least as fine as the floor's half.
+        for size in [mid.mirror_sky, ceiling] {
+            assert!(size.0 >= 2 * floor.0 && size.1 >= floor.1);
+        }
     }
 
     #[test]

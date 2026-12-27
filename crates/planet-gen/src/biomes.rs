@@ -46,6 +46,39 @@ pub struct Allowance {
     pub density: f64,
 }
 
+/// A kind of tree that a Biome's `plants` name, and how much of it (see the header of
+/// `biomes.toml`; `planet::trees::mix` reads it).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plant {
+    pub kind: String,
+    pub density: f64,
+    /// Whether the kind leads patches of the forest (#523).
+    #[serde(default)]
+    pub lead: bool,
+    /// How much more of it there is where the place is colder, and drier, than the Biome's own
+    /// Climate (negative: less).
+    #[serde(default)]
+    pub cool: f64,
+    #[serde(default)]
+    pub dry: f64,
+    /// The kind of `docs/plants.md` that this one stands in for until it grows (#524).
+    #[serde(default)]
+    pub wants: Option<String>,
+}
+
+/// The blades of grass on a Biome's ground (#434, `planet::trees::blades`).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Blades {
+    /// The share of the columns of its surface that have a blade, at most 0.9; 0 for none.
+    pub chance: f64,
+    /// The share of the blades whose top Voxel is a flower.
+    pub flowers: f64,
+    /// Whether they are the blades of dry ground.
+    pub dry: bool,
+}
+
 /// One band of the strata below the subsoil, as the file writes it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +86,15 @@ struct Band {
     /// Metres below the ground where the band ends.
     to: f64,
     material: String,
+}
+
+/// One pair of colour bands of layered rock, as the file writes it (#418): the Material of the
+/// hard layer and of the soft layer.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BandDef {
+    hard: String,
+    soft: String,
 }
 
 /// One `[[biome]]` table, as the file writes it.
@@ -70,13 +112,15 @@ struct RowDef {
     subsoil: String,
     subsoil_depth: f64,
     strata: Vec<Band>,
+    bands: Vec<BandDef>,
     bedrock: String,
     bank: String,
     roughness: f64,
     sea_ice: bool,
     reef_depth: f64,
     formations: Vec<Allowance>,
-    plants: Vec<Allowance>,
+    plants: Vec<Plant>,
+    blades: Blades,
     cover: Vec<Allowance>,
 }
 
@@ -111,6 +155,10 @@ pub struct Biome {
     /// The ground: (the depth in Voxels at which each layer ends, Material), topmost first: the
     /// surface, the subsoil, the bands, and the bedrock to [`STRATA_DEPTH`]. Deep rock is below.
     pub strata: Vec<(i32, Material)>,
+    /// The colour bands of layered rock (#418): pairs `(hard, soft)` for the Biomes of a Province
+    /// whose kind has the beds' bands (`provinces.toml` `bands`); empty for a row that always
+    /// keeps its bands by depth.
+    pub bands: Vec<(Material, Material)>,
     /// A share of 0 to 1 of the detail's roughness (`detail`).
     pub roughness: f64,
     /// Whether the water over it is frozen with 60 cm of sea ice.
@@ -119,7 +167,9 @@ pub struct Biome {
     /// reef (#294).
     pub reef_depth: i32,
     pub formations: Vec<Allowance>,
-    pub plants: Vec<Allowance>,
+    pub plants: Vec<Plant>,
+    /// The blades of grass on its ground (#434).
+    pub blades: Blades,
     /// The ground cover and undergrowth it grows (#273): clumps of grass, flowers, ferns, bushes and
     /// mushrooms, a share of the ground's cover candidates each, together at most 1.
     pub cover: Vec<Allowance>,
@@ -319,9 +369,11 @@ impl BiomeTable {
                     return Err(bad("a Formation's density is from 0 to 1".into()));
                 }
             }
-            // The Plants (#205): known kinds, each with a share of 0 to 1, together at most 1.
+            // The Plants (#205): known kinds, each with a share of 0 to 1. Those that stand add up
+            // to at most 1, and so do the riverside, the grove and the planting ones (#523), which
+            // are shares of their own.
             for plant in &def.plants {
-                if !crate::planet::PLANT_KINDS.contains(&plant.kind.as_str()) {
+                if !crate::planet::is_plant_kind(&plant.kind) {
                     return Err(bad(format!(
                         "\"{}\" is not a Plant kind ({})",
                         plant.kind,
@@ -332,8 +384,27 @@ impl BiomeTable {
                     return Err(bad("a Plant's density is from 0 to 1".into()));
                 }
             }
-            if def.plants.iter().map(|p| p.density).sum::<f64>() > 1.0 {
+            let of = |prefix: Option<&str>| -> f64 {
+                def.plants
+                    .iter()
+                    .filter(|p| {
+                        let own = p.kind.split_once(':').map(|(prefix, _)| prefix);
+                        own.filter(|o| ["bank", "grove", "row"].contains(o)) == prefix
+                    })
+                    .map(|p| p.density)
+                    .sum()
+            };
+            if [None, Some("bank"), Some("grove"), Some("row")]
+                .into_iter()
+                .any(|prefix| of(prefix) > 1.0)
+            {
                 return Err(bad("the Plants' densities add up to at most 1".into()));
+            }
+            let blades = def.blades;
+            if !(0.0..=0.9).contains(&blades.chance) || !(0.0..=1.0).contains(&blades.flowers) {
+                return Err(bad(
+                    "the blades' chance is from 0 to 0.9 and their flowers from 0 to 1".into(),
+                ));
             }
             // The ground cover (#273): known kinds, shares of 0 to 1, together at most 1.
             for plant in &def.cover {
@@ -372,6 +443,11 @@ impl BiomeTable {
                 }
                 above = end;
             }
+            let bands: Vec<(Material, Material)> = def
+                .bands
+                .iter()
+                .map(|band| Ok((material(&band.hard)?, material(&band.soft)?)))
+                .collect::<Result<_, LoadError>>()?;
             rows.push(Biome {
                 name: def.name.clone(),
                 family,
@@ -385,11 +461,13 @@ impl BiomeTable {
                 bank: material(&def.bank)?,
                 snowy: strata[0].1 == material("snow")?,
                 strata,
+                bands,
                 roughness: def.roughness,
                 sea_ice: def.sea_ice,
                 reef_depth: voxels(def.reef_depth),
                 formations: def.formations.clone(),
                 plants: def.plants.clone(),
+                blades: def.blades,
                 cover: def.cover.clone(),
             });
         }
@@ -529,11 +607,28 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
             push(&end.to_le_bytes());
             push(&material.0.to_le_bytes());
         }
+        push(&(row.bands.len() as u64).to_le_bytes());
+        for &(hard, soft) in &row.bands {
+            push(&hard.0.to_le_bytes());
+            push(&soft.0.to_le_bytes());
+        }
         push(&row.bank.0.to_le_bytes());
         push(&def.roughness.to_bits().to_le_bytes());
         push(&[u8::from(row.sea_ice)]);
         push(&def.reef_depth.to_bits().to_le_bytes());
-        for list in [&row.formations, &row.plants, &row.cover] {
+        push(&def.blades.chance.to_bits().to_le_bytes());
+        push(&def.blades.flowers.to_bits().to_le_bytes());
+        push(&[u8::from(def.blades.dry)]);
+        push(&(row.plants.len() as u64).to_le_bytes());
+        for p in &row.plants {
+            push(&(p.kind.len() as u64).to_le_bytes());
+            push(p.kind.as_bytes());
+            for n in [p.density, p.cool, p.dry] {
+                push(&n.to_bits().to_le_bytes());
+            }
+            push(&[u8::from(p.lead)]);
+        }
+        for list in [&row.formations, &row.cover] {
             push(&(list.len() as u64).to_le_bytes());
             for a in list {
                 push(&(a.kind.len() as u64).to_le_bytes());
@@ -589,12 +684,13 @@ mod tests {
         let materials = MaterialTable::built_in();
         for id in table().ids() {
             let row = table().get(id);
-            for material in row.strata.iter().map(|&(_, m)| m).chain([
-                row.surface,
-                row.subsoil,
-                row.bedrock,
-                row.bank,
-            ]) {
+            for material in row
+                .strata
+                .iter()
+                .map(|&(_, m)| m)
+                .chain(row.bands.iter().flat_map(|&(h, s)| [h, s]))
+                .chain([row.surface, row.subsoil, row.bedrock, row.bank])
+            {
                 assert!(
                     materials.get(material).is_some(),
                     "{}: Material {material:?}",
@@ -755,7 +851,20 @@ mod tests {
                 "{ to = 13.0, material = \"clay\" }",
             ),
             ("roughness = 0.65", "roughness = 0.66"),
+            (
+                "{ hard = \"limestone\", soft = \"clay\" }",
+                "{ hard = \"sandstone\", soft = \"clay\" }",
+            ),
             ("name = \"Meadow\"", "name = \"Meadows\""),
+            (
+                "chance = 0.6, flowers = 0.025",
+                "chance = 0.5, flowers = 0.025",
+            ),
+            ("flowers = 0.025", "flowers = 0.03"),
+            (
+                "flowers = 0.025, dry = false",
+                "flowers = 0.025, dry = true",
+            ),
         ] {
             assert!(built_in_text().contains(from), "{from}");
             let edited = built_in_text().replacen(from, to, 1);
@@ -813,6 +922,7 @@ mod tests {
             text.replacen("sea_ice = false", "sea_ice = true", 1),
             text.replacen("variant = []", "variant = [200, 100]", 1),
             text.replacen("min_depth = 0.0", "min_depth = 20.0", 1),
+            text.replacen("bands = []\n", "", 1),
         ] {
             assert!(parse(&edited).is_err(), "{}", &edited[..400]);
         }

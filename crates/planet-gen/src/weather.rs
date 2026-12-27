@@ -23,7 +23,7 @@ use machine::{Profile, par_chunks};
 
 use crate::noise;
 use crate::world_map::climate::{TRADE_WINDS_END, WESTERLIES_END};
-use crate::world_map::{ClimateCell, ClimateGrid, Family, WorldMap, cube_direction};
+use crate::world_map::{ClimateCell, ClimateGrid, Family, Scaling, WorldMap, cube_direction};
 
 /// The seconds of a World clock day used for the Weather's speeds (the default 30-minute day).
 pub const DEFAULT_DAY_SECONDS: f64 = 1800.0;
@@ -229,9 +229,10 @@ impl WeatherPlan {
     pub const FLOOR_PLANET_SIDE: u32 = 32;
     pub const DEFAULT_PLANET_SIDE: u32 = 64;
     pub const CEILING_PLANET_SIDE: u32 = 128;
-    /// The camera map's square extent in kilometres: 128 km either way covers the systems near a
-    /// ground camera (the horizon is about 1.1 km away on the 320 km Planet, and fronts are 50 to
-    /// 150 km across); the coarse Planet map covers all 360 degrees.
+    /// The camera map's square extent in kilometres at the spec's 320 km reference radius: 128 km
+    /// either way covers the systems near a ground camera (fronts are 50 to 150 km across), scaled
+    /// with the Planet's radius ([`WeatherPlan::camera_extent_km`]); the coarse Planet map covers
+    /// all 360 degrees.
     pub const CAMERA_EXTENT_KM: f64 = 128.0;
     /// The camera refresh intervals: 2 Hz at the floor, 4 Hz ordinary and 10 Hz at the ceiling.
     pub const FLOOR_UPDATE_S: f64 = 0.5;
@@ -336,7 +337,7 @@ impl Weather {
         Self {
             seed: map.seed(),
             radius_km: f64::from(map.radius()) / VOXELS_PER_METRE / 1000.0,
-            band_scale: 1.0,
+            band_scale: Scaling::of(map.radius()).climate,
             climate: map.climate_grid().clone(),
         }
     }
@@ -426,14 +427,14 @@ impl Weather {
     pub(crate) fn systems(&self, d: [f64; 3], time: WeatherTime) -> (f64, f64) {
         let p = d.map(|c| c * self.radius_km);
         let seconds = time.seconds();
-        // Fronts follow the Planet's radius (the home 320 km Planet's sizes are the spec's 50 to
-        // 150 km); storm cells keep their real 5 to 10 km, as the spec says.
+        // Fronts follow the Planet's radius (the spec's 50 to 150 km sizes are for the 320 km
+        // reference); storm cells keep their real 5 to 10 km, as the spec says.
         let front = system_field(
             self.seed ^ WEATHER_SALT,
             SALT_FRONT,
             p,
             seconds,
-            FRONT.scaled(self.radius_km / HOME_RADIUS_KM),
+            FRONT.scaled(self.radius_km / SPEC_RADIUS_KM),
             self.band_scale,
         );
         let cell = system_field(
@@ -672,7 +673,7 @@ impl WeatherMap {
             east,
             north,
             radius_km: weather.radius_km(),
-            extent_km: plan.camera_extent_km() * weather.radius_km() / HOME_RADIUS_KM,
+            extent_km: plan.camera_extent_km() * weather.radius_km() / SPEC_RADIUS_KM,
             side,
         };
         let mut cells = vec![WeatherSample::CLEAR; (side as usize).pow(2)];
@@ -850,8 +851,9 @@ fn tangent_basis(center: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     (east, north)
 }
 
-/// The home Planet's radius in km, which the spec's front sizes and camera extent are for.
-pub const HOME_RADIUS_KM: f64 = 320.0;
+/// The 320 km reference radius in km the weather spec's front sizes and camera extent were
+/// written for (#340); a Planet's Weather scales them from it.
+pub const SPEC_RADIUS_KM: f64 = 320.0;
 
 /// The band wind at `d` with the Climate's bands at scale 1, east-positive as metres a second.
 pub fn band_wind(d: [f64; 3]) -> [f64; 3] {

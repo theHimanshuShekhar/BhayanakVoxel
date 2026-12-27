@@ -10,14 +10,25 @@
 #   name                not empty, and unique ignoring case; what the palette panel searches.
 #   category            "natural", "building" or "light".
 #   colour              base albedo, linear RGB, each 0..1.
+#                       Halfway (the geometric mean of each linear channel) between the old art
+#                       value and the measured one of research #466 (#469, #486); water's stays
+#                       until #487.
 #   noise_scale         edge, in Voxels, of the patches the variation below changes over (> 0).
 #   hue_jitter          most the hue is turned either way per patch, in degrees (0..180).
 #   value_jitter        most the brightness is scaled either way per patch, as a fraction (0..1).
 #   roughness           0 mirror-smooth .. 1 fully diffuse.
 #   metalness           0 dielectric .. 1 metal.
 #   emissive            colour of the light it gives off, linear RGB, each 0..1.
-#   emissive_intensity  multiplier on `emissive`, as a multiple of the sun's radiance; 0 for none.
+#   emissive_intensity  multiplier on `emissive`, giving the radiance in U (1 U is about 7200 cd/m2; the
+#                       sun's light is 4.87); 0 for none. Real strengths (#490, docs/look.md): a lamp
+#                       about 900 cd/m2 (0.17), crystals, mushrooms and moss soft glows that barely show
+#                       in daylight, lava much brighter than a lamp.
 #   transparency        0 opaque .. 1 clear.
+#   transmission       0 opaque .. 1 clear: the share of direct light that passes through
+#                       a Voxel of it, and the Material's diffuse transmission lobe (#402).
+#                       Only foliage uses it; it is not glass's transparency (M1b-2).
+#                       Every Material must conserve energy: max(colour)*(1+transmission)+
+#                       transmission <= 1 (reflection, back glow and shadow pass-through).
 #   ior                 index of refraction (>= 1); 1 for opaque Materials.
 #   hardness            how long it takes to dig, 0 (none) .. 10 (slowest); soil 2, rock 6.
 #   density             kg/m^3; the mass of Debris made of it.
@@ -27,14 +38,22 @@
 #                       character. Wood, logs, cactus and the ground stay solid. The ground's
 #                       surface Materials are never walk-through, so "dry grass" (a Biome's
 #                       surface) is not: the grass tufts of #273 are Materials of their own.
+#   waterlogged         whether a Voxel of it stands in water (#531): a sea Plant. It is its own
+#                       shape and Material, and it is also water: you swim through it, the sea's
+#                       surface is unbroken over it, and cutting it leaves water. brick-store
+#                       names the same Materials (`water.rs`), and a test keeps the two in step.
 #
-# Glass (transparency, ior) and metalness are stored now; only M1b shades them.
+# Roughness and metalness drive the GGX specular lobe in both views (#404); the roughness values are
+# research #466's. Only polished things shine (#472): a dielectric loses its lobe from roughness 0.4
+# and has none from 0.6, and one below 0.2 also mirrors its surroundings; metals keep their lobe at
+# every roughness. Glass (transparency, ior) is stored now; transparency is M1b's, and until then a
+# transparent building Material is drawn matte (`MaterialDef::shaded_roughness`).
 
 [[material]]
 id = 1
 name = "rock"
 category = "natural"
-colour = [0.45, 0.43, 0.4]
+colour = [0.315, 0.3, 0.276]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.1
@@ -43,17 +62,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 6.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 2
 name = "soil"
 category = "natural"
-colour = [0.3, 0.5, 0.2]
+colour = [0.226, 0.245, 0.126]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.1
@@ -62,17 +83,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 3
 name = "grassy soil"
 category = "natural"
-colour = [0.22, 0.42, 0.12]
+colour = [0.133, 0.267, 0.065]
 noise_scale = 1.0
 hue_jitter = 6.0
 value_jitter = 0.12
@@ -81,17 +104,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 4
 name = "clay"
 category = "natural"
-colour = [0.55, 0.38, 0.28]
+colour = [0.399, 0.247, 0.167]
 noise_scale = 2.0
 hue_jitter = 3.0
 value_jitter = 0.06
@@ -100,17 +125,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.5
 density = 1800.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 5
 name = "gravel"
 category = "natural"
-colour = [0.5, 0.48, 0.45]
+colour = [0.354, 0.339, 0.315]
 noise_scale = 1.0
 hue_jitter = 5.0
 value_jitter = 0.18
@@ -119,36 +146,40 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 3.0
 density = 1700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 6
 name = "sand"
 category = "natural"
-colour = [0.76, 0.65, 0.4]
+colour = [0.565, 0.484, 0.297]
 noise_scale = 1.0
 hue_jitter = 3.0
 value_jitter = 0.06
-roughness = 1.0
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 1.0
 density = 1600.0
 fluid = "sand"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 7
 name = "sandstone"
 category = "natural"
-colour = [0.68, 0.52, 0.32]
+colour = [0.508, 0.361, 0.212]
 noise_scale = 4.0
 hue_jitter = 3.0
 value_jitter = 0.08
@@ -157,17 +188,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 8
 name = "limestone"
 category = "natural"
-colour = [0.78, 0.75, 0.66]
+colour = [0.592, 0.568, 0.494]
 noise_scale = 4.0
 hue_jitter = 2.0
 value_jitter = 0.06
@@ -176,17 +209,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 9
 name = "shale"
 category = "natural"
-colour = [0.3, 0.31, 0.34]
+colour = [0.19, 0.193, 0.21]
 noise_scale = 2.0
 hue_jitter = 2.0
 value_jitter = 0.1
@@ -195,36 +230,40 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.5
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 10
 name = "granite"
 category = "natural"
-colour = [0.62, 0.55, 0.52]
+colour = [0.409, 0.348, 0.322]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.7
+roughness = 0.75
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 7.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 11
 name = "basalt"
 category = "natural"
-colour = [0.18, 0.18, 0.2]
+colour = [0.12, 0.12, 0.13]
 noise_scale = 2.0
 hue_jitter = 0.0
 value_jitter = 0.08
@@ -233,17 +272,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 7.0
 density = 3000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 12
 name = "obsidian"
 category = "natural"
-colour = [0.05, 0.05, 0.07]
+colour = [0.032, 0.032, 0.042]
 noise_scale = 3.0
 hue_jitter = 0.0
 value_jitter = 0.05
@@ -252,17 +293,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 8.0
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 13
 name = "deep rock"
 category = "natural"
-colour = [0.25, 0.23, 0.24]
+colour = [0.173, 0.159, 0.166]
 noise_scale = 2.0
 hue_jitter = 0.0
 value_jitter = 0.12
@@ -271,36 +314,40 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 9.0
 density = 3300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 14
 name = "snow"
 category = "natural"
-colour = [0.92, 0.94, 0.98]
+colour = [0.869, 0.889, 0.923]
 noise_scale = 2.0
 hue_jitter = 0.0
 value_jitter = 0.04
-roughness = 1.0
+roughness = 0.7
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 15
 name = "ice"
 category = "natural"
-colour = [0.65, 0.8, 0.92]
+colour = [0.598, 0.748, 0.858]
 noise_scale = 3.0
 hue_jitter = 2.0
 value_jitter = 0.05
@@ -309,112 +356,124 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.6
+transmission = 0.0
 ior = 1.31
 hardness = 2.0
 density = 920.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 16
 name = "molten core"
 category = "natural"
-colour = [0.8, 0.2, 0.04]
+colour = [0.2, 0.077, 0.032]
 noise_scale = 3.0
 hue_jitter = 8.0
 value_jitter = 0.25
-roughness = 0.6
+roughness = 0.8
 metalness = 0.0
 emissive = [1.0, 0.35, 0.08]
 emissive_intensity = 12.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 10.0
 density = 9000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 17
 name = "crystal"
 category = "natural"
-colour = [0.35, 0.6, 0.95]
+colour = [0.324, 0.559, 0.899]
 noise_scale = 2.0
 hue_jitter = 6.0
 value_jitter = 0.1
-roughness = 0.05
+roughness = 0.1
 metalness = 0.0
 emissive = [0.3, 0.55, 1.0]
-emissive_intensity = 4.0
+emissive_intensity = 0.0008
 transparency = 0.3
+transmission = 0.0
 ior = 1.55
 hardness = 6.0
 density = 2600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 18
 name = "bark"
 category = "natural"
-colour = [0.28, 0.19, 0.12]
+colour = [0.148, 0.100, 0.063]
 noise_scale = 1.0
 hue_jitter = 4.0
 value_jitter = 0.18
-roughness = 1.0
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.5
 density = 600.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 19
 name = "wood"
 category = "natural"
-colour = [0.55, 0.38, 0.22]
+colour = [0.42, 0.276, 0.148]
 noise_scale = 1.0
 hue_jitter = 3.0
 value_jitter = 0.1
-roughness = 0.85
+roughness = 0.8
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.5
 density = 650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 20
 name = "leaves"
 category = "natural"
-colour = [0.16, 0.38, 0.1]
+colour = [0.089, 0.222, 0.055]
 noise_scale = 1.0
 hue_jitter = 10.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.7
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.28
 ior = 1.0
 hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 21
 name = "dry grass"
 category = "natural"
-colour = [0.6, 0.52, 0.25]
+colour = [0.424, 0.346, 0.15]
 noise_scale = 1.0
 hue_jitter = 5.0
 value_jitter = 0.15
@@ -423,17 +482,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 22
 name = "moss"
 category = "natural"
-colour = [0.15, 0.35, 0.12]
+colour = [0.077, 0.187, 0.055]
 noise_scale = 1.0
 hue_jitter = 6.0
 value_jitter = 0.15
@@ -442,87 +503,97 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 23
 name = "flowers"
 category = "natural"
-colour = [0.85, 0.25, 0.4]
+colour = [0.684, 0.158, 0.283]
 noise_scale = 1.0
 hue_jitter = 25.0
 value_jitter = 0.15
-roughness = 0.95
+roughness = 0.8
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.08
 ior = 1.0
 hardness = 0.5
 density = 100.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 24
 name = "cactus"
 category = "natural"
-colour = [0.18, 0.45, 0.22]
+colour = [0.095, 0.242, 0.105]
 noise_scale = 1.0
 hue_jitter = 4.0
 value_jitter = 0.1
-roughness = 0.9
+roughness = 0.6
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 1.5
 density = 700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 25
 name = "glowing mushroom"
 category = "natural"
-colour = [0.3, 0.55, 0.6]
+colour = [0.212, 0.392, 0.424]
 noise_scale = 1.0
 hue_jitter = 5.0
 value_jitter = 0.12
 roughness = 0.8
 metalness = 0.0
 emissive = [0.25, 0.9, 0.85]
-emissive_intensity = 2.5
+emissive_intensity = 0.0005
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 200.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 26
 name = "glowing moss"
 category = "natural"
-colour = [0.2, 0.45, 0.15]
+colour = [0.089, 0.212, 0.067]
 noise_scale = 1.0
 hue_jitter = 5.0
 value_jitter = 0.15
 roughness = 1.0
 metalness = 0.0
 emissive = [0.4, 1.0, 0.3]
-emissive_intensity = 1.5
+emissive_intensity = 0.0002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 150.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # Water is solid to the generator's proofs: a brick wholly under the sea is "solid below" and
 # sealed, so deep water is never generated or drawn (#142). Transparent water (M1b) must revisit
@@ -531,11 +602,10 @@ walk_through = false
 id = 27
 name = "water"
 category = "natural"
-# The water's deep colour: variant D of the water look board (2026-12-12), lifted a little toward the
-# pastel, hazy look (#386) from #062f45 to #224857, in linear light; the rest of the look (the shallows,
-# the per-body leans toward A and C) is in water_waves.wgsl (`water_look`). The hue varies by a hair,
-# not by a turn: the water is one colour.
-colour = [0.016, 0.0648, 0.0953]
+# The water's deep colour: variant D of the water look board (2026-12-12), #062f45 in linear light; the
+# rest of the look (the shallows, the per-body leans toward A and C) is in water_waves.wgsl
+# (`water_look`). The hue varies by a hair, not by a turn: the water is one colour.
+colour = [0.0018, 0.0284, 0.0595]
 noise_scale = 4.0
 hue_jitter = 0.08
 value_jitter = 0.04
@@ -544,36 +614,40 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.6
+transmission = 0.0
 ior = 1.33
 hardness = 0.0
 density = 1000.0
 fluid = "water"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 28
 name = "lava"
 category = "natural"
-colour = [0.8, 0.18, 0.03]
+colour = [0.2, 0.073, 0.027]
 noise_scale = 3.0
 hue_jitter = 8.0
 value_jitter = 0.25
-roughness = 0.5
+roughness = 0.7
 metalness = 0.0
 emissive = [1.0, 0.3, 0.05]
 emissive_intensity = 8.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.0
 density = 2800.0
 fluid = "lava"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 29
 name = "red sand"
 category = "natural"
-colour = [0.7, 0.35, 0.2]
+colour = [0.516, 0.244, 0.126]
 noise_scale = 1.0
 hue_jitter = 3.0
 value_jitter = 0.06
@@ -582,36 +656,40 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 1.0
 density = 1600.0
 fluid = "sand"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 30
 name = "coal"
 category = "natural"
-colour = [0.06, 0.06, 0.07]
+colour = [0.049, 0.049, 0.056]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.15
-roughness = 0.7
+roughness = 0.6
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 3.0
 density = 1400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 31
 name = "mud"
 category = "natural"
-colour = [0.25, 0.18, 0.12]
+colour = [0.132, 0.095, 0.065]
 noise_scale = 2.0
 hue_jitter = 3.0
 value_jitter = 0.08
@@ -620,17 +698,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 1.0
 density = 1700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 32
 name = "peat"
 category = "natural"
-colour = [0.14, 0.1, 0.07]
+colour = [0.079, 0.055, 0.037]
 noise_scale = 2.0
 hue_jitter = 3.0
 value_jitter = 0.1
@@ -639,17 +719,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 1.5
 density = 800.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 33
 name = "planks"
 category = "building"
-colour = [0.62, 0.45, 0.26]
+colour = [0.485, 0.335, 0.177]
 noise_scale = 1.0
 hue_jitter = 2.0
 value_jitter = 0.06
@@ -658,17 +740,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.5
 density = 650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 34
 name = "dark planks"
 category = "building"
-colour = [0.3, 0.2, 0.12]
+colour = [0.173, 0.11, 0.065]
 noise_scale = 1.0
 hue_jitter = 2.0
 value_jitter = 0.06
@@ -677,17 +761,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.5
 density = 700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 35
 name = "stone bricks"
 category = "building"
-colour = [0.5, 0.5, 0.52]
+colour = [0.354, 0.354, 0.368]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.06
@@ -696,17 +782,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 6.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 36
 name = "clay bricks"
 category = "building"
-colour = [0.6, 0.28, 0.2]
+colour = [0.402, 0.167, 0.114]
 noise_scale = 1.0
 hue_jitter = 2.0
 value_jitter = 0.08
@@ -715,93 +803,103 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 5.0
 density = 1900.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 37
 name = "concrete"
 category = "building"
-colour = [0.58, 0.58, 0.58]
+colour = [0.457, 0.457, 0.451]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.03
-roughness = 0.9
+roughness = 0.85
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 6.5
 density = 2400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 38
 name = "marble"
 category = "building"
-colour = [0.88, 0.87, 0.85]
+colour = [0.812, 0.797, 0.771]
 noise_scale = 4.0
 hue_jitter = 1.0
 value_jitter = 0.04
-roughness = 0.25
+roughness = 0.2
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 5.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 39
 name = "iron"
 category = "building"
-colour = [0.56, 0.57, 0.58]
+colour = [0.545, 0.539, 0.533]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.03
-roughness = 0.4
+roughness = 0.45
 metalness = 1.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 8.0
 density = 7870.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 40
 name = "steel"
 category = "building"
-colour = [0.7, 0.72, 0.75]
+colour = [0.685, 0.679, 0.671]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.02
-roughness = 0.25
+roughness = 0.3
 metalness = 1.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 9.0
 density = 7850.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 41
 name = "copper"
 category = "building"
-colour = [0.95, 0.64, 0.54]
+colour = [0.94, 0.63, 0.53]
 noise_scale = 1.0
 hue_jitter = 2.0
 value_jitter = 0.03
@@ -810,11 +908,13 @@ metalness = 1.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 5.0
 density = 8960.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 42
@@ -829,11 +929,13 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.95
+transmission = 0.0
 ior = 1.5
 hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 43
@@ -848,11 +950,13 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.8
+transmission = 0.0
 ior = 1.5
 hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 44
@@ -867,17 +971,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.8
+transmission = 0.0
 ior = 1.5
 hardness = 3.0
 density = 2500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 45
 name = "roof tiles"
 category = "building"
-colour = [0.55, 0.22, 0.15]
+colour = [0.392, 0.148, 0.095]
 noise_scale = 1.0
 hue_jitter = 3.0
 value_jitter = 0.1
@@ -886,17 +992,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 1900.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 46
 name = "white cloth"
 category = "building"
-colour = [0.88, 0.88, 0.84]
+colour = [0.785, 0.785, 0.745]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.08
@@ -905,17 +1013,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 47
 name = "red cloth"
 category = "building"
-colour = [0.65, 0.1, 0.1]
+colour = [0.497, 0.055, 0.055]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.08
@@ -924,17 +1034,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 48
 name = "rope"
 category = "building"
-colour = [0.6, 0.5, 0.32]
+colour = [0.424, 0.332, 0.196]
 noise_scale = 1.0
 hue_jitter = 3.0
 value_jitter = 0.2
@@ -943,17 +1055,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 400.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 49
 name = "thatch"
 category = "building"
-colour = [0.65, 0.55, 0.28]
+colour = [0.427, 0.34, 0.167]
 noise_scale = 1.0
 hue_jitter = 4.0
 value_jitter = 0.2
@@ -962,130 +1076,144 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 200.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 50
 name = "white light"
 category = "light"
-colour = [1.0, 1.0, 1.0]
+colour = [0.894, 0.894, 0.894]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 1.0, 1.0]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 51
 name = "warm light"
 category = "light"
-colour = [1.0, 0.75, 0.45]
+colour = [0.894, 0.671, 0.402]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 0.7, 0.35]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 52
 name = "red light"
 category = "light"
-colour = [1.0, 0.2, 0.15]
+colour = [0.894, 0.179, 0.134]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [1.0, 0.15, 0.1]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 53
 name = "green light"
 category = "light"
-colour = [0.25, 1.0, 0.3]
+colour = [0.224, 0.894, 0.268]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [0.2, 1.0, 0.25]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 54
 name = "blue light"
 category = "light"
-colour = [0.25, 0.45, 1.0]
+colour = [0.224, 0.402, 0.894]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [0.2, 0.4, 1.0]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 55
 name = "purple light"
 category = "light"
-colour = [0.65, 0.25, 1.0]
+colour = [0.581, 0.224, 0.894]
 noise_scale = 1.0
 hue_jitter = 0.0
 value_jitter = 0.0
-roughness = 0.5
+roughness = 0.6
 metalness = 0.0
 emissive = [0.6, 0.2, 1.0]
-emissive_intensity = 10.0
+emissive_intensity = 0.17
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1000.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # The crystal hues (#135, #148, #204): six to eight opaque, glossy, emissive crystals that the
 # generator's clusters are made of, one Material a hue, in the order of `planet_gen::crystals::HUES`.
-# Deep, saturated colours at an emissive_intensity of 1.5 (owner, 2026-11-25): the game's AgX-like tone curve
-# takes a bright colour towards white, so each hue's emission is kept low in its other channels to stay nameable.
+# Deep, saturated colours: a bright colour goes towards white in the tone curve, so each hue's emission is
+# kept low in its other channels to stay nameable.
 # Opaque for now: one-layer glass is M1b-2. The older `crystal` (id 17) is not placed by the generator.
 
 [[material]]
@@ -1099,13 +1227,15 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.03, 0.2, 0.7]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 57
@@ -1118,13 +1248,15 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.02, 0.5, 0.6]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 58
@@ -1137,13 +1269,15 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.05, 0.6, 0.08]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 59
@@ -1156,13 +1290,15 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.65, 0.03, 0.45]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 60
@@ -1175,13 +1311,15 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.65, 0.03, 0.03]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 61
@@ -1194,13 +1332,15 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.7, 0.25, 0.015]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 62
@@ -1213,13 +1353,15 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.65, 0.66, 0.7]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 63
@@ -1232,13 +1374,15 @@ value_jitter = 0.08
 roughness = 0.15
 metalness = 0.0
 emissive = [0.3, 0.05, 0.65]
-emissive_intensity = 1.5
+emissive_intensity = 0.002
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 4.0
 density = 2650.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 # ---- Added for the Biomes' ground (#294) --------------------------------------------------------
 
@@ -1246,7 +1390,7 @@ walk_through = false
 id = 64
 name = "podzol"
 category = "natural"
-colour = [0.33, 0.27, 0.22]
+colour = [0.191, 0.156, 0.124]
 noise_scale = 1.0
 hue_jitter = 4.0
 value_jitter = 0.12
@@ -1255,17 +1399,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 2.0
 density = 1300.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 65
 name = "packed ice"
 category = "natural"
-colour = [0.55, 0.72, 0.88]
+colour = [0.524, 0.668, 0.785]
 noise_scale = 3.0
 hue_jitter = 3.0
 value_jitter = 0.06
@@ -1274,17 +1420,19 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 3.0
 density = 917.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 66
 name = "reef"
 category = "natural"
-colour = [0.82, 0.45, 0.4]
+colour = [0.573, 0.3, 0.261]
 noise_scale = 2.0
 hue_jitter = 25.0
 value_jitter = 0.2
@@ -1293,74 +1441,292 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 3.0
 density = 1500.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 
 [[material]]
 id = 67
 name = "conifer needles"
 category = "natural"
-colour = [0.05, 0.17, 0.09]
+colour = [0.039, 0.113, 0.052]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.75
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.2
 ior = 1.0
 hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 68
 name = "jungle leaves"
 category = "natural"
-colour = [0.05, 0.27, 0.06]
+colour = [0.042, 0.164, 0.035]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.7
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.26
 ior = 1.0
 hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 69
 name = "savanna leaves"
 category = "natural"
-colour = [0.30, 0.34, 0.10]
+colour = [0.19, 0.226, 0.063]
 noise_scale = 1.0
 hue_jitter = 8.0
 value_jitter = 0.2
-roughness = 0.95
+roughness = 0.8
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.3
 ior = 1.0
 hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
 id = 70
 name = "dry leaves"
 category = "natural"
-colour = [0.33, 0.40, 0.08]
+colour = [0.25, 0.283, 0.057]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 71
+name = "grass tuft"
+category = "natural"
+colour = [0.095, 0.233, 0.046]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.25
+roughness = 0.8
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 72
+name = "dry grass tuft"
+category = "natural"
+colour = [0.417, 0.339, 0.141]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.25
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.26
+ior = 1.0
+hardness = 0.5
+density = 60.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 73
+name = "fern"
+category = "natural"
+colour = [0.046, 0.18, 0.06]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.75
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 90.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 74
+name = "yellow flowers"
+category = "natural"
+colour = [0.765, 0.55, 0.055]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.15
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.05
+ior = 1.0
+hardness = 0.5
+density = 100.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 75
+name = "white flowers"
+category = "natural"
+colour = [0.812, 0.812, 0.758]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.1
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.06
+ior = 1.0
+hardness = 0.5
+density = 100.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 76
+name = "blue flowers"
+category = "natural"
+colour = [0.183, 0.226, 0.64]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.15
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.09
+ior = 1.0
+hardness = 0.5
+density = 100.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 77
+name = "mushroom stem"
+category = "natural"
+colour = [0.663, 0.616, 0.514]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.1
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.11
+ior = 1.0
+hardness = 0.5
+density = 150.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 78
+name = "red cap"
+category = "natural"
+colour = [0.522, 0.049, 0.039]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.15
+roughness = 0.85
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.19
+ior = 1.0
+hardness = 0.5
+density = 150.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 79
+name = "brown cap"
+category = "natural"
+colour = [0.253, 0.15, 0.081]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.22
+ior = 1.0
+hardness = 0.5
+density = 150.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 80
+name = "bright leaves"
+category = "natural"
+colour = [0.128, 0.269, 0.066]
 noise_scale = 1.0
 hue_jitter = 10.0
 value_jitter = 0.2
@@ -1369,17 +1735,61 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.28
 ior = 1.0
 hardness = 0.5
 density = 120.0
 fluid = "none"
 walk_through = true
+waterlogged = false
 
 [[material]]
-id = 71
-name = "grass tuft"
+id = 81
+name = "deep leaves"
 category = "natural"
-colour = [0.13, 0.34, 0.07]
+colour = [0.05, 0.169, 0.044]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.26
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 82
+name = "blue needles"
+category = "natural"
+colour = [0.047, 0.14, 0.092]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.2
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 83
+name = "seagrass"
+category = "natural"
+colour = [0.07, 0.19, 0.055]
 noise_scale = 1.0
 hue_jitter = 9.0
 value_jitter = 0.25
@@ -1388,160 +1798,2386 @@ metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
 density = 80.0
 fluid = "none"
 walk_through = true
+waterlogged = true
 
 [[material]]
-id = 72
-name = "dry grass tuft"
+id = 84
+name = "bright grass blade"
 category = "natural"
-colour = [0.58, 0.5, 0.22]
+colour = [0.15, 0.3, 0.06]
 noise_scale = 1.0
 hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 85
+name = "deep grass blade"
+category = "natural"
+colour = [0.065, 0.17, 0.038]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 86
+name = "grass tip"
+category = "natural"
+colour = [0.23, 0.4, 0.095]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 87
+name = "straw blade"
+category = "natural"
+colour = [0.38, 0.3, 0.12]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 88
+name = "straw tip"
+category = "natural"
+colour = [0.52, 0.44, 0.2]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.3
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+# The species of #522: two leaves and five barks (linear albedo).
+[[material]]
+id = 89
+name = "pale leaves"
+category = "natural"
+colour = [0.158, 0.276, 0.065]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 90
+name = "fir needles"
+category = "natural"
+colour = [0.075, 0.15, 0.135]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.2
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 91
+name = "birch bark"
+category = "natural"
+colour = [0.376, 0.344, 0.287]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 92
+name = "pine bark"
+category = "natural"
+colour = [0.195, 0.099, 0.047]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 93
+name = "larch bark"
+category = "natural"
+colour = [0.141, 0.081, 0.049]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 94
+name = "fir bark"
+category = "natural"
+colour = [0.217, 0.205, 0.159]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 95
+name = "beech bark"
+category = "natural"
+colour = [0.264, 0.249, 0.197]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 96
+name = "willow leaves"
+category = "natural"
+colour = [0.165, 0.27, 0.085]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 97
+name = "poplar leaves"
+category = "natural"
+colour = [0.095, 0.205, 0.06]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 98
+name = "cherry blossom"
+category = "natural"
+colour = [0.72, 0.43, 0.48]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+# Lower than a green leaf: the pale pink leaves less room under the energy bound.
+transmission = 0.16
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 99
+name = "swamp cypress needles"
+category = "natural"
+colour = [0.12, 0.23, 0.09]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 100
+name = "palm fronds"
+category = "natural"
+colour = [0.1, 0.23, 0.05]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 101
+name = "cypress needles"
+category = "natural"
+colour = [0.03, 0.09, 0.055]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 102
+name = "baobab leaves"
+category = "natural"
+colour = [0.16, 0.2, 0.055]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 103
+name = "willow bark"
+category = "natural"
+colour = [0.15, 0.115, 0.075]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 104
+name = "poplar bark"
+category = "natural"
+colour = [0.173, 0.163, 0.108]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.14
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 105
+name = "cherry bark"
+category = "natural"
+colour = [0.160, 0.076, 0.046]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 106
+name = "acacia bark"
+category = "natural"
+colour = [0.113, 0.090, 0.067]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.14
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 107
+name = "baobab bark"
+category = "natural"
+colour = [0.241, 0.211, 0.165]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.08
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 108
+name = "jungle bark"
+category = "natural"
+colour = [0.205, 0.188, 0.133]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 109
+name = "palm bark"
+category = "natural"
+colour = [0.174, 0.131, 0.082]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 110
+name = "cypress bark"
+category = "natural"
+colour = [0.125, 0.085, 0.06]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 120
+name = "birch white"
+category = "natural"
+colour = [0.43, 0.4, 0.34]
+noise_scale = 1.0
+hue_jitter = 2.0
+value_jitter = 0.07
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 121
+name = "birch black"
+category = "natural"
+colour = [0.055, 0.045, 0.036]
+noise_scale = 1.0
+hue_jitter = 2.0
+value_jitter = 0.15
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 122
+name = "beech dark"
+category = "natural"
+colour = [0.15, 0.132, 0.1]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.08
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 123
+name = "lichen"
+category = "natural"
+colour = [0.3, 0.32, 0.22]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 124
+name = "oak ridge bark"
+category = "natural"
+colour = [0.218, 0.15, 0.092]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 125
+name = "oak furrow bark"
+category = "natural"
+colour = [0.066, 0.042, 0.026]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 126
+name = "pine foot bark"
+category = "natural"
+colour = [0.137, 0.089, 0.059]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 127
+name = "pine plate bark"
+category = "natural"
+colour = [0.205, 0.116, 0.066]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 128
+name = "pine groove bark"
+category = "natural"
+colour = [0.062, 0.04, 0.027]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 129
+name = "spruce bark"
+category = "natural"
+colour = [0.131, 0.097, 0.059]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.14
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 130
+name = "spruce scale bark"
+category = "natural"
+colour = [0.19, 0.145, 0.095]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 131
+name = "redwood bark"
+category = "natural"
+colour = [0.142, 0.062, 0.030]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 132
+name = "redwood light bark"
+category = "natural"
+colour = [0.26, 0.125, 0.06]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 133
+name = "redwood dark bark"
+category = "natural"
+colour = [0.09, 0.038, 0.019]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 135
+name = "cherry band bark"
+category = "natural"
+colour = [0.215, 0.12, 0.078]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 136
+name = "cherry curl bark"
+category = "natural"
+colour = [0.27, 0.135, 0.06]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 138
+name = "palm scar bark"
+category = "natural"
+colour = [0.085, 0.066, 0.045]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 139
+name = "palm fibre bark"
+category = "natural"
+colour = [0.23, 0.155, 0.08]
+noise_scale = 1.0
+hue_jitter = 5.0
+value_jitter = 0.16
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 141
+name = "jungle dark bark"
+category = "natural"
+colour = [0.115, 0.095, 0.068]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 142
+name = "vined bark"
+category = "natural"
+colour = [0.168, 0.168, 0.105]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 143
+name = "vine"
+category = "natural"
+colour = [0.07, 0.052, 0.03]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 144
+name = "dark moss"
+category = "natural"
+colour = [0.048, 0.112, 0.033]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.18
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 145
+name = "light moss"
+category = "natural"
+colour = [0.108, 0.21, 0.052]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.15
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 149
+name = "date palm bark"
+category = "natural"
+colour = [0.152, 0.111, 0.066]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.14
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 150
+name = "olive leaves"
+category = "natural"
+colour = [0.13, 0.19, 0.04]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 151
+name = "gold leaves"
+category = "natural"
+colour = [0.175, 0.265, 0.045]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 152
+name = "light needles"
+category = "natural"
+colour = [0.057, 0.164, 0.075]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.2
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 153
+name = "deep needles"
+category = "natural"
+colour = [0.028, 0.08, 0.045]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.2
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 154
+name = "pale wood"
+category = "natural"
+colour = [0.445, 0.35, 0.24]
+noise_scale = 1.0
+hue_jitter = 2.0
+value_jitter = 0.07
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 155
+name = "red wood"
+category = "natural"
+colour = [0.305, 0.12, 0.064]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.09
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 156
+name = "dark wood"
+category = "natural"
+colour = [0.15, 0.086, 0.048]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 157
+name = "grey wood"
+category = "natural"
+colour = [0.213, 0.196, 0.171]
+noise_scale = 1.0
+hue_jitter = 2.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 158
+name = "white wood"
+category = "natural"
+colour = [0.52, 0.45, 0.33]
+noise_scale = 1.0
+hue_jitter = 2.0
+value_jitter = 0.05
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 159
+name = "amber wood"
+category = "natural"
+colour = [0.45, 0.205, 0.06]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.09
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 160
+name = "rose wood"
+category = "natural"
+colour = [0.4, 0.195, 0.15]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.08
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 161
+name = "ebony wood"
+category = "natural"
+colour = [0.052, 0.034, 0.026]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 162
+name = "olive wood"
+category = "natural"
+colour = [0.235, 0.205, 0.075]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.09
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 163
+name = "silver wood"
+category = "natural"
+colour = [0.27, 0.262, 0.245]
+noise_scale = 1.0
+hue_jitter = 2.0
+value_jitter = 0.08
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 164
+name = "trunk moss"
+category = "natural"
+colour = [0.078, 0.161, 0.042]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.15
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 165
+name = "pine orange bark"
+category = "natural"
+colour = [0.3, 0.137, 0.051]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 166
+name = "pine grey bark"
+category = "natural"
+colour = [0.15, 0.11, 0.08]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 167
+name = "redwood red bark"
+category = "natural"
+colour = [0.188, 0.077, 0.034]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 168
+name = "cherry red bark"
+category = "natural"
+colour = [0.12, 0.051, 0.034]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 169
+name = "birch cream bark"
+category = "natural"
+colour = [0.34, 0.29, 0.22]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.08
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 170
+name = "oak plain bark"
+category = "natural"
+colour = [0.159, 0.107, 0.069]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 171
+name = "poplar plain bark"
+category = "natural"
+colour = [0.17, 0.155, 0.1]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 172
+name = "acacia plain bark"
+category = "natural"
+colour = [0.12, 0.095, 0.072]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 173
+name = "beech plain bark"
+category = "natural"
+colour = [0.3, 0.275, 0.23]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.06
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 174
+name = "fir plain bark"
+category = "natural"
+colour = [0.22, 0.2, 0.165]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.08
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 175
+name = "baobab plain bark"
+category = "natural"
+colour = [0.26, 0.21, 0.175]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.06
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 176
+name = "larch plain bark"
+category = "natural"
+colour = [0.16, 0.09, 0.055]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 177
+name = "spruce plain bark"
+category = "natural"
+colour = [0.137, 0.102, 0.06]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.12
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 178
+name = "palm plain bark"
+category = "natural"
+colour = [0.17, 0.137, 0.094]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 179
+name = "date palm plain bark"
+category = "natural"
+colour = [0.16, 0.12, 0.075]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 180
+name = "jungle plain bark"
+category = "natural"
+colour = [0.188, 0.154, 0.111]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 181
+name = "birch foot bark"
+category = "natural"
+colour = [0.113, 0.095, 0.073]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 182
+name = "oak leaves"
+category = "natural"
+colour = [0.026, 0.102, 0.028]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 183
+name = "light oak leaves"
+category = "natural"
+colour = [0.038, 0.148, 0.041]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 184
+name = "maple leaves"
+category = "natural"
+colour = [0.056, 0.195, 0.03]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 185
+name = "light maple leaves"
+category = "natural"
+colour = [0.073, 0.254, 0.039]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 186
+name = "deep maple leaves"
+category = "natural"
+colour = [0.039, 0.137, 0.021]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 187
+name = "beech leaves"
+category = "natural"
+colour = [0.09, 0.255, 0.056]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 188
+name = "light beech leaves"
+category = "natural"
+colour = [0.112, 0.319, 0.07]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 189
+name = "deep beech leaves"
+category = "natural"
+colour = [0.064, 0.179, 0.04]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 190
+name = "light leaves"
+category = "natural"
+colour = [0.12, 0.3, 0.074]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 191
+name = "light deep leaves"
+category = "natural"
+colour = [0.07, 0.237, 0.062]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 192
+name = "light pale leaves"
+category = "natural"
+colour = [0.19, 0.331, 0.078]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 193
+name = "light bright leaves"
+category = "natural"
+colour = [0.16, 0.336, 0.083]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 194
+name = "light jungle leaves"
+category = "natural"
+colour = [0.061, 0.238, 0.051]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 195
+name = "light savanna leaves"
+category = "natural"
+colour = [0.238, 0.283, 0.079]
+noise_scale = 1.0
+hue_jitter = 9.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.27
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 196
+name = "light blue needles"
+category = "natural"
+colour = [0.063, 0.189, 0.124]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.2
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 197
+name = "light fir needles"
+category = "natural"
+colour = [0.098, 0.195, 0.176]
+noise_scale = 1.0
+hue_jitter = 8.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.2
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+# The two plain barks and the sunlit leaves of #524's kinds.
+[[material]]
+id = 198
+name = "willow plain bark"
+category = "natural"
+colour = [0.162, 0.130, 0.088]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 199
+name = "cypress plain bark"
+category = "natural"
+colour = [0.219, 0.146, 0.110]
+noise_scale = 1.0
+hue_jitter = 3.0
+value_jitter = 0.1
+roughness = 1.0
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 2.5
+density = 600.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 202
+name = "light willow leaves"
+category = "natural"
+colour = [0.206, 0.338, 0.106]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 203
+name = "light poplar leaves"
+category = "natural"
+colour = [0.119, 0.256, 0.075]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 205
+name = "light swamp cypress needles"
+category = "natural"
+colour = [0.150, 0.288, 0.113]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 206
+name = "light palm fronds"
+category = "natural"
+colour = [0.125, 0.288, 0.063]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 207
+name = "light cypress needles"
+category = "natural"
+colour = [0.041, 0.122, 0.074]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 208
+name = "light baobab leaves"
+category = "natural"
+colour = [0.200, 0.250, 0.069]
+noise_scale = 1.0
+hue_jitter = 10.0
+value_jitter = 0.2
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 209
+name = "seagrass bed"
+category = "natural"
+colour = [0.34, 0.36, 0.2]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.2
+roughness = 0.92
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 1.0
+density = 1600.0
+fluid = "sand"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 210
+name = "kelp"
+category = "natural"
+colour = [0.028, 0.024, 0.007]
+noise_scale = 1.0
+hue_jitter = 6.0
+value_jitter = 0.2
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 0.5
+density = 80.0
+fluid = "none"
+walk_through = true
+waterlogged = true
+
+[[material]]
+id = 211
+name = "kelp blade"
+category = "natural"
+colour = [0.043, 0.038, 0.009]
+noise_scale = 1.0
+hue_jitter = 6.0
 value_jitter = 0.25
-roughness = 0.95
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
-density = 60.0
+density = 80.0
 fluid = "none"
 walk_through = true
+waterlogged = true
 
 [[material]]
-id = 73
-name = "fern"
+id = 212
+name = "kelp water"
 category = "natural"
-colour = [0.06, 0.27, 0.09]
+colour = [0.058, 0.05, 0.013]
 noise_scale = 1.0
-hue_jitter = 8.0
-value_jitter = 0.2
-roughness = 0.95
+hue_jitter = 5.0
+value_jitter = 0.12
+roughness = 0.9
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
 hardness = 0.5
-density = 90.0
+density = 1000.0
 fluid = "none"
 walk_through = true
+waterlogged = true
 
 [[material]]
-id = 74
-name = "yellow flowers"
+id = 213
+name = "moraine rubble"
 category = "natural"
-colour = [0.9, 0.72, 0.1]
-noise_scale = 1.0
-hue_jitter = 6.0
-value_jitter = 0.15
-roughness = 0.95
-metalness = 0.0
-emissive = [0.0, 0.0, 0.0]
-emissive_intensity = 0.0
-transparency = 0.0
-ior = 1.0
-hardness = 0.5
-density = 100.0
-fluid = "none"
-walk_through = true
-
-[[material]]
-id = 75
-name = "white flowers"
-category = "natural"
-colour = [0.88, 0.88, 0.82]
+colour = [0.17, 0.155, 0.14]
 noise_scale = 1.0
 hue_jitter = 4.0
-value_jitter = 0.1
+value_jitter = 0.22
 roughness = 0.95
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
-hardness = 0.5
-density = 100.0
+hardness = 3.0
+density = 1800.0
 fluid = "none"
-walk_through = true
+walk_through = false
+waterlogged = false
 
 [[material]]
-id = 76
-name = "blue flowers"
+id = 214
+name = "blue ice"
 category = "natural"
-colour = [0.28, 0.34, 0.82]
-noise_scale = 1.0
-hue_jitter = 6.0
-value_jitter = 0.15
-roughness = 0.95
+colour = [0.25, 0.52, 0.72]
+noise_scale = 3.0
+hue_jitter = 3.0
+value_jitter = 0.08
+roughness = 0.25
 metalness = 0.0
 emissive = [0.0, 0.0, 0.0]
 emissive_intensity = 0.0
 transparency = 0.0
+transmission = 0.0
 ior = 1.0
-hardness = 0.5
-density = 100.0
+hardness = 3.0
+density = 917.0
 fluid = "none"
-walk_through = true
-
-[[material]]
-id = 77
-name = "mushroom stem"
-category = "natural"
-colour = [0.8, 0.76, 0.66]
-noise_scale = 1.0
-hue_jitter = 4.0
-value_jitter = 0.1
-roughness = 0.95
-metalness = 0.0
-emissive = [0.0, 0.0, 0.0]
-emissive_intensity = 0.0
-transparency = 0.0
-ior = 1.0
-hardness = 0.5
-density = 150.0
-fluid = "none"
-walk_through = true
-
-[[material]]
-id = 78
-name = "red cap"
-category = "natural"
-colour = [0.68, 0.08, 0.06]
-noise_scale = 1.0
-hue_jitter = 6.0
-value_jitter = 0.15
-roughness = 0.95
-metalness = 0.0
-emissive = [0.0, 0.0, 0.0]
-emissive_intensity = 0.0
-transparency = 0.0
-ior = 1.0
-hardness = 0.5
-density = 150.0
-fluid = "none"
-walk_through = true
-
-[[material]]
-id = 79
-name = "brown cap"
-category = "natural"
-colour = [0.4, 0.25, 0.13]
-noise_scale = 1.0
-hue_jitter = 8.0
-value_jitter = 0.2
-roughness = 0.95
-metalness = 0.0
-emissive = [0.0, 0.0, 0.0]
-emissive_intensity = 0.0
-transparency = 0.0
-ior = 1.0
-hardness = 0.5
-density = 150.0
-fluid = "none"
-walk_through = true
+walk_through = false
+waterlogged = false

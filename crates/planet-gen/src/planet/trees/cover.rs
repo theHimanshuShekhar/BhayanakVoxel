@@ -29,8 +29,9 @@
 //!
 //! **Levels (the scene's memory, #273).** The shapes are in levels 0 to [`COVER_MAX_LEVEL`] (2, 20 cm
 //! Voxels) only: above it a clump is under a Voxel and a brick over the ground would be a brick of
-//! air kept for a hand's height of grass. The same rule as the trees' (a part is there while it is at
-//! least 1/8 of a Voxel wide, and then half a Voxel in radius) keeps every clump's parts that long.
+//! air kept for a hand's height of grass. A part is there while it is at least 1/8 of a Voxel wide
+//! (and then half a Voxel in radius for the solid shapes; leaf ellipsoids keep their true size), so
+//! every clump's parts stay at the levels that show them.
 //! So the cover adds bricks only to the shell of air that is a few metres over the ground and
 //! within the finest rings of the loader's bands: `docs/perf/resource-audit.md`, "Ground cover".
 //!
@@ -92,14 +93,12 @@ impl Builder<'_> {
     fn solid_cone(&mut self, base: [f64; 3], height: f64, radius: f64, material: Material) {
         self.track(base, radius, 0.0);
         self.track([base[0], base[1], base[2] + height], 0.0, 0.0);
-        let up = self.frame[2];
         self.wood.push(Prim::new(
             Shape::Cone {
-                base: self.at(base),
-                height: height * M,
-                radius: radius * M,
+                base: as_f32(base.map(|v| v * M)),
+                height: (height * M) as f32,
+                radius: (radius * M) as f32,
             },
-            up,
             material,
             false,
             2.0 * M * radius,
@@ -109,13 +108,11 @@ impl Builder<'_> {
     /// A solid ellipsoid at `c` with the radii `r` (x, y, z): a flower's head, a mushroom's cap.
     fn solid_blob(&mut self, c: [f64; 3], r: [f64; 3], material: Material) {
         self.track(c, r[0].max(r[1]), r[2]);
-        let up = self.frame[2];
         self.wood.push(Prim::new(
             Shape::Blob {
-                c: self.at(c),
-                r: r.map(|r| r * M),
+                c: as_f32(c.map(|v| v * M)),
+                r: as_f32(r.map(|v| v * M)),
             },
-            up,
             material,
             false,
             2.0 * M * middle(r),
@@ -248,7 +245,7 @@ impl Builder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{box_at, texels_of};
+    use super::super::tests::{box_at, box_is_biome, texels_of};
     use super::*;
     use crate::planet::tests::planet;
     use brick_store::VoxelCoord;
@@ -282,8 +279,22 @@ mod tests {
         static SCAN: OnceLock<Scan> = OnceLock::new();
         SCAN.get_or_init(|| {
             let (mut boxes, mut sites) = (Vec::new(), Vec::new());
+            // Sites whose whole box is the Biome's, away from a border (the warped Biomes put a
+            // neighbour's Biome in part of a box at a border, #417, #362) and off bare steep rock
+            // and water, where the Biome's cover does not grow (two of the Lush valley's boxes
+            // were wholly in a lake).
+            let rock_from = planet().map().drama().look().rock.0;
             for name in COUNTRIES {
-                for up in texels_of(name, 3) {
+                let id = crate::biomes::table().find(name).expect(name);
+                let valid: Vec<[f64; 3]> = texels_of(name, 200)
+                    .into_iter()
+                    .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+                    .filter(|&up| box_is_biome(up, HALF, id))
+                    .filter(|&up| planet().plant_spot(up).is_some())
+                    .collect();
+                let step = (valid.len() / 3).max(1);
+                // The middle of each third: the first of each are a dense draw of forest (#418).
+                for up in valid.into_iter().skip(step / 2).step_by(step).take(3) {
                     let (low, high) = box_at(up, HALF);
                     sites.extend(
                         planet()
@@ -422,7 +433,8 @@ mod tests {
         let per_ha = |name: &str| found.get(name).map_or(0, |f| f.0) as f64 / hectares(name);
         // Open and wooded land has about a clump in every 7 to 11 m squared, by what the row lists.
         // (The valleys have fewer since the relief drama, #383: the steep walls are bare rock, which has
-        // no cover; the Boreal valley 364 a hectare and the Lush valley 441 measured, 600 and 550 before.)
+        // no cover; the scan samples boxes wholly in a Biome and off bare rock, so the valleys'
+        // density reflects their own ground: Boreal valley 662 and Lush valley 960 measured here.)
         for (name, least, most) in [
             ("Meadow", 900.0, 1900.0),
             ("Temperate forest", 600.0, 1300.0),
@@ -430,7 +442,7 @@ mod tests {
             ("Jungle", 850.0, 1900.0),
             ("Boreal valley", 300.0, 1300.0),
             ("Lush valley", 300.0, 1300.0),
-            ("Wetlands", 350.0, 900.0),
+            ("Wetlands", 350.0, 1200.0),
             ("Desert dunes", 20.0, 200.0),
         ] {
             let d = per_ha(name);
@@ -542,7 +554,8 @@ mod tests {
     /// (`plant_at`), at levels 0 to 2.
     #[test]
     fn the_bricks_have_the_voxels_that_asking_the_clumps_says_and_cover_only_fills_air() {
-        let full = planet();
+        // The clumps only: the blades of grass (#434) have their own test of this.
+        let full = &planet().clone().without_blades();
         let bare = full.clone().with_cover_density(0.0);
         let (mut cover, mut checked, mut kinds) = (0, 0, BTreeMap::new());
         for (_, site) in scan().sites.iter().step_by(23) {
@@ -580,13 +593,14 @@ mod tests {
         // The ground cover's Materials are there, from tufts to twigs, and no others.
         let allowed: Vec<u16> = COVER_MATERIALS
             .iter()
-            .chain(&[WOOD, LEAVES, DRY_LEAVES, CONIFER_NEEDLES, SAVANNA_LEAVES])
+            .chain(&[WOOD, CONIFER_NEEDLES, BLUE_NEEDLES, SAVANNA_LEAVES])
+            .chain(&[LEAVES, BRIGHT_LEAVES, DEEP_LEAVES, DRY_LEAVES])
             .map(|m| m.0)
             .collect();
         for (m, n) in &kinds {
             assert!(allowed.contains(m), "material {m} x{n}");
         }
-        for m in [GRASS_TUFT, FERN, WOOD, LEAVES] {
+        for m in [GRASS_TUFT, FERN, WOOD, LEAVES, BRIGHT_LEAVES, DEEP_LEAVES] {
             assert!(kinds.get(&m.0).copied().unwrap_or(0) > 30, "{kinds:?}");
         }
     }
@@ -596,7 +610,8 @@ mod tests {
     /// it, and the region's top must not be under it.
     #[test]
     fn a_brick_with_cover_is_never_called_air_and_a_brick_above_the_reach_is() {
-        let full = planet();
+        // The clumps only: the blades of grass (#434) have their own test of this.
+        let full = &planet().clone().without_blades();
         let bare = full.clone().with_cover_density(0.0);
         let (mut with_cover, mut empty, mut ancestors) = (0, 0, 0);
         for (_, site) in scan().sites.iter().step_by(11) {

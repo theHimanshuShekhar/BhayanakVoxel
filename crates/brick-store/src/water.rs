@@ -23,6 +23,36 @@ use crate::coord::{BRICK_SIZE, BrickCoord, VOXELS_PER_METRE};
 /// store's readers (ADR 0014, ticket 3a).
 pub const WATER_MATERIAL: Material = Material(27);
 
+/// The Material of seagrass (`materials.toml`, 83), a sea Plant (#531).
+pub const SEAGRASS_MATERIAL: Material = Material(83);
+
+/// The Materials of kelp (`materials.toml`, 210 and 211), a sea Plant (#532): its stipe and its
+/// blades.
+pub const KELP_MATERIAL: Material = Material(210);
+pub const KELP_BLADE_MATERIAL: Material = Material(211);
+/// The Material of the sea's surface over a kelp bed too far to have its strands (212): water
+/// with the bed's colour.
+pub const KELP_WATER_MATERIAL: Material = Material(212);
+
+/// Whether a Voxel of `material` is a sea Plant's shape: what a coarse level of the pyramid folds
+/// into water (`lod::fold_sea_plants`), which the far kelp's water is not.
+pub const fn is_sea_plant_shape(material: Material) -> bool {
+    matches!(material.0, 83 | 210 | 211)
+}
+
+/// Whether a Voxel of `material` stands in water (#531): a sea Plant, which is its own Material
+/// and is also water. The Materials `materials.toml` marks `waterlogged`, named here because the
+/// store is below the table of Materials (a test there keeps the two in step).
+pub const fn is_waterlogged(material: Material) -> bool {
+    is_sea_plant_shape(material) || material.0 == KELP_WATER_MATERIAL.0
+}
+
+/// Whether a Voxel of `material` is water, or stands in water: what can be seen through, swum
+/// through and looks like the sea from above.
+pub const fn is_wet(material: Material) -> bool {
+    material.0 == WATER_MATERIAL.0 || is_waterlogged(material)
+}
+
 /// Metres a second that one step of a flow byte is: a byte goes to 7.9 m/s either way.
 pub const FLOW_STEP: f32 = 1.0 / 16.0;
 

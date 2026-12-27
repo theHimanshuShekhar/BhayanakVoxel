@@ -6,6 +6,17 @@
 //! Where an Edit has changed one, the store holds the changed brick instead, and [`Footing`] reads
 //! that first.
 //!
+//! # The client makes only what a tick touches
+//!
+//! The server fills a ball ahead of the character (below), because its leash is what it has made.
+//! The client does not: its store already holds nearly every level 0 brick near the camera, made
+//! by the loader, and making a ball of its own on the frame thread stalled it for 30 to 200 ms
+//! (#544). Instead a tick runs on a [`Footing::recording`], which notes every brick that the
+//! tick asks for and neither the store nor the ground holds; those are made ([`Ground::make`]) and
+//! the tick is run again from where it began, until it asks for nothing that is missing. So the
+//! result is exactly that of a ground that held everything, whatever was held, and whatever
+//! thread made a brick.
+//!
 //! # The window
 //!
 //! The bricks live in a ring buffer of [`SIDE`] bricks a side: a brick is in the slot of its
@@ -15,12 +26,12 @@
 //! function of its coordinate, so a slot that holds the coordinate asked for holds the right brick,
 //! however old.
 //!
-//! # Filling it
+//! # Filling it (the server's)
 //!
 //! The ground fills a ball of [`REACH`] Voxels around a centre brick, nearest brick first, at most
-//! [`Ground::rate`] new bricks per [`Ground::fill`]: the caller says when, which is once per input
-//! on the server (so what is ready is a function of the inputs, whatever the clock) and once per
-//! tick on the client, and the cost of a tick stays bounded. The centre follows the character, but
+//! [`Ground::rate`] new bricks per [`Ground::fill`]: the server says when, which is once per input
+//! (so what is ready is a function of the inputs, whatever the clock), and the cost of a tick
+//! stays bounded. The centre follows the character, but
 //! only once the ball is complete, and only when the character is [`RECENTRE`] bricks from it: a
 //! character that outruns the generator waits at the edge of the ball, and a ball that is moved
 //! mostly holds the bricks it needs already.
@@ -45,25 +56,24 @@
 //! * **The centre leads** the character along its velocity (at most [`MAX_LEAD`]), so that the
 //!   ground ahead is the ground that is made first.
 //!
-//! All three are functions of the character's velocity, which the client and the server have
-//! the same, and of nothing else but the ceiling, which only the server's leashes depend on (the
-//! client follows the leashes it is told). The bricks are made on the machine's threads in pieces
+//! All three are functions of the character's velocity and of nothing else but the ceiling, which
+//! only the server's leashes depend on (the client follows the leashes it is told). The bricks are made on the machine's threads in pieces
 //! of a fixed size (`machine::par_map_joined`), so the ground is the same at any number of them.
 //!
 //! The order is what makes the ball's *ready radius* simple: every brick that a ball of that radius
 //! touches comes before the first brick that is missing. [`Ground::ready`] is that ball, as the
 //! [`Leash`] the server may hold the character to.
 
+use std::cell::RefCell;
 use std::mem::size_of;
 use std::sync::{Arc, OnceLock};
 
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, BrickView, Material, VOXELS_PER_METRE,
-    VoxelCoord,
+    VoxelCoord, is_wet,
 };
 use materials::MaterialTable;
 use net::Leash;
-use planet_gen::planet::WATER;
 
 use crate::{Cell, Content, Occupancy};
 
@@ -94,6 +104,9 @@ const RATE: usize = 1345;
 const PIECE: usize = 16;
 /// The fewest bricks that a thread of a fill is started for: 64 are 250 microseconds or more.
 const PER_THREAD: usize = 64;
+/// Bricks of a piece of [`Ground::make`], and the fewest that a thread of it is started for.
+const MADE_PIECE: usize = 4;
+const MADE_PER_THREAD: usize = 8;
 /// The speed above which the ground leads the character and shrinks its ball, in Voxels a
 /// second: 12 m/s, above a run (7) and the plain flight (10), so that walking and plain flying
 /// are what they were.
@@ -399,18 +412,6 @@ impl Ground {
         }
     }
 
-    /// Moves the ball to be around `leash`'s centre, for a ground that must hold what a leash it
-    /// has been told of reaches, and does not.
-    pub fn centre_on(&mut self, leash: &Leash) {
-        // The ground that the leash reaches is wanted, however small the ball has been made.
-        if leash.radius <= f64::from(REACH) {
-            self.wanted = self.wanted.max(
-                offsets().partition_point(|o| f64::from(o.gap2) <= leash.radius * leash.radius),
-            );
-        }
-        self.centre_on_brick(brick_of(leash.centre));
-    }
-
     fn centre_on_brick(&mut self, brick: BrickCoord) {
         if self.centre != Some(brick) {
             self.centre = Some(brick);
@@ -438,14 +439,35 @@ impl Ground {
             self.next += 1;
         }
         let source = self.source.as_deref();
-        // A thread is worth its start (some tens of microseconds) from a few hundred microseconds
-        // of bricks: a small fill, which is most of a walker's, is made on this thread.
+        // A pool worker is worth waking from a few hundred microseconds of bricks (64 bricks are
+        // about 250 microseconds at the surface): a small fill, which is most of a walker's, is
+        // made on this thread.
         let threads = self.threads.min(missing.len() / PER_THREAD).max(1);
         let made = machine::par_map_joined(&missing, PIECE, threads, |&coord| {
             source.map_or(Brick::AIR, |source| source.brick(0, coord))
         });
         self.generated += made.len() as u64;
         for (coord, brick) in missing.into_iter().zip(made) {
+            self.slots[slot_of(coord)] = Some((coord, brick));
+        }
+    }
+
+    /// Makes those of `coords` that neither the ground nor `store` holds, on up to
+    /// [`Ground::threads`] threads, and puts them in their slots: for a tick that asked for them
+    /// ([`Footing::recording`]). A brick is a function of its coordinate, so what is made does not
+    /// depend on the threads.
+    pub(crate) fn make(&mut self, store: &BrickStore, mut coords: Vec<BrickCoord>) {
+        coords.sort_unstable_by_key(|c| c.0);
+        coords.dedup();
+        coords.retain(|&coord| store.brick(coord).is_none() && self.get(coord).is_none());
+        let source = self.source.as_deref();
+        // A brick is a few tens of microseconds, so a few are made here.
+        let threads = self.threads.min(coords.len() / MADE_PER_THREAD).max(1);
+        let made = machine::par_map_joined(&coords, MADE_PIECE, threads, |&coord| {
+            source.map_or(Brick::AIR, |source| source.brick(0, coord))
+        });
+        self.generated += made.len() as u64;
+        for (coord, brick) in coords.into_iter().zip(made) {
             self.slots[slot_of(coord)] = Some((coord, brick));
         }
     }
@@ -481,29 +503,64 @@ impl Ground {
 
 /// The Voxels a character collides with: the bricks of the store (the Edits, and what the
 /// client or server holds besides) and else the ground's. Nothing else is read, so no query ever
-/// generates a brick: a Voxel that neither holds is [`Cell::Unloaded`], which is solid. Water
+/// generates a brick: a Voxel that neither holds is [`Cell::Unloaded`], which is solid (a
+/// [`Footing::recording`] notes the brick, for the client to make it and run its tick again). Water
 /// ([`planet_gen::planet::WATER`], static until the Fluid Milestone) is [`Cell::Water`], which a
-/// character swims in. A Voxel of a walk-through Material (leaves and flowers: `materials.toml`,
+/// character swims in, and so is a Voxel that stands in water (a sea Plant, `waterlogged`, #531). A
+/// Voxel of a walk-through Material (leaves and flowers: `materials.toml`,
 /// `walk_through`, #205) is [`Cell::Air`] to a character: it is drawn and dug like any other, and
 /// does not stop one.
 pub struct Footing<'a> {
     store: &'a BrickStore,
     ground: &'a Ground,
+    /// Where the bricks asked for that neither holds are noted, if anywhere.
+    missed: Option<&'a RefCell<Vec<BrickCoord>>>,
 }
 
 impl<'a> Footing<'a> {
     pub fn new(store: &'a BrickStore, ground: &'a Ground) -> Self {
-        Self { store, ground }
+        Self {
+            store,
+            ground,
+            missed: None,
+        }
+    }
+
+    /// [`Footing::new`] that notes in `missed` every brick asked for that neither holds, so that
+    /// it can be made ([`Ground::make`]). A brick may be noted more than once.
+    pub(crate) fn recording(
+        store: &'a BrickStore,
+        ground: &'a Ground,
+        missed: &'a RefCell<Vec<BrickCoord>>,
+    ) -> Self {
+        Self {
+            store,
+            ground,
+            missed: Some(missed),
+        }
+    }
+
+    fn brick(&self, coord: BrickCoord) -> Option<&'a Brick> {
+        let brick = self.store.brick(coord).or_else(|| self.ground.get(coord));
+        if brick.is_none()
+            && let Some(missed) = self.missed
+        {
+            let mut missed = missed.borrow_mut();
+            // A query asks Voxel by Voxel: a brick is noted once for a run of them.
+            if missed.last() != Some(&coord) {
+                missed.push(coord);
+            }
+        }
+        brick
     }
 }
 
 impl Occupancy for Footing<'_> {
     fn cell(&self, voxel: VoxelCoord) -> Cell {
-        let coord = voxel.brick();
-        match self.store.brick(coord).or_else(|| self.ground.get(coord)) {
+        match self.brick(voxel.brick()) {
             None => Cell::Unloaded,
             Some(brick) => match brick.get(voxel.local()) {
-                Some(WATER) => Cell::Water,
+                Some(m) if is_wet(m) => Cell::Water,
                 Some(m) if MaterialTable::walk_through(m) => Cell::Air,
                 Some(_) => Cell::Solid,
                 None => Cell::Air,
@@ -512,11 +569,11 @@ impl Occupancy for Footing<'_> {
     }
 
     fn content(&self, coord: BrickCoord) -> Content<'_> {
-        match self.store.brick(coord).or_else(|| self.ground.get(coord)) {
+        match self.brick(coord) {
             None => Content::Solid,
             Some(brick) => match brick.view() {
                 BrickView::Air => Content::Air,
-                BrickView::Solid(WATER) => Content::Water,
+                BrickView::Solid(m) if is_wet(m) => Content::Water,
                 BrickView::Solid(m) if MaterialTable::walk_through(m) => Content::Air,
                 BrickView::Solid(_) => Content::Solid,
                 BrickView::Mixed {
@@ -526,7 +583,7 @@ impl Occupancy for Footing<'_> {
                     indices,
                 } if palette
                     .iter()
-                    .any(|&m| m == WATER || MaterialTable::walk_through(m)) =>
+                    .any(|&m| is_wet(m) || MaterialTable::walk_through(m)) =>
                 {
                     wet(occupancy, palette, bits, indices)
                 }
@@ -565,7 +622,7 @@ fn wet(occupancy: &[u64; 8], palette: &[Material], bits: u32, indices: &[u8]) ->
         let index = read(rank);
         rank += 1;
         match palette.get(index) {
-            Some(&WATER) => {
+            Some(&m) if is_wet(m) => {
                 solid[i / 64] &= !(1 << (i % 64));
                 water[i / 64] |= 1 << (i % 64);
             }
@@ -581,6 +638,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use brick_store::Material;
+    use planet_gen::planet::WATER;
 
     use super::*;
 
@@ -918,21 +976,6 @@ mod tests {
     }
 
     #[test]
-    fn a_leash_wider_than_the_fast_ball_is_made_whole_by_centring_on_it() {
-        let (_, mut ground) = counting(100_000);
-        ground.follow_moving([4.0; 3], [at(50.0), 0.0, 0.0]);
-        let leash = Leash {
-            centre: [200.0, 4.0, 4.0],
-            radius: f64::from(REACH) - 16.0,
-        };
-        ground.centre_on(&leash);
-        while !ground.is_complete() {
-            ground.fill();
-        }
-        assert!(ground.covers(&leash));
-    }
-
-    #[test]
     fn a_fixed_rate_is_what_it_was_whatever_the_speed() {
         let (_, mut ground) = counting(50);
         ground.follow_moving([4.0; 3], [at(50.0), 0.0, 0.0]);
@@ -1014,6 +1057,33 @@ mod tests {
         assert!(one.last().unwrap().1 > 20_000, "{}", one.last().unwrap().1);
         for threads in [4, machine::threads().max(2)] {
             assert_eq!(flown_on(threads), one, "{threads} threads");
+        }
+    }
+
+    #[test]
+    fn what_a_tick_asks_for_is_made_the_same_on_1_4_and_all_threads_and_only_once() {
+        let mut store = BrickStore::new();
+        store.insert(BrickCoord([0; 3]), Brick::solid(STONE));
+        // Out of order, each twice, and one that the store holds already.
+        let asked: Vec<_> = (0..300)
+            .rev()
+            .map(|x| BrickCoord([x % 60, x / 60, 3]))
+            .chain((0..300).map(|x| BrickCoord([x % 60, x / 60, 3])))
+            .chain([BrickCoord([0; 3])])
+            .collect();
+        let mut reference = None;
+        for threads in [1, 4, machine::threads().max(2)] {
+            let mut ground = Ground::new(Some(Arc::new(Rolling))).with_threads(threads);
+            ground.make(&store, asked.clone());
+            ground.make(&store, asked.clone());
+            assert_eq!(ground.generated(), 300, "{threads} threads");
+            assert!(ground.get(BrickCoord([0; 3])).is_none());
+            let mut held = BrickStore::new();
+            for &coord in &asked[..300] {
+                held.insert(coord, ground.get(coord).expect("made").clone());
+            }
+            let hash = held.content_hash();
+            assert_eq!(*reference.get_or_insert(hash), hash, "{threads} threads");
         }
     }
 
@@ -1160,5 +1230,39 @@ mod tests {
         };
         assert_eq!(solid, [0; 8]);
         assert_eq!(water, [0; 8]);
+    }
+
+    #[test]
+    fn a_sea_plant_is_water_to_a_character() {
+        let seagrass = brick_store::SEAGRASS_MATERIAL;
+        // A brick of seagrass alone, one of water with a blade on stone, and nothing else.
+        let mut shallow = Brick::solid(WATER);
+        shallow.set([1, 0, 0], Some(STONE));
+        shallow.set([2, 0, 0], Some(seagrass));
+        shallow.set([3, 0, 0], None);
+        let mut store = BrickStore::new();
+        store.insert(BrickCoord([0, 0, 0]), shallow);
+        store.insert(BrickCoord([1, 0, 0]), Brick::solid(seagrass));
+        let ground = Ground::new(None);
+        let footing = Footing::new(&store, &ground);
+        for (x, cell) in [
+            (0, Cell::Water),
+            (1, Cell::Solid),
+            (2, Cell::Water),
+            (3, Cell::Air),
+            (8, Cell::Water),
+        ] {
+            assert_eq!(footing.cell(VoxelCoord([x, 0, 0])), cell, "x {x}");
+        }
+        assert!(matches!(
+            footing.content(BrickCoord([1, 0, 0])),
+            Content::Water
+        ));
+        let Content::Wet { solid, water } = footing.content(BrickCoord([0, 0, 0])) else {
+            panic!("expected wet content");
+        };
+        let bit = |m: &[u64; 8], i: usize| m[i / 64] >> (i % 64) & 1 == 1;
+        assert!(bit(&solid, 1) && !bit(&solid, 2) && !bit(&solid, 3));
+        assert!(bit(&water, 0) && bit(&water, 2) && !bit(&water, 1) && !bit(&water, 3));
     }
 }

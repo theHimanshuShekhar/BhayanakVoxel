@@ -7,7 +7,7 @@ A detailed voxel game set on a spherical planet, where players reshape a finely 
 ### World
 
 **Planet**:
-A spherical world the game takes place on; voxel all the way through and editable at every point. A Save has 4 to 7, each 50 to 200 km in radius, generated procedurally and randomised per save; the home Planet, where the Spawn is, is about 100 km on the showcase's pinned seed (ADR 0015). A Moon is a Planet too.
+A spherical world the game takes place on; voxel all the way through and editable at every point. A Save has 4 to 7, each 50 to 200 km in radius as the seed draws it (a player can set 25 km and up), generated procedurally and randomised per save; the home Planet, where the Spawn is, is about 100 km on the showcase's pinned seed (ADR 0015). A Moon is a Planet too.
 _Avoid_: World, map, level
 
 **World map**:
@@ -68,6 +68,14 @@ _Avoid_: Archetype, blueprint, preset
 A body of ice lying on the Relief where today's Climate is cold enough to keep it, filling cirques and valleys and ending in a tongue, a lake or the sea. It does not move. The valleys a past ice age carved stay even where no Glacier is left.
 _Avoid_: Ice sheet (the far sea's ice), snow (a surface layer)
 
+**Past ice age**:
+A colder time before the game, when ice reached much lower than today. It carved U-shaped valleys, cirques and lake basins, which remain wherever it reached, with or without a Glacier in them now. It is part of how the land was made; nobody can visit it.
+_Avoid_: Ice age (alone, it could mean now), Season
+
+**Fjord**:
+A valley carved by the past ice age and flooded by the sea, long, narrow and steep-walled, deepest inland and shallower at its mouth. It need not hold a Glacier today.
+_Avoid_: Inlet, bay (not carved by ice), canyon (carved by a river)
+
 **Biome**:
 A named kind of land with its own surface and life, chosen by the Climate from those its Landform allows (a canyon in a hot, dry Climate is badlands), or, for a Cave Biome, by the land above it and its depth.
 _Avoid_: Zone, region
@@ -77,7 +85,7 @@ The Biome of a Cave, chosen by the surface Biome's moisture and rock above it an
 _Avoid_: Cave type, underground biome
 
 **Relief**:
-The height of the Planet's solid surface at each place, the sea floor included: one height per place, so it has no overhangs. Most of the terrain is the Relief alone.
+The height of the Planet's solid surface at each place, the sea floor included: one height per place, so it has no overhangs. Most of the terrain is the Relief alone. It follows the Planet's radius (ADR 0015): the chosen look at 100 km is variant C, `clamp(u^0.75, 0.60, 1.15) * sqrt(r / 320 km)`, with median slope 0.099 and peaks about 4.1 km on the pinned seed (`docs/terrain.md`).
 _Avoid_: Heightfield, ground (the Ground is what is generated around a character), elevation (the world map's coarse share of it)
 
 **Formation**:
@@ -101,13 +109,17 @@ One body of an Ore in the ground, whatever its shape: a seam along the strata, a
 _Avoid_: Deposit, node, lode
 
 **Plant**:
-One generated growth of Voxels that a Biome places: a tree, shrub, grass tuft, flower, fern, vine or fallen log, each grown differently from the seed. Its Voxels are ordinary Voxels, so digging cuts it like anything else, and the Planet does not remember which Voxels belong to which Plant. Part of the generated terrain, not an Edit.
+One generated growth of Voxels that a Biome places: a tree, shrub, grass tuft, flower, fern, vine, kelp strand or fallen tree, each grown differently from the seed. Its Voxels are ordinary Voxels, so digging cuts it like anything else, and the Planet does not remember which Voxels belong to which Plant. Part of the generated terrain, not an Edit.
 Ground cover and undergrowth (grass tufts, flowers, ferns, bushes, shrubs and mushrooms, #273) are grown in clumps: a clump of tufts or stems is one Plant, of one kind of a Biome's `cover` list, and what stands on open ground leaves the grassy Materials as they are.
 _Avoid_: Species, foliage, flora, vegetation (the informal name for Plants together)
 
 **Plant kind**:
-A template that grows Plants, such as a conifer, a broadleaf tree or a fern, with its shape and Materials. Each Biome lists the Plant kinds it grows and how densely.
+A template that grows Plants, such as an oak, a spruce, kelp or a fern, with its shape and Materials. Each Biome lists the Plant kinds it grows and how densely.
 _Avoid_: Species, tree type
+
+**Old forest**:
+A patch of a forest, 100 to 300 m across, where very old trees and dead wood are common. Part of its Biome, not a Biome of its own.
+_Avoid_: Ancient forest, old growth
 
 **Crystal cluster**:
 A few radiating hexagonal prisms with pointed tips, of one of eight emissive crystal Materials, that the generator grows from a sunlit slope or the wall of a Cave, along the surface's normal. Part of the generated terrain (it fills air only), not an Edit. Each Cave has a dominant hue.
@@ -139,7 +151,7 @@ One travelling front, low or storm cell that arrives, lives and leaves.
 _Avoid_: Storm, for the general case
 
 **Climate grid**:
-The Climate at a coarser step than the world map, about 2 km, made when the world map is built, with what the Weather is worked out from. A different thing from the world map's texels.
+The Climate at a coarser step than the world map, at most 2 km a cell (1.23 km at the 100 km home radius), made when the world map is built, with what the Weather is worked out from. A different thing from the world map's texels.
 _Avoid_: World map (alone), climate map
 
 **Weather map**:
@@ -191,6 +203,7 @@ _Avoid_: Backpack, bag, inventory
 
 **Container**:
 A placed chest or crate that holds a Ledger and stacks of crafted Pieces: one of the few placed things the Planet remembers, with Graves and Waystones. Digging into it breaks it and spills what it held as Materials. A player can pick it up whole, with what it holds, and set it down elsewhere, moving slower and with no Tool in hand while they carry it.
+_Avoid_: Storage block, inventory
 
 **Grave**:
 What a player leaves where they die in Survival: everything their Ledger and slots held, at the nearest safe open spot, marked by a Pin. Their Pack stays on them. It lasts until it is emptied. At first only its owner and their Guild can open it; after a while, anyone can.
@@ -198,8 +211,8 @@ _Avoid_: Corpse, death chest, tombstone
 
 **Exposure**:
 The harm a Survival player takes from cold, heat or a lack of air where they stand. It comes from the Climate, the Biome and the Planet, and clothing, suits and shelter keep it off. It matters only in harsh places: snow and peaks, deserts, and hostile Planets.
-_Avoid_: Temperature (the Climate's), environment meter, oxygen
-_Avoid_: Storage block, inventory
+_Avoid_: Temperature (the Climate's), environment meter, oxygen, Camera exposure (the camera's brightness)
+
 
 **Clipboard**:
 The region of Voxels a player has copied in Creative and not saved, ready to Paste.
@@ -233,6 +246,10 @@ _Avoid_: Crafting guide, codex, JEI
 The durable, ordered record of the Edits the server has accepted since the last checkpoint of the diverged bricks. Replaying it on top of that checkpoint gives the Planet as it was (ADR 0010).
 _Avoid_: Edit log, write-ahead log, history (the undo history is another thing)
 
+**Kept ground**:
+The generated land within about 16 m of an Edit, stored in the Save as it was when the Edit was made. A game update that changes how land is generated leaves it alone, with a seam where the new land begins.
+_Avoid_: Saved chunks, protected area (a Claim is another thing)
+
 ### The solar system
 
 **Solar system**:
@@ -240,11 +257,11 @@ The sun and the Planets of a Save, 4 to 7 of them with their Moons, each spinnin
 _Avoid_: Star system, galaxy, universe
 
 **Moon**:
-A Planet that orbits another Planet, made by the same generator and rules as any Planet and near 50 km in radius. The home Planet has one that a Rocket can reach. Seen from the ground it is the night's Moon light: a dim, cool directional light and a soft disc in the sky at night, opposite the sun. It is the one shadowed **key light** when it is stronger than the sun at the camera, and each light fades to nothing before the other takes over, so the shadows turn while there is no key light. Not physical: the hero look over physical blue (#203).
+A Planet that orbits another Planet, made by the same generator and rules as any Planet and near 50 km in radius. The home Planet has one that a Rocket can reach. Seen from the ground it is the night's Moon light: a dim, cool directional light and a soft disc in the sky at night, opposite the sun. It is the one shadowed **key light** when it is stronger than the sun at the camera, and each light fades to nothing before the other takes over, so the shadows turn while there is no key light. Its light has real strength. Its disc is larger than life until its orbit sets the size, and the violet of the night comes from the Grade. A faint glow in the night sky is the one light that is not real (ADR 0017).
 _Avoid_: Satellite
 
 **Save**:
-One Solar system: its seed and every Planet's Edits, kept by one dedicated server and shared by every player on it.
+One Solar system: its seed, every Planet's Edits and their Kept ground, kept by one dedicated server and shared by every player on it.
 _Avoid_: World (the Planet is what the game takes place on), map
 
 ### Travel
@@ -289,8 +306,20 @@ _Avoid_: Real-time view, game view
 The unbiased view of the same Planet that the Primary view is measured against. It is shown when the view is Still and the scene has caught up with the camera (or the catch-up cap has passed, ADR 0005), and gets cleaner the longer it stays so.
 _Avoid_: Ground truth, path-traced mode, reference mode
 
+**Camera exposure**:
+How bright the camera shows a scene. It is set from the light of the sun and sky, or in a cave from the light that reaches it, and shifts a little as the eye adapts. It has a night limit, so night stays dark (`docs/look.md`).
+_Avoid_: Exposure (the Survival harm), auto-exposure
+
+**Grade**:
+The last colour step before the screen, the same in the Primary view and the Reference view. It gives a time of day its mood, gold when the sun is low and violet at night, and changes only how the image is shown, never the light in the world (ADR 0017).
+_Avoid_: Tint, filter, hero light
+
+**Golden hour**:
+The time when the sun is less than about 10° up and the Grade turns warm. There is one after sunrise and one before sunset; look-dev and golden images pin the evening's, in late spring.
+_Avoid_: Hero light, hero time
+
 **World clock**:
-The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It always runs, whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
+The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It stops while nobody is playing in the Save. Otherwise it runs whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
 _Avoid_: Game time, sun position
 
 **Still**:
@@ -300,7 +329,7 @@ _Avoid_: Idle, paused
 ### Walking
 
 **Ground**:
-The part of the Planet around a character that both client and server have generated, which the character stands on and touches. It follows the character; what lies beyond it is not yet known.
+The part of the Planet around a character that has been generated for it, which the character stands on and touches. It follows the character. The server makes a ball of it in advance, and its Leash is inside that ball; the client makes in advance none of it, and only the bricks that a tick touches and the loader does not hold (#544).
 _Avoid_: Terrain cache, collision set
 
 **Leash**:
@@ -330,11 +359,14 @@ The always-resident coarse copy of the whole Planet, kept so a late fine brick i
 _Avoid_: Fallback LOD, backup
 
 **Soft miss**:
-A frame where a brick inside the resident set is drawn at a coarser level than the LOD band asks for at the camera's speed. A coarser level that the band itself selects for a fast camera is not a soft miss. Not a hole, but a visible pop; a soft miss inside the resident set is a bug.
+A frame where a brick inside the resident set is drawn at a coarser level than the LOD band asks for at the camera's speed. A coarser level that the band itself selects for a fast camera is not a soft miss. The cold fill is not exempt: ground near the camera drawn too coarse while the world fills is still a soft miss. Not a hole, but a visible pop; a soft miss inside the resident set is a bug.
 _Avoid_: LOD miss, pop
 
+**Levels too coarse**:
+How many levels coarser a drawn brick is than the level its band wants at its distance; 0 if it is not coarser.
+
 **Diverged brick**:
-A brick whose content differs from what the generator would produce for its coordinate — an Edit, settled Fluid, or merged Debris. The only bricks that must be persisted, and the only ones eviction never drops (with the units over them and beside them).
+A brick whose content differs from what the generator would produce for its coordinate — an Edit, settled Fluid, or merged Debris. The only bricks that must be persisted, besides Kept ground, and the only ones eviction never drops (with the units over them and beside them).
 _Avoid_: Dirty brick, edited brick
 
 **Unit**:

@@ -5,7 +5,7 @@
 //! `actual` column printed by a failing run.
 
 use brick_store::{Brick, BrickCoord};
-use planet_gen::planet::Planet;
+use planet_gen::planet::{Place, Planet};
 use planet_gen::weather::{Weather, WeatherTime};
 use planet_gen::world_map::{ClimateGridPlan, TEST_RADIUS, WorldMap};
 use planet_gen::{GENERATOR_VERSION, generate_brick};
@@ -57,18 +57,29 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 25);
+    assert_eq!(GENERATOR_VERSION, 37);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0xfde2a74e61d852ae;
+const BIOME_TABLE_HASH: u64 = 0x72ff2db4f02b0ca5;
 
 #[test]
 fn golden_biome_table_hash() {
     let actual = planet_gen::biomes::table().content_hash();
     assert_eq!(actual, BIOME_TABLE_HASH, "actual {actual:#018x}");
+}
+
+/// The hash of the Province table's parsed content (`provinces::ProvinceTable::content_hash`,
+/// #417): every row and every property, pinned beside `GENERATOR_VERSION` like the Biome table's.
+/// It is part of the cache key too.
+const PROVINCE_TABLE_HASH: u64 = 0xb2b43b7c9e0a1d6d;
+
+#[test]
+fn golden_province_table_hash() {
+    let actual = planet_gen::provinces::table().content_hash();
+    assert_eq!(actual, PROVINCE_TABLE_HASH, "actual {actual:#018x}");
 }
 
 #[test]
@@ -89,7 +100,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0xdfab4cf80f463a38;
+const WORLD_MAP_HASH: u64 = 0xf978d728591c0a40;
 
 #[test]
 fn golden_world_map_hash() {
@@ -100,7 +111,7 @@ fn golden_world_map_hash() {
 /// The seeded Weather's own determinism hash (#320, #328): the Weather model over a fixed coarse
 /// Climate grid and a fixed sample of places and times. A change to the Weather changes this and
 /// not every golden.
-const WEATHER_HASH: u64 = 0x1275_7c70_2eb5_2a0a;
+const WEATHER_HASH: u64 = 0x6cab530956989da5;
 
 #[test]
 fn golden_weather_hash() {
@@ -129,139 +140,83 @@ fn golden_weather_hash() {
     assert_eq!(actual, WEATHER_HASH, "actual {actual:#018x}");
 }
 
-/// Bricks of the real Planet (320 km, `WORLD_RADIUS`) on the coarse world map above, with a sample
-/// of every layer of it.
+/// Bricks of the home Planet (100 km, `WORLD_RADIUS`, #397) on the coarse world map above, that are
+/// where they are on any ground: the core, its edge and the deep rock. The ground's places are
+/// [`PLACE_GOLDEN`].
 #[rustfmt::skip]
 const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
-    // The core, its edge, deep rock, and the interior's outer edge.
+    // The core, its edge, deep rock, and the interior's outer edge. The molten core is 40 km,
+    // 800 000 Voxels, from the centre, brick 28867 along each axis of the diagonal. Brick
+    // [28867, 28867, 28867] is across the edge (core and deep rock in one brick); the one over
+    // 28862 is wholly inside it (molten core) and the one over 28872 is wholly outside it (deep
+    // rock).
     ([0, 0, 0], Solid, 0x02c5150a75e71525),
-    ([160000, 0, 0], Mixed, 0x9c31dfda9ca31e8a),
-    ([160002, 0, 0], Solid, 0xd97e511494bfdb25),
-    ([0, 300000, 0], Solid, 0xd97e511494bfdb25),
-    ([797329, 0, 0], Solid, 0xd97e511494bfdb25),
-    // Cold steppe (it was a Meadow before the choice of #293's review), from the sky down: air, the ground, the strata and the boundaries between
-    // them, and deep rock.
-    ([314847, 603539, -420448], Air, 0x6ab05ef9aa8b9b25),
-    ([314837, 603520, -420435], Mixed, 0xc36c1cca05465c87),
-    ([314836, 603519, -420434], Solid, 0xb3c594f58463b525),
-    ([314834, 603516, -420432], Solid, 0x4a6835539d1e5b25),
-    ([314830, 603508, -420426], Solid, 0x4a6835539d1e5b25),
-    ([314822, 603492, -420415], Solid, 0x4d3463ca4f10d325),
-    ([314802, 603455, -420389], Solid, 0x0dc0fd820e036725),
-    ([314782, 603416, -420362], Solid, 0xd97e511494bfdb25),
-    // The other Biomes of the Biome table (#293): Desert dunes (sand over sandstone over
-    // limestone over shale), Snowy plains (snow over ice over gravel over shale over granite) and
-    // Rocky mountains (gravel and soil over granite), each from the air down to the layers.
-    ([-611056, 102750, 506440], Air, 0x6ab05ef9aa8b9b25),
-    ([-611036, 102746, 506424], Mixed, 0x5fbddfe0569dbad4),
-    ([-611033, 102746, 506421], Solid, 0x0dc0fd820e036725),
-    ([-611008, 102742, 506401], Solid, 0xe0e4f56507851525),
-    ([-610971, 102735, 506370], Solid, 0x0dc0fd820e036725),
-    ([-84701, -796789, 56688], Mixed, 0x90be059b34f1681a),
-    ([-84701, -796785, 56688], Air, 0x6ab05ef9aa8b9b25),
-    ([-84700, -796774, 56687], Mixed, 0x3aa54da908c28d10),
-    ([-84698, -796753, 56686], Solid, 0x4a6835539d1e5b25),
-    ([-84692, -796705, 56682], Solid, 0x4d3463ca4f10d325),
-    ([-457755, -343342, -565529], Solid, 0x40312cd046acb525),
-    ([-457752, -343340, -565526], Solid, 0x40312cd046acb525),
-    ([-457746, -343336, -565518], Solid, 0x40312cd046acb525),
-    // The ocean: the sea's surface with the air over it and the water under it, and the sea
-    // floor of the deep sea with the water over it and the rock under it, and a shallow coast.
-    ([-704587, 367559, -91987], Air, 0x6ab05ef9aa8b9b25),
-    ([-704585, 367558, -91987], Mixed, 0x4b2abd37122e9bfd),
-    ([-704584, 367558, -91987], Solid, 0xb812ab782d86a725),
-    ([-704579, 367555, -91986], Solid, 0xb812ab782d86a725),
-    ([-566420, 394587, -394588], Solid, 0xb812ab782d86a725),
-    ([-566416, 394584, -394585], Solid, 0xb812ab782d86a725),
-    ([-566407, 394578, -394579], Solid, 0x6fa64afc62031525),
-    ([-472297, 597676, -244375], Mixed, 0x37ddefa86e1075a5),
-    ([-472294, 597671, -244373], Solid, 0xb812ab782d86a725),
-    ([-472213, 597569, -244331], Solid, 0xe0e4f56507851525),
-    ([-472213, 597569, -244332], Solid, 0xe0e4f56507851525),
-    ([-472187, 597535, -244318], Solid, 0x0dc0fd820e036725),
-    // A polar sea, from the air above to the water below: the air, the surface, which is ice
-    // and water in one brick, and the water; and its floor.
-    ([-29909, 798525, -38747], Air, 0x6ab05ef9aa8b9b25),
-    ([-29908, 798501, -38746], Mixed, 0x859ee3fc07485fa5),
-    ([-29908, 798499, -38746], Mixed, 0xbe531829c82eb525),
-    ([-29908, 798495, -38746], Solid, 0xb812ab782d86a725),
-    ([-29633, 791148, -38389], Solid, 0x6fa64afc62031525),
-    ([-29633, 791147, -38389], Solid, 0x6fa64afc62031525),
-    // Caves (#46), at the first mouth of the caves of each of two boxes of the map (the
-    // desert dunes and the glacial peaks, which were the arid peaks before the choice of #293's
-    // review): the sky above a mouth, the mouth, a brick of ground
-    // over the cave, and the strata below, which the caves did not change.
-    ([160335, 221078, -751993], Air, 0x6ab05ef9aa8b9b25),
-    ([160329, 221069, -751964], Air, 0x6ab05ef9aa8b9b25),
-    ([160329, 221069, -751965], Air, 0x6ab05ef9aa8b9b25),
-    ([160328, 221068, -751960], Mixed, 0x0e7a0ffdd629aebd),
-    ([160327, 221066, -751955], Solid, 0x0dc0fd820e036725),
-    ([160321, 221058, -751927], Solid, 0xe0e4f56507851525),
-    ([-321782, 566962, -467277], Solid, 0xd97e511494bfdb25),
-    ([-321774, 566948, -467265], Solid, 0xd97e511494bfdb25),
-    ([-321771, 566942, -467260], Solid, 0xd97e511494bfdb25),
-    ([-321760, 566924, -467245], Solid, 0xd97e511494bfdb25),
-    // Chambers, which are wide enough to be seen from further away: bricks wholly cave.
-    ([155699, 215826, -754151], Air, 0x6ab05ef9aa8b9b25),
-    ([155660, 215837, -754156], Air, 0x6ab05ef9aa8b9b25),
-    ([-324082, 561845, -472504], Air, 0x6ab05ef9aa8b9b25),
-    ([-324062, 561871, -472481], Air, 0x6ab05ef9aa8b9b25),
-    // A river (a texel of drainage 112 or more, about 5 m wide, #292) on its surface, an inland
-    // one about 470 m up: 467 water and 45 air Voxels (the sea-level mouth that stood here before
-    // was not told from the sea). And a lake of the map, with its water level with the lake's.
-    ([609260, -510791, -98871], Mixed, 0x5e0738a4a0fa7e65),
-    ([578665, -548821, -75548], Mixed, 0x465a43fac11dc525),
-    // The Biomes mix at a border, and the ground takes what its Biome picked (#294): on the
-    // border of two Biomes of the map (Biome 10 and Biome 2, half way between the centres of
-    // their texels, where each weighs a half) from the sky to the strata; on the steepest ground
-    // of the map (the Glacial peaks' bedrock, a slope of 0.64) and on a summit above the
-    // snowline (snow over its strata, 5.7 km up and -27 C).
-    ([571717, -553957, -92505], Solid, 0xb3c594f58463b525),
-    ([571715, -553954, -92504], Solid, 0xb3c594f58463b525),
-    ([571714, -553954, -92504], Solid, 0xb3c594f58463b525),
-    ([571713, -553953, -92504], Solid, 0xb3c594f58463b525),
-    ([571710, -553949, -92504], Solid, 0x6fa64afc62031525),
-    ([571688, -553929, -92500], Solid, 0xe0e4f56507851525),
-    ([481731, -624668, 163398], Solid, 0xd97e511494bfdb25),
-    ([481729, -624666, 163397], Solid, 0xd97e511494bfdb25),
-    ([481728, -624666, 163397], Solid, 0xd97e511494bfdb25),
-    ([481727, -624664, 163397], Solid, 0xd97e511494bfdb25),
-    ([481724, -624660, 163396], Solid, 0xd97e511494bfdb25),
-    ([481706, -624637, 163390], Solid, 0xd97e511494bfdb25),
-    // The relief drama of #383 (the default preset, `strong`): the steepest ground of this map (a
-    // slope of 1.23, 51 degrees; it was 0.64 on the talus of 0.2) from its top to the strata, and
-    // the high range beside it (a slope of 0.79), whose bedrock shows through its soil.
-    ([470381, -641213, 158855], Mixed, 0x33098ec49f44c85f),
-    ([470381, -641212, 158854], Solid, 0x40312cd046acb525),
-    ([470380, -641212, 158854], Solid, 0x40312cd046acb525),
-    ([470379, -641210, 158854], Solid, 0x40312cd046acb525),
-    ([481638, -640222, 158609], Mixed, 0x1780a4febe3b0da2),
-    ([481637, -640222, 158609], Mixed, 0x32436386e808c2b6),
-    ([-280188, -526144, -554756], Mixed, 0xb1ce874a5faa63e2),
-    ([-280187, -526143, -554754], Solid, 0xceeb28d52e1fe325),
-    ([-280187, -526142, -554753], Solid, 0xceeb28d52e1fe325),
-    ([-280187, -526141, -554752], Solid, 0xceeb28d52e1fe325),
-    ([-280185, -526138, -554749], Mixed, 0x058a827a7b2eb051),
-    ([-280175, -526118, -554728], Solid, 0x40312cd046acb525),
+    ([28862, 28862, 28862], Solid, 0x02c5150a75e71525),
+    ([28867, 28867, 28867], Mixed, 0x901a2925f5a4f051),
+    ([28872, 28872, 28872], Solid, 0xd97e511494bfdb25),
+    // interior
+    ([0, 125000, 0], Solid, 0xd97e511494bfdb25),
+    // deep rock
+    ([0, 235000, 0], Solid, 0xd97e511494bfdb25),
+];
+
+/// Bricks of the places that [`places`] finds, by name: (name, hash). What each holds is checked
+/// as it is found (#512).
+#[rustfmt::skip]
+const PLACE_GOLDEN: &[(&str, u64)] = &[
+    ("spawn surface", 0xab13bf630e202535),
+    ("Meadow surface", 0x3e77d14090c475a8),
+    ("Meadow ground", 0xe0e4f56507851525),
+    ("Temperate forest surface", 0x449655dcc940332e),
+    ("Temperate forest ground", 0xb3c594f58463b525),
+    ("Desert dunes surface", 0xbb1b591f75620efe),
+    ("Desert dunes ground", 0x0dc0fd820e036725),
+    ("Snowy plains surface", 0xe07ff2cb0cb0fcd3),
+    ("Snowy plains ground", 0xceeb28d52e1fe325),
+    ("Rocky mountains surface", 0xfed34c33aced4d97),
+    ("Rocky mountains ground", 0x40312cd046acb525),
+    ("Jungle surface", 0xacd93fca3d9367f5),
+    ("Jungle ground", 0xe0e4f56507851525),
+    ("Savanna surface", 0xc3b145a88b81ee2d),
+    ("Savanna ground", 0xb3c594f58463b525),
+    ("Wetlands surface", 0x027bbc01d831d8ef),
+    ("Wetlands ground", 0xdeb0ab5578eb6725),
+    ("Glacial peaks surface", 0xf9cdce66e75fc0e7),
+    ("Glacial peaks ground", 0x40312cd046acb525),
+    ("summit", 0x6e6401d936a55b40),
+    ("steep face", 0x26dafb468039d505),
+    ("ocean shallow floor", 0x9583315e41f7895d),
+    ("deep ocean surface", 0x101ac06aef1bf521),
+    ("deep ocean middle", 0xb812ab782d86a725),
+    ("deep ocean floor", 0x0e6701cee2c19d70),
+    ("shallow coast", 0x68b51ca5fc5ef66d),
+    ("polar sea surface", 0x25cc8bc81555c715),
+    ("river", 0x6da57161d5ed9f55),
+    ("lake", 0x2dbfae0b985f6141),
+    ("cave mouth", 0xdb34270986cd3ca1),
+    ("chamber", 0x6ab05ef9aa8b9b25),
+    ("second chamber", 0x6ab05ef9aa8b9b25),
+    ("Biome border", 0x7873f010a7a44fec),
+    ("glacier", 0x69bc63459d94894c),
 ];
 
 /// Boxes of Voxels from the centre, a few caves' cubes each, that [`CAVES_GOLDEN`] hashes the
 /// tubes of: around the mouths and chambers of the bricks above.
 const CAVES_BOXES: [([f64; 3], [f64; 3]); 2] = [
     (
-        [1_277_640.0, 1_763_570.0, -6_020_763.0],
-        [1_287_640.0, 1_773_570.0, -6_010_763.0],
+        [830278.5252597227, -1347914.5613046696, -1227181.8792333524],
+        [835278.5252597227, -1342914.5613046696, -1222181.8792333524],
     ),
     (
-        [-2_579_196.0, 4_530_606.0, -3_743_133.0],
-        [-2_569_196.0, 4_540_606.0, -3_733_133.0],
+        [-151814.38595072104, -1480055.428530832, -1343464.010457506],
+        [-146814.38595072104, -1475055.428530832, -1338464.010457506],
     ),
 ];
 
 /// The hash of the tubes of the caves that the walk makes in each of the boxes above: the tubes
 /// themselves, so that a change to the walk, or to the floats under it, shows here before it
 /// shows in the bricks.
-const CAVES_GOLDEN: [u64; 2] = [0x12021705c5745cd5, 0xf19a1552298d5a4c];
+const CAVES_GOLDEN: [u64; 2] = [0x288676cd3d4ecfa2, 0x986c45944b5e6490];
 
 #[test]
 fn golden_caves_hash() {
@@ -273,14 +228,10 @@ fn golden_caves_hash() {
     assert_eq!(actual, CAVES_GOLDEN, "actual {hex:?}");
 }
 
-/// Voxels around the ground that the region golden covers, and the ground: the cold steppe (a Meadow
-/// before the choice of #293's review)
-/// above, at the corner of its brick (which is within a brick of the ground).
+/// Voxels around the Spawn that the region golden covers.
 const REGION_REACH: i32 = 80;
-const REGION_GROUND: [f64; 3] = [2518688.0, 4828152.0, -3363472.0];
-
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0x00fe4f58c1f8a1a8;
+const REGION_HASH: u64 = 0x92bb5a6e20a13966;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -289,9 +240,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    13930395120500821213,
-    4705375040400309798,
-    4699767909306077473,
+    13911287628767968068,
+    13921720906367412943,
+    13922572063074326536,
 ];
 
 #[test]
@@ -333,8 +284,21 @@ fn golden_planet_brick_hashes() {
 }
 
 #[test]
+fn golden_place_brick_hashes() {
+    let got: Vec<(&str, u64)> = places::all()
+        .iter()
+        .map(|&(name, coord)| (name, planet().brick(coord).content_hash()))
+        .collect();
+    let report: String = got
+        .iter()
+        .map(|(name, hash)| format!("    (\"{name}\", {hash:#018x}),\n"))
+        .collect();
+    assert_eq!(got, PLACE_GOLDEN, "actual:\n{report}");
+}
+
+#[test]
 fn golden_region_hash() {
-    let region = planet().region_around(REGION_GROUND, REGION_REACH);
+    let region = planet().region_around(planet().spawn(), REGION_REACH);
     let actual = region.content_hash();
     assert_eq!(
         actual,
@@ -355,61 +319,66 @@ fn golden_region_hash() {
 /// surface bricks) moved; level 0 and the rest did not.
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
-    // Cold steppe (it was a Meadow), from 5 cm Voxels up to orbit: a brick is 1.6 km across at level 12, 13 km at
-    // level 15, 410 km at level 20, and at level 24 a Voxel is 840 km, which is wider than the
-    // Planet, so it is air.
-    (2, [314836, 603519, -420434], Mixed, 0x18cf91e57ad075c0),
-    (4, [314836, 603519, -420434], Mixed, 0xe08417fc9fc32be6),
-    (6, [314836, 603519, -420434], Mixed, 0x9f7966141fbb4ad9),
-    (9, [314836, 603519, -420434], Mixed, 0xb995037671991797),
-    (12, [314836, 603519, -420434], Mixed, 0x9dc9d7728c1be901),
-    (15, [314836, 603519, -420434], Mixed, 0x02504e9cc0ad99b1),
-    (20, [314836, 603519, -420434], Mixed, 0x625b5a0fdc3f9ca8),
-    (24, [314836, 603519, -420434], Air, 0x6ab05ef9aa8b9b25),
-    // The other Biomes, the sky above the land, the ocean, a coast and a polar sea.
-    (3, [-84701, -796789, 56688], Mixed, 0x033ae8fc604897ce),
-    (7, [-84701, -796789, 56688], Mixed, 0x55d405b463b9f168),
-    (3, [-457755, -343342, -565529], Solid, 0x40312cd046acb525),
-    (7, [-457755, -343342, -565529], Mixed, 0xfc36d1b0953d7632),
-    (4, [-611036, 102746, 506424], Mixed, 0xc93819135e1c5d30),
-    (3, [314837, 603520, -420435], Mixed, 0x71ab22e420313f09),
-    (5, [-704585, 367558, -91987], Mixed, 0xda5976fd34cc888d),
-    (10, [-704585, 367558, -91987], Mixed, 0x43b8a7f4784868c9),
-    (5, [-472297, 597676, -244375], Mixed, 0xa7812bd1c689f3d1),
-    (2, [-29908, 798501, -38746], Mixed, 0xcd2682c2cf3c9871),
-    (4, [-29908, 798501, -38746], Mixed, 0xbfbb26e1688a9e59),
-    (8, [-29908, 798501, -38746], Mixed, 0x5daa16a722b9fbc1),
-    // Under the caves: a Voxel is a cave at the levels where a tube holds most of it, and not
-    // from level 8, so these differ from what the ground makes at levels 1 to 4 and not at 8.
-    (2, [160328, 221068, -751960], Mixed, 0xaa222d2f825c907d),
-    (3, [160328, 221068, -751960], Mixed, 0xb66fa6bd3e33dbf5),
-    (4, [160328, 221068, -751960], Mixed, 0xf169053216933f31),
-    (3, [-321774, 566948, -467265], Solid, 0xd97e511494bfdb25),
-    (4, [-321774, 566948, -467265], Solid, 0xd97e511494bfdb25),
-    (8, [160328, 221068, -751960], Mixed, 0x24a73d6c91ed7e37),
-    // The core's edge. The molten core is 64 km, 1 280 000 Voxels, from the centre, which is
-    // brick 92 376 along each axis of a diagonal (`under` is a brick of level 0). The level 2
-    // brick over brick 92 364 is wholly inside it (molten core), the one over 92 368 is across
-    // it (1 279 962 to 1 280 016 Voxels from the centre: core and deep rock in one brick, and
-    // the level 3 one over it too), and the one over 92 376 is wholly outside it, by 0.4
-    // Voxels, so it is deep rock and not at the edge. The level 6 and 11 bricks hold it.
-    (2, [92364, 92376, 92376], Solid, 0x02c5150a75e71525),
-    (2, [92368, 92376, 92376], Mixed, 0x471f08b899b435a9),
-    (3, [92368, 92376, 92376], Mixed, 0x32ba41878a5672e9),
-    (2, [92376, 92376, 92376], Solid, 0xd97e511494bfdb25),
-    (6, [92376, 92376, 92376], Mixed, 0x99eba5730a5ffae1),
-    (11, [92376, 92376, 92376], Mixed, 0xd7e1d9ad7b8617ef),
-    (6, [455000, 455000, 455000], Solid, 0xd97e511494bfdb25),
-    (7, [300000, 300000, 300000], Solid, 0xd97e511494bfdb25),
-    (5, [200000, 200000, 200000], Solid, 0xd97e511494bfdb25),
-    // The same river and lake from level 3 and level 6, where a coarse Voxel the river crosses
-    // takes the water Material (#266): the river is 5 m wide, over 1/8 of a Voxel up to level 9.
-    // The level 6 brick is over the river's wider skirt of generator 21 (#389, #334): its ground
-    // and water at the junction changed, the level 3 brick did not.
-    (3, [609260, -510791, -98871], Mixed, 0xde13561ae8b46459),
-    (6, [609260, -510791, -98871], Mixed, 0xa61f402e5b4fcb8b),
-    (3, [578665, -548821, -75548], Mixed, 0x6163fcba94590be3),
-    (6, [578665, -548821, -75548], Mixed, 0xec41e4c523aa2e11),
+    // The core's edge at levels 2, 3 and 11: inside (core), across it (mixed) and outside (deep
+    // rock), and the level 6 brick over it.
+    (2, [28862, 28862, 28862], Solid, 0x02c5150a75e71525),
+    (2, [28867, 28867, 28867], Mixed, 0x3ea3d7661efd6ccb),
+    (3, [28867, 28867, 28867], Mixed, 0x615cb87a8c436e19),
+    (2, [28872, 28872, 28872], Solid, 0xd97e511494bfdb25),
+    (6, [28872, 28872, 28872], Solid, 0xd97e511494bfdb25),
+    (11, [28867, 28867, 28867], Mixed, 0x9c31dfda9ca31e8a),
+];
+
+/// Coarse bricks over the places of [`places`] with those names: (name, mip level, expected kind,
+/// hash). The rivers and lakes are at levels 3 and 6, where a coarse Voxel that a channel crosses
+/// takes the water Material (#266): up to level 9 a 5 m-wide river is over an eighth of the Voxel
+/// wide.
+#[rustfmt::skip]
+const COARSE_PLACE_GOLDEN: &[(&str, usize, Kind, u64)] = &[
+    ("spawn surface", 2, Mixed, 0x5820e2b8351e3545),
+    ("spawn surface", 4, Mixed, 0xf03b1db35e8b7be1),
+    ("spawn surface", 6, Mixed, 0xc22d879f1edbe2c9),
+    ("spawn surface", 9, Mixed, 0x82bd226e6f7af842),
+    ("spawn surface", 12, Mixed, 0x06d7ba8327c081e7),
+    ("spawn surface", 15, Mixed, 0x0837b22a17c701f1),
+    ("spawn surface", 20, Mixed, 0xefce645930669918),
+    ("spawn surface", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("Meadow surface", 2, Mixed, 0xb8415875b5122d8b),
+    ("Meadow surface", 4, Mixed, 0xddc819016a8eea34),
+    ("Meadow surface", 6, Mixed, 0xb914fde39731c90e),
+    ("Meadow surface", 9, Mixed, 0x2567c64f7487d6cc),
+    ("Meadow surface", 12, Mixed, 0xd8284b181b5d4035),
+    ("Meadow surface", 15, Mixed, 0x43bef21f93a31a66),
+    ("Meadow surface", 20, Mixed, 0x9172ad77c53b1453),
+    ("Meadow surface", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("ocean shallow floor", 2, Mixed, 0xef55fcf1521d5e79),
+    ("ocean shallow floor", 4, Mixed, 0xd4867de42dde0afc),
+    ("ocean shallow floor", 6, Mixed, 0xeed6801ed0ec8a97),
+    ("ocean shallow floor", 9, Mixed, 0x09a787fd418832a2),
+    ("ocean shallow floor", 12, Mixed, 0xbae271f68ad903ad),
+    ("ocean shallow floor", 15, Mixed, 0x8c27f383ec4a1963),
+    ("ocean shallow floor", 20, Mixed, 0x1046f9337e4b25d8),
+    ("ocean shallow floor", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("polar sea surface", 2, Mixed, 0x5629943d8f9faea5),
+    ("polar sea surface", 4, Mixed, 0xe610e86fd51acfcd),
+    ("polar sea surface", 6, Mixed, 0xce567653db558245),
+    ("polar sea surface", 9, Mixed, 0xf0d63cb6df67c085),
+    ("polar sea surface", 12, Mixed, 0xc71b43976025e64b),
+    ("polar sea surface", 15, Mixed, 0x9151b4f285c5667d),
+    ("polar sea surface", 20, Mixed, 0xc93979f0b790760f),
+    ("polar sea surface", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("summit", 2, Mixed, 0xceed5906889a7cc9),
+    ("summit", 4, Mixed, 0xbef4b8c95d3d0317),
+    ("summit", 6, Mixed, 0x5b829a1574cdada3),
+    ("summit", 9, Mixed, 0xed9b82f0bcb3a891),
+    ("summit", 12, Mixed, 0x6bf29c1e75eeb7f7),
+    ("summit", 15, Mixed, 0xfb2091560a6dfff3),
+    ("summit", 20, Mixed, 0xf7bf37a5496d156c),
+    ("summit", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("river", 3, Mixed, 0x7c4b4109c4b77bfc),
+    ("river", 6, Mixed, 0x3d2492091f0ca2d8),
+    ("lake", 3, Mixed, 0xcdb4c64d507ab536),
+    ("lake", 6, Mixed, 0x2ccfb826ae5c50e9),
 ];
 
 #[test]
@@ -425,29 +394,55 @@ fn golden_coarse_brick_hashes() {
             "({level}, {under:?}) {got_kind:?} actual {got_hash:#018x} want {want_hash:#018x}\n"
         );
     }
+    let mut got = Vec::new();
+    let far = [2, 4, 6, 9, 12, 15, 20, 24];
+    for (name, levels) in [
+        ("spawn surface", &far[..]),
+        ("Meadow surface", &far[..]),
+        ("ocean shallow floor", &far[..]),
+        ("polar sea surface", &far[..]),
+        ("summit", &far[..]),
+        ("river", &[3, 6][..]),
+        ("lake", &[3, 6][..]),
+    ] {
+        let under = places::at(name);
+        for &level in levels {
+            let coord = BrickCoord(under.0.map(|c| c >> level));
+            let brick = planet().coarse_brick(level, coord);
+            got.push((name, level, kind(&brick), brick.content_hash()));
+        }
+    }
+    for (name, level, kind, hash) in &got {
+        report += &format!("    (\"{name}\", {level}, {kind:?}, {hash:#018x}),\n");
+    }
+    failed |= got
+        .iter()
+        .map(|(name, level, kind, hash)| (*name, *level, kind, *hash))
+        .ne(COARSE_PLACE_GOLDEN
+            .iter()
+            .map(|(name, level, kind, hash)| (*name, *level, kind, *hash)));
     assert!(!failed, "golden mismatch:\n{report}");
 }
 
 /// Boxes of Voxels from the centre, (low, high), whose crystal clusters (#204) [`CRYSTALS_GOLDEN`]
-/// hashes bit for bit, anchors, normals, Materials and every prism: two of ground clusters on
-/// sunlit slopes of the crystal country, and two bigger boxes of its caves, which hold clusters on
-/// the walls of the caves (most of them) and on the ground over them.
+/// hashes bit for bit, anchors, normals, Materials and every prism: two boxes of the crystal
+/// country's caves, with clusters on their walls, and two of ground clusters on its sunlit slopes.
 const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
     (
-        [5_733_463.0, -2_257_398.0, 1_742_407.0],
-        [5_736_023.0, -2_254_838.0, 1_744_967.0],
+        [1957343.0, 378752.0, 160703.0],
+        [1959903.0, 381312.0, 163263.0],
     ),
     (
-        [-4_317_542.0, 3_660_324.0, -3_008_139.0],
-        [-4_314_982.0, 3_662_884.0, -3_005_579.0],
+        [1959150.0, 363986.0, 170885.0],
+        [1961710.0, 366546.0, 173445.0],
     ),
     (
-        [6_414_693.0, -242_920.0, 30_993.0],
-        [6_419_814.0, -237_799.0, 36_114.0],
+        [873534.0, 1573944.0, -876096.0],
+        [876094.0, 1576504.0, -873536.0],
     ),
     (
-        [-4_774_224.0, -3_414_428.0, -2_571_776.0],
-        [-4_769_103.0, -3_409_307.0, -2_566_655.0],
+        [859573.0, 1572090.0, -892634.0],
+        [862133.0, 1574650.0, -890074.0],
     ),
 ];
 
@@ -455,14 +450,26 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 /// place them (sunlit slope, cave wall, room), the dice that shape them and the floats under all
 /// of it, before they are in any brick.
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
-    (10, 0xc276b6ead06bcf4f),
-    (16, 0x9bc5b0043c2ee346),
-    (202, 0xd05d545ec7b3fcac),
-    (128, 0x71e1685fec211244),
+    (33, 0xeb66678162edf3cf),
+    (9, 0x28871eaf46efc7e1),
+    (18, 0xb165ff4a42b106d4),
+    (26, 0x3b4d28af1382bee9),
 ];
 
 #[test]
 fn golden_crystal_clusters_hash() {
+    // Each box holds a cluster where its name says: the first two in a cave, the others on the
+    // ground (#512).
+    for (k, (low, high)) in CRYSTAL_BOXES.iter().enumerate() {
+        let sites = planet().crystal_sites(*low, *high);
+        assert!(
+            sites
+                .iter()
+                .any(|site| matches!(site.place, Place::Cave(_)) == (k < 2)),
+            "box {k} holds no cluster {}",
+            if k < 2 { "in a cave" } else { "on the ground" }
+        );
+    }
     let actual: Vec<(usize, u64)> = CRYSTAL_BOXES
         .iter()
         .map(|(low, high)| {
@@ -479,30 +486,42 @@ fn golden_crystal_clusters_hash() {
     assert_eq!(actual, CRYSTALS_GOLDEN, "actual {hex:?}");
 }
 
-/// Bricks with crystal in them, at levels 0 to 3 (the levels that have clusters) over the longest
-/// cluster of each box above: (mip level, brick, how many of its Voxels are crystal Materials,
-/// hash). There are fewer crystal Voxels at each level, as a coarse Voxel is wider than a prism.
+/// Bricks with crystal in them, at levels 0 to 3 (the levels that have clusters), over the longest
+/// cluster of each box above: (box, mip level, how many of the brick's Voxels are crystal
+/// Materials, hash). The brick is found from the box's clusters (#512). There are fewer crystal
+/// Voxels at each level, as a coarse Voxel is wider than a prism.
 #[rustfmt::skip]
-const CRYSTAL_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    // Ground clusters.
-    (0, [716985, -282086, 217945], 115, 0xc1dff8d66ae8dea8),
-    (1, [358492, -141043, 108972], 51, 0x54ba345f33a90d45),
-    (2, [179246, -70522, 54486], 6, 0x0c37c6989d8ab90f),
-    (3, [89623, -35261, 27243], 0, 0xa57e31bfc83838a4),
-    (0, [-539547, 457596, -375943], 221, 0xf92328dd442d8e67),
-    (1, [-269774, 228798, -187972], 25, 0xbf45b72a1c2d1933),
-    (2, [-134887, 114399, -93986], 9, 0xbded5bb91f244f4f),
-    (3, [-67444, 57199, -46993], 1, 0xf5487ca35db57a45),
-    // Cave clusters.
-    (0, [801837, -30144, 4368], 333, 0xfa964af5d7600c64),
-    (1, [400918, -15072, 2184], 46, 0xf8d510c6ad0b9c49),
-    (2, [200459, -7536, 1092], 13, 0x0e7bcd07e39064fe),
-    (3, [100229, -3768, 546], 4, 0x39fcf22aa21fcfa3),
-    (0, [-596333, -426350, -321385], 239, 0x48fc3db0c98eabd8),
-    (1, [-298167, -213175, -160693], 48, 0x1e21a7a6e3e68931),
-    (2, [-149084, -106588, -80347], 9, 0xa6995ab02cd20f3a),
-    (3, [-74542, -53294, -40174], 1, 0x465f8cb8b26e75c2),
+const CRYSTAL_BRICKS: &[(usize, usize, usize, u64)] = &[
+    (0, 0, 118, 0xde633dac972d6749),
+    (0, 1, 23, 0xa42a70c7a8d7acc2),
+    (0, 2, 3, 0xa95714b7238233a8),
+    (0, 3, 0, 0x1b48428fa5e964ef),
+    (1, 0, 41, 0xff97727338ee74d4),
+    (1, 1, 5, 0xd69221f2d02f7968),
+    (1, 2, 1, 0x627d6b4ad1c36308),
+    (1, 3, 1, 0x0725c9586d8d062c),
+    (2, 0, 222, 0x7744a05bfd6c9d31),
+    (2, 1, 39, 0x1bbd16c51ce87d38),
+    (2, 2, 9, 0xbe12117aeeb3aae9),
+    (2, 3, 1, 0x1a281d79a37eb3d1),
+    (3, 0, 293, 0xd7a3fb2cdbdb60f7),
+    (3, 1, 103, 0x7539d86e803e0836),
+    (3, 2, 14, 0xd02f506669e7dc94),
+    (3, 3, 4, 0x713172284f7f628d),
 ];
+
+/// The level 0 brick a quarter of the way along the longest cluster of the box `k`.
+fn crystal_brick(k: usize) -> BrickCoord {
+    let (low, high) = CRYSTAL_BOXES[k];
+    let site = planet()
+        .crystal_sites(low, high)
+        .into_iter()
+        .max_by(|a, b| a.length.total_cmp(&b.length))
+        .expect("a cluster");
+    places::brick_of(std::array::from_fn(|i| {
+        site.anchor[i] + site.normal[i] * site.length / 4.0
+    }))
+}
 
 #[test]
 fn golden_crystal_brick_hashes() {
@@ -517,19 +536,26 @@ fn golden_crystal_brick_hashes() {
     };
     let mut report = String::new();
     let mut failed = false;
-    for (level, coord, want_crystal, want_hash) in CRYSTAL_BRICKS {
-        let coord = BrickCoord(*coord);
-        let brick = match level {
-            0 => planet().brick(coord),
-            n => planet().coarse_brick(*n, coord),
-        };
-        let (got_crystal, got_hash) = (crystal(&brick), brick.content_hash());
-        failed |= got_crystal != *want_crystal || got_hash != *want_hash;
-        report += &format!(
-            "({level}, {:?}) {got_crystal} crystal Voxels, actual {got_hash:#018x} want {want_hash:#018x}\n",
-            coord.0
+    let mut got = Vec::new();
+    for k in 0..CRYSTAL_BOXES.len() {
+        let under = crystal_brick(k);
+        for level in 0..4 {
+            let coord = BrickCoord(under.0.map(|c| c >> level));
+            let brick = match level {
+                0 => planet().brick(coord),
+                n => planet().coarse_brick(n, coord),
+            };
+            got.push((k, level, crystal(&brick), brick.content_hash()));
+        }
+        assert!(
+            got[got.len() - 4].2 > 0,
+            "no crystal in the brick of box {k}"
         );
     }
+    for (k, level, count, hash) in &got {
+        report += &format!("    ({k}, {level}, {count}, {hash:#018x}),\n");
+    }
+    failed |= got != CRYSTAL_BRICKS;
     assert!(!failed, "golden mismatch:\n{report}");
 }
 
@@ -702,45 +728,71 @@ mod noise_golden {
 }
 
 /// Boxes of Voxels from the centre, (low, high), whose Plants (#205) [`PLANTS_GOLDEN`] hashes bit
-/// for bit, anchors, shapes and Materials: a temperate forest, a boreal forest, the snowy
-/// conifers of the snowy plains, a jungle, a savanna and the riparian trees and cacti of the desert.
+/// for bit, anchors, shapes and Materials: a temperate forest, two cold steppes (one on a
+/// plateau), a jungle and two savannas. #417 moved the second cold steppe, the jungle and the
+/// second savanna, which held 7, 25 and 3 Plants, to the richest ground of their Biomes that
+/// `print_plant_rich_boxes` finds (542, 150 and 512), so that the hashes pin Plants. The Glaciers
+/// (#418) left no Plant in the first cold steppe, which moved to its richest ground the same way
+/// (#512).
 const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
     (
-        [4_507_165.0, 4_554_529.0, 70_739.0],
-        [4_509_725.0, 4_557_089.0, 73_299.0],
+        [1436608.0, -1335757.0, -417886.0],
+        [1439168.0, -1333197.0, -415326.0],
     ),
     (
-        [3_633_929.0, 5_216_962.0, 744_532.0],
-        [3_636_489.0, 5_219_522.0, 747_092.0],
+        [-1079318.0, -1548774.0, -682622.0],
+        [-1076758.0, -1546214.0, -680062.0],
     ),
     (
-        [-822_052.0, 4_485_981.0, 4_533_122.0],
-        [-819_492.0, 4_488_541.0, 4_535_682.0],
+        [-1052985.0, 1635778.0, -475592.0],
+        [-1050425.0, 1638338.0, -473032.0],
     ),
     (
-        [4_092_830.0, -409_817.0, -4_941_106.0],
-        [4_095_390.0, -407_257.0, -4_938_546.0],
+        [1340765.0, -288094.0, -1479469.0],
+        [1343325.0, -285534.0, -1476909.0],
     ),
     (
-        [1_529_661.0, 805_491.0, -6_180_866.0],
-        [1_532_221.0, 808_051.0, -6_178_306.0],
+        [1697287.0, -10162.0, -1062367.0],
+        [1699847.0, -7602.0, -1059807.0],
     ),
     (
-        [-5_406_710.0, 1_263_968.0, 3_186_309.0],
-        [-5_404_150.0, 1_266_528.0, 3_188_869.0],
+        [-1594943.0, 415585.0, 1138232.0],
+        [-1592383.0, 418145.0, 1140792.0],
     ),
 ];
 
 /// The hash of the Plants in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's chances, the slope, the water), the dice that grow them and the
-/// floats under all of it, before they are in any brick.
+/// floats under all of it, before they are in any brick. The limb round of #403
+/// changed every tree of the four crown kinds' shapes (3D golden-angle limbs and three habits,
+/// tip-only clusters carved on a 1 m lattice with bites, level-aware masses and envelopes, conifer
+/// whorls with per-tier notches, per-tree shades and scale, packed `Prim` coordinates), so these
+/// six hashes and the plant bricks below moved on purpose (and the brick coordinates with them,
+/// from print_plant_goldens); the cover voxels did not change, though `cover_hash` moved because
+/// it hashes the packed prims' bands and `f32` local coordinates. Its holes round then cut small
+/// holes and ragged outlines into the clusters and needle pads in place of the bites, and shrank
+/// the solid coarse leaf shapes, so the six hashes, the plant bricks and the region moved again.
+/// Its last round put the clusters at the limbs' ends only, varied and joined, gave the savanna
+/// its umbrella and drew a conifer's far tiers wider, so they moved once more, with the level-6
+/// coarse brick at the Spawn (the cover did not). The round also stands the trees denser than
+/// before (`Kind::pack` raises their chances 1.35 to 2.7 times), so the counts here are not those
+/// of before it. On generator 26's ground (the terrain wave) they are those denser trees in
+/// #417's boxes, so the counts, hashes and plant bricks moved once more. The eight species (#522,
+/// generator 32) replaced the broadleaf and conifer trees: the counts, hashes and plant bricks
+/// all moved (the bricks were picked again, over the new tallest Plants).
+/// Where each kind grows (#523, generator 35) moved them all again; the bricks were picked again.
+/// The rest of generator 35's train (the ragged Biome borders, #362; bark, roots and wood, #525; the
+/// ten kinds, #524, and the dry Biomes' river mix) moved them once more; the bricks were picked again.
+/// Trees that answer their place (#526, generator 36) moved the hashes, not the counts; the bricks
+/// were picked again.
+/// The Glaciers (#418, generator 37) moved the hashes and counts; the bricks were picked again.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (686, 0x950235266fece156),
-    (505, 0x7e8bc5cae5673c7b),
-    (133, 0x533e6473ccac3eda),
-    (156, 0x24f046beebe58474),
-    (30, 0xf0855e246b70d8b9),
-    (538, 0x85135ba8787399e2),
+    (762, 0x60d15dfda96527bd),
+    (804, 0x68b218b108be743a),
+    (443, 0x15dcd366d5c58fb0),
+    (506, 0xd719833243c82f63),
+    (800, 0x8fcc82cd6b534f45),
+    (784, 0x5075563fd7030ed2),
 ];
 
 #[test]
@@ -761,10 +813,13 @@ fn golden_plants_hash() {
     assert_eq!(actual, PLANTS_GOLDEN, "actual {hex:?}");
 }
 
-/// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus and the four
-/// leaf Materials of the kinds.
+/// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus, the seven leaf
+/// Materials of the older kinds, the species' two leaves and five barks (#522), the barks and
+/// leaves of the ten kinds (#524), and the barks, leaves, woods and trunk moss of #525.
 fn is_plant(material: Option<brick_store::Material>) -> bool {
-    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70))
+    material.is_some_and(
+        |m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=110 | 120..=199 | 202..=208),
+    )
 }
 
 /// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the
@@ -772,30 +827,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [563545, 569551, 9121], 512, 0x2634a0aa02baa725),
-    (2, [140886, 142387, 2280], 512, 0xfc720c1819b1da5a),
-    (4, [35221, 35596, 570], 453, 0x1dd031ac8531067f),
-    (7, [4402, 4449, 71], 157, 0xbfbf5407f4cb45d8),
-    (0, [454406, 652346, 93241], 512, 0x8b92aff8f1126e73),
-    (2, [113601, 163086, 23310], 512, 0x624e1f8c68f79102),
-    (4, [28400, 40771, 5827], 205, 0xc11b409e9d8f5895),
-    (7, [3550, 5096, 728], 46, 0x05957ab7e69f098d),
-    (0, [-102704, 560893, 566865], 512, 0xb728970a1277d1c2),
-    (2, [-25676, 140223, 141716], 512, 0x846a45a4410c958c),
-    (4, [-6419, 35055, 35429], 27, 0x142656bb350ce6b5),
-    (7, [-803, 4381, 4428], 21, 0x7f0679037b3b38c0),
-    (0, [511766, -51070, -617554], 0, 0x6ab05ef9aa8b9b25),
-    (2, [127941, -12768, -154389], 18, 0x93624ed402f763a9),
-    (4, [31985, -3192, -38598], 307, 0x712a614a7d576f71),
-    (7, [3998, -399, -4825], 110, 0x3961307b55ea4437),
-    (0, [191522, 100973, -772633], 512, 0xe6dca3326c5b1525),
-    (2, [47880, 25243, -193159], 512, 0x02d2a6fa1b22543d),
-    (4, [11970, 6310, -48290], 467, 0x29d058d2684f162e),
-    (7, [1496, 788, -6037], 100, 0xbe8f1970df275405),
-    (0, [-675772, 158185, 398370], 512, 0x363f5865e19eb525),
-    (2, [-168943, 39546, 99592], 512, 0x363f5865e19eb525),
-    (4, [-42236, 9886, 24898], 484, 0x4c484ee34b512fca),
-    (7, [-5280, 1235, 3112], 126, 0x5b1d50c19805bc7b),
+    (0, [179813, -166828, -52221], 106, 0x130810f4edf96715),
+    (2, [44953, -41707, -13056], 23, 0x8e5d27ec60abbf25),
+    (4, [11238, -10427, -3264], 67, 0x0f624414218ebf9e),
+    (7, [1404, -1304, -408], 215, 0xa874c50a1ef27b6b),
+    (0, [-134863, -193520, -85023], 18, 0xc2483094cfd517a9),
+    (2, [-33718, -48384, -21258], 39, 0x9738f3753f7becf2),
+    (4, [-8430, -12096, -5315], 21, 0xe506f2489954a8bc),
+    (7, [-1054, -1512, -665], 132, 0xbfef37b7adbe83ac),
+    (0, [-131452, 204703, -59334], 43, 0x69004200e954f879),
+    (2, [-32864, 51177, -14834], 30, 0x33eef976d602cac3),
+    (4, [-8217, 12794, -3709], 3, 0x6c9aba078bf5074b),
+    (7, [-1028, 1599, -464], 19, 0x5dc08ea323ae66bc),
+    (0, [167823, -35770, -184772], 453, 0x85bc29eb3993ddf0),
+    (2, [41955, -8943, -46193], 182, 0x12ffdfc1ab800057),
+    (4, [10488, -2236, -11549], 123, 0x885fec9958bfc40e),
+    (7, [1311, -280, -1444], 89, 0x694aabd647a1c98e),
+    (0, [212339, -1002, -132686], 160, 0xfa5c64473a1a3482),
+    (2, [53084, -251, -33172], 107, 0x4fe9a4367dcdf43c),
+    (4, [13271, -63, -8293], 105, 0x3020e08a2f0b01dd),
+    (7, [1658, -8, -1037], 68, 0x05cf58d0f0a27c50),
+    (0, [-199178, 52013, 142510], 18, 0x758ad1975204e6c2),
+    (2, [-49797, 13003, 35629], 5, 0x20a4e919032de720),
+    (4, [-12450, 3251, 8907], 64, 0xf01c22dcc6384a3d),
+    (7, [-1557, 406, 1113], 73, 0x2efa1fc961b1e72c),
 ];
 
 #[test]
@@ -833,29 +888,35 @@ fn print_plant_goldens() {
             sites.len(),
             planet.plants_hash(low, high)
         ));
-        let tallest = sites
-            .iter()
-            .max_by(|a, b| a.height.total_cmp(&b.height))
-            .unwrap();
-        let at = |f: f64| -> [f64; 3] {
-            std::array::from_fn(|a| tallest.anchor[a] + tallest.up[a] * tallest.height * f)
-        };
+        let mut tallest: Vec<_> = sites.iter().collect();
+        tallest.sort_by(|a, b| b.height.total_cmp(&a.height));
         for level in [0usize, 2, 4, 7] {
-            let p = at(0.6);
-            let mut coord = brick_store::VoxelCoord(p.map(|c| c.round() as i32)).brick();
-            for _ in 0..level {
-                coord = coord.parent();
-            }
-            let brick = if level == 0 {
-                planet.brick(coord)
-            } else {
-                planet.coarse_brick(level, coord)
-            };
-            let count = (0..512usize)
-                .filter(|&i| {
-                    is_plant(brick.get([(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8]))
+            // The highest of these heights up the tallest Plant whose brick holds some of it. A
+            // thin crown can fill no Voxel of a coarse level, so the next tallest stands in.
+            let (coord, brick, count) = tallest
+                .iter()
+                .flat_map(|site| [0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.02].map(|f| (site, f)))
+                .map(|(site, f)| {
+                    let p: [f64; 3] =
+                        std::array::from_fn(|a| site.anchor[a] + site.up[a] * site.height * f);
+                    let mut coord = brick_store::VoxelCoord(p.map(|c| c.round() as i32)).brick();
+                    for _ in 0..level {
+                        coord = coord.parent();
+                    }
+                    let brick = if level == 0 {
+                        planet.brick(coord)
+                    } else {
+                        planet.coarse_brick(level, coord)
+                    };
+                    let count = (0..512usize)
+                        .filter(|&i| {
+                            is_plant(brick.get([(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8]))
+                        })
+                        .count();
+                    (coord, brick, count)
                 })
-                .count();
+                .find(|&(_, _, count)| count > 0)
+                .expect("a brick of the Plant");
             println!(
                 "    ({level}, {:?}, {count}, {:#018x}),",
                 coord.0,
@@ -866,10 +927,47 @@ fn print_plant_goldens() {
     println!("PLANTS_GOLDEN {hashes:?}");
 }
 
+/// Finds the plant-rich ground of a Biome for [`PLANT_BOXES`] (#417: a box that holds a handful of
+/// Plants pins little): of about 300 texels of the Biome spread over the map, the box of the
+/// size the goldens use round the ground with the most Plants, printed as a `PLANT_BOXES` row.
+#[test]
+#[ignore = "prints the plant-rich boxes of some Biomes"]
+fn print_plant_rich_boxes() {
+    let planet = planet();
+    let map = planet.map();
+    for name in ["Cold steppe", "Jungle", "Savanna", "Temperate forest"] {
+        let id = planet_gen::biomes::table().find(name).expect(name);
+        let mut texels = Vec::new();
+        for face in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    let t = map.texel(face, i, j);
+                    if t.biome == id && t.elevation > 8 {
+                        texels.push(map.texel_direction(face, i, j));
+                    }
+                }
+            }
+        }
+        let step = (texels.len() / 300).max(1);
+        let mut best = (0, [0.0; 3], [0.0; 3]);
+        for up in texels.into_iter().step_by(step) {
+            let at = up.map(|u| (u * (planet.sea_radius() + planet.ground_height(up))).round());
+            let (low, high) = (at.map(|c| c - 1280.0), at.map(|c| c + 1280.0));
+            let n = planet.plant_sites(low, high).len();
+            if n > best.0 {
+                best = (n, low, high);
+            }
+        }
+        println!(
+            "{name}: {} plants\n    ({:?}, {:?}),",
+            best.0, best.1, best.2
+        );
+    }
+}
+
 /// Boxes of Voxels from the centre, (low, high), whose ground cover (#273) [`COVER_GOLDEN`] hashes
-/// bit for bit, clump by clump: the six of [`PLANT_BOXES`] (a temperate forest, a boreal forest,
-/// the snowy plains, a jungle, a savanna and the desert) and, found by `print_cover_goldens`, a
-/// meadow and a lush valley.
+/// bit for bit, clump by clump: the six of [`PLANT_BOXES`] (a temperate forest, two cold steppes,
+/// a jungle and two savannas) and, found by `print_cover_goldens`, a meadow and a lush valley.
 const COVER_BOXES: [([f64; 3], [f64; 3]); 8] = [
     PLANT_BOXES[0],
     PLANT_BOXES[1],
@@ -882,26 +980,34 @@ const COVER_BOXES: [([f64; 3], [f64; 3]); 8] = [
 ];
 
 const MEADOW_BOX: ([f64; 3], [f64; 3]) = (
-    [-4_098_119.0, -3_720_792.0, -3_238_693.0],
-    [-4_095_559.0, -3_718_232.0, -3_236_133.0],
+    [-1388250.0, -1177885.0, 840772.0],
+    [-1385690.0, -1175325.0, 843332.0],
 );
 const LUSH_BOX: ([f64; 3], [f64; 3]) = (
-    [-4_907_332.0, -3_153_103.0, 2_640_294.0],
-    [-4_904_772.0, -3_150_543.0, 2_642_854.0],
+    [1627731.0, 931245.0, 690234.0],
+    [1630291.0, 933805.0, 692794.0],
 );
 
 /// The hash of the clumps in each of the boxes above, and how many there are: the rules that place
 /// them (the lattice, the Biome's cover, the slope and the ground's own surface), the dice that
-/// grow them and the floats under all of it, before they are in any brick.
+/// grow them and the floats under all of it, before they are in any brick (#403: packed
+/// `Prim` local coordinates and level bands). Over generator 26's ground the counts are `main`'s;
+/// the hashes differ by the packed prims, and the bricks that moved are those with trees in them.
+/// Generator 31 (#434) moves the boxes with bushes or shrubs: each has one of its leaf shades.
+/// The ten kinds of #524 (generator 35) moved it again; the cover's Voxels did not change.
+/// Generator 35's train as a whole (with the ragged Biome borders of #362) moved all eight hashes,
+/// not the counts.
+/// The Glaciers (#418, generator 37) moved them all; the meadow and lush valley boxes were found
+/// again, and so were the bricks.
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (2330, 0x2d3d5041a42bfd1e),
-    (1819, 0x21fd5c9594d7e87b),
-    (0, 0xcbf29ce484222325),
-    (2565, 0x43324acbb19ea3ca),
-    (114, 0xc101452cdd72e008),
-    (105, 0xf41ba5248f8cf165),
-    (2187, 0xa938acf3d0b05e69),
-    (2098, 0x9db48b66185f464e),
+    (2037, 0x82ee4f94947b8179),
+    (1495, 0x60ed2747fe7bfe54),
+    (1217, 0x2399f37f0fb75a4b),
+    (2542, 0x9160021e0b48f450),
+    (2149, 0x67de5e594b528162),
+    (1986, 0xc57676543209998c),
+    (2245, 0x01525b2e87f09618),
+    (1475, 0x7613c35e4ca1f416),
 ];
 
 #[test]
@@ -929,30 +1035,36 @@ fn is_cover(material: Option<brick_store::Material>) -> bool {
 }
 
 /// Bricks over a clump of each of the boxes above, at levels 0 to 2 (the cover's levels):
-/// (mip level, brick, how many of its Voxels are the cover's Materials, hash).
+/// (mip level, brick, how many of its Voxels are the cover's Materials, hash). The blades of
+/// grass (#434) moved them: their flowers are among those Materials, and so is the tuft's green,
+/// two in three of the blades'. Generator 35's train moved three, at one cold steppe site, where
+/// other trees stand by the water, so fewer clumps are under a crown (whose blades are halved).
 #[rustfmt::skip]
 const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [563484, 569551, 8994], 8, 0x4a2b1b2a210a7519),
-    (1, [281742, 284775, 4497], 5, 0xe538c484ef479d82),
-    (2, [140871, 142387, 2248], 9, 0xfc8208d775d1f69d),
-    (0, [454304, 652346, 93228], 6, 0x8edf259ce2a6141f),
-    (1, [227152, 326173, 46614], 1, 0xca6541dc47af964c),
-    (2, [113576, 163086, 23307], 2, 0xb1daad8e76c95e1b),
-    (0, [511756, -50983, -617484], 37, 0xf552768b2e7e5dd3),
-    (1, [255878, -25492, -308742], 14, 0xc36605763bb15a15),
-    (2, [127939, -12746, -154371], 22, 0x6e1312b337a0388d),
-    (0, [191514, 100954, -772595], 22, 0x4af80443f61a348d),
-    (1, [95757, 50477, -386298], 5, 0xf384b82904e3a9b6),
-    (2, [47878, 25238, -193149], 1, 0x65b18259ed1cafe6),
-    (0, [-675689, 158049, 398479], 36, 0xbec9267a564788f1),
-    (1, [-337845, 79024, 199239], 11, 0x6e61d4e4b323f5a7),
-    (2, [-168923, 39512, 99619], 3, 0xd7a551069113c59d),
-    (0, [-512073, -464984, -404683], 9, 0x868ba6a5c6d3c5ed),
-    (1, [-256037, -232492, -202342], 3, 0x4e8a3ca072e049ad),
-    (2, [-128019, -116246, -101171], 1, 0xcc511bfe509958dd),
-    (0, [-613319, -393891, 330182], 3, 0x61ad57a88e6675fd),
-    (1, [-306660, -196946, 165091], 1, 0x383a9967bc203ded),
-    (2, [-153330, -98473, 82545], 0, 0x8209f228af9d48a6),
+    (0, [179711, -166885, -52092], 44, 0xffd71fede67b4040),
+    (1, [89855, -83443, -26046], 12, 0xbbb08b76841fbfb6),
+    (2, [44927, -41722, -13023], 12, 0x812d2f59681d9d08),
+    (0, [-134790, -193404, -85183], 82, 0x2a587829aedb9162),
+    (1, [-67395, -96702, -42592], 21, 0x6ea8dede90f71060),
+    (2, [-33698, -48351, -21296], 6, 0xea2ed5e583eec409),
+    (0, [-131598, 204580, -59295], 28, 0x17cf6905321fd732),
+    (1, [-65799, 102290, -29648], 10, 0x763c821d0fa54b3a),
+    (2, [-32900, 51145, -14824], 2, 0x01a394a4190583f5),
+    (0, [167750, -35958, -184761], 41, 0xb65ef902572afae2),
+    (1, [83875, -17979, -92381], 9, 0xdc537afe133f8efa),
+    (2, [41937, -8990, -46191], 5, 0x22d90ed78d6050cf),
+    (0, [212340, -1182, -132635], 55, 0xbfde7ccc6442fa99),
+    (1, [106170, -591, -66318], 17, 0x4dc8fa9a5ca83dac),
+    (2, [53085, -296, -33159], 0, 0xdc06b4be7b00ad76),
+    (0, [-199221, 51957, 142460], 84, 0x12904578d793cb1a),
+    (1, [-99611, 25978, 71230], 20, 0xadbc1ecec1b0af2b),
+    (2, [-49806, 12989, 35615], 1, 0xdde0e5c0c0b162fa),
+    (0, [-173231, -147228, 105276], 101, 0x007b67a73e3bf1f7),
+    (1, [-86616, -73614, 52638], 40, 0x2309f383a361418b),
+    (2, [-43308, -36807, 26319], 2, 0xebe4479db06d2c8e),
+    (0, [203561, 116712, 86417], 81, 0x4865586caf6eee4e),
+    (1, [101780, 58356, 43208], 22, 0x5523ee0cc614c390),
+    (2, [50890, 29178, 21604], 0, 0x87481e5966c60e6c),
 ];
 
 #[test]
@@ -1067,4 +1179,377 @@ fn print_cover_goldens() {
         }
     }
     println!("COVER_GOLDEN {hashes:?}");
+}
+
+/// Places that a golden names, found from the map (#512): each brick is checked to hold what its
+/// name says, so a new generator cannot leave the place behind without this failing.
+mod places {
+    use super::{Brick, BrickCoord, planet};
+    use brick_store::{Material, WATER_MATERIAL};
+    use planet_gen::biomes;
+    use planet_gen::planet::tangents;
+    use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, Texel};
+
+    const SNOW: Material = Material(14);
+    const ICE: Material = Material(15);
+    const PACKED_ICE: Material = Material(65);
+    const BLUE_ICE: Material = Material(214);
+
+    fn voxels(brick: &Brick) -> impl Iterator<Item = Option<Material>> + '_ {
+        (0..512usize).map(|i| brick.get([(i % 8) as u8, (i / 8 % 8) as u8, (i / 64) as u8]))
+    }
+
+    fn air(brick: &Brick) -> bool {
+        voxels(brick).any(|m| m.is_none())
+    }
+
+    fn water(brick: &Brick) -> bool {
+        voxels(brick).any(|m| m == Some(WATER_MATERIAL))
+    }
+
+    /// Ground: a Material that is neither air nor water.
+    fn land(brick: &Brick) -> bool {
+        voxels(brick).any(|m| m.is_some_and(|m| m != WATER_MATERIAL))
+    }
+
+    fn surface(brick: &Brick) -> bool {
+        air(brick) && land(brick)
+    }
+
+    fn ice(brick: &Brick) -> bool {
+        voxels(brick).any(|m| m.is_some_and(|m| [SNOW, ICE, PACKED_ICE, BLUE_ICE].contains(&m)))
+    }
+
+    fn unit(p: [f64; 3]) -> [f64; 3] {
+        let length = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        p.map(|c| c / length)
+    }
+
+    fn length(p: [f64; 3]) -> f64 {
+        (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
+    }
+
+    /// The point `height` Voxels over the sea in the direction `up`.
+    fn point(up: [f64; 3], height: f64) -> [f64; 3] {
+        up.map(|c| c * (planet().sea_radius() + height))
+    }
+
+    pub fn brick_of(p: [f64; 3]) -> BrickCoord {
+        BrickCoord(p.map(|c| (c / 8.0).floor() as i32))
+    }
+
+    fn height(up: [f64; 3]) -> f64 {
+        planet().ground_height(up)
+    }
+
+    fn ground(up: [f64; 3]) -> [f64; 3] {
+        point(up, height(up))
+    }
+
+    /// The first brick that `holds` takes on the ray `up`: at `from` Voxels over the sea, then a
+    /// brick higher and lower, up to ten each way.
+    fn brick_near(up: [f64; 3], from: f64, holds: impl Fn(&Brick) -> bool) -> Option<BrickCoord> {
+        (0..=10)
+            .flat_map(|k| [k, -k])
+            .map(|k| brick_of(point(up, from + f64::from(k) * 8.0)))
+            .find(|&coord| holds(&planet().brick(coord)))
+    }
+
+    /// The directions and texels of the map that `wanted` takes, in the map's order.
+    fn texels<'a>(
+        wanted: impl Fn(&Texel) -> bool + 'a,
+    ) -> impl Iterator<Item = ([f64; 3], (usize, u32, u32))> + 'a {
+        let map = planet().map();
+        let size = map.size();
+        (0..6)
+            .flat_map(move |f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j))))
+            .filter(move |&(f, i, j)| wanted(&map.texel(f, i, j)))
+            .map(move |(f, i, j)| (map.texel_direction(f, i, j), (f, i, j)))
+    }
+
+    fn under_ice(up: [f64; 3]) -> bool {
+        planet().map().fields_at(up).ice > height(up)
+    }
+
+    /// The surface of the Biome `name`, and the ground 32 Voxels (1.6 m) under it.
+    fn biome(name: &str) -> [BrickCoord; 2] {
+        let id = biomes::table().find(name).expect(name);
+        texels(|t| t.biome == id && t.elevation >= 0)
+            .filter(|&(up, _)| !under_ice(up) && planet().biome_at(ground(up), 1.0) == id)
+            .find_map(|(up, _)| {
+                let top = brick_near(up, height(up), surface)?;
+                let under = brick_of(point(up, height(up) - 32.0));
+                let brick = planet().brick(under);
+                (!air(&brick) && land(&brick)).then_some([top, under])
+            })
+            .unwrap_or_else(|| panic!("no surface of {name}"))
+    }
+
+    fn river() -> BrickCoord {
+        let step = std::f64::consts::FRAC_1_SQRT_2;
+        let ways = [
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (-1.0, 0.0),
+            (0.0, -1.0),
+            (step, step),
+            (-step, step),
+            (-step, -step),
+            (step, -step),
+        ];
+        texels(|t| t.drainage >= 112 && t.receiver != NO_RECEIVER && t.elevation >= 0)
+            .find_map(|(up, _)| {
+                let (a, b) = tangents(up);
+                let at = ground(up);
+                // A metre at a time, to 700 m from the texel's centre.
+                (0..700)
+                    .flat_map(|r| ways.map(|(x, y)| (f64::from(r) * 20.0, x, y)))
+                    .map(|(r, x, y)| {
+                        unit(std::array::from_fn(|k| at[k] + (a[k] * x + b[k] * y) * r))
+                    })
+                    .filter(|&d| planet().river_width_at(d).is_some())
+                    .take(8)
+                    .find_map(|d| brick_near(d, height(d), |b| water(b) && land(b)))
+            })
+            .expect("a river")
+    }
+
+    /// Where two Biomes meet: between two neighbouring land texels of different Biomes, found by
+    /// halving until the two sides are a brick's quarter apart.
+    fn border() -> BrickCoord {
+        let map = planet().map();
+        let size = map.size();
+        let biome_of = |up: [f64; 3]| planet().biome_at(ground(up), 1.0);
+        texels(|t| t.elevation >= 0)
+            .filter(|&(_, (f, i, j))| {
+                i + 1 < size && {
+                    let (here, next) = (map.texel(f, i, j), map.texel(f, i + 1, j));
+                    next.elevation >= 0 && here.biome != next.biome
+                }
+            })
+            .find_map(|(up, (f, i, j))| {
+                let (mut low, mut high) = (up, map.texel_direction(f, i + 1, j));
+                if under_ice(low) || under_ice(high) || biome_of(low) == biome_of(high) {
+                    return None;
+                }
+                while length(std::array::from_fn(|k| ground(high)[k] - ground(low)[k])) > 2.0 {
+                    let middle = unit(std::array::from_fn(|k| low[k] + high[k]));
+                    if biome_of(middle) == biome_of(low) {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                // Not at a step of the ground, where the two sides are far apart.
+                if biome_of(low) == biome_of(high) || (height(low) - height(high)).abs() > 4.0 {
+                    return None;
+                }
+                brick_near(low, height(low), surface)
+            })
+            .expect("a border of two Biomes")
+    }
+
+    /// Whether the brick at `coord` has air of a cave: under the ground that is over it.
+    fn cave_air(coord: BrickCoord, brick: &Brick) -> bool {
+        (0..512usize).any(|i| {
+            let local = [i % 8, i / 8 % 8, i / 64];
+            brick.get(local.map(|c| c as u8)).is_none() && {
+                let p: [f64; 3] =
+                    std::array::from_fn(|k| f64::from(coord.0[k]) * 8.0 + local[k] as f64 + 0.5);
+                length(p) - planet().sea_radius() < height(unit(p)) - 4.0
+            }
+        })
+    }
+
+    /// The box of `half` Voxels round the Spawn.
+    fn round_spawn(half: f64) -> ([f64; 3], [f64; 3]) {
+        let spawn = planet().spawn();
+        (spawn.map(|c| c - half), spawn.map(|c| c + half))
+    }
+
+    fn cave_mouth() -> BrickCoord {
+        let (low, high) = round_spawn(24_000.0);
+        planet()
+            .cave_mouths(low, high)
+            .into_iter()
+            .find_map(|mouth| {
+                let up = unit(mouth);
+                let from = length(mouth) - planet().sea_radius();
+                (0..=4)
+                    .flat_map(|k| [k, -k])
+                    .map(|k| brick_of(point(up, from + f64::from(k) * 8.0)))
+                    .find(|&coord| {
+                        let brick = planet().brick(coord);
+                        land(&brick) && cave_air(coord, &brick)
+                    })
+            })
+            .expect("a cave mouth near the Spawn")
+    }
+
+    /// Bricks wholly inside a cave, in the middle of tubes over 80 m under the ground: two of
+    /// different caves.
+    fn chambers() -> [BrickCoord; 2] {
+        let (low, high) = round_spawn(12_000.0);
+        let mut found: Vec<(u64, BrickCoord)> = Vec::new();
+        for tube in planet().cave_tubes(low, high) {
+            let middle: [f64; 3] = std::array::from_fn(|k| (tube.a[k] + tube.b[k]) / 2.0);
+            let depth = height(unit(middle)) - (length(middle) - planet().sea_radius());
+            if depth < 1_600.0 || found.iter().any(|&(system, _)| system == tube.system) {
+                continue;
+            }
+            let coord = brick_of(middle);
+            if planet().brick(coord).is_air() {
+                found.push((tube.system, coord));
+                if found.len() == 2 {
+                    return [found[0].1, found[1].1];
+                }
+            }
+        }
+        panic!("two chambers near the Spawn");
+    }
+
+    fn glacier() -> BrickCoord {
+        let map = planet().map();
+        map.glaciers()
+            .texels()
+            .map(|(f, i, j, _)| map.texel_direction(f, i, j))
+            .find_map(|up| {
+                let top = map.fields_at(up).ice;
+                (top - height(up) >= 40.0)
+                    .then(|| brick_near(up, top, |b| air(b) && ice(b)))
+                    .flatten()
+            })
+            .expect("a Glacier's surface")
+    }
+
+    fn found() -> Vec<(&'static str, BrickCoord)> {
+        let mut places = Vec::new();
+        let spawn = unit(planet().spawn());
+        places.push((
+            "spawn surface",
+            brick_near(spawn, height(spawn), surface).expect("the Spawn's ground"),
+        ));
+        for (name, above, below) in [
+            ("Meadow", "Meadow surface", "Meadow ground"),
+            (
+                "Temperate forest",
+                "Temperate forest surface",
+                "Temperate forest ground",
+            ),
+            (
+                "Desert dunes",
+                "Desert dunes surface",
+                "Desert dunes ground",
+            ),
+            (
+                "Snowy plains",
+                "Snowy plains surface",
+                "Snowy plains ground",
+            ),
+            (
+                "Rocky mountains",
+                "Rocky mountains surface",
+                "Rocky mountains ground",
+            ),
+            ("Jungle", "Jungle surface", "Jungle ground"),
+            ("Savanna", "Savanna surface", "Savanna ground"),
+            ("Wetlands", "Wetlands surface", "Wetlands ground"),
+            (
+                "Glacial peaks",
+                "Glacial peaks surface",
+                "Glacial peaks ground",
+            ),
+        ] {
+            let [top, under] = biome(name);
+            places.push((above, top));
+            places.push((below, under));
+        }
+
+        let map = planet().map();
+        let (summit, _) = texels(|_| true)
+            .max_by_key(|&(_, (f, i, j))| map.texel(f, i, j).elevation)
+            .expect("a texel");
+        places.push((
+            "summit",
+            brick_near(summit, height(summit), surface).expect("the summit's ground"),
+        ));
+        let size = map.size();
+        let (steep, _) = texels(|t| t.elevation >= 0)
+            .filter(|&(_, (_, i, _))| i + 1 < size)
+            .max_by_key(|&(_, (f, i, j))| {
+                map.texel(f, i, j)
+                    .elevation
+                    .abs_diff(map.texel(f, i + 1, j).elevation)
+            })
+            .expect("a land texel");
+        places.push((
+            "steep face",
+            brick_near(steep, height(steep), surface).expect("the steep face's ground"),
+        ));
+
+        let floor = texels(|t| (-60..-6).contains(&t.elevation))
+            .find_map(|(up, _)| brick_near(up, height(up), |b| water(b) && land(b)))
+            .expect("a shallow sea floor");
+        places.push(("ocean shallow floor", floor));
+
+        let (deep, _) = texels(|_| true)
+            .min_by_key(|&(_, (f, i, j))| map.texel(f, i, j).elevation)
+            .expect("a texel");
+        places.push((
+            "deep ocean surface",
+            brick_near(deep, 0.0, |b| air(b) && (water(b) || ice(b))).expect("the sea's surface"),
+        ));
+        let middle = brick_of(point(deep, height(deep) / 2.0));
+        assert!(
+            voxels(&planet().brick(middle)).all(|m| m == Some(WATER_MATERIAL)),
+            "water half way down"
+        );
+        places.push(("deep ocean middle", middle));
+        places.push((
+            "deep ocean floor",
+            brick_near(deep, height(deep), |b| water(b) && land(b)).expect("the deep floor"),
+        ));
+
+        places.push((
+            "shallow coast",
+            texels(|t| (-4..=4).contains(&t.elevation))
+                .find_map(|(up, _)| brick_near(up, 0.0, |b| water(b) && land(b) && !ice(b)))
+                .expect("a coast"),
+        ));
+        let (polar, _) = texels(|t| t.elevation < -40)
+            .min_by_key(|&(_, (f, i, j))| map.texel(f, i, j).temperature)
+            .expect("an ocean texel");
+        places.push((
+            "polar sea surface",
+            brick_near(polar, 0.0, |b| air(b) && ice(b)).expect("the polar sea's ice"),
+        ));
+        places.push(("river", river()));
+        places.push((
+            "lake",
+            texels(|t| t.lake != NO_LAKE && t.elevation >= 0)
+                .filter(|&(up, _)| !under_ice(up))
+                .find_map(|(up, _)| brick_near(up, height(up), |b| water(b) && land(b)))
+                .expect("a lake"),
+        ));
+        places.push(("cave mouth", cave_mouth()));
+        let [a, b] = chambers();
+        places.push(("chamber", a));
+        places.push(("second chamber", b));
+        places.push(("Biome border", border()));
+        places.push(("glacier", glacier()));
+        places
+    }
+
+    pub fn all() -> &'static [(&'static str, BrickCoord)] {
+        static PLACES: std::sync::OnceLock<Vec<(&str, BrickCoord)>> = std::sync::OnceLock::new();
+        PLACES.get_or_init(found)
+    }
+
+    pub fn at(name: &str) -> BrickCoord {
+        all()
+            .iter()
+            .find(|&&(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no place {name}"))
+            .1
+    }
 }

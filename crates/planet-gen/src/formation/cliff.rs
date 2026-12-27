@@ -15,7 +15,11 @@
 //!   under), and the density is the share of sites that stand. Slabs skip river channels and
 //!   lakes.
 //! - **Far away.** A leaning cliff keeps the normal rule: it agrees where it is 4 Voxels across
-//!   and in volume (1.5×) below, and is not thickened.
+//!   and in volume (1.5×) below, and is not thickened. Bricks of level 10 and up (Voxels of 51 m
+//!   and more) have none ([`COARSEST_LEVEL`]): a slab, at most 30 m thick, is under one Voxel
+//!   thick there (the user's decision of 2026-12-23). This is what their content holds; the
+//!   bounds that are about the Voxels of level 0 (`solid_below`, `air_below`) have the slabs at
+//!   every level.
 //!
 //! The reach above the ground is 200 m, to the side 100 m (half the slab's length, its thickness
 //! and its lean).
@@ -23,7 +27,7 @@
 use std::sync::Arc;
 
 use super::stand::{self, cross, dot, minus};
-use super::{Context, Effect, Ground, Kind, LEANING_CLIFFS, Lattice, Shape, cached};
+use super::{AllowedBy, Context, Effect, Ground, Kind, LEANING_CLIFFS, Lattice, Shape, cached};
 use crate::caves::Dice;
 use crate::world_map::{Texel, WorldMap};
 use crate::{Corners, distance, value_noise};
@@ -45,9 +49,8 @@ pub const STEEP: f64 = 1.0;
 const HEIGHT: (f64, f64) = (v(30.0), v(200.0));
 const HALF_LENGTH: (f64, f64) = (v(20.0), v(75.0));
 const HALF_THICK: (f64, f64) = (v(5.0), v(15.0));
-/// The volume of the biggest slab's bounding box, in Voxels cubed: its two lengths, thickness and
-/// height.
-const LARGEST_VOLUME: f64 = 2.0 * HALF_LENGTH.1 * 2.0 * HALF_THICK.1 * HEIGHT.1;
+/// The coarsest level whose bricks have leaning cliffs.
+const COARSEST_LEVEL: usize = 9;
 /// How far it leans, at the most (30 m), and at the most as a share of its height.
 const LEAN: f64 = v(30.0);
 const LEAN_SHARE: f64 = 0.4;
@@ -147,16 +150,22 @@ fn cliff_rule(ground: &Ground<'_>, _: &'static str) -> f64 {
 /// The kind of leaning cliffs.
 pub struct LeaningCliffs {
     rule: Rule,
+    /// What the rule reads of the Biome rows ([`Kind::allowed_by`]).
+    allowed_by: AllowedBy,
 }
 
 impl LeaningCliffs {
     pub fn new() -> LeaningCliffs {
-        LeaningCliffs { rule: cliff_rule }
+        LeaningCliffs {
+            rule: cliff_rule,
+            allowed_by: AllowedBy::OwnRowSteep,
+        }
     }
 
     /// This kind with its own allowance, which the tests put it where they want it with.
     pub fn with_rule(mut self, rule: Rule) -> LeaningCliffs {
         self.rule = rule;
+        self.allowed_by = AllowedBy::Anywhere;
         self
     }
 
@@ -235,12 +244,11 @@ impl Kind for LeaningCliffs {
         LEANING_CLIFFS
     }
 
-    /// A slab is not thickened, it keeps the normal rule (volume within 1.5 times): so it is asked
-    /// for while a Voxel of the level is not more than the biggest slab (a Voxel of 51 m at level 10,
-    /// 8 times the volume of 25 m ones, is under the 900 000 m3 of the biggest; at level 11 it is
-    /// not, and the slab is under one Voxel).
+    /// Up to the Voxels of [`COARSEST_LEVEL`], 25.6 m. A slab is not thickened, so from the next
+    /// level, whose Voxels of 51 m are thicker than any slab, asking for it costs more than the
+    /// few Voxels it would give.
     fn seen_at(&self, size: f64) -> bool {
-        size * size * size <= LARGEST_VOLUME
+        size <= f64::from(1u32 << COARSEST_LEVEL)
     }
 
     fn effect(&self) -> Effect {
@@ -261,6 +269,10 @@ impl Kind for LeaningCliffs {
 
     fn may_allow(&self, texel: &Texel) -> bool {
         texel.elevation >= 0
+    }
+
+    fn allowed_by(&self) -> AllowedBy {
+        self.allowed_by
     }
 
     fn near(

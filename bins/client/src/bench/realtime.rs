@@ -24,16 +24,18 @@
 //! its time is taken (the store's lock again; [`SlowFrame::after_ms`]). A frame over the limit is
 //! reported with its parts ([`SlowFrame`]), so that the time can be placed.
 //!
-//! The scene thread cannot count holes for every frame at full size (every split brick is looked
-//! at, 0.3 s with the store's read lock held), so it looks every few seconds
-//! ([`crate::scene_worker::SceneWorker::count_holes`]), and a look is **forced** at the end of every
-//! path, when the camera has stood still between paths (the loader's catching up), after the sizing
-//! and at the end of the run ([`crate::scene_worker::SceneWorker::look_now`]), so that every path
-//! has at least one. The report says how many looks there were, per path and per run, and what they
-//! found. The holes gate is on what the looks of the **whole run** found, from the moment the
-//! measuring began, and fails if a run or a path had no look at all. **Holes are sampled, not
-//! counted per frame** as the stepped mode's are: a hole that is made and filled between two looks is
-//! not seen.
+//! Holes are counted **exactly at every publish** from the scene's incremental count
+//! ([`render::Scene::holes`], #195): the selection tracks split bricks whose children are not
+//! resident as nodes are made or unmade split and as arrivals and evictions change residency, so a
+//! publish reads the count with no pass over the nodes. The scene thread does **not** sample looks
+//! during the paths (that full look costs hundreds of milliseconds at full size and holds the
+//! store's read lock), but makes **one full look at the end of each run** as a cross-check against
+//! the incremental count, outside the measured frames ([`HolesCrossCheck`]). The report says how
+//! many publishes there were, how many had a hole, and the holes at them, per path and per run.
+//! The holes gate is on every publish of the **whole run**, from the moment the measuring began,
+//! and on the end cross-check agreeing and finding no hole; it fails if a run had no publish at all
+//! (a path with none changed nothing since the publish before it). A hole that opens and fills
+//! between two frames is still seen at its publish.
 
 use std::any::Any;
 use std::error::Error;
@@ -45,7 +47,7 @@ use brick_store::{Budget, VOXELS_PER_METRE};
 use net::{ServerEnd, loopback};
 use planet_gen::cost::{ExtraCost, ExtraCostStats};
 use planet_gen::planet::{interior_radius_for, max_radius_for, tangents};
-use planet_gen::world_map::{Relief, TEST_RADIUS, WORLD_RADIUS, WorldMap};
+use planet_gen::world_map::{Relief, TEST_RADIUS, WorldMap};
 use render::reference::{Ray, trace};
 use render::{
     Camera, GpuPasses, Mode, Offscreen, Rebuild, Resolution, RtBackend, RtChoice, Scene,
@@ -75,6 +77,8 @@ use crate::world::{Hold, STILL_FRAMES, StillCuts, Stillness, World};
 const FRAME: Duration = Duration::from_micros(16_667);
 /// The camera's speed on the flights: 50 m/s, as #143's.
 const FLIGHT_METRES_PER_SECOND: f64 = 50.0;
+/// The radii in metres of [`ColdStart::near_complete_s`] (#544).
+pub const NEAR_RADII_M: [u16; 6] = [25, 50, 100, 200, 400, 800];
 /// How often the store's size is looked at, in frames: it takes the store's read lock.
 const STORE_EVERY: u64 = 6;
 /// Metres above the 2 m flight that the high one flies.
@@ -463,9 +467,10 @@ fn over_budget_cause(
 /// How long the scene thread spent on each part of its rounds, in milliseconds, over a path or a
 /// run (`Spent`): following the camera (selecting again and packing what changed), packing what the
 /// loader made, publishing (copying what changed out for the frame thread, which copies it to the
-/// GPU: the upload), eviction, remaking the coarse levels over an Edit, the looks for holes, and
-/// the change of the bands for the camera's speed (`reband_ms`: looking again at the nodes that a
-/// change of depth listed, which is not part of `follow_ms`).
+/// GPU: the upload), eviction, remaking the coarse levels over an Edit, sampled looks for holes
+/// (the real-time mode makes one full look at the end of each run for the cross-check, and none in
+/// a path), and the change of the bands for the camera's speed (`reband_ms`: looking again at the
+/// nodes that a change of depth listed, which is not part of `follow_ms`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct SceneThread {
     pub follow_ms: f64,
@@ -474,6 +479,8 @@ pub struct SceneThread {
     pub evict_ms: f64,
     pub coarse_ms: f64,
     pub hole_scan_ms: f64,
+    /// Measuring the cold-start far ring (#430): a diagnostic of the real-time bench.
+    pub far_ring_ms: f64,
     pub reband_ms: f64,
     /// Making the scene again for a finer depth, at a flight's end (#168, `Rebuild::Release`): the
     /// scene thread's time in the rebuild, which the frame thread does not wait for, against
@@ -487,10 +494,10 @@ pub struct SceneThread {
     pub pack_receive_ms: f64,
     pub pack_hold_ms: f64,
     pub pack_arrive_ms: f64,
-    /// The looks for holes' share of the scene thread's **busy** time above (0 to 1): the sum of
-    /// the parts, not wall time, so a thread that is idle most of the time can still read high. A
-    /// path's figure is of its frames only: the look that is forced after them is not in it (see
-    /// [`PathReport::end_look_ms`]); a run's figure has every look of the run in it.
+    /// The sampled looks for holes' share of the scene thread's **busy** time above (0 to 1): the
+    /// sum of the parts, not wall time, so a thread that is idle most of the time can still read
+    /// high. The real-time bench makes one full look at the end of each run for the cross-check:
+    /// 0 in a path's frames, and the end look's share in the run's `scene_thread`.
     pub hole_scan_share: f64,
 }
 
@@ -505,6 +512,7 @@ impl SceneThread {
             evict_ms: ms(now.evict, then.evict),
             coarse_ms: ms(now.coarse, then.coarse),
             hole_scan_ms: ms(now.hole_scan, then.hole_scan),
+            far_ring_ms: ms(now.far_ring, then.far_ring),
             reband_ms: ms(now.reband, then.reband),
             release_ms: ms(now.release, then.release),
             pack_request_ms: ms(now.pack_request, then.pack_request),
@@ -519,6 +527,7 @@ impl SceneThread {
             + parts.evict_ms
             + parts.coarse_ms
             + parts.hole_scan_ms
+            + parts.far_ring_ms
             + parts.reband_ms
             + parts.release_ms;
         Self {
@@ -648,11 +657,6 @@ pub struct SlowFrame {
     /// Why this frame's upload was over the plain budget (`jump`, `bands`, `edit`, `growth` or
     /// `operation`, see [`OverBudget`]); null if it was not.
     pub over_budget: Option<&'static str>,
-    /// Whether a look for holes **overlapped** the frame: the scene thread was in one at the start
-    /// or at the end of it (from before it takes the store's read lock to after it lets go). That
-    /// is not that it blocked the frame, and a look that began after the frame's start and was done
-    /// before its end is missed.
-    pub hole_look: bool,
     /// On the hardware backend, what the frame built (#236): BLASes, of them the ones that could
     /// not wait, their boxes, and the submits of acceleration structures. Null on the compute
     /// backend. A frame whose `wait_not_passes_ms` is long says here whether it built much.
@@ -957,8 +961,10 @@ pub struct PathReport {
     pub scene_level_bricks_end: Vec<usize>,
     /// What the frames' uploads came to, and how often the budget cut them.
     pub upload: PathUpload,
-    /// Soft misses a frame reported (counted by the scene thread a few times a second, so a frame
-    /// reports the last count).
+    /// Soft misses a frame reported. The scene thread counts them ten times a second at the most,
+    /// and less often when a count takes long (a twentieth of its time at the most: every few
+    /// seconds with millions of bricks waiting, as in the cold start), so a frame reports the last
+    /// count.
     pub soft_misses: Series,
     pub soft_misses_per_frame: f64,
     /// Frames in which the ground straight below **the frame's camera** (one ray down from it) was
@@ -967,7 +973,7 @@ pub struct PathReport {
     /// scene's camera, which lags the frame's) does not say. **This is what is gated**, on the
     /// flights (ADR 0009, #168).
     pub camera_soft_miss_frames: usize,
-    /// What the loader did in the path (and in the forced look after its frames): the bricks the
+    /// What the loader did in the path's frames: the bricks the
     /// generator was asked for, and the bricks of the arrivals that the scene thread took in, so
     /// that a flight that falls short can be read as limited by the generator (few generated, many
     /// waiting) or not. And the loader's queue (the bricks asked for and not yet taken in, as of
@@ -1001,19 +1007,21 @@ pub struct PathReport {
     /// loader's queue and the scene thread's work in each, to see what the second of a miss
     /// looked like.
     pub by_second: Vec<SecondReport>,
-    /// Looks of the scene thread at every split brick (every few seconds, and one forced at the end
-    /// of the path), the holes they found in all, and those per frame of the path. Never 0 looks.
-    pub hole_looks: u64,
+    /// Publishes of the scene thread in the path's frames, those in which the published scene had
+    /// a hole, the holes at them summed (what the scene's incremental count said at each publish),
+    /// and the mean holes per publish. Zero publishes if nothing changed in the path's frames;
+    /// that scene was checked at the publish before it and is unchanged.
+    pub publishes: u64,
+    pub hole_publishes: u64,
     pub holes: u64,
-    pub holes_per_frame: f64,
-    /// The scene thread's time in the frames of the path: without the look for holes that is forced
-    /// after them.
+    pub holes_per_publish: f64,
+    /// The scene thread's time in the frames of the path.
     pub scene_thread: SceneThread,
-    /// The longest round of the scene thread in the frames of the path, in milliseconds, without
-    /// the look for holes (#213), and the longest single update of the scene to a camera in it (a
-    /// step of following the camera): the longest that the scene stood still for the frame thread
-    /// (`SceneWorker::take_longest`). The sea-level crossing's update is held against the other
-    /// paths' worst.
+    /// The longest round of the scene thread in the frames of the path, in milliseconds (no
+    /// sampled look for holes runs in the real-time mode), and the longest single update of the
+    /// scene to a camera in it (a step of following the camera): the longest that the scene stood
+    /// still for the frame thread (`SceneWorker::take_longest`). The sea-level crossing's update is
+    /// held against the other paths' worst.
     pub scene_round_max_ms: f64,
     pub scene_update_max_ms: f64,
     /// The updates in which the horizon cap came on or went off, and the longest update that was
@@ -1031,9 +1039,6 @@ pub struct PathReport {
     pub backlog_peak: u64,
     pub absorb_updates: u64,
     pub absorb_ms: f64,
-    /// What the forced look at the end of the path took in the scene thread, in milliseconds (the
-    /// scan itself): a look after the frames, not in them.
-    pub end_look_ms: f64,
     /// For the stop after a flight only.
     pub settle: Option<Settle>,
     /// For the stop after a flight only (#217): the cuts the view would have had, from the frame it
@@ -1179,6 +1184,17 @@ pub struct ColdStart {
     pub guard_complete_s: f64,
     /// From the start of the load to the resident set being complete.
     pub fill_s: f64,
+    /// Seconds after control until every drawn brick still waiting for the loader whose box
+    /// intersects the 1–5 km ring around the camera is drawn within 1 level (and within 2 levels)
+    /// of its band's level (#430); `None` if it never fires. Recorded, not gated: the cold-start
+    /// far-ring metric.
+    pub far_ring_within_1_s: Option<f64>,
+    pub far_ring_within_2_s: Option<f64>,
+    /// Seconds from the start of the load until every drawn brick within each of [`NEAR_RADII_M`]
+    /// of the camera is at the level its band wants (#544), with the scene at the camera; `None` if
+    /// it never fired. The Plant pass is the same as the ground alone at these radii: it starts at
+    /// level 7, which no band within 800 m asks for. Recorded, not gated.
+    pub near_complete_s: [Option<f64>; NEAR_RADII_M.len()],
     /// An Edit made at the Spawn while the loader was filling the resident set (#168: a long
     /// slice of taking in is on the scene thread at the time, and the Edit waits for the round to
     /// end or for the slice to give way), timed as the one after the paths is. Null if the fill
@@ -1285,6 +1301,19 @@ pub struct EditLatency {
     pub call_ms: f64,
 }
 
+/// The end-of-run cross-check of the incremental hole count against the full look (one full look
+/// per run, outside the measured frames). The holes gate fails if the two differ or either is
+/// above 0.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct HolesCrossCheck {
+    /// The scene's incremental count at the last publish.
+    pub incremental: u64,
+    /// The full look's count at the end of the run (`Scene::look_for_holes`).
+    pub full: u64,
+    /// The full look's time in the scene thread, milliseconds.
+    pub look_ms: f64,
+}
+
 /// One run of the paths.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunReport {
@@ -1293,11 +1322,16 @@ pub struct RunReport {
     pub paths: Vec<PathReport>,
     /// The scene thread's time over the whole run.
     pub scene_thread: SceneThread,
-    /// Looks for holes over the whole run, from the moment the measuring began (the paths, the
-    /// catching up between them, the sizing and the Edit), and what they found: **this is what the
-    /// holes gate is held to**, not the sum of the paths'.
-    pub hole_looks: u64,
+    /// Publishes over the whole run, from the moment the measuring began (the paths, the catching
+    /// up between them, the sizing and the Edit), those in which the published scene had a hole,
+    /// the holes at them summed, and the mean per publish: **this is what the holes gate is held
+    /// to**, not the sum of the paths'.
+    pub publishes: u64,
+    pub hole_publishes: u64,
     pub holes: u64,
+    pub holes_per_publish: f64,
+    /// The incremental count and the one full look at the end of the run, and the look's time.
+    pub holes_cross_check: HolesCrossCheck,
     /// Null if the dig could not be made: see `edit_not_made`.
     pub edit_latency: Option<EditLatency>,
     /// Why there was no Edit to time: `nothing in reach` (the camera at the Spawn looks at no
@@ -1346,12 +1380,13 @@ pub struct Gates {
     /// The 99th percentile of frame time, of the worst path of the worst run.
     pub frame_time_p99_ms: Limit,
     pub frame_cpu_p99_ms: Limit,
-    /// Holes found by the scene thread's looks over each whole run, summed over the runs.
+    /// Holes at publishes over each whole run, summed over the runs.
     pub holes: Limit,
-    /// The fewest looks of any run, and of any path of any run. The holes gate fails on 0 of
-    /// either: a gate that looked at nothing has not passed.
-    pub hole_looks_fewest_in_a_run: u64,
-    pub hole_looks_fewest_in_a_path: u64,
+    /// The fewest publishes of any run and of any path of any run. The holes gate fails on 0 in
+    /// a run; the fewest in a path is reported (a wedged scene thread that pauses during a path
+    /// shows here and in the summary).
+    pub publishes_fewest_in_a_run: u64,
+    pub publishes_fewest_in_a_path: u64,
     /// The memory gate has two measures: the scene's buffers in use (not what the GPU reserves) and
     /// the store.
     pub scene_mib: Limit,
@@ -1414,14 +1449,25 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         limit: budgets.frame_cpu_p99_ms,
     };
     let holes = Limit {
-        worst: runs.iter().map(|r| r.holes).sum::<u64>() as f64,
+        worst: runs
+            .iter()
+            .map(|r| {
+                r.holes
+                    .max(r.holes_cross_check.incremental)
+                    .max(r.holes_cross_check.full)
+            })
+            .sum::<u64>() as f64,
         limit: budgets.holes as f64,
     };
-    let hole_looks_fewest_in_a_run = runs.iter().map(|r| r.hole_looks).min().unwrap_or(0);
-    let hole_looks_fewest_in_a_path = paths().map(|p| p.hole_looks).min().unwrap_or(0);
+    let publishes_fewest_in_a_run = runs.iter().map(|r| r.publishes).min().unwrap_or(0);
+    let publishes_fewest_in_a_path = paths().map(|p| p.publishes).min().unwrap_or(0);
     // No run at all (the first failed) is an error of the report, not a pass or a failure of this.
-    let looked =
-        runs.is_empty() || (hole_looks_fewest_in_a_run > 0 && hole_looks_fewest_in_a_path > 0);
+    let checked = runs.is_empty() || publishes_fewest_in_a_run > 0;
+    let cross_checked = runs.is_empty()
+        || runs.iter().all(|r| {
+            r.holes_cross_check.incremental == r.holes_cross_check.full
+                && r.holes_cross_check.incremental == 0
+        });
     let scene_mib = Limit {
         worst: worst(&mut runs.iter().map(|r| r.memory.scene_used_peak_mib)),
         limit: if low_end {
@@ -1524,7 +1570,7 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
     let over = [
         ("frame_time", frame_time_p99_ms.over()),
         ("frame_cpu", frame_cpu_p99_ms.over()),
-        ("holes", holes.over() || !looked),
+        ("holes", holes.over() || !checked || !cross_checked),
         ("memory", scene_mib.over() || store_bricks.over()),
         (
             "process_ram",
@@ -1548,8 +1594,8 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
         frame_time_p99_ms,
         frame_cpu_p99_ms,
         holes,
-        hole_looks_fewest_in_a_run,
-        hole_looks_fewest_in_a_path,
+        publishes_fewest_in_a_run,
+        publishes_fewest_in_a_path,
         scene_mib,
         store_bricks,
         process_ram_mib,
@@ -1734,7 +1780,7 @@ impl RealTimeReport {
             gen_extra_us_asked: 0,
             gen_extra_us_measured: None,
             gen_extra_bricks: None,
-            relief: GenHooks::default().report(WORLD_RADIUS),
+            relief: GenHooks::default().report(crate::tool_planet().radius),
             profile: ProfileReport::now(),
         }
     }
@@ -1856,6 +1902,13 @@ pub(crate) struct Setup {
     guard_cells: (usize, usize),
     /// The world map of the run, with its relief, for the report of its ground.
     pub(crate) map: Arc<WorldMap>,
+}
+
+impl Setup {
+    /// How long `load` took: the client has control when it returns.
+    pub(crate) fn load(&self) -> Duration {
+        self.load
+    }
 }
 
 /// The Planet of the client, at full size: made as `main.rs` makes it.
@@ -2049,11 +2102,11 @@ struct Frame {
 struct Capture {
     name: &'static str,
     began: Instant,
-    /// How long the path went on for, set when its frames are done (the forced look after them is
-    /// not in it).
+    /// How long the path went on for, set when its frames are done.
     seconds: Option<f64>,
     spent: Spent,
-    scans: u64,
+    publishes: u64,
+    hole_publishes: u64,
     holes: u64,
     /// The bricks the generator had been asked for and the arrivals the scene thread had taken in
     /// when the path began.
@@ -2080,7 +2133,7 @@ struct Capture {
     follow: (u64, u64, u64),
     /// Frames with a camera soft miss, by second of the path.
     miss_seconds: Vec<u32>,
-    /// What the scene thread had spent when the path's frames were done, before the forced look.
+    /// What the scene thread had spent when the path's frames were done.
     frames_done: Option<Spent>,
     /// The scene thread's longest round in the path's frames, taken when they were done.
     longest: Longest,
@@ -2168,8 +2221,9 @@ impl Capture {
             largest: Worst::by(|f| f.upload_bytes as f64),
             lags: Vec::new(),
             spent: world.scene_thread_time(),
-            scans: work.hole_scans,
-            holes: work.holes_found,
+            publishes: work.publishes,
+            hole_publishes: work.hole_publishes,
+            holes: work.holes_at_publish,
             generated: world.stats().loader.generated,
             arrived: work.arrived_bricks,
             busy: (
@@ -2380,8 +2434,7 @@ impl Capture {
             .collect()
     }
 
-    /// The path's frames are done: what the scene thread has spent so far is the frames', and the
-    /// forced look that follows is not.
+    /// The path's frames are done: what the scene thread has spent so far is the frames'.
     fn frames_done(&mut self, world: &World) {
         self.seconds = Some(self.began.elapsed().as_secs_f64());
         self.frames_done = Some(world.scene_thread_time());
@@ -2399,7 +2452,14 @@ impl Capture {
         let frames_end = self.frames_done.unwrap_or(now);
         let frames = self.frame_ms.len();
         let per_frame = |count: u64| count as f64 / frames.max(1) as f64;
-        let holes = work.holes_found - self.holes;
+        let publishes = work.publishes - self.publishes;
+        let hole_publishes = work.hole_publishes - self.hole_publishes;
+        let holes = work.holes_at_publish - self.holes;
+        let holes_per_publish = if publishes > 0 {
+            holes as f64 / publishes as f64
+        } else {
+            0.0
+        };
         let d0 = world.stats().bands.map(|bands| bands.d0());
         let (lag_max, lag_p99) = lag_spread(&self.lags);
         let by_second = self.by_second(d0);
@@ -2506,9 +2566,10 @@ impl Capture {
                 * 1e-6,
             stream_calls: work.stream_calls - self.streams.0,
             stream_slices_used: work.stream_slices_used - self.streams.1,
-            hole_looks: work.hole_scans - self.scans,
+            publishes,
+            hole_publishes,
             holes,
-            holes_per_frame: per_frame(holes),
+            holes_per_publish,
             scene_thread: SceneThread::between(self.spent, frames_end),
             scene_round_max_ms: self.longest.round.as_secs_f64() * 1e3,
             scene_update_max_ms: self.longest.update.as_secs_f64() * 1e3,
@@ -2518,11 +2579,6 @@ impl Capture {
             backlog_peak: self.longest.backlog_peak,
             absorb_updates: self.longest.absorb_updates,
             absorb_ms: self.longest.absorb.as_secs_f64() * 1e3,
-            end_look_ms: now
-                .hole_scan
-                .saturating_sub(frames_end.hole_scan)
-                .as_secs_f64()
-                * 1e3,
             settle,
             still_cuts,
         }
@@ -2535,6 +2591,17 @@ struct Course {
     ahead: [f64; 3],
     right: [f64; 3],
     radius: f64,
+}
+
+/// The CPU time the process's threads have used, ended ones included, in seconds: from
+/// `/proc/self/stat` on Linux, whose ticks are a hundredth of a second; 0 elsewhere.
+fn process_cpu_s() -> f64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    // The fields after the command's name, which may hold spaces: the 12th and 13th of them are
+    // the user and system ticks.
+    let after = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+    let ticks = after.split_whitespace().skip(11).take(2);
+    ticks.filter_map(|t| t.parse::<f64>().ok()).sum::<f64>() / 100.0
 }
 
 fn norm(v: [f64; 3]) -> f64 {
@@ -2596,6 +2663,17 @@ impl Course {
     }
 }
 
+/// The camera going ahead from the Spawn for a while after control, and then stopping (#544): the
+/// near radii are timed from the stop.
+#[derive(Clone, Copy, Debug)]
+struct Wander {
+    metres_per_second: f64,
+    seconds: f64,
+    /// Round a circle of this radius in metres beside the Spawn, turning all the way, and never
+    /// stopping; without it straight ahead for `seconds`.
+    circle: Option<f64>,
+}
+
 /// Whether the ground straight below `camera` is drawn at level 0.
 fn level_0_under(scene: &Scene, camera: &Camera) -> bool {
     let (cell, origin) = camera::split(camera.position);
@@ -2645,6 +2723,13 @@ fn soft_miss_under(
 
 /// What the frame thread has on the world and the GPU, and the peaks over the frames.
 struct Session<'a> {
+    /// A walk or flight that the cold start makes before it measures the near radii (#544), and
+    /// whether it ends as soon as they are all measured: a test's.
+    wander: Option<Wander>,
+    near_only: bool,
+    /// The seconds after control at which how coarse the ground near the camera is gets said
+    /// (#544); the cold start stops after the last.
+    series: Vec<f64>,
     world: World,
     gpu: &'a mut dyn Gpu,
     /// What the run was doing when it last started on something: for the error of a run that stops.
@@ -2720,6 +2805,9 @@ impl<'a> Session<'a> {
             step: "starting".to_string(),
             work_before,
             score_camera: false,
+            wander: None,
+            near_only: false,
+            series: Vec::new(),
             scene_used_peak_bytes: 0,
             scene_used_peak_in: String::new(),
             scene_used_peak_levels: Vec::new(),
@@ -2749,7 +2837,6 @@ impl<'a> Session<'a> {
         let before = self
             .last_ended
             .map_or(Duration::ZERO, |ended| began - ended);
-        let looking = self.world.looking_for_holes();
         let edit_before = self.world.edit_taken();
         let update = if lead {
             self.world.recentre(camera.position)?
@@ -2764,7 +2851,6 @@ impl<'a> Session<'a> {
         let gpu = self
             .gpu
             .frame(camera, self.world.scene(), update.as_ref())?;
-        let looking = looking || self.world.looking_for_holes();
         let time = began.elapsed();
         let lock_wait = self.look_at_memory();
         let after_end = began.elapsed();
@@ -2821,7 +2907,6 @@ impl<'a> Session<'a> {
             grow_ms: ms(gpu.grow),
             grown_bytes: gpu.grown_bytes,
             over_budget,
-            hole_look: looking,
             hw_blas: gpu.accel.map(|h| h.blas),
             hw_blas_urgent: gpu.accel.map(|h| h.blas_urgent),
             hw_boxes: gpu.accel.map(|h| h.boxes),
@@ -2956,16 +3041,15 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// Ends a path: a look at every split brick, so that no path has none, and its report.
+    /// Ends a path: its report (the hole count is at every publish, so no forced look is needed).
     fn end_path(
         &mut self,
         mut capture: Capture,
-        camera: &Camera,
+        _camera: &Camera,
         settle: Option<Settle>,
         still_cuts: Option<StillCutsReport>,
     ) -> Result<PathReport, Box<dyn Error>> {
         capture.frames_done(&self.world);
-        self.look(camera, true)?;
         Ok(capture.finish(&self.world, settle, still_cuts))
     }
 
@@ -2980,9 +3064,9 @@ impl<'a> Session<'a> {
     }
 
     /// Frames at `camera`, not recorded, until the loader has caught up **and the scene is at the
-    /// camera**, and then a look at every split brick: whatever the scene thread found between
-    /// paths is in the run's holes. The camera's jump to it is not a flight: the scene thread is
-    /// told it is not moving. `after` names what came before, for an error.
+    /// camera**, and then a count of the soft misses now (no hole look: holes are counted at every
+    /// publish). The camera's jump to it is not a flight: the scene thread is told it is not
+    /// moving. `after` names what came before, for an error.
     ///
     /// The scene's camera is read as well as `idle`, which reads the stats of the last publish: the
     /// scene thread has not learnt that the camera is back at the Spawn until a frame has been run
@@ -3003,15 +3087,21 @@ impl<'a> Session<'a> {
                 break;
             }
             if began.elapsed() > cap {
+                // What the workers did says whether they had the machine (#510).
+                let loader = self.world.stats().loader;
                 return Err(format!(
-                    "the loader has not caught up after {:.0?}: {} bricks wait",
+                    "the loader has not caught up after {:.0?}: {} bricks wait ({} asked of the \
+                     generator, {:.0} s of the workers' time generating, {:.0} s held back)",
                     cap,
-                    self.world.waiting()
+                    self.world.waiting(),
+                    loader.generated,
+                    loader.generating_us as f64 / 1e6,
+                    loader.held_back_us as f64 / 1e6,
                 )
                 .into());
             }
         }
-        self.look(camera, true)
+        self.look(camera, false)
     }
 
     /// The cold start: frames at the Spawn from the first until the resident set is complete.
@@ -3020,24 +3110,114 @@ impl<'a> Session<'a> {
         setup: &Setup,
         script: &Script,
     ) -> Result<(ColdStart, PathReport), Box<dyn Error>> {
+        let cpu_from = process_cpu_s();
         self.step = "cold start".to_string();
         let began = Instant::now();
-        // A path's first frame follows the end look of the path before (about 0.3 s at full size),
-        // which is not a wait for a wake-up: its `before_ms` is 0.
+        // A path's first frame has no frame before it, so its `before_ms` is 0.
         self.last_ended = None;
         let mut capture = Capture::start("cold start", &self.world, self.limit_ms);
         let mut control = None;
         let mut guard_complete = None;
+        let mut far_ring_within_1 = None;
+        let mut far_ring_within_2 = None;
         let mut edit_during_fill = None;
         let mut edit_pending = 0;
-        while !self.idle() || control.is_none() {
-            let frame = self.frame(&setup.spawn, true)?;
+        let mut near = [None; NEAR_RADII_M.len()];
+        let mut near_next = 0;
+        let mut series_next = 0;
+        let course = Course::of(&setup.spawn);
+        // When the near radii are timed from: the load's start, or the end of the wandering.
+        let mut near_from = self.wander.is_none().then_some(Duration::ZERO);
+        let mut camera = setup.spawn;
+        self.world.measure_near(Some(NEAR_RADII_M[0]));
+        while !self.idle() || control.is_none() || (near_from.is_none() && self.wander.is_some()) {
+            if let (Some(wander), Some(control), None) = (self.wander, control, near_from) {
+                let now = setup.load + began.elapsed();
+                let t = (now.saturating_sub(control)).as_secs_f64();
+                let metres = wander.metres_per_second * t.min(wander.seconds);
+                camera = match wander.circle {
+                    Some(radius) => {
+                        let turned = metres / radius;
+                        let (x, y) = (radius * turned.sin(), radius * (1.0 - turned.cos()));
+                        let out = x.hypot(y);
+                        let direction = if out > 0.0 {
+                            std::array::from_fn(|a| {
+                                (course.ahead[a] * x + course.right[a] * y) / out
+                            })
+                        } else {
+                            course.ahead
+                        };
+                        course.along(&self.world, direction, out, 0.0)
+                    }
+                    None => course.along(&self.world, course.ahead, metres, 0.0),
+                };
+                if t >= wander.seconds {
+                    near_from = Some(now);
+                }
+            }
+            let frame = self.frame(&camera, true)?;
             capture.add(&frame);
+            if let Some(from) = near_from
+                && near_next < NEAR_RADII_M.len()
+                && frame.at_camera
+                && self.world.stats().near_pass == Some((NEAR_RADII_M[near_next], true))
+            {
+                near[near_next] = Some((setup.load + began.elapsed() - from).as_secs_f64());
+                eprintln!(
+                    "near {} m complete at {:.1} s ({:.0} CPU s of the process since control)",
+                    NEAR_RADII_M[near_next],
+                    near[near_next].unwrap_or_default(),
+                    process_cpu_s() - cpu_from
+                );
+                near_next += 1;
+                self.world
+                    .measure_near(NEAR_RADII_M.get(near_next).copied());
+            }
+            if let (Some(control), Some(&at)) = (control, self.series.get(series_next)) {
+                let after = (setup.load + began.elapsed()).saturating_sub(control);
+                if after.as_secs_f64() >= at
+                    && let Some(levels) = self.world.stats().near_levels
+                {
+                    let pending = self.world.loader().map_or(0, |l| l.pending);
+                    let text: Vec<String> = crate::scene_worker::LEVEL_RADII_M
+                        .iter()
+                        .zip(levels)
+                        .map(|(m, (over, bricks))| format!("{m} m: {over} over, {bricks} bricks"))
+                        .collect();
+                    eprintln!(
+                        "LEVELS at {at:.0} s: {}; loader pending {pending}; {:.0} CPU s",
+                        text.join("; "),
+                        process_cpu_s() - cpu_from
+                    );
+                    series_next += 1;
+                    if series_next == self.series.len() {
+                        break;
+                    }
+                }
+            }
+            if self.near_only && control.is_some() && near_next == NEAR_RADII_M.len() {
+                break;
+            }
             if control.is_none() && level_0_under(self.world.scene(), &setup.spawn) {
                 control = Some(setup.load + began.elapsed());
+                self.world.measure_far_ring(Some(2));
             }
             if guard_complete.is_none() && self.world.guard_complete() {
                 guard_complete = Some(setup.load + began.elapsed());
+            }
+            if let Some(control) = control {
+                let after = (setup.load + began.elapsed()).saturating_sub(control);
+                if far_ring_within_2.is_none()
+                    && let Some((2, true)) = self.world.stats().far_ring_pass
+                {
+                    far_ring_within_2 = Some(after.as_secs_f64());
+                    self.world.measure_far_ring(Some(1));
+                } else if far_ring_within_1.is_none()
+                    && let Some((1, true)) = self.world.stats().far_ring_pass
+                {
+                    far_ring_within_1 = Some(after.as_secs_f64());
+                    self.world.measure_far_ring(None);
+                }
             }
             // One Edit, in the fill, once the loader has a queue (its workers are ahead, and the
             // scene thread takes in for a long slice): its time is not the next frame's wait.
@@ -3046,7 +3226,11 @@ impl<'a> Session<'a> {
                 .world
                 .loader()
                 .map_or(0, |l| l.pending - l.guard_pending);
-            if control.is_some() && edit_during_fill.is_none() && pending > 0 {
+            if self.wander.is_none()
+                && control.is_some()
+                && edit_during_fill.is_none()
+                && pending > 0
+            {
                 if let Edit::Taken(latency) = self.edit(&setup.spawn)? {
                     edit_during_fill = Some(latency);
                     edit_pending = pending;
@@ -3062,6 +3246,10 @@ impl<'a> Session<'a> {
                 .into());
             }
         }
+        self.world.measure_far_ring(None);
+        self.world.measure_near(None);
+        let control = control.expect("the loop ends with control");
+        let fill = setup.load + began.elapsed();
         let cold = ColdStart {
             world_map_s: setup.world_map_s,
             load_s: setup.load.as_secs_f64(),
@@ -3070,13 +3258,16 @@ impl<'a> Session<'a> {
             guard_cells: setup.guard_cells.0 as u32,
             guard_cells_at_control: setup.guard_cells.1 as u32,
             time_to_control_s: setup.load.as_secs_f64(),
-            time_to_level_0_under_camera_s: control
-                .expect("the loop ends with control")
-                .as_secs_f64(),
+            time_to_level_0_under_camera_s: control.as_secs_f64(),
+            // A run that stops at the near radii may stop with the Guard still being made.
             guard_complete_s: guard_complete
+                .or_else(|| self.near_only.then_some(Duration::ZERO))
                 .expect("the loop ends with the Guard complete")
                 .as_secs_f64(),
-            fill_s: (setup.load + began.elapsed()).as_secs_f64(),
+            fill_s: fill.as_secs_f64(),
+            far_ring_within_1_s: far_ring_within_1,
+            far_ring_within_2_s: far_ring_within_2,
+            near_complete_s: near,
             edit_during_fill,
             edit_during_fill_pending: edit_pending,
         };
@@ -3102,8 +3293,7 @@ impl<'a> Session<'a> {
         mut done: impl FnMut(&World, f64) -> bool,
     ) -> Result<PathReport, Box<dyn Error>> {
         self.step = name.to_string();
-        // A path's first frame follows the end look of the path before (about 0.3 s at full size),
-        // which is not a wait for a wake-up: its `before_ms` is 0.
+        // A path's first frame has no frame before it, so its `before_ms` is 0.
         self.last_ended = None;
         let mut capture = Capture::start(name, &self.world, self.limit_ms);
         let began = Instant::now();
@@ -3258,8 +3448,8 @@ impl<'a> Session<'a> {
     ///
     /// The soft misses are counted by the scene thread a few times a second, and not at all while it
     /// sleeps, so the count a frame sees can be from before the stop: a stale 0 would read as
-    /// settled at once. So the stop is followed by a count made **now** ([`Session::look`], without
-    /// the look for holes, which would be in the time), and the camera is settled when that count
+    /// settled at once. So the stop is followed by a count made **now** ([`Session::look`], with no
+    /// sampled hole look, which would be in the time), and the camera is settled when that count
     /// or a later one is 0 and `waiting() == 0`. `waiting` (the bricks the scene still waits for the
     /// loader's to split) is the right "nothing left to arrive" for a view: the loader's `pending`
     /// also holds jobs ahead of the view, which the view does not wait for. A later count is not
@@ -3271,8 +3461,7 @@ impl<'a> Session<'a> {
         script: &Script,
     ) -> Result<PathReport, Box<dyn Error>> {
         self.step = "stop after a flight".to_string();
-        // A path's first frame follows the end look of the path before (about 0.3 s at full size),
-        // which is not a wait for a wake-up: its `before_ms` is 0.
+        // A path's first frame has no frame before it, so its `before_ms` is 0.
         self.last_ended = None;
         let mut capture = Capture::start("stop after a flight", &self.world, self.limit_ms);
         let began = Instant::now();
@@ -3391,7 +3580,7 @@ impl<'a> Session<'a> {
         // The view changes (the player moves the mouse): loading goes on, and what was held back
         // is caught up.
         self.world.hold_still(Mode::Reference, 0, camera.position);
-        let holes_before = self.world.stats().work.holes_found;
+        let holes_before = self.world.stats().work.holes_at_publish;
         let left = Instant::now();
         let catch_up = loop {
             let frame = self.frame(&camera, false)?;
@@ -3411,7 +3600,6 @@ impl<'a> Session<'a> {
                 };
             }
         };
-        self.look(&camera, true)?;
         Ok(StillAfterFlight {
             before_hold: BeforeHold {
                 lag_when_still_voxels: hold_began.lag_when_still,
@@ -3422,7 +3610,7 @@ impl<'a> Session<'a> {
             hold_s,
             cuts,
             catch_up,
-            holes_after_catch_up: self.world.stats().work.holes_found - holes_before,
+            holes_after_catch_up: self.world.stats().work.holes_at_publish - holes_before,
         })
     }
 
@@ -3467,8 +3655,8 @@ impl<'a> Session<'a> {
 
     /// The client's sizing constants against what the complete resident set measures: the scene
     /// thread counts exactly once, here, and not in every publish (see
-    /// [`World::count_once_exactly`]). A look for holes follows, so that what the exact count saw
-    /// is in the run's.
+    /// [`World::count_once_exactly`]). Its publish also carries the scene's incremental hole
+    /// count into the run's.
     fn sizing(&mut self, setup: &Setup) -> Result<Sizing, Box<dyn Error>> {
         self.step = "sizing".to_string();
         let update = self.world.count_once_exactly()?;
@@ -3477,7 +3665,6 @@ impl<'a> Session<'a> {
             .frame(&setup.spawn, self.world.scene(), update.as_ref())?;
         let streamed = self.world.store().streamed_len();
         let measured = measure_sizes(&self.world, setup.start, setup.d0, streamed)?;
-        self.look(&setup.spawn, true)?;
         Ok(Sizing::check(measured, &setup.constants))
     }
 
@@ -3538,9 +3725,24 @@ impl<'a> Session<'a> {
             Edit::Taken(latency) => (Some(latency), None),
             Edit::NotMade(why) => (None, Some(why)),
         };
-        // The last look: what happened since the last path's, the Edit's, is in the run's holes.
+        // Take the publishes the scene thread made since the last frame was taken, then make one
+        // full look at the end of the run as a cross-check of the incremental count, outside the
+        // measured frames. The sampled look is on only for this one job.
         self.step = "the last look".to_string();
+        self.look(&spawn, false)?;
+        let holes_found_before = self.world.stats().work.holes_found;
+        let scan_before = self.world.scene_thread_time().hole_scan;
+        self.world.count_holes();
         self.look(&spawn, true)?;
+        let full_holes = self.world.stats().work.holes_found - holes_found_before;
+        let incremental_holes = self.world.stats().holes as u64;
+        let look_ms = self
+            .world
+            .scene_thread_time()
+            .hole_scan
+            .saturating_sub(scan_before)
+            .as_secs_f64()
+            * 1e3;
         self.look_at_resident_memory();
 
         let work = self.world.stats().work;
@@ -3568,12 +3770,26 @@ impl<'a> Session<'a> {
             store_limit_bricks: setup.store_limit as u64,
             breakdown: self.breakdown.clone(),
         };
+        let publishes = work.publishes - self.work_before.publishes;
+        let hole_publishes = work.hole_publishes - self.work_before.hole_publishes;
+        let holes = work.holes_at_publish - self.work_before.holes_at_publish;
         Ok(RunReport {
             cold_start,
             paths,
             scene_thread: SceneThread::between(Spent::default(), self.world.scene_thread_time()),
-            hole_looks: work.hole_scans - self.work_before.hole_scans,
-            holes: work.holes_found - self.work_before.holes_found,
+            publishes,
+            hole_publishes,
+            holes,
+            holes_per_publish: if publishes > 0 {
+                holes as f64 / publishes as f64
+            } else {
+                0.0
+            },
+            holes_cross_check: HolesCrossCheck {
+                incremental: incremental_holes,
+                full: full_holes,
+                look_ms,
+            },
             edit_latency,
             edit_not_made,
             memory,
@@ -3619,7 +3835,7 @@ fn one_run(
     let Built { world, setup, .. } = built;
     world.set_backed_up_slice(script.stream_slice);
     world.count_soft_misses();
-    world.measure_scene_thread();
+    world.time_scene_thread();
     // The work the scene thread had done before it was told to measure is the run's baseline.
     let mut session = Session::new(world, gpu, limit_ms);
     session.map_memory = setup.map.memory_bytes();
@@ -3854,13 +4070,13 @@ fn run_once(
         render::Denoise::Full
     });
     // The atmosphere measures the camera's height from the Planet's sea level.
-    gpu.set_ground_level(f64::from(if full {
-        planet_gen::world_map::WORLD_RADIUS
+    gpu.set_planet_radius(f64::from(if full {
+        crate::tool_planet().radius
     } else {
-        planet_gen::world_map::TEST_RADIUS
+        TEST_RADIUS
     }));
     // A growth is cut to what a buffer of this GPU may hold (see `Scene::set_buffer_limit`).
-    built.world.set_buffer_limit(gpu.buffer_limit_words());
+    built.world.set_scene_paging(gpu.scene_paging());
     // What the context has, not what the flag said (#236).
     let group_regions = gpu.hardware_grouping().describe();
     let mut gpu = OffscreenGpu::new(&mut gpu);
@@ -3948,9 +4164,11 @@ pub fn run(
     if let Some(us) = asked.hooks.extra_us {
         planet.push_str(&format!(", +{us} µs a brick"));
     }
-    let relief = asked
-        .hooks
-        .report(if full { WORLD_RADIUS } else { TEST_RADIUS });
+    let relief = asked.hooks.report(if full {
+        crate::tool_planet().radius
+    } else {
+        TEST_RADIUS
+    });
     if relief.stretched {
         planet.push_str(&format!(
             ", relief {} m peaks and {} m trenches",
@@ -4224,9 +4442,10 @@ mod tests {
             loader_held_back_s: 0.0,
             stream_calls: 0,
             stream_slices_used: 0,
-            hole_looks: 2,
+            publishes: 600,
+            hole_publishes: 0,
             holes,
-            holes_per_frame: 0.0,
+            holes_per_publish: 0.0,
             scene_thread: SceneThread::default(),
             scene_round_max_ms: 0.0,
             scene_update_max_ms: 0.0,
@@ -4235,7 +4454,6 @@ mod tests {
             backlog_peak: 0,
             absorb_updates: 0,
             absorb_ms: 0.0,
-            end_look_ms: 0.0,
             settle: None,
             still_cuts: None,
         }
@@ -4278,7 +4496,6 @@ mod tests {
             grow_ms: 0.0,
             grown_bytes: 0,
             over_budget: None,
-            hole_look: false,
             hw_blas: None,
             hw_blas_urgent: None,
             hw_boxes: None,
@@ -4331,6 +4548,9 @@ mod tests {
                 time_to_level_0_under_camera_s: 61.0,
                 guard_complete_s: 20.0,
                 fill_s: 200.0,
+                far_ring_within_1_s: Some(40.0),
+                far_ring_within_2_s: Some(20.0),
+                near_complete_s: [Some(8.0); NEAR_RADII_M.len()],
                 edit_during_fill: None,
                 edit_during_fill_pending: 0,
             },
@@ -4339,8 +4559,15 @@ mod tests {
                 path("flight at 2 m", 11.0, 6.0, 0),
             ],
             scene_thread: SceneThread::default(),
-            hole_looks: 12,
+            publishes: 12_000,
+            hole_publishes: 0,
             holes: 0,
+            holes_per_publish: 0.0,
+            holes_cross_check: HolesCrossCheck {
+                incremental: 0,
+                full: 0,
+                look_ms: 0.0,
+            },
             edit_latency: Some(EditLatency {
                 frames: 1,
                 ms: 21.0,
@@ -4459,8 +4686,8 @@ mod tests {
 
     #[test]
     fn holes_found_outside_any_path_fire_the_gate_too() {
-        // Between paths, while the loader catches up, at the sizing, or at the last look: the run's
-        // total has the hole, and no path does.
+        // Between paths, while the loader catches up or at the sizing: the run's total has the
+        // hole, and no path does.
         let outside = holes_found(1, 0);
         assert_eq!(outside.paths.iter().map(|p| p.holes).sum::<u64>(), 0);
         assert_eq!(over(std::slice::from_ref(&outside)), ["holes"]);
@@ -4471,28 +4698,69 @@ mod tests {
 
     #[test]
     fn a_holes_gate_that_looked_at_nothing_has_not_passed() {
-        // A run, or a path of one, with no look at all: no evidence, so the gate is over, and the
-        // report says how few looks there were.
-        let none_in_a_run = run_with(|r| r.hole_looks = 0);
+        // A run, or a path of one, with no publish at all: no check, so the gate is over, and the
+        // report says how few publishes there were.
+        let none_in_a_run = run_with(|r| r.publishes = 0);
         assert_eq!(over(std::slice::from_ref(&none_in_a_run)), ["holes"]);
-        let none_in_a_path = run_with(|r| r.paths[1].hole_looks = 0);
-        assert_eq!(over(std::slice::from_ref(&none_in_a_path)), ["holes"]);
-        let g = gates(std::slice::from_ref(&none_in_a_path), &BUDGETS, false);
-        assert_eq!(g.hole_looks_fewest_in_a_path, 0);
-        assert_eq!(g.hole_looks_fewest_in_a_run, 12);
+        let g = gates(std::slice::from_ref(&none_in_a_run), &BUDGETS, false);
+        assert_eq!(g.publishes_fewest_in_a_run, 0);
         assert_eq!(
             g.holes.worst, 0.0,
             "no hole was found, and the gate is over"
         );
-        // One run of three that looked at nothing is enough.
+        // A path that published nothing changed nothing: its scene is the one checked at the
+        // publish before it, and the gate does not fail for it; the fewest publishes per path is
+        // reported.
+        let none_in_a_path = run_with(|r| r.paths[1].publishes = 0);
+        assert!(over(std::slice::from_ref(&none_in_a_path)).is_empty());
+        assert_eq!(
+            gates(std::slice::from_ref(&none_in_a_path), &BUDGETS, false)
+                .publishes_fewest_in_a_path,
+            0
+        );
+        // One run of three that published nothing is enough.
         assert_eq!(
             over(&[run_with(|_| {}), none_in_a_run, run_with(|_| {})]),
             ["holes"]
         );
-        // With a look in each path and each run, and none found, it passes.
+        // With a publish in the run, and no holes, it passes.
         let passing = RealTimeReport::new("test".into(), 64.0, vec![run_with(|_| {})], &BUDGETS);
         assert!(passing.gates.over.is_empty());
-        assert_eq!(passing.gates.hole_looks_fewest_in_a_path, 2);
+        assert_eq!(passing.gates.publishes_fewest_in_a_run, 12_000);
+        assert_eq!(passing.gates.publishes_fewest_in_a_path, 600);
+    }
+
+    #[test]
+    fn the_holes_gate_fires_when_the_end_cross_check_disagrees_or_finds_a_hole() {
+        let differs = run_with(|r| {
+            r.holes_cross_check = HolesCrossCheck {
+                incremental: 0,
+                full: 1,
+                look_ms: 12.5,
+            };
+        });
+        assert_eq!(over(std::slice::from_ref(&differs)), ["holes"]);
+        let report = RealTimeReport::new("test".into(), 64.0, vec![differs], &BUDGETS);
+        assert_eq!(report.gates.holes.worst, 1.0);
+        assert_eq!(exit_code(&report, false), 2);
+        // Both above 0 is a hole even when they agree.
+        let both = run_with(|r| {
+            r.holes_cross_check = HolesCrossCheck {
+                incremental: 2,
+                full: 2,
+                look_ms: 3.0,
+            };
+        });
+        assert_eq!(over(std::slice::from_ref(&both)), ["holes"]);
+        // Equal and zero passes.
+        let equal = run_with(|r| {
+            r.holes_cross_check = HolesCrossCheck {
+                incremental: 0,
+                full: 0,
+                look_ms: 1.0,
+            };
+        });
+        assert!(over(std::slice::from_ref(&equal)).is_empty());
     }
 
     #[test]
@@ -4949,10 +5217,13 @@ mod tests {
                 "edit_latency",
                 "edit_not_made",
                 "ground",
-                "hole_looks",
+                "hole_publishes",
                 "holes",
+                "holes_cross_check",
+                "holes_per_publish",
                 "memory",
                 "paths",
+                "publishes",
                 "scene_thread",
                 "sizing",
                 "still_after_flight",
@@ -4962,6 +5233,10 @@ mod tests {
         assert_eq!(
             keys(&json["runs"][0]["edit_latency"]),
             ["call_ms", "frames", "ms"]
+        );
+        assert_eq!(
+            keys(&json["runs"][0]["holes_cross_check"]),
+            ["full", "incremental", "look_ms"]
         );
         assert_eq!(
             keys(&json["runs"][0]["memory"]),
@@ -5003,7 +5278,6 @@ mod tests {
                 "camera_soft_miss_per_second",
                 "cap_flip_max_ms",
                 "cap_flips",
-                "end_look_ms",
                 "frame_cpu",
                 "frame_cycle",
                 "frame_parts",
@@ -5014,9 +5288,9 @@ mod tests {
                 "generated_bricks",
                 "gpu_passes",
                 "hardware",
-                "hole_looks",
+                "hole_publishes",
                 "holes",
-                "holes_per_frame",
+                "holes_per_publish",
                 "lag_over_floor_frames",
                 "largest_updates",
                 "loader_ahead_max",
@@ -5029,6 +5303,7 @@ mod tests {
                 "loader_queue_mean",
                 "name",
                 "over_limit_at",
+                "publishes",
                 "release_frame_ms_max",
                 "release_update_ms_max",
                 "scene_budget_cuts",
@@ -5107,7 +5382,6 @@ mod tests {
                 "grow_ms",
                 "grown_bytes",
                 "harness_ms",
-                "hole_look",
                 "hw_blas",
                 "hw_blas_urgent",
                 "hw_blocks_made",
@@ -5156,6 +5430,7 @@ mod tests {
             [
                 "coarse_ms",
                 "evict_ms",
+                "far_ring_ms",
                 "follow_ms",
                 "hole_scan_ms",
                 "hole_scan_share",
@@ -5174,12 +5449,15 @@ mod tests {
             [
                 "edit_during_fill",
                 "edit_during_fill_pending",
+                "far_ring_within_1_s",
+                "far_ring_within_2_s",
                 "fill_s",
                 "guard_cells",
                 "guard_cells_at_control",
                 "guard_complete_s",
                 "guard_s",
                 "load_s",
+                "near_complete_s",
                 "spawn_ring_s",
                 "time_to_control_s",
                 "time_to_level_0_under_camera_s",
@@ -5195,12 +5473,12 @@ mod tests {
                 "gi_mean_ms",
                 "gi_p99_ms",
                 "gi_paths_timed",
-                "hole_looks_fewest_in_a_path",
-                "hole_looks_fewest_in_a_run",
                 "holes",
                 "over",
                 "process_ram_mib",
                 "process_ram_target_mib",
+                "publishes_fewest_in_a_path",
+                "publishes_fewest_in_a_run",
                 "scene_lag_d0_max",
                 "scene_mib",
                 "scene_soft_miss_frames",
@@ -5434,7 +5712,7 @@ mod tests {
             spawn.position.map(|c| c / length)
         };
         let spawn = Camera {
-            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 240.0),
+            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 1200.0),
             ..spawn
         };
         let tool = Tool::default();
@@ -5636,15 +5914,40 @@ mod tests {
     /// learnt that the camera is back until a frame has run at it, so stats from the path before
     /// say "idle" while the scene is still where that path left it (the 180 degree turn was left
     /// about 300 m up).
+    ///
+    /// The cap is a completion check, not a bound. The first settle is the whole cold fill, which
+    /// takes nearly all of it; the settle after the flight takes seconds. It holds for a test that
+    /// has the machine to itself, which this one takes (#510, `machine_to_itself`): beside other
+    /// tests that build a Planet, the fill on a 4-thread runner took longer than this. What each
+    /// settle took is written past the test harness's capture, so that CI's log has it. The coarse
+    /// Plants' second pass and coarse cache (#431) add Plant-pass arrivals and uploads to the cold
+    /// fill: pinned to four cores alone, the first settle took 1117 paced frames and 18.7 s against
+    /// 903 and 15.1 s before it, still inside the 120 s cap.
     #[test]
     fn the_catch_up_between_paths_ends_with_the_scene_at_the_camera() {
+        let _alone = crate::streaming_tests::machine_to_itself();
+        use std::io::Write as _;
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
         let Built { world, setup, .. } = built;
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
         let spawn = setup.spawn;
         let cap = Duration::from_secs(120);
-        session.settle(&spawn, cap, "the start").expect("settles");
+        let settle = |session: &mut Session<'_>, after: &str| {
+            let began = Instant::now();
+            session.settle(&spawn, cap, after).expect("settles");
+            let loader = session.world.stats().loader;
+            writeln!(
+                std::io::stderr(),
+                "#510: caught up after {after} in {:.1?}; since the start {} bricks asked of the \
+                 generator, {:.1} s of the workers' time generating",
+                began.elapsed(),
+                loader.generated,
+                loader.generating_us as f64 / 1e6,
+            )
+            .expect("writes to stderr");
+        };
+        settle(&mut session, "the start");
         // The camera goes up and the scene follows it there and goes idle.
         let mut away = spawn;
         for a in 0..3 {
@@ -5657,14 +5960,14 @@ mod tests {
         }
         assert!(session.world.lag(spawn.position) > 0.0);
         // The catch-up at the Spawn does not return on the stats of the place it came from.
-        session.settle(&spawn, cap, "the flight").expect("settles");
+        settle(&mut session, "the flight");
         assert_eq!(session.world.lag(spawn.position), 0.0);
         assert!(session.idle());
     }
 
     #[test]
     fn the_relief_report_is_the_planets_extent_and_says_whether_it_was_stretched() {
-        let own = GenHooks::default().report(WORLD_RADIUS);
+        let own = GenHooks::default().report(planet_gen::world_map::WORLD_RADIUS);
         assert!(!own.stretched);
         assert_eq!(
             (own.peak_m, own.trench_m, own.column_m),
@@ -5675,12 +5978,12 @@ mod tests {
             extra_us: None,
             relief_m: Some((8000.0, 4000.0)),
         };
-        assert_eq!(same.report(WORLD_RADIUS), own);
+        assert_eq!(same.report(planet_gen::world_map::WORLD_RADIUS), own);
         let short = GenHooks {
             extra_us: Some(100),
             relief_m: Some((2000.0, 1000.0)),
         }
-        .report(WORLD_RADIUS);
+        .report(planet_gen::world_map::WORLD_RADIUS);
         assert!(short.stretched);
         assert_eq!(
             (short.peak_m, short.trench_m, short.column_m),
@@ -5697,6 +6000,7 @@ mod tests {
     /// `.github/real-thread-tests.txt`, and does not gate.
     #[test]
     fn the_real_time_run_with_both_hooks_on_the_test_planet_completes_and_charges_the_bricks() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let hooks = GenHooks {
             extra_us: Some(25),
             relief_m: Some((2000.0, 1000.0)),
@@ -5740,6 +6044,7 @@ mod tests {
     /// catch-up that never finishes pass. Twenty copies at once passed 20 of 20.
     #[test]
     fn the_real_time_run_on_the_test_planet_completes_with_every_path_and_field() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let cap = Duration::from_secs(120);
         let script = Script {
             settle_cap: cap,
@@ -5866,11 +6171,10 @@ mod tests {
                 }
             }
             assert_eq!(path.soft_misses.frames, path.frames);
-            // Every path has a look at the holes: one is forced at its end.
-            assert!(path.hole_looks >= 1, "{}", path.name);
         }
-        // The run's looks are all of the paths' and those between and after them.
-        assert!(run.hole_looks >= run.paths.iter().map(|p| p.hole_looks).sum::<u64>());
+        // The run published, and its publishes are all of the paths' and those between them.
+        assert!(run.publishes > 0, "the run published nothing");
+        assert!(run.publishes >= run.paths.iter().map(|p| p.publishes).sum::<u64>());
         assert!(run.holes >= run.paths.iter().map(|p| p.holes).sum::<u64>());
         // The Edit was taken in by a look at the scene: no later than the cap, with times.
         let edit = run.edit_latency.expect("the Edit at the Spawn was made");
@@ -5903,10 +6207,15 @@ mod tests {
             run.sizing.measured.ring_refs_words,
             run.sizing.measured.ring_bricks
         );
-        // What the looks found is the gate, and each had a look, so that the gate looked.
+        assert_eq!(
+            run.holes_cross_check.incremental, run.holes_cross_check.full,
+            "the end-of-run full look disagrees with the incremental count"
+        );
+        // What the publishes and the end cross-check found is the gate, and each had a publish,
+        // so that the gate looked.
         let report = RealTimeReport::new("test".into(), d0, vec![run], &BUDGETS);
         assert_eq!(report.gates.holes.worst, 0.0, "{:?}", report.gates);
-        assert!(report.gates.hole_looks_fewest_in_a_path >= 1);
+        assert!(report.gates.publishes_fewest_in_a_run >= 1);
         assert!(!report.gates.over.contains(&"holes"), "{:?}", report.gates);
         serde_json::to_string(&report).expect("the report serializes");
     }
@@ -5949,13 +6258,15 @@ mod tests {
                     panic!("the run stopped at {}: {}", stopped.step, stopped.error)
                 });
             eprintln!(
-                "RUN {run}: machine {}, speed ramp ends at {} levels, stream slice {:?}, load {:.1} s, level 0 under the camera {:.1} s, fill {:.0} s, holes {}, edit {:?}, edit in the fill {:?} with {} asked for, scene thread in the release rebuild {:.0} ms",
+                "RUN {run}: machine {}, speed ramp ends at {} levels, stream slice {:?}, load {:.1} s, level 0 under the camera {:.1} s, fill {:.0} s, far ring within 1 level {:?} and 2 levels {:?} after control, holes {}, edit {:?}, edit in the fill {:?} with {} asked for, scene thread in the release rebuild {:.0} ms",
                 machine::profile().describe(),
                 render::lod::most_depth(),
                 script.stream_slice,
                 report.cold_start.load_s,
                 report.cold_start.time_to_level_0_under_camera_s,
                 report.cold_start.fill_s,
+                report.cold_start.far_ring_within_1_s,
+                report.cold_start.far_ring_within_2_s,
                 report.holes,
                 report.edit_latency,
                 report.cold_start.edit_during_fill,
@@ -6061,6 +6372,12 @@ mod tests {
         use std::collections::HashMap;
         use std::sync::atomic::{AtomicBool, Ordering};
         let env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok());
+        if let Ok(km) = std::env::var("PLANET_RADIUS_KM") {
+            crate::set_tool_planet(crate::PlanetConfig::from_km(
+                0xB4A7_A9AC,
+                km.parse().expect("PLANET_RADIUS_KM"),
+            ));
+        }
         let hooks = GenHooks {
             extra_us: env("GEN_EXTRA_US").map(|v| v as u32),
             relief_m: match (env("PEAK_M"), env("TRENCH_M")) {
@@ -6129,14 +6446,67 @@ mod tests {
         let Built { world, setup, .. } = built;
         world.set_backed_up_slice(script.stream_slice);
         world.count_soft_misses();
-        world.measure_scene_thread();
+        world.time_scene_thread();
         let mut no_gpu = NoGpu;
         let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
-        let (cold, _) = session
+        // `NEAR_WANDER=walk|flight` times the near radii from the end of a walk (4 m/s for 30 s)
+        // or a fast flight (50 m/s for 10 s) made after control; `NEAR_ONLY=1` stops once all
+        // are timed (#544).
+        session.wander = match std::env::var("NEAR_WANDER").as_deref() {
+            Ok("walk") => Some(Wander {
+                metres_per_second: 4.0,
+                seconds: 30.0,
+                circle: None,
+            }),
+            Ok("loop") => Some(Wander {
+                metres_per_second: 4.0,
+                seconds: f64::INFINITY,
+                circle: Some(40.0),
+            }),
+            Ok("flight") => Some(Wander {
+                metres_per_second: FLIGHT_METRES_PER_SECOND,
+                seconds: 10.0,
+                circle: None,
+            }),
+            _ => None,
+        };
+        session.near_only = std::env::var_os("NEAR_ONLY").is_some();
+        // `NEAR_SERIES=10,30,60` says how coarse the ground near the camera is at those times.
+        session.series = std::env::var("NEAR_SERIES")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|at| at.parse().ok())
+            .collect();
+        let (cold, path) = session
             .cold_start(&setup, &script)
             .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
         let ended = began.elapsed().as_secs_f64();
         eprintln!("SCENE THREAD {:?}", session.world.scene_thread_time());
+        let peak_mib = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|t| {
+                let line = t.lines().find(|l| l.starts_with("VmHWM:"))?;
+                line.split_whitespace().nth(1)?.parse::<u64>().ok()
+            })
+            .map_or(0, |kib| kib / 1024);
+        // The fill's loader and scene-thread costs (#483).
+        eprintln!(
+            "FILL: held back {:.1} worker-s, generating {:.1} worker-s, frames {} ({} at MAX_AHEAD, \
+             ahead mean {:.0}), bricks generated {} arrived {}, publishes {}, far ring within 2 {:?} s \
+             within 1 {:?} s, peak resident {peak_mib} MiB",
+            path.loader_held_back_s,
+            path.loader_generating_s,
+            path.frames,
+            path.loader_frames_at_max_ahead,
+            path.loader_ahead_mean,
+            path.generated_bricks,
+            path.arrived_bricks,
+            path.publishes,
+            cold.far_ring_within_2_s,
+            cold.far_ring_within_1_s,
+        );
+        eprintln!("NEAR m {NEAR_RADII_M:?} s {:?}", cold.near_complete_s);
+        eprintln!("FILL SCENE THREAD {:?}", path.scene_thread);
         stop.store(true, Ordering::Relaxed);
         let samples = sampler.join().expect("the sampler ran");
         eprintln!(
@@ -6283,7 +6653,7 @@ mod tests {
         let Built { world, setup, .. } = built;
         world.set_backed_up_slice(script.stream_slice);
         world.count_soft_misses();
-        world.measure_scene_thread();
+        world.time_scene_thread();
         let mut no_gpu = NoGpu;
         let mut session = Session::new(world, &mut no_gpu, BUDGETS.frame_time_p99_ms);
         let course = Course::of(&setup.spawn);
@@ -6370,7 +6740,7 @@ mod tests {
             );
             let t = &path.scene_thread;
             eprintln!(
-                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}",
+                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}, far ring {:.2}",
                 t.follow_ms,
                 t.pack_ms,
                 t.pack_request_ms,
@@ -6381,7 +6751,8 @@ mod tests {
                 t.upload_ms,
                 t.evict_ms,
                 t.coarse_ms,
-                t.hole_scan_ms
+                t.hole_scan_ms,
+                t.far_ring_ms
             );
             eprintln!(
                 "  CPU by thread name over the path (seconds; busiest thread; threads; cores of wall; run delay: all of the name's threads, and the busiest's):"
@@ -6533,7 +6904,7 @@ mod tests {
         let script = Script::full();
         world.set_backed_up_slice(script.stream_slice);
         world.count_soft_misses();
-        world.measure_scene_thread();
+        world.time_scene_thread();
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
         let (_, _) = session.cold_start(&setup, &script).expect("the cold start");
@@ -6571,6 +6942,7 @@ mod tests {
     /// fill. It is in `.github/real-thread-tests.txt` with the smoke test (it has threads).
     #[test]
     fn a_run_that_stops_names_the_step_it_was_at() {
+        let _alone = crate::streaming_tests::machine_to_itself();
         let built = build_test(&GenHooks::default()).expect("the test Planet builds");
         let script = Script {
             fill_cap: Duration::ZERO,

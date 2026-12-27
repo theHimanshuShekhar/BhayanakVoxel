@@ -52,8 +52,9 @@ pub const MAX_FILL_FRAMES: u32 = 64;
 /// The share of a frame's time that the fill may take, in milliseconds (as the shadow map's).
 pub const FILL_SHARE_MS: f64 = 0.1;
 
-/// What a machine is, for what scales with it in the clouds: the shadow map's cascades follow the
-/// class (`cloud_shadow.rs`), and so does whether there is a cache at all.
+/// What a machine is, for what scales with it: the clouds' shadow map's cascades follow the class
+/// (`cloud_shadow.rs`), and so does whether there is a density cache at all; Primary's bounce reach
+/// (`crate::GiReach`, #406) follows the same class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineClass {
     /// The low-end profile, a profile that holds ray queries off, or an adapter that has none (the
@@ -392,7 +393,7 @@ impl FillSchedule {
 mod tests {
     use super::*;
 
-    const RADIUS: f64 = 320_000.0;
+    const RADIUS: f64 = 100_000.0;
 
     fn big() -> machine::Profile {
         machine::Profile {

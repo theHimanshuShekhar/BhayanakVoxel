@@ -50,6 +50,19 @@ use brick_store::{Brick, BrickCoord, BrickStore, TableSize, VOXELS_PER_METRE};
 
 use crate::lod::{Bands, HYSTERESIS, Horizon, LEVELS, Margins, Placed, Reach, brick_distance};
 
+/// The distance from `camera` to the farthest point of the box of the brick at `coord` of mip
+/// `level`: the far side of the brick for whether its box overlaps a ring (#430).
+fn brick_far_distance(camera: [f64; 3], level: usize, coord: BrickCoord) -> f64 {
+    let size = (8u64 << level) as f64;
+    let mut sum = 0.0;
+    for (&at, &b) in camera.iter().zip(&coord.0) {
+        let low = f64::from(b) * size;
+        let far = (at - low).abs().max((at - (low + size)).abs());
+        sum += far * far;
+    }
+    sum.sqrt()
+}
+
 /// A fast hash for the small integer keys of the maps here, which SipHash is slow for: the
 /// selection looks nodes up thousands of times a frame. It is not a defence against anything; the
 /// keys are brick coordinates.
@@ -108,6 +121,10 @@ struct Node {
     /// it (the margin or the lead, see [`Reach`]), until it is [`crate::lod::HYSTERESIS`] out of
     /// reach again. Always false with no reach.
     margin: bool,
+    /// For a split node: whether its children are not resident in the store (a hole, see
+    /// [`Selection::holes`]). Kept up to date with the node and with residency: the count of
+    /// holes at a publish is then [`Selection::holes`], not a pass over the nodes.
+    hole: bool,
     /// The stamp of the entry that watches it for a change of state (see
     /// [`Selection::queue_node`]), or 0 for none: an entry with another stamp is stale.
     stamp: u64,
@@ -235,14 +252,14 @@ fn look_at_due_by(
 }
 
 /// `look` of each of `items`, in their order, shared among `threads` (one: here and now) in pieces
-/// of [`LOOK_PIECE`]. The threads run at the lowest priority the client gives them
-/// ([`set_worker_start`]).
+/// of [`LOOK_PIECE`]. The pool's workers run below the frame thread's priority and above the
+/// loader's (`machine::lower_worker_priority`).
 fn map_shared<T: Sync, R: Send>(
     items: &[T],
     threads: usize,
     look: &(impl Fn(&T) -> R + Sync),
 ) -> Vec<R> {
-    machine::par_map_with(items, LOOK_PIECE, threads, machine::worker_start(), look)
+    machine::par_map(items, LOOK_PIECE, threads, look)
 }
 
 /// A node that is close enough to the edge of its hysteresis to be looked at every frame.
@@ -368,11 +385,14 @@ fn faces(coord: BrickCoord) -> impl Iterator<Item = BrickCoord> {
 /// it is in a neighbour, against a face, and the wall across the face is Voxels of this brick (so it
 /// stays too). Only the bricks round a hollow are such nodes, not the volume of rock.
 ///
-/// **Clear water within reach of its surface does not bury a brick beside it that is not clear water
-/// itself** (ADR 0014, ticket 3a): the bed under the water is drawn to the tier's reach. Water still
-/// buries water, so a water brick under the surface is not drawn. Only a brick that has Voxels is
-/// unburied: one that the loader left out (it could prove the brick buried, and not the water
-/// beside it clear) is read as a stand-in, and the stand-in is never drawn.
+/// **Water within reach of its surface does not bury what it touches** (ADR 0014, ticket 3a): the
+/// bed under it is drawn to the tier's reach. That is a brick that holds water and bed together,
+/// and a brick that has water against one of its faces ([`BrickStore::water_shows`]): a voxel of
+/// water is solid, so a brick of sand and water is full, and on a sloping bed the bricks beside it
+/// are full too (#584). Water still buries water, so a brick of water alone under the surface is
+/// not drawn. Only a brick that has Voxels is unburied: one that the loader left out (it could
+/// prove the brick buried, and not the water beside it clear) is read as a stand-in, and the
+/// stand-in is never drawn.
 ///
 /// An Edit that opens a brick is one that changes class, which [`Selection::refresh`] sees: it
 /// looks again at the bricks changed and those beside them.
@@ -395,16 +415,17 @@ fn classify(
         Some(&(_, full)) => full,
         None => store.is_full_known(level, n),
     };
-    // Water within reach of its surface does not bury the bed beside it (ADR 0014): a full brick
-    // that is not clear water itself is not buried by a neighbour that is. Water still buries water.
-    // Asked only of a brick that is full all round, which is most of the ground and the sea, so
-    // the question of what a neighbour is waits until the rest says "buried".
-    // The loader makes such a bed brick only where the source cannot prove it buried, which is
-    // where the water beside it is not proved clear either; a brick that it left out, and that
-    // the store reads as a stand-in (`read`), has no Voxels to draw, so it stays buried.
+    // Water within reach of its surface does not bury what it touches (ADR 0014, #584): a full
+    // brick that holds water and bed, or that has water against a face, is not buried. Water
+    // still buries water, so a brick of clear water is. Asked only of a brick that is full all
+    // round, which is most of the ground and the sea, so the question of what water touches waits
+    // until the rest says "buried".
+    // The loader makes such a bed brick only where the source cannot prove it buried; a brick
+    // that it left out, and that the store reads as a stand-in (`read`), has no Voxels to draw,
+    // so it stays buried.
     let buried = brick.is_full()
         && faces(coord).all(full_at)
-        && (!faces(coord).any(|n| store.is_clear_water_in_reach(level, n))
+        && (!store.water_shows(level, coord, brick)
             || store.is_clear_water(level, coord)
             || (!held && store.reads_full_from_source(level, coord)));
     if buried {
@@ -488,27 +509,12 @@ fn decide(store: &BrickStore, level: usize, coord: BrickCoord, p: impl FnOnce() 
 /// before into the tree.
 const PLAN_CHUNK: usize = 1 << 16;
 
-/// Sets what each thread of [`par_map`], the look at due entries and the look for holes runs before
-/// it starts: the client lowers their priority with it (`priority.rs` there). Making the scene again
-/// from nothing on every core at the frame thread's priority kept the frame thread from waking for
-/// 30 ms at a time (#168): on the 4090, 26 to 31 frames over the limit while the scene thread made
-/// the scene again. Once: a second call changes nothing.
-pub fn set_worker_start(start: fn()) {
-    machine::set_worker_start(start);
-}
-
 /// `f` of each of `items`, in order, on the machine's threads but one (the frame thread's, see
 /// [`machine::bulk_threads`]), in pieces of 16 items that the threads take as they finish one.
 /// Generating the bricks of a Planet is what takes the time, and it does not depend on the order.
 pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     const BLOCK: usize = 16;
-    machine::par_map_with(
-        items,
-        BLOCK,
-        machine::bulk_threads(),
-        machine::worker_start(),
-        f,
-    )
+    machine::par_map(items, BLOCK, machine::bulk_threads(), f)
 }
 
 /// Whether a node `distance` from the camera changes: what is drawn, or (for a whole node) whether
@@ -771,6 +777,8 @@ pub struct Selection {
     stamps: u64,
     /// Bricks drawn at each level.
     drawn: [usize; LEVELS],
+    /// Split nodes whose children are not resident in the store (see [`Selection::holes`]).
+    holes_count: usize,
     /// Bricks that are drawn whole although they are nearer than their level is used from, since
     /// there is nothing under them to be split into. Those that are not any more are dropped
     /// from it when it is looked at.
@@ -887,6 +895,7 @@ impl Selection {
             park_mark: 0,
             stamps: 0,
             drawn: [0; LEVELS],
+            holes_count: 0,
             stuck: HashSet::default(),
             bound: [None; LEVELS],
             bound_at: None,
@@ -945,7 +954,7 @@ impl Selection {
                                 selection.want(key);
                             }
                             Plan::Split(children) => {
-                                selection.mark_split(key, distance);
+                                selection.mark_split(store, key, distance);
                                 next.extend(children.into_iter().map(|(c, p)| ((key.0 - 1, c), p)));
                             }
                         }
@@ -995,6 +1004,14 @@ impl Selection {
             .is_some_and(|n| n.state == State::Whole && n.draws)
     }
 
+    /// Whether the brick at `coord` of `level` is held whole, drawn or air (an air brick is
+    /// not drawn, but it stands in for what is under it all the same).
+    pub fn is_whole(&self, level: usize, coord: BrickCoord) -> bool {
+        self.nodes
+            .get(&(level, coord))
+            .is_some_and(|n| n.state == State::Whole)
+    }
+
     /// Whether the brick at `coord` of `level` is split into the bricks under it, which are then
     /// in use: they, and so what is resident under it, are not to be evicted.
     pub fn splits(&self, level: usize, coord: BrickCoord) -> bool {
@@ -1009,6 +1026,69 @@ impl Selection {
             .iter()
             .filter(|(_, n)| n.state == State::Whole && n.draws)
             .map(|(&key, _)| key)
+    }
+
+    /// Whether every drawn brick that is still waiting for the loader, and whose box intersects
+    /// the ring from `near` to `far` Voxels around the camera, is drawn at most `tolerance` levels
+    /// too coarse against the bands' level at its distance (#430). A box intersects the ring when
+    /// its nearest point is at most `far` from the camera and its farthest point is at least
+    /// `near`. Bricks the horizon cap leaves out are drawn coarse by design and are not counted;
+    /// whole bricks that stay whole for good are not `waiting`, so they are not counted either.
+    ///
+    /// For the real-time bench's cold-start far-ring metric. The caller asks one tolerance at a
+    /// time, and the scan breaks at the first brick that fails it: a full pass happens only on the
+    /// scan that confirms it.
+    pub fn far_ring_within(&self, near: f64, far: f64, tolerance: usize) -> bool {
+        let (camera, bands, top) = (self.camera, self.bands, self.top);
+        for &(level, coord) in &self.waiting {
+            let distance = brick_distance(camera, level, coord);
+            if distance > far || brick_far_distance(camera, level, coord) < near {
+                continue;
+            }
+            let Some(node) = self.nodes.get(&(level, coord)) else {
+                continue;
+            };
+            if node.state != State::Whole || !node.draws {
+                continue;
+            }
+            if !self.placed.in_cap_at(level, coord, distance, false) {
+                continue;
+            }
+            if level.saturating_sub(bands.level_at(distance, top)) > tolerance {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// For each of `radii` (Voxels, ascending), how coarse the ground drawn within it is: the most
+    /// levels a brick drawn whole is over the level the bands use at its distance, and how many
+    /// bricks are over it at all. It looks at every node, so it is for a diagnostic of the
+    /// real-time bench (#544) and no frame.
+    pub fn coarse_within<const N: usize>(&self, radii: [f64; N]) -> [(u8, u32); N] {
+        let (camera, bands, top) = (self.camera, self.bands, self.top);
+        let mut within = [(0u8, 0u32); N];
+        for (&(level, coord), node) in &self.nodes {
+            if node.state != State::Whole || !node.draws {
+                continue;
+            }
+            let distance = brick_distance(camera, level, coord);
+            let over = level.saturating_sub(bands.level_at(distance, top));
+            if over == 0
+                || radii.last().is_none_or(|&last| distance > last)
+                || self.stuck.contains(&(level, coord))
+                || !self.placed.in_cap_at(level, coord, distance, false)
+            {
+                continue;
+            }
+            for (at, &radius) in within.iter_mut().zip(&radii) {
+                if distance <= radius {
+                    at.0 = at.0.max(u8::try_from(over).unwrap_or(u8::MAX));
+                    at.1 += 1;
+                }
+            }
+        }
+        within
     }
 
     /// For each level, how near the camera the nearest brick drawn at it is, if nearer than the
@@ -1332,11 +1412,68 @@ impl Selection {
     /// when they arrive, and eviction leaves what the scene has split), so this is the check of
     /// that, and is zero.
     ///
-    /// The look is shared among threads that run at the lowest priority (see
-    /// [`set_worker_start`]): a pass over every node was 90 ms of the scene thread on the 4090,
+    /// This is **incremental**: split nodes carry whether their children are resident in `hole`
+    /// (from [`Selection::mark_split`]), and arrivals and evictions note the parents whose
+    /// residency changed ([`Selection::arrived`], [`Selection::sync_evictions`]), so a publish
+    /// reads the count at once and needs no pass over the nodes. [`Selection::look_for_holes`] is
+    /// the full look it agrees with, kept for `--hole-every` diagnostics and tests.
+    pub fn holes(&self) -> usize {
+        self.holes_count
+    }
+
+    /// Notes that the children of `(level, coord)` are resident again (or that the node is no
+    /// longer split): updates [`Selection::holes`] for that brick.
+    pub fn update_hole(&mut self, store: &BrickStore, key: Key) {
+        if self
+            .nodes
+            .get(&key)
+            .is_some_and(|node| node.state == State::Split)
+        {
+            let hole = !store.children_resident(key.0, key.1);
+            self.set_hole(key, hole);
+        }
+    }
+
+    /// Sets whether the split node `key` is a hole, keeping [`Selection::holes`].
+    fn set_hole(&mut self, key: Key, hole: bool) {
+        if let Some(node) = self.nodes.get_mut(&key)
+            && node.state == State::Split
+            && node.hole != hole
+        {
+            node.hole = hole;
+            if hole {
+                self.holes_count += 1;
+            } else {
+                self.holes_count -= 1;
+            }
+        }
+    }
+
+    /// Notes that eviction took the bricks under `(level, coord)` from the store: if the selection
+    /// splits that brick, it is a hole now (until its children are resident again, via
+    /// [`Selection::arrived`]). Private: the store's [`BrickStore::take_evicted`] is drained
+    /// through [`Selection::sync_evictions`] (and [`crate::Scene::sync_evictions`]).
+    fn children_evicted(&mut self, store: &BrickStore, level: usize, coord: BrickCoord) {
+        self.update_hole(store, (level, coord));
+    }
+
+    /// Applies the units that eviction has taken from `store` since they were last drained
+    /// ([`BrickStore::take_evicted`]), updating the hole count for each split node. A unit that
+    /// became resident again before the drain is not a hole: [`Selection::update_hole`] asks the
+    /// store, not the event.
+    pub fn sync_evictions(&mut self, store: &BrickStore, evicted: &[(usize, BrickCoord)]) {
+        for &(level, coord) in evicted {
+            self.children_evicted(store, level, coord);
+        }
+    }
+
+    /// The full look for holes: every split node is checked against `store`. It agrees with
+    /// [`Selection::holes`] (the incremental count); it is the oracle, not what a publish calls.
+    /// The look is shared among the pool's workers, which run below the frame thread's priority and
+    /// above the loader's (#359): a pass over every node was 90 ms of the scene thread on the 4090,
     /// with the store's read lock held, and a flight at 2 m had 17 to 30 frames of misses under the
     /// camera in the second that it came in (#168). The count is the same whatever the threads.
-    pub fn holes(&self, store: &BrickStore) -> usize {
+    pub fn look_for_holes(&self, store: &BrickStore) -> usize {
         let threads = if self.nodes.len() < PARALLEL_FROM {
             1
         } else {
@@ -1345,10 +1482,10 @@ impl Selection {
         self.holes_by(store, threads)
     }
 
-    /// [`Selection::holes`] shared among `threads` (one: here and now): the split nodes are listed
-    /// in one pass of the table, and their children looked for in pieces of [`LOOK_PIECE`] (it was
-    /// every thread walking the whole table to take every `threads`th node of it, so that more
-    /// threads were no faster).
+    /// [`Selection::look_for_holes`] shared among `threads` (one: here and now): the split nodes
+    /// are listed in one pass of the table, and their children looked for in pieces of
+    /// [`LOOK_PIECE`] (it was every thread walking the whole table to take every `threads`th node
+    /// of it, so that more threads were no faster).
     fn holes_by(&self, store: &BrickStore, threads: usize) -> usize {
         let hole = |&(level, coord): &Key| !store.children_resident(level, coord);
         let mut split = self
@@ -1360,15 +1497,9 @@ impl Selection {
             return split.filter(|key| hole(key)).count();
         }
         let split: Vec<Key> = split.by_ref().collect();
-        machine::par_map_with(
-            &split,
-            LOOK_PIECE,
-            threads,
-            machine::worker_start(),
-            |key| usize::from(hole(key)),
-        )
-        .into_iter()
-        .sum()
+        machine::par_map(&split, LOOK_PIECE, threads, |key| usize::from(hole(key)))
+            .into_iter()
+            .sum()
     }
 
     /// Takes `key` off the bricks that wait, because its children will not be generated after all (the
@@ -1957,6 +2088,9 @@ impl Selection {
         let mut diff = Diff::default();
         let mut beside = Vec::new();
         for key in parents {
+            // The store has marked the children resident: a split brick that was a hole is not
+            // one now, and a brick that splits from here is made with its children in.
+            self.update_hole(store, key);
             if self.waiting.remove(&key) {
                 // It was whole as a new brick that the rule splits is, so it is split as one is.
                 self.revisit_whole_as(store, key, None, &mut diff);
@@ -2003,8 +2137,13 @@ impl Selection {
         diff.remove(key);
     }
 
-    /// Makes `key` a node that is split.
-    fn mark_split(&mut self, key: Key, distance: f64) {
+    /// Makes `key` a node that is split. A split node is made only when its children are resident
+    /// ([`decide`] checks, and its callers only split a `Plan::Split`), so it is not a hole.
+    fn mark_split(&mut self, store: &BrickStore, key: Key, distance: f64) {
+        debug_assert!(
+            store.children_resident(key.0, key.1),
+            "a split brick's children are resident"
+        );
         self.waiting.remove(&key);
         self.nodes.insert(
             key,
@@ -2012,6 +2151,7 @@ impl Selection {
                 state: State::Split,
                 draws: false,
                 margin: false,
+                hole: false,
                 stamp: 0,
             },
         );
@@ -2027,7 +2167,7 @@ impl Selection {
         children: Vec<(BrickCoord, Probe)>,
         diff: &mut Diff,
     ) {
-        self.mark_split(key, distance);
+        self.mark_split(store, key, distance);
         for (child, p) in children {
             self.build(store, (key.0 - 1, child), p, diff);
         }
@@ -2042,12 +2182,20 @@ impl Selection {
         p: Probe,
         diff: &mut Diff,
     ) {
+        if self
+            .nodes
+            .get(&key)
+            .is_some_and(|node| node.state == State::Split && node.hole)
+        {
+            self.holes_count -= 1;
+        }
         self.nodes.insert(
             key,
             Node {
                 state: State::Whole,
                 draws: p.draws,
                 margin: false,
+                hole: false,
                 stamp: 0,
             },
         );
@@ -2135,6 +2283,9 @@ impl Selection {
                     self.undraw(level - 1, key, diff);
                 }
                 if node.state == State::Split {
+                    if node.hole {
+                        self.holes_count -= 1;
+                    }
                     self.remove_under(key, diff);
                 }
             }
@@ -2195,6 +2346,13 @@ impl Selection {
                 if p.present {
                     self.make_whole(store, key, distance, p, diff);
                 } else {
+                    if self
+                        .nodes
+                        .get(&key)
+                        .is_some_and(|node| node.state == State::Split && node.hole)
+                    {
+                        self.holes_count -= 1;
+                    }
                     self.nodes.remove(&key);
                     self.forget(key);
                 }
@@ -2382,6 +2540,49 @@ impl Selection {
         diff
     }
 
+    /// Brings the tree up to date after the held coarse bricks at `keys` changed in place (#431:
+    /// a Plant pass rewritten the brick, which may have gained Plants over air ground, or become
+    /// full), rechecked coarsest first so that a brick drawn whole splits when what is under it
+    /// can be drawn. Returns the bricks that came and went, and the keys that are drawn (to be
+    /// packed again: their words changed although they are still drawn).
+    ///
+    /// What is rechecked is what reads a brick's Voxels: the brick, its parent, whose split looks
+    /// at the bricks one level down and no further, and the six beside it, which it may bury. A
+    /// Plant pass only adds Voxels (it writes into air), so a neighbour is looked at only if the
+    /// brick is now full, and only if it has a node: more Voxels bring no absent one into the
+    /// tree. As in [`Selection::arrived`], the node is looked at first, because probing a brick
+    /// that the store does not hold generates it on this thread. Rechecking the neighbours and
+    /// parents at every level up to the top came to 125 rechecks a brick and most of the scene
+    /// thread's time in a fill (#483).
+    pub fn rewrite(&mut self, store: &BrickStore, keys: &[Key]) -> Diff {
+        let mut levels: Vec<BTreeSet<BrickCoord>> = vec![BTreeSet::new(); self.top + 1];
+        for &(level, coord) in keys {
+            if level > self.top {
+                continue;
+            }
+            levels[level].insert(coord);
+            if level < self.top {
+                levels[level + 1].insert(coord.parent());
+            }
+            if store.is_full_known(level, coord) {
+                levels[level]
+                    .extend(faces(coord).filter(|&n| self.nodes.contains_key(&(level, n))));
+            }
+        }
+        let mut diff = Diff::default();
+        for (level, set) in levels.iter().enumerate().rev() {
+            for &coord in set {
+                self.recheck(store, (level, coord), &mut diff);
+            }
+        }
+        for &key in keys {
+            if key.0 <= self.top && self.draws(key.0, key.1) {
+                diff.add(key);
+            }
+        }
+        diff
+    }
+
     fn recheck(&mut self, store: &BrickStore, key: Key, diff: &mut Diff) {
         let (level, coord) = key;
         let p = probe(store, level, coord);
@@ -2389,6 +2590,9 @@ impl Selection {
             Some(_) if !p.present => {
                 let node = self.nodes.remove(&key).expect("it was just found");
                 self.forget(key);
+                if node.state == State::Split && node.hole {
+                    self.holes_count -= 1;
+                }
                 if node.draws {
                     self.undraw(level, key, diff);
                 }
@@ -2453,6 +2657,7 @@ mod tests {
                 },
                 draws: true,
                 margin: n % 7 == 0,
+                hole: false,
                 stamp: u64::from(n as u32 % 5 + 1),
             };
             nodes.insert(key, node);
@@ -2494,7 +2699,7 @@ mod tests {
         assert!(super::map_shared(&[] as &[u64], 4, &|n| *n).is_empty());
     }
 
-    use brick_store::{Interior, Material};
+    use brick_store::{Interior, Material, VoxelCoord};
 
     use super::*;
 
@@ -2519,6 +2724,78 @@ mod tests {
     }
 
     const D0: f64 = 32.0;
+
+    #[test]
+    fn the_far_ring_within_counts_the_waiting_drawn_bricks_by_overlap_and_the_bands() {
+        let (store, top, roots) = streaming_ball();
+        let camera = [0.0, SEA + 8.0, 0.0];
+        let bands = Bands::with_d0(256.0);
+        let flat_store = flat(8, 4);
+        let flat_top = top_level(&flat_store);
+        let (mut flat_selection, _) = Selection::new(
+            &flat_store,
+            [0.0, 4.0, 0.0],
+            Bands::with_d0(D0),
+            flat_top,
+            top_bricks(&flat_store, flat_top, None),
+        );
+        flat_selection.take_wanted();
+        let (_, capped) = capped_ball(camera, true);
+        let cases = [
+            (
+                Selection::new(&store, camera, bands, top, roots.clone()).0,
+                (0.0, f64::INFINITY),
+            ),
+            (
+                Selection::new(&store, camera, bands.coarsened(1, 2.0), top, roots.clone()).0,
+                (100.0, 500.0),
+            ),
+            (
+                Selection::new(&store, camera, bands.coarsened(1, 1.5), top, roots).0,
+                (0.0, 400.0),
+            ),
+            (flat_selection, (0.0, 300.0)),
+            (capped, (200.0, 450.0)),
+        ];
+        for (selection, ring) in cases {
+            let camera = selection.camera();
+            let far_distance = |level: usize, coord: BrickCoord| {
+                let size = (8u64 << level) as f64;
+                let mut sum = 0.0;
+                for (&at, &b) in camera.iter().zip(&coord.0) {
+                    let low = f64::from(b) * size;
+                    let far = (at - low).abs().max((at - (low + size)).abs());
+                    sum += far * far;
+                }
+                sum.sqrt()
+            };
+            for tolerance in [1, 2] {
+                let direct = selection.waiting.iter().all(|&(level, coord)| {
+                    let Some(node) = selection.nodes.get(&(level, coord)) else {
+                        return true;
+                    };
+                    if node.state != State::Whole || !node.draws {
+                        return true;
+                    }
+                    let distance = brick_distance(camera, level, coord);
+                    if !selection.placed.in_cap_at(level, coord, distance, false) {
+                        return true;
+                    }
+                    if distance > ring.1 || far_distance(level, coord) < ring.0 {
+                        return true;
+                    }
+                    let gap =
+                        level.saturating_sub(selection.bands.level_at(distance, selection.top));
+                    gap <= tolerance
+                });
+                assert_eq!(
+                    selection.far_ring_within(ring.0, ring.1, tolerance),
+                    direct,
+                    "tolerance {tolerance}, ring {ring:?}, camera {camera:?}"
+                );
+            }
+        }
+    }
 
     /// `reserve` is room for that many in all, not that many more (#167): reserving what the
     /// table's room already is, on a selection that holds nodes, makes no new room (`HashMap::reserve`
@@ -4596,8 +4873,29 @@ mod tests {
     /// What a loader and the selection make of `pond`, seen from above it: the column of level 0
     /// bricks at x = z = 0 from the surface down, as `(y, held, drawn)`.
     fn the_pond_column(pond: Pond) -> Vec<(i32, bool, bool)> {
+        let (store, selection) = the_pond(pond);
+        column_of(&store, &selection)
+    }
+
+    fn column_of(store: &BrickStore, selection: &Selection) -> Vec<(i32, bool, bool)> {
+        (-48..0)
+            .map(|y| {
+                let coord = BrickCoord([0, y, 0]);
+                (y, store.holds(0, coord), selection.draws(0, coord))
+            })
+            .collect()
+    }
+
+    /// The store and the selection of `pond`, as [`the_pond_column`] makes them.
+    fn the_pond(pond: Pond) -> (BrickStore, Selection) {
+        loaded(pond)
+    }
+
+    /// A streaming store of `source` with level 3 held round the origin, and what the loader and
+    /// the selection make of it, seen from 1 m above.
+    fn loaded(source: impl brick_store::BrickSource + 'static) -> (BrickStore, Selection) {
         let mut store = BrickStore::new();
-        store.set_source(pond);
+        store.set_source(source);
         store.build_lod(3);
         store.stream_from(3);
         let source = store.source().expect("a source");
@@ -4626,12 +4924,118 @@ mod tests {
             }
             selection.arrived(&store, wanted);
         }
-        (-48..0)
-            .map(|y| {
-                let coord = BrickCoord([0, y, 0]);
-                (y, store.holds(0, coord), selection.draws(0, coord))
-            })
-            .collect()
+        (store, selection)
+    }
+
+    /// A sea bed that slopes in `x` and in `z`, from 1 to 5 m under a sea at y = 0, with the
+    /// proofs a Planet has of it: a brick is proved solid where it is all rock or all water, and
+    /// no other (#584).
+    #[derive(Debug)]
+    struct Slope;
+
+    impl Slope {
+        /// The first Voxel of water over the bed in the column at `x`, `z`: 20 to 100 Voxels down.
+        fn bed(x: i32, z: i32) -> i32 {
+            -(60 + ((x + z) * 5).div_euclid(16)).clamp(20, 100)
+        }
+
+        /// The least and the greatest [`Self::bed`] of the columns of a brick: the bed falls as
+        /// `x + z` rises.
+        fn beds(level: usize, coord: BrickCoord) -> (i32, i32) {
+            let size = 8i32 << level;
+            let (x, z) = (coord.0[0] * size, coord.0[2] * size);
+            (Self::bed(x + size - 1, z + size - 1), Self::bed(x, z))
+        }
+
+        fn all_rock(level: usize, coord: BrickCoord) -> bool {
+            Pond::span(level, coord).1 <= Self::beds(level, coord).0
+        }
+
+        fn all_water(level: usize, coord: BrickCoord) -> bool {
+            let (low, high) = Pond::span(level, coord);
+            low >= Self::beds(level, coord).1 && high <= 0
+        }
+    }
+
+    impl brick_store::BrickSource for Slope {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            // Each Voxel is what is at its middle, as the Pond's are.
+            let (size, half) = (1 << level, (1 << level) / 2);
+            let at = |axis: usize, i: i32| coord.0[axis] * 8 * size + i * size + half;
+            let mut brick = Brick::AIR;
+            for i in 0..8 {
+                for j in 0..8 {
+                    for k in 0..8 {
+                        let (x, y, z) = (at(0, i), at(1, j), at(2, k));
+                        let material = match y {
+                            0.. => None,
+                            y if y >= Self::bed(x, z) => Some(brick_store::WATER_MATERIAL),
+                            _ => Some(ROCK),
+                        };
+                        brick.set([i as u8, j as u8, k as u8], material);
+                    }
+                }
+            }
+            brick
+        }
+        fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+            Self::all_rock(level, coord) || Self::all_water(level, coord)
+        }
+        fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+            Pond::span(level, coord).0 >= 0
+        }
+        fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+            Self::all_water(level, coord)
+        }
+        fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+            let (low, high) = Pond::span(level, coord);
+            high > -160 && low < 0
+        }
+    }
+
+    /// On a sloping bed most bricks of bed have no brick of water alone beside them, and every
+    /// one that water touches is still drawn (#584): the top of the bed in every column, and the
+    /// side each step shows.
+    #[test]
+    fn every_brick_of_a_sloping_bed_that_water_touches_is_drawn() {
+        let (store, selection) = loaded(Slope);
+        let (mut touched, mut missing) = (BTreeSet::new(), BTreeSet::new());
+        for x in -64..64 {
+            for z in -64..64 {
+                let beside = [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)];
+                let low = beside
+                    .iter()
+                    .map(|&(x, z)| Slope::bed(x, z))
+                    .fold(Slope::bed(x, z) - 1, i32::min);
+                for y in low..Slope::bed(x, z) {
+                    let coord = VoxelCoord([x, y, z]).brick();
+                    touched.insert(coord);
+                    if !selection.draws(0, coord) {
+                        missing.insert(coord);
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "{} of {} bricks of bed that water touches are not drawn, such as {:?}",
+            missing.len(),
+            touched.len(),
+            missing.iter().take(8).collect::<Vec<_>>()
+        );
+        // Water still buries water, and rock that no water touches stays buried.
+        for x in -8..8 {
+            for z in -8..8 {
+                let lowest = Slope::beds(0, BrickCoord([x, 0, z])).0;
+                let under = BrickCoord([x, lowest.div_euclid(8) - 2, z]);
+                assert!(!selection.draws(0, under), "rock under the bed: {under:?}");
+                let water = BrickCoord([x, -2, z]);
+                if Slope::all_water(0, water) && Slope::all_water(0, BrickCoord([x, -3, z])) {
+                    assert!(!selection.draws(0, water), "water under water: {water:?}");
+                    assert!(!store.holds(0, water), "water was made: {water:?}");
+                }
+            }
+        }
     }
 
     /// The first row y (from the surface down) that is a bed brick drawn, if any, and whether any
@@ -4645,6 +5049,46 @@ mod tests {
             .iter()
             .any(|&(y, held, drawn)| (-depth_rows..-1).contains(&y) && (held || drawn));
         (bed.2, water_under)
+    }
+
+    #[test]
+    fn a_water_brick_that_gains_a_sea_plant_is_drawn_and_its_neighbours_are_rechecked() {
+        // 1.6 m of water, four rows of bricks, over the bed, within the reach.
+        let (mut store, mut selection) = the_pond(Pond {
+            depth: 32,
+            reach: 40,
+            shy: false,
+        });
+        // Row -2 is plain water right under the surface brick: not made and not drawn.
+        let coord = BrickCoord([0, -2, 0]);
+        assert!(!selection.draws(0, coord));
+        let mut planted = Brick::solid(brick_store::WATER_MATERIAL);
+        planted.set([3, 0, 3], Some(brick_store::SEAGRASS_MATERIAL));
+        store.hold(0, coord, planted, true);
+        let diff = selection.rewrite(&store, &[(0, coord)]);
+
+        // It is not only water now, and it has water that is seen through beside it: it is drawn.
+        assert!(
+            selection.draws(0, coord),
+            "{:?}",
+            column_of(&store, &selection)
+        );
+        assert!(diff.added.contains(&(0, coord)), "{diff:?}");
+        // The bed under the water and the surface are still drawn, and the plain water under the
+        // Plant's brick still is not.
+        for (row, drawn) in [(-5, true), (-4, false), (-3, false), (-1, true)] {
+            assert_eq!(
+                selection.draws(0, BrickCoord([0, row, 0])),
+                drawn,
+                "row {row}"
+            );
+        }
+        // As a selection made after the change has it.
+        let fresh = select(&store, [0.5, 20.0, 0.5], 300.0);
+        for row in -5..0 {
+            let at = BrickCoord([0, row, 0]);
+            assert_eq!(selection.draws(0, at), fresh.draws(0, at), "row {row}");
+        }
     }
 
     #[test]
@@ -4731,19 +5175,86 @@ mod tests {
         use planet_gen::world_map::{NO_LAKE, NO_RECEIVER, WorldMap};
         let planet = Planet::new(WorldMap::for_tests(0xB4A7_A9AC)).with_water_reach(metres);
         let map = planet.map();
-        let texel = (0..6)
-            .flat_map(|f| {
-                (0..map.size()).flat_map(move |j| (0..map.size()).map(move |i| (f, i, j)))
-            })
-            .find(|&(f, i, j)| {
-                let t = map.texel(f, i, j);
-                match water {
-                    Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
-                    Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
-                }
-            })
-            .expect("the test map has the water");
+        // The lake: the first texel with one. The river: the one that drains the most among the
+        // land texels (not on a face's edge, whose neighbours are on another face), the widest
+        // water on the test map, so that the choice does not hang on which thin channel the
+        // erosion happened to cut first.
+        let size = map.size();
+        let all = |f: usize| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j)));
+        let texel = match water {
+            Water::Lake => (0..6)
+                .flat_map(all)
+                .find(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    t.lake != NO_LAKE && t.elevation >= 0
+                })
+                .expect("the test map has the water"),
+            Water::River => (0..6)
+                .flat_map(all)
+                .filter(|&(f, i, j)| {
+                    let t = map.texel(f, i, j);
+                    let inner = |c: u32| (8..size - 8).contains(&c);
+                    inner(i)
+                        && inner(j)
+                        && t.drainage >= 112
+                        && t.receiver != NO_RECEIVER
+                        && t.elevation >= 0
+                })
+                .max_by_key(|&(f, i, j)| {
+                    (map.texel(f, i, j).drainage, std::cmp::Reverse((f, j, i)))
+                })
+                .expect("the test map has the water"),
+        };
         let d = map.texel_direction(texel.0, texel.1, texel.2);
+        // The shared map warp (#417) moves the ground up to 403 m from where the texel is: a
+        // direction near `d`, in steps of 20 m, whose warped place has the water.
+        let wet = |dir: [f64; 3]| {
+            let t = map.warped_texel(dir);
+            match water {
+                Water::Lake => t.lake != NO_LAKE && t.elevation >= 0,
+                Water::River => t.drainage >= 112 && t.receiver != NO_RECEIVER,
+            }
+        };
+        let d = {
+            let helper = if d[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let cross = |a: [f64; 3], b: [f64; 3]| {
+                [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ]
+            };
+            let norm = |v: [f64; 3]| {
+                let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                v.map(|c| c / n)
+            };
+            let ahead = norm(cross(d, helper));
+            let aside = cross(d, ahead);
+            let step = 20.0 * brick_store::VOXELS_PER_METRE / planet.sea_radius();
+            // The lowest ground of the direction that the warp puts in this texel: the channel's.
+            let mut found: Option<(f64, [f64; 3])> = None;
+            for i in -30i32..=30 {
+                for j in -30i32..=30 {
+                    let dir = norm(std::array::from_fn(|a| {
+                        d[a] + (ahead[a] * f64::from(i) + aside[a] * f64::from(j)) * step
+                    }));
+                    if map.warped_locate(dir) != texel || !wet(dir) {
+                        continue;
+                    }
+                    let ground = planet.ground_height(dir);
+                    if found.is_none_or(|(low, _)| ground < low) {
+                        found = Some((ground, dir));
+                    }
+                }
+            }
+            found
+                .expect("the warped map has the water near its texel")
+                .1
+        };
         let radius = planet.sea_radius() + planet.ground_height(d) + 40.0;
         let camera = d.map(|c| c * radius);
         let mut store = BrickStore::new();
@@ -5190,7 +5701,8 @@ mod tests {
         let mut store = streamed(64, 4, 2);
         let mut selection = select(&store, camera, D0);
         load_everything(&mut store, &mut selection);
-        assert_eq!(selection.holes(&store), 0);
+        assert_eq!(selection.holes(), 0);
+        assert_eq!(selection.look_for_holes(&store), 0);
         assert_eq!(selection.soft_misses_by_level(), [0; LEVELS]);
         let (level, coord) = selection
             .nodes
@@ -5201,10 +5713,99 @@ mod tests {
         // Eviction does this only to what is not drawn split: a store that did it anyway is what the
         // count is there to find.
         assert!(store.evict_children(level, coord, |_, _| false).is_some());
-        assert_eq!(selection.holes(&store), 1);
-        // The look shared among threads counts what one does, whatever the threads.
+        assert_eq!(selection.look_for_holes(&store), 1);
+        // The store lists what eviction took; draining it into the selection is what a publish
+        // does, and the incremental count matches the full look.
+        assert_eq!(selection.holes(), 0);
+        let evicted = store.take_evicted();
+        assert_eq!(evicted, [(level, coord)]);
+        assert!(store.take_evicted().is_empty(), "take_evicted drains");
+        selection.sync_evictions(&store, &evicted);
+        assert_eq!(selection.holes(), 1);
+        // And the full look shared among threads counts what one does, whatever the threads.
         for threads in [1, 2, 3, 4, 7] {
             assert_eq!(selection.holes_by(&store, threads), 1, "{threads} threads");
+        }
+    }
+    #[test]
+    fn the_incremental_hole_count_is_the_full_look_over_a_random_streaming_run() {
+        for s0 in 1..=12u64 {
+            let mut seed: u64 = 0x9E37_79B9_7F4A_7C15 ^ (s0 * 0x1234_5678_9ABC);
+            let mut rnd = move |n: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % n.max(1)
+            };
+            let mut store = streamed(64, 5, 3);
+            let mut camera = [0.5, 20.0, 0.5];
+            let mut selection = select(&store, camera, D0);
+            let mut pending = Vec::new();
+            let mut holes_seen = 0usize;
+            let mut evictions = 0usize;
+            for step in 0..4000 {
+                match rnd(10) {
+                    0..=3 => {
+                        for a in [0, 2] {
+                            camera[a] = (camera[a] + rnd(81) as f64 - 40.0).clamp(-500.0, 500.0);
+                        }
+                        camera[1] = 2.0 + rnd(200) as f64;
+                        selection.update(&store, camera);
+                    }
+                    4..=5 => {
+                        arrive_nearest(
+                            &mut store,
+                            &mut selection,
+                            &mut pending,
+                            camera,
+                            rnd(64) as usize,
+                        );
+                    }
+                    6..=7 => {
+                        let careless = rnd(4) == 0;
+                        let pass = store.begin_eviction_pass();
+                        let mut out = Vec::new();
+                        let sel = &selection;
+                        let pend = pending.clone();
+                        for part in 0..BrickStore::EVICTION_PARTS {
+                            store.eviction_candidates(
+                                part,
+                                pass,
+                                |l, c| !careless && (sel.splits(l, c) || pend.contains(&(l, c))),
+                                |_, _| 0,
+                                &mut out,
+                            );
+                        }
+                        out.sort_unstable_by_key(|c| c.order());
+                        let take = rnd(out.len() as u64 + 1) as usize;
+                        let mut taken = Vec::new();
+                        for c in out.into_iter().take(take) {
+                            let wanted = |l: usize, k: BrickCoord| {
+                                !careless && (selection.splits(l, k) || pending.contains(&(l, k)))
+                            };
+                            if store.evict_children(c.level, c.coord, wanted).is_some() {
+                                taken.push(c.unit());
+                            }
+                        }
+                        evictions += taken.len();
+                        let evicted = store.take_evicted();
+                        selection.sync_evictions(&store, &evicted);
+                    }
+                    8 => {
+                        let d0 = [16.0, 24.0, 32.0, 48.0][rnd(4) as usize];
+                        selection.set_bands(Bands::with_d0(d0));
+                        selection.relook_some(&store, 1 + rnd(400) as usize, 1 + rnd(400) as usize);
+                    }
+                    _ => {
+                        selection.relook_some(&store, 1 + rnd(400) as usize, 1 + rnd(400) as usize);
+                    }
+                }
+                let full = selection.look_for_holes(&store);
+                holes_seen = holes_seen.max(full);
+                assert_eq!(selection.holes(), full, "seed {s0}, step {step}");
+            }
+            eprintln!("seed {s0}: most holes at once {holes_seen}, units evicted {evictions}");
+            assert!(holes_seen > 0, "seed {s0}: the run made no hole");
         }
     }
 }

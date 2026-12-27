@@ -5,7 +5,7 @@
 //! goldens of the four regimes at the floor tier.
 //!
 //! The goldens set a Weather override and pin `CloudTier::FLOOR`, so neither the adaptive quality
-//! nor the seeded Weather can move a hash (ADR 0013). They look up from the side of the 320 km
+//! nor the seeded Weather can move a hash (ADR 0013). They look up from the side of the 100 km
 //! Planet (like `atmosphere.rs`'s), where the clouds' sizes in metres are the game's; the look is
 //! slice 1d's, and what they hold is that the pass is deterministic and its composite is where it is.
 
@@ -22,9 +22,9 @@ use render::{
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 144;
-/// The Planet's sea level, 320 km, in Voxels: the weather and the clouds' sizes are in metres over
+/// The Planet's sea level, 100 km home Planet, in Voxels: the weather and the clouds' sizes are in metres over
 /// a Planet of this size, so a view of the sky is from the side of one (as `atmosphere.rs`'s are).
-const GROUND_LEVEL: f64 = 320_000.0 * 20.0;
+const GROUND_LEVEL: f64 = 100_000.0 * 20.0;
 /// The frames each golden is of: the history has been fed for a whole period of the march's
 /// jitter (a 4 x 4 block).
 const FRAMES: usize = 16;
@@ -69,6 +69,7 @@ fn gpu_on(backend: RtBackend, width: u32, height: u32) -> Offscreen {
     // The sun 40 degrees up.
     gpu.set_local_sun(0.0, 40f32.to_radians(), DEFAULT_ANGULAR_RADIUS);
     gpu.set_cloud_tier(CloudTier::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
@@ -578,9 +579,15 @@ fn od_over_the_camera(gpu: &Offscreen) -> f32 {
     map[0][(size / 2) * size + size / 2][2]
 }
 
-/// A sea of cloud over the camera at its full cover: the sky is closed and thick over it.
+/// A sea of cloud over the camera at its full cover: the sky is closed and thick over it. The
+/// Weather is held at a time whose drift puts the 100 km home Planet's weather field's thick part
+/// over the test's +x floor (at time 0 the same field has a gap there, as `gap()` has).
 fn overcast() -> Weather {
-    Weather::Override(WeatherOverride::new(Regime::Sea).with_cover(1.0))
+    Weather::Override(
+        WeatherOverride::new(Regime::Sea)
+            .with_cover(1.0)
+            .at_time(3_000.0),
+    )
 }
 
 /// Broken cumulus at a cover of 0.4, at time 0, where the camera's place is in a gap: there are clouds
@@ -683,7 +690,8 @@ fn the_shadow_map_is_filled_over_frames_and_read_when_a_generation_is_whole() {
 }
 
 /// The floor's map is 256² of one cascade; the ceiling's is cascaded and finer; what each holds in
-/// GPU memory is what the plan says and well inside the scene's budget (704 MiB).
+/// GPU memory is what the plan says and well inside the scene's budget (4 GiB on the default
+/// profile and 512 MiB on the low-end profile; 704 MiB when this was written).
 #[test]
 fn the_floor_map_is_256_squared_and_the_ceiling_is_cascaded_and_each_is_the_memory_it_says() {
     let mut bytes = Vec::new();
@@ -1070,8 +1078,9 @@ fn clouds_on_the_far_side_of_the_planet_do_not_dim_a_place_in_the_night() {
 /// one-octave weather field, the puffs' rounded shoulder and dome, two-scale billows and the
 /// widened light-density edge ramp), and again in round 9 (35 967 texels: the cumulus weather's
 /// height term, stronger gated billows, -0.38 cumulus soft ramp and the towers' coarser weather
-/// weights). As the note above says, this map has always differed between lavapipe and the 4090
-/// beyond its tolerance.
+/// weights), and again in round 10 (#452: the cauliflower's erosion saturates, so no pit is deep
+/// enough to be a hollow; recorded from the lavapipe run of CI). As the note above says, this map has always differed between lavapipe and
+/// the 4090 beyond its tolerance.
 #[test]
 fn the_shadow_map_that_the_march_fills_matches_its_golden() {
     let mut gpu = gpu(64, 36);
@@ -1542,43 +1551,133 @@ fn a_scrub_of_time_a_cycled_wind_or_a_nudged_cover_does_not_read_the_old_clouds_
     }
 }
 
-#[test]
-fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
-    // 10 m of drift a frame, so a generation read 8 to 16 frames after it was filled is 80 to 160 m
-    // behind: several cells of the coarse levels, were the lookup not moved by the drift
-    // (`drift_since`, unit-tested in `clouds.rs`). The cache moves the picture by well under a level
-    // either way (the 8-bit picture shows a cache only to a thousandth of a level on this small
-    // view), so this holds that the shifted lookup reads the right cells and no wrong ones.
+/// How far a run with the density cache is from the density function's, under a Weather that has
+/// drifted all along: see [`cache_off_in`].
+#[derive(Debug)]
+struct CacheOff {
+    /// The sum of the picture's differences (linear light), as a share of the function's sum.
+    picture: f64,
+    /// The same of the optical depths of the shadow map's finest cascade.
+    shadow_map: f64,
+    /// How much lighter (above 0) or darker the cached picture is than the function's, as a whole.
+    picture_bias: f64,
+}
+
+/// An overcast deck under `wind`, seen from above it, with three levels of cache and with none.
+fn cache_off_in(wind: [f32; 3]) -> CacheOff {
     let n = cache_frames(3) + 2 * 8 + 4;
     let view = view_at(1500.0, 3.0);
+    // The picture in linear light, and the optical depths of the shadow map's finest cascade.
     let run = |tier: CloudTier| {
         let mut gpu = gpu(WIDTH, HEIGHT);
         gpu.set_cloud_tier(tier);
-        let mut image = None;
         for i in 0..n {
             gpu.set_weather(Weather::Override(
                 WeatherOverride::new(Regime::Deck)
                     .with_cover(0.9)
-                    .with_wind([25.0, 0.0, 12.0])
+                    .with_wind(wind)
                     .at_time(i as f64 * 0.4),
             ));
-            image = Some(gpu.render(&view));
+            gpu.render(&view);
         }
-        image.expect("frames")
+        let light: Vec<f64> = (gpu.read_hdr_and_bloom().0.2.iter())
+            .map(|c| f64::from(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]))
+            .collect();
+        let depths: Vec<f64> = gpu.read_cloud_shadow_map().expect("live")[0]
+            .iter()
+            .map(|t| f64::from(t[2]))
+            .collect();
+        (light, depths)
     };
-    let served = run(cached(3));
-    let plain = run(CloudTier::FLOOR);
-    let mean: f64 = served
-        .rgba
-        .iter()
-        .zip(&plain.rgba)
-        .map(|(a, b)| f64::from(a.abs_diff(*b)))
-        .sum::<f64>()
-        / served.rgba.len() as f64;
-    eprintln!("a gale: the cache moves the picture by {mean:.4} levels");
-    // A quarter of an 8-bit level: the #422 haze look moves the 8-bit quantisation floor of this
-    // tiny mean to 0.20 levels, still well under a level either way.
-    assert!(mean < 0.25, "the cache lags the drift: {mean} levels");
+    let (served, plain) = (run(cached(3)), run(CloudTier::FLOOR));
+    let sum = |plain: &[f64]| {
+        let total: f64 = plain.iter().sum();
+        assert!(total > 100.0, "nothing to compare: {total}");
+        total
+    };
+    // How far the cached run is from the function's, as a share of the function's sum.
+    let off = |served: &[f64], plain: &[f64]| {
+        served
+            .iter()
+            .zip(plain)
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f64>()
+            / sum(plain)
+    };
+    CacheOff {
+        picture: off(&served.0, &plain.0),
+        shadow_map: off(&served.1, &plain.1),
+        picture_bias: served.0.iter().sum::<f64>() / sum(&plain.0) - 1.0,
+    }
+}
+
+#[test]
+fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
+    // 10 m of drift a frame or more, so a generation read 8 to 16 frames after it was filled is
+    // well over 80 m behind: several cells of the coarse levels, were the lookup not moved by the
+    // drift (`drift_since`, unit-tested in `clouds.rs`). The cache is an approximation of its own,
+    // which clear air shows (some 4% of the picture's linear light here, in still air too), so a
+    // gale is held to what the same cache does in still air, and not to a count of display levels.
+    let still = cache_off_in([0.0; 3]);
+    // The camera's up is +x: this gale's x lifts the clouds through their layer as it blows.
+    let gale = cache_off_in([25.0, 0.0, 12.0]);
+    // Level at the camera, and hard: the shadow map, which reads the cache all along the light's
+    // way, shows a lookup that was not moved by the drift (at five times its still-air distance).
+    let level = cache_off_in([0.0, 100.0, 48.0]);
+    eprintln!("the cache off the function: still {still:?}, gale {gale:?}, level gale {level:?}");
+    assert!(
+        still.picture > 0.0 && still.shadow_map > 0.0,
+        "the cache was not read"
+    );
+    // By the sign and not the size of the difference: the cache darkens this picture in still air,
+    // and a cache read at the wrong height reads thinner cloud, which cancels that and comes out
+    // closer in size while it is further off (#492).
+    assert!(
+        (gale.picture_bias - still.picture_bias).abs() < 0.25 * still.picture_bias.abs(),
+        "a gale makes the cached picture {} lighter than the function's, still air {}",
+        gale.picture_bias,
+        still.picture_bias
+    );
+    assert!(
+        level.shadow_map < 3.0 * still.shadow_map,
+        "in a gale the cache moves the optical depths by {} of their sum, in still air by {}",
+        level.shadow_map,
+        still.shadow_map
+    );
+}
+
+#[test]
+fn a_cache_that_is_read_in_a_wind_that_blows_up_or_down_reads_each_places_own_height() {
+    // The drift moves the clouds' noise and not their layers (`layer_ext` takes a place's height
+    // from the place itself), so the cache is read at the place's own height, toward where its
+    // noise was. Read at the height of where the noise was, a wind that is vertical at the camera
+    // reads the cloud above or below (#492). The noise itself moves up or down with such a wind,
+    // which a read at the same height cannot follow, so the shadow map is held near a level wind's
+    // of the same speed, not at it.
+    let still = cache_off_in([0.0; 3]);
+    let level = cache_off_in([0.0, 100.0, 48.0]);
+    // The camera's up is +x; 111 m/s, as fast as the level wind.
+    let up = cache_off_in([111.0, 0.0, 0.0]);
+    let down = cache_off_in([-111.0, 0.0, 0.0]);
+    eprintln!(
+        "the cache off the function: still {still:?}, level {level:?}, up {up:?}, down {down:?}"
+    );
+    for (name, wind) in [("up", up), ("down", down)] {
+        assert!(
+            wind.shadow_map < 4.0 * level.shadow_map,
+            "a wind {name} moves the optical depths by {} of their sum, a level one by {}",
+            wind.shadow_map,
+            level.shadow_map
+        );
+        // (By the sign as well as the size: a cache read at the wrong height makes the picture
+        // lighter in one wind and much darker in the other.)
+        assert!(
+            (wind.picture_bias - still.picture_bias).abs() < 0.5 * still.picture_bias.abs(),
+            "a wind {name} makes the cached picture {} lighter than the function's, still air {}",
+            wind.picture_bias,
+            still.picture_bias
+        );
+    }
 }
 
 /// The optical depths of the shadow map's finest cascade under `tier`, with the cache live well before
@@ -1681,8 +1780,8 @@ fn octaves_the_extras_and_the_resolution_each_change_the_picture_and_stay_finite
     }
 }
 
-/// A look whose air is thick all the way up (Mie haze over 3 km, not the physical air's 35 m layer
-/// at the ground): the only air in which the cloud's samples are at different transmittances.
+/// A look whose air is thick all the way up (a dense Mie haze over 3 km, far past the game's
+/// clear air): the only air in which the cloud's samples are at different transmittances.
 fn murky_look() -> render::look::Look {
     let mut air = render::atmosphere::Atmosphere::PHYSICAL;
     air.mie_scattering = [3.0e-4; 3];
@@ -1690,16 +1789,14 @@ fn murky_look() -> render::look::Look {
     air.mie_height = 3000.0;
     render::look::Look {
         atmosphere: Some(air),
-        ..render::look::Look::HERO_B_UNTINTED
+        ..render::look::Look::PHYSICAL
     }
 }
 
 #[test]
 fn the_per_step_transmittance_changes_the_picture_where_the_air_is_thick() {
-    // Under the hero look the air is a haze 35 m deep at the ground and thin Rayleigh above it, so
-    // every sample of a cloud kilometres away is at the same transmittance as the cloud's front: the
-    // extra changes the radiance by 1e-5 and the 8-bit picture not at all (measured: not one byte of
-    // the floor's). In air that is thick up to the clouds it does.
+    // In clear air every sample of a cloud kilometres away is at nearly the same transmittance as
+    // the cloud's front, so the extra hardly shows. In air that is thick up to the clouds it does.
     let draw = |step_transmittance: bool| {
         let mut gpu = gpu(WIDTH, HEIGHT);
         gpu.set_look(murky_look());

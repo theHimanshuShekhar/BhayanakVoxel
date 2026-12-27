@@ -241,7 +241,7 @@ mod tests {
     /// prints it): `RECORD_TO=lookdev-sites.toml cargo test --release -p client --bin client -- --ignored
     /// record_the_showcase_sites`.
     #[test]
-    #[ignore = "makes the 320 km world map (25 s cold, from the cache after) and searches it"]
+    #[ignore = "makes the world map (25 s cold, from the cache after) and searches it"]
     fn record_the_showcase_sites() {
         let planet = Planet::new(crate::world_map().0);
         let world = World::new(&planet, machine::bulk_threads());
@@ -255,7 +255,7 @@ mod tests {
 
     /// The sites are the same at 1, 4 and all threads.
     #[test]
-    #[ignore = "makes the 320 km world map (25 s cold, from the cache after) and searches it three times"]
+    #[ignore = "makes the world map (25 s cold, from the cache after) and searches it three times"]
     fn the_sites_are_the_same_at_1_4_and_all_threads() {
         let planet = Planet::new(crate::world_map().0);
         let at = |threads| find(&World::new(&planet, threads)).expect("the three sites");

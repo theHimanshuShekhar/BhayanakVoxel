@@ -147,7 +147,16 @@ pub(super) fn forest_floor(t: &Tour) -> Result<Found, String> {
     let w = t.world;
     let forests = ids(&["Temperate forest", "Lush valley", "Boreal valley"]);
     let nodes = candidates(t, &forests, (5.0, 700.0), 64);
-    let trees = [PlantKind::Broadleaf, PlantKind::Conifer];
+    let trees = [
+        PlantKind::Oak,
+        PlantKind::Maple,
+        PlantKind::Birch,
+        PlantKind::Beech,
+        PlantKind::Pine,
+        PlantKind::Spruce,
+        PlantKind::Fir,
+        PlantKind::Larch,
+    ];
     let best = t.survey.best_in(1, nodes.len(), |n| {
         let d = t.survey.dirs[nodes[n]];
         let sites = plants_near(w, d, 40.0);
@@ -173,10 +182,16 @@ pub(super) fn forest_floor(t: &Tour) -> Result<Found, String> {
         target: Spot::At(add(tree.anchor, mul(tree.up, 4.0 * M))),
         site: Spot::At(tree.anchor),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.02),
         cave: false,
     })
 }
+
+const CONIFERS: [PlantKind; 4] = [
+    PlantKind::Pine,
+    PlantKind::Spruce,
+    PlantKind::Fir,
+    PlantKind::Larch,
+];
 
 /// Snowy conifers from 50 m: the node of the cold Biomes with the most conifers wearing snow
 /// within 80 m, and the highest of them, seen from 50 m away and 6 m up.
@@ -195,7 +210,7 @@ pub(super) fn snowy_conifers(t: &Tour) -> Result<Found, String> {
         let sites = plants_near(w, d, 80.0);
         let snowy: Vec<&PlantSite> = sites
             .iter()
-            .filter(|s| s.kind == PlantKind::Conifer && s.snowy)
+            .filter(|s| CONIFERS.contains(&s.kind) && s.snowy)
             .collect();
         let tallest = snowy
             .iter()
@@ -215,7 +230,6 @@ pub(super) fn snowy_conifers(t: &Tour) -> Result<Found, String> {
         target: Spot::At(add(tree.anchor, mul(tree.up, tree.height * 0.5))),
         site: Spot::At(tree.anchor),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -230,7 +244,7 @@ pub(super) fn jungle_canopy(t: &Tour) -> Result<Found, String> {
         let d = t.survey.dirs[nodes[n]];
         let count = plants_near(w, d, 150.0)
             .iter()
-            .filter(|s| s.kind == PlantKind::Jungle)
+            .filter(|s| matches!(s.kind, PlantKind::JungleTree | PlantKind::SmallJungleTree))
             .count();
         (count > 0).then_some((count as f64, (d, count)))
     });
@@ -245,7 +259,6 @@ pub(super) fn jungle_canopy(t: &Tour) -> Result<Found, String> {
         target: Spot::Eye(d, 0.0),
         site: Spot::Eye(d, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -314,7 +327,6 @@ pub(super) fn forest_edge(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(d, 0.0),
         site: Spot::Eye(camera, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.002),
         cave: false,
     })
 }

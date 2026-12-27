@@ -13,13 +13,12 @@
 //! the greatest within the reach.
 
 use planet_gen::world_map::cache;
-use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, WORLD_RADIUS};
+use planet_gen::world_map::{ELEVATION_UNITS_PER_METRE, Family, WORLD_RADIUS, wall_reach};
 
-const REACHES: [usize; 3] = [6, 10, 14];
 const DRAINAGES: [u8; 3] = [112, 104, 96];
 const WALLS_M: [f64; 7] = [250.0, 200.0, 150.0, 120.0, 100.0, 80.0, 60.0];
-/// The build's: `WALL_REACH`, and the drainages and the valley's wall of `reclassify`.
-const BUILD_REACH: usize = 10;
+/// The build's: the drainages and the valley's wall of `reclassify`; the wall reach is metric
+/// ([`planet_gen::world_map::wall_reach`]) and is read from the map's radius and size.
 const BUILD_CANYON_DRAINAGE: u8 = 112;
 const BUILD_VALLEY_DRAINAGE: u8 = 96;
 const BUILD_VALLEY_WALL_M: f64 = 60.0;
@@ -33,10 +32,16 @@ fn main() {
     let dir = cache::default_dir();
     let loaded = cache::load_or_build(dir.as_deref(), seed, size, WORLD_RADIUS, machine::threads());
     let map = loaded.map;
+    let build_reach = wall_reach(map.radius(), map.size());
+    let reaches = [
+        build_reach.saturating_sub(4).max(1),
+        build_reach,
+        build_reach + 4,
+    ];
     let s = size as usize;
     let units = f64::from(ELEVATION_UNITS_PER_METRE);
     // For each row, the counts: land, the map's canyons, and for each (reach, drainage, wall).
-    let combos = REACHES.len() * DRAINAGES.len() * WALLS_M.len();
+    let combos = reaches.len() * DRAINAGES.len() * WALLS_M.len();
     // After the combinations, the valleys left at each canyon wall.
     let width = 2 + combos + WALLS_M.len();
     let rows = machine::par_pieces(6 * s, machine::threads(), |row| {
@@ -51,7 +56,7 @@ fn main() {
             counts[1] += u64::from(here.family == Family::Canyon);
             let height =
                 |a: usize, b: usize| i32::from(map.texel(face, a as u32, b as u32).elevation);
-            for (r, &reach) in REACHES.iter().enumerate() {
+            for (r, &reach) in reaches.iter().enumerate() {
                 if i < reach || j < reach || i + reach >= s || j + reach >= s {
                     continue;
                 }
@@ -65,7 +70,7 @@ fn main() {
                     .map(|(a, b)| (at(a, b) - base).min(at(-a, -b) - base))
                     .max()
                     .unwrap_or(0);
-                if reach == BUILD_REACH
+                if reach == build_reach
                     && here.drainage >= BUILD_VALLEY_DRAINAGE
                     && f64::from(walls) >= BUILD_VALLEY_WALL_M * units
                 {
@@ -108,7 +113,7 @@ fn main() {
         print!(" {m:>6.0}");
     }
     println!();
-    for (r, &reach) in REACHES.iter().enumerate() {
+    for (r, &reach) in reaches.iter().enumerate() {
         for (d, &drainage) in DRAINAGES.iter().enumerate() {
             print!("{reach:>6} {drainage:>5}");
             for w in 0..WALLS_M.len() {
@@ -119,7 +124,7 @@ fn main() {
         }
     }
     println!(
-        "valley share of the land (%) at reach {BUILD_REACH}, drainage {BUILD_VALLEY_DRAINAGE}, walls {BUILD_VALLEY_WALL_M} m, when the canyon (drainage {BUILD_CANYON_DRAINAGE}) has the walls above:"
+        "valley share of the land (%) at reach {build_reach}, drainage {BUILD_VALLEY_DRAINAGE}, walls {BUILD_VALLEY_WALL_M} m, when the canyon (drainage {BUILD_CANYON_DRAINAGE}) has the walls above:"
     );
     print!("{:>12}", "");
     for m in WALLS_M {

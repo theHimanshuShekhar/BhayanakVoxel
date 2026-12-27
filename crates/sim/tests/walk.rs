@@ -135,14 +135,14 @@ impl Pair {
         lag: usize,
     ) -> Self {
         let (link, server_end) = loopback();
-        let (mut client, mut server) = (
+        let (client, mut server) = (
             Predictor::new(client),
             Server::new(server, [0.0; 3])
                 .with_debug_client(0)
                 .without_dig_timing(),
         );
+        // The rate is of the server's ball: the client makes what its ticks touch.
         if let Some(rate) = ground_rate {
-            client = client.with_ground_rate(rate);
             server = server.with_ground_rate(rate);
         }
         Self {
@@ -164,9 +164,9 @@ impl Pair {
     /// Lets the speed make the ground up to `ceiling` bricks a tick on each side, instead of what
     /// this machine gives, and makes it on `threads` threads if given.
     fn with_ground_limits(mut self, ceiling: usize, threads: Option<usize>) -> Self {
-        self.client = self.client.with_ground_limits(Some(ceiling), threads);
         self.server = self.server.with_ground_ceiling(ceiling);
         if let Some(threads) = threads {
+            self.client = self.client.with_ground_threads(threads);
             self.server = self.server.with_ground_threads(threads);
         }
         self
@@ -477,8 +477,8 @@ fn run_a_kilometre() -> (Pair, [f64; 3]) {
 
 // What the ground has to do for the character to run on it, counted and not timed, so that this test
 // gates on every machine (#193). The ground keeps up (the character never waits for it: #166), it
-// does so within the work a tick is allowed (at most `Ground::rate` bricks, which is what makes a
-// tick fit in its time, below) and it takes a bounded memory. That a tick of that work fits in the
+// does so within the work a tick is allowed (at most `Ground::rate` bricks on the server, and under
+// a hundred on the client, which is what makes a tick fit in its time, below) and it takes a bounded memory. That a tick of that work fits in the
 // time it has is a wall-clock check, in the next test.
 #[test]
 fn a_character_runs_a_kilometre_from_the_spawn_without_stopping_while_the_ground_keeps_up() {
@@ -499,11 +499,17 @@ fn a_character_runs_a_kilometre_from_the_spawn_without_stopping_while_the_ground
     assert_eq!(pair.waited, 0, "stopped to wait for the ground");
     pair.assert_agree();
 
-    // A tick generates no more bricks than a fill may, on each side: the work that a tick's time
-    // is spent on is bounded, whatever the machine.
+    // The client makes what its ticks touch, under a hundred bricks (#544; 74 measured); a tick of the
+    // server generates no more bricks than a fill may. The work that a tick's time is spent on is
+    // bounded, whatever the machine.
+    assert!(
+        pair.ground_made.0 < 100,
+        "{} bricks in a tick of the client",
+        pair.ground_made.0
+    );
     let rate = pair.client.ground().rate() as u64;
     assert!(
-        pair.ground_made.0 <= rate && pair.ground_made.1 <= rate,
+        pair.ground_made.1 <= rate,
         "bricks generated in a tick (client, server): {:?}, of {rate} at the most",
         pair.ground_made
     );
@@ -571,21 +577,118 @@ fn nothing_is_generated_for_a_collision_query_only_for_the_ground() {
     };
     let mut pair = Pair::new(store, None, 0);
     pair.spawn(start);
-    // Stands on the ground until all of it is there...
+    // Stands on the ground until all of the server's is there, and goes to and fro once, which
+    // makes what the client's ticks touch on the way...
     pair.run(120, 1000, |_, _| MoveInput::default());
-    let ground = made.load(Ordering::SeqCst);
-    assert!(ground > 0);
-    // ...and then walks to and fro within it, and nothing is made at all. The legs are 10 inputs,
-    // 15 Voxels or two bricks: the ball is moved when the character is more than 3 bricks from
-    // its centre (`ground::RECENTRE`), and a leg of 20 inputs, 30 Voxels, crossed that where the
-    // Spawn of generator 9 stands in its brick (it did not at generator 8's: 11 000 bricks made).
-    pair.run(420, 1000, |pair, i| MoveInput {
-        forward: if i / 10 % 2 == 0 { 1 } else { -1 },
+    let to_and_fro = |pair: &Pair, i: u64| MoveInput {
+        forward: if (i / 10).is_multiple_of(2) { 1 } else { -1 },
         heading: cross(axis, pair.client_state().position),
         ..MoveInput::default()
-    });
+    };
+    pair.run(220, 1000, to_and_fro);
+    let ground = made.load(Ordering::SeqCst);
+    assert!(ground > 0);
+    // ...and then goes on to and fro within it, and nothing is made at all. The legs are 10
+    // inputs, 15 Voxels or two bricks: the server's ball is moved when the character is more than
+    // 3 bricks from its centre (`ground::RECENTRE`), and a leg of 20 inputs, 30 Voxels, crossed
+    // that where the Spawn of generator 9 stands in its brick (it did not at generator 8's:
+    // 11 000 bricks made).
+    pair.run(520, 1000, to_and_fro);
     assert_eq!(made.load(Ordering::SeqCst), ground);
     pair.assert_agree();
+}
+
+/// Walks or runs from the real Planet's Spawn for `inputs` inputs after the first second, with the
+/// ground of both sides made on `threads` threads if given. Returns the pair and the bricks that
+/// the client made in its worst tick of those after the first second.
+fn steady_walk(inputs: u64, run: bool, threads: Option<usize>) -> (Pair, u64) {
+    let (start, axis) = spawn_and_way();
+    let mut pair = Pair::new(real_planet, None, 2);
+    if let Some(threads) = threads {
+        pair.client = pair.client.with_ground_threads(threads);
+        pair.server = pair.server.with_ground_threads(threads);
+    }
+    pair.spawn(start);
+    let input = move |pair: &Pair, _| MoveInput {
+        forward: 1,
+        run,
+        jump: pair.sent % 60 == 30,
+        heading: cross(axis, pair.client_state().position),
+        ..MoveInput::default()
+    };
+    pair.run(60, 1000, input);
+    pair.ground_made.0 = 0;
+    pair.run(60 + inputs, 2000 + 2 * inputs, input);
+    let worst = pair.ground_made.0;
+    (pair, worst)
+}
+
+#[test]
+fn a_tick_of_a_steady_walk_or_run_makes_under_a_hundred_bricks_on_the_client() {
+    for run in [false, true] {
+        let (pair, worst) = steady_walk(20 * u64::from(TICK_RATE_HZ), run, None);
+        eprintln!(
+            "run {run}: {} bricks in {} inputs, worst tick {worst}",
+            pair.client.ground().generated(),
+            pair.sent
+        );
+        pair.assert_agree();
+        assert_eq!(pair.waited, 0, "stopped to wait, running: {run}");
+        assert!(worst < 100, "{worst} bricks in a tick, running: {run}");
+    }
+}
+
+#[test]
+fn the_walk_is_the_same_with_the_ground_made_on_1_4_and_all_threads() {
+    let walk = |threads| {
+        let (pair, _) = steady_walk(5 * u64::from(TICK_RATE_HZ), true, threads);
+        pair.assert_agree();
+        (pair.client_state(), pair.client.ground().generated())
+    };
+    let one = walk(Some(1));
+    for threads in [Some(4), None] {
+        let other = walk(threads);
+        assert!(one.0.identical(&other.0), "{threads:?}");
+        assert_eq!(one.1, other.1, "{threads:?}");
+    }
+}
+
+/// The client makes its ground as its ticks find it lacking, and the server holds a ball of it
+/// made in advance: that they end in the same bits says that the client's is exact.
+#[test]
+fn a_fall_and_a_teleport_onto_ground_that_is_not_held_land_exactly_as_on_the_servers() {
+    let (start, _) = spawn_and_way();
+    let above = |point: [f64; 3], metres: f64| {
+        let radius = distance(point, [0.0; 3]);
+        point.map(|c| c / radius * (radius + metres * VOXELS_PER_METRE))
+    };
+    let mut pair = Pair::new(real_planet, None, 2);
+    // 40 m up: the fall ends on ground that nothing has asked for.
+    pair.spawn(above(start, 40.0));
+    pair.run(10 * u64::from(TICK_RATE_HZ), 2000, |_, _| {
+        MoveInput::default()
+    });
+    pair.assert_agree();
+    assert!(pair.client_state().grounded, "{:?}", pair.client_state());
+    let landed = distance(pair.client_state().position, start);
+    assert!(landed < 10.0 * VOXELS_PER_METRE, "{landed} from the Spawn");
+    // And put down again, 200 m along the ground, from 5 m up.
+    let (there, _) = ground_200_m_away();
+    let there = there.0.map(f64::from);
+    let made = pair.client.ground().generated();
+    pair.spawn(above(there, 5.0));
+    let sent = pair.sent;
+    pair.run(sent + 5 * u64::from(TICK_RATE_HZ), 2000, |_, _| {
+        MoveInput::default()
+    });
+    pair.assert_agree();
+    assert!(pair.client_state().grounded, "{:?}", pair.client_state());
+    let landed = distance(pair.client_state().position, there);
+    assert!(landed < 10.0 * VOXELS_PER_METRE, "{landed} from the point");
+    assert!(
+        pair.client.ground().generated() > made,
+        "nothing was touched"
+    );
 }
 
 #[test]
@@ -1237,7 +1340,8 @@ fn the_client_and_the_server_agree_on_every_bit_of_hanging_on_until_the_stamina_
     let spot = Spot::new();
     let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
-    pair.dig(spot.cube(Material(35), 40, 90.0 + 40.0, 20.0), true);
+    let block = spot.cube(Material(35), 40, 90.0 + 40.0, 20.0);
+    pair.dig(block, true);
     pair.run(60, 1000, |_, _| MoveInput::default());
 
     let mut modes = Modes::default();
@@ -1399,7 +1503,14 @@ fn on_a_machine_of_2_threads_the_boost_is_held_to_the_ground_that_is_made_and_go
     );
     let mean = flight.metres.iter().skip(1).sum::<f64>() / (flight.metres.len() - 1) as f64;
     assert!((10.0..45.0).contains(&mean), "{mean:.1} m/s");
-    assert!(flight.metres.iter().all(|&m| m > 5.0), "stopped");
+    // Held at the edge of its leash for a second where the ground it flies over takes more bricks
+    // than the floor makes in a tick (1 m on the terrain wave's ground, #417, between 28 and 37),
+    // but never stopped: no two seconds running are under 5 m.
+    assert!(
+        flight.metres.windows(2).all(|w| w[0] > 5.0 || w[1] > 5.0),
+        "stopped: {:?}",
+        flight.metres
+    );
 }
 
 /// The ground is a function of the inputs and not of the threads that made it (ADR 0003): the
@@ -1478,7 +1589,12 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// pinned ([`PINNED_CEILING`]), so that the run does not depend on the machine's threads.
 /// Remade again for #295's ground (generator 15: it was `0xe1bf_2d9c_c7b4_5479` on generator 14's),
 /// and for #296's Spawn (generator 24: it was `0x664f_344d_5318_2894` through generators 15 to 23).
-const GOLDEN_MODES: u64 = 0xa2fb_4eac_8408_e575;
+/// Remade for #417's ground (generator 26: it was `0xa2fb_4eac_8408_e575` through generators 24 and
+/// 25), and again for its review round (the jittered receivers: the ground is another): the wall is
+/// turned a step now, as the climbing test's, because the spot's heading met the unturned one at its
+/// corner and the run no longer climbed.
+/// Remade for the Glaciers and the carved terrain (#418, generator 37).
+const GOLDEN_MODES: u64 = 0xbbcc_3430_9b08_8be9;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.
@@ -1506,7 +1622,9 @@ fn the_run_through_every_mode() -> (u64, Modes) {
     let mut pair = spot_pair(spot.at(0.0, 4.0));
     pair.run(60, 1000, |_, _| MoveInput::default());
     // The Edits wait for each other: the server allows only so many Voxels a second.
-    pair.dig(spot.cube(Material(35), 40, 130.0, 20.0), true);
+    let mut wall = spot.cube(Material(35), 40, 130.0, 20.0);
+    wall.rotation = 1; // turned a step, as the wall of the climbing test (#417)
+    pair.dig(wall, true);
     for _ in 0..600 {
         pair.tick(MoveInput::default());
     }
