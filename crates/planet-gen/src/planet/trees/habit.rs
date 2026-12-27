@@ -341,8 +341,8 @@ pub(super) fn shaping_of(k: &Reacts, around: &Surroundings, twist_way: [f64; 2])
             shaping.crowd[side] = shaping.crowd[side].max(wall.min(1.0));
             shaping.reach[side] *= 1.0 - 0.5 * wall.min(1.0);
         }
-        for a in 0..2 {
-            bend.lean[a] += way[a] * (0.14 * drop - 0.1 * wall);
+        for (lean, w) in bend.lean.iter_mut().zip(way) {
+            *lean += w * (0.14 * drop - 0.1 * wall);
         }
     }
 
@@ -350,7 +350,7 @@ pub(super) fn shaping_of(k: &Reacts, around: &Surroundings, twist_way: [f64; 2])
     let gradient = [0, 1].map(|a| {
         let g = (around.rise[a] - around.rise[a + 2]) / (2.0 * PROBE_AT);
         // Ground that is as good as level leaves the trunk straight.
-        (g.abs() - SLOPE_LEVEL).max(0.0).min(SLOPE_MOST) * g.signum()
+        (g.abs() - SLOPE_LEVEL).clamp(0.0, SLOPE_MOST) * g.signum()
     });
     bend.butt = gradient.map(|g| -g * k.slope * SLOPE_OUT);
 
