@@ -76,7 +76,7 @@ The seed picks the tree; the ground and the neighbours then shape it. The shape 
 | the edge of a forest | crowding counts per side, so the open side has leaves to the ground |
 | fresh water within a few metres | leans over it: willow most, pine hardly at all |
 | the dry or cold end of its range | 60 to 80% of its height |
-| wind (`weather::band_wind`, plus exposure from height) | the crown is swept to one side on ridges and coasts, one direction per place |
+| wind (`weather::band_wind`, plus exposure from height) | on exposed coasts and ridges the tree is swept, one direction per place: trunk and top bend downwind, the windward side is shorter and thinner, the lee side longer |
 | a slope | the butt leaves the ground sideways and turns upright over 1 to 2 m |
 | the tree line | shorter and more twisted over 100 to 200 m of height, then a crawling mat; set by temperature |
 | rock beside it | grows on its free side; at a cliff edge it leans out |

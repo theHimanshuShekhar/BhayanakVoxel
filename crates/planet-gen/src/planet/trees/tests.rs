@@ -1,3 +1,6 @@
+use super::habit::Shaping;
+use super::place::Stand;
+use super::porosity::plain_trees;
 use super::*;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
@@ -18,7 +21,8 @@ pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
     // Texels whose Biome holds for some texels round them: the Biomes of a column are weighed
     // at a place that the shared warp moves (#417, #362), so a texel at a border is not its
     // Biome's. As far in as the map has enough of them, and a Biome too narrow for that has
-    // its own.
+    // its own. Enough is more where many are asked for: a cold valley's Glacier leaves only a
+    // few steep places at the deepest reach (#418).
     let found: Vec<[f64; 3]> = [3, 2, 1, 0]
         .into_iter()
         .map(|reach| {
@@ -27,6 +31,8 @@ pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
                     reach == 0 || crate::planet::tests::biome_holds_round(f, i, j, reach)
                 })
                 .map(|&(f, i, j)| map.texel_direction(f, i, j))
+                // Not under a Glacier's ice (#418), where nothing grows.
+                .filter(|&d| map.fields_at(d).ice <= planet().ground_height(d))
                 // And a place whose own column is the Biome's, which in a strip of one texel the
                 // warp makes of the neighbour's about as often.
                 .filter(|&d| {
@@ -35,7 +41,7 @@ pub(in crate::planet) fn texels_of(name: &str, n: usize) -> Vec<[f64; 3]> {
                 })
                 .collect::<Vec<_>>()
         })
-        .find(|found| found.len() >= 6)
+        .find(|found| found.len() >= n.clamp(6, 40))
         .unwrap_or_else(|| {
             land.iter()
                 .map(|&(f, i, j)| map.texel_direction(f, i, j))
@@ -125,7 +131,7 @@ pub(super) fn box_of(kind: Kind) -> usize {
 /// kind that stands in few places (a cherry in its small groves, a lone baobab) and has not a
 /// dozen there, those of many more boxes of the Biomes whose rows name it.
 fn stand_of(kind: Kind) -> Vec<Tree> {
-    let of = |(low, high): ([f64; 3], [f64; 3])| {
+    stand_in(kind, |(low, high)| {
         planet()
             .trees_in_box(low, high)
             .iter()
@@ -133,8 +139,17 @@ fn stand_of(kind: Kind) -> Vec<Tree> {
             .filter(move |t| {
                 t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
             })
-            .collect::<Vec<Tree>>()
-    };
+            .collect()
+    })
+}
+
+/// [`stand_of`] with the trees' place switched off: the same sites, as [`plain_trees`] grows them.
+fn plain_stand_of(kind: Kind) -> Vec<Tree> {
+    stand_in(kind, |(low, high)| plain_trees(kind, low, high))
+}
+
+/// The trees of `kind` in the boxes that [`stand_of`] takes, as `of` has them in a box.
+fn stand_in(kind: Kind, of: impl Fn(([f64; 3], [f64; 3])) -> Vec<Tree>) -> Vec<Tree> {
     let near = of(scan().boxes[box_of(kind)]);
     if near.len() >= 12 {
         return near;
@@ -1936,8 +1951,10 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
     for kind in SPECIES {
         let budget = kind.form().expect("a species has a row").budget;
         // The needle trees that stand as spires are taller, with more whorls.
-        let spires = matches!(kind, Kind::Spruce | Kind::Fir).then_some(Extra::Spire(1.0));
-        for extra in [0.0, 0.5, 1.0].map(Extra::Crowd).into_iter().chain(spires) {
+        let spires = matches!(kind, Kind::Spruce | Kind::Fir)
+            .then_some(Extra::Placed(Shaping::even(1.0), Stand::Spire));
+        let plain = |crowd| Extra::Placed(Shaping::even(crowd), Stand::Plain);
+        for extra in [0.0, 0.5, 1.0].map(plain).into_iter().chain(spires) {
             let mut most = 0;
             // Enough trees that each crowding has many of each age (the dice draw it).
             for i in 0..300u64 {
@@ -2027,6 +2044,19 @@ fn leaf_at(tree: &Tree, l: [f64; 3]) -> bool {
         .any(|p| p.leaf && tree.prim_has_at(p, l, world, 0, 1.0))
 }
 
+/// The last prim of the trunk or limb that starts with `first`: the pieces that go on from one
+/// another, as a bend cuts them (#526).
+fn last_of_chain(tree: &Tree, first: usize) -> usize {
+    let mut last = first;
+    while let (Some((_, b)), Some(next)) = (ends(&tree.prims[last]), tree.prims.get(last + 1)) {
+        if !(next.trunk && ends(next).is_some_and(|(a, _)| distance(minus(a, b)) < 0.01)) {
+            break;
+        }
+        last += 1;
+    }
+    last
+}
+
 /// Whether there is a leaf within 80 cm of `from` along one of eight level directions.
 fn sides_with_leaf(tree: &Tree, from: [f64; 3]) -> usize {
     [
@@ -2056,8 +2086,11 @@ fn a_conifers_leader_is_covered_to_its_tip() {
     let mut bare = Vec::new();
     for tree in conifers.step_by(7).take(60) {
         // The trunk's capsules are the first of the tree's list.
-        let trunk: Vec<_> = tree.prims.iter().take(4).filter_map(ends).collect();
-        let end = trunk[3].1;
+        let trunk: Vec<_> = tree.prims[..=last_of_chain(tree, 0)]
+            .iter()
+            .filter_map(ends)
+            .collect();
+        let end = trunk[trunk.len() - 1].1;
         let mut z = 0.9 * end[2];
         let (mut sides, mut heights) = (0, 0);
         while z <= end[2] {
@@ -2131,13 +2164,13 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
             .step_by(every)
             .take(40)
         {
-            // A trunk is four capsules from a rooted one.
+            // A trunk is the capsules that go on from a rooted one.
             let rooted: Vec<usize> = (0..tree.prims.len())
                 .filter(|&i| matches!(tree.prims[i].shape, Shape::Limb { rooted: true, .. }))
                 .collect();
             let stem_tops: Vec<usize> = match rooted.len() {
                 0 | 1 => Vec::new(),
-                _ => rooted.iter().map(|i| i + 3).collect(),
+                _ => rooted.iter().map(|&i| last_of_chain(tree, i)).collect(),
             };
             let limbs: Vec<_> = tree
                 .prims
@@ -2146,13 +2179,15 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
                 .filter_map(|(i, p)| ends(p).map(|e| (i, e)))
                 .collect();
             for &(i, (a, b)) in &limbs {
-                // A buttress starts in the ground and ends on the trunk, and a limb that
-                // another goes on from is not the end of its chain.
+                // A buttress starts in the ground and ends on the trunk, a snaking root ends
+                // in the ground, and a limb that another goes on from is not the end of its
+                // chain.
                 let goes_on = limbs
                     .iter()
                     .any(|&(_, (c, _))| distance(minus(c, b)) < 0.01);
                 let bottle_top = kind == Kind::Baobab && tree.prims[i].trunk;
-                if a[2] < 0.0 || goes_on || stem_tops.contains(&i) || bottle_top {
+                let root = b[2] < 0.0 && tree.prims[i].trunk;
+                if a[2] < 0.0 || root || goes_on || stem_tops.contains(&i) || bottle_top {
                     continue;
                 }
                 tips += 1;
@@ -2166,9 +2201,13 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
                 });
                 assert!(
                     near,
-                    "{kind:?} at {:?}: a bare end {:?} m from the foot",
+                    "{kind:?} at {:?}: a bare end {:?} m from the foot (prim {i} of {}, from {:?}, trunk {}, next {:?}, rooted {rooted:?})",
                     tree.anchor,
-                    b.map(|v| (v / M * 10.0).round() / 10.0)
+                    b.map(|v| (v / M * 10.0).round() / 10.0),
+                    tree.prims.len(),
+                    a.map(|v| (v / M * 10.0).round() / 10.0),
+                    tree.prims[i].trunk,
+                    tree.prims.get(i + 1).and_then(ends)
                 );
             }
         }
@@ -2185,11 +2224,28 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 /// 12.8 m Voxel 2 097 m³, so their aggregate volume is at least one Voxel a tree. Sampled on
 /// the world-aligned voxel centres of the crown's box; all centres are counted when the box is
 /// at most 20 000 Voxels, and a deterministic xorshift samples 4 000 with replacement otherwise.
+///
+/// These are the limits of the **plain** tree, with what its place does to it switched off (#526).
+/// A tree shaped by its place has its own, wider limits on a step, in the test after this one.
 #[test]
 fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
+    check_the_leaf_volume_bands(plain_stand_of, 1.5, 1.8);
+}
+
+/// The bands of the test before this one for the trees as they stand, shaped by their place
+/// (#526): from one level to the next a shaped crown changes by at most 1.7 times below level 5
+/// and 2.0 times at levels 5 and 6. All the other limits are the plain tree's.
+#[test]
+fn every_shaped_trees_leaf_volume_stays_within_a_band_at_every_level() {
+    check_the_leaf_volume_bands(stand_of, 1.7, 2.0);
+}
+
+/// Checks the leaf volume of twelve trees of each kind of `stand`, level by level. A level is at
+/// most `near_step` times the one below it up to level 4 and `far_step` times at levels 5 and 6.
+fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far_step: f64) {
     let mut out_of_band = Vec::new();
     for kind in SPECIES {
-        let mut ts = stand_of(kind);
+        let mut ts = stand(kind);
         assert!(!ts.is_empty(), "no {kind:?} in the scan");
         ts.sort_by(|a, b| a.bound.total_cmp(&b.bound));
         let picks: Vec<usize> = (0..12).map(|i| ts.len() * (i + 1) / 13).collect();
@@ -2308,7 +2364,13 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
             // solid tiers need more volume than the holed ones below to cover the same
             // ground from above.
             let turns_solid = is_conifer(kind) && level == 3;
-            let most = if level < 5 && !turns_solid { 1.5 } else { 1.8 };
+            let most = if turns_solid {
+                1.8
+            } else if level < 5 {
+                near_step
+            } else {
+                far_step
+            };
             if step < 0.67 || (step > most && over(level, vols[level])) {
                 out_of_band.push(format!(
                     "{kind:?} level {level} / {}: {step:.2} times the level below",

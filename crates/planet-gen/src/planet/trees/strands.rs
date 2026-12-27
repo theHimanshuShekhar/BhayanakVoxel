@@ -2,6 +2,7 @@
 //! the same way) and the palm's fronds spread. A leaf capsule has no holes, so a chain of them is
 //! one piece.
 
+use super::habit::UPRIGHT;
 use super::*;
 
 /// A hanging strand's segments are about this long, in metres.
@@ -25,7 +26,7 @@ const CURTAIN_FILL: f64 = 3.0;
 
 impl Builder<'_> {
     /// A capsule of leaves from `a` to `b`, `ra` and `rb` in radius, at `levels` or else at the
-    /// levels that its width shows.
+    /// levels that its width shows. It goes where the tree's place bends it, as the wood does.
     pub(super) fn leaf_limb(
         &mut self,
         a: [f64; 3],
@@ -34,6 +35,7 @@ impl Builder<'_> {
         leaf: Material,
         levels: Option<(u8, u8)>,
     ) {
+        let (a, b) = (self.bend.point(a), self.bend.point(b));
         self.track(a, ra, ra);
         self.track(b, rb, rb);
         let (a, b) = (a.map(|c| c * M), b.map(|c| c * M));
@@ -91,6 +93,8 @@ impl Builder<'_> {
                 _ => None,
             })
             .collect();
+        // The clumps are where the place has them, and the strands hang straight down from them.
+        let bend = std::mem::replace(&mut self.bend, UPRIGHT);
         for (c, r) in sites {
             // The length of this clump's strands, all of them and the longest.
             let (mut all, mut deepest) = (0.0, 0.0f64);
@@ -122,5 +126,6 @@ impl Builder<'_> {
                 );
             }
         }
+        self.bend = bend;
     }
 }

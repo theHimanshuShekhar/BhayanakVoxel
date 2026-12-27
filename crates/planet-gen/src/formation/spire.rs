@@ -326,8 +326,12 @@ impl Spires {
                 y / length * radius,
             );
             let anchor = stand::ground_at(map, at.map(|c| c / distance(at)));
-            if let Some(spire) =
-                self.grow(map, (site.point, anchor), &mut dice, cell, member as u64)
+            // A member of a cluster may reach a Glacier that its site is beside. The member is
+            // grown first, so the numbers of `dice` after it do not change.
+            let iced = stand::iced(map, &anchor);
+            if let Some(spire) = self
+                .grow(map, (site.point, anchor), &mut dice, cell, member as u64)
+                .filter(|_| !iced)
             {
                 found.push(Arc::new(spire));
             }

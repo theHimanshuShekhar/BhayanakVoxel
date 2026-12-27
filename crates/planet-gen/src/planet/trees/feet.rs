@@ -32,8 +32,9 @@ const ANCIENT_RINGS: [f64; 5] = [1.03, 1.04, 0.92, 0.73, 0.52];
 impl Builder<'_> {
     /// A limb of the foot: part of the trunk.
     fn foot_limb(&mut self, a: [f64; 3], b: [f64; 3], radii: (f64, f64)) {
+        let first = self.wood.len();
         self.limb(a, b, radii, BARK);
-        self.wood.last_mut().expect("the limb").trunk = true;
+        self.wood[first..].iter_mut().for_each(|p| p.trunk = true);
     }
 
     /// A swollen, fluted foot, and knees round it that stand on roots from it.
@@ -81,8 +82,9 @@ impl Builder<'_> {
         ];
         for (i, w) in rings.windows(2).enumerate() {
             let (a, b) = ([0.0, 0.0, w[0].0], [0.0, 0.0, w[1].0]);
+            let first = self.wood.len();
             self.limb_rooted(a, b, (w[0].1, w[1].1), BARK, i == 0);
-            self.wood.last_mut().expect("the trunk").trunk = true;
+            self.wood[first..].iter_mut().for_each(|p| p.trunk = true);
         }
         if low > -EMBED {
             // Thinner flutes round the foot, whose own ends stay inside the reach, keep the

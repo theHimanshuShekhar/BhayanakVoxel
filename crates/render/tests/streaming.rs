@@ -3,9 +3,10 @@
 //! Planet with everything resident, says what a ray should hit, and the Planet's own Voxels say
 //! how deep a ray may go before it does. No GPU needed.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use brick_store::{BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
+use brick_store::{Brick, BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
 use planet_gen::formation::{ARCHES, LEANING_CLIFFS, SEA_STACKS};
 use planet_gen::planet::{
     BARK_MATERIALS, CACTUS, COVER_MATERIALS, COVER_MAX_LEVEL, LEAF_MATERIALS, PLANT_MAX_LEVEL,
@@ -28,7 +29,7 @@ const RING: i32 = 160;
 /// Level 1 from 128 Voxels, level 2 from 256, and so on: a scale that fits in a test.
 const D0: f64 = 64.0;
 
-type Guard = Vec<(usize, BrickCoord, brick_store::Brick, bool)>;
+type Guard = Vec<(usize, BrickCoord, Brick, bool)>;
 
 struct World {
     planet: Planet,
@@ -92,7 +93,9 @@ fn beside_a_formation() -> &'static World {
                     if planet.ground_height(up) < 4.0 * VOXELS_PER_METRE {
                         continue;
                     }
-                    let at = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+                    // The top of what stands there: a Glacier's ice (#418) over the ground.
+                    let top = planet.ground_height(up).max(map.fields_at(up).ice);
+                    let at = up.map(|u| u * (planet.sea_radius() + top));
                     let (ahead, _) = tangents(up);
                     let middle: [f64; 3] = std::array::from_fn(|a| at[a] + ahead[a] * 400.0);
                     let (low, high) = (middle.map(|c| c - 500.0), middle.map(|c| c + 500.0));
@@ -108,14 +111,55 @@ fn beside_a_formation() -> &'static World {
             }
         }
         let ground = found.expect("a standing Formation on the test Planet");
-        let bare = Planet::new(WorldMap::for_tests(SEED)).without_plants();
-        World {
-            planet,
-            guard: OnceLock::new(),
-            bare,
-            ground,
-        }
+        world_at(planet, ground)
     })
+}
+
+/// A world on the same Planet with its ground on a Glacier (#418), so that the walk is on the ice:
+/// the first texel in the map's order with 10 m of ice or more.
+fn on_a_glacier() -> &'static World {
+    static SITE: OnceLock<World> = OnceLock::new();
+    SITE.get_or_init(|| {
+        let planet = Planet::new(WorldMap::for_tests(SEED));
+        let map = planet.map();
+        let ground = map
+            .glaciers()
+            .texels()
+            .find_map(|(face, i, j, _)| {
+                let up = unit(map.texel_direction(face, i, j));
+                let ice = map.fields_at(up).ice;
+                (ice > planet.ground_height(up) + 10.0 * VOXELS_PER_METRE)
+                    .then(|| up.map(|u| u * (planet.sea_radius() + ice)))
+            })
+            .expect("a Glacier on the test Planet");
+        world_at(planet, ground)
+    })
+}
+
+/// The world of `planet` with its ground at `ground`.
+fn world_at(planet: Planet, ground: [f64; 3]) -> World {
+    World {
+        planet,
+        guard: OnceLock::new(),
+        bare: Planet::new(WorldMap::for_tests(SEED)).without_plants(),
+        ground,
+    }
+}
+
+/// Puts the thread's world back at the Spawn when dropped, however a walk elsewhere ends.
+struct At;
+
+impl At {
+    fn site(world: &'static World) -> At {
+        SITE.with(|s| s.set(Some(world)));
+        At
+    }
+}
+
+impl Drop for At {
+    fn drop(&mut self) {
+        SITE.with(|s| s.set(None));
+    }
 }
 
 fn bands() -> Bands {
@@ -243,10 +287,13 @@ const DEEPER: f64 = 6.0;
 /// step for each Voxel along them.
 const TRUTH_REACH: f64 = 1500.0;
 
-/// The distance along the ray from its origin to the first solid Voxel of level 0 of the Planet
-/// (`Planet::voxel`) that it passes through, by stepping Voxel to Voxel, if it is within `max`.
-fn truth(ray: &Ray, max: f64) -> Option<f64> {
-    let planet = &world().bare;
+/// The first Voxel of level 0 along the ray that `solid` says is solid, by stepping Voxel to
+/// Voxel: its distance from the ray's origin and where it is, if it is within `max`.
+fn first_solid(
+    ray: &Ray,
+    max: f64,
+    mut solid: impl FnMut([i32; 3]) -> bool,
+) -> Option<(f64, [i32; 3])> {
     let origin: [f64; 3] =
         std::array::from_fn(|a| f64::from(ray.cell[a]) + f64::from(ray.origin[a]));
     let dir = ray.dir.map(f64::from);
@@ -268,8 +315,8 @@ fn truth(ray: &Ray, max: f64) -> Option<f64> {
     });
     let mut t = 0.0;
     while t <= max {
-        if planet.voxel(VoxelCoord(cell)).is_some() {
-            return Some(t);
+        if solid(cell) {
+            return Some((t, cell));
         }
         let axis = (0..3).min_by(|&i, &j| next[i].total_cmp(&next[j])).unwrap();
         t = next[axis];
@@ -279,12 +326,57 @@ fn truth(ray: &Ray, max: f64) -> Option<f64> {
     None
 }
 
+/// The first solid Voxel of level 0 of the Planet (`Planet::voxel`) along the ray, within `max`.
+fn truth(ray: &Ray, max: f64) -> Option<(f64, [i32; 3])> {
+    let planet = &world().bare;
+    first_solid(ray, max, |cell| planet.voxel(VoxelCoord(cell)).is_some())
+}
+
+/// The level of the brick that stands where the Voxel of level 0 at `voxel` is, drawn or air.
+fn level_standing(scene: &Scene, voxel: [i32; 3]) -> Option<usize> {
+    scene
+        .level_at(voxel)
+        .or_else(|| scene.whole_level_at(voxel))
+}
+
+/// The first solid Voxel along the ray of the Planet **as the scene draws it**, within `max`: each
+/// place along the ray is the Planet at the level of the brick that stands there (the Voxel of
+/// level 0 where none does). Returns its distance and that level.
+fn truth_as_drawn(scene: &Scene, ray: &Ray, max: f64) -> Option<(f64, usize)> {
+    let planet = &world().bare;
+    let mut bricks = HashMap::new();
+    let found = first_solid(ray, max, |cell| match level_standing(scene, cell) {
+        Some(level) if level > 0 => {
+            let voxel = VoxelCoord(cell.map(|c| c >> level));
+            bricks
+                .entry((level, voxel.brick()))
+                .or_insert_with(|| planet.coarse_brick(level, voxel.brick()))
+                .get(voxel.local())
+                .is_some()
+        }
+        _ => planet.voxel(VoxelCoord(cell)).is_some(),
+    });
+    found.map(|(t, cell)| (t, level_standing(scene, cell).unwrap_or(0)))
+}
+
 /// Panics on a ray that the scene hits deeper than the first solid Voxel of the Planet along it
 /// (see [`DEEPER`]): ground that is not drawn, a hole in the surface that shows what is under it.
 /// A ray that grazes a slope can go a long way on a coarse stand-in, so this is for the rays of a
 /// camera over the ground, as the walk's and the flight's are. Returns how many rays it compared
 /// with the Planet: those that hit within reach, from a camera that is not inside the ground.
-fn not_deeper_than_the_planet(scene: &Scene, rays: &[Ray], label: &str) -> usize {
+///
+/// With `stand_ins` (the oracle's scene, for a scene mid-walk), a ray that goes past that Voxel
+/// where a brick coarser than the oracle's stands is judged at the levels that are drawn
+/// (#418): it is a hole only if it goes deeper than the first solid Voxel of the Planet as it
+/// is drawn ([`truth_as_drawn`]). A coarse Voxel is the Planet at its middle, so a ray that grazes
+/// a slope passes through ground that the finer level has; a stand-in that lacks what the Planet
+/// has at its own level is still a hole.
+fn not_deeper_than_the_planet(
+    scene: &Scene,
+    rays: &[Ray],
+    label: &str,
+    stand_ins: Option<&Scene>,
+) -> usize {
     let mut compared = 0;
     for ray in rays {
         let Some(got) = trace(scene, ray) else {
@@ -295,17 +387,30 @@ fn not_deeper_than_the_planet(scene: &Scene, rays: &[Ray], label: &str) -> usize
             continue;
         }
         // A camera inside the ground has no surface to hit: the first Voxel is its own.
-        let Some(first) = truth(ray, t + 1.0).filter(|&first| first > 0.0) else {
+        let Some((first, at)) = truth(ray, t + 1.0).filter(|&(first, _)| first > 0.0) else {
             continue;
         };
         compared += 1;
         let level = scene
             .level_at(got.voxel)
             .expect("a hit is in a drawn brick");
-        let allowed = DEEPER * f64::from(1u32 << level);
-        assert!(
-            t - first <= allowed,
-            "{label}: a hole: the scene hits level {level} at {t:.1}, the Planet's first Voxel along the ray is at {first:.1} ({ray:?})"
+        if t - first <= DEEPER * f64::from(1u32 << level) {
+            continue;
+        }
+        let stand_in = stand_ins.is_some_and(|oracle| {
+            level_standing(scene, at)
+                .zip(level_standing(oracle, at))
+                .is_some_and(|(there, want)| there > want)
+        });
+        if stand_in
+            && truth_as_drawn(scene, ray, t + 1.0)
+                .is_none_or(|(drawn, l)| t - drawn <= DEEPER * f64::from(1u32 << l))
+        {
+            continue;
+        }
+        panic!(
+            "{label}: a hole: the scene hits level {level} at {t:.1}, the Planet's first Voxel along the ray is at {first:.1}, where level {:?} is drawn ({ray:?})",
+            level_standing(scene, at)
         );
     }
     compared
@@ -325,11 +430,20 @@ fn not_deeper_than_the_planet(scene: &Scene, rays: &[Ray], label: &str) -> usize
 /// only where the oracle hit a Plant: the ray goes on to sky or ground behind it, in a brick that
 /// is above that level. They are counted, and the caller bounds them. Any other ray that the oracle
 /// hits and the scene does not is a hole, and so is a Plant missed in a brick at or below the level.
+/// With `by_level` (the Formation walk mid-walk), the depth of a ray past a stand-in is judged at
+/// the levels drawn (see [`not_deeper_than_the_planet`]).
 /// Returns what the comparison counted.
-fn compare(scene: &Scene, oracle: &Scene, camera: &Camera, label: &str, fresh: bool) -> Counts {
+fn compare(
+    scene: &Scene,
+    oracle: &Scene,
+    camera: &Camera,
+    label: &str,
+    fresh: bool,
+    by_level: bool,
+) -> Counts {
     let mut counts = Counts::default();
     let rays = fan(camera);
-    counts.compared = not_deeper_than_the_planet(scene, &rays, label);
+    counts.compared = not_deeper_than_the_planet(scene, &rays, label, by_level.then_some(oracle));
     for ray in rays {
         let Some(want) = trace(oracle, &ray) else {
             continue;
@@ -490,7 +604,8 @@ fn the_horizon_has_no_sky_gaps_right_after_spawn() {
     let oracle = Scene::rings(&oracle_store, camera.position, bands(), bound()).unwrap();
     // Nothing but the Guard is refined: the rays are drawn from coarse bricks.
     assert!(scene.waiting() > 0);
-    let Counts { hits, coarser, .. } = compare(&scene, &oracle, &camera, "after spawn", true);
+    let Counts { hits, coarser, .. } =
+        compare(&scene, &oracle, &camera, "after spawn", true, false);
     // The rays that go on to the horizon are among them: the ground is hit hundreds of metres
     // away, and the oracle is not looking at sky either.
     let far = fan(&camera)
@@ -516,16 +631,65 @@ fn walking_at_5_m_per_s_while_the_loader_keeps_up_a_little_at_a_time_leaves_no_h
 /// on the test Planet without them.
 #[test]
 fn walking_toward_a_standing_formation_while_the_loader_keeps_up_leaves_no_hole() {
-    /// Puts the thread's world back at the Spawn however the walk ends.
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            SITE.with(|s| s.set(None));
-        }
-    }
-    SITE.with(|s| s.set(Some(beside_a_formation())));
-    let _reset = Reset;
+    let _at = At::site(beside_a_formation());
     walk_without_a_hole(true);
+}
+
+#[test]
+fn walking_on_a_glacier_while_the_loader_keeps_up_leaves_no_hole() {
+    let _at = At::site(on_a_glacier());
+    let ground = world().ground;
+    let ice = world().planet.map().fields_at(unit(ground)).ice;
+    assert!(
+        ice > world().planet.ground_height(unit(ground)),
+        "not on the ice"
+    );
+    walk_without_a_hole(false);
+}
+
+/// The Formation walk's rule for a stand-in (#418) still finds a real hole: a scene mid-walk has
+/// stand-ins dug out of it, brick by brick under the rays that hit them, until a ray goes through
+/// into what is under it, past a place where a stand-in coarser than the oracle's stands.
+#[test]
+#[should_panic(expected = "a hole")]
+fn a_hole_dug_in_a_stand_in_is_still_a_hole_when_judged_at_the_level_drawn() {
+    let mut store = spawned_store();
+    let oracle_store = oracle_store();
+    let camera = camera_at(0.0);
+    let position = camera.position;
+    let mut scene = Scene::rings(&store, position, bands(), bound()).unwrap();
+    let oracle = Scene::rings(&oracle_store, position, bands(), bound()).unwrap();
+    let mut loader = Loader::default();
+    for _ in 0..40 {
+        loader.pump(&mut store, &mut scene, position, 6);
+    }
+    let mut holed = Scene::rings(&store, position, bands(), bound()).unwrap();
+    let through = fan(&camera).into_iter().find(|ray| {
+        let Some(hit) = trace(&holed, ray) else {
+            return false;
+        };
+        let level = holed.level_at(hit.voxel).expect("a drawn brick");
+        // A small stand-in's brick: digging it leaves the ground beyond it.
+        if level > 6 || oracle.level_at(hit.voxel).is_none_or(|want| level <= want) {
+            return false;
+        }
+        let coord = BrickCoord(hit.voxel.map(|c| c >> (level + 3)));
+        store.hold(level, coord, Brick::AIR, false);
+        holed = Scene::rings(&store, position, bands(), bound()).unwrap();
+        let Some(got) = trace(&holed, ray) else {
+            return false;
+        };
+        let t = f64::from(got.t);
+        let deep = DEEPER * f64::from(1u32 << holed.level_at(got.voxel).expect("a drawn brick"));
+        t <= TRUTH_REACH
+            && truth(ray, t).is_some_and(|(first, at)| {
+                first > 0.0
+                    && t - first > deep
+                    && level_standing(&holed, at) > level_standing(&oracle, at)
+            })
+    });
+    let ray = through.expect("no ray went through a dug stand-in");
+    not_deeper_than_the_planet(&holed, &[ray], "dug", Some(&oracle));
 }
 
 fn walk_without_a_hole(expect_formations: bool) {
@@ -555,7 +719,8 @@ fn walk_without_a_hole(expect_formations: bool) {
         oracle.recentre(&oracle_store, position).unwrap();
         loader.pump(&mut store, &mut scene, position, 6);
         if frame % 40 == 0 {
-            let c = compare(&scene, &oracle, &camera, &format!("frame {frame}"), false);
+            let label = format!("frame {frame}");
+            let c = compare(&scene, &oracle, &camera, &label, false, expect_formations);
             hits += c.hits;
             coarser += c.coarser;
             compared += c.compared;
@@ -616,7 +781,7 @@ fn walk_without_a_hole(expect_formations: bool) {
         cover_missed,
         formations_missed,
         ..
-    } = compare(&scene, &oracle, &camera, "done", true);
+    } = compare(&scene, &oracle, &camera, "done", true, false);
     assert!(
         hits > 100 && compared > 20,
         "{hits} hits, {compared} compared"
@@ -654,7 +819,7 @@ fn a_settled_scene_misses_only_thin_parts_of_the_plants_that_a_finer_one_has_up_
     let scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let finer = Bands::with_d0(D0 * 4.0);
     let oracle = Scene::rings(&store, camera.position, finer, bound()).unwrap();
-    let counts = compare(&scene, &oracle, &camera, "settled", true);
+    let counts = compare(&scene, &oracle, &camera, "settled", true, false);
     assert!(counts.hits > 100, "{counts:?}");
     // The test is of Plants: the oracle's rays do hit them, and the scene has nearly all of them.
     // What it lacks is a thin part (a trunk, a limb) in a brick coarser than the oracle's, which
@@ -794,7 +959,8 @@ fn flying_at_20_m_per_s_leaves_no_hole_in_the_ground_ahead_of_the_camera() {
         loader.pump(&mut store, &mut scene, position, 6);
         if frame % 30 == 29 {
             let rays = ahead_fan(position, heading);
-            checked += not_deeper_than_the_planet(&scene, &rays, &format!("frame {frame}"));
+            let label = format!("frame {frame}");
+            checked += not_deeper_than_the_planet(&scene, &rays, &label, None);
         }
     }
     // (669 with the open crowns of #403: more rays go through a crown to the sky, or past the

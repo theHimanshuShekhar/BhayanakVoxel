@@ -294,16 +294,16 @@ impl Planet {
         {
             return None;
         }
-        let relief = self.relief_at(up, 1.0, fields, 1.0, cache);
+        let (relief, steepening) = self.relief_and_steepening(up, 1.0, fields, 1.0, cache);
         let height = fields.elevation + relief.offset;
         if !(-DEEPEST..=-SHALLOWEST).contains(&height) || relief.water > height {
             return None;
         }
         let radius = self.shape.sea + height;
         let mut ground = Column::new(
-            &self.map,
             &blend,
             &self.mixer,
+            self,
             up.map(|u| u * radius),
             radius,
             1.0,
@@ -312,6 +312,7 @@ impl Planet {
             None,
             cache,
         );
+        ground.steepening = steepening;
         let row = table.get(ground.biome());
         // Not on a reef, nor on rock, nor where the column's Biome has no sand.
         if ground.material(0.5) != SAND {
