@@ -32,6 +32,9 @@ const SPIRE_MOST: f64 = 39.5;
 const PINE_FOOT: f64 = 0.45;
 /// How much larger a mat's leaf clusters are.
 const MAT_CLUMP: f64 = 2.0;
+/// What a mat keeps of the height of its crown's foot, and how much wider it spreads.
+const MAT_FOOT: f64 = 0.2;
+const MAT_SPREAD: f64 = 1.4;
 /// A side of a leafy tree with at most [`OPEN_SIDE`] of crowding, whose opposite side has at
 /// least [`CROWDED_SIDE`], is a forest's edge (#526): boughs hang down it, [`SKIRT_TURN`] to
 /// either hand of straight out (the other leg of 1).
@@ -158,7 +161,7 @@ static FORMS: [Form; 8] = [
         budget: 780,
         reacts: Reacts {
             dry: 0.32,
-            cold: 4.0,
+            cold: 2.0,
             parched: 0.2,
             ..REACTS
         },
@@ -188,7 +191,7 @@ static FORMS: [Form; 8] = [
             water: 0.1,
             wind: 0.55,
             dry: 0.32,
-            cold: 4.0,
+            cold: 2.0,
             parched: 0.3,
             slope: 0.7,
             ..REACTS
@@ -247,7 +250,7 @@ static FORMS: [Form; 8] = [
             water: 0.06,
             wind: 0.4,
             dry: 0.4,
-            cold: 4.0,
+            cold: 2.0,
             parched: 0.3,
             slope: 0.7,
             rock: 1.0,
@@ -308,13 +311,13 @@ static FORMS: [Form; 8] = [
         kind: Kind::Spruce,
         budget: 1100,
         reacts: Reacts {
-            water: 0.01,
+            water: 0.04,
             // A spire is stiff in the wind.
             wind: 0.3,
             dry: 0.28,
             cold: -15.0,
             parched: 0.0,
-            slope: 0.3,
+            slope: 0.5,
             rock: 0.6,
             ..REACTS
         },
@@ -328,7 +331,7 @@ static FORMS: [Form; 8] = [
         share: (0.96, 0.58),
         limbs: 6,
         angle: [(0.93, -0.36), (0.8, 0.6)],
-        clump: (0.5, 0.72),
+        clump: (0.46, 0.66),
         flat: 0.5,
         gap: 0.95,
         sag: (0.1, 0.12),
@@ -568,6 +571,9 @@ impl Builder<'_> {
         // once it is pressed flat.
         if shaping.bend.squash < 1.0 {
             g.clump = (g.clump.0 * MAT_CLUMP, g.clump.1 * MAT_CLUMP);
+            // It crawls: its crown starts at the ground and spreads over it.
+            g.foot *= MAT_FOOT;
+            g.radius *= MAT_SPREAD;
         }
         let widest = shaping.reach.iter().fold(0.0, |a: f64, &b| a.max(b));
         self.bend = Bend {
@@ -591,7 +597,7 @@ impl Builder<'_> {
             let mid = 0.5 * (g.foot + g.height);
             // A mat is low and dense: a smaller one, so that it grows by little there.
             let wide = if shaping.bend.squash < 1.0 {
-                0.7 * g.radius
+                0.5 * g.radius
             } else {
                 g.radius
             };

@@ -56,7 +56,7 @@ const RIDGE_FULL: f64 = 2.0;
 const HIGH_FROM: f64 = 600.0;
 const HIGH_FULL: f64 = 900.0;
 /// How far a metre of crown above its foot is moved downwind in the hardest wind.
-const SWEEP_MOST: f64 = 0.12;
+const SWEEP_MOST: f64 = 0.22;
 /// Where water is looked for, in metres from the anchor, and how close to its edge counts.
 const WATER_AT: [(f64, f64); 2] = [(3.0, 1.0), (6.5, 0.5)];
 const WATER_BAND: f64 = 1.0;
