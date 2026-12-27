@@ -206,6 +206,27 @@ mod tests {
                 .count()
         }
 
+        /// The hectares of the disk that a bush of a shore row may stand on: its dry ground.
+        fn dry_hectares(&self, planet: &Planet) -> f64 {
+            let cells = -self.radius as i32..self.radius as i32;
+            let dry = (cells.clone())
+                .flat_map(|x| {
+                    cells
+                        .clone()
+                        .map(move |z| [x, z].map(|v| f64::from(v) + 0.5))
+                })
+                .filter(|at| flat(at[0], at[1]) < self.radius)
+                .filter(|at| {
+                    let p = std::array::from_fn(|a| {
+                        let off = at[0] * self.frame[0][a] + at[1] * self.frame[1][a];
+                        self.centre[a] + off * M
+                    });
+                    planet.ground_height(p) >= 0.3 * M
+                })
+                .count();
+            dry as f64 / 1e4
+        }
+
         /// How far the nearest trunk is from `at`, in metres.
         fn trunk_from(&self, at: [f64; 2]) -> f64 {
             (self.trees.iter())
@@ -281,11 +302,19 @@ mod tests {
         // Bushes and metres of ground: by a trunk, and away from every one.
         let (mut bushes, mut beside) = ([0usize; 2], [0usize; 2]);
         for name in forests() {
-            let (mut ha, mut counts) = (0.0, [0usize; 4]);
+            // A shore is mostly water: its bushes are counted by the hectare of dry ground.
+            let table = biomes::table();
+            let shore = table.get(table.find(name).expect("the row")).shore;
+            let (mut ha, mut land, mut counts) = (0.0, 0.0, [0usize; 4]);
             for up in texels_of(name, 3) {
                 let disk = Disk::new(planet, up, 30.0);
                 let thin = Disk::new(&low_end, up, 30.0);
                 ha += disk.hectares();
+                land += if shore {
+                    disk.dry_hectares(planet)
+                } else {
+                    disk.hectares()
+                };
                 counts[0] += disk.standing_trees();
                 counts[1] += disk.young.len();
                 counts[2] += disk.bushes.len();
@@ -327,16 +356,23 @@ mod tests {
                 }
             }
             let per = |n: usize| (n as f64 / ha).round();
+            let per_land = |n: usize| (n as f64 / land).round();
             eprintln!(
                 "{name}: a hectare has {} trees, {} young, {} bushes ({} on the low-end machine)",
                 per(counts[0]),
                 per(counts[1]),
-                per(counts[2]),
-                per(counts[3]),
+                per_land(counts[2]),
+                per_land(counts[3]),
             );
             assert!(per(counts[1]) >= 10.0, "{name}: young trees {counts:?}");
-            assert!(per(counts[2]) >= 20.0, "{name}: bushes {counts:?}");
-            assert!(per(counts[3]) >= 5.0, "{name}: low-end bushes {counts:?}");
+            assert!(
+                per_land(counts[2]) >= 20.0,
+                "{name}: bushes {counts:?} on {land} ha"
+            );
+            assert!(
+                per_land(counts[3]) >= 5.0,
+                "{name}: low-end bushes {counts:?}"
+            );
         }
         let density = |n: [usize; 2], m: [usize; 2]| [0, 1].map(|i| n[i] as f64 / m[i] as f64);
         let [open, under] = density(young, ground);

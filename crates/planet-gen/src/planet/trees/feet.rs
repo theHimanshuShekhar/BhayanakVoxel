@@ -31,6 +31,9 @@ const STILT_HIGH: f64 = 2.6;
 const STILT_HIGH_YOUNG: f64 = 0.9;
 const STILT_DEPTH: f64 = 1.0;
 const STILT_THINNEST: f64 = 0.07;
+/// Where on the trunk a stilt leaves it, as shares of the height about which they do.
+const STILT_LEAST: f64 = 0.6;
+const STILT_MOST: f64 = 1.4;
 
 /// A baobab trunk's radius at its foot, at 0.18, 0.55 and 0.82 of its top and at the top, as
 /// shares of the trunk's: a gentle taper, not a belly and a neck.
@@ -74,6 +77,7 @@ impl Builder<'_> {
     /// the bed. They go a metre under the trunk's foot, where a bed that falls away still takes
     /// them; a young one has a few low ones.
     pub(super) fn stilts(&mut self, g: &Grown) {
+        let path = self.trunk_line;
         let young = g.age == Age::Young;
         let n = if young { STILTS_YOUNG } else { STILTS };
         let high = if young {
@@ -81,20 +85,28 @@ impl Builder<'_> {
         } else {
             STILT_HIGH
         };
+        // A tree that its place stunts has a short trunk, which every root still leaves.
+        let high = high.min(path[4][2] / STILT_MOST);
         let r = g.trunk_r;
         let mut heading = self.crown_heading();
         for _ in 0..n {
             self.golden_step(&mut heading);
             let out = high * self.rnd_between((0.7, 1.35));
-            let from = high * self.rnd_between((0.6, 1.4));
-            let knee = [heading[0] * out * 0.7, heading[1] * out * 0.7, from * 0.72];
-            let foot = [
-                heading[0] * out * 1.08,
-                heading[1] * out * 1.08,
-                -STILT_DEPTH,
-            ];
+            let from = high * self.rnd_between((STILT_LEAST, STILT_MOST));
+            // The point of the trunk at `from`.
+            let [a, b] = path
+                .windows(2)
+                .map(|w| [w[0], w[1]])
+                .find(|w| w[1][2] >= from)
+                .unwrap_or([path[3], path[4]]);
+            let t = ((from - a[2]) / (b[2] - a[2])).clamp(0.0, 1.0);
+            let start: [f64; 3] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+            let at =
+                |far: f64, z: f64| [start[0] + heading[0] * far, start[1] + heading[1] * far, z];
+            let knee = at(out * 0.7, from * 0.72);
+            let foot = at(out * 1.08, -STILT_DEPTH);
             let radius = |share: f64| (r * share).max(STILT_THINNEST);
-            self.foot_limb([0.0, 0.0, from], knee, (radius(0.42), radius(0.34)));
+            self.foot_limb(start, knee, (radius(0.42), radius(0.34)));
             self.foot_limb(knee, foot, (radius(0.34), radius(0.26)));
         }
     }

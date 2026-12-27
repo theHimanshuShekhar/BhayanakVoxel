@@ -402,7 +402,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 194] = [
+    const IDS: [(u16, &str); 195] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -895,7 +895,7 @@ waterlogged = false
         // of a far seagrass meadow (#531), kelp's stipe, blade and far water (#532), the bark
         // tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525), and
         // the leaves, barks and sunlit leaves of the kinds of #524.
-        assert_eq!(count(Category::Natural), 171);
+        assert_eq!(count(Category::Natural), 172);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

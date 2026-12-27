@@ -425,6 +425,12 @@ fn a_plant_only_fills_air() {
                     for x in 0..8u8 {
                         let local = [x, y, z];
                         match terrain.get(local) {
+                            // The sea holds the roots of the mangroves that stand in it (#533).
+                            Some(WATER) => {
+                                let at = Samples::new(level, coord).at(local);
+                                let rooted = planet.mangrove_at(level, at, Some(WATER));
+                                assert_eq!(made.get(local), rooted);
+                            }
                             Some(m) => assert_eq!(made.get(local), Some(m)),
                             None => plant += usize::from(made.get(local).is_some()),
                         }
@@ -503,6 +509,13 @@ fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
                     for y in 0..8u8 {
                         for x in 0..8u8 {
                             let local = [x, y, z];
+                            if without.get(local) == Some(WATER) {
+                                // The sea holds the roots of its mangroves (#533).
+                                let at = samples.at(local);
+                                let want = planet.mangrove_at(level, at, Some(WATER));
+                                assert_eq!(with.get(local), want, "{coord:?} {local:?} {level}");
+                                continue;
+                            }
                             if without.get(local).is_some() {
                                 assert_eq!(with.get(local), without.get(local));
                                 continue;

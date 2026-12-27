@@ -490,7 +490,8 @@ impl BiomeTable {
             });
         }
         let mut by_family: [Vec<u8>; 7] = Default::default();
-        for (id, row) in rows.iter().enumerate() {
+        // A shore row is not among them: it is never chosen by its Climate point.
+        for (id, row) in rows.iter().enumerate().filter(|(_, row)| !row.shore) {
             by_family[usize::from(row.family.number())].push(id as u8);
         }
         // Every family the generator makes must be able to choose a row.
@@ -584,7 +585,7 @@ impl BiomeTable {
         let mut best = (i32::MAX, candidates[0]);
         for &id in candidates {
             let row = &self.rows[usize::from(id)];
-            if row.shore || row.min_depth != class || (above_the_snowline && !row.snowy) {
+            if row.min_depth != class || (above_the_snowline && !row.snowy) {
                 continue;
             }
             let d = distance(row);
@@ -810,8 +811,8 @@ mod tests {
     #[test]
     fn a_biome_is_the_row_of_its_family_nearest_the_point_and_the_sea_splits_at_150_m() {
         let table = table();
-        // A point on a row's own Climate point chooses that row.
-        for id in table.ids() {
+        // A point on a row's own Climate point chooses that row; a shore row is never chosen so.
+        for id in table.ids().filter(|&id| !table.get(id).shore) {
             let row = table.get(id);
             let depth = if row.family == Family::Ocean {
                 row.min_depth
@@ -1001,7 +1002,10 @@ mod tests {
             assert!(parse(&edited).is_err(), "{}", &edited[..400]);
         }
         // A family with no row would leave texels with no Biome.
-        let no_coast: String = text.replace("family = \"coast\"", "family = \"plains\"");
+        // Its shore row too, which only a coast may have.
+        let no_coast: String = text
+            .replace("shore = true\n", "")
+            .replace("family = \"coast\"", "family = \"plains\"");
         assert!(matches!(
             parse(&no_coast),
             Err(LoadError::NoRow(Family::Coast))

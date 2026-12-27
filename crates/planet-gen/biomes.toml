@@ -901,7 +901,7 @@ reef_depth = 0.0
 formations = []
 blades = { chance = 0.0, flowers = 0.0, dry = false }
 young = 0.2
-bushes = 0.1
+bushes = 0.4
 cover = [
     { kind = "fern", density = 0.05 },
     { kind = "bush", density = 0.03 },

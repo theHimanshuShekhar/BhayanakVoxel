@@ -1161,6 +1161,7 @@ impl Builder<'_> {
         let first = self.wood.len();
         self.trunk_capsules(&path, g.trunk_r, g.height);
         self.wood[first..].iter_mut().for_each(|p| p.trunk = true);
+        self.trunk_line = path;
         (path, lean)
     }
 
