@@ -48,6 +48,8 @@ const SNAPPED_AT: (f64, f64) = (0.5, 0.85);
 const STUMP_HIGH: (f64, f64) = (6.0, 28.0);
 /// A dead tree's branches thinner than this radius, in Voxels, have fallen off.
 const TWIG: f64 = 1.1;
+/// The limbs of dead wood that keep their first piece however thin it is.
+const ARMS: usize = 16;
 /// What a broken top leaves of a living crown: at least this share of its clumps of leaves.
 const CROWN_LEFT: f64 = 0.4;
 /// The least a mass of leaves is made of what it was: a far tree does not lose its crown.
@@ -1004,6 +1006,25 @@ fn lower(prim: &mut Prim, top: f64) {
     }
 }
 
+/// Takes the twigs off the `wood`: every piece thinner than [`TWIG`] that is not the trunk, but
+/// for the first pieces of its [`ARMS`] thickest limbs, or a slim tree would be a bare pole.
+fn shed_twigs(wood: &mut Vec<Prim>) {
+    let trunk = trunk_of(wood);
+    let thick = |prim: &Prim| Piece::of(prim).map_or(0.0, |p| p.ra.max(p.rb));
+    let mut arms: Vec<usize> = (0..wood.len())
+        .filter(|&i| leaves_the_trunk(&wood[i], &trunk))
+        .collect();
+    // A stable sort: of limbs as thick as each other, the first grown.
+    arms.sort_by(|&a, &b| thick(&wood[b]).total_cmp(&thick(&wood[a])));
+    arms.truncate(ARMS);
+    let mut at = 0;
+    wood.retain(|prim| {
+        let arm = arms.contains(&at);
+        at += 1;
+        arm || prim.trunk || Piece::of(prim).is_none() || thick(prim) >= TWIG
+    });
+}
+
 /// Strips a grown tree down to the dead wood that it is: no leaf, no twig, grey wood, and
 /// standing, broken to a stump or lying.
 pub(super) fn strip(
@@ -1019,7 +1040,7 @@ pub(super) fn strip(
         drawn: 0,
     };
     leaf.clear();
-    wood.retain(|prim| prim.trunk || Piece::of(prim).is_none_or(|p| p.ra.max(p.rb) >= TWIG));
+    shed_twigs(wood);
     // A limb does not stay in the air where the twig that it grew from has fallen.
     hold(wood, &mut Vec::new());
     for prim in wood.iter_mut() {
