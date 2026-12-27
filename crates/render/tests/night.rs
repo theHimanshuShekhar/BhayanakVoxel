@@ -6,6 +6,7 @@ mod common;
 use brick_store::{BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
 use render::daylight::{DaySky, MoonBody};
+use render::night::NightLook;
 use render::{Camera, Image, Offscreen, Resolution, Scene, Stages, Sun};
 
 fn material(table: &MaterialTable, name: &str) -> Material {
@@ -374,4 +375,77 @@ fn the_tree_built_beside_the_frame_is_the_one_built_in_line() {
     let fresh = Offscreen::with_materials(Resolution::native(16, 16), &scene, &table).unwrap();
     assert_eq!(gpu.emitters().boxes, before + 1);
     assert!(gpu.emitters() == fresh.emitters(), "the two builds differ");
+}
+
+#[test]
+fn a_full_moon_tints_open_ground_blue_and_leaves_a_warm_lamps_pool_warm() {
+    let table = MaterialTable::built_in();
+    let mut store = BrickStore::new();
+    for x in -500..500 {
+        for z in -500..500 {
+            store.set(VoxelCoord([x, -1, z]), Some(material(table, "rock")));
+        }
+    }
+    // A warm lamp 2 m over the ground, 10 m left of the camera's aim. Positions are in Voxels.
+    for x in -204..-196 {
+        for y in 40..48 {
+            for z in -4..4 {
+                store.set(VoxelCoord([x, y, z]), Some(material(table, "warm light")));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let camera = Camera::looking_at([0.0, 240.0, 10.0], [0.0, 0.0, 0.0]);
+    let render = |moon_tint: f32| {
+        let mut gpu = Offscreen::new(96, 54, &scene).unwrap();
+        gpu.set_ground_level(0.0);
+        gpu.set_stages(Stages::default());
+        gpu.set_flat_ambient(false);
+        gpu.set_day_sky(DaySky::at(0.0), true);
+        gpu.set_moon_body(Some(
+            MoonBody::new([0.0, 1.0, 0.0], 0.04, 1.0).expect("a moon"),
+        ));
+        gpu.set_night_look(NightLook {
+            moon_tint,
+            ..NightLook::default()
+        });
+        let mut image = gpu.render(&camera);
+        for _ in 1..8 {
+            image = gpu.render(&camera);
+        }
+        image
+    };
+    // The mean red and blue bytes of a patch of the picture, `column` across it.
+    let patch = |image: &Image, column: u32| {
+        let mut sum = [0.0f32; 3];
+        for y in 24..30 {
+            for x in column - 3..column + 3 {
+                let i = ((y * image.width + x) * 4) as usize;
+                for (c, sum) in sum.iter_mut().enumerate() {
+                    *sum += f32::from(image.rgba[i + c]) / 36.0;
+                }
+            }
+        }
+        [sum[0], sum[2]]
+    };
+    let [plain, moonlit] = [0.0, 1.0].map(render);
+    // By the lamp, at the left, lit by far more than the Moon but not clipped, and on open ground
+    // far from it, at the right.
+    let (pool, open) = (
+        (patch(&plain, 22), patch(&moonlit, 22)),
+        (patch(&plain, 92), patch(&moonlit, 92)),
+    );
+    eprintln!("lamp pool (red, blue) {pool:?}, open ground {open:?}");
+    assert!(
+        open.1[1] > 1.3 * open.1[0] && open.1[1] / open.1[0] > 1.2 * (open.0[1] / open.0[0]),
+        "the Moon does not tint open ground blue: {open:?}"
+    );
+    assert!(
+        pool.1[0] > 1.15 * pool.1[1],
+        "the lamp's pool is not warm: {pool:?}"
+    );
+    assert!(
+        (pool.1[0] - pool.0[0]).abs() < 4.0 && (pool.1[1] - pool.0[1]).abs() < 4.0,
+        "the Moon's tint reaches into the lamp's pool: {pool:?}"
+    );
 }

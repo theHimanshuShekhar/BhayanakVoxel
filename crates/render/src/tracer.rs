@@ -3929,22 +3929,23 @@ impl Tracer {
         } else {
             1.0
         };
+        let night = if physical {
+            crate::night::grade_weight(elevation)
+        } else {
+            0.0
+        };
         CameraLight {
             ev100,
             unfaded_ev100: metered(1.0),
             precision: camera_exposure::light_precision(ev100),
-            night: if physical {
-                crate::night::grade_weight(elevation)
-            } else {
-                0.0
-            },
-            look: crate::night::NightLook {
-                mute: crate::night::moonlit_mute(
-                    self.night_look.mute,
-                    camera_exposure::moon_share(&air, moon_light, moon_mu),
-                ),
-                ..self.night_look
-            },
+            night,
+            look: self.night_look,
+            // Only as night comes, and only near the ground: from space the Planet's day side is in
+            // the picture.
+            moonlit: camera_exposure::moon_share(&air, moon_light, moon_mu)
+                * self.night_look.moon_tint
+                * night
+                * lift,
             // From space there is no evening.
             dusk: if physical {
                 crate::night::dusk(elevation) * lift

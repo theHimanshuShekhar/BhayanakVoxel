@@ -48,7 +48,8 @@ struct Post {
     light: vec4<f32>,
     // How far the evening is from day to night (0 to 1); the stops that show what is in front of
     // the camera now as bright as the night will; how much the highlights close the camera (0 by
-    // day); nothing.
+    // day); the Moon's share of the night's light, as strongly as the look tints by it at this
+    // hour and height (0 to 1 in the game).
     dusk: vec4<f32>,
 }
 
@@ -115,6 +116,9 @@ const LIFT = 0.03;
 const NIGHT_LIFT = 0.04;
 const NIGHT_COOL = vec3<f32>(0.83, 1.01, 1.40);
 const NIGHT_DIM = vec2<f32>(0.04, 0.25);
+const MOONLIT_MUTE = 0.27;
+const MOONLIT_COOL = vec3<f32>(0.70, 1.015, 1.75);
+const MOONLIT_DIM = vec2<f32>(0.3, 0.9);
 const GOLDEN_BALANCE = vec3<f32>(0.98, 1.0, 0.95);
 const GOLDEN_SLOPE = vec3<f32>(1.175, 0.99, 0.81);
 
@@ -413,17 +417,19 @@ fn photon_gain(x: f32, k: f32) -> f32 {
 }
 
 // The night Grade's ground (#490): dim things go toward a silver-blue of their own luminance, as
-// eyes see by a Moon; lit things keep their colour. The CPU twin is `post::night_mute`.
-fn night_mute(colour: vec3<f32>, weight: f32) -> vec3<f32> {
+// eyes see by a Moon; lit things keep their colour. `moonlit` (0 with no Moon) makes it bluer, and
+// reach brighter ground. The CPU twin is `post::night_mute`.
+fn night_mute(colour: vec3<f32>, weight: f32, moonlit: f32) -> vec3<f32> {
     let y = dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let k = weight * (1.0 - smoothstep(NIGHT_DIM.x, NIGHT_DIM.y, y));
-    return mix(colour, y * NIGHT_COOL, k);
+    let dim = mix(NIGHT_DIM, MOONLIT_DIM, saturate(moonlit));
+    let k = weight * (1.0 - smoothstep(dim.x, dim.y, y));
+    return mix(colour, y * mix(NIGHT_COOL, MOONLIT_COOL, moonlit), k);
 }
 
 // The Grade, in square-root space: the Golden hour's slope, the teal of skies and water, the gain,
 // and the shadow lift where daylight and air reach, more of it at night so that what the Moon does
 // not light is dark but not black. Linear display light in and out.
-fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
+fn grade(colour: vec3<f32>, golden: f32, muted: f32, moonlit: f32) -> vec3<f32> {
     var rgb = sqrt(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)));
     rgb = min(rgb * mix(vec3<f32>(1.0), GOLDEN_SLOPE, golden), vec3<f32>(1.0));
     var hsv = rgb_to_hsv(rgb);
@@ -433,7 +439,7 @@ fn grade(colour: vec3<f32>, golden: f32) -> vec3<f32> {
     rgb = hsv_to_rgb(hsv);
     rgb = vec3<f32>(photon_gain(rgb.r, GAIN), photon_gain(rgb.g, GAIN), photon_gain(rgb.b, GAIN));
     // The night's part is silver-blue as the night's dim things are, and nothing by day.
-    let night = post.light.y + post.light.x * (sqrt(NIGHT_COOL) - vec3<f32>(1.0));
+    let night = post.light.y + muted * (sqrt(mix(NIGHT_COOL, MOONLIT_COOL, moonlit)) - vec3<f32>(1.0));
     let lift = LIFT + NIGHT_LIFT * night;
     rgb += lift * post.sigmas.w * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
     return clamp(rgb * rgb, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -456,7 +462,8 @@ fn tone(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= post.sizes.x || id.y >= post.sizes.y {
         return;
     }
-    let c = textureLoad(source, vec2<i32>(id.xy), 0).rgb;
+    let texel = textureLoad(source, vec2<i32>(id.xy), 0);
+    let c = texel.rgb;
     // A debug view's colours are what the view means: not exposed, not bloomed, not toned.
     if post.stages.w != 0u {
         textureStore(shown, id.xy, vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
@@ -476,9 +483,13 @@ fn tone(@builtin(global_invocation_id) id: vec3<u32>) {
         // The Golden hour is the daylight's: a cave has none of it.
         let golden = post.light.w * daylight_weight();
         // The night Grade is the sky's too: a cave has none of it.
-        colour = night_mute(colour, post.light.x * daylight_weight());
+        // The Moon's own tint is the land's: alpha is how much of it the pixel takes (shade.wgsl),
+        // none for the sky, so the stars stay as they are, and none in a warm lamp's pool.
+        let moonlit = post.dusk.w * saturate(texel.a);
+        let muted = min(post.light.x * (1.0 + MOONLIT_MUTE * saturate(moonlit)), post.light.y);
+        colour = night_mute(colour, muted * daylight_weight(), moonlit);
         colour *= mix(vec3<f32>(1.0), GOLDEN_BALANCE, golden);
-        colour = grade(lottes(colour), golden) * vignette(uv);
+        colour = grade(lottes(colour), golden, muted, moonlit) * vignette(uv);
     }
     textureStore(shown, id.xy, vec4<f32>(encode_srgb(colour), 1.0));
 }

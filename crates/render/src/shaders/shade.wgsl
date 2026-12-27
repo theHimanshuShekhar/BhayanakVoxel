@@ -502,7 +502,9 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
         specular = glossy_sun(colour, hit.material, normal, view_dir, sun)
             + glossy_indirect(ray, hit, colour, normal, view_dir, bounce_env, mirrored);
     }
-    textureStore(output, id.xy, vec4<f32>(to_stored(shade(ray, hit, colour, sun, gi, uv, water, traced, specular, kept)), 1.0));
+    // Alpha is how much of the Moon's tint the pixel takes (post.wgsl): none for the sky.
+    let tinted = select(0.0, moon_tinted(gi + frame.sun_radiance.xyz * sun), hit.hit);
+    textureStore(output, id.xy, vec4<f32>(to_stored(shade(ray, hit, colour, sun, gi, uv, water, traced, specular, kept)), tinted));
 }
 
 // How the water's pixels are seen (#369, ADR 0005's "Water" row), in a pass of its own, `water`, so

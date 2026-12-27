@@ -344,3 +344,12 @@ fn debug_colour(view: u32, hit: Hit, sample_index: u32) -> vec3<f32> {
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }
 }
+
+// How much of the Moon's tint (post.wgsl) a surface under the light `arriving` takes: all of it
+// where that light is about as cool as the key light (the Moon at night) or the sky, none where it
+// is far warmer, as in a warm lamp's pool, which keeps its colour.
+fn moon_tinted(arriving: vec3<f32>) -> f32 {
+    let key = frame.sun_radiance.xyz;
+    let warmth = arriving.r * key.b / max(arriving.b * key.r, 1e-30);
+    return 1.0 - smoothstep(1.3, 2.0, warmth);
+}

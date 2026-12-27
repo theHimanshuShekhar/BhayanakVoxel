@@ -75,12 +75,14 @@ pub struct Night {
     pub violet: Option<f32>,
     pub mute: Option<f32>,
     pub glow: Option<f32>,
+    pub moon_tint: Option<f32>,
 }
 
 impl Night {
     fn look(self) -> render::night::NightLook {
         let game = render::night::NightLook::default();
         render::night::NightLook {
+            moon_tint: self.moon_tint.unwrap_or(game.moon_tint),
             limit_ev100: self.limit.unwrap_or(game.limit_ev100),
             violet: self.violet.unwrap_or(game.violet),
             mute: self.mute.unwrap_or(game.mute),

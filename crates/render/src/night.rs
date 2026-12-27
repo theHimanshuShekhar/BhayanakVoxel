@@ -18,11 +18,12 @@ pub const MOON_ANGULAR_RADIUS: f32 = 0.03;
 /// and about the most that leaves the camera at its night limit with the Moon overhead (#490).
 pub const MOON_LIGHT: [f32; 3] = [2.8e-5; 3];
 
-/// How much more muted ([`NightLook::mute`]) dim things are where all the night's light is the
-/// Moon's: moonlit land reads cool and blue, though the air reddens a low Moon's light.
+/// How much more muted ([`NightLook::mute`]) dim land is where all the night's light is the
+/// Moon's. With `post::MOONLIT_COOL` it makes moonlit land read cool and blue, though the air
+/// reddens the Moon's light.
 pub const MOONLIT_MUTE: f32 = 0.27;
 
-/// The night Grade's mute for a night whose light is `share` the Moon's
+/// The night Grade's mute on land for a night whose light is `share` the Moon's
 /// ([`crate::camera_exposure::moon_share`]): `mute` itself with no Moon, and none of a `mute` of 0.
 pub fn moonlit_mute(mute: f32, share: f32) -> f32 {
     (mute * (1.0 + MOONLIT_MUTE * share.clamp(0.0, 1.0))).min(1.0)
@@ -92,6 +93,9 @@ pub struct NightLook {
     pub mute: f32,
     /// What the night sky's glow ([`SKY_GLOW`]) is multiplied by.
     pub glow: f32,
+    /// How far moonlit land is tinted: 0 as with no Moon but for [`MOONLIT_MUTE`], 1 as the game
+    /// draws it.
+    pub moon_tint: f32,
 }
 
 impl Default for NightLook {
@@ -101,6 +105,7 @@ impl Default for NightLook {
             violet: 1.0,
             mute: 0.65,
             glow: 1.0,
+            moon_tint: 1.0,
         }
     }
 }

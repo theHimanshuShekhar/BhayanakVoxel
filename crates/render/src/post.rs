@@ -283,15 +283,29 @@ pub fn vignette(u: f32, v: f32) -> f32 {
 /// from a lamp over the second.
 pub const NIGHT_COOL: [f32; 3] = [0.83, 1.01, 1.40];
 pub const NIGHT_DIM: [f32; 2] = [0.04, 0.25];
+/// [`NIGHT_COOL`] and [`NIGHT_DIM`] for land where all the night's light is the Moon's: bluer, as
+/// the air reddens the Moon's light first, and reaching the ground under a high full Moon. The sky
+/// and the stars do not take them.
+pub const MOONLIT_COOL: [f32; 3] = [0.70, 1.015, 1.75];
+pub const MOONLIT_DIM: [f32; 2] = [0.3, 0.9];
 
 /// The night Grade's ground on a linear, exposed `colour`, `weight` of it (the CPU twin of
 /// `night_mute` in `post.wgsl`): dim things go toward a silver-blue of their own luminance, as eyes
 /// see by a Moon, and lit things keep their colour. Nothing is done at weight 0, and black stays
 /// black.
-pub fn night_mute(colour: [f32; 3], weight: f32) -> [f32; 3] {
+pub fn night_mute(colour: [f32; 3], weight: f32, moonlit: f32) -> [f32; 3] {
     let y = 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
-    let k = weight * (1.0 - smoothstep(NIGHT_DIM[0], NIGHT_DIM[1], y));
-    std::array::from_fn(|c| colour[c] + (y * NIGHT_COOL[c] - colour[c]) * k)
+    let toward = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let dim: [f32; 2] =
+        std::array::from_fn(|i| toward(NIGHT_DIM[i], MOONLIT_DIM[i], moonlit.clamp(0.0, 1.0)));
+    let k = weight * (1.0 - smoothstep(dim[0], dim[1], y));
+    std::array::from_fn(|c| {
+        toward(
+            colour[c],
+            y * toward(NIGHT_COOL[c], MOONLIT_COOL[c], moonlit),
+            k,
+        )
+    })
 }
 
 /// What the display chain shows of a linear, exposed `colour` at (u, v) of the image ([`night_mute`]
@@ -364,6 +378,10 @@ pub(crate) struct CameraLight {
     pub night: f32,
     /// The night Grade's strength and the night limit ([`night::NightLook`]).
     pub look: night::NightLook,
+    /// The Moon's share of the night's light ([`camera_exposure::moon_share`]) times the look's
+    /// `moon_tint`, coming in with the night and gone from space: how far the land's tint goes
+    /// toward the moonlit one.
+    pub moonlit: f32,
     /// How far the evening is from day to night ([`night::dusk`]), 0 by day.
     pub dusk: f32,
     /// How many stops the light outdoors is above the night's own
@@ -393,6 +411,7 @@ impl Default for CameraLight {
             precision: 1.0,
             night: 0.0,
             look: night::NightLook::default(),
+            moonlit: 0.0,
             dusk: 0.0,
             above_night: 0.0,
             golden: 0.0,
@@ -764,7 +783,11 @@ impl Post {
                     camera_exposure::OPEN_SKY_SHARE,
                     self.light.golden,
                 ],
-                dusk: self.light.evening(),
+                dusk: {
+                    let mut dusk = self.light.evening();
+                    dusk[3] = self.light.moonlit;
+                    dusk
+                },
             }),
         );
         let group = |pipeline: &Pipeline, entries: &[wgpu::BindGroupEntry<'_>]| {
@@ -1110,9 +1133,9 @@ mod tests {
     #[test]
     fn the_night_grade_mutes_dim_things_only_and_keeps_black_black() {
         let green = [0.006, 0.012, 0.004];
-        assert_eq!(night_mute(green, 0.0), green, "noon: nothing");
+        assert_eq!(night_mute(green, 0.0, 0.0), green, "noon: nothing");
         let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let dim = night_mute(green, 0.65);
+        let dim = night_mute(green, 0.65, 0.0);
         assert!(dim[2] > dim[0], "dim green goes silver-blue: {dim:?}");
         assert!(
             (luminance(dim) / luminance(green) - 1.0).abs() < 0.01,
@@ -1120,11 +1143,25 @@ mod tests {
         );
         let lamp_lit = [0.6, 0.4, 0.15];
         assert_eq!(
-            night_mute(lamp_lit, 1.0),
+            night_mute(lamp_lit, 1.0, 0.0),
             lamp_lit,
             "lit things keep colour"
         );
-        assert_eq!(night_mute([0.0; 3], 1.0), [0.0; 3]);
+        let lamp_face = [1.6, 1.2, 0.9];
+        assert_eq!(night_mute(lamp_face, 1.0, 1.0), lamp_face, "nor by a Moon");
+        assert_eq!(night_mute([0.0; 3], 1.0, 1.0), [0.0; 3]);
+    }
+
+    #[test]
+    fn the_moon_tints_bright_land_blue_and_a_new_one_leaves_it() {
+        // Land under a high full Moon, grey-brown as the air makes the Moon's light.
+        let land = [0.22, 0.2, 0.18];
+        let new = night_mute(land, 0.65, 0.0);
+        let full = night_mute(land, night::moonlit_mute(0.65, 1.0), 1.0);
+        assert!(new[2] < new[0], "no Moon: too bright to tint: {new:?}");
+        assert!(full[2] > 1.5 * full[0], "{full:?}");
+        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        assert!((luminance(full) / luminance(land) - 1.0).abs() < 0.01);
     }
 
     #[test]
@@ -1209,6 +1246,12 @@ mod tests {
         has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
         has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
         has("NIGHT_COOL", vec3(NIGHT_COOL));
+        has("MOONLIT_COOL", vec3(MOONLIT_COOL));
+        has(
+            "MOONLIT_DIM",
+            format!("vec2<f32>({:?}, {:?})", MOONLIT_DIM[0], MOONLIT_DIM[1]),
+        );
+        has("MOONLIT_MUTE", format!("{:?}", night::MOONLIT_MUTE));
         has(
             "NIGHT_DIM",
             format!("vec2<f32>({:?}, {:?})", NIGHT_DIM[0], NIGHT_DIM[1]),
