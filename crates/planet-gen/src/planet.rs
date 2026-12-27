@@ -3144,9 +3144,8 @@ mod tests {
                     if brick.get(local.map(|c| c as u8)).is_some() {
                         continue;
                     }
-                    let low: [i32; 3] = std::array::from_fn(|a| {
-                        coord.0[a] * BRICK_SIZE as i32 * size + local[a] as i32 * size
-                    });
+                    let low: [i32; 3] =
+                        std::array::from_fn(|a| coord.0[a] * BRICK_SIZE * size + local[a] * size);
                     let middle = low.map(|c| f64::from(c + size / 2));
                     let length = middle.iter().map(|c| c * c).sum::<f64>().sqrt();
                     let d = middle.map(|c| c / length);
