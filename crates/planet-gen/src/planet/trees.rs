@@ -133,6 +133,7 @@ mod habit_tests;
 mod holes;
 mod kelp;
 mod kinds;
+mod middle;
 mod mix;
 mod palm;
 mod place;
@@ -386,6 +387,14 @@ pub const COVER_DOWN_REACH: f64 = 0.9 * M;
 pub const COVER_MAX_LEVEL: usize = 2;
 /// Candidates in each cube for the ground cover: about one to every 5 m squared of ground.
 pub const COVER_SLOTS: u64 = 8;
+
+/// The middle storey (#435, `middle`): the last mip level that has its shapes (a Voxel of 1.6 m;
+/// above, a young tree of 2 to 5 m is narrower than a Voxel), its candidates a cube of sites, and
+/// how far its Plants reach from their anchors, in Voxels.
+pub const MIDDLE_MAX_LEVEL: usize = 4;
+pub const MIDDLE_SLOTS: u64 = 2;
+pub const MIDDLE_UP_REACH: f64 = 7.0 * M;
+pub const MIDDLE_SIDE_REACH: f64 = 3.5 * M;
 /// The share of the ground cover's candidates that a machine keeps, from the floor (the low-end
 /// reference, 4 threads and under) to the ceiling (12 threads and over): see
 /// [`Planet::cover_density_for`].

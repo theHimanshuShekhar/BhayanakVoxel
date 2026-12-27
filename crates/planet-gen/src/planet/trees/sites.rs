@@ -44,6 +44,14 @@ pub const COVER_SITE_MEMORY: (u64, u64) = (48 * machine::MIB, 512 * machine::MIB
 /// test Planet's cubes, which is 6 336 bytes (a test holds them to it).
 pub const COVER_CUBE_BYTES: u64 = 8 * 1024;
 
+/// The middle storey's own cache ([`SITE_MEMORY`]'s share of the machine, held between a floor
+/// and a ceiling of its own: at most [`MIDDLE_SLOTS`] small Plants a cube).
+pub const MIDDLE_SITE_MEMORY: (u64, u64) = (16 * machine::MIB, 192 * machine::MIB);
+
+/// The nominal bytes a cube of the middle storey's sites is counted as (a test holds the test
+/// Planet's cubes to it).
+pub const MIDDLE_CUBE_BYTES: u64 = 16 * 1024;
+
 /// What the coarse-level cache of a layer's blocks of sites may hold in all, in bytes: a 128th of
 /// the machine's memory from the floor (16 MiB) to the ceiling (256 MiB), its own budget beside
 /// the cubes ([`SITE_MEMORY`] and [`COVER_SITE_MEMORY`]). The cache holds, for each block of
@@ -134,6 +142,7 @@ impl SiteBudget {
         match layer {
             Layer::Trees => SiteBudget::of(profile),
             Layer::Undergrowth => SiteBudget::split(profile, COVER_SITE_MEMORY, COVER_CUBE_BYTES),
+            Layer::Middle => SiteBudget::split(profile, MIDDLE_SITE_MEMORY, MIDDLE_CUBE_BYTES),
         }
     }
 
@@ -179,16 +188,19 @@ pub(super) const SHARDS: usize = 64;
 pub struct SiteCacheMemory {
     pub trees: u64,
     pub cover: u64,
+    pub middle: u64,
 }
 
 pub(super) static TREE_SITES: OnceLock<Sites> = OnceLock::new();
 pub(super) static COVER_SITES: OnceLock<Sites> = OnceLock::new();
+pub(super) static MIDDLE_SITES: OnceLock<Sites> = OnceLock::new();
 
 /// The memory the coarse caches of the layers hold now, in bytes (zero for a cache not made yet).
 pub fn coarse_cache_bytes() -> SiteCacheMemory {
     SiteCacheMemory {
         trees: TREE_SITES.get().map_or(0, Sites::coarse_bytes),
         cover: COVER_SITES.get().map_or(0, Sites::coarse_bytes),
+        middle: MIDDLE_SITES.get().map_or(0, Sites::coarse_bytes),
     }
 }
 
@@ -199,9 +211,11 @@ pub fn site_cache_bytes() -> SiteCacheMemory {
         |sites: Option<&Sites>| sites.map_or((0, 0), |sites| (sites.bytes(), sites.coarse_bytes()));
     let (trees, coarse_trees) = total(TREE_SITES.get());
     let (cover, coarse_cover) = total(COVER_SITES.get());
+    let (middle, coarse_middle) = total(MIDDLE_SITES.get());
     SiteCacheMemory {
         trees: trees + coarse_trees,
         cover: cover + coarse_cover,
+        middle: middle + coarse_middle,
     }
 }
 
@@ -286,6 +300,7 @@ impl Sites {
         let cell = match layer {
             Layer::Trees => &TREE_SITES,
             Layer::Undergrowth => &COVER_SITES,
+            Layer::Middle => &MIDDLE_SITES,
         };
         cell.get_or_init(|| Sites::new(SiteBudget::of_layer(layer, &machine::profile())))
     }

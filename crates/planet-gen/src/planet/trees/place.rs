@@ -81,6 +81,8 @@ pub(super) enum Stand {
     Plain,
     Spire,
     Old,
+    /// A young tree of the middle storey (#435).
+    Under,
 }
 
 /// What the map and the column say of the ground at a place that a Plant could grow on.
@@ -109,6 +111,15 @@ pub(super) struct Site {
 }
 
 impl Site {
+    /// The candidate's dice, as before its first draw.
+    pub(super) fn dice_from_start(&self) -> Dice {
+        Dice {
+            seed: self.dice.seed,
+            cube: self.dice.cube,
+            drawn: 0,
+        }
+    }
+
     /// The tree's dice, `skip` draws on.
     pub(super) fn dice_after(&self, skip: u64) -> Dice {
         Dice {
@@ -131,6 +142,18 @@ impl Site {
         let old = self.stand == Stand::Old;
         let (age, size, _) = age_and_size(&mut self.dice_after(skip), spire, old);
         form.about_height(age, size, spire)
+    }
+
+    /// About how wide the crown of a crowned tree is, as a radius in metres: the forest's.
+    pub(super) fn about_crown(&self) -> f64 {
+        let Some(form) = self.kind.form() else {
+            return 0.0;
+        };
+        let skip = 2 + u64::from(!form.shades.is_empty());
+        let spire = self.stand == Stand::Spire;
+        let old = self.stand == Stand::Old;
+        let (age, size, _) = age_and_size(&mut self.dice_after(skip), spire, old);
+        form.about_radius(age, size)
     }
 }
 
@@ -187,9 +210,13 @@ impl Planet {
     pub(super) fn country(&self, layer: Layer, points: &[[f64; 3]], size: f64) -> bool {
         let table = biomes::table();
         self.map.ground_over_sized(points, size).is_none_or(|set| {
-            set.biomes()
-                .iter()
-                .any(|&b| layer_entries(layer, table.get(b)).next().is_some())
+            set.biomes().iter().any(|&b| match layer {
+                Layer::Middle => {
+                    let row = table.get(b);
+                    row.young + row.bushes > 0.0
+                }
+                _ => layer_entries(layer, table.get(b)).next().is_some(),
+            })
         })
     }
 
@@ -289,8 +316,8 @@ impl Planet {
         let bits = self.cover_density.to_bits();
         match layer {
             Layer::Trees => id,
-            Layer::Undergrowth => {
-                crate::hash(id ^ UNDERGROWTH_SALT, [bits as i32, (bits >> 32) as i32, 0])
+            Layer::Undergrowth | Layer::Middle => {
+                crate::hash(id ^ layer.salt(), [bits as i32, (bits >> 32) as i32, 0])
             }
         }
     }
@@ -725,8 +752,17 @@ impl Planet {
         }
         // The Plants of a cube are the same whatever this thread made before it.
         cache.forget_near();
-        (0..layer.slots())
-            .filter_map(|slot| self.plant_candidate(layer, cube, low, slot, cache))
+        let sites = (0..layer.slots())
+            .filter_map(|slot| self.plant_candidate(layer, cube, low, slot, cache));
+        if layer != Layer::Middle {
+            return sites.collect();
+        }
+        // The neighbours are read once every candidate's height is worked out: reading them uses
+        // the detail's cache, which decides the last digits of a height.
+        let sites: Vec<Site> = sites.collect();
+        sites
+            .into_iter()
+            .filter_map(|site| self.middle_site(site, cache))
             .collect()
     }
 
@@ -755,7 +791,7 @@ impl Planet {
         let weight = dice.next();
         // The ground cover's candidate has a rank, always drawn at the same place, so that the
         // candidates that a thin machine keeps are a subset of what a full one has, bit for bit.
-        let rank = (layer == Layer::Undergrowth).then(|| dice.next());
+        let rank = (layer != Layer::Trees).then(|| dice.next());
         let radius = distance(point);
         let up = point.map(|c| c / radius);
         let (near, far) = chord(up, low)?;
@@ -763,7 +799,7 @@ impl Planet {
         if weight * (far - near) >= cell {
             return None;
         }
-        if rank.is_some_and(|rank| rank >= self.cover_density) {
+        if layer == Layer::Undergrowth && rank.is_some_and(|rank| rank >= self.cover_density) {
             return None;
         }
         let moved = self.map.warped_direction(up, 1.0, &mut cache.warp);
@@ -842,6 +878,15 @@ impl Planet {
             return None;
         }
         let row = table.get(spot.biome);
+        // What the middle storey's candidate is waits for its neighbours (`middle`).
+        if layer == Layer::Middle {
+            return (spot.own && pick < row.young + row.bushes).then_some(Site {
+                spot,
+                kind: Kind::Bush,
+                stand: Stand::Plain,
+                dice,
+            });
+        }
         let chance = |kind: Kind, mode: Mode, density: f64| {
             density
                 * kind.pack()
@@ -945,10 +990,14 @@ impl Planet {
 
     /// Grows the Plant of `site`.
     pub(super) fn grow(&self, site: Site, cache: &mut detail::Cache) -> Tree {
-        let shaping = site
-            .kind
-            .form()
-            .map(|f| self.shaping(&f.reacts, &site, cache));
+        let shaping = site.kind.form().map(|f| {
+            // A young tree of the middle storey is too small to answer its place.
+            if site.stand == Stand::Under {
+                Shaping::even(1.0)
+            } else {
+                self.shaping(&f.reacts, &site, cache)
+            }
+        });
         self.grow_shaped(site, shaping)
     }
 
@@ -1080,13 +1129,13 @@ impl Planet {
     /// few cells' answers.
     pub(super) fn layer_may_reach_point(&self, layer: Layer, point: [f64; 3], size: f64) -> bool {
         const KEPT: usize = 32;
-        type Key = (u64, bool, u64, [i64; 3]);
+        type Key = (u64, u64, u64, [i64; 3]);
         thread_local! {
             static MEMO: std::cell::RefCell<(Vec<(Key, bool)>, usize)> =
                 const { std::cell::RefCell::new((Vec::new(), 0)) };
         }
         let cell = point.map(|c| (c / POINT_CELL).floor() as i64);
-        let key = (self.map.uid(), layer == Layer::Trees, size.to_bits(), cell);
+        let key = (self.map.uid(), layer.salt(), size.to_bits(), cell);
         if let Some(hit) = MEMO.with(|m| m.borrow().0.iter().find(|(k, _)| *k == key).map(|e| e.1))
         {
             return hit;
@@ -1112,6 +1161,7 @@ impl Planet {
         match layer {
             Layer::Trees => self.plant_levels,
             Layer::Undergrowth => COVER_MAX_LEVEL,
+            Layer::Middle => self.plant_levels.min(MIDDLE_MAX_LEVEL),
         }
     }
 
@@ -1371,6 +1421,7 @@ impl Planet {
     /// [`Planet::terrain_sized`] for the terrain): `None` if it is in none. Level 0 is `size` 1.
     pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {
         self.plant_in(Layer::Trees, point, size)
+            .or_else(|| self.plant_in(Layer::Middle, point, size))
             .or_else(|| self.plant_in(Layer::Undergrowth, point, size))
     }
 
@@ -1380,6 +1431,7 @@ impl Planet {
     /// bush reads it.
     pub fn cover_at(&self, point: [f64; 3], size: f64) -> bool {
         self.plant_in(Layer::Trees, point, size).is_none()
+            && self.plant_in(Layer::Middle, point, size).is_none()
             && self.plant_in(Layer::Undergrowth, point, size).is_some()
     }
 

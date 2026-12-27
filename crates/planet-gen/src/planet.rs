@@ -92,11 +92,11 @@ pub use trees::{
     COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
     DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TIP,
     GRASS_TUFT, JUNGLE_LEAVES, KELP_MEMORY, KELP_WATER, KIND_NAMES as PLANT_KINDS,
-    Kind as PlantKind, LEAF_MATERIALS, LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM,
-    PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH,
-    SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP, SiteCacheMemory,
-    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
-    site_cache_bytes,
+    Kind as PlantKind, LEAF_MATERIALS, LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MIDDLE_MAX_LEVEL,
+    MIDDLE_UP_REACH, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED,
+    SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP,
+    SiteCacheMemory, UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
+    coarse_cache_bytes, site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -1171,6 +1171,9 @@ impl Planet {
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_trees(level, coord, &mut brick);
         }
+        if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            self.plant_layer(trees::Layer::Middle, level, coord, &mut brick);
+        }
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
@@ -1859,6 +1862,7 @@ impl Planet {
         top + self
             .crystal_reach(0, low, high_corner)
             .max(self.tree_reach(0, low, high_corner))
+            .max(self.plant_reach(trees::Layer::Middle, 0, low, high_corner))
             .max(self.plant_reach(trees::Layer::Undergrowth, 0, low, high_corner))
             .max(self.formation_reach(low, high_corner))
     }
@@ -2171,6 +2175,13 @@ impl Planet {
         // answered `true` for it. (A box above the layer's own reach is air at once, whatever its
         // level.)
         if self.tree_reach(level.min(self.plant_levels), low, high) != 0.0 {
+            return false;
+        }
+        // The middle storey (#435) stands higher than the cover.
+        let storey = crystals.max(MIDDLE_UP_REACH);
+        if !(clear_of_cover && above(storey, storey))
+            && self.plant_reach(trees::Layer::Middle, level.min(MIDDLE_MAX_LEVEL), low, high) != 0.0
+        {
             return false;
         }
         // Blades of grass (#434) stand on any grassy ground, with no sites to ask, and never on
@@ -4422,6 +4433,13 @@ mod tests {
             return false;
         }
         let cover = crystals.max(COVER_UP_REACH);
+        let storey = crystals.max(MIDDLE_UP_REACH);
+        if !(above(cover, cover) && above(storey, storey))
+            && planet.plant_reach(trees::Layer::Middle, level.min(MIDDLE_MAX_LEVEL), low, high)
+                != 0.0
+        {
+            return false;
+        }
         above(cover, cover)
             || planet.plant_reach(
                 trees::Layer::Undergrowth,

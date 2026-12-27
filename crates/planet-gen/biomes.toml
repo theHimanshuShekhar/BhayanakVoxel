@@ -92,6 +92,12 @@
 #                  is left of a candidate is bare ground). It only stands on the row's own
 #                  surface (not snow, a bank or bare rock) and under or between the trees, which
 #                  win. Empty for a row with none (`planet::trees::cover`).
+#   young, bushes  the middle storey of a forest (#435, `planet::trees::middle`), both optional (0
+#                  where a row says nothing) and together at most 1: the share of its candidates
+#                  (two a cube of 6.4 m) that are young trees of 2 to 5 m, of the kind of the
+#                  nearest tree, where no crown covers the ground (a gap, a forest's edge; a third
+#                  of it under one crown and an eighth under more), and the share that are bushes
+#                  (shrubs in a row whose cover has no "bush") within 1.8 m of a trunk.
 #
 # Materials are named as in `materials.toml`.
 
@@ -202,10 +208,12 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.3, flowers = 0.015, dry = false }
+young = 0.5
+bushes = 0.35
 cover = [
-    { kind = "fern", density = 0.35 },
+    { kind = "fern", density = 0.38 },
     { kind = "grass", density = 0.2 },
-    { kind = "bush", density = 0.1 },
+    { kind = "bush", density = 0.14 },
     { kind = "mushroom", density = 0.05 },
 ]
 plants = [
@@ -268,11 +276,13 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.6, flowers = 0.02, dry = false }
+young = 0.4
+bushes = 0.25
 cover = [
     { kind = "grass", density = 0.45 },
     { kind = "flowers", density = 0.3 },
-    { kind = "bush", density = 0.08 },
-    { kind = "fern", density = 0.05 },
+    { kind = "bush", density = 0.11 },
+    { kind = "fern", density = 0.07 },
 ]
 plants = [
     { kind = "oak", density = 0.133, lead = true, cool = -0.3 },
@@ -303,10 +313,12 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.25, flowers = 0.01, dry = false }
+young = 0.45
+bushes = 0.2
 cover = [
-    { kind = "fern", density = 0.25 },
+    { kind = "fern", density = 0.28 },
     { kind = "grass", density = 0.15 },
-    { kind = "shrub", density = 0.15 },
+    { kind = "shrub", density = 0.19 },
     { kind = "mushroom", density = 0.12 },
 ]
 plants = [
@@ -337,11 +349,13 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.45, flowers = 0.01, dry = false }
+young = 0.3
+bushes = 0.2
 cover = [
     { kind = "grass", density = 0.3 },
-    { kind = "fern", density = 0.15 },
+    { kind = "fern", density = 0.17 },
     { kind = "mushroom", density = 0.1 },
-    { kind = "bush", density = 0.08 },
+    { kind = "bush", density = 0.11 },
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
@@ -466,11 +480,13 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.4, flowers = 0.01, dry = false }
+young = 0.55
+bushes = 0.3
 cover = [
-    { kind = "fern", density = 0.25 },
+    { kind = "fern", density = 0.28 },
     { kind = "grass", density = 0.25 },
     { kind = "mushroom", density = 0.12 },
-    { kind = "bush", density = 0.12 },
+    { kind = "bush", density = 0.15 },
     { kind = "flowers", density = 0.04 },
 ]
 plants = [
@@ -504,9 +520,11 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.3, flowers = 0.015, dry = false }
+young = 0.6
+bushes = 0.4
 cover = [
-    { kind = "fern", density = 0.4 },
-    { kind = "bush", density = 0.15 },
+    { kind = "fern", density = 0.43 },
+    { kind = "bush", density = 0.2 },
     { kind = "grass", density = 0.15 },
     { kind = "mushroom", density = 0.06 },
     { kind = "flowers", density = 0.05 },

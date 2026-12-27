@@ -25,7 +25,7 @@ use crate::world_map::Family;
 /// How far to its side a tree looks for neighbours, in metres. A forest's trees stand far enough
 /// apart that within one cube of sites (6.4 m) a third of them have a side with nobody on it;
 /// within this, one in eighty.
-const NEAR: f64 = 9.6;
+pub(super) const NEAR: f64 = 9.6;
 /// A neighbour more than this far above or below, in metres, does not shade.
 const NEAR_HIGH: f64 = 8.0;
 /// The height of a neighbour, in metres, that counts as one grown tree.
@@ -493,6 +493,9 @@ pub(super) struct Neighbour {
     pub(super) anchor: [f64; 3],
     /// Its height in metres, about.
     pub(super) height: f64,
+    pub(super) kind: Kind,
+    /// Its crown's radius in metres, about.
+    pub(super) crown: f64,
 }
 
 /// The crowned trees of a cube of sites, a slot each.
@@ -548,14 +551,37 @@ impl Planet {
         frame: [[f64; 3]; 3],
         cache: &mut detail::Cache,
     ) -> [f64; 4] {
+        let [ahead, aside, up] = frame;
+        let mut sides = [0.0; 4];
+        self.for_neighbours(anchor, up, cache, |n, d| {
+            let at = [dot(d, ahead) / M, dot(d, aside) / M];
+            let away = (at[0] * at[0] + at[1] * at[1]).sqrt();
+            // Nearer than a Voxel is the tree itself.
+            if away < 0.05 || away >= NEAR {
+                return;
+            }
+            let weight = (1.0 - away / NEAR) * (n.height / FULL_HEIGHT).clamp(0.2, 1.2);
+            onto(&mut sides, [at[0] / away, at[1] / away], weight);
+        });
+        sides
+    }
+
+    /// Calls `see` with each crowned tree of the cubes of sites within [`NEAR`] of `anchor` that
+    /// is not more than [`NEAR_HIGH`] above or below it, and the way to it in Voxels, in the order
+    /// of the cubes and of each cube's list.
+    pub(super) fn for_neighbours(
+        &self,
+        anchor: [f64; 3],
+        up: [f64; 3],
+        cache: &mut detail::Cache,
+        mut see: impl FnMut(&Neighbour, [f64; 3]),
+    ) {
         let id = self.sites_id(Layer::Trees);
         let reach = NEAR * M;
         let (first, last) = (
             anchor.map(|c| cube_of(c - reach)),
             anchor.map(|c| cube_of(c + reach)),
         );
-        let [ahead, aside, up] = frame;
-        let mut sides = [0.0; 4];
         for z in first[2]..=last[2] {
             for y in first[1]..=last[1] {
                 for x in first[0]..=last[0] {
@@ -564,19 +590,13 @@ impl Planet {
                         .unwrap_or_else(|| self.neighbours_of(id, cube, cache));
                     for n in found.iter().flatten() {
                         let d = minus(n.anchor, anchor);
-                        let at = [dot(d, ahead) / M, dot(d, aside) / M];
-                        let away = (at[0] * at[0] + at[1] * at[1]).sqrt();
-                        // Nearer than a Voxel is the tree itself.
-                        if away < 0.05 || away >= NEAR || dot(d, up).abs() > NEAR_HIGH * M {
-                            continue;
+                        if dot(d, up).abs() <= NEAR_HIGH * M {
+                            see(n, d);
                         }
-                        let weight = (1.0 - away / NEAR) * (n.height / FULL_HEIGHT).clamp(0.2, 1.2);
-                        onto(&mut sides, [at[0] / away, at[1] / away], weight);
                     }
                 }
             }
         }
-        sides
     }
 
     /// What the ground, the water, the wind and the Climate say round the tree of `spot` in `row`.
@@ -679,6 +699,8 @@ impl Planet {
             *slot = Some(Neighbour {
                 anchor: site.spot.anchor,
                 height: site.about_height(),
+                kind: site.kind,
+                crown: site.about_crown(),
             });
         }
         found
