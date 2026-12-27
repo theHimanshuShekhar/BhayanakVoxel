@@ -977,22 +977,20 @@ impl Planet {
     /// Whether the Voxel sampled at `point` is inside one of the added shapes `adds`, which are
     /// from [`Planet::adds_near`] for a box that holds it.
     fn added_at(&self, adds: &[Arc<dyn formation::Shape>], point: [f64; 3], size: f64) -> bool {
-        self.added_depth(adds, point, size).is_some()
+        self.added_in(adds, point, size).is_some()
     }
 
-    /// How far below its own top the Voxel sampled at `point` is, in the first of the added shapes
-    /// `adds` that holds it, if one does: what a Formation's Material is picked by (ADR 0012: an
-    /// added Formation takes its Biome's strata by depth below its own top).
-    fn added_depth(
+    /// The first of the added shapes `adds` that holds the Voxel sampled at `point`, if one does:
+    /// what a Formation's Material is picked by (ADR 0012: an added Formation takes its Biome's
+    /// strata by depth below its own top, [`formation::Shape::depth`]).
+    fn added_in<'a>(
         &self,
-        adds: &[Arc<dyn formation::Shape>],
+        adds: &'a [Arc<dyn formation::Shape>],
         point: [f64; 3],
         size: f64,
-    ) -> Option<f64> {
+    ) -> Option<&'a Arc<dyn formation::Shape>> {
         let seed = self.map.seed();
-        (adds.iter())
-            .find(|shape| shape.covers_sized(seed, point, size, &mut None))
-            .map(|shape| shape.depth(point).max(0.0))
+        (adds.iter()).find(|shape| shape.covers_sized(seed, point, size, &mut None))
     }
 
     /// [`Planet::ground_at`] outside the interior, where the map's fields are `fields` and its
@@ -1017,7 +1015,7 @@ impl Planet {
         let depth = sea + height - radius;
         // Above the Relief, solid only inside an added Formation.
         let added = if depth <= 0.0 {
-            self.added_depth(adds, point, size)
+            self.added_in(adds, point, size)
         } else {
             None
         };
@@ -1038,8 +1036,17 @@ impl Planet {
             only,
             cache,
         );
-        if let Some(below_top) = added {
-            return Some(column.material(below_top));
+        if let Some(shape) = added {
+            if shape.holds_snow() && biomes::table().get(column.biome()).snowy {
+                // Snow on a ledge: the same shape has air a snow's depth above, or half a Voxel
+                // of a coarse level.
+                let rise = f64::from(biomes::SNOW_DEPTH).max(size / 2.0) / radius;
+                let above = point.map(|c| c + c * rise);
+                if !shape.covers_sized(self.map.seed(), above, size, &mut None) {
+                    return Some(SNOW);
+                }
+            }
+            return Some(column.material(shape.depth(point).max(0.0)));
         }
         if depth <= 0.0 {
             // Below sea level: water, and ice on a polar sea.
