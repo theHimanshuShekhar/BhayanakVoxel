@@ -179,6 +179,36 @@ impl Prim {
         }
     }
 
+    /// Cuts away what of a capsule or an ellipsoid is lower than `floor` (Voxels, in the tree's
+    /// local frame): a capsule's end is lifted, and an ellipsoid loses its underside and keeps its
+    /// top. If it was lower, the farthest it now is from the anchor. (A cone and a fin start at
+    /// the foot and go up.)
+    pub(super) fn hold_above(&mut self, floor: f32) -> Option<f64> {
+        let far = |p: [f32; 3], r: f32| distance(p.map(f64::from)) + f64::from(r);
+        match &mut self.shape {
+            Shape::Limb { a, ab, ra, rb, .. } => {
+                let end = a[2] + ab[2];
+                if a[2] - *ra >= floor && end - *rb >= floor {
+                    return None;
+                }
+                a[2] = a[2].max(floor + *ra);
+                ab[2] = end.max(floor + *rb) - a[2];
+                let b = std::array::from_fn(|k| a[k] + ab[k]);
+                Some(far(*a, *ra).max(far(b, *rb)))
+            }
+            Shape::Blob { c, r } => {
+                if c[2] - r[2] >= floor {
+                    return None;
+                }
+                let top = (c[2] + r[2]).max(floor + 1.0);
+                r[2] = 0.5 * (top - floor);
+                c[2] = floor + r[2];
+                Some(far(*c, r[0].max(r[1]).max(r[2])))
+            }
+            Shape::Cone { .. } | Shape::Fin { .. } => None,
+        }
+    }
+
     /// The sphere that holds the prim in the tree's local frame.
     pub(super) fn sphere(&self) -> ([f64; 3], f64) {
         self.shape.sphere()
