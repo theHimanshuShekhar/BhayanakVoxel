@@ -17,7 +17,8 @@
 //! `voxel` here is the direction, and takes a `height`), and optionally `sun`. A night shot gives a
 //! `time` of day instead, and may give the `moon`'s phase, its `moon_bearing`, `lamps` and a `night`
 //! look variant (`{ limit, violet, mute, glow }`) (#490). A shot may also put `cubes` of a
-//! Material on the ground, or stand in the cave with `tunnel = true` (#489).
+//! Material on the ground, stand in the cave with `tunnel = true` or at the Spawn with
+//! `spawn = true` (#489).
 //!
 //! - `--scores`: each shot is drawn at the game's render scale, walked and scored against the
 //!   Reference ([`super::close`]), in `scores.md` and `scores.json`.
@@ -81,6 +82,9 @@ pub struct Shot {
     /// `look`.
     #[serde(default)]
     pub tunnel: bool,
+    /// Stands at the Spawn, in place of the `lat` and `lon` of `at`.
+    #[serde(default)]
+    pub spawn: bool,
 }
 
 impl Shot {
@@ -184,6 +188,7 @@ impl Request {
                     night: Night::default(),
                     cubes: Vec::new(),
                     tunnel: false,
+                    spawn: false,
                 });
             }
             "--at-brick" => {
@@ -204,6 +209,7 @@ impl Request {
                     night: Night::default(),
                     cubes: Vec::new(),
                     tunnel: false,
+                    spawn: false,
                 });
             }
             "--look" => {
@@ -396,7 +402,12 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
     for (n, shot) in shots.iter().enumerate() {
         let name = shot.name.clone().unwrap_or_else(|| format!("shot {n}"));
         let mut label = vec![(Tone::Heading, name.clone())];
-        let found = if shot.tunnel {
+        let found = if shot.spawn {
+            let (lat, lon) = script::lat_lon(unit(planet.spawn()));
+            let mut at_spawn = shot.clone();
+            (at_spawn.at.lat, at_spawn.at.lon) = (Some(lat), Some(lon));
+            found(&at_spawn, &places)
+        } else if shot.tunnel {
             let cave = cave.get_or_insert_with(|| caves::find_site(&planet));
             Ok(in_the_tunnel(shot, cave))
         } else {
@@ -533,6 +544,21 @@ mod tests {
         assert_eq!(list.shot.len(), 6);
         for shot in &list.shot {
             found(shot, &Sphere).unwrap_or_else(|e| panic!("{:?}: {e}", shot.name));
+        }
+    }
+
+    #[test]
+    fn the_shipped_close_shot_list_parses_and_names_each_shot_once() {
+        let text = include_str!("../../../../../lookdev-close.toml");
+        let list: List = toml::from_str(text).unwrap();
+        let mut names: Vec<&str> = list.shot.iter().filter_map(|s| s.name.as_deref()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), list.shot.len());
+        for shot in &list.shot {
+            // A shot stands at a tour place, at the Spawn, in the cave or at a latitude and longitude.
+            let somewhere = shot.tunnel || shot.spawn || shot.at.tour.is_some();
+            assert!(somewhere || shot.at.lat.is_some(), "{:?}", shot.name);
         }
     }
 

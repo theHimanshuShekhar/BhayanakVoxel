@@ -8,10 +8,13 @@
 //! bands are for a `d0` of [`D0`], a tenth of the flight's, so that the view is made in seconds
 //! and not minutes: what is timed is the cave, not the Planet's far ground.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::error::Error;
 use std::path::Path;
+use std::time::Instant;
 
-use brick_store::{BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
+use brick_store::{BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
 use planet_gen::planet::{Planet, tangents};
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use render::lod::{Bands, brick_distance};
@@ -177,33 +180,48 @@ pub(super) fn fill(
     store: &mut BrickStore,
     position: [f64; 3],
 ) -> Result<(), Box<dyn Error>> {
-    let mut pending: Vec<(usize, BrickCoord)> = Vec::new();
+    // A heap, not a list sorted each round: the steep ground of generator 35 asks for so many
+    // bricks that the sorts were most of the build.
+    let mut pending = BinaryHeap::new();
+    let mut asked: u64 = 0;
+    let (began, mut making, mut holding) = (Instant::now(), 0.0, 0.0);
     loop {
-        pending.extend(scene.take_wanted());
+        for (level, coord) in scene.take_wanted() {
+            let distance = brick_distance(position, level, coord);
+            // Nearest first, and at one distance the last asked, as the sort had it. The bits of
+            // a number that is not negative order as it does.
+            pending.push(Reverse((distance.to_bits(), Reverse(asked), level, coord)));
+            asked += 1;
+        }
         if pending.is_empty() && scene.waiting() == 0 {
+            eprintln!(
+                "    filled {asked} bricks in {:.0} s: {making:.0} s making them, {holding:.0} s holding them",
+                began.elapsed().as_secs_f64()
+            );
             return Ok(());
         }
-        pending.sort_by(|a, b| {
-            brick_distance(position, b.0, b.1).total_cmp(&brick_distance(position, a.0, a.1))
-        });
         let source = store.source().expect("the ring's store has a source");
         let mut done = Vec::new();
         for _ in 0..ROUND {
-            let Some((level, coord)) = pending.pop() else {
+            let Some(Reverse((_, _, level, coord))) = pending.pop() else {
                 break;
             };
             done.push((level, coord));
         }
+        let at = Instant::now();
         let made = {
             let store: &BrickStore = store;
             machine::par_map(&done, 1, machine::bulk_threads(), |&(level, coord)| {
                 children_from(&*source, level, coord, |c| store.holds(level - 1, c))
             })
         };
+        making += at.elapsed().as_secs_f64();
+        let at = Instant::now();
         for (&(level, coord), bricks) in done.iter().zip(made) {
             store.hold_children(level, coord, bricks);
         }
         scene.arrive(store, &done)?;
+        holding += at.elapsed().as_secs_f64();
     }
 }
 

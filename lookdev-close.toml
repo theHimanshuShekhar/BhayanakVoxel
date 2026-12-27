@@ -1,0 +1,123 @@
+# The close shots of #489, scored against the Reference at the game's render scale:
+#
+#   client lookdev --out DIR --shots lookdev-close.toml --scores --size 2560x1440 --spp 256 --d0-shift 2
+#
+# `--d0-shift 2` keeps level 0 to about 13 m, so that a place builds in minutes. Shots of one place
+# stand together: the place is built once for them. Each placement was looked at (generator 35).
+
+# Ground cover: the meadow at the Spawn.
+[[shot]]
+name = "ground cover, noon"
+spawn = true
+at = { height = 2 }
+look = { bearing = 90, pitch = -35 }
+sun = 60
+
+[[shot]]
+name = "ground cover, golden"
+spawn = true
+at = { height = 2 }
+look = { bearing = 90, pitch = -35 }
+sun = 8
+
+# Side faces of blocks in shade on open ground: the sun is 70 degrees off the way the camera looks,
+# so the faces toward it are unlit.
+[[shot]]
+name = "shaded faces, noon"
+spawn = true
+at = { height = 2 }
+look = { bearing = 0, pitch = -25 }
+sun = 60
+cubes = [
+  { material = "marble", at = [3.0, -1.1] },
+  { material = "steel", at = [3.0, 0.0] },
+  { material = "clear glass", at = [3.0, 1.1] },
+]
+
+[[shot]]
+name = "shaded faces, golden"
+spawn = true
+at = { height = 2 }
+look = { bearing = 0, pitch = -25 }
+sun = 8
+cubes = [
+  { material = "marble", at = [3.0, -1.1] },
+  { material = "steel", at = [3.0, 0.0] },
+  { material = "clear glass", at = [3.0, 1.1] },
+]
+
+# A rock face of 80 degrees at 1030 m.
+[[shot]]
+name = "rock face, noon"
+at = { lat = 38.11377, lon = 53.37856, height = 2 }
+look = { bearing = 90, pitch = 0 }
+sun = 60
+
+[[shot]]
+name = "rock face, golden"
+at = { lat = 38.11377, lon = 53.37856, height = 2 }
+look = { bearing = 90, pitch = 0 }
+sun = 8
+
+# Snow far off, from the same place, under a full Moon.
+[[shot]]
+name = "distant snow, night"
+at = { lat = 38.11377, lon = 53.37856, height = 2 }
+look = { bearing = 270, pitch = 0 }
+time = 0.0
+
+# The forest.
+[[shot]]
+name = "half in shade, noon"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -45 }
+sun = 60
+
+[[shot]]
+name = "half in shade, golden"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -45 }
+sun = 8
+
+[[shot]]
+name = "trunk and leaves, noon"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -8 }
+sun = 60
+
+[[shot]]
+name = "trunk and leaves, golden"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -8 }
+sun = 8
+
+[[shot]]
+name = "deep shade, noon"
+at = { tour = "forest floor" }
+look = { bearing = 180, pitch = -8 }
+sun = 60
+
+[[shot]]
+name = "deep shade, golden"
+at = { tour = "forest floor" }
+look = { bearing = 180, pitch = -8 }
+sun = 8
+
+# A cave lit from its mouth by day.
+[[shot]]
+name = "cave from the mouth"
+tunnel = true
+sun = 60
+
+# Many small emitters.
+[[shot]]
+name = "crystal cave, noon"
+at = { tour = "crystal cave" }
+look = { tour = "crystal cave" }
+time = 0.5
+
+[[shot]]
+name = "crystal cave, night"
+at = { tour = "crystal cave" }
+look = { tour = "crystal cave" }
+time = 0.0
