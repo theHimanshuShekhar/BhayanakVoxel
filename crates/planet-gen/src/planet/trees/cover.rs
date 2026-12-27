@@ -572,11 +572,11 @@ mod tests {
                                     continue;
                                 }
                                 checked += 1;
-                                let want = full.plant_in(
-                                    Layer::Undergrowth,
-                                    samples.at(local),
-                                    samples.size,
-                                );
+                                // The middle storey's bushes are thinned as cover is (#435),
+                                // and they win over it.
+                                let ask =
+                                    |layer| full.plant_in(layer, samples.at(local), samples.size);
+                                let want = ask(Layer::Middle).or_else(|| ask(Layer::Undergrowth));
                                 assert_eq!(with.get(local), want, "{coord:?} {local:?} {level}");
                                 if let Some(m) = want {
                                     cover += 1;
@@ -625,7 +625,9 @@ mod tests {
                         with_cover += 1;
                         assert!(!full.air_below(level, coord), "a hole: {coord:?} {level}");
                         assert!(
-                            full.plant_reach(Layer::Undergrowth, level, low, high) > 0.0,
+                            [Layer::Middle, Layer::Undergrowth]
+                                .iter()
+                                .any(|&l| full.plant_reach(l, level, low, high) > 0.0),
                             "{coord:?} {level}"
                         );
                         // Nor is any brick above it, at any level up the pyramid: the loader

@@ -969,7 +969,11 @@ impl Grown {
         } else if f.limbs > MANY_LIMBS {
             // A column (the poplar, the cypress) is narrow young too, and leafy to near its foot.
             let grown = f.width.1 / f.height.1;
-            (h * (3.0 * grown).max(0.12), 0.85, [0.6, 0.92, 1.0, 0.82, 0.4])
+            (
+                h * (3.0 * grown).max(0.12),
+                0.85,
+                [0.6, 0.92, 1.0, 0.82, 0.4],
+            )
         } else {
             (0.68 * h, 0.68, [0.6, 0.92, 1.0, 0.82, 0.4])
         };

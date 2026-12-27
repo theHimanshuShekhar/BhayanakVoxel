@@ -484,7 +484,7 @@ young = 0.55
 bushes = 0.44
 cover = [
     { kind = "fern", density = 0.28 },
-    { kind = "grass", density = 0.25 },
+    { kind = "grass", density = 0.19 },
     { kind = "mushroom", density = 0.12 },
     { kind = "bush", density = 0.15 },
     { kind = "flowers", density = 0.04 },

@@ -122,6 +122,11 @@ mod tests {
     use crate::planet::tests::planet;
     use cube_of;
 
+    /// The length of a flat step.
+    fn flat(x: f64, y: f64) -> f64 {
+        (x * x + y * y).sqrt()
+    }
+
     /// The middle storey's budget of shapes for a young tree.
     const YOUNG_SHAPES: usize = 400;
 
@@ -170,7 +175,7 @@ mod tests {
             };
             for site in planet.layer_sites(Layer::Middle, low, high) {
                 let at = disk.flat(site.anchor);
-                if at[0].hypot(at[1]) >= radius {
+                if flat(at[0], at[1]) >= radius {
                     continue;
                 }
                 match site.kind.form() {
@@ -195,7 +200,7 @@ mod tests {
             (self.trees.iter())
                 .filter(|t| {
                     let at = self.flat(t.anchor);
-                    t.kind.form().is_some() && at[0].hypot(at[1]) < self.radius
+                    t.kind.form().is_some() && flat(at[0], at[1]) < self.radius
                 })
                 .count()
         }
@@ -206,18 +211,18 @@ mod tests {
                 .filter(|t| t.kind.form().is_some())
                 .map(|t| {
                     let trunk = self.flat(t.anchor);
-                    (at[0] - trunk[0]).hypot(at[1] - trunk[1])
+                    flat(at[0] - trunk[0], at[1] - trunk[1])
                 })
                 .fold(f64::INFINITY, f64::min)
         }
 
         /// The square metres of the disk that the grown trees' leaves are over, from their shapes
         /// and not from what placed the middle storey.
-        fn crowns(&self, planet: &Planet) -> std::collections::HashSet<[i32; 2]> {
+        fn crowns(&self, planet: &Planet) -> std::collections::BTreeSet<[i32; 2]> {
             let half = (self.radius + 25.0) * M;
             let low = self.centre.map(|c| c - half);
             let high = self.centre.map(|c| c + half);
-            let mut covered = std::collections::HashSet::new();
+            let mut covered = std::collections::BTreeSet::new();
             for cube in planet.plants_in_box(Layer::Trees, low, high) {
                 for tree in cube.iter().filter(|t| t.kind.form().is_some()) {
                     let base = distance(tree.anchor);
@@ -233,7 +238,7 @@ mod tests {
                         for x in cells(at[0]) {
                             for z in cells(at[1]) {
                                 let d = (f64::from(x) + 0.5 - at[0], f64::from(z) + 0.5 - at[1]);
-                                if d.0.hypot(d.1) <= r {
+                                if flat(d.0, d.1) <= r {
                                     covered.insert([x, z]);
                                 }
                             }
@@ -299,7 +304,7 @@ mod tests {
                 for x in -30..30 {
                     for z in -30..30 {
                         let at = [f64::from(x) + 0.5, f64::from(z) + 0.5];
-                        if at[0].hypot(at[1]) >= disk.radius {
+                        if flat(at[0], at[1]) >= disk.radius {
                             continue;
                         }
                         // Open land, far from every trunk, is no gap of a forest.
@@ -611,13 +616,12 @@ mod tests {
         for i in 0..512 {
             let local = [(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8];
             let p = Samples::new(0, coord).at(local);
-            if let Some(m) = planet.plant_in(Layer::Middle, p, 1.0) {
-                if planet.plant_in(Layer::Trees, p, 1.0).is_none()
-                    && planet.terrain(0, coord).get(local).is_none()
-                {
-                    seen += 1;
-                    assert_eq!(brick.get(local), Some(m), "{local:?}");
-                }
+            if let Some(m) = planet.plant_in(Layer::Middle, p, 1.0)
+                && planet.plant_in(Layer::Trees, p, 1.0).is_none()
+                && planet.terrain(0, coord).get(local).is_none()
+            {
+                seen += 1;
+                assert_eq!(brick.get(local), Some(m), "{local:?}");
             }
         }
         assert!(seen > 0, "no Voxel of the storey in the brick");
