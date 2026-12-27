@@ -1,3 +1,6 @@
+use super::habit::Shaping;
+use super::place::Stand;
+use super::porosity::plain_trees;
 use super::*;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
@@ -70,7 +73,7 @@ pub(in crate::planet) fn box_is_biome(up: [f64; 3], half: f64, id: BiomeId) -> b
 
 /// The Biomes the tests look in: forests, the dry ones with their riparian trees and cacti,
 /// the snowy conifers, the meadows' copses and the larches and firs of the heights.
-const COUNTRIES: [&str; 11] = [
+const COUNTRIES: [&str; 12] = [
     "Temperate forest",
     "Jungle",
     "Boreal valley",
@@ -82,11 +85,27 @@ const COUNTRIES: [&str; 11] = [
     "Sandstone valley",
     "Lush valley",
     "Alpine highlands",
+    "Rocky cliff coast",
 ];
 
 /// The species of #522 by their crowns.
 pub(super) fn is_broadleaf(kind: Kind) -> bool {
     matches!(kind, Kind::Oak | Kind::Maple | Kind::Birch | Kind::Beech)
+}
+
+/// Every kind that is a broadleaf by its form, #524's too: not the conifers, the palm, or the
+/// acacia's flat umbrella.
+fn is_broadleaved(kind: Kind) -> bool {
+    is_broadleaf(kind)
+        || matches!(
+            kind,
+            Kind::Willow
+                | Kind::Poplar
+                | Kind::Cherry
+                | Kind::Baobab
+                | Kind::JungleTree
+                | Kind::SmallJungleTree
+        )
 }
 
 pub(super) fn is_conifer(kind: Kind) -> bool {
@@ -106,6 +125,45 @@ pub(super) fn box_of(kind: Kind) -> usize {
     (0..scan.boxes.len())
         .max_by_key(|&i| count(&scan.boxes[i]))
         .expect("a box")
+}
+
+/// The trees of `kind` to measure: those of the scan's box that has the most of them, or, for a
+/// kind that stands in few places (a cherry in its small groves, a lone baobab) and has not a
+/// dozen there, those of many more boxes of the Biomes whose rows name it.
+fn stand_of(kind: Kind) -> Vec<Tree> {
+    stand_in(kind, |(low, high)| {
+        planet()
+            .trees_in_box(low, high)
+            .iter()
+            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
+            .filter(move |t| {
+                t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
+            })
+            .collect()
+    })
+}
+
+/// [`stand_of`] with the trees' place switched off: the same sites, as [`plain_trees`] grows them.
+fn plain_stand_of(kind: Kind) -> Vec<Tree> {
+    stand_in(kind, |(low, high)| plain_trees(kind, low, high))
+}
+
+/// The trees of `kind` in the boxes that [`stand_of`] takes, as `of` has them in a box.
+fn stand_in(kind: Kind, of: impl Fn(([f64; 3], [f64; 3])) -> Vec<Tree>) -> Vec<Tree> {
+    let near = of(scan().boxes[box_of(kind)]);
+    if near.len() >= 12 {
+        return near;
+    }
+    let table = biomes::table();
+    COUNTRIES
+        .iter()
+        .filter(|name| {
+            let row = table.get(table.find(name).expect(name));
+            entries(row).any(|(named, _, _)| named == kind)
+        })
+        .flat_map(|name| texels_of(name, 40))
+        .flat_map(|up| of(box_at(up, 1280.0)))
+        .collect()
 }
 
 /// Where the test Planet has Plants: boxes round texels of the Biomes of [`COUNTRIES`], and
@@ -170,7 +228,7 @@ fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
         assert!(Kind::parse(name).is_some(), "{name}");
     }
     for name in [
-        "willow",
+        "ash",
         "copse:cactus",
         "copse:copse",
         "forest:oak",
@@ -207,8 +265,28 @@ fn the_kind_names_are_parsed_and_the_materials_are_the_files() {
 }
 
 #[test]
+fn a_sunlit_leaf_is_lighter_and_keeps_its_own_hue() {
+    let table = materials::MaterialTable::built_in();
+    let mut lit = 0;
+    for leaf in LEAF_MATERIALS {
+        let top = sunlit(leaf);
+        if top == leaf {
+            continue;
+        }
+        lit += 1;
+        let [a, b] = [leaf, top].map(|m| table.get(m).unwrap().colour.map(f64::from));
+        let scale = b[1] / a[1];
+        assert!(scale > 1.15, "{leaf:?} to {top:?}: {scale}");
+        for c in 0..3 {
+            assert!((b[c] - a[c] * scale).abs() < 0.003, "{leaf:?} to {top:?}");
+        }
+    }
+    assert!(lit >= 14, "{lit}");
+}
+
+#[test]
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
-    let others = [Kind::Jungle, Kind::Savanna, Kind::Cactus, Kind::Log];
+    let others = [Kind::Cactus, Kind::Log];
     for kind in SPECIES.into_iter().chain(others) {
         assert!(kind_count(kind) > 0, "{kind:?} is in no box of the scan");
     }
@@ -452,10 +530,9 @@ fn a_voxel_is_what_its_brick_says_in_the_bricks_with_plants() {
                     let local = [x, y, z];
                     let voxel = coord.voxel(local);
                     assert_eq!(brick.get(local), planet.voxel(voxel), "{coord:?} {local:?}");
-                    plant +=
-                        usize::from(brick.get(local).is_some_and(|m| {
-                            m == BARK || m == CACTUS || LEAF_MATERIALS.contains(&m)
-                        }));
+                    plant += usize::from(brick.get(local).is_some_and(|m| {
+                        BARK_MATERIALS.contains(&m) || m == CACTUS || LEAF_MATERIALS.contains(&m)
+                    }));
                 }
             }
         }
@@ -1239,7 +1316,7 @@ fn the_canopys_tint_is_of_the_kind_that_covers_the_most_and_goes_by_its_slope() 
     let kind = |name: &str| canopy_of(biomes::table().get(biomes::table().find(name).unwrap()));
     assert_eq!(kind("Temperate forest"), Some(Kind::Oak));
     assert_eq!(kind("Boreal valley"), Some(Kind::Spruce));
-    assert_eq!(kind("Jungle"), Some(Kind::Jungle));
+    assert_eq!(kind("Jungle"), Some(Kind::JungleTree));
 }
 
 #[test]
@@ -1251,11 +1328,19 @@ fn a_dry_biomes_broadleaf_trees_stand_by_water_only() {
             let (low, high) = box_at(up, 2000.0);
             for tree in trees_in_box_of(low, high) {
                 let up = unit(tree.anchor).unwrap();
-                let in_dry = planet.plant_spot(up).is_some_and(|spot| {
-                    ["Desert dunes", "Sandstone valley", "Cold steppe"]
-                        .contains(&biomes::table().get(spot.biome).name.as_str())
-                });
-                if !is_broadleaf(tree.kind) || !in_dry {
+                let Some(row) = (planet.plant_spot(up))
+                    .map(|spot| biomes::table().get(spot.biome))
+                    .filter(|row| {
+                        ["Desert dunes", "Sandstone valley", "Cold steppe"]
+                            .contains(&row.name.as_str())
+                    })
+                else {
+                    continue;
+                };
+                // The palm and the acacia count where a waterside row names them.
+                let named =
+                    entries(row).any(|(kind, mode, _)| mode == Mode::Riparian && kind == tree.kind);
+                if !is_broadleaved(tree.kind) && !named {
                     continue;
                 }
                 trees += 1;
@@ -1358,14 +1443,21 @@ fn the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes() {
 fn a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes() {
     let planet = planet();
     for (name, canopy) in [
-        ("Temperate forest", DEEP_LEAVES),
+        ("Temperate forest", bark::OAK_LEAVES),
         ("Jungle", JUNGLE_LEAVES),
         ("Boreal valley", CONIFER_NEEDLES),
     ] {
         let mut tinted = 0;
         // (The Voxels of level 10 are 51 m wide: a few more places, for the slope and the
-        // snow that leave some of them as they were.)
-        for up in texels_of(name, 24) {
+        // snow that leave some of them as they were, all inside the Biome: the Boreal valley's
+        // border texels are steep slopes into the Cold steppe and the snow.)
+        let id = biomes::table().find(name).expect(name);
+        let inside: Vec<[f64; 3]> = texels_of(name, 2000)
+            .into_iter()
+            .filter(|&up| box_is_biome(up, 640.0, id))
+            .collect();
+        let step = (inside.len() / 24).max(1);
+        for up in inside.into_iter().step_by(step).take(24) {
             let radius = planet.sea_radius() + planet.ground_height(up);
             let point = up.map(|u| u * radius);
             let size = f64::from(1u32 << (MAX_LEVEL + 1));
@@ -1689,7 +1781,7 @@ fn print_a_forest_regions_leaves_and_bricks() {
 #[test]
 fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
     let all = trees();
-    for kind in SPECIES.into_iter().chain([Kind::Jungle, Kind::Savanna]) {
+    for kind in SPECIES {
         let tree = all
             .iter()
             .filter(|t| t.kind == kind)
@@ -1797,19 +1889,16 @@ fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
 }
 
 /// The widest leafy trees stay inside [`SIDE_REACH`], which the cubes of sites and the
-/// boxes that are asked for count on: 30 000 trees of each kind and 200 000 of the savanna's,
-/// the widest of them.
+/// boxes that are asked for count on: 30 000 trees of each kind, and 200 000 acacias, the
+/// kind with the widest crowns.
 #[test]
 fn the_widest_leafy_trees_stay_under_the_side_limit() {
-    for (kind, n) in [
-        (Kind::Broadleaf, 30_000u64),
-        (Kind::Conifer, 30_000),
-        (Kind::Jungle, 30_000),
-        (Kind::Savanna, 200_000),
-    ]
-    .into_iter()
-    .chain(SPECIES.map(|kind| (kind, 30_000)))
-    {
+    for kind in SPECIES {
+        let n = if kind == Kind::Acacia {
+            200_000u64
+        } else {
+            30_000
+        };
         let ids: Vec<u64> = (0..n).collect();
         let widths = machine::par_map(&ids, 64, machine::threads(), |&i| {
             let mut dice = Dice {
@@ -1834,7 +1923,7 @@ fn the_widest_leafy_trees_stay_under_the_side_limit() {
     }
 }
 
-const SPECIES: [Kind; 8] = [
+const SPECIES: [Kind; 18] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -1843,6 +1932,16 @@ const SPECIES: [Kind; 8] = [
     Kind::Spruce,
     Kind::Fir,
     Kind::Larch,
+    Kind::Willow,
+    Kind::Poplar,
+    Kind::Cherry,
+    Kind::SwampCypress,
+    Kind::ColumnCypress,
+    Kind::Acacia,
+    Kind::Baobab,
+    Kind::JungleTree,
+    Kind::SmallJungleTree,
+    Kind::Palm,
 ];
 
 /// Every species has leaf clusters, masses and an envelope, so that it holds at every level, and
@@ -1852,8 +1951,10 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
     for kind in SPECIES {
         let budget = kind.form().expect("a species has a row").budget;
         // The needle trees that stand as spires are taller, with more whorls.
-        let spires = matches!(kind, Kind::Spruce | Kind::Fir).then_some(Extra::Spire(1.0));
-        for extra in [0.0, 0.5, 1.0].map(Extra::Crowd).into_iter().chain(spires) {
+        let spires = matches!(kind, Kind::Spruce | Kind::Fir)
+            .then_some(Extra::Placed(Shaping::even(1.0), Stand::Spire));
+        let plain = |crowd| Extra::Placed(Shaping::even(crowd), Stand::Plain);
+        for extra in [0.0, 0.5, 1.0].map(plain).into_iter().chain(spires) {
             let mut most = 0;
             // Enough trees that each crowding has many of each age (the dice draw it).
             for i in 0..300u64 {
@@ -1892,20 +1993,7 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
 #[test]
 #[ignore = "prints a measurement"]
 fn print_the_time_to_grow_one_tree() {
-    for kind in [
-        Kind::Broadleaf,
-        Kind::Conifer,
-        Kind::Jungle,
-        Kind::Savanna,
-        Kind::Oak,
-        Kind::Maple,
-        Kind::Birch,
-        Kind::Beech,
-        Kind::Pine,
-        Kind::Spruce,
-        Kind::Fir,
-        Kind::Larch,
-    ] {
+    for kind in SPECIES {
         let n = 2_000u64;
         let (mut prims, mut most, mut height) = (0usize, 0usize, 0.0f64);
         let start = std::time::Instant::now();
@@ -1956,6 +2044,19 @@ fn leaf_at(tree: &Tree, l: [f64; 3]) -> bool {
         .any(|p| p.leaf && tree.prim_has_at(p, l, world, 0, 1.0))
 }
 
+/// The last prim of the trunk or limb that starts with `first`: the pieces that go on from one
+/// another, as a bend cuts them (#526).
+fn last_of_chain(tree: &Tree, first: usize) -> usize {
+    let mut last = first;
+    while let (Some((_, b)), Some(next)) = (ends(&tree.prims[last]), tree.prims.get(last + 1)) {
+        if !(next.trunk && ends(next).is_some_and(|(a, _)| distance(minus(a, b)) < 0.01)) {
+            break;
+        }
+        last += 1;
+    }
+    last
+}
+
 /// Whether there is a leaf within 80 cm of `from` along one of eight level directions.
 fn sides_with_leaf(tree: &Tree, from: [f64; 3]) -> usize {
     [
@@ -1985,8 +2086,11 @@ fn a_conifers_leader_is_covered_to_its_tip() {
     let mut bare = Vec::new();
     for tree in conifers.step_by(7).take(60) {
         // The trunk's capsules are the first of the tree's list.
-        let trunk: Vec<_> = tree.prims.iter().take(4).filter_map(ends).collect();
-        let end = trunk[3].1;
+        let trunk: Vec<_> = tree.prims[..=last_of_chain(tree, 0)]
+            .iter()
+            .filter_map(ends)
+            .collect();
+        let end = trunk[trunk.len() - 1].1;
         let mut z = 0.9 * end[2];
         let (mut sides, mut heights) = (0, 0);
         while z <= end[2] {
@@ -2030,7 +2134,8 @@ fn a_conifers_leader_is_covered_to_its_tip() {
 
 /// No bare branch ends (#403): within 60 cm of the far end of every chain of a broadleaf's
 /// or a jungle tree's wood there is a leaf. The tops of a multi-stem tree's stems are left
-/// out: they are trunk ends, not branch tips, and a few are bare stubs.
+/// out: they are trunk ends, not branch tips, and a few are bare stubs. So is the top of a
+/// baobab's bottle, whose limbs leave from inside its neck.
 #[test]
 fn no_broadleaf_or_jungle_branch_ends_bare() {
     for kind in [
@@ -2038,22 +2143,34 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
         Kind::Maple,
         Kind::Birch,
         Kind::Beech,
-        Kind::Jungle,
+        Kind::Willow,
+        Kind::Poplar,
+        Kind::Cherry,
+        Kind::Acacia,
+        Kind::Baobab,
+        Kind::JungleTree,
+        Kind::SmallJungleTree,
     ] {
+        // The scan holds few of some kinds: each is taken then, and more are gathered of the
+        // rarest. Its savanna is thin, so each acacia is taken too.
+        let few = trees().iter().filter(|t| t.kind == kind).count() < 12;
+        let more = if few { stand_of(kind) } else { Vec::new() };
+        let stand = if few { &more[..] } else { trees() };
+        let every = if few || kind == Kind::Acacia { 1 } else { 11 };
         let mut tips = 0;
-        for tree in trees()
+        for tree in stand
             .iter()
             .filter(|t| t.kind == kind)
-            .step_by(11)
+            .step_by(every)
             .take(40)
         {
-            // A trunk is four capsules from a rooted one.
+            // A trunk is the capsules that go on from a rooted one.
             let rooted: Vec<usize> = (0..tree.prims.len())
                 .filter(|&i| matches!(tree.prims[i].shape, Shape::Limb { rooted: true, .. }))
                 .collect();
             let stem_tops: Vec<usize> = match rooted.len() {
                 0 | 1 => Vec::new(),
-                _ => rooted.iter().map(|i| i + 3).collect(),
+                _ => rooted.iter().map(|&i| last_of_chain(tree, i)).collect(),
             };
             let limbs: Vec<_> = tree
                 .prims
@@ -2062,12 +2179,15 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
                 .filter_map(|(i, p)| ends(p).map(|e| (i, e)))
                 .collect();
             for &(i, (a, b)) in &limbs {
-                // A buttress starts in the ground and ends on the trunk, and a limb that
-                // another goes on from is not the end of its chain.
+                // A buttress starts in the ground and ends on the trunk, a snaking root ends
+                // in the ground, and a limb that another goes on from is not the end of its
+                // chain.
                 let goes_on = limbs
                     .iter()
                     .any(|&(_, (c, _))| distance(minus(c, b)) < 0.01);
-                if a[2] < 0.0 || goes_on || stem_tops.contains(&i) {
+                let bottle_top = kind == Kind::Baobab && tree.prims[i].trunk;
+                let root = b[2] < 0.0 && tree.prims[i].trunk;
+                if a[2] < 0.0 || root || goes_on || stem_tops.contains(&i) || bottle_top {
                     continue;
                 }
                 tips += 1;
@@ -2081,9 +2201,13 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
                 });
                 assert!(
                     near,
-                    "{kind:?} at {:?}: a bare end {:?} m from the foot",
+                    "{kind:?} at {:?}: a bare end {:?} m from the foot (prim {i} of {}, from {:?}, trunk {}, next {:?}, rooted {rooted:?})",
                     tree.anchor,
-                    b.map(|v| (v / M * 10.0).round() / 10.0)
+                    b.map(|v| (v / M * 10.0).round() / 10.0),
+                    tree.prims.len(),
+                    a.map(|v| (v / M * 10.0).round() / 10.0),
+                    tree.prims[i].trunk,
+                    tree.prims.get(i + 1).and_then(ends)
                 );
             }
         }
@@ -2100,22 +2224,29 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 /// 12.8 m Voxel 2 097 m³, so their aggregate volume is at least one Voxel a tree. Sampled on
 /// the world-aligned voxel centres of the crown's box; all centres are counted when the box is
 /// at most 20 000 Voxels, and a deterministic xorshift samples 4 000 with replacement otherwise.
+///
+/// These are the limits of the **plain** tree, with what its place does to it switched off (#526).
+/// A tree shaped by its place has its own, wider limits on a step, in the test after this one.
 #[test]
 fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
-    let planet = planet();
+    check_the_leaf_volume_bands(plain_stand_of, 1.5, 1.8);
+}
+
+/// The bands of the test before this one for the trees as they stand, shaped by their place
+/// (#526): from one level to the next a shaped crown changes by at most 1.7 times below level 5
+/// and 2.0 times at levels 5 and 6. All the other limits are the plain tree's.
+#[test]
+fn every_shaped_trees_leaf_volume_stays_within_a_band_at_every_level() {
+    check_the_leaf_volume_bands(stand_of, 1.7, 2.0);
+}
+
+/// Checks the leaf volume of twelve trees of each kind of `stand`, level by level. A level is at
+/// most `near_step` times the one below it up to level 4 and `far_step` times at levels 5 and 6.
+fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far_step: f64) {
     let mut out_of_band = Vec::new();
-    for kind in SPECIES.into_iter().chain([Kind::Jungle, Kind::Savanna]) {
-        let index = box_of(kind);
-        let (low, high) = scan().boxes[index];
-        let mut ts: Vec<Tree> = planet
-            .trees_in_box(low, high)
-            .iter()
-            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
-            .filter(|t| {
-                t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
-            })
-            .collect();
-        assert!(!ts.is_empty(), "no {kind:?} in box {index}");
+    for kind in SPECIES {
+        let mut ts = stand(kind);
+        assert!(!ts.is_empty(), "no {kind:?} in the scan");
         ts.sort_by(|a, b| a.bound.total_cmp(&b.bound));
         let picks: Vec<usize> = (0..12).map(|i| ts.len() * (i + 1) / 13).collect();
         let mut vols = [0.0_f64; MAX_LEVEL + 1];
@@ -2183,10 +2314,15 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
                     }
                     (hits, samples)
                 };
-                assert!(
-                    hits > 0,
-                    "{kind:?} tree {pick_idx} level {level}: no leaf Voxel (gone)"
-                );
+                if hits == 0 {
+                    // Listed with the rest, so that one tree does not hide the other kinds.
+                    out_of_band.push(format!(
+                        "{kind:?} tree {pick_idx} level {level}: no leaf Voxel (gone), {:.1} m \
+                         tall and {:.1} m wide",
+                        tree.height / M,
+                        tree.width / M
+                    ));
+                }
                 *vol +=
                     hits as f64 / total as f64 * n_vox as f64 * width * width * width / (M * M * M);
             }
@@ -2202,13 +2338,23 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
                 .join(" ")
         );
         assert!(base > 0.0, "{kind:?} has no leaves at level 0");
+        let voxel = |level: usize| {
+            let width = f64::from(1u32 << level);
+            width * width * width / (M * M * M)
+        };
+        // A poplar's and a column cypress's narrow crowns are smaller than one Voxel of level
+        // 6, and so is a palm's tuft (about 5 m3 of leaf to the Voxel's 33): for these three
+        // the bounds on the most give way to two Voxels a tree.
+        let narrow = matches!(kind, Kind::Poplar | Kind::ColumnCypress | Kind::Palm);
+        let over =
+            |level: usize, vol: f64| !narrow || vol > 2.0 * picks.len() as f64 * voxel(level);
         const COARSE_MOST: f64 = 3.5;
         for (level, &vol) in vols.iter().enumerate().take(7).skip(1) {
             let ratio = vol / base;
             // Levels 5 and 6 cover the ground as the near crown does; solid Voxels
             // as wide as a cluster need more volume for that than the open leaves hold.
             let most = if level < 5 { 2.0 } else { COARSE_MOST };
-            if !(0.5..=most).contains(&ratio) {
+            if ratio < 0.5 || (ratio > most && over(level, vol)) {
                 out_of_band.push(format!("{kind:?} level {level}: {ratio:.2} times level 0"));
             }
         }
@@ -2218,18 +2364,20 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
             // solid tiers need more volume than the holed ones below to cover the same
             // ground from above.
             let turns_solid = is_conifer(kind) && level == 3;
-            let most = if level < 5 && !turns_solid { 1.5 } else { 1.8 };
-            if !(0.67..=most).contains(&step) {
+            let most = if turns_solid {
+                1.8
+            } else if level < 5 {
+                near_step
+            } else {
+                far_step
+            };
+            if step < 0.67 || (step > most && over(level, vols[level])) {
                 out_of_band.push(format!(
                     "{kind:?} level {level} / {}: {step:.2} times the level below",
                     level - 1
                 ));
             }
         }
-        let voxel = |level: usize| {
-            let width = f64::from(1u32 << level);
-            width * width * width / (M * M * M)
-        };
         assert!(
             vols[7] >= picks.len() as f64 * voxel(7),
             "{kind:?} level 7: {:.0} m3, under one Voxel a tree",
@@ -2247,9 +2395,10 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
 }
 
 /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
-/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 7.3%
-/// with the species' crowns (#522; 8.3% with generator 28's broadleaf ones) and each
-/// level's mixed bricks are held to about a tenth over what they are now. The generated bricks are counted by the
+/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 8.6%
+/// with the oak patch that stands there (#523; 7.3% with #522's mix, 8.3% with generator 28's
+/// broadleaf crowns) and each level's mixed bricks are held to about a twentieth over what
+/// they are now. The generated bricks are counted by the
 /// region's own geometry; the reach tests hold the bounds.
 #[test]
 fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
@@ -2262,11 +2411,11 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
     let mixed: Vec<usize> = counts.iter().map(|c| c[2]).collect();
     eprintln!("16 m forest region: leaf share {share:.4}, mixed bricks by level {mixed:?}");
     assert!(
-        (0.066..=0.080).contains(&share),
-        "leaf share {share:.3}, want 0.066 to 0.080"
+        (0.079..=0.093).contains(&share),
+        "leaf share {share:.3}, want 0.079 to 0.093"
     );
     // The most mixed bricks at each level.
-    const MOST_MIXED: [usize; MAX_LEVEL + 1] = [24_400, 4_870, 1_050, 263, 65, 16, 6, 2, 2];
+    const MOST_MIXED: [usize; MAX_LEVEL + 1] = [25_500, 5_150, 1_130, 263, 65, 16, 6, 2, 2];
     for (level, &most) in MOST_MIXED.iter().enumerate() {
         let c = counts[level];
         if level == 0 {
@@ -2283,4 +2432,279 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
         );
         assert!(c[3] > 0, "level {level}: no bricks with leaves");
     }
+}
+
+/// Trees a hectare and crown cover of each Biome away from water and by it (#523: both stay).
+/// `cargo nextest run -p planet-gen --release --run-ignored only --no-capture print_the_trees_and`
+#[test]
+#[ignore = "prints a measurement"]
+fn print_the_trees_and_the_cover_of_every_biome() {
+    let table = biomes::table();
+    for row in table
+        .ids()
+        .map(|id| table.get(id))
+        .filter(|row| !row.plants.is_empty())
+        .filter(|row| std::env::var("ROWS").map_or(true, |r| r.split(',').any(|n| n == row.name)))
+    {
+        let name = row.name.as_str();
+        for wet in [false, true] {
+            let shares = covers(name, 24, wet, 1.0);
+            let places: Vec<[f64; 3]> = texels_of(name, if wet { 3000 } else { 200 })
+                .into_iter()
+                .filter(|&up| planet().by_water(up) == wet)
+                .step_by(if wet { 8 } else { 2 })
+                .take(60)
+                .collect();
+            let half = if wet { 360.0 } else { 1280.0 };
+            let (mut trees, mut area) = (0usize, 0.0);
+            let mut kinds = std::collections::BTreeMap::new();
+            for up in &places {
+                let (low, high) = box_at(*up, half);
+                for site in planet().plant_sites(low, high) {
+                    if site.kind != Kind::Log && site.kind != Kind::Cactus {
+                        trees += 1;
+                        *kinds.entry(format!("{:?}", site.kind)).or_insert(0usize) += 1;
+                    }
+                }
+                area += (2.0 * half / M) * (2.0 * half / M);
+            }
+            let mean = shares.iter().sum::<f64>() / shares.len().max(1) as f64;
+            let kinds: Vec<String> = kinds
+                .iter()
+                .map(|(kind, n)| format!("{kind} {:.0}%", 100.0 * *n as f64 / trees as f64))
+                .collect();
+            eprintln!(
+                "{name} {}: cover {:.3} ({}), {:.1} trees/ha; {}",
+                if wet { "by water" } else { "away" },
+                mean,
+                shares.len(),
+                trees as f64 / area.max(1.0) * 1e4,
+                kinds.join(", ")
+            );
+        }
+    }
+}
+
+fn colour(material: Material) -> [f64; 3] {
+    let table = materials::MaterialTable::built_in();
+    table.get(material).unwrap().colour.map(f64::from)
+}
+
+/// Points just under the bark of a tree's thick trunk wood, over its length and round it.
+fn on_the_bark(tree: &Tree) -> Vec<(&Prim, [f64; 3])> {
+    let mut points = Vec::new();
+    for prim in tree.prims.iter().filter(|p| p.trunk && !p.leaf) {
+        let Some((a, b)) = ends(prim) else { continue };
+        let Shape::Limb { ra, rb, .. } = prim.shape else {
+            continue;
+        };
+        let along = minus(b, a);
+        // The trunk's standing parts only.
+        if f64::from(ra.min(rb)) < 3.5 || along[2].abs() < 0.9 * distance(along) {
+            continue;
+        }
+        for i in 0..40 {
+            let t = (f64::from(i) + 0.5) / 40.0;
+            let at = plus(a, along, t);
+            let r = f64::from(ra) + (f64::from(rb) - f64::from(ra)) * t - 0.5;
+            for x in -3..=3 {
+                for y in -3..=3 {
+                    let d = [f64::from(x), f64::from(y), 0.0];
+                    let n = distance(d);
+                    if x * x + y * y >= 8 {
+                        points.push((prim, plus(at, d, r / n)));
+                    }
+                }
+            }
+        }
+    }
+    points
+}
+
+/// The coarse levels paint a trunk in the mean colour of what the fine ones paint: a tree's
+/// trunk has no colour step between levels (#525).
+#[test]
+fn a_trunk_has_no_colour_step_between_levels() {
+    let mut checked: Vec<Kind> = Vec::new();
+    for tree in trees() {
+        if checked.iter().filter(|&&k| k == tree.kind).count() >= 3 {
+            continue;
+        }
+        let points = on_the_bark(tree);
+        if points.len() < 400 {
+            continue;
+        }
+        let mean = |size: f64| {
+            let mut sum = [0.0; 3];
+            for &(prim, p) in &points {
+                let c = colour(tree.painted(prim, p, tree.world_of_local(p), size));
+                sum = std::array::from_fn(|i| sum[i] + c[i]);
+            }
+            sum.map(|c| c / points.len() as f64)
+        };
+        let (fine, coarse) = (mean(1.0), mean(4.0));
+        for i in 0..3 {
+            assert!(
+                (fine[i] - coarse[i]).abs() <= (0.15 * coarse[i]).max(0.015),
+                "{:?} moss {:?}, {} points: fine {fine:.3?}, coarse {coarse:.3?}",
+                tree.kind,
+                tree.moss,
+                points.len()
+            );
+        }
+        checked.push(tree.kind);
+    }
+    let mut kinds: Vec<_> = checked.iter().map(|k| format!("{k:?}")).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert!(kinds.len() >= 5, "{kinds:?}");
+}
+
+/// Moss grows on woody trees in wet places at every level, and none grows in dry ones.
+#[test]
+fn moss_grows_on_trunks_in_wet_places_at_every_level() {
+    let woody = |t: &&Tree| {
+        is_broadleaf(t.kind) || matches!(t.kind, Kind::JungleTree | Kind::SmallJungleTree)
+    };
+    let green = [bark::MOSS, bark::DARK_MOSS, bark::LIGHT_MOSS];
+    let (mut mossy, mut fine, mut coarse) = (0, 0, 0);
+    for tree in trees().iter().filter(woody).take(200) {
+        let mut bare = tree.clone();
+        bare.moss = bark::Moss::None;
+        assert_eq!(bare.clone().mossy(0.0, 0.0).moss, bark::Moss::None);
+        let wet = bare.mossy(1.0, 1.0);
+        if wet.moss == bark::Moss::None {
+            continue;
+        }
+        mossy += 1;
+        for (prim, p) in on_the_bark(&wet) {
+            let has =
+                |size: f64| green.contains(&wet.painted(prim, p, wet.world_of_local(p), size));
+            fine += usize::from(has(1.0));
+            coarse += usize::from(has(4.0));
+        }
+    }
+    assert!(mossy >= 20, "{mossy}");
+    assert!(fine > 0 && coarse > 0, "{fine} {coarse}");
+    let ratio = coarse as f64 / fine as f64;
+    assert!((0.8..1.25).contains(&ratio), "{fine} {coarse}");
+}
+
+/// Every broad-leaved tree stands on roots that are wider than its trunk (#525).
+#[test]
+fn a_broadleaf_trees_roots_flare_past_its_trunk() {
+    let mut checked = 0;
+    for tree in trees().iter().filter(|t| is_broadleaf(t.kind)) {
+        let Some(&Shape::Limb { ra, .. }) = tree.prims.first().map(|p| &p.shape) else {
+            continue;
+        };
+        let widest = (tree.prims.iter().filter(|p| p.trunk))
+            .filter_map(|p| match p.shape {
+                Shape::Limb { ra, rb, .. } => {
+                    let (a, b) = ends(p)?;
+                    let reach =
+                        |e: [f64; 3], r: f32| (e[0] * e[0] + e[1] * e[1]).sqrt() + f64::from(r);
+                    (a[2].min(b[2]) < 0.0).then(|| reach(a, ra).max(reach(b, rb)))
+                }
+                _ => None,
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            widest >= 1.2 * f64::from(ra),
+            "{:?}: {widest} of a trunk of {ra}",
+            tree.kind
+        );
+        checked += 1;
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+/// A jungle tree has buttresses, walls of wood from the foot, and no other kind has (#525): all
+/// but the young ones (#524), which are under 15 m, where a grown one is at least 20. A young one
+/// has the root flare of every young tree instead.
+#[test]
+fn jungle_trees_have_buttresses() {
+    let (mut jungle, mut young) = (0, 0);
+    for tree in trees() {
+        let fins = (tree.prims.iter())
+            .filter(|p| matches!(p.shape, Shape::Fin { .. }))
+            .inspect(|p| assert!(p.trunk && !p.leaf))
+            .count();
+        if tree.kind == Kind::JungleTree && tree.height >= 15.0 * M {
+            assert!((4..=7).contains(&fins), "{fins}");
+            jungle += 1;
+        } else {
+            assert_eq!(fins, 0, "{:?}", tree.kind);
+        }
+        if tree.kind == Kind::JungleTree && tree.height < 15.0 * M {
+            // The flare is a short upright limb of trunk at the foot, half again as wide at
+            // the ground as the trunk is there.
+            let trunk = (tree.prims.iter())
+                .find_map(|p| match p.shape {
+                    Shape::Limb {
+                        ra, rooted: true, ..
+                    } if p.trunk => Some(ra),
+                    _ => None,
+                })
+                .expect("a trunk");
+            let flares = (tree.prims.iter())
+                .filter(|p| {
+                    p.trunk
+                        && matches!(p.shape, Shape::Limb { a, ab, ra, rooted: false, .. }
+                            if a[0] == 0.0 && a[1] == 0.0 && ab[0] == 0.0 && ab[1] == 0.0
+                                && a[2] < 0.0 && ra >= 1.4 * trunk)
+                })
+                .count();
+            assert_eq!(flares, 1, "a young jungle tree of {} m", tree.height / M);
+            young += 1;
+        }
+    }
+    assert!(jungle > 10, "{jungle}");
+    assert!(young > 0, "a young jungle tree in the scan");
+}
+
+/// A crown is lighter at the top than low down (#525).
+#[test]
+fn a_crowns_top_is_lighter_than_its_foot() {
+    let (mut top, mut foot) = ((0.0, 0), (0.0, 0));
+    for tree in trees().iter().filter(|t| is_broadleaf(t.kind)) {
+        let clusters: Vec<(f64, Material)> = (tree.prims.iter())
+            .filter_map(|p| match p.shape {
+                Shape::Blob { c, .. } if p.leaf && p.lo == 0 => Some((f64::from(c[2]), p.material)),
+                _ => None,
+            })
+            .collect();
+        let low = clusters.iter().map(|c| c.0).fold(f64::MAX, f64::min);
+        let high = clusters.iter().map(|c| c.0).fold(f64::MIN, f64::max);
+        for (z, material) in clusters {
+            let green = colour(material)[1];
+            let sum = if z > low + 0.7 * (high - low) {
+                &mut top
+            } else if z < low + 0.3 * (high - low) {
+                &mut foot
+            } else {
+                continue;
+            };
+            *sum = (sum.0 + green, sum.1 + 1);
+        }
+    }
+    let (top, foot) = (top.0 / f64::from(top.1), foot.0 / f64::from(foot.1));
+    assert!(top > 1.2 * foot, "top {top:.3}, foot {foot:.3}");
+}
+
+/// The pattern of the bark is in the bricks of level 0, not only on a tree asked by itself.
+#[test]
+fn a_birchs_bricks_of_level_0_have_its_white_bark() {
+    let planet = planet();
+    let births = scan().sites.iter().filter(|s| s.kind == Kind::Birch);
+    let (mut asked, mut white) = (0, 0);
+    for site in births.take(20) {
+        let brick = planet.brick(brick_of(on_trunk(site), 0));
+        asked += 1;
+        white += usize::from((0..512).any(|i| {
+            let local = [i % 8, i / 8 % 8, i / 64].map(|c| c as u8);
+            brick.get(local) == Some(bark::BIRCH_WHITE)
+        }));
+    }
+    assert!(asked > 5 && white * 2 > asked, "{white} of {asked}");
 }

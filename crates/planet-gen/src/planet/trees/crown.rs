@@ -1,23 +1,12 @@
-//! The leafy crowns (#403): habits, fill, join, and the coarse masses and envelope.
+//! The leafy crowns (#403): the fill, the join, and the coarse masses and envelope.
 
 use super::*;
 
-/// How a leafy kind's crown is built. `limbs` is the number of primary limbs the trunk forks
-/// into (decurrent), laterals along an excurrent trunk, or limbs of each stem (multi-stem).
-/// `children` is the branches a limb forks into and the twigs a branch forks into. The other
-/// fields are shares or metres.
+/// How a leafy kind's crown is built. `children` is the branches a limb forks into and the twigs
+/// a branch forks into. The other fields are shares or metres.
 #[derive(Clone, Copy)]
 pub(super) struct CrownShape {
-    pub(super) limbs: (u64, u64),
-    pub(super) laterals: (u64, u64),
     pub(super) children: (u64, u64),
-    /// The share of the height between which the trunk forks (decurrent) or the laterals start
-    /// and end (excurrent).
-    pub(super) fork_from: (f64, f64),
-    pub(super) fork_to: (f64, f64),
-    /// Length of a primary limb as a share of the height, and of a branch or twig as a share of
-    /// its parent.
-    pub(super) limb_len: (f64, f64),
     pub(super) order_len: (f64, f64),
     /// The radius of a leaf cluster, in metres, and its flatter shape (vertical/horizontal).
     pub(super) clump: (f64, f64),
@@ -31,63 +20,6 @@ pub(super) struct CrownShape {
     /// Whether the leaf put between two clusters gets a twig too, so that no clump hangs free of
     /// the wood.
     pub(super) twigs: bool,
-}
-
-/// Broadleaf: a rounded, open crown on a bending trunk; decurrent (most), excurrent or
-/// multi-stem.
-pub(super) const BROADLEAF_CROWN: CrownShape = CrownShape {
-    limbs: (2, 4),
-    laterals: (5, 9),
-    children: (2, 3),
-    fork_from: (0.35, 0.55),
-    fork_to: (0.30, 0.90),
-    limb_len: (0.20, 0.32),
-    order_len: (0.60, 0.75),
-    clump: (0.60, 1.00),
-    flat: 0.92,
-    fill: (0.12, 0.33),
-    mass: 1.0,
-    twigs: false,
-};
-
-/// Jungle: a tall buttressed clear bole with limbs only in its upper part and large clumps.
-pub(super) const JUNGLE_CROWN: CrownShape = CrownShape {
-    limbs: (2, 4),
-    laterals: (4, 7),
-    children: (2, 3),
-    fork_from: (0.62, 0.62),
-    fork_to: (0.90, 0.95),
-    limb_len: (0.23, 0.36),
-    order_len: (0.60, 0.75),
-    clump: (0.90, 1.45),
-    flat: 0.92,
-    fill: (0.38, 0.38),
-    mass: 1.0,
-    twigs: false,
-};
-
-/// Savanna: a short trunk forking low into a flat, wide crown of sinuous limbs.
-/// [`Habit::Umbrella`] draws its own limbs, so the fields of the branching habits are not read
-/// (they are the broadleaf's).
-pub(super) const SAVANNA_CROWN: CrownShape = CrownShape {
-    fork_from: (0.30, 0.50),
-    clump: (0.60, 1.00),
-    flat: 0.58,
-    fill: (0.55, 0.55),
-    ..BROADLEAF_CROWN
-};
-
-/// How a leafy tree's trunk is built (R1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Habit {
-    /// The trunk ends at the fork in 2 to 4 leaders (oak, maple; savanna).
-    Decurrent,
-    /// A leader to near the top with 5 to 9 staggered laterals (ash, birch; broadleaf).
-    Excurrent,
-    /// Two or three trunks from the foot (rare broadleaf).
-    MultiStem,
-    /// The trunk forks low into limbs that climb and spread to one flat canopy (savanna).
-    Umbrella,
 }
 
 pub(super) const MASS_FLAT: f64 = 0.85;
@@ -137,271 +69,6 @@ pub(super) const FILL_FLAT_DEPTH: f64 = 0.6;
 pub(super) const TALL_CROWN: f64 = 0.6;
 
 impl Builder<'_> {
-    /// A leafy tree's crown: a leaning S-curved trunk in one of the habits, three orders of
-    /// curving, drooping or turning-up limbs and twigs (R1), leaf clusters at their ends (R2,
-    /// #403), and the level-aware leaf masses and envelope (R3). The [`Habit::Umbrella`] has
-    /// limbs of its own ([`Builder::umbrella`]).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn leafy_crown(
-        &mut self,
-        height: f64,
-        trunk: f64,
-        lean: [f64; 2],
-        leaf: Material,
-        shape: &CrownShape,
-        side_limit: f64,
-        habit: Habit,
-    ) {
-        self.wood.reserve(160);
-        self.leaf.reserve(96);
-        self.clusters.reserve(96);
-        let straightness = self.rnd_between((0.65, 1.35));
-        let up_limit = (UP_REACH / M) - shape.clump.1 * 1.8;
-        match habit {
-            Habit::MultiStem => {
-                let mut lim = 0usize;
-                let stems = self.rnd_count((2, 3));
-                for _ in 0..stems {
-                    let stem_top = height * self.rnd_between((0.72, 0.88));
-                    let turn = self.crown_heading();
-                    let spread = self.rnd_between((0.10, 0.24));
-                    let end_xy = [
-                        lean[0] * stem_top / height + turn[0] * stem_top * spread,
-                        lean[1] * stem_top / height + turn[1] * stem_top * spread,
-                    ];
-                    let path = self.trunk_path(height, (stem_top, end_xy), 4);
-                    let stem_trunk = trunk * self.rnd_between((0.70, 0.85));
-                    self.trunk_capsules(&path[..], stem_trunk, height);
-                    let from = stem_top * 0.35;
-                    let n = self.rnd_count(shape.limbs);
-                    let mut roll = self.crown_heading();
-                    for k in 0..n {
-                        if k > 0 {
-                            self.golden_step(&mut roll);
-                        }
-                        let z = from
-                            + (stem_top - from)
-                                * ((k as f64 + self.rnd_between((0.0, 0.65))) / n as f64)
-                                    .clamp(0.0, 1.0);
-                        let at = point_at_height(&path, z);
-                        let pdir = unit3(
-                            minus(
-                                point_at_height(&path, (z + 0.25).min(stem_top)),
-                                point_at_height(&path, (z - 0.25).max(-EMBED)),
-                            ),
-                            [0.0, 0.0, 1.0],
-                        );
-                        let dir = self.turn_dir(pdir, roll, TURN_LATERAL);
-                        let len = height
-                            * {
-                                let u = self.rnd();
-                                shape.limb_len.1 - (shape.limb_len.1 - shape.limb_len.0) * u * u
-                            }
-                            * 0.85;
-                        let pr = trunk_radius(stem_trunk, height, z);
-                        let r0 = (pr * (OTHER_SHARE / n as f64).sqrt()).max(TIP_RADIUS);
-                        self.grow_branch(
-                            at,
-                            dir,
-                            len,
-                            r0,
-                            2,
-                            Tropism::Down,
-                            straightness,
-                            lim,
-                            side_limit,
-                            up_limit,
-                            shape,
-                        );
-                        lim += 1;
-                    }
-                }
-            }
-            Habit::Umbrella => self.umbrella(height, trunk, lean, shape, side_limit),
-            Habit::Decurrent => {
-                let fork_z = height * self.rnd_between(shape.fork_from);
-                let end_xy = [lean[0] * fork_z / height, lean[1] * fork_z / height];
-                let path = self.trunk_path(height, (fork_z, end_xy), 4);
-                self.trunk_capsules(&path[..], trunk, height);
-                let (start, pdir, pr) = (
-                    path[4],
-                    unit3(minus(path[4], path[3]), [0.0, 0.0, 1.0]),
-                    trunk_radius(trunk, height, fork_z),
-                );
-                let n = self.rnd_count(shape.limbs);
-                let mut roll = self.crown_heading();
-                for k in 0..n {
-                    if k > 0 {
-                        self.golden_step(&mut roll);
-                    }
-                    let dir = self.turn_dir(pdir, roll, TURN_LEADER);
-                    let len = height * {
-                        let u = self.rnd();
-                        shape.limb_len.1 - (shape.limb_len.1 - shape.limb_len.0) * u * u
-                    };
-                    let share = if k == 0 {
-                        DOMINANT_SHARE
-                    } else {
-                        OTHER_SHARE / (n - 1) as f64
-                    };
-                    let r0 = (pr * share.sqrt()).max(TIP_RADIUS);
-                    self.grow_branch(
-                        start,
-                        dir,
-                        len,
-                        r0,
-                        2,
-                        Tropism::Up,
-                        straightness,
-                        k as usize,
-                        side_limit,
-                        up_limit,
-                        shape,
-                    );
-                }
-            }
-            Habit::Excurrent => {
-                let top = height * self.rnd_between((0.88, 0.95));
-                let end_xy = [lean[0] * top / height, lean[1] * top / height];
-                let path = self.trunk_path(height, (top, end_xy), 4);
-                self.trunk_capsules(&path[..], trunk, height);
-                let (from, to) = if shape.clump.0 >= 0.80 {
-                    (height * shape.fork_from.0, top * shape.fork_to.1)
-                } else {
-                    (top * 0.30, top * 0.95)
-                };
-                let n = self.rnd_count(shape.laterals);
-                let mut roll = self.crown_heading();
-                for k in 0..n {
-                    if k > 0 {
-                        self.golden_step(&mut roll);
-                    }
-                    let z = from
-                        + (to - from)
-                            * ((k as f64 + self.rnd_between((0.0, 0.65))) / n as f64)
-                                .clamp(0.0, 1.0);
-                    let z = z.min(top * 0.98);
-                    let at = point_at_height(&path, z);
-                    let pdir = unit3(
-                        minus(
-                            point_at_height(&path, (z + 0.3).min(top)),
-                            point_at_height(&path, (z - 0.3).max(-EMBED)),
-                        ),
-                        [0.0, 0.0, 1.0],
-                    );
-                    let dir = self.turn_dir(pdir, roll, TURN_LATERAL);
-                    let len = height * {
-                        let u = self.rnd();
-                        shape.limb_len.1 - (shape.limb_len.1 - shape.limb_len.0) * u * u
-                    };
-                    let pr = trunk_radius(trunk, height, z);
-                    let r0 = (pr * (OTHER_SHARE / n as f64).sqrt()).max(TIP_RADIUS);
-                    self.grow_branch(
-                        at,
-                        dir,
-                        len,
-                        r0,
-                        2,
-                        Tropism::Down,
-                        straightness,
-                        k as usize,
-                        side_limit,
-                        up_limit,
-                        shape,
-                    );
-                }
-                // The leader ends in leaf, not in a bare end in the open middle of the crown.
-                for c in [path[4], point_at_height(&path, top - shape.clump.1 * 1.1)] {
-                    // It is of the limb that is nearest, which [`join_clusters`] joins it to.
-                    let near = |s: &ClusterSite| length(std::array::from_fn(|x| s.c[x] - c[x]));
-                    let limb = self
-                        .clusters
-                        .iter()
-                        .min_by(|a, b| near(a).total_cmp(&near(b)))
-                        .map_or(0, |s| s.limb);
-                    self.add_cluster(limb, c, shape);
-                }
-            }
-        }
-        // A vertical axis through the foot, close to the leaning trunk, that the fill is laid
-        // round.
-        let axis = [[0.0, 0.0, -EMBED], [lean[0] * 0.5, lean[1] * 0.5, height]];
-        self.finish_leafy_crown(leaf, shape, &axis);
-    }
-
-    /// A savanna's umbrella: a low fork into limbs that climb and spread to one flat canopy, as
-    /// wide as the tree is high or wider, each limb and its two side branches ending in leaf.
-    /// Returns how many limbs it has.
-    pub(super) fn umbrella(
-        &mut self,
-        height: f64,
-        trunk: f64,
-        lean: [f64; 2],
-        shape: &CrownShape,
-        side_limit: f64,
-    ) {
-        let fork_z = height * self.rnd_between(shape.fork_from);
-        let end_xy = [lean[0] * fork_z / height, lean[1] * fork_z / height];
-        let path = self.trunk_path(height, (fork_z, end_xy), 4);
-        self.trunk_capsules(&path[..], trunk, height);
-        let start = path[4];
-        let pr = trunk_radius(trunk, height, fork_z);
-        let canopy = height * self.rnd_between((0.82, 0.90));
-        let reach = (height * self.rnd_between(UMBRELLA_REACH)).min(side_limit);
-        let n = self.rnd_count((3, 4));
-        let r0 = (pr * 0.6).max(TIP_RADIUS);
-        let mut roll = self.crown_heading();
-        for k in 0..n {
-            if k > 0 {
-                self.golden_step(&mut roll);
-            }
-            let limb = k as usize;
-            let rho = reach * self.rnd_between((0.75, 1.0));
-            let z = canopy + height * self.rnd_between((-0.03, 0.04));
-            // A point `out` along the limb's heading and `turn` to its side, at `z`.
-            let at = |out: f64, turn: f64, z: f64| {
-                [
-                    start[0] + roll[0] * out - roll[1] * turn,
-                    start[1] + roll[1] * out + roll[0] * turn,
-                    z,
-                ]
-            };
-            let rise = z - fork_z;
-            // A sinuous limb: two bends that do not lie on one line.
-            let low = at(
-                rho * 0.20,
-                rho * self.rnd_between((-0.14, 0.14)),
-                fork_z + rise * self.rnd_between((0.35, 0.55)),
-            );
-            let knee = at(
-                rho * 0.48,
-                rho * self.rnd_between((-0.14, 0.14)),
-                fork_z + rise * self.rnd_between((0.68, 0.82)),
-            );
-            self.bough(start, low, (r0, r0 * 0.8));
-            self.bough(low, knee, (r0 * 0.8, r0 * 0.65));
-            let end = at(rho, 0.0, z);
-            self.bough(knee, end, (r0 * 0.6, TIP_RADIUS));
-            self.add_cluster(limb, end, shape);
-            for side in [-1.0, 1.0] {
-                let out = rho * self.rnd_between((0.55, 0.90));
-                let turn = side * rho * self.rnd_between((0.35, 0.60));
-                let tip = at(
-                    out,
-                    turn,
-                    canopy + height * self.rnd_between((-0.035, 0.04)),
-                );
-                self.bough(knee, tip, (r0 * 0.45, TIP_RADIUS));
-                self.add_cluster(limb, tip, shape);
-            }
-        }
-        // The middle of the umbrella, over the fork.
-        let z = canopy + height * self.rnd_between((0.0, 0.06));
-        let top = [start[0], start[1], z];
-        self.bough(start, top, (r0, TIP_RADIUS));
-        self.add_cluster(0, top, shape);
-    }
-
     /// Add clusters where the crown is open seen from above (#403), each at the end of a thin
     /// twig from the nearest one (see [`FILL_REACH`]).
     pub(super) fn fill_crown(
@@ -510,6 +177,11 @@ impl Builder<'_> {
             });
         }
         self.fill_crown(&mut kept, shape, axis);
+        // The wind thins the windward side; what that parts, the twigs below join again.
+        for s in &mut kept {
+            let keeps = super::habit::thinned(self.blown, s.c);
+            s.r = s.r.map(|r| r * keeps);
+        }
         let mut twigs = Vec::new();
         join_clusters(&mut kept, &mut twigs);
         if shape.twigs {
@@ -567,7 +239,9 @@ impl Builder<'_> {
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * mass_flat];
             let cap = (SIDE_REACH / M) - 0.5;
-            let side = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            // Where the mass will be: the wind may carry it further out.
+            let at = self.bend.point(c);
+            let side = (at[0] * at[0] + at[1] * at[1]).sqrt();
             let maxr = r[0].max(r[1]);
             if side + maxr > cap && maxr > 1e-6 {
                 let f = ((cap - side) / maxr).clamp(0.05, 1.0);
@@ -598,7 +272,9 @@ impl Builder<'_> {
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * ENVELOPE_FLAT];
             let cap = (SIDE_REACH / M) - 0.5;
-            let side = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            // Where the mass will be: the wind may carry it further out.
+            let at = self.bend.point(c);
+            let side = (at[0] * at[0] + at[1] * at[1]).sqrt();
             let maxr = r[0].max(r[1]);
             if side + maxr > cap && maxr > 1e-6 {
                 let f = ((cap - side) / maxr).clamp(0.05, 1.0);

@@ -83,6 +83,16 @@ pub enum Sun {
     /// From this direction, which is where the camera sees the Planet from space: an elevation
     /// from the horizon means nothing there, and the exposure is fixed.
     From(V3),
+    /// The sky of the World clock at `time` of day, at the camera's latitude on the run's date:
+    /// sun, Moon (its lit fraction `moon`, turned `moon_bearing` degrees right of the camera's
+    /// forward), night and stars.
+    Day {
+        time: f64,
+        moon: f64,
+        moon_bearing: f64,
+        /// The night look's variant the shot is drawn with.
+        look: render::night::NightLook,
+    },
 }
 
 /// What a search found for a shot.

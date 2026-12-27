@@ -280,8 +280,9 @@ mod tests {
         SCAN.get_or_init(|| {
             let (mut boxes, mut sites) = (Vec::new(), Vec::new());
             // Sites whose whole box is the Biome's, away from a border (the warped Biomes put a
-            // neighbour's Biome in part of a box at a border, #417, #362) and off bare steep rock,
-            // where the Biome's cover does not grow.
+            // neighbour's Biome in part of a box at a border, #417, #362) and off bare steep rock
+            // and water, where the Biome's cover does not grow (two of the Lush valley's boxes
+            // were wholly in a lake).
             let rock_from = planet().map().drama().look().rock.0;
             for name in COUNTRIES {
                 let id = crate::biomes::table().find(name).expect(name);
@@ -289,6 +290,7 @@ mod tests {
                     .into_iter()
                     .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
                     .filter(|&up| box_is_biome(up, HALF, id))
+                    .filter(|&up| planet().plant_spot(up).is_some())
                     .collect();
                 let step = (valid.len() / 3).max(1);
                 // The middle of each third: the first of each are a dense draw of forest (#418).

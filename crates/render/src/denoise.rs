@@ -180,6 +180,9 @@ pub(crate) struct DenoiseUniform {
     /// first, with 1 in w if the box is on, and one past the last.
     boost_min: [i32; 4],
     boost_max: [i32; 4],
+    /// In x, what the kernels' floors in U are multiplied by: one over the light's precision
+    /// (`camera_exposure::light_precision`, #490), so 1 by day.
+    floor_scale: [f32; 4],
 }
 
 /// One frame's share of the denoiser's inputs.
@@ -199,6 +202,7 @@ impl Frame {
         smooth_normals: bool,
         boost: Option<([i32; 3], [i32; 3])>,
         pre_exposure: u32,
+        precision: f32,
     ) -> Self {
         let ([lx, ly, lz], [hx, hy, hz]) = boost.unwrap_or(([0; 3], [0; 3]));
         let [sx, sy, sz, _] = frame.shift();
@@ -216,6 +220,7 @@ impl Frame {
                 ],
                 boost_min: [lx, ly, lz, i32::from(boost.is_some())],
                 boost_max: [hx, hy, hz, 0],
+                floor_scale: [precision.recip(), 0.0, 0.0, 0.0],
             },
             read: frame.read(),
             write: frame.write(),

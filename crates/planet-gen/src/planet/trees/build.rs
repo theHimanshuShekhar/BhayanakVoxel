@@ -1,5 +1,6 @@
 //! The builder of a Plant's shapes: its parts, its branches and its randomness.
 
+use super::habit::{Bend, UPRIGHT};
 use super::*;
 
 /// What was built of a tree: the numbers its constructor checks against the reach.
@@ -38,7 +39,20 @@ pub(super) struct Builder<'a> {
     /// How much the ground rises along the frame's ahead and across, a metre a metre (the clump
     /// of ground cover follows it; zero for a tree).
     pub(super) tilt: [f64; 2],
+    /// What its place does to the whole of a species' tree (#526): every shape is put where this
+    /// has it.
+    pub(super) bend: Bend,
+    /// The wind on the crown ([`Shaping::blown`](super::habit::Shaping)).
+    pub(super) blown: [f64; 2],
+    /// Whether the tree is a very old one (#525).
+    pub(super) old: bool,
+    /// Whether the crown's sunlit top is gold, as a larch's is; the others keep their own hue.
+    pub(super) gilt: bool,
 }
+
+/// A bent limb is cut where it would be this far, in metres, from its straight piece, and by
+/// more for thick wood.
+const OFF_LEAST: f64 = 0.04;
 
 pub(super) fn length(l: [f64; 3]) -> f64 {
     distance(l)
@@ -55,6 +69,10 @@ impl<'a> Builder<'a> {
             rng: 0,
             extents: Extents::default(),
             tilt: [0.0; 2],
+            bend: UPRIGHT,
+            blown: [0.0; 2],
+            old: false,
+            gilt: false,
         }
     }
 
@@ -82,12 +100,69 @@ impl<'a> Builder<'a> {
     /// wide, not the 1/8 of other wood: wood wins over leaves, so a twig drawn a whole coarse
     /// Voxel wide would turn a far crown brown.
     pub(super) fn bough(&mut self, a: [f64; 3], b: [f64; 3], radii: (f64, f64)) {
+        let first = self.wood.len();
         self.limb(a, b, radii, BARK);
-        let prim = self.wood.last_mut().expect("the limb");
-        prim.width *= BOUGH_WIDTH;
+        for prim in &mut self.wood[first..] {
+            prim.width *= BOUGH_WIDTH;
+        }
     }
 
     pub(super) fn limb_rooted(
+        &mut self,
+        a: [f64; 3],
+        b: [f64; 3],
+        (ra, rb): (f64, f64),
+        material: Material,
+        rooted: bool,
+    ) {
+        if !self.bend.bends() {
+            self.capsule(a, b, (ra, rb), material, rooted);
+            return;
+        }
+        // Cut where the bend is not straight, so that what grows from a point of the limb is still
+        // joined to it: at the knots that the limb crosses where the bent point is further from
+        // the straight piece than the wood is thick, in the order it meets them.
+        let rise = b[2] - a[2];
+        let ends = [self.bend.point(a), self.bend.point(b)];
+        let mut cuts = self.bend.knots().map(|z| {
+            let t = (z - a[2]) / rise;
+            if !(t > 0.02 && t < 0.98) {
+                return 1.0;
+            }
+            let bent = self
+                .bend
+                .point(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t));
+            let off: [f64; 3] =
+                std::array::from_fn(|k| bent[k] - ends[0][k] - (ends[1][k] - ends[0][k]) * t);
+            let thick = ra + (rb - ra) * t;
+            if length(off) > thick.max(OFF_LEAST) {
+                t
+            } else {
+                1.0
+            }
+        });
+        cuts.sort_by(f64::total_cmp);
+        let mut from = (self.bend.point(a), ra);
+        let mut done = 0.0;
+        for t in cuts.into_iter().chain([1.0]) {
+            if t <= done {
+                continue;
+            }
+            let p: [f64; 3] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+            let r = ra + (rb - ra) * t;
+            let to = (self.bend.point(p), r);
+            self.capsule(
+                from.0,
+                to.0,
+                (from.1, to.1),
+                material,
+                rooted && done == 0.0,
+            );
+            (from, done) = (to, t);
+        }
+    }
+
+    fn capsule(
         &mut self,
         a: [f64; 3],
         b: [f64; 3],
@@ -126,6 +201,14 @@ impl<'a> Builder<'a> {
         material: Material,
         levels: Option<(u8, u8)>,
     ) {
+        let c = self.bend.point(c);
+        // A blob of the coarse levels stands for a part of the crown, so it is as flat as a mat at
+        // the tree line: its size is not bent with its place.
+        let r = if levels.is_some_and(|(lo, _)| lo & !CENTER_CLAIM >= 5) {
+            [r[0], r[1], r[2] * self.bend.squash]
+        } else {
+            r
+        };
         self.track(c, r[0].max(r[1]), r[2]);
         let mut prim = Prim::new(
             Shape::Blob {
@@ -135,32 +218,6 @@ impl<'a> Builder<'a> {
             material,
             true,
             2.0 * M * middle(r),
-        );
-        if let Some(levels) = levels {
-            prim = prim.banded(levels);
-        }
-        self.leaf.push(prim);
-    }
-
-    pub(super) fn cone_band(
-        &mut self,
-        base: [f64; 3],
-        height: f64,
-        radius: f64,
-        material: Material,
-        levels: Option<(u8, u8)>,
-    ) {
-        self.track(base, radius, 0.0);
-        self.track([base[0], base[1], base[2] + height], 0.0, 0.0);
-        let mut prim = Prim::new(
-            Shape::Cone {
-                base: as_f32(base.map(|v| v * M)),
-                height: (height * M) as f32,
-                radius: (radius * M) as f32,
-            },
-            material,
-            true,
-            2.0 * M * radius,
         );
         if let Some(levels) = levels {
             prim = prim.banded(levels);
@@ -559,6 +616,151 @@ impl Builder<'_> {
             if a[2] > TRUNK_HIDDEN_FROM * height {
                 self.wood.last_mut().expect("the trunk").width *= BOUGH_WIDTH;
             }
+        }
+    }
+}
+
+/// How big a jungle tree's buttresses are (#525): the prototype's B, C and A.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Buttress {
+    /// Thick and rounded, on a small tree.
+    Small,
+    /// Thin walls that wave.
+    Tree,
+    /// Tall straight planks.
+    Giant,
+}
+
+/// Leaves in the sun at the top of a crown: the same hue, a shade lighter.
+pub(super) fn sunlit(leaf: Material) -> Material {
+    match leaf {
+        LEAVES => bark::LIGHT_LEAVES,
+        DEEP_LEAVES => bark::LIGHT_DEEP,
+        BRIGHT_LEAVES => bark::LIGHT_BRIGHT,
+        JUNGLE_LEAVES => bark::LIGHT_JUNGLE,
+        SAVANNA_LEAVES => bark::LIGHT_SAVANNA,
+        species::PALE_LEAVES => bark::LIGHT_PALE,
+        species::WILLOW_LEAVES => bark::LIGHT_WILLOW,
+        species::POPLAR_LEAVES => bark::LIGHT_POPLAR,
+        species::SWAMP_CYPRESS_NEEDLES => bark::LIGHT_SWAMP_CYPRESS,
+        species::PALM_FRONDS => bark::LIGHT_PALM,
+        species::CYPRESS_NEEDLES => bark::LIGHT_CYPRESS,
+        species::BAOBAB_LEAVES => bark::LIGHT_BAOBAB,
+        bark::OAK_LEAVES => bark::LIGHT_OAK,
+        bark::MAPLE_LEAVES => bark::LIGHT_MAPLE,
+        bark::DEEP_MAPLE => bark::MAPLE_LEAVES,
+        bark::BEECH_LEAVES => bark::LIGHT_BEECH,
+        bark::DEEP_BEECH => bark::BEECH_LEAVES,
+        CONIFER_NEEDLES => bark::LIGHT_NEEDLES,
+        BLUE_NEEDLES => bark::LIGHT_BLUE_NEEDLES,
+        species::FIR_NEEDLES => bark::LIGHT_FIR_NEEDLES,
+        other => other,
+    }
+}
+
+/// Leaves low in a crown or deep inside it, out of the sun. An oak's are dark already.
+fn shaded(leaf: Material) -> Material {
+    match leaf {
+        bark::MAPLE_LEAVES => bark::DEEP_MAPLE,
+        bark::BEECH_LEAVES => bark::DEEP_BEECH,
+        LEAVES | BRIGHT_LEAVES | JUNGLE_LEAVES => DEEP_LEAVES,
+        species::PALE_LEAVES | SAVANNA_LEAVES => LEAVES,
+        species::WILLOW_LEAVES | species::BAOBAB_LEAVES => LEAVES,
+        species::POPLAR_LEAVES => DEEP_LEAVES,
+        DRY_LEAVES => bark::OLIVE_LEAVES,
+        CONIFER_NEEDLES | BLUE_NEEDLES | species::FIR_NEEDLES => bark::DEEP_NEEDLES,
+        other => other,
+    }
+}
+
+impl Builder<'_> {
+    /// Paints the wood that has the bark `from` with `to`.
+    pub(super) fn rebark(&mut self, from: Material, to: Material) {
+        for prim in self.wood.iter_mut().filter(|p| p.material == from) {
+            prim.material = to;
+        }
+    }
+
+    /// Shades the leaf clusters by where they are in the crown (#525, the prototype's C): a
+    /// lighter sunlit top (gold for a gilt tree) and deep leaves low and inside. The coarse
+    /// masses keep the tree's own shade.
+    pub(super) fn shade_crown(&mut self) {
+        let clusters = |p: &Prim| match p.shape {
+            Shape::Blob { c, .. } if p.lo == CLUSTER_LEVELS.0 => Some(c.map(f64::from)),
+            _ => None,
+        };
+        let (mut low, mut high, mut sum, mut n) = (f64::MAX, f64::MIN, [0.0; 2], 0.0);
+        for c in self.leaf.iter().filter_map(clusters) {
+            low = low.min(c[2]);
+            high = high.max(c[2]);
+            sum = [sum[0] + c[0], sum[1] + c[1]];
+            n += 1.0;
+        }
+        if n < 1.0 || high <= low {
+            return;
+        }
+        let axis = [sum[0] / n, sum[1] / n];
+        let away = |c: [f64; 3]| {
+            let d = [c[0] - axis[0], c[1] - axis[1]];
+            (d[0] * d[0] + d[1] * d[1]).sqrt()
+        };
+        let wide = (self.leaf.iter().filter_map(clusters))
+            .map(away)
+            .fold(1e-6, f64::max);
+        for k in 0..self.leaf.len() {
+            let Some(c) = clusters(&self.leaf[k]) else {
+                continue;
+            };
+            let up = (c[2] - low) / (high - low);
+            let out = away(c) / wide;
+            let leaf = self.leaf[k].material;
+            // The top, and the rim of the upper half, are in the sun; the foot and the middle
+            // are not.
+            let sun = up > 0.68 || (up > 0.5 && out > 0.75);
+            self.leaf[k].material = if sun && self.gilt {
+                bark::GOLD_LEAVES
+            } else if sun {
+                sunlit(leaf)
+            } else if up < 0.28 || (out < 0.45 && up < 0.6) {
+                shaded(leaf)
+            } else {
+                leaf
+            };
+        }
+    }
+
+    /// The buttresses of a jungle tree with a trunk `r` metres in radius: walls from the trunk
+    /// that fall to the ground.
+    pub(super) fn buttresses(&mut self, size: Buttress, r: f64) {
+        // How many, how far past the trunk and how high, the half thickness and how far each
+        // snakes to the side, in Voxels.
+        let (n, long, high, half, wave) = match size {
+            Buttress::Small => (7, 19.0, 17.0, 1.7, 0.0),
+            Buttress::Tree => (5, 36.0, 28.0, 0.9, 2.6),
+            Buttress::Giant => (4, 30.0, 40.0, 0.9, 0.0),
+        };
+        let mut heading = self.crown_heading();
+        for _ in 0..n {
+            self.golden_step(&mut heading);
+            let length = r * M + long * self.rnd_between((0.8, 1.2));
+            let height = high * self.rnd_between((0.8, 1.2));
+            let end = [heading[0] * length / M, heading[1] * length / M, -EMBED];
+            self.track(end, (wave + half) / M, 0.0);
+            self.track([0.0, 0.0, height / M], half / M, 0.0);
+            let mut prim = Prim::new(
+                Shape::Fin {
+                    dir: [heading[0] as f32, heading[1] as f32],
+                    length: length as f32,
+                    height: (height + EMBED * M) as f32,
+                    half: half as f32,
+                    wave: wave as f32,
+                },
+                BARK,
+                false,
+                2.0 * half,
+            );
+            prim.trunk = true;
+            self.wood.push(prim);
         }
     }
 }

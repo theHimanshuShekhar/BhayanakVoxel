@@ -58,6 +58,9 @@ struct Inputs {
     boost: Option<([i32; 3], [i32; 3])>,
     /// Whether the smooth normals pass ran (`Rig::smooth_normals` has made them).
     smooth: bool,
+    /// What the frame's light is times a day's: the floors are multiplied by it, and the
+    /// half-float images stored divided by it (a precision of one over it).
+    scale: f32,
 }
 
 impl Inputs {
@@ -67,6 +70,7 @@ impl Inputs {
             previous: None,
             boost: None,
             smooth: false,
+            scale: 1.0,
         }
     }
 }
@@ -195,6 +199,20 @@ impl Rig {
         values
     }
 
+    /// `samples` with the light (not the sun's weight, a share of it) multiplied by `scale`.
+    fn samples_scaled(&mut self, sigma: f32, scale: f32, signal: impl Fn(u32, u32) -> f32) {
+        let mut bytes = Vec::new();
+        for y in 0..SIZE.1 {
+            for x in 0..SIZE.0 {
+                let value = (signal(x, y) + sigma * self.noise.next()).max(0.0);
+                for c in [value * scale, value * scale, value * scale, value] {
+                    bytes.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        self.upload(self.buffers.samples(), &bytes, 16);
+    }
+
     /// Runs one frame of `mode` over the samples last uploaded, and returns the history image it
     /// wrote.
     fn run(&mut self, mode: Denoise, inputs: &Inputs) -> usize {
@@ -203,7 +221,7 @@ impl Rig {
         let camera: CameraUniform = self.camera.uniform();
         let shift: [f32; 4] = {
             let delta = [0, 1, 2].map(|a| (self.camera.position[a] - previous.position[a]) as f32);
-            [delta[0], delta[1], delta[2], 1.0]
+            [delta[0], delta[1], delta[2], inputs.scale.recip()]
         };
         let ([lx, ly, lz], [hx, hy, hz]) = inputs.boost.unwrap_or(([0; 3], [0; 3]));
         let frame = Frame {
@@ -219,6 +237,7 @@ impl Rig {
                 ],
                 boost_min: [lx, ly, lz, i32::from(inputs.boost.is_some())],
                 boost_max: [hx, hy, hz, 0],
+                floor_scale: [inputs.scale, 0.0, 0.0, 0.0],
             },
             read,
             write,
@@ -361,6 +380,54 @@ fn still_frames(
 }
 
 #[test]
+fn the_denoiser_is_the_same_at_two_scales_of_light() {
+    // What this guards: the floors in U follow the light (#490). A wall of noise that goes from
+    // 1.0 to 0.2, once as it is and once 1024 times darker with the floors to match: the history
+    // is given up, clamped and filtered alike. With the day's floors in the dark the history is
+    // kept (the slack of 0.01 is ten times the light) and the wall stays at the old light.
+    const DARK: f32 = 1.0 / 1024.0;
+    for mode in [Denoise::Temporal, Denoise::Full] {
+        let run = |scale: f32| {
+            let mut rig = Rig::new();
+            rig.wall(20.0);
+            let inputs = |has_history| Inputs {
+                has_history,
+                scale,
+                ..Inputs::still()
+            };
+            let mut written = 0;
+            for frame in 0..40 {
+                rig.samples_scaled(0.05, scale, |_, _| 1.0);
+                written = rig.run(mode, &inputs(frame > 0));
+            }
+            let still = rig.light(mode, written);
+            rig.samples_scaled(0.05, scale, |_, _| 0.2);
+            let written = rig.run(mode, &inputs(true));
+            (still, rig.light(mode, written))
+        };
+        let (day_still, day_left) = run(1.0);
+        let (dark_still, dark_left) = run(DARK);
+        // The history is 32-bit light; the filter's image is stored back at the day's size.
+        let back = if mode == Denoise::Temporal {
+            DARK.recip()
+        } else {
+            1.0
+        };
+        for (day, dark) in [(day_still, dark_still), (day_left, dark_left)] {
+            for (a, b) in day.iter().zip(&dark) {
+                assert!(
+                    (a[0] - b[0] * back).abs() <= 0.002 * a[0].max(0.01),
+                    "{mode:?}: {} by day, {} in the dark",
+                    a[0],
+                    b[0] * back
+                );
+                assert!((a[3] - b[3]).abs() <= 0.002, "{mode:?}: the sun's weight");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_still_view_converges_to_the_mean_of_its_noise() {
     // What this guards: the temporal kernel's accumulation. A wall of light 1.0 with noise of 0.3
     // (the luminance's standard deviation) averages, over a history of 32 frames, to a noise of
@@ -463,6 +530,7 @@ fn a_new_history_is_the_samples_and_so_is_one_a_fast_turn_leaves() {
                 previous: previous.or(Some(before)),
                 boost: None,
                 smooth: false,
+                scale: 1.0,
             },
         );
         let light = rig.light(Denoise::Temporal, written);
@@ -519,6 +587,7 @@ fn a_surface_a_voxel_nearer_does_not_inherit_the_history_of_the_one_behind() {
                 previous: Some(before),
                 boost: None,
                 smooth: false,
+                scale: 1.0,
             },
         );
         let light = rig.light(Denoise::Temporal, written);

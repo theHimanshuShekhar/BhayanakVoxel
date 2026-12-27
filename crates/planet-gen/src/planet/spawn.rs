@@ -625,7 +625,9 @@ fn evaluate(planet: &Planet, t: &Try) -> Evaluated {
     if texel.elevation >= SEA_LEVEL {
         let p = planet.ground_point(direction);
         let height = distance(p) - planet.shape.sea;
-        if height >= 0.0 {
+        // Not on a Glacier (#418), at any step: the steps that drop the water rule would
+        // otherwise take its ice for land.
+        if height >= 0.0 && map.fields_at(direction).ice <= height {
             land = true;
             point = p;
             biome = Some(planet.biome_at(point, 1.0));
@@ -1058,6 +1060,27 @@ mod tests {
         let planet = planet(0xB4A7_A9AC, TEST_MAP_SIZE, TEST_RADIUS);
         let spawn = *planet.spawn_info();
         assert_every_rule(&planet, &spawn);
+    }
+
+    #[test]
+    fn a_try_on_a_glacier_is_not_land() {
+        let planet = planet(0x417, TEST_MAP_SIZE, TEST_RADIUS);
+        let map = planet.map();
+        let mut iced = 0;
+        for (f, i, j, _) in map.glaciers().texels().step_by(7) {
+            let try_ = Try {
+                order: 0,
+                face: f,
+                i,
+                j,
+            };
+            let eval = evaluate(&planet, &try_);
+            if map.fields_at(eval.direction).ice > planet.ground_height(eval.direction) {
+                iced += 1;
+                assert!(!eval.land, "land on a Glacier at {:?}", eval.direction);
+            }
+        }
+        assert!(iced > 0, "the test Planet has no Glacier");
     }
 
     #[test]

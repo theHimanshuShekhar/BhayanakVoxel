@@ -26,7 +26,7 @@ Height × crown width in metres, open / forest, drawn.
 | swamp cypress | 8×5 / 10×3 | 25×13 / 34×8 | 26×16 / 34×12 | 25 / 35 | 12 / 7 | 1.47 | 1.5 |
 | redwood | 19×10 / 24×8 | 63×27 / 81×20 | 64×33 / 82×24 | 76 | 25–32 | 5.78 | 6 |
 | umbrella acacia | 4×6 / 5×4 | 9×14 / 11×10 | 9×15 / 11×11 | 9 / – | 12 / – | 0.47 | 0.4 |
-| baobab | 5×6 / 6×6 | 16×20 / 19×16 | 17×24 / 20×19 | 17 / – | 18 / – | 5.78 | 6 |
+| baobab | 7×6 / 8×5 | 24×22 / 27×17 | 22×21 / 25×15 | 17 / – | 18 / – | 3.2 | 6 |
 | jungle tree | 7×6 / 10×6 | 25×21 / 31×18 | 25×21 / 32×21 | 30 (forest) | 14 | 0.95 | 0.8 |
 | jungle giant | 15×10 / 17×12 | 50×41 / 58×30 | 52×49 / 60×39 | 50 | 24 | 2.52 | 1.5 |
 | palm | 3×6 / 4×6 | 16×11 / 20×10 | 17×12 / 20×10 | 18 | 9 | 0.44 | 0.4 |
@@ -36,6 +36,11 @@ Height × crown width in metres, open / forest, drawn.
 | small jungle tree | 4×2 / 5×2 | 9×8 / 11×6 | 9×9 / 12×8 | 10 | 4 | 0.21 | 0.15 |
 | mangrove | 4×3 / 4×3 | 9×11 / 14×8 | 10×13 / 15×9 | 10 / 20 | 8 / 5 | 0.44 | 0.4 |
 
+
+Most baobabs are drawn slimmer and taller than the #496 figures (#524, the user's feedback: the
+bottle trunk made savanna trees look stubby): about 3.4 m of trunk when grown. The old ones, one
+tree in ten, thicken evenly with age up to a very old giant about 7 m through, a little shorter and
+fuller in the belly, so only a few in a hundred are giants.
 
 ## 2. Shape
 
@@ -55,7 +60,7 @@ Angles are from the trunk (0° up along it, 90° level). "Bare" is the share of 
 | swamp cypress | cone, flat top when old | 62% | 65% | 90° low → 55° top | 90→50 | 0.45–0.7 |
 | redwood | column trunk, ragged blunt top | 57% | no forest figure (45% open) | 100° low → 50° top | 110→60 | 1.2–1.7 |
 | umbrella acacia | flat umbrella | 76% | no forest figure (70% open) | forks low ~30°, then level | 45, then level | 0.65–1.0 |
-| baobab | bottle trunk, stubby crown | 69% | no forest figure (65% open) | 65° low → 25° top | 60, splits at top | 0.45–0.8 |
+| baobab | tall tapering trunk, wide flat crown | 69% | no forest figure (65% open) | 55° low → 15° top | 60, splits at top | 0.45–0.8 |
 | jungle tree | flat-topped dome, high | 66% | no forest figure (65% open) | 60° low → 30° top | 60→30 | 0.9–1.4 |
 | jungle giant | wide cap above the canopy | 69% | no forest figure (65% open) | 70° low → 35° top | 60→30 | 1.6–2.4 |
 | palm | one tuft of fronds | 79% | all but the tuft | fronds up → hanging | 10 → 150 | fronds, not clumps |
@@ -72,10 +77,10 @@ Wind stiffness: 0 moves freely, 1 hardly moves (#152 does the moving). Autumn co
 
 | kind | leaf Material | bark Material | wind stiffness | autumn | Biomes |
 |---|---|---|---|---|---|
-| oak | oak leaf, mid dark green | dark brown | .80 | russet brown | Temperate forest (leads), Lush valley, Meadow (lone) |
+| oak | oak leaf, mid dark green | dark brown | .80 | russet brown | Temperate forest (leads), Lush valley, Meadow (lone), water in Arid peaks, Sandstone valley and Desert dunes |
 | maple | maple leaf, fresh mid green | grey brown (share with oak) | .65 | red to orange | Temperate forest, Lush valley |
 | birch | birch leaf, light yellow green | white with dark dashes | .25 | yellow | Temperate forest cool side, Lush valley water, Meadow copses, Boreal, Tundra, Snowy plains, Cold steppe |
-| willow | willow leaf, grey yellow green | brown | .10 | pale yellow | Lush valley, Meadow and Cold steppe (all by water), Wetlands |
+| willow | willow leaf, grey yellow green | brown | .10 | pale yellow | Lush valley, Meadow, Cold steppe, Savanna, Arid peaks, Sandstone valley, Desert dunes (all by water), Wetlands |
 | poplar | poplar leaf, mid green | grey green brown | .35 | bright yellow | Meadow, Cold steppe, Arid peaks (all by water) |
 | cherry | blossom, pale pink | red brown | .55 | none: pink all year | Lush valley (rare), Meadow (warm) |
 | pine | pine needle, dull blue green | orange upper trunk, dark foot | .70 | none | Temperate cool side, Boreal (rare), Alpine, Rocky mountains, Cold steppe (lone), Arid peaks, Sandy beach (cool), Rocky cliff coast |
@@ -111,7 +116,7 @@ Wind stiffness: 0 moves freely, 1 hardly moves (#152 does the moving). Autumn co
 | swamp cypress | buttressed foot and knees | wide foot, thin flat sprays | tall open cones over wet ground |
 | redwood | a wall of red fibrous trunk | giant columns, crown high up | stands far above the forest |
 | umbrella acacia | low fork, thin flat leaf layer | flat table on a forked stem | flat discs, well spaced |
-| baobab | smooth grey wall of a trunk | bottle shape, root-like crown | thick pale posts |
+| baobab | smooth grey wall of a trunk | thick tapering trunk, root-like crown | thick pale posts |
 | jungle tree | buttress roots, smooth pale bark | high dome on a clean pole | the closed canopy itself |
 | jungle giant | huge plank buttresses | wide layered cap | single domes above the canopy |
 | palm | ringed curved trunk, leaflets | single tuft on a bent pole | stars on sticks |

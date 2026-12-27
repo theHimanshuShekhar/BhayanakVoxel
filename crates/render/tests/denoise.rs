@@ -63,7 +63,7 @@ fn gpu_of(scene: &Scene, mode: Denoise) -> Offscreen {
         internal: INTERNAL,
         output: OUTPUT,
     };
-    let mut gpu = Offscreen::with_resolution(resolution, scene).unwrap();
+    let mut gpu = common::with_bright_lamp(resolution, scene);
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
     gpu.set_gi_reach(render::GiReach::FLOOR);

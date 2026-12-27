@@ -2039,6 +2039,10 @@ The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m c
   queued although few frames are at the cap; by elimination this is mostly the queue's re-sort,
   which the other workers wait out, and it was not timed.
 
+**Night precision (#490):** a radiance cache slot grows from 18 words to 24 (the parts of the frame's sums under the day's step of 1/1024 U, kept where the light is pre-exposed, so that moonlight is not rounded to nothing), so the buffer is **48 MiB instead of 36** on every machine. Fixed, as the cache already is (the same follow-up). GPU cost not yet measured (owed at the showcase run).
+
+**Lamp highlights (#490):** after dusk the metering also counts a 32-bin histogram: up to two atomic adds a metered pixel into workgroup memory and at most 64 a workgroup into a 256-byte buffer. It is off by day. It is in the metering dispatch, so it scales with the GPU as that does. GPU cost not yet measured (owed at the showcase run).
+
 ## The client's ground (#544)
 
 The client used to make a ball of ground of its own around the character, 8 m in radius, on the frame thread, though its store already held nearly all of those bricks from the loader. Every time the ball was moved, one tick made up to 1 345 bricks. Now a tick makes only the bricks that it touches and neither the store nor its ground holds, and is run again from where it began (`sim::ground`, "The client makes only what a tick touches"). The server keeps its ball: its Leash is what it has made.
@@ -2089,3 +2093,88 @@ Keeping back the 1 024 nearest jobs for each worker while one thread sorted the 
 `gen_cost`, 2048 map, one thread, median CPU per brick: a ring on a Glacier 75.7 µs, against 53.1 on a river and 14.1 at the Spawn. Measured on a loaded box, about ±30%.
 
 **Follow-up.** The bounds decide 72.5% of the bricks on a Glacier against about 96% elsewhere. Deciding solid ice bricks from the ice's height would close most of that gap; not tried.
+
+## Tree bark, moss and leaf shading (#525)
+
+Measured on the 4090 at 1280×720 over 34 shots, each a corridor of bricks cut from a forest or an open stand, so not a whole loaded scene.
+
+- **Scene memory** is 14.9 % more than on main in total (339.7 MB to 390.1 MB), from 0.1 % (larch) to 26 % (oak and pine stands). The solid Voxel counts are the same, so it is more Materials in a brick. With one part switched off, on the oak crown and pine trunk shots, the bark patterns were 12 to 16 % of the increase and the crown shading 18 to 22 %; the rest was not split further.
+- **GPU time** is 2.0 % more than on main over the same shots (139.9 ms to 142.7 ms, summed).
+- **The bark relief alone** (level 0) costs nothing measurable: 10 close shots, on and off, are within 0.15 % of memory and within the run-to-run noise in time.
+
+**Follow-up.** A tighter brick palette, or fewer tones per bark and crown, would win the memory back. Check the 512 MiB low-end floor with an oak and pine forest at the showcase run.
+
+## The loader's threads waited for the Windows heap (#587)
+
+On the 4090 PC the game used about 4 of 16 threads after the first minute, and ground 25 to 100 m away came after 160 to 310 s. Measured with a temporary instrumented build (per second: jobs, queue, what each worker and the scene thread were doing, CPU of each thread from the OS; publishes over 4 ms), seed `0xc83e69ec39b590db`, 50 km, standing at the spawn, Windows. Frames were about 13 a second in every run (also on main), all of it in "surface acquire".
+
+**The cause.** All 14 workers were inside a job, most of the time, yet used only 2.6 to 4.2 cores between them: they were waiting for the Windows process heap, which is behind one lock. A Plant pass makes about 11 000 allocations (18 MB). Outside the game, the same jobs run on their own, the process heap against mimalloc:
+
+| Jobs a second (cores busy) | Heap, 1 thread | mimalloc, 1 thread | Heap, 14 threads | mimalloc, 14 threads |
+|---|---|---|---|---|
+| Plant passes, level 8 | 97 | 106 | 236, 161 (5.3, 3.8) | 805, 788 (13) |
+| Children, level 9 | | | 473, 431 (10.2 to 10.7) | 620, 626 (13.1 to 13.3) |
+| Children, level 2 | | | about 8000 | about 8000 (13) |
+
+At 14 threads 71 to 81 % of the threads' time was in the heap (4.5 % with mimalloc). Mutex waits in the loader and its caches were small. They were not short of work: the queue held 150 000 to 900 000 jobs, so no queue limit, in-flight limit or gate on parents held them back. The scene thread used at most 0.15 of a core before and 0.8 after, the frame thread under 0.3. So the client now uses mimalloc on Windows. The server, the tools and the Linux build are as before.
+
+**In the game**, old (main, `bb43eb08`), new, new, old, about 340 s each, one straight after the other:
+
+| | Old | New | New | Old |
+|---|---|---|---|---|
+| Jobs finished | 485 000 | 4 519 000 | 5 404 000 | 472 000 |
+| Cores used, mean | 4.31 | 11.34 | 13.26 | 4.14 |
+| Last brick within 25 m | 6.4 s | 6.5 s | 4.8 s | 5.0 s |
+| Within 50 m | 308 s | 187 s | 153 s | 320 s |
+| Within 100 m | 311 s | 224 s | 179 s | 322 s |
+| Whole view | not in | not in | not in | not in |
+| Publishes over 4 ms (longest) | 1 (4.8 ms) | 0 (3.3 ms) | 0 (2.4 ms) | 2 (5.1 ms) |
+| Peak working set | 6917 MB | 9033 MB | 9082 MB | 6955 MB |
+
+The peak is higher by about 2.1 GB, with about ten times as many jobs finished; how much of it is the allocator and how much is more of the world loaded was not separated.
+
+**Why near ground still waits.** The queue's order (strict view first, chosen on 2026-12-26) puts all ground that is more than two levels too coarse, anywhere on the Planet and in view or not, ahead of near ground that is less coarse than that; only the bubble within about 25 m is exempt. That is millions of jobs. The order is unchanged here. What other orders would give, measured only (not in the code; one run each, on a busier machine):
+
+Seconds until no job within that distance is waiting (ground is the children jobs, trees the Plant passes; ">270": not by the end of the run):
+
+| Order | Ground in view, 25 / 50 / 100 m | Ground all round, 50 / 100 m | Trees within 100 m, in view |
+|---|---|---|---|
+| As now (three runs with mimalloc) | 5 to 10 / 150 to 190 / 180 to 225 | >270 / >270 | 10 |
+| A. All within 100 m counts as the bubble | 10 / 15 / 50 | 70 / 155 | 50 |
+| B. What is in view within 100 m counts as the bubble | 10 / 15 / 50 | >270 / >270 | 50 |
+| A, with trees waiting for ground only in the 25 m bubble | 5 / 15 / 70 | 85 / 160 | 70 |
+| C. Three steps: the 25 m bubble as now, then all within 100 m, then the rest | 10 / 15 / 55 | 70 / 170 | 15 |
+
+In every one of them nothing beyond 100 m is refined until that near ground is in. In A and B the trees next to the player also come late: they queue behind all the ground of the wider bubble. C avoids that and is the one to take if near ground should come first; its middle step could also take only what is in view, as B does (not measured).
+
+The targets of the issue (100 m in 5 s, everything in 30 s) are not met by any of them.
+
+**Follow-ups, with their cost.**
+
+- ~~Choose the order (table above).~~ Chosen and built: "100 m in view first", next section.
+- The allocations themselves: `join_clusters` (`trees/crown.rs`) makes about 70 % of a Plant pass's calls, `Near::scan` (`rivers.rs`) 13 to 51 %, and the tree builder's vectors most of the bytes. With mimalloc the heap is 3 to 5 % of the threads' time, so reuse of these would gain about that.
+- The dedicated server and the Linux client use glibc's allocator, which was not measured.
+- A low-end run has to check the peak memory with the new allocator (owed with the showcase run).
+
+## 100 m in view comes second (#587)
+
+The order is now: the bubble within about 25 m (ground and its trees), then what is in view within 100 m (ground and its trees), then the rest, view first as before. The same PC, seed and spawn; old (main, `acde0e50`), new, new, old, 260 to 365 s each, one straight after the other. Seconds until no job within that distance is waiting, from a census every 5 s:
+
+| | Old | New | New | Old |
+|---|---|---|---|---|
+| Ground in view, 25 / 50 / 100 m | 5 / 145 / 170 | 5 / 10 / 40 | 5 / 15 / 70 | 5 / 140 / 200 |
+| Trees in view, 25 / 50 / 100 m | 10 / 10 / 10 | 5 / 10 / 10 | 10 / 10 / 10 | 5 / 5 / 5 |
+| All round 50 m, 100 m, whole view | not in | not in | not in | not in |
+| Jobs finished | 4 550 000 | 5 370 000 | 5 360 000 | 5 340 000 |
+| Publishes over 4 ms | 0 | 0 | 0 | 0 |
+| Peak working set | 9064 MB | 9159 MB | 7797 MB | 8734 MB |
+
+(The first old run was shorter in loading time: the World map was built in its first 120 s.)
+
+- **Turning round.** After a 180° turn at 20 s the middle step follows the view: nothing within 25 m was waiting, ground within 50 m was in 5 s after the turn and within 100 m 25 s after it, while ground behind (25 m and out) stayed queued.
+- **Behind you** nothing past the 25 m bubble comes in until the whole view has: that is the chosen order. A fourth step (100 m all round, after 100 m in view) would change it; not built.
+- **Walking.** 100 m at 6 m/s from 20 s (with the noclip camera: a walker stops at the trunks): at every census nothing within 25 m was waiting, and nothing in view within 50 m. In view within 100 m a few thousand jobs trailed while moving and were in about 8 s after stopping. That camera ends up inside the ground uphill, so no picture of it was judged; a shorter run on foot showed no holes.
+- **The far view** at 5 s is a rough cover (a few pale patches in the canopy, on main too); from 15 s it shows no holes. The spawn is in a forest, so trees hide most of it; it was not judged from open ground, and no run reached its final level.
+- **The 13 frames a second** of these runs is the present wait, not the game. With Fifo the GPU is 0 to 25 % busy and each frame waits about 65 ms for the surface; with vsync off (instrumented build) the same scene ran at 80 to 170 frames a second with the GPU at 99 %. `nvidia-smi` reported no active display on the card during the runs, so the likeliest cause is a monitor that is off or on another input; that was not checked at the desk. Workers held back (512 jobs not yet taken in) were 0.6 to 0.7 of 14 in the first 29 s with Fifo and 1.1 with vsync off.
+- **The scene thread** used 0.47 to 0.50 of a core on average, over 0.7 of one in about a third of the seconds (mostly taking finished bricks in), and held the workers back by 0.1 to 0.2 of 14 on average: not what limits loading here.
+- **Memory with mimalloc.** At the same number of finished jobs (480 000) the peak working set so far was 6.9 GB with the process heap and 7.2 to 7.5 GB with mimalloc, so about 0.2 to 0.6 GB of the 2.1 GB above is the allocator and the rest is more of the world loaded (4 million further jobs). The heap also gave memory back late in its runs (down to 4.4 to 5.5 GB), mimalloc did not.

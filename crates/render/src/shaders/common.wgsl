@@ -88,7 +88,8 @@ struct Frame {
     specular: vec4<f32>,
     // Pre-exposure (#488): what light is multiplied by when it is stored in a half-float image, what
     // a read of one is multiplied by to be light again, and the latter for `shade`'s read of the
-    // denoiser's result (1 where that plane holds 32-bit floats). One unused. All shader maths is
+    // denoiser's result (1 where that plane holds 32-bit floats). The fourth is 1 where the light asks more precision than day (#490),
+    // and the radiance cache keeps the part of a sample under its day's step. All shader maths is
     // in light, never in stored values.
     pre_exposure: vec4<f32>,
 }
@@ -342,4 +343,14 @@ fn debug_colour(view: u32, hit: Hit, sample_index: u32) -> vec3<f32> {
         case VIEW_DEPTH: { return vec3<f32>(DEPTH_HALF / (DEPTH_HALF + hit.t)); }
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }
+}
+
+// How much of the Moon's tint (post.wgsl) a surface under the light `arriving` takes: all of it
+// where that light is about as cool as the key light (the Moon at night) or the sky, none where it
+// is far warmer, as in a warm lamp's pool, which keeps its colour.
+fn moon_tinted(arriving: vec3<f32>) -> f32 {
+    // lighting: sun and shadows
+    let key = frame.sun_radiance.xyz;
+    let warmth = arriving.r * key.b / max(arriving.b * key.r, 1e-30);
+    return 1.0 - smoothstep(1.3, 2.0, warmth);
 }

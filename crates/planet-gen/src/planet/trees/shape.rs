@@ -28,7 +28,21 @@ pub(super) enum Shape {
         height: f32,
         radius: f32,
     },
+    /// A buttress (#525): a thin wall from the trunk's axis at [`FIN_FOOT`] out along `dir` for
+    /// `length`, `height` above the foot at the trunk and falling in a hollow curve to nothing,
+    /// `half` its half thickness and `wave` how far it snakes to the side.
+    Fin {
+        dir: [f32; 2],
+        length: f32,
+        height: f32,
+        half: f32,
+        wave: f32,
+    },
 }
+
+/// The height of every buttress's foot, in Voxels on the trunk's axis: just under the anchor. It
+/// is a constant and not a field, which keeps a [`Shape`] as small as a limb in the sites cache.
+pub(super) const FIN_FOOT: f32 = (-EMBED * M) as f32;
 
 pub(super) fn as_f32(l: [f64; 3]) -> [f32; 3] {
     l.map(|c| c as f32)
@@ -64,6 +78,26 @@ impl Shape {
                 } else {
                     (base, radius)
                 }
+            }
+            Shape::Fin {
+                dir,
+                length,
+                height,
+                half,
+                wave,
+            } => {
+                let dir = dir.map(f64::from);
+                let (half_long, half_high) = (0.5 * f64::from(length), 0.5 * f64::from(height));
+                (
+                    [
+                        dir[0] * half_long,
+                        dir[1] * half_long,
+                        f64::from(FIN_FOOT) + half_high,
+                    ],
+                    (half_long * half_long + half_high * half_high).sqrt()
+                        + f64::from(half)
+                        + f64::from(wave),
+                )
             }
         }
     }
@@ -141,7 +175,37 @@ impl Prim {
                 c[2] += f64::from(height) * 0.5;
                 Some(c)
             }
-            Shape::Limb { .. } => None,
+            Shape::Limb { .. } | Shape::Fin { .. } => None,
+        }
+    }
+
+    /// Cuts away what of a capsule or an ellipsoid is lower than `floor` (Voxels, in the tree's
+    /// local frame): a capsule's end is lifted, and an ellipsoid loses its underside and keeps its
+    /// top. If it was lower, the farthest it now is from the anchor. (A cone and a fin start at
+    /// the foot and go up.)
+    pub(super) fn hold_above(&mut self, floor: f32) -> Option<f64> {
+        let far = |p: [f32; 3], r: f32| distance(p.map(f64::from)) + f64::from(r);
+        match &mut self.shape {
+            Shape::Limb { a, ab, ra, rb, .. } => {
+                let end = a[2] + ab[2];
+                if a[2] - *ra >= floor && end - *rb >= floor {
+                    return None;
+                }
+                a[2] = a[2].max(floor + *ra);
+                ab[2] = end.max(floor + *rb) - a[2];
+                let b = std::array::from_fn(|k| a[k] + ab[k]);
+                Some(far(*a, *ra).max(far(b, *rb)))
+            }
+            Shape::Blob { c, r } => {
+                if c[2] - r[2] >= floor {
+                    return None;
+                }
+                let top = (c[2] + r[2]).max(floor + 1.0);
+                r[2] = 0.5 * (top - floor);
+                c[2] = floor + r[2];
+                Some(far(*c, r[0].max(r[1]).max(r[2])))
+            }
+            Shape::Cone { .. } | Shape::Fin { .. } => None,
         }
     }
 

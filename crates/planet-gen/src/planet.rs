@@ -94,11 +94,12 @@ pub use trees::{
     BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,
     COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
     DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TIP,
-    GRASS_TUFT, JUNGLE_LEAVES, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS,
-    LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP,
-    SAVANNA_LEAVES, SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS,
-    STRAW_TIP, SiteCacheMemory, UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
-    coarse_cache_bytes, site_cache_bytes,
+    GRASS_TUFT, JUNGLE_LEAVES, KELP_MEMORY, KELP_WATER, KIND_NAMES as PLANT_KINDS,
+    Kind as PlantKind, LEAF_MATERIALS, LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM,
+    PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH,
+    SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP, SiteCacheMemory,
+    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
+    site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -455,9 +456,11 @@ impl GroundBounds {
                 .fields_and_blend_sized(point, size, &mut cache.warp)
         });
         // Where one Biome can weigh over the whole brick, every column of it is that one's.
+        // (Not with an added Formation, whose Voxels are not as deep as the set was made for.)
         let only = self
             .layers
             .as_ref()
+            .filter(|_| self.adds.is_empty())
             .and_then(|layers| <[BiomeId; 1]>::try_from(layers.set.biomes()).ok())
             .map(|[id]| id);
         planet.ground_below(point, radius, fields, &blend, only, size, &self.adds, cache)
@@ -506,6 +509,9 @@ pub struct Planet {
     /// Planet that a test makes, and a machine's (see [`Planet::cover_density_for`]) for the
     /// game's. The clumps a thin Planet keeps are a subset of the full Planet's, bit for bit.
     cover_density: f64,
+    /// The share of the far strands of kelp (levels 1 and 2, #532) that this Planet draws, from 0
+    /// to 1: 1 for a test's, and a machine's (see [`Planet::kelp_share_for`]) for the game's.
+    kelp_share: f64,
     /// How far under the surface of its water the bed is drawn, in Voxels (the tier's D, ADR 0014);
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
@@ -583,6 +589,7 @@ impl Planet {
             blades: true,
             plant_levels: PLANT_MAX_LEVEL,
             cover_density: 1.0,
+            kelp_share: 1.0,
             shape,
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
@@ -777,11 +784,16 @@ impl Planet {
     /// and as a float: the map's elevation there, bilinear between texel centres, and the detail
     /// that the generator adds to it. The Voxels it makes solid are those below it.
     pub fn ground_height(&self, point: [f64; 3]) -> f64 {
-        let mut cache = detail::Cache::for_brick(1.0);
+        self.ground_height_with(point, &mut detail::Cache::for_brick(1.0))
+    }
+
+    /// [`Planet::ground_height`] with a `cache` of the caller's, which may hold the rivers of a
+    /// place near by.
+    fn ground_height_with(&self, point: [f64; 3], cache: &mut detail::Cache) -> f64 {
         let fields = self.map.fields_at_sized(point, 1.0, &mut cache.warp);
         fields.elevation
             + self
-                .relief_at(point, distance(point), fields, 1.0, &mut cache)
+                .relief_at(point, distance(point), fields, 1.0, cache)
                 .offset
     }
 
@@ -979,7 +991,10 @@ impl Planet {
             .terrain_sized(point, size)
             .or_else(|| self.crystal_at(point, size))
             .or_else(|| self.plant_at(point, size));
-        self.blade_at((size as u32).trailing_zeros() as usize, point, now)
+        let level = (size as u32).trailing_zeros() as usize;
+        let now = self.blade_at(level, point, now);
+        let now = self.seagrass_at(level, point, now);
+        self.kelp_at(level, point, now)
     }
 
     /// Whether the Voxel sampled at `point`, a solid one (of the ground or of an added Formation),
@@ -1373,6 +1388,8 @@ impl Planet {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
         self.grow_blades(level, coord, &mut brick);
+        self.grow_seagrass(level, coord, &mut brick);
+        self.grow_kelp(level, coord, &mut brick);
         brick
     }
 
@@ -1452,11 +1469,8 @@ impl Planet {
                                     .all(|&id| !biomes::table().get(id).sea_ice)
                             }))
                 {
-                    // Where a sea Plant can stand (#531) the water is not plain: it is made
-                    // Voxel by Voxel below, and the Plants are written into it.
-                    if !self.sea_plants_may_stand(level, coord) {
-                        return Brick::solid(WATER);
-                    }
+                    // The sea Plants (#531) are written into it afterwards.
+                    return Brick::solid(WATER);
                 }
             }
         } else if carvers.is_empty() && sealed() {
@@ -1467,9 +1481,9 @@ impl Planet {
                 // Below the ground, all land or all sea floor, and one stratum if every Biome
                 // that can weigh over the brick has the same one there, below what the rules for
                 // the top of the ground (the banks, snow, reef and bare rock) can reach.
-                if let Some(layers) =
-                    layers.get_or_init(|| self.brick_layers(&corners, samples.size))
-                {
+                if let Some(layers) = layers.get_or_init(|| {
+                    self.brick_layers(&corners, samples.size, (shallowest, deepest))
+                }) {
                     let cover = Cover {
                         layered: layers.layered,
                         ..Cover::new(&layers.set, river.is_some(), low, high, layers.bare)
@@ -1647,22 +1661,51 @@ impl Planet {
     /// range, and the weights at the brick say which Biomes it can pick in that range
     /// (`CellBox::picked`). In the band where Biomes mix that is mostly one, and the brick is
     /// decided like any other.
-    fn layers_over(&self, corners: &[[f64; 3]; 8], size: f64) -> Option<GroundSet> {
-        let set = self.map.ground_over_sized(corners, size)?;
-        Some(match set.cell {
+    ///
+    /// The brick's Voxels are from `shallow` to `deep` Voxels below the ground, which says whose
+    /// Biomes they take ([`surface::frayed_depth`]): those of the Biomes' own warp at the top,
+    /// their own places' below it, either where the brick is across the depth between them.
+    fn layers_over(
+        &self,
+        corners: &[[f64; 3]; 8],
+        size: f64,
+        (shallow, deep): (f64, f64),
+    ) -> Option<GroundSet> {
+        let cut = surface::frayed_depth(size);
+        let (own, frayed) = self.map.ground_parts_over(corners, size, shallow < cut)?;
+        let mut range = None;
+        let mut narrow = |set: GroundSet| match set.cell {
             Some(cell) if size == 1.0 && set.biomes().len() >= 2 => {
-                let (low, high) = self.mixer.mixing_range(corners, size);
+                let (low, high) =
+                    *range.get_or_insert_with(|| self.mixer.mixing_range(corners, size));
                 let (ids, n) = cell.picked(low, high);
                 if n == 0 { set } else { set.narrowed(&ids[..n]) }
             }
             _ => set,
-        })
+        };
+        let own = narrow(own);
+        if shallow >= cut {
+            return Some(own);
+        }
+        let frayed = frayed.map(&mut narrow);
+        let top = GroundSet::with_frayed(own, frayed.as_ref())?;
+        // A column that shows rock is its own place's at any depth, so steep bricks have both.
+        if deep < cut && own.steepest <= self.mixer.rock().0 {
+            Some(top)
+        } else {
+            top.and(&own)
+        }
     }
 
     /// The Biomes over the brick and whether its rock may take the beds' layers (#418), or `None`
     /// if the map says nothing of them.
-    fn brick_layers(&self, corners: &[[f64; 3]; 8], size: f64) -> Option<BrickLayers> {
-        let set = self.layers_over(corners, size)?;
+    fn brick_layers(
+        &self,
+        corners: &[[f64; 3]; 8],
+        size: f64,
+        depths: (f64, f64),
+    ) -> Option<BrickLayers> {
+        let set = self.layers_over(corners, size, depths)?;
         let layered = self.layered_over(corners, size, &set);
         let bare = self.may_be_bare(corners, size, &set);
         Some(BrickLayers { set, layered, bare })
@@ -1723,8 +1766,13 @@ impl Planet {
             ice,
             ..
         } = self.brick_range_water(&corners, samples.size, near);
+        let (near_radius, far_radius) = samples.radii();
+        let depths = (
+            self.shape.sea + low - far_radius - SLACK,
+            self.shape.sea + high - near_radius + SLACK,
+        );
         let layers = (low >= 0.0 || high < 0.0)
-            .then(|| *layers.get_or_init(|| self.brick_layers(&corners, samples.size)))
+            .then(|| *layers.get_or_init(|| self.brick_layers(&corners, samples.size, depths)))
             .flatten()
             .map(|layers| {
                 let top = Cover::new(&layers.set, reached, low, high, layers.bare).top;
@@ -2878,6 +2926,11 @@ mod tests {
     }
 
     fn find(pick: impl Fn(&Texel) -> bool) -> [f64; 3] {
+        find_where(pick, |_| true)
+    }
+
+    /// [`find`], of a direction that `at` holds of as well.
+    fn find_where(pick: impl Fn(&Texel) -> bool, at: impl Fn([f64; 3]) -> bool) -> [f64; 3] {
         let map = planet().map();
         (0..6)
             .flat_map(|f| {
@@ -2885,7 +2938,7 @@ mod tests {
             })
             .filter(|&(f, i, j)| pick(&map.texel(f, i, j)))
             .map(|(f, i, j)| map.texel_direction(f, i, j))
-            .find(|&d| Near::build(map, &[d], 1.0).is_none() && !under_ice(d))
+            .find(|&d| Near::build(map, &[d], 1.0).is_none() && at(d) && !under_ice(d))
             .expect("the test map has such a texel")
     }
 
@@ -3328,10 +3381,30 @@ mod tests {
 
     #[test]
     fn a_column_on_temperate_land_goes_deep_rock_limestone_clay_soil_grass_then_air() {
-        let d = find(|t| t.biome == named("Meadow") && (120..240).contains(&t.elevation));
+        let meadow = named("Meadow");
+        // Well inside the Meadow: near a border the column can be a neighbour's (#362).
+        let inside = |d: [f64; 3]| {
+            let map = planet().map();
+            let point = d.map(|c| c * planet().sea_radius());
+            let (_, own) = map.fields_and_blend_sized(point, 1.0, &mut Default::default());
+            let frayed = map.frayed_blend(point, 1.0, &mut Default::default());
+            own.biomes
+                .into_iter()
+                .chain(frayed.biomes)
+                .all(|b| b == meadow)
+        };
+        let d = find_where(
+            |t| t.biome == meadow && (120..240).contains(&t.elevation),
+            inside,
+        );
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 1040.0, surface + 40.0);
-        let found: Vec<_> = runs.iter().map(|r| r.1).collect();
+        // A grass tuft may stand on the ground; it is not a layer of it.
+        let found: Vec<_> = runs
+            .iter()
+            .map(|r| r.1)
+            .filter(|&material| material != Some(GRASS_TUFT))
+            .collect();
         // The Meadow's limestone band and its bedrock, sediment's (#294), are one run.
         let want = [DEEP_ROCK, LIMESTONE, CLAY, SOIL, GRASSY_SOIL].map(Some);
         assert_eq!(found, [want.as_slice(), &[None]].concat());
@@ -3435,8 +3508,11 @@ mod tests {
                         // A Glacier that reaches the sea (#418) stands on its floor, in place
                         // of the water.
                         let glacier = map.fields_at(d).ice > 0.0;
+                        // Seagrass stands in the water too, up to 60 cm (12 Voxels) from the floor.
                         let want: &[Material] = if glacier {
                             &[GLACIER_ICE, BLUE_ICE]
+                        } else if ground > -30.0 {
+                            &[WATER, brick_store::SEAGRASS_MATERIAL]
                         } else {
                             &[WATER]
                         };
@@ -4460,11 +4536,11 @@ mod tests {
     #[test]
     fn a_polar_sea_surface_level_zero_brick_is_byte_identical() {
         // The coarse sea-surface rule (#392) is only for levels above 0: a level-0 polar sea
-        // surface brick keeps the hash it had on main before the change.
+        // surface brick keeps its hash. The Glaciers (#418, generator 37) moved the ground under it.
         let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
         let coord = along(d, planet().sea_radius()).brick();
         let brick = planet().brick(coord);
-        assert_eq!(brick.content_hash(), 0xc0dc_476b_5a1d_1ee9);
+        assert_eq!(brick.content_hash(), 0xe1df_aafe_27aa_1705);
     }
 
     /// The Material of the topmost solid Voxel around sea level along `direction`, at `level`.

@@ -209,6 +209,50 @@ fn a_lit_cave_closes_down_further_than_the_trim() {
     );
 }
 
+/// A cave that only a dim crystal lights holds light far under the day's precision (1 / 1024 U,
+/// the radiance cache's whole step), and it is the same cave at noon as at midnight: nothing of
+/// the sun or the sky reaches it (#490). The precision is chosen by the light outdoors, so the
+/// cache must keep a sample's remainder by day too.
+#[test]
+fn a_cave_lit_by_a_crystal_is_as_bright_at_noon_as_at_midnight() {
+    let mut store = tunnel_store();
+    // Shut the mouth and everything round it: `sealed_cave`'s shell.
+    for x in -8..168 {
+        for y in -4..38 {
+            for z in -8..48 {
+                let inside = (0..160).contains(&x) && (0..30).contains(&y) && (0..40).contains(&z);
+                if !inside {
+                    store.set(VoxelCoord([x, y, z]), Some(material("rock")));
+                }
+            }
+        }
+    }
+    for x in 150..154 {
+        for y in 0..4 {
+            for z in 18..22 {
+                store.set(VoxelCoord([x, y, z]), Some(material("crystal cyan")));
+            }
+        }
+    }
+    let cave = Scene::new(&store, None);
+    let green = |sun: fn(&mut Offscreen)| {
+        let mut gpu = gpu_of(&cave);
+        sun(&mut gpu);
+        for _ in 0..64 {
+            gpu.render(&at(120.0));
+        }
+        let ((w, h, hdr), _) = gpu.read_hdr_and_bloom();
+        hdr.iter().map(|p| f64::from(p[1])).sum::<f64>() / f64::from(w * h)
+    };
+    let by_day = green(noon);
+    let by_night = green(midnight);
+    assert!(by_night > 0.0, "the crystal lights the cave");
+    assert!(
+        (by_day / by_night - 1.0).abs() < 0.02,
+        "noon {by_day:e}, midnight {by_night:e}"
+    );
+}
+
 /// A wall of rock 100 m wide and 60 m high, 500 m from a floor, with the tunnel on the floor or
 /// not: what a camera in the tunnel sees out of its mouth, and the same camera with no tunnel.
 fn a_far_wall(tunnelled: bool) -> Scene {
