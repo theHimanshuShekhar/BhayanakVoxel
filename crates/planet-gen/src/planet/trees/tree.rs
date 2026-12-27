@@ -334,7 +334,7 @@ impl Tree {
         match prim.shape {
             Shape::Snag(snag) => {
                 let (mut a, mut ab) = (snag.a.map(f64::from), snag.ab.map(f64::from));
-                if snag.rooted && size > 1.0 {
+                if prim.rooted && size > 1.0 {
                     a[2] -= size;
                     ab[2] += size;
                 }

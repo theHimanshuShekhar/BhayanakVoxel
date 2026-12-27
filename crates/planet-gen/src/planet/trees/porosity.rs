@@ -8,7 +8,7 @@
 //! tree line are not covered by this test.**
 
 use super::habit::Shaping;
-use super::place::{crowd_of, cube_of};
+use super::place::{Site, crowd_of, cube_of};
 use super::tests::{box_of, scan};
 use super::*;
 use crate::planet::tests::planet;
@@ -85,22 +85,32 @@ fn single_crowns(kind: Kind, index: usize) -> Vec<(f64, f64)> {
 /// The trees of `kind` anchored in the box, each grown as its site has it but for its place, which
 /// does no more than crowd it by its Biome's cover.
 pub(super) fn plain_trees(kind: Kind, low: [f64; 3], high: [f64; 3]) -> Vec<Tree> {
+    unharmed_trees(kind, low, high, |planet, site, _| {
+        let cover = crowd_of(biomes::table().get(site.spot.biome));
+        let shaping = kind.form().map(|_| Shaping::even(cover));
+        planet.grow_shaped(site, shaping)
+    })
+}
+
+/// The Plants of `kind` anchored in the box, each as `grow` has its site, and every one of them
+/// alive and whole ([`dead::unharmed`]).
+pub(super) fn unharmed_trees(
+    kind: Kind,
+    low: [f64; 3],
+    high: [f64; 3],
+    grow: impl Fn(&Planet, Site, &mut detail::Cache) -> Tree,
+) -> Vec<Tree> {
     let planet = planet();
-    let mut cache = detail::Cache::default();
+    let (mut sites, mut growing) = (detail::Cache::default(), detail::Cache::default());
     let (first, last) = (low.map(cube_of), high.map(cube_of));
     let mut trees = Vec::new();
     for z in first[2]..=last[2] {
         for y in first[1]..=last[1] {
             for x in first[0]..=last[0] {
-                for site in planet.plant_sites_in(Layer::Trees, [x, y, z], &mut cache) {
+                for site in planet.plant_sites_in(Layer::Trees, [x, y, z], &mut sites) {
                     let inside = (0..3).all(|a| (low[a]..=high[a]).contains(&site.spot.anchor[a]));
                     if site.kind == kind && inside {
-                        let cover = crowd_of(biomes::table().get(site.spot.biome));
-                        let shaping = kind.form().map(|_| Shaping::even(cover));
-                        let tree = planet.grow_shaped(site, shaping);
-                        if tree.whole() {
-                            trees.push(tree);
-                        }
+                        trees.push(dead::unharmed(|| grow(planet, site, &mut growing)));
                     }
                 }
             }

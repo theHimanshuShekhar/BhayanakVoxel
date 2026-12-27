@@ -1,6 +1,6 @@
 use super::habit::Shaping;
 use super::place::Stand;
-use super::porosity::plain_trees;
+use super::porosity::{plain_trees, unharmed_trees};
 use super::*;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
@@ -129,16 +129,7 @@ pub(super) fn box_of(kind: Kind) -> usize {
 /// dozen there, those of many more boxes of the Biomes whose rows name it.
 fn stand_of(kind: Kind) -> Vec<Tree> {
     stand_in(kind, |(low, high)| {
-        planet()
-            .trees_in_box(low, high)
-            .iter()
-            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
-            .filter(move |t| {
-                t.kind == kind
-                    && t.whole()
-                    && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
-            })
-            .collect()
+        unharmed_trees(kind, low, high, Planet::grow)
     })
 }
 
@@ -2526,7 +2517,11 @@ fn on_the_bark(tree: &Tree) -> Vec<(&Prim, [f64; 3])> {
 #[test]
 fn a_trunk_has_no_colour_step_between_levels() {
     let mut checked: Vec<Kind> = Vec::new();
-    for tree in trees() {
+    // A fire's scar and a hollow's dark lining are of the fine levels alone.
+    for tree in trees()
+        .iter()
+        .filter(|t| t.scar.is_none() && t.hollow.is_none())
+    {
         if checked.iter().filter(|&&k| k == tree.kind).count() >= 3 {
             continue;
         }

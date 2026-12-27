@@ -144,6 +144,7 @@ impl Prim {
             hi,
             width,
             trunk: false,
+            rooted: false,
         }
     }
 
@@ -246,4 +247,6 @@ pub(super) struct Prim {
     pub(super) width: f32,
     /// A trunk's wood, which a coarse level keeps thick enough to be one piece.
     pub(super) trunk: bool,
+    /// As [`Shape::Limb`]'s `rooted`, for a torn piece: here, so that a [`Shape`] is no larger.
+    pub(super) rooted: bool,
 }

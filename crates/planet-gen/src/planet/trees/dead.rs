@@ -28,7 +28,7 @@ const OLD_FOREST_DEAD: f64 = 0.1;
 /// Of the dead: the weights of standing, fallen and a broken stump, and the same where the
 /// Biome's dead wood lies (`dead_lies`: the Jungle).
 const STATES: [f64; 3] = [1.0, 1.0, 1.0];
-const STATES_LIE: [f64; 3] = [1.0, 3.0, 2.0];
+const STATES_LIE: [f64; 3] = [1.0, 6.0, 2.0];
 /// The texel's temperature below which a place is at the tree line, where dead wood is rare.
 const LINE: f64 = 3.0;
 const LINE_DEAD: f64 = 0.2;
@@ -48,6 +48,10 @@ const SNAPPED_AT: (f64, f64) = (0.5, 0.85);
 const STUMP_HIGH: (f64, f64) = (6.0, 28.0);
 /// A dead tree's branches thinner than this radius, in Voxels, have fallen off.
 const TWIG: f64 = 1.1;
+/// What a broken top leaves of a living crown: at least this share of its clumps of leaves.
+const CROWN_LEFT: f64 = 0.4;
+/// The least a mass of leaves is made of what it was: a far tree does not lose its crown.
+const MASS_LEAST: f64 = 0.1;
 /// The longest and the shortest fallen trunk, in Voxels: its ends stay within the trees' reach.
 const LONGEST: f64 = 17.0 * M;
 const SHORTEST: f64 = 4.0 * M;
@@ -56,16 +60,17 @@ const STUB: (f64, f64) = (5.0, 14.0);
 /// The share of its radius that a fallen trunk has sunk into the ground.
 const SUNK: f64 = 0.2;
 /// The furthest the ground under one end of a fallen trunk is above or below the anchor, the
-/// furthest it bulges over the line between the ends, and the deepest it dips under it, in Voxels.
+/// furthest it bulges over the line between the ends (and lifts the trunk), and the most air
+/// left under the trunk, in Voxels.
 const END_DROP: f64 = 9.0;
-const BULGE: f64 = 2.0;
-const DIP: f64 = 5.0;
+const BULGE: f64 = 4.0;
+const DIP: f64 = 6.0;
 /// The room under a wet place: the trunk stays this far, in metres, from river and lake water.
 const DRY_BAND: f64 = 1.0;
 
 /// A storm gap is where this noise is over [`STORM_FROM`]: patches some 10 to 20 m across.
-const STORM_CELL: i32 = 200;
-const STORM_FROM: f64 = 0.62;
+const STORM_CELL: i32 = 256;
+const STORM_FROM: f64 = 0.66;
 /// Of a gap's trees: the share that lies along the wind, and the share that is a stump.
 const STORM_LIES: f64 = 0.7;
 const STORM_STUMPS: f64 = 0.2;
@@ -161,6 +166,30 @@ fn can_die(kind: Kind) -> bool {
     kind.form().is_some() && kind != Kind::Baobab
 }
 
+#[cfg(test)]
+thread_local! {
+    static UNHARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `grow` with no Plant dead and none harmed by its age: the tests that measure a species'
+/// own shape grow the same sites by this, as they were before the harm, and leave none out.
+#[cfg(test)]
+pub(super) fn unharmed<T>(grow: impl FnOnce() -> T) -> T {
+    UNHARMED.set(true);
+    let grown = grow();
+    UNHARMED.set(false);
+    grown
+}
+
+/// Whether this thread grows inside [`unharmed`].
+fn spared() -> bool {
+    #[cfg(test)]
+    let spared = UNHARMED.get();
+    #[cfg(not(test))]
+    let spared = false;
+    spared
+}
+
 /// The share of the trees that are dead wood in the Biome of `row`, in an `old` forest or not,
 /// at a texel of `temperature`.
 pub(super) fn dead_share(row: &Biome, old: bool, temperature: f64) -> f64 {
@@ -168,8 +197,9 @@ pub(super) fn dead_share(row: &Biome, old: bool, temperature: f64) -> f64 {
     if old {
         share = (2.0 * share).min(OLD_FOREST_DEAD);
     }
+    // A dry or bare row already has its dead rare: the line does not thin it twice.
     if temperature < LINE {
-        share *= LINE_DEAD;
+        share = share.min(DEAD_SHARE * LINE_DEAD);
     }
     share
 }
@@ -188,7 +218,7 @@ impl Planet {
 
     /// The fate of the tree of `site`: `None` if it lives.
     pub(super) fn fate(&self, site: &Site) -> Option<Fate> {
-        if !can_die(site.kind) {
+        if spared() || !can_die(site.kind) {
             return None;
         }
         let spot = &site.spot;
@@ -224,12 +254,31 @@ impl Planet {
     }
 
     /// What the grower is to make of the dead tree of `site` of `fate`: a fallen trunk that no
-    /// ground round the anchor can carry is a broken stump instead.
+    /// ground round the anchor can carry stands or is a stump instead.
     pub(super) fn dead_tree(&self, site: &Site, fate: Fate) -> Dead {
         match fate {
             Fate::Standing => Dead::Standing,
             Fate::Stump => Dead::Stump,
-            Fate::Fallen { storm } => self.lie(site, storm).map_or(Dead::Stump, Dead::Fallen),
+            // Where no ground can carry it, it stands or is broken, as likely the one as the
+            // other.
+            Fate::Fallen { storm } => self.lie(site, storm).map_or_else(
+                || {
+                    let dice = site.dice_after(0);
+                    let mut draws = Draws {
+                        seed: dice.seed ^ LIE_SALT.rotate_left(17),
+                        cube: dice.cube,
+                        drawn: 0,
+                    };
+                    // Where more lie than stand, one that cannot lie is broken low.
+                    let lies = biomes::table().get(site.spot.biome).dead_lies;
+                    if !lies && draws.next() < 0.5 {
+                        Dead::Standing
+                    } else {
+                        Dead::Stump
+                    }
+                },
+                Dead::Fallen,
+            ),
         }
     }
 
@@ -257,9 +306,19 @@ impl Planet {
         let turns: &[[f64; 2]] = if storm {
             &[[1.0, 0.0]]
         } else {
-            &[[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+            const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
+            &[
+                [1.0, 0.0],
+                [0.0, 1.0],
+                [-1.0, 0.0],
+                [0.0, -1.0],
+                [D, D],
+                [-D, D],
+                [-D, -D],
+                [D, -D],
+            ]
         };
-        [long, 0.6 * long]
+        [long, 0.6 * long, 0.35 * long]
             .into_iter()
             .filter(|&l| l >= SHORTEST)
             .find_map(|long| {
@@ -289,7 +348,7 @@ impl Planet {
     fn rest(&self, spot: &Spot, way: [f64; 2], long: f64) -> Option<Lie> {
         let (ahead, aside) = tangents(spot.up);
         let along: [f64; 3] = std::array::from_fn(|i| ahead[i] * way[0] + aside[i] * way[1]);
-        const PROBES: usize = 9;
+        const PROBES: usize = 17;
         let at: [[f64; 3]; PROBES] = std::array::from_fn(|i| {
             let s = (i as f64 / (PROBES - 1) as f64 - 0.5) * long;
             plus(spot.anchor, along, s)
@@ -300,13 +359,17 @@ impl Planet {
         if ends.iter().any(|e| e.abs() > END_DROP) {
             return None;
         }
-        for (i, height) in heights.iter().enumerate() {
+        // It rests on the highest bump under it, if that does not hold it too high.
+        let offs: [f64; PROBES] = std::array::from_fn(|i| {
             let t = i as f64 / (PROBES - 1) as f64;
-            let off = height - here - (ends[0] + (ends[1] - ends[0]) * t);
-            if !(-DIP..=BULGE).contains(&off) || *height < LAND_MIN {
-                return None;
-            }
+            heights[i] - here - (ends[0] + (ends[1] - ends[0]) * t)
+        });
+        let high = offs.into_iter().fold(0.0, f64::max);
+        let low = offs.into_iter().fold(high, f64::min);
+        if high > BULGE || high - low > DIP || heights.iter().any(|&h| h < LAND_MIN) {
+            return None;
         }
+        let ends = ends.map(|e| e + high);
         let ups = at.map(|p| {
             let r = distance(p);
             p.map(|c| c / r)
@@ -382,16 +445,18 @@ pub(super) struct Snag {
     pub(super) ab: [f32; 3],
     pub(super) ra: f32,
     pub(super) rb: f32,
-    /// As [`Shape::Limb`]'s.
-    pub(super) rooted: bool,
 }
 
 /// The longest splinter, in Voxels.
 const SPLINTER_MOST: f64 = 9.0;
 
 impl Snag {
-    /// The longest splinter over the end.
+    /// The longest splinter over the end: thin wood breaks clean, as a splinter of it would be
+    /// a lone Voxel.
     pub(super) fn splinter(&self) -> f64 {
+        if self.rb < 2.5 {
+            return 0.0;
+        }
         (1.6 * f64::from(self.rb)).min(SPLINTER_MOST)
     }
 
@@ -449,7 +514,9 @@ impl Snag {
             let r = f64::from(self.ra).max(least);
             return (q <= r).then_some(r - q);
         }
-        (q <= r && s <= top).then(|| (r - q).min(top - s))
+        // Over the end only the inner wood stands up: its rim would break into lone Voxels.
+        let over = s > distance(ab) && q > r - 1.5;
+        (q <= r && s <= top && !over).then(|| (r - q).min(top - s))
     }
 
     /// Whether `p`, inside the piece, is on its torn end, where the wood shows.
@@ -489,8 +556,8 @@ impl Piece {
         })
     }
 
-    /// How far `p` is from the piece's axis, and the radius there.
-    fn off(&self, p: [f64; 3]) -> (f64, f64) {
+    /// The point of the piece's axis that is nearest `p`, and the radius there.
+    fn nearest_on_axis(&self, p: [f64; 3]) -> ([f64; 3], f64) {
         let ab = minus(self.b, self.a);
         let len2 = dot(ab, ab);
         let t = if len2 > 0.0 {
@@ -498,10 +565,13 @@ impl Piece {
         } else {
             0.0
         };
-        (
-            distance(minus(p, plus(self.a, ab, t))),
-            self.ra + (self.rb - self.ra) * t,
-        )
+        (plus(self.a, ab, t), self.ra + (self.rb - self.ra) * t)
+    }
+
+    /// How far `p` is from the piece's axis, and the radius there.
+    fn off(&self, p: [f64; 3]) -> (f64, f64) {
+        let (at, r) = self.nearest_on_axis(p);
+        (distance(minus(p, at)), r)
     }
 
     /// The part of it past its share `t`.
@@ -545,6 +615,13 @@ pub(super) fn trunk_of(wood: &[Prim]) -> Vec<Piece> {
     trunk
 }
 
+/// The height of the highest wood, which is far over the trunk's column where it forks.
+fn highest(wood: &[Prim]) -> f64 {
+    wood.iter()
+        .filter_map(Piece::of)
+        .fold(0.0, |top, p| top.max(p.a[2]).max(p.b[2]))
+}
+
 /// The trunk's middle and radius at the height `z`.
 fn axis_at(trunk: &[Piece], z: f64) -> ([f64; 2], f64) {
     let Some(p) = trunk.iter().find(|p| z <= p.b[2]).or(trunk.last()) else {
@@ -562,38 +639,44 @@ fn axis_at(trunk: &[Piece], z: f64) -> ([f64; 2], f64) {
 
 /// The piece broken off at its share `t`.
 fn snapped(prim: &Prim, t: f64) -> Prim {
-    let Shape::Limb {
-        a,
-        ab,
-        ra,
-        rb,
-        rooted,
-    } = prim.shape
-    else {
-        return *prim;
+    let (a, ab, ra, rb, rooted) = match prim.shape {
+        Shape::Limb {
+            a,
+            ab,
+            ra,
+            rb,
+            rooted,
+        } => (a, ab, ra, rb, rooted),
+        Shape::Snag(s) => (s.a, s.ab, s.ra, s.rb, prim.rooted),
+        _ => return *prim,
     };
     let cut = t as f32;
-    Prim {
-        shape: Shape::Snag(Snag {
+    let (ab, rb) = (ab.map(|c| c * cut), ra + (rb - ra) * cut);
+    // Thin wood ends round, as a flat cut across it can leave a lone Voxel.
+    let shape = if rb < 2.5 {
+        Shape::Limb {
             a,
-            ab: ab.map(|c| c * cut),
+            ab,
             ra,
-            rb: ra + (rb - ra) * cut,
+            rb,
             rooted,
-        }),
+        }
+    } else {
+        Shape::Snag(Snag { a, ab, ra, rb })
+    };
+    Prim {
+        shape,
+        rooted,
         ..*prim
     }
 }
 
-/// Breaks the trunk at the height `z`: what of it (and of the other wood of the foot) is above
-/// is gone, and the piece that crosses it has a torn end there. Returns what is gone; what grew
-/// from that is left for [`prune`].
+/// Breaks the tree at the height `z`: what wood is above is gone, and a piece that rises
+/// through it has a torn end there. Returns what is gone; what grew from that is left for
+/// [`prune`].
 pub(super) fn break_at(wood: &mut Vec<Prim>, z: f64) -> Vec<Piece> {
     let mut gone = Vec::new();
     wood.retain_mut(|prim| {
-        if !prim.trunk {
-            return true;
-        }
         // A buttress is no higher than the break.
         if let Shape::Fin { height, .. } = &mut prim.shape {
             *height = height.min((z + EMBED * M) as f32);
@@ -617,22 +700,68 @@ pub(super) fn break_at(wood: &mut Vec<Prim>, z: f64) -> Vec<Piece> {
     gone
 }
 
-/// Drops the wood that grew from what is `gone`, and what grew from that. A builder makes a
-/// branch before what grows from it, so one pass in order finds all of it.
+/// Drops the wood that grew from what is `gone`, and what grew from that, pass after pass until
+/// no more comes loose: a builder may make a piece before the one that it grew from.
 fn prune(wood: &mut Vec<Prim>, gone: &mut Vec<Piece>) {
     if gone.is_empty() {
         return;
     }
-    wood.retain(|prim| {
-        let Some(p) = Piece::of(prim) else {
-            return true;
-        };
-        // A stub, whose limb is gone, starts on the trunk and not on its own lost end.
-        let grew = gone.iter().any(|g| g.grew(p.a));
-        if grew {
-            gone.push(p);
+    loop {
+        let before = wood.len();
+        wood.retain(|prim| {
+            let Some(p) = Piece::of(prim) else {
+                return true;
+            };
+            // A stub, whose limb is gone, starts on the trunk and not on its own lost end.
+            let grew = gone.iter().any(|g| g.grew(p.a));
+            if grew {
+                gone.push(p);
+            }
+            !grew
+        });
+        if wood.len() == before {
+            break;
         }
-        !grew
+    }
+}
+
+/// Drops the wood that no other wood holds to the foot: a piece stays if one of its ends is
+/// inside a piece that stays, or an end of that one is inside it. What goes is added to `gone`.
+fn hold(wood: &mut Vec<Prim>, gone: &mut Vec<Piece>) {
+    let pieces: Vec<Option<Piece>> = wood.iter().map(Piece::of).collect();
+    let Some(foot) = wood.iter().position(|p| p.trunk && Piece::of(p).is_some()) else {
+        return;
+    };
+    // A piece that is no limb, as a buttress, stays.
+    let mut held: Vec<bool> = pieces.iter().map(Option::is_none).collect();
+    held[foot] = true;
+    let inside = |of: &Piece, end: [f64; 3]| {
+        let (d, r) = of.off(end);
+        d <= r + 0.5
+    };
+    let mut next = vec![foot];
+    while let Some(i) = next.pop() {
+        let Some(from) = pieces[i] else { continue };
+        for (j, to) in pieces.iter().enumerate() {
+            let Some(to) = to else { continue };
+            if !held[j]
+                && (inside(&from, to.a)
+                    || inside(&from, to.b)
+                    || inside(to, from.a)
+                    || inside(to, from.b))
+            {
+                held[j] = true;
+                next.push(j);
+            }
+        }
+    }
+    let mut held = held.into_iter().zip(pieces);
+    wood.retain(|_| {
+        let (stays, piece) = held.next().unwrap_or((true, None));
+        if !stays {
+            gone.extend(piece);
+        }
+        stays
     });
 }
 
@@ -663,6 +792,9 @@ pub(super) fn age(
     seed: u64,
     cube: [i32; 3],
 ) -> (Option<Hollow>, bool) {
+    if spared() {
+        return (None, false);
+    }
     let mut draws = Draws {
         seed: seed ^ OLD_SALT,
         cube,
@@ -672,11 +804,13 @@ pub(super) fn age(
     let (broken, losing, hollows) = (draws.next(), draws.next(), draws.next());
     let top_at = draws.between(TOP_AT);
     let trunk = trunk_of(wood);
-    let top = trunk.last().map_or(0.0, |p| p.b[2]);
+    let top = highest(wood);
+    let whole: Vec<Piece> = wood.iter().filter_map(Piece::of).collect();
     let hollow = (hollows < HOLLOW)
         .then(|| hollow(&trunk, &mut draws))
         .flatten();
-    let cut = (broken < BROKEN_TOP).then_some(top_at * top);
+    // A broken top takes no more than leaves a part of the crown to live on.
+    let cut = (broken < BROKEN_TOP).then(|| (top_at * top).max(height_of_leaf(leaf, CROWN_LEFT)));
     let mut gone = Vec::new();
     if losing < LOST_LIMBS {
         for prim in wood.iter_mut() {
@@ -696,29 +830,154 @@ pub(super) fn age(
         return (hollow, false);
     }
     prune(wood, &mut gone);
+    hold(wood, &mut gone);
+    let stays = carried(leaf, &whole, wood, cut);
+    // A mass of the coarse levels stands for a part of the crown, and a far tree has no other:
+    // it is made smaller by the share of the leaf inside it that is gone.
+    let clumps: Vec<([f64; 3], f64, bool)> = leaf
+        .iter()
+        .zip(&stays)
+        .filter(|(p, _)| !is_mass(p))
+        .filter_map(|(p, &stays)| {
+            let (_, r) = reach_of(p)?;
+            p.center_local().map(|c| (c, r[0] * r[1] * r[2], stays))
+        })
+        .collect();
+    let share_of = |kept: f64, all: f64, or: f64| if all > 0.0 { kept / all } else { or };
+    let crown = share_of(
+        clumps.iter().filter(|c| c.2).map(|c| c.1).sum(),
+        clumps.iter().map(|c| c.1).sum(),
+        1.0,
+    );
+    let mut stays = stays.into_iter();
     leaf.retain_mut(|prim| {
-        // A mass of the coarse levels stands for a part of the crown, and a far tree has no
-        // other: it stays, and is no higher than the break.
-        if prim.lo & !CENTER_CLAIM >= 5 {
-            if let Some(cut) = cut {
-                lower(prim, cut + 10.0);
+        let stays = stays.next().unwrap_or(true);
+        if !is_mass(prim) {
+            return stays;
+        }
+        let (c, r) = prim.sphere();
+        let (mut all, mut kept) = (0.0, 0.0);
+        for &(at, size, stays) in &clumps {
+            if distance(minus(at, c)) <= r {
+                all += size;
+                kept += if stays { size } else { 0.0 };
             }
-            return true;
         }
-        // A clump of leaves goes with the wood it is nearest to; a hanging strand by where it
-        // starts.
-        let c = match prim.center_local() {
-            Some(c) => c,
-            None => Piece::of(prim).map_or([0.0; 3], |p| p.a),
-        };
-        if cut.is_some_and(|cut| c[2] > cut + 10.0) {
-            return false;
+        let share = share_of(kept, all, crown);
+        shrink(prim, share.max(MASS_LEAST));
+        if let Some(cut) = cut {
+            lower(prim, cut + 10.0);
         }
-        let r = prim.sphere().1;
-        let lost = nearest(c, gone.iter().copied());
-        lost > 2.0 * r + 10.0 || nearest(c, wood.iter().filter_map(Piece::of)) <= lost + 0.5 * r
+        true
     });
     (hollow, true)
+}
+
+/// A clump or a strand of leaves as the points of it that may touch, and how far round them it
+/// reaches along each axis.
+fn reach_of(prim: &Prim) -> Option<([[f64; 3]; 3], [f64; 3])> {
+    match prim.shape {
+        Shape::Blob { c, r } => Some(([c.map(f64::from); 3], r.map(f64::from))),
+        Shape::Cone { height, radius, .. } => {
+            let c = prim.center_local()?;
+            let r = f64::from(radius);
+            Some(([c; 3], [r, r, 0.5 * f64::from(height)]))
+        }
+        _ => {
+            let p = Piece::of(prim)?;
+            Some((
+                [p.a, plus(p.a, minus(p.b, p.a), 0.5), p.b],
+                [p.ra.max(p.rb); 3],
+            ))
+        }
+    }
+}
+
+/// Whether two points are within `reach` of each other, along each axis of the tree's frame.
+fn within(a: [f64; 3], b: [f64; 3], reach: [f64; 3]) -> bool {
+    let d = minus(a, b);
+    (0..3)
+        .map(|i| (d[i] / reach[i].max(0.5)).powi(2))
+        .sum::<f64>()
+        <= 1.0
+}
+
+/// Which of the leaves stay on a tree whose wood was `whole` and now is `wood`: those of which
+/// the wood that was nearest is still there, and that touch the wood or a leaf that does. The
+/// masses of the coarse levels are left to the caller.
+fn carried(leaf: &[Prim], whole: &[Piece], wood: &[Prim], cut: Option<f64>) -> Vec<bool> {
+    let kept: Vec<Piece> = wood.iter().filter_map(Piece::of).collect();
+    let reaches: Vec<Option<([[f64; 3]; 3], [f64; 3])>> = leaf
+        .iter()
+        .map(|p| if is_mass(p) { None } else { reach_of(p) })
+        .collect();
+    let on: Vec<bool> = reaches
+        .iter()
+        .map(|reach| {
+            reach.is_some_and(|([first, mid, _], _)| {
+                cut.is_none_or(|cut| mid[2] <= cut + 10.0)
+                    && nearest(first, kept.iter().copied())
+                        <= nearest(first, whole.iter().copied()) + 0.5
+            })
+        })
+        .collect();
+    let mut held = vec![false; leaf.len()];
+    let mut next = Vec::new();
+    for (i, reach) in reaches.iter().enumerate() {
+        if let Some((points, r)) = reach
+            && on[i]
+            && points.iter().any(|&p| {
+                kept.iter().any(|piece| {
+                    let (at, wide) = piece.nearest_on_axis(p);
+                    within(p, at, r.map(|c| c + wide))
+                })
+            })
+        {
+            held[i] = true;
+            next.push(i);
+        }
+    }
+    while let Some(i) = next.pop() {
+        let Some((from, r)) = reaches[i] else {
+            continue;
+        };
+        for (j, to) in reaches.iter().enumerate() {
+            let Some((to, wide)) = to else { continue };
+            let near = [0, 1, 2].map(|i| r[i] + wide[i]);
+            if on[j] && !held[j] && from.iter().any(|&a| to.iter().any(|&b| within(a, b, near))) {
+                held[j] = true;
+                next.push(j);
+            }
+        }
+    }
+    held
+}
+
+/// Whether a leaf prim is a mass of the coarse levels, which stands for a part of the crown.
+fn is_mass(prim: &Prim) -> bool {
+    prim.lo & !CENTER_CLAIM >= 5
+}
+
+/// The height under which the share `under` of the clumps of leaves are.
+fn height_of_leaf(leaf: &[Prim], under: f64) -> f64 {
+    let mut heights: Vec<f64> = leaf
+        .iter()
+        .filter(|p| !is_mass(p))
+        .filter_map(|p| p.center_local().map(|c| c[2]))
+        .collect();
+    heights.sort_unstable_by(f64::total_cmp);
+    let at = (under * heights.len() as f64) as usize;
+    heights.get(at).copied().unwrap_or(0.0)
+}
+
+/// Makes a mass of leaves hold the share `share` of what it held.
+fn shrink(prim: &mut Prim, share: f64) {
+    let by = share.cbrt() as f32;
+    match &mut prim.shape {
+        Shape::Blob { r, .. } => *r = r.map(|c| c * by),
+        Shape::Cone { height, radius, .. } => (*height, *radius) = (*height * by, *radius * by),
+        _ => {}
+    }
 }
 
 /// Makes a mass of leaves end no higher than `top`.
@@ -754,6 +1013,8 @@ pub(super) fn strip(
     };
     leaf.clear();
     wood.retain(|prim| prim.trunk || Piece::of(prim).is_none_or(|p| p.ra.max(p.rb) >= TWIG));
+    // A limb does not stay in the air where the twig that it grew from has fallen.
+    hold(wood, &mut Vec::new());
     for prim in wood.iter_mut() {
         // A birch's dead wood stays white.
         if prim.material != species::BIRCH_BARK {
@@ -771,14 +1032,17 @@ pub(super) fn strip(
     match dead {
         Dead::Standing => {
             if draws.next() < SNAPPED {
-                let mut gone = break_at(wood, draws.between(SNAPPED_AT) * top);
+                let high = highest(wood);
+                let mut gone = break_at(wood, draws.between(SNAPPED_AT) * high);
                 prune(wood, &mut gone);
+                hold(wood, &mut gone);
             }
         }
         Dead::Stump => {
             let cut = draws.between(STUMP_HIGH).min(0.6 * top);
             let mut gone = break_at(wood, cut);
             prune(wood, &mut gone);
+            hold(wood, &mut gone);
         }
         Dead::Fallen(lie) => {
             // Limbs are broken short.
@@ -793,6 +1057,7 @@ pub(super) fn strip(
             }
             gone.extend(break_at(wood, lie.long.min(0.9 * top)));
             prune(wood, &mut gone);
+            hold(wood, &mut gone);
             // Only the trunk and its stubs lie: the flare, the knees and the walls of a
             // buttress are left out.
             let chain = trunk_of(wood).len();
@@ -856,7 +1121,7 @@ fn lay(wood: &mut Vec<Prim>, trunk: &[Piece], lie: Lie) {
             } => {
                 (*from, *to, *rooted) = (as_f32(a), ab, false);
             }
-            Shape::Snag(s) => (s.a, s.ab, s.rooted) = (as_f32(a), ab, false),
+            Shape::Snag(s) => (s.a, s.ab) = (as_f32(a), ab),
             _ => {}
         }
         // The foot tore from the ground: its end is torn too, where the trunk goes on past the
@@ -867,9 +1132,9 @@ fn lay(wood: &mut Vec<Prim>, trunk: &[Piece], lie: Lie) {
                 ab: as_f32(minus(a, b)),
                 ra: rb,
                 rb: ra,
-                rooted: false,
             });
         }
+        prim.rooted = false;
         first = false;
         true
     });
@@ -1044,3 +1309,7 @@ impl Tree {
 pub(super) fn straight(shaping: &Shaping) -> Shaping {
     Shaping::even(shaping.mean_crowd())
 }
+
+#[cfg(test)]
+#[path = "dead_tests.rs"]
+mod tests;
