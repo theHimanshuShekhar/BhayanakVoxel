@@ -195,6 +195,8 @@ mod tests {
                 "crystal white",
                 "crystal violet",
                 "packed ice",
+                // The Glaciers' ice 1.2 m in (#418), as smooth as the ices above it.
+                "blue ice",
             ]
         );
     }
