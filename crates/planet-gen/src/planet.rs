@@ -875,7 +875,11 @@ impl Planet {
             .detail
             .height(&self.map, point, radius, fields, size, cache);
         if let Some(gullies) = &self.gullies {
-            detail += gullies.offset(point, size, fields.elevation + detail);
+            let share = gully::share(size, fields.elevation + detail);
+            if share > 0.0 {
+                let blend = |at| gullies.blend(at);
+                detail += share * self.detail.kept_at_lattice(point, radius, cache, blend);
+            }
         }
         // The beds step the Relief before the channels are cut through it, which damp the step
         // as they damp the detail (#418).

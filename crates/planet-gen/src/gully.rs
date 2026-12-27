@@ -55,6 +55,10 @@ pub(crate) const RIB: f64 = 3.0 * VOXELS_PER_METRE;
 /// Where the gullies begin and where they are whole, in Voxels above the sea: 1 m and 25 m.
 const SEA_FADE: (f64, f64) = (VOXELS_PER_METRE, 25.0 * VOXELS_PER_METRE);
 /// The distance from water and ice over which a tile's gullies come in, in cells: 48 m.
+/// How far, in cells, the place the ground reads the tiles at may be from the point it is asked
+/// at: the ground reads them at the point's lattice point on the sea sphere, at most 9 cm
+/// from it, and a cell is at least 4 m.
+const LATTICE_SLACK: f64 = 0.03;
 const WET_FADE: f64 = 6.0;
 /// A box wider than this many times its Voxels takes the global bounds: it is a question about
 /// finer ground than its own (is a coarse brick solid at level 0?), and building the tiles that
@@ -105,6 +109,12 @@ fn smooth(t: f64) -> f64 {
 /// The share of the gullies at `height` Voxels above the sea.
 fn sea_weight(height: f64) -> f64 {
     smooth((height - SEA_FADE.0) / (SEA_FADE.1 - SEA_FADE.0))
+}
+
+/// The share of the gullies that the ground has where Voxels are `size` wide and the ground
+/// without them is `height` Voxels above the sea: what [`Gullies::blend`] is scaled by.
+pub(crate) fn share(size: f64, height: f64) -> f64 {
+    size_weight(size) * sea_weight(height)
 }
 
 /// A tile by its face, column and row: its place in the sum's order.
@@ -205,18 +215,21 @@ impl Gullies {
         (first.max(0), last.min(self.per_face - 1))
     }
 
+    /// `read` of the tile at `key`. A tile this thread read lately is read where it is: no
+    /// lock, and no count of its holders to share a cache line with the other threads over.
+    fn with_tile<R>(&self, key: Key, read: impl Fn(&[i16]) -> R) -> R {
+        let recent = RECENT.with_borrow(|recent| {
+            recent
+                .iter()
+                .find(|(id, k, _)| (*id, *k) == (self.id, key))
+                .map(|(_, _, tile)| read(tile))
+        });
+        recent.unwrap_or_else(|| read(&self.tile(key)))
+    }
+
     /// The tile at `key`, built by the first thread that asks and waited for by the others that ask
     /// while it is. No lock is held while it is built.
     fn tile(&self, key: Key) -> Arc<Tile> {
-        let recent = RECENT.with(|r| {
-            r.borrow()
-                .iter()
-                .find(|(id, k, _)| (*id, *k) == (self.id, key))
-                .map(|(_, _, tile)| tile.clone())
-        });
-        if let Some(tile) = recent {
-            return tile;
-        }
         let slot = {
             let mut tiles = self.tiles.lock().expect("gully tiles");
             tiles.clock += 1;
@@ -256,11 +269,14 @@ impl Gullies {
 
     /// The gullies' height, in Voxels, over the ground on the way up through `point`, for Voxels
     /// `size` wide, where the ground without them is `height` Voxels above the sea.
-    pub fn offset(&self, point: [f64; 3], size: f64, height: f64) -> f64 {
-        let weight = size_weight(size) * sea_weight(height);
-        if weight == 0.0 {
-            return 0.0;
-        }
+    #[cfg(test)]
+    fn offset(&self, point: [f64; 3], size: f64, height: f64) -> f64 {
+        share(size, height) * self.blend(point)
+    }
+
+    /// The blend of the tiles on the way up through `point` (any length), in Voxels: the
+    /// gullies' height where their [`share`] is whole.
+    pub fn blend(&self, point: [f64; 3]) -> f64 {
         let (mut total, mut weights) = (0.0, 0.0);
         for face in 0..6 {
             let Some((x, y)) = self.place(face, point) else {
@@ -276,8 +292,8 @@ impl Gullies {
                     if w <= 0.0 {
                         continue;
                     }
-                    let tile = self.tile((face as u8, i as u16, j as u16));
-                    total += w * spline(&tile, u, v);
+                    let key = (face as u8, i as u16, j as u16);
+                    total += w * self.with_tile(key, |tile| spline(tile, u, v));
                     weights += w;
                 }
             }
@@ -285,7 +301,7 @@ impl Gullies {
         if weights <= 0.0 {
             return 0.0;
         }
-        total / weights * weight / UNIT
+        total / weights / UNIT
     }
 
     /// The least and greatest of [`Gullies::offset`] over the hull of `corners`, for Voxels `size`
@@ -335,8 +351,8 @@ impl Gullies {
             let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
             for (x, y) in places.into_iter().flatten() {
                 for (a, p) in [x, y].into_iter().enumerate() {
-                    low[a] = low[a].min(p - 1.0e-3);
-                    high[a] = high[a].max(p + 1.0e-3);
+                    low[a] = low[a].min(p - LATTICE_SLACK);
+                    high[a] = high[a].max(p + LATTICE_SLACK);
                 }
             }
             if (0..2).any(|a| high[a] <= -edge || low[a] >= self.cells() + edge) {
@@ -773,6 +789,7 @@ fn distance_from(marked: &[bool]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detail;
     use crate::planet::{Planet, PlanetSource};
     use crate::world_map::{TEST_MAP_SIZE, TEST_RADIUS};
     use brick_store::{BRICK_SIZE, BrickCoord, BrickSource};
@@ -911,9 +928,21 @@ mod tests {
             if size == 1.0 {
                 widest_brick = widest_brick.max(high - low);
             }
+            // As the ground reads them: at the lattice point under each point, through a brick's
+            // cache, which keeps what it has read.
+            let mut brick = detail::Cache::for_brick(size);
             for k in 0..64 {
-                let at = std::array::from_fn(|a| centre[a] + random(2 + 3 * k + a as i32) * half);
-                let here = gullies.offset(at, size, HIGH);
+                let at: [f64; 3] =
+                    std::array::from_fn(|a| centre[a] + random(2 + 3 * k + a as i32) * half);
+                let read = |cache: &mut detail::Cache| {
+                    let radius = crate::distance(at);
+                    gullies
+                        .detail
+                        .kept_at_lattice(at, radius, cache, |p| gullies.blend(p))
+                };
+                let here = read(&mut brick);
+                assert_eq!(here, read(&mut detail::Cache::default()), "{n}");
+                let here = here * share(size, HIGH);
                 assert!(
                     here >= low - 1.0e-6 && here <= high + 1.0e-6,
                     "{n}: {here} out of {low} to {high}"
