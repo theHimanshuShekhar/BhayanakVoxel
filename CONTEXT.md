@@ -238,6 +238,10 @@ _Avoid_: Crafting guide, codex, JEI
 The durable, ordered record of the Edits the server has accepted since the last checkpoint of the diverged bricks. Replaying it on top of that checkpoint gives the Planet as it was (ADR 0010).
 _Avoid_: Edit log, write-ahead log, history (the undo history is another thing)
 
+**Kept ground**:
+The generated land within about 16 m of an Edit, stored in the Save as it was when the Edit was made. A game update that changes how land is generated leaves it alone, with a seam where the new land begins.
+_Avoid_: Saved chunks, protected area (a Claim is another thing)
+
 ### The solar system
 
 **Solar system**:
@@ -249,7 +253,7 @@ A Planet that orbits another Planet, made by the same generator and rules as any
 _Avoid_: Satellite
 
 **Save**:
-One Solar system: its seed and every Planet's Edits, kept by one dedicated server and shared by every player on it.
+One Solar system: its seed, every Planet's Edits and their Kept ground, kept by one dedicated server and shared by every player on it.
 _Avoid_: World (the Planet is what the game takes place on), map
 
 ### Travel
@@ -307,7 +311,7 @@ The time when the sun is less than about 10° up and the Grade turns warm. There
 _Avoid_: Hero light, hero time
 
 **World clock**:
-The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It always runs, whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
+The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It stops while nobody is playing in the Save. Otherwise it runs whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
 _Avoid_: Game time, sun position
 
 **Still**:
@@ -354,7 +358,7 @@ _Avoid_: LOD miss, pop
 How many levels coarser a drawn brick is than the level its band wants at its distance; 0 if it is not coarser.
 
 **Diverged brick**:
-A brick whose content differs from what the generator would produce for its coordinate — an Edit, settled Fluid, or merged Debris. The only bricks that must be persisted, and the only ones eviction never drops (with the units over them and beside them).
+A brick whose content differs from what the generator would produce for its coordinate — an Edit, settled Fluid, or merged Debris. The only bricks that must be persisted, besides Kept ground, and the only ones eviction never drops (with the units over them and beside them).
 _Avoid_: Dirty brick, edited brick
 
 **Unit**:
