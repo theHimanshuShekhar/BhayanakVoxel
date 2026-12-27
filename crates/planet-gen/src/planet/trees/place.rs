@@ -327,7 +327,51 @@ impl Planet {
         low: [f64; 3],
         high: [f64; 3],
     ) -> Vec<Arc<Vec<Tree>>> {
+        if layer == Layer::Giants {
+            return self.giants_in_box(low, high);
+        }
         self.plants_in_box_pruned(layer, Sites::of(layer), low, high, true)
+    }
+
+    /// [`Planet::plants_in_box`] for the giants (#528), with the last boxes of this thread kept:
+    /// neighbouring bricks ask the same cubes (a cube is 25.6 m), and where no giant grows, which is
+    /// most of the Planet, the answer is empty and costs one look here rather than one at the
+    /// cache for each of some hundred cubes. Only the cubes that have giants are returned.
+    fn giants_in_box(&self, low: [f64; 3], high: [f64; 3]) -> Vec<Arc<Vec<Tree>>> {
+        /// The boxes kept a thread, and the most cubes of a box worth keeping.
+        const KEPT: usize = 8;
+        const KEPT_CUBES: i64 = 1000;
+        type Kept = (u64, [i32; 3], [i32; 3], Vec<Arc<Vec<Tree>>>);
+        thread_local! {
+            static MEMO: RefCell<(Vec<Kept>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+        }
+        let cube = |c| cube_of(c, Layer::Giants.cell());
+        let (first, last) = (low.map(cube), high.map(cube));
+        let id = self.sites_id(Layer::Giants);
+        let found = MEMO.with_borrow(|(kept, _)| {
+            kept.iter()
+                .find(|k| (k.0, k.1, k.2) == (id, first, last))
+                .map(|k| k.3.clone())
+        });
+        if let Some(found) = found {
+            return found;
+        }
+        let sites = Sites::of(Layer::Giants);
+        let mut cubes = self.plants_in_box_pruned(Layer::Giants, sites, low, high, true);
+        cubes.retain(|c| !c.is_empty());
+        let count: i64 = (0..3).map(|a| i64::from(last[a] - first[a] + 1)).product();
+        if count <= KEPT_CUBES {
+            MEMO.with_borrow_mut(|(kept, next)| {
+                let entry = (id, first, last, cubes.clone());
+                if kept.len() < KEPT {
+                    kept.push(entry);
+                } else {
+                    kept[*next] = entry;
+                    *next = (*next + 1) % KEPT;
+                }
+            });
+        }
+        cubes
     }
 
     /// [`Planet::trees_in_box`] through the cache `sites`.
@@ -1278,15 +1322,19 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
-        if !self.layer_may_reach(layer, low, high, size) {
-            return 0.0;
-        }
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let (lo, hi) = Self::plant_box(layer, low, high, size);
         let cube = |c| cube_of(c, layer.cell());
         let blocks: usize = (0..3)
             .map(|a| (block_of(cube(hi[a])) - block_of(cube(lo[a])) + 1) as usize)
             .product();
+        // The country is a range of the warped map over the box and the giants' reach, dearer than
+        // their kept cubes (see [`Planet::giants_in_box`]): of a narrow box it is asked for them
+        // only once a giant reaches it. The answer is the same either way.
+        let country_first = layer != Layer::Giants || blocks > PRUNE_FROM;
+        if country_first && !self.layer_may_reach(layer, low, high, size) {
+            return 0.0;
+        }
         // A wide box is read a block at a time up to the first Plant that reaches it; a narrow
         // one is a few blocks, and is read whole.
         let reached = if blocks > PRUNE_FROM {
@@ -1297,7 +1345,11 @@ impl Planet {
                 .flat_map(|cube| cube.iter())
                 .any(|t| t.reaches(near_low, near_high, size))
         };
-        if reached { layer.reach().up } else { 0.0 }
+        if reached && (country_first || self.layer_may_reach(layer, low, high, size)) {
+            layer.reach().up
+        } else {
+            0.0
+        }
     }
 
     /// [`Planet::tree_reach`], worked out from every Plant that can reach the box (the test's
