@@ -29,6 +29,13 @@
 #   surface        the topmost Material, `surface_depth` metres thick.
 #   subsoil        the Material under it, down to `subsoil_depth` metres below the ground.
 #   strata         bands below the subsoil, each `{ to = metres below the ground, material }`.
+#   bands          the colour bands of layered rock, for the Biomes of a Province whose kind has
+#                  `bands` in `provinces.toml` (canyon country and badlands, #418): a short list
+#                  of `{ hard = material, soft = material }` pairs. Below the subsoil and above
+#                  the strata's end (48 m), the rock follows the Province's beds by the layer
+#                  coordinate instead of depth; the pair index hashed picks one of these pairs,
+#                  and a hard layer takes the hard Material, a soft one the soft Material. Empty
+#                  for a row whose rock stays by depth everywhere (it never takes layered rock).
 #   bedrock        the Material from the last band down to the strata's end (48 m,
 #                  `planet::STRATA_DEPTH`); deep rock lies below. Granite in a range, basalt on
 #                  the deep sea floor, sandstone or limestone in sediment (#294); also what a
@@ -109,6 +116,7 @@ surface_depth = 0.6
 subsoil = "packed ice"
 subsoil_depth = 4.0
 strata = [{ to = 10.0, material = "gravel" }]
+bands = []
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.8
@@ -133,6 +141,7 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 6.0, material = "gravel" }]
+bands = []
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.85
@@ -165,6 +174,7 @@ surface_depth = 0.6
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = []
+bands = []
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.9
@@ -195,6 +205,7 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 8.0, material = "clay" }]
+bands = []
 bedrock = "granite"
 bank = "mud"
 roughness = 0.85
@@ -229,6 +240,7 @@ surface_depth = 0.8
 subsoil = "sandstone"
 subsoil_depth = 6.0
 strata = []
+bands = [{ hard = "sandstone", soft = "red sand" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }]
 bedrock = "granite"
 bank = "sand"
 roughness = 0.75
@@ -262,6 +274,7 @@ surface_depth = 0.5
 subsoil = "soil"
 subsoil_depth = 5.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.8
@@ -297,6 +310,7 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "gravel" }, { hard = "shale", soft = "gravel" }]
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
@@ -331,6 +345,7 @@ surface_depth = 0.8
 subsoil = "mud"
 subsoil_depth = 4.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.7
@@ -364,6 +379,7 @@ surface_depth = 0.5
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "gravel" }, { hard = "shale", soft = "gravel" }]
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
@@ -393,6 +409,7 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 14.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = [{ hard = "sandstone", soft = "red sand" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "red sand" }]
 bedrock = "sandstone"
 bank = "red sand"
 roughness = 0.65
@@ -426,6 +443,7 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 4.0
 strata = [{ to = 12.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
@@ -460,6 +478,7 @@ surface_depth = 0.4
 subsoil = "soil"
 subsoil_depth = 6.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
@@ -498,6 +517,7 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 5.0
 strata = [{ to = 14.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = [{ hard = "limestone", soft = "clay" }, { hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "shale" }]
 bedrock = "limestone"
 bank = "mud"
 roughness = 0.85
@@ -533,6 +553,7 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 3.0
 strata = [{ to = 10.0, material = "clay" }, { to = 30.0, material = "sandstone" }]
+bands = [{ hard = "sandstone", soft = "clay" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }]
 bedrock = "sandstone"
 bank = "sand"
 roughness = 0.85
@@ -565,6 +586,7 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 12.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = [{ hard = "sandstone", soft = "red sand" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }]
 bedrock = "sandstone"
 bank = "sand"
 roughness = 0.65
@@ -596,6 +618,7 @@ surface_depth = 0.3
 subsoil = "soil"
 subsoil_depth = 2.0
 strata = [{ to = 8.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "gravel" }, { hard = "shale", soft = "gravel" }]
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.85
@@ -625,6 +648,7 @@ surface_depth = 0.6
 subsoil = "packed ice"
 subsoil_depth = 4.0
 strata = [{ to = 10.0, material = "gravel" }, { to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "limestone", soft = "gravel" }, { hard = "shale", soft = "gravel" }]
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
@@ -653,6 +677,7 @@ surface_depth = 1.0
 subsoil = "sandstone"
 subsoil_depth = 10.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = [{ hard = "sandstone", soft = "red sand" }, { hard = "limestone", soft = "sandstone" }, { hard = "sandstone", soft = "shale" }]
 bedrock = "sandstone"
 bank = "sand"
 roughness = 0.7
@@ -681,6 +706,7 @@ surface_depth = 0.3
 subsoil = "granite"
 subsoil_depth = 3.0
 strata = []
+bands = []
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.9
@@ -714,6 +740,7 @@ surface_depth = 0.5
 subsoil = "packed ice"
 subsoil_depth = 3.0
 strata = [{ to = 30.0, material = "shale" }]
+bands = [{ hard = "sandstone", soft = "shale" }, { hard = "shale", soft = "gravel" }, { hard = "limestone", soft = "shale" }]
 bedrock = "granite"
 bank = "gravel"
 roughness = 0.8
@@ -738,6 +765,7 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "limestone"
 bank = "sand"
 roughness = 0.85
@@ -760,6 +788,7 @@ surface_depth = 0.3
 subsoil = "gravel"
 subsoil_depth = 2.5
 strata = [{ to = 8.0, material = "clay" }, { to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.85
@@ -782,6 +811,7 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "sandstone"
 bank = "gravel"
 roughness = 0.8
@@ -804,6 +834,7 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "basalt"
 bank = "sand"
 roughness = 0.85
@@ -826,6 +857,7 @@ surface_depth = 0.5
 subsoil = "shale"
 subsoil_depth = 8.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "basalt"
 bank = "gravel"
 roughness = 0.85
@@ -848,6 +880,7 @@ surface_depth = 0.4
 subsoil = "clay"
 subsoil_depth = 6.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "basalt"
 bank = "gravel"
 roughness = 0.8
