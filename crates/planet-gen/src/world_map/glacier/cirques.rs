@@ -5,7 +5,8 @@
 
 use machine::par_map;
 
-use super::{ELEVATION_UNITS_PER_METRE, Land, Node, Segment, climate, water_over};
+use super::marks::Bowl;
+use super::{ELEVATION_UNITS_PER_METRE, Land, Node, Segment, UNDER_METRES, climate, water_over};
 
 /// A cirque of the past ice age: its middle and the lip it drains over, as unit directions, and
 /// its radius in metres.
@@ -26,9 +27,23 @@ const APART: f64 = 900.0;
 const FROM_VALLEYS: f64 = 450.0;
 /// The ice's thickness, metres: the least, and what cold adds.
 const THICK: [f64; 2] = [22.0, 22.0];
+/// The half width of the ice, as a share of the bowl's radius.
+const WIDE: f64 = 0.65;
+/// The most the ice stands over the ground, as a share of its thickness.
+const FILL: f64 = 1.3;
+/// The shares of its length, from under the headwall to its front: over how far it thins out
+/// behind its head and to its front, and where the front is.
+const BACK: f64 = 0.45;
+const THINS: f64 = 0.45;
+const FRONT: f64 = 1.05;
 
-pub(super) fn numbers() -> [u64; 6] {
+pub(super) fn numbers() -> [u64; 11] {
     [
+        WIDE.to_bits(),
+        FILL.to_bits(),
+        BACK.to_bits(),
+        THINS.to_bits(),
+        FRONT.to_bits(),
         DEGREES.to_bits(),
         MOST as u64,
         APART.to_bits(),
@@ -43,6 +58,49 @@ pub(super) struct Cirque {
     pub segment: Segment,
     /// The middle of its bowl, metres from the Planet's centre.
     pub middle: [f64; 3],
+}
+
+impl Cirque {
+    /// The ground its ice may be on, as the marks keep it.
+    pub(super) fn bowl(&self) -> Bowl {
+        Bowl {
+            at: self.middle.map(|c| c as f32),
+            radius: (1.4 * self.segment.a.half) as f32,
+        }
+    }
+}
+
+/// The height, in metres above the sea, of a cirque Glacier's top at `p` (on the map's sphere),
+/// where the map's ground is `ground` high: `None` well away from it. It is a surface that comes
+/// down from the headwall, steeply first, to its low front, and the ice is between it and the
+/// ground, but never thicker than a room that is greatest in the middle and comes to nothing at
+/// the sides and at the front. So it fills the bowl, and outside it the top goes on under the
+/// ground, with no step at the edge.
+pub(super) fn top(segment: &Segment, p: [f64; 3], ground: f64) -> Option<f64> {
+    let (a, b) = (segment.a, segment.b);
+    let ab: [f64; 3] = std::array::from_fn(|n| b.at[n] - a.at[n]);
+    let ap: [f64; 3] = std::array::from_fn(|n| p[n] - a.at[n]);
+    let dot: f64 = (0..3).map(|n| ab[n] * ap[n]).sum();
+    let length = distance2(b.at, a.at).sqrt();
+    if length == 0.0 {
+        return None;
+    }
+    // Down the bowl from under the headwall (0) towards the lip (1), and to the side.
+    let along = dot / (length * length);
+    let off = distance2(ap, ab.map(|c| c * along)).sqrt() / a.half;
+    let behind = (-along).max(0.0) / BACK;
+    let out = off * off + behind * behind;
+    if out > 3.0 || along > FRONT + 2.0 * THINS {
+        return None;
+    }
+    let room = FILL * a.thick * (1.0 - out).min(((FRONT - along) / THINS).min(1.0));
+    let fall = 1.0 - along.clamp(0.0, 1.0);
+    let surface = b.top + (a.top - b.top) * fall * fall + (-along).max(0.0) * length * 0.3;
+    Some(
+        (ground + room.max(-UNDER_METRES))
+            .min(surface)
+            .max(ground - UNDER_METRES),
+    )
 }
 
 fn distance2(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -97,19 +155,21 @@ pub(super) fn choose(
         let cold = ((DEGREES - degrees) / 4.0).clamp(0.0, 1.0);
         let thick = THICK[0] + THICK[1] * cold;
         let low_floor = elevation(texel(low_end)).min(floor);
-        let head_top = floor + thick;
-        let low_top = (low_floor + 0.4 * thick).min(head_top);
+        // Highest against the headwall, up which it climbs some way.
+        let wall = elevation(texel(top_end));
+        let head_top = (floor + 1.5 * thick).max((wall + 0.5 * thick).min(floor + 3.0 * thick));
+        let low_top = (low_floor + 0.3 * thick).min(floor + 0.7 * thick);
         let line = firn_of(low_top, head_top, firn);
-        let node = |at: [f64; 3], top: f64, thick: f64| Node {
+        let node = |at: [f64; 3], top: f64| Node {
             at: at.map(|c| c * radius),
             top,
             thick,
-            half: 0.5 * head.radius,
+            half: WIDE * head.radius,
             firn: line,
         };
         let segment = Segment {
-            a: node(top_end, head_top, thick),
-            b: node(low_end, low_top, 0.6 * thick),
+            a: node(top_end, head_top),
+            b: node(low_end, low_top),
             texels: [texel(top_end), texel(low_end)],
             front: false,
         };
@@ -137,4 +197,51 @@ pub(super) fn choose(
 /// The snow line of a cirque's Glacier: `share` of the way up it, a little less than a valley's.
 fn firn_of(low: f64, head: f64, share: f64) -> f64 {
     low + 0.8 * share * (head - low)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cirque's Glacier 200 m long and 260 m wide on level ground, its head 40 m up.
+    fn level() -> Segment {
+        let node = |x: f64, top: f64| Node {
+            at: [x, 0.0, 100_000.0],
+            top,
+            thick: 30.0,
+            half: 130.0,
+            firn: 0.0,
+        };
+        Segment {
+            a: node(0.0, 40.0),
+            b: node(200.0, 9.0),
+            texels: [0; 2],
+            front: false,
+        }
+    }
+
+    #[test]
+    fn a_cirques_ice_is_highest_at_its_head_and_thins_to_nothing_at_its_sides_and_front() {
+        let segment = level();
+        let at = |x: f64, y: f64| top(&segment, [x, y, 100_000.0], 0.0).unwrap_or(-UNDER_METRES);
+        // Down the middle it only falls.
+        for x in (0..220).step_by(10) {
+            assert!(at(f64::from(x) + 10.0, 0.0) <= at(f64::from(x), 0.0), "{x}");
+        }
+        assert!(at(0.0, 0.0) > 30.0 && at(100.0, 0.0) > 10.0);
+        // Across it, it comes to nothing at the sides.
+        assert!(at(60.0, 100.0) > 0.0 && at(60.0, 100.0) < at(60.0, 0.0));
+        assert!(at(60.0, 131.0) <= 0.0 && at(60.0, -131.0) <= 0.0);
+        // And at the front and behind the head.
+        assert!(at(212.0, 0.0) <= 0.0 && at(-91.0, 0.0) <= 0.0);
+        // No step: what is over the ground changes by no more than a metre a metre.
+        for x in -80..260 {
+            for y in -200..200 {
+                let (x, y) = (f64::from(x), f64::from(y));
+                let here = at(x, y).max(0.0);
+                assert!((at(x + 1.0, y).max(0.0) - here).abs() <= 1.0, "{x} {y}");
+                assert!((at(x, y + 1.0).max(0.0) - here).abs() <= 1.0, "{x} {y}");
+            }
+        }
+    }
 }

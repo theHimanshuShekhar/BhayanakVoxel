@@ -1109,13 +1109,14 @@ impl Planet {
         }
         let lattice = surface.at.map(|c| (c * VOXELS_PER_METRE) as i32);
         let seed = self.map.seed();
-        let snowy = self
-            .map
-            .snow_line(&surface)
-            .is_none_or(|line| metres(top - line) > glacier::snow_noise(seed, lattice));
+        let snowy = self.map.snow_line(&surface).is_none_or(|line| {
+            metres(top - line) > surface.snow_noise_share() * glacier::snow_noise(seed, lattice)
+        });
         if !snowy && metres(below) < RUBBLE_DEPTH_M {
             let ragged = glacier::rubble_noise(seed, lattice);
-            if metres(thick) < RUBBLE_THICK_M + 3.0 * ragged || surface.striped(1.5 * ragged) {
+            if metres(thick) < RUBBLE_THICK_M + 3.0 * ragged
+                || surface.striped(ragged, glacier::grit_noise(seed, lattice))
+            {
                 return Some(MORAINE);
             }
         }

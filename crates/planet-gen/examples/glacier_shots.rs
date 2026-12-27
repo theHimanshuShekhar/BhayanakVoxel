@@ -17,7 +17,7 @@ use brick_store::{Brick, BrickCoord, Material, VOXELS_PER_METRE, VoxelCoord, WAT
 use materials::MaterialTable;
 use planet_gen::planet::{PictureGround, Planet, tangents};
 use planet_gen::world_map::{
-    ClimateGridPlan, ELEVATION_UNITS_PER_METRE, WorldMap, routing::NO_LAKE, scaling,
+    ELEVATION_UNITS_PER_METRE, WorldMap, cache, routing::NO_LAKE, scaling,
 };
 
 const SIZE: u32 = 4096;
@@ -782,13 +782,15 @@ fn main() {
     let seed = u64::from_str_radix(seed.trim_start_matches("0x"), 16).expect("a seed in hex");
     std::fs::create_dir_all(&out).expect("OUT_DIR");
     let radius = scaling::radius_voxels(RADIUS_KM);
-    let (map, _) = WorldMap::with_climate_plan(
+    // The map the client keeps too, so a second run is quick (`BHAYANAK_CACHE_DIR`).
+    let map = cache::load_or_build(
+        cache::default_dir().as_deref(),
         seed,
         SIZE,
         radius,
         machine::threads(),
-        ClimateGridPlan::for_radius(radius),
-    );
+    )
+    .map;
     let planet = Planet::new(map).without_plants();
     let shots: Vec<Shot> = match std::fs::read_to_string(&file) {
         Ok(text) => text.lines().map(Shot::parse).collect(),

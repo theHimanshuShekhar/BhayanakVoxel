@@ -26,7 +26,7 @@ pub(super) use cirques::Head;
 #[cfg(test)]
 pub(crate) use marks::KEEP_UNDER;
 pub use marks::{Crevasse, Marks, Stripe, Surface};
-pub(crate) use marks::{DEEPEST, THICK_UNDER, rubble_noise, snow_noise};
+pub(crate) use marks::{DEEPEST, THICK_UNDER, grit_noise, rubble_noise, snow_noise};
 
 use super::grid::{Grid, NONE};
 use super::routing::{self, Scratch};
@@ -866,7 +866,9 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
         .flat_map(|line| line.iter().map(|piece| piece.a.at))
         .collect();
     let cirques = cirques::choose(land, heads, &valleys, marks::FIRN);
+    // The valleys' pieces, then the cirques', whose ice has a shape of its own.
     let mut pieces: Vec<Segment> = lines.iter().flatten().copied().collect();
+    let valley_pieces = pieces.len();
     pieces.extend(cirques.iter().map(|c| c.segment));
 
     // The stripes of rubble and the crevasses.
@@ -887,24 +889,22 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
             }
         })
         .collect();
-    let marked: Vec<(Vec<Stripe>, Vec<Crevasse>)> =
-        par_pieces(nodes.len().div_ceil(256), threads, |p| {
-            (p * 256..((p + 1) * 256).min(nodes.len()))
-                .map(|k| {
-                    (
-                        marks::stripes(&reaches, k),
-                        marks::crevasses(&reaches, k, seed),
-                    )
-                })
-                .fold((Vec::new(), Vec::new()), |(mut s, mut c), (ns, nc)| {
-                    s.extend(ns);
-                    c.extend(nc);
-                    (s, c)
-                })
-        });
+    // Each node's stripes, and its crevasses with the ice and the number of the node.
+    type Marked = (Vec<Stripe>, Vec<(i64, usize, Crevasse)>);
+    let marked: Vec<Marked> = par_pieces(nodes.len().div_ceil(256), threads, |p| {
+        let (mut stripes, mut crevasses) = Marked::default();
+        for k in p * 256..((p + 1) * 256).min(nodes.len()) {
+            let t = nodes[k];
+            stripes.extend(marks::stripes(&reaches, k));
+            let found = marks::crevasses(&reaches, k, seed);
+            crevasses.extend(found.into_iter().map(|c| (q[t], t, c)));
+        }
+        (stripes, crevasses)
+    });
     let stripes: Vec<Stripe> = marked.iter().flat_map(|m| m.0.iter().copied()).collect();
-    let mut crevasses: Vec<Crevasse> = marked.iter().flat_map(|m| m.1.iter().copied()).collect();
-    drop(marked);
+    let found: Vec<_> = marked.iter().flat_map(|m| m.1.iter().copied()).collect();
+    let mut crevasses = marks::uncrossed(&found);
+    drop((marked, found));
     drop(reaches);
     // A cirque's Glacier has its crevasse at its head, where it parts from the headwall.
     for (k, cirque) in cirques.iter().enumerate() {
@@ -979,6 +979,12 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                 }
                 let at = face as usize * s * s + j as usize * s + i as usize;
                 let p = super::centre(size, face as usize, i, j).map(|c| c * radius);
+                let ground = texel(at);
+                let elevation = f64::from(ground.elevation) / per_metre;
+                let water = water_over(&ground).map(|level| f64::from(level) / per_metre);
+                let at_water = ends_ice(at);
+                // The top and the snow line of a cirque's Glacier here, if one reaches here.
+                let mut bowl: Option<(f64, f64)> = None;
                 // The mean of the pieces' tops by nearness, the most the ice may stand over the
                 // ground here (and on a steep slope, by its centreline), and whether this is in
                 // the front of a Glacier at water.
@@ -990,6 +996,13 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                 for &k in list {
                     let piece = &pieces[k as usize];
                     let (a, b) = (piece.a, piece.b);
+                    if k as usize >= valley_pieces {
+                        let top = cirques::top(piece, p, elevation).filter(|_| !at_water);
+                        if let Some(top) = top.filter(|&t| bowl.is_none_or(|(b, _)| t > b)) {
+                            bowl = Some((top, a.firn));
+                        }
+                        continue;
+                    }
                     let ab: [f64; 3] = std::array::from_fn(|n| b.at[n] - a.at[n]);
                     let ap: [f64; 3] = std::array::from_fn(|n| p[n] - a.at[n]);
                     let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
@@ -1023,42 +1036,53 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                     core = core.max(rise * (1.0 - across));
                     front |= piece.front && d < half;
                 }
-                if weight == 0.0 {
-                    continue;
+                // The top of the valleys' Glaciers here.
+                let mut valley = None;
+                let dry_or_front =
+                    !at_water || (front && water.is_none_or(|w| w - elevation <= DEEPEST_METRES));
+                if weight > 0.0 {
+                    firn[(y * TILE + x) as usize] = (snow / weight * per_metre) as f32;
                 }
-                firn[(y * TILE + x) as usize] = (snow / weight * per_metre) as f32;
-                let highest = heights
-                    .iter()
-                    .map(|h| h.0)
-                    .fold(f64::NEG_INFINITY, f64::max);
-                for &(here, w) in &heights {
-                    sum += w * here.max(highest - SHELF_METRES);
+                if weight > 0.0 && dry_or_front {
+                    let highest = heights
+                        .iter()
+                        .map(|h| h.0)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    for &(here, w) in &heights {
+                        sum += w * here.max(highest - SHELF_METRES);
+                    }
+                    // The ice beside a centreline does not hold on a steep slope.
+                    let (i, j) = (i as i32, j as i32);
+                    let (east, north) = (
+                        height(i + 1, j) - height(i - 1, j),
+                        height(i, j + 1) - height(i, j - 1),
+                    );
+                    let slope = (east * east + north * north).sqrt() / (2.0 * texel_m);
+                    let steep = ((slope - STEEP[0]) / (STEEP[1] - STEEP[0])).clamp(0.0, 1.0);
+                    let cap = cap + (core - cap) * steep;
+                    let base = elevation.max(water.unwrap_or(elevation));
+                    let mut top = (sum / weight).min(base + cap - RIM_METRES);
+                    if top - base < MIN_ICE {
+                        top -= MIN_ICE - (top - base);
+                    }
+                    if let Some(water) = water.filter(|_| at_water) {
+                        // One clean cliff at the water.
+                        top = top.clamp(water + 20.0, water + 40.0);
+                    }
+                    valley = Some(top);
                 }
-                let ground = texel(at);
-                let elevation = f64::from(ground.elevation) / per_metre;
-                let water = water_over(&ground).map(|level| f64::from(level) / per_metre);
-                let at_water = ends_ice(at);
-                if at_water && (!front || water.is_some_and(|w| w - elevation > DEEPEST_METRES)) {
-                    continue;
-                }
-                // The ice beside a centreline does not hold on a steep slope.
-                let (i, j) = (i as i32, j as i32);
-                let (east, north) = (
-                    height(i + 1, j) - height(i - 1, j),
-                    height(i, j + 1) - height(i, j - 1),
-                );
-                let slope = (east * east + north * north).sqrt() / (2.0 * texel_m);
-                let steep = ((slope - STEEP[0]) / (STEEP[1] - STEEP[0])).clamp(0.0, 1.0);
-                let cap = cap + (core - cap) * steep;
-                let base = elevation.max(water.unwrap_or(elevation));
-                let mut top = (sum / weight).min(base + cap - RIM_METRES);
-                if top - base < MIN_ICE {
-                    top -= MIN_ICE - (top - base);
-                }
-                if let Some(water) = water.filter(|_| at_water) {
-                    // One clean cliff at the water.
-                    top = top.clamp(water + 20.0, water + 40.0);
-                }
+                let top = match (valley, bowl) {
+                    (Some(valley), Some((bowl, line))) if bowl > valley => {
+                        firn[(y * TILE + x) as usize] = (line * per_metre) as f32;
+                        bowl
+                    }
+                    (None, Some((bowl, line))) => {
+                        firn[(y * TILE + x) as usize] = (line * per_metre) as f32;
+                        bowl
+                    }
+                    (Some(valley), _) => valley,
+                    (None, None) => continue,
+                };
                 // Every texel a piece reaches keeps a height, under the ground where there is no
                 // ice: a corner with none would end the ice beside it in a step.
                 let top = top.max(elevation - UNDER_METRES);
@@ -1110,7 +1134,8 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     if report.count == 0 {
         (report.lowest_tongue_m, report.its_snowline_m) = (0.0, 0.0);
     }
-    let marks = Marks::new(stripes, crevasses, size, radius);
+    let bowls = cirques.iter().map(cirques::Cirque::bowl).collect();
+    let marks = Marks::new(stripes, crevasses, bowls, size, radius);
     (
         Glaciers::of_tiles(size, radius, numbers, tops, firn, marks),
         report,
