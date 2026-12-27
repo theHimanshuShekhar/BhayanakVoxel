@@ -503,6 +503,7 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
             + glossy_indirect(ray, hit, colour, normal, view_dir, bounce_env, mirrored);
     }
     // Alpha is how much of the Moon's tint the pixel takes (post.wgsl): none for the sky.
+    // lighting: Sun and shadows
     let tinted = select(0.0, moon_tinted(gi + frame.sun_radiance.xyz * sun), hit.hit);
     textureStore(output, id.xy, vec4<f32>(to_stored(shade(ray, hit, colour, sun, gi, uv, water, traced, specular, kept)), tinted));
 }

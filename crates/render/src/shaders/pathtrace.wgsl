@@ -628,9 +628,11 @@ fn reference(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // Alpha as shade.wgsl has it, by the ray through the pixel's middle; the light arriving there
     // is taken to be the mean over its albedo.
+    // lighting: Geometry (LOD and what is loaded)
     let middle = trace(camera_ray(id.xy, size, vec2<f32>(0.5)));
     var tinted = 0.0;
     if middle.hit {
+        // lighting: Per-voxel colour variation
         tinted = moon_tinted(mean / max(surface_albedo(middle, false), vec3<f32>(0.004)));
     }
     textureStore(output, id.xy, vec4<f32>(shown, tinted));
