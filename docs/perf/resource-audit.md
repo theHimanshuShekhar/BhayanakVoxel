@@ -2039,6 +2039,10 @@ The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m c
   queued although few frames are at the cap; by elimination this is mostly the queue's re-sort,
   which the other workers wait out, and it was not timed.
 
+**Night precision (#490):** a radiance cache slot grows from 18 words to 24 (the parts of the frame's sums under the day's step of 1/1024 U, kept where the light is pre-exposed, so that moonlight is not rounded to nothing), so the buffer is **48 MiB instead of 36** on every machine. Fixed, as the cache already is (the same follow-up). GPU cost not yet measured (owed at the showcase run).
+
+**Lamp highlights (#490):** after dusk the metering also counts a 32-bin histogram: up to two atomic adds a metered pixel into workgroup memory and at most 64 a workgroup into a 256-byte buffer. It is off by day. It is in the metering dispatch, so it scales with the GPU as that does. GPU cost not yet measured (owed at the showcase run).
+
 ## The client's ground (#544)
 
 The client used to make a ball of ground of its own around the character, 8 m in radius, on the frame thread, though its store already held nearly all of those bricks from the loader. Every time the ball was moved, one tick made up to 1 345 bricks. Now a tick makes only the bricks that it touches and neither the store nor its ground holds, and is run again from where it began (`sim::ground`, "The client makes only what a tick touches"). The server keeps its ball: its Leash is what it has made.

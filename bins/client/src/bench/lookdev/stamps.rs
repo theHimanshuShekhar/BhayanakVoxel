@@ -149,6 +149,50 @@ pub fn stamp(store: &mut BrickStore, place: &Place, cave_bed: Option<Hue>) -> us
     w.written
 }
 
+/// A warm lamp on a post at each of `lamps`, `[ahead, right]` metres over the ground from a camera
+/// at `from` that looks at `to` (Voxels from the Planet's centre): a 1.5 m wooden post with a 20 cm
+/// lamp on it. For the night's pictures (#490).
+pub fn lamps(store: &mut BrickStore, from: [f64; 3], to: [f64; 3], lamps: &[[f64; 2]]) -> usize {
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    let unit = |a: [f64; 3]| a.map(|c| c / dot(a, a).sqrt());
+    let up = unit(from);
+    let look: [f64; 3] = std::array::from_fn(|a| to[a] - from[a]);
+    let ahead = unit(std::array::from_fn(|a| look[a] - up[a] * dot(look, up)));
+    let right = [
+        ahead[1] * up[2] - ahead[2] * up[1],
+        ahead[2] * up[0] - ahead[0] * up[2],
+        ahead[0] * up[1] - ahead[1] * up[0],
+    ];
+    let (bark, light) = (id("bark"), id("warm light"));
+    let mut w = Writer { store, written: 0 };
+    let metre = brick_store::VOXELS_PER_METRE;
+    for [forward, side] in lamps {
+        let flat: [f64; 3] =
+            std::array::from_fn(|a| from[a] + (ahead[a] * forward + right[a] * side) * metre);
+        let up = unit(flat);
+        let voxel =
+            |h: f64| -> [i32; 3] { std::array::from_fn(|a| (flat[a] + up[a] * h).floor() as i32) };
+        // Down from 10 m over the camera's height to the first ground, through any tree.
+        let tree = |m| m == bark || m == id("leaves");
+        let mut h = 10.0 * metre;
+        while h > -30.0 * metre && w.store.get(VoxelCoord(voxel(h))).is_none_or(tree) {
+            h -= 0.5;
+        }
+        for post in 1..=30 {
+            w.put(voxel(h + f64::from(post)), bark);
+        }
+        let top = voxel(h + 32.0);
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    w.put([top[0] + x - 2, top[1] + y - 2, top[2] + z - 2], light);
+                }
+            }
+        }
+    }
+    w.written
+}
+
 /// A cluster of faceted spires: one tall, a few leaning, a few small.
 fn cluster(w: &mut Writer, f: &Frame, rng: &mut Rng, material: Material) {
     let spires = 4 + (rng.next() * 3.0) as usize;

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use render::reference::{Ray, trace};
-use render::{Image, Offscreen, Scene, camera};
+use render::{Image, Offscreen, Resolution, Scene, camera};
 
 /// A pixel is "far off" when any channel is off by more than this many levels.
 pub const FAR_OFF: u8 = 40;
@@ -34,6 +34,20 @@ pub const REFERENCE: Tolerance = Tolerance {
     max_mse: 1.0,
     max_far_off_fraction: 0.002,
 };
+
+/// [`Offscreen::with_resolution`] with "warm light" at 10 U: the lamp the emissive-room tests and
+/// their goldens are of. The game's is 0.17 U since #490 (about 900 cd/m2), and these tests have no
+/// camera exposure to open up for it: they would measure a nearly black room.
+pub fn with_bright_lamp(resolution: Resolution, scene: &Scene) -> Offscreen {
+    let shipped = include_str!("../../../materials/materials.toml");
+    let (before, lamp) = shipped.split_once(r#"name = "warm light""#).unwrap();
+    let dim = "emissive_intensity = 0.17";
+    assert!(lamp.contains(dim), "the shipped lamp has changed");
+    let lamp = lamp.replacen(dim, "emissive_intensity = 10.0", 1);
+    let text = format!(r#"{before}name = "warm light"{lamp}"#);
+    let table = materials::MaterialTable::parse(&text).unwrap();
+    Offscreen::with_materials(resolution, scene, &table).unwrap()
+}
 
 fn golden_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -65,6 +65,9 @@ struct Denoise {
     // last, and in w of the first whether the box is on at all (0 or 1).
     boost_min: vec4<i32>,
     boost_max: vec4<i32>,
+    // In x, what the floors in U below are multiplied by: one over the light's precision (#490),
+    // 1 by day. The sun's weight is a share of the light, and its floors are as they are.
+    floor_scale: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> denoise: Denoise;
@@ -361,19 +364,21 @@ fn denoise_temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         let past_l = luma(past.xyz);
         let hist_l = sqrt(max(past_moments.x - past_l * past_l, 0.0));
         let hist_w = sqrt(max(past_moments.y - past.w * past.w, 0.0));
-        let hist = vec4<f32>(past.xyz / max(past_l, 1e-4) * hist_l, hist_w);
+        let hist = vec4<f32>(past.xyz / max(past_l, 1e-4 * denoise.floor_scale.x) * hist_l, hist_w);
 
         // The adaptive part: how far the history is from the neighbourhood's mean in standard
         // deviations (with a slack for what 3 x 3 samples do not show), in the light's luminance and
         // in the sun's weight; the history is shortened by how far past TEMPORAL_REJECT_FROM it is.
         let off_light = abs(past_l - lum_mean)
-            / (sqrt(lum_var + hist_l * hist_l) + TEMPORAL_REJECT_SLACK_RELATIVE * lum_mean + TEMPORAL_REJECT_SLACK_ABSOLUTE);
+            / (sqrt(lum_var + hist_l * hist_l) + TEMPORAL_REJECT_SLACK_RELATIVE * lum_mean
+                + TEMPORAL_REJECT_SLACK_ABSOLUTE * denoise.floor_scale.x);
         let off_sun = abs(past.w - mean.w)
             / (sqrt(spread.w * spread.w + hist_w * hist_w) + TEMPORAL_REJECT_SLACK_RELATIVE * mean.w + TEMPORAL_REJECT_SLACK_ABSOLUTE);
         count *= 1.0 - clamp(max(off_light, off_sun) - TEMPORAL_REJECT_FROM, 0.0, 1.0);
 
         // The clamp.
-        let slack = CLAMP_SLACK_RELATIVE * mean + CLAMP_SLACK_ABSOLUTE;
+        let slack = CLAMP_SLACK_RELATIVE * mean
+            + CLAMP_SLACK_ABSOLUTE * vec4<f32>(vec3<f32>(denoise.floor_scale.x), 1.0);
         let range = CLAMP_SIGMAS * sqrt(spread * spread + hist * hist) + slack;
         past = clamp(past, mean - range, mean + range);
 
@@ -451,7 +456,8 @@ fn denoise_atrous(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     let l_centre = luma(centre.xyz);
-    let light_scale = 1.0 / (PHI_LIGHT * sqrt(blurred.x) + LIGHT_FLOOR + LIGHT_FLOOR_RELATIVE * l_centre);
+    let light_scale = 1.0 / (PHI_LIGHT * sqrt(blurred.x) + LIGHT_FLOOR * denoise.floor_scale.x
+        + LIGHT_FLOOR_RELATIVE * l_centre);
     let sun_scale = 1.0 / (PHI_SUN * sqrt(blurred.y) + SUN_FLOOR);
 
     let position = pixel_direction(denoise.camera, vec2<f32>(id.xy), sizef) * here.t;
