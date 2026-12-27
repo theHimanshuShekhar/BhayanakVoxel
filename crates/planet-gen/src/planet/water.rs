@@ -539,7 +539,7 @@ mod tests {
         let hash = |threads: usize| -> u64 {
             let mut all = Vec::new();
             for level in [0usize, 1, 2, 4, 6, 8] {
-                let coords = bricks_near_water(level, 250, 900 + level as i32);
+                let coords = bricks_near_water(level, 300, 900 + level as i32);
                 let entries = machine::par_map(&coords, 4, threads, |&coord| {
                     let brick = planet().generate(level, coord);
                     planet().water_entry(level, coord, &brick)
@@ -568,6 +568,8 @@ mod tests {
     /// table does, which is on purpose and says so; the terrain's goldens do not. Generator 23
     /// (#389, #334) moved the river's ground and junction water, so the entries of the bricks
     /// near them changed; the reused junction cap and fall edges of the round-3 review moved
-    /// them again.
-    const PINNED_ENTRY_HASH: u64 = 0xb2a1_47ad_a616_de27;
+    /// them again. The Glaciers (#418,
+    /// generator 37) moved the ground, and with it the bricks near water: more are sampled, as 250
+    /// a level gave under 100 entries.
+    const PINNED_ENTRY_HASH: u64 = 0x27d2_2595_aead_dbce;
 }

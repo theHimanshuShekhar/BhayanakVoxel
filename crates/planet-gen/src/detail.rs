@@ -184,9 +184,14 @@ pub(crate) struct Cache {
     /// The corners of the octaves of the Biomes' mixing noise (4) and the reef's patches (2)
     /// (`planet::surface`, #294, #362).
     pub(crate) mix: [Option<Corners>; 6],
+    /// The corners of the octaves of the noise that fades layered rock in at a Province border
+    /// (`planet::surface`, #418).
+    pub(crate) fade: [Option<Corners>; 2],
     /// The lattice cells and, for a level-0 brick, the lattice points of the shared map warp
     /// (#417).
     pub(crate) warp: crate::world_map::WarpCache,
+    /// The Province cell of the strata's steps (#418, `strata`).
+    pub(crate) strata: crate::strata::Cache,
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
     ridged: ridged::Cache,
@@ -901,6 +906,7 @@ mod tests {
             elevation: 40_000.0,
             rough,
             drainage: 0.0,
+            ice: f64::NEG_INFINITY,
         };
         let (mut seen, mut ratio) = (0, 0.0f64);
         for at in points() {
@@ -998,6 +1004,7 @@ mod tests {
             elevation,
             rough,
             drainage,
+            ice: f64::NEG_INFINITY,
         };
         let map = map();
         let h = |f: Fields| detail.height(&map, at, radius, f, 1.0, &mut Cache::default());
@@ -1039,6 +1046,7 @@ mod tests {
                         elevation,
                         rough,
                         drainage: 0.0,
+                        ice: f64::NEG_INFINITY,
                     };
                     let (low, high) = Detail::height_bounds_at(fields);
                     assert!(low <= 0.0 && high >= 0.0, "{low} {high}");
@@ -1081,6 +1089,7 @@ mod tests {
                         elevation,
                         rough,
                         drainage: 0.0,
+                        ice: f64::NEG_INFINITY,
                     };
                     let mut cache = Cache::default();
                     let (low, high) =
@@ -1138,6 +1147,7 @@ mod tests {
                         elevation,
                         rough,
                         drainage,
+                        ice: f64::NEG_INFINITY,
                     };
                     let (low, high) = detail.bounds(&map, &corners, size, range);
                     assert!(low <= high);
@@ -1152,6 +1162,7 @@ mod tests {
                                 elevation: mix(elevation),
                                 rough: mix(rough),
                                 drainage: mix(drainage),
+                                ice: f64::NEG_INFINITY,
                             };
                             let h = detail.height(
                                 &map,
@@ -1280,6 +1291,7 @@ mod tests {
             elevation: (elevation, elevation),
             rough: (rough, rough),
             drainage: (drainage, drainage),
+            ice: f64::NEG_INFINITY,
         };
         let (low, high) = detail.bounds(&map, &corners, 1.0, still(10_000.0, 1.0, 0.0));
         assert!(high - low < 30.0 * VOXELS_PER_METRE, "{low} {high}");
