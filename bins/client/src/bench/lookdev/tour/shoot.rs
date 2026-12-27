@@ -260,7 +260,9 @@ fn set_up(
         .map(|l| scene.level_bricks(l))
         .sum();
     let scene_words = scene.used_words().unwrap_or_default();
-    let mut gpu = Offscreen::with_resolution(Resolution::scaled((w, h), scale), scene)?;
+    // The Reference at the output size, as the window's is (ADR 0005): an upscaled Primary is
+    // scored against it pixel for pixel. At scale 1 the two sizes are the same.
+    let mut gpu = Offscreen::with_full_reference(Resolution::scaled((w, h), scale), scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
     gpu.set_planet_radius(planet.sea_radius());

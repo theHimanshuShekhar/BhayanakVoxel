@@ -63,7 +63,7 @@ sun = 8
 [[shot]]
 name = "distant snow, night"
 at = { lat = 38.11377, lon = 53.37856, height = 2 }
-look = { bearing = 270, pitch = 0 }
+look = { bearing = 300, pitch = 0 }
 time = 0.0
 
 # The forest.
