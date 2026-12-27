@@ -224,7 +224,7 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// of the ridged site, level 6 of the river, and the plain's Plants, number and levels 6 and 8.
 /// Trees that answer their place (#526, generator 36) moved all three sites' Plants and levels 6
 /// and 8, not the numbers.
-/// The Glaciers (#418, generator 37) moved them and the numbers: less ground stands Plants.
+/// The Glaciers (#418, generator 37) moved them and the numbers.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",

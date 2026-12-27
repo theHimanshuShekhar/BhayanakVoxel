@@ -4536,7 +4536,7 @@ mod tests {
     #[test]
     fn a_polar_sea_surface_level_zero_brick_is_byte_identical() {
         // The coarse sea-surface rule (#392) is only for levels above 0: a level-0 polar sea
-        // surface brick keeps its hash. The Glaciers (#418, generator 37) moved the ground under it.
+        // surface brick keeps its hash. The carved map of #418 (generator 37) moved it.
         let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
         let coord = along(d, planet().sea_radius()).brick();
         let brick = planet().brick(coord);
