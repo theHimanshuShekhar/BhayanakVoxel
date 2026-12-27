@@ -908,5 +908,5 @@ cover = [
 ]
 plants = [
     { kind = "mangrove", density = 0.8 },
-    { kind = "palm", density = 0.1 },
+    { kind = "palm", density = 0.2 },
 ]

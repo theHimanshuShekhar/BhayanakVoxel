@@ -29,8 +29,8 @@ const DRY_FROM: f64 = 0.3 * M;
 
 /// The open channels: no trunk stands where the noise of [`LANE_CELL`] is within [`LANE`] of 0.
 const LANE_SALT: u64 = 0x6c61_6e65_7320_6f66;
-const LANE_CELL: i32 = 512;
-const LANE: f64 = 0.16;
+const LANE_CELL: i32 = 1024;
+const LANE: f64 = 0.18;
 
 /// How far under the sea, and how far to the side of a box, a root may be of a mangrove that is
 /// not in it, in Voxels: the deepest ground and what the roots go under it, and their spread.

@@ -592,10 +592,11 @@ impl Tree {
     /// The moss that the tree takes where it grows: cushions on an old temperate tree, a skirt
     /// round a foot in a wet or a shady place, none elsewhere (#525).
     pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
+        // A mangrove's roots stand in salt water, where no moss grows.
         let woody = self.kind.layer() == Layer::Trees
             && !matches!(
                 self.kind,
-                Kind::Cactus | Kind::Log | Kind::Acacia | Kind::Baobab
+                Kind::Cactus | Kind::Log | Kind::Acacia | Kind::Baobab | Kind::Mangrove
             );
         if !woody || self.snowy {
             return self;
