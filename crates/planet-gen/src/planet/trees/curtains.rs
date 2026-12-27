@@ -1,0 +1,516 @@
+//! Curtains on trees (#529, `docs/plants.md` §7): vines, beards and woody ropes. All three are one
+//! shape, cords of walk-through leaf capsules, hung on a finished tree from its own leaf clusters
+//! and boughs. A curtain is part of its tree, never a Plant of its own. It is grown from a draw of
+//! its own, so the tree's wood and crown are what they are without it.
+//!
+//! Which tree has what:
+//!
+//! | Biome | Trees | What |
+//! |---|---|---|
+//! | Jungle, Jungle mountains | jungle tree with vines on its bark (#525) | vines |
+//! | | one more jungle tree in three | a few vines and woody ropes |
+//! | | two small jungle trees in three | short vines |
+//! | Wetlands | two swamp cypresses in three | beards |
+//! | | one swamp cypress in six | thin vines |
+//! | Temperate forest, Alpine highlands | one tree in four of 8 m or more | short pale beards |
+//!
+//! No curtain lies on a trunk, so none is drawn where the bark has its vine.
+
+use super::*;
+
+/// The Material of a beard (`materials.toml`).
+pub const BEARD_MOSS: Material = Material(215);
+/// The Material of a woody rope (`materials.toml`).
+pub const LIANA: Material = Material(216);
+
+const CURTAIN_SALT: u64 = 0x5ab1_e0f7_c052_9d4b;
+/// A cord's segments are about this long, and a joint sways this far from the line down, in
+/// metres.
+const SEGMENT: f64 = 2.2;
+const SWAY: f64 = 0.1;
+/// The levels that draw each cord. Above them a cord thinner than the Voxel would be drawn a
+/// whole Voxel thick, so a curtain of vines is one column there, and a beard or a rope is not
+/// drawn.
+pub(super) const CORD_LEVELS: (u8, u8) = (0, 1);
+/// The levels that draw a curtain of vines as one column, and its radius in metres: about as wide
+/// as its strands are apart, and over 0.87 of a level-3 Voxel, so that it is one piece. Past them
+/// a column would have to be a whole Voxel thick, and there is none.
+pub(super) const COARSE_LEVELS: (u8, u8) = (2, 3);
+const COARSE_RADIUS: f64 = 0.35;
+/// The least radius of a cord, in metres: over 0.87 of a level-1 Voxel, so that a cord is one
+/// piece at the levels that draw it.
+const THINNEST: f64 = 0.09;
+/// A rope's radius, its segments and the longest drop from its middle, in metres.
+const ROPE_RADIUS: f64 = THINNEST;
+const ROPE_SEGMENTS: u32 = 8;
+const ROPE_DROP: f64 = 12.0;
+/// The least distance of a cluster from the tree's axis for a curtain to hang from it, in metres.
+const OFF_TRUNK: f64 = 1.0;
+/// The lowest that a rope is made fast, in metres over the anchor.
+const ROPE_FOOT: f64 = 4.0;
+/// The most shapes that the curtains of one tree are (the test of the budget).
+#[cfg(test)]
+pub(super) const CURTAIN_BUDGET: usize = 300;
+
+/// One sort of curtain that hangs from leaf clusters.
+#[derive(Clone, Copy)]
+struct Hang {
+    /// The most curtains on a tree, and the strands of each.
+    most: usize,
+    strands: (u64, u64),
+    /// Their length in metres, and the length of one in ten.
+    length: (f64, f64),
+    long: (f64, f64),
+    /// A strand's radius at one end of a segment and the other, in metres: never under
+    /// [`THINNEST`].
+    radii: (f64, f64),
+    /// How far from each other a curtain's strands start, in metres.
+    spread: f64,
+    leaves: [Material; 2],
+    /// Whether the coarse levels draw it.
+    coarse: bool,
+}
+
+const VINES: Hang = Hang {
+    most: 7,
+    strands: (2, 3),
+    length: (2.0, 8.0),
+    long: (8.0, 15.0),
+    radii: (0.11, THINNEST),
+    spread: 0.6,
+    leaves: [BRIGHT_LEAVES, JUNGLE_LEAVES],
+    coarse: true,
+};
+const SOME_VINES: Hang = Hang { most: 3, ..VINES };
+const SHORT_VINES: Hang = Hang {
+    most: 3,
+    length: (2.0, 4.0),
+    long: (4.0, 6.0),
+    ..VINES
+};
+const BEARDS: Hang = Hang {
+    most: 14,
+    strands: (1, 3),
+    length: (0.5, 1.8),
+    long: (1.8, 2.0),
+    radii: (THINNEST, THINNEST),
+    spread: 0.4,
+    leaves: [BEARD_MOSS; 2],
+    coarse: false,
+};
+const SHORT_BEARDS: Hang = Hang {
+    most: 8,
+    length: (0.3, 0.8),
+    long: (0.8, 1.0),
+    ..BEARDS
+};
+
+/// What hangs on a tree.
+#[derive(Clone, Copy, Default)]
+struct Habit {
+    hang: Option<Hang>,
+    ropes: i32,
+}
+
+/// What hangs on `tree`, which grows in the Biome called `biome`.
+fn habit(tree: &Tree, biome: &str) -> Habit {
+    use Kind::*;
+    let hangs = |hang| Habit {
+        hang: Some(hang),
+        ropes: 0,
+    };
+    if tree.snowy {
+        return Habit::default();
+    }
+    match biome {
+        "Jungle" | "Jungle mountains" => match (tree.kind, tree.seed % 3) {
+            // The jungle trees whose bark has a vine ([`Tree::new`]).
+            (JungleTree, 0) => hangs(VINES),
+            (JungleTree, 1) => Habit {
+                hang: Some(SOME_VINES),
+                ropes: 3,
+            },
+            (SmallJungleTree, 0 | 1) => hangs(SHORT_VINES),
+            _ => Habit::default(),
+        },
+        "Wetlands" => match (tree.kind, tree.seed % 6) {
+            (SwampCypress, 0) => hangs(SHORT_VINES),
+            (SwampCypress, 1 | 2 | 4 | 5) => hangs(BEARDS),
+            _ => Habit::default(),
+        },
+        "Temperate forest" | "Alpine highlands" => match tree.kind {
+            Spruce | Fir | Larch | Pine | Oak | Beech | Maple
+                if tree.seed.is_multiple_of(4) && tree.height >= 8.0 * M =>
+            {
+                hangs(SHORT_BEARDS)
+            }
+            _ => Habit::default(),
+        },
+        _ => Habit::default(),
+    }
+}
+
+/// The draw of the curtain numbered `number` of the sort `sort` on the tree of `seed`. Each has
+/// its own, so a thin Planet's curtains are the very ones that a full one has.
+fn draw(seed: u64, sort: i32, number: usize) -> Dice {
+    Dice {
+        seed: seed ^ CURTAIN_SALT,
+        cube: [sort, number as i32, 0],
+        drawn: 0,
+    }
+}
+
+impl Tree {
+    /// The tree with what hangs on it in the Biome called `biome`. A Planet keeps the `density`
+    /// share of the curtains, chosen by each one's own draw.
+    pub(super) fn draped(mut self, biome: &str, density: f64) -> Tree {
+        let habit = habit(&self, biome);
+        if habit.hang.is_none() && habit.ropes == 0 {
+            return self;
+        }
+        // The shapes of a finished tree are where its place has them, so the builder does not
+        // bend what hangs from them: it hangs straight down.
+        let mut unused = Dice {
+            seed: 0,
+            cube: [0; 3],
+            drawn: 0,
+        };
+        let mut builder = Builder::new(self.frame, &mut unused);
+        if let Some(hang) = habit.hang {
+            builder.hang_from_clusters(&self.prims, self.seed, hang, density);
+        }
+        builder.hang_ropes(&self.prims, self.seed, habit.ropes, density);
+        let Builder { leaf, extents, .. } = builder;
+        if !leaf.is_empty() {
+            self.hang(leaf, &extents);
+        }
+        self
+    }
+}
+
+/// The centre and radii in metres of each leaf cluster among `prims`, in their order.
+fn clusters(prims: &[Prim]) -> Vec<([f64; 3], [f64; 3])> {
+    let metres = |v: [f32; 3]| v.map(|v| f64::from(v) / M);
+    (prims.iter())
+        .filter(|p| p.leaf && (p.lo, p.hi) == CLUSTER_LEVELS)
+        .filter_map(|p| match p.shape {
+            Shape::Blob { c, r } => Some((metres(c), metres(r))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The points in metres, on the boughs among `prims`, that a rope can be made fast to.
+fn boughs(prims: &[Prim]) -> Vec<[f64; 3]> {
+    (prims.iter())
+        .filter(|p| !p.leaf && !p.trunk && p.lo == 0 && p.hi >= CORD_LEVELS.1)
+        .filter_map(|p| match p.shape {
+            Shape::Limb { a, ab, ra, rb, .. } if ra.max(rb) >= 2.0 => {
+                Some(std::array::from_fn(|k| f64::from(a[k] + 0.7 * ab[k]) / M))
+            }
+            _ => None,
+        })
+        .filter(|p: &[f64; 3]| p[2] >= ROPE_FOOT)
+        .collect()
+}
+
+impl Builder<'_> {
+    /// Curtains of `hang`'s sort from the lower of the tree's leaf clusters.
+    fn hang_from_clusters(&mut self, prims: &[Prim], seed: u64, hang: Hang, density: f64) {
+        let clusters = clusters(prims);
+        let middle = clusters.iter().map(|(c, _)| c[2]).sum::<f64>() / clusters.len().max(1) as f64;
+        // The lower clusters first, each half in an order of the tree's own.
+        // Not those over the trunk, whose bark has its own vine (#525).
+        let mut hosts: Vec<(bool, u64, usize)> = (clusters.iter().enumerate())
+            .filter(|(_, (c, _))| c[0] * c[0] + c[1] * c[1] >= OFF_TRUNK * OFF_TRUNK)
+            .map(|(i, (c, _))| {
+                let order = crate::hash(seed ^ CURTAIN_SALT, [i as i32, 1, 1]);
+                (c[2] > middle, order, i)
+            })
+            .collect();
+        hosts.sort_unstable();
+        for &(_, _, i) in hosts.iter().take(hang.most) {
+            let mut dice = draw(seed, 0, i);
+            if dice.next() < density {
+                self.curtain(clusters[i], hang, &mut dice);
+            }
+        }
+    }
+
+    /// One curtain under the cluster at `c` of radii `r`.
+    fn curtain(&mut self, (c, r): ([f64; 3], [f64; 3]), hang: Hang, dice: &mut Dice) {
+        // Off the tree's axis, so that nothing hangs down the trunk.
+        let out = unit([c[0], c[1], 0.0]).unwrap_or([1.0, 0.0, 0.0]);
+        let jitter = [dice.between((-1.0, 1.0)), dice.between((-1.0, 1.0))];
+        let dir = unit([out[0] + 0.8 * jitter[0], out[1] + 0.8 * jitter[1], 0.0]).unwrap_or(out);
+        let reach = dice.between((0.2, 0.6));
+        let from = [
+            c[0] + dir[0] * r[0] * reach,
+            c[1] + dir[1] * r[1] * reach,
+            c[2] - 0.7 * r[2],
+        ];
+        let floor = dice.between((0.5, 2.5));
+        let long = dice.next() < 0.1;
+        let length = dice
+            .between(if long { hang.long } else { hang.length })
+            .min(from[2] - floor);
+        if length < 0.25 {
+            return;
+        }
+        let leaf = hang.leaves[usize::from(dice.next() < 0.35)];
+        let mut deepest = 0.0f64;
+        for strand in 0..dice.count(hang.strands) {
+            let (mut start, mut length) = (from, length);
+            if strand > 0 {
+                let half = 0.5 * hang.spread;
+                start[0] += dice.between((-half, half));
+                start[1] += dice.between((-half, half));
+                length *= dice.between((0.5, 1.0));
+            }
+            // Out from the cluster's heart, which has no holes, to where it falls.
+            self.leaf_limb(c, start, hang.radii, leaf, Some(CORD_LEVELS));
+            self.cord(start, length, hang.radii, leaf, dice);
+            deepest = deepest.max(length);
+        }
+        if hang.coarse {
+            // From the cluster's heart to the longest strand's end.
+            let foot = [from[0], from[1], from[2] - deepest];
+            let radii = (COARSE_RADIUS, COARSE_RADIUS);
+            self.leaf_limb(c, foot, radii, leaf, Some(COARSE_LEVELS));
+        }
+    }
+
+    /// A cord of `length` metres from `from` down, which sways a little on its way.
+    fn cord(
+        &mut self,
+        from: [f64; 3],
+        length: f64,
+        radii: (f64, f64),
+        leaf: Material,
+        dice: &mut Dice,
+    ) {
+        let steps = (length / SEGMENT) as u32 + 1;
+        let drop = length / f64::from(steps);
+        let mut p = from;
+        for i in 0..steps {
+            let q = [
+                p[0] + dice.between((-SWAY, SWAY)),
+                p[1] + dice.between((-SWAY, SWAY)),
+                p[2] - drop,
+            ];
+            let radii = if i % 2 == 0 {
+                radii
+            } else {
+                (radii.1, radii.0)
+            };
+            self.leaf_limb(p, q, radii, leaf, Some(CORD_LEVELS));
+            p = q;
+        }
+    }
+
+    /// At most `most` woody ropes, each sagging from one bough to another, some with an end that
+    /// hangs from the middle towards the ground.
+    fn hang_ropes(&mut self, prims: &[Prim], seed: u64, most: i32, density: f64) {
+        if most == 0 {
+            return;
+        }
+        let boughs = boughs(prims);
+        for number in 0..most {
+            let mut dice = draw(seed, 1, number as usize);
+            if dice.next() >= density || boughs.len() < 2 {
+                continue;
+            }
+            let one = boughs[dice.count((0, boughs.len() as u64 - 1)) as usize];
+            let others: Vec<[f64; 3]> = (boughs.iter().copied())
+                .filter(|q| {
+                    let (x, y) = (q[0] - one[0], q[1] - one[1]);
+                    (1.5 * 1.5..=6.0 * 6.0).contains(&(x * x + y * y))
+                        && (q[2] - one[2]).abs() <= 3.0
+                })
+                .collect();
+            if others.is_empty() {
+                continue;
+            }
+            let other = others[dice.count((0, others.len() as u64 - 1)) as usize];
+            let sag = dice.between((1.0, 3.0)).min(one[2].min(other[2]) - 1.5);
+            let at = |i: u32| -> [f64; 3] {
+                let s = f64::from(i) / f64::from(ROPE_SEGMENTS);
+                let mut p: [f64; 3] = std::array::from_fn(|k| one[k] + (other[k] - one[k]) * s);
+                p[2] -= sag * 4.0 * s * (1.0 - s);
+                p
+            };
+            let radii = (ROPE_RADIUS, ROPE_RADIUS);
+            for i in 0..ROPE_SEGMENTS {
+                self.leaf_limb(at(i), at(i + 1), radii, LIANA, Some(CORD_LEVELS));
+            }
+            let middle = at(ROPE_SEGMENTS / 2);
+            let length = (middle[2] - dice.between((0.5, 2.0))).min(ROPE_DROP);
+            if dice.next() < 0.6 && length > 0.5 {
+                self.cord(middle, length, radii, LIANA, &mut dice);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::connected::dice;
+    use super::super::habit::Shaping;
+    use super::super::place::Stand;
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Each Biome with curtains and the kinds that have them there.
+    const HANGING: [(&str, &[Kind]); 4] = [
+        ("Jungle", &[Kind::JungleTree, Kind::SmallJungleTree]),
+        ("Jungle mountains", &[Kind::JungleTree]),
+        ("Wetlands", &[Kind::SwampCypress]),
+        (
+            "Temperate forest",
+            &[Kind::Oak, Kind::Spruce, Kind::Pine, Kind::Larch],
+        ),
+    ];
+
+    fn tree(kind: Kind, i: u64) -> Tree {
+        Tree::new(
+            [0.0, 2.0e6, 0.0],
+            [0.0, 1.0, 0.0],
+            kind,
+            false,
+            None,
+            &mut dice(i),
+            Extra::Placed(Shaping::even(0.5), Stand::Plain),
+        )
+    }
+
+    /// The bits of a shape's place and size, to compare two shapes by.
+    fn bits(prim: &Prim) -> [u64; 5] {
+        let (c, r) = prim.sphere();
+        [
+            c[0].to_bits(),
+            c[1].to_bits(),
+            c[2].to_bits(),
+            r.to_bits(),
+            u64::from(prim.material.0),
+        ]
+    }
+
+    /// The curtains of the tree of `kind` and `i` in `biome`: its shapes beyond its own.
+    fn curtains(kind: Kind, i: u64, biome: &str, density: f64) -> Vec<Prim> {
+        let own = tree(kind, i).prims.len();
+        tree(kind, i).draped(biome, density).prims.split_off(own)
+    }
+
+    #[test]
+    fn every_curtain_has_level_bands_and_keeps_its_budget() {
+        for (biome, kinds) in HANGING {
+            for &kind in kinds {
+                let (mut hung, mut most) = (0, 0);
+                for i in 0..200 {
+                    let prims = curtains(kind, i, biome, 1.0);
+                    hung += usize::from(!prims.is_empty());
+                    most = most.max(prims.len());
+                    for p in &prims {
+                        assert!(p.leaf, "{kind:?} {i} in {biome}: you walk through it");
+                        let band = (p.lo, p.hi);
+                        assert!(
+                            band == CORD_LEVELS || band == COARSE_LEVELS,
+                            "{kind:?} {i} in {biome}: a curtain at levels {band:?}"
+                        );
+                    }
+                }
+                eprintln!("{kind:?} in {biome}: {hung} of 200 trees, {most} shapes most");
+                assert!(hung > 0, "no {kind:?} in {biome} has a curtain");
+                assert!(most <= CURTAIN_BUDGET, "{kind:?} in {biome}: {most} shapes");
+            }
+        }
+        assert!(curtains(Kind::Oak, 0, "Meadow", 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_thin_planets_curtains_are_some_of_a_full_ones() {
+        for (biome, kinds) in HANGING {
+            let (mut full, mut thin) = (0, 0);
+            for i in 0..100 {
+                let all: Vec<_> = curtains(kinds[0], i, biome, 1.0).iter().map(bits).collect();
+                let some = curtains(kinds[0], i, biome, 0.35);
+                assert!(some.iter().all(|p| all.contains(&bits(p))), "{biome} {i}");
+                assert!(curtains(kinds[0], i, biome, 0.0).is_empty());
+                full += all.len();
+                thin += some.len();
+            }
+            assert!(
+                thin > 0 && 2 * thin < full,
+                "{biome}: {thin} of {full} shapes"
+            );
+        }
+    }
+
+    /// The Voxels of `tree` at `level` that are of what hangs after its first `own` shapes and
+    /// that no path of Voxels joins to one of those shapes: what hangs in the air.
+    fn adrift(tree: &Tree, own: usize, level: u8) -> usize {
+        let size = f64::from(1u32 << level);
+        // Every Voxel of the tree, and whether one of its own shapes is in it.
+        let mut cells = BTreeMap::new();
+        for (i, prim) in tree
+            .prims
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.shows(level))
+        {
+            let (c, r) = prim.sphere();
+            let low = c.map(|c| ((c - r - size) / size).floor() as i64);
+            let high = c.map(|c| ((c + r + size) / size).ceil() as i64);
+            for z in low[2]..=high[2] {
+                for y in low[1]..=high[1] {
+                    for x in low[0]..=high[0] {
+                        let l = [x, y, z].map(|v| (v as f64 + 0.5) * size);
+                        if tree.prim_has_at(prim, l, tree.world_of_local(l), level, size) {
+                            *cells.entry([x, y, z]).or_insert(false) |= i < own;
+                        }
+                    }
+                }
+            }
+        }
+        let mut reached: Vec<[i64; 3]> = (cells.iter())
+            .filter_map(|(&at, &own)| own.then_some(at))
+            .collect();
+        for at in &reached {
+            cells.remove(at);
+        }
+        while let Some([x, y, z]) = reached.pop() {
+            for dz in -1..=1 {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let next = [x + dx, y + dy, z + dz];
+                        if cells.remove(&next).is_some() {
+                            reached.push(next);
+                        }
+                    }
+                }
+            }
+        }
+        cells.len()
+    }
+
+    /// Nothing starts in the air: at every level, each Voxel of a curtain is joined to a Voxel of
+    /// its tree.
+    #[test]
+    fn a_curtain_hangs_on_its_tree() {
+        for (biome, kinds) in HANGING {
+            for &kind in kinds {
+                let hung = (0..400)
+                    .filter(|&i| !curtains(kind, i, biome, 1.0).is_empty())
+                    .take(3);
+                for i in hung {
+                    let own = tree(kind, i).prims.len();
+                    let draped = tree(kind, i).draped(biome, 1.0);
+                    for level in 0..=COARSE_LEVELS.1 {
+                        let adrift = adrift(&draped, own, level);
+                        assert_eq!(adrift, 0, "{kind:?} {i} in {biome}, level {level}");
+                    }
+                }
+            }
+        }
+    }
+}

@@ -125,6 +125,7 @@ mod build;
 mod connected;
 mod cover;
 mod crown;
+mod curtains;
 mod feet;
 mod grow;
 mod habit;
@@ -151,6 +152,7 @@ mod umbrella;
 pub use blades::BLADE_REACH;
 use build::*;
 use crown::*;
+pub use curtains::{BEARD_MOSS, LIANA};
 pub use kelp::{KELP_MEMORY, KELP_WATER};
 pub(in crate::planet) use kinds::Layer;
 pub(crate) use kinds::is_plant_kind;
@@ -294,7 +296,9 @@ pub const COVER_MATERIALS: [Material; 15] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 43] = [
+pub const LEAF_MATERIALS: [Material; 45] = [
+    BEARD_MOSS,
+    LIANA,
     bark::OAK_LEAVES,
     bark::LIGHT_OAK,
     bark::MAPLE_LEAVES,

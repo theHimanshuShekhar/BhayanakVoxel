@@ -578,6 +578,30 @@ impl Tree {
         }
     }
 
+    /// Hangs more shapes on the finished tree, its curtains (`curtains`), which reach as far
+    /// as `extents` has them.
+    pub(super) fn hang(&mut self, prims: Vec<Prim>, extents: &Extents) {
+        self.prims.extend(prims);
+        self.prims.shrink_to_fit();
+        self.runs = self.prims.chunks(RUN).map(Bounds::of).collect();
+        self.whole = self.runs.iter().fold(Bounds::NONE, Bounds::join);
+        let reach = self.kind.layer().reach();
+        debug_assert!(
+            extents.side <= reach.side,
+            "{:?} {}",
+            self.kind,
+            extents.side
+        );
+        debug_assert!(
+            extents.low >= -reach.down,
+            "{:?} {}",
+            self.kind,
+            extents.low
+        );
+        self.bound = self.bound.max(extents.bound);
+        self.width = self.width.max(extents.side);
+    }
+
     /// The moss that the tree takes where it grows: cushions on an old temperate tree, a skirt
     /// round a foot in a wet or a shady place, none elsewhere (#525).
     pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
