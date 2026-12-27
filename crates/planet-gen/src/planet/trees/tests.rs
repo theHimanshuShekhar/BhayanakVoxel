@@ -551,7 +551,10 @@ fn the_plants_are_the_same_from_a_fresh_thread_and_a_warm_cache() {
 /// The cubes with Plants of the box, made one by one with nothing kept and no block's bounds:
 /// what the cache and the blocks must give back.
 fn every_cube_of(planet: &Planet, low: [f64; 3], high: [f64; 3]) -> Vec<Vec<PlantSite>> {
-    let (first, last) = (low.map(cube_of), high.map(cube_of));
+    let (first, last) = (
+        low.map(|c| cube_of(c, SITE_CELL)),
+        high.map(|c| cube_of(c, SITE_CELL)),
+    );
     let mut found = Vec::new();
     for z in first[2]..=last[2] {
         for y in first[1]..=last[1] {
@@ -633,7 +636,10 @@ fn the_plants_of_a_cube_are_the_same_to_the_last_digit_in_whatever_order_cubes_a
     let planet = planet();
     let (low, high) = scan().boxes[5];
     let (low, high) = (low.map(|c| c - 600.0), high.map(|c| c + 600.0));
-    let (first, last) = (low.map(cube_of), high.map(cube_of));
+    let (first, last) = (
+        low.map(|c| cube_of(c, SITE_CELL)),
+        high.map(|c| cube_of(c, SITE_CELL)),
+    );
     let mut cubes = Vec::new();
     for z in first[2]..=last[2] {
         for y in first[1]..=last[1] {
@@ -914,7 +920,10 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
 }
 
 fn every_cube_of_trees(planet: &Planet, low: [f64; 3], high: [f64; 3]) -> Vec<Vec<Tree>> {
-    let (first, last) = (low.map(cube_of), high.map(cube_of));
+    let (first, last) = (
+        low.map(|c| cube_of(c, SITE_CELL)),
+        high.map(|c| cube_of(c, SITE_CELL)),
+    );
     let mut found = Vec::new();
     for z in first[2]..=last[2] {
         for y in first[1]..=last[1] {

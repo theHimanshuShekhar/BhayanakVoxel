@@ -101,7 +101,7 @@ impl Builder<'_> {
         let middle = low + (high - low) * FILL_MIDDLE;
         let depth = ((high - low) * 0.5).max(FILL_DEPTH * reach);
         // A cluster's centre, under the trees' reach and, in a tall crown, not above the crown.
-        let ceiling = (UP_REACH / M) - shape.clump.1 * 2.2;
+        let ceiling = self.up_cap - shape.clump.1 * 2.2;
         for iy in -n..=n {
             for ix in -n..=n {
                 let a = self.rnd_u64();
@@ -238,7 +238,7 @@ impl Builder<'_> {
             let ratio = (vol * mass_target / (boxv * mass_flat)).clamp(0.0, 1.0);
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * mass_flat];
-            let cap = (SIDE_REACH / M) - 0.5;
+            let cap = self.side_cap - 0.5;
             // Where the mass will be: the wind may carry it further out.
             let at = self.bend.point(c);
             let side = (at[0] * at[0] + at[1] * at[1]).sqrt();
@@ -271,7 +271,7 @@ impl Builder<'_> {
                 .clamp(0.0, 1.0);
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * ENVELOPE_FLAT];
-            let cap = (SIDE_REACH / M) - 0.5;
+            let cap = self.side_cap - 0.5;
             // Where the mass will be: the wind may carry it further out.
             let at = self.bend.point(c);
             let side = (at[0] * at[0] + at[1] * at[1]).sqrt();

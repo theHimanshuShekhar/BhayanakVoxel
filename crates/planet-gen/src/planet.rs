@@ -90,13 +90,13 @@ pub use trees::{
     BAND as RIPARIAN_BAND, BARK, BARK_MATERIALS, BLADE_REACH, BLUE_FLOWERS, BRIGHT_GRASS,
     BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,
     COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
-    DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TIP,
-    GRASS_TUFT, JUNGLE_LEAVES, KELP_MEMORY, KELP_WATER, KIND_NAMES as PLANT_KINDS,
-    Kind as PlantKind, LEAF_MATERIALS, LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM,
-    PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH,
-    SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP, SiteCacheMemory,
-    UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
-    site_cache_bytes,
+    DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GIANT_DOWN_REACH,
+    GIANT_SIDE_REACH, GIANT_UP_REACH, GRASS_TIP, GRASS_TUFT, Grove, JUNGLE_LEAVES, KELP_MEMORY,
+    KELP_WATER, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
+    MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM, PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES,
+    SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH, SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS,
+    STRAW_TIP, SiteCacheMemory, UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS,
+    coarse_cache_bytes, site_cache_bytes,
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
@@ -166,10 +166,10 @@ pub const fn max_radius(radius: i32) -> i32 {
 
 /// [`max_radius`] for a ground that goes as high as `relief` says (#242).
 pub const fn max_radius_for(radius: i32, relief: Relief) -> i32 {
-    let reach = if crystals::REACH > trees::UP_REACH {
+    let reach = if crystals::REACH > trees::GIANT_UP_REACH {
         crystals::REACH
     } else {
-        trees::UP_REACH
+        trees::GIANT_UP_REACH
     };
     radius + relief.peak + DETAIL_REACH + reach as i32 + 1
 }
@@ -437,6 +437,8 @@ pub struct Planet {
     /// Whether Plants (#205) grow: always, but in the tests of the terrain, which they would
     /// hide (see `tests::terrain_planet`).
     plants: bool,
+    /// The redwood groves (#528), found the first time they are asked for.
+    groves: std::sync::OnceLock<Vec<Grove>>,
     /// Whether the grassy ground has its blades (#434); see [`Planet::without_blades`].
     blades: bool,
     /// The coarsest mip level whose bricks have the Plants' shapes: [`PLANT_MAX_LEVEL`] (8), or
@@ -521,6 +523,7 @@ impl Planet {
         // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
         shape.max += formations.largest_reach().ceil() as i32;
         Planet {
+            groves: Default::default(),
             plants: true,
             blades: true,
             plant_levels: PLANT_MAX_LEVEL,
@@ -1153,6 +1156,7 @@ impl Planet {
             return false;
         }
         self.tree_reach(level, low, high) > 0.0
+            || self.plant_reach(trees::Layer::Giants, level, low, high) > 0.0
     }
 
     /// The brick at `coord` of mip `level`: [`Planet::brick`] and [`Planet::coarse_brick`]. The
@@ -1169,6 +1173,9 @@ impl Planet {
             self.plant_crystals(level, coord, &mut brick);
         }
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            // The giants (#528) first, so that they have the air that the other trees' crowns
+            // would take.
+            self.plant_layer(trees::Layer::Giants, level, coord, &mut brick);
             self.plant_trees(level, coord, &mut brick);
         }
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
@@ -1860,6 +1867,7 @@ impl Planet {
             .crystal_reach(0, low, high_corner)
             .max(self.tree_reach(0, low, high_corner))
             .max(self.plant_reach(trees::Layer::Undergrowth, 0, low, high_corner))
+            .max(self.plant_reach(trees::Layer::Giants, 0, low, high_corner))
             .max(self.formation_reach(low, high_corner))
     }
 
@@ -2155,9 +2163,18 @@ impl Planet {
         }
         // A box that far above the ground as a Plant reaches is as far above it as anything
         // shorter reaches: the sky is told so by one bound over a box, not three (#544).
+        let tallest = crystals.max(GIANT_UP_REACH);
+        if above(tallest, tallest) {
+            return true;
+        }
+        // Under a giant's reach (#528) but above every other Plant's, only a giant can be there.
+        let giants = || {
+            let level = level.min(self.plant_levels);
+            self.plant_reach(trees::Layer::Giants, level, low, high) != 0.0
+        };
         let longest = crystals.max(PLANT_UP_REACH);
         if above(longest, longest) {
-            return true;
+            return !giants();
         }
         // Likewise the ground cover's reach and the crystals' on their own.
         let cover = crystals.max(COVER_UP_REACH);
@@ -2170,7 +2187,7 @@ impl Planet {
         // whole subtree on this answer), so the box is asked at the layer's last level, not
         // answered `true` for it. (A box above the layer's own reach is air at once, whatever its
         // level.)
-        if self.tree_reach(level.min(self.plant_levels), low, high) != 0.0 {
+        if self.tree_reach(level.min(self.plant_levels), low, high) != 0.0 || giants() {
             return false;
         }
         // Blades of grass (#434) stand on any grassy ground, with no sites to ask, and never on

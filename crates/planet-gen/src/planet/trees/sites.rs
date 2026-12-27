@@ -44,6 +44,14 @@ pub const COVER_SITE_MEMORY: (u64, u64) = (48 * machine::MIB, 512 * machine::MIB
 /// test Planet's cubes, which is 6 336 bytes (a test holds them to it).
 pub const COVER_CUBE_BYTES: u64 = 8 * 1024;
 
+/// What the cache of the giants' sites may hold in all: a 128th of the machine's memory from
+/// 8 MiB to 64 MiB, its own cache beside the trees' (#528). A giants' cube is 25.6 m, so a brick
+/// reads few of them, and only in the groves and the Jungle has any a Plant.
+pub const GIANT_SITE_MEMORY: (u64, u64) = (8 * machine::MIB, 64 * machine::MIB);
+
+/// The nominal bytes a cube of the giants' sites is counted as: 16 KiB, over two giants' shapes.
+pub const GIANT_CUBE_BYTES: u64 = 16 * 1024;
+
 /// What the coarse-level cache of a layer's blocks of sites may hold in all, in bytes: a 128th of
 /// the machine's memory from the floor (16 MiB) to the ceiling (256 MiB), its own budget beside
 /// the cubes ([`SITE_MEMORY`] and [`COVER_SITE_MEMORY`]). The cache holds, for each block of
@@ -134,6 +142,7 @@ impl SiteBudget {
         match layer {
             Layer::Trees => SiteBudget::of(profile),
             Layer::Undergrowth => SiteBudget::split(profile, COVER_SITE_MEMORY, COVER_CUBE_BYTES),
+            Layer::Giants => SiteBudget::split(profile, GIANT_SITE_MEMORY, GIANT_CUBE_BYTES),
         }
     }
 
@@ -174,21 +183,25 @@ pub(super) type Slot = Option<(u64, [i32; 3], usize, Arc<Vec<Tree>>)>;
 /// How many parts the cache is cut into, each behind its own lock.
 pub(super) const SHARDS: usize = 64;
 
-/// The memory the two site caches take now, in bytes: the trees' (Plants) and the ground cover's.
+/// The memory the site caches take now, in bytes: the trees' (Plants), the ground cover's and
+/// the giants'.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SiteCacheMemory {
     pub trees: u64,
     pub cover: u64,
+    pub giants: u64,
 }
 
 pub(super) static TREE_SITES: OnceLock<Sites> = OnceLock::new();
 pub(super) static COVER_SITES: OnceLock<Sites> = OnceLock::new();
+pub(super) static GIANT_SITES: OnceLock<Sites> = OnceLock::new();
 
 /// The memory the coarse caches of the layers hold now, in bytes (zero for a cache not made yet).
 pub fn coarse_cache_bytes() -> SiteCacheMemory {
     SiteCacheMemory {
         trees: TREE_SITES.get().map_or(0, Sites::coarse_bytes),
         cover: COVER_SITES.get().map_or(0, Sites::coarse_bytes),
+        giants: GIANT_SITES.get().map_or(0, Sites::coarse_bytes),
     }
 }
 
@@ -199,9 +212,11 @@ pub fn site_cache_bytes() -> SiteCacheMemory {
         |sites: Option<&Sites>| sites.map_or((0, 0), |sites| (sites.bytes(), sites.coarse_bytes()));
     let (trees, coarse_trees) = total(TREE_SITES.get());
     let (cover, coarse_cover) = total(COVER_SITES.get());
+    let (giants, coarse_giants) = total(GIANT_SITES.get());
     SiteCacheMemory {
         trees: trees + coarse_trees,
         cover: cover + coarse_cover,
+        giants: giants + coarse_giants,
     }
 }
 
@@ -239,6 +254,7 @@ pub(super) fn cube_bytes(trees: &[Tree]) -> usize {
 }
 
 impl Sites {
+    #[cfg(test)]
     pub(super) fn new(budget: SiteBudget) -> Sites {
         Sites::with_coarse(budget, CoarseBudget::of(&machine::profile()))
     }
@@ -286,8 +302,17 @@ impl Sites {
         let cell = match layer {
             Layer::Trees => &TREE_SITES,
             Layer::Undergrowth => &COVER_SITES,
+            Layer::Giants => &GIANT_SITES,
         };
-        cell.get_or_init(|| Sites::new(SiteBudget::of_layer(layer, &machine::profile())))
+        cell.get_or_init(|| {
+            let profile = machine::profile();
+            let mut coarse = CoarseBudget::of(&profile);
+            // Few blocks have a giant: a quarter of the others' (4 MiB to 64 MiB).
+            if layer == Layer::Giants {
+                coarse.bytes /= 4;
+            }
+            Sites::with_coarse(SiteBudget::of_layer(layer, &profile), coarse)
+        })
     }
 
     /// Bytes this cache holds now: its slots and blocks, and the cubes of sites kept in them.

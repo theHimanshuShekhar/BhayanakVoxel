@@ -51,6 +51,41 @@ impl Builder<'_> {
         );
     }
 
+    /// A piece of a fallen giant (#528): the broken trunk along `heading`, `half` metres either
+    /// way, lying on the ground with its ends `ends` above its middle, and a few stubs of its
+    /// branches. A redwood's is thicker.
+    pub(super) fn fallen_giant(
+        &mut self,
+        half: f64,
+        heading: [f64; 2],
+        ends: [f64; 2],
+        redwood: bool,
+    ) {
+        let (thick, material) = if redwood {
+            ((1.5, 2.6), bark::REDWOOD_BARK)
+        } else {
+            ((0.8, 1.3), species::JUNGLE_BARK)
+        };
+        let r = self.dice.between(thick);
+        let at = |t: f64| {
+            let z = ends[0] + (ends[1] - ends[0]) * (t + 1.0) * 0.5;
+            [heading[0] * half * t, heading[1] * half * t, z + r * 0.6]
+        };
+        // The end that was the foot is the thicker.
+        self.limb(at(-1.0), at(1.0), (r, r * 0.8), material);
+        for _ in 0..self.dice.count((1, 3)) {
+            let from = at(self.dice.between((-0.7, 0.9)));
+            let side = if self.dice.next() < 0.5 { 1.0 } else { -1.0 };
+            let out = r + self.dice.between((0.8, 2.5));
+            let to = [
+                from[0] - heading[1] * out * side,
+                from[1] + heading[0] * out * side,
+                from[2] + self.dice.between((0.2, 1.5)),
+            ];
+            self.limb(from, to, (r * 0.35, r * 0.2), material);
+        }
+    }
+
     /// A log lying along the ground from `from` to `to`, in local metres, `r` thick.
     pub(super) fn log(&mut self, from: [f64; 3], to: [f64; 3], r: f64) {
         self.limb(from, to, (r, r * 0.9), bark::GREY_WOOD);

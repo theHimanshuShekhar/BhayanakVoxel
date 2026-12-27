@@ -135,6 +135,9 @@ pub(super) enum Extra {
     Tilt([f64; 2]),
     /// A species' tree as its place has it (#526).
     Placed(Shaping, Stand),
+    /// A piece of a fallen giant (#528): half its length, its heading, its ends' height above
+    /// its middle (metres), and whether it is a redwood's.
+    Fallen(f64, [f64; 2], [f64; 2], bool),
 }
 
 impl Tree {
@@ -170,6 +173,11 @@ impl Tree {
                 }
                 _ => b.stump(),
             },
+            Kind::FallenGiant => {
+                if let Extra::Fallen(half, heading, ends, redwood) = extra {
+                    b.fallen_giant(half, heading, ends, redwood);
+                }
+            }
             Kind::Grass => b.grass(leaf, 1.0),
             Kind::DryGrass => b.grass(leaf, 1.5),
             Kind::Flowers => b.flowers(leaf),
@@ -194,7 +202,9 @@ impl Tree {
             | Kind::Baobab
             | Kind::JungleTree
             | Kind::SmallJungleTree
-            | Kind::Palm => {
+            | Kind::Palm
+            | Kind::Redwood
+            | Kind::JungleGiant => {
                 let (shaping, stand) = match extra {
                     Extra::Placed(shaping, stand) => (shaping, stand),
                     _ => (Shaping::even(0.5), Stand::Plain),
@@ -581,7 +591,7 @@ impl Tree {
     /// The moss that the tree takes where it grows: cushions on an old temperate tree, a skirt
     /// round a foot in a wet or a shady place, none elsewhere (#525).
     pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
-        let woody = self.kind.layer() == Layer::Trees
+        let woody = self.kind.layer() != Layer::Undergrowth
             && !matches!(
                 self.kind,
                 Kind::Cactus | Kind::Log | Kind::Acacia | Kind::Baobab

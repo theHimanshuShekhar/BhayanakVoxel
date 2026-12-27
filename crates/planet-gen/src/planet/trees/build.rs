@@ -48,6 +48,9 @@ pub(super) struct Builder<'a> {
     pub(super) old: bool,
     /// Whether the crown's sunlit top is gold, as a larch's is; the others keep their own hue.
     pub(super) gilt: bool,
+    /// How far out and up, in metres, the tree's own layer lets a shape go (#528).
+    pub(super) side_cap: f64,
+    pub(super) up_cap: f64,
 }
 
 /// A bent limb is cut where it would be this far, in metres, from its straight piece, and by
@@ -73,6 +76,8 @@ impl<'a> Builder<'a> {
             blown: [0.0; 2],
             old: false,
             gilt: false,
+            side_cap: SIDE_REACH / M,
+            up_cap: UP_REACH / M,
         }
     }
 
@@ -629,6 +634,8 @@ pub(super) enum Buttress {
     Tree,
     /// Tall straight planks.
     Giant,
+    /// The planks of an emergent jungle giant (#528), metres long and high.
+    Emergent,
 }
 
 /// Leaves in the sun at the top of a crown: the same hue, a shade lighter.
@@ -738,6 +745,7 @@ impl Builder<'_> {
             Buttress::Small => (7, 19.0, 17.0, 1.7, 0.0),
             Buttress::Tree => (5, 36.0, 28.0, 0.9, 2.6),
             Buttress::Giant => (4, 30.0, 40.0, 0.9, 0.0),
+            Buttress::Emergent => (5, 45.0, 70.0, 1.4, 1.5),
         };
         let mut heading = self.crown_heading();
         for _ in 0..n {

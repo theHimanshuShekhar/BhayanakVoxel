@@ -79,6 +79,7 @@ impl MemoryBreakdown {
         let parts_total = store.total() as f64
             + sites.trees as f64
             + sites.cover as f64
+            + sites.giants as f64
             + map.total() as f64
             + loader.total_bytes as f64
             + scene_host.total() as f64
@@ -93,7 +94,8 @@ impl MemoryBreakdown {
             brick_store_mib: mib(store.total()),
             brick_store_index_mib: mib(store.index),
             brick_store_bricks_mib: mib(store.bricks),
-            sites_trees_mib: mib(sites.trees),
+            // The giants' cache (#528) is counted with the trees'.
+            sites_trees_mib: mib(sites.trees + sites.giants),
             sites_cover_mib: mib(sites.cover),
             world_map_mib: mib(map.texels),
             world_map_cache_mib: mib(map.cache),

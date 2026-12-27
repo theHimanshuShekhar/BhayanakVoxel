@@ -87,7 +87,10 @@ fn single_crowns(kind: Kind, index: usize) -> Vec<(f64, f64)> {
 fn plain_trees(kind: Kind, low: [f64; 3], high: [f64; 3]) -> Vec<Tree> {
     let planet = planet();
     let mut cache = detail::Cache::default();
-    let (first, last) = (low.map(cube_of), high.map(cube_of));
+    let (first, last) = (
+        low.map(|c| cube_of(c, SITE_CELL)),
+        high.map(|c| cube_of(c, SITE_CELL)),
+    );
     let mut trees = Vec::new();
     for z in first[2]..=last[2] {
         for y in first[1]..=last[1] {
