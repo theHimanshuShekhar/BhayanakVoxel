@@ -2993,12 +2993,12 @@ fn join(size: u32, face: usize, i: u32, j: u32) -> usize {
 /// of the sphere: the largest is about twice the smallest, where a plain cube projection has
 /// five times.
 /// A quadratic stands in for the equal-angle `tan`, which would need a transcendental.
-fn warp(t: f64) -> f64 {
+pub(crate) fn warp(t: f64) -> f64 {
     t * (2.0 + t.abs()) / 3.0
 }
 
 /// The inverse of [`warp`].
-fn unwarp(a: f64) -> f64 {
+pub(crate) fn unwarp(a: f64) -> f64 {
     ((1.0 + 3.0 * a.abs()).sqrt() - 1.0).copysign(a)
 }
 

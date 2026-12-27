@@ -76,6 +76,19 @@ fn the_resident_map_pages_budget_has_a_floor_and_a_ceiling() {
 }
 
 #[test]
+fn the_gully_tiles_budget_has_a_floor_and_a_ceiling() {
+    let free = |memory: u64| Profile {
+        memory,
+        ..Profile::LOW_END
+    };
+    assert_eq!(Profile::LOW_END.gully_budget(), 10 * MIB);
+    assert_eq!(free(0).gully_budget(), GULLY_FLOOR);
+    assert_eq!(free(16 * GIB).gully_budget(), 32 * MIB);
+    assert_eq!(free(128 * GIB).gully_budget(), GULLY_CEILING);
+    assert_eq!(free(u64::MAX).gully_budget(), GULLY_CEILING);
+}
+
+#[test]
 fn the_scene_budget_takes_the_cards_video_memory_with_a_floor_and_a_ceiling() {
     let with = |vram: Option<u64>, ray_queries: bool| Profile {
         threads: 8,

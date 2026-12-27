@@ -83,6 +83,14 @@ const MAP_PAGES_SHARE: u64 = 16;
 /// The share of the free memory over the low-end reference's that they may take besides.
 const MAP_PAGES_SPARE_SHARE: u64 = 8;
 
+/// The least and the most bytes of gully tiles (#419, about 80 KiB each) a profile is given
+/// ([`Profile::gully_budget`]): the floor holds the hundred tiles of the ground within 3 km, the
+/// ceiling eight times that, for a fast traveller to find the ground behind them still made.
+pub const GULLY_FLOOR: u64 = 8 * MIB;
+pub const GULLY_CEILING: u64 = 64 * MIB;
+/// The share of a profile's free memory that gully tiles may take.
+const GULLY_SHARE: u64 = 512;
+
 impl Profile {
     /// The low-end machine that the game is sized to run on (the owner's, #264): a GTX 1650 or
     /// RX 570 class PC, 4 threads, 8 GB of RAM, 4 GB of video memory, no ray queries, so the
@@ -166,6 +174,12 @@ impl Profile {
         let spare = self.memory - tight;
         (tight / MAP_PAGES_SHARE + spare / MAP_PAGES_SPARE_SHARE)
             .clamp(MAP_PAGES_FLOOR, MAP_PAGES_CEILING)
+    }
+
+    /// How many bytes of the gully pass's tiles are held (#419): a 512th of the free memory, between
+    /// [`GULLY_FLOOR`] (8 MiB) and [`GULLY_CEILING`] (64 MiB).
+    pub fn gully_budget(&self) -> u64 {
+        (self.memory / GULLY_SHARE).clamp(GULLY_FLOOR, GULLY_CEILING)
     }
 
     /// This profile in one line, for the log and the benchmark's notes.

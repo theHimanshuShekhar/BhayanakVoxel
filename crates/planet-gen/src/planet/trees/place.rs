@@ -150,6 +150,10 @@ pub(super) const SITE_SALT: u64 = 0x2d71_c3a4_90b5_e861;
 pub(super) const COPSE_SALT: u64 = 0x58e3_0f1d_a2c6_47b9;
 pub(super) const DRIFT_SALT: u64 = 0x31c7_a9e2_5d08_b64f;
 pub(super) const PATCH_SALT: u64 = 0x74a2_e1b8_09cd_35f6;
+/// Sets apart the cubes of sites of a Planet with gullies from those of one without.
+const GULLY_SALT: u64 = 0x9a31_5ce7_04b2_8df6;
+/// A box wider than this, in Voxels, asks where the Plants are on the ground without the gullies.
+const WIDE_PLANTS: f64 = 256.0;
 /// How wide a drift of flowers is, in Voxels: 25.6 m, and a patch of mushrooms 12.8 m.
 pub(super) const DRIFT_CELL: i32 = 512;
 pub(super) const PATCH_CELL: i32 = 256;
@@ -293,7 +297,13 @@ impl Planet {
     /// share of its candidates that this Planet keeps (a thin Planet's clumps are not a full one's
     /// cubes, and the cache is the process's).
     pub(super) fn sites_id(&self, layer: Layer) -> u64 {
-        let id = self.caves.id();
+        // Plants on ground with gullies and on ground without are not the same cubes.
+        let id = self.caves.id()
+            ^ if self.gullies.is_some() {
+                GULLY_SALT
+            } else {
+                0
+            };
         let bits = self.cover_density.to_bits();
         match layer {
             Layer::Trees => id,
@@ -810,7 +820,14 @@ impl Planet {
             };
             (self.shape.sea + under - 2.0, self.shape.sea + over + 2.0)
         };
-        let (under, over) = window(Detail::height_bounds_at(fields), cache);
+        // The gullies move the ground by no more than these, wherever it is.
+        let gullies = if self.gullies.is_some() {
+            (-gully::CUT, gully::RIB)
+        } else {
+            (0.0, 0.0)
+        };
+        let widened = |(low, high): (f64, f64)| (low + gullies.0, high + gullies.1);
+        let (under, over) = window(widened(Detail::height_bounds_at(fields)), cache);
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
@@ -840,11 +857,10 @@ impl Planet {
         }
         // Closer still: the coarse octaves of the detail as they are at `up`, and only the fine
         // ones as their bounds, a few metres, before the whole height is worked out.
-        let (under, over) = window(
-            self.detail
-                .height_bounds_near(up, 1.0, fields, &self.map, cache),
-            cache,
-        );
+        let near_up = self
+            .detail
+            .height_bounds_near(up, 1.0, fields, &self.map, cache);
+        let (under, over) = window(widened(near_up), cache);
         if far < under || near > over || over < self.shape.sea + LAND_MIN {
             return None;
         }
@@ -1215,6 +1231,14 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
+        // A wide box is a question about ground that may be kilometres out: without the gullies,
+        // which build no tile, and with the box widened by the most they move the ground.
+        if self.gullies.is_some() && high[0] - low[0] > WIDE_PLANTS {
+            let planet = self.clone().without_gullies();
+            let off = gully::CUT;
+            let (low, high) = (low.map(|c| c - off), high.map(|c| c + off));
+            return planet.plant_reach(layer, level, low, high);
+        }
         if !self.layer_may_reach(layer, low, high, size) {
             return 0.0;
         }
@@ -1284,6 +1308,11 @@ impl Planet {
     ) {
         if !self.plants || level > self.layer_levels(layer) {
             return;
+        }
+        // Voxels too wide for the gullies have their Plants on the ground without them.
+        let planet = self.seen_from(f64::from(1u32 << level));
+        if planet.gullies.is_none() && self.gullies.is_some() {
+            return planet.plant_layer(layer, level, coord, brick);
         }
         let samples = Samples::new(level, coord);
         let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
@@ -1465,6 +1494,10 @@ impl Planet {
     ) -> Option<Material> {
         if !self.plants || size <= f64::from(1u32 << self.plant_levels) {
             return None;
+        }
+        let planet = self.seen_from(size);
+        if planet.gullies.is_none() && self.gullies.is_some() {
+            return planet.canopy_tint(point, radius, size, surface, cache);
         }
         let (fields, blend) = self
             .map
