@@ -286,7 +286,7 @@ pub const NIGHT_DIM: [f32; 2] = [0.04, 0.25];
 /// [`NIGHT_COOL`] and [`NIGHT_DIM`] for land where all the night's light is the Moon's: bluer, as
 /// the air reddens the Moon's light first, and reaching the ground under a high full Moon. The sky
 /// and the stars do not take them.
-pub const MOONLIT_COOL: [f32; 3] = [0.70, 1.015, 1.75];
+pub const MOONLIT_COOL: [f32; 3] = [0.64, 1.015, 1.92];
 pub const MOONLIT_DIM: [f32; 2] = [0.3, 0.9];
 
 /// The night Grade's ground on a linear, exposed `colour`, `weight` of it (the CPU twin of
