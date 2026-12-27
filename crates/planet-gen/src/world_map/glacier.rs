@@ -1422,7 +1422,10 @@ mod tests {
                     d.map(|c| c * glaciers.radius)
                 };
                 let (a, b) = (at(face, i, j), at(f, x, y));
-                let apart: f64 = (0..3).map(|n| (a[n] - b[n]).powi(2)).sum::<f64>().sqrt();
+                let apart = (0..3)
+                    .map(|n| (a[n] - b[n]) * (a[n] - b[n]))
+                    .sum::<f64>()
+                    .sqrt();
                 // The nearest water may be a little farther than this neighbour's ramp says,
                 // where no centreline ends near it.
                 let limit = front_limit(apart * 1.5).expect("a neighbour is near");

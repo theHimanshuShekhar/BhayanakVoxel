@@ -632,7 +632,11 @@ fn main() {
             .map(|(f, i, j, _)| map.texel_direction(f, i, j))
             .collect()
     };
-    if let Some(&d) = iced.get(iced.len() / 2) {
+    // Where the warped ground (#417) still has ice there.
+    let middle = iced[iced.len() / 2..]
+        .iter()
+        .find(|&&d| planet.map().fields_at(d).ice.is_finite());
+    if let Some(&d) = middle {
         let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
         let radius = planet.sea_radius() + planet.map().fields_at(d).ice;
         let at = d.map(|c| c / length * radius);
