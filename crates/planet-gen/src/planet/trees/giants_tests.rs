@@ -4,7 +4,7 @@
 
 use super::giants::{APART, SPACE};
 use super::habit::{Reacts, Shaping, Surroundings, shaping_of};
-use super::place::Stand;
+use super::place::{Stand, crowd_of, cube_of};
 use super::tests::{box_at, box_is_biome, texels_of};
 use super::*;
 use crate::caves::Dice;
@@ -289,4 +289,43 @@ fn a_fallen_giant_is_a_few_shapes_and_there_while_its_wood_is_drawn() {
             }
         }
     }
+}
+
+#[test]
+fn a_tree_left_in_a_grove_is_shaped_as_in_a_forest() {
+    let planet = planet();
+    let mut cache = crate::detail::Cache::default();
+    let mut seen = 0;
+    for grove in planet.groves() {
+        let (low, high) = box_at(grove.up, 20.0 * M);
+        let (first, last) = (
+            low.map(|c| cube_of(c, SITE_CELL)),
+            high.map(|c| cube_of(c, SITE_CELL)),
+        );
+        for z in first[2]..=last[2] {
+            for y in first[1]..=last[1] {
+                for x in first[0]..=last[0] {
+                    for site in planet.plant_sites_in(Layer::Trees, [x, y, z], &mut cache) {
+                        let Some(form) = site.kind.form() else {
+                            continue;
+                        };
+                        if planet.grove_share(site.spot.up) < 1.0 {
+                            continue;
+                        }
+                        let row = crate::biomes::table().get(site.spot.biome);
+                        let forest = crowd_of(row) * form.reacts.crowd;
+                        let shaping = planet.shaping(&form.reacts, &site, &mut cache);
+                        assert!(
+                            shaping.crowd.iter().all(|&c| c >= forest - 1e-9),
+                            "{:?} {:?} under {forest}",
+                            site.kind,
+                            shaping.crowd
+                        );
+                        seen += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen >= 10, "{seen} trees in the groves");
 }

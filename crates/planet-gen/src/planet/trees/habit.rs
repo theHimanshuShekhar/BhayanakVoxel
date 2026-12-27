@@ -674,7 +674,11 @@ impl Planet {
             // lone jungle giant is open above the canopy.
             [self.grove_share(spot.up).max(LONE_CROWD); 4]
         } else {
+            // In a redwood grove the giants' shade crowds a tree as a forest does, though few
+            // of its own layer are left round it.
+            let shade = self.grove_share(spot.up) * SOME_SIDE;
             self.crowding(spot.anchor, [ahead, aside, spot.up], cache)
+                .map(|w| w.max(shade))
         };
         // A draw of its own, far past what the tree's growth takes.
         let mut dice = site.dice_after(TWIST_DRAW);
