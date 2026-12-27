@@ -155,6 +155,17 @@ const MARKED_METRES: f64 = 2.0;
 /// The slope that carved rock holds, as rise over run in thousandths: 60°.
 pub(super) const WALL_TALUS_MILLI: i32 = 1750;
 
+/// The salt of the draw of the ice's receivers (`routing::receivers_scattered`).
+const SCATTER_SALT: u64 = 0x1CE5_CA77_E419_0001;
+
+/// How far the joints of the ice's troughs stand off their coarse texels' centres, in coarse texels,
+/// at most half of it either way on each axis. A trough runs from a texel to its receiver, one of
+/// eight directions: from centre to centre, a long one is a straight groove, and the grooves beside
+/// it are parallel to it (#419).
+const NODE_JITTER: f64 = 0.7;
+/// The salt of that draw.
+const NODE_SALT: u64 = 0x1CE5_0FF5_E419_0001;
+
 /// What keys the map's cache: every number that shapes the carving.
 pub(super) fn key() -> u64 {
     let numbers = [
@@ -183,6 +194,10 @@ pub(super) fn key() -> u64 {
         BASIN,
         f64::from(BASIN_CELL),
         f64::from(STAIR_CELL),
+        f64::from(SCATTER_SALT as u32),
+        f64::from(routing::SCATTER_POWER),
+        NODE_JITTER,
+        f64::from(NODE_SALT as u32),
         f64::from(SLOPE_CELL),
         WALL_SLOPE[0],
         WALL_SLOPE[1],
@@ -493,11 +508,23 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
         false,
     );
     let mut receiver = vec![NONE; count];
-    routing::receivers(&surface, grid, threads, &mut receiver);
+    routing::receivers_scattered(&surface, grid, threads, &mut receiver, SCATTER_SALT);
 
     let direction = |t: usize| {
         let (face, i, j) = split(coarse.size, t);
         centre(coarse.size, face, i, j)
+    };
+    let angle = std::f64::consts::FRAC_PI_2 / f64::from(coarse.size);
+    // Where a trough, a fjord or a cirque at a texel stands: its centre, moved by NODE_JITTER.
+    let node = |t: usize| {
+        let h = routing::draw_of(t, NODE_SALT);
+        let d = direction(t);
+        let p: [f64; 3] = std::array::from_fn(|k| {
+            let off = ((h >> (21 * k)) & 0xFFFF) as f64 / 65536.0 - 0.5;
+            d[k] + off * NODE_JITTER * angle
+        });
+        let length = p.iter().map(|c| c * c).sum::<f64>().sqrt();
+        p.map(|c| c / length)
     };
     // The temperature of the ice age at each texel.
     let mut cold = vec![0f32; count];
@@ -629,7 +656,7 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
     let position = |up: [f64; 3]| up.map(|c| (c * radius) as f32);
     let mut cut: Vec<(u32, Seed)> = Vec::new();
     for trunk in &trunks {
-        let at = |p: &fjord::Point| position(direction(p.texel as usize));
+        let at = |p: &fjord::Point| position(node(p.texel as usize));
         let slope = |p: &fjord::Point| {
             let draw = value_noise(
                 salts[2],
@@ -686,7 +713,7 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
             let slope = WALL_SLOPE[0]
                 + (WALL_SLOPE[1] - WALL_SLOPE[0])
                     * (0.5 + 0.5 * value_noise(salts[2], lattice(up), SLOPE_CELL, &mut None));
-            let at = position(up);
+            let at = position(node(t));
             let width = half_width(size, s, fade) as f32;
             let r = receiver[t];
             if !trunk && r != NONE && surface[r as usize] >= 0 {
@@ -703,7 +730,7 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
                     t as u32,
                     Seed {
                         a: at,
-                        b: position(direction(r)),
+                        b: position(node(r)),
                         floor: [floor[t].0, end],
                         base: [floor[t].1, end_base],
                         half_width: [width, end_width],
@@ -738,8 +765,8 @@ pub(super) fn carve(heights: &mut [i16], setting: Setting<'_>) -> Carved {
                 // The floor comes down to the lip, a little downstream.
                 let lip = flows(t, cirque + 150.0);
                 heads.push(Head {
-                    at: up,
-                    lip: direction(lip),
+                    at: node(t),
+                    lip: node(lip),
                     radius: cirque,
                 });
                 let head_z = f64::from(coarse.least[t]) / per_metre;

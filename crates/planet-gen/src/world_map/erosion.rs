@@ -180,6 +180,9 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
         KDT.to_bits(),
         UPLIFT_METRES.to_bits(),
         u64::from(COARSE_FACTOR),
+        u64::from(routing::SCATTER_POWER),
+        RECEIVER_SALT,
+        UPSAMPLE_DEGREE,
         ERODIBILITY_SOFT.to_bits(),
         ERODIBILITY_HARD.to_bits(),
         DIFFUSION_SOFT_M2.to_bits(),
@@ -194,9 +197,13 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
     })
 }
 
-/// The salt of the receivers' hash jitter in the solve (see `routing::receivers_jittered`): a
+/// The salt of the receivers' draw in the solve (see `routing::receivers_scattered`): a
 /// constant, so that the map is the same whatever the seed's other hashes.
 const RECEIVER_SALT: u64 = 0x0E20_51D0_7E0A_CE1E;
+
+/// How the coarse steps' changes are spread onto the map ([`upsample`]): the B-spline's degree. The
+/// cache's probe is too small to take the coarse path, so it is in the key.
+const UPSAMPLE_DEGREE: u64 = 2;
 
 /// The arrays of a step, allocated once for the run: the receivers, the surface, the donors a
 /// texel waits for, the order of the texels, and the fill's two arrays, which the step uses again
@@ -451,7 +458,7 @@ fn step_once(
     let face = units.len();
     routing::fill(h, grid, threads, &work.scratch, &mut work.surface, false);
     parts.fill += lap();
-    routing::receivers_jittered(
+    routing::receivers_scattered(
         &work.surface,
         grid,
         threads,
@@ -723,19 +730,25 @@ fn downsample(
     (height, up, hard, vec![16u8; sc * sc])
 }
 
-/// `delta` of a map of `size_c` texels a face, smoothly interpolated to `size` texels a face:
-/// bilinear between the centres of the coarse texels, over the faces' edges.
+/// `delta` of a map of `size_c` texels a face, smoothly interpolated to `size` texels a face: a
+/// quadratic B-spline over the coarse texels' centres, over the faces' edges. Not bilinear (#419):
+/// that draws a coarse channel that runs diagonally as a string of pits with a ridge between each
+/// two, and the fine steps then cut every ridge on the same diagonal, a straight ruled gully.
 fn upsample(delta: &[i32], size_c: u32, size: u32, factor: u32, threads: usize) -> Vec<i32> {
     let count = 6 * (size as usize).pow(2);
     let mut out = vec![0i32; count];
     let width = size as usize;
-    let f = i64::from(factor);
-    // The coarse coordinate of fine texel `k` is (2k + 1 - factor) / (2 factor): its floor and
-    // the remainder, in 1/(2 factor).
-    let split = |k: usize| -> (i32, f64) {
-        let num = 2 * k as i64 + 1 - f;
-        let i0 = num.div_euclid(2 * f);
-        (i0 as i32, (num - i0 * 2 * f) as f64 / (2 * f) as f64)
+    let f = factor as usize;
+    // Fine texel `k` is in coarse texel `k / factor`, and `(2k + 1) / (2 factor) - 1/2` of a
+    // coarse texel from that one's centre: the weights of it and the two beside it.
+    let split = |k: usize| -> (i32, [f64; 3]) {
+        let t = (2 * (k % f) + 1) as f64 / (2 * f) as f64 - 0.5;
+        let weights = [
+            0.5 * (0.5 - t) * (0.5 - t),
+            0.75 - t * t,
+            0.5 * (0.5 + t) * (0.5 + t),
+        ];
+        ((k / f) as i32, weights)
     };
     let last = size_c as i32 - 1;
     let read = |face: usize, i: i32, j: i32| -> f64 {
@@ -763,14 +776,14 @@ fn upsample(delta: &[i32], size_c: u32, size: u32, factor: u32, threads: usize) 
         for (k, slot) in chunk.iter_mut().enumerate() {
             let index = from + k;
             let (face, rest) = (index / (width * width), index % (width * width));
-            let ((i0, fx), (j0, fy)) = (split(rest % width), split(rest / width));
-            let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-            let v = lerp(
-                lerp(read(face, i0, j0), read(face, i0 + 1, j0), fx),
-                lerp(read(face, i0, j0 + 1), read(face, i0 + 1, j0 + 1), fx),
-                fy,
-            );
-            *slot = (v + 0.5) as i32;
+            let ((ci, wi), (cj, wj)) = (split(rest % width), split(rest / width));
+            let mut v = 0.0;
+            for (dj, wj) in (-1..=1).zip(wj) {
+                for (di, wi) in (-1..=1).zip(wi) {
+                    v += wi * wj * read(face, ci + di, cj + dj);
+                }
+            }
+            *slot = v.round() as i32;
         }
     });
     out

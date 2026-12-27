@@ -14,7 +14,8 @@
 //!
 //! **The receivers.** Each texel drains to its steepest lower neighbour of the filled surface. The
 //! texels of a lake have none, and drain across it toward the texels that do, breadth first, so a
-//! lake's flow reaches its outlet.
+//! lake's flow reaches its outlet. The erosion's solve and the ice draw theirs by slope instead
+//! ([`receivers_scattered`]), so their flow lines are not tied to the eight directions.
 //!
 //! **MFD** (Holmgren). The area that drains through a texel is split among *all* its lower
 //! neighbours, by their slope to the fourth power (two products), in whole numbers so that the sum
@@ -475,15 +476,17 @@ pub(super) fn receivers(surface: &[i32], grid: Grid, threads: usize, receiver: &
     receivers_with(surface, grid, threads, receiver, None);
 }
 
-/// [`receivers`] for the erosion's solve (#417): each neighbour's score is scaled by a fixed hash
-/// of the texel, the slot and `seed`, between 0.65 and 1.35, so that the steepest-descent choice
-/// among the eight neighbours is not always the one a grid axis or diagonal favours. With one
-/// receiver a texel, the stream-power solve carves ridges and valleys along the eight directions
-/// (the diagonal combing of an alpine range); jittered, it follows the slope's own direction on
-/// average. The receiver is still strictly lower, so the forest stays acyclic and the order of the
-/// solve is as before. The map's final routing uses [`receivers`], unjittered, so that a river
-/// runs where the elevation goes down the most.
-pub(super) fn receivers_jittered(
+/// [`receivers`] for the erosion's solve and the ice's flow (#417, #419): each texel takes one of
+/// its lower neighbours at random, with odds as the slope towards it to the power
+/// [`SCATTER_POWER`] (Fairfield and Leymarie's rho8). The steepest neighbour is one of eight
+/// directions, so on a range's flank every flow line ran beside the next without meeting it, and
+/// the solve cut straight, parallel gullies; drawn by slope, the lines wander and join, and follow
+/// the slope's own direction on average. The draw is a hash of the texel and `seed` alone, so it
+/// is the same at any thread count and from step to step while the slopes hold. The receiver is
+/// still strictly lower, so the forest stays acyclic and the order of the solve is as before. The
+/// map's final routing uses [`receivers`], so that a river runs where the ground goes down the
+/// most.
+pub(super) fn receivers_scattered(
     surface: &[i32],
     grid: Grid,
     threads: usize,
@@ -493,17 +496,17 @@ pub(super) fn receivers_jittered(
     receivers_with(surface, grid, threads, receiver, Some(seed));
 }
 
-/// A hash of a texel, a slot and a seed to between 665 and 1335 thousandths (a splitmix64 mix:
-/// integers only, so the same on every machine and at any thread count).
-fn jitter_of(index: usize, slot: usize, seed: u64) -> i64 {
-    let mut x = (index as u64)
-        .wrapping_mul(8)
-        .wrapping_add(slot as u64)
-        .wrapping_add(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+/// The power of the slope that a neighbour's odds are in [`receivers_scattered`]: 1 wanders the
+/// most and cuts the least, a high power is the steepest neighbour again.
+pub(super) const SCATTER_POWER: u32 = 2;
+
+/// A hash of a texel and a seed (a splitmix64 mix: integers only, so the same on every machine
+/// and at any thread count).
+pub(super) fn draw_of(index: usize, seed: u64) -> u64 {
+    let mut x = (index as u64).wrapping_add(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^= x >> 31;
-    665 + (x % 671) as i64
+    x ^ (x >> 31)
 }
 
 fn receivers_with(
@@ -511,7 +514,7 @@ fn receivers_with(
     grid: Grid,
     threads: usize,
     receiver: &mut [u32],
-    jitter: Option<u64>,
+    scatter: Option<u64>,
 ) {
     let count = surface.len();
     par_fill(receiver, PIECE, threads, |index| {
@@ -521,6 +524,7 @@ fn receivers_with(
         }
         let around = grid.neighbours(index);
         let mut best = (0i64, NONE);
+        let mut odds = [0u64; 8];
         for (slot, &n) in around.iter().enumerate() {
             if n == NONE {
                 continue;
@@ -529,15 +533,24 @@ fn receivers_with(
             if drop <= 0 {
                 continue;
             }
-            let mut score = drop * SLOPE_WEIGHT[slot];
-            if let Some(seed) = jitter {
-                score = score * jitter_of(index, slot, seed) / 1000;
-            }
+            let score = drop * SLOPE_WEIGHT[slot];
+            // At most 2^19 units of drop, so eight squares are far inside a u64.
+            odds[slot] = ((score / 1000).max(1) as u64).pow(SCATTER_POWER);
             if score > best.0 {
                 best = (score, n);
             }
         }
-        if best.1 == NONE { FLAT } else { best.1 }
+        let Some(seed) = scatter.filter(|_| best.1 != NONE) else {
+            return if best.1 == NONE { FLAT } else { best.1 };
+        };
+        let mut draw = draw_of(index, seed) % odds.iter().sum::<u64>();
+        for (slot, &share) in odds.iter().enumerate() {
+            if draw < share {
+                return around[slot];
+            }
+            draw -= share;
+        }
+        best.1
     });
     // The flat texels (a lake's, or a plateau's) drain toward the texels of their flat that have a
     // way down, breadth first: a round is the texels one step further from them.
