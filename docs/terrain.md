@@ -938,9 +938,11 @@ Settled with you on 2026-12-24 (#418):
 
 - **Cause of the straight, parallel gullies.** Every flow line took the steepest of eight neighbours, so on a range's flank the lines ran side by side without meeting, and both the stream-power solve and the ice's troughs cut a groove along each.
 - **Receivers by slope** (`routing::receivers_scattered`): the erosion's solve and the ice's flow draw each texel's receiver among its lower neighbours, with odds as the slope squared (rho8), from a hash of the texel. The map's final routing is still the steepest neighbour.
-- **The coarse erosion's change is upsampled by a quadratic B-spline**, not bilinearly, which strung pits along the channels that now run diagonally.
+- **The coarse erosion's change is upsampled by a Mitchell-Netravali cubic** (B = C = 1/3). Bilinear strung pits along the channels that now run diagonally. A B-spline smoothed the small lakes' basins away (2075 lakes against 2507), and Catmull-Rom overshot and made 2847; Mitchell gives 2461.
 - **The ice's troughs, fjords and cirques stand off their coarse texels' centres** by up to 0.35 of a coarse texel on each axis (`ice::NODE_JITTER`).
 - **Lake shores** (`rivers.rs`): the lake's edge moves in by up to half a texel on two octaves of value noise, and the bank outside it takes the Relief's detail back over 4 m. The water level is unchanged.
+- **The bank takes only 10 cm of the detail's hollows** (`rivers::BANK_HOLLOW`): the bank stands 15 cm over the water, and the whole of a hollow (down to 3.6 m) cut a thin black trench along the water's edge.
+- **Over drowned ground a river within half a metre of sea level is the sea** (`rivers.rs`): two rivers that met on a 2.8 m deep sea bed left their water standing up to 37 cm over the sea round them. It eases out by a metre above the sea, so there is no step.
 
 ### One shared warp
 

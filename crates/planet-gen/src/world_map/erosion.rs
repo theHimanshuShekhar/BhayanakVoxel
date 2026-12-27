@@ -182,7 +182,7 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
         u64::from(COARSE_FACTOR),
         u64::from(routing::SCATTER_POWER),
         RECEIVER_SALT,
-        UPSAMPLE_DEGREE,
+        UPSAMPLE_SPLINE,
         ERODIBILITY_SOFT.to_bits(),
         ERODIBILITY_HARD.to_bits(),
         DIFFUSION_SOFT_M2.to_bits(),
@@ -201,9 +201,9 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
 /// constant, so that the map is the same whatever the seed's other hashes.
 const RECEIVER_SALT: u64 = 0x0E20_51D0_7E0A_CE1E;
 
-/// How the coarse steps' changes are spread onto the map ([`upsample`]): the B-spline's degree. The
+/// How the coarse steps' changes are spread onto the map ([`upsample`]): which spline. The
 /// cache's probe is too small to take the coarse path, so it is in the key.
-const UPSAMPLE_DEGREE: u64 = 2;
+const UPSAMPLE_SPLINE: u64 = 4;
 
 /// The arrays of a step, allocated once for the run: the receivers, the surface, the donors a
 /// texel waits for, the order of the texels, and the fill's two arrays, which the step uses again
@@ -731,27 +731,35 @@ fn downsample(
 }
 
 /// `delta` of a map of `size_c` texels a face, smoothly interpolated to `size` texels a face: a
-/// quadratic B-spline over the coarse texels' centres, over the faces' edges. Not bilinear (#419):
-/// that draws a coarse channel that runs diagonally as a string of pits with a ridge between each
-/// two, and the fine steps then cut every ridge on the same diagonal, a straight ruled gully.
+/// Mitchell-Netravali cubic (B = C = 1/3) over the coarse texels' centres, over the faces' edges.
+/// Not bilinear (#419): that draws a coarse channel that runs diagonally as a string of pits with
+/// a ridge between each two, and the fine steps then cut every ridge on the same diagonal, a
+/// straight ruled gully. Nor the two ends of the cubics' family: a B-spline smooths the small
+/// lakes' basins away (a quadratic one lost a sixth of the lakes), and Catmull-Rom overshoots and
+/// makes a seventh more of them than there were.
 fn upsample(delta: &[i32], size_c: u32, size: u32, factor: u32, threads: usize) -> Vec<i32> {
     let count = 6 * (size as usize).pow(2);
     let mut out = vec![0i32; count];
     let width = size as usize;
-    let f = factor as usize;
-    // Fine texel `k` is in coarse texel `k / factor`, and `(2k + 1) / (2 factor) - 1/2` of a
-    // coarse texel from that one's centre: the weights of it and the two beside it.
-    let split = |k: usize| -> (i32, [f64; 3]) {
-        let t = (2 * (k % f) + 1) as f64 / (2 * f) as f64 - 0.5;
-        let weights = [
-            0.5 * (0.5 - t) * (0.5 - t),
-            0.75 - t * t,
-            0.5 * (0.5 + t) * (0.5 + t),
-        ];
-        ((k / f) as i32, weights)
+    let f = i64::from(factor);
+    // The coarse coordinate of fine texel `k` is (2k + 1 - factor) / (2 factor): its floor and,
+    // from the remainder, the weights of the texel before that one, itself and the two after it.
+    let split = |k: usize| -> (i32, [f64; 4]) {
+        let num = 2 * k as i64 + 1 - f;
+        let i0 = num.div_euclid(2 * f);
+        let t = (num - i0 * 2 * f) as f64 / (2 * f) as f64;
+        // The kernel at `x` coarse texels, under 1 and from 1 to 2.
+        let near = |x: f64| (x * x * (7.0 * x - 12.0) + 16.0 / 3.0) / 6.0;
+        let far = |x: f64| (x * (x * (12.0 - 7.0 / 3.0 * x) - 20.0) + 32.0 / 3.0) / 6.0;
+        (
+            i0 as i32,
+            [far(1.0 + t), near(t), near(1.0 - t), far(2.0 - t)],
+        )
     };
     let last = size_c as i32 - 1;
     let read = |face: usize, i: i32, j: i32| -> f64 {
+        // Two texels past an edge reads as one: its weight is under a tenth.
+        let (i, j) = (i.clamp(-1, last + 1), j.clamp(-1, last + 1));
         let (ci, cj) = (i.clamp(0, last), j.clamp(0, last));
         let at = |(f, a, b): (usize, u32, u32)| f64::from(delta[join(size_c, f, a, b)]);
         let inner = at((face, ci as u32, cj as u32));
@@ -778,8 +786,8 @@ fn upsample(delta: &[i32], size_c: u32, size: u32, factor: u32, threads: usize) 
             let (face, rest) = (index / (width * width), index % (width * width));
             let ((ci, wi), (cj, wj)) = (split(rest % width), split(rest / width));
             let mut v = 0.0;
-            for (dj, wj) in (-1..=1).zip(wj) {
-                for (di, wi) in (-1..=1).zip(wi) {
+            for (dj, wj) in (-1..=2).zip(wj) {
+                for (di, wi) in (-1..=2).zip(wi) {
                     v += wi * wj * read(face, ci + di, cj + dj);
                 }
             }

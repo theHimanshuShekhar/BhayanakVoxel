@@ -88,6 +88,9 @@ const SHORE_FIRST: f64 = 0.7;
 const SHORE_SALT: u64 = 0x5408_EDA7_E419_0001;
 /// Over how many metres out from the water's edge a lake's bank takes on the land's own detail.
 const BANK_ROUGH_OVER: f64 = 4.0;
+/// The most the land's detail takes from the bank, in metres: less than the 15 cm it stands over
+/// the water.
+const BANK_HOLLOW: f64 = 0.1;
 /// How deep the bank Material goes, in Voxels: 50 cm. The Material is the Biome's own `bank` (#294).
 pub(crate) const BANK_DEPTH: f64 = 0.5 * VPM;
 
@@ -1206,8 +1209,11 @@ impl Near {
             let slope = if d_m < edge_m { 1.0 } else { 0.5 };
             let rim = level / VPM + 0.15 - slope * (d_m - edge_m).abs();
             // Outside the water the bank takes the land's own detail, so that it is as rough as
-            // the ground round it: none at the water's edge, which keeps its 15 cm (#419).
-            let rough = detail_m * (1.0 - mask) * smoothstep(0.0, BANK_ROUGH_OVER, d_m - edge_m);
+            // the ground round it: none at the water's edge, which keeps its 15 cm, and only
+            // 10 cm of the detail's hollows, which would else dig below the water (#419).
+            let rough = detail_m.max(-BANK_HOLLOW)
+                * (1.0 - mask)
+                * smoothstep(0.0, BANK_ROUGH_OVER, d_m - edge_m);
             (fade > 0.0).then_some((d_m < edge_m, level / VPM, fade, rim, rim + rough))
         });
         let fall_span = fall_high - fall_low;
