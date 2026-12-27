@@ -2172,3 +2172,13 @@ The order is now: the bubble within about 25 m (ground and its trees), then what
 - **The 13 frames a second** of these runs is the present wait, not the game. With Fifo the GPU is 0 to 25 % busy and each frame waits about 65 ms for the surface; with vsync off (instrumented build) the same scene ran at 80 to 170 frames a second with the GPU at 99 %. `nvidia-smi` reported no active display on the card during the runs, so the likeliest cause is a monitor that is off or on another input; that was not checked at the desk. Workers held back (512 jobs not yet taken in) were 0.6 to 0.7 of 14 in the first 29 s with Fifo and 1.1 with vsync off.
 - **The scene thread** used 0.47 to 0.50 of a core on average, over 0.7 of one in about a third of the seconds (mostly taking finished bricks in), and held the workers back by 0.1 to 0.2 of 14 on average: not what limits loading here.
 - **Memory with mimalloc.** At the same number of finished jobs (480 000) the peak working set so far was 6.9 GB with the process heap and 7.2 to 7.5 GB with mimalloc, so about 0.2 to 0.6 GB of the 2.1 GB above is the allocator and the rest is more of the world loaded (4 million further jobs). The heap also gave memory back late in its runs (down to 4.4 to 5.5 GB), mimalloc did not.
+
+## Curtains on trees (#529)
+
+Vines, beards and woody ropes are more shapes on the trees that have them (`planet/trees/curtains.rs`). Nothing new runs on its own thread and nothing is kept outside the caches there were.
+
+- **Generation**, `gen_cost --sets forest,meadow`, CPU µs a brick, without and with curtains from one binary, one straight after the other: forest 33.90 → 35.35 (+4.3 %); meadow, which has no curtains, 15.82 → 18.41 (+16 %), which is the noise of the shared dev box in that pair. A pair before the cords were given their clumps: forest 31.20 → 33.50 (+7.4 %), meadow 15.78 → 15.81.
+- **Where curtains hang** (25.6 m cubes of level-0 and level-2 bricks in the Jungle, the Wetlands and the Temperate forest): two pairs of runs disagreed in sign (+26 % to −8 %), so the load of the shared dev box hid the difference in time. Owed on an idle machine.
+- **Brick heap bytes** in those cubes: Jungle +3.5 % (level 0) and +3.0 % (level 2), about 0.7 MB a spot; Wetlands +0.8 % and +0.2 %; Temperate forest +0.2 % and none.
+- **Plant cache**, the forest cubes of `a_cube_with_plants...`: mean 22 827 → 23 693 bytes a cube (+3.8 %), the fullest 63 440 → 65 324. No budget was raised. **Follow-up:** the test limits a cube to 65 536 bytes, so about 200 bytes are left for the other tree tickets.
+- **The low end** keeps 35 % of the curtains (`Planet::with_curtain_density`, sized from `machine::profile()`), a stable subset.
