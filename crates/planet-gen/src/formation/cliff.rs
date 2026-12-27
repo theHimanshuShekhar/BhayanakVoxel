@@ -17,10 +17,10 @@
 //! - **Value.** [`Shape::value`] is the least of the distances to the smooth envelope of `P` and to
 //!   the back, so it is above zero wherever the shape is and falls by at most [`Shape::slope`].
 //!   [`Shape::reaches`] knows a tighter test from the slab's frame.
-//! - **Where.** A site is a cube of 200 m, on a texel whose Biome row lists "leaning cliffs" and
+//! - **Where.** A site is a cube of 120 m, on a texel whose Biome row lists "leaning cliffs" and
 //!   whose ground at the site is steeper than 45° (`>= 1` Voxel of rise for a Voxel of run, the
-//!   map's slope there). The sites are grouped on **cliff lines**: only some blocks of 1.6 km
-//!   have any ([`REGION_CHANCE`]), and in one only the sites within [`LINE_HALF`] of a level of
+//!   map's slope there). The sites are grouped on **cliff lines**: not every block of 1.6 km
+//!   has any ([`REGION_CHANCE`]), and in one only the sites within [`LINE_HALF`] of a level of
 //!   every [`LINE_STEP`] of height stand, so slabs join into bands along the contour. The
 //!   allowance is the row's density for the texel (the texel's steepest slope or a neighbour's
 //!   must be 45° at least, which the site's slope is under). Slabs skip river channels and lakes.
@@ -144,6 +144,88 @@ fn unit(seed: u64, at: [i32; 3]) -> f64 {
     (hash(seed, at) >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
 }
 
+/// How many columns and beds a slab draws when it is made: the columns about the middle one and
+/// the beds from [`BEDS_UNDER`] under the anchor's. They cover what a slab can reach; one outside
+/// them is drawn where it is asked for.
+const COLUMNS_DRAWN: usize = 32;
+const BEDS_DRAWN: usize = 52;
+const BEDS_UNDER: i32 = 30;
+
+/// The draws of a column: how its crest tilts and how high it is, and how far it stands out.
+#[derive(Clone, Copy)]
+struct Column {
+    tilt: f64,
+    crest: f64,
+    step: f64,
+}
+
+impl Column {
+    fn draw(salt: u64, column: i32) -> Column {
+        Column {
+            tilt: unit(salt, [column, 0, 9]),
+            crest: unit(salt, [column, 0, 3]),
+            step: unit(salt, [column, 0, 4]),
+        }
+    }
+}
+
+/// The draws of a bed: its floor over the sea and how hard it is, which every slab of the Planet
+/// shares, and the width, slant and place of this slab's blocks in it.
+#[derive(Clone, Copy)]
+struct Bed {
+    floor: f64,
+    hard: f64,
+    width: f64,
+    slant: f64,
+    phase: f64,
+}
+
+impl Bed {
+    fn draw(seed: u64, salt: u64, bed: i32) -> Bed {
+        let off = BED_JITTER * (2.0 * unit(seed ^ BED_SALT, [bed, 1, 0]) - 1.0);
+        Bed {
+            floor: f64::from(bed) * BED + off,
+            hard: unit(seed ^ BED_SALT, [bed, 0, 0]),
+            width: unit(salt, [bed, 0, 5]),
+            slant: unit(salt, [bed, 0, 10]),
+            phase: unit(salt, [bed, 0, 6]),
+        }
+    }
+}
+
+/// What a slab's columns and beds draw, once: every Voxel by the slab asks for them.
+#[derive(Clone, Copy)]
+struct Draws {
+    seed: u64,
+    /// The columns' width and place.
+    width: f64,
+    phase: f64,
+    columns: [Column; COLUMNS_DRAWN],
+    first_bed: i32,
+    beds: [Bed; BEDS_DRAWN],
+}
+
+impl Draws {
+    fn new(seed: u64, salt: u64, level: f64) -> Draws {
+        let first_bed = (level / BED).floor() as i32 - BEDS_UNDER;
+        let middle = (COLUMNS_DRAWN / 2) as i32;
+        Draws {
+            seed,
+            width: unit(salt, [0, 0, 1]),
+            phase: unit(salt, [0, 0, 2]),
+            columns: std::array::from_fn(|k| Column::draw(salt, k as i32 - middle)),
+            first_bed,
+            beds: std::array::from_fn(|k| Bed::draw(seed, salt, first_bed + k as i32)),
+        }
+    }
+}
+
+impl std::fmt::Debug for Draws {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Draws")
+    }
+}
+
 /// One slab. See the module documentation.
 #[derive(Clone, Copy, Debug)]
 pub struct Slab {
@@ -171,6 +253,8 @@ pub struct Slab {
     /// How far the fitted ground at `z = 0` is above the anchor's level, at [`COLUMNS`] places from
     /// `-(half_length + widen)` to `half_length + widen` along.
     pub offsets: [f64; COLUMNS],
+    /// The hashes of `salt` and `level`, drawn once.
+    draws: Draws,
 }
 
 impl Slab {
@@ -267,23 +351,30 @@ impl Slab {
         end * (jut + DIP) - DIP
     }
 
-    /// The height over the sea of the floor of bed `bed`, the same in every slab of the Planet.
-    fn floor_of(seed: u64, bed: i32) -> f64 {
-        f64::from(bed) * BED + BED_JITTER * (2.0 * unit(seed ^ BED_SALT, [bed, 1, 0]) - 1.0)
+    /// The draws of bed `bed`.
+    fn bed(&self, seed: u64, bed: i32) -> Bed {
+        let drawn = self.draws.beds.get((bed - self.draws.first_bed) as usize);
+        match drawn {
+            Some(drawn) if seed == self.draws.seed => *drawn,
+            _ => Bed::draw(seed, self.salt, bed),
+        }
     }
 
     /// The crest of the column `x` along, and how far the column stands out.
     fn column(&self, x: f64) -> (f64, f64) {
-        let width = COLUMN_WIDTH.0 + (COLUMN_WIDTH.1 - COLUMN_WIDTH.0) * unit(self.salt, [0, 0, 1]);
-        let at = x / width + unit(self.salt, [0, 0, 2]);
+        let width = COLUMN_WIDTH.0 + (COLUMN_WIDTH.1 - COLUMN_WIDTH.0) * self.draws.width;
+        let at = x / width + self.draws.phase;
         let column = at.floor() as i32;
+        let drawn = (self.draws.columns)
+            .get((column + (COLUMNS_DRAWN / 2) as i32) as usize)
+            .copied()
+            .unwrap_or_else(|| Column::draw(self.salt, column));
         // The crest is not level: it falls to one side of the column or the other.
-        let tilt = TILT * (2.0 * unit(self.salt, [column, 0, 9]) - 1.0);
+        let tilt = TILT * (2.0 * drawn.tilt - 1.0);
         let tilted = tilt * width * (at - f64::from(column) - 0.5);
-        let crest =
-            self.height * (CREST_LEAST + (1.0 - CREST_LEAST) * unit(self.salt, [column, 0, 3]));
+        let crest = self.height * (CREST_LEAST + (1.0 - CREST_LEAST) * drawn.crest);
         let crest = (crest + tilted).clamp(CREST_LEAST * self.height, self.height);
-        let step = COLUMN_STEP * (2.0 * unit(self.salt, [column, 0, 4]) - 1.0);
+        let step = COLUMN_STEP * (2.0 * drawn.step - 1.0);
         (crest, step)
     }
 
@@ -301,15 +392,18 @@ impl Slab {
         let level = self.level + self.ground(x);
         let height = level + t.min(crest);
         let mut bed = (height / BED).floor() as i32;
-        if height < Slab::floor_of(seed, bed) {
+        let (mut drawn, mut above) = (self.bed(seed, bed), self.bed(seed, bed + 1));
+        if height < drawn.floor {
             bed -= 1;
-        } else if height >= Slab::floor_of(seed, bed + 1) {
+            (drawn, above) = (self.bed(seed, bed), drawn);
+        } else if height >= above.floor {
             bed += 1;
+            (drawn, above) = (above, self.bed(seed, bed + 1));
         }
-        let (floor, ceiling) = (Slab::floor_of(seed, bed), Slab::floor_of(seed, bed + 1));
-        let width = BLOCK_WIDTH.0 + (BLOCK_WIDTH.1 - BLOCK_WIDTH.0) * unit(self.salt, [bed, 0, 5]);
-        let slant = SLANT * (2.0 * unit(self.salt, [bed, 0, 10]) - 1.0);
-        let at = (x + slant * (height - floor)) / width + unit(self.salt, [bed, 0, 6]);
+        let (floor, ceiling) = (drawn.floor, above.floor);
+        let width = BLOCK_WIDTH.0 + (BLOCK_WIDTH.1 - BLOCK_WIDTH.0) * drawn.width;
+        let slant = SLANT * (2.0 * drawn.slant - 1.0);
+        let at = (x + slant * (height - floor)) / width + drawn.phase;
         // The joints are off the even spacing, so the blocks of a bed are of many widths.
         let joint_at =
             |k: i32| f64::from(k) + JOINT_JITTER * (2.0 * unit(self.salt, [bed, k, 11]) - 1.0);
@@ -336,7 +430,7 @@ impl Slab {
         // The bed's bottom and middle, over the fitted ground.
         let bottom = floor - level;
         let middle = 0.5 * (floor + ceiling) - level;
-        let hard = BED_STEP * (2.0 * unit(seed ^ BED_SALT, [bed, 0, 0]) - 1.0);
+        let hard = BED_STEP * (2.0 * drawn.hard - 1.0);
         let lip = |h: f64| if h > LIP_FROM * crest { self.lip } else { 0.0 };
         // The face's jut at the height `h`: vertical over a bed (the slope's lean taken out of
         // it). Under the foot it steps down bed by bed into the slope.
@@ -603,6 +697,8 @@ impl LeaningCliffs {
         let downhill = stand::minus([0.0; 3], slope.map(|c| c / steepness));
         let low = dice.next();
         let height = HEIGHT.0 + (HEIGHT.1 - HEIGHT.0) * low * low;
+        let salt = hash(map.seed() ^ SALT, cell);
+        let level = distance(site.point) - f64::from(map.radius()) - f64::from(SEA_LEVEL);
         let mut slab = Slab {
             anchor: site.point,
             up: site.up,
@@ -614,9 +710,10 @@ impl LeaningCliffs {
             steepness: 0.0,
             foot: dice.between(FOOT),
             lip: dice.between((0.0, LIP)).min(LIP_SHARE * height),
-            salt: hash(map.seed() ^ SALT, cell),
-            level: distance(site.point) - f64::from(map.radius()) - f64::from(SEA_LEVEL),
+            salt,
+            level,
             offsets: [0.0; COLUMNS],
+            draws: Draws::new(map.seed(), salt, level),
         };
         // The jut, which the length goes by, takes the map's slope until the ground is fitted.
         slab.steepness = steepness.min(STEEPEST);
