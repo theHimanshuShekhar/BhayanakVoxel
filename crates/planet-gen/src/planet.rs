@@ -856,8 +856,10 @@ impl Planet {
                 water: f64::NEG_INFINITY,
                 bank: false,
                 kept: 1.0,
+                beneath_curtain: None,
             },
-        };
+        }
+        .under_ice(fields.ice, fields.elevation);
         (shaped, 1.0 + (steepening - 1.0) * shaped.kept)
     }
 

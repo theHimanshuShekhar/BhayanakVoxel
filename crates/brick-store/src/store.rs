@@ -40,6 +40,11 @@ pub struct BrickStore {
     /// or lake water or a fall, and no others. Kept beside the brick, taken out with it, and not
     /// part of what is saved or hashed ([`Self::content_hash`]).
     water: HashMap<BrickCoord, WaterEntry>,
+    /// The coordinates of `water`'s entries with the fall flag, and the feet of the falls they are
+    /// ([`crate::water::fall_clusters`]), made again after a change. Level 0's are what
+    /// [`Self::fall_feet`] reads.
+    falls: std::collections::BTreeSet<BrickCoord>,
+    feet: std::sync::OnceLock<Vec<crate::FallFoot>>,
     /// Mip levels 1 and up, finest first. Empty when there is no pyramid; the stores in it have
     /// no pyramid or source of their own.
     coarse: Vec<BrickStore>,
@@ -645,7 +650,7 @@ impl BrickStore {
     pub fn remove(&mut self, coord: BrickCoord) -> Option<Brick> {
         self.plant_pending.remove(&(0, coord));
         let removed = self.take_brick(&coord);
-        self.water.remove(&coord);
+        self.drop_water(coord);
         self.diverged.unmark(coord);
         if self.streaming.is_some()
             && let Some(source) = &self.source
@@ -654,7 +659,7 @@ impl BrickStore {
             let generated = source.brick(0, coord);
             if !generated.is_air() {
                 if let Some(entry) = source.water(0, coord, &generated) {
-                    self.water.insert(coord, entry);
+                    self.put_water(coord, entry);
                 }
                 self.put_brick(coord, generated);
             }
@@ -667,7 +672,7 @@ impl BrickStore {
     pub fn discard(&mut self, coord: BrickCoord) -> Option<Brick> {
         self.plant_pending.remove(&(0, coord));
         self.diverged.unmark(coord);
-        self.water.remove(&coord);
+        self.drop_water(coord);
         self.take_brick(&coord)
     }
 
@@ -756,10 +761,31 @@ impl BrickStore {
     /// ([`Self::hold_children_with_water`] holds entries only for the children it holds).
     pub fn hold_water(&mut self, level: usize, coord: BrickCoord, entry: WaterEntry) {
         if level == 0 {
-            self.water.insert(coord, entry);
+            self.put_water(coord, entry);
         } else {
-            self.coarse[level - 1].water.insert(coord, entry);
+            self.coarse[level - 1].put_water(coord, entry);
         }
+    }
+
+    /// Puts `entry` in this level's side table.
+    fn put_water(&mut self, coord: BrickCoord, entry: WaterEntry) {
+        let changed = if entry.is_fall() {
+            self.falls.insert(coord)
+        } else {
+            self.falls.remove(&coord)
+        };
+        if changed {
+            self.feet = Default::default();
+        }
+        self.water.insert(coord, entry);
+    }
+
+    /// Takes the entry at `coord` out of this level's side table.
+    fn drop_water(&mut self, coord: BrickCoord) {
+        if self.falls.remove(&coord) {
+            self.feet = Default::default();
+        }
+        self.water.remove(&coord);
     }
 
     /// The water entry of the brick at `coord` of mip `level`, if it has one and it is held:
@@ -774,11 +800,10 @@ impl BrickStore {
     /// ([`crate::gather_fall_feet`]). The client hands this short list to the cloud pass for the
     /// mist at the falls' feet.
     pub fn fall_feet(&self, camera: [f64; 3], profile: &machine::Profile) -> Vec<crate::FallFoot> {
-        crate::water::gather_fall_feet(
-            camera,
-            self.water.iter().map(|(&coord, &entry)| (coord, entry)),
-            profile,
-        )
+        let feet = self
+            .feet
+            .get_or_init(|| crate::water::fall_clusters(self.falls.iter().copied()));
+        crate::water::nearest_fall_feet(camera, feet, profile)
     }
 
     /// How many water entries are held, at every level.
@@ -1305,7 +1330,7 @@ impl BrickStore {
             };
             removed += usize::from(store.take_brick(&child).is_some());
             store.solid_below.remove(&child);
-            store.water.remove(&child);
+            store.drop_water(child);
         }
         let s = self.streaming.as_mut().expect("it was streaming");
         s.resident.remove(&(level, coord));
