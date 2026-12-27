@@ -92,7 +92,7 @@ fn clear_view(w: &World, tree: &PlantSite, others: &[PlantSite], metres: f64, al
     let clearance = |eye: V3| {
         others
             .iter()
-            .filter(|o| o.anchor != tree.anchor && o.kind != PlantKind::Log)
+            .filter(|o| o.anchor != tree.anchor && o.height >= 3.0 * M)
             .map(|o| from_segment(o.anchor, eye, tree.anchor) - o.width)
             .fold(f64::INFINITY, f64::min)
     };
