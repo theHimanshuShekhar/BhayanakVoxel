@@ -546,8 +546,8 @@ cover = [
 plants = [
     { kind = "acacia", density = 0.009 },
     { kind = "baobab", density = 0.001 },
-    { kind = "riparian:palm", density = 0.25, lead = true },
-    { kind = "riparian:acacia", density = 0.175, lead = true },
+    { kind = "riparian:palm", density = 0.215, lead = true },
+    { kind = "riparian:acacia", density = 0.21, lead = true },
     { kind = "riparian:willow", density = 0.31, lead = true },
 ]
 
