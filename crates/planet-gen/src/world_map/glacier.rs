@@ -202,6 +202,21 @@ fn spline(t: f64) -> [f64; 4] {
     [s * s * s / 6.0, middle(t), middle(s), t * t * t / 6.0]
 }
 
+/// A smooth curve from `p[1]` at 0 to `p[2]` at 1: a monotone cubic (Fritsch and Butland), so it
+/// never goes past either, and its slope carries on into the next length's.
+fn curve(p: [f64; 4], t: f64) -> f64 {
+    let [before, rise, after] = [p[1] - p[0], p[2] - p[1], p[3] - p[2]];
+    let slope = |u: f64, v: f64| {
+        if u * v > 0.0 {
+            2.0 * u * v / (u + v)
+        } else {
+            0.0
+        }
+    };
+    let (from, to) = (slope(before, rise), slope(rise, after));
+    p[1] + t * (from + t * (3.0 * rise - 2.0 * from - to + t * (from + to - 2.0 * rise)))
+}
+
 impl Glaciers {
     fn of_tiles(
         size: u32,
@@ -313,28 +328,41 @@ impl Glaciers {
     }
 
     /// The top of the ice, in units of the map's elevation, in the cell of `face` from texel
-    /// centre `(i, j)` at `(fx, fy)` in it: the cubic B-spline of the 4 by 4 texels about the
-    /// cell, so it is a smooth curve with no crease at the texels' lines, however steep, at
-    /// every level. Over those that have a height, where those weigh more than half: so the
-    /// ice's edge over water, where the texels past it have none, is a smooth line. It is a mean
-    /// of heights, so never over the highest of them.
+    /// centre `(i, j)` at `(fx, fy)` in it: a [`curve`] along each row of the 4 by 4 texels
+    /// about the cell and one across the four of them. So it keeps every texel's height, ice one
+    /// texel wide among them, has no crease at the texels' lines however steep, at every level,
+    /// and is never over the highest of them. Where texels have no height, it covers where the
+    /// cubic B-spline's weight of those that have one is more than half, so the ice's edge over
+    /// water is a smooth line, and the others count as the B-spline's mean of those.
     #[inline]
     pub(super) fn sample(&self, face: usize, i: i32, j: i32, fx: f64, fy: f64) -> Option<f64> {
         if self.index.is_empty() {
             return None;
         }
         let block = self.block(face, i - 1, j - 1)?;
-        let (across_x, across_y) = (spline(fx), spline(fy));
-        let (mut sum, mut weight) = (0.0, 0.0);
-        for (row, wy) in block.as_chunks::<4>().0.iter().zip(across_y) {
-            for (&top, wx) in row.iter().zip(across_x) {
-                if top != BARE {
-                    sum += f64::from(top) * (wx * wy);
-                    weight += wx * wy;
+        let mut none = 0.0;
+        if block.contains(&BARE) {
+            let (across_x, across_y) = (spline(fx), spline(fy));
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for (row, wy) in block.as_chunks::<4>().0.iter().zip(across_y) {
+                for (&top, wx) in row.iter().zip(across_x) {
+                    if top != BARE {
+                        sum += f64::from(top) * (wx * wy);
+                        weight += wx * wy;
+                    }
                 }
             }
+            if weight <= 0.5 {
+                return None;
+            }
+            none = sum / weight;
         }
-        (weight > 0.5).then(|| sum / weight)
+        let height = |top: i16| if top == BARE { none } else { f64::from(top) };
+        let rows = &block.as_chunks::<4>().0;
+        Some(curve(
+            std::array::from_fn(|y| curve(rows[y].map(height), fx)),
+            fy,
+        ))
     }
 
     /// The greatest top, in units of the map's elevation, over the texels `i0..=i1` by `j0..=j1`
@@ -1338,11 +1366,14 @@ mod tests {
             assert!(slope >= -1e-9, "{x} falls");
             // No crease: the slope changes a little at a time, at the texels' lines too.
             assert!(
-                k == 0 || (slope - before).abs() < 0.1,
+                k == 0 || (slope - before).abs() < 0.3,
                 "{x}: {before} {slope}"
             );
             before = slope;
         }
+        // Ice one texel wide, in a margin well under the ground, keeps its height.
+        let ridge = one_tile(|i, _| if i == 10 { 40 } else { -120 });
+        assert_eq!(ridge.sample(0, 10, 8, 0.0, 0.3), Some(40.0));
         // A plane stays that plane, and ground with no heights about it has none.
         let glaciers = one_tile(|i, j| (i * 30 + j * 20) as i16);
         let sampled = glaciers.sample(0, 9, 12, 0.25, 0.75).expect("ice here");
