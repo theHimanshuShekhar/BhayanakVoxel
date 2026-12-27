@@ -1332,7 +1332,12 @@ impl Near {
             ground = ground.min(lifted + core * (floor - lifted).min(0.0));
         }
         let mut surface = if water.is_finite() {
-            water * VPM
+            // Over drowned ground a river within half a metre of sea level is the sea, or two
+            // that meet on the sea bed leave a sheet of their water standing over it (#419). It
+            // eases in with the depth and out by a metre of height, so there is no step.
+            let drowned = smoothstep(0.0, JUNCTION_WALL, -ground);
+            let low = 1.0 - smoothstep(JUNCTION_WALL, 2.0 * JUNCTION_WALL, water);
+            (water - water.max(0.0) * drowned * low) * VPM
         } else {
             f64::NEG_INFINITY
         };
