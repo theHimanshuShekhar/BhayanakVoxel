@@ -1,5 +1,5 @@
 //! Curtains on trees (#529, `docs/plants.md` §7): vines, beards and woody ropes. All three are one
-//! shape, cords of walk-through leaf capsules, hung on a finished tree from its own leaf clusters
+//! shape, cords of walk-through leaf capsules (vines and beards ragged with clumps), hung on a finished tree from its own leaf clusters
 //! and boughs. A curtain is part of its tree, never a Plant of its own. It is grown from a draw of
 //! its own, so the tree's wood and crown are what they are without it.
 //!
@@ -22,12 +22,16 @@ use super::*;
 pub const BEARD_MOSS: Material = Material(215);
 /// The Material of a woody rope (`materials.toml`).
 pub const LIANA: Material = Material(216);
+/// The Material of a vine (`materials.toml`).
+pub const VINE_LEAVES: Material = Material(217);
 
 const CURTAIN_SALT: u64 = 0x5ab1_e0f7_c052_9d4b;
 /// A cord's segments are about this long, and a joint sways this far from the line down, in
 /// metres.
 const SEGMENT: f64 = 2.2;
-const SWAY: f64 = 0.1;
+const SWAY: f64 = 0.25;
+/// The height of a clump of leaves along a leafy cord, in metres.
+const CLUMP: f64 = 0.2;
 /// The levels that draw each cord. Above them a cord thinner than the Voxel would be drawn a
 /// whole Voxel thick, so a curtain of vines is one column there, and a beard or a rope is not
 /// drawn.
@@ -61,12 +65,12 @@ struct Hang {
     /// Their length in metres, and the length of one in ten.
     length: (f64, f64),
     long: (f64, f64),
-    /// A strand's radius at one end of a segment and the other, in metres: never under
-    /// [`THINNEST`].
+    /// The furthest that a strand's clumps reach from its axis, at one end of a segment and the
+    /// other, in metres: never under [`THINNEST`], which its core is.
     radii: (f64, f64),
     /// How far from each other a curtain's strands start, in metres.
     spread: f64,
-    leaves: [Material; 2],
+    leaf: Material,
     /// Whether the coarse levels draw it.
     coarse: bool,
 }
@@ -76,9 +80,9 @@ const VINES: Hang = Hang {
     strands: (2, 3),
     length: (2.0, 8.0),
     long: (8.0, 15.0),
-    radii: (0.11, THINNEST),
+    radii: (0.2, 0.14),
     spread: 0.6,
-    leaves: [BRIGHT_LEAVES, JUNGLE_LEAVES],
+    leaf: VINE_LEAVES,
     coarse: true,
 };
 const SOME_VINES: Hang = Hang { most: 3, ..VINES };
@@ -93,9 +97,9 @@ const BEARDS: Hang = Hang {
     strands: (1, 3),
     length: (0.5, 1.8),
     long: (1.8, 2.0),
-    radii: (THINNEST, THINNEST),
+    radii: (0.18, 0.1),
     spread: 0.4,
-    leaves: [BEARD_MOSS; 2],
+    leaf: BEARD_MOSS,
     coarse: false,
 };
 const SHORT_BEARDS: Hang = Hang {
@@ -158,6 +162,43 @@ fn draw(seed: u64, sort: i32, number: usize) -> Dice {
         cube: [sort, number as i32, 0],
         drawn: 0,
     }
+}
+
+/// Whether the local point `p` of the shape `prim` of the tree of `seed` is between two clumps of
+/// a leafy cord. A cord is its core of [`THINNEST`] all along; past the core, each short length of
+/// it reaches out on each of four sides as far as that side's own draw says, so its outline is
+/// ragged and no Voxel is loose.
+pub(super) fn between_clumps(seed: u64, prim: &Prim, p: [f64; 3]) -> bool {
+    if !matches!(prim.material, VINE_LEAVES | BEARD_MOSS) || (prim.lo, prim.hi) != CORD_LEVELS {
+        return false;
+    }
+    let Shape::Limb { a, ab, ra, rb, .. } = prim.shape else {
+        return false;
+    };
+    let (a, ab) = (a.map(f64::from), ab.map(f64::from));
+    let len2: f64 = ab.iter().map(|v| v * v).sum();
+    let along: f64 = (0..3).map(|k| (p[k] - a[k]) * ab[k]).sum();
+    let t = if len2 > 0.0 {
+        (along / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let d: [f64; 3] = std::array::from_fn(|k| p[k] - a[k] - ab[k] * t);
+    let q = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let core = THINNEST * M;
+    if q <= core {
+        return false;
+    }
+    let side = i32::from(d[0] > 0.0) + 2 * i32::from(d[1] > 0.0);
+    // The cord's own, so that two strands side by side do not clump alike.
+    let cord = (a[0] as i32).wrapping_mul(31).wrapping_add(a[1] as i32);
+    // By the height of the axis beside `p`, not of `p`: one clump then reaches in to the core, and
+    // the rounded end of a cord is one clump.
+    let clump = ((a[2] + ab[2] * t) / (CLUMP * M)).floor() as i32;
+    let draw =
+        (crate::hash(seed ^ CURTAIN_SALT, [clump, side, cord]) >> 40) as f64 / (1u64 << 24) as f64;
+    let r = f64::from(ra) + (f64::from(rb) - f64::from(ra)) * t;
+    q > core + (r - core) * draw
 }
 
 impl Tree {
@@ -257,7 +298,7 @@ impl Builder<'_> {
         if length < 0.25 {
             return;
         }
-        let leaf = hang.leaves[usize::from(dice.next() < 0.35)];
+        let leaf = hang.leaf;
         let mut deepest = 0.0f64;
         for strand in 0..dice.count(hang.strands) {
             let (mut start, mut length) = (from, length);

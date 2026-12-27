@@ -4140,8 +4140,7 @@ fluid = "none"
 walk_through = true
 waterlogged = true
 
-# The curtains on trees (#529): the beards and the woody ropes. Vines are bright and jungle
-# leaves.
+# The curtains on trees (#529): the beards, the woody ropes and the vines.
 [[material]]
 id = 215
 name = "beard moss"
@@ -4180,6 +4179,27 @@ transmission = 0.05
 ior = 1.0
 hardness = 0.5
 density = 400.0
+fluid = "none"
+walk_through = true
+waterlogged = false
+
+[[material]]
+id = 217
+name = "vine leaves"
+category = "natural"
+colour = [0.075, 0.2, 0.042]
+noise_scale = 1.0
+hue_jitter = 12.0
+value_jitter = 0.28
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.28
+ior = 1.0
+hardness = 0.5
+density = 120.0
 fluid = "none"
 walk_through = true
 waterlogged = false
