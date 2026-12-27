@@ -33,7 +33,7 @@
 
 mod gi;
 mod motion;
-mod score;
+pub(super) mod score;
 mod shadows;
 mod still;
 mod views;

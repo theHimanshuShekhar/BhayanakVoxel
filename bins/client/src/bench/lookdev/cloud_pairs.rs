@@ -159,6 +159,8 @@ fn shot_of(view: &View, lat: f64, lon: f64, bearing: f64, elevation: f64) -> Sho
             ..Spot::default()
         },
         sun: Some(elevation),
+        cubes: Vec::new(),
+        tunnel: false,
     }
 }
 

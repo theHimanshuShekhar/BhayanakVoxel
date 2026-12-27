@@ -16,7 +16,11 @@
 //! A shot list is TOML: `[[shot]]` with `name`, `at` and `look` as in `docs/showcase.md` (a `brick` or
 //! `voxel` here is the direction, and takes a `height`), and optionally `sun`. A night shot gives a
 //! `time` of day instead, and may give the `moon`'s phase, its `moon_bearing`, `lamps` and a `night`
-//! look variant (`{ limit, violet, mute, glow }`) (#490).
+//! look variant (`{ limit, violet, mute, glow }`) (#490). A shot may also put `cubes` of a
+//! Material on the ground, or stand in the cave with `tunnel = true` (#489).
+//!
+//! - `--scores`: each shot is drawn at the game's render scale, walked and scored against the
+//!   Reference ([`super::close`]), in `scores.md` and `scores.json`.
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -27,9 +31,14 @@ use planet_gen::planet::Planet;
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use serde::Deserialize;
 
-use super::run::Options;
-use super::tour::{Found, Row, Spot as TourSpot, Sun, Tone, World, contact_sheet, draw};
-use crate::bench::write_png;
+use super::close;
+use super::run::{CAVE_SPP_FACTOR, Options};
+use super::stamps::Cube;
+use super::tour::{
+    Builds, Found, Row, Settings, Spot as TourSpot, Stamps, Sun, Tone, World, camera_of,
+    contact_sheet, draw,
+};
+use crate::bench::{caves, write_png};
 use crate::showcase::places::PlanetPlaces;
 use crate::showcase::script::{self, Places, Spot};
 
@@ -45,6 +54,7 @@ const EYE_BELOW: f64 = 300.0;
 #[serde(deny_unknown_fields)]
 pub struct Shot {
     pub name: Option<String>,
+    #[serde(default)]
     pub at: Spot,
     #[serde(default)]
     pub look: Spot,
@@ -64,6 +74,22 @@ pub struct Shot {
     /// game's. With `time` only.
     #[serde(default)]
     pub night: Night,
+    /// Cubes of a Material on the ground, for the faces of blocks.
+    #[serde(default)]
+    pub cubes: Vec<Cube>,
+    /// Stands in the bench's cave, looking down it with the mouth behind, in place of `at` and
+    /// `look`.
+    #[serde(default)]
+    pub tunnel: bool,
+}
+
+impl Shot {
+    fn stamps(&self) -> Stamps {
+        Stamps {
+            lamps: self.lamps.clone(),
+            cubes: self.cubes.clone(),
+        }
+    }
 }
 
 /// The night look's variants, as a shot says them: `night = { limit = -2, violet = 1.5 }`.
@@ -105,6 +131,7 @@ pub struct Request {
     look: Option<(f64, f64)>,
     sun: Option<f64>,
     from_sea: bool,
+    scores: bool,
 }
 
 fn numbers(text: &str, what: &str, min: usize, max: usize) -> Result<Vec<f64>, String> {
@@ -155,6 +182,8 @@ impl Request {
                     moon_bearing: None,
                     lamps: Vec::new(),
                     night: Night::default(),
+                    cubes: Vec::new(),
+                    tunnel: false,
                 });
             }
             "--at-brick" => {
@@ -173,6 +202,8 @@ impl Request {
                     moon_bearing: None,
                     lamps: Vec::new(),
                     night: Night::default(),
+                    cubes: Vec::new(),
+                    tunnel: false,
                 });
             }
             "--look" => {
@@ -185,6 +216,7 @@ impl Request {
                 "sea" => self.from_sea = true,
                 other => return Err(format!("--from is ground or sea, not {other}")),
             },
+            "--scores" => self.scores = true,
             "--shots" => self.list = Some(value("a file")?.into()),
             _ => return Ok(false),
         }
@@ -279,17 +311,49 @@ pub fn found(shot: &Shot, places: &dyn Places) -> Result<Found, String> {
         camera: TourSpot::At(position),
         target: TourSpot::At(target),
         site: TourSpot::At(position),
-        sun: match shot.time {
-            Some(time) => Sun::Day {
-                time,
-                moon: shot.moon.unwrap_or(1.0),
-                moon_bearing: shot.moon_bearing.unwrap_or(MOON_BEARING),
-                look: shot.night.look(),
-            },
-            None => Sun::Elevation(shot.sun.unwrap_or(NOON)),
-        },
+        sun: sun(shot),
         cave: false,
     })
+}
+
+fn sun(shot: &Shot) -> Sun {
+    match shot.time {
+        Some(time) => Sun::Day {
+            time,
+            moon: shot.moon.unwrap_or(1.0),
+            moon_bearing: shot.moon_bearing.unwrap_or(MOON_BEARING),
+            look: shot.night.look(),
+        },
+        None => Sun::Elevation(shot.sun.unwrap_or(NOON)),
+    }
+}
+
+/// The shot in the cave: the bench's still inside it, which looks away from the mouth.
+fn in_the_tunnel(shot: &Shot, cave: &caves::Site) -> Found {
+    let key = cave.stills[1].key;
+    Found {
+        note: "in the cave, the mouth behind".into(),
+        camera: TourSpot::At(key.position),
+        target: TourSpot::At(key.target),
+        site: TourSpot::At(key.position),
+        sun: sun(shot),
+        cave: true,
+    }
+}
+
+/// The cameras of a shot's slow walk: the shot's own, then forward over the ground.
+fn walk(position: [f64; 3], target: [f64; 3]) -> Vec<render::Camera> {
+    let up = unit(position);
+    let look: [f64; 3] = std::array::from_fn(|a| target[a] - position[a]);
+    let climb: f64 = (0..3).map(|a| look[a] * up[a]).sum();
+    let ahead = unit(std::array::from_fn(|a| look[a] - up[a] * climb));
+    (0..=close::WALK_FRAMES)
+        .map(|frame| {
+            let step = frame as f64 * close::STEP_VOXELS;
+            let at = |p: [f64; 3]| std::array::from_fn(|a| p[a] + ahead[a] * step);
+            camera_of(at(position), at(target))
+        })
+        .collect()
 }
 
 fn slug(name: &str) -> String {
@@ -326,20 +390,75 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
     let places = PlanetPlaces::new(&world, needs_tour);
     let mut rows = Vec::new();
     let mut missing = Vec::new();
+    let mut builds = Builds::default();
+    let mut cave = None;
+    let mut scores = Vec::new();
     for (n, shot) in shots.iter().enumerate() {
         let name = shot.name.clone().unwrap_or_else(|| format!("shot {n}"));
         let mut label = vec![(Tone::Heading, name.clone())];
-        let image = match found(shot, &places) {
+        let found = if shot.tunnel {
+            let cave = cave.get_or_insert_with(|| caves::find_site(&planet));
+            Ok(in_the_tunnel(shot, cave))
+        } else {
+            found(shot, &places)
+        };
+        let image = match found {
             Ok(found) => {
                 eprintln!("[{n}] {name}: {}", found.note);
-                let drawn = draw(&planet, &world, &found, guard_first, options, &shot.lamps)?;
                 let dir = options.out.join(format!("{n:02}-{}", slug(&name)));
                 std::fs::create_dir_all(&dir)?;
-                write_png(&dir.join("primary-settled.png"), &drawn.primary)?;
-                write_png(&dir.join("reference.png"), &drawn.reference)?;
+                let began = Instant::now();
+                let primary = if options.at.scores {
+                    let mut placed = builds.place(
+                        &planet,
+                        &world,
+                        &found,
+                        guard_first,
+                        &Settings::of(options),
+                        &shot.stamps(),
+                        render::upscale::DEFAULT_SCALE,
+                    )?;
+                    let cameras = walk(found.camera.resolve(&world), found.target.resolve(&world));
+                    let spp = if found.cave {
+                        options.spp * CAVE_SPP_FACTOR
+                    } else {
+                        options.spp
+                    };
+                    placed.gpu.set_keep_history(true);
+                    let (score, images) = close::shot(&mut placed.gpu, &name, &cameras, spp)?;
+                    write_png(&dir.join("primary-settled.png"), &images.primary)?;
+                    write_png(&dir.join("reference.png"), &images.reference)?;
+                    write_png(&dir.join("walk.png"), &images.walk)?;
+                    write_png(&dir.join("walk-settled.png"), &images.walk_settled)?;
+                    scores.push(score);
+                    // After each shot, so that a run that is stopped keeps what it has.
+                    std::fs::write(options.out.join("scores.md"), close::table(&scores))?;
+                    std::fs::write(
+                        options.out.join("scores.json"),
+                        serde_json::to_string_pretty(&scores)?,
+                    )?;
+                    images.primary
+                } else {
+                    let drawn = draw(
+                        &mut builds,
+                        &planet,
+                        &world,
+                        &found,
+                        guard_first,
+                        options,
+                        &shot.stamps(),
+                    )?;
+                    write_png(&dir.join("primary-settled.png"), &drawn.primary)?;
+                    write_png(&dir.join("reference.png"), &drawn.reference)?;
+                    drawn.primary
+                };
                 label.push((Tone::Text, found.note));
-                label.push((Tone::Text, format!("drawn in {:.0} s", drawn.seconds)));
-                Some(drawn.primary)
+                label.push((
+                    Tone::Text,
+                    format!("drawn in {:.0} s", began.elapsed().as_secs_f64()),
+                ));
+                eprintln!("    drawn in {:.0} s", began.elapsed().as_secs_f64());
+                Some(primary)
             }
             Err(why) => {
                 eprintln!("[{n}] {name}: MISSING: {why}");
