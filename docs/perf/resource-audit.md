@@ -2141,7 +2141,30 @@ The targets of the issue (100 m in 5 s, everything in 30 s) are not met by any o
 
 **Follow-ups, with their cost.**
 
-- Choose the order (table above).
+- ~~Choose the order (table above).~~ Chosen and built: "100 m in view first", next section.
 - The allocations themselves: `join_clusters` (`trees/crown.rs`) makes about 70 % of a Plant pass's calls, `Near::scan` (`rivers.rs`) 13 to 51 %, and the tree builder's vectors most of the bytes. With mimalloc the heap is 3 to 5 % of the threads' time, so reuse of these would gain about that.
 - The dedicated server and the Linux client use glibc's allocator, which was not measured.
 - A low-end run has to check the peak memory with the new allocator (owed with the showcase run).
+
+## 100 m in view comes second (#587)
+
+The order is now: the bubble within about 25 m (ground and its trees), then what is in view within 100 m (ground and its trees), then the rest, view first as before. The same PC, seed and spawn; old (main, `acde0e50`), new, new, old, 260 to 365 s each, one straight after the other. Seconds until no job within that distance is waiting, from a census every 5 s:
+
+| | Old | New | New | Old |
+|---|---|---|---|---|
+| Ground in view, 25 / 50 / 100 m | 5 / 145 / 170 | 5 / 10 / 40 | 5 / 15 / 70 | 5 / 140 / 200 |
+| Trees in view, 25 / 50 / 100 m | 10 / 10 / 10 | 5 / 10 / 10 | 10 / 10 / 10 | 5 / 5 / 5 |
+| All round 50 m, 100 m, whole view | not in | not in | not in | not in |
+| Jobs finished | 4 550 000 | 5 370 000 | 5 360 000 | 5 340 000 |
+| Publishes over 4 ms | 0 | 0 | 0 | 0 |
+| Peak working set | 9064 MB | 9159 MB | 7797 MB | 8734 MB |
+
+(The first old run was shorter in loading time: the World map was built in its first 120 s.)
+
+- **Turning round.** After a 180° turn at 20 s the middle step follows the view: nothing within 25 m was waiting, ground within 50 m was in 5 s after the turn and within 100 m 25 s after it, while ground behind (25 m and out) stayed queued.
+- **Behind you** nothing past the 25 m bubble comes in until the whole view has: that is the chosen order. A fourth step (100 m all round, after 100 m in view) would change it; not built.
+- **Walking.** 100 m at 6 m/s from 20 s (with the noclip camera: a walker stops at the trunks): at every census nothing within 25 m was waiting, and nothing in view within 50 m. In view within 100 m a few thousand jobs trailed while moving and were in about 8 s after stopping. That camera ends up inside the ground uphill, so no picture of it was judged; a shorter run on foot showed no holes.
+- **The far view** at 5 s is a rough cover (a few pale patches in the canopy, on main too); from 15 s it shows no holes. The spawn is in a forest, so trees hide most of it; it was not judged from open ground, and no run reached its final level.
+- **The 13 frames a second** of these runs is the present wait, not the game. With Fifo the GPU is 0 to 25 % busy and each frame waits about 65 ms for the surface; with vsync off (instrumented build) the same scene ran at 80 to 170 frames a second with the GPU at 99 %. `nvidia-smi` reported no active display on the card during the runs, so the likeliest cause is a monitor that is off or on another input; that was not checked at the desk. Workers held back (512 jobs not yet taken in) were 0.6 to 0.7 of 14 in the first 29 s with Fifo and 1.1 with vsync off.
+- **The scene thread** used 0.47 to 0.50 of a core on average, over 0.7 of one in about a third of the seconds (mostly taking finished bricks in), and held the workers back by 0.1 to 0.2 of 14 on average: not what limits loading here.
+- **Memory with mimalloc.** At the same number of finished jobs (480 000) the peak working set so far was 6.9 GB with the process heap and 7.2 to 7.5 GB with mimalloc, so about 0.2 to 0.6 GB of the 2.1 GB above is the allocator and the rest is more of the world loaded (4 million further jobs). The heap also gave memory back late in its runs (down to 4.4 to 5.5 GB), mimalloc did not.
