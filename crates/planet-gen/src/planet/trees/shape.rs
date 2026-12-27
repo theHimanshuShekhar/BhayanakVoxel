@@ -4,10 +4,6 @@ use super::*;
 
 // ---- The shapes ---------------------------------------------------------------------------
 
-/// Where every buttress stands: on the trunk's axis, under the ground. It is the same for all of
-/// them, so no shape carries it: a field would make every shape of every tree bigger.
-pub(super) const FIN_FOOT: [f64; 3] = [0.0, 0.0, (-EMBED * M) as f32 as f64];
-
 /// One solid of a Plant, in the tree's local frame: Voxels along the frame's ahead, across and
 /// up from the anchor. The coordinates are `f32` so that a tree's shapes stay small in the sites
 /// cache (a tree reaches at most about 840 Voxels from its anchor, which an `f32` holds to a
@@ -43,6 +39,10 @@ pub(super) enum Shape {
         wave: f32,
     },
 }
+
+/// The height of every buttress's foot, in Voxels on the trunk's axis: just under the anchor. It
+/// is a constant and not a field, which keeps a [`Shape`] as small as a limb in the sites cache.
+pub(super) const FIN_FOOT: f32 = (-EMBED * M) as f32;
 
 pub(super) fn as_f32(l: [f64; 3]) -> [f32; 3] {
     l.map(|c| c as f32)
@@ -86,13 +86,13 @@ impl Shape {
                 half,
                 wave,
             } => {
-                let (foot, dir) = (FIN_FOOT, dir.map(f64::from));
+                let dir = dir.map(f64::from);
                 let (half_long, half_high) = (0.5 * f64::from(length), 0.5 * f64::from(height));
                 (
                     [
-                        foot[0] + dir[0] * half_long,
-                        foot[1] + dir[1] * half_long,
-                        foot[2] + half_high,
+                        dir[0] * half_long,
+                        dir[1] * half_long,
+                        f64::from(FIN_FOOT) + half_high,
                     ],
                     (half_long * half_long + half_high * half_high).sqrt()
                         + f64::from(half)

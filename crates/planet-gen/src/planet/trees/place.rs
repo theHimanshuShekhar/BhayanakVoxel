@@ -1462,11 +1462,11 @@ impl Planet {
                         wave,
                     } => {
                         numbers.extend(
-                            FIN_FOOT.into_iter().chain(
-                                dir.into_iter()
-                                    .chain([length, height, half, wave])
-                                    .map(f64::from),
-                            ),
+                            [0.0, 0.0, FIN_FOOT]
+                                .into_iter()
+                                .chain(dir)
+                                .chain([length, height, half, wave])
+                                .map(f64::from),
                         );
                     }
                 }
