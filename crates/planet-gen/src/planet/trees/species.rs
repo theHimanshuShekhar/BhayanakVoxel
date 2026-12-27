@@ -218,7 +218,7 @@ static FORMS: [Form; 18] = [
         autumn: Some([0.45, 0.09, 0.015]),
         height: (18.0, 28.0),
         outline: [0.7, 0.98, 1.0, 0.82, 0.42],
-        limbs: 12,
+        limbs: 10,
         angle: [(0.94, 0.34), (0.64, 0.77)],
         clump: (0.7, 0.96),
         flat: 0.9,
@@ -431,7 +431,7 @@ static FORMS: [Form; 18] = [
         clump: (0.45, 0.75),
         flat: 0.65,
         fill: 0.45,
-        mass: 0.65,
+        mass: 0.44,
         ..LEAFY
     },
     Form {
@@ -568,10 +568,10 @@ static FORMS: [Form; 18] = [
         leader: 0.6,
         limbs: 6,
         angle: [(0.9, 0.44), (0.55, 0.84)],
-        clump: (0.5, 0.8),
+        clump: (0.52, 0.832),
         flat: 0.6,
         fill: 0.35,
-        mass: 0.1,
+        mass: 0.072,
         ..LEAFY
     },
     Form {
@@ -763,9 +763,11 @@ impl Builder<'_> {
             Plan::Palm => self.palm_species(f, g.age, g.height, leaf),
         }
         // A young palm has the pads of its own tuft.
-        if g.age == Age::Young && f.plan != Plan::Palm {
-            // Smaller than a Voxel of level 5, which its clusters can miss: it claims the one at
-            // its crown's middle, as a mass does from level 6.
+        // A young tree, and a column as narrow as a grown cypress, can be smaller than a Voxel
+        // of level 5, which its clusters then miss.
+        let narrow = 2.0 * g.radius < f64::from(1u32 << 5) / M;
+        if (g.age == Age::Young || narrow) && f.plan != Plan::Palm {
+            // It claims the one at its crown's middle, as a mass does from level 6.
             let mid = 0.5 * (g.foot + g.height);
             let r = [g.radius, g.radius, 0.5 * (g.height - g.foot)];
             self.blob_band([0.0, 0.0, mid], r, leaf, Some((CENTER_CLAIM | 5, 5)));
