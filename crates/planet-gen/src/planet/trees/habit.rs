@@ -55,8 +55,24 @@ const RIDGE_FROM: f64 = 0.6;
 const RIDGE_FULL: f64 = 2.0;
 const HIGH_FROM: f64 = 600.0;
 const HIGH_FULL: f64 = 900.0;
-/// How far a metre of crown above its foot is moved downwind in the hardest wind.
-const SWEEP_MOST: f64 = 0.22;
+/// How far downwind a metre of height is moved by a wind that a kind answers in full, from
+/// [`SWEEP_LOW`] of its height up, and twice that from [`SWEEP_HIGH`] up: the trunk bends and the
+/// top bends more.
+const SWEEP_MOST: f64 = 0.18;
+const SWEEP_LOW: f64 = 0.25;
+const SWEEP_HIGH: f64 = 0.6;
+/// The furthest, in metres, that the wind moves a tree's top.
+const SWEPT_MOST: f64 = 6.0;
+/// The least reach to the lee, in metres, that the wind leaves a crown inside the trees' side reach.
+const LEE_LEAST: f64 = 3.5;
+/// What a wind answered in full takes of the crown's reach to windward and adds to the lee.
+const WINDWARD: f64 = 0.6;
+const LEE: f64 = 0.35;
+/// What the windward side loses of its leaf in it: a leafy crown's clusters are smaller by this
+/// share straight to windward, and a conifer's branches barer.
+const THIN: f64 = 0.35;
+/// The most that a wind is answered: a kind stronger than 1 in the hardest wind.
+const BLOWN_MOST: f64 = 1.2;
 /// Where water is looked for, in metres from the anchor, and how close to its edge counts.
 const WATER_AT: [(f64, f64); 2] = [(3.0, 1.0), (6.5, 0.5)];
 const WATER_BAND: f64 = 1.0;
@@ -100,7 +116,7 @@ pub(super) struct Reacts {
     pub(super) water: f64,
     /// How far, in metres, its trunk goes out low over the water before it turns up (the willow).
     pub(super) out: f64,
-    /// The share of the wind that sweeps its crown.
+    /// How strongly the wind sweeps it: 1 is in full (the oak), and 0 not at all.
     pub(super) wind: f64,
     /// The share of its height it loses at the dry or cold end of its range.
     pub(super) dry: f64,
@@ -121,7 +137,7 @@ pub(super) const REACTS: Reacts = Reacts {
     crowd: 1.0,
     water: 0.08,
     out: 0.0,
-    wind: 0.5,
+    wind: 1.0,
     dry: 0.3,
     cold: 2.0,
     parched: 0.2,
@@ -140,9 +156,11 @@ pub(super) struct Bend {
     pub(super) out_rise: f64,
     /// A lean, metres for a metre of height.
     pub(super) lean: [f64; 2],
-    /// The wind's: metres for a metre above the crown's foot, `sweep_from`.
+    /// The wind's: metres for a metre of height above `sweep_from`, and twice that above
+    /// `sweep_more`.
     pub(super) sweep: [f64; 2],
     pub(super) sweep_from: f64,
+    pub(super) sweep_more: f64,
     /// A twisted trunk's: one way up to `turn`, the other above it.
     pub(super) twist: [f64; 2],
     pub(super) turn: f64,
@@ -157,6 +175,7 @@ pub(super) const UPRIGHT: Bend = Bend {
     lean: [0.0; 2],
     sweep: [0.0; 2],
     sweep_from: 0.0,
+    sweep_more: 0.0,
     twist: [0.0; 2],
     turn: 1.0,
     squash: 1.0,
@@ -179,28 +198,79 @@ impl Bend {
             || self.squash != 1.0
     }
 
-    /// This bend, made less where a tree of `height` with a crown `wide` to the side (metres)
-    /// would not fit inside the trees' side reach: the whole bend by one share, so that the clamp
-    /// of [`Bend::point`], which would pull leaf off its wood, stays out of it.
+    /// The sweep of a tree of `height`: from where on it, and no further than [`SWEPT_MOST`] at
+    /// its top, nor than the room that the rest of the bend leaves.
+    pub(super) fn swept(self, height: f64) -> Bend {
+        let (sweep_from, sweep_more) = (SWEEP_LOW * height, SWEEP_HIGH * height);
+        let top = (height - sweep_from) + (height - sweep_more);
+        let long = |v: [f64; 2]| (v[0] * v[0] + v[1] * v[1]).sqrt();
+        let other = long(
+            Bend {
+                sweep: [0.0; 2],
+                ..self
+            }
+            .shift(height),
+        );
+        let most = (SIDE_REACH / M - EDGE_ROOM - LEE_LEAST - other).clamp(0.0, SWEPT_MOST);
+        let far = long(self.sweep) * top;
+        let keep = if far > most { most / far } else { 1.0 };
+        Bend {
+            sweep: self.sweep.map(|c| c * keep),
+            sweep_from,
+            sweep_more,
+            ..self
+        }
+    }
+
+    /// How far a point of the upright tree at `height` is moved to the side.
+    fn shift(&self, height: f64) -> [f64; 2] {
+        let z = height.max(0.0);
+        let butt = ease(z / SLOPE_RISE);
+        let out = ease(z / self.out_rise);
+        let sweep = (z - self.sweep_from).max(0.0) + (z - self.sweep_more).max(0.0);
+        let twist = z.min(self.turn) - (z - self.turn).max(0.0);
+        [0, 1].map(|a| {
+            self.butt[a] * butt
+                + self.out[a] * out
+                + self.lean[a] * z
+                + self.sweep[a] * sweep
+                + self.twist[a] * twist
+        })
+    }
+
+    /// How far out from its axis a branch may go towards the unit `heading` at `height`, so that
+    /// once bent it stays [`EDGE_ROOM`] inside the trees' side reach. A tree that the wind sweeps
+    /// holds its lee side in by this, rather than giving up its bend.
+    pub(super) fn room(&self, heading: [f64; 2], height: f64) -> f64 {
+        if self.sweep == [0.0; 2] {
+            return f64::INFINITY;
+        }
+        let most = SIDE_REACH / M - EDGE_ROOM;
+        let shift = self.shift(height);
+        let along = shift[0] * heading[0] + shift[1] * heading[1];
+        let square = along * along - shift[0] * shift[0] - shift[1] * shift[1] + most * most;
+        (square.max(0.0).sqrt() - along).max(1.0)
+    }
+
+    /// This bend but the sweep, made less where a tree of `height` with a crown `wide` to the side
+    /// (metres) would not fit inside the trees' side reach: the whole bend by one share, so that
+    /// the clamp of [`Bend::point`], which would pull leaf off its wood, stays out of it.
     pub(super) fn within(self, height: f64, wide: f64) -> Bend {
         let long = |v: [f64; 2]| (v[0] * v[0] + v[1] * v[1]).sqrt();
         let shift = long(self.butt)
             + long(self.out)
             + long(self.lean) * height
-            + long(self.sweep) * (height - self.sweep_from).max(0.0)
             + long(self.twist) * self.turn;
         let room = (SIDE_REACH / M - EDGE_ROOM - wide).max(0.5);
         if shift <= room {
             return self;
         }
-        let [butt, out, lean, sweep, twist] =
-            [self.butt, self.out, self.lean, self.sweep, self.twist]
-                .map(|v| v.map(|c| c * room / shift));
+        let [butt, out, lean, twist] =
+            [self.butt, self.out, self.lean, self.twist].map(|v| v.map(|c| c * room / shift));
         Bend {
             butt,
             out,
             lean,
-            sweep,
             twist,
             ..self
         }
@@ -212,18 +282,8 @@ impl Bend {
         if !self.bends() {
             return p;
         }
-        let z = p[2].max(0.0);
-        let butt = ease(z / SLOPE_RISE);
-        let out = ease(z / self.out_rise);
-        let sweep = (z - self.sweep_from).max(0.0);
-        let twist = z.min(self.turn) - (z - self.turn).max(0.0);
-        let [x, y] = [0, 1].map(|a| {
-            p[a] + self.butt[a] * butt
-                + self.out[a] * out
-                + self.lean[a] * z
-                + self.sweep[a] * sweep
-                + self.twist[a] * twist
-        });
+        let shift = self.shift(p[2]);
+        let [x, y] = [p[0] + shift[0], p[1] + shift[1]];
         let most = SIDE_REACH / M - EDGE_ROOM;
         let away = (x * x + y * y).sqrt();
         let keep = if away > most { most / away } else { 1.0 };
@@ -233,7 +293,7 @@ impl Bend {
 
     /// The heights that a piece of wood is cut at, so that it follows the bend: infinity where
     /// there is none.
-    pub(super) fn knots(&self) -> [f64; 7] {
+    pub(super) fn knots(&self) -> [f64; 8] {
         let at = |bends: bool, z: f64| if bends { z } else { f64::INFINITY };
         let still = |v: [f64; 2]| v == [0.0; 2];
         let (butt, out) = (!still(self.butt), !still(self.out));
@@ -245,6 +305,7 @@ impl Bend {
             at(out, self.out_rise),
             at(!still(self.twist), self.turn),
             at(!still(self.sweep), self.sweep_from),
+            at(!still(self.sweep), self.sweep_more),
         ]
     }
 }
@@ -260,6 +321,8 @@ pub(super) struct Shaping {
     /// The share of its height that its range's end or the tree line leaves it.
     pub(super) stunt: f64,
     pub(super) bend: Bend,
+    /// Which way the wind blows it and how strongly, at most [`BLOWN_MOST`] long.
+    pub(super) blown: [f64; 2],
 }
 
 impl Shaping {
@@ -270,12 +333,25 @@ impl Shaping {
             reach: [1.0; 4],
             stunt: 1.0,
             bend: UPRIGHT,
+            blown: [0.0; 2],
         }
     }
 
     pub(super) fn mean_crowd(&self) -> f64 {
         0.25 * self.crowd.iter().sum::<f64>()
     }
+}
+
+/// The size that a leaf mass at `c` (metres from the axis) keeps of its own in the wind `blown`:
+/// the windward side is thinned.
+pub(super) fn thinned(blown: [f64; 2], c: [f64; 3]) -> f64 {
+    let long = |x: f64, y: f64| (x * x + y * y).sqrt();
+    let (wind, out) = (long(blown[0], blown[1]), long(c[0], c[1]));
+    if wind == 0.0 || out == 0.0 {
+        return 1.0;
+    }
+    let windward = (-(blown[0] * c[0] + blown[1] * c[1]) / (wind * out)).max(0.0);
+    1.0 - THIN * wind.min(1.0) * windward
 }
 
 /// What `sides` (ahead, across, behind, the other across) says towards the unit `heading`: each of
@@ -360,29 +436,28 @@ pub(super) fn shaping_of(k: &Reacts, around: &Surroundings, twist_way: [f64; 2])
         bend.out[a] = around.water[a] * k.out;
     }
 
-    // The wind, on ridges, heights and coasts: the crown is swept to one side.
+    // The wind, on ridges, heights and coasts: the tree is bent downwind, its windward side short
+    // and thin and its lee side long.
     let proud = -0.25 * around.rise.iter().sum::<f64>();
     let ridge = ((proud - RIDGE_FROM) / RIDGE_FULL).clamp(0.0, 1.0);
     // Height alone does not expose a tree in a hollow, which the slopes around it shelter.
     let open = (1.0 + proud / RIDGE_FULL).clamp(0.0, 1.0);
     let high = ((around.height - HIGH_FROM) / HIGH_FULL).clamp(0.0, 1.0) * open;
-    let exposed = ridge.max(high).max(if around.coast { 1.0 } else { 0.0 }) * k.wind;
+    let exposed = ridge.max(high).max(if around.coast { 1.0 } else { 0.0 });
     let wind = around.wind.map(|w| w * exposed);
-    // A light wind, as height alone gives in a valley, shapes nothing.
-    let blows = (wind[0] * wind[0] + wind[1] * wind[1]).sqrt().min(1.0);
-    let speed = (blows - WIND_CALM).max(0.0) / (1.0 - WIND_CALM);
-    let wind = wind.map(|w| w * speed / blows.max(1e-9));
-    if speed > 0.0 {
-        bend.sweep = wind.map(|w| w * SWEEP_MOST);
-        let downwind = wind.map(|w| w / speed.max(1e-9));
+    // A light wind, as height alone gives in a valley, shapes nothing: of any kind, so the cut is
+    // made before the kind's strength.
+    let blows = (wind[0] * wind[0] + wind[1] * wind[1]).sqrt();
+    let speed = ((blows.min(1.0) - WIND_CALM) / (1.0 - WIND_CALM)).max(0.0);
+    let strength = (speed * k.wind).min(BLOWN_MOST);
+    if strength > 0.0 {
+        let downwind = wind.map(|w| w / blows);
+        shaping.blown = downwind.map(|w| w * strength);
+        bend.sweep = shaping.blown.map(|w| w * SWEEP_MOST);
         for (side, way) in ways.iter().enumerate() {
             let with = way[0] * downwind[0] + way[1] * downwind[1];
-            // The windward side is bare, and the lee one runs long.
-            shaping.reach[side] *= if with < 0.0 {
-                1.0 + 0.6 * speed * with
-            } else {
-                1.0 + 0.2 * speed * with
-            };
+            let share = if with < 0.0 { WINDWARD } else { LEE };
+            shaping.reach[side] *= 1.0 + share * strength * with;
         }
     }
 

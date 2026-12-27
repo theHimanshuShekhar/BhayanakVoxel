@@ -1,6 +1,6 @@
 //! Where the Plants are: the candidates, the bricks they reach and the canopy tint.
 
-use super::habit::keep_neighbours;
+use super::habit::{Shaping, keep_neighbours};
 use super::species::age_and_size;
 use super::*;
 
@@ -943,6 +943,11 @@ impl Planet {
             .kind
             .form()
             .map(|f| self.shaping(&f.reacts, &site, cache));
+        self.grow_shaped(site, shaping)
+    }
+
+    /// The Plant of `site`, a species' shaped by `shaping` (`None` for what has no species).
+    pub(super) fn grow_shaped(&self, site: Site, shaping: Option<Shaping>) -> Tree {
         let Site {
             spot,
             kind,

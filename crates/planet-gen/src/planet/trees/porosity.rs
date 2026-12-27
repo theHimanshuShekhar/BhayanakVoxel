@@ -2,9 +2,13 @@
 //! single crown (that tree's shapes alone) and from the floor of the scan's Temperate forest
 //! boxes (every tree). The rays walk in level-0 Voxels, so what they pass is what the near scene draws.
 //!
-//! Only the tests' own helpers and the trees' own shape queries are used, so that the same file
-//! measures `main`.
+//! A single crown is measured on the **plain** tree, with what its place does to it switched off
+//! (#526): crowded by its Biome's cover, the same on all sides. The disk the rays rise from is
+//! centred on the anchor, so **the crowns of trees that lean, are swept by the wind or crawl at the
+//! tree line are not covered by this test.**
 
+use super::habit::Shaping;
+use super::place::{crowd_of, cube_of};
 use super::tests::{box_of, scan};
 use super::*;
 use crate::planet::tests::planet;
@@ -64,14 +68,7 @@ fn crown_sky(tree: &Tree) -> (usize, usize) {
 /// `index`, spread over their sizes, smallest first, with its height in metres.
 fn single_crowns(kind: Kind, index: usize) -> Vec<(f64, f64)> {
     let (low, high) = scan().boxes[index];
-    let mut trees: Vec<Tree> = planet()
-        .trees_in_box(low, high)
-        .iter()
-        .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
-        .filter(|t| {
-            t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
-        })
-        .collect();
+    let mut trees = plain_trees(kind, low, high);
     assert!(!trees.is_empty(), "no {kind:?} in box {index}");
     trees.sort_by(|a, b| a.bound.total_cmp(&b.bound));
     let picks: Vec<&Tree> = (0..12)
@@ -83,6 +80,30 @@ fn single_crowns(kind: Kind, index: usize) -> Vec<(f64, f64)> {
         .zip(counts)
         .map(|(t, (sky, rays))| (t.height / M, sky as f64 / rays as f64))
         .collect()
+}
+
+/// The trees of `kind` anchored in the box, each grown as its site has it but for its place, which
+/// does no more than crowd it by its Biome's cover.
+fn plain_trees(kind: Kind, low: [f64; 3], high: [f64; 3]) -> Vec<Tree> {
+    let planet = planet();
+    let mut cache = detail::Cache::default();
+    let (first, last) = (low.map(cube_of), high.map(cube_of));
+    let mut trees = Vec::new();
+    for z in first[2]..=last[2] {
+        for y in first[1]..=last[1] {
+            for x in first[0]..=last[0] {
+                for site in planet.plant_sites_in(Layer::Trees, [x, y, z], &mut cache) {
+                    let inside = (0..3).all(|a| (low[a]..=high[a]).contains(&site.spot.anchor[a]));
+                    if site.kind == kind && inside {
+                        let cover = crowd_of(biomes::table().get(site.spot.biome));
+                        let shaping = kind.form().map(|_| Shaping::even(cover));
+                        trees.push(planet.grow_shaped(site, shaping));
+                    }
+                }
+            }
+        }
+    }
+    trees
 }
 
 /// The mean share of sky over `trees`.

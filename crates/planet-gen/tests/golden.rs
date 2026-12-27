@@ -816,7 +816,7 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
     (744, 0x912d4d1124232047),
     (769, 0xce82bd4d5fa19dde),
-    (431, 0x553864199050c3a2),
+    (431, 0x9a1923d2ef02988b),
     (363, 0x646f5049ddd646cd),
     (801, 0xdb7462dbffd6eeeb),
     (780, 0x2d33ffda760094e2),

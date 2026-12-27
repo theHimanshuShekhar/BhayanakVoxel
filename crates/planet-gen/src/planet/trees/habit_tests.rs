@@ -120,6 +120,44 @@ fn wind_on_a_coast_sweeps_the_crown_downwind_and_bares_the_windward_side() {
 }
 
 #[test]
+fn every_kind_answers_an_exposed_wind_the_pine_more_than_the_oak_and_a_light_one_none() {
+    let coast = |wind| Surroundings {
+        wind: [wind, 0.0],
+        coast: true,
+        ..open()
+    };
+    let strength =
+        |kind: Kind, wind| of(&kind.form().expect("a species").reacts, coast(wind)).blown[0];
+    for kind in super::connected::SPECIES {
+        assert!(strength(kind, 1.0) > 0.6, "{kind:?}");
+        assert_eq!(strength(kind, 0.2), 0.0, "{kind:?}");
+    }
+    assert!(strength(Kind::Pine, 1.0) > strength(Kind::Oak, 1.0));
+}
+
+#[test]
+fn a_swept_crown_is_thinned_to_windward_and_its_lee_stays_inside_the_reach() {
+    let shaping = of(&REACTS, {
+        Surroundings {
+            wind: [1.0, 0.0],
+            coast: true,
+            ..open()
+        }
+    });
+    let windward = super::habit::thinned(shaping.blown, [-3.0, 0.0, 10.0]);
+    assert!(windward < 0.8, "{windward}");
+    assert_eq!(super::habit::thinned(shaping.blown, [3.0, 0.0, 10.0]), 1.0);
+    let bend = shaping.bend.swept(25.0);
+    assert!(bend.sweep[0] > 0.0);
+    let top = bend.point([0.0, 0.0, 25.0]);
+    assert!(top[0] > 4.0, "{top:?}");
+    let lee = bend.room([1.0, 0.0], 25.0);
+    assert!(lee < bend.room([-1.0, 0.0], 25.0));
+    assert!(bend.point([lee, 0.0, 25.0])[0] <= SIDE_REACH / M);
+    assert_eq!(super::habit::UPRIGHT.room([1.0, 0.0], 25.0), f64::INFINITY);
+}
+
+#[test]
 fn the_dry_or_cold_end_of_a_range_takes_at_most_two_fifths_of_the_height() {
     for (temperature, moisture) in [(-40.0, 0.6), (15.0, 0.0)] {
         let around = Surroundings {

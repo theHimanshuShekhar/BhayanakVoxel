@@ -42,6 +42,8 @@ pub(super) struct Builder<'a> {
     /// What its place does to the whole of a species' tree (#526): every shape is put where this
     /// has it.
     pub(super) bend: Bend,
+    /// The wind on the crown ([`Shaping::blown`](super::habit::Shaping)).
+    pub(super) blown: [f64; 2],
 }
 
 /// A bent limb is cut where it would be this far, in metres, from its straight piece, and by
@@ -64,6 +66,7 @@ impl<'a> Builder<'a> {
             extents: Extents::default(),
             tilt: [0.0; 2],
             bend: UPRIGHT,
+            blown: [0.0; 2],
         }
     }
 

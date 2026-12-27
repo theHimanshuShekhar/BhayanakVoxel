@@ -513,6 +513,11 @@ impl Builder<'_> {
             });
         }
         self.fill_crown(&mut kept, shape, axis);
+        // The wind thins the windward side; what that parts, the twigs below join again.
+        for s in &mut kept {
+            let keeps = super::habit::thinned(self.blown, s.c);
+            s.r = s.r.map(|r| r * keeps);
+        }
         let mut twigs = Vec::new();
         join_clusters(&mut kept, &mut twigs);
         if shape.twigs {

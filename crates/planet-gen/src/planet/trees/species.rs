@@ -3,7 +3,7 @@
 //! crown's outline, the crown's fill), needle trees [`Plan::Whorled`] (a straight trunk with rings
 //! of branches). A tree has one of three [`Age`]s and a crowding, 0 in the open to 1 in a forest.
 
-use super::habit::{Bend, REACTS, Reacts, Shaping, towards};
+use super::habit::{Bend, REACTS, Reacts, Shaping, thinned, towards};
 use super::place::Stand;
 use super::*;
 
@@ -189,7 +189,6 @@ static FORMS: [Form; 8] = [
         budget: 1100,
         reacts: Reacts {
             water: 0.1,
-            wind: 0.55,
             dry: 0.32,
             cold: 2.0,
             parched: 0.3,
@@ -215,7 +214,7 @@ static FORMS: [Form; 8] = [
         budget: 920,
         reacts: Reacts {
             water: 0.12,
-            wind: 0.8,
+            wind: 1.1,
             dry: 0.32,
             cold: -4.0,
             parched: 0.2,
@@ -248,7 +247,7 @@ static FORMS: [Form; 8] = [
         budget: 1000,
         reacts: Reacts {
             water: 0.06,
-            wind: 0.4,
+            wind: 0.85,
             dry: 0.4,
             cold: 2.0,
             parched: 0.3,
@@ -280,7 +279,7 @@ static FORMS: [Form; 8] = [
         budget: 220,
         reacts: Reacts {
             water: 0.02,
-            wind: 1.0,
+            wind: 1.2,
             dry: 0.24,
             cold: -2.0,
             parched: 0.15,
@@ -313,7 +312,7 @@ static FORMS: [Form; 8] = [
         reacts: Reacts {
             water: 0.04,
             // A spire is stiff in the wind.
-            wind: 0.3,
+            wind: 0.7,
             dry: 0.28,
             cold: -15.0,
             parched: 0.0,
@@ -344,7 +343,7 @@ static FORMS: [Form; 8] = [
         budget: 680,
         reacts: Reacts {
             water: 0.04,
-            wind: 0.4,
+            wind: 0.75,
             dry: 0.28,
             cold: 0.0,
             parched: 0.25,
@@ -377,7 +376,6 @@ static FORMS: [Form; 8] = [
         budget: 600,
         reacts: Reacts {
             water: 0.06,
-            wind: 0.7,
             dry: 0.24,
             cold: -10.0,
             parched: 0.1,
@@ -575,14 +573,19 @@ impl Builder<'_> {
             g.foot *= MAT_FOOT;
             g.radius *= MAT_SPREAD;
         }
-        let widest = shaping.reach.iter().fold(0.0, |a: f64, &b| a.max(b));
+        let mut widest = shaping.reach.iter().fold(0.0, |a: f64, &b| a.max(b));
+        // A swept tree's long lee side is held in branch by branch ([`Bend::room`]).
+        if shaping.blown != [0.0; 2] {
+            widest = widest.min(1.0);
+        }
+        self.blown = shaping.blown;
         self.bend = Bend {
-            sweep_from: g.foot,
             out_rise: (0.35 * g.height).max(0.5),
             turn: (0.4 * g.height).max(0.5),
             ..shaping.bend
         }
-        .within(g.height, g.radius * widest);
+        .within(g.height, g.radius * widest)
+        .swept(g.height);
         self.seed_crown();
         self.wood.reserve(f.budget / 3);
         self.leaf.reserve(f.budget * 2 / 3);
@@ -671,6 +674,8 @@ impl Builder<'_> {
             };
             let (radius, foot) = g.side(f, shaping, [heading[0], heading[1]]);
             let tz = foot + (h - foot - r_clump) * t + r_clump * 0.4;
+            // A branch climbs as it grows, to where the wind has moved it further.
+            let side_cap = side_cap.min(self.bend.room([heading[0], heading[1]], 0.5 * (tz + h)));
             let tr = (radius * g.outline_at((tz - foot) / (h - foot)) * jag - r_clump * 0.6)
                 .clamp(0.2, side_cap);
             let out = lerp(f.angle[0].0, f.angle[1].0, t);
@@ -718,7 +723,8 @@ impl Builder<'_> {
                     [1.0, 0.0, 0.0],
                 );
                 let (radius, foot) = g.side(f, shaping, [d[0], d[1]]);
-                let reach = (radius * self.rnd_between((0.65, 0.85))).min(side_cap);
+                let room = self.bend.room([d[0], d[1]], 0.5 * (foot + h));
+                let reach = (radius * self.rnd_between((0.65, 0.85))).min(side_cap.min(room));
                 let start = point_at_height(&path, (foot + 1.5).min(top));
                 let low = (0.3 * foot).clamp(0.9, 3.0);
                 let end = [d[0] * reach, d[1] * reach, low];
@@ -752,7 +758,9 @@ impl Builder<'_> {
                     Tropism::Up,
                     1.4,
                     (n + k) as usize,
-                    g.radius.min(side_cap),
+                    g.radius
+                        .min(side_cap)
+                        .min(self.bend.room([heading[0], heading[1]], 0.5 * (z0 + h))),
                     up_limit,
                     &shape,
                 );
@@ -813,7 +821,8 @@ impl Builder<'_> {
                 } else {
                     self.rnd_between((0.85, 1.08))
                 };
-                let reach = (radius * g.outline_at(t) * jag).clamp(0.25, side_cap);
+                let room = self.bend.room([heading[0], heading[1]], 0.5 * (zj + h));
+                let reach = (radius * g.outline_at(t) * jag).clamp(0.25, side_cap.min(room));
                 let out = lerp(f.angle[0].0, f.angle[1].0, t);
                 let up = lerp(f.angle[0].1, f.angle[1].1, t);
                 let slope = up / out.max(0.2);
@@ -835,6 +844,8 @@ impl Builder<'_> {
                 self.bough(mid, at(1.0), (rm, TIP_RADIUS));
                 // Flat clusters along the outer branch, wide near its middle.
                 let clump = self.rnd_between(g.clump).min(reach * 0.5 + 0.2);
+                let keeps = thinned(self.blown, [dir[0], dir[1], 0.0]);
+                let bare = bare + (1.0 - bare) * (1.0 - keeps);
                 let along = reach * (1.0 - bare);
                 let count = ((along / (clump * 1.5)) as u32).max(1);
                 for i in 0..=count {
