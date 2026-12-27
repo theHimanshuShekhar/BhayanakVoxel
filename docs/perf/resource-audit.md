@@ -2083,3 +2083,65 @@ Keeping back the 1 024 nearest jobs for each worker while one thread sorted the 
 - On one or two workers sorting is still a large share of the time: 110 to 170 ms of one thread a sort, 1.5 sorts a second at a walk, so up to about a quarter of one worker and an eighth of two. Far jobs change order little in 3.2 m; sorting them less often would cut most of it.
 - On the 4090 a walk leaves the workers idle about half the time, and this harness found 18 to 30 % on main, more on a busier machine. The sort does not explain all of it: the final 4090 run should read the idle time again.
 - One worker is below the low-end reference (4 threads, 2 workers).
+
+## Tree bark, moss and leaf shading (#525)
+
+Measured on the 4090 at 1280×720 over 34 shots, each a corridor of bricks cut from a forest or an open stand, so not a whole loaded scene.
+
+- **Scene memory** is 14.9 % more than on main in total (339.7 MB to 390.1 MB), from 0.1 % (larch) to 26 % (oak and pine stands). The solid Voxel counts are the same, so it is more Materials in a brick. With one part switched off, on the oak crown and pine trunk shots, the bark patterns were 12 to 16 % of the increase and the crown shading 18 to 22 %; the rest was not split further.
+- **GPU time** is 2.0 % more than on main over the same shots (139.9 ms to 142.7 ms, summed).
+- **The bark relief alone** (level 0) costs nothing measurable: 10 close shots, on and off, are within 0.15 % of memory and within the run-to-run noise in time.
+
+**Follow-up.** A tighter brick palette, or fewer tones per bark and crown, would win the memory back. Check the 512 MiB low-end floor with an oak and pine forest at the showcase run.
+
+## The loader's threads waited for the Windows heap (#587)
+
+On the 4090 PC the game used about 4 of 16 threads after the first minute, and ground 25 to 100 m away came after 160 to 310 s. Measured with a temporary instrumented build (per second: jobs, queue, what each worker and the scene thread were doing, CPU of each thread from the OS; publishes over 4 ms), seed `0xc83e69ec39b590db`, 50 km, standing at the spawn, Windows. Frames were about 13 a second in every run (also on main), all of it in "surface acquire".
+
+**The cause.** All 14 workers were inside a job, most of the time, yet used only 2.6 to 4.2 cores between them: they were waiting for the Windows process heap, which is behind one lock. A Plant pass makes about 11 000 allocations (18 MB). Outside the game, the same jobs run on their own, the process heap against mimalloc:
+
+| Jobs a second (cores busy) | Heap, 1 thread | mimalloc, 1 thread | Heap, 14 threads | mimalloc, 14 threads |
+|---|---|---|---|---|
+| Plant passes, level 8 | 97 | 106 | 236, 161 (5.3, 3.8) | 805, 788 (13) |
+| Children, level 9 | | | 473, 431 (10.2 to 10.7) | 620, 626 (13.1 to 13.3) |
+| Children, level 2 | | | about 8000 | about 8000 (13) |
+
+At 14 threads 71 to 81 % of the threads' time was in the heap (4.5 % with mimalloc). Mutex waits in the loader and its caches were small. They were not short of work: the queue held 150 000 to 900 000 jobs, so no queue limit, in-flight limit or gate on parents held them back. The scene thread used at most 0.15 of a core before and 0.8 after, the frame thread under 0.3. So the client now uses mimalloc on Windows. The server, the tools and the Linux build are as before.
+
+**In the game**, old (main, `bb43eb08`), new, new, old, about 340 s each, one straight after the other:
+
+| | Old | New | New | Old |
+|---|---|---|---|---|
+| Jobs finished | 485 000 | 4 519 000 | 5 404 000 | 472 000 |
+| Cores used, mean | 4.31 | 11.34 | 13.26 | 4.14 |
+| Last brick within 25 m | 6.4 s | 6.5 s | 4.8 s | 5.0 s |
+| Within 50 m | 308 s | 187 s | 153 s | 320 s |
+| Within 100 m | 311 s | 224 s | 179 s | 322 s |
+| Whole view | not in | not in | not in | not in |
+| Publishes over 4 ms (longest) | 1 (4.8 ms) | 0 (3.3 ms) | 0 (2.4 ms) | 2 (5.1 ms) |
+| Peak working set | 6917 MB | 9033 MB | 9082 MB | 6955 MB |
+
+The peak is higher by about 2.1 GB, with about ten times as many jobs finished; how much of it is the allocator and how much is more of the world loaded was not separated.
+
+**Why near ground still waits.** The queue's order (strict view first, chosen on 2026-12-26) puts all ground that is more than two levels too coarse, anywhere on the Planet and in view or not, ahead of near ground that is less coarse than that; only the bubble within about 25 m is exempt. That is millions of jobs. The order is unchanged here. What other orders would give, measured only (not in the code; one run each, on a busier machine):
+
+Seconds until no job within that distance is waiting (ground is the children jobs, trees the Plant passes; ">270": not by the end of the run):
+
+| Order | Ground in view, 25 / 50 / 100 m | Ground all round, 50 / 100 m | Trees within 100 m, in view |
+|---|---|---|---|
+| As now (three runs with mimalloc) | 5 to 10 / 150 to 190 / 180 to 225 | >270 / >270 | 10 |
+| A. All within 100 m counts as the bubble | 10 / 15 / 50 | 70 / 155 | 50 |
+| B. What is in view within 100 m counts as the bubble | 10 / 15 / 50 | >270 / >270 | 50 |
+| A, with trees waiting for ground only in the 25 m bubble | 5 / 15 / 70 | 85 / 160 | 70 |
+| C. Three steps: the 25 m bubble as now, then all within 100 m, then the rest | 10 / 15 / 55 | 70 / 170 | 15 |
+
+In every one of them nothing beyond 100 m is refined until that near ground is in. In A and B the trees next to the player also come late: they queue behind all the ground of the wider bubble. C avoids that and is the one to take if near ground should come first; its middle step could also take only what is in view, as B does (not measured).
+
+The targets of the issue (100 m in 5 s, everything in 30 s) are not met by any of them.
+
+**Follow-ups, with their cost.**
+
+- Choose the order (table above).
+- The allocations themselves: `join_clusters` (`trees/crown.rs`) makes about 70 % of a Plant pass's calls, `Near::scan` (`rivers.rs`) 13 to 51 %, and the tree builder's vectors most of the bytes. With mimalloc the heap is 3 to 5 % of the threads' time, so reuse of these would gain about that.
+- The dedicated server and the Linux client use glibc's allocator, which was not measured.
+- A low-end run has to check the peak memory with the new allocator (owed with the showcase run).

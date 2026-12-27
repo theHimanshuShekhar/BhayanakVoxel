@@ -57,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 34);
+    assert_eq!(GENERATOR_VERSION, 35);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -416,7 +416,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (6, [-19625, -184607, -167604], Mixed, 0x330c85b08a03aa70),
     (9, [-19625, -184607, -167604], Mixed, 0xc04dcf1e0718e792),
     (12, [-19625, -184607, -167604], Mixed, 0xe95fba6e3ad5cd5b),
-    (15, [-19625, -184607, -167604], Mixed, 0x71ecaddfc148cee5),
+    (15, [-19625, -184607, -167604], Mixed, 0x4e5cd5f1919331ec),
     (20, [-19625, -184607, -167604], Mixed, 0xefce645930669918),
     (24, [-19625, -184607, -167604], Air, 0x6ab05ef9aa8b9b25),
     // biome
@@ -424,8 +424,8 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (4, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
     (6, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
     (9, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
-    (12, [165975, -164251, 92176], Mixed, 0xa6724f86a65c6a74),
-    (15, [165975, -164251, 92176], Mixed, 0x567028b8c77fcfa1),
+    (12, [165975, -164251, 92176], Mixed, 0xb2c7ffb954fc5a21),
+    (15, [165975, -164251, 92176], Mixed, 0x43bef21f93a31a66),
     (20, [165975, -164251, 92176], Mixed, 0x9172ad77c53b1453),
     (24, [165975, -164251, 92176], Air, 0x6ab05ef9aa8b9b25),
     // ocean
@@ -442,7 +442,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     (4, [-7614, 203267, 145341], Mixed, 0x65e445cb98b6811d),
     (6, [-7614, 203267, 145341], Mixed, 0x1bae7b438a6c62fd),
     (9, [-7614, 203267, 145341], Mixed, 0x6014d1877a4abe1d),
-    (12, [-7614, 203267, 145341], Mixed, 0x3b3184d366948c3b),
+    (12, [-7614, 203267, 145341], Mixed, 0xc48f55086d43edf7),
     (15, [-7614, 203267, 145341], Mixed, 0xac6d9ee4dca5a7d9),
     (20, [-7614, 203267, 145341], Mixed, 0xd8cc7ee72e692bea),
     (24, [-7614, 203267, 145341], Air, 0x6ab05ef9aa8b9b25),
@@ -841,9 +841,12 @@ fn golden_plants_hash() {
 }
 
 /// The Materials that Plants are made of (not snow): bark, wood, leaves, cactus, the seven leaf
-/// Materials of the older kinds, and the species' two leaves and five barks (#522).
+/// Materials of the older kinds, the species' two leaves and five barks (#522), the barks and
+/// leaves of the ten kinds (#524), and the barks, leaves, woods and trunk moss of #525.
 fn is_plant(material: Option<brick_store::Material>) -> bool {
-    material.is_some_and(|m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=95))
+    material.is_some_and(
+        |m| matches!(m.0, 18..=20 | 24 | 67..=70 | 80..=82 | 89..=110 | 120..=199 | 202..=208),
+    )
 }
 
 /// Bricks over the tallest Plant of each box above, at levels 0, 2, 4 and 7 (all with shapes; the
@@ -1018,15 +1021,16 @@ const LUSH_BOX: ([f64; 3], [f64; 3]) = (
 /// `Prim` local coordinates and level bands). Over generator 26's ground the counts are `main`'s;
 /// the hashes differ by the packed prims, and the bricks that moved are those with trees in them.
 /// Generator 31 (#434) moves the boxes with bushes or shrubs: each has one of its leaf shades.
+/// The ten kinds of #524 (generator 33) moved it again; the cover's Voxels did not change.
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (1932, 0x23f65c56a9cbc369),
-    (1494, 0x478af26c77edadd6),
-    (1206, 0xe11d5848049b105b),
-    (2562, 0xa0a2471e82ca6e5b),
-    (2166, 0x0991489bc0f378c0),
-    (2042, 0x2550d84bb77940b3),
-    (2159, 0x708580966ae2a055),
-    (1901, 0xf46511f68394e905),
+    (1932, 0xccbadbd09f6211ed),
+    (1494, 0xbafde87e334379fa),
+    (1206, 0x16af0e9d0584487f),
+    (2562, 0xfab8723d0e4c5d2b),
+    (2166, 0xa660d5d6251368fc),
+    (2042, 0x4b681cb043d00fe3),
+    (2159, 0x5f5fc3413e3d292f),
+    (1901, 0x304cdf4b5daf0403),
 ];
 
 #[test]

@@ -420,12 +420,12 @@ mod tests {
         assert!((0.025..=0.085).contains(&old), "{old}");
     }
 
-    /// Lush valley: birch (the willow's stand-in) is what stands by the water.
+    /// Lush valley: the willow is what stands by the water.
     #[test]
     fn a_riverside_has_its_own_trees() {
         let planet = planet();
         let share = |wet: bool| {
-            let (mut birch, mut all) = (0usize, 0usize);
+            let (mut willow, mut all) = (0usize, 0usize);
             let places = texels_of("Lush valley", 3000)
                 .into_iter()
                 .filter(|&up| planet.by_water(up) == wet)
@@ -437,15 +437,15 @@ mod tests {
                     if planet.by_water(unit(site.anchor).expect("off the centre")) != wet {
                         continue;
                     }
-                    birch += usize::from(site.kind == Kind::Birch);
+                    willow += usize::from(site.kind == Kind::Willow);
                     all += 1;
                 }
             }
             assert!(all > 100, "{all} trees, by water: {wet}");
-            birch as f64 / all as f64
+            willow as f64 / all as f64
         };
         let (bank, away) = (share(true), share(false));
-        eprintln!("birch by water {bank:.2}, away {away:.2}");
+        eprintln!("willow by water {bank:.2}, away {away:.2}");
         assert!(bank > 2.0 * away && bank > away + 0.15, "{bank} and {away}");
     }
 

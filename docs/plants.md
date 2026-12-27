@@ -87,13 +87,21 @@ The seed picks the tree; the ground and the neighbours then shape it. The shape 
 - **Bark by kind.** Birch, smooth and white with dashes; beech, smooth and pale; oak, ridged and a warmer brown; pine, spruce and redwood, plated, each in its own way; cherry, peeling; palm, ringed, with old frond stubs on the oasis ones; jungle tree, smooth and pale, some with vines and moss.
 - **Moss** in wet and shady places, thicker in old temperate forest.
 - **Roots** flare with age and widen on open ground, and run over rock. Jungle trees and giants have buttresses by size; the mangrove has stilts; the swamp cypress has a wide foot and knees.
-- **Leaves:** light on top, deep inside the crown.
+- **Leaves:** lighter on top in the kind's own hue (a larch's top is gold), deep inside the crown. The oak, the maple and the beech are a little apart in green, so a patch of one shows from far.
 - **Cut wood** has 5 common tones (pale, wood, red, dark, grey) and 6 for builders (white, amber, rose, ebony, olive, silver).
 - **Dead wood** is .213 .196 .171.
 
 At most 255 Materials fit, because a test keeps four entries per Material within 1,023. Today there are about 80; this adds about 39.
 
 The bark's relief must be measured for memory and tracing cost, and the coarse levels must show its mean colour, so a trunk doesn't change colour with distance.
+
+**How it is built** (`planet/trees/bark.rs`, #525):
+
+- A part of a trunk has one **mean** bark Material, the average colour of its pattern (a test keeps the two equal). Levels 0 and 1 paint the pattern over it; level 2 and above show the mean. A trunk shows its pattern from 1.2 Voxels in radius and other wood from 3; the dark foot of a birch has its own mean.
+- Relief (ridges, plates, frond stubs) is on level 0 only, on standing trunk wood at least 4 Voxels thick in radius. It stands out at most 1.9 Voxels and is full depth from a radius of 7; on thinner trunks it is shallower, so they do not read as twisted rope. Cut wood shows where a level-0 trunk is cut more than 3 Voxels deep.
+- Moss is a skirt round the foot in wet or shaded places (in patches on the roots), or cushions up one side of old temperate trees. Trunk moss is its own Material (not ground moss).
+- Roots: young trees flare evenly, old ones spread wider, and one open-grown tree in four has snaking roots. Roots that run over rock are not built yet (the tree does not know where the boulders are).
+- Jungle trees have buttresses sized by height. New kinds call `Builder::buttresses` and `Builder::shade_crown`.
 
 ## 5. Age and death
 
@@ -123,6 +131,8 @@ In this order:
 
 - **Seagrass** first: warm sand, 1 to 5 m deep. Measure its memory. **Kelp** next: cool rocky coasts, 3 to 8 m deep, with its tops on the surface.
 - Beds are sparse and thin out with distance.
+- **Seagrass as built (#531):** strands of 4 to 12 Voxels, in beds, on sand in water of 18 °C or more, 1 to 5 m deep. They are Voxels to level 2. To level 6 the sand and subsoil under a bed take the green "seagrass bed" Material (209); beyond that the bed is bare.
+- **Kelp as built (#532):** clumps of two olive-brown strands from the bed to the surface, with blades 8 to 14 Voxels long and three wide, trailing with the current at the top, on rock, gravel and stone in water of 2 to 16 °C, 3 to 8 m deep, in patchy beds. They are Voxels to level 2, fewer at levels 1 and 2 on a machine with less video memory. Under the beds' thickest parts the water is the brown-gold "kelp water" Material (212) at the surface and below it, to level 6. A sea Plant at the water's surface (a kelp blade, a seagrass tip, the kelp water) is seen through no water, so it shows its own colour with none of the body's shallows in it (`water_see_through`). Under the surface it is seen through the body's deep colour, not the shallows', so it reads dark.
 - Both stop being shapes after level 2. Then they are colour: a green tint, and a brown-gold "kelp water" Material.
 - **Estimates to check:** kelp at worst about 175 MB on the 4090 and 75 MB on the low end; seagrass at most 70 MB; vines 15 to 100 MB. The caps come from `machine::profile()`.
 - #301 (reefs) places them again.

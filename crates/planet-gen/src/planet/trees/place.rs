@@ -122,17 +122,14 @@ impl Site {
     /// draw, the others' by their kind.
     pub(super) fn about_height(&self) -> f64 {
         let Some(form) = self.kind.form() else {
-            return match self.kind {
-                Kind::Jungle => 25.0,
-                _ => 9.0,
-            };
+            return 9.0;
         };
         // What [`Planet::grow`] and the tree draw before the age: the yellowing, the shade of the
         // leaves and the shell.
         let skip = 2 + u64::from(!form.shades.is_empty());
         let spire = self.stand == Stand::Spire;
         let old = self.stand == Stand::Old;
-        let (age, size) = age_and_size(&mut self.dice_after(skip), spire, old);
+        let (age, size, _) = age_and_size(&mut self.dice_after(skip), spire, old);
         form.about_height(age, size, spire)
     }
 }
@@ -257,6 +254,7 @@ impl Planet {
             }
         }
         let mut column = Column::new(
+            &self.map,
             blend,
             &self.mixer,
             anchor,
@@ -802,14 +800,22 @@ impl Planet {
         }
         let (fields, blend) = self.map.fields_and_blend_on_map(moved);
         let table = biomes::table();
+        // The Biomes that the column there can take: at its own place, and where the Biomes' own
+        // warp moves it (#362).
+        let frayed = self.map.frayed_blend(up, 1.0, &mut cache.warp);
         let most = blend
             .biomes
             .iter()
+            .chain(&frayed.biomes)
             .map(|&id| most_of(layer, table.get(id)))
             .fold(0.0, f64::max);
         // A planting in a line (#523) takes its candidate whatever the row's density is.
         let planted = (layer == Layer::Trees
-            && blend.biomes.iter().any(|&id| has_row(table.get(id))))
+            && blend
+                .biomes
+                .iter()
+                .chain(&frayed.biomes)
+                .any(|&id| has_row(table.get(id))))
         .then(|| self.planting(up))
         .flatten();
         // The least pick of any of the Biomes' chances is under the most any of them has.
@@ -1003,7 +1009,10 @@ impl Planet {
             (None, Some(shaping)) => Extra::Placed(shaping, stand),
             (None, None) => Extra::Nothing,
         };
+        // Moss goes by the Biome's cover, as before the trees answered their place.
+        let cover = crowd_of(biomes::table().get(spot.biome));
         Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
+            .mossy(spot.moisture, cover)
     }
 
     /// How much the ground rises along the frame's ahead and across at the clump of cover at `spot`,
@@ -1339,7 +1348,8 @@ impl Planet {
                                 continue;
                             }
                             if tree.prim_has(prim, p, size) {
-                                claimed[at] = Some((prim.material, prim.leaf));
+                                let material = tree.painted(prim, tree.local_of(p), p, size);
+                                claimed[at] = Some((material, prim.leaf));
                             }
                         }
                     }
@@ -1444,6 +1454,7 @@ impl Planet {
             .map
             .fields_and_blend_sized(point, size, &mut cache.warp);
         let mut column = Column::new(
+            &self.map,
             &blend,
             &self.mixer,
             point,
@@ -1517,6 +1528,21 @@ impl Planet {
                             base.map(f64::from)
                                 .into_iter()
                                 .chain([f64::from(height), f64::from(radius)]),
+                        );
+                    }
+                    Shape::Fin {
+                        dir,
+                        length,
+                        height,
+                        half,
+                        wave,
+                    } => {
+                        numbers.extend(
+                            [0.0, 0.0, FIN_FOOT]
+                                .into_iter()
+                                .chain(dir)
+                                .chain([length, height, half, wave])
+                                .map(f64::from),
                         );
                     }
                 }
