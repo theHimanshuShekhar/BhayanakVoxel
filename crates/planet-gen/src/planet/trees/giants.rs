@@ -142,6 +142,9 @@ impl Planet {
     /// How much of a grove the direction `up` is: 1 in its middle, falling to 0 at its edge, and 0
     /// in none.
     pub(super) fn grove_share(&self, up: [f64; 3]) -> f64 {
+        if !self.giants {
+            return 0.0;
+        }
         self.groves()
             .iter()
             .map(|g| {
@@ -153,6 +156,9 @@ impl Planet {
 
     /// Whether a grove may reach the box whose corners are `points`.
     pub(super) fn grove_near(&self, points: &[[f64; 3]]) -> bool {
+        if !self.giants {
+            return false;
+        }
         let sum = points.iter().fold([0.0; 3], |s, &p| plus(s, p, 1.0));
         let middle = sum.map(|c| c / points.len() as f64);
         let half = points

@@ -71,6 +71,7 @@
 //! on one thread either way).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use brick_store::{BRICK_SIZE, BrickCoord, VOXELS_PER_METRE, VoxelCoord};
@@ -100,6 +101,7 @@ struct Options {
     sets: Option<Vec<String>>,
     cache: bool,
     cover_density: f64,
+    ab: bool,
 }
 
 fn parse() -> Options {
@@ -116,6 +118,7 @@ fn parse() -> Options {
         cache: true,
         sets: None,
         cover_density: 1.0,
+        ab: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -148,6 +151,7 @@ fn parse() -> Options {
                 )
             }
             "--no-cache" => options.cache = false,
+            "--ab" => options.ab = true,
             "--cover-density" => {
                 options.cover_density = value("--cover-density")
                     .parse()
@@ -354,6 +358,140 @@ fn measure(
         entries,
         cpu,
     }
+}
+
+/// The middle of the first redwood grove, a Jungle ring with a giant in it and a Temperate
+/// forest's edge (#528), those that the map has.
+fn giant_places(planet: &Planet, reach: i32) -> Vec<(&'static str, [f64; 3])> {
+    let map = planet.map();
+    let size = map.size();
+    let table = planet_gen::biomes::table();
+    let (forest, jungle) = (table.find("Temperate forest"), table.find("Jungle"));
+    let land = |face, i, j| {
+        let t = map.texel(face, i, j);
+        (t.elevation >= SEA_LEVEL && t.drainage < 100 && t.lake == NO_LAKE).then_some(t.biome)
+    };
+    let (mut jungles, mut edges) = (Vec::new(), Vec::new());
+    for face in 0..6 {
+        for j in 1..size - 1 {
+            for i in 1..size - 2 {
+                let here = land(face, i, j);
+                if here.is_some() && here == jungle {
+                    jungles.push((face, i, j));
+                }
+                let beside = land(face, i + 1, j);
+                if here == forest && beside.is_some_and(|b| Some(b) != forest && Some(b) != jungle)
+                {
+                    edges.push((face, i, j));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(grove) = planet.groves().first() {
+        let radius =
+            planet.sea_radius() + planet.ground_height(grove.up.map(|c| c * planet.sea_radius()));
+        out.push(("grove", grove.up.map(|c| c * radius)));
+    }
+    let has_giant = |at: [f64; 3]| {
+        let half = f64::from(reach) / 2.0;
+        !planet
+            .giant_sites(at.map(|c| c - half), at.map(|c| c + half))
+            .is_empty()
+    };
+    let found = jungles[jungles.len() / 2..]
+        .iter()
+        .map(|&(f, i, j)| ground_of(planet, f, i, j))
+        .find(|&at| has_giant(at));
+    if let Some(at) = found {
+        out.push(("jungle", at));
+    }
+    if let Some(&(f, i, j)) = edges.get(edges.len() / 2) {
+        out.push(("forest edge", between(planet, f, i, j)));
+    }
+    out
+}
+
+/// A set made with the giants and without (`--ab`): the runs interleaved, each on a new Planet, so
+/// that each starts with empty caches of sites.
+fn compare(
+    map: &Arc<WorldMap>,
+    options: &Options,
+    name: &str,
+    coords: &[BrickCoord],
+    level: usize,
+) {
+    let step = if level == 0 { options.stride } else { 1 };
+    let coords: Vec<_> = coords.iter().copied().step_by(step).collect();
+    // [with, without] of [cold, warm] µs a brick, a figure a run.
+    let mut times = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+    // Bricks not all air, mixed ones, worked out Voxel by Voxel, and a hash of them all.
+    let mut counts = [(0, 0, 0, 0u64); 2];
+    for run in 0..options.runs {
+        for (side, giants) in [true, false].into_iter().enumerate() {
+            let mut planet =
+                Planet::from_shared_map(map.clone()).with_cover_density(options.cover_density);
+            if giants {
+                planet.groves();
+            } else {
+                planet = planet.without_giants();
+            }
+            let make = |coord: BrickCoord| {
+                if level == 0 {
+                    planet.brick(coord)
+                } else {
+                    planet.coarse_brick(level, coord)
+                }
+            };
+            let before = planet_gen::planet::bricks_worked_out();
+            for cold_warm in &mut times[side] {
+                let started = Instant::now();
+                for &coord in &coords {
+                    std::hint::black_box(make(coord));
+                }
+                cold_warm.push(started.elapsed().as_secs_f64() * 1e6 / coords.len() as f64);
+            }
+            if run == 0 {
+                let worked = (planet_gen::planet::bricks_worked_out() - before) / 2;
+                let mut c = (0, 0, worked, 0u64);
+                for &coord in &coords {
+                    let brick = make(coord);
+                    c.0 += usize::from(!brick.is_air());
+                    c.1 += usize::from(!brick.is_uniform());
+                    c.3 = c.3.rotate_left(5) ^ brick.content_hash();
+                }
+                counts[side] = c;
+            }
+        }
+    }
+    let median = |v: &[f64]| {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0
+    };
+    let [with, without] = &times;
+    let (cold, warm) = (
+        [median(&with[0]), median(&without[0])],
+        [median(&with[1]), median(&without[1])],
+    );
+    println!(
+        "{name:<12} {:>7}  cold {:>9.2} / {:>9.2} ({:.2}x)  warm {:>8.2} / {:>8.2} ({:.2}x)  not air {:>6} / {:<6}  mixed {:>6} / {:<6}  by voxel {:>6} / {:<6}  hash {:016x} / {:016x}",
+        coords.len(),
+        cold[0],
+        cold[1],
+        cold[0] / cold[1],
+        warm[0],
+        warm[1],
+        warm[0] / warm[1],
+        counts[0].0,
+        counts[1].0,
+        counts[0].1,
+        counts[1].1,
+        counts[0].2,
+        counts[1].2,
+        counts[0].3,
+        counts[1].3,
+    );
 }
 
 /// The ground above the texel `(face, i, j)`: on the ray from the centre, at the height that the
@@ -706,7 +844,8 @@ fn main() {
         }
     );
     let [highest, coast, river, border, forest, meadow] = fixed_places(&map);
-    let planet = Planet::new(map).with_cover_density(options.cover_density);
+    let map = Arc::new(map);
+    let planet = Planet::from_shared_map(map.clone()).with_cover_density(options.cover_density);
     let spawn = planet.spawn();
     {
         // Where the Spawn is, so that a change of its rule shows in the figures (#293, #397).
@@ -789,6 +928,20 @@ fn main() {
         let at = d.map(|c| c / length * radius);
         places.push(("glacier", at, ring(at), 0));
     }
+    let giant = giant_places(&planet, options.reach);
+    for &(name, at) in &giant {
+        println!("{name}: at {:?}", at.map(|c| c.round()));
+        places.push((name, at, ring(at), 0));
+    }
+    if let Some(&(_, at)) = giant.iter().find(|p| p.0 == "grove") {
+        let names = [
+            "grove 5", "grove 6", "grove 7", "grove 8", "grove 9", "grove 10", "grove 11",
+            "grove 12",
+        ];
+        for (level, name) in (5..=12).zip(names) {
+            places.push((name, at, spawn_coarse(at, level), level));
+        }
+    }
     let spawn_names = [
         "spawn 11", "spawn 12", "spawn 13", "spawn 14", "spawn 15", "spawn 16", "spawn 17",
     ];
@@ -814,6 +967,16 @@ fn main() {
             String::new()
         }
     );
+    if options.ab {
+        println!(
+            "us a brick with the giants / without, medians of {} runs",
+            options.runs
+        );
+        for (name, _, coords, level) in places {
+            compare(&map, &options, name, &coords, level);
+        }
+        return;
+    }
     let measured: Vec<Measured> = places
         .into_iter()
         .map(|(name, at, coords, level)| {

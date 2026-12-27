@@ -1271,7 +1271,10 @@ impl Planet {
         low: [f64; 3],
         high: [f64; 3],
     ) -> f64 {
-        if !self.plants || level > self.layer_levels(layer) {
+        if !self.plants
+            || level > self.layer_levels(layer)
+            || (layer == Layer::Giants && !self.giants)
+        {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
@@ -1343,7 +1346,10 @@ impl Planet {
         coord: BrickCoord,
         brick: &mut Brick,
     ) {
-        if !self.plants || level > self.layer_levels(layer) {
+        if !self.plants
+            || level > self.layer_levels(layer)
+            || (layer == Layer::Giants && !self.giants)
+        {
             return;
         }
         let samples = Samples::new(level, coord);

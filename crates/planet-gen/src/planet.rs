@@ -501,6 +501,8 @@ pub struct Planet {
     plants: bool,
     /// The redwood groves (#528), found the first time they are asked for.
     groves: std::sync::OnceLock<Vec<Grove>>,
+    /// Whether the giants (#528) are made: off only for the generator bench's comparison.
+    giants: bool,
     /// Whether the grassy ground has its blades (#434); see [`Planet::without_blades`].
     blades: bool,
     /// The coarsest mip level whose bricks have the Plants' shapes: [`PLANT_MAX_LEVEL`] (8), or
@@ -587,6 +589,7 @@ impl Planet {
         let strata = Strata::new(&map);
         Planet {
             groves: Default::default(),
+            giants: true,
             strata,
             plants: true,
             blades: true,
@@ -658,6 +661,14 @@ impl Planet {
     /// machine, so that the Planet that a test reads is the same on every machine.
     pub fn with_cover_density(mut self, share: f64) -> Planet {
         self.cover_density = share.clamp(0.0, 1.0);
+        self
+    }
+
+    /// The Planet without the giants (#528) and their groves' shade: the generator bench's
+    /// comparison (`gen_cost --ab`). Nothing a player sees calls it.
+    #[doc(hidden)]
+    pub fn without_giants(mut self) -> Planet {
+        self.giants = false;
         self
     }
 
