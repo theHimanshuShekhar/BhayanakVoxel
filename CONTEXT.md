@@ -68,6 +68,14 @@ _Avoid_: Archetype, blueprint, preset
 A body of ice lying on the Relief where today's Climate is cold enough to keep it, filling cirques and valleys and ending in a tongue, a lake or the sea. It does not move. The valleys a past ice age carved stay even where no Glacier is left.
 _Avoid_: Ice sheet (the far sea's ice), snow (a surface layer)
 
+**Past ice age**:
+A colder time before the game, when ice reached much lower than today. It carved U-shaped valleys, cirques and lake basins, which remain wherever it reached, with or without a Glacier in them now. It is part of how the land was made; nobody can visit it.
+_Avoid_: Ice age (alone, it could mean now), Season
+
+**Fjord**:
+A valley carved by the past ice age and flooded by the sea, long, narrow and steep-walled, deepest inland and shallower at its mouth. It need not hold a Glacier today.
+_Avoid_: Inlet, bay (not carved by ice), canyon (carved by a river)
+
 **Biome**:
 A named kind of land with its own surface and life, chosen by the Climate from those its Landform allows (a canyon in a hot, dry Climate is badlands), or, for a Cave Biome, by the land above it and its depth.
 _Avoid_: Zone, region

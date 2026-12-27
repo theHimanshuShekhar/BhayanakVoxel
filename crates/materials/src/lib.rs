@@ -402,7 +402,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 197] = [
+    const IDS: [(u16, &str); 199] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -597,6 +597,8 @@ waterlogged = false
         (210, "kelp"),
         (211, "kelp blade"),
         (212, "kelp water"),
+        (213, "moraine rubble"),
+        (214, "blue ice"),
         (215, "beard moss"),
         (216, "liana"),
         (217, "vine leaves"),
@@ -891,10 +893,11 @@ waterlogged = false
         // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531), the five
         // of the grass blades (#434), the two leaves and five barks of the species (#522), the bed
         // of a far seagrass meadow (#531), kelp's stipe, blade and far water (#532), the bark
-        // tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525), and
-        // the leaves, barks and sunlit leaves of the kinds of #524, and the beard moss, liana and vine
-        // leaves of the curtains (#529).
-        assert_eq!(count(Category::Natural), 174);
+        // tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525),
+        // the leaves, barks and sunlit leaves of the kinds of #524, the two of the Glaciers
+        // (#418: moraine rubble and blue ice), and the beard moss, liana and vine leaves of the
+        // curtains (#529).
+        assert_eq!(count(Category::Natural), 176);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

@@ -4140,6 +4140,48 @@ fluid = "none"
 walk_through = true
 waterlogged = true
 
+[[material]]
+id = 213
+name = "moraine rubble"
+category = "natural"
+colour = [0.17, 0.155, 0.14]
+noise_scale = 1.0
+hue_jitter = 4.0
+value_jitter = 0.22
+roughness = 0.95
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 3.0
+density = 1800.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
+[[material]]
+id = 214
+name = "blue ice"
+category = "natural"
+colour = [0.25, 0.52, 0.72]
+noise_scale = 3.0
+hue_jitter = 3.0
+value_jitter = 0.08
+roughness = 0.25
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 3.0
+density = 917.0
+fluid = "none"
+walk_through = false
+waterlogged = false
+
 # The curtains on trees (#529): the beards, the woody ropes and the vines.
 [[material]]
 id = 215

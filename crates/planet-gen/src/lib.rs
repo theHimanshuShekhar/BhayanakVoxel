@@ -28,10 +28,13 @@ pub mod noise;
 pub mod planet;
 pub mod provinces;
 mod rivers;
+mod strata;
 pub mod weather;
 pub mod world_map;
 
 pub use caves::Tube;
+#[doc(hidden)]
+pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 
 /// Identifies the generation algorithm. Bump it whenever generated bricks change. 5 was the 320 km
 /// Planet of ADR 0008: a different world map, detail made per brick, caves made on demand, and
@@ -120,7 +123,15 @@ pub use caves::Tube;
 /// conifer in every Biome row, with leaf and bark Materials of their own. 31 is the grass blades and
 /// flowers of #434 on grassy ground at levels 0 to 2, and a leaf shade a bush or shrub. 28 (#418),
 /// 29 (an earlier number of #522) and 30 (an earlier number of #362) are not used.
-pub const GENERATOR_VERSION: u32 = 36;
+///
+/// 37 is the terrain wave's second ticket (#418): the valley noise is sampled at each
+/// Province's own width and blended, not at one blended width, which drew straight ridges along
+/// the borders (#511), each Province's beds step the Relief into cliffs and benches (`strata`),
+/// the rock colour bands of canyon country and badlands follow those beds' layers instead of
+/// depth, the past ice age carves the valleys, cirques and fjords, and Glaciers lie in them
+/// today, with stripes of rubble and crevasses. No Plant, Formation, crystal cluster or Spawn
+/// stands under their ice.
+pub const GENERATOR_VERSION: u32 = 37;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

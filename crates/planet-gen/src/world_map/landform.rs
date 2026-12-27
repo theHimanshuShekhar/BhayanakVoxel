@@ -520,6 +520,30 @@ impl Giants {
     }
 }
 
+/// The most Provinces that are blended at one point. Three meet at a corner and the sites are tens
+/// of kilometres apart, so this is never reached.
+const MOST_PROVINCES_AT_A_POINT: usize = 8;
+
+/// The share of a valley's full cut at a point, 0 to 1, among the Provinces `near` it (their weight
+/// and valley spacing in km).
+///
+/// A Province's valley spacing stretches the valley noise's wavelength: wider spacing, farther
+/// apart valleys (#417). Each Province samples the noise at its own FIXED width and the cuts are
+/// blended by the weights, so that across a border one network of valleys fades out as the other
+/// fades in (#511). Dividing the position by the blended spacing instead swept the noise through
+/// many phases across a border, which drew straight ridges and trenches along it.
+fn valley_cut(n: &Noises, p: [f64; 3], up: [f64; 3], near: &[(f64, f64)]) -> f64 {
+    let vq = n.valley_warp.apply(p, up);
+    let (mut cut, mut total) = (0.0, 0.0);
+    for &(weight, spacing_km) in near {
+        let wide = (spacing_km / 6.0).clamp(0.5, 1.8);
+        let vg = n.valley_line.at(vq.map(|x| x / wide));
+        cut += weight * (1.0 - smoothstep(0.0, 0.06, vg.abs()));
+        total += weight;
+    }
+    cut / total
+}
+
 /// What a texel is made into, from its fields and the noise at its position.
 fn shape(
     model: &Model,
@@ -530,7 +554,16 @@ fn shape(
     provinces: &super::Provinces,
 ) -> Shaped {
     let n = &model.noises;
-    let province = provinces.sample(up);
+    // The Provinces that are blended here, with their weights, for the noise that each one samples
+    // at its own width (#511). No more than a few meet at a point.
+    let mut near = [(0.0, 0.0); MOST_PROVINCES_AT_A_POINT];
+    let mut nears = 0;
+    let province = provinces.sample_each(up, |weight, spacing_km| {
+        if nears < near.len() {
+            near[nears] = (weight, spacing_km);
+            nears += 1;
+        }
+    });
     let hardness = (province.hardness.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let c = f.c;
     let e = f.e;
@@ -586,13 +619,12 @@ fn shape(
     ) * gate;
     let canyon = cmask * (1.0 - smoothstep(0.0, 0.05, cg.abs()));
     // Valleys: broad cuts along the foot and through the middle of the ranges.
-    // The Province's valley spacing stretches the valley noise's wavelength: wider spacing,
-    // farther apart valleys (#417).
-    let wide = (province.valley_spacing_km / 6.0).clamp(0.5, 1.8);
-    let vq = n.valley_warp.apply(p, up);
-    let vg = n.valley_line.at(vq.map(|x| x / wide));
     let vmask = smoothstep(0.03, 0.2, rugged * inland) * (1.0 - smoothstep(0.55, 0.95, mt));
-    let valley = vmask * (1.0 - smoothstep(0.0, 0.06, vg.abs()));
+    let valley = if vmask > 0.0 {
+        vmask * valley_cut(n, p, up, &near[..nears])
+    } else {
+        0.0
+    };
     let base = n.base.eval(&[c]);
     let hills_broad = n.hills_broad.at(p);
     let hills = n.hills_fine.at(p) + 1.6 * hills_broad;
