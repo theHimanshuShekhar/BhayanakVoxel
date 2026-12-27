@@ -1,5 +1,6 @@
 //! The builder of a Plant's shapes: its parts, its branches and its randomness.
 
+use super::habit::{Bend, UPRIGHT};
 use super::*;
 
 /// What was built of a tree: the numbers its constructor checks against the reach.
@@ -38,11 +39,20 @@ pub(super) struct Builder<'a> {
     /// How much the ground rises along the frame's ahead and across, a metre a metre (the clump
     /// of ground cover follows it; zero for a tree).
     pub(super) tilt: [f64; 2],
+    /// What its place does to the whole of a species' tree (#526): every shape is put where this
+    /// has it.
+    pub(super) bend: Bend,
+    /// The wind on the crown ([`Shaping::blown`](super::habit::Shaping)).
+    pub(super) blown: [f64; 2],
     /// Whether the tree is a very old one (#525).
     pub(super) old: bool,
     /// Whether the crown's sunlit top is gold, as a larch's is; the others keep their own hue.
     pub(super) gilt: bool,
 }
+
+/// A bent limb is cut where it would be this far, in metres, from its straight piece, and by
+/// more for thick wood.
+const OFF_LEAST: f64 = 0.04;
 
 pub(super) fn length(l: [f64; 3]) -> f64 {
     distance(l)
@@ -59,6 +69,8 @@ impl<'a> Builder<'a> {
             rng: 0,
             extents: Extents::default(),
             tilt: [0.0; 2],
+            bend: UPRIGHT,
+            blown: [0.0; 2],
             old: false,
             gilt: false,
         }
@@ -88,12 +100,69 @@ impl<'a> Builder<'a> {
     /// wide, not the 1/8 of other wood: wood wins over leaves, so a twig drawn a whole coarse
     /// Voxel wide would turn a far crown brown.
     pub(super) fn bough(&mut self, a: [f64; 3], b: [f64; 3], radii: (f64, f64)) {
+        let first = self.wood.len();
         self.limb(a, b, radii, BARK);
-        let prim = self.wood.last_mut().expect("the limb");
-        prim.width *= BOUGH_WIDTH;
+        for prim in &mut self.wood[first..] {
+            prim.width *= BOUGH_WIDTH;
+        }
     }
 
     pub(super) fn limb_rooted(
+        &mut self,
+        a: [f64; 3],
+        b: [f64; 3],
+        (ra, rb): (f64, f64),
+        material: Material,
+        rooted: bool,
+    ) {
+        if !self.bend.bends() {
+            self.capsule(a, b, (ra, rb), material, rooted);
+            return;
+        }
+        // Cut where the bend is not straight, so that what grows from a point of the limb is still
+        // joined to it: at the knots that the limb crosses where the bent point is further from
+        // the straight piece than the wood is thick, in the order it meets them.
+        let rise = b[2] - a[2];
+        let ends = [self.bend.point(a), self.bend.point(b)];
+        let mut cuts = self.bend.knots().map(|z| {
+            let t = (z - a[2]) / rise;
+            if !(t > 0.02 && t < 0.98) {
+                return 1.0;
+            }
+            let bent = self
+                .bend
+                .point(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t));
+            let off: [f64; 3] =
+                std::array::from_fn(|k| bent[k] - ends[0][k] - (ends[1][k] - ends[0][k]) * t);
+            let thick = ra + (rb - ra) * t;
+            if length(off) > thick.max(OFF_LEAST) {
+                t
+            } else {
+                1.0
+            }
+        });
+        cuts.sort_by(f64::total_cmp);
+        let mut from = (self.bend.point(a), ra);
+        let mut done = 0.0;
+        for t in cuts.into_iter().chain([1.0]) {
+            if t <= done {
+                continue;
+            }
+            let p: [f64; 3] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+            let r = ra + (rb - ra) * t;
+            let to = (self.bend.point(p), r);
+            self.capsule(
+                from.0,
+                to.0,
+                (from.1, to.1),
+                material,
+                rooted && done == 0.0,
+            );
+            (from, done) = (to, t);
+        }
+    }
+
+    fn capsule(
         &mut self,
         a: [f64; 3],
         b: [f64; 3],
@@ -132,6 +201,14 @@ impl<'a> Builder<'a> {
         material: Material,
         levels: Option<(u8, u8)>,
     ) {
+        let c = self.bend.point(c);
+        // A blob of the coarse levels stands for a part of the crown, so it is as flat as a mat at
+        // the tree line: its size is not bent with its place.
+        let r = if levels.is_some_and(|(lo, _)| lo & !CENTER_CLAIM >= 5) {
+            [r[0], r[1], r[2] * self.bend.squash]
+        } else {
+            r
+        };
         self.track(c, r[0].max(r[1]), r[2]);
         let mut prim = Prim::new(
             Shape::Blob {

@@ -93,6 +93,9 @@ pub use caves::Tube;
 /// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
 /// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
 /// raising their chances 1.35 to 2.7 times.
+/// 36 is where a species tree answers its place (#526, 34 on its own branch): crowding per side from
+/// its neighbours, water, wind, slope, the dry or cold end of its range, the tree line and rock
+/// beside it; the ten kinds of #524 answer it too, each by its own `Reacts` line.
 /// 35 is the train of 2026-12-27, one note a change:
 /// - #362 moves the Biomes by a warp of their own: a border is a ragged band about 60 to 480 m
 ///   wide in which the two grounds and their Plants interleave in patches, in the top 2 m of the
@@ -117,7 +120,7 @@ pub use caves::Tube;
 /// conifer in every Biome row, with leaf and bark Materials of their own. 31 is the grass blades and
 /// flowers of #434 on grassy ground at levels 0 to 2, and a leaf shade a bush or shrub. 28 (#418),
 /// 29 (an earlier number of #522) and 30 (an earlier number of #362) are not used.
-pub const GENERATOR_VERSION: u32 = 35;
+pub const GENERATOR_VERSION: u32 = 36;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
