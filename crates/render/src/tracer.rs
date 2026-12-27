@@ -801,7 +801,7 @@ pub struct KeyLight {
     pub is_moon: bool,
 }
 
-/// How far ahead of the other light (in luminance; a full moon's on the ground is some 7e-6 at
+/// How far ahead of the other light (in luminance; a full moon's on the ground is some 2.8e-5 at
 /// most and a low sun's a few hundredths at 0.8 degrees) a key light must be to be at its full
 /// radiance: the twilight window of the swap. Divided by the night's precision (1024 at the night
 /// limit) it is about 5e-7, so a risen moon is at its full light. It is not limited to the swap: a
@@ -3938,7 +3938,13 @@ impl Tracer {
             } else {
                 0.0
             },
-            look: self.night_look,
+            look: crate::night::NightLook {
+                mute: crate::night::moonlit_mute(
+                    self.night_look.mute,
+                    camera_exposure::moon_share(&air, moon_light, moon_mu),
+                ),
+                ..self.night_look
+            },
             // From space there is no evening.
             dusk: if physical {
                 crate::night::dusk(elevation) * lift

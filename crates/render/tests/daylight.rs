@@ -690,7 +690,7 @@ fn the_key_light_fades_out_before_it_changes_hands_at_dusk() {
     // the sky, while the sun's light is a thousandth of the day's.
     assert_handoff_is_dark(0.744, 0.752, "dusk");
     // And the sweep begins in the sun's light of a twilight and ends in the moon's, which is at its
-    // full light (some millionths, `MOON_LIGHT`) once the night is dark.
+    // full light (some hundred-thousandths, `MOON_LIGHT`) once the night is dark.
     let keys = key_lights(0.744, 0.756, 12);
     assert!(!keys[0].1 && keys[0].2 > 0.05, "{:?}", keys[0]);
     assert!(keys[12].1 && keys[12].2 > 0.0, "{:?}", keys[12]);

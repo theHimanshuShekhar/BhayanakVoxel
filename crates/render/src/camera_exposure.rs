@@ -52,7 +52,7 @@ const HALF_MAX: f32 = 65_504.0;
 const DISC_GLINT_MAX: f32 = 1.0;
 
 /// **Pre-exposure** (#488): every half-float image that holds light stores it multiplied by two to
-/// this power, and every read of one divides by it, so that moonlight (7e-6 U) is not lost in the
+/// this power, and every read of one divides by it, so that moonlight (some millionths of a U off a dim surface) is not lost in the
 /// steps of a half float. It is the whole stops of the camera's setting for `ev100` (the light's,
 /// not the pixels' trim), never under 0, so that by day nothing changes, and never over
 /// [`PRE_EXPOSURE_MAX_STOPS`]. A look with no atmosphere (`ev100` none) has no physical unit and
@@ -190,6 +190,14 @@ pub fn night_light(air: &Atmosphere, level: f32, moon_light: [f32; 3], moon_mu: 
         .sum::<f32>();
     let moon = luminance(moon_light) * moon_mu.max(0.0);
     level * (floor + moon)
+}
+
+/// How much of the night's light on level ground ([`night_light`]) is the Moon's: 0 with no Moon
+/// up.
+pub fn moon_share(air: &Atmosphere, moon_light: [f32; 3], moon_mu: f32) -> f32 {
+    let all = night_light(air, 1.0, moon_light, moon_mu);
+    let glow = night_light(air, 1.0, [0.0; 3], 0.0);
+    if all > glow { 1.0 - glow / all } else { 0.0 }
 }
 
 /// How much of the camera's setting is the daylight's, for a sky share of `share`: 1 in the open,
@@ -619,6 +627,32 @@ mod tests {
             moon_light: [0.0; 3],
             moon_mu: 0.0,
         })
+    }
+
+    #[test]
+    fn a_full_moon_overhead_leaves_the_camera_at_its_night_limit() {
+        let air = Atmosphere {
+            night_floor: crate::night::SKY_GLOW,
+            ..Atmosphere::PHYSICAL
+        };
+        let through = air.sun_transmittance(air.observer_height, 1.0);
+        let moon_light = std::array::from_fn(|c| crate::night::MOON_LIGHT[c] * through[c]);
+        let ev100 = outdoor_ev100(&Outdoors {
+            night_limit: NIGHT_LIMIT_EV100,
+            twilight: crate::night::twilight(-30.0, 1.0),
+            air: &air,
+            mu_s: (-30.0f32).to_radians().sin(),
+            haze: 1.0,
+            night_level: 1.0,
+            moon_light,
+            moon_mu: 1.0,
+        });
+        assert_eq!(ev100, NIGHT_LIMIT_EV100);
+        // And most of that light is the Moon's, none of it at a new Moon.
+        let full = moon_share(&air, moon_light, 1.0);
+        assert!(full > 0.9 && full < 1.0, "{full}");
+        assert_eq!(moon_share(&air, [0.0; 3], 1.0), 0.0);
+        assert_eq!(moon_share(&air, moon_light, -0.5), 0.0);
     }
 
     #[test]

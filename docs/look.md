@@ -111,11 +111,11 @@ The Grade changes how the image is shown, never the light.
 No light is tinted at night either: the violet and the silver-blue are the Grade's. Nothing here has been judged by eye on the GPU PC yet, so the strengths marked *to settle* may move.
 
 - **Dark but readable:** a violet sky over silver-blue ground. The night limit above sets how dark, and the camera counts the night's light as it is.
-- **The Moon** gives about **0.16 lux** (7e-6 U above the air, neutral), less by its phase. Its radius is 0.03 rad, larger than life, until its orbit sets the size. Its disc is exactly as bright as gives that light, so at night it clips to white and by day it is barely there; a faint halo (0.3% of the disc) goes round it.
+- **The Moon** gives about **0.65 lux** (2.8e-5 U above the air, neutral), less by its phase. That is brighter than a real one (0.05 to 0.3 lux), so that you can walk by it; twice as much again would move the camera off its night limit. A low Moon lights the ground less and warmer than a high one, as the air makes it. Its radius is 0.03 rad, larger than life, until its orbit sets the size. Its disc is exactly as bright as gives that light, so at night it clips to white and by day it is barely there; a faint halo (0.3% of the disc) goes round it.
 - **Twilight ends:** the sun's light leaves the air between 6° and 18° below the horizon, as it does on Earth (16 stops of fade, *to settle*). This Planet has 31 km of air over a 100 km radius, so without the fade the midnight sky stays as bright as Earth's dusk and drowns the Moon and stars. Seen from above the air, the lit limb is not faded.
 - **The night sky's glow:** 2e-6 U at the horizon and 1.2e-6 U at the zenith, neutral (*to settle*). Stars are 1e-5 to 9e-5 U.
 - **The violet** (*to settle*) multiplies the camera's view of the sky, the haze and water's mirror of the sky by (2.2, 0.35, 3.6), which keeps their luminance. Bounce light does not read it, and glossy reflections are not tinted.
-- **The silver-blue ground** (*to settle*): dim pixels (all of it below 0.04 after exposure, none above 0.25) go 65% of the way to (0.83, 1.01, 1.40) times their own luminance, as eyes see by night. Bright things, such as lamp pools, lava and the Moon, keep their colour.
+- **The silver-blue ground** (*to settle*): dim pixels (all of it below 0.04 after exposure, none above 0.25) go 65% of the way to (0.83, 1.01, 1.40) times their own luminance, as eyes see by night, and up to 82% as more of the night's light is the Moon's, so that moonlit land is cool and blue. Bright things, such as lamp pools, lava and the Moon, keep their colour.
 - **Shadows are dark, not black** (*to settle*): the shadow lift above gains up to 0.04 more, as the night comes (the night Grade's own way there, unmuted), as silver-blue as the muting. A trunk that stands against a full Moon reads at about 19 of 255, and moonlit snow at about 30; without it the trunk reads 6, which looks like a hole. None by day, none in caves.
 - **The shadow's handoff** between the sun and the Moon (ADR 0005) is over a lead of 0.0005 U by day, divided by the pre-exposure scale at night.
 - **Pre-exposure** ([Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)): light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure, by its whole stops, from none by day to at most 10 (×1024). It changes nothing you can see. The handoff above, the denoiser's floors and the light cache's smallest step follow the same scale. At ×1024 an image holds at most about 64 U; the brightest emitter (the molten core, 12 U) is under it.
@@ -124,7 +124,7 @@ No light is tinted at night either: the violet and the silver-blue are the Grade
 
 | Material | Strength | What it looks like |
 | --- | --- | --- |
-| Lamps (white, warm and coloured) | 0.17 (about 900 cd/m²) | A 20 cm lamp matches full moonlight at about 15 m. Its face clips to white at night |
+| Lamps (white, warm and coloured) | 0.17 (about 900 cd/m²) | A 20 cm lamp matches full moonlight at about 7.5 m. Its face clips to white at night |
 | Hue crystals | 0.002 | Soft glows that barely show in daylight |
 | Crystal | 0.0008 | The same |
 | Glowing mushroom | 0.0005 | The same |

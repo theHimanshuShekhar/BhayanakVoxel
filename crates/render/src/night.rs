@@ -13,9 +13,20 @@ use crate::atmosphere::NightFloor;
 pub const MOON_ANGULAR_RADIUS: f32 = 0.03;
 
 /// The full Moon's light above the air on a surface that faces it, as a multiple of the surface's
-/// colour (the sun's `Atmosphere::sun_light` is the same kind of number): about 0.16 lux. A real
-/// full Moon gives 0.05 to 0.3.
-pub const MOON_LIGHT: [f32; 3] = [7.0e-6; 3];
+/// colour (the sun's `Atmosphere::sun_light` is the same kind of number): about 0.65 lux. A real
+/// full Moon gives 0.05 to 0.3; this one is brighter than life, so that a player can walk by it,
+/// and about the most that leaves the camera at its night limit with the Moon overhead (#490).
+pub const MOON_LIGHT: [f32; 3] = [2.8e-5; 3];
+
+/// How much more muted ([`NightLook::mute`]) dim things are where all the night's light is the
+/// Moon's: moonlit land reads cool and blue, though the air reddens a low Moon's light.
+pub const MOONLIT_MUTE: f32 = 0.27;
+
+/// The night Grade's mute for a night whose light is `share` the Moon's
+/// ([`crate::camera_exposure::moon_share`]): `mute` itself with no Moon, and none of a `mute` of 0.
+pub fn moonlit_mute(mute: f32, share: f32) -> f32 {
+    (mute * (1.0 + MOONLIT_MUTE * share.clamp(0.0, 1.0))).min(1.0)
+}
 
 /// The night sky's own glow, which the physical model leaves black: real starlight is nothing at
 /// the night limit. Added to the sky and to the haze far ground fades into, and it lights the
@@ -97,6 +108,17 @@ impl Default for NightLook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_moon_mutes_the_night_more_and_a_new_one_not_at_all() {
+        let mute = NightLook::default().mute;
+        assert_eq!(moonlit_mute(mute, 0.0).to_bits(), mute.to_bits());
+        let half = moonlit_mute(mute, 0.5);
+        let full = moonlit_mute(mute, 1.0);
+        assert!(half > mute && full > half && full <= 1.0, "{half} {full}");
+        // A look with no mute stays neutral.
+        assert_eq!(moonlit_mute(0.0, 1.0), 0.0);
+    }
 
     #[test]
     fn the_night_grade_is_nothing_by_day_and_full_in_the_dark() {

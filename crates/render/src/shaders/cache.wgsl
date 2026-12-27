@@ -67,7 +67,7 @@ const CACHE_DROPPED = 2u;
 // holds 65 thousand samples of the most (a cell a frame has a few thousand at the most).
 const CACHE_SAMPLE_MAX = 64.0;
 const CACHE_FIXED = 1024.0;
-// Moonlight (7e-6 U) is far under 1 / CACHE_FIXED, and so is the light deep in a cave at any hour,
+// Moonlight (some millionths of a U) is far under 1 / CACHE_FIXED, and so is the light deep in a cave at any hour,
 // so a sample keeps its remainder too, this much finer. Always: a cave at noon is as dim as a
 // night, and nothing that is known when the frame is made says which cell is in one. A sample's remainder is at most CACHE_FINE, as many of them as the whole parts
 // of the brightest samples fit in a sum.

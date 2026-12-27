@@ -53,7 +53,7 @@ fn floor() -> Scene {
     Scene::new(&store, None)
 }
 
-/// The linear light of a night whose sky is the Moon's strength (about 7e-6, fading to a tenth
+/// The linear light of a night whose sky is a real Moon's strength (about 7e-6, fading to a tenth
 /// of that overhead) times `brightness`, on the floor and in the sky above it, with the
 /// pre-exposure held at `pin`; and the stops it was drawn at.
 fn moonlit(brightness: f32, pin: Option<u32>) -> (Vec<f32>, u32) {

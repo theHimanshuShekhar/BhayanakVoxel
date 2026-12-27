@@ -110,6 +110,16 @@ fn mean_luminance(image: &Image) -> f32 {
     (sum / n) as f32
 }
 
+/// The mean of the encoded bytes' luma, of 255: how bright the screen shows the picture.
+fn mean_shown(image: &Image) -> f32 {
+    let sum: f64 = image
+        .rgba
+        .chunks(4)
+        .map(|p| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]))
+        .sum();
+    (sum / f64::from(image.width * image.height)) as f32
+}
+
 fn central_luminance(image: &Image) -> f32 {
     let (cx, cy) = (image.width / 2, image.height / 2);
     let mut sum = 0.0f32;
@@ -213,6 +223,7 @@ fn a_new_moon_night_casts_no_moonlight_and_is_darker_than_a_full_moons() {
         (gpu.render(camera), key)
     };
     let (new, new_key) = render(0.0, &down);
+    let (half, _) = render(0.5, &down);
     let (full, full_key) = render(1.0, &down);
     let new_mean = mean_luminance(&new);
     let full_mean = mean_luminance(&full);
@@ -231,6 +242,19 @@ fn a_new_moon_night_casts_no_moonlight_and_is_darker_than_a_full_moons() {
         "a new-moon night is as bright as a full Moon's: {new_mean} (full Moon {full_mean})"
     );
     assert!(new_mean > 0.0, "the night sky's glow lights the ground");
+    // As the screen shows it, a full Moon's ground is one to walk by, about twice a new Moon's, and
+    // a half Moon's is between them.
+    let [new_seen, half_seen, full_seen] = [&new, &half, &full].map(mean_shown);
+    eprintln!("shown, of 255: new {new_seen:.1}, half {half_seen:.1}, full {full_seen:.1}");
+    assert!(
+        full_seen > 2.0 * new_seen,
+        "a full Moon's ground is not clearly brighter: {full_seen} against {new_seen}"
+    );
+    let step = full_seen - new_seen;
+    assert!(
+        half_seen > new_seen + 0.25 * step && half_seen < full_seen - 0.2 * step,
+        "a half Moon's ground is not between: {new_seen}, {half_seen}, {full_seen}"
+    );
 
     // Level, over the ground's far edge: the sky at the top against the ground at the bottom.
     let (view, _) = render(0.0, &level);
