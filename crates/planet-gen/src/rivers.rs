@@ -47,8 +47,8 @@
 use brick_store::VOXELS_PER_METRE as VPM;
 use std::rc::Rc;
 
-use crate::hash;
 use crate::world_map::{NO_LAKE, NO_RECEIVER, WarpCache, WorldMap, wet_reach};
+use crate::{hash, value_noise};
 
 /// The catchment area, in square kilometres, from which a texel's river is drawn: 128 texels of
 /// the old 320 km map's mean texel area, about 6.5 km², where a river is about 5 m wide (#397).
@@ -77,6 +77,17 @@ pub(crate) const REACH: f64 = 190.0;
 const THICK_MAX: f64 = 128.0;
 /// Lakes' water reaches this many texel-chords from the lake texel's centre.
 const LAKE_REACH: f64 = 1.25;
+/// The most the water stops short of [`LAKE_REACH`], in texel-chords, as the shore wanders (#419).
+/// It still reaches three quarters of a chord, so the water of lake texels that touch, even at a
+/// corner, meets.
+const SHORE_WANDER: f64 = 0.5;
+/// The cells of the noise the shore wanders by, in Voxels (25.6 m and 12.8 m), and the share of
+/// the first.
+const SHORE_CELLS: [i32; 2] = [1 << 9, 1 << 8];
+const SHORE_FIRST: f64 = 0.7;
+const SHORE_SALT: u64 = 0x5408_EDA7_E419_0001;
+/// Over how many metres out from the water's edge a lake's bank takes on the land's own detail.
+const BANK_ROUGH_OVER: f64 = 4.0;
 /// How deep the bank Material goes, in Voxels: 50 cm. The Material is the Biome's own `bank` (#294).
 pub(crate) const BANK_DEPTH: f64 = 0.5 * VPM;
 
@@ -891,12 +902,14 @@ impl Near {
             let edge_m = LAKE_REACH * self.texel_chord * metres;
             if d_lo < edge_m + REACH {
                 reached = true;
-                lip = lip.max(level / VPM + 0.15);
+                lip = lip.max(level / VPM + 0.15 + detail_hi.max(0.0));
             }
             if d_lo < edge_m {
                 water = water.max(level);
                 any_low = any_low.min(level);
-                if (chord(centre, c) + rho) * metres < edge_m {
+                if (chord(centre, c) + rho) * metres
+                    < (LAKE_REACH - SHORE_WANDER) * self.texel_chord * metres
+                {
                     whole_low = whole_low.max(level);
                 }
             }
@@ -1058,6 +1071,16 @@ impl Near {
         self.shape_cached(point, elevation, detail, size, &mut cache)
     }
 
+    /// How far short of its reach the water of a lake stops in the direction `dir`, in metres:
+    /// from the place alone, so the shore is the same at every size of Voxel.
+    fn shore_wander(&self, dir: [f64; 3]) -> f64 {
+        let point = dir.map(|c| (c * self.planet) as i32);
+        let noise = SHORE_FIRST * value_noise(SHORE_SALT, point, SHORE_CELLS[0], &mut None)
+            + (1.0 - SHORE_FIRST) * value_noise(SHORE_SALT ^ 1, point, SHORE_CELLS[1], &mut None);
+        let share = (0.5 + 0.8 * noise).clamp(0.0, 1.0);
+        share * SHORE_WANDER * self.texel_chord * self.planet / VPM
+    }
+
     /// [`Near::shape`] with the per-brick warp cache the Planet's detail also uses.
     pub(crate) fn shape_cached(
         &self,
@@ -1174,18 +1197,18 @@ impl Near {
         }
         let metres = self.planet / VPM;
         let lake = nearest.and_then(|(d, level)| {
-            let (d_m, edge_m) = (d * metres, lake_reach * metres);
+            // The shore is not a circle: by the place, the water reaches less far (#419).
+            let (d_m, edge_m) = (d * metres + self.shore_wander(dir), lake_reach * metres);
             let fade = 1.0 - smoothstep(edge_m, edge_m + REACH, d_m);
             // A rim at the water's reach, 15 cm over its level, that the ground rises to where it
             // is lower: the water ends against a bank, never a wall. It falls away from there, a
             // slope of a half outside and of one inside, over the Relief's own.
             let slope = if d_m < edge_m { 1.0 } else { 0.5 };
-            (fade > 0.0).then_some((
-                d < lake_reach,
-                level / VPM,
-                fade,
-                level / VPM + 0.15 - slope * (d_m - edge_m).abs(),
-            ))
+            let rim = level / VPM + 0.15 - slope * (d_m - edge_m).abs();
+            // Outside the water the bank takes the land's own detail, so that it is as rough as
+            // the ground round it: none at the water's edge, which keeps its 15 cm (#419).
+            let rough = detail_m * (1.0 - mask) * smoothstep(0.0, BANK_ROUGH_OVER, d_m - edge_m);
+            (fade > 0.0).then_some((d_m < edge_m, level / VPM, fade, rim, rim + rough))
         });
         let fall_span = fall_high - fall_low;
         let fall_strength = if fall_span > LEDGE {
@@ -1219,7 +1242,7 @@ impl Near {
         for r in all() {
             lift = lift.max(r.lift_fade * (r.levee - cut_ground).max(0.0));
         }
-        if let Some((_, _, fade, rim)) = lake {
+        if let Some((_, _, fade, _, rim)) = lake {
             lift = lift.max(fade * (rim - cut_ground).max(0.0));
         }
         let lifted = cut_ground + lift;
@@ -1294,7 +1317,7 @@ impl Near {
                 };
                 floor = floor.max(r.floor + rise * bank * gate);
             }
-            if let Some((_, _, _, rim)) = lake
+            if let Some((_, _, _, rim, _)) = lake
                 && rim > floor
             {
                 let ease = (0.4 * (rim - floor)).max(0.5);
@@ -1313,7 +1336,7 @@ impl Near {
         } else {
             f64::NEG_INFINITY
         };
-        if let Some((inside, level, _, _)) = lake
+        if let Some((inside, level, ..)) = lake
             && inside
         {
             surface = surface.max(level * VPM);
