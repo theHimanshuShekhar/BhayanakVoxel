@@ -30,7 +30,7 @@ const STILTS_YOUNG: usize = 5;
 const STILT_HIGH: f64 = 2.6;
 const STILT_HIGH_YOUNG: f64 = 0.9;
 const STILT_DEPTH: f64 = 1.0;
-const STILT_THINNEST: f64 = 0.07;
+const STILT_THINNEST: f64 = 0.06;
 /// Where on the trunk a stilt leaves it, as shares of the height about which they do.
 const STILT_LEAST: f64 = 0.6;
 const STILT_MOST: f64 = 1.4;
@@ -103,11 +103,11 @@ impl Builder<'_> {
             let start: [f64; 3] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
             let at =
                 |far: f64, z: f64| [start[0] + heading[0] * far, start[1] + heading[1] * far, z];
-            let knee = at(out * 0.7, from * 0.72);
+            let knee = at(out * 0.62, from * 0.82);
             let foot = at(out * 1.08, -STILT_DEPTH);
             let radius = |share: f64| (r * share).max(STILT_THINNEST);
-            self.foot_limb(start, knee, (radius(0.42), radius(0.34)));
-            self.foot_limb(knee, foot, (radius(0.34), radius(0.26)));
+            self.foot_limb(start, knee, (radius(0.34), radius(0.27)));
+            self.foot_limb(knee, foot, (radius(0.27), radius(0.2)));
         }
     }
 
