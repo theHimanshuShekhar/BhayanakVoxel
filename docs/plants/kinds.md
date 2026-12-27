@@ -77,10 +77,10 @@ Wind stiffness: 0 moves freely, 1 hardly moves (#152 does the moving). Autumn co
 
 | kind | leaf Material | bark Material | wind stiffness | autumn | Biomes |
 |---|---|---|---|---|---|
-| oak | oak leaf, mid dark green | dark brown | .80 | russet brown | Temperate forest (leads), Lush valley, Meadow (lone) |
+| oak | oak leaf, mid dark green | dark brown | .80 | russet brown | Temperate forest (leads), Lush valley, Meadow (lone), water in Arid peaks, Sandstone valley and Desert dunes |
 | maple | maple leaf, fresh mid green | grey brown (share with oak) | .65 | red to orange | Temperate forest, Lush valley |
 | birch | birch leaf, light yellow green | white with dark dashes | .25 | yellow | Temperate forest cool side, Lush valley water, Meadow copses, Boreal, Tundra, Snowy plains, Cold steppe |
-| willow | willow leaf, grey yellow green | brown | .10 | pale yellow | Lush valley, Meadow and Cold steppe (all by water), Wetlands |
+| willow | willow leaf, grey yellow green | brown | .10 | pale yellow | Lush valley, Meadow, Cold steppe, Savanna, Arid peaks, Sandstone valley, Desert dunes (all by water), Wetlands |
 | poplar | poplar leaf, mid green | grey green brown | .35 | bright yellow | Meadow, Cold steppe, Arid peaks (all by water) |
 | cherry | blossom, pale pink | red brown | .55 | none: pink all year | Lush valley (rare), Meadow (warm) |
 | pine | pine needle, dull blue green | orange upper trunk, dark foot | .70 | none | Temperate cool side, Boreal (rare), Alpine, Rocky mountains, Cold steppe (lone), Arid peaks, Sandy beach (cool), Rocky cliff coast |

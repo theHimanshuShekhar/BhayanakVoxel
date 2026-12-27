@@ -240,8 +240,9 @@ cover = [
     { kind = "shrub", density = 0.1 },
 ]
 plants = [
-    { kind = "riparian:poplar", density = 0.1, lead = true },
-    { kind = "riparian:pine", density = 0.89, lead = true },
+    { kind = "riparian:willow", density = 0.55, lead = true },
+    { kind = "riparian:oak", density = 0.27, lead = true },
+    { kind = "riparian:poplar", density = 0.05, lead = true },
     { kind = "pine", density = 0.004 },
     { kind = "row:column_cypress", density = 0.12 },
 ]
@@ -403,8 +404,10 @@ cover = [
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian:palm", density = 0.45, lead = true },
-    { kind = "riparian:acacia", density = 0.21, lead = true },
+    { kind = "riparian:palm", density = 0.235, lead = true },
+    { kind = "riparian:willow", density = 0.34, lead = true },
+    { kind = "riparian:oak", density = 0.18, lead = true },
+    { kind = "riparian:acacia", density = 0.04, lead = true },
     { kind = "cactus", density = 0.015 },
 ]
 
@@ -543,8 +546,9 @@ cover = [
 plants = [
     { kind = "acacia", density = 0.009 },
     { kind = "baobab", density = 0.001 },
-    { kind = "riparian:palm", density = 0.45, lead = true },
-    { kind = "riparian:acacia", density = 0.21, lead = true },
+    { kind = "riparian:palm", density = 0.25, lead = true },
+    { kind = "riparian:acacia", density = 0.175, lead = true },
+    { kind = "riparian:willow", density = 0.31, lead = true },
 ]
 
 [[biome]]
@@ -571,8 +575,10 @@ cover = [
     { kind = "shrub", density = 0.015 },
 ]
 plants = [
-    { kind = "riparian:palm", density = 0.45, lead = true },
-    { kind = "riparian:acacia", density = 0.21, lead = true },
+    { kind = "riparian:palm", density = 0.3, lead = true },
+    { kind = "riparian:willow", density = 0.27, lead = true },
+    { kind = "riparian:oak", density = 0.1, lead = true },
+    { kind = "riparian:acacia", density = 0.1, lead = true },
     { kind = "cactus", density = 0.012 },
 ]
 
@@ -600,8 +606,8 @@ cover = [
     { kind = "shrub", density = 0.06 },
 ]
 plants = [
-    { kind = "riparian:willow", density = 0.76, lead = true, dry = -0.3 },
-    { kind = "riparian:poplar", density = 0.14, lead = true, dry = 0.3 },
+    { kind = "riparian:willow", density = 0.82, lead = true, dry = -0.3 },
+    { kind = "riparian:poplar", density = 0.11, lead = true, dry = 0.3 },
     { kind = "pine", density = 0.02 },
 ]
 
