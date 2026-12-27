@@ -869,7 +869,7 @@ pub(super) struct Grown {
     /// other tree.
     pub(super) elder: f64,
     /// Whether it is a young tree of the middle storey (#435).
-    under: bool,
+    pub(super) under: bool,
 }
 
 /// A very old baobab against a grown one: a little shorter, twice the trunk, a little wider,

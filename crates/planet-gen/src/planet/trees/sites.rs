@@ -50,7 +50,7 @@ pub const MIDDLE_SITE_MEMORY: (u64, u64) = (16 * machine::MIB, 192 * machine::MI
 
 /// The nominal bytes a cube of the middle storey's sites is counted as (a test holds the test
 /// Planet's cubes to it).
-pub const MIDDLE_CUBE_BYTES: u64 = 16 * 1024;
+pub const MIDDLE_CUBE_BYTES: u64 = 64 * 1024;
 
 /// What the coarse-level cache of a layer's blocks of sites may hold in all, in bytes: a 128th of
 /// the machine's memory from the floor (16 MiB) to the ceiling (256 MiB), its own budget beside
