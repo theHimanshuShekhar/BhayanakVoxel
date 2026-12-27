@@ -169,7 +169,7 @@ fn tree_of(kind: Kind, crowd: f64, i: u64) -> (Tree, usize) {
         false,
         None,
         &mut dice(i),
-        Extra::Placed(Shaping::even(crowd), Stand::Plain),
+        Extra::Placed(Shaping::even(crowd), Stand::Plain, None),
     );
     (tree, age)
 }

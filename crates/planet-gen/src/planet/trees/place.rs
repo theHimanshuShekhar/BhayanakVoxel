@@ -1,5 +1,6 @@
 //! Where the Plants are: the candidates, the bricks they reach and the canopy tint.
 
+use super::dead::{self, Dead, Snag};
 use super::habit::{Shaping, keep_neighbours};
 use super::species::age_and_size;
 use super::*;
@@ -954,6 +955,17 @@ impl Planet {
 
     /// The Plant of `site`, a species' shaped by `shaping` (`None` for what has no species).
     pub(super) fn grow_shaped(&self, site: Site, shaping: Option<Shaping>) -> Tree {
+        // Its fate is a draw of its own (`dead`), so a live tree is the same whatever it is.
+        let dead = self.fate(&site).map(|fate| self.dead_tree(&site, fate));
+        // A fallen trunk is not bent or leant by its place, and no fire stands against it.
+        let shaping = match dead {
+            Some(Dead::Fallen(_)) => shaping.map(|s| dead::straight(&s)),
+            _ => shaping,
+        };
+        let scar = match dead {
+            Some(Dead::Fallen(_)) => None,
+            _ => self.scar(&site),
+        };
         let Site {
             spot,
             kind,
@@ -996,23 +1008,16 @@ impl Planet {
             Kind::Mushroom => Some(cover::cap_of(flower)),
             _ => None,
         });
-        let log = (kind == Kind::Log && dice.next() < 0.7).then(|| {
-            let half = dice.between((1.5, 4.0));
-            let (x, y) = (dice.between((-1.0, 1.0)), dice.between((-1.0, 1.0)));
-            let n = (x * x + y * y).sqrt().max(1e-6);
-            let heading = [x / n, y / n];
-            (half, heading, self.log_rise(spot, heading, half))
-        });
-        let extra = match (log, shaping) {
-            (Some((half, heading, rise)), _) => Extra::Log(half, heading, rise),
-            (None, _) if kind.layer() == Layer::Undergrowth => Extra::Tilt(self.ground_tilt(spot)),
-            (None, Some(shaping)) => Extra::Placed(shaping, stand),
-            (None, None) => Extra::Nothing,
+        let extra = match shaping {
+            _ if kind.layer() == Layer::Undergrowth => Extra::Tilt(self.ground_tilt(spot)),
+            Some(shaping) => Extra::Placed(shaping, stand, dead),
+            None => Extra::Nothing,
         };
         // Moss goes by the Biome's cover, as before the trees answered their place.
         let cover = crowd_of(biomes::table().get(spot.biome));
-        Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
-            .mossy(spot.moisture, cover)
+        let mut tree = Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra);
+        tree.scar = scar;
+        tree.mossy(spot.moisture, cover)
     }
 
     /// How much the ground rises along the frame's ahead and across at the clump of cover at `spot`,
@@ -1030,25 +1035,6 @@ impl Planet {
             (rise / (PROBE * M)).clamp(-0.4, 0.4)
         };
         [probe(ahead), probe(aside)]
-    }
-
-    /// How far, in metres, the ground is higher at the far end of a log than at its near end: the
-    /// log lies along `heading` (in the frame's ahead and across), `half` metres either way from
-    /// its middle, and its ends follow the ground's slope, within a metre (so it is a lean, not a
-    /// ramp).
-    pub(super) fn log_rise(&self, spot: &Spot, heading: [f64; 2], half: f64) -> f64 {
-        let (ahead, aside) = tangents(spot.up);
-        let along = plus(
-            [
-                ahead[0] * heading[0],
-                ahead[1] * heading[0],
-                ahead[2] * heading[0],
-            ],
-            aside,
-            heading[1],
-        );
-        let at = |d: f64| self.ground_height(plus(spot.anchor, along, d * half * M));
-        ((at(1.0) - at(-1.0)) / M).clamp(-1.0, 1.0)
     }
 
     /// Whether a Plant may reach the box from `low` to `high`: the box widened by [`UP_REACH`], the
@@ -1508,7 +1494,7 @@ impl Planet {
                 numbers.push(f64::from(prim.lo));
                 numbers.push(f64::from(prim.hi));
                 match prim.shape {
-                    Shape::Limb { a, ab, ra, rb, .. } => {
+                    Shape::Limb { a, ab, ra, rb, .. } | Shape::Snag(Snag { a, ab, ra, rb, .. }) => {
                         numbers.extend(
                             a.map(f64::from)
                                 .into_iter()
@@ -1546,6 +1532,13 @@ impl Planet {
                         );
                     }
                 }
+            }
+            // What its age and fire have made of it (#527).
+            if let Some(h) = tree.hollow {
+                numbers.extend(h.numbers());
+            }
+            if let Some(s) = tree.scar {
+                numbers.extend(s.numbers());
             }
             for n in numbers {
                 n.to_bits().to_le_bytes().into_iter().for_each(&mut feed);

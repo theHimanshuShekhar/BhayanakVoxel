@@ -674,7 +674,9 @@ impl Planet {
     /// The crowned trees among the `sites` of a cube, as their neighbours read them.
     pub(super) fn neighbours_in(&self, sites: &[Site]) -> CubeNeighbours {
         let mut found = [None; SLOTS as usize];
-        let crowned = sites.iter().filter(|site| site.kind.leaf().is_some());
+        let crowned = sites
+            .iter()
+            .filter(|site| site.kind.leaf().is_some() && self.fate(site).is_none());
         for (slot, site) in found.iter_mut().zip(crowned) {
             *slot = Some(Neighbour {
                 anchor: site.spot.anchor,

@@ -125,6 +125,8 @@ mod build;
 mod connected;
 mod cover;
 mod crown;
+mod dead;
+pub use dead::HollowRoom;
 mod feet;
 mod grow;
 mod habit;
@@ -180,7 +182,8 @@ pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
 /// What the wood of a tree is painted with: the barks (the shared one first) and their tones,
 /// the moss on them and the cut wood inside (#525).
-pub const BARK_MATERIALS: [Material; 63] = [
+pub const BARK_MATERIALS: [Material; 64] = [
+    dead::CHAR,
     BARK,
     species::BIRCH_BARK,
     species::PINE_BARK,

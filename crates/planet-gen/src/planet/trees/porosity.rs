@@ -97,7 +97,10 @@ pub(super) fn plain_trees(kind: Kind, low: [f64; 3], high: [f64; 3]) -> Vec<Tree
                     if site.kind == kind && inside {
                         let cover = crowd_of(biomes::table().get(site.spot.biome));
                         let shaping = kind.form().map(|_| Shaping::even(cover));
-                        trees.push(planet.grow_shaped(site, shaping));
+                        let tree = planet.grow_shaped(site, shaping);
+                        if tree.whole() {
+                            trees.push(tree);
+                        }
                     }
                 }
             }

@@ -112,6 +112,16 @@ struct RowDef {
     plants: Vec<Plant>,
     blades: Blades,
     cover: Vec<Allowance>,
+    #[serde(default = "one")]
+    dead: f64,
+    #[serde(default)]
+    dead_lies: bool,
+    #[serde(default)]
+    fire: bool,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 /// The shape of the data file.
@@ -159,6 +169,12 @@ pub struct Biome {
     /// The ground cover and undergrowth it grows (#273): clumps of grass, flowers, ferns, bushes and
     /// mushrooms, a share of the ground's cover candidates each, together at most 1.
     pub cover: Vec<Allowance>,
+    /// How much dead wood its trees have, as a multiple of a forest's (#527, `docs/plants.md`
+    /// §5), and whether more of it lies than stands.
+    pub dead: f64,
+    pub dead_lies: bool,
+    /// Whether fire scars its trees.
+    pub fire: bool,
 }
 
 /// Why the table could not be loaded.
@@ -429,6 +445,9 @@ impl BiomeTable {
                 }
                 above = end;
             }
+            if !within(def.dead, 0.0, 2.0) {
+                return Err(bad("dead must be from 0 to 2".into()));
+            }
             rows.push(Biome {
                 name: def.name.clone(),
                 family,
@@ -449,6 +468,9 @@ impl BiomeTable {
                 plants: def.plants.clone(),
                 blades: def.blades,
                 cover: def.cover.clone(),
+                dead: def.dead,
+                dead_lies: def.dead_lies,
+                fire: def.fire,
             });
         }
         let mut by_family: [Vec<u8>; 7] = Default::default();
@@ -594,6 +616,8 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.blades.chance.to_bits().to_le_bytes());
         push(&def.blades.flowers.to_bits().to_le_bytes());
         push(&[u8::from(def.blades.dry)]);
+        push(&def.dead.to_bits().to_le_bytes());
+        push(&[u8::from(def.dead_lies), u8::from(def.fire)]);
         push(&(row.plants.len() as u64).to_le_bytes());
         for p in &row.plants {
             push(&(p.kind.len() as u64).to_le_bytes());
