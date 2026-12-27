@@ -934,6 +934,14 @@ Settled with you on 2026-12-24 (#418):
 - **Gullies carry no water.** Rivers and lakes stay the map's, and the gully detail fades to nothing near them so their levels hold.
 - A tile is a pure function of the seed and its position; the same tile is the same at any thread count.
 
+### Built in #419 (part 1): gullies off the eight directions, rough lake shores
+
+- **Cause of the straight, parallel gullies.** Every flow line took the steepest of eight neighbours, so on a range's flank the lines ran side by side without meeting, and both the stream-power solve and the ice's troughs cut a groove along each.
+- **Receivers by slope** (`routing::receivers_scattered`): the erosion's solve and the ice's flow draw each texel's receiver among its lower neighbours, with odds as the slope squared (rho8), from a hash of the texel. The map's final routing is still the steepest neighbour.
+- **The coarse erosion's change is upsampled by a quadratic B-spline**, not bilinearly, which strung pits along the channels that now run diagonally.
+- **The ice's troughs, fjords and cirques stand off their coarse texels' centres** by up to 0.35 of a coarse texel on each axis (`ice::NODE_JITTER`).
+- **Lake shores** (`rivers.rs`): the lake's edge moves in by up to half a texel on two octaves of value noise, and the bank outside it takes the Relief's detail back over 4 m. The water level is unchanged.
+
 ### One shared warp
 
 - **One warp** reads the map for every stage: the Relief detail, the rivers, the Biome lookup and the strata. It generalises #362's Biome warp, so the 38 m texel grid never shows and rivers stay in their valleys.
