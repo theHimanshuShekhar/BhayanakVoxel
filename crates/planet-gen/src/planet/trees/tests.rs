@@ -375,7 +375,7 @@ fn a_brick_has_the_plants_it_has_when_its_country_is_asked_first() {
             let terrain = planet.terrain(level, coord);
             full += usize::from(terrain.solid_mask() == [u64::MAX; 8]);
             let (mut made, mut plain) = (terrain.clone(), terrain.clone());
-            for layer in [Layer::Trees, Layer::Undergrowth] {
+            for layer in [Layer::Trees, Layer::Undergrowth, Layer::Giants] {
                 planet.plant_layer(layer, level, coord, &mut made);
                 plant_layer_plain(layer, level, coord, &mut plain);
             }
@@ -759,7 +759,7 @@ fn the_cache_of_sites_is_sized_from_the_machine_between_a_floor_and_a_ceiling() 
     assert!(bytes(huge) <= SITE_MEMORY.1, "{huge:?}");
     // The slots are not in that budget: their table is small beside it, at both ends.
     for memory in [1, machine::Profile::LOW_END.memory, 1024 * machine::GIB] {
-        for layer in [Layer::Trees, Layer::Undergrowth] {
+        for layer in [Layer::Trees, Layer::Undergrowth, Layer::Giants] {
             let profile = machine::Profile {
                 memory,
                 ..machine::Profile::LOW_END

@@ -4307,7 +4307,14 @@ mod tests {
         let reach = planet
             .crystal_reach(level, low, high)
             .max(planet.formation_reach(low, high))
-            .max(planet.tree_reach_of_every_tree(level, low, high));
+            .max(planet.tree_reach_of_every_tree(level, low, high))
+            // The giants (#528), at their last level for a coarser brick.
+            .max(planet.plant_reach(
+                trees::Layer::Giants,
+                level.min(planet.plant_levels),
+                low,
+                high,
+            ));
         let bounds = |reach: f64| {
             let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
                 std::array::from_fn(|a| {
@@ -4428,6 +4435,13 @@ mod tests {
         }
         if !planet.plants {
             return true;
+        }
+        let tallest = crystals.max(GIANT_UP_REACH);
+        let giant_level = level.min(planet.plant_levels);
+        if !above(tallest, tallest)
+            && planet.plant_reach(trees::Layer::Giants, giant_level, low, high) != 0.0
+        {
+            return false;
         }
         let longest = crystals.max(PLANT_UP_REACH);
         if !above(longest, longest)
