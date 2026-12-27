@@ -120,6 +120,12 @@ Redwoods and jungle giants are up to about 82 m high and 25 m to the side. A rea
 
 Their far levels and Far trees are built **before** they are planted, since a redwood is seen from kilometres away.
 
+**How it is built** (`planet/trees/giants.rs`, #528; `docs/terrain.md` has the rest):
+
+- A redwood keeps a budget of 1,100 shapes and a jungle giant 800. Their shapes are in levels 0 to 8, as every tree's are; there is no level 9.
+- A grove's redwoods are 62 to 76 m high by the table (a very old one is shorter and fuller), and jungle giants 50 to 58 m. A trunk is at most 9 m through, so that its roots stay within the reach down.
+- A fallen giant has no leaves, and wood is drawn only while it is wide enough for the level: every piece is there up to voxels of 3.2 m, and only the thickest beyond.
+
 ## 7. Vines, cliffs and hanging Plants
 
 In this order:

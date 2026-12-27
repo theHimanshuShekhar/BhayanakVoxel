@@ -214,6 +214,10 @@ impl<'a> Builder<'a> {
         } else {
             r
         };
+        // A clump that the bend has put at the edge is no wider than the room left there: a
+        // giant's are larger than the edge room that the bend keeps (#528).
+        let room = (self.side_cap - (c[0] * c[0] + c[1] * c[1]).sqrt()).max(0.5);
+        let r = [r[0].min(room), r[1].min(room), r[2]];
         self.track(c, r[0].max(r[1]), r[2]);
         let mut prim = Prim::new(
             Shape::Blob {

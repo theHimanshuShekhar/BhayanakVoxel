@@ -3,7 +3,7 @@
 //! the layer costs nothing where no giant can stand.
 
 use super::giants::{APART, SPACE};
-use super::habit::Shaping;
+use super::habit::{Reacts, Shaping, Surroundings, shaping_of};
 use super::place::Stand;
 use super::tests::{box_at, box_is_biome, texels_of};
 use super::*;
@@ -194,15 +194,61 @@ fn grown(kind: Kind, i: u64, extra: Extra) -> Tree {
     )
 }
 
+/// What a place can do to a giant: each side crowded, a gale, a steep slope, water beside it, a
+/// cliff, and all of them at once.
+fn places(reacts: &Reacts) -> Vec<Shaping> {
+    let calm = Surroundings {
+        cover: 1.0,
+        crowd: [0.0; 4],
+        rise: [0.0; 4],
+        water: [0.0; 2],
+        wind: [0.0; 2],
+        height: 0.0,
+        coast: false,
+        temperature: 20.0,
+        moisture: 1.0,
+        line: 0.0,
+    };
+    let mut places = vec![calm];
+    for way in [[1.0, 0.0], [0.6, 0.8], [0.0, -1.0]] {
+        let slope = [way[0] * 8.0, way[1] * 8.0, -way[0] * 8.0, -way[1] * 8.0];
+        let gale = [way[0] * 2.0, way[1] * 2.0];
+        places.push(Surroundings {
+            wind: gale,
+            coast: true,
+            ..calm
+        });
+        places.push(Surroundings {
+            rise: slope,
+            ..calm
+        });
+        places.push(Surroundings { water: way, ..calm });
+        places.push(Surroundings {
+            wind: gale,
+            coast: true,
+            rise: slope,
+            water: way,
+            ..calm
+        });
+    }
+    places
+        .iter()
+        .map(|p| shaping_of(reacts, p, [0.6, 0.8]))
+        .collect()
+}
+
 #[test]
 fn every_giant_has_level_bands_keeps_its_shape_budget_and_its_reach() {
     for kind in [Kind::Redwood, Kind::JungleGiant] {
-        let budget = kind.form().expect("a giant has a row").budget;
+        let form = kind.form().expect("a giant has a row");
+        let budget = form.budget;
         let mut most = 0;
         let (mut high, mut wide) = (0.0f64, 0.0f64);
-        for crowd in [0.0, 0.3, 0.7, 1.0] {
-            let extra = Extra::Placed(Shaping::even(crowd), Stand::Plain);
-            for i in 0..300u64 {
+        let mut shapings: Vec<Shaping> = [0.0, 0.3, 0.7, 1.0].map(Shaping::even).to_vec();
+        shapings.extend(places(&form.reacts));
+        for shaping in shapings {
+            let extra = Extra::Placed(shaping, Stand::Plain);
+            for i in 0..150u64 {
                 let tree = grown(kind, i, extra);
                 most = most.max(tree.prims.len());
                 (high, wide) = (high.max(tree.height), wide.max(tree.width));

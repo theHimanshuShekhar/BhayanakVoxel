@@ -361,7 +361,11 @@ mod tests {
             assert_eq!(kind.layer(), Layer::Undergrowth, "{name}");
         }
         for name in super::super::KIND_NAMES {
-            assert_eq!(Kind::parse(name).unwrap().0.layer(), Layer::Trees, "{name}");
+            let layer = match name {
+                "redwood" | "jungle_giant" => Layer::Giants,
+                _ => Layer::Trees,
+            };
+            assert_eq!(Kind::parse(name).unwrap().0.layer(), layer, "{name}");
             assert!(Kind::parse_cover(name).is_none(), "{name}");
         }
         assert!(Kind::parse_cover("moss").is_none());
