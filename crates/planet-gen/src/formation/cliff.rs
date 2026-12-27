@@ -43,8 +43,8 @@ const fn v(metres: f64) -> f64 {
     stand::v(metres)
 }
 
-/// The cube of a site: 200 m.
-pub const CELL: i32 = v(200.0) as i32;
+/// The cube of a site: 120 m, under the length of most slabs, so that those of a line join.
+pub const CELL: i32 = v(120.0) as i32;
 /// How far above the map's ground a slab reaches, at the most: 120 m.
 pub const REACH_ABOVE: f64 = v(120.0);
 /// The highest a slab's rock is over its anchor.
@@ -74,8 +74,10 @@ const LIP: f64 = v(12.0);
 const LIP_SHARE: f64 = 0.4;
 const LIP_FROM: f64 = 0.6;
 /// How fast the skirt under the foot fades, and the crest falls back, as `du/dt`.
-const SKIRT: f64 = 0.4;
+const SKIRT: f64 = 0.9;
 const CREST: f64 = 2.0;
+/// The height of a tread of the top.
+const RISER: (f64, f64) = (v(2.0), v(6.0));
 /// The rock goes this far under the slope, level, and no farther up the hill or out than this.
 const BACK: f64 = v(30.0);
 const Z_BACK: f64 = v(70.0);
@@ -85,17 +87,32 @@ const DIP: f64 = v(8.0);
 /// A bed's height, and how far a hard bed stands out or a soft one is cut back.
 const BED: f64 = v(6.5);
 const BED_STEP: f64 = v(3.0);
+/// How far a bed's boundaries are off the even spacing, so that no two beds need be as thick.
+const BED_JITTER: f64 = v(2.0);
+/// The weathering of a block: how far its face falls back at a joint and at its top edge, and how
+/// near to them.
+const WORN: f64 = v(1.8);
+const WORN_OVER: f64 = v(2.5);
+/// How far a block's joints lean from the upright, and a column's crest from the level.
+const SLANT: f64 = 0.4;
+const TILT: f64 = 0.5;
+/// How far a block's face is turned from the contour, as `du/dx`.
+const TURN: f64 = 0.4;
+/// How far a joint is off the even spacing, in blocks, and how much the share of an end that a
+/// block has is off the smooth one.
+const JOINT_JITTER: f64 = 0.3;
+const END_ROUGH: f64 = 0.2;
 /// The blocks of a bed: width, how far out or back, how deep a notch and how many are notches.
 const BLOCK_WIDTH: (f64, f64) = (v(6.0), v(15.0));
 const BLOCK_STEP: f64 = v(3.0);
-const NOTCH: f64 = v(7.0);
+const NOTCH: f64 = v(5.0);
 const NOTCHES: f64 = 1.0 / 12.0;
 /// The columns: width, how far out or back, and the least crest as a share of the height.
 const COLUMN_WIDTH: (f64, f64) = (v(8.0), v(18.0));
 const COLUMN_STEP: f64 = v(4.0);
 const CREST_LEAST: f64 = 0.55;
-/// How far the noise moves the face, and its cell (3.2 m).
-const ROUGH: f64 = v(1.2);
+/// How far the noise moves the face, at the most, and its cell (3.2 m).
+const ROUGH: f64 = v(2.6);
 const ROUGH_CELL: i32 = 64;
 
 /// The ground under a slab is read where it is made, at [`COLUMNS`] places along the contour
@@ -115,7 +132,7 @@ pub const REGION_CHANCE: f64 = 0.65;
 pub const LINE_STEP: f64 = v(240.0);
 pub const LINE_HALF: f64 = v(45.0);
 /// The share of the sites on a line that a row's density of 1 gives a slab.
-const CHANCE: f64 = 1.0;
+const CHANCE: f64 = 0.8;
 
 const SALT: u64 = 0xc11f_f5a8_0000_0005;
 const ROUGH_SALT: u64 = 0xc11f_0f0f_5eed_0006;
@@ -210,7 +227,7 @@ impl Slab {
 
     /// The most the beds, blocks, columns and lip add to the face.
     fn steps(&self) -> f64 {
-        BED_STEP + BLOCK_STEP + COLUMN_STEP + BED / self.steepness + self.lip
+        BED_STEP + BLOCK_STEP + COLUMN_STEP + (BED + 2.0 * BED_JITTER) / self.steepness + self.lip
     }
 
     /// The greatest jut of the slab.
@@ -237,18 +254,35 @@ impl Slab {
         (2.0 * (1.0 - x.abs() / self.half_length_at(t))).clamp(0.0, 1.0)
     }
 
+    /// The most of [`Slab::end`] that any block with a point `x` along has: it goes by its
+    /// middle, which is as far as half a block nearer the slab's.
+    fn end_bound(&self, t: f64, x: f64) -> f64 {
+        let slack = BLOCK_WIDTH.1 * (0.5 + JOINT_JITTER) + SLANT * (BED + 2.0 * BED_JITTER);
+        (self.end(t, (x.abs() - slack).max(0.0)) + END_ROUGH).min(1.0)
+    }
+
     /// The jut of a face whose own is `jut`, with the ends' share `end`: the ends sink [`DIP`]
     /// under the slope.
     fn sunk(jut: f64, end: f64) -> f64 {
         end * (jut + DIP) - DIP
     }
 
+    /// The height over the sea of the floor of bed `bed`, the same in every slab of the Planet.
+    fn floor_of(seed: u64, bed: i32) -> f64 {
+        f64::from(bed) * BED + BED_JITTER * (2.0 * unit(seed ^ BED_SALT, [bed, 1, 0]) - 1.0)
+    }
+
     /// The crest of the column `x` along, and how far the column stands out.
     fn column(&self, x: f64) -> (f64, f64) {
         let width = COLUMN_WIDTH.0 + (COLUMN_WIDTH.1 - COLUMN_WIDTH.0) * unit(self.salt, [0, 0, 1]);
-        let column = (x / width + unit(self.salt, [0, 0, 2])).floor() as i32;
+        let at = x / width + unit(self.salt, [0, 0, 2]);
+        let column = at.floor() as i32;
+        // The crest is not level: it falls to one side of the column or the other.
+        let tilt = TILT * (2.0 * unit(self.salt, [column, 0, 9]) - 1.0);
+        let tilted = tilt * width * (at - f64::from(column) - 0.5);
         let crest =
             self.height * (CREST_LEAST + (1.0 - CREST_LEAST) * unit(self.salt, [column, 0, 3]));
+        let crest = (crest + tilted).clamp(CREST_LEAST * self.height, self.height);
         let step = COLUMN_STEP * (2.0 * unit(self.salt, [column, 0, 4]) - 1.0);
         (crest, step)
     }
@@ -259,37 +293,77 @@ impl Slab {
         self.column(x).0
     }
 
-    /// The jut of the beds, blocks and columns at the height `t`, `x` along.
+    /// The jut of the face at the height `t`, `x` along: the beds, blocks, columns and lip, and
+    /// at the ends, block by block, how far it is drawn back into the slope.
     fn broken(&self, seed: u64, t: f64, x: f64) -> f64 {
         let (crest, column_step) = self.column(x);
         // The bed, level with the same bed of every other slab, and its block here.
         let level = self.level + self.ground(x);
-        let bed = ((level + t.min(crest)) / BED).floor() as i32;
+        let height = level + t.min(crest);
+        let mut bed = (height / BED).floor() as i32;
+        if height < Slab::floor_of(seed, bed) {
+            bed -= 1;
+        } else if height >= Slab::floor_of(seed, bed + 1) {
+            bed += 1;
+        }
+        let (floor, ceiling) = (Slab::floor_of(seed, bed), Slab::floor_of(seed, bed + 1));
         let width = BLOCK_WIDTH.0 + (BLOCK_WIDTH.1 - BLOCK_WIDTH.0) * unit(self.salt, [bed, 0, 5]);
-        let block = (x / width + unit(self.salt, [bed, 0, 6])).floor() as i32;
+        let slant = SLANT * (2.0 * unit(self.salt, [bed, 0, 10]) - 1.0);
+        let at = (x + slant * (height - floor)) / width + unit(self.salt, [bed, 0, 6]);
+        // The joints are off the even spacing, so the blocks of a bed are of many widths.
+        let joint_at =
+            |k: i32| f64::from(k) + JOINT_JITTER * (2.0 * unit(self.salt, [bed, k, 11]) - 1.0);
+        let mut block = at.floor() as i32;
+        if at < joint_at(block) {
+            block -= 1;
+        } else if at >= joint_at(block + 1) {
+            block += 1;
+        }
+        let (first, last) = (joint_at(block), joint_at(block + 1));
         let draw = unit(self.salt, [bed, block, 7]);
         let block_step = if draw < NOTCHES {
             -NOTCH
         } else {
             BLOCK_STEP * (2.0 * unit(self.salt, [bed, block, 8]) - 1.0)
         };
-        let step = column_step + block_step;
-        if t < 0.0 {
-            // The skirt: broken by columns and blocks, with no beds.
-            return self.foot + SKIRT * t + step;
-        }
+        // Its edges are worn: at the joints and at the top, under which the next bed's ledge is.
+        let joint = (at - first).min(last - at) * width;
+        let near = (1.0 - joint.min(ceiling - height).max(0.0) / WORN_OVER).max(0.0);
+        // Each block's face is turned its own way, so no two lie in one plane.
+        let turn = TURN * (2.0 * unit(self.salt, [bed, block, 14]) - 1.0);
+        let off = (at - 0.5 * (first + last)) * width;
+        let step = column_step + block_step + turn * off - WORN * near * near;
+        // The bed's bottom and middle, over the fitted ground.
+        let bottom = floor - level;
+        let middle = 0.5 * (floor + ceiling) - level;
         let hard = BED_STEP * (2.0 * unit(seed ^ BED_SALT, [bed, 0, 0]) - 1.0);
-        // The bed's face is vertical (the slope's lean taken out of it) from its bottom up.
-        let bottom = (f64::from(bed) * BED - level).max(0.0);
         let lip = |h: f64| if h > LIP_FROM * crest { self.lip } else { 0.0 };
+        // The face's jut at the height `h`: vertical over a bed (the slope's lean taken out of
+        // it). Under the foot it steps down bed by bed into the slope.
         let face = |h: f64| {
-            self.foot + self.face() * bottom + (h - bottom) / self.steepness + hard + step + lip(h)
+            if h < 0.0 {
+                let from = middle.min(0.0);
+                return self.foot + SKIRT * from + (h - from) / self.steepness + step;
+            }
+            let from = bottom.max(0.0);
+            self.foot + self.face() * from + (h - from) / self.steepness + hard + step + lip(h)
         };
-        if t < crest {
+        // Over the crest the top steps back into the hill in treads, each block's of its own
+        // height, never past the slope of [`CREST`].
+        let riser = RISER.0 + (RISER.1 - RISER.0) * unit(self.salt, [bed, block, 13]);
+        let jut = if t < crest {
             face(t)
         } else {
-            face(crest) - CREST * (t - crest)
+            face(crest) - CREST * riser * ((t - crest) / riser).ceil()
+        };
+        // The ends are drawn back block by block, by the share the block's middle has.
+        let centre = x + (0.5 * (first + last) - at) * width;
+        let end = self.end(middle.clamp(0.0, crest), centre);
+        if end >= 1.0 {
+            return jut;
         }
+        let end = end + END_ROUGH * (2.0 * unit(self.salt, [bed, block, 12]) - 1.0);
+        jut - (1.0 - end.clamp(0.0, 1.0)) * (face(middle.min(crest)).max(0.0) + DIP)
     }
 
     /// `u`, how far `[t, _, z]` juts out of the slope.
@@ -303,7 +377,7 @@ impl Shape for Slab {
         let local = self.fitted(point);
         let [t, x, z] = local;
         let u = self.out(local);
-        (Slab::sunk(self.envelope(t), self.end(t, x)) + ROUGH - u)
+        (Slab::sunk(self.envelope(t), self.end_bound(t, x)) + ROUGH - u)
             .min(u + BACK)
             .min(z + Z_BACK)
             .min(Z_FRONT - z)
@@ -337,7 +411,7 @@ impl Shape for Slab {
         }
         // The greatest of the envelope over the heights: it rises to the crest and falls.
         let jut = self.envelope(self.height.clamp(bottom, top));
-        let end = self.end(bottom, nearest);
+        let end = self.end_bound(bottom, nearest);
         let most = Slab::sunk(jut.max(-DIP), end) + ROUGH;
         // `u` over the ball, and over the ground that the ball is over.
         let low_u = self.out([t - most_ground, x, z]);
@@ -359,19 +433,29 @@ impl Shape for Slab {
         if u <= -BACK || z <= -Z_BACK || z >= Z_FRONT || self.local(point)[0] >= TOP {
             return false;
         }
-        let end = self.end(t, x);
+        if x.abs() >= self.half_length + self.widen {
+            return false;
+        }
+        let end = self.end_bound(t, x);
         if end <= 0.0 || u >= Slab::sunk(self.envelope(t), end) + ROUGH {
             return false;
         }
-        let jut = self.broken(seed, t, x);
-        let face = Slab::sunk(jut, end);
+        // The face by the blocks, never past the smooth envelope, which the bounds are by.
+        let envelope = Slab::sunk(self.envelope(t), end);
+        let face = self.broken(seed, t, x).min(envelope);
         // The noise is only worked out where it decides.
         if u < face - ROUGH {
             return true;
         }
+        if u >= face + ROUGH {
+            return false;
+        }
+        // It is read on the slope, level with the point, so it only moves the face in or out and
+        // cuts no bit of rock loose.
+        let under = stand::plus(point, self.downhill, -u);
         let rough = value_noise(
             seed ^ ROUGH_SALT,
-            point.map(|c| c.floor() as i32),
+            under.map(|c| c.floor() as i32),
             ROUGH_CELL,
             cache,
         );
