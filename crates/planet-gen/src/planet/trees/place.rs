@@ -73,6 +73,14 @@ pub(super) fn chord(up: [f64; 3], low: [f64; 3]) -> Option<(f64, f64)> {
     (far > near).then_some((near, far))
 }
 
+/// How a tree of a species stands: in its forest, taller than it (a spire), or in an old one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stand {
+    Plain,
+    Spire,
+    Old,
+}
+
 /// What the map and the column say of the ground at a place that a Plant could grow on.
 pub(super) struct Spot {
     pub(super) up: [f64; 3],
@@ -81,6 +89,8 @@ pub(super) struct Spot {
     pub(super) biome: BiomeId,
     pub(super) snowy: bool,
     pub(super) moisture: f64,
+    /// The texel's temperature, in degrees Celsius.
+    pub(super) temperature: f64,
     /// Whether the ground is the Biome's own surface (not a bank, snow or steep bare rock).
     pub(super) own: bool,
 }
@@ -166,7 +176,8 @@ impl Planet {
         cache: &mut detail::Cache,
     ) -> Option<Spot> {
         let footing = self.footing(up, fields, blend, cube, cache)?;
-        let moisture = biomes::moisture_share(self.map.warped_texel(up).moisture);
+        let texel = self.map.warped_texel(up);
+        let moisture = biomes::moisture_share(texel.moisture);
         Some(Spot {
             up,
             anchor: footing.anchor,
@@ -174,6 +185,7 @@ impl Planet {
             biome: footing.biome,
             snowy: footing.snowy,
             moisture,
+            temperature: biomes::temperature_celsius(texel.temperature),
             own: footing.own,
         })
     }
@@ -202,6 +214,7 @@ impl Planet {
             }
         }
         let mut column = Column::new(
+            &self.map,
             blend,
             &self.mixer,
             anchor,
@@ -729,17 +742,26 @@ impl Planet {
         }
         let (fields, blend) = self.map.fields_and_blend_on_map(moved);
         let table = biomes::table();
+        // The Biomes that the column there can take: at its own place, and where the Biomes' own
+        // warp moves it (#362).
+        let frayed = self.map.frayed_blend(up, 1.0, &mut cache.warp);
         let most = blend
             .biomes
             .iter()
-            .map(|&id| {
-                layer_entries(layer, table.get(id))
-                    .map(|(kind, _, d)| d * kind.pack())
-                    .sum::<f64>()
-            })
+            .chain(&frayed.biomes)
+            .map(|&id| most_of(layer, table.get(id)))
             .fold(0.0, f64::max);
+        // A planting in a line (#523) takes its candidate whatever the row's density is.
+        let planted = (layer == Layer::Trees
+            && blend
+                .biomes
+                .iter()
+                .chain(&frayed.biomes)
+                .any(|&id| has_row(table.get(id))))
+        .then(|| self.planting(up))
+        .flatten();
         // The least pick of any of the Biomes' chances is under the most any of them has.
-        if pick >= most * 1.3 {
+        if pick >= most * 1.3 && planted.is_none() {
             return None;
         }
         // Closer still: the coarse octaves of the detail as they are at `up`, and only the fine
@@ -770,12 +792,22 @@ impl Planet {
                     Mode::Spire => self.drift_share(anchor, SPIRE_SALT, SPIRE_CELL, SPIRE_FROM),
                     Mode::Drift => self.drift_share(anchor, DRIFT_SALT, DRIFT_CELL, DRIFT_FROM),
                     Mode::Patch => self.drift_share(anchor, PATCH_SALT, PATCH_CELL, PATCH_FROM),
+                    // Shares of the others' trees, or plantings of their own (`mix`).
+                    Mode::Bank | Mode::Grove | Mode::Row => 0.0,
                     _ => 1.0,
                 }
         };
-        let total: f64 = layer_entries(layer, row)
-            .map(|(kind, mode, density)| chance(kind, mode, density))
-            .sum();
+        if let Some(kind) = planted.and_then(|u| row_kind(row, &spot, u)) {
+            return (spot.slope <= kind.max_slope())
+                .then(|| self.grow(kind, &spot, crowd_of(row), Stand::Plain, &mut dice));
+        }
+        let mut entries: Vec<(Kind, Mode, f64)> = layer_entries(layer, row)
+            .map(|(kind, mode, density)| (kind, mode, chance(kind, mode, density)))
+            .collect();
+        // A forest has patches, its mix follows the Climate and some of it is old (#523).
+        let forest =
+            (layer == Layer::Trees).then(|| self.forest(row, &spot, &mut entries, &mut dice));
+        let total: f64 = entries.iter().map(|e| e.2).sum();
         if pick >= total.min(1.0) {
             return None;
         }
@@ -787,8 +819,8 @@ impl Planet {
             pick
         };
         let mut acc = 0.0;
-        for (kind, mode, density) in layer_entries(layer, row) {
-            acc += chance(kind, mode, density);
+        for (kind, mode, chance) in entries {
+            acc += chance;
             if sel >= acc {
                 continue;
             }
@@ -802,8 +834,18 @@ impl Planet {
             if spot.snowy && kind == Kind::Cactus {
                 return None;
             }
-            let spire = mode == Mode::Spire;
-            return Some(self.grow(kind, &spot, crowd_of(row), spire, &mut dice));
+            let stand = match mode {
+                Mode::Spire => Stand::Spire,
+                _ if forest.is_some_and(|f| f.old) => Stand::Old,
+                _ => Stand::Plain,
+            };
+            let kind = match forest {
+                Some(forest) if kind.leaf().is_some() && stand != Stand::Spire => {
+                    self.substitute(row, &spot, kind, &forest, &mut dice)
+                }
+                _ => kind,
+            };
+            return Some(self.grow(kind, &spot, crowd_of(row), stand, &mut dice));
         }
         None
     }
@@ -840,7 +882,7 @@ impl Planet {
         kind: Kind,
         spot: &Spot,
         crowd: f64,
-        spire: bool,
+        stand: Stand,
         dice: &mut Dice,
     ) -> Tree {
         // Leaves are yellower in a dry Climate: a draw against how dry the place is.
@@ -864,7 +906,7 @@ impl Planet {
             let shade = draw.map_or(m, |draw| {
                 shades[((draw * shades.len() as f64) as usize).min(shades.len() - 1)]
             });
-            if (matches!(kind, Kind::Broadleaf | Kind::Bush) || yellows) && yellow {
+            if (kind == Kind::Bush || yellows) && yellow {
                 DRY_LEAVES
             } else if kind == Kind::Shrub && yellow {
                 SAVANNA_LEAVES
@@ -888,11 +930,13 @@ impl Planet {
         let extra = match log {
             Some((half, heading, rise)) => Extra::Log(half, heading, rise),
             None if kind.layer() == Layer::Undergrowth => Extra::Tilt(self.ground_tilt(spot)),
-            None if spire => Extra::Spire(crowd),
+            None if stand == Stand::Spire => Extra::Spire(crowd),
+            None if stand == Stand::Old => Extra::Old(crowd),
             None if kind.form().is_some() => Extra::Crowd(crowd),
             None => Extra::Nothing,
         };
         Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
+            .mossy(spot.moisture, crowd)
     }
 
     /// How much the ground rises along the frame's ahead and across at the clump of cover at `spot`,
@@ -1228,7 +1272,8 @@ impl Planet {
                                 continue;
                             }
                             if tree.prim_has(prim, p, size) {
-                                claimed[at] = Some((prim.material, prim.leaf));
+                                let material = tree.painted(prim, tree.local_of(p), p, size);
+                                claimed[at] = Some((material, prim.leaf));
                             }
                         }
                     }
@@ -1333,6 +1378,7 @@ impl Planet {
             .map
             .fields_and_blend_sized(point, size, &mut cache.warp);
         let mut column = Column::new(
+            &self.map,
             &blend,
             &self.mixer,
             point,
@@ -1408,6 +1454,21 @@ impl Planet {
                                 .chain([f64::from(height), f64::from(radius)]),
                         );
                     }
+                    Shape::Fin {
+                        dir,
+                        length,
+                        height,
+                        half,
+                        wave,
+                    } => {
+                        numbers.extend(
+                            [0.0, 0.0, FIN_FOOT]
+                                .into_iter()
+                                .chain(dir)
+                                .chain([length, height, half, wave])
+                                .map(f64::from),
+                        );
+                    }
                 }
             }
             for n in numbers {
@@ -1432,6 +1493,7 @@ impl Planet {
 /// its row asks of the trees that stand anywhere or in their patches.
 fn crowd_of(row: &crate::biomes::Biome) -> f64 {
     let cover: f64 = entries(row)
+        .filter(|(_, mode, _)| !matches!(mode, Mode::Bank | Mode::Grove | Mode::Row))
         .filter(|(kind, _, _)| kind.leaf().is_some())
         .map(|(_, _, density)| density)
         .sum();

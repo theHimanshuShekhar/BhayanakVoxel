@@ -2084,6 +2084,16 @@ Keeping back the 1 024 nearest jobs for each worker while one thread sorted the 
 - On the 4090 a walk leaves the workers idle about half the time, and this harness found 18 to 30 % on main, more on a busier machine. The sort does not explain all of it: the final 4090 run should read the idle time again.
 - One worker is below the low-end reference (4 threads, 2 workers).
 
+## Tree bark, moss and leaf shading (#525)
+
+Measured on the 4090 at 1280×720 over 34 shots, each a corridor of bricks cut from a forest or an open stand, so not a whole loaded scene.
+
+- **Scene memory** is 14.9 % more than on main in total (339.7 MB to 390.1 MB), from 0.1 % (larch) to 26 % (oak and pine stands). The solid Voxel counts are the same, so it is more Materials in a brick. With one part switched off, on the oak crown and pine trunk shots, the bark patterns were 12 to 16 % of the increase and the crown shading 18 to 22 %; the rest was not split further.
+- **GPU time** is 2.0 % more than on main over the same shots (139.9 ms to 142.7 ms, summed).
+- **The bark relief alone** (level 0) costs nothing measurable: 10 close shots, on and off, are within 0.15 % of memory and within the run-to-run noise in time.
+
+**Follow-up.** A tighter brick palette, or fewer tones per bark and crown, would win the memory back. Check the 512 MiB low-end floor with an oak and pine forest at the showcase run.
+
 ## The loader's threads waited for the Windows heap (#587)
 
 On the 4090 PC the game used about 4 of 16 threads after the first minute, and ground 25 to 100 m away came after 160 to 310 s. Measured with a temporary instrumented build (per second: jobs, queue, what each worker and the scene thread were doing, CPU of each thread from the OS; publishes over 4 ms), seed `0xc83e69ec39b590db`, 50 km, standing at the spawn, Windows. Frames were about 13 a second in every run (also on main), all of it in "surface acquire".

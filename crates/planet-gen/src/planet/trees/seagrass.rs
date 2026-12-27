@@ -283,9 +283,14 @@ impl Planet {
         // The rivers kept from the last column would move this one's height in its last digits.
         cache.forget_near();
         let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
+        // The column's Biome is one of the blend's, at its own place or where the Biomes' own warp
+        // moves it (#362): with no sand in either, its ground need not be found.
         let table = biomes::table();
+        let no_sand = |blend: &crate::world_map::Blend| {
+            blend.biomes.iter().all(|&b| table.get(b).surface != SAND)
+        };
         if blend.temperature < WARM_FROM
-            || blend.biomes.iter().all(|&b| table.get(b).surface != SAND)
+            || (no_sand(&blend) && no_sand(&self.map.frayed_blend(up, 1.0, &mut cache.warp)))
         {
             return None;
         }
@@ -296,6 +301,7 @@ impl Planet {
         }
         let radius = self.shape.sea + height;
         let mut ground = Column::new(
+            &self.map,
             &blend,
             &self.mixer,
             up.map(|u| u * radius),

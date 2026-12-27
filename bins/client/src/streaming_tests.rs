@@ -6463,14 +6463,16 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
 /// Remade for the terrain wave (#417, generator 26: the 4096² map, the Provinces and the one shared
 /// warp move the whole ground, so every set moved); the lake is one with a bed at least 8 m under
 /// the water, so its sets at 2 m and at 8 m differ.
+/// Remade for the sea bed fix (#586, #584), which moved all six sets and was merged with these pins
+/// left behind; generator 35's train draws the same six sets as `main` did with it.
 fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
     match (place, metres as u32) {
-        (Place::Lake, 2) => 10210906656724169840,
-        (Place::Lake, 8) => 15912132478664410586,
-        (Place::River, 2) => 5860489552572900288,
-        (Place::River, 8) => 6372712706165215808,
-        (Place::Sea, 2) => 8050410650414317058,
-        (Place::Sea, 8) => 17921605407475175023,
+        (Place::Lake, 2) => 18007693120398718520,
+        (Place::Lake, 8) => 161894314504565065,
+        (Place::River, 2) => 3647025049849255375,
+        (Place::River, 8) => 9423067771607770675,
+        (Place::Sea, 2) => 11977983795966107421,
+        (Place::Sea, 8) => 2443247360880632336,
         _ => unreachable!("{place:?} {metres}"),
     }
 }

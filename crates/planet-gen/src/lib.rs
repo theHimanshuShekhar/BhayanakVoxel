@@ -65,7 +65,7 @@ pub use caves::Tube;
 /// them (#302): added Formations of the #297 interface, and the Spawn is clear of them.
 /// 21 gives a coarse exposed sea-surface Voxel the sea's surface Material, ice on a polar sea and
 /// water elsewhere (#392), instead of sparse ice specks where its middle landed within 60 cm of
-/// sea level; level 0 is unchanged. 22 is #413's.
+/// sea level; level 0 is unchanged. 22 was held for #413, which is 30.
 /// 23 has the river channels' junctions and cliff test of #389 and #334: another channel's floor
 /// is capped against a higher channel's water across its half-width and eased out beyond it at a
 /// slope under 5 (and held across that half-width while the difference exceeds the junction-wall
@@ -93,6 +93,21 @@ pub use caves::Tube;
 /// every tree at the far levels, and a packed `Prim` with real-bytes cache accounting. The reach
 /// a Plant may have is unchanged, but placement is not: the trees stand denser, `Kind::pack`
 /// raising their chances 1.35 to 2.7 times.
+/// 35 is the train of 2026-12-27, one note a change:
+/// - #362 moves the Biomes by a warp of their own: a border is a ragged band about 60 to 480 m
+///   wide in which the two grounds and their Plants interleave in patches, in the top 2 m of the
+///   ground (the rock below stays on the border it had), and the mixing noise picks a border's
+///   Biomes in the order of their ids, which takes out the 40 m sawtooth that the texel grid left.
+/// - #523 grows each kind where docs/plants.md says: patches of one lead kind, the mix following
+///   the Climate, old-forest patches, riverside kinds, and groves and rows of the Biome table's
+///   own.
+/// - #525 gives each kind its bark, moss, roots and buttresses, its own leaf greens with a lighter
+///   top, and painted cut wood.
+/// - #524 adds ten kinds (willow, poplar, cherry, swamp cypress, column cypress, umbrella acacia,
+///   baobab, jungle tree, small jungle tree and palm), with fronds and hanging strands; they take
+///   the place of the jungle and savanna growers.
+///
+///
 /// 34 is the kelp of #532 on the rock and gravel of cool seas 3 to 8 m deep: strands at levels 0
 /// to 2 and a tinted sea surface to level 6.
 /// 33 is the seagrass of #531 on warm sand 1 to 5 m under the sea: strands at levels 0 to 2 and a
@@ -101,8 +116,8 @@ pub use caves::Tube;
 /// grown or very old and as crowded as its Biome's cover, take the place of the one broadleaf and
 /// conifer in every Biome row, with leaf and bark Materials of their own. 31 is the grass blades and
 /// flowers of #434 on grassy ground at levels 0 to 2, and a leaf shade a bush or shrub. 28 (#418),
-/// 29 (an earlier number of #522) and 30 (#362) are other branches' numbers.
-pub const GENERATOR_VERSION: u32 = 34;
+/// 29 (an earlier number of #522) and 30 (an earlier number of #362) are not used.
+pub const GENERATOR_VERSION: u32 = 35;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

@@ -7,23 +7,17 @@
 //! **Growers.** A Plant kind has a parametric grower, seeded per Plant by a [`Dice`] of the cube
 //! of sites it is in, so every tree differs and nothing is authored. A tree's trunk is a leaning
 //! S-curved path of tapering bark capsules, flared at the foot and one bark Material throughout.
-//! **Crowns (#403):** the leafy kinds draw their habit per tree. A broadleaf is about 65%
-//! decurrent (the trunk forks at 35 to 55% of the height into 2 to 4 leaders, 25 to 45° from
-//! vertical), about 30% excurrent (a leader to 0.9 of the height with 5 to 9 staggered laterals)
-//! and about 5% multi-stem; a jungle tree is excurrent, a clear bole with limbs only in its upper
-//! part. Each limb, branch and twig has four, three or two capsules, turns at its joints by an up
+//! **Crowns (#403):** each limb, branch and twig has four, three or two capsules, turns at its joints by an up
 //! tropism for leaders and leading children or by a droop growing with length for laterals, with
 //! a per-tree straightness, and forks its children by the golden angle and a jitter of up to
 //! ±25°; down-angles are drawn by `tan(θ/2)` with no trig, and radii follow the pipe rule down to
-//! one Voxel. A savanna tree is an umbrella: a low fork into 3 or 4 sinuous limbs, each with two
-//! side branches, that climb and spread to one flat canopy. A branch, and the trunk above a
+//! one Voxel. A branch, and the trunk above a
 //! quarter of the height, is there at a level only while it is at least half that level's Voxel
 //! wide, four times what other wood needs ([`BOUGH_WIDTH`]), so that a far crown is not brown.
 //!
 //! **Leaf clusters** sit at the ends of limbs, branches and twigs, never along them. Each is a
 //! flattened ellipsoid, 0.62 to 1.3 times its kind's radius ([`CLUSTER_VARY`]), about 0.6 to
-//! 1.3 m for broadleaf and savanna (flatter for savanna) and 0.85 to 1.8 m for jungle, with a
-//! per-tree leaf shade and scale (R5). More clusters fill the places where the crown is open seen
+//! 1.3 m, as a kind's row says, with a per-tree leaf shade and scale (R5). More clusters fill the places where the crown is open seen
 //! from above, on thin twigs ([`FILL_REACH`]), and bridge clusters that would hang alone
 //! ([`JOIN`]), so a crown is joined masses with sky between them. At levels 0 to 2 (Voxels up to
 //! 20 cm) the clusters have ragged outlines and small holes right through their rims, and a few
@@ -35,22 +29,21 @@
 //! claim the coarse Voxel holding their centre, so every tree keeps at least one Voxel at every
 //! level 0 to 8.
 //!
-//! **A conifer** keeps its stacked tiers: a drooping whorl of branches carrying flat needle pads,
-//! with a notch yaw and count (5 to 9) per tier and tree, holes in the pads and tiers as in the
-//! clusters, needles round the trunk between the upper whorls, and a narrow leader of needles
-//! past the trunk's tip. It has a fine core at levels 0 to 4, a mass per tier at 5 to 7 and one
-//! envelope at 8.
-//!
-//! **Species (#522,** `species`, `docs/plants/kinds.md`**).** Oak, maple, birch, beech, pine,
-//! spruce, fir and larch are what the Biomes' rows name; the broadleaf and conifer above are no
-//! row's now. A species is a row of numbers and one of two body plans (a leafy crown, or whorls
-//! round a straight trunk), and a tree of it is young (a fifth), grown or very old (a tenth) and
-//! as open or as crowded as its Biome's cover. Each row has a shape budget that a test holds.
+//! **Species (#522, #524,** `species`, `docs/plants/kinds.md`**).** The Biomes' rows name the
+//! species. A species is a row of numbers, a
+//! body plan and a foot, and a tree of it is young (a fifth), grown or very old (a tenth) and as
+//! open or as crowded as its Biome's cover. Each row has a shape budget that a test holds. The
+//! plans: a leafy crown (oak, maple, birch, beech, willow, poplar, cherry, column cypress, baobab,
+//! the jungle trees), whorls round a straight trunk (pine, spruce, fir, larch, swamp cypress), an
+//! umbrella (`umbrella`: a low fork into a few limbs that spread to one flat canopy, the acacia)
+//! and a palm (`palm`: a bent ringed trunk and a head of fronds). The feet are a flare, the plank
+//! buttresses of a jungle tree, the fluted base and knees of a swamp cypress and the swollen
+//! bottle of a baobab (`feet`). A willow's curtains are hanging strands (`strands`), a piece of
+//! their own so that vines can use it.
 //!
 //! The trees are denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is
-//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a conifer (whorled
-//! tiers), a broadleaf (a trunk, branches to leaf clusters), a jungle tree (buttress roots, limbs
-//! near the top), a flat-topped savanna tree, a cactus, and a fallen log or a stump.
+//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a species, a cactus,
+//! and a fallen log or a stump.
 //!
 //! **Where the Plants are** is a lattice of cubes of [`SITE_CELL`] Voxels, as the crystal
 //! clusters' (`crystals`): [`SLOTS`] candidates a cube, each a point of the cube whose direction
@@ -60,16 +53,21 @@
 //! chance is weighed by how long the ray through the candidate is inside the cube, so the density
 //! on the ground does not depend on how the cubes lie against the way up. A candidate's Biome
 //! (the column's, as the ground's Material is) says which of its entries it can be: the chances
-//! of the entries are laid end to end under one draw, so a Biome that lists a conifer at 0.6 and
+//! of the entries are laid end to end under one draw, so a Biome that lists a pine at 0.6 and
 //! fallen logs at 0.08 has a tree in 60% of its candidates and a log in 8%. The anchor is the
 //! ground's height at level 0, whatever the level of the brick asks, and the Plant is a function of
 //! it: a coarse brick sees the same trees as a fine one.
 //!
 //! **Where they are not:** under water, below [`LAND_MIN`], on slopes steeper than the kind's, on
 //! bare rock that steep ground shows, and in Biomes whose row lists none. A dry Biome lists
-//! "riparian" broadleaf trees, which are placed only within [`BAND`] of a river or a lake.
-//! "Copse" broadleaf trees are placed in patches of a low-frequency noise (Meadows have a few
-//! lone trees and copses).
+//! "riparian" trees, which are placed only within [`BAND`] of a river or a lake. "Copse" trees
+//! are placed in patches of a low-frequency noise (Meadows have a few lone trees and copses).
+//!
+//! **What grows where (#523,** `mix`, `docs/plants.md` §2**).** The row's chances are then those
+//! of the place: in patches 50 to 150 m across one leading kind takes most of their chance, the
+//! mix moves with the Climate, one forest patch in twenty is old (more very old trees and logs),
+//! some trees by water and in small groves are another kind, and a few cells have a tree, a pair
+//! or a row of their own. Only the last adds trees. All of it is a function of the place.
 //!
 //! **A Plant only fills air**, as a crystal cluster does: the ground, the water and the caves are
 //! what the terrain says, so every shortcut that proves a brick solid stays true and the ones
@@ -79,8 +77,7 @@
 //! of level 0 across. Wood (a trunk, a branch, a log) is there while it is at least 1/8 of the
 //! Voxel wide, and is then at least half a Voxel in radius (so a line never shows thinner than a
 //! Voxel and is never more than 8 times its width), as a river's line is (#266). Leaves follow
-//! their bands of levels (clusters 0 to 5, limb masses 6 to 7, envelopes 8, with the cone tiers
-//! and pads 0 to 4 and their masses 5 to 7 for conifers) at their true size, without the 1/8 and
+//! their bands of levels (clusters 0 to 5, limb masses 6 to 7, envelopes 8) at their true size, without the 1/8 and
 //! half-Voxel inflation, so far crowns keep their mass without swelling (R3). The trees' leaf
 //! clusters have holes (#403, `holes.rs`); the broken shell, for the Voxels no wider than 2, is
 //! the ground cover's leaves'. Beyond [`MAX_LEVEL`] the Plants' shapes are gone and a coarse ground Voxel takes the canopy Material
@@ -112,6 +109,7 @@ use crate::caves::Dice;
 use crate::detail::Detail;
 use crate::rivers::Near;
 
+mod bark;
 mod blade_columns;
 mod blades;
 mod build;
@@ -119,10 +117,13 @@ mod build;
 mod connected;
 mod cover;
 mod crown;
+mod feet;
 mod grow;
 mod holes;
 mod kelp;
 mod kinds;
+mod mix;
+mod palm;
 mod place;
 #[cfg(test)]
 mod porosity;
@@ -130,9 +131,11 @@ mod seagrass;
 mod shape;
 mod sites;
 mod species;
+mod strands;
 #[cfg(test)]
 pub(in crate::planet) mod tests;
 mod tree;
+mod umbrella;
 
 pub use blades::BLADE_REACH;
 use build::*;
@@ -142,6 +145,7 @@ pub(in crate::planet) use kinds::Layer;
 pub(crate) use kinds::is_plant_kind;
 use kinds::*;
 pub use kinds::{COVER_KINDS, KIND_NAMES, Kind};
+use mix::*;
 #[cfg(test)]
 use place::*;
 pub use seagrass::SEAGRASS_BED;
@@ -151,6 +155,7 @@ use sites::*;
 pub use sites::{
     COARSE_CACHE_MEMORY, CoarseBudget, SiteCacheMemory, coarse_cache_bytes, site_cache_bytes,
 };
+use species::{Age, Form, Grown};
 pub use tree::PlantSite;
 pub(crate) use tree::Tree;
 use tree::*;
@@ -162,14 +167,72 @@ pub(super) const M: f64 = VOXELS_PER_METRE;
 /// test checks them against it), and snow, which is [`SNOW`].
 pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
-/// The barks of the trees: the shared one first, then the species' own.
-pub const BARK_MATERIALS: [Material; 6] = [
+/// What the wood of a tree is painted with: the barks (the shared one first) and their tones,
+/// the moss on them and the cut wood inside (#525).
+pub const BARK_MATERIALS: [Material; 63] = [
     BARK,
     species::BIRCH_BARK,
     species::PINE_BARK,
     species::LARCH_BARK,
     species::FIR_BARK,
     species::BEECH_BARK,
+    species::WILLOW_BARK,
+    species::POPLAR_BARK,
+    species::CHERRY_BARK,
+    species::ACACIA_BARK,
+    species::BAOBAB_BARK,
+    species::JUNGLE_BARK,
+    species::PALM_BARK,
+    species::CYPRESS_BARK,
+    bark::BIRCH_WHITE,
+    bark::BIRCH_BLACK,
+    bark::BEECH_DARK,
+    bark::LICHEN,
+    bark::OAK_RIDGE,
+    bark::OAK_FURROW,
+    bark::PINE_FOOT_BARK,
+    bark::PINE_PLATE,
+    bark::PINE_GROOVE,
+    bark::SPRUCE_BARK,
+    bark::SPRUCE_SCALE,
+    bark::REDWOOD_BARK,
+    bark::REDWOOD_LIGHT,
+    bark::REDWOOD_DARK,
+    bark::CHERRY_BAND,
+    bark::CHERRY_CURL,
+    bark::PALM_SCAR,
+    bark::PALM_FIBRE,
+    bark::JUNGLE_DARK,
+    bark::VINED_BARK,
+    bark::VINE,
+    bark::DARK_MOSS,
+    bark::LIGHT_MOSS,
+    bark::MOSS,
+    bark::PINE_ORANGE,
+    bark::PINE_GREY,
+    bark::REDWOOD_RED,
+    bark::CHERRY_RED,
+    bark::BIRCH_CREAM,
+    bark::BIRCH_FOOT,
+    bark::OAK_PLAIN,
+    bark::POPLAR_PLAIN,
+    bark::ACACIA_PLAIN,
+    bark::BEECH_PLAIN,
+    bark::FIR_PLAIN,
+    bark::BAOBAB_PLAIN,
+    bark::LARCH_PLAIN,
+    bark::SPRUCE_PLAIN,
+    bark::PALM_PLAIN,
+    bark::DATE_PALM_PLAIN,
+    bark::JUNGLE_PLAIN,
+    bark::DATE_PALM_BARK,
+    bark::WILLOW_PLAIN,
+    bark::CYPRESS_PLAIN,
+    WOOD,
+    bark::PALE_WOOD,
+    bark::RED_WOOD,
+    bark::DARK_WOOD,
+    bark::GREY_WOOD,
 ];
 pub const LEAVES: Material = Material(20);
 pub const CACTUS: Material = Material(24);
@@ -220,7 +283,40 @@ pub const COVER_MATERIALS: [Material; 15] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 10] = [
+pub const LEAF_MATERIALS: [Material; 43] = [
+    bark::OAK_LEAVES,
+    bark::LIGHT_OAK,
+    bark::MAPLE_LEAVES,
+    bark::LIGHT_MAPLE,
+    bark::DEEP_MAPLE,
+    bark::BEECH_LEAVES,
+    bark::LIGHT_BEECH,
+    bark::DEEP_BEECH,
+    bark::LIGHT_LEAVES,
+    bark::LIGHT_DEEP,
+    bark::LIGHT_PALE,
+    bark::LIGHT_BRIGHT,
+    bark::LIGHT_JUNGLE,
+    bark::LIGHT_SAVANNA,
+    bark::LIGHT_BLUE_NEEDLES,
+    bark::LIGHT_FIR_NEEDLES,
+    bark::OLIVE_LEAVES,
+    bark::GOLD_LEAVES,
+    bark::LIGHT_NEEDLES,
+    bark::DEEP_NEEDLES,
+    species::WILLOW_LEAVES,
+    species::POPLAR_LEAVES,
+    species::CHERRY_BLOSSOM,
+    species::SWAMP_CYPRESS_NEEDLES,
+    species::PALM_FRONDS,
+    species::CYPRESS_NEEDLES,
+    species::BAOBAB_LEAVES,
+    bark::LIGHT_WILLOW,
+    bark::LIGHT_POPLAR,
+    bark::LIGHT_SWAMP_CYPRESS,
+    bark::LIGHT_PALM,
+    bark::LIGHT_CYPRESS,
+    bark::LIGHT_BAOBAB,
     species::PALE_LEAVES,
     species::FIR_NEEDLES,
     LEAVES,
@@ -292,24 +388,6 @@ pub const BAND: f64 = 40.0;
 pub(super) const SHELL: (f64, f64) = (2.0, 4.0);
 /// The Voxel size, in Voxels, up to which the shell is broken.
 pub(super) const BREAKS_UP_TO: f64 = 2.0;
-/// The depth (share of a cone tier's radius) and width (of the ratio of its cross-section's
-/// axes) of the notches that make a conifer's tier ragged.
-pub(super) const RAGGED_DEPTH: (f64, f64) = (0.72, 0.88);
-pub(super) const RAGGED_WIDTH: (f64, f64) = (0.05, 0.10);
-/// The hash salt of a conifer tier's notch yaw and count (5 to 9), seeded from the tier's base so
-/// the notches do not line up into vertical slots.
-pub(super) const CONE_SALT: u64 = 0x3d92_6e5b_a1c7_40f3;
-/// The constant rotation pairs `(cos, sin)` of `2 pi / n` for `n` = 5 to 9 notches a tier.
-pub(super) const NOTCH_TURNS: [[f64; 2]; 5] = [
-    [0.309_016_994_374_947_45, 0.951_056_516_295_153_5],
-    [0.5, 0.866_025_403_784_438_6],
-    [0.623_489_801_858_733_6, 0.781_831_482_468_029_8],
-    [
-        std::f64::consts::FRAC_1_SQRT_2,
-        std::f64::consts::FRAC_1_SQRT_2,
-    ],
-    [0.766_044_443_118_978, 0.642_787_609_686_539_3],
-];
 
 // The crowns of the leafy kinds (#403): a tree's trunk leans and forks, its limbs curve out and
 // droop or turn up by a tropism, and each branch forks by the golden angle. The numbers are named
@@ -318,21 +396,6 @@ pub(super) const TIP_RADIUS: f64 = 0.05;
 /// What a branch counts for in the width rule of the levels, as a share of its width: the rule's
 /// 1/8 of a Voxel is then half a Voxel.
 pub(super) const BOUGH_WIDTH: f32 = 0.25;
-/// The radius of a conifer's mass cone (levels 5 to 7), as a share of its tier's: what keeps its
-/// leaf volume at levels 5 and 6 within the level test's band.
-pub(super) const CONE_MASS: f64 = 1.18;
-/// A conifer's whorls: this many and one more for every so many metres of height, the widest
-/// share of its radius, and each this many steps between whorls deep, so that they overlap into
-/// one ragged cone (#403).
-pub(super) const CONE_TIERS: u64 = 8;
-pub(super) const CONE_TIER_EVERY: f64 = 4.5;
-pub(super) const CONE_WIDTH: f64 = 0.9;
-pub(super) const CONE_DEPTH: (f64, f64) = (1.2, 1.65);
-/// The radius of the needles round the trunk under each whorl above the lowest third, as a share
-/// of the tier's below.
-pub(super) const CONE_BETWEEN: f64 = 0.55;
-/// The radius of the needles round the leader, in metres, on top of a hundredth of the height.
-pub(super) const LEADER_RADIUS: f64 = 0.7;
 /// A cluster's radius as a share of its kind's largest, least and greatest: the unlike sizes make
 /// a crown read as masses and not as equal pads.
 pub(super) const CLUSTER_VARY: (f64, f64) = (0.62, 1.30);
@@ -349,19 +412,8 @@ pub(super) const TOUCH: f64 = 0.8;
 pub(super) const HOLE_SALT: u64 = 0x2f6a_91d4_c08b_5e37;
 /// Leaves are carved (see [`holes`]) at the levels whose Voxels are no wider than 20 cm (up to
 /// level 2). Wider Voxels cannot show holes of 10 to 30 cm, only speckle: there a cluster is
-/// solid and drawn smaller ([`holes::SHRINK`]), and so is a conifer's fine tier but for less
-/// ([`CONE_FAR`]); at levels 6 to 8 the level-aware crown's limb masses and envelope take over.
+/// solid and drawn smaller ([`holes::SHRINK`]); at levels 6 to 8 the level-aware crown's limb masses and envelope take over.
 pub(super) const CLUMP_UP_TO: f64 = 4.0;
-/// A savanna's canopy radius as a share of its height, least and greatest.
-pub(super) const UMBRELLA_REACH: (f64, f64) = (0.72, 0.92);
-/// The level a conifer's mass cones start at, and their radius there as a share of the one at
-/// levels 6 and 7.
-pub(super) const CONE_MASS_FROM: u8 = 5;
-pub(super) const FIFTH_CONE: f64 = 0.92;
-/// What the radius of a conifer's fine tier is at levels 3 and 4, where it is solid. Shrunk as
-/// far as a cluster is there, a snowy forest was thinner from above far off than near, and
-/// thickened again at level 5.
-pub(super) const CONE_FAR: (f64, f64) = (0.95, 1.03);
 /// What a cluster's radius is at level 5, where it is not drawn as small as at levels 3 and 4
 /// ([`holes::SHRINK`]).
 pub(super) const FIFTH_SHRINK: f64 = 0.86;
@@ -389,11 +441,9 @@ pub(super) const GOLDEN: [f64; 2] = [-0.737_277_336_810_124, 0.675_590_207_615_6
 /// degrees, and the top of the leading-child down-angle band (10 to 25 degrees).
 pub(super) const TAN_12_5: f64 = 0.221_694_662_642_939_88;
 /// The rational tangent bands `tan(angle / 2)` of the down-angles: lateral 30 to 55 degrees,
-/// leading child 10 to 25, trunk leader 25 to 45, conifer whorl branch 75 to 95 from vertical.
+/// leading child 10 to 25 degrees from their parent.
 pub(super) const TURN_LATERAL: (f64, f64) = (0.267_949_192_431_122_7, 0.520_567_050_551_746_2);
 pub(super) const TURN_DOMINANT: (f64, f64) = (0.087_488_663_525_924_01, TAN_12_5);
-pub(super) const TURN_LEADER: (f64, f64) = (TAN_12_5, 0.414_213_562_373_095_03);
-pub(super) const TURN_WHORL: (f64, f64) = (0.767_326_987_978_960_4, 1.091_308_501_069_271_4);
 /// The bend at every joint of a branch: up for a leader or leading child, and down for a lateral,
 /// growing with the length already grown; the jitter is per component; the per-tree straightness
 /// multiplies it (R5).

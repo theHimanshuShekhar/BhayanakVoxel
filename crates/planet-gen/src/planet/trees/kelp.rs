@@ -575,6 +575,7 @@ impl Planet {
         }
         let radius = self.shape.sea + height;
         let mut ground = Column::new(
+            &self.map,
             &blend,
             &self.mixer,
             up.map(|u| u * radius),

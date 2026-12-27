@@ -46,6 +46,27 @@ pub struct Allowance {
     pub density: f64,
 }
 
+/// A kind of tree that a Biome's `plants` name, and how much of it (see the header of
+/// `biomes.toml`; `planet::trees::mix` reads it).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plant {
+    pub kind: String,
+    pub density: f64,
+    /// Whether the kind leads patches of the forest (#523).
+    #[serde(default)]
+    pub lead: bool,
+    /// How much more of it there is where the place is colder, and drier, than the Biome's own
+    /// Climate (negative: less).
+    #[serde(default)]
+    pub cool: f64,
+    #[serde(default)]
+    pub dry: f64,
+    /// The kind of `docs/plants.md` that this one stands in for until it grows (#524).
+    #[serde(default)]
+    pub wants: Option<String>,
+}
+
 /// The blades of grass on a Biome's ground (#434, `planet::trees::blades`).
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,7 +109,7 @@ struct RowDef {
     sea_ice: bool,
     reef_depth: f64,
     formations: Vec<Allowance>,
-    plants: Vec<Allowance>,
+    plants: Vec<Plant>,
     blades: Blades,
     cover: Vec<Allowance>,
 }
@@ -132,7 +153,7 @@ pub struct Biome {
     /// reef (#294).
     pub reef_depth: i32,
     pub formations: Vec<Allowance>,
-    pub plants: Vec<Allowance>,
+    pub plants: Vec<Plant>,
     /// The blades of grass on its ground (#434).
     pub blades: Blades,
     /// The ground cover and undergrowth it grows (#273): clumps of grass, flowers, ferns, bushes and
@@ -334,7 +355,9 @@ impl BiomeTable {
                     return Err(bad("a Formation's density is from 0 to 1".into()));
                 }
             }
-            // The Plants (#205): known kinds, each with a share of 0 to 1, together at most 1.
+            // The Plants (#205): known kinds, each with a share of 0 to 1. Those that stand add up
+            // to at most 1, and so do the riverside, the grove and the planting ones (#523), which
+            // are shares of their own.
             for plant in &def.plants {
                 if !crate::planet::is_plant_kind(&plant.kind) {
                     return Err(bad(format!(
@@ -347,7 +370,20 @@ impl BiomeTable {
                     return Err(bad("a Plant's density is from 0 to 1".into()));
                 }
             }
-            if def.plants.iter().map(|p| p.density).sum::<f64>() > 1.0 {
+            let of = |prefix: Option<&str>| -> f64 {
+                def.plants
+                    .iter()
+                    .filter(|p| {
+                        let own = p.kind.split_once(':').map(|(prefix, _)| prefix);
+                        own.filter(|o| ["bank", "grove", "row"].contains(o)) == prefix
+                    })
+                    .map(|p| p.density)
+                    .sum()
+            };
+            if [None, Some("bank"), Some("grove"), Some("row")]
+                .into_iter()
+                .any(|prefix| of(prefix) > 1.0)
+            {
                 return Err(bad("the Plants' densities add up to at most 1".into()));
             }
             let blades = def.blades;
@@ -558,7 +594,16 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.blades.chance.to_bits().to_le_bytes());
         push(&def.blades.flowers.to_bits().to_le_bytes());
         push(&[u8::from(def.blades.dry)]);
-        for list in [&row.formations, &row.plants, &row.cover] {
+        push(&(row.plants.len() as u64).to_le_bytes());
+        for p in &row.plants {
+            push(&(p.kind.len() as u64).to_le_bytes());
+            push(p.kind.as_bytes());
+            for n in [p.density, p.cool, p.dry] {
+                push(&n.to_bits().to_le_bytes());
+            }
+            push(&[u8::from(p.lead)]);
+        }
+        for list in [&row.formations, &row.cover] {
             push(&(list.len() as u64).to_le_bytes());
             for a in list {
                 push(&(a.kind.len() as u64).to_le_bytes());

@@ -434,6 +434,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
     // near the player from here, so let the kernel drop them now on a machine without room for them.
     texels.trim_to(machine::profile().map_pages_budget());
     Ok(WorldMap {
+        band: super::fray::BAND,
         uid: super::next_uid(),
         seed,
         size,
