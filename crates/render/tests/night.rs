@@ -6,6 +6,7 @@ mod common;
 use brick_store::{BrickStore, Material, VoxelCoord};
 use materials::MaterialTable;
 use render::daylight::{DaySky, MoonBody};
+use render::night::NightLook;
 use render::{Camera, Image, Offscreen, Resolution, Scene, Stages, Sun};
 
 fn material(table: &MaterialTable, name: &str) -> Material {
@@ -96,10 +97,6 @@ fn lit_floor_with_emitters(emitters: usize) -> Scene {
     Scene::new(&store, None)
 }
 
-/// The least mean a night with a new Moon may show on the ground: half of what it shows today
-/// (0.086, about 82 of 255).
-const NEW_MOON_FLOOR: f32 = 0.043;
-
 fn mean_luminance(image: &Image) -> f32 {
     let n = (image.width * image.height) as f64;
     let sum: f64 = image
@@ -112,6 +109,16 @@ fn mean_luminance(image: &Image) -> f32 {
         .map(f64::from)
         .sum();
     (sum / n) as f32
+}
+
+/// The mean of the encoded bytes' luma, of 255: how bright the screen shows the picture.
+fn mean_shown(image: &Image) -> f32 {
+    let sum: f64 = image
+        .rgba
+        .chunks(4)
+        .map(|p| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]))
+        .sum();
+    (sum / f64::from(image.width * image.height)) as f32
 }
 
 fn central_luminance(image: &Image) -> f32 {
@@ -188,9 +195,9 @@ fn a_scene_with_100_1000_and_10000_emitters_lights_the_floor_within_a_lamps_reac
 }
 
 #[test]
-fn a_new_moon_night_casts_no_moonlight_and_still_reads() {
-    // A MoonBody at phase 0 casts no light: only the night sky's own floor is left, and it must
-    // still read, not be pitch black.
+fn a_new_moon_night_casts_no_moonlight_and_is_darker_than_a_full_moons() {
+    // A MoonBody at phase 0 casts no light: only the night sky's own glow is left. The ground is
+    // nearly black, darker than by a full Moon, and the skyline shows against the sky (#490).
     let mut store = BrickStore::new();
     // Ground fills the view (20 m of it), so the mean is the night on the ground.
     for x in -200..200 {
@@ -202,8 +209,9 @@ fn a_new_moon_night_casts_no_moonlight_and_still_reads() {
         }
     }
     let scene = Scene::new(&store, None);
-    let camera = Camera::looking_at([0.0, 3.0, 4.0], [0.0, 0.0, 0.0]);
-    let render = |phase: f32| {
+    let down = Camera::looking_at([0.0, 3.0, 4.0], [0.0, 0.0, 0.0]);
+    let level = Camera::looking_at([0.0, 30.0, 40.0], [0.0, 30.0, 0.0]);
+    let render = |phase: f32, camera: &Camera| {
         let mut gpu = Offscreen::new(96, 54, &scene).unwrap();
         gpu.set_ground_level(0.0);
         gpu.set_stages(Stages::default());
@@ -212,11 +220,12 @@ fn a_new_moon_night_casts_no_moonlight_and_still_reads() {
         gpu.set_moon_body(Some(
             MoonBody::new([0.0, 1.0, 0.0], 0.04, phase).expect("a moon"),
         ));
-        let key = gpu.key_light(&camera);
-        (gpu.render(&camera), key)
+        let key = gpu.key_light(camera);
+        (gpu.render(camera), key)
     };
-    let (new, new_key) = render(0.0);
-    let (full, full_key) = render(1.0);
+    let (new, new_key) = render(0.0, &down);
+    let (half, _) = render(0.5, &down);
+    let (full, full_key) = render(1.0, &down);
     let new_mean = mean_luminance(&new);
     let full_mean = mean_luminance(&full);
     eprintln!("new moon mean {new_mean:.4}, full moon mean {full_mean:.4}");
@@ -230,11 +239,39 @@ fn a_new_moon_night_casts_no_moonlight_and_still_reads() {
         "the full Moon is the key light at midnight: {full_key:?}"
     );
     assert!(
-        new_mean > NEW_MOON_FLOOR,
-        "a new-moon night is too dark to read: {new_mean} (full Moon {full_mean})"
+        new_mean < 0.6 * full_mean,
+        "a new-moon night is as bright as a full Moon's: {new_mean} (full Moon {full_mean})"
     );
-    // The two means are close: the camera's night exposure makes up for the missing moonlight,
-    // which is the night look's to change (#490), not this test's.
+    assert!(new_mean > 0.0, "the night sky's glow lights the ground");
+    // As the screen shows it, a full Moon's ground is one to walk by, about twice a new Moon's, and
+    // a half Moon's is between them.
+    let [new_seen, half_seen, full_seen] = [&new, &half, &full].map(mean_shown);
+    eprintln!("shown, of 255: new {new_seen:.1}, half {half_seen:.1}, full {full_seen:.1}");
+    assert!(
+        full_seen > 2.0 * new_seen,
+        "a full Moon's ground is not clearly brighter: {full_seen} against {new_seen}"
+    );
+    let step = full_seen - new_seen;
+    assert!(
+        half_seen > new_seen + 0.25 * step && half_seen < full_seen - 0.2 * step,
+        "a half Moon's ground is not between: {new_seen}, {half_seen}, {full_seen}"
+    );
+
+    // Level, over the ground's far edge: the sky at the top against the ground at the bottom.
+    let (view, _) = render(0.0, &level);
+    let quarter = (view.width * (view.height / 4) * 4) as usize;
+    let part = |rgba: &[u8]| Image {
+        rgba: rgba.to_vec(),
+        width: view.width,
+        height: view.height / 4,
+    };
+    let sky = mean_luminance(&part(&view.rgba[..quarter]));
+    let ground = mean_luminance(&part(&view.rgba[view.rgba.len() - quarter..]));
+    eprintln!("new moon: sky {sky:.4}, ground {ground:.4}");
+    assert!(
+        sky > 1.5 * ground,
+        "the skyline does not show at new moon: sky {sky}, ground {ground}"
+    );
 }
 
 /// A crowded cluster of lamps low over a floor, partly hidden by rock pillars: the tree has to
@@ -338,4 +375,77 @@ fn the_tree_built_beside_the_frame_is_the_one_built_in_line() {
     let fresh = Offscreen::with_materials(Resolution::native(16, 16), &scene, &table).unwrap();
     assert_eq!(gpu.emitters().boxes, before + 1);
     assert!(gpu.emitters() == fresh.emitters(), "the two builds differ");
+}
+
+#[test]
+fn a_full_moon_tints_open_ground_blue_and_leaves_a_warm_lamps_pool_warm() {
+    let table = MaterialTable::built_in();
+    let mut store = BrickStore::new();
+    for x in -500..500 {
+        for z in -500..500 {
+            store.set(VoxelCoord([x, -1, z]), Some(material(table, "rock")));
+        }
+    }
+    // A warm lamp 2 m over the ground, 10 m left of the camera's aim. Positions are in Voxels.
+    for x in -204..-196 {
+        for y in 40..48 {
+            for z in -4..4 {
+                store.set(VoxelCoord([x, y, z]), Some(material(table, "warm light")));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let camera = Camera::looking_at([0.0, 240.0, 10.0], [0.0, 0.0, 0.0]);
+    let render = |moon_tint: f32| {
+        let mut gpu = Offscreen::new(96, 54, &scene).unwrap();
+        gpu.set_ground_level(0.0);
+        gpu.set_stages(Stages::default());
+        gpu.set_flat_ambient(false);
+        gpu.set_day_sky(DaySky::at(0.0), true);
+        gpu.set_moon_body(Some(
+            MoonBody::new([0.0, 1.0, 0.0], 0.04, 1.0).expect("a moon"),
+        ));
+        gpu.set_night_look(NightLook {
+            moon_tint,
+            ..NightLook::default()
+        });
+        let mut image = gpu.render(&camera);
+        for _ in 1..8 {
+            image = gpu.render(&camera);
+        }
+        image
+    };
+    // The mean red and blue bytes of a patch of the picture, `column` across it.
+    let patch = |image: &Image, column: u32| {
+        let mut sum = [0.0f32; 3];
+        for y in 24..30 {
+            for x in column - 3..column + 3 {
+                let i = ((y * image.width + x) * 4) as usize;
+                for (c, sum) in sum.iter_mut().enumerate() {
+                    *sum += f32::from(image.rgba[i + c]) / 36.0;
+                }
+            }
+        }
+        [sum[0], sum[2]]
+    };
+    let [plain, moonlit] = [0.0, 1.0].map(render);
+    // By the lamp, at the left, lit by far more than the Moon but not clipped, and on open ground
+    // far from it, at the right.
+    let (pool, open) = (
+        (patch(&plain, 22), patch(&moonlit, 22)),
+        (patch(&plain, 92), patch(&moonlit, 92)),
+    );
+    eprintln!("lamp pool (red, blue) {pool:?}, open ground {open:?}");
+    assert!(
+        open.1[1] > 1.3 * open.1[0] && open.1[1] / open.1[0] > 1.2 * (open.0[1] / open.0[0]),
+        "the Moon does not tint open ground blue: {open:?}"
+    );
+    assert!(
+        pool.1[0] > 1.15 * pool.1[1],
+        "the lamp's pool is not warm: {pool:?}"
+    );
+    assert!(
+        (pool.1[0] - pool.0[0]).abs() < 4.0 && (pool.1[1] - pool.0[1]).abs() < 4.0,
+        "the Moon's tint reaches into the lamp's pool: {pool:?}"
+    );
 }

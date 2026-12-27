@@ -218,37 +218,38 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// of the plain.
 /// The species (#522, generator 32) moved the Plants of the ridged and river sites, their numbers
 /// and levels 6 and 8.
-/// Where each kind grows (#523, generator 33) moved all three sites' Plants again.
-/// A tree answering its place (#526, generator 36) moved the trees' shapes: not their number.
+/// Where each kind grows (#523, generator 35) moved all three sites' Plants again. The rest of
+/// generator 35's train (#362, #524, #525 and the dry Biomes' river mix) then moved levels 6 and 8
+/// of the ridged site, level 6 of the river, and the plain's Plants, number and levels 6 and 8.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
         77,
         [
-            2708801561723121681,
+            9563795742532200496,
             1872894548600579535,
-            13696440652326602853,
-            17601145994723423268,
+            18418506915926205916,
+            490387630424391025,
         ],
     ),
     (
         "river",
         117,
         [
-            10484984434932063621,
+            11491308127768634435,
             304716367104811694,
-            4796126562938789744,
-            749157659652600422,
+            15501165995363683570,
+            12043773323648310509,
         ],
     ),
     (
         "plain",
-        148,
+        149,
         [
-            10056359855423938183,
+            7148560713032947999,
             15527474524818265248,
-            8353641563713590547,
-            3532425434480836227,
+            12780385203193863044,
+            7717477040308103658,
         ],
     ),
 ];
@@ -506,21 +507,21 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// fourteen levels are `main`'s. The blades of grass (#434, generator 31) moved levels 0 to 4, 6
 /// and 12: the hash of a brick also has what `air_below` says of it, which the blades change.
 /// The species (#522, generator 32) then moved every level but 9.
-/// Where each kind grows (#523, generator 33) moved levels 1 to 8.
-/// A tree answering its place (#526, generator 36) moved levels 1 to 8 again.
+/// Where each kind grows (#523, generator 35) moved levels 1 to 8. The rest of generator 35's
+/// train (#362's ragged Biome borders, #524, #525, the dry Biomes' river mix) moved every level but 9.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    1386567505581708242,
-    8002217686179176442,
-    269480933645155932,
-    5922889631029024230,
-    9372977457301219128,
-    8973725801138521701,
-    11544791658051834554,
-    18141787022729081780,
-    3036320287118277280,
+    14235726304557347056,
+    1809566924272707490,
+    16832094243368845317,
+    4362659571276682918,
+    8655366013669141611,
+    16988316739750713055,
+    6344099190152198355,
+    5438145318416677097,
+    15487188675831387580,
     7413579074569807695,
-    2783049217794618669,
-    1883982677241785102,
-    5581901737496972982,
-    3013857770646214634,
+    11818826654701423373,
+    1756939253742873802,
+    11971907966473739373,
+    10146741121054372720,
 ];

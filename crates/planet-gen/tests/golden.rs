@@ -63,7 +63,7 @@ fn golden_generator_version() {
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0x483c99712de425a3;
+const BIOME_TABLE_HASH: u64 = 0xafc1970eb252b38e;
 
 #[test]
 fn golden_biome_table_hash() {
@@ -335,7 +335,7 @@ const REGION_GROUND: [f64; 3] = [
 ];
 
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0xfa8ff7a131a2b11d;
+const REGION_HASH: u64 = 0xcab49b6a7657b23e;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -810,16 +810,16 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// #417's boxes, so the counts, hashes and plant bricks moved once more. The eight species (#522,
 /// generator 32) replaced the broadleaf and conifer trees: the counts, hashes and plant bricks
 /// all moved (the bricks were picked again, over the new tallest Plants).
-/// Where each kind grows (#523, generator 33) moved them all again; the bricks were picked again.
-/// A tree answering its place (#526, generator 34) reshaped the trees, not their sites; the plant
-/// bricks were picked again.
+/// Where each kind grows (#523, generator 35) moved them all again; the bricks were picked again.
+/// The rest of generator 35's train (the ragged Biome borders, #362; bark, roots and wood, #525; the
+/// ten kinds, #524, and the dry Biomes' river mix) moved them once more; the bricks were picked again.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (744, 0x912d4d1124232047),
-    (769, 0xce82bd4d5fa19dde),
-    (431, 0x9a1923d2ef02988b),
-    (363, 0x646f5049ddd646cd),
-    (801, 0xdb7462dbffd6eeeb),
-    (780, 0x2d33ffda760094e2),
+    (744, 0xa24b9c81ba1b6c5c),
+    (787, 0xb605123e2fdbb583),
+    (441, 0x8828c59a79dffd83),
+    (517, 0x964070bae5e4777d),
+    (797, 0x657c857e18b8b954),
+    (775, 0xb22f7c14087e85b1),
 ];
 
 #[test]
@@ -854,30 +854,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179755, -166889, -52225], 4, 0x1bf2902f83ccf455),
-    (2, [44938, -41723, -13057], 221, 0x72b4e58f4f2672d3),
-    (4, [11234, -10431, -3265], 81, 0xf16f661c13e90fb9),
-    (7, [1404, -1304, -409], 141, 0xb6ddd4bef6e3b519),
-    (0, [-8012, -213231, 133052], 15, 0x8ae2bff07cef1846),
-    (2, [-2003, -53308, 33263], 3, 0x28f01c91355cf1d0),
-    (4, [-501, -13328, 8316], 23, 0xe7ae48182e8b01e0),
-    (7, [-63, -1666, 1039], 75, 0x8f2f8fa392d21817),
-    (0, [-131331, 204814, -59222], 20, 0x295e91f3a8740bd3),
-    (2, [-32835, 51206, -14807], 65, 0x694a2aab08fc4686),
-    (4, [-8209, 12801, -3702], 158, 0x9fa71033d524aa8b),
-    (7, [-1027, 1600, -463], 32, 0xe51fd1b996900e59),
-    (0, [167770, -35901, -184828], 127, 0xe68fdc66aa7c8988),
-    (2, [41944, -8976, -46209], 25, 0xc1095def9103d59a),
-    (4, [10486, -2244, -11553], 222, 0x7c9ada89c2d404b2),
-    (7, [1310, -281, -1445], 126, 0x1f19d53892d5602d),
-    (0, [212480, -993, -132507], 98, 0x70b0dcfbd6aa1209),
-    (2, [53120, -249, -33127], 155, 0x329e174836f03e06),
-    (4, [13280, -63, -8282], 141, 0x62c7d7ea16e6582c),
-    (7, [1660, -8, -1036], 35, 0xebd58c598581f3fa),
-    (0, [-199153, 52185, 142565], 380, 0xe29e7ca1f38330f9),
-    (2, [-49789, 13046, 35641], 363, 0x2ef78aa303a279d6),
-    (4, [-12448, 3261, 8910], 280, 0xd33eb66eb42d8231),
-    (7, [-1556, 407, 1113], 92, 0x11e4582beb92b81e),
+    (0, [179755, -166889, -52225], 3, 0x66385a40f4461017),
+    (2, [44938, -41723, -13057], 228, 0xb4477124b7614fc5),
+    (4, [11234, -10431, -3265], 79, 0xee04bcd5400c9702),
+    (7, [1404, -1304, -409], 136, 0x5f8f2c2e1fac1c57),
+    (0, [-7893, -213089, 133298], 19, 0x9b2ab25422ae1af7),
+    (2, [-1974, -53273, 33324], 18, 0x895f69e5cc20002d),
+    (4, [-494, -13319, 8331], 29, 0xf1dfe13575cb04fb),
+    (7, [-62, -1665, 1041], 92, 0x3a816f34fe95b94f),
+    (0, [-131574, 204648, -59169], 3, 0xaa66925f4a5481e0),
+    (2, [-32898, 51168, -14795], 19, 0xa2790422f3167aac),
+    (4, [-8225, 12792, -3699], 12, 0x15e1d244b4732429),
+    (7, [-1029, 1599, -463], 2, 0x4e00e089948fcd41),
+    (0, [167766, -35825, -184828], 242, 0x6db7fc98fb315668),
+    (2, [41941, -8957, -46207], 42, 0x23f4d03db4ed198b),
+    (4, [10485, -2240, -11552], 47, 0x50bd2cf6bb58bbf1),
+    (7, [1310, -280, -1444], 85, 0xe2749badd268265a),
+    (0, [212343, -1002, -132689], 13, 0x2a07ce27bfd624b2),
+    (2, [53085, -251, -33173], 50, 0xcb96ce5f5bd87297),
+    (4, [13271, -63, -8294], 62, 0x04127932ee5b3200),
+    (7, [1658, -8, -1037], 70, 0x6739a9f36ea87a0a),
+    (0, [-199177, 52012, 142509], 209, 0xf401e07a29f051c6),
+    (2, [-49796, 13003, 35628], 4, 0x902092624067cda1),
+    (4, [-12451, 3251, 8908], 44, 0x1940447db3886370),
+    (7, [-1557, 406, 1113], 75, 0x6fc9558aa2e46322),
 ];
 
 #[test]
@@ -1021,16 +1021,18 @@ const LUSH_BOX: ([f64; 3], [f64; 3]) = (
 /// `Prim` local coordinates and level bands). Over generator 26's ground the counts are `main`'s;
 /// the hashes differ by the packed prims, and the bricks that moved are those with trees in them.
 /// Generator 31 (#434) moves the boxes with bushes or shrubs: each has one of its leaf shades.
-/// The ten kinds of #524 (generator 33) moved it again; the cover's Voxels did not change.
+/// The ten kinds of #524 (generator 35) moved it again; the cover's Voxels did not change.
+/// Generator 35's train as a whole (with the ragged Biome borders of #362) moved all eight hashes,
+/// not the counts.
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (1932, 0xccbadbd09f6211ed),
-    (1494, 0xbafde87e334379fa),
-    (1206, 0x16af0e9d0584487f),
-    (2562, 0xfab8723d0e4c5d2b),
-    (2166, 0xa660d5d6251368fc),
-    (2042, 0x4b681cb043d00fe3),
-    (2159, 0x5f5fc3413e3d292f),
-    (1901, 0x304cdf4b5daf0403),
+    (1932, 0x23f65c56a9cbc369),
+    (1494, 0x478af26c77edadd6),
+    (1206, 0xe11d5848049b105b),
+    (2562, 0xa0a2471e82ca6e5b),
+    (2166, 0x0991489bc0f378c0),
+    (2042, 0x2550d84bb77940b3),
+    (2159, 0x708580966ae2a055),
+    (1901, 0xf46511f68394e905),
 ];
 
 #[test]
@@ -1060,15 +1062,16 @@ fn is_cover(material: Option<brick_store::Material>) -> bool {
 /// Bricks over a clump of each of the boxes above, at levels 0 to 2 (the cover's levels):
 /// (mip level, brick, how many of its Voxels are the cover's Materials, hash). The blades of
 /// grass (#434) moved them: their flowers are among those Materials, and so is the tuft's green,
-/// two in three of the blades'.
+/// two in three of the blades'. Generator 35's train moved three, at one cold steppe site, where
+/// other trees stand by the water, so fewer clumps are under a crown (whose blades are halved).
 #[rustfmt::skip]
 const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [179699, -166912, -52092], 11, 0x90713a5ede127cc1),
     (1, [89849, -83456, -26046], 9, 0x1ed0fc4847c1075a),
     (2, [44924, -41728, -13023], 1, 0xa3b3370346a2a0e0),
-    (0, [-8000, -213132, 133142], 65, 0xaba370435e10120f),
-    (1, [-4000, -106566, 66571], 17, 0xac4a0c46df6b766d),
-    (2, [-2000, -53283, 33285], 5, 0x171cc72361cae852),
+    (0, [-8000, -213132, 133142], 75, 0xbd768b3a284949fc),
+    (1, [-4000, -106566, 66571], 24, 0xb5cc82c4e62d5611),
+    (2, [-2000, -53283, 33285], 5, 0xcfbb7f21b895fee1),
     (0, [-131596, 204585, -59293], 37, 0xf62d5bde00c6aede),
     (1, [-65798, 102292, -29647], 17, 0xe55c4f346f82c9b0),
     (2, [-32899, 51146, -14824], 5, 0x82389ebf5079cf6f),
@@ -1086,7 +1089,7 @@ const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (2, [-43947, -37313, 24412], 1, 0xd8b3ed7fea8dea93),
     (0, [205002, 114019, 87044], 50, 0xaaa727bf56cdd5b3),
     (1, [102501, 57009, 43522], 28, 0x7fb6ec8533de5b0f),
-    (2, [51250, 28504, 21761], 6, 0x6d40e2c480884d94),
+    (2, [51250, 28504, 21761], 6, 0xd338e70a45aa64e3),
 ];
 
 #[test]

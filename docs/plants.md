@@ -34,14 +34,15 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 | Cold steppe | poplar and willow by water | birch | lone pine |
 | Wetlands | swamp cypress | willow | palm |
 | Jungle, Jungle mountains | jungle tree | small jungle tree, palm | lone jungle giants |
-| Savanna | umbrella acacia | palm and acacia by water | lone baobabs |
-| Arid peaks | column cypress | poplar by water | pine |
-| Sandstone valley, Desert dunes | palm by water | acacia by water | cactus, as today |
+| Savanna | umbrella acacia | palm, willow and acacia by water | lone baobabs |
+| Arid peaks | column cypress | willow, oak and poplar by water | pine |
+| Sandstone valley, Desert dunes | palm by water | willow, oak and acacia by water | cactus, as today |
 | Sandy beach | palm where warm | pine where cool | |
 | Rocky cliff coast | pine | spruce | redwood where wet, column cypress where warm |
 | Mangrove coast (new) | mangrove | palm on the dry side | |
 | Glacial peaks, Frozen coast | none | | |
 
+- **Rivers of the dry Biomes stay green ribbons.** Willow, oak and acacia are mixed in by the water with the palms and poplars, so the band within 40 m of it has trees at a forest's density. Away from water these Biomes are as they were.
 - **Counts stay as today.** The crown cover per Biome doesn't change; only the kinds do.
 - **Patches.** Each patch of 50 to 150 m has one lead kind, with the others mixed in.
 - **The mix follows the Climate** inside a Biome, so a cool Temperate forest has more fir and pine than a warm one. No hard line between Biomes.
