@@ -133,13 +133,16 @@ pub const GLACIER_ICE: Material = Material(65);
 /// A Glacier's blue ice under its surface, and the dark rubble that lies on it.
 pub const BLUE_ICE: Material = Material(214);
 pub const MORAINE: Material = Material(213);
-/// The metres under a Glacier's top where the ice turns blue, the depth of the rubble on it, and
-/// the thickness under which the ice at its edge is covered in rubble.
 /// How far under the ground no Formation hollows the ground beneath a Glacier, in metres.
 const UNDER_ICE_M: f64 = 4.0;
+/// The metres under a Glacier's top where the ice turns blue, the depth of the rubble on it, and
+/// the thickness under which the ice at its edge is covered in rubble, and how far noise moves
+/// that.
 const ICE_SKIN_M: f64 = 1.2;
 const RUBBLE_DEPTH_M: f64 = 0.5;
-const RUBBLE_THICK_M: f64 = 7.0;
+const RUBBLE_THICK_M: [f64; 2] = [7.0, 3.0];
+/// The same on a cirque's Glacier, which is thin all over: only under about 3 m.
+const BOWL_RUBBLE_THICK_M: [f64; 2] = [2.5, 1.0];
 /// The one Material of the terrain that gives off light.
 pub const MOLTEN_CORE: Material = Material(16);
 pub const WATER: Material = brick_store::WATER_MATERIAL;
@@ -1109,12 +1112,21 @@ impl Planet {
         }
         let lattice = surface.at.map(|c| (c * VOXELS_PER_METRE) as i32);
         let seed = self.map.seed();
-        let snowy = self.map.snow_line(&surface).is_none_or(|line| {
-            metres(top - line) > surface.snow_noise_share() * glacier::snow_noise(seed, lattice)
-        });
+        let bowl = surface.in_bowl();
+        let share = if bowl { glacier::BOWL_SNOW_NOISE } else { 1.0 };
+        let snowy = self
+            .map
+            .snow_line(&surface)
+            .is_none_or(|line| metres(top - line) > share * glacier::snow_noise(seed, lattice));
         if !snowy && metres(below) < RUBBLE_DEPTH_M {
             let ragged = glacier::rubble_noise(seed, lattice);
-            if metres(thick) < RUBBLE_THICK_M + 3.0 * ragged
+            // The rubble of the edges: where the ice is thin.
+            let [under, more] = if bowl {
+                BOWL_RUBBLE_THICK_M
+            } else {
+                RUBBLE_THICK_M
+            };
+            if metres(thick) < under + more * ragged
                 || surface.striped(ragged, glacier::grit_noise(seed, lattice))
             {
                 return Some(MORAINE);
@@ -2968,6 +2980,36 @@ mod tests {
             columns > 20,
             "only {columns} columns of ice on the test map"
         );
+    }
+
+    /// Rubble lies on a cirque's Glacier only where its ice is thin, under about 3 m.
+    #[test]
+    fn a_cirques_thicker_ice_has_no_rubble_on_it() {
+        let planet = planet();
+        let map = planet.map();
+        let sea = planet.sea_radius();
+        let mut cache = PictureGround::default();
+        let most = (BOWL_RUBBLE_THICK_M[0] + BOWL_RUBBLE_THICK_M[1]) * VOXELS_PER_METRE;
+        let mut columns = 0;
+        for (f, i, j, top) in map.glaciers().texels() {
+            if top <= map.texel(f, i, j).elevation {
+                continue;
+            }
+            let d = map.texel_direction(f, i, j);
+            let ice = map.fields_at(d).ice;
+            let ground = planet.ground_height_cached(d, &mut cache);
+            let point = along(d, sea + ice - 1.0).0.map(f64::from);
+            let mut warp = crate::world_map::WarpCache::default();
+            let surface = map.glacier_surface(point, 1.0, &mut warp);
+            // Well thicker than the edge, and not near the 7 m and more of a valley's.
+            if !surface.in_bowl() || !(most + 8.0..1.0e9).contains(&(ice - ground)) {
+                continue;
+            }
+            columns += 1;
+            let voxel = planet.voxel(along(d, sea + ice - 1.0));
+            assert_ne!(voxel, Some(MORAINE), "rubble at {f} {i} {j}");
+        }
+        assert!(columns > 0, "no cirque with ice thicker than its edge");
     }
 
     /// A shape that holds everything, for a Formation that would hollow any place.

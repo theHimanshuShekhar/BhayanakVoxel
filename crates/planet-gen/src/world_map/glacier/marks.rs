@@ -45,7 +45,7 @@ const STRIPE_EVERY: usize = 3;
 /// The metres kept between two crevasses of different branches, beyond their own half widths.
 const CLEAR_METRES: f64 = 4.0;
 /// The share of the snow line's noise on a cirque's Glacier, which is small beside a valley's.
-pub(super) const BOWL_SNOW_NOISE: f64 = 0.2;
+pub(crate) const BOWL_SNOW_NOISE: f64 = 0.2;
 /// The steepening of the bed (metres a metre, from one stretch to the next), the slope, and the
 /// cosine of the bend that open a group of crevasses.
 const STEEPENS: f64 = 0.06;
@@ -76,7 +76,7 @@ pub(crate) const DEEPEST: f64 = DEPTH[0] + DEPTH[1];
 /// Numbers that change what is made, for the cache key.
 pub(super) fn numbers() -> [u64; 28] {
     [
-        2, // the layout of the section, and of how the ice and its marks are worked out
+        3, // the layout of the section, and of how the ice and its marks are worked out
         STRIPE_WIDEN.to_bits(),
         STRIPE_FADE.to_bits(),
         SMOOTH_STEP.to_bits(),
@@ -546,13 +546,13 @@ impl Surface<'_> {
         })
     }
 
-    /// The share of the snow line's noise here: less in a cirque's bowl.
-    pub(crate) fn snow_noise_share(&self) -> f64 {
-        let in_bowl = self.glaciers.marks.bowls.at(self.tile).any(|bowl| {
+    /// Whether this is in the bowl of a cirque's Glacier, which is small and thin beside a
+    /// valley's: its snow line is less ragged, and rubble lies only on its thinnest ice.
+    pub(crate) fn in_bowl(&self) -> bool {
+        self.glaciers.marks.bowls.at(self.tile).any(|bowl| {
             let off = sub(self.at, wide(bowl.at));
             dot(off, off) < f64::from(bowl.radius) * f64::from(bowl.radius)
-        });
-        if in_bowl { BOWL_SNOW_NOISE } else { 1.0 }
+        })
     }
 
     /// Whether a crevasse holds the Voxel: see [`Crevasse::holds`].

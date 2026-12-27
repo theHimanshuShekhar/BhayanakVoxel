@@ -25,8 +25,10 @@ mod marks;
 pub(super) use cirques::Head;
 #[cfg(test)]
 pub(crate) use marks::KEEP_UNDER;
+pub(crate) use marks::{
+    BOWL_SNOW_NOISE, DEEPEST, THICK_UNDER, grit_noise, rubble_noise, snow_noise,
+};
 pub use marks::{Crevasse, Marks, Stripe, Surface};
-pub(crate) use marks::{DEEPEST, THICK_UNDER, grit_noise, rubble_noise, snow_noise};
 
 use super::grid::{Grid, NONE};
 use super::routing::{self, Scratch};
@@ -91,7 +93,14 @@ const WATER_METRES: f64 = 10.0;
 const DEEPEST_METRES: f64 = 60.0;
 /// The top of the ice cliff above the water it ends in, in metres.
 const CLIFF_METRES: f64 = 30.0;
-/// The lowest a height is kept under the ground, in metres: the margin is bilinear between the
+/// Behind its front at water the ice climbs from that cliff to the ice on land: at `d` metres
+/// its top may stand `CLIFF_METRES + FRONT_RISE * d / (1 - d / FRONT_REACH)` over the water, so
+/// gently at first, steeper farther up, and without limit from [`FRONT_REACH`] on.
+const FRONT_RISE: f64 = 0.12;
+const FRONT_REACH: f64 = 700.0;
+/// The ice left where the bed behind a front rises through that, in metres.
+const FRONT_THICK: f64 = 15.0;
+/// The lowest a height is kept under the ground, in metres: the margin is bent between the
 /// texels, so it needs the heights just past where it meets the ground.
 const UNDER_METRES: f64 = 30.0;
 
@@ -124,6 +133,9 @@ pub(super) fn key() -> u64 {
         WATER_METRES.to_bits(),
         DEEPEST_METRES.to_bits(),
         CLIFF_METRES.to_bits(),
+        FRONT_RISE.to_bits(),
+        FRONT_REACH.to_bits(),
+        FRONT_THICK.to_bits(),
         UNDER_METRES.to_bits(),
         SNOUT.to_bits(),
         RIM_METRES.to_bits(),
@@ -181,6 +193,13 @@ pub struct Glaciers {
 
 fn tiles_along(size: u32) -> u32 {
     size.div_ceil(TILE)
+}
+
+/// The weights of a uniform cubic B-spline at `t` (0 to 1) past the second of four places.
+fn spline(t: f64) -> [f64; 4] {
+    let s = 1.0 - t;
+    let middle = |t: f64| (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0;
+    [s * s * s / 6.0, middle(t), middle(s), t * t * t / 6.0]
 }
 
 impl Glaciers {
@@ -255,40 +274,64 @@ impl Glaciers {
         (top != BARE).then_some(top)
     }
 
-    /// [`Glaciers::inside`] where `(i, j)` may be one beyond the face's edge: across it, and at a
+    /// [`Glaciers::inside`] where `(i, j)` may be beyond the face's edge: across it, and at a
     /// cube corner the texel that is inside.
     fn beyond(&self, face: usize, i: i32, j: i32) -> Option<i16> {
         let last = self.size as i32 - 1;
         let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
-        let (ci, cj) = (inner_i as u32, inner_j as u32);
         let (face, i, j) = match (i != inner_i, j != inner_j) {
-            (false, false) | (true, true) => (face, ci, cj),
-            (true, false) => super::step(self.size, face, ci, cj, usize::from(i > 0)),
-            (false, true) => super::step(self.size, face, ci, cj, 2 + usize::from(j > 0)),
+            (false, false) | (true, true) => (face, inner_i as u32, inner_j as u32),
+            _ => across(self.size, face, i, j),
         };
         self.inside(face, i, j)
     }
 
+    /// The heights of the 4 by 4 texels from `(i, j)` of `face`, row by row, [`BARE`] where
+    /// there is none; `None` if their tile has no ice.
+    #[inline]
+    fn block(&self, face: usize, i: i32, j: i32) -> Option<[i16; 16]> {
+        let (size, tile) = (self.size as i32, TILE as i32);
+        let mut block = [BARE; 16];
+        let inside = i >= 0 && j >= 0 && i + 3 < size && j + 3 < size;
+        if inside && i % tile <= tile - 4 && j % tile <= tile - 4 {
+            // All in one tile, as most are.
+            let n = tiles_along(self.size) as usize;
+            let at = self.index[face * n * n + (j / tile) as usize * n + (i / tile) as usize];
+            if at == u32::MAX {
+                return None;
+            }
+            let from = at as usize * AREA + ((j % tile) * tile + i % tile) as usize;
+            for (row, out) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                out.copy_from_slice(&self.tops[from + row * TILE as usize..][..4]);
+            }
+        } else {
+            for (k, top) in (0..).zip(&mut block) {
+                *top = self.beyond(face, i + k % 4, j + k / 4).unwrap_or(BARE);
+            }
+        }
+        Some(block)
+    }
+
     /// The top of the ice, in units of the map's elevation, in the cell of `face` from texel
-    /// centre `(i, j)` at `(fx, fy)` in it: the mean of the corners that have one, by their
-    /// bilinear weights, where those weigh more than half. So the ice's edge over water, where the
-    /// corners past it have none, is a smooth line.
+    /// centre `(i, j)` at `(fx, fy)` in it: the cubic B-spline of the 4 by 4 texels about the
+    /// cell, so it is a smooth curve with no crease at the texels' lines, however steep, at
+    /// every level. Over those that have a height, where those weigh more than half: so the
+    /// ice's edge over water, where the texels past it have none, is a smooth line. It is a mean
+    /// of heights, so never over the highest of them.
     #[inline]
     pub(super) fn sample(&self, face: usize, i: i32, j: i32, fx: f64, fy: f64) -> Option<f64> {
         if self.index.is_empty() {
             return None;
         }
-        let corners = [
-            (self.beyond(face, i, j), (1.0 - fx) * (1.0 - fy)),
-            (self.beyond(face, i + 1, j), fx * (1.0 - fy)),
-            (self.beyond(face, i, j + 1), (1.0 - fx) * fy),
-            (self.beyond(face, i + 1, j + 1), fx * fy),
-        ];
+        let block = self.block(face, i - 1, j - 1)?;
+        let (across_x, across_y) = (spline(fx), spline(fy));
         let (mut sum, mut weight) = (0.0, 0.0);
-        for (top, w) in corners {
-            if let Some(top) = top {
-                sum += f64::from(top) * w;
-                weight += w;
+        for (row, wy) in block.as_chunks::<4>().0.iter().zip(across_y) {
+            for (&top, wx) in row.iter().zip(across_x) {
+                if top != BARE {
+                    sum += f64::from(top) * (wx * wy);
+                    weight += wx * wy;
+                }
             }
         }
         (weight > 0.5).then(|| sum / weight)
@@ -461,6 +504,46 @@ struct Segment {
     texels: [usize; 2],
     /// Whether its centreline ends at the sea or a lake.
     front: bool,
+}
+
+/// The most the ice may stand over the water it ends in, `d` metres from it, if it is near
+/// enough to its front for any limit: see [`FRONT_RISE`].
+fn front_limit(d: f64) -> Option<f64> {
+    (d < FRONT_REACH).then(|| CLIFF_METRES + FRONT_RISE * d / (1.0 - d / FRONT_REACH))
+}
+
+/// The water texels along the shore that `ends_ice` within `margin` texels of the tile at
+/// `(ti, tj)` of `face`, as their place on the sphere in metres and their level above the sea.
+fn shore(
+    land: &Land<'_>,
+    ends_ice: &(dyn Fn(usize) -> bool + Sync),
+    face: usize,
+    (ti, tj): (u32, u32),
+    margin: i32,
+) -> Vec<([f64; 3], f64)> {
+    let (size, s) = (land.size, land.size as usize);
+    let at = |i: i32, j: i32| {
+        let (face, i, j) = across(size, face, i, j);
+        (face * s * s + j as usize * s + i as usize, face, i, j)
+    };
+    let mut found = Vec::new();
+    let (x, y) = ((ti * TILE) as i32, (tj * TILE) as i32);
+    for j in y - margin..y + TILE as i32 + margin {
+        for i in x - margin..x + TILE as i32 + margin {
+            let (texel, face, ci, cj) = at(i, j);
+            let dry = |(i, j): (i32, i32)| !ends_ice(at(i, j).0);
+            if ends_ice(texel)
+                && [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
+                    .into_iter()
+                    .any(dry)
+            {
+                let level = water_over(&(land.texel)(texel)).unwrap_or(0);
+                let p = super::centre(size, face, ci, cj).map(|c| c * land.radius);
+                found.push((p, f64::from(level) / f64::from(ELEVATION_UNITS_PER_METRE)));
+            }
+        }
+    }
+    found
 }
 
 /// The Glaciers of the finished land `land`, and what they are.
@@ -862,6 +945,11 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
             piece.b.firn = firn;
         }
     }
+    // Where each centreline that ends at water comes to it, and its half width there.
+    let fronts: Vec<([f64; 3], f64)> = (lines.iter())
+        .filter_map(|line| line.last().filter(|piece| piece.front))
+        .map(|piece| (piece.b.at, piece.b.half))
+        .collect();
     let valleys: Vec<[f64; 3]> = (lines.iter())
         .flat_map(|line| line.iter().map(|piece| piece.a.at))
         .collect();
@@ -893,8 +981,7 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     type Marked = (Vec<Stripe>, Vec<(i64, usize, Crevasse)>);
     let marked: Vec<Marked> = par_pieces(nodes.len().div_ceil(256), threads, |p| {
         let (mut stripes, mut crevasses) = Marked::default();
-        for k in p * 256..((p + 1) * 256).min(nodes.len()) {
-            let t = nodes[k];
+        for (k, &t) in nodes.iter().enumerate().skip(p * 256).take(256) {
             stripes.extend(marks::stripes(&reaches, k));
             let found = marks::crevasses(&reaches, k, seed);
             crevasses.extend(found.into_iter().map(|c| (q[t], t, c)));
@@ -971,6 +1058,34 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
         };
         // Each covering piece's height at a texel and its weight.
         let mut heights = Vec::new();
+        // The fronts at water near enough to hold this tile's ice down, and then the shore.
+        let middle = {
+            let (face, i, j) = across(
+                size,
+                face as usize,
+                (ti * TILE + TILE / 2) as i32,
+                (tj * TILE + TILE / 2) as i32,
+            );
+            super::centre(size, face, i, j).map(|c| c * radius)
+        };
+        let apart = |a: [f64; 3], b: [f64; 3]| {
+            (0..3)
+                .map(|n| (a[n] - b[n]) * (a[n] - b[n]))
+                .sum::<f64>()
+                .sqrt()
+        };
+        let near: Vec<([f64; 3], f64)> = (fronts.iter().copied())
+            .filter(|&(at, half)| {
+                apart(at, middle) < half + FRONT_REACH + f64::from(TILE) * texel_m
+            })
+            .collect();
+        let shore = if near.is_empty() {
+            Vec::new()
+        } else {
+            // Texels are narrower towards a face's corners.
+            let margin = (FRONT_REACH / texel_m * 1.5) as i32 + 1;
+            shore(land, &ends_ice, face as usize, (ti, tj), margin)
+        };
         for y in 0..TILE {
             for x in 0..TILE {
                 let (i, j) = (ti * TILE + x, tj * TILE + y);
@@ -1068,6 +1183,21 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
                     if let Some(water) = water.filter(|_| at_water) {
                         // One clean cliff at the water.
                         top = top.clamp(water + 20.0, water + 40.0);
+                    } else if !near.is_empty() {
+                        // And the land ice comes down to it on a slope: by the distance to the
+                        // water, and no nearer than to the end of a centreline there, so a lake
+                        // the ice only passes does not hold it down.
+                        let from_front = near
+                            .iter()
+                            .map(|&(at, half)| apart(at, p) - half)
+                            .fold(f64::INFINITY, f64::min);
+                        let limit = shore
+                            .iter()
+                            .filter_map(|&(at, level)| {
+                                Some(level + front_limit(apart(at, p).max(from_front))?)
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        top = top.min(limit.max(elevation + FRONT_THICK));
                     }
                     valley = Some(top);
                 }
@@ -1174,4 +1304,103 @@ fn across(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
         at = n;
     }
     at
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world_map::WorldMap;
+
+    /// One tile of a face, its texels as high as `top` says.
+    fn one_tile(top: impl Fn(u32, u32) -> i16) -> Glaciers {
+        let tops = (0..AREA as u32).map(|k| top(k % TILE, k / TILE)).collect();
+        let firn = vec![BARE; marks::BLOCKS];
+        let marks = Marks::default();
+        Glaciers::of_tiles(TILE, 100_000.0, vec![0], tops, firn, marks)
+    }
+
+    #[test]
+    fn the_ice_is_a_smooth_curve_across_the_texels_and_never_over_the_highest() {
+        // A steep step in the heights, which bilinear sampling would draw as three flat facets.
+        let glaciers = one_tile(|i, _| if i < 10 { 0 } else { 400 });
+        let at = |x: f64| {
+            let i = x.floor();
+            glaciers
+                .sample(0, i as i32, 8, x - i, 0.3)
+                .expect("ice here")
+        };
+        let mut before = 0.0;
+        for k in 0..1200 {
+            let x = 3.0 + f64::from(k) / 100.0;
+            let (here, next) = (at(x), at(x + 0.01));
+            let slope = next - here;
+            assert!((0.0..=400.0 + 1e-9).contains(&here), "{x}: {here}");
+            assert!(slope >= -1e-9, "{x} falls");
+            // No crease: the slope changes a little at a time, at the texels' lines too.
+            assert!(
+                k == 0 || (slope - before).abs() < 0.1,
+                "{x}: {before} {slope}"
+            );
+            before = slope;
+        }
+        // A plane stays that plane, and ground with no heights about it has none.
+        let glaciers = one_tile(|i, j| (i * 30 + j * 20) as i16);
+        let sampled = glaciers.sample(0, 9, 12, 0.25, 0.75).expect("ice here");
+        assert!((sampled - (9.25 * 30.0 + 12.75 * 20.0)).abs() < 1e-9);
+        let bare = one_tile(|i, _| if i < 10 { 50 } else { BARE });
+        assert!(bare.sample(0, 6, 8, 0.5, 0.5).is_some());
+        assert_eq!(bare.sample(0, 12, 8, 0.5, 0.5), None);
+    }
+
+    /// Behind a front at water the ice comes down to the cliff on a slope, with no wall.
+    #[test]
+    fn the_ice_behind_a_front_at_water_stands_no_higher_than_its_ramp() {
+        let (map, _) = WorldMap::with_threads(0x2a, 512, 1_000_000, machine::threads());
+        let glaciers = map.glaciers();
+        let per_metre = f64::from(ELEVATION_UNITS_PER_METRE);
+        let size = glaciers.size;
+        let tops: BTreeMap<(usize, u32, u32), i16> = glaciers
+            .texels()
+            .map(|(face, i, j, top)| ((face, i, j), top))
+            .collect();
+        let ends_ice = |t: &Texel| {
+            (t.lake == NO_LAKE && t.elevation < 0)
+                || water_over(t)
+                    .is_some_and(|level| f64::from(level - t.elevation) / per_metre > WATER_METRES)
+        };
+        let mut shores = 0;
+        for (&(face, i, j), &top) in &tops {
+            let land = map.texel(face, i, j);
+            if ends_ice(&land) || top <= land.elevation {
+                continue;
+            }
+            for side in 0..4 {
+                let (f, x, y) = super::super::step(size, face, i, j, side);
+                let water = map.texel(f, x, y);
+                let front = tops.get(&(f, x, y));
+                let Some(level) = water_over(&water).filter(|_| ends_ice(&water)) else {
+                    continue;
+                };
+                // Only a front: ice stands in the water here.
+                if front.is_none_or(|&t| t <= level) {
+                    continue;
+                }
+                shores += 1;
+                let at = |f, x, y| {
+                    let d = super::super::centre(size, f, x, y);
+                    d.map(|c| c * glaciers.radius)
+                };
+                let (a, b) = (at(face, i, j), at(f, x, y));
+                let apart: f64 = (0..3).map(|n| (a[n] - b[n]).powi(2)).sum::<f64>().sqrt();
+                // The nearest water may be a little farther than this neighbour's ramp says,
+                // where no centreline ends near it.
+                let limit = front_limit(apart * 1.5).expect("a neighbour is near");
+                let most = (f64::from(level) / per_metre + limit)
+                    .max(f64::from(land.elevation) / per_metre + FRONT_THICK);
+                let top = f64::from(top) / per_metre;
+                assert!(top <= most + 1.0, "{face} {i} {j}: {top} over {most}");
+            }
+        }
+        assert!(shores > 0, "no front at water to look at");
+    }
 }

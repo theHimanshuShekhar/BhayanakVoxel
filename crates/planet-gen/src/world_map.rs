@@ -2610,9 +2610,10 @@ impl WorldMap {
             elevation: (low[0], high[0]),
             rough: (low[1], high[1]),
             drainage: (low[2], high[2]),
+            // The ice's height is a spline over a texel more on each side than the fields.
             ice: self
                 .glaciers
-                .highest(face, (i0, i1), (j0, j1))
+                .highest(face, (i0 - 1, i1 + 1), (j0 - 1, j1 + 1))
                 .map_or(f64::NEG_INFINITY, |top| self.ice_height(f64::from(top))),
         }
     }
