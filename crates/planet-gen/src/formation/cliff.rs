@@ -127,12 +127,12 @@ const STEEP_FITTED: f64 = 0.7;
 
 /// The blocks of the Planet that have cliff lines at all: 1.6 km, and the share that do.
 const REGION: f64 = v(1600.0);
-pub const REGION_CHANCE: f64 = 0.65;
+pub const REGION_CHANCE: f64 = 0.85;
 /// The height between a block's cliff lines, and how far from its line a site may be.
 pub const LINE_STEP: f64 = v(240.0);
-pub const LINE_HALF: f64 = v(45.0);
+pub const LINE_HALF: f64 = v(60.0);
 /// The share of the sites on a line that a row's density of 1 gives a slab.
-const CHANCE: f64 = 0.8;
+const CHANCE: f64 = 0.95;
 
 const SALT: u64 = 0xc11f_f5a8_0000_0005;
 const ROUGH_SALT: u64 = 0xc11f_0f0f_5eed_0006;
