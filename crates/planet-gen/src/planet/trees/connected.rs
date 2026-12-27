@@ -191,7 +191,7 @@ fn cases(kind: Kind, crowd: f64, n: usize) -> Vec<(u64, usize)> {
     out
 }
 
-pub(super) const SPECIES: [Kind; 18] = [
+pub(super) const SPECIES: [Kind; 19] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -210,6 +210,7 @@ pub(super) const SPECIES: [Kind; 18] = [
     Kind::JungleTree,
     Kind::SmallJungleTree,
     Kind::Palm,
+    Kind::Mangrove,
 ];
 
 /// The most leaf Voxels of a level 0 tree in a hundred with no wood in their piece, and the most

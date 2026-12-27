@@ -130,7 +130,9 @@ impl Planet {
             std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
         });
         let radii = radii_of_box(low, high);
-        self.seagrass_in_box(&corners, radii, 0.0) || self.kelp_in_box(level, &corners, radii)
+        self.seagrass_in_box(&corners, radii, 0.0)
+            || self.kelp_in_box(level, &corners, radii)
+            || self.mangroves_in_box(&corners, radii)
     }
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is water and

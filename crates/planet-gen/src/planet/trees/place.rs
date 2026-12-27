@@ -1,6 +1,7 @@
 //! Where the Plants are: the candidates, the bricks they reach and the canopy tint.
 
 use super::habit::{Shaping, keep_neighbours};
+use super::mangrove::{DEEPEST, floor_of, lowest_floor};
 use super::species::age_and_size;
 use super::*;
 
@@ -227,7 +228,7 @@ impl Planet {
     pub(super) fn plant_spot(&self, up: [f64; 3]) -> Option<Spot> {
         let mut cache = detail::Cache::default();
         let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
-        self.plant_spot_with(up, fields, &blend, None, &mut cache)
+        self.plant_spot_with(up, fields, &blend, LAND_MIN, None, &mut cache)
     }
 
     /// [`Planet::plant_spot`] with the map's fields and blend at `up` already read, and, if `cube`
@@ -238,10 +239,11 @@ impl Planet {
         up: [f64; 3],
         fields: crate::world_map::Fields,
         blend: &crate::world_map::Blend,
+        floor: f64,
         cube: Option<[f64; 3]>,
         cache: &mut detail::Cache,
     ) -> Option<Spot> {
-        let footing = self.footing(up, fields, blend, cube, cache)?;
+        let footing = self.footing(up, fields, blend, floor, cube, cache)?;
         let texel = self.map.warped_texel(up);
         let moisture = biomes::moisture_share(texel.moisture);
         Some(Spot {
@@ -264,12 +266,14 @@ impl Planet {
         up: [f64; 3],
         fields: crate::world_map::Fields,
         blend: &crate::world_map::Blend,
+        floor: f64,
         cube: Option<[f64; 3]>,
         cache: &mut detail::Cache,
     ) -> Option<Footing> {
         let relief = self.relief_at(up, 1.0, fields, 1.0, cache);
         let height = fields.elevation + relief.offset;
-        if height < LAND_MIN || relief.water > height {
+        // `floor` is below the sea for a shore row (#533): only a river's water counts there.
+        if height < floor || relief.water > height.max(0.0) {
             return None;
         }
         let radius = self.shape.sea + height;
@@ -633,7 +637,7 @@ impl Planet {
             let slack = 2.0;
             if far < self.shape.sea + under - slack
                 || near > self.shape.sea + over + slack
-                || self.shape.sea + over + slack < self.shape.sea + LAND_MIN
+                || self.shape.sea + over + slack < self.shape.sea + DEEPEST
             {
                 return;
             }
@@ -699,7 +703,7 @@ impl Planet {
         let outside = |near: f64, far: f64| {
             far < self.shape.sea + under - slack || near > self.shape.sea + over + slack
         };
-        if outside(near, far) || self.shape.sea + over + slack < self.shape.sea + LAND_MIN {
+        if outside(near, far) || self.shape.sea + over + slack < self.shape.sea + DEEPEST {
             return !0;
         }
         // A Plant's anchor is in its own cube, on the ground: a cube off the ground's range has none.
@@ -806,9 +810,8 @@ impl Planet {
         let fields = self.map.fields_at_map(moved);
         let ground = self.shape.sea + fields.elevation;
         let slack = f64::from(DETAIL_REACH) + 2.0;
-        if far < ground - slack
-            || near > ground + slack
-            || ground + slack < self.shape.sea + LAND_MIN
+        let lowest = lowest_floor(layer);
+        if far < ground - slack || near > ground + slack || ground + slack < self.shape.sea + lowest
         {
             return None;
         }
@@ -831,7 +834,7 @@ impl Planet {
             (self.shape.sea + under - 2.0, self.shape.sea + over + 2.0)
         };
         let (under, over) = window(Detail::height_bounds_at(fields), cache);
-        if far < under || near > over || over < self.shape.sea + LAND_MIN {
+        if far < under || near > over || over < self.shape.sea + lowest {
             return None;
         }
         let (fields, blend) = self.map.fields_and_blend_on_map(moved);
@@ -865,10 +868,12 @@ impl Planet {
                 .height_bounds_near(up, 1.0, fields, &self.map, cache),
             cache,
         );
-        if far < under || near > over || over < self.shape.sea + LAND_MIN {
+        // Under [`LAND_MIN`] only where a shore row may take the column.
+        let floor = floor_of(layer, blend.biomes.into_iter().chain(frayed.biomes));
+        if far < under || near > over || over < self.shape.sea + floor {
             return None;
         }
-        let spot = self.plant_spot_with(up, fields, &blend, Some(low), cache)?;
+        let spot = self.plant_spot_with(up, fields, &blend, floor, Some(low), cache)?;
         let anchor = spot.anchor;
         if (0..3).any(|a| anchor[a] < low[a] || anchor[a] >= low[a] + cell) {
             return None;
@@ -901,7 +906,8 @@ impl Planet {
                 }
         };
         if let Some(kind) = planted.and_then(|u| row_kind(row, &spot, u)) {
-            return (spot.slope <= kind.max_slope()).then_some(Site {
+            let stands = floor >= LAND_MIN || self.stands(kind, Stand::Plain, row.shore, anchor);
+            return (spot.slope <= kind.max_slope() && stands).then_some(Site {
                 spot,
                 kind,
                 stand: Stand::Plain,
@@ -914,6 +920,10 @@ impl Planet {
         // A forest has patches, its mix follows the Climate and some of it is old (#523).
         let forest =
             (layer == Layer::Trees).then(|| self.forest(row, &spot, &mut entries, &mut dice));
+        // By the sea, each kind keeps to its own ground (`mangrove`).
+        if floor < LAND_MIN {
+            entries.retain(|e| self.stands(e.0, Stand::Plain, row.shore, anchor));
+        }
         let total: f64 = entries.iter().map(|e| e.2).sum();
         if pick >= total.min(1.0) {
             return None;
@@ -1348,75 +1358,90 @@ impl Planet {
 
     /// Makes plant of the air Voxels of `brick`, sampled by `samples`, that one of `near` has.
     pub(super) fn put_plants(near: &[&Tree], samples: &Samples, brick: &mut Brick) {
-        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
-        let size = samples.size;
-        let mut live = Vec::new();
-        let mut claimed = [None; 512];
-        let mut occupied = brick.solid_mask();
-        let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
-        for &tree in near {
-            tree.shapes_in(low, high, size, &mut live);
-            if live.is_empty() {
+        brick.fill_masks(&claim_plants(near, samples, brick.solid_mask(), false));
+    }
+}
+
+/// What the Plants `near` make of the Voxels of `samples` that are not `occupied`, the first Plant
+/// that has a Voxel taking it: a mask of each Material. With `wood` the leaves are left out.
+pub(super) fn claim_plants(
+    near: &[&Tree],
+    samples: &Samples,
+    mut occupied: VoxelMask,
+    wood: bool,
+) -> Vec<(Material, VoxelMask)> {
+    let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+    let size = samples.size;
+    let mut live = Vec::new();
+    let mut claimed = [None; 512];
+    let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
+    for &tree in near {
+        tree.shapes_in(low, high, size, &mut live);
+        if live.is_empty() {
+            continue;
+        }
+        // The Voxels that the tree's bound can touch.
+        let reach = tree.bound + 1.5 * size;
+        let range = |c: f64, margin: f64, a: usize| {
+            let first = ((c - margin - samples.first[a]) / size).ceil();
+            let last = ((c + margin - samples.first[a]) / size).floor();
+            (first.max(0.0) as i32, last.clamp(-1.0, 7.0) as i32)
+        };
+        let bound = [0, 1, 2].map(|a| range(tree.anchor[a], reach, a));
+        // The shapes in order, each over the Voxels in its own sphere (and the margin past it
+        // that the kind of shape can reach, see `Prim::margin`): a Voxel is the first shape's that has it, as it is when each Voxel
+        // asks the shapes in turn, and most Voxels are in none of a crown's hundreds of shapes.
+        claimed.fill(None);
+        for &k in &live {
+            let prim = &tree.prims[k];
+            if wood && prim.leaf {
                 continue;
             }
-            // The Voxels that the tree's bound can touch.
-            let reach = tree.bound + 1.5 * size;
-            let range = |c: f64, margin: f64, a: usize| {
-                let first = ((c - margin - samples.first[a]) / size).ceil();
-                let last = ((c + margin - samples.first[a]) / size).floor();
-                (first.max(0.0) as i32, last.clamp(-1.0, 7.0) as i32)
-            };
-            let bound = [0, 1, 2].map(|a| range(tree.anchor[a], reach, a));
-            // The shapes in order, each over the Voxels in its own sphere (and the margin past it
-            // that the kind of shape can reach, see `Prim::margin`): a Voxel is the first shape's that has it, as it is when each Voxel
-            // asks the shapes in turn, and most Voxels are in none of a crown's hundreds of shapes.
-            claimed.fill(None);
-            for &k in &live {
-                let prim = &tree.prims[k];
-                let (local_c, r) = prim.sphere();
-                let c = tree.world_of_local(local_c);
-                let within = r + prim.margin(size);
-                let [sx, sy, sz] = [0, 1, 2].map(|a| {
-                    let own = range(c[a], within, a);
-                    (own.0.max(bound[a].0), own.1.min(bound[a].1))
-                });
-                for z in sz.0..=sz.1 {
-                    for y in sy.0..=sy.1 {
-                        for x in sx.0..=sx.1 {
-                            let at = (x + 8 * y + 64 * z) as usize;
-                            let local = [x as u8, y as u8, z as u8];
-                            if claimed[at].is_some() || occupied[at / 64] >> (at % 64) & 1 != 0 {
-                                continue;
-                            }
-                            let p = samples.at(local);
-                            let off = minus(p, c);
-                            if dot(off, off) > within * within {
-                                continue;
-                            }
-                            let d = minus(p, tree.anchor);
-                            if dot(d, d) > reach * reach {
-                                continue;
-                            }
-                            if tree.prim_has(prim, p, size) {
-                                let material = tree.painted(prim, tree.local_of(p), p, size);
-                                claimed[at] = Some((material, prim.leaf));
-                            }
+            let (local_c, r) = prim.sphere();
+            let c = tree.world_of_local(local_c);
+            let within = r + prim.margin(size);
+            let [sx, sy, sz] = [0, 1, 2].map(|a| {
+                let own = range(c[a], within, a);
+                (own.0.max(bound[a].0), own.1.min(bound[a].1))
+            });
+            for z in sz.0..=sz.1 {
+                for y in sy.0..=sy.1 {
+                    for x in sx.0..=sx.1 {
+                        let at = (x + 8 * y + 64 * z) as usize;
+                        let local = [x as u8, y as u8, z as u8];
+                        if claimed[at].is_some() || occupied[at / 64] >> (at % 64) & 1 != 0 {
+                            continue;
+                        }
+                        let p = samples.at(local);
+                        let off = minus(p, c);
+                        if dot(off, off) > within * within {
+                            continue;
+                        }
+                        let d = minus(p, tree.anchor);
+                        if dot(d, d) > reach * reach {
+                            continue;
+                        }
+                        if tree.prim_has(prim, p, size) {
+                            let material = tree.painted(prim, tree.local_of(p), p, size);
+                            claimed[at] = Some((material, prim.leaf));
                         }
                     }
                 }
             }
-            for (at, claim) in claimed.iter().enumerate() {
-                let Some(claim) = *claim else { continue };
-                let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
-                let covered = |above| covered_by_other(near, tree, above, size);
-                let material = tree.with_snow(&live, samples.at(local), size, claim, &covered);
-                add_mask(&mut masks, at, material);
-                occupied[at / 64] |= 1 << (at % 64);
-            }
         }
-        brick.fill_masks(&masks);
+        for (at, claim) in claimed.iter().enumerate() {
+            let Some(claim) = *claim else { continue };
+            let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
+            let covered = |above| covered_by_other(near, tree, above, size);
+            let material = tree.with_snow(&live, samples.at(local), size, claim, &covered);
+            add_mask(&mut masks, at, material);
+            occupied[at / 64] |= 1 << (at % 64);
+        }
     }
+    masks
+}
 
+impl Planet {
     /// The Material of the Plant that `point` is in, a Voxel `size` Voxels wide (see
     /// [`Planet::terrain_sized`] for the terrain): `None` if it is in none. Level 0 is `size` 1.
     pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {

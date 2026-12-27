@@ -11,7 +11,7 @@ pub(crate) fn is_plant_kind(name: &str) -> bool {
 /// only within [`BAND`] of water; either before a colon and another tree's name places
 /// that tree so ("copse:birch"). "spire:", "bank:", "grove:" and "row:" go before a tree's name
 /// too ([`Mode`]).
-pub const KIND_NAMES: [&str; 22] = [
+pub const KIND_NAMES: [&str; 23] = [
     "oak",
     "maple",
     "birch",
@@ -30,6 +30,7 @@ pub const KIND_NAMES: [&str; 22] = [
     "jungle_tree",
     "small_jungle_tree",
     "palm",
+    "mangrove",
     "cactus",
     "log",
     "copse",
@@ -86,6 +87,8 @@ pub enum Kind {
     JungleTree,
     SmallJungleTree,
     Palm,
+    // The Mangrove coast's tree (#533).
+    Mangrove,
 }
 
 /// Where a kind of a Biome's list is placed.
@@ -149,6 +152,7 @@ impl Kind {
             "jungle_tree" => (Kind::JungleTree, Mode::Anywhere),
             "small_jungle_tree" => (Kind::SmallJungleTree, Mode::Anywhere),
             "palm" => (Kind::Palm, Mode::Anywhere),
+            "mangrove" => (Kind::Mangrove, Mode::Anywhere),
             "cactus" => (Kind::Cactus, Mode::Anywhere),
             "log" => (Kind::Log, Mode::Anywhere),
             "copse" => (Kind::Oak, Mode::Copse),

@@ -107,7 +107,8 @@ impl Planet {
         } else {
             return None;
         }
-        (site.spot.slope <= site.kind.max_slope()).then_some(site)
+        let stands = self.stands(site.kind, site.stand, row.shore, site.spot.anchor);
+        (site.spot.slope <= site.kind.max_slope() && stands).then_some(site)
     }
 }
 

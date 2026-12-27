@@ -23,6 +23,15 @@ const TWELVE: [[f64; 2]; 12] = [
     [0.866, -0.5],
 ];
 
+/// The stilt roots of a grown mangrove and of a young one, how high up the trunk they leave it
+/// (metres), how far under its foot they end, and the thinnest they are (a Voxel is 5 cm).
+const STILTS: usize = 11;
+const STILTS_YOUNG: usize = 5;
+const STILT_HIGH: f64 = 2.6;
+const STILT_HIGH_YOUNG: f64 = 0.9;
+const STILT_DEPTH: f64 = 1.0;
+const STILT_THINNEST: f64 = 0.07;
+
 /// A baobab trunk's radius at its foot, at 0.18, 0.55 and 0.82 of its top and at the top, as
 /// shares of the trunk's: a gentle taper, not a belly and a neck.
 const BOTTLE_RINGS: [f64; 5] = [1.05, 1.0, 0.86, 0.74, 0.6];
@@ -58,6 +67,35 @@ impl Builder<'_> {
             let root = [heading[0] * r, heading[1] * r, -0.05];
             self.foot_limb(root, p, (0.12, 0.12));
             self.foot_limb(p, [p[0], p[1], tall], (0.2, 0.07));
+        }
+    }
+
+    /// The mangrove's stilt roots: from about 2.5 m up the trunk they arch out and down into
+    /// the bed. They go a metre under the trunk's foot, where a bed that falls away still takes
+    /// them; a young one has a few low ones.
+    pub(super) fn stilts(&mut self, g: &Grown) {
+        let young = g.age == Age::Young;
+        let n = if young { STILTS_YOUNG } else { STILTS };
+        let high = if young {
+            (0.3 * g.height).min(STILT_HIGH_YOUNG)
+        } else {
+            STILT_HIGH
+        };
+        let r = g.trunk_r;
+        let mut heading = self.crown_heading();
+        for _ in 0..n {
+            self.golden_step(&mut heading);
+            let out = high * self.rnd_between((0.7, 1.35));
+            let from = high * self.rnd_between((0.6, 1.4));
+            let knee = [heading[0] * out * 0.7, heading[1] * out * 0.7, from * 0.72];
+            let foot = [
+                heading[0] * out * 1.08,
+                heading[1] * out * 1.08,
+                -STILT_DEPTH,
+            ];
+            let radius = |share: f64| (r * share).max(STILT_THINNEST);
+            self.foot_limb([0.0, 0.0, from], knee, (radius(0.42), radius(0.34)));
+            self.foot_limb(knee, foot, (radius(0.34), radius(0.26)));
         }
     }
 

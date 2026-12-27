@@ -99,6 +99,9 @@ struct RowDef {
     #[serde(default)]
     bushes: f64,
     family: String,
+    /// A row the world map puts on a shore, never chosen by its Climate ([`Biome::shore`]).
+    #[serde(default)]
+    shore: bool,
     temperature: f64,
     moisture: f64,
     variant: Vec<u8>,
@@ -168,6 +171,8 @@ pub struct Biome {
     /// candidates that are young trees in a gap or at an edge, and that are bushes by a trunk.
     pub young: f64,
     pub bushes: f64,
+    /// Whether the world map puts it on a shore by its own rule, never by its Climate point.
+    pub shore: bool,
 }
 
 /// Why the table could not be loaded.
@@ -232,6 +237,14 @@ const MOISTURE_WEIGHT: i32 = 9;
 /// its Climate point, so that the cold steppe and the tundra are still there.
 pub const SNOWLINE_METRES: f64 = 1000.0;
 
+/// Where the world map puts the `shore` row ([`BiomeTable::on_shore`], #533): on land beside the
+/// sea that is at least this warm (°C) and wet (share), at most this high (metres) and steep (a
+/// rise over a run).
+pub const SHORE_WARM: f64 = 20.0;
+pub const SHORE_WET: f64 = 0.4;
+pub const SHORE_HEIGHT: f64 = 4.0;
+pub const SHORE_SLOPE: f64 = 0.1;
+
 /// A number that holds the choice rule's constants, for the world map's cache key: the tiny map
 /// the key also holds may not have a texel that the rule moves.
 pub fn choice_key() -> u64 {
@@ -240,6 +253,10 @@ pub fn choice_key() -> u64 {
         MOISTURE_WEIGHT as u64,
         SNOWLINE_METRES.to_bits(),
         u64::from(temperature_byte(0.0)),
+        u64::from(temperature_byte(SHORE_WARM)),
+        u64::from(moisture_byte(SHORE_WET)),
+        SHORE_HEIGHT.to_bits(),
+        SHORE_SLOPE.to_bits(),
     ]
     .into_iter()
     .fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
@@ -316,6 +333,9 @@ impl BiomeTable {
             let family = family_named(&def.family)
                 .ok_or_else(|| bad(format!("\"{}\" is not a family", def.family)))?;
             let within = |v: f64, lo: f64, hi: f64| (lo..=hi).contains(&v);
+            if def.shore && family != Family::Coast {
+                return Err(bad("only a coast row may be a shore row".into()));
+            }
             if !within(def.temperature, TEMPERATURE_MIN, TEMPERATURE_MAX) {
                 return Err(bad("temperature must be from -50 to 50".into()));
             }
@@ -466,6 +486,7 @@ impl BiomeTable {
                 cover: def.cover.clone(),
                 young: def.young,
                 bushes: def.bushes,
+                shore: def.shore,
             });
         }
         let mut by_family: [Vec<u8>; 7] = Default::default();
@@ -563,7 +584,7 @@ impl BiomeTable {
         let mut best = (i32::MAX, candidates[0]);
         for &id in candidates {
             let row = &self.rows[usize::from(id)];
-            if row.min_depth != class || (above_the_snowline && !row.snowy) {
+            if row.shore || row.min_depth != class || (above_the_snowline && !row.snowy) {
                 continue;
             }
             let d = distance(row);
@@ -572,6 +593,33 @@ impl BiomeTable {
             }
         }
         BiomeId(best.1)
+    }
+
+    /// `chosen`, or the shore row where a texel of Landform `family` is a shore for it (#533):
+    /// land beside the sea (`by_sea`), of a coast, a plain or a valley's mouth, `elevation` units
+    /// above the sea and of slope `slope`, both low, that is warm and wet. So it takes over only
+    /// shores, and a warm Planet keeps the beaches that are dry, steep or high.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_shore(
+        &self,
+        chosen: BiomeId,
+        family: Family,
+        elevation: i32,
+        temperature: u8,
+        moisture: u8,
+        slope: f64,
+        by_sea: bool,
+    ) -> BiomeId {
+        let shore = by_sea
+            && matches!(family, Family::Coast | Family::Plains | Family::Valley)
+            && (0..=units(SHORE_HEIGHT)).contains(&elevation)
+            && temperature >= temperature_byte(SHORE_WARM)
+            && moisture >= moisture_byte(SHORE_WET)
+            && slope <= SHORE_SLOPE;
+        match self.rows.iter().position(|row| row.shore) {
+            Some(row) if shore => BiomeId(row as u8),
+            _ => chosen,
+        }
     }
 
     /// FNV-1a hash of everything that was parsed, in the order of the rows: what the world map's
@@ -613,6 +661,7 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&[u8::from(def.blades.dry)]);
         push(&def.young.to_bits().to_le_bytes());
         push(&def.bushes.to_bits().to_le_bytes());
+        push(&[u8::from(row.shore)]);
         push(&(row.plants.len() as u64).to_le_bytes());
         for p in &row.plants {
             push(&(p.kind.len() as u64).to_le_bytes());
@@ -655,9 +704,9 @@ mod tests {
     }
 
     #[test]
-    fn the_table_has_the_26_rows_of_wave_1_in_five_families() {
+    fn the_table_has_27_rows_in_five_families() {
         let table = table();
-        assert_eq!(table.len(), 26);
+        assert_eq!(table.len(), 27);
         let count = |family| {
             table
                 .ids()
@@ -667,10 +716,47 @@ mod tests {
         assert_eq!(count(Family::Range), 5);
         assert_eq!(count(Family::Valley), 5);
         assert_eq!(count(Family::Plains), 7);
-        assert_eq!(count(Family::Coast), 3);
+        assert_eq!(count(Family::Coast), 4);
         assert_eq!(count(Family::Ocean), 6);
         // Wave 2's families have no rows yet: a plateau and a canyon stand in for others.
         assert_eq!(count(Family::Plateau) + count(Family::Canyon), 0);
+    }
+
+    #[test]
+    fn the_shore_row_is_only_on_low_gentle_warm_wet_land_beside_the_sea() {
+        let table = table();
+        let mangroves = table.find("Mangrove coast").expect("a row");
+        let beach = table.find("Sandy beach").expect("a row");
+        // By Climate it is never chosen, even at its own point.
+        let row = table.get(mangroves);
+        assert!(row.shore);
+        assert_ne!(
+            table.choose(Family::Coast, 0, row.temperature, row.moisture),
+            mangroves
+        );
+        let at = |family, elevation, celsius, wet, slope, by_sea| {
+            let (t, m) = (temperature_byte(celsius), moisture_byte(wet));
+            table.on_shore(beach, family, elevation, t, m, slope, by_sea)
+        };
+        for family in [Family::Coast, Family::Plains, Family::Valley] {
+            assert_eq!(at(family, 0, 24.0, 0.6, 0.02, true), mangroves);
+            assert_eq!(at(family, units(4.0), 20.5, 0.41, 0.1, true), mangroves);
+        }
+        for family in [
+            Family::Range,
+            Family::Plateau,
+            Family::Canyon,
+            Family::Ocean,
+        ] {
+            assert_eq!(at(family, 0, 24.0, 0.6, 0.02, true), beach);
+        }
+        // Inland, high, below the sea, cool, dry or steep.
+        assert_eq!(at(Family::Coast, 0, 24.0, 0.6, 0.02, false), beach);
+        assert_eq!(at(Family::Coast, units(4.5), 24.0, 0.6, 0.02, true), beach);
+        assert_eq!(at(Family::Coast, -1, 24.0, 0.6, 0.02, true), beach);
+        assert_eq!(at(Family::Coast, 0, 17.0, 0.6, 0.02, true), beach);
+        assert_eq!(at(Family::Coast, 0, 24.0, 0.3, 0.02, true), beach);
+        assert_eq!(at(Family::Coast, 0, 24.0, 0.6, 0.15, true), beach);
     }
 
     #[test]

@@ -194,7 +194,8 @@ impl Tree {
             | Kind::Baobab
             | Kind::JungleTree
             | Kind::SmallJungleTree
-            | Kind::Palm => {
+            | Kind::Palm
+            | Kind::Mangrove => {
                 let (shaping, stand) = match extra {
                     Extra::Placed(shaping, stand) => (shaping, stand),
                     _ => (Shaping::even(0.5), Stand::Plain),

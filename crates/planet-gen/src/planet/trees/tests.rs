@@ -181,6 +181,12 @@ pub(in crate::planet) fn scan() -> &'static Scan {
                 boxes.push((low, high));
             }
         }
+        // Mangroves stand at the waterline, which a box round a shore texel does not reach.
+        for &up in super::mangrove::tests::shores() {
+            let (low, high) = box_at(up, 640.0);
+            sites.extend(planet().plant_sites(low, high));
+            boxes.push((low, high));
+        }
         Scan { boxes, sites }
     })
 }
@@ -1920,7 +1926,7 @@ fn the_widest_leafy_trees_stay_under_the_side_limit() {
     }
 }
 
-const SPECIES: [Kind; 18] = [
+const SPECIES: [Kind; 19] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -1939,6 +1945,7 @@ const SPECIES: [Kind; 18] = [
     Kind::JungleTree,
     Kind::SmallJungleTree,
     Kind::Palm,
+    Kind::Mangrove,
 ];
 
 /// Every species has leaf clusters, masses and an envelope, so that it holds at every level, and

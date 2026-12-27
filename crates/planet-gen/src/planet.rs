@@ -853,6 +853,7 @@ impl Planet {
             .or_else(|| self.crystal_at(point, size))
             .or_else(|| self.plant_at(point, size));
         let level = (size as u32).trailing_zeros() as usize;
+        let now = self.mangrove_at(level, point, now);
         let now = self.blade_at(level, point, now);
         let now = self.seagrass_at(level, point, now);
         self.kelp_at(level, point, now)
@@ -1177,6 +1178,7 @@ impl Planet {
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
+        self.grow_mangroves(level, coord, &mut brick);
         self.grow_blades(level, coord, &mut brick);
         self.grow_seagrass(level, coord, &mut brick);
         self.grow_kelp(level, coord, &mut brick);

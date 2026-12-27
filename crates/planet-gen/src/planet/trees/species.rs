@@ -96,6 +96,8 @@ pub(super) enum Foot {
     Knees,
     /// A trunk that is its own foot (the baobab's bottle).
     Bottle,
+    /// Arching roots that stand the trunk on stilts (the mangrove).
+    Stilts,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -210,7 +212,7 @@ const NEEDLE: Form = Form {
 };
 
 /// In [`Kind`]'s order, from [`Kind::Oak`].
-static FORMS: [Form; 18] = [
+static FORMS: [Form; 19] = [
     Form {
         kind: Kind::Oak,
         budget: 780,
@@ -766,6 +768,40 @@ static FORMS: [Form; 18] = [
         share: (0.2, 0.18),
         ..LEAFY
     },
+    Form {
+        kind: Kind::Mangrove,
+        budget: 3000,
+        // A salt shore has no slope or tree line to answer; crowding and the sea wind shape it.
+        reacts: Reacts {
+            crowd: 0.4,
+            water: 0.0,
+            wind: 0.6,
+            slope: 0.0,
+            line: 0.0,
+            rock: 0.0,
+            ..REACTS
+        },
+        pack: 1.2,
+        crown_area: 55.0,
+        max_slope: 0.3,
+        shades: &[DEEP_LEAVES, bark::OAK_LEAVES],
+        bark: CYPRESS_BARK,
+        yellows: false,
+        stiffness: 0.75,
+        height: (9.0, 14.0),
+        trunk: 0.42,
+        width: (9.0, 5.5),
+        share: (0.62, 0.4),
+        outline: [0.7, 1.0, 0.97, 0.8, 0.4],
+        leader: 0.2,
+        limbs: 7,
+        angle: [(0.87, 0.5), (0.55, 0.84)],
+        clump: (0.55, 0.85),
+        flat: 0.75,
+        fill: 0.55,
+        foot: Foot::Stilts,
+        ..LEAFY
+    },
 ];
 
 impl Kind {
@@ -1087,6 +1123,8 @@ impl Builder<'_> {
         // What it stands on: a young tree has an even flare whatever its kind's foot.
         match f.foot {
             _ if f.plan == Plan::Palm => {}
+            // A mangrove stands on its roots from a sapling on.
+            Foot::Stilts => self.stilts(&g),
             _ if g.age == Age::Young => self.roots(&g, crowd),
             Foot::Flare => self.roots(&g, crowd),
             Foot::Buttress => {
