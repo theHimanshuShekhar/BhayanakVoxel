@@ -934,6 +934,18 @@ Settled with you on 2026-12-24 (#418):
 - **Gullies carry no water.** Rivers and lakes stay the map's, and the gully detail fades to nothing near them so their levels hold.
 - A tile is a pure function of the seed and its position; the same tile is the same at any thread count.
 
+### Built in #419: the gully pass near the player
+
+`gully.rs`. The ground adds the tiles' blend to the detail, before the strata's step and the rivers' channels, so bricks, collisions, `ground_height` and the server see the same ground.
+
+- **Tiles** are 128 cells of 8 m a side with 32 cells of margin, on a lattice of each cube face (the map's warp, so a cell is within a sixth of 8 m). A tile is 193² values of 16 bits (73 KiB) and is built from its place and the seed alone. Tiles of one face share their lattice points.
+- **The erosion is local**: flow goes to lower neighbours, the drainage area reaches 18 cells upstream, seven implicit stream-power steps (no uplift) and a little diffusion, and what is kept is the change minus its blur. A whole-tile priority flood was tried first and dropped: neighbouring tiles then disagreed by 0.55 m rms on their shared line; local rules bring that to about 1 cm. The erodibility is the hardness: soft ground (badlands) is cut into ribs, hard rock stays clean.
+- **The blend**: each tile's weight is 1 in its core and falls smoothly to 0 at the outer edge of its margin, so it depends on the place alone, and the tiles over a point are summed in the order of face, row and column. A soft clamp keeps the result within 7 m below and 3 m above.
+- **Where there are none**: on Voxels 3.2 m and wider (level 6, from about 3 km), whole up to level 3, 3/4 at level 4 and 2/5 at level 5; below 1 m over the sea, whole from 25 m; within 48 m of river and lake water and of Glacier ice. Far trees (level 6 and up) stand on the ground without gullies.
+- **Read at lattice points**: the ground reads the tiles at the lattice point under it on the sea sphere (10 cm, the detail's own), and a level-0 brick keeps what it read. Read once a Voxel, the pass cost the spawn ring 31 to 37% more CPU time; read once a lattice point it costs 6 to 12% (`gen_cost --size 4096`, every 8th brick, two interleaved passes each side), and a badlands slope 12%.
+- **The cache** is sized from the machine's memory (`machine::Profile::gully_budget`): a 512th, between 8 MiB (about 110 tiles) and 64 MiB (about 900), 10 MiB on the low-end profile. Tiles are built outside the lock, once, by whichever thread asks first.
+- **Bounds**: each tile answers the least and greatest of a box from its own values, so a brick's bounds stay sound and close. A box wider than 128 times its Voxels takes the global bounds and builds no tile.
+
 ### One shared warp
 
 - **One warp** reads the map for every stage: the Relief detail, the rivers, the Biome lookup and the strata. It generalises #362's Biome warp, so the 38 m texel grid never shows and rivers stay in their valleys.
