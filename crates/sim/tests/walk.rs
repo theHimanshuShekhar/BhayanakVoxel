@@ -1593,7 +1593,8 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// 25), and again for its review round (the jittered receivers: the ground is another): the wall is
 /// turned a step now, as the climbing test's, because the spot's heading met the unturned one at its
 /// corner and the run no longer climbed.
-const GOLDEN_MODES: u64 = 0x4587_f99f_ee6d_bee1;
+/// Remade for the Glaciers and the carved terrain (#418, generator 37).
+const GOLDEN_MODES: u64 = 0xbbcc_3430_9b08_8be9;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.

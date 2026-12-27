@@ -9,6 +9,9 @@ use super::*;
 use crate::provinces::ProvinceKind;
 use crate::strata::Bed;
 
+/// Every depth a brick can be at, so its Biomes are all that any column of it can take.
+const EVERY_DEPTH: (f64, f64) = (0.0, f64::INFINITY);
+
 /// A direction in the test Planet's canyon country: a wall between mesas, with hard risers and
 /// soft benches, in a Biome with bands, inside its Province.
 const CANYON_WALL: [f64; 3] = [
@@ -98,6 +101,30 @@ fn band_material(bed: &Bed, pair: i32, hard: bool, biome: BiomeId) -> Option<Mat
     Some(if hard { hard_m } else { soft_m })
 }
 
+/// The Biome whose ground is at `radius` in the direction `up`, as the generator picks it: a
+/// column's own below its top 2 m, and all the way down where it shows rock (#362).
+fn biome_of_the_ground_at(planet: &Planet, up: [f64; 3], radius: f64, size: f64) -> BiomeId {
+    let at = up.map(|c| c * radius);
+    let mut cache = detail::Cache::default();
+    let (fields, blend) = planet.map.fields_and_blend_sized(at, size, &mut cache.warp);
+    let (relief, steepening) = planet.relief_and_steepening(up, 1.0, fields, size, &mut cache);
+    let depth = planet.sea_radius() + fields.elevation + relief.offset - radius;
+    let mut column = surface::Column::new(
+        &blend,
+        &planet.mixer,
+        planet,
+        at,
+        radius,
+        size,
+        0.0,
+        false,
+        None,
+        &mut cache,
+    );
+    column.steepening = steepening;
+    column.biome_at_depth(depth)
+}
+
 fn exact_layer(planet: &Planet, up: [f64; 3], radius: f64, size: f64) -> Option<ExactLayer> {
     let at = up.map(|c| c * radius);
     let mut cache = detail::Cache::default();
@@ -114,7 +141,7 @@ fn exact_layer(planet: &Planet, up: [f64; 3], radius: f64, size: f64) -> Option<
     }
     let w = (radius - planet.sea_radius()) - bed.plane(up);
     let (pair, hard) = bed.layer(w);
-    let biome = planet.biome_at(at, size);
+    let biome = biome_of_the_ground_at(planet, up, radius, size);
     Some(ExactLayer {
         site: place.site,
         pair,
@@ -334,7 +361,7 @@ fn the_shortcuts_for_layered_rock_give_the_voxels() {
     let (mut possible, mut certain, mut with_material, mut uniform) = (0, 0, 0, 0);
     for &coord in &bricks {
         let corners = corners_of(0, coord);
-        if let Some(layers) = planet.brick_layers(&corners, 1.0) {
+        if let Some(layers) = planet.brick_layers(&corners, 1.0, EVERY_DEPTH) {
             let layered = layers.layered;
             possible += usize::from(layered.possible);
             certain += usize::from(layered.certain);
@@ -369,7 +396,7 @@ fn the_shortcuts_for_layered_rock_give_the_voxels() {
         let (mut layered_possible, mut layered_material) = (0, 0);
         for &coord in &coarse {
             let corners = corners_of(level, coord);
-            if let Some(layers) = planet.brick_layers(&corners, size) {
+            if let Some(layers) = planet.brick_layers(&corners, size, EVERY_DEPTH) {
                 layered_possible += usize::from(layers.layered.possible);
                 layered_material += usize::from(layers.layered.material.is_some());
             }
@@ -629,14 +656,37 @@ fn provinces_and_biomes_without_bands_keep_the_depth_strata() {
     let dirs = [up];
     for coord in bricks_over(planet, &dirs) {
         let corners = corners_of(0, coord);
-        if let Some(layers) = planet.brick_layers(&corners, 1.0) {
+        if let Some(layers) = planet.brick_layers(&corners, 1.0, EVERY_DEPTH) {
             assert!(!layers.layered.possible, "{coord:?}");
         }
     }
 
     // A Biome without bands inside canyon country (Glacial peaks on the wall): the bed has bands
-    // but this Biome keeps its depth strata.
-    let wall = slide(planet, CANYON_WALL, -55.0);
+    // but this Biome keeps its depth strata. Below the top 2 m the ground is the column's own
+    // Biome's (#362); the place is the map's first in canyon country where that one has no bands.
+    let top = surface::frayed_depth(1.0);
+    let without_bands = |up: [f64; 3]| {
+        let radius = sea + planet.ground_height(up) - top;
+        let biome = biome_of_the_ground_at(planet, up, radius, 1.0);
+        table.get(biome).bands.is_empty()
+    };
+    let size = map.size();
+    let wall = (0..6)
+        .flat_map(|f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j))))
+        .filter(|&(f, i, j)| {
+            let texel = map.texel(f, i, j);
+            texel.elevation > 8 && table.get(texel.biome).bands.is_empty()
+        })
+        .map(|(f, i, j)| map.texel_direction(f, i, j))
+        .filter(|&up| map.provinces().sample(up).kind == ProvinceKind::CanyonCountry)
+        // Dry land with no water or ice near, so the strata are what the ground holds.
+        .filter(|&up| Near::build(map, &[up], 1.0).is_none())
+        .filter(|&up| map.fields_at(up).ice <= planet.ground_height(up))
+        .find(|&up| {
+            let radius = sea + planet.ground_height(up) - 400.0;
+            without_bands(up) && exact_layer(planet, up, radius, 1.0).is_some()
+        })
+        .expect("a Biome without bands in canyon country");
     let gh = planet.ground_height(wall);
     let mut cache = detail::Cache::default();
     let place = planet.strata.place(map, wall, &mut cache.strata);
@@ -646,11 +696,11 @@ fn provinces_and_biomes_without_bands_keep_the_depth_strata() {
     );
     let bed = planet.strata.bed(place.site);
     assert!(bed.bands);
-    let biome = planet.biome_at(wall.map(|c| c * (sea + gh)), 1.0);
+    let biome = biome_of_the_ground_at(planet, wall, sea + gh - top, 1.0);
     let row = table.get(biome);
     assert!(row.bands.is_empty(), "{} has bands", row.name);
     let sub = f64::from(row.strata[1].0);
-    for depth in [sub + 1.0, 180.0, 400.0, 700.0, 930.0] {
+    for depth in [(sub + 1.0).max(top), 180.0, 400.0, 700.0, 930.0] {
         let radius = sea + gh - depth;
         let exact = exact_layer(planet, wall, radius, 1.0).expect("the bed has bands here");
         assert_eq!(exact.material, None, "the Biome has no bands");
