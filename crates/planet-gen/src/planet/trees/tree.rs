@@ -22,6 +22,7 @@ pub(crate) struct Tree {
     /// Whether it is dead wood (#527): no leaves.
     pub(super) dead: bool,
     /// Whether great age took a limb or the top of it (#527).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests alone ask"))]
     pub(super) broken: bool,
     /// The cavity in its trunk, and the scar a fire left on it (#527).
     pub(super) hollow: Option<Hollow>,
@@ -136,6 +137,8 @@ pub struct PlantSite {
 
 /// What a Plant's grower is given besides its kind: the tilt of the ground under a clump of cover.
 #[derive(Clone, Copy, Debug)]
+// Handed to the grower on the stack and not kept, so its size costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Extra {
     Nothing,
     Tilt([f64; 2]),
@@ -636,9 +639,8 @@ impl Tree {
         let draw = crate::hash(self.seed ^ MOSS_SALT, [0; 3]) % 100;
         // Dead wood takes more moss than living, and a fallen trunk in cushions.
         let more = if self.dead { 30 } else { 0 };
-        if (self.old || self.dead) && temperate && moisture >= MOSS_DAMP && draw < 70 {
-            self.moss = bark::Moss::Cushions;
-        } else if self.dead && wet && draw < 90 {
+        let aged = (self.old || self.dead) && temperate && moisture >= MOSS_DAMP;
+        if (aged && draw < 70) || (self.dead && wet && draw < 90) {
             self.moss = bark::Moss::Cushions;
         } else if wet && draw < 60 + more {
             self.moss = bark::Moss::Skirt;

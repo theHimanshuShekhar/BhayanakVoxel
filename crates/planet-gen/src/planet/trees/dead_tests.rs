@@ -1,5 +1,6 @@
 //! What #527 asks of dead wood, very old trees, hollows, fire and storm.
 
+use super::super::build::turn_pair;
 use super::super::connected::{SPECIES, assert_whole_within};
 use super::super::habit::Shaping;
 use super::super::place::{Site, Stand, cube_of};
@@ -167,9 +168,12 @@ fn a_hollow_is_air_within_walls_of_two_voxels_and_over_two_and_a_half_metres_a_r
                 });
                 let air = [mid[0], mid[1], z];
                 assert!(!wood_at(&t, air), "{kind:?} {i}: wood inside at {z}");
-                for k in 0..24 {
-                    let turn = f64::from(k) * std::f64::consts::TAU / 24.0;
-                    let (x, y) = (turn.cos(), turn.sin());
+                // Round the trunk in 24 steps of 15 degrees.
+                let step = [0.965_925_826_289_068_3, 0.258_819_045_102_520_74];
+                let mut way = [1.0, 0.0];
+                for _ in 0..24 {
+                    way = turn_pair(way, step);
+                    let [x, y] = way;
                     // The door's side is open up to its top.
                     if z <= door_top + 1.0 && x * dx + y * dy > -0.2 {
                         continue;

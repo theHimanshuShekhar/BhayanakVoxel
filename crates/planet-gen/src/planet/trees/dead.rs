@@ -771,7 +771,10 @@ fn leaves_the_trunk(prim: &Prim, trunk: &[Piece]) -> bool {
         return false;
     };
     let (mid, r) = axis_at(trunk, p.a[2]);
-    let out = |q: [f64; 3]| ((q[0] - mid[0]).powi(2) + (q[1] - mid[1]).powi(2)).sqrt();
+    let out = |q: [f64; 3]| {
+        let (x, y) = (q[0] - mid[0], q[1] - mid[1]);
+        (x * x + y * y).sqrt()
+    };
     !p.trunk && p.a[2] > 6.0 && out(p.a) <= r + 1.0 && out(p.b) > r
 }
 
@@ -873,9 +876,12 @@ pub(super) fn age(
     (hollow, true)
 }
 
+/// The axis of a leaf prim, as three points, and how far it reaches round them along each axis.
+type Reach = ([[f64; 3]; 3], [f64; 3]);
+
 /// A clump or a strand of leaves as the points of it that may touch, and how far round them it
 /// reaches along each axis.
-fn reach_of(prim: &Prim) -> Option<([[f64; 3]; 3], [f64; 3])> {
+fn reach_of(prim: &Prim) -> Option<Reach> {
     match prim.shape {
         Shape::Blob { c, r } => Some(([c.map(f64::from); 3], r.map(f64::from))),
         Shape::Cone { height, radius, .. } => {
@@ -897,7 +903,8 @@ fn reach_of(prim: &Prim) -> Option<([[f64; 3]; 3], [f64; 3])> {
 fn within(a: [f64; 3], b: [f64; 3], reach: [f64; 3]) -> bool {
     let d = minus(a, b);
     (0..3)
-        .map(|i| (d[i] / reach[i].max(0.5)).powi(2))
+        .map(|i| d[i] / reach[i].max(0.5))
+        .map(|c| c * c)
         .sum::<f64>()
         <= 1.0
 }
@@ -907,7 +914,7 @@ fn within(a: [f64; 3], b: [f64; 3], reach: [f64; 3]) -> bool {
 /// masses of the coarse levels are left to the caller.
 fn carried(leaf: &[Prim], whole: &[Piece], wood: &[Prim], cut: Option<f64>) -> Vec<bool> {
     let kept: Vec<Piece> = wood.iter().filter_map(Piece::of).collect();
-    let reaches: Vec<Option<([[f64; 3]; 3], [f64; 3])>> = leaf
+    let reaches: Vec<Option<Reach>> = leaf
         .iter()
         .map(|p| if is_mass(p) { None } else { reach_of(p) })
         .collect();
@@ -972,7 +979,7 @@ fn height_of_leaf(leaf: &[Prim], under: f64) -> f64 {
 
 /// Makes a mass of leaves hold the share `share` of what it held.
 fn shrink(prim: &mut Prim, share: f64) {
-    let by = share.cbrt() as f32;
+    let by = super::crown::cube_root(share) as f32;
     match &mut prim.shape {
         Shape::Blob { r, .. } => *r = r.map(|c| c * by),
         Shape::Cone { height, radius, .. } => (*height, *radius) = (*height * by, *radius * by),
