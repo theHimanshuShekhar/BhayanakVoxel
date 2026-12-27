@@ -1,5 +1,6 @@
 use super::habit::Shaping;
 use super::place::Stand;
+use super::porosity::plain_trees;
 use super::*;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
@@ -127,7 +128,7 @@ pub(super) fn box_of(kind: Kind) -> usize {
 /// kind that stands in few places (a cherry in its small groves, a lone baobab) and has not a
 /// dozen there, those of many more boxes of the Biomes whose rows name it.
 fn stand_of(kind: Kind) -> Vec<Tree> {
-    let of = |(low, high): ([f64; 3], [f64; 3])| {
+    stand_in(kind, |(low, high)| {
         planet()
             .trees_in_box(low, high)
             .iter()
@@ -135,8 +136,17 @@ fn stand_of(kind: Kind) -> Vec<Tree> {
             .filter(move |t| {
                 t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
             })
-            .collect::<Vec<Tree>>()
-    };
+            .collect()
+    })
+}
+
+/// [`stand_of`] with the trees' place switched off: the same sites, as [`plain_trees`] grows them.
+fn plain_stand_of(kind: Kind) -> Vec<Tree> {
+    stand_in(kind, |(low, high)| plain_trees(kind, low, high))
+}
+
+/// The trees of `kind` in the boxes that [`stand_of`] takes, as `of` has them in a box.
+fn stand_in(kind: Kind, of: impl Fn(([f64; 3], [f64; 3])) -> Vec<Tree>) -> Vec<Tree> {
     let near = of(scan().boxes[box_of(kind)]);
     if near.len() >= 12 {
         return near;
@@ -2211,11 +2221,28 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 /// 12.8 m Voxel 2 097 m³, so their aggregate volume is at least one Voxel a tree. Sampled on
 /// the world-aligned voxel centres of the crown's box; all centres are counted when the box is
 /// at most 20 000 Voxels, and a deterministic xorshift samples 4 000 with replacement otherwise.
+///
+/// These are the limits of the **plain** tree, with what its place does to it switched off (#526).
+/// A tree shaped by its place has its own, wider limits on a step, in the test after this one.
 #[test]
 fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
+    check_the_leaf_volume_bands(plain_stand_of, 1.5, 1.8);
+}
+
+/// The bands of the test before this one for the trees as they stand, shaped by their place
+/// (#526): from one level to the next a shaped crown changes by at most 1.7 times below level 5
+/// and 2.0 times at levels 5 and 6. All the other limits are the plain tree's.
+#[test]
+fn every_shaped_trees_leaf_volume_stays_within_a_band_at_every_level() {
+    check_the_leaf_volume_bands(stand_of, 1.7, 2.0);
+}
+
+/// Checks the leaf volume of twelve trees of each kind of `stand`, level by level. A level is at
+/// most `near_step` times the one below it up to level 4 and `far_step` times at levels 5 and 6.
+fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far_step: f64) {
     let mut out_of_band = Vec::new();
     for kind in SPECIES {
-        let mut ts = stand_of(kind);
+        let mut ts = stand(kind);
         assert!(!ts.is_empty(), "no {kind:?} in the scan");
         ts.sort_by(|a, b| a.bound.total_cmp(&b.bound));
         let picks: Vec<usize> = (0..12).map(|i| ts.len() * (i + 1) / 13).collect();
@@ -2334,7 +2361,13 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
             // solid tiers need more volume than the holed ones below to cover the same
             // ground from above.
             let turns_solid = is_conifer(kind) && level == 3;
-            let most = if level < 5 && !turns_solid { 1.5 } else { 1.8 };
+            let most = if turns_solid {
+                1.8
+            } else if level < 5 {
+                near_step
+            } else {
+                far_step
+            };
             if step < 0.67 || (step > most && over(level, vols[level])) {
                 out_of_band.push(format!(
                     "{kind:?} level {level} / {}: {step:.2} times the level below",
