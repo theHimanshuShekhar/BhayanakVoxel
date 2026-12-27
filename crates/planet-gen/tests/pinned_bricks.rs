@@ -221,35 +221,37 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// Where each kind grows (#523, generator 35) moved all three sites' Plants again. The rest of
 /// generator 35's train (#362, #524, #525 and the dry Biomes' river mix) then moved levels 6 and 8
 /// of the ridged site, level 6 of the river, and the plain's Plants, number and levels 6 and 8.
+/// Trees that answer their place (#526, generator 36) moved all three sites' Plants and levels 6
+/// and 8, not the numbers.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
         77,
         [
-            9563795742532200496,
+            2708801561723121681,
             1872894548600579535,
-            18418506915926205916,
-            490387630424391025,
+            17017369788028622263,
+            12839482093081501130,
         ],
     ),
     (
         "river",
         117,
         [
-            11491308127768634435,
+            10484984434932063621,
             304716367104811694,
-            15501165995363683570,
-            12043773323648310509,
+            6615789967201189758,
+            749157659652600422,
         ],
     ),
     (
         "plain",
         149,
         [
-            7148560713032947999,
+            7671921484095492439,
             15527474524818265248,
-            12780385203193863044,
-            7717477040308103658,
+            12656446608118889571,
+            11739166258506968137,
         ],
     ),
 ];
@@ -509,16 +511,17 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// The species (#522, generator 32) then moved every level but 9.
 /// Where each kind grows (#523, generator 35) moved levels 1 to 8. The rest of generator 35's
 /// train (#362's ragged Biome borders, #524, #525, the dry Biomes' river mix) moved every level but 9.
+/// Trees that answer their place (#526, generator 36) moved levels 1 to 8.
 const PINNED_EVERYWHERE: [u64; 14] = [
     14235726304557347056,
-    1809566924272707490,
-    16832094243368845317,
-    4362659571276682918,
-    8655366013669141611,
-    16988316739750713055,
-    6344099190152198355,
-    5438145318416677097,
-    15487188675831387580,
+    12677182241021906411,
+    10736225028349283992,
+    7856936332089819105,
+    13833284047957633079,
+    15928057764820871190,
+    1430230851990596622,
+    3528476280196412901,
+    5032999122741060046,
     7413579074569807695,
     11818826654701423373,
     1756939253742873802,
