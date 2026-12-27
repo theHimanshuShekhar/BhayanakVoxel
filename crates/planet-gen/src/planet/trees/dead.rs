@@ -72,7 +72,7 @@ const DRY_BAND: f64 = 1.0;
 
 /// A storm gap is where this noise is over [`STORM_FROM`]: patches some 10 to 20 m across.
 const STORM_CELL: i32 = 256;
-const STORM_FROM: f64 = 0.66;
+const STORM_FROM: f64 = 0.68;
 /// Of a gap's trees: the share that lies along the wind, and the share that is a stump.
 const STORM_LIES: f64 = 0.7;
 const STORM_STUMPS: f64 = 0.2;
