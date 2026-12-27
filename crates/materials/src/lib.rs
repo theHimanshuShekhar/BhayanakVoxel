@@ -597,6 +597,7 @@ waterlogged = false
         (210, "kelp"),
         (211, "kelp blade"),
         (212, "kelp water"),
+        (241, "mangrove root"),
     ];
 
     #[test]
@@ -666,6 +667,7 @@ waterlogged = false
             "kelp",
             "kelp blade",
             "kelp water",
+            "mangrove root",
         ] {
             assert!(walk(name), "{name}");
         }
@@ -717,7 +719,16 @@ waterlogged = false
             .filter(|d| d.waterlogged)
             .map(|d| d.name.as_str())
             .collect();
-        assert_eq!(logged, ["seagrass", "kelp", "kelp blade", "kelp water"]);
+        assert_eq!(
+            logged,
+            [
+                "seagrass",
+                "kelp",
+                "kelp blade",
+                "kelp water",
+                "mangrove root"
+            ]
+        );
         for id in 0..=u16::MAX {
             let want = table.get(Material(id)).is_some_and(|d| d.waterlogged);
             assert_eq!(MaterialTable::waterlogged(Material(id)), want, "id {id}");

@@ -34,10 +34,14 @@ pub const KELP_BLADE_MATERIAL: Material = Material(211);
 /// with the bed's colour.
 pub const KELP_WATER_MATERIAL: Material = Material(212);
 
+/// The Material of a mangrove's roots and trunk where they stand in water (#533): above it they
+/// are wood.
+pub const MANGROVE_ROOT_MATERIAL: Material = Material(241);
+
 /// Whether a Voxel of `material` is a sea Plant's shape: what a coarse level of the pyramid folds
 /// into water (`lod::fold_sea_plants`), which the far kelp's water is not.
 pub const fn is_sea_plant_shape(material: Material) -> bool {
-    matches!(material.0, 83 | 210 | 211)
+    matches!(material.0, 83 | 210 | 211 | 241)
 }
 
 /// Whether a Voxel of `material` stands in water (#531): a sea Plant, which is its own Material
