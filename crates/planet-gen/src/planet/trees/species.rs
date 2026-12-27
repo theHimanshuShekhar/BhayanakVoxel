@@ -966,11 +966,21 @@ impl Grown {
         let needles = f.plan == Plan::Whorled;
         let (width, share, outline) = if needles {
             (0.55 * h, 0.82, [1.0, 0.86, 0.66, 0.42, 0.1])
+        } else if f.limbs > MANY_LIMBS {
+            // A column (the poplar, the cypress) is narrow young too, and leafy to near its foot.
+            let grown = f.width.1 / f.height.1;
+            (h * (3.0 * grown).max(0.12), 0.85, [0.6, 0.92, 1.0, 0.82, 0.4])
         } else {
             (0.68 * h, 0.68, [0.6, 0.92, 1.0, 0.82, 0.4])
         };
-        // Clumps that grow with the tree, smaller than a grown one's.
-        let size = (0.075 * h).clamp(0.22, 0.34) / f.clump.1;
+        // Clumps that grow with the tree, smaller than a grown one's. An umbrella's few pads are
+        // wider: with smaller ones it is a bare fork.
+        let large = if f.plan == Plan::Umbrella {
+            (0.14 * h).clamp(0.35, 0.7)
+        } else {
+            (0.075 * h).clamp(0.22, 0.34)
+        };
+        let size = large / f.clump.1;
         let clump = (f.clump.0 * size, f.clump.1 * size);
         Grown {
             age: Age::Young,
@@ -1417,15 +1427,20 @@ impl Builder<'_> {
         }
         // The leader (an old pine's stump of one too) is leafy to its end, whatever the whorls
         // leave of it (#403).
-        // No smaller than what the holes' cut-back leaves joined to the next one.
-        let shoot = c.max(0.6);
+        // No smaller than what the holes' cut-back leaves joined to the next one. A young tree of
+        // the middle storey (#435) has a slim spike: a grown one's shoot would be a ball on it.
+        let (shoot, slim) = if g.under {
+            (c.max(0.3), 0.7)
+        } else {
+            (c.max(0.6), 1.0)
+        };
         let mut lz = 0.86 * h;
         while lz < top {
             let p = point_at_height(&path, lz);
             self.clusters.push(ClusterSite {
                 limb: 3,
                 c: p,
-                r: [shoot, shoot, shoot],
+                r: [slim * shoot, slim * shoot, shoot],
                 at: p,
             });
             lz += shoot;

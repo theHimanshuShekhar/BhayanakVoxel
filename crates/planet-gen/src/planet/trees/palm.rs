@@ -28,7 +28,7 @@ impl Builder<'_> {
         // A palm of the middle storey (#435) is as high as its height says, with fronds that
         // its trunk holds clear of the ground.
         let frond = if g.under {
-            (0.45 * g.height).clamp(1.2, 2.2)
+            (0.35 * g.height).clamp(0.9, 1.6)
         } else if young {
             2.8
         } else {
@@ -36,7 +36,7 @@ impl Builder<'_> {
         };
         // A young palm is a tuft near the ground.
         let height = match () {
-            _ if g.under => 0.75 * g.height,
+            _ if g.under => 0.8 * g.height,
             _ if young => 0.6 * g.height,
             _ => g.height,
         };

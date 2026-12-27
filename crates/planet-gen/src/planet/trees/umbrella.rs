@@ -39,6 +39,13 @@ impl Builder<'_> {
                 self.limb(fork, tip, (r0, TIP_RADIUS), BARK);
                 self.add_cluster(k, tip, shape);
             }
+            // A young tree of the middle storey (#435) is seen from below and beside: its pad is
+            // closed over the fork.
+            if g.under {
+                let top = [fork[0], fork[1], h - 0.4];
+                self.limb(fork, top, (r0, TIP_RADIUS), BARK);
+                self.add_cluster(0, top, shape);
+            }
             // At the middle levels the three flat clusters can all fall between Voxel centres:
             // a small round heart, as thick as such a Voxel is wide, is in one.
             self.blob_band(
