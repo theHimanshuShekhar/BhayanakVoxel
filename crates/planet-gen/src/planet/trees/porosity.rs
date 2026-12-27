@@ -84,7 +84,7 @@ fn single_crowns(kind: Kind, index: usize) -> Vec<(f64, f64)> {
 
 /// The trees of `kind` anchored in the box, each grown as its site has it but for its place, which
 /// does no more than crowd it by its Biome's cover.
-fn plain_trees(kind: Kind, low: [f64; 3], high: [f64; 3]) -> Vec<Tree> {
+pub(super) fn plain_trees(kind: Kind, low: [f64; 3], high: [f64; 3]) -> Vec<Tree> {
     let planet = planet();
     let mut cache = detail::Cache::default();
     let (first, last) = (

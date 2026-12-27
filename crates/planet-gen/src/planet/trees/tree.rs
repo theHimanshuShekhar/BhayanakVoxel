@@ -222,9 +222,9 @@ impl Tree {
             b.rebark(species::JUNGLE_BARK, bark::VINED_BARK);
         }
         let Builder {
-            wood,
-            leaf: leaves,
-            extents,
+            mut wood,
+            leaf: mut leaves,
+            mut extents,
             old,
             ..
         } = b;
@@ -238,6 +238,16 @@ impl Tree {
         let reach = kind.layer().reach();
         debug_assert!(extents.side <= reach.side, "{kind:?} {}", extents.side);
         debug_assert!(extents.high <= reach.up, "{kind:?} {}", extents.high);
+        // A tree that its place stunts or flattens keeps its fronds, its leaf masses and its bole
+        // as wide as they were, so they can hang below the reach (#526): that part is cut away.
+        if extents.low < -reach.down {
+            for prim in wood.iter_mut().chain(leaves.iter_mut()) {
+                if let Some(far) = prim.hold_above(-reach.down as f32) {
+                    extents.bound = extents.bound.max(far);
+                }
+            }
+            extents.low = -reach.down;
+        }
         debug_assert!(extents.low >= -reach.down, "{kind:?} {}", extents.low);
         let mut prims = Vec::with_capacity(wood.len() + leaves.len());
         prims.extend(wood);
