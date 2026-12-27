@@ -1,6 +1,8 @@
 //! That a species' tree hangs together in its Voxels (#522): the wood is one piece, and no clump
 //! of leaves hangs free of it.
 
+use super::habit::Shaping;
+use super::place::Stand;
 use super::*;
 
 const WOOD: u8 = 1;
@@ -132,14 +134,24 @@ fn loose(tree: &Tree, level: u8) -> Loose {
     out
 }
 
-/// A tree of `kind` with the dice of `i`, and its age: 0 young, 1 grown, 2 old.
-fn tree_of(kind: Kind, crowd: f64, i: u64) -> (Tree, usize) {
-    let dice = || Dice {
+pub(super) fn dice(i: u64) -> Dice {
+    Dice {
         seed: 0x9137_55aa_1234_0001 ^ i.wrapping_mul(0x9e37_79b9_7f4a_7c15),
         cube: [i as i32, 7, 0],
         drawn: 5,
-    };
-    let mut peek = dice();
+    }
+}
+
+/// The first dice of a tree of `kind` of `age`.
+pub(super) fn dice_of_age(kind: Kind, age: usize) -> u64 {
+    (0..10_000)
+        .find(|&i| tree_of(kind, 0.0, i).1 == age)
+        .expect("a tree of each age")
+}
+
+/// A tree of `kind` with the dice of `i`, and its age: 0 young, 1 grown, 2 old.
+fn tree_of(kind: Kind, crowd: f64, i: u64) -> (Tree, usize) {
+    let mut peek = dice(i);
     peek.between(SHELL);
     let pick = peek.next();
     // The shares of `species.rs`: a tenth old, a fifth young.
@@ -156,8 +168,8 @@ fn tree_of(kind: Kind, crowd: f64, i: u64) -> (Tree, usize) {
         kind,
         false,
         None,
-        &mut dice(),
-        Extra::Crowd(crowd),
+        &mut dice(i),
+        Extra::Placed(Shaping::even(crowd), Stand::Plain),
     );
     (tree, age)
 }
@@ -179,7 +191,7 @@ fn cases(kind: Kind, crowd: f64, n: usize) -> Vec<(u64, usize)> {
     out
 }
 
-const SPECIES: [Kind; 18] = [
+pub(super) const SPECIES: [Kind; 18] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -214,29 +226,40 @@ fn a_species_trunk_is_one_piece_and_its_leaves_hang_on_its_wood() {
         })
         .collect();
     machine::par_map(&trees, 1, machine::threads(), |&(kind, crowd, i, age)| {
-        let tree = tree_of(kind, crowd, i).0;
-        let name = format!("{kind:?} age {age} crowd {crowd}");
-        for level in 0..3 {
-            let trunk = pieces(&grid(&tree, level, |p| p.trunk), |c| c == WOOD);
-            assert_eq!(
-                trunk.len(),
-                1,
-                "{name}: the trunk at level {level}: {trunk:?}"
-            );
-        }
-        let found = loose(&tree, 0);
-        assert_eq!(found.wood, (0, 0), "{name}: loose pieces of wood");
-        let share = 100.0 * found.leaf.0 as f64 / found.leaf.1.max(1) as f64;
-        assert!(
-            share <= FREE_LEAF,
-            "{name}: {share:.2}% of the leaf hangs free"
-        );
-        assert!(
-            found.clumps.2 <= FREE_CLUMP,
-            "{name}: a clump of {} Voxels hangs free",
-            found.clumps.2
+        assert_whole(
+            &tree_of(kind, crowd, i).0,
+            &format!("{kind:?} age {age} crowd {crowd}"),
         );
     });
+}
+
+/// The trunk is one piece at every level, no wood hangs free, and next to no leaf does.
+pub(super) fn assert_whole(tree: &Tree, name: &str) {
+    assert_whole_within(tree, name, FREE_CLUMP);
+}
+
+/// [`assert_whole`] with a hanging clump of up to `clump` Voxels.
+pub(super) fn assert_whole_within(tree: &Tree, name: &str, clump: usize) {
+    for level in 0..3 {
+        let trunk = pieces(&grid(tree, level, |p| p.trunk), |c| c == WOOD);
+        assert_eq!(
+            trunk.len(),
+            1,
+            "{name}: the trunk at level {level}: {trunk:?}"
+        );
+    }
+    let found = loose(tree, 0);
+    assert_eq!(found.wood, (0, 0), "{name}: loose pieces of wood");
+    let share = 100.0 * found.leaf.0 as f64 / found.leaf.1.max(1) as f64;
+    assert!(
+        share <= FREE_LEAF,
+        "{name}: {share:.2}% of the leaf hangs free"
+    );
+    assert!(
+        found.clumps.2 <= clump,
+        "{name}: a clump of {} Voxels hangs free",
+        found.clumps.2
+    );
 }
 
 /// An acacia's pads stand clear above its bole: at level 3 (40 cm Voxels, the savanna from

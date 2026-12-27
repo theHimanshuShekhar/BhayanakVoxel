@@ -1,5 +1,7 @@
 //! A Plant: how it is grown from its kind, and what it says of a Voxel.
 
+use super::habit::Shaping;
+use super::place::Stand;
 use super::*;
 use std::f64::consts::TAU;
 
@@ -131,12 +133,8 @@ pub(super) enum Extra {
     Nothing,
     Log(f64, [f64; 2], f64),
     Tilt([f64; 2]),
-    /// How crowded a species' tree stands, 0 in the open to 1 in a forest.
-    Crowd(f64),
-    /// A species' tree that stands out of its forest, by the same crowding (#522).
-    Spire(f64),
-    /// A species' tree of an old-forest patch, by the same crowding (#523).
-    Old(f64),
+    /// A species' tree as its place has it (#526).
+    Placed(Shaping, Stand),
 }
 
 impl Tree {
@@ -197,17 +195,14 @@ impl Tree {
             | Kind::JungleTree
             | Kind::SmallJungleTree
             | Kind::Palm => {
-                let (crowd, spire, old) = match extra {
-                    Extra::Crowd(crowd) => (crowd, false, false),
-                    Extra::Spire(crowd) => (crowd, true, false),
-                    Extra::Old(crowd) => (crowd, false, true),
-                    _ => (0.5, false, false),
+                let (shaping, stand) = match extra {
+                    Extra::Placed(shaping, stand) => (shaping, stand),
+                    _ => (Shaping::even(0.5), Stand::Plain),
                 };
                 b.species(
                     kind.form().expect("a species has a row"),
-                    crowd,
-                    spire,
-                    old,
+                    &shaping,
+                    stand,
                     leaf,
                 );
             }
@@ -217,9 +212,9 @@ impl Tree {
             b.rebark(species::JUNGLE_BARK, bark::VINED_BARK);
         }
         let Builder {
-            wood,
-            leaf: leaves,
-            extents,
+            mut wood,
+            leaf: mut leaves,
+            mut extents,
             old,
             ..
         } = b;
@@ -233,6 +228,16 @@ impl Tree {
         let reach = kind.layer().reach();
         debug_assert!(extents.side <= reach.side, "{kind:?} {}", extents.side);
         debug_assert!(extents.high <= reach.up, "{kind:?} {}", extents.high);
+        // A tree that its place stunts or flattens keeps its fronds, its leaf masses and its bole
+        // as wide as they were, so they can hang below the reach (#526): that part is cut away.
+        if extents.low < -reach.down {
+            for prim in wood.iter_mut().chain(leaves.iter_mut()) {
+                if let Some(far) = prim.hold_above(-reach.down as f32) {
+                    extents.bound = extents.bound.max(far);
+                }
+            }
+            extents.low = -reach.down;
+        }
         debug_assert!(extents.low >= -reach.down, "{kind:?} {}", extents.low);
         let mut prims = Vec::with_capacity(wood.len() + leaves.len());
         prims.extend(wood);
