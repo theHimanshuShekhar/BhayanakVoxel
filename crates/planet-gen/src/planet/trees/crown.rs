@@ -239,7 +239,9 @@ impl Builder<'_> {
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * mass_flat];
             let cap = (SIDE_REACH / M) - 0.5;
-            let side = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            // Where the mass will be: the wind may carry it further out.
+            let at = self.bend.point(c);
+            let side = (at[0] * at[0] + at[1] * at[1]).sqrt();
             let maxr = r[0].max(r[1]);
             if side + maxr > cap && maxr > 1e-6 {
                 let f = ((cap - side) / maxr).clamp(0.05, 1.0);
@@ -270,7 +272,9 @@ impl Builder<'_> {
             let s = cube_root(ratio);
             let mut r = [rb[0] * s, rb[1] * s, rb[2] * s * ENVELOPE_FLAT];
             let cap = (SIDE_REACH / M) - 0.5;
-            let side = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            // Where the mass will be: the wind may carry it further out.
+            let at = self.bend.point(c);
+            let side = (at[0] * at[0] + at[1] * at[1]).sqrt();
             let maxr = r[0].max(r[1]);
             if side + maxr > cap && maxr > 1e-6 {
                 let f = ((cap - side) / maxr).clamp(0.05, 1.0);

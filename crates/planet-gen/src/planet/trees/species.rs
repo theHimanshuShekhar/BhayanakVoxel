@@ -3,7 +3,7 @@
 //! crown's outline, the crown's fill), needle trees [`Plan::Whorled`] (a straight trunk with rings
 //! of branches). A tree has one of three [`Age`]s and a crowding, 0 in the open to 1 in a forest.
 
-use super::habit::{Bend, REACTS, Reacts, Shaping, thinned, towards};
+use super::habit::{Bend, REACTS, Reacts, Shaping, UPRIGHT, thinned, towards};
 use super::place::Stand;
 use super::*;
 
@@ -45,6 +45,9 @@ const OPEN_GROUND: f64 = 0.35;
 const SNAKING_SHARE: f64 = 0.25;
 /// The thinnest a root is drawn, in Voxels: thinner and its tip breaks into loose Voxels.
 const ROOT_THINNEST: f64 = 1.2;
+/// How far a flare on the axis may be left behind by a leaning trunk and still wrap it as before:
+/// its thinner end is 0.8 of the trunk's radius.
+const FLARE_HOLDS: f64 = 0.2;
 /// The least and greatest of a tree's own size, as a share of its row's height.
 const SIZE_VARY: (f64, f64) = (0.86, 1.1);
 /// A spire's height against its species' own, and the most it may be in metres: its crown's top
@@ -453,6 +456,13 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::Willow,
         budget: 5200,
+        reacts: Reacts {
+            water: 0.2,
+            out: 3.0,
+            wind: 0.6,
+            dry: 0.2,
+            ..REACTS
+        },
         pack: 1.0,
         crown_area: 130.0,
         shades: &[WILLOW_LEAVES],
@@ -478,6 +488,13 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::Poplar,
         budget: 750,
+        reacts: Reacts {
+            crowd: 0.5,
+            water: 0.06,
+            wind: 1.1,
+            slope: 0.5,
+            ..REACTS
+        },
         pack: 1.5,
         crown_area: 4.0,
         shades: &[POPLAR_LEAVES],
@@ -501,6 +518,7 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::Cherry,
         budget: 750,
+        reacts: REACTS,
         pack: 1.0,
         crown_area: 75.0,
         shades: &[CHERRY_BLOSSOM],
@@ -524,6 +542,14 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::SwampCypress,
         budget: 800,
+        reacts: Reacts {
+            water: 0.0,
+            wind: 0.5,
+            slope: 0.0,
+            line: 0.0,
+            rock: 0.3,
+            ..REACTS
+        },
         pack: 1.2,
         crown_area: 80.0,
         shades: &[SWAMP_CYPRESS_NEEDLES],
@@ -547,6 +573,15 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::ColumnCypress,
         budget: 1700,
+        reacts: Reacts {
+            crowd: 0.2,
+            water: 0.0,
+            wind: 0.4,
+            dry: 0.2,
+            slope: 0.3,
+            rock: 0.3,
+            ..REACTS
+        },
         pack: 1.0,
         crown_area: 2.0,
         max_slope: 0.5,
@@ -571,6 +606,17 @@ static FORMS: [Form; 18] = [
         kind: Kind::Acacia,
         plan: Plan::Umbrella,
         budget: 300,
+        reacts: Reacts {
+            crowd: 0.3,
+            water: 0.02,
+            wind: 0.25,
+            cold: -20.0,
+            parched: 0.1,
+            slope: 0.3,
+            line: 0.0,
+            rock: 0.3,
+            ..REACTS
+        },
         pack: 2.0,
         crown_area: 110.0,
         max_slope: 0.3,
@@ -592,6 +638,17 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::Baobab,
         budget: 800,
+        reacts: Reacts {
+            crowd: 0.0,
+            water: 0.0,
+            wind: 0.0,
+            dry: 0.1,
+            parched: 0.05,
+            slope: 0.0,
+            line: 0.0,
+            rock: 0.0,
+            ..REACTS
+        },
         pack: 1.5,
         crown_area: 230.0,
         max_slope: 0.3,
@@ -616,6 +673,14 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::JungleTree,
         budget: 750,
+        reacts: Reacts {
+            water: 0.06,
+            wind: 0.6,
+            cold: -20.0,
+            slope: 0.2,
+            line: 0.0,
+            ..REACTS
+        },
         pack: 2.0,
         crown_area: 200.0,
         max_slope: 0.55,
@@ -640,6 +705,13 @@ static FORMS: [Form; 18] = [
     Form {
         kind: Kind::SmallJungleTree,
         budget: 400,
+        reacts: Reacts {
+            water: 0.1,
+            wind: 0.4,
+            cold: -20.0,
+            line: 0.0,
+            ..REACTS
+        },
         pack: 1.5,
         crown_area: 30.0,
         max_slope: 0.55,
@@ -665,6 +737,16 @@ static FORMS: [Form; 18] = [
         kind: Kind::Palm,
         plan: Plan::Palm,
         budget: 700,
+        reacts: Reacts {
+            crowd: 0.2,
+            water: 0.2,
+            wind: 1.2,
+            cold: -20.0,
+            slope: 0.2,
+            line: 0.0,
+            rock: 0.3,
+            ..REACTS
+        },
         pack: 1.2,
         crown_area: 60.0,
         max_slope: 0.4,
@@ -914,7 +996,7 @@ impl Builder<'_> {
             Plan::Leafy => self.leafy_species(f, &g, shaping, leaf),
             Plan::Whorled => self.whorled_species(f, &g, shaping, leaf),
             Plan::Umbrella => self.umbrella_species(&Self::crown_shape(f, &g), &g, leaf),
-            Plan::Palm => self.palm_species(f, g.age, g.height, leaf),
+            Plan::Palm => self.palm_species(f, &g, shaping, leaf),
         }
         // A young tree, a mat at the tree line and a column as narrow as a grown cypress can be
         // smaller than a Voxel of level 5, which its clusters then miss. A young palm has the
@@ -1112,7 +1194,7 @@ impl Builder<'_> {
         if g.age == Age::Old && !many && !bottle {
             for k in 0..3 {
                 self.golden_step(&mut heading);
-                let z0 = (g.foot * 0.9).clamp(0.12 * h, top);
+                let z0 = (g.foot * 0.9).clamp((0.12 * h).min(top), top);
                 let start = point_at_height(&path, z0);
                 let dir = unit3([heading[0], heading[1], 0.18], [1.0, 0.0, 0.0]);
                 self.grow_branch(
@@ -1355,7 +1437,15 @@ impl Builder<'_> {
         let thinnest = ROOT_THINNEST / M;
         let (ra, rb) = ((r * radii.0).max(thinnest), (r * radii.1).max(thinnest));
         let first = self.wood.len();
+        // A flare on the axis stays upright where the bend of its place (#526) moves its top by
+        // less than it is wider than the trunk there: it wraps the trunk as before.
+        let moved = distance(minus(self.bend.point(b), b));
+        let upright = a[..2] == [0.0; 2] && b[..2] == [0.0; 2] && moved < FLARE_HOLDS * r;
+        let bend = upright.then(|| std::mem::replace(&mut self.bend, UPRIGHT));
         self.limb(a, b, (ra, rb), BARK);
+        if let Some(bend) = bend {
+            self.bend = bend;
+        }
         self.wood[first..].iter_mut().for_each(|p| p.trunk = true);
     }
 }

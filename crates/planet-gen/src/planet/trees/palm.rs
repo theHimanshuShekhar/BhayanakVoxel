@@ -1,5 +1,7 @@
 //! The palm: one bent trunk with leaf-scar rings and a single tuft of long fronds.
 
+use super::habit::{Shaping, towards};
+use super::species::Grown;
 use super::*;
 
 /// A frond's midrib and its leaflets, in radius, in metres.
@@ -21,11 +23,11 @@ const TRUNK_STEPS: u32 = 8;
 const FROND_STEPS: u32 = 12;
 
 impl Builder<'_> {
-    pub(super) fn palm_species(&mut self, f: &Form, age: Age, height: f64, leaf: Material) {
-        let (young, old) = (age == Age::Young, age == Age::Old);
+    pub(super) fn palm_species(&mut self, f: &Form, g: &Grown, shaping: &Shaping, leaf: Material) {
+        let (young, old) = (g.age == Age::Young, g.age == Age::Old);
         let frond = if young { 2.8 } else { 4.6 };
         // A young palm is a tuft near the ground.
-        let height = if young { 0.6 * height } else { height };
+        let height = if young { 0.6 * g.height } else { g.height };
         let crown = (height - frond * 0.45).max(0.8);
         // The trunk curves: out at the foot, then straight up to the light.
         let way = self.crown_heading();
@@ -51,10 +53,13 @@ impl Builder<'_> {
             );
             // Leaf-scar rings: the trunk steps in and out.
             let radii = (swell(s0) * 1.12, swell(s1) * 0.9);
+            let first = self.wood.len();
             self.limb_rooted(at(s0), at(s1), radii, BARK, i == 0);
-            self.wood.last_mut().expect("the trunk").trunk = true;
+            self.wood[first..].iter_mut().for_each(|p| p.trunk = true);
         }
         let head = at(1.0);
+        // The wind leaves the windward fronds short: none is longer for it.
+        let short = shaping.reach.map(|r| r - 1.0);
         let fronds = if old { 14 } else { 19 };
         let mut heading = self.crown_heading();
         for k in 0..fronds {
@@ -68,7 +73,8 @@ impl Builder<'_> {
                         .sqrt();
             let up = 0.95 - 1.35 * grown;
             let mut dir = unit3([heading[0] * out, heading[1] * out, up], [0.0, 0.0, 1.0]);
-            let length = frond * self.rnd_between((0.8, 1.05));
+            let kept = 1.0 + towards(&short, [heading[0], heading[1]]).min(0.0);
+            let length = frond * self.rnd_between((0.8, 1.05)) * kept;
             let step = length / f64::from(FROND_STEPS);
             let side = [-heading[1], heading[0]];
             let coarse = if k % 2 == 0 {

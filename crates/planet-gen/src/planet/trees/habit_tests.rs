@@ -128,8 +128,20 @@ fn every_kind_answers_an_exposed_wind_the_pine_more_than_the_oak_and_a_light_one
     };
     let strength =
         |kind: Kind, wind| of(&kind.form().expect("a species").reacts, coast(wind)).blown[0];
-    for kind in super::connected::SPECIES {
+    let (first, new) = super::connected::SPECIES.split_at(NEW_KINDS);
+    for &kind in first {
         assert!(strength(kind, 1.0) > 0.6, "{kind:?}");
+    }
+    for &kind in new {
+        // A baobab does not move and an acacia hardly does.
+        let range = match kind {
+            Kind::Baobab => 0.0..=0.0,
+            Kind::Acacia => 0.1..=0.3,
+            _ => 0.4..=1.2,
+        };
+        assert!(range.contains(&strength(kind, 1.0)), "{kind:?}");
+    }
+    for kind in super::connected::SPECIES {
         assert_eq!(strength(kind, 0.2), 0.0, "{kind:?}");
     }
     assert!(strength(Kind::Pine, 1.0) > strength(Kind::Oak, 1.0));
@@ -183,6 +195,67 @@ fn the_tree_line_shortens_and_twists_and_then_crawls() {
         "{high:?}"
     );
     assert_eq!(high.bend.twist, [0.0; 2]);
+}
+
+/// Where the kinds of #524 start in [`super::connected::SPECIES`].
+const NEW_KINDS: usize = 8;
+
+/// Each of #524's kinds by its own row, with the wind, a slope and water all at once on each
+/// side: fronds, hanging strands, buttress planks, knees and the bottle stay on the bent trunk.
+#[test]
+fn a_new_kind_stays_whole_in_full_wind_on_a_slope_over_water() {
+    let ways = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+    let cases: Vec<(Kind, usize, usize)> = (super::connected::SPECIES[NEW_KINDS..].iter())
+        .flat_map(|&kind| (0..4).flat_map(move |side| (0..3).map(move |age| (kind, side, age))))
+        .collect();
+    machine::par_map(&cases, 1, machine::threads(), |&(kind, side, age)| {
+        let mut rise = [0.0; 4];
+        rise[side] = 4.0;
+        rise[(side + 2) % 4] = -4.0;
+        let shaping = of(
+            &kind.form().expect("a species").reacts,
+            Surroundings {
+                wind: ways[side],
+                coast: true,
+                water: ways[(side + 1) % 4],
+                rise,
+                ..open()
+            },
+        );
+        grows_whole(
+            kind,
+            age,
+            shaping,
+            &format!("{kind:?} age {age} side {side}"),
+        );
+    });
+}
+
+/// A tree of `kind` of `age` as `shaping` has it keeps its reach, its shape budget and its trunk
+/// in one piece.
+fn grows_whole(kind: Kind, age: usize, shaping: Shaping, name: &str) {
+    let dice = super::connected::dice_of_age(kind, age);
+    let tree = Tree::new(
+        [0.0, 2.0e6, 0.0],
+        [0.0, 1.0, 0.0],
+        kind,
+        false,
+        None,
+        &mut super::connected::dice(dice),
+        Extra::Placed(shaping, super::place::Stand::Plain),
+    );
+    assert!(
+        tree.height <= UP_REACH && tree.width <= SIDE_REACH,
+        "{name}: {} high, {} wide",
+        tree.height / M,
+        tree.width / M
+    );
+    // A willow's plain tree has more shapes than the others' most (its row's budget).
+    let most = SHAPES_MOST.max(kind.form().expect("a species has a row").budget);
+    assert!(tree.prims.len() < most, "{name}: {}", tree.prims.len());
+    // Where a cluster hangs decides which of its rim the holes of `tree.rs` cut off: over
+    // this many places one cut is larger than in `connected`'s trees, on wood all the same.
+    super::connected::assert_whole_within(&tree, name, 1600);
 }
 
 /// Every reaction at its hardest, towards each side.
@@ -250,30 +323,8 @@ fn a_shaped_tree_keeps_its_reach_its_shape_budget_and_its_trunk_in_one_piece() {
         } else {
             willow
         };
-        let shaping = of(&k, around);
-        let dice = super::connected::dice_of_age(kind, age);
-        let tree = Tree::new(
-            [0.0, 2.0e6, 0.0],
-            [0.0, 1.0, 0.0],
-            kind,
-            false,
-            None,
-            &mut super::connected::dice(dice),
-            Extra::Placed(shaping, super::place::Stand::Plain),
-        );
         let name = format!("{kind:?} age {age} place {place}");
-        assert!(
-            tree.height <= UP_REACH && tree.width <= SIDE_REACH,
-            "{name}"
-        );
-        assert!(
-            tree.prims.len() < SHAPES_MOST,
-            "{name}: {}",
-            tree.prims.len()
-        );
-        // Where a cluster hangs decides which of its rim the holes of `tree.rs` cut off: over
-        // this many places one cut is larger than in `connected`'s trees, on wood all the same.
-        super::connected::assert_whole_within(&tree, &name, 1600);
+        grows_whole(kind, age, of(&k, around), &name);
     });
 }
 

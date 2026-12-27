@@ -2166,13 +2166,15 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
                 .filter_map(|(i, p)| ends(p).map(|e| (i, e)))
                 .collect();
             for &(i, (a, b)) in &limbs {
-                // A buttress starts in the ground and ends on the trunk, and a limb that
-                // another goes on from is not the end of its chain.
+                // A buttress starts in the ground and ends on the trunk, a snaking root ends
+                // in the ground, and a limb that another goes on from is not the end of its
+                // chain.
                 let goes_on = limbs
                     .iter()
                     .any(|&(_, (c, _))| distance(minus(c, b)) < 0.01);
                 let bottle_top = kind == Kind::Baobab && tree.prims[i].trunk;
-                if a[2] < 0.0 || goes_on || stem_tops.contains(&i) || bottle_top {
+                let root = b[2] < 0.0 && tree.prims[i].trunk;
+                if a[2] < 0.0 || root || goes_on || stem_tops.contains(&i) || bottle_top {
                     continue;
                 }
                 tips += 1;
