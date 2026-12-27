@@ -2172,3 +2172,11 @@ The order is now: the bubble within about 25 m (ground and its trees), then what
 - **The 13 frames a second** of these runs is the present wait, not the game. With Fifo the GPU is 0 to 25 % busy and each frame waits about 65 ms for the surface; with vsync off (instrumented build) the same scene ran at 80 to 170 frames a second with the GPU at 99 %. `nvidia-smi` reported no active display on the card during the runs, so the likeliest cause is a monitor that is off or on another input; that was not checked at the desk. Workers held back (512 jobs not yet taken in) were 0.6 to 0.7 of 14 in the first 29 s with Fifo and 1.1 with vsync off.
 - **The scene thread** used 0.47 to 0.50 of a core on average, over 0.7 of one in about a third of the seconds (mostly taking finished bricks in), and held the workers back by 0.1 to 0.2 of 14 on average: not what limits loading here.
 - **Memory with mimalloc.** At the same number of finished jobs (480 000) the peak working set so far was 6.9 GB with the process heap and 7.2 to 7.5 GB with mimalloc, so about 0.2 to 0.6 GB of the 2.1 GB above is the allocator and the rest is more of the world loaded (4 million further jobs). The heap also gave memory back late in its runs (down to 4.4 to 5.5 GB), mimalloc did not.
+
+## The middle storey (#435)
+
+A third layer of Plants: young trees and bushes, at most 2 candidates a 6.4 m cube, in levels 0 to 4.
+
+- **Memory.** Its own cache of sites: a 128th of the memory to use, from 16 MiB to 192 MiB (`MIDDLE_SITE_MEMORY`), 64 KiB nominal a slot with the real bytes counted (largest measured cube: 36 KiB), plus the coarse-level cache of blocks that every layer has, which this one rarely asks (boxes of more than 64 blocks).
+- **Threads.** It adds no serial path: it is made with the brick, on the thread that makes the brick.
+- **Scene memory** was not measured (owed with the showcase run). Young trees add leaves above the ground bricks of a forest, up to about 5 m.
