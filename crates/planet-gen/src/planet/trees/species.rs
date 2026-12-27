@@ -799,6 +799,8 @@ static FORMS: [Form; 19] = [
         clump: (0.55, 0.85),
         flat: 0.75,
         fill: 0.55,
+        // Its small, open crown's coarse masses, at the usual size, hold too much for its leaf.
+        mass: 0.5,
         foot: Foot::Stilts,
         ..LEAFY
     },

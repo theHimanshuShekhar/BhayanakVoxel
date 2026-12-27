@@ -206,7 +206,8 @@ mod tests {
                 .count()
         }
 
-        /// The hectares of the disk that a bush of a shore row may stand on: its dry ground.
+        /// The hectares of the disk that a bush of a shore row may stand on: its dry ground
+        /// outside the open channels.
         fn dry_hectares(&self, planet: &Planet) -> f64 {
             let cells = -self.radius as i32..self.radius as i32;
             let dry = (cells.clone())
@@ -221,7 +222,9 @@ mod tests {
                         let off = at[0] * self.frame[0][a] + at[1] * self.frame[1][a];
                         self.centre[a] + off * M
                     });
-                    planet.ground_height(p) >= 0.3 * M
+                    let height = planet.ground_height(p);
+                    let out = (planet.sea_radius() + height) / length(p);
+                    height >= 0.3 * M && !planet.in_lane(p.map(|c| c * out))
                 })
                 .count();
             dry as f64 / 1e4

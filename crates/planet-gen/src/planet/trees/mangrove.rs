@@ -83,7 +83,7 @@ impl Planet {
     }
 
     /// Whether `anchor` is in one of the shore's open channels.
-    fn in_lane(&self, anchor: [f64; 3]) -> bool {
+    pub(super) fn in_lane(&self, anchor: [f64; 3]) -> bool {
         let at = anchor.map(|c| c.round() as i32);
         crate::value_noise(self.map.seed() ^ LANE_SALT, at, LANE_CELL, &mut None).abs() < LANE
     }
