@@ -89,6 +89,24 @@ pub struct ProvinceSite {
     past_ice: f64,
 }
 
+impl ProvinceSite {
+    /// Its position in km from the centre.
+    pub(crate) fn at(&self) -> [f64; 3] {
+        self.at
+    }
+
+    /// What it drew for its beds (#418): a pair of layers' thickness in metres, the hard and the
+    /// soft layer's hardness, and the dip in degrees.
+    pub fn strata(&self) -> [f64; 4] {
+        [
+            self.strata_thickness_m,
+            self.strata_hard,
+            self.strata_soft,
+            self.strata_dip_degrees,
+        ]
+    }
+}
+
 /// The blended values of the Provinces at one point. All fields are continuous in the point
 /// except `kind` and `dominant_style` (which name the nearest site for tests and tools).
 #[derive(Clone, Copy, Debug)]
@@ -260,6 +278,12 @@ impl Provinces {
         Provinces::new(seed, radius_voxels, feature_radius, &plates, &noises.plates)
     }
 
+    /// The unit direction `up` as the Provinces' own warp moves it, in km from the centre: the
+    /// Province there is the site nearest to it.
+    pub(crate) fn warped(&self, up: [f64; 3]) -> [f64; 3] {
+        self.warp.apply(up.map(|c| c * self.radius_km), up)
+    }
+
     pub fn sites(&self) -> &[ProvinceSite] {
         &self.sites
     }
@@ -288,7 +312,19 @@ impl Provinces {
 
     /// The blended Provinces at the unit direction `up`.
     pub fn sample(&self, up: [f64; 3]) -> ProvinceSample {
-        let q = self.warp.apply(up.map(|c| c * self.radius_km), up);
+        self.sample_each(up, |_, _| {})
+    }
+
+    /// [`Provinces::sample`], giving `each` the weight and the valley spacing (km) of every site
+    /// that takes part in the blend, in the sites' order. A value that sets a noise's wavelength
+    /// cannot be blended first (#511): the noise is sampled at each site's own fixed spacing and
+    /// the results are blended by these weights.
+    pub(super) fn sample_each(
+        &self,
+        up: [f64; 3],
+        mut each: impl FnMut(f64, f64),
+    ) -> ProvinceSample {
+        let q = self.warped(up);
         let mut d_min = f64::MAX;
         for s in &self.sites {
             let d = [q[0] - s.at[0], q[1] - s.at[1], q[2] - s.at[2]];
@@ -316,6 +352,7 @@ impl Provinces {
             if w > best.0 || (w == best.0 && index < best.1) {
                 best = (w, index);
             }
+            each(w, s.valley_spacing_km);
             total += w;
             hard += w * s.hardness;
             lo += w * s.hardness_lo;
@@ -359,6 +396,22 @@ impl Provinces {
     /// The Province kind at the unit direction `up` (the nearest site).
     pub fn kind_at(&self, up: [f64; 3]) -> ProvinceKind {
         self.sample(up).kind
+    }
+
+    /// The index of the site that [`Provinces::sample`] finds nearest at the unit direction `up`
+    /// (in the Provinces' warped space).
+    pub fn nearest_site(&self, up: [f64; 3]) -> usize {
+        let q = self.warped(up);
+        let mut best = (f64::INFINITY, 0usize);
+        for (index, site) in self.sites.iter().enumerate() {
+            let at = site.at();
+            let d = [q[0] - at[0], q[1] - at[1], q[2] - at[2]];
+            let d = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if d < best.0 {
+                best = (d, index);
+            }
+        }
+        best.1
     }
 }
 
