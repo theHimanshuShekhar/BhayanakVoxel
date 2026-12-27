@@ -299,7 +299,8 @@ impl Builder<'_> {
             return;
         }
         let leaf = hang.leaf;
-        let mut deepest = 0.0f64;
+        // The foot of the strand that hangs lowest.
+        let mut lowest = from;
         for strand in 0..dice.count(hang.strands) {
             let (mut start, mut length) = (from, length);
             if strand > 0 {
@@ -310,18 +311,19 @@ impl Builder<'_> {
             }
             // Out from the cluster's heart, which has no holes, to where it falls.
             self.leaf_limb(c, start, hang.radii, leaf, Some(CORD_LEVELS));
-            self.cord(start, length, hang.radii, leaf, dice);
-            deepest = deepest.max(length);
+            let foot = self.cord(start, length, hang.radii, leaf, dice);
+            if foot[2] <= lowest[2] {
+                lowest = foot;
+            }
         }
         if hang.coarse {
-            // From the cluster's heart to the longest strand's end.
-            let foot = [from[0], from[1], from[2] - deepest];
+            // From the cluster's heart to the lowest strand's end.
             let radii = (COARSE_RADIUS, COARSE_RADIUS);
-            self.leaf_limb(c, foot, radii, leaf, Some(COARSE_LEVELS));
+            self.leaf_limb(c, lowest, radii, leaf, Some(COARSE_LEVELS));
         }
     }
 
-    /// A cord of `length` metres from `from` down, which sways a little on its way.
+    /// A cord of `length` metres from `from` down, which sways a little on its way: its foot.
     fn cord(
         &mut self,
         from: [f64; 3],
@@ -329,7 +331,7 @@ impl Builder<'_> {
         radii: (f64, f64),
         leaf: Material,
         dice: &mut Dice,
-    ) {
+    ) -> [f64; 3] {
         let steps = (length / SEGMENT) as u32 + 1;
         let drop = length / f64::from(steps);
         let mut p = from;
@@ -347,6 +349,7 @@ impl Builder<'_> {
             self.leaf_limb(p, q, radii, leaf, Some(CORD_LEVELS));
             p = q;
         }
+        p
     }
 
     /// At most `most` woody ropes, each sagging from one bough to another, some with an end that
