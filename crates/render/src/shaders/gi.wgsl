@@ -17,7 +17,8 @@
 //     side, past the reach of these rays); on a surface, the light the cache has
 //     there times its colour. Where the cache has nothing there yet, or has a cell that no one has
 //     fed for a while, the pixel works out the landing's light itself (`gi_fill`: the sun, an
-//     emitter sample and one more bounce, read from the cache) and adds it to the cache. The
+//     emitter sample and one more bounce, read from the cache, or walked on from where the cache
+//     has nothing: `gi_walk`) and adds it to the cache. The
 //     sample that the pixel took of its own surface is added to the cache too, for one pixel in
 //     sixteen (the cell's light is then the mean of a surface's pixels), so that the cache is
 //     fed from what the camera sees, and the contention of the adds stays bounded.
@@ -191,9 +192,67 @@ fn gi_distance(ray: Ray, landed: Hit) -> f32 {
     return length(vec3<f32>(ray.cell - camera.cell.xyz) + landed.position - camera.origin.xyz);
 }
 
+// The most surfaces past the first landing that `gi_walk` goes over, and the number of them it
+// takes before the roulette may end it.
+const GI_WALK_MAX = 8u;
+const GI_WALK_SURE = 2u;
+const GI_WALK_SEED = 0x9e3779b9u;
+
+// The light incident on `start`, a surface the ray `came` landed on that the cache has no cell for: a
+// path of its own, which takes the sun, an emitter and the sky at each surface it goes over, until
+// it lands on one the cache knows. Only visible surfaces and the landings of their bounces get
+// cells, so to count an unknown one as dark loses every light that arrives by more bounces than
+// those (most of a cave's daylight, #489). No cell is added for a surface of the path: nothing
+// would feed it.
+fn gi_walk(came: Ray, start: Hit, pixel_seed: u32) -> vec3<f32> {
+    let n = frame.gi.x;
+    var ray = came;
+    var hit = start;
+    var total = vec3<f32>(0.0);
+    var through = vec3<f32>(1.0);
+    for (var k = 0u; k < GI_WALK_MAX; k++) {
+        let seed = pixel_seed ^ (GI_WALK_SEED * (k + 1u));
+        let g = sample_group(seed, n, GI_GROUP_FILL, false);
+        let lamps = sample_group(seed, n, GI_GROUP_FILL_EMITTER, false);
+        total += through * (gi_sun(ray, hit, g.zw) + gi_emitters(ray, hit, hit.normal, lamps));
+        let next = gi_bounce(ray, hit, hit.normal, g.xy);
+        // lighting: Bounce light
+        let landed = trace_within(next, frame.gi_reach.x);
+        if !landed.hit {
+            // lighting: Clouds
+            let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
+            // lighting: Sky and atmosphere
+            total += through * escaped_sky(next.dir) * dim;
+            break;
+        }
+        total += through * gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
+        // lighting: Per-Voxel colour variation
+        let albedo = surface_albedo(landed, false);
+        through *= albedo;
+        // lighting: Bounce light
+        let cell = cache_incident(landed.voxel, landed.normal, gi_distance(next, landed));
+        if cell.known {
+            total += through * cell.light;
+            break;
+        }
+        // Russian roulette by the last surface's brightest channel: a path of dark rock ends soon,
+        // one over snow goes on.
+        if k >= GI_WALK_SURE {
+            let keep = min(max(albedo.r, max(albedo.g, albedo.b)), 1.0);
+            if unit_f32(pixel_hash(vec2<u32>(seed, n), GI_SEED)) >= keep {
+                break;
+            }
+            through /= keep;
+        }
+        ray = next;
+        hit = landed;
+    }
+    return total;
+}
+
 // One sample of the light incident on the surface `hit` that a bounce ray landed on: the sun, an
-// emitter, and one more bounce that reads the cache where it lands (what the cache does not have
-// yet it counts as dark). This is what the cache's cells are made of.
+// emitter, and one more bounce that reads the cache where it lands, or walks on from there
+// (`gi_walk`) if the cache has nothing yet. This is what the cache's cells are made of.
 fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> CacheSample {
     let n = frame.gi.x;
     let g = sample_group(pixel_seed, n, GI_GROUP_FILL, false);
@@ -213,10 +272,12 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> CacheSample {
     light += gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
     // lighting: Bounce light
     let cell = cache_incident(landed.voxel, landed.normal, gi_distance(next, landed));
-    if cell.known {
-        // lighting: Per-Voxel colour variation
-        light += surface_albedo(landed, false) * cell.light;
+    var beyond = cell.light;
+    if !cell.known {
+        beyond = gi_walk(next, landed, pixel_seed);
     }
+    // lighting: Per-Voxel colour variation
+    light += surface_albedo(landed, false) * beyond;
     return CacheSample(sun + light, light, false);
 }
 
