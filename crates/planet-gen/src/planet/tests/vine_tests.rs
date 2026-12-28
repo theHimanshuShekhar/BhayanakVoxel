@@ -200,9 +200,9 @@ fn the_curtains_are_in_the_bricks_at_every_level_they_claim_and_never_in_air() {
     let planet = vined_planet();
     let cords = planet_cords(40);
     assert!(cords.len() >= 10, "{} cords", cords.len());
-    let mut seen = [0usize; 4];
+    let mut seen = [0usize; STRAND_MAX_LEVEL + 1];
     for cord in cords.iter().take(30) {
-        for level in 0..=STRAND_MAX_LEVEL {
+        for (level, seen) in seen.iter_mut().enumerate() {
             let mut bricks = std::collections::BTreeSet::new();
             let mut s = 0.0;
             while s < cord.length {
@@ -227,7 +227,21 @@ fn the_curtains_are_in_the_bricks_at_every_level_they_claim_and_never_in_air() {
                 if vines > 0 {
                     assert!(!planet.air_below(level, coord), "level {level} {coord:?}");
                 }
-                seen[level] += vines;
+                *seen += vines;
+                // What a thread remembers of a cube drops no cord, here or some metres off.
+                for off in [-9, 0, 9] {
+                    let samples = Samples::new(level, BrickCoord(coord.0.map(|c| c + off)));
+                    let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+                    let mut direct = 0;
+                    planet
+                        .formations
+                        .hanging_near(&planet.map, low, high, &mut |_, shape| {
+                            let seed = planet.map.seed();
+                            shape.strands(seed, low, high, samples.size, &mut |_| direct += 1);
+                            false
+                        });
+                    assert_eq!(planet.strands(low, high, samples.size).len(), direct);
+                }
             }
         }
     }

@@ -815,6 +815,10 @@ impl Kind for LeaningCliffs {
         Effect::Add
     }
 
+    fn hangs(&self) -> bool {
+        true
+    }
+
     fn reach_above(&self) -> f64 {
         REACH_ABOVE
     }

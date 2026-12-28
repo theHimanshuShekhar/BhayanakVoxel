@@ -401,6 +401,12 @@ pub trait Kind: Send + Sync {
         None
     }
 
+    /// Whether shapes of the kind can hang curtains of vines (#530). Only those are asked for
+    /// cords, so that a brick pays nothing for the other kinds.
+    fn hangs(&self) -> bool {
+        false
+    }
+
     /// Whether the kind can be allowed at `texel`: a cheap test, false meaning that
     /// [`Kind::allowance`] is zero there, which spares the map's scan the call. The default is yes.
     fn may_allow(&self, _texel: &Texel) -> bool {
@@ -587,6 +593,23 @@ pub(crate) fn kept_now() -> usize {
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The edge of the cubes that a thread remembers being near a curtain or not, in Voxels: 25.6 m,
+/// which every brick that has curtains lies wholly inside one of.
+const HANG_CELL: f64 = 512.0;
+/// How many of those cubes a thread remembers: 8 KB.
+const HANG_CELLS: usize = 256;
+
+/// A Planet's Formations and one of their cubes of [`HANG_CELL`], and whether it is near.
+type Hanging = Option<((u64, [i32; 3]), bool)>;
+
+/// What [`Formations::hanging_near`] calls for each shape, with its kind.
+type HangingVisit<'a> = dyn FnMut(&dyn Kind, &Arc<dyn Shape>) -> bool + 'a;
+
+thread_local! {
+    static HANGING: [std::cell::Cell<Hanging>; HANG_CELLS] =
+        const { [const { std::cell::Cell::new(None) }; HANG_CELLS] };
+}
 
 /// A kind with where the map allows it, found when the Planet's Formations are made.
 struct Entry {
@@ -999,22 +1022,71 @@ impl Formations {
     }
 
     /// Calls `visit` for each cord of a curtain (#530) that may have a Voxel `size` wide in the
-    /// box from `low` to `high`, of the shapes within `margin` of it, in the order of the kinds
-    /// and their cubes.
+    /// box from `low` to `high`, of the shapes within [`CURTAIN_MARGIN`] of it, in the order of
+    /// the kinds and their cubes.
     pub(crate) fn strands_in(
         &self,
         map: &WorldMap,
         low: [f64; 3],
         high: [f64; 3],
-        (size, margin): (f64, f64),
+        size: f64,
         visit: &mut dyn FnMut(&Strand),
     ) {
-        for (at, kind) in self.added_near(map, low, high, margin) {
-            kind.near(self.context(map, at), low, high, margin, &mut |shape| {
-                shape.strands(map.seed(), low, high, size, visit);
-                false
-            });
+        // Every brick by the ground asks, and nearly all are far from any curtain.
+        let cell = low.map(|c| (c / HANG_CELL).floor() as i32);
+        let one_cell = cell == high.map(|c| (c / HANG_CELL).floor() as i32);
+        if one_cell && !self.curtains_near(map, cell) {
+            return;
         }
+        self.hanging_near(map, low, high, &mut |kind, shape| {
+            if kind.seen_at(size) {
+                shape.strands(map.seed(), low, high, size, visit);
+            }
+            false
+        });
+    }
+
+    /// Whether a shape under vines is within [`CURTAIN_MARGIN`] of the cube of [`HANG_CELL`] at
+    /// `cell`, and so of any box inside it: asked once a cube on a thread, and remembered. It
+    /// only saves work, as the answer is a function of the cube alone.
+    fn curtains_near(&self, map: &WorldMap, cell: [i32; 3]) -> bool {
+        let slot = crate::hash(self.id, cell) as usize % HANG_CELLS;
+        let key = (self.id, cell);
+        if let Some((kept, near)) = HANGING.with(|h| h[slot].get())
+            && kept == key
+        {
+            return near;
+        }
+        let low = cell.map(|c| f64::from(c) * HANG_CELL);
+        let high = low.map(|c| c + HANG_CELL);
+        let near = self.hanging_near(map, low, high, &mut |_, shape| shape.vines() > 0.0);
+        HANGING.with(|h| h[slot].set(Some((key, near))));
+        near
+    }
+
+    /// Calls `visit` for each shape that can hang curtains within [`CURTAIN_MARGIN`] of the box
+    /// from `low` to `high`, with its kind, until it says `true`; whether it did.
+    pub(crate) fn hanging_near(
+        &self,
+        map: &WorldMap,
+        low: [f64; 3],
+        high: [f64; 3],
+        visit: &mut HangingVisit<'_>,
+    ) -> bool {
+        self.entries.iter().enumerate().any(|(at, entry)| {
+            let kind = entry.kind.as_ref();
+            kind.hangs()
+                && entry
+                    .allowed
+                    .near_box(map, low, high, kind.reach_aside() + CURTAIN_MARGIN)
+                && kind.near(
+                    self.context(map, at),
+                    low,
+                    high,
+                    CURTAIN_MARGIN,
+                    &mut |shape| visit(kind, shape),
+                )
+        })
     }
 
     /// The added kinds, with their numbers, that are seen at Voxels `margin` apart and allowed

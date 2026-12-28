@@ -6,7 +6,7 @@ use brick_store::{Brick, BrickCoord, Material, VoxelMask};
 
 use super::surface::Column;
 use super::{Planet, Samples, biomes};
-use crate::formation::{CURTAIN_MARGIN, Shape};
+use crate::formation::Shape;
 use crate::vines::{CLIFF_VINE, CLIFF_VINE_LEAVES, STRAND_MAX_LEVEL, Strand};
 use crate::world_map::voxels;
 
@@ -48,13 +48,10 @@ impl Planet {
     pub(super) fn strands(&self, low: [f64; 3], high: [f64; 3], size: f64) -> Vec<Strand> {
         let mut found = Vec::new();
         if size <= f64::from(1u32 << STRAND_MAX_LEVEL) && self.formations.adds() {
-            self.formations.strands_in(
-                &self.map,
-                low,
-                high,
-                (size, CURTAIN_MARGIN),
-                &mut |strand| found.push(*strand),
-            );
+            self.formations
+                .strands_in(&self.map, low, high, size, &mut |strand| {
+                    found.push(*strand)
+                });
         }
         found
     }
