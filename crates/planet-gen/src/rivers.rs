@@ -1410,7 +1410,11 @@ impl Near {
                 // the bed no steeper than a ledge falls (#370).
                 if self.edges[q.edge].straight && !chute {
                     let hd = depth(r.raw_half)
-                        + if self.edges[r.edge].straight { CHUTE_DEEPER } else { 0.0 };
+                        + if self.edges[r.edge].straight {
+                            CHUTE_DEEPER
+                        } else {
+                            0.0
+                        };
                     let climb = r.water - hd + LEDGE_SLOPE * r.s;
                     raised = raised.min(climb.max(lift(0.0)));
                 }
