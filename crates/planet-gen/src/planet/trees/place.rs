@@ -1231,6 +1231,11 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
+        // As [`Planet::plant_layer`]: a far level's Plants stand on the ground without gullies.
+        let planet = self.seen_from(size);
+        if planet.gullies.is_none() && self.gullies.is_some() {
+            return planet.plant_reach(layer, level, low, high);
+        }
         // A wide box is a question about ground that may be kilometres out: without the gullies,
         // which build no tile, and with the box widened by the most they move the ground.
         if self.gullies.is_some() && high[0] - low[0] > WIDE_PLANTS {
@@ -1436,6 +1441,11 @@ impl Planet {
         point: [f64; 3],
         size: f64,
     ) -> Option<Material> {
+        // As [`Planet::plant_layer`]: a far Voxel's Plants stand on the ground without gullies.
+        let planet = self.seen_from(size);
+        if planet.gullies.is_none() && self.gullies.is_some() {
+            return planet.plant_in(layer, point, size);
+        }
         if !self.plants || !(1.0..=f64::from(1u32 << self.layer_levels(layer))).contains(&size) {
             return None;
         }

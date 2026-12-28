@@ -67,8 +67,9 @@ const GENTLE: f64 = voxels(40.0) as f64;
 
 /// The revision of the search's rules, raised when they change with no constant changing, so a
 /// cached map searches again. 2: the Formation rule reads its whole box, and the safety rules
-/// are dropped one at a time (#550).
-const SPAWN_RULES: u64 = 2;
+/// are dropped one at a time (#550). 3: the Spawn stands on the gully pass's ground (#419), so a
+/// cached point may not be on it.
+const SPAWN_RULES: u64 = 3;
 
 /// Salt of the Spawn's tries, so that they are not the world map's own randomness.
 const SPAWN_SALT: u64 = 0x510e_527f_ade6_82d1;
@@ -465,6 +466,16 @@ struct Target {
 /// Finds the Spawn of `planet` on `threads` threads (the world map's build's threads, or all of
 /// the machine's when a map is stretched).
 pub(crate) fn find(planet: &Planet, threads: usize) -> Spawn {
+    // The tries are scattered over the whole Planet, and on the gully pass's ground (#419) each
+    // would build tiles of its own: thousands of them in a world map's build. So the search reads
+    // the ground without gullies, and the Spawn it chooses is then stood on the ground as it is.
+    let mut spawn = search(&planet.clone().without_gullies(), threads);
+    spawn.point = planet.ground_point(spawn.direction);
+    spawn
+}
+
+/// The search itself, on the ground of `planet`.
+fn search(planet: &Planet, threads: usize) -> Spawn {
     let map = planet.map();
     let seed = map.seed() ^ SPAWN_SALT;
     let spawn_biomes = SPAWN_BIOMES.map(|name| {
