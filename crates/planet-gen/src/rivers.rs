@@ -1347,15 +1347,18 @@ impl Near {
                 if std::ptr::eq(r, q) || q.water <= r.floor {
                     continue;
                 }
-                // A tall fall's chute and the reaches before and after it: neither holds the other's
-                // bed up, which left a film too thin to cover the face (#370).
-                if (self.edges[q.edge].straight || self.edges[r.edge].straight)
-                    && (flows(q, r) || flows(r, q))
-                {
+                // A tall fall's chute and the reaches before and after it hold each other's beds
+                // up to the other's bed, not to its water: up to the water left a film too thin
+                // to cover the face, and not held at all the lower reach's round end dug a pit
+                // under the chute, with walls of water at its sides (#370).
+                let chute = (self.edges[q.edge].straight || self.edges[r.edge].straight)
+                    && (flows(q, r) || flows(r, q));
+                let top = if chute { q.floor.min(q.water) } else { q.water };
+                if top <= r.floor {
                     continue;
                 }
                 let gap = q.water - r.water;
-                let diff = q.water - r.floor;
+                let diff = top - r.floor;
                 let width = (0.35 * diff).max(1.0);
                 let band = (r.grad + q.grad) * width;
                 let gate = if gap >= JUNCTION_WALL {
@@ -1402,7 +1405,7 @@ impl Near {
                     // A junction ledge at or over the fall threshold, as wide as the higher
                     // river at its lip: the curtain's face is the lower channel's ground here,
                     // held up by this higher channel's cap (#370).
-                    if gap > LEDGE && r.s <= q.raw_half {
+                    if gap > LEDGE && r.s <= q.raw_half && !chute {
                         cap_high = cap_high.max(q.water);
                     }
                 }
