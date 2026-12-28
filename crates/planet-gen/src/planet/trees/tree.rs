@@ -574,7 +574,7 @@ impl Tree {
                 holes::hole(p, key, self.tunnel_key(), rho2) || holes::past_outline(p, key, rho2)
             }
             Shape::Cone { .. } => false,
-            Shape::Limb { .. } => prim.leaf && curtains::between_clumps(self.seed, prim, p),
+            Shape::Limb { .. } => prim.leaf && curtains::between_clumps(self.seed, prim, p, size),
             Shape::Fin { .. } | Shape::Snag(_) | Shape::Snapped { .. } => false,
         }
     }

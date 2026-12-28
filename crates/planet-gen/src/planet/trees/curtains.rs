@@ -73,6 +73,13 @@ struct Hang {
     leaf: Material,
     /// Whether the coarse levels draw it.
     coarse: bool,
+    /// The share of the curtains that are fuller: of the most strands, each [`FULL_RADII`] thick.
+    full: f64,
+    /// Whether the curtains go to the lowest of the clusters rather than to any of the lower half.
+    low: bool,
+    /// The least distance on the level between the clusters of two curtains within [`ABOVE`] of
+    /// one another, in metres, so that the curtains do not join into one sheet. 0 is none.
+    apart: f64,
 }
 
 const VINES: Hang = Hang {
@@ -84,6 +91,9 @@ const VINES: Hang = Hang {
     spread: 0.6,
     leaf: VINE_LEAVES,
     coarse: true,
+    full: 0.0,
+    low: false,
+    apart: 0.0,
 };
 const SOME_VINES: Hang = Hang { most: 3, ..VINES };
 const SHORT_VINES: Hang = Hang {
@@ -92,22 +102,43 @@ const SHORT_VINES: Hang = Hang {
     long: (4.0, 6.0),
     ..VINES
 };
-const BEARDS: Hang = Hang {
-    most: 14,
+const SHORT_BEARDS: Hang = Hang {
+    most: 8,
     strands: (1, 3),
-    length: (0.5, 1.8),
-    long: (1.8, 2.0),
+    length: (0.3, 0.8),
+    long: (0.8, 1.0),
     radii: (0.18, 0.1),
     spread: 0.4,
     leaf: BEARD_MOSS,
     coarse: false,
+    full: 0.0,
+    low: false,
+    apart: 0.0,
 };
-const SHORT_BEARDS: Hang = Hang {
-    most: 8,
-    length: (0.3, 0.8),
-    long: (0.8, 1.0),
-    ..BEARDS
+/// The grey moss of the swamp cypress: long, many and low enough to see from the ground, in
+/// narrow ragged strands with room between them. Its thin end is [`THINNEST`], which no other
+/// beard's is: that is how [`between_clumps`] knows it.
+const BEARDS: Hang = Hang {
+    most: 22,
+    strands: (1, 2),
+    length: (0.8, 2.6),
+    long: (2.6, 3.0),
+    radii: (0.15, THINNEST),
+    spread: 0.8,
+    full: 0.25,
+    low: true,
+    apart: 0.9,
+    ..SHORT_BEARDS
 };
+
+/// The radii of a strand of a fuller curtain, as [`Hang::radii`].
+const FULL_RADII: (f64, f64) = (0.18, THINNEST);
+/// The least distance from the first strand of such a curtain to another, in metres.
+const STRANDS_APART: f64 = 0.3;
+/// The core of a swamp cypress's beard at level 0, in metres: over 0.87 of a level-0 Voxel.
+const WISP: f64 = 0.05;
+/// How far above or below one another two clusters are for [`Hang::apart`] to hold, in metres.
+const ABOVE: f64 = 3.0;
 
 /// What hangs on a tree.
 #[derive(Clone, Copy, Default)]
@@ -164,11 +195,12 @@ fn draw(seed: u64, sort: i32, number: usize) -> Dice {
     }
 }
 
-/// Whether the local point `p` of the shape `prim` of the tree of `seed` is between two clumps of
-/// a leafy cord. A cord is its core of [`THINNEST`] all along; past the core, each short length of
-/// it reaches out on each of four sides as far as that side's own draw says, so its outline is
-/// ragged and no Voxel is loose.
-pub(super) fn between_clumps(seed: u64, prim: &Prim, p: [f64; 3]) -> bool {
+/// Whether the local point `p` of the shape `prim` of the tree of `seed`, a Voxel `size` wide, is
+/// between two clumps of a leafy cord. A cord is its core of [`THINNEST`] all along; past the core,
+/// each short length of it reaches out on each of four sides as far as that side's own draw says,
+/// so its outline is ragged and no Voxel is loose. A swamp cypress's beard is wispier: its core at
+/// level 0 is [`WISP`], and most of its clumps are short, with a long tuft here and there.
+pub(super) fn between_clumps(seed: u64, prim: &Prim, p: [f64; 3], size: f64) -> bool {
     if !matches!(prim.material, VINE_LEAVES | BEARD_MOSS) || (prim.lo, prim.hi) != CORD_LEVELS {
         return false;
     }
@@ -185,7 +217,12 @@ pub(super) fn between_clumps(seed: u64, prim: &Prim, p: [f64; 3]) -> bool {
     };
     let d: [f64; 3] = std::array::from_fn(|k| p[k] - a[k] - ab[k] * t);
     let q = d.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let core = THINNEST * M;
+    let wispy = prim.material == BEARD_MOSS && ra.min(rb) == (THINNEST * M) as f32;
+    let core = if wispy && size <= 1.0 {
+        WISP * M
+    } else {
+        THINNEST * M
+    };
     if q <= core {
         return false;
     }
@@ -197,6 +234,7 @@ pub(super) fn between_clumps(seed: u64, prim: &Prim, p: [f64; 3]) -> bool {
     let clump = ((a[2] + ab[2] * t) / (CLUMP * M)).floor() as i32;
     let draw =
         (crate::hash(seed ^ CURTAIN_SALT, [clump, side, cord]) >> 40) as f64 / (1u64 << 24) as f64;
+    let draw = if wispy { draw * draw } else { draw };
     let r = f64::from(ra) + (f64::from(rb) - f64::from(ra)) * t;
     q > core + (r - core) * draw
 }
@@ -260,17 +298,36 @@ impl Builder<'_> {
     fn hang_from_clusters(&mut self, prims: &[Prim], seed: u64, hang: Hang, density: f64) {
         let clusters = clusters(prims);
         let middle = clusters.iter().map(|(c, _)| c[2]).sum::<f64>() / clusters.len().max(1) as f64;
-        // The lower clusters first, each half in an order of the tree's own.
-        // Not those over the trunk, whose bark has its own vine (#525).
+        let bottom = clusters.iter().fold(middle, |low, (c, _)| low.min(c[2]));
+        // The lower clusters first, each half in an order of the tree's own. A low sort also
+        // leans towards the bottom: a cluster's height in the lower half counts as much as its
+        // draw. Not those over the trunk, whose bark has its own vine (#525).
         let mut hosts: Vec<(bool, u64, usize)> = (clusters.iter().enumerate())
             .filter(|(_, (c, _))| c[0] * c[0] + c[1] * c[1] >= OFF_TRUNK * OFF_TRUNK)
             .map(|(i, (c, _))| {
-                let order = crate::hash(seed ^ CURTAIN_SALT, [i as i32, 1, 1]);
+                let mut order = crate::hash(seed ^ CURTAIN_SALT, [i as i32, 1, 1]);
+                if hang.low {
+                    let height = (c[2] - bottom) / (middle - bottom).max(0.1);
+                    order = (order >> 2) + (height.min(1.0) * (1u64 << 62) as f64) as u64;
+                }
                 (c[2] > middle, order, i)
             })
             .collect();
         hosts.sort_unstable();
-        for &(_, _, i) in hosts.iter().take(hang.most) {
+        let mut taken: Vec<[f64; 3]> = Vec::new();
+        for &(_, _, i) in &hosts {
+            if taken.len() == hang.most {
+                break;
+            }
+            let c = clusters[i].0;
+            let close = |t: &[f64; 3]| {
+                let (x, y) = (c[0] - t[0], c[1] - t[1]);
+                x * x + y * y < hang.apart * hang.apart && (c[2] - t[2]).abs() < ABOVE
+            };
+            if taken.iter().any(close) {
+                continue;
+            }
+            taken.push(c);
             let mut dice = draw(seed, 0, i);
             if dice.next() < density {
                 self.curtain(clusters[i], hang, &mut dice);
@@ -298,20 +355,31 @@ impl Builder<'_> {
         if length < 0.25 {
             return;
         }
+        // A sort with no fuller ones draws nothing for it, so that its curtains stay as they are.
+        let (mut radii, mut strands) = (hang.radii, hang.strands);
+        if hang.full > 0.0 && dice.next() < hang.full {
+            (radii, strands) = (FULL_RADII, (strands.1, strands.1));
+        }
         let leaf = hang.leaf;
         // The foot of the strand that hangs lowest.
         let mut lowest = from;
-        for strand in 0..dice.count(hang.strands) {
+        for strand in 0..dice.count(strands) {
             let (mut start, mut length) = (from, length);
             if strand > 0 {
                 let half = 0.5 * hang.spread;
-                start[0] += dice.between((-half, half));
-                start[1] += dice.between((-half, half));
+                let (mut x, mut y) = (dice.between((-half, half)), dice.between((-half, half)));
+                if hang.apart > 0.0 {
+                    // Far enough from the first strand that the light shows between them.
+                    let wider = (STRANDS_APART / (x * x + y * y).sqrt().max(1e-6)).max(1.0);
+                    (x, y) = (x * wider, y * wider);
+                }
+                start[0] += x;
+                start[1] += y;
                 length *= dice.between((0.5, 1.0));
             }
             // Out from the cluster's heart, which has no holes, to where it falls.
-            self.leaf_limb(c, start, hang.radii, leaf, Some(CORD_LEVELS));
-            let foot = self.cord(start, length, hang.radii, leaf, dice);
+            self.leaf_limb(c, start, radii, leaf, Some(CORD_LEVELS));
+            let foot = self.cord(start, length, radii, leaf, dice);
             if foot[2] <= lowest[2] {
                 lowest = foot;
             }
@@ -446,6 +514,50 @@ mod tests {
     }
 
     #[test]
+    fn the_bricks_among_a_cypress_s_beards_are_the_same_at_1_4_and_all_threads() {
+        let planet = crate::planet::tests::planet();
+        let coords: std::collections::BTreeSet<[i32; 3]> = (super::super::tests::scan().boxes)
+            .iter()
+            .flat_map(|&(low, high)| planet.trees_in_box(low, high))
+            .find_map(|cube| {
+                let tree = cube.iter().find(|t| {
+                    t.kind == Kind::SwampCypress && matches!(t.seed % 6, 1 | 2 | 4 | 5)
+                })?;
+                Some(
+                    (tree.prims.iter())
+                        .filter(|p| p.material == BEARD_MOSS)
+                        .map(|p| {
+                            let at = tree.world_of_local(p.sphere().0);
+                            brick_store::VoxelCoord(at.map(|c| c.floor() as i32))
+                                .brick()
+                                .0
+                        })
+                        .collect(),
+                )
+            })
+            .expect("a swamp cypress with beards");
+        let coords: Vec<[i32; 3]> = coords.into_iter().collect();
+        let bricks = |threads: usize| {
+            machine::par_pieces(coords.len(), threads, |i| {
+                let brick = planet.brick(brick_store::BrickCoord(coords[i]));
+                let beard = (0..8 * 8 * 8).any(|n| {
+                    let at = brick_store::VoxelCoord([n % 8, n / 8 % 8, n / 64]);
+                    brick.get(at.local()) == Some(BEARD_MOSS)
+                });
+                (brick.content_hash(), beard)
+            })
+        };
+        let alone = bricks(1);
+        assert!(
+            alone.iter().any(|&(_, beard)| beard),
+            "no beard in the bricks"
+        );
+        for threads in [4, machine::threads()] {
+            assert_eq!(bricks(threads), alone, "{threads} threads");
+        }
+    }
+
+    #[test]
     fn every_curtain_has_level_bands_and_keeps_its_budget() {
         for (biome, kinds) in HANGING {
             for &kind in kinds {
@@ -556,5 +668,93 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The swamp cypress's grey moss shows from the ground (#529): about 19 beards on a tree, up
+    /// to 3 m long, some fuller, most of them well down the crown, apart from one another, all
+    /// inside the tree's reach and over its foot, and each joined to its tree.
+    #[test]
+    fn a_swamp_cypress_has_many_long_beards_low_in_its_crown() {
+        let (mut trees, mut beards, mut full, mut low) = (0, 0, 0, 0);
+        let mut longest: f64 = 0.0;
+        for i in 0..200 {
+            if !matches!(tree(Kind::SwampCypress, i).seed % 6, 1 | 2 | 4 | 5) {
+                continue;
+            }
+            let own = tree(Kind::SwampCypress, i);
+            let hosts = clusters(&own.prims);
+            let middle = hosts.iter().map(|(c, _)| c[2]).sum::<f64>() / hosts.len() as f64;
+            let draped = tree(Kind::SwampCypress, i).draped("Wetlands", 1.0);
+            assert!(draped.width <= SIDE_REACH, "{i}: {}", draped.width);
+            trees += 1;
+            // A strand is a limb from its cluster's heart, then the limbs of its cord.
+            let mut hearts = BTreeMap::new();
+            // Where the strands of each curtain start to fall.
+            let mut starts: BTreeMap<usize, Vec<[f32; 3]>> = BTreeMap::new();
+            let mut length = 0.0;
+            for p in &draped.prims[own.prims.len()..] {
+                let Shape::Limb { a, ab, ra, rb, .. } = p.shape else {
+                    panic!("{i}: a beard is limbs");
+                };
+                assert!(
+                    f64::from(a[2] + ab[2] - ra.max(rb)) > 0.0,
+                    "{i}: a beard in the ground"
+                );
+                let heart = hosts
+                    .iter()
+                    .position(|(c, _)| (0..3).all(|k| (c[k] * M - f64::from(a[k])).abs() < 1e-2));
+                match heart {
+                    Some(host) => {
+                        hearts.insert(host, f64::from(ra.max(rb)) > 0.165 * M);
+                        let start = std::array::from_fn(|k| a[k] + ab[k]);
+                        starts.entry(host).or_default().push(start);
+                        length = 0.0;
+                    }
+                    None => {
+                        length -= f64::from(ab[2]) / M;
+                        longest = longest.max(length);
+                    }
+                }
+            }
+            for (first, rest) in starts.values().filter_map(|s| s.split_first()) {
+                for other in rest {
+                    let (x, y) = (other[0] - first[0], other[1] - first[1]);
+                    let apart = f64::from((x * x + y * y).sqrt()) / M;
+                    assert!(
+                        apart >= STRANDS_APART - 1e-3,
+                        "{i}: strands {apart} m apart"
+                    );
+                }
+            }
+            for &a in hearts.keys() {
+                for &b in hearts.keys().filter(|&&b| b > a) {
+                    let (p, q) = (hosts[a].0, hosts[b].0);
+                    let (x, y) = (p[0] - q[0], p[1] - q[1]);
+                    assert!(
+                        x * x + y * y >= BEARDS.apart * BEARDS.apart
+                            || (p[2] - q[2]).abs() >= ABOVE,
+                        "{i}: two beards on one place"
+                    );
+                }
+            }
+            if trees <= 3 {
+                for level in CORD_LEVELS.0..=CORD_LEVELS.1 {
+                    let adrift = adrift(&draped, own.prims.len(), level);
+                    assert_eq!(adrift, 0, "{i}, level {level}");
+                }
+            }
+            beards += hearts.len();
+            full += hearts.values().filter(|&&fuller| fuller).count();
+            low += hearts.keys().filter(|&&h| hosts[h].0[2] <= middle).count();
+        }
+        eprintln!("{trees} trees: {beards} beards, {full} fuller, {low} low, {longest:.2} m");
+        assert!(trees > 50);
+        assert!((17 * trees..=20 * trees).contains(&beards), "{beards}");
+        assert!(
+            (6 * full > beards) && (3 * full < beards),
+            "{full} of {beards}"
+        );
+        assert!(10 * low > 9 * beards, "{low} of {beards}");
+        assert!(longest > 2.7 && longest <= 3.0 + 1e-3, "{longest}");
     }
 }
