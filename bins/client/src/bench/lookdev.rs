@@ -28,6 +28,9 @@ mod cloud_pairs;
 mod cold;
 #[cfg(test)]
 mod finder;
+// As `shots`: its generator record is read by the tests.
+#[cfg_attr(not(test), allow(dead_code))]
+mod province_shots;
 mod run;
 // The record of which generator and Planet the places are for is read by the tests that say when
 // they have moved, and by nothing else.
@@ -38,6 +41,9 @@ pub(crate) mod tour;
 
 pub use run::main;
 
+pub use province_shots::PROVINCE_SHOTS;
+#[cfg(test)]
+pub use province_shots::PROVINCES_RECORDED_FOR;
 pub use shots::SHOTS;
 #[cfg(test)]
 pub use shots::{RECORDED_FOR, RECORDED_RADIUS, RECORDED_SEED};
@@ -158,6 +164,41 @@ mod tests {
             .iter()
             .find(|s| s.name == name)
             .unwrap_or_else(|| panic!("no shot {name}"))
+    }
+
+    /// #420: one place for each Province kind, in `ProvinceKind::ALL`'s order, and what each one
+    /// looks at is in that kind on the client's Planet. The client's Planet has no Fjordland
+    /// Province (it has only the single fjords the ice cuts in other cold ranges, `docs/terrain.md`),
+    /// so the fjord place looks up one of those; if a generator gives the Planet a Fjordland
+    /// Province, this test says to move the place there.
+    #[test]
+    fn each_province_place_lies_in_its_kind() {
+        use planet_gen::provinces::ProvinceKind;
+        use planet_gen::world_map::Provinces;
+
+        assert_eq!(
+            PROVINCES_RECORDED_FOR,
+            planet_gen::GENERATOR_VERSION,
+            "the Province places are of another generator: run the province_places example again"
+        );
+        let provinces = Provinces::for_planet(RECORDED_SEED, RECORDED_RADIUS, machine::threads());
+        for (place, kind) in PROVINCE_SHOTS.iter().zip(ProvinceKind::ALL) {
+            assert!(place.name.starts_with("province "), "{}", place.name);
+            let held = provinces.sites().iter().any(|s| s.kind == kind);
+            assert_eq!(held, kind != ProvinceKind::Fjordland, "{}", place.name);
+            for key in place.keys {
+                let up = key.target.map(|c| c / length(key.target));
+                let found = provinces.sites()[provinces.nearest_site(up)].kind;
+                if held {
+                    assert_eq!(found, kind, "{}", place.name);
+                } else {
+                    // The single fjords are cut in the cold ranges of the collision belts.
+                    let range = [ProvinceKind::Alpine, ProvinceKind::CoastalRanges];
+                    assert!(range.contains(&found), "{}: {found:?}", place.name);
+                    assert!(up[1].abs() >= 0.45, "{}: not cold", place.name);
+                }
+            }
+        }
     }
 
     #[test]

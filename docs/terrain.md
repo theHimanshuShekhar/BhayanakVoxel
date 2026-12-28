@@ -948,6 +948,43 @@ Settled with you on 2026-12-24 (#418):
 - **One look-dev place for each Province kind** (an alpine valley, a fjord, a canyon, a lowland river, karst towers, a coastal range, badlands, a moor) on the local look board. You judge them by eye, with Sprez's frames as a mood reference, not a copy. The numbers are recorded beside them: the share of land over 30 and 45 degrees, the valley spacing, the lakes and the Glaciers' area.
 - The hard floors apply as always (holes, stalls and out-of-memory, determinism, a graceful low end, the scene under 4 GiB on the 4090 and 512 MiB on the low-end profile, Primary's FLIP at most 0.05).
 
+### Built in #420: a place for each kind, and its numbers
+
+**The places** are the `province …` shots of the look-dev tool (`bins/client/src/bench/lookdev/province_shots.rs`, pinned seed, sun 25°), written by `cargo run --release -p planet-gen --example province_places`. For each kind it takes windows of 4.9 km on the map that lie in the kind and have its signature, then the one nearest the 60th percentile in two measures, so a typical spot and not the most extreme one. Run `client lookdev --out DIR --shot province` for all eight.
+
+| Shot | Latitude, longitude | Why this spot |
+|---|---|---|
+| `province alpine valley` | 57.00, −51.39 | a river floor between walls of about 340 m, 1.1 km of relief behind |
+| `province fjord` | 56.05, 82.74 | the middle one of the Planet's three rare fjords: 13 km long, walls 240 m, water 340 m deep |
+| `province canyon` | 13.86, 157.03 | a river between stepped, banded walls of about 90 m |
+| `province lowland river` | −3.51, −108.30 | one large river over gentle ground (240 m of relief) |
+| `province karst` | 48.34, 128.96 | five knobs in 1 km of relief; broken ground, as the generator has no tower shape |
+| `province coastal range` | 56.68, −28.64 | 900 m of range straight out of the sea, seen from the water |
+| `province badlands` | −34.74, −79.39 | the most cut kind of ground there: steep banded slopes on both sides of a gully |
+| `province moor` | 53.05, 173.48 | high, gentle ground with a chain of lakes |
+
+#### The numbers
+
+`WorldMap::province_numbers` (`world_map/province_numbers.rs`), on the pinned 100 km seed (0xB4A7A9AC), generator 39, thermal pass on. `cargo run --release -p planet-gen --example province_numbers -- 3030886828 with` prints it.
+
+- **Grid:** the map's own 4096² texels a face, about 38 m. A texel's slope is its steepest step to one of its four neighbours, so anything narrower than a texel (strata risers, gullies, cliffs of the Relief detail) is not counted.
+- **Valley spacing:** the land's area over the length of its valley floors (texels draining 1 km² or more).
+- **Lakes:** bodies of one level, each counted for the kind most of it lies in. **Glaciers:** the area where ice stands over the ground.
+
+| Province kind | Land km² | Over 30° | Over 45° | Valley spacing km | Lakes | Glaciers km² |
+|---|---:|---:|---:|---:|---:|---:|
+| alpine | 21,601 | 10.4% | 4.9% | 1.43 | 1,273 | 453 |
+| fjordland | 0 | – | – | – | 0 | 0 |
+| canyon country | 1,166 | 11.7% | 4.0% | 2.50 | 8 | 0 |
+| rolling lowland | 805 | 10.6% | 2.1% | 2.07 | 13 | 0 |
+| karst towers | 6,282 | 9.0% | 3.7% | 1.81 | 147 | 57 |
+| coastal ranges | 15,189 | 10.0% | 5.7% | 1.59 | 758 | 224 |
+| badlands | 5,322 | 17.4% | 9.2% | 1.53 | 146 | 106 |
+| highland moor | 5,694 | 5.2% | 2.0% | 1.81 | 162 | 7 |
+| whole Planet | 56,058 | 10.3% | 5.1% | 1.58 | 2,507 | 848 |
+
+The pinned Planet has no fjordland Province. Its fjords are the rare single ones of other cold ranges, so the fjord place is one of those.
+
 ### Tickets (filed 2026-12-16)
 
 1. **#417 Map and Provinces**: the 4096² map, its memory-mapped cache and the progress screen; Provinces, `provinces.toml` and the eight kinds; hardness in erosion and hillslope diffusion; the shared warp. First.
