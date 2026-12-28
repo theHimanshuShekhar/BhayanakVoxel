@@ -402,7 +402,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 196] = [
+    const IDS: [(u16, &str); 197] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -599,6 +599,7 @@ waterlogged = false
         (212, "kelp water"),
         (213, "moraine rubble"),
         (214, "blue ice"),
+        (241, "mangrove root"),
     ];
 
     #[test]
@@ -668,6 +669,7 @@ waterlogged = false
             "kelp",
             "kelp blade",
             "kelp water",
+            "mangrove root",
         ] {
             assert!(walk(name), "{name}");
         }
@@ -719,7 +721,16 @@ waterlogged = false
             .filter(|d| d.waterlogged)
             .map(|d| d.name.as_str())
             .collect();
-        assert_eq!(logged, ["seagrass", "kelp", "kelp blade", "kelp water"]);
+        assert_eq!(
+            logged,
+            [
+                "seagrass",
+                "kelp",
+                "kelp blade",
+                "kelp water",
+                "mangrove root"
+            ]
+        );
         for id in 0..=u16::MAX {
             let want = table.get(Material(id)).is_some_and(|d| d.waterlogged);
             assert_eq!(MaterialTable::waterlogged(Material(id)), want, "id {id}");
@@ -885,9 +896,9 @@ waterlogged = false
         // of the grass blades (#434), the two leaves and five barks of the species (#522), the bed
         // of a far seagrass meadow (#531), kelp's stipe, blade and far water (#532), the bark
         // tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525),
-        // the leaves, barks and sunlit leaves of the kinds of #524, and the two of the Glaciers
-        // (#418: moraine rubble and blue ice).
-        assert_eq!(count(Category::Natural), 173);
+        // the leaves, barks and sunlit leaves of the kinds of #524, the two of the Glaciers
+        // (#418: moraine rubble and blue ice), and the mangrove's root (#533).
+        assert_eq!(count(Category::Natural), 174);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

@@ -330,3 +330,35 @@ pub(super) fn forest_edge(t: &Tour) -> Result<Found, String> {
         cave: false,
     })
 }
+
+/// A mangrove coast from the water (#533): the node of the Mangrove coast with the most
+/// mangroves within 40 m that has the sea 40 and 80 m out along one of 16 bearings.
+pub(super) fn mangrove_coast(t: &Tour) -> Result<Found, String> {
+    let w = t.world;
+    let nodes = candidates(t, &ids(&["Mangrove coast"]), (-5.0, 5.0), 48);
+    let best = t.survey.best_in(1, nodes.len(), |n| {
+        let d = t.survey.dirs[nodes[n]];
+        let out = World::headings(16).find(|&b| {
+            [0.04, 0.08]
+                .iter()
+                .all(|&km| w.height(w.walk(d, b, km)) < 0.0)
+        })?;
+        let count = plants_near(w, d, 40.0)
+            .iter()
+            .filter(|s| s.kind == PlantKind::Mangrove)
+            .count();
+        (count > 0).then_some((count as f64, (d, out, count)))
+    });
+    let (_, _, (d, out, count)) = best.ok_or("no Mangrove coast has a mangrove by open sea")?;
+    Ok(Found {
+        note: format!(
+            "{count} mangroves within 40 m at {}, from 60 m out to sea",
+            degrees(d)
+        ),
+        camera: Spot::Sea(w.walk(d, out, 0.06), 2.0),
+        target: Spot::Eye(d, 3.0),
+        site: Spot::Eye(d, 0.0),
+        sun: Sun::Elevation(NOON),
+        cave: false,
+    })
+}

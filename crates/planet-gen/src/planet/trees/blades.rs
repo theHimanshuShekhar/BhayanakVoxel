@@ -26,7 +26,7 @@ use brick_store::{Material, VoxelMask};
 use super::super::crystals::{dot, unit};
 use super::super::*;
 use super::blade_columns::{Columns, Eval, Key, TILE, Tile};
-use super::{Layer, Tree, seagrass};
+use super::{LAND_MIN, Layer, Tree, seagrass};
 use crate::biomes;
 
 /// How far above its column's ground a blade can be, in Voxels: the most that any shortcut for the
@@ -475,7 +475,7 @@ impl Planet {
         if none(&blend) && none(&self.map.frayed_blend(up, 1.0, &mut cache.warp)) {
             return None;
         }
-        let footing = self.footing(up, fields, &blend, None, cache)?;
+        let footing = self.footing(up, fields, &blend, LAND_MIN, None, cache)?;
         if !footing.own || footing.snowy {
             return None;
         }

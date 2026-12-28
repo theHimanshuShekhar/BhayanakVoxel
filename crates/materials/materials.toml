@@ -4181,3 +4181,24 @@ density = 917.0
 fluid = "none"
 walk_through = false
 waterlogged = false
+
+[[material]]
+id = 241
+name = "mangrove root"
+category = "natural"
+colour = [0.125, 0.085, 0.06]
+noise_scale = 1.0
+hue_jitter = 5.0
+value_jitter = 0.18
+roughness = 0.9
+metalness = 0.0
+emissive = [0.0, 0.0, 0.0]
+emissive_intensity = 0.0
+transparency = 0.0
+transmission = 0.0
+ior = 1.0
+hardness = 0.5
+density = 700.0
+fluid = "none"
+walk_through = true
+waterlogged = true

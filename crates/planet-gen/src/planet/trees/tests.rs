@@ -184,6 +184,12 @@ pub(in crate::planet) fn scan() -> &'static Scan {
                 boxes.push((low, high));
             }
         }
+        // Mangroves stand at the waterline, which a box round a shore texel does not reach.
+        for &up in super::mangrove::tests::shores() {
+            let (low, high) = box_at(up, 640.0);
+            sites.extend(planet().plant_sites(low, high));
+            boxes.push((low, high));
+        }
         Scan { boxes, sites }
     })
 }
@@ -422,6 +428,12 @@ fn a_plant_only_fills_air() {
                     for x in 0..8u8 {
                         let local = [x, y, z];
                         match terrain.get(local) {
+                            // The sea holds the roots of the mangroves that stand in it (#533).
+                            Some(WATER) => {
+                                let at = Samples::new(level, coord).at(local);
+                                let rooted = planet.mangrove_at(level, at, Some(WATER));
+                                assert_eq!(made.get(local), rooted);
+                            }
                             Some(m) => assert_eq!(made.get(local), Some(m)),
                             None => plant += usize::from(made.get(local).is_some()),
                         }
@@ -500,6 +512,13 @@ fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
                     for y in 0..8u8 {
                         for x in 0..8u8 {
                             let local = [x, y, z];
+                            if without.get(local) == Some(WATER) {
+                                // The sea holds the roots of its mangroves (#533).
+                                let at = samples.at(local);
+                                let want = planet.mangrove_at(level, at, Some(WATER));
+                                assert_eq!(with.get(local), want, "{coord:?} {local:?} {level}");
+                                continue;
+                            }
                             if without.get(local).is_some() {
                                 assert_eq!(with.get(local), without.get(local));
                                 continue;
@@ -1923,7 +1942,7 @@ fn the_widest_leafy_trees_stay_under_the_side_limit() {
     }
 }
 
-const SPECIES: [Kind; 18] = [
+const SPECIES: [Kind; 19] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -1942,6 +1961,7 @@ const SPECIES: [Kind; 18] = [
     Kind::JungleTree,
     Kind::SmallJungleTree,
     Kind::Palm,
+    Kind::Mangrove,
 ];
 
 /// Every species has leaf clusters, masses and an envelope, so that it holds at every level, and

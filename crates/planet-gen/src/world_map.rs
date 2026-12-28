@@ -422,9 +422,9 @@ pub struct ElevationCell {
 /// centre and about it; and the temperature there. See `planet::surface`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blend {
-    /// The Biomes of the four texels whose centres surround the place, in the order of their
-    /// ids (two of them may be one Biome). The order is the order that the mixing noise picks
-    /// them in, so it must not depend on which corner of the cell a Biome's texel is: picked in
+    /// The Biomes of the four texels whose centres surround the place, in the order that the
+    /// mixing noise picks them in, [`biomes::Biome::blend_order`] (two of them may be one Biome).
+    /// The order must not depend on which corner of the cell a Biome's texel is: picked in
     /// corner order, a border stepped from each cell to the next (#362, a sawtooth of 40 m).
     pub biomes: [BiomeId; 4],
     /// The weights of the four, which sum to 1.
@@ -598,21 +598,22 @@ fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
     ]
 }
 
-/// The four corners of a cell in the order of their Biomes' ids ([`Blend::biomes`]).
+/// The four corners of a cell in the order of their Biomes' rows ([`Blend::biomes`],
+/// [`biomes::Biome::blend_order`]).
 fn by_biome(biomes: [BiomeId; 4]) -> [usize; 4] {
     let mut order = [0, 1, 2, 3];
-    order.sort_unstable_by_key(|&k| biomes[k].0);
+    let table = biomes::table();
+    order.sort_unstable_by_key(|&k| table.get(biomes[k]).blend_order);
     order
 }
 
-/// Whether `biome` is a row that the Biomes' own warp leaves alone: the sea floor's, and the
-/// valleys' (which the canyons take too). A valley is a strip along its channel, most of the time
-/// under 60 m wide, which a shift of hundreds of metres would break into crumbs.
+/// Whether `biome` is a row that the Biomes' own warp leaves alone: the sea floor's, the
+/// valleys' (which the canyons take too) and a shore row's. A valley is a strip along its channel,
+/// most of the time under 60 m wide, and a mangrove fringe is a strip along its shore, both of
+/// which a shift of hundreds of metres would break into crumbs.
 pub(crate) fn keeps_own_place(biome: BiomeId) -> bool {
-    matches!(
-        biomes::table().get(biome).family,
-        Family::Ocean | Family::Valley
-    )
+    let row = biomes::table().get(biome);
+    row.shore || matches!(row.family, Family::Ocean | Family::Valley)
 }
 
 /// What each texel weighs at `(fx, fy)` before the four are scaled to sum to 1: the bilinear
@@ -1411,7 +1412,21 @@ impl WorldMap {
             } else {
                 biomes::moisture_byte(wind.at(direction) + climate::MOISTURE_NOISE * patch(ARIDITY))
             };
-            let biome = biomes.choose(family, -i32::from(elevation), temperature, moisture);
+            let steep = slope(&eroded, size, units, index);
+            let by_sea = (0..4).any(|side| {
+                let (f, a, b) = step(size, face, i, j, side);
+                eroded[join(size, f, a, b)] < SEA_LEVEL
+            });
+            let chosen = biomes.choose(family, -i32::from(elevation), temperature, moisture);
+            let biome = biomes.on_shore(
+                chosen,
+                family,
+                i32::from(elevation),
+                temperature,
+                moisture,
+                steep,
+                by_sea,
+            );
             Texel {
                 elevation,
                 erosion: (i32::from(base[index]) - i32::from(elevation)) as i16,
@@ -1422,7 +1437,7 @@ impl WorldMap {
                 family,
                 variant: variant[index],
                 rough: roughness(
-                    slope(&eroded, size, units, index),
+                    steep,
                     biomes.get(biome).roughness,
                     family,
                     routed.drainage[index],

@@ -906,3 +906,40 @@ formations = []
 blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
+
+# ---- Shore rows -------------------------------------------------------------------------------
+# A `shore` row is never chosen by its Climate point: the world map puts it on the low, gentle,
+# warm and wet land beside the sea (`biomes::BiomeTable::on_shore`). Its temperature and moisture
+# only say what it is like.
+
+# Mangroves on stilt roots in up to 1.5 m of water, palms on the dry side (`docs/plants.md`, #533).
+[[biome]]
+name = "Mangrove coast"
+family = "coast"
+shore = true
+temperature = 26.0
+moisture = 0.7
+variant = []
+min_depth = 0.0
+surface = "mud"
+surface_depth = 1.0
+subsoil = "clay"
+subsoil_depth = 8.0
+strata = [{ to = 30.0, material = "limestone" }]
+bedrock = "sandstone"
+bank = "mud"
+roughness = 0.4
+sea_ice = false
+reef_depth = 0.0
+formations = []
+blades = { chance = 0.0, flowers = 0.0, dry = false }
+young = 0.2
+bushes = 0.4
+cover = [
+    { kind = "fern", density = 0.05 },
+    { kind = "bush", density = 0.03 },
+]
+plants = [
+    { kind = "mangrove", density = 0.8 },
+    { kind = "palm", density = 0.2 },
+]

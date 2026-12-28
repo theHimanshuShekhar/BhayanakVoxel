@@ -138,6 +138,20 @@ pub(super) enum Extra {
 }
 
 impl Tree {
+    /// Lifts the crown clear of water that stands `floor` Voxels over the anchor (#533): a clump
+    /// of leaves whose middle is under it is left out, and the rest lose what hangs under it.
+    pub(super) fn crown_above(mut self, floor: f64) -> Tree {
+        self.prims.retain(|p| !p.leaf || p.sphere().0[2] >= floor);
+        for prim in self.prims.iter_mut().filter(|p| p.leaf) {
+            if let Some(far) = prim.hold_above(floor as f32) {
+                self.bound = self.bound.max(far);
+            }
+        }
+        self.runs = self.prims.chunks(RUN).map(Bounds::of).collect();
+        self.whole = self.runs.iter().fold(Bounds::NONE, Bounds::join);
+        self
+    }
+
     pub(super) fn new(
         anchor: [f64; 3],
         up: [f64; 3],
@@ -194,7 +208,8 @@ impl Tree {
             | Kind::Baobab
             | Kind::JungleTree
             | Kind::SmallJungleTree
-            | Kind::Palm => {
+            | Kind::Palm
+            | Kind::Mangrove => {
                 let (shaping, stand) = match extra {
                     Extra::Placed(shaping, stand) => (shaping, stand),
                     _ => (Shaping::even(0.5), Stand::Plain),
@@ -591,10 +606,11 @@ impl Tree {
     /// The moss that the tree takes where it grows: cushions on an old temperate tree, a skirt
     /// round a foot in a wet or a shady place, none elsewhere (#525).
     pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
+        // A mangrove's roots stand in salt water, where no moss grows.
         let woody = self.kind.layer() == Layer::Trees
             && !matches!(
                 self.kind,
-                Kind::Cactus | Kind::Log | Kind::Acacia | Kind::Baobab
+                Kind::Cactus | Kind::Log | Kind::Acacia | Kind::Baobab | Kind::Mangrove
             );
         if !woody || self.snowy {
             return self;

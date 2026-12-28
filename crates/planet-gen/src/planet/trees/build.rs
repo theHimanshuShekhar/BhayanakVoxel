@@ -42,6 +42,8 @@ pub(super) struct Builder<'a> {
     /// What its place does to the whole of a species' tree (#526): every shape is put where this
     /// has it.
     pub(super) bend: Bend,
+    /// The path of the species' trunk, upright: what the mangrove's roots leave from (#533).
+    pub(super) trunk_line: [[f64; 3]; 5],
     /// The wind on the crown ([`Shaping::blown`](super::habit::Shaping)).
     pub(super) blown: [f64; 2],
     /// Whether the tree is a very old one (#525).
@@ -70,6 +72,7 @@ impl<'a> Builder<'a> {
             extents: Extents::default(),
             tilt: [0.0; 2],
             bend: UPRIGHT,
+            trunk_line: [[0.0; 3]; 5],
             blown: [0.0; 2],
             old: false,
             gilt: false,
