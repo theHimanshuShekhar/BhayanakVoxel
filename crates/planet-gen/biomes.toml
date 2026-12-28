@@ -47,6 +47,11 @@
 #                  sand and snow are smoothed, jagged ground is not.
 #   sea_ice        an ocean row whose water is frozen over with 60 cm of ice
 #                  (`planet::ICE_THICKNESS`).
+#   turf           optional, a shore row's ground away from the water (#533): `{ material, from,
+#                  ragged, depth }`. From `from` metres over the sea, moved up or down by at most
+#                  `ragged` metres by a noise, the top `depth` metres of the surface are
+#                  `material`. The blades and the ground cover grow on it only, and may stand lower
+#                  than the 2 m that they keep to elsewhere.
 #   reef_depth     an ocean row's reef: in metres, how shallow the sea floor is for the surface to
 #                  be reef, in patches (`planet::surface`, #294); 0 for a row with none, which is
 #                  every row but the warm shelf's.
@@ -928,6 +933,7 @@ plants = []
 # only say what it is like.
 
 # Mangroves on stilt roots in up to 1.5 m of water, palms on the dry side (`docs/plants.md`, #533).
+# Bare mud near the water, then turf with low grass and shrubs.
 [[biome]]
 name = "Mangrove coast"
 family = "coast"
@@ -948,13 +954,17 @@ roughness = 0.4
 sea_ice = false
 reef_depth = 0.0
 formations = []
-blades = { chance = 0.0, flowers = 0.0, dry = false }
+turf = { material = "grassy soil", from = 0.6, ragged = 0.35, depth = 0.4 }
+blades = { chance = 0.45, flowers = 0.015, dry = false }
 young = 0.2
 bushes = 0.4
 dead = 0.2
 cover = [
+    { kind = "grass", density = 0.4 },
+    { kind = "shrub", density = 0.08 },
+    { kind = "bush", density = 0.05 },
     { kind = "fern", density = 0.05 },
-    { kind = "bush", density = 0.03 },
+    { kind = "flowers", density = 0.06 },
 ]
 plants = [
     { kind = "mangrove", density = 0.8 },
