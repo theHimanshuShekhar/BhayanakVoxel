@@ -281,7 +281,7 @@ fn on_land_or_shallows(ground: &Ground<'_>, _: &'static str) -> f64 {
 }
 
 /// Land is allowed leaning cliffs where its steepest texel is 45°.
-fn on_steep_land(ground: &Ground<'_>, _: &'static str) -> f64 {
+pub(super) fn on_steep_land(ground: &Ground<'_>, _: &'static str) -> f64 {
     f64::from(u8::from(
         ground.texel.elevation >= 0 && ground.map.steepest_near(ground.direction) >= 1.0,
     ))
@@ -308,7 +308,7 @@ fn slab_kind() -> &'static LeaningCliffs {
     KIND.get_or_init(|| LeaningCliffs::new().with_rule(on_steep_land))
 }
 
-fn slabs() -> &'static Vec<Arc<Slab>> {
+pub(super) fn slabs() -> &'static Vec<Arc<Slab>> {
     static SLABS: OnceLock<Vec<Arc<Slab>>> = OnceLock::new();
     SLABS.get_or_init(|| {
         let kind = slab_kind();
@@ -354,14 +354,14 @@ fn leaning_cliffs_grow_on_slopes_over_45_degrees_and_lean_downhill() {
 }
 
 /// The point `t` over the fitted ground, `x` along and `z` downhill of a slab's anchor.
-fn in_slab(s: &Slab, t: f64, x: f64, z: f64) -> [f64; 3] {
+pub(super) fn in_slab(s: &Slab, t: f64, x: f64, z: f64) -> [f64; 3] {
     let t = t + s.ground(x);
     std::array::from_fn(|k| s.anchor[k] + s.up[k] * t + s.along[k] * x + s.downhill[k] * z)
 }
 
 /// How far downhill of the anchor the face of `s` is, at `t` up and `x` along: the outermost
 /// covered point, stepping in half a metre.
-fn outermost(s: &Slab, t: f64, x: f64) -> f64 {
+pub(super) fn outermost(s: &Slab, t: f64, x: f64) -> f64 {
     let step = 10.0;
     (0..400)
         .map(|k| 90.0 * 20.0 - f64::from(k) * step)

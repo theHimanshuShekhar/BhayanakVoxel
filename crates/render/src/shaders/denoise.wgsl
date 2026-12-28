@@ -133,14 +133,14 @@ const MOMENT_SAMPLES = 4.0;
 const SPATIAL_VARIANCE_SCALE = 3.0;
 
 // ---- The filter's edge stops.
-// SVGF's luminance stop: the difference over this many standard deviations of the centre's
-// (blurred) variance, with a floor so that a pixel with none still filters a little. The stop is
-// tight (1.5, not SVGF's 4) because every pixel is filtered, a long history's too: what a settled
-// pixel has left is mostly the radiance cache's error, which is the same from frame to frame (a
-// cell's light is the mean of all its samples so far) and so is not in the history's own variance;
-// only the filter can average it, over the cells it is in, and a tight stop is what keeps an edge
-// or a texture from being blurred with it.
-const PHI_LIGHT = 1.5;
+// SVGF's luminance stop: the difference from the light round the centre over this many standard
+// deviations of the centre's (blurred) variance, with a floor so that a pixel with none still
+// filters a little. The light's is between SVGF's 4 and the sun's 1.5: a pixel of rare bright
+// samples understates its own variance (none of them caught, none counted), and at 1.5 a cave's
+// light stayed in dots and blotches (#489); the stop is still tight enough to keep a step of a
+// tenth in a settled history, since what a settled pixel has left is mostly the radiance cache's
+// error, the same from frame to frame and so not in the history's variance.
+const PHI_LIGHT = 3.0;
 const PHI_SUN = 1.5;
 const LIGHT_FLOOR = 0.002;
 const LIGHT_FLOOR_RELATIVE = 0.01;
@@ -421,6 +421,13 @@ fn load_variance(p: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
     return textureLoad(variance, clamp(p, vec2<i32>(0), size - 1), 0).xy;
 }
 
+// The share of a tap that the geometry lets through: its distance to the centre's tangent plane
+// (`offset` is the tap's point from the centre's) and its normal.
+fn geometry_weight(centre: vec3<f32>, normal: vec3<f32>, offset: vec3<f32>, plane_scale: f32) -> f32 {
+    let plane = abs(dot(centre, offset)) * plane_scale;
+    return exp(-plane * plane) * pow(max(dot(centre, normal), 0.0), NORMAL_POWER);
+}
+
 // A texel of `signal` with its light absolute. The first iteration reads the accumulated light,
 // which is 32-bit and not scaled; the others read what the one before stored. The sun's weight
 // is a share of the light and is never scaled.
@@ -446,23 +453,43 @@ fn denoise_atrous(@builtin(global_invocation_id) id: vec3<u32>) {
     let sizef = vec2<f32>(size);
     let centre = load_signal(p);
 
-    // The centre's variance, blurred by a 3 x 3 so that one pixel's chance low does not stop the
-    // filter, as SVGF does.
-    var blurred = vec2<f32>(0.0);
-    for (var dy = -1; dy <= 1; dy++) {
-        for (var dx = -1; dx <= 1; dx++) {
-            let w = select(1.0, 2.0, dx == 0) * select(1.0, 2.0, dy == 0) / 16.0;
-            blurred += w * load_variance(p + vec2<i32>(dx, dy), size);
-        }
-    }
-    let l_centre = luma(centre.xyz);
-    let light_scale = 1.0 / (PHI_LIGHT * sqrt(blurred.x) + LIGHT_FLOOR * denoise.floor_scale.x
-        + LIGHT_FLOOR_RELATIVE * l_centre);
-    let sun_scale = 1.0 / (PHI_SUN * sqrt(blurred.y) + SUN_FLOOR);
-
     let position = pixel_direction(denoise.camera, vec2<f32>(id.xy), sizef) * here.t;
     let footprint = pixel_footprint(here.t, sizef);
     let plane_scale = 1.0 / (PHI_PLANE + 0.25 * footprint * f32(ATROUS_STEP));
+
+    // Over the 3 x 3 round the centre: its variance, blurred so that one pixel's chance low does
+    // not stop the filter, as SVGF does, and the light of those on its surface, which is what the
+    // luminance stop measures from. Measured from the centre's own light instead, a pixel that
+    // stands out by chance (a ray from deep in a cave that reached the sky) refuses its neighbours
+    // and stays a white dot, and they refuse it, so the light is lost (#489).
+    var blurred = vec2<f32>(0.0);
+    var l_near = 0.0;
+    var near_weight = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let w = select(1.0, 2.0, dx == 0) * select(1.0, 2.0, dy == 0) / 16.0;
+            let q = p + vec2<i32>(dx, dy);
+            blurred += w * load_variance(q, size);
+            if any(q < vec2<i32>(0)) || any(q >= size) {
+                continue;
+            }
+            var on_surface = 1.0;
+            if dx != 0 || dy != 0 {
+                let g = load_geo(geo, q);
+                if g.t < 0.0 {
+                    continue;
+                }
+                let there = pixel_direction(denoise.camera, vec2<f32>(q), sizef) * g.t;
+                on_surface = geometry_weight(here.normal, g.normal, there - position, plane_scale);
+            }
+            l_near += w * on_surface * luma(load_signal(q).xyz);
+            near_weight += w * on_surface;
+        }
+    }
+    l_near /= near_weight;
+    let light_scale = 1.0 / (PHI_LIGHT * sqrt(blurred.x) + LIGHT_FLOOR * denoise.floor_scale.x
+        + LIGHT_FLOOR_RELATIVE * l_near);
+    let sun_scale = 1.0 / (PHI_SUN * sqrt(blurred.y) + SUN_FLOOR);
 
     var sum_light = vec3<f32>(0.0);
     var sum_sun = 0.0;
@@ -486,9 +513,8 @@ fn denoise_atrous(@builtin(global_invocation_id) id: vec3<u32>) {
                     continue;
                 }
                 let there = pixel_direction(denoise.camera, vec2<f32>(q), sizef) * g.t;
-                let plane = abs(dot(here.normal, there - position)) * plane_scale;
-                let w_geometry = exp(-plane * plane) * pow(max(dot(here.normal, g.normal), 0.0), NORMAL_POWER);
-                w_light *= w_geometry * exp(-abs(luma(s.xyz) - l_centre) * light_scale);
+                let w_geometry = geometry_weight(here.normal, g.normal, there - position, plane_scale);
+                w_light *= w_geometry * exp(-abs(luma(s.xyz) - l_near) * light_scale);
                 w_sun *= w_geometry * exp(-abs(s.w - centre.w) * sun_scale);
             }
             let v = textureLoad(variance, q, 0).xy;

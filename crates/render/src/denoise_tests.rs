@@ -811,6 +811,43 @@ fn the_filter_blurs_a_flat_wall_of_noise_and_keeps_its_mean() {
 }
 
 #[test]
+fn rare_bright_samples_leave_no_dots_and_take_little_light() {
+    // What this guards: the filter's luminance stop measures from the light round the centre, not
+    // from the centre's own noisy value (#489). A bounce ray from deep in a cave seldom reaches the
+    // sky, and is far brighter than the rest when it does: here one sample in 50 is 10 and the rest
+    // 0.1, a mean of 0.298, 40 frames of a still view in. Measured from the centre, a pixel whose
+    // history caught a few of them keeps them (a white dot), and one that caught none refuses them
+    // (a dark blotch, and the light it refused is lost): measured so, the mean was 0.85 of the
+    // light, with 28 dots and 414 pixels of 1536 under 0.6 of it; now 0.90, none and 15.
+    let mut rig = Rig::new();
+    rig.wall(20.0);
+    let draws = std::cell::RefCell::new(Noise(0x2545_f491_4f6c_dd1d));
+    let mut written = 0;
+    for frame in 0..40 {
+        rig.samples(0.0, |_, _| {
+            let unit = draws.borrow_mut().next() / 12f32.sqrt() + 0.5;
+            if unit < 0.02 { 10.0 } else { 0.1 }
+        });
+        written = rig.run(
+            Denoise::Full,
+            &Inputs {
+                has_history: frame > 0,
+                ..Inputs::still()
+            },
+        );
+    }
+    let light = rig.light(Denoise::Full, written);
+    let values = columns(&light, 8, 56, |p| p[0] / 0.298);
+    let m = mean(values.iter().copied());
+    let dots = values.iter().filter(|v| **v > 1.5).count();
+    let holes = values.iter().filter(|v| **v < 0.6).count();
+    println!("mean {m}, {dots} dots, {holes} holes of {}", values.len());
+    assert!(m > 0.88, "the mean is {m} of the light");
+    assert_eq!(dots, 0, "pixels over 1.5 times the light");
+    assert!(holes < values.len() / 50, "{holes} pixels under 0.6 of it");
+}
+
+#[test]
 fn the_filter_smooths_the_small_noise_of_a_long_history_too() {
     // What this guards: that the filter runs on every pixel. What a settled history has left is the
     // radiance cache's error (a few percent, the same frame after frame), which only the filter can

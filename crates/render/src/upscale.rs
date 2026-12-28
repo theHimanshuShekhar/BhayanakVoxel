@@ -161,6 +161,11 @@ impl Frame {
         self.uniform.params[0] != 0
     }
 
+    /// Whether the image of this frame is sharpened: the lit image with a history.
+    fn sharpens(&self) -> bool {
+        self.has_history() && self.uniform.params[1] == DebugView::Lit.index()
+    }
+
     /// The history image to read.
     pub(crate) fn read(&self) -> usize {
         self.read
@@ -238,6 +243,11 @@ impl History {
     }
 }
 
+/// How strongly the upscaled image is sharpened in the game, from 0 (none) to 1 (RCAS's
+/// strongest): picked from 0.25, 0.5 and 0.85 for #489; near Voxels are crisper than at 0.25 and
+/// far foliage is not roughened as at 0.85.
+pub const SHARPENING: f32 = 0.5;
+
 /// The upscale pass: the compute pipeline of `upscale.wgsl` over the traced image, the G-buffer's
 /// distances and the history.
 pub(crate) struct UpscalePass {
@@ -246,6 +256,10 @@ pub(crate) struct UpscalePass {
     uniform: wgpu::Buffer,
     /// Bilinear, clamped to the edge.
     sampler: wgpu::Sampler,
+    /// `sharpen.wgsl`, run over the history just written, in the same timed pass.
+    sharpen: wgpu::ComputePipeline,
+    sharpen_layout: wgpu::BindGroupLayout,
+    sharpen_uniform: wgpu::Buffer,
 }
 
 impl UpscalePass {
@@ -312,16 +326,52 @@ impl UpscalePass {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let sharpen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sharpen"),
+            entries: &[
+                texture(0, loaded),
+                layout_entry(1, storage_texture(IMAGE_FORMAT)),
+                layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sharpen"),
+            source: wgpu::ShaderSource::Wgsl(shaders::SHARPEN.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sharpen"),
+            bind_group_layouts: &[Some(&sharpen_layout)],
+            immediate_size: 0,
+        });
+        let sharpen = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("sharpen"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("sharpen_pass"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let sharpen_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sharpen"),
+            size: size_of::<[f32; 4]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             pipeline,
             layout,
             uniform,
             sampler,
+            sharpen,
+            sharpen_layout,
+            sharpen_uniform,
         }
     }
 
     /// Records the pass for `frame`: the lit image and G-buffer of `target` and the
-    /// history in, the image and the next history out. Timed by `profiler` as `upscale`.
+    /// history in, the image and the next history out; then, at a `sharpening` above 0, the image
+    /// again from that history, sharpened. Timed by `profiler` as `upscale`.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
         device: &wgpu::Device,
@@ -330,6 +380,7 @@ impl UpscalePass {
         encoder: &mut wgpu::CommandEncoder,
         frame: &Frame,
         target: &Target,
+        sharpening: f32,
     ) {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame.uniform));
         fn view(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
@@ -362,6 +413,31 @@ impl UpscalePass {
         let (width, height) = target.resolution().output;
         let mut pass = profiler.compute_pass(encoder, "upscale");
         pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        // A first frame is plain primary visibility, and a debug view's colours are not to be
+        // altered.
+        if sharpening <= 0.0 || !frame.sharpens() {
+            return;
+        }
+        queue.write_buffer(
+            &self.sharpen_uniform,
+            0,
+            bytemuck::bytes_of(&[sharpening, 0.0, 0.0, 0.0]),
+        );
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sharpen"),
+            layout: &self.sharpen_layout,
+            entries: &[
+                view(0, &target.history(frame.write).view),
+                view(1, &target.image().view),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.sharpen_uniform.as_entire_binding(),
+                },
+            ],
+        });
+        pass.set_pipeline(&self.sharpen);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }

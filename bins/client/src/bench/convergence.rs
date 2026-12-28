@@ -33,7 +33,7 @@
 
 mod gi;
 mod motion;
-mod score;
+pub(super) mod score;
 mod shadows;
 mod still;
 mod views;
@@ -1302,6 +1302,7 @@ mod tests {
             view.light(&mut gpu);
             gpu.set_flat_ambient(false);
             gpu.set_denoise(render::Denoise::Full);
+            gpu.set_sharpening(render::SHARPENING);
             let _ = gpu.render_upscaled_first(&view.camera);
             for _ in 1..32 {
                 gpu.draw_upscaled(&view.camera);
