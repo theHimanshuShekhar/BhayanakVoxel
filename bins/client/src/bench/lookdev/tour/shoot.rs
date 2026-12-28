@@ -265,6 +265,7 @@ fn set_up(
     let mut gpu = Offscreen::with_full_reference(Resolution::scaled((w, h), scale), scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
     gpu.set_planet_radius(planet.sea_radius());
     // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();

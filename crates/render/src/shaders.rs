@@ -122,6 +122,9 @@ pub const DENOISE: &str = include_str!("shaders/denoise.wgsl");
 /// The temporal upscaler: the compute kernel that builds the output image from the traced one.
 pub const UPSCALE: &str = include_str!("shaders/upscale.wgsl");
 
+/// Sharpens the upscaled image (#489), after the upscaler.
+pub const SHARPEN: &str = include_str!("shaders/sharpen.wgsl");
+
 /// Copies the traced image to the window.
 pub const BLIT: &str = include_str!("shaders/blit.wgsl");
 
@@ -442,6 +445,12 @@ mod tests {
     fn the_upscale_kernel_is_valid_wgsl_and_does_not_touch_the_planet() {
         assert_eq!(entry_points(UPSCALE), ["upscale_pass"]);
         assert!(!UPSCALE.contains("trace("));
+    }
+
+    #[test]
+    fn the_sharpening_kernel_is_valid_wgsl_and_does_not_touch_the_planet() {
+        assert_eq!(entry_points(SHARPEN), ["sharpen_pass"]);
+        assert!(!SHARPEN.contains("trace("));
     }
 
     #[test]
@@ -1219,6 +1228,7 @@ mod tests {
             include_str!("shaders/post.wgsl"),
             include_str!("shaders/probe.wgsl"),
             UPSCALE,
+            SHARPEN,
             BLIT,
         ] {
             assert_eq!(other.matches("fn trace(").count(), 0);

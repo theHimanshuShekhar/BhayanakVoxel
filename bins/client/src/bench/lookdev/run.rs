@@ -850,6 +850,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         let mut gpu = Offscreen::with_materials(Resolution::native(w, h), &scene, stamps::table())?;
         gpu.set_flat_ambient(false);
         gpu.set_denoise(render::Denoise::Full);
+        gpu.set_sharpening(render::SHARPENING);
         eprintln!(
             "[{n}] {}: {written} stamp Voxels, ready in {:.0} s; {}",
             shot.name,
@@ -980,6 +981,7 @@ fn gi_versus(
         } else {
             render::Denoise::Full
         });
+        gpu.set_sharpening(if flat { 0.0 } else { render::SHARPENING });
         // A new history, and a cache with nothing in it.
         gpu.reset_accumulation();
         let settled = still_settled(gpu, camera, options);
@@ -987,6 +989,7 @@ fn gi_versus(
     }
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
     for (slug, image) in images {
         let file = format!("{dir}/{slug}.png");
         write_png(&options.out.join(&file), &image)?;
@@ -1006,6 +1009,7 @@ fn emissive_room(options: &Options) -> Result<Section, Box<dyn Error>> {
     let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &view.scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
     gpu.pin_gi_rays_to_machine();
     let dir = "room";
     std::fs::create_dir_all(options.out.join(dir))?;

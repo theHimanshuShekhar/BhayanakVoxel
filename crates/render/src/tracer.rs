@@ -34,7 +34,7 @@ use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCos
 use crate::specular::SpecularTier;
 use crate::still::{Cuts, Plan, Still};
 use crate::sun::{Sun, SunUniform};
-use crate::upscale::{History, Resolution, UpscalePass};
+use crate::upscale::{History, Resolution, SHARPENING, UpscalePass};
 use crate::water::WaterTier;
 use crate::{Result, shaders};
 
@@ -1050,6 +1050,8 @@ pub struct Tracer {
     /// The time of the last frame of [`Tracer::encode_frame`], for how far the exposure adapts.
     last_frame_at: Option<std::time::Duration>,
     upscale: UpscalePass,
+    /// How strongly the upscaled image is sharpened ([`Tracer::set_sharpening`]).
+    sharpening: f32,
     /// Decides what each frame of [`Tracer::encode_frame`] draws.
     still: Still<(View, u64)>,
     /// Counts what changes the Planet or the images, which the key of `still` cannot see.
@@ -2630,6 +2632,7 @@ impl Tracer {
             stages: Stages::default(),
             last_frame_at: None,
             upscale: UpscalePass::new(device),
+            sharpening: SHARPENING,
             still: Still::new(),
             scene_epoch: 0,
             cuts: Cuts::default(),
@@ -2910,8 +2913,15 @@ impl Tracer {
         self.gi_boost = self.gi_boost.saturating_sub(1);
         self.own_light_stale = self.own_light_stale.saturating_sub(1);
         self.edit_settling = self.edit_settling.saturating_sub(1);
-        self.upscale
-            .encode(device, queue, profiler, encoder, &frame, target);
+        self.upscale.encode(
+            device,
+            queue,
+            profiler,
+            encoder,
+            &frame,
+            target,
+            self.sharpening,
+        );
     }
 
     /// Records one more sample of the reference path tracer for every pixel of the reference image
@@ -4353,6 +4363,13 @@ impl Tracer {
             self.shadow_rays = rays;
             self.history.reset();
         }
+    }
+
+    /// Sets how strongly the upscaled image is sharpened (#489), from 0 (none) to 1; what is
+    /// outside is cut to it. A `Tracer` has [`SHARPENING`]. It changes the presented image only,
+    /// never the history, so nothing starts over.
+    pub fn set_sharpening(&mut self, strength: f32) {
+        self.sharpening = strength.clamp(0.0, 1.0);
     }
 
     /// Chooses how `shadows` weighs the light of each of its rays ([`ShadowWeight`]). The

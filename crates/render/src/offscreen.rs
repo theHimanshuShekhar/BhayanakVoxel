@@ -530,6 +530,9 @@ impl Offscreen {
         // is the frame's samples as they are. The bench and the look-dev sheet draw Primary as the
         // game does and turn it on (`set_denoise`).
         tracer.set_denoise(crate::denoise::Denoise::Off);
+        // Nor sharpening (#489): the image is the upscaler's own, until a caller asks for the
+        // game's (`set_sharpening`).
+        tracer.set_sharpening(0.0);
         let profiler = Profiler::new(&device, &queue);
         let target = if full_reference {
             Target::with_full_reference(&device, resolution)
@@ -1049,6 +1052,13 @@ impl Offscreen {
     /// `set_denoise(Denoise::Full)`. The window's tracer has it on from the start.
     pub fn set_denoise(&mut self, mode: crate::denoise::Denoise) {
         self.tracer.set_denoise(mode);
+    }
+
+    /// Sets how strongly the upscaled image is sharpened (see [`Tracer::set_sharpening`]).
+    /// **An `Offscreen` starts with none**, as it starts with no denoiser: a caller that draws
+    /// Primary as the game does sets [`crate::SHARPENING`].
+    pub fn set_sharpening(&mut self, strength: f32) {
+        self.tracer.set_sharpening(strength);
     }
 
     /// Holds the pre-exposure at `stops` (see [`Tracer::pin_pre_exposure`]). For tests.

@@ -91,7 +91,7 @@ pub use tracer::{
     DEFAULT_SHADOW_RAYS, EmitterEstimator, Fault, MAX_SHADOW_RAYS, ReferenceOptions, ShadowWeight,
     SkyEstimator, WATER_PERIOD,
 };
-pub use upscale::Resolution;
+pub use upscale::{Resolution, SHARPENING};
 pub use water::{Reflection, WaterTier};
 pub use window::{Mode, Renderer};
 

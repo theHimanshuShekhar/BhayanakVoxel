@@ -4069,6 +4069,11 @@ fn run_once(
     } else {
         render::Denoise::Full
     });
+    gpu.set_sharpening(if flat_ambient {
+        0.0
+    } else {
+        render::SHARPENING
+    });
     gpu.pin_gi_rays_to_machine();
     // The atmosphere measures the camera's height from the Planet's sea level.
     gpu.set_planet_radius(f64::from(if full {
