@@ -170,6 +170,10 @@ pub(super) fn mix(
 
 /// The most that the chances of a `row`'s Plants of a `layer` add up to, anywhere in it.
 pub(super) fn most_of(layer: Layer, row: &Biome) -> f64 {
+    // The middle storey's shares are the row's own and not entries.
+    if layer == Layer::Middle {
+        return row.young + row.bushes;
+    }
     layer_entries(layer, row)
         .map(|(kind, mode, density)| match mode {
             Mode::Bank | Mode::Grove | Mode::Row => 0.0,

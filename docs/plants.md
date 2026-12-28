@@ -61,6 +61,7 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 - **Crowns are porous, and not all alike.** Beech has the densest, closed and layered; oak and maple are fuller than birch, which stays the airiest.
 - **A tree is in one piece.** Its trunk has no gaps and every leaf clump hangs on a branch, at every Voxel size.
 - **Three ages:** young, grown and very old. 1 tree in 10 is very old, more in old-forest patches.
+- **A middle storey** (#435): in a forest, young trees of 2 to 5 m in its gaps and at its edges, and bushes by the trunks. The young trees are the young age of the kinds, at that size. What is built is in [`terrain.md`](terrain.md).
 - **Colour in autumn and movement in wind** are fields of the kind that shading reads (#152 does the moving). They never change Voxels.
 - **Every kind has level bands and a shape budget**, as `plant_level_cost` measures today. A kind that has no budget fails a test.
 - **A tree reads its neighbours' sites, never their shapes.** That keeps a brick's answer the same at any level and in any order (ADR 0003).

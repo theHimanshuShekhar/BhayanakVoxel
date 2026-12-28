@@ -243,6 +243,8 @@ pub(in crate::planet) enum Layer {
     Trees,
     /// Ground cover and undergrowth: clumps of grass, flowers, ferns, bushes and mushrooms.
     Undergrowth,
+    /// The middle storey of a forest (#435, `middle`): young trees, and bushes round trunks.
+    Middle,
 }
 
 /// How far a layer's Plants reach from their anchors, in Voxels.
@@ -259,6 +261,7 @@ impl Layer {
         match self {
             Layer::Trees => SLOTS,
             Layer::Undergrowth => COVER_SLOTS,
+            Layer::Middle => MIDDLE_SLOTS,
         }
     }
 
@@ -274,6 +277,11 @@ impl Layer {
                 side: COVER_SIDE_REACH,
                 down: COVER_DOWN_REACH,
             },
+            Layer::Middle => Reach {
+                up: MIDDLE_UP_REACH,
+                side: MIDDLE_SIDE_REACH,
+                down: DOWN_REACH,
+            },
         }
     }
 
@@ -283,6 +291,7 @@ impl Layer {
         match self {
             Layer::Trees => 0,
             Layer::Undergrowth => UNDERGROWTH_SALT,
+            Layer::Middle => MIDDLE_SALT,
         }
     }
 }
@@ -295,13 +304,15 @@ pub(super) fn layer_entries(
     let parse: fn(&str) -> Option<(Kind, Mode)> = match layer {
         Layer::Trees => Kind::parse,
         Layer::Undergrowth => Kind::parse_cover,
+        // Its row has two shares and no list (`middle`).
+        Layer::Middle => Kind::parse,
     };
     let trees: &[crate::biomes::Plant] = match layer {
         Layer::Trees => &row.plants,
-        Layer::Undergrowth => &[],
+        Layer::Undergrowth | Layer::Middle => &[],
     };
     let cover: &[crate::biomes::Allowance] = match layer {
-        Layer::Trees => &[],
+        Layer::Trees | Layer::Middle => &[],
         Layer::Undergrowth => &row.cover,
     };
     let trees = trees.iter().map(|p| (&p.kind, p.density));
@@ -339,3 +350,5 @@ pub(super) fn canopy_of(row: &crate::biomes::Biome) -> Option<Kind> {
 
 /// What the ground cover's streams of randomness and noises are salted with.
 pub(super) const UNDERGROWTH_SALT: u64 = 0x6b9d_12e7_c05a_43f1;
+/// The middle storey's (#435).
+pub(super) const MIDDLE_SALT: u64 = 0x3e1c_90ad_5b72_6f19;

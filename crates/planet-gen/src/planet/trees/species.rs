@@ -56,6 +56,12 @@ const SPIRE_TALL: f64 = 1.2;
 const SPIRE_MOST: f64 = 39.5;
 /// A leafy kind with more limbs than this is a column of thin shoots (the poplar, the cypress).
 const MANY_LIMBS: u64 = 20;
+
+/// How tall a young tree of the middle storey is, the lowest and the tallest, in metres (#435).
+pub(super) const UNDER_HEIGHT: (f64, f64) = (2.0, 5.0);
+/// Its trunk's least diameter in metres (one Voxel), and a broad-leaved one's limbs.
+const UNDER_TRUNK: f64 = 0.1;
+const UNDER_LIMBS: u64 = 11;
 /// Below this share of its height a pine's trunk keeps the dark bark.
 const PINE_FOOT: f64 = 0.45;
 /// How much larger a mat's leaf clusters are.
@@ -800,6 +806,17 @@ impl Form {
         }
     }
 
+    /// About how wide the crown of a tree of `age` and `size` is, as a radius in metres: in a
+    /// forest.
+    pub(super) fn about_radius(&self, age: Age, size: f64) -> f64 {
+        let age = match age {
+            Age::Young => 0.34,
+            Age::Grown => 1.0,
+            Age::Old => 1.11,
+        };
+        0.5 * self.width.1 * size * age
+    }
+
     /// The share of the height that the crown of a tree of `age` takes, `crowd` 0 in the open to 1
     /// in a forest; `elder` as [`Grown::elder`].
     fn share_at(&self, age: Age, crowd: f64, elder: f64) -> f64 {
@@ -851,6 +868,8 @@ pub(super) struct Grown {
     /// How far an old baobab is on from a grown one (0) to a very old giant (1); 0 for every
     /// other tree.
     pub(super) elder: f64,
+    /// Whether it is a young tree of the middle storey (#435).
+    pub(super) under: bool,
 }
 
 /// A very old baobab against a grown one: a little shorter, twice the trunk, a little wider,
@@ -929,11 +948,56 @@ impl Grown {
             clump,
             limbs,
             outline,
+            under: false,
             elder: if age == Age::Old && f.foot == Foot::Bottle {
                 elder
             } else {
                 0.0
             },
+        }
+    }
+
+    /// A young tree of the middle storey (#435), `t` from the lowest of them (0) to the tallest
+    /// (1): a young tree with a sapling's trunk, a full, rounded crown of many small clumps and,
+    /// for a conifer, needles nearly to the ground. It is not the narrow cone of a young tree of
+    /// the forest (#500), which is a few large clumps at this height.
+    fn under(f: &Form, t: f64) -> Grown {
+        let h = lerp(UNDER_HEIGHT.0, UNDER_HEIGHT.1, t);
+        let needles = f.plan == Plan::Whorled;
+        let (width, share, outline) = if needles {
+            (0.55 * h, 0.82, [1.0, 0.86, 0.66, 0.42, 0.1])
+        } else if f.limbs > MANY_LIMBS {
+            // A column (the poplar, the cypress) is narrow young too, and leafy to near its foot.
+            let grown = f.width.1 / f.height.1;
+            (
+                h * (3.0 * grown).max(0.12),
+                0.85,
+                [0.6, 0.92, 1.0, 0.82, 0.4],
+            )
+        } else {
+            (0.68 * h, 0.68, [0.6, 0.92, 1.0, 0.82, 0.4])
+        };
+        // Clumps that grow with the tree, smaller than a grown one's. An umbrella's few pads are
+        // wider: with smaller ones it is a bare fork.
+        let large = if f.plan == Plan::Umbrella {
+            (0.14 * h).clamp(0.35, 0.7)
+        } else {
+            (0.075 * h).clamp(0.22, 0.34)
+        };
+        let size = large / f.clump.1;
+        let clump = (f.clump.0 * size, f.clump.1 * size);
+        Grown {
+            age: Age::Young,
+            crowd: 1.0,
+            height: h,
+            radius: 0.5 * width,
+            foot: h * (1.0 - share),
+            trunk_r: 0.5 * (0.03 * h).max(UNDER_TRUNK),
+            clump,
+            limbs: if needles { f.limbs } else { UNDER_LIMBS },
+            outline,
+            elder: 0.0,
+            under: true,
         }
     }
 
@@ -964,7 +1028,13 @@ impl Builder<'_> {
         let spire = stand == Stand::Spire;
         let (age, size, elder) = age_and_size(self.dice, spire, stand == Stand::Old);
         let crowd = shaping.mean_crowd();
-        let mut g = Grown::of(f, age, crowd, size, spire, shaping.stunt, elder);
+        let mut g = if stand == Stand::Under {
+            // The draw of its size places it between the lowest and the tallest.
+            let t = (size - SIZE_VARY.0) / (SIZE_VARY.1 - SIZE_VARY.0);
+            Grown::under(f, t.clamp(0.0, 1.0))
+        } else {
+            Grown::of(f, age, crowd, size, spire, shaping.stunt, elder)
+        };
         // A mat at the tree line is a dense cushion: its clusters are larger, as they overlap
         // once it is pressed flat.
         if shaping.bend.squash < 1.0 {
@@ -1098,7 +1168,8 @@ impl Builder<'_> {
             self.golden_step(&mut heading);
             let t = ((k as f64 + self.rnd_between((0.15, 0.85))) / n as f64).clamp(0.0, 1.0);
             // An old crown is ragged: some limbs run long, some are gone short.
-            let jag = if g.age == Age::Old {
+            // An under tree's limbs are uneven too, so that its crown is not a smooth egg.
+            let jag = if g.age == Age::Old || g.under {
                 self.rnd_between((0.68, 1.22))
             } else {
                 self.rnd_between((0.85, 1.1))
@@ -1360,15 +1431,20 @@ impl Builder<'_> {
         }
         // The leader (an old pine's stump of one too) is leafy to its end, whatever the whorls
         // leave of it (#403).
-        // No smaller than what the holes' cut-back leaves joined to the next one.
-        let shoot = c.max(0.6);
+        // No smaller than what the holes' cut-back leaves joined to the next one. A young tree of
+        // the middle storey (#435) has a slim spike: a grown one's shoot would be a ball on it.
+        let (shoot, slim) = if g.under {
+            (c.max(0.3), 0.7)
+        } else {
+            (c.max(0.6), 1.0)
+        };
         let mut lz = 0.86 * h;
         while lz < top {
             let p = point_at_height(&path, lz);
             self.clusters.push(ClusterSite {
                 limb: 3,
                 c: p,
-                r: [shoot, shoot, shoot],
+                r: [slim * shoot, slim * shoot, shoot],
                 at: p,
             });
             lz += shoot;

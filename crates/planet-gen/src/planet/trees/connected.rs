@@ -262,6 +262,27 @@ pub(super) fn assert_whole_within(tree: &Tree, name: &str, clump: usize) {
     );
 }
 
+/// The middle storey's young trees (#435) hang together as the grown ones do, with no clump of a
+/// size to be seen floating.
+#[test]
+fn a_young_tree_of_the_middle_storey_hangs_together() {
+    let trees: Vec<(Kind, u64)> = (SPECIES.into_iter())
+        .flat_map(|kind| (0..6).map(move |i| (kind, i)))
+        .collect();
+    machine::par_map(&trees, 1, machine::threads(), |&(kind, i)| {
+        let tree = Tree::new(
+            [0.0, 2.0e6, 0.0],
+            [0.0, 1.0, 0.0],
+            kind,
+            false,
+            None,
+            &mut dice(i),
+            Extra::Placed(Shaping::even(1.0), Stand::Under),
+        );
+        assert_whole_within(&tree, &format!("young {kind:?} {i}"), CLUMP);
+    });
+}
+
 /// An acacia's pads stand clear above its bole: at level 3 (40 cm Voxels, the savanna from
 /// 500 m) its limbs must still be there, or the pads float.
 #[test]

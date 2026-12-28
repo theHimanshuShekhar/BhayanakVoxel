@@ -102,6 +102,11 @@ struct BandDef {
 #[serde(deny_unknown_fields)]
 struct RowDef {
     name: String,
+    /// The middle storey (#435); none where the file says nothing.
+    #[serde(default)]
+    young: f64,
+    #[serde(default)]
+    bushes: f64,
     family: String,
     temperature: f64,
     moisture: f64,
@@ -173,6 +178,10 @@ pub struct Biome {
     /// The ground cover and undergrowth it grows (#273): clumps of grass, flowers, ferns, bushes and
     /// mushrooms, a share of the ground's cover candidates each, together at most 1.
     pub cover: Vec<Allowance>,
+    /// The middle storey of its forest (#435, `planet::trees::middle`): the share of its
+    /// candidates that are young trees in a gap or at an edge, and that are bushes by a trunk.
+    pub young: f64,
+    pub bushes: f64,
 }
 
 /// Why the table could not be loaded.
@@ -419,6 +428,12 @@ impl BiomeTable {
                     return Err(bad("a cover's density is from 0 to 1".into()));
                 }
             }
+            // The middle storey (#435): two shares of its candidates, together at most 1.
+            if !within(def.young, 0.0, 1.0) || !within(def.bushes, 0.0, 1.0 - def.young) {
+                return Err(bad(
+                    "young and bushes are shares from 0 to 1 that add up to at most 1".into(),
+                ));
+            }
             if def.cover.iter().map(|p| p.density).sum::<f64>() > 1.0 {
                 return Err(bad("the cover's densities add up to at most 1".into()));
             }
@@ -469,6 +484,8 @@ impl BiomeTable {
                 plants: def.plants.clone(),
                 blades: def.blades,
                 cover: def.cover.clone(),
+                young: def.young,
+                bushes: def.bushes,
             });
         }
         let mut by_family: [Vec<u8>; 7] = Default::default();
@@ -619,6 +636,8 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.blades.chance.to_bits().to_le_bytes());
         push(&def.blades.flowers.to_bits().to_le_bytes());
         push(&[u8::from(def.blades.dry)]);
+        push(&def.young.to_bits().to_le_bytes());
+        push(&def.bushes.to_bits().to_le_bytes());
         push(&(row.plants.len() as u64).to_le_bytes());
         for p in &row.plants {
             push(&(p.kind.len() as u64).to_le_bytes());
