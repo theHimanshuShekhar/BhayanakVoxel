@@ -138,6 +138,20 @@ pub(super) enum Extra {
 }
 
 impl Tree {
+    /// Lifts the crown clear of water that stands `floor` Voxels over the anchor (#533): a clump
+    /// of leaves whose middle is under it is left out, and the rest lose what hangs under it.
+    pub(super) fn crown_above(mut self, floor: f64) -> Tree {
+        self.prims.retain(|p| !p.leaf || p.sphere().0[2] >= floor);
+        for prim in self.prims.iter_mut().filter(|p| p.leaf) {
+            if let Some(far) = prim.hold_above(floor as f32) {
+                self.bound = self.bound.max(far);
+            }
+        }
+        self.runs = self.prims.chunks(RUN).map(Bounds::of).collect();
+        self.whole = self.runs.iter().fold(Bounds::NONE, Bounds::join);
+        self
+    }
+
     pub(super) fn new(
         anchor: [f64; 3],
         up: [f64; 3],

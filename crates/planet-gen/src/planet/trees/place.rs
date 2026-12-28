@@ -1,7 +1,7 @@
 //! Where the Plants are: the candidates, the bricks they reach and the canopy tint.
 
 use super::habit::{Shaping, keep_neighbours};
-use super::mangrove::{DEEPEST, floor_of, lowest_floor};
+use super::mangrove::{CROWN_CLEAR, DEEPEST, floor_of, lowest_floor};
 use super::species::age_and_size;
 use super::*;
 
@@ -1070,8 +1070,14 @@ impl Planet {
         };
         // Moss goes by the Biome's cover, as before the trees answered their place.
         let cover = crowd_of(biomes::table().get(spot.biome));
-        Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
-            .mossy(spot.moisture, cover)
+        let tree = Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
+            .mossy(spot.moisture, cover);
+        if kind == Kind::Mangrove {
+            let foot = dot(spot.anchor, spot.anchor).sqrt() - self.shape.sea;
+            tree.crown_above(CROWN_CLEAR - foot)
+        } else {
+            tree
+        }
     }
 
     /// How much the ground rises along the frame's ahead and across at the clump of cover at `spot`,

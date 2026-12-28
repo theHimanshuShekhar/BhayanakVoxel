@@ -23,6 +23,8 @@ use crate::planet::{SLACK, Samples, WATER};
 pub(super) const DEEPEST: f64 = -1.3 * M;
 const WET: f64 = 0.2 * M;
 const YOUNG_DEEPEST: f64 = -0.3 * M;
+/// How far over the sea a mangrove's lowest leaves hang, in Voxels.
+pub(super) const CROWN_CLEAR: f64 = 0.5 * M;
 /// The lowest ground of a palm, and of anything else of the shore row's trees and bushes.
 const PALM_FROM: f64 = 0.4 * M;
 const DRY_FROM: f64 = 0.3 * M;
@@ -344,6 +346,10 @@ pub(in crate::planet) mod tests {
             for tree in grown_in(planet, up) {
                 let height = distance(tree.anchor) - planet.shape.sea;
                 if tree.kind == Kind::Mangrove {
+                    for leaf in tree.prims.iter().filter(|p| p.leaf) {
+                        let (c, _) = leaf.sphere();
+                        assert!(height + c[2] >= CROWN_CLEAR - 0.1, "a crown in the water");
+                    }
                     assert!((DEEPEST..=WET).contains(&height), "{} m", height / M);
                     assert!(!planet.in_lane(tree.anchor), "a mangrove in a channel");
                     wading += usize::from(height < 0.0);
