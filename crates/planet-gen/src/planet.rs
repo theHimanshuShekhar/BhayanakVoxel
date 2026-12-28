@@ -39,6 +39,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod cliff_vines;
 mod crystals;
 pub(crate) mod spawn;
 mod surface;
@@ -1037,6 +1038,7 @@ impl Planet {
             .or_else(|| self.crystal_at(point, size))
             .or_else(|| self.plant_at(point, size));
         let level = (size as u32).trailing_zeros() as usize;
+        let now = self.curtain_at(level, point, now);
         let now = self.mangrove_at(level, point, now);
         let now = self.blade_at(level, point, now);
         let now = self.seagrass_at(level, point, now);
@@ -1309,6 +1311,11 @@ impl Planet {
                     return Some(SNOW);
                 }
             }
+            if shape.vines() > 0.0
+                && let Some(material) = self.vined_shape(&**shape, point, radius, size, &mut column)
+            {
+                return Some(material);
+            }
             return Some(column.material_added(shape.depth(point).max(0.0)));
         }
         if depth <= 0.0 {
@@ -1447,6 +1454,7 @@ impl Planet {
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
+        self.grow_curtains(level, coord, &mut brick);
         self.grow_mangroves(level, coord, &mut brick);
         self.grow_blades(level, coord, &mut brick);
         self.grow_seagrass(level, coord, &mut brick);
@@ -5684,6 +5692,7 @@ mod tests {
     mod relief_tests;
     mod river_tests;
     mod standing_tests;
+    mod vine_tests;
 
     /// The bounds on the ground over a brick (what the shortcuts of `generate` rest on) hold at
     /// every Voxel of it, and are not far from what the Voxels have: the detail's bounds are the

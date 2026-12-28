@@ -30,12 +30,18 @@
 //!   their content holds; the bounds that are about the Voxels of level 0 (`solid_below`,
 //!   `air_below`) have the slabs at every level.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+mod curtains;
+
+pub(crate) use curtains::CURTAIN_MARGIN;
 
 use super::stand::{self, cross, dot, minus};
 use super::{AllowedBy, Context, Effect, Ground, Kind, LEANING_CLIFFS, Lattice, Shape, cached};
+use crate::biomes;
 use crate::caves::Dice;
 use crate::detail::{self, Detail};
+use crate::vines::Strand;
 use crate::world_map::{SEA_LEVEL, Texel, WorldMap};
 use crate::{Corners, distance, hash, value_noise};
 
@@ -227,7 +233,7 @@ impl std::fmt::Debug for Draws {
 }
 
 /// One slab. See the module documentation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Slab {
     /// The point of the map's ground it grows from, and the directions up, along the contour and
     /// downhill.
@@ -255,6 +261,10 @@ pub struct Slab {
     pub offsets: [f64; COLUMNS],
     /// The hashes of `salt` and `level`, drawn once.
     draws: Draws,
+    /// The Biome's `vines` where the slab grows (#530): 0 is bare rock.
+    pub vines: f64,
+    /// Its curtains' cords, laid out when a brick first asks (`curtains.rs`).
+    cords: OnceLock<Box<[curtains::Cord]>>,
 }
 
 impl Slab {
@@ -565,6 +575,25 @@ impl Shape for Slab {
     fn holds_snow(&self) -> bool {
         true
     }
+
+    fn vines(&self) -> f64 {
+        self.vines
+    }
+
+    fn skinned(&self, seed: u64, point: [f64; 3], sea: f64, size: f64) -> bool {
+        self.skin(seed, point, sea, size)
+    }
+
+    fn strands(
+        &self,
+        seed: u64,
+        low: [f64; 3],
+        high: [f64; 3],
+        size: f64,
+        visit: &mut dyn FnMut(&Strand),
+    ) {
+        self.strands_in(seed, low, high, size, visit);
+    }
 }
 
 /// How the allowance is worked out at a place.
@@ -584,6 +613,9 @@ pub struct LeaningCliffs {
     rule: Rule,
     /// What the rule reads of the Biome rows ([`Kind::allowed_by`]).
     allowed_by: AllowedBy,
+    /// The `vines` of every slab, in place of the Biome's: for tests.
+    #[cfg(test)]
+    vines: Option<f64>,
 }
 
 /// Whether the ground at `point`, `elevation` Voxels above the sea, is on a cliff line: in a block
@@ -648,7 +680,16 @@ impl LeaningCliffs {
         LeaningCliffs {
             rule: cliff_rule,
             allowed_by: AllowedBy::OwnRowSteep,
+            #[cfg(test)]
+            vines: None,
         }
+    }
+
+    /// This kind with `vines` on every slab, whatever the Biome's row says.
+    #[cfg(test)]
+    pub(crate) fn with_vines(mut self, vines: f64) -> LeaningCliffs {
+        self.vines = Some(vines);
+        self
     }
 
     /// This kind with its own allowance, which the tests put it where they want it with.
@@ -714,6 +755,13 @@ impl LeaningCliffs {
             level,
             offsets: [0.0; COLUMNS],
             draws: Draws::new(map.seed(), salt, level),
+            vines: {
+                let vines = biomes::table().get(ground.texel.biome).vines;
+                #[cfg(test)]
+                let vines = self.vines.unwrap_or(vines);
+                vines
+            },
+            cords: OnceLock::new(),
         };
         // The jut, which the length goes by, takes the map's slope until the ground is fitted.
         slab.steepness = steepness.min(STEEPEST);
@@ -765,6 +813,10 @@ impl Kind for LeaningCliffs {
 
     fn effect(&self) -> Effect {
         Effect::Add
+    }
+
+    fn hangs(&self) -> bool {
+        true
     }
 
     fn reach_above(&self) -> f64 {

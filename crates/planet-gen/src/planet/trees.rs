@@ -311,10 +311,11 @@ pub const COVER_MATERIALS: [Material; 15] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 46] = [
+pub const LEAF_MATERIALS: [Material; 47] = [
     BEARD_MOSS,
     LIANA,
     VINE_LEAVES,
+    crate::vines::CLIFF_VINE_LEAVES,
     bark::OAK_LEAVES,
     bark::LIGHT_OAK,
     bark::MAPLE_LEAVES,

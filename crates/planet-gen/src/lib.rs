@@ -29,6 +29,7 @@ pub mod planet;
 pub mod provinces;
 mod rivers;
 mod strata;
+pub mod vines;
 pub mod weather;
 pub mod world_map;
 
@@ -132,17 +133,19 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// today, with stripes of rubble and crevasses. No Plant, Formation, crystal cluster or Spawn
 /// stands under their ice.
 ///
-/// Not yet numbered (a train gives it its version): the falls' curtains (#370). A junction ledge at
-/// or over 2 m, with a lower channel's ground held up by a higher channel's cap, carries a curtain
-/// of water over its face, as wide as the river at the lip, from the upper water down to the lower
-/// water or the ground; the face is water to both tracers and its bricks are in the side table with
-/// the fall flag.
-///
 /// 38 is the tree train: young trees and bushes of the middle storey (#435), leaning cliffs of
 /// broken rock beds (#593), the Mangrove coast (#533), vines, beards and woody ropes (#529),
 /// dead wood, broken tops, hollows, fire scars and storm gaps (#527), and the giants: redwood
 /// groves and lone jungle giants (#528).
-pub const GENERATOR_VERSION: u32 = 38;
+///
+/// 39 is the vines of cliffs (#530): a skin of vines on steep rock and curtains from leaning
+/// cliffs' lips in the jungles and Wetlands, and leaning cliffs in the Jungle mountains.
+///
+/// 40 is the falls (#370, #371): a curtain of water over the face of a junction drop of 2 m or
+/// more and of a steep stretch of a river, water to both tracers, its bricks in the side table
+/// with the fall flag; and tall falls, where steep rivers side by side join into one stream in a
+/// narrow rock channel.
+pub const GENERATOR_VERSION: u32 = 40;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

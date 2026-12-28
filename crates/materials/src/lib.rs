@@ -402,7 +402,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 201] = [
+    const IDS: [(u16, &str); 203] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -604,6 +604,8 @@ waterlogged = false
         (217, "vine leaves"),
         (235, "charred wood"),
         (241, "mangrove root"),
+        (247, "cliff vine"),
+        (248, "cliff vine leaves"),
     ];
 
     #[test]
@@ -650,6 +652,7 @@ waterlogged = false
             "beard moss",
             "liana",
             "vine leaves",
+            "cliff vine leaves",
             "poplar leaves",
             "cherry blossom",
             "swamp cypress needles",
@@ -796,6 +799,7 @@ waterlogged = false
             "beard moss",
             "liana",
             "vine leaves",
+            "cliff vine leaves",
             "poplar leaves",
             "cherry blossom",
             "swamp cypress needles",
@@ -909,8 +913,8 @@ waterlogged = false
         // the leaves, barks and sunlit leaves of the kinds of #524, the two of the Glaciers
         // (#418: moraine rubble and blue ice), the mangrove's root (#533), the beard moss,
         // liana and vine leaves of the curtains (#529), and the charred wood of a fire's
-        // scar (#527).
-        assert_eq!(count(Category::Natural), 178);
+        // scar (#527), and the two of the vines of cliffs (#530).
+        assert_eq!(count(Category::Natural), 180);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }
