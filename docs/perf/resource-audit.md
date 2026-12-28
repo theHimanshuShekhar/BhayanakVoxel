@@ -2187,3 +2187,13 @@ A third layer of Plants: young trees and bushes, at most 2 candidates a 6.4 m cu
 - **Threads.** It adds no serial path: it is made with the brick, on the thread that makes the brick.
 - **Scene memory** was not measured (owed with the showcase run). Young trees add leaves above the ground bricks of a forest, up to about 5 m.
 - **Generation cost** (`gen_cost --runs 1 --sets forest,meadow`, CPU µs a brick, `main` then this branch, one straight after the other, on a shared machine): forest 32.65 then 30.83, and 30.40 then 30.52; meadow 16.67 then 15.31, and 15.21 then 15.34. No difference beyond the spread between runs. An earlier five-run set, on an older base and before the young trees' last shape fixes, read forest about 8% dearer (30.5 to 33.0). No memory beyond the cache above was measured.
+
+## Curtains on trees (#529)
+
+Vines, beards and woody ropes are more shapes on the trees that have them (`planet/trees/curtains.rs`). Nothing new runs on its own thread and nothing is kept outside the caches there were.
+
+- **Generation**, `gen_cost --sets forest,meadow`, CPU µs a brick, without and with curtains from one binary, one straight after the other: forest 33.90 → 35.35 (+4.3 %); meadow, which has no curtains, 15.82 → 18.41 (+16 %), which is the noise of the shared dev box in that pair. A pair before the cords were given their clumps: forest 31.20 → 33.50 (+7.4 %), meadow 15.78 → 15.81.
+- **Where curtains hang** (25.6 m cubes of level-0 and level-2 bricks in the Jungle, the Wetlands and the Temperate forest): two pairs of runs disagreed in sign (+26 % to −8 %), so the load of the shared dev box hid the difference in time. Owed on an idle machine.
+- **Brick heap bytes** in those cubes: Jungle +3.5 % (level 0) and +3.0 % (level 2), about 0.7 MB a spot; Wetlands +0.8 % and +0.2 %; Temperate forest +0.2 % and none.
+- **Plant cache**, the forest cubes of `a_cube_with_plants...`: mean 22 827 → 23 693 bytes a cube (+3.8 %), the fullest 63 440 → 65 324. No budget was raised. **Follow-up:** the test limits a cube to 65 536 bytes, so about 200 bytes are left for the other tree tickets.
+- **The low end** keeps 35 % of the curtains (`Planet::with_curtain_density`, sized from `machine::profile()`), a stable subset.

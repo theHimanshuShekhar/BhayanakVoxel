@@ -402,7 +402,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 197] = [
+    const IDS: [(u16, &str); 200] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -599,6 +599,9 @@ waterlogged = false
         (212, "kelp water"),
         (213, "moraine rubble"),
         (214, "blue ice"),
+        (215, "beard moss"),
+        (216, "liana"),
+        (217, "vine leaves"),
         (241, "mangrove root"),
     ];
 
@@ -643,6 +646,9 @@ waterlogged = false
             "light blue needles",
             "light fir needles",
             "willow leaves",
+            "beard moss",
+            "liana",
+            "vine leaves",
             "poplar leaves",
             "cherry blossom",
             "swamp cypress needles",
@@ -786,6 +792,9 @@ waterlogged = false
             "light blue needles",
             "light fir needles",
             "willow leaves",
+            "beard moss",
+            "liana",
+            "vine leaves",
             "poplar leaves",
             "cherry blossom",
             "swamp cypress needles",
@@ -897,8 +906,9 @@ waterlogged = false
         // of a far seagrass meadow (#531), kelp's stipe, blade and far water (#532), the bark
         // tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525),
         // the leaves, barks and sunlit leaves of the kinds of #524, the two of the Glaciers
-        // (#418: moraine rubble and blue ice), and the mangrove's root (#533).
-        assert_eq!(count(Category::Natural), 174);
+        // (#418: moraine rubble and blue ice), the mangrove's root (#533), and the beard moss,
+        // liana and vine leaves of the curtains (#529).
+        assert_eq!(count(Category::Natural), 177);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

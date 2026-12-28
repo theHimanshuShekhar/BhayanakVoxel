@@ -706,7 +706,9 @@ fn main() {
         }
     );
     let [highest, coast, river, border, forest, meadow] = fixed_places(&map);
-    let planet = Planet::new(map).with_cover_density(options.cover_density);
+    let planet = Planet::new(map)
+        .with_cover_density(options.cover_density)
+        .with_curtain_density(options.cover_density);
     let spawn = planet.spawn();
     {
         // Where the Spawn is, so that a change of its rule shows in the figures (#293, #397).

@@ -509,6 +509,9 @@ pub struct Planet {
     /// Planet that a test makes, and a machine's (see [`Planet::cover_density_for`]) for the
     /// game's. The clumps a thin Planet keeps are a subset of the full Planet's, bit for bit.
     cover_density: f64,
+    /// The share of the trees' vines, beards and ropes (#529) that this Planet keeps, from 0 to 1,
+    /// as [`Planet::cover_density`] is of the ground cover's.
+    curtain_density: f64,
     /// The share of the far strands of kelp (levels 1 and 2, #532) that this Planet draws, from 0
     /// to 1: 1 for a test's, and a machine's (see [`Planet::kelp_share_for`]) for the game's.
     kelp_share: f64,
@@ -589,6 +592,7 @@ impl Planet {
             blades: true,
             plant_levels: PLANT_MAX_LEVEL,
             cover_density: 1.0,
+            curtain_density: 1.0,
             kelp_share: 1.0,
             shape,
             detail: Detail::new(map.seed(), map.radius()),
@@ -655,6 +659,15 @@ impl Planet {
     /// machine, so that the Planet that a test reads is the same on every machine.
     pub fn with_cover_density(mut self, share: f64) -> Planet {
         self.cover_density = share.clamp(0.0, 1.0);
+        self
+    }
+
+    /// This Planet with `share` (0 to 1) of its trees' vines, beards and ropes (#529): the client
+    /// gives it its machine's share of the small Plants you walk through
+    /// ([`Planet::cover_density_for`]). The curtains a thin Planet keeps are a subset of a full
+    /// Planet's, bit for bit.
+    pub fn with_curtain_density(mut self, share: f64) -> Planet {
+        self.curtain_density = share.clamp(0.0, 1.0);
         self
     }
 

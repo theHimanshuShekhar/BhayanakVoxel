@@ -320,14 +320,16 @@ impl Planet {
         })
     }
 
-    /// What keys the cubes of a `layer` in its cache: the Planet, and for the ground cover the
-    /// share of its candidates that this Planet keeps (a thin Planet's clumps are not a full one's
-    /// cubes, and the cache is the process's).
+    /// What keys the cubes of a `layer` in its cache: the Planet, and the share of its ground
+    /// cover's candidates or of its trees' curtains that this Planet keeps (a thin Planet's
+    /// cubes are not a full one's, and the cache is the process's).
     pub(super) fn sites_id(&self, layer: Layer) -> u64 {
         let id = self.caves.id();
         let bits = self.cover_density.to_bits();
+        let curtains = self.curtain_density.to_bits();
         match layer {
-            Layer::Trees => id,
+            Layer::Trees if self.curtain_density >= 1.0 => id,
+            Layer::Trees => crate::hash(id, [curtains as i32, (curtains >> 32) as i32, 0]),
             Layer::Undergrowth | Layer::Middle => {
                 crate::hash(id ^ layer.salt(), [bits as i32, (bits >> 32) as i32, 0])
             }
@@ -820,9 +822,7 @@ impl Planet {
         // The beds move the ground no further than this Planet's strongest ones do.
         let slack = f64::from(DETAIL_REACH) - strata::STEP_REACH + self.strata.most() + 2.0;
         let lowest = lowest_floor(layer);
-        if far < ground - slack
-            || near > ground + slack
-            || ground + slack < self.shape.sea + lowest
+        if far < ground - slack || near > ground + slack || ground + slack < self.shape.sea + lowest
         {
             return None;
         }
@@ -1087,9 +1087,11 @@ impl Planet {
             (None, None) => Extra::Nothing,
         };
         // Moss goes by the Biome's cover, as before the trees answered their place.
-        let cover = crowd_of(biomes::table().get(spot.biome));
+        let biome = biomes::table().get(spot.biome);
+        let cover = crowd_of(biome);
         let tree = Tree::new(spot.anchor, spot.up, kind, spot.snowy, leaf, dice, extra)
-            .mossy(spot.moisture, cover);
+            .mossy(spot.moisture, cover)
+            .draped(&biome.name, self.curtain_density);
         if kind == Kind::Mangrove {
             let foot = dot(spot.anchor, spot.anchor).sqrt() - self.shape.sea;
             tree.crown_above(CROWN_CLEAR - foot)
