@@ -3681,15 +3681,16 @@ mod tests {
     /// bit, and these are what both make now. The last three are at #397's 100 km home radius, 50
     /// and 200 km, where the radius scales the continents, relief and Climate bands; the first four
     /// are the 40 km test Planet. A size that is not a multiple of a piece's rows is in the table so
-    /// that pieces start inside a face. The Glaciers (#418, generator 37) moved them all.
+    /// that pieces start inside a face. The Glaciers (#418, generator 37) moved them all. The Mangrove
+    /// coast's shore row (#533, generator 38) moved them all.
     const HASHES: [(u64, u32, i32, u64); 7] = [
-        (SEED, 64, TEST_RADIUS, 0x053b_34b7_1331_6544),
-        (SEED, 128, TEST_RADIUS, 0x0350_d643_4c43_ea43),
-        (SEED, 256, TEST_RADIUS, 0x6dee_ecc1_5a9e_3c07),
-        (7, 100, TEST_RADIUS, 0x9df0_bad1_589a_a99c),
-        (SEED, 100, WORLD_RADIUS, 0x5c96_7ec6_5401_2cd1),
-        (7, 64, WORLD_RADIUS / 2, 0x67de_6cf5_1a9c_a34e),
-        (SEED, 64, 2 * WORLD_RADIUS, 0xf7c1_91a8_2c64_835b),
+        (SEED, 64, TEST_RADIUS, 0x83f7_3357_026d_aae5),
+        (SEED, 128, TEST_RADIUS, 0x36bc_11cf_9671_648d),
+        (SEED, 256, TEST_RADIUS, 0xa6f4_78ff_301a_d114),
+        (7, 100, TEST_RADIUS, 0x014d_d487_3325_37c2),
+        (SEED, 100, WORLD_RADIUS, 0x91bc_40e3_d6f2_0040),
+        (7, 64, WORLD_RADIUS / 2, 0x1000_2b59_5b62_4e2d),
+        (SEED, 64, 2 * WORLD_RADIUS, 0xc05b_307f_f795_16a5),
     ];
 
     /// The bits of the texels with water near them are the same at any thread count, and are
