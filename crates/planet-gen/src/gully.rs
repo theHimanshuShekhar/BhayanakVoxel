@@ -21,7 +21,7 @@
 //! tile they fade near rivers' and lakes' water and Glaciers, so that their levels hold.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -55,11 +55,11 @@ pub(crate) const CUT: f64 = 7.0 * VOXELS_PER_METRE;
 pub(crate) const RIB: f64 = 3.0 * VOXELS_PER_METRE;
 /// Where the gullies begin and where they are whole, in Voxels above the sea: 1 m and 25 m.
 const SEA_FADE: (f64, f64) = (VOXELS_PER_METRE, 25.0 * VOXELS_PER_METRE);
-/// The distance from water and ice over which a tile's gullies come in, in cells: 48 m.
 /// How far, in cells, the place the ground reads the tiles at may be from the point it is asked
 /// at: the ground reads them at the point's lattice point on the sea sphere, at most 9 cm
 /// from it, and a cell is at least 4 m.
 const LATTICE_SLACK: f64 = 0.03;
+/// The distance from water and ice over which a tile's gullies come in, in cells: 48 m.
 const WET_FADE: f64 = 6.0;
 /// A box wider than this many times its Voxels takes the global bounds: it is a question about
 /// finer ground than its own (is a coarse brick solid at level 0?), and building the tiles that
@@ -135,7 +135,7 @@ type Slot = Arc<OnceLock<Arc<Tile>>>;
 
 #[derive(Default)]
 struct Tiles {
-    slots: HashMap<Key, (u64, Slot)>,
+    slots: BTreeMap<Key, (u64, Slot)>,
     clock: u64,
 }
 
@@ -239,7 +239,7 @@ impl Gullies {
             let mut tiles = self.tiles.lock().expect("gully tiles");
             tiles.clock += 1;
             let now = tiles.clock;
-            let slot = match tiles.slots.get_mut(&key) {
+            match tiles.slots.get_mut(&key) {
                 Some((used, slot)) => {
                     *used = now;
                     slot.clone()
@@ -255,8 +255,7 @@ impl Gullies {
                     tiles.slots.insert(key, (now, slot.clone()));
                     slot
                 }
-            };
-            slot
+            }
         };
         let tile = slot
             .get_or_init(|| {
