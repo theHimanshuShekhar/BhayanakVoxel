@@ -44,6 +44,7 @@ use growth::GrowthWatch;
 use loader::{GUARD_FIRST, Loader};
 use net::{EditMode, Leash};
 use planet_gen::planet::Planet;
+use planet_gen::planet::levers::Levers;
 use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 use render::cpu::{CpuBreakdown, Row};
 use render::daylight::{SkyFit, latitude_degrees};
@@ -334,9 +335,23 @@ fn bias_for(memory: u64) -> f32 {
     bias.clamp(DEFAULT_BIAS, MOST_BIAS)
 }
 
-/// The LOD bias the client starts with on this machine ([`bias_for`] its profile's memory).
+/// The LOD bias the client starts with on this machine: [`bias_for`] its profile's memory, and
+/// finer on a strong one ([`fine_bias`], #534).
 fn default_bias() -> f32 {
-    bias_for(machine::profile().memory)
+    let profile = machine::profile();
+    fine_bias(profile.memory, Levers::for_profile(&profile).detail_reach)
+}
+
+/// [`bias_for`] the memory, with the bands `reach` times farther ([`Levers::detail_reach`]) where
+/// the default bias is kept and the fit's peak at the finer bias is still within the memory.
+fn fine_bias(memory: u64, reach: f64) -> f32 {
+    let bias = bias_for(memory);
+    let peak = MEMORY_FIXED as f64 + MEMORY_SCALED as f64 * reach * reach;
+    if bias == DEFAULT_BIAS && peak <= memory as f64 * MEMORY_USED_AT_MOST {
+        DEFAULT_BIAS / reach as f32
+    } else {
+        bias
+    }
 }
 
 /// A Planet's bricks, packed for the GPU as the bricks the LOD `bands` select from `camera`. The
@@ -831,10 +846,7 @@ pub(crate) fn bench_tier() -> Option<render::WaterTier> {
 pub(crate) fn planet_of(map: WorldMap) -> Planet {
     Planet::new(map)
         .with_water_reach(reach_metres(bench_tier()))
-        .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
-        .with_cover_density(Planet::cover_density_for(&machine::profile()))
-        .with_curtain_density(Planet::cover_density_for(&machine::profile()))
-        .with_kelp_share(Planet::kelp_share_for(&machine::profile()))
+        .with_levers(Levers::for_profile(&machine::profile()))
 }
 
 /// Whether the window's adapter has ray queries, which the renderer finds out when it is made (on
@@ -902,10 +914,7 @@ fn generate_ground(
     let making = Instant::now();
     let mut planet = Planet::new(map)
         .with_water_reach(reach_metres(water))
-        .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
-        .with_cover_density(Planet::cover_density_for(&machine::profile()))
-        .with_curtain_density(Planet::cover_density_for(&machine::profile()))
-        .with_kelp_share(Planet::kelp_share_for(&machine::profile()));
+        .with_levers(Levers::for_profile(&machine::profile()));
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
@@ -3164,6 +3173,24 @@ mod tests {
             assert!(room.waiting >= waiting, "bias {bias}: {}", room.waiting);
             assert!(room.water[..=GUARD_FIRST].iter().all(|&n| n >= 3_626));
         }
+    }
+
+    #[test]
+    fn only_a_strong_machine_with_the_memory_draws_farther() {
+        let gib = machine::GIB;
+        let strong = machine::Profile {
+            threads: 32,
+            memory: 24 * gib,
+            video_memory: Some(24 * gib),
+            ray_queries: true,
+        };
+        let reach = Levers::for_profile(&strong).detail_reach;
+        assert_eq!(fine_bias(strong.memory, reach), 0.8);
+        // Without the memory for the finer bands, the default; a small machine, as before.
+        assert_eq!(fine_bias(11 * gib, reach), DEFAULT_BIAS);
+        let low = machine::Profile::LOW_END;
+        let none = Levers::for_profile(&low).detail_reach;
+        assert_eq!(fine_bias(low.memory, none), bias_for(low.memory));
     }
 
     #[test]

@@ -29,6 +29,9 @@ pub(crate) struct Tree {
     pub(super) broken: bool,
     /// The cavity in its trunk, and the scar a fire left on it (#527).
     pub(super) hollow: Option<Hollow>,
+    /// The widest Voxel that shows the holes in its leaves ([`CLUMP_UP_TO`], less on a weak
+    /// machine).
+    carve_up_to: f64,
     pub(super) scar: Option<Scar>,
     /// The radius of its trunk at the foot in Voxels, round which its bark is unrolled.
     pub(super) girth: f32,
@@ -331,6 +334,7 @@ impl Tree {
             fallen: matches!(death, Some(dead::Dead::Fallen(_))),
             broken,
             hollow,
+            carve_up_to: CLUMP_UP_TO,
             scar: None,
             girth,
             shell,
@@ -471,8 +475,10 @@ impl Tree {
                 let (c, mut r) = (c.map(f64::from), r.map(f64::from));
                 if prim.leaf
                     && prim.lo == CLUSTER_LEVELS.0
-                    && prim.hi == CLUSTER_LEVELS.1
-                    && size > CLUMP_UP_TO
+                    // The last level of a cluster, or the one before on a tree whose masses
+                    // start a level earlier ([`Tree::fitted`]).
+                    && (CLUSTER_LEVELS.1 - 1..=CLUSTER_LEVELS.1).contains(&prim.hi)
+                    && size > self.carve_up_to
                 {
                     // At level 5 a Voxel is as wide as a cluster, and one drawn as small as
                     // at levels 3 and 4 misses most of them.
@@ -578,7 +584,7 @@ impl Tree {
     pub(super) fn carved(&self, prim: &Prim, p: [f64; 3], size: f64) -> bool {
         match prim.shape {
             Shape::Blob { c, r } => {
-                if !prim.leaf || !self.holed() || size > CLUMP_UP_TO {
+                if !prim.leaf || !self.holed() || size > self.carve_up_to {
                     return false;
                 }
                 let (c, r) = (c.map(f64::from), r.map(f64::from));
@@ -802,6 +808,28 @@ impl Tree {
 
     /// The moss that the tree takes where it grows: cushions on an old temperate tree, a skirt
     /// round a foot in a wet or a shady place, none elsewhere (#525).
+    /// The tree as a machine draws it (#534): the holes in its leaves up to Voxels `carve_up_to`
+    /// wide, and, on a tree or a giant that has masses, those from level `mass_from` in place of
+    /// its clusters. Nothing of level 0 changes but which Voxels of a crown are holes above
+    /// `carve_up_to`, which is at least 2.
+    pub(super) fn fitted(mut self, layer: Layer, mass_from: u8, carve_up_to: f64) -> Tree {
+        self.carve_up_to = carve_up_to;
+        let masses = |p: &Prim| p.leaf && p.lo & !CENTER_CLAIM == MASS_LEVELS.0;
+        if matches!(layer, Layer::Trees | Layer::Giants)
+            && mass_from < MASS_LEVELS.0
+            && self.prims.iter().any(masses)
+        {
+            for prim in &mut self.prims {
+                if masses(prim) {
+                    prim.lo = mass_from | (prim.lo & CENTER_CLAIM);
+                } else if prim.leaf && (prim.lo, prim.hi) == CLUSTER_LEVELS {
+                    prim.hi = mass_from - 1;
+                }
+            }
+        }
+        self
+    }
+
     pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
         // A mangrove's roots stand in salt water, where no moss grows.
         let woody = self.kind.layer() != Layer::Undergrowth

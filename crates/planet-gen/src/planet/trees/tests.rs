@@ -2,6 +2,7 @@ use super::habit::Shaping;
 use super::place::Stand;
 use super::porosity::{plain_trees, unharmed_trees};
 use super::*;
+use crate::planet::levers::Levers;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
 use std::sync::OnceLock;
@@ -1075,15 +1076,19 @@ fn the_coarse_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads_up_to_the_l
 
 #[test]
 fn the_levels_with_plants_are_sized_from_the_machine_between_a_floor_and_a_ceiling() {
+    // A machine with memory to spare, so that the threads say.
     let with = |threads: usize| {
-        Planet::plant_levels_for(&machine::Profile {
+        let profile = machine::Profile {
             threads,
+            memory: 32 * machine::GIB,
+            video_memory: Some(12 * machine::GIB),
             ..machine::Profile::LOW_END
-        })
+        };
+        Levers::for_profile(&profile).plant_levels
     };
     // The floor is the low-end reference (4 threads), and a machine smaller than it.
     assert_eq!(
-        Planet::plant_levels_for(&machine::Profile::LOW_END),
+        Levers::for_profile(&machine::Profile::LOW_END).plant_levels,
         PLANT_LEVELS_FLOOR
     );
     assert_eq!(with(1), PLANT_LEVELS_FLOOR);

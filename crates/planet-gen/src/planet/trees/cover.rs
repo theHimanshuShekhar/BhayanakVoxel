@@ -35,8 +35,8 @@
 //! So the cover adds bricks only to the shell of air that is a few metres over the ground and
 //! within the finest rings of the loader's bands: `docs/perf/resource-audit.md`, "Ground cover".
 //!
-//! **A thin machine** keeps a share of the candidates (`Planet::cover_density_for`, from 0.35 on the
-//! 4-thread floor to all of them from 12 threads): a candidate has a rank that is drawn at the same
+//! **A thin machine** keeps a share of the clumps that a character walks through (all but bushes and
+//! shrubs, whose twigs are solid; [`crate::planet::levers`], lever 3, from 0.35): a candidate has a rank that is drawn at the same
 //! place of its stream whatever the share, and is dropped if the rank is over it, so the clumps of
 //! a thin Planet are a subset of a full one's, bit for bit. The Planet that a test makes has all.
 //!
@@ -247,6 +247,7 @@ impl Builder<'_> {
 mod tests {
     use super::super::tests::{box_at, box_is_biome, texels_of};
     use super::*;
+    use crate::planet::levers::Levers;
     use crate::planet::tests::planet;
     use brick_store::VoxelCoord;
     use std::collections::BTreeMap;
@@ -744,11 +745,15 @@ mod tests {
     /// what the machine says, between the floor and the ceiling.
     #[test]
     fn a_thin_machine_keeps_a_share_of_the_clumps_that_are_the_full_ones() {
+        // A machine with memory to spare, so that the threads say.
         let at = |threads: usize| {
-            Planet::cover_density_for(&machine::Profile {
+            let profile = machine::Profile {
                 threads,
+                memory: 32 * machine::GIB,
+                video_memory: Some(12 * machine::GIB),
                 ..machine::Profile::LOW_END
-            })
+            };
+            Levers::for_profile(&profile).cover_density
         };
         assert_eq!(at(1), COVER_DENSITY.0, "the floor");
         assert_eq!(

@@ -144,6 +144,8 @@ mod habit_tests;
 mod holes;
 mod kelp;
 mod kinds;
+#[cfg(test)]
+mod levers_tests;
 mod mangrove;
 mod middle;
 mod mix;
@@ -427,7 +429,7 @@ pub const MIDDLE_UP_REACH: f64 = 7.0 * M;
 pub const MIDDLE_SIDE_REACH: f64 = 3.5 * M;
 /// The share of the ground cover's candidates that a machine keeps, from the floor (the low-end
 /// reference, 4 threads and under) to the ceiling (12 threads and over): see
-/// [`Planet::cover_density_for`].
+/// [`Levers`](super::levers::Levers).
 pub const COVER_DENSITY: (f64, f64) = (0.35, 1.0);
 
 /// The least height of ground that has a Plant above the sea, in Voxels: 2 m.
