@@ -917,7 +917,8 @@ fn an_arch_band_agrees_between_levels_and_stays_a_voxel_across() {
 #[test]
 fn a_leaning_cliff_agrees_in_volume_between_levels() {
     // A leaning cliff keeps the normal rule: it agrees where it is 4 Voxels across, and in volume
-    // (within 1.5x) below that, and is not thickened.
+    // (within 1.5x) below that, and is not thickened. At the coarsest level one Voxel is as much
+    // as a slab, so there the volume of all slabs is summed (within 1.25x), and none may vanish.
     let slab: Vec<&Arc<Slab>> = slabs()
         .iter()
         .filter(|s| m(s.height) < 45.0 && m(s.half_length) < 30.0)
@@ -925,6 +926,10 @@ fn a_leaning_cliff_agrees_in_volume_between_levels() {
         .collect();
     assert_eq!(slab.len(), 2);
     let kind = slab_kind();
+    let coarsest = (3..=12usize)
+        .take_while(|&l| kind.seen_at(f64::from(1u32 << l)))
+        .last()
+        .expect("a level");
     for s in slab {
         let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
         let half = 0.75 * s.height.max(s.half_length * 2.0);
@@ -934,7 +939,7 @@ fn a_leaning_cliff_agrees_in_volume_between_levels() {
         let truth = volume_at(fine);
         for level in 3..=10usize {
             let size = f64::from(1u32 << level);
-            if !kind.seen_at(size) {
+            if !kind.seen_at(size) || level == coarsest {
                 break;
             }
             let seen = volume_at(size);
@@ -947,6 +952,30 @@ fn a_leaning_cliff_agrees_in_volume_between_levels() {
             );
         }
     }
+    let size = f64::from(1u32 << coarsest);
+    let all: Vec<&Arc<Slab>> = slabs().iter().collect();
+    let volumes = machine::par_map(&all, 1, machine::threads(), |s| {
+        let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
+        let half = 0.75 * s.height.max(s.half_length * 2.0);
+        let volume_at =
+            |size: f64| volume_of(middle, half, size, |p| s.covers(seed(), p, 0.0, &mut None));
+        let fine = (2.0 * half / 100.0).ceil().max(4.0);
+        (volume_at(fine), volume_at(size))
+    });
+    let (truth, seen) = volumes
+        .iter()
+        .fold((0.0, 0.0), |(t, s), &(truth, seen)| (t + truth, s + seen));
+    let gone = volumes.iter().filter(|v| v.1 == 0.0).count();
+    let ratio = seen / truth;
+    eprintln!(
+        "{} slabs at level {coarsest}: volume x{ratio:.3}, {gone} gone",
+        volumes.len()
+    );
+    assert_eq!(gone, 0, "slabs vanish at level {coarsest}");
+    assert!(
+        (1.0 / 1.25..=1.25).contains(&ratio),
+        "summed volume x{ratio} at level {coarsest}"
+    );
 }
 
 /// The volume, in Voxels cubed, that `inside` says a shape has, counted on lattices of `size` Voxels in
