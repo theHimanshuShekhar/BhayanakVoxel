@@ -46,6 +46,19 @@ pub(crate) struct Tree {
 
 /// How far under its surface a trunk is cut wood, not bark, in Voxels.
 const CUT_UNDER: f64 = 3.0;
+/// The widest Voxel that shows a snapped log's splinters and furrows: levels 0 to 3.
+const SNAPPED_FINE: f64 = 8.0;
+/// A snapped end: how deep its splinters are cut, in its radius; how many long ones go round it;
+/// and the width of the rings of short ones on its face, in Voxels.
+const SPLINTER_DEEP: f64 = 1.6;
+const SPLINTERS: f64 = 13.0;
+const SPLINTER_RING: f64 = 6.0;
+/// The ridges round a fallen log, how long one runs before it wanders (Voxels) and how deep the
+/// furrows between them go, in its radius.
+const LOG_RIDGES: f64 = 22.0;
+const RIDGE_RUN: f64 = 40.0;
+const LOG_FURROW: f64 = 0.1;
+const SPLINTER_SALT: u64 = 0x7370_6c69;
 /// The least radius of wood that a bark's pattern is painted on, and that its relief moves, in
 /// Voxels: thinner wood shows the mean.
 const PATTERN_FROM: f64 = 3.0;
@@ -83,6 +96,16 @@ struct Unrolled {
 /// How many shapes one of [`Tree::runs`] is round: the builder adds a branch's shapes together,
 /// so a run is small.
 const RUN: usize = 8;
+
+/// Two directions across the axis `w`: the tree's ahead (its across for an axis that lies along
+/// ahead), made square to `w`, and the one square to both.
+fn across(w: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let k = usize::from(w[0].abs() > 0.9);
+    let e1: [f64; 3] = std::array::from_fn(|i| f64::from(u8::from(i == k)) - w[i] * w[k]);
+    let n = distance(e1);
+    let e1 = e1.map(|c| c / n);
+    (e1, cross(w, e1))
+}
 
 /// A box of a tree's local frame, its least corner and its greatest, in Voxels.
 #[derive(Clone, Copy, Debug)]
@@ -144,6 +167,9 @@ pub(super) enum Extra {
     Tilt([f64; 2]),
     /// A species' tree as its place has it (#526), dead or living (#527).
     Placed(Shaping, Stand, Option<Dead>),
+    /// A piece of a fallen giant (#528): half its length, its heading, its ends' height above
+    /// its middle (metres), and whether it is a redwood's.
+    Fallen(f64, [f64; 2], [f64; 2], bool),
 }
 
 impl Tree {
@@ -188,6 +214,11 @@ impl Tree {
         let leaf = leaf.unwrap_or(LEAVES);
         match kind {
             Kind::Cactus => b.cactus(),
+            Kind::FallenGiant => {
+                if let Extra::Fallen(half, heading, ends, redwood) = extra {
+                    b.fallen_giant(half, heading, ends, redwood);
+                }
+            }
             Kind::Grass => b.grass(leaf, 1.0),
             Kind::DryGrass => b.grass(leaf, 1.5),
             Kind::Flowers => b.flowers(leaf),
@@ -213,7 +244,9 @@ impl Tree {
             | Kind::JungleTree
             | Kind::SmallJungleTree
             | Kind::Palm
-            | Kind::Mangrove => {
+            | Kind::Mangrove
+            | Kind::Redwood
+            | Kind::JungleGiant => {
                 let (shaping, stand) = match extra {
                     Extra::Placed(shaping, stand, _) => (shaping, stand),
                     _ => (Shaping::even(0.5), Stand::Plain),
@@ -240,7 +273,9 @@ impl Tree {
         let girth = wood
             .iter()
             .find_map(|p| match p.shape {
-                Shape::Limb { ra, .. } | Shape::Snag(Snag { ra, .. }) => Some(ra),
+                Shape::Limb { ra, .. }
+                | Shape::Snag(Snag { ra, .. })
+                | Shape::Snapped { ra, .. } => Some(ra),
                 _ => None,
             })
             .unwrap_or(1.0);
@@ -253,7 +288,13 @@ impl Tree {
         if let Some(death) = death {
             dead::strip(&mut wood, &mut leaves, death, seed, cube);
             extents = dead::extents_of(&wood);
-        } else if old && !matches!(kind, Kind::Palm | Kind::Mangrove) && kind.form().is_some() {
+        } else if old
+            && !matches!(
+                kind,
+                Kind::Palm | Kind::Mangrove | Kind::Redwood | Kind::JungleGiant
+            )
+            && kind.form().is_some()
+        {
             (hollow, broken) = dead::age(&mut wood, &mut leaves, seed, cube);
         }
         let reach = kind.layer().reach();
@@ -363,6 +404,13 @@ impl Tree {
                 };
                 snag.depth(a, ab, p, thick)
             }
+            Shape::Snapped { a, ab, ra, rb } => self.snapped_depth(
+                prim,
+                (a.map(f64::from), ab.map(f64::from)),
+                (f64::from(ra), f64::from(rb)),
+                p,
+                size,
+            ),
             Shape::Limb {
                 a,
                 ab,
@@ -448,17 +496,27 @@ impl Tree {
                 height,
                 half: wall,
                 wave,
+                start,
+                dip,
             } => {
                 let dir = dir.map(f64::from);
                 let d = [p[0], p[1]];
                 let z = p[2] - f64::from(FIN_FOOT);
                 let x = (d[0] * dir[0] + d[1] * dir[1]) / f64::from(length);
-                if !(0.0..=1.0).contains(&x) || z < 0.0 {
+                let dip = f64::from(dip);
+                if !(0.0..=1.0).contains(&x) || z < -dip {
                     return None;
                 }
                 // It falls in a hollow curve to the ground, where its tip is buried.
                 let ground = EMBED * M;
-                let top = ground + (f64::from(height) - ground) * (1.0 - x) * (1.0 - x);
+                // The curve starts at a giant's bark, not at its axis.
+                let fall = if start > 0.0 {
+                    let start = f64::from(start / length);
+                    ((x - start) / (1.0 - start)).clamp(0.0, 1.0)
+                } else {
+                    x
+                };
+                let top = ground + (f64::from(height) - ground) * (1.0 - fall) * (1.0 - fall);
                 // One wave to the side and back over its length.
                 let bend = if x < 0.5 {
                     16.0 * x * (0.5 - x)
@@ -467,7 +525,10 @@ impl Tree {
                 };
                 let across = (dir[0] * d[1] - dir[1] * d[0] - f64::from(wave) * bend).abs();
                 // Thick enough for its Voxels to hold together whichever way it runs.
-                let depth = (f64::from(wall).max(size * SOLID) - across).min(top - z);
+                let mut depth = (f64::from(wall).max(size * SOLID) - across).min(top - z);
+                if dip > 0.0 {
+                    depth = depth.min(z + dip);
+                }
                 (depth >= 0.0).then_some(depth)
             }
         }
@@ -514,8 +575,77 @@ impl Tree {
             }
             Shape::Cone { .. } => false,
             Shape::Limb { .. } => prim.leaf && curtains::between_clumps(self.seed, prim, p),
-            Shape::Fin { .. } | Shape::Snag(_) => false,
+            Shape::Fin { .. } | Shape::Snag(_) | Shape::Snapped { .. } => false,
         }
+    }
+
+    /// How deep inside a snapped log ([`Shape::Snapped`]) the local point `p` is, if it is, for
+    /// Voxels `size` wide. Its ends are cut flat and, in a Voxel fine enough, into splinters; its
+    /// bark stands in ridges along it.
+    fn snapped_depth(
+        &self,
+        prim: &Prim,
+        (a, ab): ([f64; 3], [f64; 3]),
+        (ra, rb): (f64, f64),
+        p: [f64; 3],
+        size: f64,
+    ) -> Option<f64> {
+        let len = distance(ab);
+        if len <= 0.0 {
+            return None;
+        }
+        let w = ab.map(|c| c / len);
+        let along = dot(minus(p, a), w);
+        if !(0.0..=len).contains(&along) {
+            return None;
+        }
+        let t = along / len;
+        let out = minus(p, plus(a, ab, t));
+        let q = distance(out);
+        let mut r = (ra + (rb - ra) * t).max(size * 0.5);
+        if prim.trunk && size > 1.0 {
+            r = r.max(size * SOLID);
+        }
+        // Outside the widest that its bark reaches: the usual answer, without the angle.
+        if q > r + RELIEF_OUT {
+            return None;
+        }
+        let mut ends = along.min(len - along);
+        if size <= SNAPPED_FINE {
+            let (e1, e2) = across(w);
+            let turn = bark::turns(dot(out, e1), dot(out, e2));
+            let pick = |a: i32, b: i32, c: i32| {
+                (crate::hash(self.seed ^ SPLINTER_SALT, [a, b, c]) % 1024) as f64 / 1023.0
+            };
+            for (end, (from, radius)) in [(along, ra), (len - along, rb)].into_iter().enumerate() {
+                let deep = radius * SPLINTER_DEEP;
+                if from >= deep {
+                    continue;
+                }
+                // Long splinters round it, pointed, and short ones over its cut face.
+                let sector = turn * SPLINTERS;
+                let pointed = (2.0 * sector.fract() - 1.0).abs();
+                let long = pick(sector as i32, end as i32, 0);
+                let short = pick(
+                    (turn * 3.0 * SPLINTERS) as i32,
+                    (q / SPLINTER_RING) as i32,
+                    1 + end as i32,
+                );
+                let cut = deep * (0.6 * long * (0.4 + 0.6 * pointed) + 0.4 * short);
+                if from < cut {
+                    return None;
+                }
+                ends = ends.min(from - cut);
+            }
+            // The furrows between the ridges, which wander along the log.
+            let wander = pick((along / RIDGE_RUN) as i32, (turn * LOG_RIDGES) as i32, 3);
+            let ridge = (2.0 * (turn * LOG_RIDGES + 0.6 * wander).fract() - 1.0).abs();
+            r *= 1.0 - LOG_FURROW * ridge * ridge;
+        }
+        if size <= 1.0 && prim.trunk && r >= RELIEF_FROM && (q - r).abs() <= bark::RELIEF_REACH {
+            r = (r + self.relief(prim, p)).max(0.7 * r);
+        }
+        (q <= r).then_some((r - q).min(ends))
     }
 
     /// Whether the kind's leaf clusters have holes (the ground cover's leaves have none).
@@ -669,7 +799,7 @@ impl Tree {
     /// round a foot in a wet or a shady place, none elsewhere (#525).
     pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
         // A mangrove's roots stand in salt water, where no moss grows.
-        let woody = self.kind.layer() == Layer::Trees
+        let woody = self.kind.layer() != Layer::Undergrowth
             && !matches!(
                 self.kind,
                 Kind::Cactus | Kind::Acacia | Kind::Baobab | Kind::Mangrove
@@ -705,7 +835,9 @@ impl Tree {
         let my = ((self.seed >> 28) & 255) as f64 - 127.5;
         let toward = (mx * mx + my * my).sqrt();
         match prim.shape {
-            Shape::Limb { a, ab, ra, rb, .. } | Shape::Snag(Snag { a, ab, ra, rb, .. }) => {
+            Shape::Limb { a, ab, ra, rb, .. }
+            | Shape::Snag(Snag { a, ab, ra, rb, .. })
+            | Shape::Snapped { a, ab, ra, rb } => {
                 let (a, ab) = (a.map(f64::from), ab.map(f64::from));
                 let (ra, rb) = (f64::from(ra), f64::from(rb));
                 let len = distance(ab);
@@ -716,14 +848,7 @@ impl Tree {
                 let out = minus(p, plus(a, ab, t));
                 let q = distance(out);
                 let w = ab.map(|c| c / len);
-                // Two directions across the axis: the tree's ahead (its across for a limb that
-                // lies along ahead), made square to the axis, and the one square to both.
-                let k = usize::from(w[0].abs() > 0.9);
-                let e1: [f64; 3] =
-                    std::array::from_fn(|i| f64::from(u8::from(i == k)) - w[i] * w[k]);
-                let n = distance(e1);
-                let e1 = e1.map(|c| c / n);
-                let e2 = cross(w, e1);
+                let (e1, e2) = across(w);
                 // Up the tree for a trunk, along a limb that lies.
                 let v = if w[2].abs() > 0.7 {
                     p[2]
@@ -842,7 +967,12 @@ impl Tree {
         };
         if size <= 1.0
             && prim.trunk
-            && at.r - at.q > CUT_UNDER
+            && at.r - at.q
+                > match prim.shape {
+                    // Under its furrows, so that they are bark.
+                    Shape::Snapped { .. } => CUT_UNDER + LOG_FURROW * at.r,
+                    _ => CUT_UNDER,
+                }
             && let Some(style) = style
         {
             return style.wood;

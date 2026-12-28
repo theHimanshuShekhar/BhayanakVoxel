@@ -14,10 +14,14 @@
 
 use super::build::{Extents, cross};
 use super::habit::Shaping;
-use super::place::{Site, Spot, Stand};
+use super::place::{Site, Spot, Stand, cube_of};
 use super::shape::as_f32;
 use super::*;
 use crate::biomes::Biome;
+use crate::detail;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 // ---- The shares ---------------------------------------------------------------------------
 
@@ -104,6 +108,97 @@ const JAG_SALT: u64 = 0x6a61_6767_6564_656e;
 /// Charred wood, the scar of a fire (`materials.toml`).
 pub(super) const CHAR: Material = Material(235);
 
+// ---- Clear of the great feet --------------------------------------------------------------
+
+/// How far from the middle of its trunk, in metres, the buttresses of a redwood and of a jungle
+/// giant (#528) and the stilts of a mangrove (#533) go, with a little over.
+pub(super) const REDWOOD_FOOT: f64 = 9.0;
+pub(super) const JUNGLE_GIANT_FOOT: f64 = 6.5;
+pub(super) const MANGROVE_FOOT: f64 = 4.0;
+/// Ground this far over the sea, in metres, or higher is out of every mangrove's foot.
+const MANGROVE_NEAR: f64 = 4.0;
+/// The most cubes of great trunks that a thread keeps.
+const FEET_KEPT: usize = 512;
+
+/// The foot of a great trunk: where it stands and how far the foot goes, in Voxels.
+type Great = ([f64; 3], f64);
+
+impl Planet {
+    /// The great feet of the cube `cube` of sites of the `layer`. No giant and no mangrove ever
+    /// dies, so this asks no tree's fate. A thread keeps the last cubes' answers.
+    fn great_feet(&self, layer: Layer, cube: [i32; 3]) -> Rc<[Great]> {
+        type Kept = HashMap<(u64, bool, [i32; 3]), Rc<[Great]>>;
+        thread_local! {
+            static KEPT: RefCell<Kept> = RefCell::default();
+        }
+        let key = (self.map.uid(), layer == Layer::Giants, cube);
+        if let Some(hit) = KEPT.with(|k| k.borrow().get(&key).cloned()) {
+            return hit;
+        }
+        let feet: Rc<[Great]> = self
+            .plant_sites_in(layer, cube, &mut detail::Cache::default())
+            .into_iter()
+            .filter_map(|site| {
+                let foot = match site.kind {
+                    Kind::Redwood => REDWOOD_FOOT,
+                    Kind::JungleGiant => JUNGLE_GIANT_FOOT,
+                    Kind::Mangrove => MANGROVE_FOOT,
+                    _ => return None,
+                };
+                Some((site.spot.anchor, foot * M))
+            })
+            .collect();
+        KEPT.with(|k| {
+            let mut kept = k.borrow_mut();
+            if kept.len() >= FEET_KEPT {
+                kept.clear();
+            }
+            kept.insert(key, feet.clone());
+        });
+        feet
+    }
+
+    /// Whether any of `points`, on the ground, is in the foot of a giant or of a mangrove.
+    pub(super) fn in_a_foot(&self, points: &[[f64; 3]]) -> bool {
+        let near_sea = points
+            .iter()
+            .any(|&p| distance(p) - self.shape.sea < MANGROVE_NEAR * M);
+        [
+            (Layer::Giants, self.giants, REDWOOD_FOOT),
+            (Layer::Trees, near_sea, MANGROVE_FOOT),
+        ]
+        .into_iter()
+        .filter(|&(_, any, _)| any)
+        .any(|(layer, _, widest)| {
+            let cubes: BTreeSet<[i32; 3]> = points
+                .iter()
+                .flat_map(|&p| {
+                    let low = p.map(|c| cube_of(c - widest * M, layer.cell()));
+                    let high = p.map(|c| cube_of(c + widest * M, layer.cell()));
+                    (low[0]..=high[0]).flat_map(move |x| {
+                        (low[1]..=high[1])
+                            .flat_map(move |y| (low[2]..=high[2]).map(move |z| [x, y, z]))
+                    })
+                })
+                .collect();
+            cubes.into_iter().any(|cube| {
+                self.great_feet(layer, cube)
+                    .iter()
+                    .any(|&(anchor, foot)| points.iter().any(|&p| beside(anchor, p) < foot))
+            })
+        })
+    }
+}
+
+/// How far `p` is from the line up through `anchor`, along the ground.
+pub(super) fn beside(anchor: [f64; 3], p: [f64; 3]) -> f64 {
+    let r = distance(anchor);
+    let up = anchor.map(|c| c / r);
+    let off: [f64; 3] = std::array::from_fn(|i| p[i] - anchor[i]);
+    let height = dot(off, up);
+    distance(std::array::from_fn(|i| off[i] - up[i] * height))
+}
+
 // ---- What happens to a tree ---------------------------------------------------------------
 
 /// The fate of a dead tree, before the ground has been asked.
@@ -163,10 +258,15 @@ impl Draws {
     }
 }
 
-/// Whether dead wood is made of the trees of a kind. A baobab does not die in this world, and
-/// the dead wood of a mangrove, stripped or fallen in the water, is not made yet.
-fn can_die(kind: Kind) -> bool {
-    kind.form().is_some() && !matches!(kind, Kind::Baobab | Kind::Mangrove)
+/// Whether dead wood is made of the trees of a kind. A baobab does not die in this world, the
+/// dead wood of a mangrove, stripped or fallen in the water, is not made yet, and a giant of
+/// #528 lives (its dead are its own fallen pieces).
+pub(super) fn can_die(kind: Kind) -> bool {
+    kind.form().is_some()
+        && !matches!(
+            kind,
+            Kind::Baobab | Kind::Mangrove | Kind::Redwood | Kind::JungleGiant
+        )
 }
 
 #[cfg(test)]
@@ -219,8 +319,15 @@ impl Planet {
         row.dead >= 1.0 && self.patch(anchor, STORM_SALT, STORM_CELL, STORM_FROM)
     }
 
-    /// The fate of the tree of `site`: `None` if it lives.
+    /// The fate of the tree of `site`: `None` if it lives. No dead wood stands in the foot of
+    /// a giant or of a mangrove: a tree there lives.
     pub(super) fn fate(&self, site: &Site) -> Option<Fate> {
+        let fate = self.drawn_fate(site)?;
+        (!self.in_a_foot(&[site.spot.anchor])).then_some(fate)
+    }
+
+    /// [`Planet::fate`] as the dice and the ground give it, before the great trunks are asked.
+    fn drawn_fate(&self, site: &Site) -> Option<Fate> {
         if spared() || !can_die(site.kind) {
             return None;
         }
@@ -380,6 +487,10 @@ impl Planet {
         if let Some(near) = Near::build(&self.map, &ups, 1.0)
             && ups.iter().any(|&up| near.within(up, DRY_BAND))
         {
+            return None;
+        }
+        // Nor does it lie across the foot of a giant or of a mangrove.
+        if self.in_a_foot(&at) {
             return None;
         }
         Some(Lie { way, long, ends })

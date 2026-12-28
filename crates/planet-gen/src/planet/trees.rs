@@ -134,6 +134,9 @@ mod curtains;
 mod dead;
 pub use dead::HollowRoom;
 mod feet;
+mod giants;
+#[cfg(test)]
+mod giants_tests;
 mod grow;
 mod habit;
 #[cfg(test)]
@@ -162,6 +165,7 @@ pub use blades::BLADE_REACH;
 use build::*;
 use crown::*;
 pub use curtains::{BEARD_MOSS, LIANA, VINE_LEAVES};
+pub use giants::Grove;
 pub use kelp::{KELP_MEMORY, KELP_WATER};
 pub(in crate::planet) use kinds::Layer;
 pub(crate) use kinds::is_plant_kind;
@@ -384,6 +388,17 @@ pub const SIDE_REACH: f64 = 12.5 * M;
 /// How far below its anchor: the roots' embedding, 30 cm, and the foot of a trunk or a buttress,
 /// up to a metre across.
 pub const DOWN_REACH: f64 = 1.5 * M;
+
+/// Voxels along a cube of the giants' lattice of sites (#528, `docs/plants.md` §6): 25.6 m.
+pub const GIANT_CELL: i32 = voxels(25.6);
+/// Candidates in each of the giants' cubes: about one to 165 m² of ground, of which a grove takes
+/// most and a Jungle very few.
+pub(crate) const GIANT_SLOTS: u64 = 4;
+/// How far above its anchor, to the side of it and below it a Voxel of a giant can be: 90, 28
+/// and 5 m.
+pub const GIANT_UP_REACH: f64 = 90.0 * M;
+pub const GIANT_SIDE_REACH: f64 = 28.0 * M;
+pub const GIANT_DOWN_REACH: f64 = 7.0 * M;
 
 /// How far above its anchor a Voxel of a clump of ground cover can be: a bush's top and the rise of
 /// the ground under the clump's far side (at most half a metre, see `cover::Builder::spread`),

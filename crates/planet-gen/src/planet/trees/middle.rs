@@ -400,7 +400,7 @@ mod tests {
             let sites = planet.layer_sites(Layer::Middle, low, high);
             for site in &sites {
                 made += 1;
-                let cube = site.anchor.map(cube_of);
+                let cube = site.anchor.map(|c| cube_of(c, SITE_CELL));
                 let bytes = cube_bytes(&planet.make_plants(Layer::Middle, cube));
                 assert!(bytes as u64 <= MIDDLE_CUBE_BYTES, "{name}: {bytes} bytes");
                 largest = largest.max(bytes);
@@ -642,7 +642,8 @@ mod tests {
                 let (level, coord) = coords[i];
                 let mut brick = planet.terrain(level, coord);
                 // Made again on each thread, not read from the site caches of another run.
-                let made = planet.make_plants(Layer::Middle, young.anchor.map(cube_of));
+                let made =
+                    planet.make_plants(Layer::Middle, young.anchor.map(|c| cube_of(c, SITE_CELL)));
                 planet.plant_layer(Layer::Middle, level, coord, &mut brick);
                 (brick.content_hash(), made.len())
             })

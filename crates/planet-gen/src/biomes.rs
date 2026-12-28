@@ -128,6 +128,8 @@ struct RowDef {
     reef_depth: f64,
     formations: Vec<Allowance>,
     plants: Vec<Plant>,
+    #[serde(default)]
+    giants: Vec<Plant>,
     blades: Blades,
     cover: Vec<Allowance>,
     #[serde(default = "one")]
@@ -186,6 +188,8 @@ pub struct Biome {
     pub reef_depth: i32,
     pub formations: Vec<Allowance>,
     pub plants: Vec<Plant>,
+    /// The giants that stand alone here (#528), in their own layer.
+    pub giants: Vec<Plant>,
     /// The blades of grass on its ground (#434).
     pub blades: Blades,
     /// The ground cover and undergrowth it grows (#273): clumps of grass, flowers, ferns, bushes and
@@ -421,7 +425,7 @@ impl BiomeTable {
             // The Plants (#205): known kinds, each with a share of 0 to 1. Those that stand add up
             // to at most 1, and so do the riverside, the grove and the planting ones (#523), which
             // are shares of their own.
-            for plant in &def.plants {
+            for plant in def.plants.iter().chain(&def.giants) {
                 if !crate::planet::is_plant_kind(&plant.kind) {
                     return Err(bad(format!(
                         "\"{}\" is not a Plant kind ({})",
@@ -525,6 +529,7 @@ impl BiomeTable {
                 reef_depth: voxels(def.reef_depth),
                 formations: def.formations.clone(),
                 plants: def.plants.clone(),
+                giants: def.giants.clone(),
                 blades: def.blades,
                 cover: def.cover.clone(),
                 young: def.young,
@@ -723,7 +728,8 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.dead.to_bits().to_le_bytes());
         push(&[u8::from(def.dead_lies), u8::from(def.fire)]);
         push(&(row.plants.len() as u64).to_le_bytes());
-        for p in &row.plants {
+        push(&(row.giants.len() as u64).to_le_bytes());
+        for p in row.plants.iter().chain(&row.giants) {
             push(&(p.kind.len() as u64).to_le_bytes());
             push(p.kind.as_bytes());
             for n in [p.density, p.cool, p.dry] {

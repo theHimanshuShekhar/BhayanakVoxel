@@ -30,14 +30,26 @@ pub(super) enum Shape {
         radius: f32,
     },
     /// A buttress (#525): a thin wall from the trunk's axis at [`FIN_FOOT`] out along `dir` for
-    /// `length`, `height` above the foot at the trunk and falling in a hollow curve to nothing,
-    /// `half` its half thickness and `wave` how far it snakes to the side.
+    /// `length`, `height` above the foot and falling in a hollow curve to nothing, `half` its
+    /// half thickness and `wave` how far it snakes to the side. The curve falls from `start` out
+    /// along it, a giant's trunk, and the wall goes `dip` below the foot, into a slope.
     Fin {
         dir: [f32; 2],
         length: f32,
         height: f32,
         half: f32,
         wave: f32,
+        start: f32,
+        dip: f32,
+    },
+    /// A broken piece of a fallen giant (#528): a tapered log from `a` to `a + ab`, its radius
+    /// `ra` there and `rb` at the far end, both ends snapped into splinters and its bark in
+    /// ridges. Nothing of it is outside the capsule of the same numbers.
+    Snapped {
+        a: [f32; 3],
+        ab: [f32; 3],
+        ra: f32,
+        rb: f32,
     },
     /// A piece of wood with a torn end (#527, `dead`).
     Snag(Snag),
@@ -56,7 +68,7 @@ impl Shape {
     pub(super) fn sphere(&self) -> ([f64; 3], f64) {
         match *self {
             Shape::Snag(s) => s.sphere(),
-            Shape::Limb { a, ab, ra, rb, .. } => {
+            Shape::Limb { a, ab, ra, rb, .. } | Shape::Snapped { a, ab, ra, rb } => {
                 let (a, ab) = (a.map(f64::from), ab.map(f64::from));
                 (
                     plus(a, ab, 0.5),
@@ -89,14 +101,18 @@ impl Shape {
                 height,
                 half,
                 wave,
+                dip,
+                ..
             } => {
                 let dir = dir.map(f64::from);
-                let (half_long, half_high) = (0.5 * f64::from(length), 0.5 * f64::from(height));
+                let dip = f64::from(dip);
+                let half_long = 0.5 * f64::from(length);
+                let half_high = 0.5 * (f64::from(height) + dip);
                 (
                     [
                         dir[0] * half_long,
                         dir[1] * half_long,
-                        f64::from(FIN_FOOT) + half_high,
+                        f64::from(FIN_FOOT) - dip + half_high,
                     ],
                     (half_long * half_long + half_high * half_high).sqrt()
                         + f64::from(half)
@@ -180,7 +196,7 @@ impl Prim {
                 c[2] += f64::from(height) * 0.5;
                 Some(c)
             }
-            Shape::Limb { .. } | Shape::Fin { .. } | Shape::Snag(_) => None,
+            Shape::Limb { .. } | Shape::Fin { .. } | Shape::Snag(_) | Shape::Snapped { .. } => None,
         }
     }
 
@@ -191,7 +207,7 @@ impl Prim {
     pub(super) fn hold_above(&mut self, floor: f32) -> Option<f64> {
         let far = |p: [f32; 3], r: f32| distance(p.map(f64::from)) + f64::from(r);
         match &mut self.shape {
-            Shape::Limb { a, ab, ra, rb, .. } => {
+            Shape::Limb { a, ab, ra, rb, .. } | Shape::Snapped { a, ab, ra, rb } => {
                 let end = a[2] + ab[2];
                 if a[2] - *ra >= floor && end - *rb >= floor {
                     return None;

@@ -212,7 +212,7 @@ const NEEDLE: Form = Form {
 };
 
 /// In [`Kind`]'s order, from [`Kind::Oak`].
-static FORMS: [Form; 19] = [
+static FORMS: [Form; 21] = [
     Form {
         kind: Kind::Oak,
         budget: 780,
@@ -804,6 +804,80 @@ static FORMS: [Form; 19] = [
         foot: Foot::Stilts,
         ..LEAFY
     },
+    // The giants of #528, in their own layer. A grove's redwood: a ragged blunt column over a
+    // bare bole, with branches that leave level or sag and lift at the top.
+    Form {
+        kind: Kind::Redwood,
+        budget: 1100,
+        reacts: Reacts {
+            water: 0.02,
+            wind: 0.3,
+            dry: 0.2,
+            cold: -20.0,
+            parched: 0.0,
+            slope: 0.3,
+            line: 0.0,
+            rock: 0.3,
+            ..REACTS
+        },
+        pack: 1.0,
+        crown_area: 165.0,
+        max_slope: 0.5,
+        shades: &[bark::DEEP_NEEDLES, CONIFER_NEEDLES],
+        bark: bark::REDWOOD_BARK,
+        stiffness: 0.95,
+        height: (62.0, 76.0),
+        trunk: 6.0,
+        width: (24.0, 17.0),
+        share: (0.72, 0.43),
+        outline: [0.7, 0.95, 1.0, 0.85, 0.5],
+        limbs: 6,
+        angle: [(0.98, -0.17), (0.77, 0.64)],
+        clump: (1.2, 1.7),
+        flat: 0.5,
+        gap: 2.2,
+        sag: (0.06, 0.1),
+        bare: 0.3,
+        mass: 0.9,
+        foot: Foot::Buttress,
+        ..NEEDLE
+    },
+    // A jungle giant: a wide layered cap far over the canopy, on a tall bare bole with planks
+    // for buttresses.
+    Form {
+        kind: Kind::JungleGiant,
+        budget: 800,
+        reacts: Reacts {
+            water: 0.04,
+            wind: 0.35,
+            cold: -20.0,
+            slope: 0.2,
+            line: 0.0,
+            rock: 0.3,
+            ..REACTS
+        },
+        pack: 1.0,
+        crown_area: 1900.0,
+        max_slope: 0.45,
+        shades: &[JUNGLE_LEAVES, DEEP_LEAVES, BRIGHT_LEAVES],
+        bark: JUNGLE_BARK,
+        yellows: false,
+        stiffness: 0.85,
+        height: (50.0, 58.0),
+        trunk: 2.5,
+        width: (54.0, 48.0),
+        share: (0.34, 0.31),
+        outline: [0.6, 0.95, 1.0, 0.8, 0.35],
+        leader: 0.25,
+        limbs: 10,
+        angle: [(0.94, 0.34), (0.57, 0.82)],
+        clump: (1.9, 2.8),
+        flat: 0.55,
+        fill: 0.3,
+        mass: 0.6,
+        foot: Foot::Buttress,
+        ..LEAFY
+    },
 ];
 
 impl Kind {
@@ -921,6 +995,10 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// The thickest a giant's trunk is (#528), in metres: its roots' flare, up to a quarter wider, stays
+/// within [`GIANT_DOWN_REACH`].
+const GIANT_TRUNK_RADIUS: f64 = 4.5;
+
 impl Grown {
     /// `stunt` is the share of its height that its place leaves it; `elder` is [`Grown::elder`] of
     /// an old baobab, and no other tree goes by it.
@@ -981,7 +1059,8 @@ impl Grown {
             trunk_r: girth
                 * match f.foot {
                     Foot::Bottle => 0.5 * trunk,
-                    _ => (0.5 * trunk).min(DOWN_REACH / M - EMBED - 0.01),
+                    _ if f.kind.layer() == Layer::Giants => (0.5 * trunk).min(GIANT_TRUNK_RADIUS),
+                    _ => (0.5 * trunk).min(f.kind.layer().reach().down / M - EMBED - 0.01),
                 },
             clump,
             limbs,
@@ -1063,6 +1142,8 @@ impl Builder<'_> {
     /// Grows a tree of the species `f` with the `shaping` its place gives it, standing as `stand`
     /// says, with leaves of `leaf`.
     pub(super) fn species(&mut self, f: &Form, shaping: &Shaping, stand: Stand, leaf: Material) {
+        let reach = f.kind.layer().reach();
+        (self.side_cap, self.up_cap) = (reach.side / M, reach.up / M);
         let spire = stand == Stand::Spire;
         let (age, size, elder) = age_and_size(self.dice, spire, stand == Stand::Old);
         let crowd = shaping.mean_crowd();
@@ -1088,6 +1169,7 @@ impl Builder<'_> {
         }
         self.blown = shaping.blown;
         self.bend = Bend {
+            side: self.side_cap,
             out_rise: (0.35 * g.height).max(0.5),
             turn: (0.4 * g.height).max(0.5),
             ..shaping.bend
@@ -1130,7 +1212,11 @@ impl Builder<'_> {
             _ if g.age == Age::Young => self.roots(&g, crowd),
             Foot::Flare => self.roots(&g, crowd),
             Foot::Buttress => {
-                let size = if g.height < 24.0 {
+                let size = if f.kind == Kind::JungleGiant {
+                    Buttress::Emergent
+                } else if f.kind == Kind::Redwood {
+                    Buttress::Redwood
+                } else if g.height < 24.0 {
                     Buttress::Small
                 } else if g.height < 32.0 {
                     Buttress::Tree
@@ -1198,8 +1284,8 @@ impl Builder<'_> {
         let top = path[4][2];
         let pr = trunk_radius(g.trunk_r, h, top);
         // A branch's end, so that its outer cluster stays inside the reach.
-        let side_cap = (SIDE_REACH / M) - g.clump.1 * 1.8 - 0.8;
-        let up_limit = h.min((UP_REACH / M) - g.clump.1 * 1.8);
+        let side_cap = self.side_cap - g.clump.1 * 1.8 - 0.8;
+        let up_limit = h.min(self.up_cap - g.clump.1 * 1.8);
         let straight = self.rnd_between((0.8, 1.2));
         let tropism = || if f.droop { Tropism::Down } else { Tropism::Up };
         let r_clump = 0.5 * (g.clump.0 + g.clump.1);
@@ -1253,6 +1339,9 @@ impl Builder<'_> {
                 (pr * if bottle {
                     // Thinner against the trunk as the trunk thickens.
                     lerp(0.7, 0.62, g.elder)
+                } else if f.kind == Kind::JungleGiant {
+                    // An emergent's limbs are thick (#528).
+                    0.7
                 } else if many {
                     0.3
                 } else {
@@ -1364,7 +1453,7 @@ impl Builder<'_> {
         let (path, _) = self.species_trunk(g, top);
         let gap = f.gap * if young { 0.6 } else { 1.0 };
         let bare = if young { f.bare.min(0.15) } else { f.bare };
-        let side_cap = (SIDE_REACH / M) - g.clump.1 * 2.0 - 0.8;
+        let side_cap = self.side_cap - g.clump.1 * 2.0 - 0.8;
         // The height's share of the crown, in four tiers: a coarse level's masses.
         let tier = |z: f64| ((((z - g.foot) / (h - g.foot)) * 4.0) as usize).min(3);
         // The lowest branches are on the most open side.

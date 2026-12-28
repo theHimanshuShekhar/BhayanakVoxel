@@ -11,7 +11,7 @@ pub(crate) fn is_plant_kind(name: &str) -> bool {
 /// only within [`BAND`] of water; either before a colon and another tree's name places
 /// that tree so ("copse:birch"). "spire:", "bank:", "grove:" and "row:" go before a tree's name
 /// too ([`Mode`]).
-pub const KIND_NAMES: [&str; 22] = [
+pub const KIND_NAMES: [&str; 24] = [
     "oak",
     "maple",
     "birch",
@@ -31,6 +31,8 @@ pub const KIND_NAMES: [&str; 22] = [
     "small_jungle_tree",
     "palm",
     "mangrove",
+    "redwood",
+    "jungle_giant",
     "cactus",
     "copse",
     "riparian",
@@ -86,6 +88,11 @@ pub enum Kind {
     Palm,
     // The Mangrove coast's tree (#533).
     Mangrove,
+    // The giants (#528): their own layer.
+    Redwood,
+    JungleGiant,
+    /// A piece of a fallen giant.
+    FallenGiant,
 }
 
 /// Where a kind of a Biome's list is placed.
@@ -150,6 +157,8 @@ impl Kind {
             "small_jungle_tree" => (Kind::SmallJungleTree, Mode::Anywhere),
             "palm" => (Kind::Palm, Mode::Anywhere),
             "mangrove" => (Kind::Mangrove, Mode::Anywhere),
+            "redwood" => (Kind::Redwood, Mode::Anywhere),
+            "jungle_giant" => (Kind::JungleGiant, Mode::Anywhere),
             "cactus" => (Kind::Cactus, Mode::Anywhere),
             "copse" => (Kind::Oak, Mode::Copse),
             "riparian" => (Kind::Oak, Mode::Riparian),
@@ -174,6 +183,7 @@ impl Kind {
     /// The layer of the kind: a tree or a cactus, or ground cover.
     pub(super) fn layer(self) -> Layer {
         match self {
+            Kind::Redwood | Kind::JungleGiant | Kind::FallenGiant => Layer::Giants,
             Kind::Cactus => Layer::Trees,
             _ if self.form().is_some() => Layer::Trees,
             _ => Layer::Undergrowth,
@@ -199,6 +209,7 @@ impl Kind {
         }
         match self {
             Kind::Cactus => 0.25,
+            Kind::FallenGiant => 0.4,
             Kind::Grass | Kind::DryGrass | Kind::Shrub => 0.6,
             Kind::Flowers | Kind::Mushroom => 0.45,
             Kind::Fern | Kind::Bush => 0.5,
@@ -244,6 +255,8 @@ pub(in crate::planet) enum Layer {
     Undergrowth,
     /// The middle storey of a forest (#435, `middle`): young trees, and bushes round trunks.
     Middle,
+    /// Redwoods, jungle giants and their fallen pieces (#528).
+    Giants,
 }
 
 /// How far a layer's Plants reach from their anchors, in Voxels.
@@ -261,6 +274,7 @@ impl Layer {
             Layer::Trees => SLOTS,
             Layer::Undergrowth => COVER_SLOTS,
             Layer::Middle => MIDDLE_SLOTS,
+            Layer::Giants => GIANT_SLOTS,
         }
     }
 
@@ -281,6 +295,11 @@ impl Layer {
                 side: MIDDLE_SIDE_REACH,
                 down: DOWN_REACH,
             },
+            Layer::Giants => Reach {
+                up: GIANT_UP_REACH,
+                side: GIANT_SIDE_REACH,
+                down: GIANT_DOWN_REACH,
+            },
         }
     }
 
@@ -291,6 +310,15 @@ impl Layer {
             Layer::Trees => 0,
             Layer::Undergrowth => UNDERGROWTH_SALT,
             Layer::Middle => MIDDLE_SALT,
+            Layer::Giants => GIANT_SALT,
+        }
+    }
+
+    /// Voxels along a cube of the layer's sites.
+    pub(super) fn cell(self) -> i32 {
+        match self {
+            Layer::Trees | Layer::Middle | Layer::Undergrowth => SITE_CELL,
+            Layer::Giants => GIANT_CELL,
         }
     }
 }
@@ -301,7 +329,7 @@ pub(super) fn layer_entries(
     row: &crate::biomes::Biome,
 ) -> impl Iterator<Item = (Kind, Mode, f64)> + '_ {
     let parse: fn(&str) -> Option<(Kind, Mode)> = match layer {
-        Layer::Trees => Kind::parse,
+        Layer::Trees | Layer::Giants => Kind::parse,
         Layer::Undergrowth => Kind::parse_cover,
         // Its row has two shares and no list (`middle`).
         Layer::Middle => Kind::parse,
@@ -309,9 +337,10 @@ pub(super) fn layer_entries(
     let trees: &[crate::biomes::Plant] = match layer {
         Layer::Trees => &row.plants,
         Layer::Undergrowth | Layer::Middle => &[],
+        Layer::Giants => &row.giants,
     };
     let cover: &[crate::biomes::Allowance] = match layer {
-        Layer::Trees | Layer::Middle => &[],
+        Layer::Trees | Layer::Middle | Layer::Giants => &[],
         Layer::Undergrowth => &row.cover,
     };
     let trees = trees.iter().map(|p| (&p.kind, p.density));
@@ -351,3 +380,5 @@ pub(super) fn canopy_of(row: &crate::biomes::Biome) -> Option<Kind> {
 pub(super) const UNDERGROWTH_SALT: u64 = 0x6b9d_12e7_c05a_43f1;
 /// The middle storey's (#435).
 pub(super) const MIDDLE_SALT: u64 = 0x3e1c_90ad_5b72_6f19;
+/// And the giants' (#528).
+pub(super) const GIANT_SALT: u64 = 0x2b7e_1516_28ae_d2a6;

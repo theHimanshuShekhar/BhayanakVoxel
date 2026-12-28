@@ -209,7 +209,7 @@ fn sites_round(up: [f64; 3], half: f64) -> Vec<Site> {
     let cubes: BTreeSet<[i32; 3]> = planet()
         .plant_sites(low, high)
         .iter()
-        .map(|s| s.anchor.map(cube_of))
+        .map(|s| s.anchor.map(|c| cube_of(c, SITE_CELL)))
         .collect();
     let cubes: Vec<_> = cubes.into_iter().collect();
     machine::par_map(&cubes, 8, machine::threads(), |&cube| {
@@ -410,4 +410,110 @@ fn the_hollow_rooms_of_a_box_are_the_same_however_often_they_are_asked() {
         }
     }
     eprintln!("{found} rooms");
+}
+
+#[test]
+fn no_dead_wood_stands_or_lies_in_a_giants_or_a_mangroves_foot() {
+    // The groves' redwoods, the lone giants of the Jungle's places and the mangroves of the
+    // shores: every dead tree beside them is clear of their feet.
+    let groves = planet().groves().iter().take(3).map(|g| (g.up, g.radius));
+    let jungles = texels_of("Jungle", 6).into_iter().map(|up| (up, 80.0 * M));
+    let shores = super::super::mangrove::tests::shores()
+        .iter()
+        .take(6)
+        .map(|&up| (up, 40.0 * M));
+    let (mut dead, mut spared, mut lying) = (0, 0, 0);
+    for (up, half) in groves.chain(jungles).chain(shores) {
+        let sites = sites_round(up, half);
+        for site in &sites {
+            let Some(fate) = planet().fate(site) else {
+                spared += usize::from(planet().in_a_foot(&[site.spot.anchor]));
+                continue;
+            };
+            dead += 1;
+            let feet: Vec<([f64; 3], f64)> = great_round(site.spot.anchor);
+            let clear = |p: [f64; 3]| {
+                feet.iter()
+                    .all(|&(at, foot)| beside(at, p) >= foot * M - 1.0)
+            };
+            assert!(
+                clear(site.spot.anchor),
+                "dead in a foot at {:?}",
+                site.spot.anchor
+            );
+            let Dead::Fallen(lie) = planet().dead_tree(site, fate) else {
+                continue;
+            };
+            lying += 1;
+            let (ahead, aside) = tangents(site.spot.up);
+            for i in 0..=16 {
+                let s = (f64::from(i) / 16.0 - 0.5) * lie.long;
+                let p: [f64; 3] = std::array::from_fn(|a| {
+                    site.spot.anchor[a] + (ahead[a] * lie.way[0] + aside[a] * lie.way[1]) * s
+                });
+                assert!(clear(p), "lying across a foot at {p:?}");
+            }
+        }
+    }
+    assert!(dead > 0 && lying > 0, "{dead} dead, {lying} lying");
+    // The rule does something: there are trees beside the great trunks.
+    assert!(spared > 0, "no tree stands in a foot, of {dead} dead");
+}
+
+/// The giants and the mangroves round `at`, by what grows there.
+fn great_round(at: [f64; 3]) -> Vec<([f64; 3], f64)> {
+    let mut found = Vec::new();
+    for layer in [Layer::Giants, Layer::Trees] {
+        let cube = at.map(|c| cube_of(c, layer.cell()));
+        let reach = (30.0 * M / f64::from(layer.cell())).ceil() as i32;
+        for x in -reach..=reach {
+            for y in -reach..=reach {
+                for z in -reach..=reach {
+                    let cube = [cube[0] + x, cube[1] + y, cube[2] + z];
+                    let mut cache = detail::Cache::default();
+                    for s in planet().plant_sites_in(layer, cube, &mut cache) {
+                        let foot = match s.kind {
+                            Kind::Redwood => REDWOOD_FOOT,
+                            Kind::JungleGiant => JUNGLE_GIANT_FOOT,
+                            Kind::Mangrove => MANGROVE_FOOT,
+                            _ => continue,
+                        };
+                        found.push((s.spot.anchor, foot));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_buttresses_of_a_giant_and_the_stilts_of_a_mangrove_stay_inside_their_foot() {
+    for (kind, foot) in [
+        (Kind::Redwood, REDWOOD_FOOT),
+        (Kind::JungleGiant, JUNGLE_GIANT_FOOT),
+        (Kind::Mangrove, MANGROVE_FOOT),
+    ] {
+        assert!(!can_die(kind));
+        let mut wide = 0;
+        for i in 0..6 {
+            let t = tree(kind, i, None);
+            // Round after round out from the foot's edge, over the first metre of the trunk.
+            let out = |r: f64| {
+                let turns = (std::f64::consts::TAU * r).ceil() as u32;
+                (0..turns).any(|a| {
+                    let turn = std::f64::consts::TAU * f64::from(a) / f64::from(turns);
+                    [0.0, 4.0, 10.0, 20.0]
+                        .iter()
+                        .any(|&h| wood_at(&t, [r * turn.cos(), r * turn.sin(), h]))
+                })
+            };
+            for step in 0..10 {
+                let r = foot * M + 4.0 * f64::from(step);
+                assert!(!out(r), "{kind:?} {i} has wood {} m out", r / M);
+            }
+            wide += usize::from(out(0.35 * foot * M));
+        }
+        assert!(wide > 0, "{kind:?}: the foot of {foot} m is far too wide");
+    }
 }

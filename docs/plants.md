@@ -88,7 +88,7 @@ The seed picks the tree; the ground and the neighbours then shape it. The shape 
 
 - **Bark by kind.** Birch, smooth and white with dashes; beech, smooth and pale; oak, ridged and a warmer brown; pine, spruce and redwood, plated, each in its own way; cherry, peeling; palm, ringed, with old frond stubs on the oasis ones; jungle tree, smooth and pale, some with vines and moss.
 - **Moss** in wet and shady places, thicker in old temperate forest.
-- **Roots** flare with age and widen on open ground, and run over rock. Jungle trees and giants have buttresses by size; the mangrove has stilts; the swamp cypress has a wide foot and knees.
+- **Roots** flare with age and widen on open ground, and run over rock. Jungle trees have buttresses by size, and redwoods and jungle giants stand on thin blade roots; the mangrove has stilts; the swamp cypress has a wide foot and knees.
 - **Leaves:** lighter on top in the kind's own hue (a larch's top is gold), deep inside the crown. The oak, the maple and the beech are a little apart in green, so a patch of one shows from far.
 - **Cut wood** has 5 common tones (pale, wood, red, dark, grey) and 6 for builders (white, amber, rose, ebony, olive, silver).
 - **Dead wood** is .213 .196 .171.
@@ -114,12 +114,20 @@ The bark's relief must be measured for memory and tracing cost, and the coarse l
 - **Storm gaps** are small, with the trunks lying along the wind.
 - **Fallen giants** lie in pieces of up to about 30 m.
 - **A flat stump means a player was there.** The generator makes only broken ones. Felling comes later (#275, #172).
+- **Nothing dead in a great foot:** no dead tree stands or lies within 9 m of a redwood's trunk, 6.5 m of a jungle giant's or 4 m of a mangrove's (`in_a_foot`, `trees/dead.rs`); a tree there lives. Giants and mangroves do not die and are not harmed by age. A giant's dead are its fallen pieces.
 
 ## 6. Giants
 
-Redwoods and jungle giants are up to about 82 m high and 25 m to the side. A reach that big for every tree would cost 2 to 7 times the cubes, so giants have their own `Layer`: 25.6 m cubes with their own reach (about 90 m up, 28 m to the side) and their own cache. The research measured 3 to 20% more cubes for it.
+Redwoods and jungle giants are up to about 82 m high and 27 m to the side. A reach that big for every tree would cost 2 to 7 times the cubes, so giants have their own `Layer`: 25.6 m cubes with their own reach (about 90 m up, 28 m to the side) and their own cache. The research measured 3 to 20% more cubes for it.
 
 Their far levels and Far trees are built **before** they are planted, since a redwood is seen from kilometres away.
+
+**How it is built** (`planet/trees/giants.rs`, #528; `docs/terrain.md` has the rest):
+
+- A redwood keeps a budget of 1,100 shapes and a jungle giant 800. Their shapes are in levels 0 to 8, as every tree's are; there is no level 9.
+- A grove's redwoods are 62 to 76 m high by the table (a very old one is shorter and fuller), and jungle giants 50 to 58 m. A trunk is at most 9 m through, so that its roots stay within the reach down.
+- A jungle giant's crown is about 50 m wide on thick limbs, so it stands over the canopy.
+- A fallen giant has no leaves, tapers, has ridged bark and ends in snapped, splintered wood; its wood is drawn only while it is wide enough for the level: every piece is there up to voxels of 3.2 m, and only the thickest beyond.
 
 ## 7. Vines, cliffs and hanging Plants
 

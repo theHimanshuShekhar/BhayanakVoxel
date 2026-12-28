@@ -6,6 +6,12 @@ use super::mangrove::{CROWN_CLEAR, DEEPEST, floor_of, lowest_floor};
 use super::species::age_and_size;
 use super::*;
 
+/// Half the length of a piece of a fallen giant, in metres.
+const FALLEN_HALF: (f64, f64) = (8.0, 15.0);
+/// The most that an end of a fallen giant is above or below its middle, in metres: it is straight,
+/// and bridges the dips between.
+const FALLEN_DIP: f64 = 1.5;
+
 thread_local! {
     /// What the ground's detail and the rivers that this thread worked out last, shared by the
     /// candidates it makes in a row: a cache only saves work, as [`detail::Cache`] says.
@@ -53,15 +59,15 @@ pub(super) struct State {
     pub(super) dirty: bool,
 }
 
-/// The index along an axis of the cube of sites that holds the coordinate `c`.
-pub(super) fn cube_of(c: f64) -> i32 {
-    (c / f64::from(SITE_CELL)).floor() as i32
+/// The index along an axis of the cube of sites, `cell` Voxels wide, that holds the coordinate
+/// `c`.
+pub(super) fn cube_of(c: f64, cell: i32) -> i32 {
+    (c / f64::from(cell)).floor() as i32
 }
 
-/// The part of the ray from the centre along `up` that is in the cube whose corner is `low`:
-/// the distances along it where it enters and leaves, if it does.
-pub(super) fn chord(up: [f64; 3], low: [f64; 3]) -> Option<(f64, f64)> {
-    let cell = f64::from(SITE_CELL);
+/// The part of the ray from the centre along `up` that is in the cube `cell` Voxels wide whose
+/// corner is `low`: the distances along it where it enters and leaves, if it does.
+pub(super) fn chord(up: [f64; 3], low: [f64; 3], cell: f64) -> Option<(f64, f64)> {
     let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
     for a in 0..3 {
         if up[a].abs() < 1e-12 {
@@ -109,7 +115,7 @@ pub(super) struct Site {
     pub(super) spot: Spot,
     pub(super) kind: Kind,
     pub(super) stand: Stand,
-    dice: Dice,
+    pub(super) dice: Dice,
 }
 
 impl Site {
@@ -211,6 +217,9 @@ impl Planet {
     /// weights). A box over more than three cells, or over two faces, may.
     pub(super) fn country(&self, layer: Layer, points: &[[f64; 3]], size: f64) -> bool {
         let table = biomes::table();
+        if layer == Layer::Giants && self.grove_near(points) {
+            return true;
+        }
         self.map.ground_over_sized(points, size).is_none_or(|set| {
             set.biomes().iter().any(|&b| match layer {
                 Layer::Middle => {
@@ -225,7 +234,6 @@ impl Planet {
     /// The ground at the direction `up` and what grows there: its height with the detail and the
     /// rivers' channels, the column's Biome, the map's slope, and whether the ground is snow.
     /// `None` where it is under water or bare rock that steep ground shows.
-    #[cfg(test)]
     pub(super) fn plant_spot(&self, up: [f64; 3]) -> Option<Spot> {
         let mut cache = detail::Cache::default();
         let (fields, blend) = self.map.fields_and_blend_sized(up, 1.0, &mut cache.warp);
@@ -334,6 +342,7 @@ impl Planet {
             Layer::Undergrowth | Layer::Middle => {
                 crate::hash(id ^ layer.salt(), [bits as i32, (bits >> 32) as i32, 0])
             }
+            Layer::Giants => crate::hash(id ^ GIANT_SALT, [0; 3]),
         }
     }
 
@@ -352,7 +361,51 @@ impl Planet {
         low: [f64; 3],
         high: [f64; 3],
     ) -> Vec<Arc<Vec<Tree>>> {
+        if layer == Layer::Giants {
+            return self.giants_in_box(low, high);
+        }
         self.plants_in_box_pruned(layer, Sites::of(layer), low, high, true)
+    }
+
+    /// [`Planet::plants_in_box`] for the giants (#528), with the last boxes of this thread kept:
+    /// neighbouring bricks ask the same cubes (a cube is 25.6 m), and where no giant grows, which is
+    /// most of the Planet, the answer is empty and costs one look here rather than one at the
+    /// cache for each of some hundred cubes. Only the cubes that have giants are returned.
+    fn giants_in_box(&self, low: [f64; 3], high: [f64; 3]) -> Vec<Arc<Vec<Tree>>> {
+        /// The boxes kept a thread, and the most cubes of a box worth keeping.
+        const KEPT: usize = 8;
+        const KEPT_CUBES: i64 = 1000;
+        type Kept = (u64, [i32; 3], [i32; 3], Vec<Arc<Vec<Tree>>>);
+        thread_local! {
+            static MEMO: RefCell<(Vec<Kept>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+        }
+        let cube = |c| cube_of(c, Layer::Giants.cell());
+        let (first, last) = (low.map(cube), high.map(cube));
+        let id = self.sites_id(Layer::Giants);
+        let found = MEMO.with_borrow(|(kept, _)| {
+            kept.iter()
+                .find(|k| (k.0, k.1, k.2) == (id, first, last))
+                .map(|k| k.3.clone())
+        });
+        if let Some(found) = found {
+            return found;
+        }
+        let sites = Sites::of(Layer::Giants);
+        let mut cubes = self.plants_in_box_pruned(Layer::Giants, sites, low, high, true);
+        cubes.retain(|c| !c.is_empty());
+        let count: i64 = (0..3).map(|a| i64::from(last[a] - first[a] + 1)).product();
+        if count <= KEPT_CUBES {
+            MEMO.with_borrow_mut(|(kept, next)| {
+                let entry = (id, first, last, cubes.clone());
+                if kept.len() < KEPT {
+                    kept.push(entry);
+                } else {
+                    kept[*next] = entry;
+                    *next = (*next + 1) % KEPT;
+                }
+            });
+        }
+        cubes
     }
 
     /// [`Planet::trees_in_box`] through the cache `sites`.
@@ -389,7 +442,8 @@ impl Planet {
         high: [f64; 3],
         prune: bool,
     ) -> Vec<Arc<Vec<Tree>>> {
-        let (first, last) = (low.map(cube_of), high.map(cube_of));
+        let cube = |c| cube_of(c, layer.cell());
+        let (first, last) = (low.map(cube), high.map(cube));
         let id = self.sites_id(layer);
         // What is known of each block of the box that the ground can be in, in the order of the
         // blocks (x fastest, then y, then z). The blocks that the ground cannot be in are found a
@@ -400,7 +454,7 @@ impl Planet {
         let total = [0, 1, 2].map(|a| (b1[a] - b0[a] + 1) as usize);
         let mut at = Vec::new();
         if prune && total[0] * total[1] * total[2] > PRUNE_FROM {
-            self.mark_blocks(b0, b1, &mut at);
+            self.mark_blocks(layer, b0, b1, &mut at);
         } else {
             for z in b0[2]..=b1[2] {
                 for y in b0[1]..=b1[1] {
@@ -445,7 +499,10 @@ impl Planet {
             }
             return cubes;
         }
-        let mut blocks: Vec<State> = at.iter().map(|&b| self.block_state(sites, id, b)).collect();
+        let mut blocks: Vec<State> = at
+            .iter()
+            .map(|&b| self.block_state(layer, sites, id, b))
+            .collect();
         let mut cubes = Vec::new();
         for z in first[2]..=last[2] {
             for y in first[1]..=last[1] {
@@ -508,12 +565,13 @@ impl Planet {
         reaches: impl Fn(&Tree) -> bool,
     ) -> bool {
         let sites = Sites::of(layer);
-        let (first, last) = (low.map(cube_of), high.map(cube_of));
+        let cube = |c| cube_of(c, layer.cell());
+        let (first, last) = (low.map(cube), high.map(cube));
         let id = self.sites_id(layer);
         let (b0, b1) = (first.map(block_of), last.map(block_of));
         let total = [0, 1, 2].map(|a| (b1[a] - b0[a] + 1) as usize);
         let mut at = Vec::new();
-        self.mark_blocks(b0, b1, &mut at);
+        self.mark_blocks(layer, b0, b1, &mut at);
         if sites.coarse_enabled() && total[0] * total[1] * total[2] > PRUNE_FROM {
             for b in at {
                 let entry = self.coarse_entry(layer, sites, id, b);
@@ -530,7 +588,7 @@ impl Planet {
             return false;
         }
         for b in at {
-            let mut state = self.block_state(sites, id, b);
+            let mut state = self.block_state(layer, sites, id, b);
             let mut found = false;
             'cubes: for i in 0..64u32 {
                 let cube = [
@@ -570,7 +628,7 @@ impl Planet {
         if let Some(entry) = sites.coarse(id, at) {
             return entry;
         }
-        let mut state = self.block_state(sites, id, at);
+        let mut state = self.block_state(layer, sites, id, at);
         let mut mask = 0u64;
         let mut lists = Vec::new();
         for bit in 0..64u32 {
@@ -632,8 +690,14 @@ impl Planet {
     /// box at a time: a part that the ground cannot be in, by the bounds on the ground over the
     /// whole of it, has none, and a part of a few blocks is left to each block's own test
     /// ([`Planet::empty_cubes`], which these bounds only spare asking).
-    pub(super) fn mark_blocks(&self, b0: [i32; 3], b1: [i32; 3], found: &mut Vec<[i32; 3]>) {
-        let cell = f64::from(SITE_CELL);
+    pub(super) fn mark_blocks(
+        &self,
+        layer: Layer,
+        b0: [i32; 3],
+        b1: [i32; 3],
+        found: &mut Vec<[i32; 3]>,
+    ) {
+        let cell = f64::from(layer.cell());
         let low = b0.map(|b| f64::from(b * BLOCK) * cell);
         let high = b1.map(|b| f64::from((b + 1) * BLOCK) * cell);
         let (near, far) = radii_of_box(low, high);
@@ -669,20 +733,20 @@ impl Planet {
         let (mut first_hi, mut second_lo) = (b1, b0);
         first_hi[axis] = mid - 1;
         second_lo[axis] = mid;
-        self.mark_blocks(b0, first_hi, found);
-        self.mark_blocks(second_lo, b1, found);
+        self.mark_blocks(layer, b0, first_hi, found);
+        self.mark_blocks(layer, second_lo, b1, found);
     }
 
     /// What is known of the block at `at`, from the cache or made: the cubes that the ground
     /// cannot be in, by the bounds that a brick is decided by, are known to be empty.
-    pub(super) fn block_state(&self, sites: &Sites, id: u64, at: [i32; 3]) -> State {
+    pub(super) fn block_state(&self, layer: Layer, sites: &Sites, id: u64, at: [i32; 3]) -> State {
         if let Some(block) = sites.block(id, at) {
             return State {
                 block,
                 dirty: false,
             };
         }
-        let none = self.empty_cubes(at);
+        let none = self.empty_cubes(layer, at);
         let block = Block {
             planet: id,
             at,
@@ -696,8 +760,8 @@ impl Planet {
     /// ([`bit_of`]): the ground over the block, by the bounds on the Planet's ground (the
     /// detail's, the map's and the channels'), is not within reach (the slack of a candidate's own
     /// test) of the cube's radii.
-    pub(super) fn empty_cubes(&self, at: [i32; 3]) -> u64 {
-        let cell = f64::from(SITE_CELL);
+    pub(super) fn empty_cubes(&self, layer: Layer, at: [i32; 3]) -> u64 {
+        let cell = f64::from(layer.cell());
         let low = at.map(|b| f64::from(b * BLOCK) * cell);
         let high = low.map(|c| c + f64::from(BLOCK) * cell);
         let (near, far) = radii_of_box(low, high);
@@ -760,15 +824,18 @@ impl Planet {
         cube: [i32; 3],
         cache: &mut detail::Cache,
     ) -> Vec<Site> {
-        let low = cube.map(|c| f64::from(c) * f64::from(SITE_CELL));
+        let cell = f64::from(layer.cell());
+        let low = cube.map(|c| f64::from(c) * cell);
         // The origin has no direction, and nothing grows there.
-        if distance(low) < f64::from(SITE_CELL) * 2.0 {
+        if distance(low) < cell * 2.0 {
             return Vec::new();
         }
         // The Plants of a cube are the same whatever this thread made before it.
         cache.forget_near();
-        let sites = (0..layer.slots())
-            .filter_map(|slot| self.plant_candidate(layer, cube, low, slot, cache));
+        let sites = (0..layer.slots()).filter_map(|slot| match layer {
+            Layer::Giants => self.giant_candidate(cube, slot, cache),
+            _ => self.plant_candidate(layer, cube, low, slot, cache),
+        });
         if layer != Layer::Middle {
             return sites.collect();
         }
@@ -809,13 +876,20 @@ impl Planet {
         let rank = (layer != Layer::Trees).then(|| dice.next());
         let radius = distance(point);
         let up = point.map(|c| c / radius);
-        let (near, far) = chord(up, low)?;
+        let (near, far) = chord(up, low, cell)?;
         // The density is the same whichever way the cube lies against up: a long chord keeps less.
         if weight * (far - near) >= cell {
             return None;
         }
         if layer == Layer::Undergrowth && rank.is_some_and(|rank| rank >= self.cover_density) {
             return None;
+        }
+        // A redwood grove (#528) keeps few of the ordinary trees' candidates under its giants.
+        if layer == Layer::Trees {
+            let grove = self.grove_share(up);
+            if grove > 0.0 && self.shaded_out(cube, slot, grove) {
+                return None;
+            }
         }
         let moved = self.map.warped_direction(up, 1.0, &mut cache.warp);
         let fields = self.map.fields_at_map(moved);
@@ -1064,7 +1138,7 @@ impl Planet {
             // so that no other draw moves and they keep their shapes.
             let draw = match kind {
                 Kind::Bush | Kind::Shrub => Some(flower),
-                _ if kind.layer() == Layer::Trees && !shades.is_empty() => Some(dice.next()),
+                _ if kind.layer() != Layer::Undergrowth && !shades.is_empty() => Some(dice.next()),
                 _ => None,
             };
             let yellows = kind.form().is_some_and(|f| f.yellows);
@@ -1085,11 +1159,20 @@ impl Planet {
             Kind::Mushroom => Some(cover::cap_of(flower)),
             _ => None,
         });
+        let fallen = (kind == Kind::FallenGiant).then(|| {
+            let half = dice.between(FALLEN_HALF);
+            let (x, y) = (dice.between((-1.0, 1.0)), dice.between((-1.0, 1.0)));
+            let n = (x * x + y * y).sqrt().max(1e-6);
+            let heading = [x / n, y / n];
+            let ends = self.fallen_ends(spot, heading, half);
+            Extra::Fallen(half, heading, ends, self.grove_share(spot.up) > 0.0)
+        });
         let extra = match shaping {
             _ if kind.layer() == Layer::Undergrowth => Extra::Tilt(self.ground_tilt(spot)),
             Some(shaping) => Extra::Placed(shaping, stand, dead),
             None => Extra::Nothing,
         };
+        let extra = fallen.unwrap_or(extra);
         // Moss goes by the Biome's cover, as before the trees answered their place.
         let biome = biomes::table().get(spot.biome);
         let cover = crowd_of(biome);
@@ -1123,6 +1206,19 @@ impl Planet {
         [probe(ahead), probe(aside)]
     }
 
+    /// How high, in metres above its middle, the ground is at the two ends of a fallen giant
+    /// that lies along `heading`, `half` metres either way (within [`FALLEN_DIP`]).
+    pub(super) fn fallen_ends(&self, spot: &Spot, heading: [f64; 2], half: f64) -> [f64; 2] {
+        let (ahead, aside) = tangents(spot.up);
+        let along: [f64; 3] =
+            std::array::from_fn(|a| ahead[a] * heading[0] + aside[a] * heading[1]);
+        let here = self.ground_height(spot.anchor);
+        [-1.0, 1.0].map(|d| {
+            let at = self.ground_height(plus(spot.anchor, along, d * half * M));
+            ((at - here) / M).clamp(-FALLEN_DIP, FALLEN_DIP)
+        })
+    }
+
     /// Whether a Plant may reach the box from `low` to `high`: the box widened by [`UP_REACH`], the
     /// most that a Plant is high, is over a country that has Plants (`plant_country`).
     #[cfg(test)]
@@ -1139,8 +1235,15 @@ impl Planet {
         high: [f64; 3],
         size: f64,
     ) -> bool {
-        let up = layer.reach().up;
-        let (wide_low, wide_high) = (low.map(|c| c - up), high.map(|c| c + up));
+        let reach = layer.reach();
+        // A Plant's height is along up, which hardly moves its direction from the centre, so the
+        // giants' layer (#528), whose Plants are much higher than wide, widens by its side reach
+        // and keeps the box that the map is asked about narrow.
+        let wide = match layer {
+            Layer::Giants => reach.side + reach.down,
+            Layer::Trees | Layer::Middle | Layer::Undergrowth => reach.up,
+        };
+        let (wide_low, wide_high) = (low.map(|c| c - wide), high.map(|c| c + wide));
         self.country(layer, &Self::box_points(wide_low, wide_high), size)
     }
 
@@ -1182,7 +1285,7 @@ impl Planet {
     /// The last level with the shapes of a `layer`'s Plants on this Planet.
     pub(super) fn layer_levels(&self, layer: Layer) -> usize {
         match layer {
-            Layer::Trees => self.plant_levels,
+            Layer::Trees | Layer::Giants => self.plant_levels,
             Layer::Undergrowth => COVER_MAX_LEVEL,
             Layer::Middle => self.plant_levels.min(MIDDLE_MAX_LEVEL),
         }
@@ -1268,18 +1371,26 @@ impl Planet {
         low: [f64; 3],
         high: [f64; 3],
     ) -> f64 {
-        if !self.plants || level > self.layer_levels(layer) {
+        if !self.plants
+            || level > self.layer_levels(layer)
+            || (layer == Layer::Giants && !self.giants)
+        {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
-        if !self.layer_may_reach(layer, low, high, size) {
-            return 0.0;
-        }
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let (lo, hi) = Self::plant_box(layer, low, high, size);
+        let cube = |c| cube_of(c, layer.cell());
         let blocks: usize = (0..3)
-            .map(|a| (block_of(cube_of(hi[a])) - block_of(cube_of(lo[a])) + 1) as usize)
+            .map(|a| (block_of(cube(hi[a])) - block_of(cube(lo[a])) + 1) as usize)
             .product();
+        // The country is a range of the warped map over the box and the giants' reach, dearer than
+        // their kept cubes (see [`Planet::giants_in_box`]): of a narrow box it is asked for them
+        // only once a giant reaches it. The answer is the same either way.
+        let country_first = layer != Layer::Giants || blocks > PRUNE_FROM;
+        if country_first && !self.layer_may_reach(layer, low, high, size) {
+            return 0.0;
+        }
         // A wide box is read a block at a time up to the first Plant that reaches it; a narrow
         // one is a few blocks, and is read whole.
         let reached = if blocks > PRUNE_FROM {
@@ -1290,7 +1401,11 @@ impl Planet {
                 .flat_map(|cube| cube.iter())
                 .any(|t| t.reaches(near_low, near_high, size))
         };
-        if reached { layer.reach().up } else { 0.0 }
+        if reached && (country_first || self.layer_may_reach(layer, low, high, size)) {
+            layer.reach().up
+        } else {
+            0.0
+        }
     }
 
     /// [`Planet::tree_reach`], worked out from every Plant that can reach the box (the test's
@@ -1339,7 +1454,10 @@ impl Planet {
         coord: BrickCoord,
         brick: &mut Brick,
     ) {
-        if !self.plants || level > self.layer_levels(layer) {
+        if !self.plants
+            || level > self.layer_levels(layer)
+            || (layer == Layer::Giants && !self.giants)
+        {
             return;
         }
         let samples = Samples::new(level, coord);
@@ -1458,7 +1576,8 @@ impl Planet {
     /// The Material of the Plant that `point` is in, a Voxel `size` Voxels wide (see
     /// [`Planet::terrain_sized`] for the terrain): `None` if it is in none. Level 0 is `size` 1.
     pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {
-        self.plant_in(Layer::Trees, point, size)
+        self.plant_in(Layer::Giants, point, size)
+            .or_else(|| self.plant_in(Layer::Trees, point, size))
             .or_else(|| self.plant_in(Layer::Middle, point, size))
             .or_else(|| self.plant_in(Layer::Undergrowth, point, size))
     }
@@ -1468,7 +1587,8 @@ impl Planet {
     /// [`COVER_MAX_LEVEL`], which has no cover: the test of a stand-in that is too coarse to have a
     /// bush reads it.
     pub fn cover_at(&self, point: [f64; 3], size: f64) -> bool {
-        self.plant_in(Layer::Trees, point, size).is_none()
+        self.plant_in(Layer::Giants, point, size).is_none()
+            && self.plant_in(Layer::Trees, point, size).is_none()
             && self.plant_in(Layer::Middle, point, size).is_none()
             && self.plant_in(Layer::Undergrowth, point, size).is_some()
     }
@@ -1502,6 +1622,12 @@ impl Planet {
     /// one and the tests.
     pub fn plant_sites(&self, low: [f64; 3], high: [f64; 3]) -> Vec<PlantSite> {
         self.layer_sites(Layer::Trees, low, high)
+    }
+
+    /// The giants (#528) whose anchor is in the box, as [`Planet::plant_sites`] has the other
+    /// trees: for the tools and the tests.
+    pub fn giant_sites(&self, low: [f64; 3], high: [f64; 3]) -> Vec<PlantSite> {
+        self.layer_sites(Layer::Giants, low, high)
     }
 
     /// The clumps of ground cover whose anchor is in the box, as [`Planet::plant_sites`] has the
@@ -1602,7 +1728,9 @@ impl Planet {
                 numbers.push(f64::from(prim.lo));
                 numbers.push(f64::from(prim.hi));
                 match prim.shape {
-                    Shape::Limb { a, ab, ra, rb, .. } | Shape::Snag(Snag { a, ab, ra, rb, .. }) => {
+                    Shape::Limb { a, ab, ra, rb, .. }
+                    | Shape::Snag(Snag { a, ab, ra, rb, .. })
+                    | Shape::Snapped { a, ab, ra, rb } => {
                         numbers.extend(
                             a.map(f64::from)
                                 .into_iter()
@@ -1630,6 +1758,8 @@ impl Planet {
                         height,
                         half,
                         wave,
+                        start,
+                        dip,
                     } => {
                         numbers.extend(
                             [0.0, 0.0, FIN_FOOT]
@@ -1638,6 +1768,10 @@ impl Planet {
                                 .chain([length, height, half, wave])
                                 .map(f64::from),
                         );
+                        // A giant's alone.
+                        if start > 0.0 || dip > 0.0 {
+                            numbers.extend([start, dip].map(f64::from));
+                        }
                     }
                 }
             }

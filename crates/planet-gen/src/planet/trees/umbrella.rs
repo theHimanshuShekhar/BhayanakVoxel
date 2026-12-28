@@ -23,7 +23,7 @@ impl Builder<'_> {
         let pr = trunk_radius(g.trunk_r, h, fork_z);
         let r0 = (pr * 0.62).max(TIP_RADIUS);
         // The crown's radius at the far side of a cluster stays inside the reach.
-        let radius = g.radius.min((SIDE_REACH / M) - g.clump.1 * 1.8 - 0.8);
+        let radius = g.radius.min(self.side_cap - g.clump.1 * 1.8 - 0.8);
         let mut heading = self.crown_heading();
         // The limbs that hold the pads are drawn at their full width, not as boughs: a coarser
         // level would drop them and leave the pads floating over the bole.

@@ -237,9 +237,10 @@ cover = [
 plants = [
     { kind = "jungle_tree", density = 0.106, lead = true },
     { kind = "small_jungle_tree", density = 0.13 },
-    { kind = "jungle_tree", density = 0.004, wants = "lone jungle giant" },
     { kind = "grove:palm", density = 0.25 },
 ]
+# Lone jungle giants (#528): the share of the giants' candidates (one to 165 m2 of ground).
+giants = [{ kind = "jungle_giant", density = 0.02 }]
 
 [[biome]]
 name = "Arid peaks"
@@ -558,9 +559,10 @@ cover = [
 plants = [
     { kind = "jungle_tree", density = 0.125, lead = true },
     { kind = "small_jungle_tree", density = 0.16 },
-    { kind = "jungle_tree", density = 0.005, wants = "lone jungle giant" },
     { kind = "grove:palm", density = 0.25 },
 ]
+# Lone jungle giants (#528): the share of the giants' candidates (one to 165 m2 of ground).
+giants = [{ kind = "jungle_giant", density = 0.02 }]
 
 [[biome]]
 name = "Savanna"

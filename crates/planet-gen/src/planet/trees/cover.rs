@@ -362,7 +362,11 @@ mod tests {
             assert_eq!(kind.layer(), Layer::Undergrowth, "{name}");
         }
         for name in super::super::KIND_NAMES {
-            assert_eq!(Kind::parse(name).unwrap().0.layer(), Layer::Trees, "{name}");
+            let layer = match name {
+                "redwood" | "jungle_giant" => Layer::Giants,
+                _ => Layer::Trees,
+            };
+            assert_eq!(Kind::parse(name).unwrap().0.layer(), layer, "{name}");
             assert!(Kind::parse_cover(name).is_none(), "{name}");
         }
         assert!(Kind::parse_cover("moss").is_none());
@@ -819,12 +823,15 @@ mod tests {
         // The most that a cube of cover holds is under what the budget counts.
         let planet = planet();
         let (first, last) = (
-            scan().boxes[0].1.map(cube_of),
-            scan().boxes[0].2.map(cube_of),
+            scan().boxes[0].1.map(|c| cube_of(c, SITE_CELL)),
+            scan().boxes[0].2.map(|c| cube_of(c, SITE_CELL)),
         );
         let mut most = 0;
         for &(_, low, high) in &scan().boxes {
-            let (first, last) = (low.map(cube_of), high.map(cube_of));
+            let (first, last) = (
+                low.map(|c| cube_of(c, SITE_CELL)),
+                high.map(|c| cube_of(c, SITE_CELL)),
+            );
             for z in first[2]..=last[2] {
                 for y in first[1]..=last[1] {
                     for x in first[0]..=last[0] {
