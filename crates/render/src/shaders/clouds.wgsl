@@ -91,6 +91,8 @@ struct CloudU {
     // The feet of the falls near the camera (#371), in metres from the Planet's centre; `cfg.w` says
     // how many hold a foot.
     falls: array<vec4<f32>, MAX_FALLS>,
+    // The mist at each foot: its spread across and its height in metres in x and y.
+    fall_sizes: array<vec4<f32>, MAX_FALLS>,
 }
 
 // The camera, the frame and `output` (the composite's image) are common.wgsl's.
@@ -487,10 +489,15 @@ fn ext_soft(p: vec3<f32>) -> f32 {
 // near the camera, in the same march and lit and shadowed like the clouds. `cfg.w` says how many
 // feet are in `cu.falls` (0: none, and the mist code does nothing). It drifts with the water time
 // and the wind the water reads (`frame.water` and `frame.water_wind`).
+// The spread and the height of the mist of a small fall, whose extinction is `MIST_EXTINCTION`: a
+// wider one (a great fall's) is thinner, so that light still goes through it.
 const MIST_SIGMA_M = 2.8;
-const MIST_HEIGHT_M = 2.5;
 const MIST_EXTINCTION = 0.3;
-const MIST_BOUND_M = 7.0;
+
+// The radius of the sphere about a foot that holds its mist.
+fn mist_bound(size: vec2<f32>) -> f32 {
+    return max(2.5 * size.x, 2.8 * size.y);
+}
 
 fn fall_count() -> u32 {
     return cu.cfg.w;
@@ -510,24 +517,26 @@ fn mist_ext(p: vec3<f32>) -> f32 {
         let up = select(vec3<f32>(0.0, 1.0, 0.0), foot / max(r, 1.0e-6), r > 1.0);
         let rel = p - foot;
         let h = dot(rel, up);
-        if h < -2.0 || h > 4.0 * MIST_HEIGHT_M {
+        let size = cu.fall_sizes[i].xy;
+        if h < -2.0 || h > 4.0 * size.y {
             continue;
         }
         let flat = rel - up * h;
         let hor2 = dot(flat, flat);
-        let cut = 2.6 * MIST_SIGMA_M;
+        let cut = 2.6 * size.x;
         if hor2 > cut * cut {
             continue;
         }
         // Low: a soft base at the foot's height, thinning quickly with height.
-        let vertical = smoothstep(-0.5, 0.25, h) * exp(-max(h, 0.0) / MIST_HEIGHT_M);
+        let vertical = smoothstep(-0.5, 0.25, h) * exp(-max(h, 0.0) / size.y);
         if vertical <= 0.0 {
             continue;
         }
-        let puff = exp(-hor2 / (2.0 * MIST_SIGMA_M * MIST_SIGMA_M));
+        let puff = exp(-hor2 / (2.0 * size.x * size.x));
         // The wisps churn with the wind and the water time.
         let w = nz((p - drift) / 8.0 + vec3<f32>(0.13, 0.29, 0.41)).g;
-        d += puff * vertical * (0.4 + 0.6 * smoothstep(0.2, 0.85, w));
+        let thin = pow(MIST_SIGMA_M / size.x, 0.75);
+        d += thin * puff * vertical * (0.4 + 0.6 * smoothstep(0.2, 0.85, w));
     }
     return min(d, 1.6) * MIST_EXTINCTION;
 }
@@ -1053,7 +1062,7 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
         var segs: array<vec2<f32>, MAX_FALLS>;
         var nsegs = 0u;
         for (var i = 0u; i < nf; i++) {
-            let s = sphere_hit(ro - cu.falls[i].xyz, rd, MIST_BOUND_M);
+            let s = sphere_hit(ro - cu.falls[i].xyz, rd, mist_bound(cu.fall_sizes[i].xy));
             let a = max(s.x, 0.0);
             let b = min(s.y, t_max);
             if b > a {

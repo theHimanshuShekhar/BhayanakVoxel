@@ -1014,7 +1014,7 @@ pub struct Tracer {
     /// The feet of the falls near the camera (#371), in metres from the Planet's centre, nearest
     /// first: the mist the cloud pass draws at each foot, which also runs the pass under a clear
     /// sky. Empty when no fall is near.
-    falls: Vec<[f32; 3]>,
+    falls: Vec<([f32; 3], [f32; 2])>,
     /// A foliage shadow-ray depth a caller pinned ([`Tracer::set_leaf_transmission_depth`]: tests);
     /// none reads the machine's ([`leaf_transmission_depth`]).
     leaf_transmission_depth_pin: Option<u32>,
@@ -4614,16 +4614,16 @@ impl Tracer {
     /// pass release its memory.
     pub fn set_falls(&mut self, feet: &[brick_store::FallFoot]) {
         self.falls.clear();
-        self.falls.extend(
-            feet.iter()
-                .take(brick_store::MAX_FALLS)
-                .map(|f| f.at.map(|v| (v / brick_store::VOXELS_PER_METRE) as f32)),
-        );
+        self.falls
+            .extend(feet.iter().take(brick_store::MAX_FALLS).map(|f| {
+                let at = f.at.map(|v| (v / brick_store::VOXELS_PER_METRE) as f32);
+                (at, f.size)
+            }));
         self.release_clouds_if_clear();
     }
 
-    /// The falls' feet the cloud pass has, in metres from the Planet's centre (tests).
-    pub fn falls(&self) -> &[[f32; 3]] {
+    /// The falls' feet and mist sizes the cloud pass has, in metres from the Planet's centre (tests).
+    pub fn falls(&self) -> &[([f32; 3], [f32; 2])] {
         &self.falls
     }
 

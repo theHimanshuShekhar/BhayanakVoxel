@@ -1043,6 +1043,10 @@ pub struct WorldMap {
     /// The texels a river runs through: every texel that drains enough to start one, and every
     /// texel downstream of one along the receivers to the sea (derived, not stored, not hashed).
     river: Vec<u64>,
+    /// Where the rivers of tall falls go in place of their texel's receiver (derived, not stored,
+    /// not hashed): made on first use (#370).
+    falls: OnceLock<crate::rivers::FallRoutes>,
+    great: OnceLock<Vec<brick_store::FallFoot>>,
     /// What each square of texels holds (derived, not stored, not hashed): made with the map,
     /// and made again on first use where a test edited the texels.
     blocks: OnceLock<blocks::Blocks>,
@@ -1466,6 +1470,8 @@ impl WorldMap {
             band: fray::BAND,
             river,
             blocks: OnceLock::from(blocks),
+            falls: OnceLock::new(),
+            great: OnceLock::new(),
             wet,
             texels: MapTexels::Owned(texels),
             climate: climate_cells,
@@ -1521,6 +1527,8 @@ impl WorldMap {
     /// about sea level, and nothing that is horizontal is. Panics if the Planet is not bigger than
     /// the relief, or the relief is not at least a Voxel each way.
     pub fn with_relief(mut self, relief: Relief) -> WorldMap {
+        self.falls = OnceLock::new();
+        self.great = OnceLock::new();
         self.uid = next_uid();
         assert!(
             relief.peak > 0 && relief.trench > 0,
@@ -1621,6 +1629,8 @@ impl WorldMap {
         // What the blocks say of the texels, and what a thread keeps of them, is of the texels
         // before the edit.
         self.blocks = OnceLock::new();
+        self.falls = OnceLock::new();
+        self.great = OnceLock::new();
         self.uid = next_uid();
         match &mut self.texels {
             MapTexels::Owned(texels) => texels,
@@ -1952,6 +1962,33 @@ impl WorldMap {
             f64::from(rough) / 255.0,
             f64::from(drainage) / 255.0,
         ]
+    }
+
+    /// The routes of the rivers on tall falls (#370), made by the first caller.
+    pub(crate) fn falls(&self) -> &crate::rivers::FallRoutes {
+        self.falls
+            .get_or_init(|| crate::rivers::FallRoutes::build(self, machine::threads()))
+    }
+
+    /// The feet of the Planet's great falls, for their spray (#370, #371), made by the first
+    /// caller: call it where the Planet loads, not on the frame thread.
+    pub fn great_falls(&self) -> &[brick_store::FallFoot] {
+        self.great
+            .get_or_init(|| crate::rivers::great(self, machine::threads()))
+    }
+
+    /// The river bits (see [`WorldMap::is_river`]), 64 texels a word in the order of [`join`].
+    pub(crate) fn river_bits(&self) -> &[u64] {
+        &self.river
+    }
+
+    /// The number of texel `(face, i, j)` in the map's order, and the texel of a number.
+    pub(crate) fn index_of(&self, face: usize, i: u32, j: u32) -> u32 {
+        join(self.size, face, i, j) as u32
+    }
+
+    pub(crate) fn texel_of(&self, index: u32) -> (usize, u32, u32) {
+        split(self.size, index as usize)
     }
 
     fn blocks(&self) -> &blocks::Blocks {

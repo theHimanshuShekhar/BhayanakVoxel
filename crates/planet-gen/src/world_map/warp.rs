@@ -385,11 +385,10 @@ impl Warp {
         moved.map(|c| c / length)
     }
 
-    /// The direction `place` that the warp moves `target` to, for Voxels `size` wide, for tests
-    /// and tools that walk a feature of the map on the Planet: `warped_direction(place) ==
+    /// The direction `place` that the warp moves `target` to, for Voxels `size` wide, for what
+    /// walks a feature of the map on the Planet: `warped_direction(place) ==
     /// target`. Solved by fixed-point iteration on the direction, stepping by the error in the
     /// tangent plane.
-    #[cfg(test)]
     pub(crate) fn inverse_direction(&self, target: [f64; 3], size: f64) -> [f64; 3] {
         let mut cache = Cache::default();
         let length = distance(target);

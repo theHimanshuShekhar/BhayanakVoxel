@@ -2042,6 +2042,7 @@ fn foot_ahead() -> FallFoot {
     FallFoot {
         at: [GROUND_LEVEL, 40.0, 0.0],
         coord: BrickCoord([0, 0, 0]),
+        size: brick_store::MIST_SIZE,
     }
 }
 

@@ -794,17 +794,22 @@ impl BrickStore {
         self.level(level)?.water.get(&coord).copied()
     }
 
-    /// The feet of the resident fall bricks near `camera` (in Voxels, the Planet's frame): the
-    /// level 0 bricks whose entry has the fall flag, nearest first with ties broken by coordinate,
-    /// within [`crate::FALLS_NEAR_M`] and held to the machine's limit
-    /// (the list [`crate::gather_fall_feet`] makes of the same entries, the clusters kept between
-    /// changes). The client hands this short list to the cloud pass for the mist at the falls'
-    /// feet.
-    pub fn fall_feet(&self, camera: [f64; 3], profile: &machine::Profile) -> Vec<crate::FallFoot> {
+    /// The falls' feet with spray near `camera` (in Voxels, the Planet's frame): those of the
+    /// resident level 0 bricks whose entry has the fall flag, within [`crate::FALLS_NEAR_M`], and
+    /// the `great` falls' (from the generator) within [`crate::great_falls_near_m`], nearest first
+    /// with ties broken by coordinate and held to the machine's limit. The brick feet are
+    /// clustered once between changes; the rest is a scan of two short lists. The client hands
+    /// the result to the cloud pass for the mist at the falls' feet.
+    pub fn fall_feet(
+        &self,
+        camera: [f64; 3],
+        great: &[crate::FallFoot],
+        profile: &machine::Profile,
+    ) -> Vec<crate::FallFoot> {
         let feet = self
             .feet
             .get_or_init(|| crate::water::fall_clusters(self.falls.iter().copied()));
-        crate::water::nearest_fall_feet(camera, feet, profile)
+        crate::water::nearest_fall_feet(camera, feet, great, profile)
     }
 
     /// How many water entries are held, at every level.

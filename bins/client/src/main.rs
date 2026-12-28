@@ -915,6 +915,8 @@ fn generate_ground(
         making.elapsed()
     );
     let started = Instant::now();
+    // Listed here, on the loading thread, and only read on the frame thread.
+    planet.map().great_falls();
     let store = planet.crust_around(ground, reach, levels - 1);
     eprintln!(
         "spawn ring ({} m): {} bricks in {:.2?}",
@@ -1433,6 +1435,8 @@ struct App {
     clock: FixedTimestep,
     /// Where the character was set down, once the Planet is loaded.
     spawn: Option<[f64; 3]>,
+    /// The great falls of the Planet that is loaded, for their spray (#370).
+    great_falls: Vec<brick_store::FallFoot>,
     /// The eyes after the previous and the latest character tick, which the camera is drawn
     /// between so that it moves smoothly at any frame rate.
     eyes: Option<([f64; 3], [f64; 3])>,
@@ -1622,6 +1626,7 @@ impl App {
             walking: true,
             clock: FixedTimestep::new(Duration::from_secs(1) / TICK_RATE_HZ, MAX_TICKS_PER_FRAME),
             spawn: None,
+            great_falls: Vec::new(),
             eyes: None,
             editor: Editor::default(),
             digging: false,
@@ -1752,6 +1757,7 @@ impl App {
                     self.day.clock_mut().set_time_of_day(fit.start_time());
                 }
                 self.spawn = Some(loaded.ground);
+                self.great_falls = loaded.map.great_falls().to_vec();
                 if let (Some(flight), Some(run)) = (loaded.flight, &self.flight_run) {
                     let (flight, render) = flight?;
                     let planet = Planet::from_shared_map(loaded.map.clone());
@@ -2027,7 +2033,9 @@ impl App {
             renderer.set_day_sky(drive.sky, drive.jumped);
             renderer.set_water_time(t);
             renderer.set_weather(weather);
-            let falls = world.store().fall_feet(position, &machine::profile());
+            let falls = world
+                .store()
+                .fall_feet(position, &self.great_falls, &machine::profile());
             renderer.set_falls(&falls);
         }
         if flying.advance(dt, streaming) {
@@ -2736,9 +2744,11 @@ impl ApplicationHandler for App {
                         .world
                         .as_ref()
                         .map(|world| {
-                            world
-                                .store()
-                                .fall_feet(self.camera.position, &machine::profile())
+                            world.store().fall_feet(
+                                self.camera.position,
+                                &self.great_falls,
+                                &machine::profile(),
+                            )
                         })
                         .unwrap_or_default();
                     renderer.set_falls(&falls);

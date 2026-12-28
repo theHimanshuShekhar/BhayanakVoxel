@@ -454,6 +454,8 @@ pub(crate) struct CloudUniform {
     /// The feet of the falls near the camera (#371), in metres from the Planet's centre: the mist
     /// at each, up to `MAX_FALLS` of them (`cfg.w` says how many hold a foot).
     falls: [[f32; 4]; brick_store::MAX_FALLS],
+    /// The mist at each foot: its spread across and its height in metres in x and y.
+    fall_sizes: [[f32; 4]; brick_store::MAX_FALLS],
 }
 
 /// What the lit image's kernels read of the shadow map (`cloud_shadow.wgsl`'s `CloudShadowU`).
@@ -1357,7 +1359,7 @@ impl Clouds {
         encoder: &mut wgpu::CommandEncoder,
         view: &CloudView,
         weather: Option<&WeatherOverride>,
-        falls: &[[f32; 3]],
+        falls: &[([f32; 3], [f32; 2])],
         water_time: f32,
         tier: &CloudTier,
         count: bool,
@@ -1554,8 +1556,11 @@ impl Clouds {
 
         let mut fall_array = [[0.0f32; 4]; brick_store::MAX_FALLS];
         let fall_count = falls.len().min(brick_store::MAX_FALLS);
-        for (slot, at) in fall_array.iter_mut().zip(falls.iter().take(fall_count)) {
+        let mut size_array = [[0.0f32; 4]; brick_store::MAX_FALLS];
+        let slots = fall_array.iter_mut().zip(&mut size_array);
+        for ((slot, size), (at, spread)) in slots.zip(falls.iter().take(fall_count)) {
             *slot = [at[0], at[1], at[2], 1.0];
+            *size = [spread[0], spread[1], 0.0, 0.0];
         }
         let uniform = CloudUniform {
             cam: [now.cam[0], now.cam[1], now.cam[2], time_s as f32],
@@ -1629,6 +1634,7 @@ impl Clouds {
             cb_fill: [cb_slabs.start, cb_slabs.end - cb_slabs.start, cb.levels, 0],
             cl_shift: cache_shift,
             falls: fall_array,
+            fall_sizes: size_array,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
