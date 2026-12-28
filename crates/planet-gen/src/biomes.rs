@@ -173,6 +173,10 @@ pub struct Biome {
     pub bushes: f64,
     /// Whether the world map puts it on a shore by its own rule, never by its Climate point.
     pub shore: bool,
+    /// Its place in the order that a blend of Biomes is picked in: the order of the rows, but a
+    /// shore row stands before the sea's, where the coast rows that it takes over are. Were it
+    /// after them, the mixing noise would swap land and sea floor along every shore it takes.
+    pub blend_order: u16,
 }
 
 /// Why the table could not be loaded.
@@ -487,7 +491,13 @@ impl BiomeTable {
                 young: def.young,
                 bushes: def.bushes,
                 shore: def.shore,
+                blend_order: 2 * rows.len() as u16,
             });
+        }
+        if let Some(sea) = rows.iter().position(|row| row.family == Family::Ocean) {
+            for row in rows.iter_mut().filter(|row| row.shore) {
+                row.blend_order = (2 * sea as u16).saturating_sub(1);
+            }
         }
         let mut by_family: [Vec<u8>; 7] = Default::default();
         // A shore row is not among them: it is never chosen by its Climate point.
@@ -731,6 +741,14 @@ mod tests {
         // By Climate it is never chosen, even at its own point.
         let row = table.get(mangroves);
         assert!(row.shore);
+        // In a blend it stands where the beach does: after it, and before every row of the sea.
+        assert!(table.get(beach).blend_order < row.blend_order);
+        for id in table.ids() {
+            let other = table.get(id);
+            if other.family == Family::Ocean {
+                assert!(row.blend_order < other.blend_order, "{}", other.name);
+            }
+        }
         assert_ne!(
             table.choose(Family::Coast, 0, row.temperature, row.moisture),
             mangroves

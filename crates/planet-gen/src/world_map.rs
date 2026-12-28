@@ -413,9 +413,9 @@ pub struct ElevationCell {
 /// centre and about it; and the temperature there. See `planet::surface`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blend {
-    /// The Biomes of the four texels whose centres surround the place, in the order of their
-    /// ids (two of them may be one Biome). The order is the order that the mixing noise picks
-    /// them in, so it must not depend on which corner of the cell a Biome's texel is: picked in
+    /// The Biomes of the four texels whose centres surround the place, in the order that the
+    /// mixing noise picks them in, [`biomes::Biome::blend_order`] (two of them may be one Biome).
+    /// The order must not depend on which corner of the cell a Biome's texel is: picked in
     /// corner order, a border stepped from each cell to the next (#362, a sawtooth of 40 m).
     pub biomes: [BiomeId; 4],
     /// The weights of the four, which sum to 1.
@@ -589,10 +589,12 @@ fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
     ]
 }
 
-/// The four corners of a cell in the order of their Biomes' ids ([`Blend::biomes`]).
+/// The four corners of a cell in the order of their Biomes' rows ([`Blend::biomes`],
+/// [`biomes::Biome::blend_order`]).
 fn by_biome(biomes: [BiomeId; 4]) -> [usize; 4] {
     let mut order = [0, 1, 2, 3];
-    order.sort_unstable_by_key(|&k| biomes[k].0);
+    let table = biomes::table();
+    order.sort_unstable_by_key(|&k| table.get(biomes[k]).blend_order);
     order
 }
 
