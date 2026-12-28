@@ -193,6 +193,23 @@ impl<'a> Builder<'a> {
         ));
     }
 
+    /// A broken piece of a fallen giant (#528) from `a` to `b`, `radii` thick at them: a
+    /// [`Shape::Snapped`].
+    pub(super) fn snapped(
+        &mut self,
+        a: [f64; 3],
+        b: [f64; 3],
+        radii: (f64, f64),
+        material: Material,
+    ) {
+        self.capsule(a, b, radii, material, false);
+        let prim = self.wood.last_mut().expect("the piece");
+        if let Shape::Limb { a, ab, ra, rb, .. } = prim.shape {
+            prim.shape = Shape::Snapped { a, ab, ra, rb };
+        }
+        prim.trunk = true;
+    }
+
     /// A clump of leaves: an ellipsoid with the radii `r` (x, y, z) at `c`.
     pub(super) fn blob(&mut self, c: [f64; 3], r: [f64; 3], material: Material) {
         self.blob_band(c, r, material, None);
@@ -629,6 +646,9 @@ impl Builder<'_> {
     }
 }
 
+/// How far a giant's buttresses go down below its foot, in Voxels (#528).
+const GIANT_FIN_DIP: f64 = 40.0;
+
 /// How big a jungle tree's buttresses are (#525): the prototype's B, C and A.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Buttress {
@@ -640,6 +660,8 @@ pub(super) enum Buttress {
     Giant,
     /// The planks of an emergent jungle giant (#528), metres long and high.
     Emergent,
+    /// A redwood giant's (#528): thin blades from its foot.
+    Redwood,
 }
 
 /// Leaves in the sun at the top of a crown: the same hue, a shade lighter.
@@ -749,16 +771,31 @@ impl Builder<'_> {
             Buttress::Small => (7, 19.0, 17.0, 1.7, 0.0),
             Buttress::Tree => (5, 36.0, 28.0, 0.9, 2.6),
             Buttress::Giant => (4, 30.0, 40.0, 0.9, 0.0),
-            Buttress::Emergent => (5, 45.0, 70.0, 1.4, 1.5),
+            Buttress::Emergent => (5, 70.0, 100.0, 1.6, 3.0),
+            Buttress::Redwood => (7, 80.0, 110.0, 2.2, 3.0),
+        };
+        // A giant's blades fall from its bark, not from its axis, and go down into a slope.
+        let (start, dip) = match size {
+            Buttress::Emergent | Buttress::Redwood => (r * M * 0.8, GIANT_FIN_DIP),
+            _ => (0.0, 0.0),
         };
         let mut heading = self.crown_heading();
         for _ in 0..n {
             self.golden_step(&mut heading);
             let length = r * M + long * self.rnd_between((0.8, 1.2));
             let height = high * self.rnd_between((0.8, 1.2));
-            let end = [heading[0] * length / M, heading[1] * length / M, -EMBED];
+            let end = [
+                heading[0] * length / M,
+                heading[1] * length / M,
+                -EMBED - dip / M,
+            ];
             self.track(end, (wave + half) / M, 0.0);
             self.track([0.0, 0.0, height / M], half / M, 0.0);
+            if start > 0.0 {
+                // Where a giant's blade begins to fall, as high as at the trunk.
+                let shoulder = [heading[0] * start, heading[1] * start, height];
+                self.track(shoulder.map(|c| c / M), (wave + half) / M, 0.0);
+            }
             let mut prim = Prim::new(
                 Shape::Fin {
                     dir: [heading[0] as f32, heading[1] as f32],
@@ -766,6 +803,8 @@ impl Builder<'_> {
                     height: (height + EMBED * M) as f32,
                     half: half as f32,
                     wave: wave as f32,
+                    start: start as f32,
+                    dip: dip as f32,
                 },
                 BARK,
                 false,

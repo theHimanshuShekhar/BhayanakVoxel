@@ -53,7 +53,7 @@ impl Builder<'_> {
 
     /// A piece of a fallen giant (#528): the broken trunk along `heading`, `half` metres either
     /// way, lying on the ground with its ends `ends` above its middle, and a few stubs of its
-    /// branches. A redwood's is thicker.
+    /// branches, every end snapped. A redwood's is thicker.
     pub(super) fn fallen_giant(
         &mut self,
         half: f64,
@@ -71,8 +71,8 @@ impl Builder<'_> {
             let z = ends[0] + (ends[1] - ends[0]) * (t + 1.0) * 0.5;
             [heading[0] * half * t, heading[1] * half * t, z + r * 0.6]
         };
-        // The end that was the foot is the thicker.
-        self.limb(at(-1.0), at(1.0), (r, r * 0.8), material);
+        // It tapers from the end that was the foot.
+        self.snapped(at(-1.0), at(1.0), (r * 1.1, r * 0.6), material);
         for _ in 0..self.dice.count((1, 3)) {
             let from = at(self.dice.between((-0.7, 0.9)));
             let side = if self.dice.next() < 0.5 { 1.0 } else { -1.0 };
@@ -82,7 +82,7 @@ impl Builder<'_> {
                 from[1] + heading[0] * out * side,
                 from[2] + self.dice.between((0.2, 1.5)),
             ];
-            self.limb(from, to, (r * 0.35, r * 0.2), material);
+            self.snapped(from, to, (r * 0.35, r * 0.2), material);
         }
     }
 

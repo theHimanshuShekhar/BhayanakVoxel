@@ -1655,7 +1655,7 @@ impl Planet {
                 numbers.push(f64::from(prim.lo));
                 numbers.push(f64::from(prim.hi));
                 match prim.shape {
-                    Shape::Limb { a, ab, ra, rb, .. } => {
+                    Shape::Limb { a, ab, ra, rb, .. } | Shape::Snapped { a, ab, ra, rb } => {
                         numbers.extend(
                             a.map(f64::from)
                                 .into_iter()
@@ -1683,6 +1683,8 @@ impl Planet {
                         height,
                         half,
                         wave,
+                        start,
+                        dip,
                     } => {
                         numbers.extend(
                             [0.0, 0.0, FIN_FOOT]
@@ -1691,6 +1693,10 @@ impl Planet {
                                 .chain([length, height, half, wave])
                                 .map(f64::from),
                         );
+                        // A giant's alone.
+                        if start > 0.0 || dip > 0.0 {
+                            numbers.extend([start, dip].map(f64::from));
+                        }
                     }
                 }
             }

@@ -795,6 +795,7 @@ static FORMS: [Form; 20] = [
         sag: (0.06, 0.1),
         bare: 0.3,
         mass: 0.9,
+        foot: Foot::Buttress,
         ..NEEDLE
     },
     // A jungle giant: a wide layered cap far over the canopy, on a tall bare bole with planks
@@ -812,7 +813,7 @@ static FORMS: [Form; 20] = [
             ..REACTS
         },
         pack: 1.0,
-        crown_area: 1400.0,
+        crown_area: 1900.0,
         max_slope: 0.45,
         shades: &[JUNGLE_LEAVES, DEEP_LEAVES, BRIGHT_LEAVES],
         bark: JUNGLE_BARK,
@@ -820,13 +821,13 @@ static FORMS: [Form; 20] = [
         stiffness: 0.85,
         height: (50.0, 58.0),
         trunk: 2.5,
-        width: (44.0, 36.0),
+        width: (54.0, 48.0),
         share: (0.34, 0.31),
         outline: [0.6, 0.95, 1.0, 0.8, 0.35],
         leader: 0.25,
         limbs: 10,
         angle: [(0.94, 0.34), (0.57, 0.82)],
-        clump: (1.6, 2.4),
+        clump: (1.9, 2.8),
         flat: 0.55,
         fill: 0.3,
         mass: 0.6,
@@ -1103,6 +1104,8 @@ impl Builder<'_> {
             Foot::Buttress => {
                 let size = if f.kind == Kind::JungleGiant {
                     Buttress::Emergent
+                } else if f.kind == Kind::Redwood {
+                    Buttress::Redwood
                 } else if g.height < 24.0 {
                     Buttress::Small
                 } else if g.height < 32.0 {
@@ -1224,6 +1227,9 @@ impl Builder<'_> {
                 (pr * if bottle {
                     // Thinner against the trunk as the trunk thickens.
                     lerp(0.7, 0.62, g.elder)
+                } else if f.kind == Kind::JungleGiant {
+                    // An emergent's limbs are thick (#528).
+                    0.7
                 } else if many {
                     0.3
                 } else {
