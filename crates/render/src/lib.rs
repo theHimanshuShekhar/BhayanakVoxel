@@ -22,6 +22,7 @@ pub mod atmosphere;
 pub mod batch;
 pub mod camera;
 pub mod camera_exposure;
+mod card;
 pub mod cloud_cache;
 pub mod cloud_control;
 pub mod cloud_shadow;
@@ -64,8 +65,9 @@ mod window;
 use std::error::Error;
 
 pub use camera::Camera;
+pub use card::read_card;
 pub use cloud_control::CloudQuality;
-pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
+pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride, march_image_budget};
 pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, MoonBody, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
@@ -102,7 +104,8 @@ fn create_instance() -> wgpu::Instance {
     wgpu::Instance::new(desc)
 }
 
-/// The one Vulkan instance of a process's headless renderers (`Offscreen`), made on first use.
+/// The one Vulkan instance of a process, made on first use: the headless renderers' (`Offscreen`),
+/// the window's and the one the card is read through ([`read_card`]), so that it is made once.
 ///
 /// An instance per renderer is a `vkCreateInstance` per renderer, and with VK_EXT_debug_utils on
 /// (wgpu's debug builds name every object) the Vulkan loader, up to SDK 1.4.341 (1.4.309 here; fixed
@@ -465,11 +468,7 @@ fn request_gpu_for(
     backend: RtBackend,
     hide_ray_queries: bool,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue, RtChoice, RtDevice)> {
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: surface,
-        ..Default::default()
-    }))?;
+    let adapter = pollster::block_on(instance.request_adapter(&card::adapter_options(surface)))?;
     let mut features = adapter.features();
     // The constrained profile (`--profile low-end`, `--no-ray-queries`, #264) is a machine without
     // ray queries, so the compute tracer: the low-end run on any adapter.
