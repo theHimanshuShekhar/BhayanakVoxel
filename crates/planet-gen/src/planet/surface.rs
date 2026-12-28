@@ -71,6 +71,7 @@ use crate::biomes::{self, BiomeId, SNOW_DEPTH, SNOWLINE_METRES};
 use crate::detail::Cache;
 use crate::rivers;
 use crate::value_noise;
+use crate::vines;
 use crate::world_map::warp::noise_range;
 use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT, keeps_own_place};
 
@@ -267,6 +268,14 @@ const FADE: [(i32, f64); 2] = [(4096, 0.60), (1024, 0.40)];
 const TURF: [(i32, f64); 2] = [(128, 0.6), (32, 0.4)];
 /// How much the noise is stretched about its middle: a sum of value noises sits near its middle.
 const GAIN: f64 = 1.6;
+/// The least steepness (rise over run) of ground that vines cling to.
+const VINES_STEEP: f64 = 0.6;
+/// How far the skin of vines goes into the face, in Voxels (15 cm).
+const VINE_SKIN: f64 = 3.0;
+/// The share of a steep face under the skin at a Biome's full `vines`.
+const VINES_SHARE: f64 = 0.6;
+/// No vines this near the sea: 1 m.
+const VINES_ABOVE: f64 = 20.0;
 
 /// The noises that mix the Biomes, of one Planet.
 #[derive(Clone, Copy, Debug)]
@@ -639,6 +648,9 @@ impl<'a> Column<'a> {
             return row.bank;
         }
         if rocky && depth < subsoil_end(row) {
+            if ground && self.vined(row.vines, depth) {
+                return vines::CLIFF_VINE;
+            }
             // The wall itself shows the beds' layers (#418), or it would hide every band.
             if ground
                 && !row.bands.is_empty()
@@ -677,6 +689,25 @@ impl<'a> Column<'a> {
             return material;
         }
         at_depth(&row.strata, depth)
+    }
+
+    /// Whether the skin of vines (#530) covers the bare rock at `depth`, in a Biome with `vines`
+    /// on its steep rock: only near the face of steep ground, above the sea, in patches. The
+    /// ground's face is `depth` straight down times the steepness from the Voxels seen on it.
+    fn vined(&mut self, vines: f64, depth: f64) -> bool {
+        if vines <= 0.0 || self.height <= VINES_ABOVE {
+            return false;
+        }
+        let steep = self.blend.slope * self.steepening;
+        steep >= VINES_STEEP
+            && depth < (VINE_SKIN * steep.min(5.0)).max(self.size)
+            && vines::covered(
+                self.planet.map.seed(),
+                self.point,
+                self.planet.sea_radius(),
+                self.size,
+                vines * VINES_SHARE,
+            )
     }
 
     /// The Material of the beds' layers at `depth` Voxels below the ground (#418), if this
