@@ -1529,7 +1529,7 @@ fn sky_mirror_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let half = 0.5 / vec2<f32>(f32(GROUND_SKY_W), f32(GROUND_SKY_H));
     let uv = clamp(vec2<f32>(abs(phi) / ATMO_PI, sin_el), half, 1.0 - half);
     let clear = textureSampleLevel(ground_sky_clear, nsamp, uv, 0.0);
-    let m = march_core(cu.cam.xyz, d, 1.0e9, 0.5, vec2<f32>(0.5), false);
+    let m = march_core(cu.cam.xyz, d, 1.0e9, 0.5, vec2<f32>(0.5), false, false);
     // lighting: Clouds
     textureStore(ground_sky_w, id.xy, vec4<f32>(to_stored(m.l) + m.t * clear.xyz, clear.w));
 }
