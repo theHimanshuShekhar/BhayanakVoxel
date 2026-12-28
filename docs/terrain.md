@@ -985,6 +985,27 @@ Settled with you on 2026-12-24 (#418):
 
 The pinned Planet has no fjordland Province. Its fjords are the rare single ones of other cold ranges, so the fjord place is one of those.
 
+#### The thermal pass, measured
+
+Land over 30° on the same grid, with the thermal pass of #383 (and its slope limit) and without it, on the pinned seed, seed 1 and seed 1047. **The pass has not been removed: that is still to be decided.**
+
+| Province kind | pinned, with | pinned, without | seed 1, with | seed 1, without | seed 1047, with | seed 1047, without |
+|---|---:|---:|---:|---:|---:|---:|
+| alpine | 10.4% | 11.8% | 15.5% | 16.3% | 9.0% | 10.1% |
+| fjordland | – | – | – | – | 7.0% | 8.6% |
+| canyon country | 11.7% | 14.5% | 3.1% | 4.3% | 10.9% | 12.3% |
+| rolling lowland | 10.6% | 13.1% | 8.5% | 9.5% | 8.2% | 9.7% |
+| karst towers | 9.0% | 11.1% | 8.6% | 10.6% | 8.4% | 9.7% |
+| coastal ranges | 10.0% | 11.5% | 10.1% | 11.2% | 13.4% | 14.8% |
+| badlands | 17.4% | 19.2% | 5.6% | 6.9% | 17.7% | 21.1% |
+| highland moor | 5.2% | 6.9% | 18.4% | 19.3% | 8.8% | 10.3% |
+| **whole Planet** | **10.3%** | **11.9%** | **10.4%** | **11.5%** | **11.0%** | **12.3%** |
+| over 45°, whole Planet | 5.1% | 6.0% | 5.4% | 6.2% | 5.3% | 6.2% |
+| lakes | 2,507 | 3,158 | 2,590 | 2,902 | 2,664 | 3,015 |
+| map build | 412 s | 321 s | 297 s | 297 s | 310 s | 258 s |
+
+With the pass, its stage took 112, 70 and 93 s. The builds ran on a shared machine at 5 to 8 threads, so the whole-build times are noisy. `province_numbers SEED without` builds the map without it (`WorldMap::without_thermal`).
+
 ### Tickets (filed 2026-12-16)
 
 1. **#417 Map and Provinces**: the 4096² map, its memory-mapped cache and the progress screen; Provinces, `provinces.toml` and the eight kinds; hardness in erosion and hillslope diffusion; the shared warp. First.
