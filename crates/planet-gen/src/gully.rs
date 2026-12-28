@@ -341,10 +341,11 @@ impl Gullies {
         {
             return None;
         }
-        // Every tile that may weigh in the box: the least and greatest of them all, their blend
-        // with the weights at the middle, and how much of the weight may move across the box.
+        // Every tile that may weigh in the box: the least and greatest of each, its weight at the
+        // middle and how far that weight may move across the box.
+        let mut seen = Vec::new();
         let (mut least, mut most) = (f64::MAX, f64::MIN);
-        let (mut low_sum, mut high_sum, mut weights, mut moved) = (0.0, 0.0, 0.0, 0.0);
+        let (mut low_sum, mut high_sum, mut weights, mut moves) = (0.0, 0.0, 0.0, 0.0);
         let edge = f64::from(MARGIN);
         let far = (SIDE - 1) as f64;
         for face in 0..6 {
@@ -386,17 +387,25 @@ impl Gullies {
                     high_sum += w * h;
                     weights += w;
                     // A weight's slope is at most this steep.
-                    moved += (1.5 / BAND * half).min(1.0);
+                    let moved = (1.5 / BAND * half).min(1.0);
+                    moves += moved;
+                    seen.push((l, h, moved));
                 }
             }
         }
         if least > most {
             return None;
         }
-        if weights > moved {
-            let off = 2.0 * moved / (weights - moved) * (most - least);
-            least = least.max(low_sum / weights - off);
-            most = most.min(high_sum / weights + off);
+        // The blend with the weights moved by e from the middle's is the middle's H and
+        // sum(e (h - H)) over the weights' sum: a tile far from H moves it, two alike hardly.
+        if weights > moves {
+            let (low, high) = (low_sum / weights, high_sum / weights);
+            let (down, up) = seen.iter().fold((0.0, 0.0), |(down, up), &(l, h, moved)| {
+                let (down_by, up_by) = (f64::abs(l - low), f64::abs(h - high));
+                (down + moved * down_by, up + moved * up_by)
+            });
+            least = least.max(low - down / (weights - moves));
+            most = most.min(high + up / (weights - moves));
         }
         Some((least / UNIT, most / UNIT))
     }
@@ -594,36 +603,69 @@ fn spline(at: &[i16], u: f64, v: f64) -> f64 {
     total
 }
 
-/// The least and greatest of a tile's spline over `u` and `v`, each a range of cells from its
-/// corner: no further from the middle's value than the steepest step between the points it reads
-/// goes, and within their least and greatest.
-fn tile_range(at: &[i16], u: (f64, f64), v: (f64, f64)) -> (f64, f64) {
-    let read = |(a, b): (f64, f64)| {
-        (a as usize).min(SIDE - 2).saturating_sub(1)
-            ..=((b as usize).min(SIDE - 2) + 2).min(SIDE - 1)
+/// The Bezier points of the part from `a` to `b` of the cubic B-spline segment whose control
+/// points are `p`: over that part the segment lies between the least and greatest of them.
+fn bezier(p: [f64; 4], a: f64, b: f64) -> [f64; 4] {
+    let lerp = |from: f64, to: f64, t: f64| from + (to - from) * t;
+    // The segment's blossom, by de Boor's steps.
+    let blossom = |r: f64, s: f64, t: f64| {
+        let [p0, p1, p2, p3] = p;
+        let first = lerp(p0, p1, (r + 2.0) / 3.0);
+        let second = lerp(p1, p2, (r + 1.0) / 3.0);
+        let third = lerp(p2, p3, r / 3.0);
+        lerp(
+            lerp(first, second, (s + 1.0) / 2.0),
+            lerp(second, third, s / 2.0),
+            t,
+        )
     };
-    let (across, down) = (read(u), read(v));
-    let (mut least, mut most) = (i32::MAX, i32::MIN);
-    let (mut du, mut dv) = (0, 0);
-    for y in down.clone() {
-        for x in across.clone() {
-            let here = i32::from(at[y * SIDE + x]);
-            least = least.min(here);
-            most = most.max(here);
-            if x > *across.start() {
-                du = du.max((here - i32::from(at[y * SIDE + x - 1])).abs());
+    [
+        blossom(a, a, a),
+        blossom(a, a, b),
+        blossom(a, b, b),
+        blossom(b, b, b),
+    ]
+}
+
+/// The least and greatest of a tile's spline over `u` and `v`, each a range of cells from its
+/// corner: those of the Bezier points of the spline's part over the box, which close on the
+/// spline's own as the box shrinks. Over more than two cells along an axis, those of the control
+/// points.
+fn tile_range(at: &[i16], u: (f64, f64), v: (f64, f64)) -> (f64, f64) {
+    // The cells that the box is in, and the control points of one, as [`spline`] takes them.
+    let cells = |(a, b): (f64, f64)| ((a as usize).min(SIDE - 2), (b as usize).min(SIDE - 2));
+    let control = |cell: usize, k: usize| (cell + k).saturating_sub(1).min(SIDE - 1);
+    let (across, down) = (cells(u), cells(v));
+    let (mut least, mut most) = (f64::MAX, f64::MIN);
+    let mut take = |value: f64| {
+        least = least.min(value);
+        most = most.max(value);
+    };
+    if across.1 - across.0 > 1 || down.1 - down.0 > 1 {
+        for y in control(down.0, 0)..=control(down.1, 3) {
+            for x in control(across.0, 0)..=control(across.1, 3) {
+                take(f64::from(at[y * SIDE + x]));
             }
-            if y > *down.start() {
-                dv = dv.max((here - i32::from(at[(y - 1) * SIDE + x])).abs());
+        }
+    } else {
+        let within = |p: f64, cell: usize| (p - cell as f64).clamp(0.0, 1.0);
+        for y in down.0..=down.1 {
+            for x in across.0..=across.1 {
+                let rows: [[f64; 4]; 4] = std::array::from_fn(|dy| {
+                    let row = control(y, dy) * SIDE;
+                    let points = std::array::from_fn(|dx| f64::from(at[row + control(x, dx)]));
+                    bezier(points, within(u.0, x), within(u.1, x))
+                });
+                for i in 0..4 {
+                    let column = std::array::from_fn(|dy| rows[dy][i]);
+                    bezier(column, within(v.0, y), within(v.1, y))
+                        .into_iter()
+                        .for_each(&mut take);
+                }
             }
         }
     }
-    let middle = spline(at, (u.0 + u.1) / 2.0, (v.0 + v.1) / 2.0);
-    let off = f64::from(du) * (u.1 - u.0) / 2.0 + f64::from(dv) * (v.1 - v.0) / 2.0 + 1.0e-6;
-    (
-        (middle - off).max(f64::from(least)),
-        (middle + off).min(f64::from(most)),
-    )
+    (least - 1.0e-6, most + 1.0e-6)
 }
 
 /// Smooth noise in `[-1, 1)` from a hash of the lattice points `cell` cells apart.
@@ -957,6 +999,48 @@ mod tests {
         assert!(deepest > 1.0 * M, "gullies of {deepest} voxels at most");
         // A brick of level 0 is bounded to within a few Voxels of its ground.
         assert!(widest_brick < 40.0, "{widest_brick}");
+    }
+
+    #[test]
+    fn a_tiles_range_holds_its_spline_and_closes_on_it_over_a_small_box() {
+        // Rough values, so that the spline moves fast.
+        let tile: Vec<i16> = (0..SIDE * SIDE)
+            .map(|k| (crate::hash(0xB1, [k as i32, 0, 0]) % 2001) as i16 - 1000)
+            .collect();
+        for n in 0..2000 {
+            let random = |k: i32| (crate::hash(0xB2, [n, k, 0]) >> 11) as f64 / (1u64 << 53) as f64;
+            // Boxes from a brick's to some cells wide, up to the tile's far edge.
+            let width = [0.05, 0.4, 1.0, 3.5][n as usize % 4];
+            let along = |k: i32| {
+                let low = random(k) * ((SIDE - 1) as f64 - width);
+                let low = if n % 16 < 4 {
+                    (SIDE - 1) as f64 - width
+                } else {
+                    low
+                };
+                (low, low + width)
+            };
+            let (u, v) = (along(0), along(1));
+            let (low, high) = tile_range(&tile, u, v);
+            let (mut least, mut most) = (f64::MAX, f64::MIN);
+            for y in 0..=20 {
+                for x in 0..=20 {
+                    let at = |(a, b): (f64, f64), k: i32| a + (b - a) * f64::from(k) / 20.0;
+                    let here = spline(&tile, at(u, x), at(v, y));
+                    assert!(
+                        low <= here && here <= high,
+                        "{n}: {here} not in {low}..{high}"
+                    );
+                    (least, most) = (least.min(here), most.max(here));
+                }
+            }
+            if width == 0.05 {
+                // The points differ by up to 2000 a cell: the range is within a few of those
+                // steps' second order of the spline's own.
+                let loose = (least - low) + (high - most);
+                assert!(loose < 12.0, "{n}: {loose}");
+            }
+        }
     }
 
     #[test]
