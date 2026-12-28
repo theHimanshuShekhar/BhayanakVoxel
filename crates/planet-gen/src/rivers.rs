@@ -1390,14 +1390,6 @@ impl Near {
                 if near <= 0.0 {
                     continue;
                 }
-                let bank = if r.s < r.half {
-                    let eased = smoothstep(0.0, 0.36 * r.half, r.s).max(fall_strength);
-                    let end = (q.raw_half + 0.3 * diff).min(3.0 * q.raw_half + 10.0);
-                    let cover = 1.0 - smoothstep(q.raw_half, end, q.s);
-                    eased.max(cover)
-                } else {
-                    1.0
-                };
                 // A river's own fall: its ledge drops from the lip at a fixed slope. The eased
                 // ledge alone grows as the bed below falls away, and dammed it for tens of
                 // metres.
@@ -1406,7 +1398,22 @@ impl Near {
                 } else {
                     diff * near
                 };
-                let raised = r.floor + rise * bank * gate;
+                let eased = smoothstep(0.0, 0.36 * r.half, r.s);
+                let end = (q.raw_half + 0.3 * diff).min(3.0 * q.raw_half + 10.0);
+                let cover = 1.0 - smoothstep(q.raw_half, end, q.s);
+                let lift = |share: f64| r.floor + rise * share.max(fall_strength).max(cover) * gate;
+                let mut raised = lift(eased);
+                // A tall fall's reach falls evenly, so it does not come down to the height of
+                // another channel as they meet, and can stand tens of metres over it: eased in
+                // across the half-width alone, its cap made a narrow slot of that channel. So
+                // where its own water does not reach (`cover`), the raised floor climbs from
+                // the bed no steeper than a ledge falls (#370).
+                if self.edges[q.edge].straight && !chute {
+                    let hd = depth(r.raw_half)
+                        + if self.edges[r.edge].straight { CHUTE_DEEPER } else { 0.0 };
+                    let climb = r.water - hd + LEDGE_SLOPE * r.s;
+                    raised = raised.min(climb.max(lift(0.0)));
+                }
                 if raised > floor {
                     floor = raised;
                     // A junction ledge at or over the fall threshold, as wide as the higher
