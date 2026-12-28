@@ -2270,11 +2270,14 @@ mod tests {
     }
 
     /// A river that leaves a lake starts at the lake's level, from the lake's outlet texel, and
-    /// a river whose dominant receiver drains less goes on, to the sea.
+    /// a river whose dominant receiver drains less goes on, to the sea. The falls' routes send
+    /// some rivers on a steep face into the one beside them (#370), and leave nothing to draw
+    /// below: such a stretch is skipped, but never a lake's outlet, which is always drawn.
     #[test]
     fn a_river_leaves_a_lake_at_its_level_and_goes_on_past_a_receiver_that_drains_less() {
         let m = map();
         let (mut outlets, mut resumed) = (0, 0);
+        let (mut checked, mut skipped) = (0, 0);
         for f in 0..6 {
             for j in 0..m.size() {
                 for i in 0..m.size() {
@@ -2288,14 +2291,22 @@ mod tests {
                     let b = m.texel(rf, ri, rj);
                     let lake_outlet = a.lake != NO_LAKE && b.lake == NO_LAKE && !b.is_ocean();
                     let resumed_here = a.lake == NO_LAKE && a.drainage < threshold_code(area());
+                    let drawn = m.falls().receiver(m, (f, i, j)).is_some();
+                    assert!(drawn || !lake_outlet, "the outlet {f} {i} {j} is not drawn");
                     if !(lake_outlet || resumed_here) || (outlets + resumed) % 7 != 0 {
                         outlets += usize::from(lake_outlet);
+                        resumed += usize::from(resumed_here);
+                        continue;
+                    }
+                    if !drawn && !lake_outlet {
+                        skipped += 1;
                         resumed += usize::from(resumed_here);
                         continue;
                     }
                     let Some(near) = near_at(m.texel_direction(f, i, j), 1.0) else {
                         continue;
                     };
+                    checked += 1;
                     let start = m.node_of(f, f64::from(i), f64::from(j));
                     // The edge that begins at this texel's node (within its jitter of a texel).
                     let edge = near
@@ -2316,9 +2327,16 @@ mod tests {
                 }
             }
         }
+        eprintln!(
+            "lake outlets and resumed rivers: {outlets} outlets, {resumed} resumed; of every seventh, {checked} checked, {skipped} skipped as not drawn"
+        );
         assert!(
             outlets > 3 && resumed > 3,
             "{outlets} outlets, {resumed} resumed"
+        );
+        assert!(
+            skipped <= 4 && checked > 40,
+            "{checked} checked, {skipped} skipped as not drawn"
         );
     }
 
@@ -3077,6 +3095,15 @@ mod tests {
         high - low > LEDGE
     }
 
+    /// Whether `dir` is in a tall fall's channel: within the half-width, there, of a reach that
+    /// falls evenly, the same bound inside which that reach puts its water.
+    fn in_tall_channel(near: &Near, dir: [f64; 3]) -> bool {
+        near.edges.iter().any(|e| {
+            let (s, t) = e.nearest(dir, near.planet);
+            e.straight && s < e.hw[0] + (e.hw[1] - e.hw[0]) * t
+        })
+    }
+
     /// A 0.5 m grid around the downstream node of every fourth river texel: away from a real
     /// (>2 m) fall, an exposed water face at a junction (`wp - max(gp, gq, wq)` over 0.5 m;
     /// water standing above its own ground and the neighbour's top) may not exceed the head
@@ -3086,6 +3113,9 @@ mod tests {
     /// ([211, 70, 114, 0]) and this one 391 ([207, 70, 114, 0]). On the wave 1 map (#417) it
     /// holds 18 ([18, 0, 0, 0]): the drowned valleys' mouths, whose river surface is under the
     /// sea (the grid has no sea), had 1 263 faces that were never drawn, and are not counted.
+    /// Nor is a face with water on both sides inside a tall fall's channel (#370): the water
+    /// there comes down the face, a real fall that the 2 m rule over the channels' levels does
+    /// not see. A face beside a dry column is counted wherever it is.
     #[test]
     fn the_junction_exposed_faces_are_no_more_than_the_main_generator() {
         let m = map();
@@ -3144,10 +3174,10 @@ mod tests {
                 ],
                 1.0,
             ) else {
-                return ([0usize; 4], 0usize, 0usize, false);
+                return ([0usize; 4], 0usize, 0usize, 0usize, false);
             };
             if near.has_lakes() {
-                return ([0usize; 4], 0usize, 0usize, false);
+                return ([0usize; 4], 0usize, 0usize, 0usize, false);
             }
             let mut hwmax: f64 = 0.0;
             for e in &near.edges {
@@ -3179,7 +3209,7 @@ mod tests {
                 grid[idx] = (g, w);
             }
             let mut bins = [0usize; 4];
-            let mut wet = 0usize;
+            let (mut wet, mut in_tall) = (0usize, 0usize);
             for y in 0..n {
                 for x in 0..n {
                     let a = y * n + x;
@@ -3213,6 +3243,13 @@ mod tests {
                             if fall || !junc {
                                 continue;
                             }
+                            if !wq.is_nan()
+                                && in_tall_channel(&near, dirs[p])
+                                && in_tall_channel(&near, dirs[q])
+                            {
+                                in_tall += 1;
+                                continue;
+                            }
                             let bin = if face < 1.0 {
                                 0
                             } else if face < 2.0 {
@@ -3230,13 +3267,15 @@ mod tests {
                     }
                 }
             }
-            (bins, wet, n * n, true)
+            (bins, wet, in_tall, n * n, true)
         });
         let (mut bins, mut wet, mut points, mut evaluated) = ([0usize; 4], 0usize, 0usize, 0usize);
-        for (b, w, p, ok) in parts {
+        let mut in_tall = 0usize;
+        for (b, w, t, p, ok) in parts {
             for k in 0..4 {
                 bins[k] += b[k];
             }
+            in_tall += t;
             wet += w;
             points += p;
             evaluated += usize::from(ok);
@@ -3245,7 +3284,7 @@ mod tests {
         let previous = [211usize, 70, 114, 0];
         let total: usize = bins.iter().sum();
         eprintln!(
-            "junction exposed faces: {evaluated} nodes, {points} grid points, {wet} wet; away from real (>2 m) falls [0.5-1,1-2,2-4,4+] {bins:?} ({total}), previous head {previous:?} (395), main {main:?} (1688)"
+            "junction exposed faces: {evaluated} nodes, {points} grid points, {wet} wet; away from real (>2 m) falls [0.5-1,1-2,2-4,4+] {bins:?} ({total}), {in_tall} more inside tall falls' channels, previous head {previous:?} (395), main {main:?} (1688)"
         );
         assert!(evaluated > 1200, "{evaluated}");
         assert!(wet > 1_000_000, "{wet}");
