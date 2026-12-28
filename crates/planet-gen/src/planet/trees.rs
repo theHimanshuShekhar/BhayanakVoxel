@@ -1,4 +1,4 @@
-//! Plants that stand on the ground: trees, cacti, and fallen logs and stumps (#205, M1b-1). Each
+//! Plants that stand on the ground: trees, cacti and dead wood (#205, M1b-1). Each
 //! Biome's row of `biomes.toml` lists the Plant kinds it grows and how densely (`plants`); the
 //! Planet grows each Plant from the seed alone, so every brick, at any level, and the server agree
 //! on it (ADR 0002, ADR 0003). A Plant's Voxels are ordinary Voxels: the Planet does not remember
@@ -42,8 +42,13 @@
 //! their own so that vines can use it.
 //!
 //! The trees are denser than before (`Kind::pack`). Wood (trunks, branches, logs, cactus) is
-//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a species, a cactus,
-//! and a fallen log or a stump.
+//! first in a tree's list, so it wins over leaves. A [`Kind`] is each grower: a species or a cactus.
+//!
+//! **Dead wood and great age (#527,** `dead`, `docs/plants.md` §5**).** One forest tree in twenty
+//! is dead: its own species' tree without leaves and twigs, standing, fallen on the ground or
+//! snapped to a stump. A very old tree may have lost its top or some limbs, or be hollow
+//! ([`Planet::hollow_rooms`]). Pines and the Savanna's trees have fire scars in places, and a
+//! storm has opened small gaps in the forests.
 //!
 //! **Where the Plants are** is a lattice of cubes of [`SITE_CELL`] Voxels, as the crystal
 //! clusters' (`crystals`): [`SLOTS`] candidates a cube, each a point of the cube whose direction
@@ -54,7 +59,7 @@
 //! on the ground does not depend on how the cubes lie against the way up. A candidate's Biome
 //! (the column's, as the ground's Material is) says which of its entries it can be: the chances
 //! of the entries are laid end to end under one draw, so a Biome that lists a pine at 0.6 and
-//! fallen logs at 0.08 has a tree in 60% of its candidates and a log in 8%. The anchor is the
+//! a birch at 0.08 has a pine in 60% of its candidates and a birch in 8%. The anchor is the
 //! ground's height at level 0, whatever the level of the brick asks, and the Plant is a function of
 //! it: a coarse brick sees the same trees as a fine one.
 //!
@@ -65,7 +70,7 @@
 //!
 //! **What grows where (#523,** `mix`, `docs/plants.md` §2**).** The row's chances are then those
 //! of the place: in patches 50 to 150 m across one leading kind takes most of their chance, the
-//! mix moves with the Climate, one forest patch in twenty is old (more very old trees and logs),
+//! mix moves with the Climate, one forest patch in twenty is old (more very old trees and dead wood),
 //! some trees by water and in small groves are another kind, and a few cells have a tree, a pair
 //! or a row of their own. Only the last adds trees. All of it is a function of the place.
 //!
@@ -82,7 +87,7 @@
 //! that prove it air know the reach ([`Planet::tree_reach`], [`UP_REACH`]).
 //!
 //! **Levels (ADR 0002, ADR 0012).** A Voxel of level `L` is sampled at its middle, `size` Voxels
-//! of level 0 across. Wood (a trunk, a branch, a log) is there while it is at least 1/8 of the
+//! of level 0 across. Wood (a trunk, a branch) is there while it is at least 1/8 of the
 //! Voxel wide, and is then at least half a Voxel in radius (so a line never shows thinner than a
 //! Voxel and is never more than 8 times its width), as a river's line is (#266). Leaves follow
 //! their bands of levels (clusters 0 to 5, limb masses 6 to 7, envelopes 8) at their true size, without the 1/8 and
@@ -125,7 +130,13 @@ mod build;
 mod connected;
 mod cover;
 mod crown;
+mod curtains;
+mod dead;
+pub use dead::HollowRoom;
 mod feet;
+mod giants;
+#[cfg(test)]
+mod giants_tests;
 mod grow;
 mod habit;
 #[cfg(test)]
@@ -133,6 +144,8 @@ mod habit_tests;
 mod holes;
 mod kelp;
 mod kinds;
+mod mangrove;
+mod middle;
 mod mix;
 mod palm;
 mod place;
@@ -142,6 +155,7 @@ mod seagrass;
 mod shape;
 mod sites;
 mod species;
+mod splinter;
 mod strands;
 #[cfg(test)]
 pub(in crate::planet) mod tests;
@@ -151,6 +165,8 @@ mod umbrella;
 pub use blades::BLADE_REACH;
 use build::*;
 use crown::*;
+pub use curtains::{BEARD_MOSS, LIANA, VINE_LEAVES};
+pub use giants::Grove;
 pub use kelp::{KELP_MEMORY, KELP_WATER};
 pub(in crate::planet) use kinds::Layer;
 pub(crate) use kinds::is_plant_kind;
@@ -180,7 +196,8 @@ pub const BARK: Material = Material(18);
 pub const WOOD: Material = Material(19);
 /// What the wood of a tree is painted with: the barks (the shared one first) and their tones,
 /// the moss on them and the cut wood inside (#525).
-pub const BARK_MATERIALS: [Material; 63] = [
+pub const BARK_MATERIALS: [Material; 64] = [
+    dead::CHAR,
     BARK,
     species::BIRCH_BARK,
     species::PINE_BARK,
@@ -294,7 +311,10 @@ pub const COVER_MATERIALS: [Material; 15] = [
 ];
 
 /// Every Material that is a leaf of a Plant: the walk-through ones that a tree is made of.
-pub const LEAF_MATERIALS: [Material; 43] = [
+pub const LEAF_MATERIALS: [Material; 46] = [
+    BEARD_MOSS,
+    LIANA,
+    VINE_LEAVES,
     bark::OAK_LEAVES,
     bark::LIGHT_OAK,
     bark::MAPLE_LEAVES,
@@ -370,6 +390,17 @@ pub const SIDE_REACH: f64 = 12.5 * M;
 /// up to a metre across.
 pub const DOWN_REACH: f64 = 1.5 * M;
 
+/// Voxels along a cube of the giants' lattice of sites (#528, `docs/plants.md` §6): 25.6 m.
+pub const GIANT_CELL: i32 = voxels(25.6);
+/// Candidates in each of the giants' cubes: about one to 165 m² of ground, of which a grove takes
+/// most and a Jungle very few.
+pub(crate) const GIANT_SLOTS: u64 = 4;
+/// How far above its anchor, to the side of it and below it a Voxel of a giant can be: 90, 28
+/// and 5 m.
+pub const GIANT_UP_REACH: f64 = 90.0 * M;
+pub const GIANT_SIDE_REACH: f64 = 28.0 * M;
+pub const GIANT_DOWN_REACH: f64 = 7.0 * M;
+
 /// How far above its anchor a Voxel of a clump of ground cover can be: a bush's top and the rise of
 /// the ground under the clump's far side (at most half a metre, see `cover::Builder::spread`),
 /// 2.8 m.
@@ -386,6 +417,14 @@ pub const COVER_DOWN_REACH: f64 = 0.9 * M;
 pub const COVER_MAX_LEVEL: usize = 2;
 /// Candidates in each cube for the ground cover: about one to every 5 m squared of ground.
 pub const COVER_SLOTS: u64 = 8;
+
+/// The middle storey (#435, `middle`): the last mip level that has its shapes (a Voxel of 1.6 m;
+/// above, a young tree of 2 to 5 m is narrower than a Voxel), its candidates a cube of sites, and
+/// how far its Plants reach from their anchors, in Voxels.
+pub const MIDDLE_MAX_LEVEL: usize = 4;
+pub const MIDDLE_SLOTS: u64 = 2;
+pub const MIDDLE_UP_REACH: f64 = 7.0 * M;
+pub const MIDDLE_SIDE_REACH: f64 = 3.5 * M;
 /// The share of the ground cover's candidates that a machine keeps, from the floor (the low-end
 /// reference, 4 threads and under) to the ceiling (12 threads and over): see
 /// [`Planet::cover_density_for`].

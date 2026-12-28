@@ -47,7 +47,7 @@ const SNAKING_SHARE: f64 = 0.25;
 const ROOT_THINNEST: f64 = 1.2;
 /// How far a flare on the axis may be left behind by a leaning trunk and still wrap it as before:
 /// its thinner end is 0.8 of the trunk's radius.
-const FLARE_HOLDS: f64 = 0.2;
+pub(super) const FLARE_HOLDS: f64 = 0.2;
 /// The least and greatest of a tree's own size, as a share of its row's height.
 const SIZE_VARY: (f64, f64) = (0.86, 1.1);
 /// A spire's height against its species' own, and the most it may be in metres: its crown's top
@@ -56,6 +56,12 @@ const SPIRE_TALL: f64 = 1.2;
 const SPIRE_MOST: f64 = 39.5;
 /// A leafy kind with more limbs than this is a column of thin shoots (the poplar, the cypress).
 const MANY_LIMBS: u64 = 20;
+
+/// How tall a young tree of the middle storey is, the lowest and the tallest, in metres (#435).
+pub(super) const UNDER_HEIGHT: (f64, f64) = (2.0, 5.0);
+/// Its trunk's least diameter in metres (one Voxel), and a broad-leaved one's limbs.
+const UNDER_TRUNK: f64 = 0.1;
+const UNDER_LIMBS: u64 = 11;
 /// Below this share of its height a pine's trunk keeps the dark bark.
 const PINE_FOOT: f64 = 0.45;
 /// How much larger a mat's leaf clusters are.
@@ -90,6 +96,8 @@ pub(super) enum Foot {
     Knees,
     /// A trunk that is its own foot (the baobab's bottle).
     Bottle,
+    /// Arching roots that stand the trunk on stilts (the mangrove).
+    Stilts,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -204,7 +212,7 @@ const NEEDLE: Form = Form {
 };
 
 /// In [`Kind`]'s order, from [`Kind::Oak`].
-static FORMS: [Form; 18] = [
+static FORMS: [Form; 21] = [
     Form {
         kind: Kind::Oak,
         budget: 780,
@@ -667,6 +675,8 @@ static FORMS: [Form; 18] = [
         clump: (0.45, 0.8),
         flat: 0.7,
         fill: 0.1,
+        // Its limbs' coarse masses fill more 3.2 m Voxels than the clusters did 1.6 m ones.
+        mass: 0.9,
         foot: Foot::Bottle,
         ..LEAFY
     },
@@ -760,6 +770,116 @@ static FORMS: [Form; 18] = [
         share: (0.2, 0.18),
         ..LEAFY
     },
+    Form {
+        kind: Kind::Mangrove,
+        budget: 3000,
+        // A salt shore has no slope or tree line to answer; crowding and the sea wind shape it.
+        reacts: Reacts {
+            crowd: 0.4,
+            water: 0.0,
+            wind: 0.6,
+            slope: 0.0,
+            line: 0.0,
+            rock: 0.0,
+            ..REACTS
+        },
+        pack: 1.2,
+        crown_area: 55.0,
+        max_slope: 0.3,
+        shades: &[DEEP_LEAVES, bark::OAK_LEAVES],
+        bark: CYPRESS_BARK,
+        yellows: false,
+        stiffness: 0.75,
+        height: (9.0, 14.0),
+        trunk: 0.42,
+        width: (9.0, 5.5),
+        share: (0.62, 0.4),
+        outline: [0.7, 1.0, 0.97, 0.8, 0.4],
+        leader: 0.2,
+        limbs: 7,
+        angle: [(0.87, 0.5), (0.55, 0.84)],
+        clump: (0.55, 0.85),
+        flat: 0.75,
+        fill: 0.55,
+        // Its small, open crown's coarse masses, at the usual size, hold too much for its leaf.
+        mass: 0.5,
+        foot: Foot::Stilts,
+        ..LEAFY
+    },
+    // The giants of #528, in their own layer. A grove's redwood: a ragged blunt column over a
+    // bare bole, with branches that leave level or sag and lift at the top.
+    Form {
+        kind: Kind::Redwood,
+        budget: 1100,
+        reacts: Reacts {
+            water: 0.02,
+            wind: 0.3,
+            dry: 0.2,
+            cold: -20.0,
+            parched: 0.0,
+            slope: 0.3,
+            line: 0.0,
+            rock: 0.3,
+            ..REACTS
+        },
+        pack: 1.0,
+        crown_area: 165.0,
+        max_slope: 0.5,
+        shades: &[bark::DEEP_NEEDLES, CONIFER_NEEDLES],
+        bark: bark::REDWOOD_BARK,
+        stiffness: 0.95,
+        height: (62.0, 76.0),
+        trunk: 6.0,
+        width: (24.0, 17.0),
+        share: (0.72, 0.43),
+        outline: [0.7, 0.95, 1.0, 0.85, 0.5],
+        limbs: 6,
+        angle: [(0.98, -0.17), (0.77, 0.64)],
+        clump: (1.2, 1.7),
+        flat: 0.5,
+        gap: 2.2,
+        sag: (0.06, 0.1),
+        bare: 0.3,
+        mass: 0.9,
+        foot: Foot::Buttress,
+        ..NEEDLE
+    },
+    // A jungle giant: a wide layered cap far over the canopy, on a tall bare bole with planks
+    // for buttresses.
+    Form {
+        kind: Kind::JungleGiant,
+        budget: 800,
+        reacts: Reacts {
+            water: 0.04,
+            wind: 0.35,
+            cold: -20.0,
+            slope: 0.2,
+            line: 0.0,
+            rock: 0.3,
+            ..REACTS
+        },
+        pack: 1.0,
+        crown_area: 1900.0,
+        max_slope: 0.45,
+        shades: &[JUNGLE_LEAVES, DEEP_LEAVES, BRIGHT_LEAVES],
+        bark: JUNGLE_BARK,
+        yellows: false,
+        stiffness: 0.85,
+        height: (50.0, 58.0),
+        trunk: 2.5,
+        width: (54.0, 48.0),
+        share: (0.34, 0.31),
+        outline: [0.6, 0.95, 1.0, 0.8, 0.35],
+        leader: 0.25,
+        limbs: 10,
+        angle: [(0.94, 0.34), (0.57, 0.82)],
+        clump: (1.9, 2.8),
+        flat: 0.55,
+        fill: 0.3,
+        mass: 0.6,
+        foot: Foot::Buttress,
+        ..LEAFY
+    },
 ];
 
 impl Kind {
@@ -798,6 +918,17 @@ impl Form {
         } else {
             height
         }
+    }
+
+    /// About how wide the crown of a tree of `age` and `size` is, as a radius in metres: in a
+    /// forest.
+    pub(super) fn about_radius(&self, age: Age, size: f64) -> f64 {
+        let age = match age {
+            Age::Young => 0.34,
+            Age::Grown => 1.0,
+            Age::Old => 1.11,
+        };
+        0.5 * self.width.1 * size * age
     }
 
     /// The share of the height that the crown of a tree of `age` takes, `crowd` 0 in the open to 1
@@ -851,6 +982,8 @@ pub(super) struct Grown {
     /// How far an old baobab is on from a grown one (0) to a very old giant (1); 0 for every
     /// other tree.
     pub(super) elder: f64,
+    /// Whether it is a young tree of the middle storey (#435).
+    pub(super) under: bool,
 }
 
 /// A very old baobab against a grown one: a little shorter, twice the trunk, a little wider,
@@ -863,6 +996,10 @@ const ANCIENT_OUTLINE: [f64; 5] = [0.65, 0.92, 1.0, 1.0, 0.75];
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
+
+/// The thickest a giant's trunk is (#528), in metres: its roots' flare, up to a quarter wider, stays
+/// within [`GIANT_DOWN_REACH`].
+const GIANT_TRUNK_RADIUS: f64 = 4.5;
 
 impl Grown {
     /// `stunt` is the share of its height that its place leaves it; `elder` is [`Grown::elder`] of
@@ -924,16 +1061,62 @@ impl Grown {
             trunk_r: girth
                 * match f.foot {
                     Foot::Bottle => 0.5 * trunk,
-                    _ => (0.5 * trunk).min(DOWN_REACH / M - EMBED - 0.01),
+                    _ if f.kind.layer() == Layer::Giants => (0.5 * trunk).min(GIANT_TRUNK_RADIUS),
+                    _ => (0.5 * trunk).min(f.kind.layer().reach().down / M - EMBED - 0.01),
                 },
             clump,
             limbs,
             outline,
+            under: false,
             elder: if age == Age::Old && f.foot == Foot::Bottle {
                 elder
             } else {
                 0.0
             },
+        }
+    }
+
+    /// A young tree of the middle storey (#435), `t` from the lowest of them (0) to the tallest
+    /// (1): a young tree with a sapling's trunk, a full, rounded crown of many small clumps and,
+    /// for a conifer, needles nearly to the ground. It is not the narrow cone of a young tree of
+    /// the forest (#500), which is a few large clumps at this height.
+    fn under(f: &Form, t: f64) -> Grown {
+        let h = lerp(UNDER_HEIGHT.0, UNDER_HEIGHT.1, t);
+        let needles = f.plan == Plan::Whorled;
+        let (width, share, outline) = if needles {
+            (0.55 * h, 0.82, [1.0, 0.86, 0.66, 0.42, 0.1])
+        } else if f.limbs > MANY_LIMBS {
+            // A column (the poplar, the cypress) is narrow young too, and leafy to near its foot.
+            let grown = f.width.1 / f.height.1;
+            (
+                h * (3.0 * grown).max(0.12),
+                0.85,
+                [0.6, 0.92, 1.0, 0.82, 0.4],
+            )
+        } else {
+            (0.68 * h, 0.68, [0.6, 0.92, 1.0, 0.82, 0.4])
+        };
+        // Clumps that grow with the tree, smaller than a grown one's. An umbrella's few pads are
+        // wider: with smaller ones it is a bare fork.
+        let large = if f.plan == Plan::Umbrella {
+            (0.14 * h).clamp(0.35, 0.7)
+        } else {
+            (0.075 * h).clamp(0.22, 0.34)
+        };
+        let size = large / f.clump.1;
+        let clump = (f.clump.0 * size, f.clump.1 * size);
+        Grown {
+            age: Age::Young,
+            crowd: 1.0,
+            height: h,
+            radius: 0.5 * width,
+            foot: h * (1.0 - share),
+            trunk_r: 0.5 * (0.03 * h).max(UNDER_TRUNK),
+            clump,
+            limbs: if needles { f.limbs } else { UNDER_LIMBS },
+            outline,
+            elder: 0.0,
+            under: true,
         }
     }
 
@@ -961,10 +1144,18 @@ impl Builder<'_> {
     /// Grows a tree of the species `f` with the `shaping` its place gives it, standing as `stand`
     /// says, with leaves of `leaf`.
     pub(super) fn species(&mut self, f: &Form, shaping: &Shaping, stand: Stand, leaf: Material) {
+        let reach = f.kind.layer().reach();
+        (self.side_cap, self.up_cap) = (reach.side / M, reach.up / M);
         let spire = stand == Stand::Spire;
         let (age, size, elder) = age_and_size(self.dice, spire, stand == Stand::Old);
         let crowd = shaping.mean_crowd();
-        let mut g = Grown::of(f, age, crowd, size, spire, shaping.stunt, elder);
+        let mut g = if stand == Stand::Under {
+            // The draw of its size places it between the lowest and the tallest.
+            let t = (size - SIZE_VARY.0) / (SIZE_VARY.1 - SIZE_VARY.0);
+            Grown::under(f, t.clamp(0.0, 1.0))
+        } else {
+            Grown::of(f, age, crowd, size, spire, shaping.stunt, elder)
+        };
         // A mat at the tree line is a dense cushion: its clusters are larger, as they overlap
         // once it is pressed flat.
         if shaping.bend.squash < 1.0 {
@@ -980,6 +1171,7 @@ impl Builder<'_> {
         }
         self.blown = shaping.blown;
         self.bend = Bend {
+            side: self.side_cap,
             out_rise: (0.35 * g.height).max(0.5),
             turn: (0.4 * g.height).max(0.5),
             ..shaping.bend
@@ -1017,10 +1209,16 @@ impl Builder<'_> {
         // What it stands on: a young tree has an even flare whatever its kind's foot.
         match f.foot {
             _ if f.plan == Plan::Palm => {}
+            // A mangrove stands on its roots from a sapling on.
+            Foot::Stilts => self.stilts(&g),
             _ if g.age == Age::Young => self.roots(&g, crowd),
             Foot::Flare => self.roots(&g, crowd),
             Foot::Buttress => {
-                let size = if g.height < 24.0 {
+                let size = if f.kind == Kind::JungleGiant {
+                    Buttress::Emergent
+                } else if f.kind == Kind::Redwood {
+                    Buttress::Redwood
+                } else if g.height < 24.0 {
                     Buttress::Small
                 } else if g.height < 32.0 {
                     Buttress::Tree
@@ -1053,6 +1251,7 @@ impl Builder<'_> {
         let first = self.wood.len();
         self.trunk_capsules(&path, g.trunk_r, g.height);
         self.wood[first..].iter_mut().for_each(|p| p.trunk = true);
+        self.trunk_line = path;
         (path, lean)
     }
 
@@ -1087,8 +1286,8 @@ impl Builder<'_> {
         let top = path[4][2];
         let pr = trunk_radius(g.trunk_r, h, top);
         // A branch's end, so that its outer cluster stays inside the reach.
-        let side_cap = (SIDE_REACH / M) - g.clump.1 * 1.8 - 0.8;
-        let up_limit = h.min((UP_REACH / M) - g.clump.1 * 1.8);
+        let side_cap = self.side_cap - g.clump.1 * 1.8 - 0.8;
+        let up_limit = h.min(self.up_cap - g.clump.1 * 1.8);
         let straight = self.rnd_between((0.8, 1.2));
         let tropism = || if f.droop { Tropism::Down } else { Tropism::Up };
         let r_clump = 0.5 * (g.clump.0 + g.clump.1);
@@ -1098,7 +1297,8 @@ impl Builder<'_> {
             self.golden_step(&mut heading);
             let t = ((k as f64 + self.rnd_between((0.15, 0.85))) / n as f64).clamp(0.0, 1.0);
             // An old crown is ragged: some limbs run long, some are gone short.
-            let jag = if g.age == Age::Old {
+            // An under tree's limbs are uneven too, so that its crown is not a smooth egg.
+            let jag = if g.age == Age::Old || g.under {
                 self.rnd_between((0.68, 1.22))
             } else {
                 self.rnd_between((0.85, 1.1))
@@ -1141,6 +1341,9 @@ impl Builder<'_> {
                 (pr * if bottle {
                     // Thinner against the trunk as the trunk thickens.
                     lerp(0.7, 0.62, g.elder)
+                } else if f.kind == Kind::JungleGiant {
+                    // An emergent's limbs are thick (#528).
+                    0.7
                 } else if many {
                     0.3
                 } else {
@@ -1252,7 +1455,7 @@ impl Builder<'_> {
         let (path, _) = self.species_trunk(g, top);
         let gap = f.gap * if young { 0.6 } else { 1.0 };
         let bare = if young { f.bare.min(0.15) } else { f.bare };
-        let side_cap = (SIDE_REACH / M) - g.clump.1 * 2.0 - 0.8;
+        let side_cap = self.side_cap - g.clump.1 * 2.0 - 0.8;
         // The height's share of the crown, in four tiers: a coarse level's masses.
         let tier = |z: f64| ((((z - g.foot) / (h - g.foot)) * 4.0) as usize).min(3);
         // The lowest branches are on the most open side.
@@ -1360,15 +1563,20 @@ impl Builder<'_> {
         }
         // The leader (an old pine's stump of one too) is leafy to its end, whatever the whorls
         // leave of it (#403).
-        // No smaller than what the holes' cut-back leaves joined to the next one.
-        let shoot = c.max(0.6);
+        // No smaller than what the holes' cut-back leaves joined to the next one. A young tree of
+        // the middle storey (#435) has a slim spike: a grown one's shoot would be a ball on it.
+        let (shoot, slim) = if g.under {
+            (c.max(0.3), 0.7)
+        } else {
+            (c.max(0.6), 1.0)
+        };
         let mut lz = 0.86 * h;
         while lz < top {
             let p = point_at_height(&path, lz);
             self.clusters.push(ClusterSite {
                 limb: 3,
                 c: p,
-                r: [shoot, shoot, shoot],
+                r: [slim * shoot, slim * shoot, shoot],
                 at: p,
             });
             lz += shoot;

@@ -95,10 +95,11 @@ pub use trees::{
     BAND as RIPARIAN_BAND, BARK, BARK_MATERIALS, BLADE_REACH, BLUE_FLOWERS, BRIGHT_GRASS,
     BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,
     COVER_KINDS, COVER_MATERIALS, COVER_MAX_LEVEL, COVER_SIDE_REACH, COVER_UP_REACH, CoarseBudget,
-    DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GRASS_TIP,
-    GRASS_TUFT, JUNGLE_LEAVES, KELP_MEMORY, KELP_WATER, KIND_NAMES as PLANT_KINDS,
-    Kind as PlantKind, LEAF_MATERIALS, LEAVES, MAX_LEVEL as PLANT_MAX_LEVEL, MUSHROOM_STEM,
-    PINK_FLOWERS, PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH,
+    DEEP_GRASS, DOWN_REACH as PLANT_DOWN_REACH, DRY_GRASS_TUFT, DRY_LEAVES, FERN, GIANT_DOWN_REACH,
+    GIANT_SIDE_REACH, GIANT_UP_REACH, GRASS_TIP, GRASS_TUFT, Grove, HollowRoom, JUNGLE_LEAVES,
+    KELP_MEMORY, KELP_WATER, KIND_NAMES as PLANT_KINDS, Kind as PlantKind, LEAF_MATERIALS, LEAVES,
+    MAX_LEVEL as PLANT_MAX_LEVEL, MIDDLE_MAX_LEVEL, MIDDLE_UP_REACH, MUSHROOM_STEM, PINK_FLOWERS,
+    PlantSite, RED_CAP, SAVANNA_LEAVES, SEAGRASS_BED, SIDE_REACH as PLANT_SIDE_REACH,
     SITE_CELL as PLANT_SITE_CELL, STRAW_GRASS, STRAW_TIP, SiteCacheMemory,
     UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
     site_cache_bytes,
@@ -191,10 +192,10 @@ pub const fn max_radius(radius: i32) -> i32 {
 
 /// [`max_radius`] for a ground that goes as high as `relief` says (#242).
 pub const fn max_radius_for(radius: i32, relief: Relief) -> i32 {
-    let reach = if crystals::REACH > trees::UP_REACH {
+    let reach = if crystals::REACH > trees::GIANT_UP_REACH {
         crystals::REACH
     } else {
-        trees::UP_REACH
+        trees::GIANT_UP_REACH
     };
     radius + relief.peak + DETAIL_REACH + reach as i32 + 1
 }
@@ -508,6 +509,10 @@ pub struct Planet {
     /// Whether Plants (#205) grow: always, but in the tests of the terrain, which they would
     /// hide (see `tests::terrain_planet`).
     plants: bool,
+    /// The redwood groves (#528), found the first time they are asked for.
+    groves: std::sync::OnceLock<Vec<Grove>>,
+    /// Whether the giants (#528) are made: off only for the generator bench's comparison.
+    giants: bool,
     /// Whether the grassy ground has its blades (#434); see [`Planet::without_blades`].
     blades: bool,
     /// The coarsest mip level whose bricks have the Plants' shapes: [`PLANT_MAX_LEVEL`] (8), or
@@ -518,6 +523,9 @@ pub struct Planet {
     /// Planet that a test makes, and a machine's (see [`Planet::cover_density_for`]) for the
     /// game's. The clumps a thin Planet keeps are a subset of the full Planet's, bit for bit.
     cover_density: f64,
+    /// The share of the trees' vines, beards and ropes (#529) that this Planet keeps, from 0 to 1,
+    /// as [`Planet::cover_density`] is of the ground cover's.
+    curtain_density: f64,
     /// The share of the far strands of kelp (levels 1 and 2, #532) that this Planet draws, from 0
     /// to 1: 1 for a test's, and a machine's (see [`Planet::kelp_share_for`]) for the game's.
     kelp_share: f64,
@@ -597,11 +605,14 @@ impl Planet {
         let gullies = Some(Arc::new(Gullies::new(map.clone(), detail, budget)));
         let strata = Strata::new(&map);
         Planet {
+            groves: Default::default(),
+            giants: true,
             strata,
             plants: true,
             blades: true,
             plant_levels: PLANT_MAX_LEVEL,
             cover_density: 1.0,
+            curtain_density: 1.0,
             kelp_share: 1.0,
             shape,
             detail,
@@ -669,6 +680,23 @@ impl Planet {
     /// machine, so that the Planet that a test reads is the same on every machine.
     pub fn with_cover_density(mut self, share: f64) -> Planet {
         self.cover_density = share.clamp(0.0, 1.0);
+        self
+    }
+
+    /// This Planet with `share` (0 to 1) of its trees' vines, beards and ropes (#529): the client
+    /// gives it its machine's share of the small Plants you walk through
+    /// ([`Planet::cover_density_for`]). The curtains a thin Planet keeps are a subset of a full
+    /// Planet's, bit for bit.
+    pub fn with_curtain_density(mut self, share: f64) -> Planet {
+        self.curtain_density = share.clamp(0.0, 1.0);
+        self
+    }
+
+    /// The Planet without the giants (#528) and their groves' shade: the generator bench's
+    /// comparison (`gen_cost --ab`). Nothing a player sees calls it.
+    #[doc(hidden)]
+    pub fn without_giants(mut self) -> Planet {
+        self.giants = false;
         self
     }
 
@@ -1040,6 +1068,7 @@ impl Planet {
             .or_else(|| self.crystal_at(point, size))
             .or_else(|| self.plant_at(point, size));
         let level = (size as u32).trailing_zeros() as usize;
+        let now = self.mangrove_at(level, point, now);
         let now = self.blade_at(level, point, now);
         let now = self.seagrass_at(level, point, now);
         self.kelp_at(level, point, now)
@@ -1232,22 +1261,20 @@ impl Planet {
     /// Whether the Voxel sampled at `point` is inside one of the added shapes `adds`, which are
     /// from [`Planet::adds_near`] for a box that holds it.
     fn added_at(&self, adds: &[Arc<dyn formation::Shape>], point: [f64; 3], size: f64) -> bool {
-        self.added_depth(adds, point, size).is_some()
+        self.added_in(adds, point, size).is_some()
     }
 
-    /// How far below its own top the Voxel sampled at `point` is, in the first of the added shapes
-    /// `adds` that holds it, if one does: what a Formation's Material is picked by (ADR 0012: an
-    /// added Formation takes its Biome's strata by depth below its own top).
-    fn added_depth(
+    /// The first of the added shapes `adds` that holds the Voxel sampled at `point`, if one does:
+    /// what a Formation's Material is picked by (ADR 0012: an added Formation takes its Biome's
+    /// strata by depth below its own top, [`formation::Shape::depth`]).
+    fn added_in<'a>(
         &self,
-        adds: &[Arc<dyn formation::Shape>],
+        adds: &'a [Arc<dyn formation::Shape>],
         point: [f64; 3],
         size: f64,
-    ) -> Option<f64> {
+    ) -> Option<&'a Arc<dyn formation::Shape>> {
         let seed = self.map.seed();
-        (adds.iter())
-            .find(|shape| shape.covers_sized(seed, point, size, &mut None))
-            .map(|shape| shape.depth(point).max(0.0))
+        (adds.iter()).find(|shape| shape.covers_sized(seed, point, size, &mut None))
     }
 
     /// [`Planet::ground_at`] outside the interior, where the map's fields are `fields` and its
@@ -1272,7 +1299,7 @@ impl Planet {
         let depth = sea + height - radius;
         // Above the Relief, solid only inside an added Formation.
         let added = if depth <= 0.0 {
-            self.added_depth(adds, point, size)
+            self.added_in(adds, point, size)
         } else {
             None
         };
@@ -1303,8 +1330,17 @@ impl Planet {
             only,
             cache,
         );
-        if let Some(below_top) = added {
-            return Some(column.material_added(below_top));
+        if let Some(shape) = added {
+            if shape.holds_snow() && biomes::table().get(column.biome()).snowy {
+                // Snow on a ledge: the same shape has air a snow's depth above, or half a Voxel
+                // of a coarse level.
+                let rise = f64::from(biomes::SNOW_DEPTH).max(size / 2.0) / radius;
+                let above = point.map(|c| c + c * rise);
+                if !shape.covers_sized(self.map.seed(), above, size, &mut None) {
+                    return Some(SNOW);
+                }
+            }
+            return Some(column.material_added(shape.depth(point).max(0.0)));
         }
         if depth <= 0.0 {
             // Below sea level: water, and ice on a polar sea.
@@ -1414,6 +1450,7 @@ impl Planet {
             return false;
         }
         self.tree_reach(level, low, high) > 0.0
+            || self.plant_reach(trees::Layer::Giants, level, low, high) > 0.0
     }
 
     /// The brick at `coord` of mip `level`: [`Planet::brick`] and [`Planet::coarse_brick`]. The
@@ -1430,11 +1467,18 @@ impl Planet {
             self.plant_crystals(level, coord, &mut brick);
         }
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            // The giants (#528) first, so that they have the air that the other trees' crowns
+            // would take.
+            self.plant_layer(trees::Layer::Giants, level, coord, &mut brick);
             self.plant_trees(level, coord, &mut brick);
+        }
+        if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            self.plant_layer(trees::Layer::Middle, level, coord, &mut brick);
         }
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
+        self.grow_mangroves(level, coord, &mut brick);
         self.grow_blades(level, coord, &mut brick);
         self.grow_seagrass(level, coord, &mut brick);
         self.grow_kelp(level, coord, &mut brick);
@@ -2184,7 +2228,9 @@ impl Planet {
         top + self
             .crystal_reach(0, low, high_corner)
             .max(self.tree_reach(0, low, high_corner))
+            .max(self.plant_reach(trees::Layer::Middle, 0, low, high_corner))
             .max(self.plant_reach(trees::Layer::Undergrowth, 0, low, high_corner))
+            .max(self.plant_reach(trees::Layer::Giants, 0, low, high_corner))
             .max(self.formation_reach(low, high_corner))
     }
 
@@ -2496,9 +2542,18 @@ impl Planet {
         }
         // A box that far above the ground as a Plant reaches is as far above it as anything
         // shorter reaches: the sky is told so by one bound over a box, not three (#544).
+        let tallest = crystals.max(GIANT_UP_REACH);
+        if above(tallest, tallest) {
+            return true;
+        }
+        // Under a giant's reach (#528) but above every other Plant's, only a giant can be there.
+        let giants = || {
+            let level = level.min(self.plant_levels);
+            self.plant_reach(trees::Layer::Giants, level, low, high) != 0.0
+        };
         let longest = crystals.max(PLANT_UP_REACH);
         if above(longest, longest) {
-            return true;
+            return !giants();
         }
         // Likewise the ground cover's reach and the crystals' on their own.
         let cover = crystals.max(COVER_UP_REACH);
@@ -2511,7 +2566,14 @@ impl Planet {
         // whole subtree on this answer), so the box is asked at the layer's last level, not
         // answered `true` for it. (A box above the layer's own reach is air at once, whatever its
         // level.)
-        if self.tree_reach(level.min(self.plant_levels), low, high) != 0.0 {
+        if self.tree_reach(level.min(self.plant_levels), low, high) != 0.0 || giants() {
+            return false;
+        }
+        // The middle storey (#435) stands higher than the cover.
+        let storey = crystals.max(MIDDLE_UP_REACH);
+        if !(clear_of_cover && above(storey, storey))
+            && self.plant_reach(trees::Layer::Middle, level.min(MIDDLE_MAX_LEVEL), low, high) != 0.0
+        {
             return false;
         }
         // Blades of grass (#434) stand on any grassy ground, with no sites to ask, and never on
@@ -3035,7 +3097,7 @@ mod tests {
             let formation = |height: f64| {
                 let point = along(d, sea + height).0.map(f64::from);
                 let adds = planet.adds_at(point, 1.0, &mut detail::Cache::default());
-                planet.added_depth(&adds, point, 1.0).is_some()
+                planet.added_at(&adds, point, 1.0)
             };
             // Air from just over the top to well over it.
             for k in 0..40 {
@@ -5077,7 +5139,14 @@ mod tests {
         let reach = planet
             .crystal_reach(level, low, high)
             .max(planet.formation_reach(low, high))
-            .max(planet.tree_reach_of_every_tree(level, low, high));
+            .max(planet.tree_reach_of_every_tree(level, low, high))
+            // The giants (#528), at their last level for a coarser brick.
+            .max(planet.plant_reach(
+                trees::Layer::Giants,
+                level.min(planet.plant_levels),
+                low,
+                high,
+            ));
         let bounds = |reach: f64| {
             let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
                 std::array::from_fn(|a| {
@@ -5199,6 +5268,13 @@ mod tests {
         if !planet.plants {
             return true;
         }
+        let tallest = crystals.max(GIANT_UP_REACH);
+        let giant_level = level.min(planet.plant_levels);
+        if !above(tallest, tallest)
+            && planet.plant_reach(trees::Layer::Giants, giant_level, low, high) != 0.0
+        {
+            return false;
+        }
         let longest = crystals.max(PLANT_UP_REACH);
         if !above(longest, longest)
             && planet.tree_reach(level.min(planet.plant_levels), low, high) != 0.0
@@ -5209,6 +5285,13 @@ mod tests {
             return false;
         }
         let cover = crystals.max(COVER_UP_REACH);
+        let storey = crystals.max(MIDDLE_UP_REACH);
+        if !(above(cover, cover) && above(storey, storey))
+            && planet.plant_reach(trees::Layer::Middle, level.min(MIDDLE_MAX_LEVEL), low, high)
+                != 0.0
+        {
+            return false;
+        }
         above(cover, cover)
             || planet.plant_reach(
                 trees::Layer::Undergrowth,

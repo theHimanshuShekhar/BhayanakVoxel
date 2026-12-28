@@ -656,8 +656,7 @@ fn tile_range(at: &[i16], u: (f64, f64), v: (f64, f64)) -> (f64, f64) {
                     let points = std::array::from_fn(|dx| f64::from(at[row + control(x, dx)]));
                     bezier(points, within(u.0, x), within(u.1, x))
                 });
-                for i in 0..4 {
-                    let column = std::array::from_fn(|dy| rows[dy][i]);
+                for column in (0..4).map(|i| rows.map(|row| row[i])) {
                     bezier(column, within(v.0, y), within(v.1, y))
                         .into_iter()
                         .for_each(&mut take);

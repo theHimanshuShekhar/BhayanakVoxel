@@ -2193,3 +2193,23 @@ The order is now: the bubble within about 25 m (ground and its trees), then what
 - **Cache:** a 512th of the machine's memory, 8 to 64 MiB (`machine::Profile::gully_budget`): 27 MiB (381 tiles) on this PC, 10 MiB (140 tiles) on the low-end profile.
 
 **Follow-ups, with their cost.** A tile is built by one thread, and a worker that wants a tile being built waits for it: 3 to 4 s of CPU for the 70 tiles of the first view. Building one tile over several threads would shorten that wait; not tried.
+
+## The middle storey (#435)
+
+A third layer of Plants: young trees and bushes, at most 2 candidates a 6.4 m cube, in levels 0 to 4.
+
+- **Memory.** Its own cache of sites: a 128th of the memory to use, from 16 MiB to 192 MiB (`MIDDLE_SITE_MEMORY`), 64 KiB nominal a slot with the real bytes counted (largest measured cube: 36 KiB), plus the coarse-level cache of blocks that every layer has, which this one rarely asks (boxes of more than 64 blocks).
+- **Threads.** It adds no serial path: it is made with the brick, on the thread that makes the brick.
+- **Scene memory** was not measured (owed with the showcase run). Young trees add leaves above the ground bricks of a forest, up to about 5 m.
+- **Generation cost** (`gen_cost --runs 1 --sets forest,meadow`, CPU µs a brick, `main` then this branch, one straight after the other, on a shared machine): forest 32.65 then 30.83, and 30.40 then 30.52; meadow 16.67 then 15.31, and 15.21 then 15.34. No difference beyond the spread between runs. An earlier five-run set, on an older base and before the young trees' last shape fixes, read forest about 8% dearer (30.5 to 33.0). No memory beyond the cache above was measured.
+
+## Curtains on trees (#529)
+
+Vines, beards and woody ropes are more shapes on the trees that have them (`planet/trees/curtains.rs`). Nothing new runs on its own thread and nothing is kept outside the caches there were.
+
+- **Generation**, `gen_cost --sets forest,meadow`, CPU µs a brick, without and with curtains from one binary, one straight after the other: forest 33.90 → 35.35 (+4.3 %); meadow, which has no curtains, 15.82 → 18.41 (+16 %), which is the noise of the shared dev box in that pair. A pair before the cords were given their clumps: forest 31.20 → 33.50 (+7.4 %), meadow 15.78 → 15.81.
+- **Where curtains hang** (25.6 m cubes of level-0 and level-2 bricks in the Jungle, the Wetlands and the Temperate forest): two pairs of runs disagreed in sign (+26 % to −8 %), so the load of the shared dev box hid the difference in time. Owed on an idle machine.
+- **Brick heap bytes** in those cubes: Jungle +3.5 % (level 0) and +3.0 % (level 2), about 0.7 MB a spot; Wetlands +0.8 % and +0.2 %; Temperate forest +0.2 % and none.
+- **Plant cache**, the forest cubes of `a_cube_with_plants...`: mean 22 827 → 23 693 bytes a cube (+3.8 %), the fullest 63 440 → 65 324. No budget was raised. **Follow-up:** the test limits a cube to 65 536 bytes, so about 200 bytes are left for the other tree tickets.
+- **The low end** keeps 35 % of the curtains (`Planet::with_curtain_density`, sized from `machine::profile()`), a stable subset.
+- **Longer, ragged swamp cypress beards** (about 19 a tree and to 3 m, from 14 and to 2 m, each one narrower), over 1340 wetland cubes of the test Planet: a cypress with beards holds 23 143 → 23 789 bytes of shapes (+2.8 %); a cube 46 586 → 46 891 bytes on average (+0.7 %). No shape holds anything new, and the forest cubes that the 65 536-byte test measures do not change (65 324). **Follow-up:** the test does not measure wetland cubes, and 279 of the 1340 were already over 65 536 bytes before this (279 after; the fullest 286 832 both times, a cube of willows).
