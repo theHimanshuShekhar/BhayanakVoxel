@@ -91,6 +91,30 @@ fn every_lever_is_at_its_floor_on_the_low_end_and_full_on_the_high_end() {
     assert_eq!(Levers::for_profile(&unknown), Levers::FULL);
 }
 
+/// A card as its driver reports it (#646), a little under its size, meets the levers' ends: a
+/// 4 GB one is at the floor, a 12 GB one has every lever full and a 16 GB one the reach too.
+#[test]
+fn a_card_that_reports_a_little_under_its_size_is_at_that_size_for_the_levers() {
+    let [low, _, high] = machines();
+    let on = |mib: u64| {
+        let card = machine::Card {
+            name: "a card".to_string(),
+            kind: machine::CardKind::Discrete,
+            heaps: vec![machine::Heap {
+                bytes: mib * machine::MIB,
+                device_local: true,
+            }],
+        };
+        Levers::for_profile(&machine::Profile {
+            video_memory: card.video_memory(),
+            ..profile(32, 0)
+        })
+    };
+    assert_eq!(on(4044), low);
+    assert_eq!(on(12_282), Levers::FULL);
+    assert_eq!(on(16_311), high);
+}
+
 #[test]
 fn a_later_lever_moves_only_when_the_ones_before_are_at_their_floor() {
     let low = Levers::for_profile(&machine::Profile::LOW_END);
