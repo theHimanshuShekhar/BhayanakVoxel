@@ -769,9 +769,10 @@ impl Brick {
 
 /// Whether `material` is one of the small Plants a character walks through, which a weak machine
 /// may have fewer of (`docs/plants.md` §9): flowers, grass, ferns, mushrooms, seagrass and the
-/// curtains of vines and beards. Leaves are a tree's and are not: every machine has its trees.
+/// curtains of vines and beards, a cliff's too. Leaves are a tree's and are not: every machine has
+/// its trees.
 pub fn is_small_plant(material: Material) -> bool {
-    matches!(material.0, 23 | 71..=79 | 83..=88 | 215..=217)
+    matches!(material.0, 23 | 71..=79 | 83..=88 | 215..=217 | 248)
 }
 
 #[cfg(test)]

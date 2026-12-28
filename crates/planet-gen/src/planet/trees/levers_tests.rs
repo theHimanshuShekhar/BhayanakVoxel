@@ -169,7 +169,8 @@ fn a_fingerprint_leaves_out_small_plants_and_keeps_trees() {
     let mut brick = Brick::AIR;
     let bare = brick.fingerprint();
     // Flowers, a grass tuft, a fern, a grass blade and a vine.
-    for m in [23, 71, 73, 84, 217] {
+    // And the leaves of a cliff's curtains, which fill air a thinned tree may have left.
+    for m in [23, 71, 73, 84, 217, 248] {
         assert!(is_small_plant(Material(m)));
         brick.set(at, Some(Material(m)));
         assert_eq!(brick.fingerprint(), bare, "{m}");
