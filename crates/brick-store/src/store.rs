@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::brick::{Brick, BrickView, Material};
 use crate::coord::{BrickCoord, VoxelCoord};
+use crate::feet::Feet;
 use crate::lod::{BrickSource, ChildAnswers, downsample, fold_sea_plants};
 use crate::water::WaterEntry;
 
@@ -44,7 +45,7 @@ pub struct BrickStore {
     /// ([`crate::water::fall_clusters`]), made again after a change. Level 0's are what
     /// [`Self::fall_feet`] reads.
     falls: std::collections::BTreeSet<BrickCoord>,
-    feet: std::sync::OnceLock<Vec<crate::FallFoot>>,
+    feet: Feet,
     /// Mip levels 1 and up, finest first. Empty when there is no pyramid; the stores in it have
     /// no pyramid or source of their own.
     coarse: Vec<BrickStore>,
@@ -775,7 +776,7 @@ impl BrickStore {
             self.falls.remove(&coord)
         };
         if changed {
-            self.feet = Default::default();
+            self.feet.changed(coord, entry.is_fall());
         }
         self.water.insert(coord, entry);
     }
@@ -783,7 +784,7 @@ impl BrickStore {
     /// Takes the entry at `coord` out of this level's side table.
     fn drop_water(&mut self, coord: BrickCoord) {
         if self.falls.remove(&coord) {
-            self.feet = Default::default();
+            self.feet.changed(coord, false);
         }
         self.water.remove(&coord);
     }
@@ -798,18 +799,30 @@ impl BrickStore {
     /// resident level 0 bricks whose entry has the fall flag, within [`crate::FALLS_NEAR_M`], and
     /// the `great` falls' (from the generator) within [`crate::great_falls_near_m`], nearest first
     /// with ties broken by coordinate and held to the machine's limit. The brick feet are
-    /// clustered once between changes; the rest is a scan of two short lists. The client hands
-    /// the result to the cloud pass for the mist at the falls' feet.
+    /// clustered once between changes, on this thread; the rest is a scan of two short lists.
     pub fn fall_feet(
         &self,
         camera: [f64; 3],
         great: &[crate::FallFoot],
         profile: &machine::Profile,
     ) -> Vec<crate::FallFoot> {
-        let feet = self
-            .feet
-            .get_or_init(|| crate::water::fall_clusters(self.falls.iter().copied()));
-        crate::water::nearest_fall_feet(camera, feet, great, profile)
+        self.feet.now(&self.falls, |feet| {
+            crate::water::nearest_fall_feet(camera, feet, great, profile)
+        })
+    }
+
+    /// [`Self::fall_feet`] for a frame, which hands the result to the cloud pass for the mist at
+    /// the falls' feet: the brick feet are clustered on a thread of the store's own, so after a
+    /// change of the fall bricks the list is the one from before it until the new one comes.
+    pub fn fall_feet_without_waiting(
+        &self,
+        camera: [f64; 3],
+        great: &[crate::FallFoot],
+        profile: &machine::Profile,
+    ) -> Vec<crate::FallFoot> {
+        self.feet.latest(&self.falls, |feet| {
+            crate::water::nearest_fall_feet(camera, feet, great, profile)
+        })
     }
 
     /// How many water entries are held, at every level.

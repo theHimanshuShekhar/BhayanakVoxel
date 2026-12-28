@@ -2035,9 +2035,11 @@ impl App {
             renderer.set_day_sky(drive.sky, drive.jumped);
             renderer.set_water_time(t);
             renderer.set_weather(weather);
-            let falls = world
-                .store()
-                .fall_feet(position, &self.great_falls, &machine::profile());
+            let falls = world.store().fall_feet_without_waiting(
+                position,
+                &self.great_falls,
+                &machine::profile(),
+            );
             renderer.set_falls(&falls);
         }
         if flying.advance(dt, streaming) {
@@ -2746,7 +2748,7 @@ impl ApplicationHandler for App {
                         .world
                         .as_ref()
                         .map(|world| {
-                            world.store().fall_feet(
+                            world.store().fall_feet_without_waiting(
                                 self.camera.position,
                                 &self.great_falls,
                                 &machine::profile(),

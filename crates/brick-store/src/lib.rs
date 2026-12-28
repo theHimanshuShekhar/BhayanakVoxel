@@ -2,6 +2,7 @@
 
 mod brick;
 mod coord;
+mod feet;
 mod lod;
 mod memo;
 mod store;

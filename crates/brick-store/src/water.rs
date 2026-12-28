@@ -676,6 +676,44 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_reads_the_last_feet_while_the_next_are_made() {
+        let base = 100_000;
+        let camera = [f64::from(base) * 8.0, 0.0, 0.0];
+        let big = big_profile();
+        let one = BrickCoord([base, 0, 0]);
+        let two = BrickCoord([base, 100, 0]);
+        let entries = |coords: &[BrickCoord]| {
+            gather_fall_feet(camera, coords.iter().map(|&c| (c, fall_entry())), &big)
+        };
+        let mut store = crate::BrickStore::new();
+        let asked = |store: &crate::BrickStore| store.fall_feet_without_waiting(camera, &[], &big);
+        let until = |store: &crate::BrickStore, want: &[FallFoot]| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while asked(store) != want {
+                assert!(std::time::Instant::now() < end, "the list never came");
+                std::thread::yield_now();
+            }
+        };
+        assert_eq!(asked(&store), []);
+        store.hold_water(0, one, fall_entry());
+        // The frame that sees the change does not wait for the list.
+        assert_eq!(asked(&store), []);
+        until(&store, &entries(&[one]));
+        store.hold_water(0, two, fall_entry());
+        assert_eq!(asked(&store), entries(&[one]));
+        // A change while a list is being made is made after it.
+        store.discard(one);
+        until(&store, &entries(&[two]));
+        // A call that waits has the store's own list at once, whatever the thread still makes.
+        store.hold_water(0, one, fall_entry());
+        asked(&store);
+        store.discard(two);
+        assert_eq!(store.fall_feet(camera, &[], &big), entries(&[one]));
+        assert_eq!(asked(&store), entries(&[one]));
+        assert_eq!(store.clone().fall_feet(camera, &[], &big), entries(&[one]));
+    }
+
+    #[test]
     fn a_fall_further_than_near_is_not_gathered() {
         let near = (FALLS_NEAR_M * crate::VOXELS_PER_METRE / 8.0) as i32;
         let entries = vec![
