@@ -613,6 +613,9 @@ pub struct LeaningCliffs {
     rule: Rule,
     /// What the rule reads of the Biome rows ([`Kind::allowed_by`]).
     allowed_by: AllowedBy,
+    /// The `vines` of every slab, in place of the Biome's: for tests.
+    #[cfg(test)]
+    vines: Option<f64>,
 }
 
 /// Whether the ground at `point`, `elevation` Voxels above the sea, is on a cliff line: in a block
@@ -677,7 +680,16 @@ impl LeaningCliffs {
         LeaningCliffs {
             rule: cliff_rule,
             allowed_by: AllowedBy::OwnRowSteep,
+            #[cfg(test)]
+            vines: None,
         }
+    }
+
+    /// This kind with `vines` on every slab, whatever the Biome's row says.
+    #[cfg(test)]
+    pub(crate) fn with_vines(mut self, vines: f64) -> LeaningCliffs {
+        self.vines = Some(vines);
+        self
     }
 
     /// This kind with its own allowance, which the tests put it where they want it with.
@@ -743,7 +755,12 @@ impl LeaningCliffs {
             level,
             offsets: [0.0; COLUMNS],
             draws: Draws::new(map.seed(), salt, level),
-            vines: biomes::table().get(ground.texel.biome).vines,
+            vines: {
+                let vines = biomes::table().get(ground.texel.biome).vines;
+                #[cfg(test)]
+                let vines = self.vines.unwrap_or(vines);
+                vines
+            },
             cords: OnceLock::new(),
         };
         // The jut, which the length goes by, takes the map's slope until the ground is fitted.

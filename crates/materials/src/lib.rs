@@ -652,6 +652,7 @@ waterlogged = false
             "beard moss",
             "liana",
             "vine leaves",
+            "cliff vine leaves",
             "poplar leaves",
             "cherry blossom",
             "swamp cypress needles",
@@ -798,6 +799,7 @@ waterlogged = false
             "beard moss",
             "liana",
             "vine leaves",
+            "cliff vine leaves",
             "poplar leaves",
             "cherry blossom",
             "swamp cypress needles",
@@ -911,8 +913,8 @@ waterlogged = false
         // the leaves, barks and sunlit leaves of the kinds of #524, the two of the Glaciers
         // (#418: moraine rubble and blue ice), the mangrove's root (#533), the beard moss,
         // liana and vine leaves of the curtains (#529), and the charred wood of a fire's
-        // scar (#527).
-        assert_eq!(count(Category::Natural), 178);
+        // scar (#527), and the two of the vines of cliffs (#530).
+        assert_eq!(count(Category::Natural), 180);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

@@ -43,6 +43,9 @@ const PATCH_SALT: u64 = 0x7669_6e65_5ca1_0530;
 /// Whether the skin covers the rock at `point` (in Voxels from the centre), where `share` of the
 /// rock is under it: the patches that a Voxel `size` Voxels wide can hold.
 pub(crate) fn covered(seed: u64, point: [f64; 3], sea: f64, size: f64, share: f64) -> bool {
+    if share <= 0.0 {
+        return false;
+    }
     let radius = distance(point);
     let scale = (sea + (radius - sea) / TALL) / radius;
     let at = point.map(|c| (c * scale).floor() as i32);
