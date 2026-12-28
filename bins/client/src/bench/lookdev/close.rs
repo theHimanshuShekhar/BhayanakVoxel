@@ -168,15 +168,20 @@ pub fn error_scores(image: &[f32], reference: &[f32], w: usize, h: usize) -> (f6
     (blotches, (1.0 - kept).max(0.0), speckle)
 }
 
-/// The view from `camera` after `frames` frames that have not moved. The last one takes the
-/// exposure at once, as `run::still_settled` does: set on the first frame, which has no light
-/// gathered yet, it would still be on its way in a cave when the view is read.
+/// The view from `camera` after `frames` frames that have not moved, with the exposure where it
+/// settles: as `run::still_settled` has it, it is set at once after a first run of frames and the
+/// histories start over.
 fn settle(gpu: &mut Offscreen, camera: &Camera, frames: u32) -> Image {
     gpu.reset_accumulation();
     for _ in 1..frames {
         gpu.draw_upscaled(camera);
     }
-    gpu.render_upscaled_first(camera)
+    gpu.render_upscaled_first(camera);
+    gpu.reset_accumulation();
+    for _ in 1..frames {
+        gpu.draw_upscaled(camera);
+    }
+    gpu.render_upscaled(camera)
 }
 
 /// Draws the shot `name` on `gpu` and scores it: the still view at `walk[0]`, the walk along

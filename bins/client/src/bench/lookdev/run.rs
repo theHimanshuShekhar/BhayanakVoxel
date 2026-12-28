@@ -1444,13 +1444,22 @@ pub(super) fn settle_frames(options: &Options) -> u32 {
 }
 
 /// What a window shows a view that has stopped: the Primary image after [`settle_frames`] frames of
-/// a still camera, with the exposure set at once on the last one. The exposure adapts over seconds
-/// (tau 2.5 s), so the frames alone would leave it a step of the way to where it settles (#486).
+/// a still camera whose exposure is where it settles. The exposure adapts over seconds (tau 2.5 s),
+/// so frames alone would leave it a step of the way there (#486): it is set at once after a first
+/// run of frames, which gathers the light it is measured from, and the histories then start over.
+/// Set on the last frame instead, the upscaler's history is of the darker or brighter exposure and
+/// its clamp keeps that in squares round every traced pixel that stands out (#489).
 pub(super) fn still_settled(gpu: &mut Offscreen, camera: &Camera, options: &Options) -> Image {
-    for _ in 1..settle_frames(options) {
-        gpu.render_upscaled(camera);
+    let frames = settle_frames(options);
+    for _ in 1..frames {
+        gpu.draw_upscaled(camera);
     }
-    gpu.render_upscaled_first(camera)
+    gpu.render_upscaled_first(camera);
+    gpu.reset_accumulation();
+    for _ in 1..frames {
+        gpu.draw_upscaled(camera);
+    }
+    gpu.render_upscaled(camera)
 }
 
 /// The shot's Primary image from its still camera, at the game's settings: one frame, which has
