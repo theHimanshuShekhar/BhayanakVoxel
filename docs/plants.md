@@ -113,6 +113,8 @@ The bark's relief must be measured for memory and tracing cost, and the coarse l
 - **Storm gaps** are small, with the trunks lying along the wind.
 - **Fallen giants** lie in pieces of up to about 30 m.
 - **A flat stump means a player was there.** The generator makes only broken ones. Felling comes later (#275, #172).
+- **A dead trunk is weathered, not smooth:** grey wood with furrows and cracks along it, patches of the kind's own bark left on it, and moss along the top of one that lies in a damp place. It tapers, and its broken ends are splintered.
+- **A hollow's opening is ragged,** narrower at the top, with a worn lip.
 
 ## 6. Giants
 

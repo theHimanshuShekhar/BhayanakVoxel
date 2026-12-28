@@ -388,6 +388,13 @@ impl Tree {
                     r = r.max(size * SOLID);
                 }
                 let q = distance(minus(p, plus(a, ab, t)));
+                // The thick lip round the opening of a hollow (#527).
+                if size <= 1.0
+                    && prim.trunk
+                    && let Some(hollow) = self.hollow
+                {
+                    r += hollow.lip(p);
+                }
                 // The bark's relief (#525), at level 0 alone. Not on the rounded end of the
                 // foot, under the ground: a groove there cuts the end cap off the trunk.
                 if size <= 1.0
@@ -807,8 +814,21 @@ impl Tree {
             if prim.trunk && self.scar.is_some_and(|s| s.chars([p[0], p[1]], p[2])) {
                 return dead::CHAR;
             }
-            if self.hollow.is_some_and(|h| h.lines(p, size)) {
-                return bark::DARK_WOOD;
+            // Bare worn wood round a hollow's opening, and dark within.
+            if let Some(hollow) = self.hollow {
+                if prim.trunk
+                    && let Some(streak) = hollow.rim(p)
+                {
+                    let inner = bark::style(prim.material).map_or(prim.material, |s| s.wood);
+                    return match () {
+                        _ if streak < 0.4 => bark::GREY_WOOD,
+                        _ if streak < 0.8 => inner,
+                        _ => bark::DARK_WOOD,
+                    };
+                }
+                if hollow.lines(p, size) {
+                    return bark::DARK_WOOD;
+                }
             }
         }
         if let Shape::Snag(snag) = prim.shape

@@ -116,6 +116,13 @@ const FURROW_WIDE: f64 = 7.0;
 /// Bark stays on where its noise is over this, and a white birch has shed it where over that.
 const BARK_LEFT: f64 = 0.56;
 const BARK_SHED: f64 = 0.64;
+/// The half width of a hollow's opening at most, the width of the worn lip round it and how far
+/// the lip stands out, in Voxels.
+const OPENING: f64 = 4.5;
+const LIP: f64 = 2.5;
+const LIP_OUT: f64 = 1.6;
+/// How far out from the outline the lip's worn wood is bare.
+const LIP_BARE: f64 = 1.8;
 
 /// Charred wood, the scar of a fire (`materials.toml`).
 pub(super) const CHAR: Material = Material(235);
@@ -1436,11 +1443,77 @@ impl Hollow {
         if q <= inner {
             return true;
         }
-        if p[2] > f64::from(self.door_top) || q > f64::from(self.outer) {
-            return false;
+        q <= f64::from(self.outer) && self.outline([x, y], p[2], 0.0).is_some_and(|d| d <= 0.0)
+    }
+
+    /// The point `p` of the tree's frame from the trunk's middle at its height.
+    fn off_middle(&self, p: [f64; 3]) -> [f64; 2] {
+        let (floor, roof) = (f64::from(self.floor), f64::from(self.roof));
+        let t = ((p[2] - floor) / (roof - floor)).clamp(0.0, 1.0);
+        std::array::from_fn(|i| {
+            let (a, b) = (f64::from(self.mid[0][i]), f64::from(self.mid[1][i]));
+            p[i] - (a + (b - a) * t)
+        })
+    }
+
+    /// How far outside the ragged outline of the opening `[x, y]` from the trunk's middle is at
+    /// the height `z`, in Voxels and negative inside it, with the opening `grow` wider and
+    /// higher: `None` on the far side of the trunk. It is narrower at the top than at the foot,
+    /// each side torn its own way, and it ends in a crooked point.
+    fn outline(&self, [x, y]: [f64; 2], z: f64, grow: f64) -> Option<f64> {
+        let [dx, dy] = self.door.map(f64::from);
+        if x * dx + y * dy <= 0.0 {
+            return None;
+        }
+        let aside = x * dy - y * dx;
+        let lat = aside.abs();
+        let (floor, top) = (f64::from(self.floor), f64::from(self.door_top));
+        let half = f64::from(self.inner).min(OPENING);
+        let up = ((z - floor) / (top - floor).max(1.0)).clamp(0.0, 1.0);
+        let jag = |cell: f64, side: i32| {
+            let seed = JAG_SALT ^ u64::from(self.inner.to_bits());
+            let at = [cell.floor() as i32, side, self.door[0].to_bits() as i32];
+            (crate::hash(seed, at) % 1024) as f64 / 511.5 - 1.0
+        };
+        let side = i32::from(aside > 0.0);
+        // Each side torn its own way, and the point off the middle.
+        let wide = half * (1.15 - 0.6 * up * up) * (1.0 + 0.12 * jag(0.0, 3 + side))
+            + 1.3 * jag(z / 2.5, side)
+            + 0.5 * jag(z / 1.2, 5 + side);
+        let lid = top - 1.2 * (aside - 1.5 * jag(0.0, 7)).abs() + jag(aside / 1.6, 2);
+        Some((lat - wide).max(z - lid) - grow)
+    }
+
+    /// How far the thick lip round the opening stands out at `p`, in Voxels.
+    pub(super) fn lip(&self, p: [f64; 3]) -> f64 {
+        let (floor, top) = (f64::from(self.floor), f64::from(self.door_top));
+        if p[2] < floor - LIP || p[2] > top + LIP + 1.0 {
+            return 0.0;
+        }
+        match self.outline(self.off_middle(p), p[2], 0.0) {
+            Some(d) if d < LIP => {
+                let t = d.max(0.0) / LIP;
+                LIP_OUT * (1.0 - t * t)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// If the wood at `p` is the worn lip of the opening, the number from 0 to 1 of the streak
+    /// that it is in.
+    pub(super) fn rim(&self, p: [f64; 3]) -> Option<f64> {
+        let (floor, top) = (f64::from(self.floor), f64::from(self.door_top));
+        if p[2] < floor - LIP_BARE || p[2] > top + LIP_BARE + 1.0 {
+            return None;
+        }
+        let from = self.off_middle(p);
+        if !self.outline(from, p[2], 0.0).is_some_and(|d| d < LIP_BARE) {
+            return None;
         }
         let [dx, dy] = self.door.map(f64::from);
-        x * dx + y * dy > 0.0 && (x * dy - y * dx).abs() <= inner.min(4.5)
+        let aside = from[0] * dy - from[1] * dx;
+        let cell = [aside.floor() as i32, (p[2] / 5.0).floor() as i32, 0];
+        Some((crate::hash(JAG_SALT, cell) % 1024) as f64 / 1023.0)
     }
 
     /// Whether the wood at `p` is the hollow's wall, whose inner face is dark.
