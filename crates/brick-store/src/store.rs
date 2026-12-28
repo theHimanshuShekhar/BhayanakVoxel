@@ -797,8 +797,9 @@ impl BrickStore {
     /// The feet of the resident fall bricks near `camera` (in Voxels, the Planet's frame): the
     /// level 0 bricks whose entry has the fall flag, nearest first with ties broken by coordinate,
     /// within [`crate::FALLS_NEAR_M`] and held to the machine's limit
-    /// ([`crate::gather_fall_feet`]). The client hands this short list to the cloud pass for the
-    /// mist at the falls' feet.
+    /// (the list [`crate::gather_fall_feet`] makes of the same entries, the clusters kept between
+    /// changes). The client hands this short list to the cloud pass for the mist at the falls'
+    /// feet.
     pub fn fall_feet(&self, camera: [f64; 3], profile: &machine::Profile) -> Vec<crate::FallFoot> {
         let feet = self
             .feet

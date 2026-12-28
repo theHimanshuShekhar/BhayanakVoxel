@@ -2213,9 +2213,9 @@ pass, texture or buffer.
 
 ## Mist at the foot of falls (#371)
 
-The list (`BrickStore::fall_feet` over `gather_fall_feet`) scans level 0's water entries each
-frame the client hands it to the renderer, gathers fall feet within `FALLS_NEAR_M` 256 m, sorts
-them by distance then coordinate, and truncates to `FALLS_FLOOR` 8 on the low-end profile or
+The list (`BrickStore::fall_feet`) keeps the set of level 0's fall-flagged bricks, clusters them
+into feet (one to a fall) only after that set changes, and each frame takes the feet within
+`FALLS_NEAR_M` 256 m, sorts them by distance then coordinate, and truncates to `FALLS_FLOOR` 8 on the low-end profile or
 `FALLS_CEILING` 24 otherwise. The cloud uniform carries 24 feet (384 bytes) and `cfg.w` is the
 count. The cloud pass runs the mist as its own march (`march_mist`, 0.5 m target steps, at most
 128, spans merged from up to 24 bounding spheres of radius 7 m) beside the clouds, or as a
