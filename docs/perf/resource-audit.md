@@ -2230,3 +2230,11 @@ Follow-ups, not cheap:
 2. **The strong machine's finer bias is 55 % more scene** (table above) and about as many more bricks to make at the load; load times on the 4090 are not measured.
 3. **Video memory is never read.** (Done in #646, see below.) `machine::detect` leaves it unknown, so the strong machine's reach (and every other budget that asks for it) sits at the unknown case on every real machine, the 4090 included.
 4. **Cliff curtains (#530) are not thinned on a weak machine.** No lever covers them; their cost on the low end is not measured.
+
+## The card's memory is read (#646)
+
+`render::read_card`, called at the client's start, reads the adapter that the renderers ask for on a thread of its own and hands it to `machine` (`machine::Card`), which does not depend on wgpu. The figure is the biggest device-local Vulkan heap of a discrete card, rounded up to 512 MiB (the total, not what is free). Integrated and software GPUs stay not known, the server reads no card, and `--video-memory-mib`, the variable and `--profile low-end` still only lower it. `machine::profile()` waits for the read; `machine::threads()` and the pool do not.
+
+It reaches the levers of the Plants (#534), the scene's budget, the clouds' march images and the mirror ray. At the levers' present 4 to 12 GiB, a card of 6 or 8 GiB with 12 threads or more now draws fewer small Plants than it did while its memory was not known; a 4 GiB card draws them at the floor.
+
+**Cost**, on lavapipe in a release build: a second adapter request from the same instance takes 0.16 to 0.18 ms and reading the heaps 1 to 20 µs. The instance (21 ms) and the first request (8 ms) were made at every start before; they are now made on the read's thread, and the window's renderer shares the instance. The main thread waits for them before it opens the window. On a real driver the start-up line `card: …; read in X` gives the instance and first request; the second request is not measured there.
