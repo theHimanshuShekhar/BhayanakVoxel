@@ -122,6 +122,23 @@ pub(super) fn unharmed_trees(
     trees
 }
 
+/// The box of the scan's Savanna ones with the most of `kind`. An acacia is measured in its own
+/// country, not in the thicket along a river of another Biome, which can hold the most of them.
+fn savanna_box_of(kind: Kind) -> usize {
+    let savanna = biomes::table().find("Savanna").expect("the Savanna");
+    (0..scan().boxes.len())
+        .filter(|&i| {
+            let (low, high) = scan().boxes[i];
+            let middle = std::array::from_fn(|a| (low[a] + high[a]) / 2.0);
+            planet().biome_at(middle, 1.0) == savanna
+        })
+        .max_by_key(|&i| {
+            let (low, high) = scan().boxes[i];
+            plain_trees(kind, low, high).len()
+        })
+        .expect("a Savanna box")
+}
+
 /// The mean share of sky over `trees`.
 fn mean_sky(trees: &[(f64, f64)]) -> f64 {
     trees.iter().map(|t| t.1).sum::<f64>() / trees.len() as f64
@@ -202,7 +219,11 @@ fn sky_shows_through_a_crown_and_reaches_the_forest_floor() {
     // look holds across the sizes and not only on the whole.
     let mut of = Vec::new();
     for (kind, (low, high)) in CROWNS {
-        let trees = single_crowns(kind, box_of(kind));
+        let index = match kind {
+            Kind::Acacia => savanna_box_of(kind),
+            _ => box_of(kind),
+        };
+        let trees = single_crowns(kind, index);
         of.push((kind, mean_sky(&trees)));
         let half = trees.len() / 2;
         for (which, part) in [

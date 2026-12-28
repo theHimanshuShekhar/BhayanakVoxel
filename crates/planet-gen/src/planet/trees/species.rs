@@ -47,7 +47,7 @@ const SNAKING_SHARE: f64 = 0.25;
 const ROOT_THINNEST: f64 = 1.2;
 /// How far a flare on the axis may be left behind by a leaning trunk and still wrap it as before:
 /// its thinner end is 0.8 of the trunk's radius.
-const FLARE_HOLDS: f64 = 0.2;
+pub(super) const FLARE_HOLDS: f64 = 0.2;
 /// The least and greatest of a tree's own size, as a share of its row's height.
 const SIZE_VARY: (f64, f64) = (0.86, 1.1);
 /// A spire's height against its species' own, and the most it may be in metres: its crown's top
