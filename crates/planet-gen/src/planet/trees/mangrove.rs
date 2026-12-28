@@ -5,6 +5,8 @@
 //! ([`crate::biomes::Biomes::on_shore`]). In a shore row a mangrove stands on ground from
 //! [`DEEPEST`] under the sea to [`WET`] over it, a palm or a bush only on dry ground, and no
 //! trunk stands in the lanes of a noise, which leave open channels from the palms into the sea.
+//! Near the water the ground is bare mud; farther up it is turf ([`crate::biomes::Turf`]) with
+//! grass, flowers and shrubs among the palms.
 //! Everywhere else a Plant keeps to [`LAND_MIN`] as before, and no mangrove grows.
 //!
 //! **Under water.** Plants only fill air. What a mangrove has under the sea, its roots and the
@@ -43,8 +45,8 @@ const ROOTS_ASIDE: f64 = 6.0 * M;
 /// the Biomes `ids`: a shore row reaches into the sea.
 pub(super) fn floor_of(layer: Layer, ids: impl IntoIterator<Item = BiomeId>) -> f64 {
     let table = biomes::table();
-    if layer != Layer::Undergrowth && ids.into_iter().any(|id| table.get(id).shore) {
-        DEEPEST
+    if ids.into_iter().any(|id| table.get(id).shore) {
+        lowest_floor(layer)
     } else {
         LAND_MIN
     }
@@ -54,7 +56,7 @@ pub(super) fn floor_of(layer: Layer, ids: impl IntoIterator<Item = BiomeId>) -> 
 /// the Biomes are read.
 pub(super) fn lowest_floor(layer: Layer) -> f64 {
     if layer == Layer::Undergrowth {
-        LAND_MIN
+        DRY_FROM
     } else {
         DEEPEST
     }
@@ -217,6 +219,7 @@ impl Tree {
 
 #[cfg(test)]
 pub(in crate::planet) mod tests {
+    use super::super::LAND_MIN;
     use super::*;
     use crate::planet::tests::planet;
     use std::sync::OnceLock;
@@ -409,11 +412,144 @@ pub(in crate::planet) mod tests {
         }
     }
 
+    /// The ground inland of [`shores`] in the Mangrove coast, on a grid of 2 m: each way up with
+    /// its footing.
+    fn inland() -> Vec<([f64; 3], super::super::place::Footing)> {
+        let planet = planet();
+        let id = biomes::table().find("Mangrove coast").expect("the row");
+        let sea = planet.shape.sea;
+        let mut cache = crate::detail::Cache::default();
+        let mut found = Vec::new();
+        for &up in shores() {
+            let (ahead, aside) = crate::planet::tangents(up);
+            for j in -30..=30 {
+                for i in -30..=30 {
+                    let (s, t) = (f64::from(i) * 2.0 * M, f64::from(j) * 2.0 * M);
+                    let d: [f64; 3] =
+                        std::array::from_fn(|k| up[k] * sea + ahead[k] * s + aside[k] * t);
+                    let way = d.map(|c| c / distance(d));
+                    let (fields, blend) =
+                        planet
+                            .map()
+                            .fields_and_blend_sized(way, 1.0, &mut cache.warp);
+                    let footing = planet.footing(way, fields, &blend, 0.0, None, &mut cache);
+                    if let Some(footing) = footing.filter(|f| f.biome == id && !f.snowy) {
+                        found.push((way, footing));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn bare_mud_lies_by_the_water_and_turf_with_the_cover_behind_it() {
+        let planet = planet();
+        let table = biomes::table();
+        let id = table.find("Mangrove coast").expect("the row");
+        let row = table.get(id);
+        let turf = row.turf.expect("the turf of the row");
+        let sea = planet.shape.sea;
+        let full = planet.clone().with_cover_density(1.0);
+        // Columns of mud and of turf where the noise decides, and turf under `LAND_MIN`.
+        let (mut mud_between, mut turf_between, mut low) = (0, 0, Vec::new());
+        for (way, footing) in inland() {
+            let height = footing.radius - sea;
+            let over = height - turf.from;
+            if over < -turf.ragged - 2.0 {
+                assert!(footing.bare, "turf at {} m", height / M);
+            }
+            if over > turf.ragged + 2.0 && footing.own {
+                assert!(!footing.bare, "bare mud at {} m", height / M);
+            }
+            if !footing.own {
+                continue;
+            }
+            // The ground a Voxel under the top, sampled by point, is what the column says.
+            let under = way.map(|u| u * (footing.radius - 1.5));
+            if let Some(found) = planet.terrain_sized(under, 1.0) {
+                let expected = if footing.bare {
+                    row.surface
+                } else {
+                    turf.material
+                };
+                assert_eq!(found, expected, "at {} m", height / M);
+            }
+            if over.abs() < turf.ragged {
+                mud_between += usize::from(footing.bare);
+                turf_between += usize::from(!footing.bare);
+            }
+            if !footing.bare && height < LAND_MIN {
+                low.push(way.map(|u| u * footing.radius));
+            }
+        }
+        // The edge is no line of one height.
+        assert!(
+            mud_between > 20 && turf_between > 20,
+            "{mud_between} of mud, {turf_between} of turf"
+        );
+        assert!(low.len() > 100, "{} columns of low turf", low.len());
+
+        // The bricks' shortcuts agree with the point sample, and grass grows on the low turf.
+        let mut blades = 0;
+        for &ground in low.iter().step_by(low.len() / 24) {
+            let coord = VoxelCoord(ground.map(|c| c.round() as i32)).brick();
+            let samples = Samples::new(0, coord);
+            let bare = planet.terrain(0, coord);
+            for (local, material) in voxels(&bare).step_by(7) {
+                assert_eq!(material, planet.terrain_sized(samples.at(local), 1.0));
+            }
+            for lift in [0, 1] {
+                let coord = BrickCoord([coord.0[0], coord.0[1], coord.0[2] + lift]);
+                let mut with = planet.terrain(0, coord);
+                let was = with.clone();
+                full.grow_blades(0, coord, &mut with);
+                blades += usize::from(with != was);
+            }
+        }
+        assert!(blades > 0, "no grass on the low turf");
+
+        // The ground cover stands on the turf only, some of it under `LAND_MIN`.
+        let mut cover = 0;
+        for &ground in low.iter().step_by(low.len() / 24) {
+            let (from, to) = (ground.map(|c| c - 5.0 * M), ground.map(|c| c + 5.0 * M));
+            for cube in full.plants_in_box(Layer::Undergrowth, from, to) {
+                for plant in cube.iter() {
+                    let radius = distance(plant.anchor);
+                    let way = plant.anchor.map(|c| c / radius);
+                    let mut cache = crate::detail::Cache::default();
+                    let (fields, blend) =
+                        planet
+                            .map()
+                            .fields_and_blend_sized(way, 1.0, &mut cache.warp);
+                    let footing = planet
+                        .footing(way, fields, &blend, 0.0, None, &mut cache)
+                        .expect("cover stands on land");
+                    if footing.biome == id {
+                        assert!(!footing.bare, "cover on mud at {way:?}");
+                        cover += usize::from(radius - sea < LAND_MIN);
+                    }
+                }
+            }
+        }
+        assert!(cover > 10, "{cover} of cover on the low turf");
+    }
+
     #[test]
     fn the_mangroves_are_the_same_at_1_4_and_all_threads() {
+        // With them, bricks of ground up to 100 m round a shore, where the turf's edge runs.
+        let inland: Vec<BrickCoord> = inland()
+            .iter()
+            .step_by(97)
+            .map(|(way, footing)| {
+                let ground = way.map(|u| (u * footing.radius).round() as i32);
+                VoxelCoord(ground).brick()
+            })
+            .collect();
         let coords: Vec<(usize, BrickCoord)> = [0, 1, 2]
             .into_iter()
             .flat_map(|level| bricks(level).into_iter().take(64).map(move |c| (level, c)))
+            .chain(inland.into_iter().map(|c| (0, c)))
             .collect();
         let made = |threads: usize| {
             machine::par_map(&coords, 4, threads, |&(level, coord)| make(level, coord))

@@ -49,7 +49,7 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 - **Old-forest patches:** 1 patch in 20, 100 to 300 m across, where very old trees and dead wood are common.
 - **Column cypress** stands alone, in pairs or in rows.
 - **Cherry and palm** are small groves until #304 brings the Cherry valley and the Desert oasis.
-- **Mangrove coast** is a new Biome on warm, wet, gentle shores. It is built after seagrass.
+- **Mangrove coast** is a new Biome on warm, wet, gentle shores. It is built after seagrass. Its mud is bare only near the water; behind it low grass, shrubs, bushes, ferns and flowers grow among the palms (`terrain.md`).
 
 ### Redwood groves
 

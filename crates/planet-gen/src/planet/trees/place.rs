@@ -100,6 +100,8 @@ pub(super) struct Spot {
     pub(super) map_height: f64,
     /// Whether the ground is the Biome's own surface (not a bank, snow or steep bare rock).
     pub(super) own: bool,
+    /// Whether it is the bare shore of a row that has turf (#533): no ground cover grows on it.
+    pub(super) bare: bool,
 }
 
 /// A candidate that is a Plant, before it is grown: where it stands, what it is and the draws it
@@ -165,8 +167,10 @@ pub(super) struct Footing {
     pub(super) anchor: [f64; 3],
     pub(super) biome: BiomeId,
     pub(super) snowy: bool,
-    /// Whether the ground is the Biome's own surface.
+    /// Whether the ground is the Biome's own surface, its turf where it has one.
     pub(super) own: bool,
+    /// Whether it is the bare shore of a row that has turf (#533).
+    pub(super) bare: bool,
 }
 
 /// Salts that tell the Plants' streams of randomness from the other generators'.
@@ -256,6 +260,7 @@ impl Planet {
             temperature: biomes::temperature_celsius(texel.temperature),
             map_height: texel.elevation_voxels() / M,
             own: footing.own,
+            bare: footing.bare,
         })
     }
 
@@ -303,12 +308,14 @@ impl Planet {
         if top == row.bedrock && row.surface != row.bedrock {
             return None;
         }
+        let turf = row.turf.is_some_and(|turf| turf.material == top);
         Some(Footing {
             radius,
             anchor,
             biome,
             snowy: top == SNOW,
-            own: top == row.surface,
+            own: top == row.surface || turf,
+            bare: row.turf.is_some() && !turf,
         })
     }
 
@@ -878,8 +885,9 @@ impl Planet {
         if (0..3).any(|a| anchor[a] < low[a] || anchor[a] >= low[a] + cell) {
             return None;
         }
-        // Cover stands on the Biome's own ground, not on snow, a bank or steep bare rock.
-        if layer == Layer::Undergrowth && (!spot.own || spot.snowy) {
+        // Cover stands on the Biome's own ground, not on snow, a bank, steep bare rock or the bare
+        // mud of a shore.
+        if layer == Layer::Undergrowth && (!spot.own || spot.bare || spot.snowy) {
             return None;
         }
         let row = table.get(spot.biome);
@@ -920,8 +928,13 @@ impl Planet {
         // A forest has patches, its mix follows the Climate and some of it is old (#523).
         let forest =
             (layer == Layer::Trees).then(|| self.forest(row, &spot, &mut entries, &mut dice));
-        // By the sea, each kind keeps to its own ground (`mangrove`).
-        if floor < LAND_MIN {
+        // By the sea, each kind keeps to its own ground (`mangrove`). The ground cover of a shore
+        // row is on its turf down to `floor`, in the channels too, which are open of trunks only.
+        if layer == Layer::Undergrowth {
+            if !row.shore && distance(anchor) - self.shape.sea < LAND_MIN {
+                return None;
+            }
+        } else if floor < LAND_MIN {
             entries.retain(|e| self.stands(e.0, Stand::Plain, row.shore, anchor));
         }
         let total: f64 = entries.iter().map(|e| e.2).sum();
@@ -1554,7 +1567,8 @@ impl Planet {
         // Only the Biome's own ground: snow, water, bedrock and banks stay what they are. And only
         // where the canopy's own kind grows (`Kind::max_slope`), as the levels with shapes do: a
         // slope that is bare at level 8 is not green at level 9.
-        if surface != row.surface || blend.slope > kind.max_slope() {
+        let own = surface == row.surface || row.turf.is_some_and(|t| t.material == surface);
+        if !own || blend.slope > kind.max_slope() {
             return None;
         }
         kind.leaf()

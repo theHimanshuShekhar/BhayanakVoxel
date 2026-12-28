@@ -181,9 +181,9 @@ fn has(o: Octave, size: f64) -> bool {
 #[derive(Default)]
 pub(crate) struct Cache {
     corners: [GradientCache; OCTAVES.len()],
-    /// The corners of the octaves of the Biomes' mixing noise (4) and the reef's patches (2)
-    /// (`planet::surface`, #294, #362).
-    pub(crate) mix: [Option<Corners>; 6],
+    /// The corners of the octaves of the Biomes' mixing noise (4), the reef's patches (2) and the
+    /// edge of the turf (2) (`planet::surface`, #294, #362, #533).
+    pub(crate) mix: [Option<Corners>; 8],
     /// The lattice cells and, for a level-0 brick, the lattice points of the shared map warp
     /// (#417).
     pub(crate) warp: crate::world_map::WarpCache,
