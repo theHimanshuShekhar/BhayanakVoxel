@@ -45,7 +45,7 @@
 //!
 //! **The ground of a column** is its Biome's layers (the surface Material, a subsoil of the
 //! row's depth, its strata bands, then the bedrock to [`STRATA_DEPTH`], deep rock below), and
-//! four rules that come first, in this order:
+//! five rules that come first, in this order:
 //!
 //! * **banks:** by a river or a lake, the top 50 cm is the Biome's bank Material;
 //! * **steep ground** shows the Biome's bedrock in place of its surface and subsoil: where the
@@ -56,7 +56,10 @@
 //! * **above the snowline** (colder than 0 °C, the edge ragged by the noise, and [`SNOWLINE`]
 //!   above the sea) the top [`SNOW_DEPTH`] is snow, whatever the Biome;
 //! * **a reef** grows on the sea floor of a Biome that has a `reef_depth`, where the sea is
-//!   shallower than that, in patches: the Biome's surface layer is [`REEF`].
+//!   shallower than that, in patches: the Biome's surface layer is [`REEF`];
+//! * **turf** covers a shore row's ground away from the water (#533, [`biomes::Turf`]): above a
+//!   height over the sea that a noise of the place moves up and down, so that the edge of the bare
+//!   shore is ragged.
 //!
 //! The rules reach only the top (the subsoil's end at the most), so the shortcuts of `planet`
 //! decide a brick to be one layer where every Biome that can weigh at it agrees and no rule can
@@ -169,6 +172,11 @@ impl<'a> Cover<'a> {
             if bare {
                 top = top.max(subsoil_end(row));
             }
+            if let Some(turf) = row.turf
+                && highest >= turf.from - turf.ragged
+            {
+                top = top.max(turf.depth);
+            }
             // A reef grows on the sea floor shallower than the row's depth.
             if row.reef_depth > 0 && highest > -f64::from(row.reef_depth) && lowest < 0.0 {
                 top = top.max(surface_end(row));
@@ -256,6 +264,8 @@ const PATCHES: [(i32, f64); 2] = [(256, 0.65), (64, 0.35)];
 /// broad patches (410 m and 102 m cells) so the switch from depth bands to the beds' layers is
 /// diffuse, not a line.
 const FADE: [(i32, f64); 2] = [(4096, 0.60), (1024, 0.40)];
+/// The octaves of the edge of the turf: 12.8 m and 3.2 m.
+const TURF: [(i32, f64); 2] = [(128, 0.6), (32, 0.4)];
 /// How much the noise is stretched about its middle: a sum of value noises sits near its middle.
 const GAIN: f64 = 1.6;
 /// The least steepness (rise over run) of ground that vines cling to.
@@ -500,9 +510,27 @@ impl<'a> Column<'a> {
             self.point,
             self.radius,
             self.size,
-            &mut self.cache.mix[MIX.len()..],
+            &mut self.cache.mix[MIX.len()..MIX.len() + PATCHES.len()],
         );
         *self.patches.insert(p)
+    }
+
+    /// Whether the column's ground is high enough over the sea for the turf of its row.
+    fn turfed(&mut self, turf: biomes::Turf) -> bool {
+        let over = self.height - turf.from;
+        // The noise moves the edge by `ragged` at most: it is asked only between the two.
+        if over.abs() >= turf.ragged {
+            return over >= 0.0;
+        }
+        let noise = self.mixer.noise(
+            0x03,
+            &TURF,
+            self.point,
+            self.radius,
+            self.size,
+            &mut self.cache.mix[MIX.len() + PATCHES.len()..],
+        );
+        over >= (noise - 0.5) * 2.0 * turf.ragged
     }
 
     /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
@@ -646,6 +674,12 @@ impl<'a> Column<'a> {
             && self.patches() < REEF_SHARE
         {
             return REEF;
+        }
+        if let Some(turf) = row.turf
+            && depth < turf.depth
+            && self.turfed(turf)
+        {
+            return turf.material;
         }
         if ground
             && depth >= subsoil_end(row)

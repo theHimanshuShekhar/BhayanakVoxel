@@ -16,7 +16,7 @@
 use std::fmt;
 use std::sync::OnceLock;
 
-use brick_store::Material;
+use brick_store::{Material, VOXELS_PER_METRE};
 use materials::MaterialTable;
 use serde::Deserialize;
 
@@ -141,6 +141,32 @@ struct RowDef {
     dead_lies: bool,
     #[serde(default)]
     fire: bool,
+    /// Higher ground of a shore row that is not its bare surface; none where the file says
+    /// nothing.
+    #[serde(default)]
+    turf: Option<TurfDef>,
+}
+
+/// [`Turf`] as the file writes it, in metres.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurfDef {
+    material: String,
+    from: f64,
+    ragged: f64,
+    depth: f64,
+}
+
+/// The ground of a shore row away from the water (#533): from `from` over the sea, moved up or
+/// down by at most `ragged` by a noise of the place, the top `depth` of the surface is `material`,
+/// and the grass and the ground cover grow on it only. Under that the row's bare surface shows.
+/// Heights in Voxels over sea level, and the depth in Voxels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turf {
+    pub material: Material,
+    pub from: f64,
+    pub ragged: f64,
+    pub depth: f64,
 }
 
 fn one() -> f64 {
@@ -207,6 +233,8 @@ pub struct Biome {
     pub bushes: f64,
     /// Whether the world map puts it on a shore by its own rule, never by its Climate point.
     pub shore: bool,
+    /// The ground away from the water, of a shore row that has one.
+    pub turf: Option<Turf>,
     /// Its place in the order that a blend of Biomes is picked in: the order of the rows, but a
     /// shore row stands before the sea's, where the coast rows that it takes over are. Were it
     /// after them, the mixing noise would swap land and sea floor along every shore it takes.
@@ -519,6 +547,28 @@ impl BiomeTable {
                 .iter()
                 .map(|band| Ok((material(&band.hard)?, material(&band.soft)?)))
                 .collect::<Result<_, LoadError>>()?;
+            let turf = match &def.turf {
+                None => None,
+                Some(t) => {
+                    if !def.shore
+                        || !within(t.ragged, 0.0, 10.0)
+                        || !within(t.from, t.ragged, 10.0)
+                        || !within(t.depth, 0.05, def.surface_depth)
+                    {
+                        return Err(bad(
+                            "turf is of a shore row, with ragged <= from <= 10 m and \
+                             0.05 m <= depth <= surface_depth"
+                                .into(),
+                        ));
+                    }
+                    Some(Turf {
+                        material: material(&t.material)?,
+                        from: t.from * VOXELS_PER_METRE,
+                        ragged: t.ragged * VOXELS_PER_METRE,
+                        depth: f64::from(voxels(t.depth)),
+                    })
+                }
+            };
             rows.push(Biome {
                 name: def.name.clone(),
                 family,
@@ -545,6 +595,7 @@ impl BiomeTable {
                 vines: def.vines,
                 bushes: def.bushes,
                 shore: def.shore,
+                turf,
                 blend_order: 2 * rows.len() as u16,
                 dead: def.dead,
                 dead_lies: def.dead_lies,
@@ -738,6 +789,12 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&[u8::from(row.shore)]);
         push(&def.dead.to_bits().to_le_bytes());
         push(&[u8::from(def.dead_lies), u8::from(def.fire)]);
+        if let (Some(t), Some(turf)) = (&def.turf, row.turf) {
+            push(&turf.material.0.to_le_bytes());
+            for n in [t.from, t.ragged, t.depth] {
+                push(&n.to_bits().to_le_bytes());
+            }
+        }
         push(&(row.plants.len() as u64).to_le_bytes());
         push(&(row.giants.len() as u64).to_le_bytes());
         for p in row.plants.iter().chain(&row.giants) {
@@ -1095,6 +1152,7 @@ mod tests {
         // Its shore row too, which only a coast may have.
         let no_coast: String = text
             .replace("shore = true\n", "")
+            .replace("turf = {", "# {")
             .replace("family = \"coast\"", "family = \"plains\"");
         assert!(matches!(
             parse(&no_coast),

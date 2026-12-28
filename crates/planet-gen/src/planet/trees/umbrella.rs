@@ -74,6 +74,11 @@ impl Builder<'_> {
                 // No thinner than a tip: a thinner capsule breaks up in the Voxels.
                 let (thin, thinner) = ((r0 * 0.45).max(TIP_RADIUS), (r0 * 0.3).max(TIP_RADIUS));
                 self.limb(knee, end, (r0 * 0.7, thin), BARK);
+                // A narrow crown's flat clusters can all fall between the 1.6 m Voxel centres: a
+                // small round heart on the first limb claims the Voxel that holds it.
+                if k == 0 {
+                    self.blob_band(end, [0.75; 3], leaf, Some((CENTER_CLAIM | 5, 5)));
+                }
                 for _ in 0..5 {
                     let turn = self.crown_heading();
                     let reach = radius * self.rnd_between((0.18, 0.5));

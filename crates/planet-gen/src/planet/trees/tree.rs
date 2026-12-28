@@ -21,6 +21,9 @@ pub(crate) struct Tree {
     old: bool,
     /// Whether it is dead wood (#527): no leaves.
     pub(super) dead: bool,
+    /// Of dead wood: the mean of the bark that its trunk had, and whether it fell.
+    pub(super) bark: Material,
+    fallen: bool,
     /// Whether great age took a limb or the top of it (#527).
     #[cfg_attr(not(test), expect(dead_code, reason = "the tests alone ask"))]
     pub(super) broken: bool,
@@ -28,7 +31,7 @@ pub(crate) struct Tree {
     pub(super) hollow: Option<Hollow>,
     pub(super) scar: Option<Scar>,
     /// The radius of its trunk at the foot in Voxels, round which its bark is unrolled.
-    girth: f32,
+    pub(super) girth: f32,
     /// How deep the broken shell of its leaves goes, in Voxels.
     pub(super) shell: f64,
     pub(super) seed: u64,
@@ -48,17 +51,14 @@ pub(crate) struct Tree {
 const CUT_UNDER: f64 = 3.0;
 /// The widest Voxel that shows a snapped log's splinters and furrows: levels 0 to 3.
 const SNAPPED_FINE: f64 = 8.0;
-/// A snapped end: how deep its splinters are cut, in its radius; how many long ones go round it;
-/// and the width of the rings of short ones on its face, in Voxels.
+/// A snapped end: how deep its splinters are cut, in its radius; and how many long ones go round
+/// it ([`splinter::cut`]).
 const SPLINTER_DEEP: f64 = 1.6;
 const SPLINTERS: f64 = 13.0;
-const SPLINTER_RING: f64 = 6.0;
-/// The ridges round a fallen log, how long one runs before it wanders (Voxels) and how deep the
-/// furrows between them go, in its radius.
+/// The ridges round a fallen log and how deep the furrows between them go, in its radius
+/// ([`splinter::furrow`]).
 const LOG_RIDGES: f64 = 22.0;
-const RIDGE_RUN: f64 = 40.0;
 const LOG_FURROW: f64 = 0.1;
-const SPLINTER_SALT: u64 = 0x7370_6c69;
 /// The least radius of wood that a bark's pattern is painted on, and that its relief moves, in
 /// Voxels: thinner wood shows the mean.
 const PATTERN_FROM: f64 = 3.0;
@@ -78,15 +78,17 @@ const MOSS_SALT: u64 = 0x6d6f_7373;
 const UNDER_SALT: u64 = 0x756e_6465;
 
 /// Where a point is on a shape's unrolled bark.
-struct Unrolled {
+pub(super) struct Unrolled {
     /// The point's distance from the shape's axis and the shape's radius there.
-    q: f64,
-    r: f64,
-    wrap: bark::Wrap,
+    pub(super) q: f64,
+    pub(super) r: f64,
+    pub(super) wrap: bark::Wrap,
     /// Voxels round the trunk, up it in the pattern's count and above the anchor.
-    u: f64,
-    v: f64,
-    h: f64,
+    pub(super) u: f64,
+    pub(super) v: f64,
+    pub(super) h: f64,
+    /// 1 on the upper side of wood that lies and -1 under it.
+    up: f64,
     /// 1 on the mossy side and -1 on the dry one.
     side: f64,
     /// Whether the wood lies rather than stands: a root on the ground.
@@ -281,6 +283,7 @@ impl Tree {
             .unwrap_or(1.0);
         // Dead wood and the harm of great age take parts of the grown tree away (#527).
         let (mut hollow, mut broken) = (None, false);
+        let own = wood.iter().find(|p| p.trunk).map_or(BARK, |p| p.material);
         let death = match extra {
             Extra::Placed(_, _, death) => death,
             _ => None,
@@ -324,6 +327,8 @@ impl Tree {
             moss: bark::Moss::None,
             old,
             dead: death.is_some(),
+            bark: own,
+            fallen: matches!(death, Some(dead::Dead::Fallen(_))),
             broken,
             hollow,
             scar: None,
@@ -402,7 +407,14 @@ impl Tree {
                 } else {
                     half
                 };
-                snag.depth(a, ab, p, thick)
+                let fine = self.dead && prim.trunk && size <= 1.0;
+                snag.depth(a, ab, p, (thick, size), |q, r| {
+                    if fine && r >= RELIEF_FROM && (q - r).abs() <= bark::RELIEF_REACH {
+                        self.relief(prim, p)
+                    } else {
+                        0.0
+                    }
+                })
             }
             Shape::Snapped { a, ab, ra, rb } => self.snapped_depth(
                 prim,
@@ -436,6 +448,13 @@ impl Tree {
                     r = r.max(size * SOLID);
                 }
                 let q = distance(minus(p, plus(a, ab, t)));
+                // The thick lip round the opening of a hollow (#527).
+                if size <= 1.0
+                    && prim.trunk
+                    && let Some(hollow) = self.hollow
+                {
+                    r += hollow.lip(p);
+                }
                 // The bark's relief (#525), at level 0 alone. Not on the rounded end of the
                 // foot, under the ground: a groove there cuts the end cap off the trunk.
                 if size <= 1.0
@@ -574,7 +593,7 @@ impl Tree {
                 holes::hole(p, key, self.tunnel_key(), rho2) || holes::past_outline(p, key, rho2)
             }
             Shape::Cone { .. } => false,
-            Shape::Limb { .. } => prim.leaf && curtains::between_clumps(self.seed, prim, p),
+            Shape::Limb { .. } => prim.leaf && curtains::between_clumps(self.seed, prim, p, size),
             Shape::Fin { .. } | Shape::Snag(_) | Shape::Snapped { .. } => false,
         }
     }
@@ -614,33 +633,19 @@ impl Tree {
         if size <= SNAPPED_FINE {
             let (e1, e2) = across(w);
             let turn = bark::turns(dot(out, e1), dot(out, e2));
-            let pick = |a: i32, b: i32, c: i32| {
-                (crate::hash(self.seed ^ SPLINTER_SALT, [a, b, c]) % 1024) as f64 / 1023.0
-            };
             for (end, (from, radius)) in [(along, ra), (len - along, rb)].into_iter().enumerate() {
                 let deep = radius * SPLINTER_DEEP;
                 if from >= deep {
                     continue;
                 }
-                // Long splinters round it, pointed, and short ones over its cut face.
-                let sector = turn * SPLINTERS;
-                let pointed = (2.0 * sector.fract() - 1.0).abs();
-                let long = pick(sector as i32, end as i32, 0);
-                let short = pick(
-                    (turn * 3.0 * SPLINTERS) as i32,
-                    (q / SPLINTER_RING) as i32,
-                    1 + end as i32,
-                );
-                let cut = deep * (0.6 * long * (0.4 + 0.6 * pointed) + 0.4 * short);
+                let cut = deep * splinter::cut(self.seed, end as i32, turn, q, SPLINTERS);
                 if from < cut {
                     return None;
                 }
                 ends = ends.min(from - cut);
             }
             // The furrows between the ridges, which wander along the log.
-            let wander = pick((along / RIDGE_RUN) as i32, (turn * LOG_RIDGES) as i32, 3);
-            let ridge = (2.0 * (turn * LOG_RIDGES + 0.6 * wander).fract() - 1.0).abs();
-            r *= 1.0 - LOG_FURROW * ridge * ridge;
+            r *= 1.0 - LOG_FURROW * splinter::furrow(self.seed, turn, along, LOG_RIDGES);
         }
         if size <= 1.0 && prim.trunk && r >= RELIEF_FROM && (q - r).abs() <= bark::RELIEF_REACH {
             r = (r + self.relief(prim, p)).max(0.7 * r);
@@ -814,7 +819,9 @@ impl Tree {
         // Dead wood takes more moss than living, and a fallen trunk in cushions.
         let more = if self.dead { 30 } else { 0 };
         let aged = (self.old || self.dead) && temperate && moisture >= MOSS_DAMP;
-        if (aged && draw < 70) || (self.dead && wet && draw < 90) {
+        if self.fallen && moisture >= MOSS_DAMP && draw < 90 {
+            self.moss = bark::Moss::Top;
+        } else if (aged && draw < 70) || (self.dead && wet && draw < 90) {
             self.moss = bark::Moss::Cushions;
         } else if wet && draw < 60 + more {
             self.moss = bark::Moss::Skirt;
@@ -847,11 +854,17 @@ impl Tree {
                 let t = (dot(minus(p, a), ab) / (len * len)).clamp(0.0, 1.0);
                 let out = minus(p, plus(a, ab, t));
                 let q = distance(out);
-                let w = ab.map(|c| c / len);
+                let mut w = ab.map(|c| c / len);
+                if self.dead && w[2].abs() <= 0.7 && (w[0] < 0.0 || (w[0] == 0.0 && w[1] < 0.0)) {
+                    w = w.map(|c| -c);
+                }
                 let (e1, e2) = across(w);
                 // Up the tree for a trunk, along a limb that lies.
                 let v = if w[2].abs() > 0.7 {
                     p[2]
+                } else if self.dead && prim.trunk {
+                    // One count down a fallen trunk, whose pieces follow each other.
+                    dot(p, w)
                 } else {
                     dot(minus(p, a), w)
                 };
@@ -862,6 +875,7 @@ impl Tree {
                     u: bark::turns(dot(out, e1), dot(out, e2)) * wrap.around + du,
                     v: v + dv,
                     h: p[2],
+                    up: out[2] / q.max(1e-9),
                     side: (out[0] * mx + out[1] * my) / (toward * q.max(1e-9)),
                     lies: w[2].abs() <= 0.7,
                 })
@@ -879,6 +893,7 @@ impl Tree {
                     u: d[0] * x + d[1] * y + du,
                     v: p[2] + dv,
                     h: p[2],
+                    up: 0.0,
                     side: face * (x * my - y * mx) / toward,
                     lies: false,
                 })
@@ -902,7 +917,9 @@ impl Tree {
         if at.r < from {
             return skin;
         }
-        if fine && let Some(style) = bark::style(prim.material) {
+        if self.dead && prim.trunk {
+            skin = self.weathered(at, fine);
+        } else if fine && let Some(style) = bark::style(prim.material) {
             skin = bark::pattern(style, at.wrap, at.u, at.v, at.h);
         } else if !fine && prim.material == species::BIRCH_BARK && at.h < bark::BIRCH_FOOT_HIGH {
             skin.material = bark::BIRCH_FOOT;
@@ -910,9 +927,11 @@ impl Tree {
         // Moss on a root grows in patches: whole, it would be a green log.
         // Dead wood that lies has more of it.
         let patches = if self.dead { 0.4 } else { 0.55 };
-        if prim.trunk && (!at.lies || at.wrap.noise(at.u, at.v, 5.0, 5.0, 174) > patches) {
+        let top = self.moss == bark::Moss::Top;
+        if prim.trunk && (top || !at.lies || at.wrap.noise(at.u, at.v, 5.0, 5.0, 174) > patches) {
             let place = (at.u, at.v, at.h);
-            skin = bark::mossed(self.moss, at.wrap, place, at.side, skin, fine);
+            let side = if top { at.up } else { at.side };
+            skin = bark::mossed(self.moss, at.wrap, place, side, skin, fine);
         }
         skin
     }
@@ -947,19 +966,49 @@ impl Tree {
             if prim.trunk && self.scar.is_some_and(|s| s.chars([p[0], p[1]], p[2])) {
                 return dead::CHAR;
             }
-            if self.hollow.is_some_and(|h| h.lines(p, size)) {
-                return bark::DARK_WOOD;
+            // Bare worn wood round a hollow's opening, and dark within.
+            if let Some(hollow) = self.hollow {
+                if prim.trunk
+                    && let Some(streak) = hollow.rim(p)
+                {
+                    let inner = bark::style(prim.material).map_or(prim.material, |s| s.wood);
+                    return match () {
+                        _ if streak < 0.4 => bark::GREY_WOOD,
+                        _ if streak < 0.8 => inner,
+                        _ => bark::DARK_WOOD,
+                    };
+                }
+                if hollow.lines(p, size) {
+                    return bark::DARK_WOOD;
+                }
             }
         }
         if let Shape::Snag(snag) = prim.shape
             && size <= 1.0
-            && snag.on_the_break(p)
+            && let Some(out) = snag.on_the_break(p)
         {
+            if self.dead {
+                // The kind's own wood where it tore, round a rotten heart.
+                let grain = self
+                    .unrolled(prim, p)
+                    .map_or(0.5, |at| at.wrap.noise(at.u, at.q, 3.0, 4.0, 186));
+                return match () {
+                    _ if out < 0.3 || grain > 0.72 => bark::DARK_WOOD,
+                    _ if grain < 0.38 => bark::GREY_WOOD,
+                    _ => bark::style(self.bark).map_or(prim.material, |s| s.wood),
+                };
+            }
             return bark::style(prim.material).map_or(prim.material, |s| s.wood);
         }
         let mossy = prim.trunk && self.moss != bark::Moss::None;
-        let style = bark::style(prim.material);
-        if style.is_none() && !mossy {
+        let weathered = self.dead && prim.trunk;
+        // Dead wood is weathered all through.
+        let style = if weathered {
+            None
+        } else {
+            bark::style(prim.material)
+        };
+        if style.is_none() && !mossy && !weathered {
             return prim.material;
         }
         let Some(at) = self.unrolled(prim, p) else {

@@ -57,13 +57,13 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 37);
+    assert_eq!(GENERATOR_VERSION, 38);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
 /// every property and every Voxel depth, so an edit to `biomes.toml` shows here before it shows
 /// in a brick. It is part of the cache key too.
-const BIOME_TABLE_HASH: u64 = 0x72ff2db4f02b0ca5;
+const BIOME_TABLE_HASH: u64 = 0xf62acdf6f00d81ba;
 
 #[test]
 fn golden_biome_table_hash() {
@@ -100,7 +100,7 @@ fn golden_brick_hashes() {
 /// map's algorithm is the same at every size.
 const WORLD_MAP_SIZE: u32 = 128;
 
-const WORLD_MAP_HASH: u64 = 0xf978d728591c0a40;
+const WORLD_MAP_HASH: u64 = 0xe75fd21abf9ea0cd;
 
 #[test]
 fn golden_world_map_hash() {
@@ -345,7 +345,7 @@ const COARSE_PLACE_GOLDEN: &[(&str, usize, Kind, u64)] = &[
     ("spawn surface", 24, Air, 0x6ab05ef9aa8b9b25),
     ("Meadow surface", 2, Mixed, 0xb8415875b5122d8b),
     ("Meadow surface", 4, Mixed, 0xddc819016a8eea34),
-    ("Meadow surface", 6, Mixed, 0xb914fde39731c90e),
+    ("Meadow surface", 6, Mixed, 0x5ef9c0b940f4c93a),
     ("Meadow surface", 9, Mixed, 0x2567c64f7487d6cc),
     ("Meadow surface", 12, Mixed, 0xd8284b181b5d4035),
     ("Meadow surface", 15, Mixed, 0x43bef21f93a31a66),
@@ -787,12 +787,12 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// were picked again.
 /// The Glaciers (#418, generator 37) moved the hashes and counts; the bricks were picked again.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (762, 0x60d15dfda96527bd),
-    (804, 0x68b218b108be743a),
-    (443, 0x15dcd366d5c58fb0),
-    (506, 0xd719833243c82f63),
-    (800, 0x8fcc82cd6b534f45),
-    (784, 0x5075563fd7030ed2),
+    (737, 0xa750df44887ff8be),
+    (804, 0x4a901e7742513cba),
+    (443, 0x092f709224088055),
+    (463, 0x3028aa347fa1ad9b),
+    (800, 0x28993757194269de),
+    (784, 0x7adde4cf4f90319a),
 ];
 
 #[test]
@@ -829,26 +829,26 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [179813, -166828, -52221], 106, 0x130810f4edf96715),
     (2, [44953, -41707, -13056], 23, 0x8e5d27ec60abbf25),
-    (4, [11238, -10427, -3264], 67, 0x0f624414218ebf9e),
-    (7, [1404, -1304, -408], 215, 0xa874c50a1ef27b6b),
+    (4, [11238, -10427, -3264], 74, 0x101eef86321b16d3),
+    (7, [1404, -1304, -408], 209, 0xf6bf904e019ace1a),
     (0, [-134863, -193520, -85023], 18, 0xc2483094cfd517a9),
     (2, [-33718, -48384, -21258], 39, 0x9738f3753f7becf2),
     (4, [-8430, -12096, -5315], 21, 0xe506f2489954a8bc),
-    (7, [-1054, -1512, -665], 132, 0xbfef37b7adbe83ac),
+    (7, [-1054, -1512, -665], 130, 0xd1b8fa390a474d52),
     (0, [-131452, 204703, -59334], 43, 0x69004200e954f879),
     (2, [-32864, 51177, -14834], 30, 0x33eef976d602cac3),
     (4, [-8217, 12794, -3709], 3, 0x6c9aba078bf5074b),
     (7, [-1028, 1599, -464], 19, 0x5dc08ea323ae66bc),
-    (0, [167823, -35770, -184772], 453, 0x85bc29eb3993ddf0),
-    (2, [41955, -8943, -46193], 182, 0x12ffdfc1ab800057),
-    (4, [10488, -2236, -11549], 123, 0x885fec9958bfc40e),
-    (7, [1311, -280, -1444], 89, 0x694aabd647a1c98e),
+    (0, [167823, -35770, -184772], 463, 0xedea58abc851e13c),
+    (2, [41955, -8943, -46193], 179, 0xd29545f957f3942c),
+    (4, [10488, -2236, -11549], 67, 0x45c5f675d1528efd),
+    (7, [1311, -280, -1444], 75, 0xd0f7e371328238eb),
     (0, [212339, -1002, -132686], 160, 0xfa5c64473a1a3482),
     (2, [53084, -251, -33172], 107, 0x4fe9a4367dcdf43c),
     (4, [13271, -63, -8293], 105, 0x3020e08a2f0b01dd),
     (7, [1658, -8, -1037], 68, 0x05cf58d0f0a27c50),
     (0, [-199178, 52013, 142510], 18, 0x758ad1975204e6c2),
-    (2, [-49797, 13003, 35629], 5, 0x20a4e919032de720),
+    (2, [-49796, 13003, 35628], 1, 0x94cc3cd245d3699f),
     (4, [-12450, 3251, 8907], 64, 0xf01c22dcc6384a3d),
     (7, [-1557, 406, 1113], 73, 0x2efa1fc961b1e72c),
 ];
@@ -1000,14 +1000,14 @@ const LUSH_BOX: ([f64; 3], [f64; 3]) = (
 /// The Glaciers (#418, generator 37) moved them all; the meadow and lush valley boxes were found
 /// again, and so were the bricks.
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (2037, 0x82ee4f94947b8179),
+    (2037, 0x6d6ce288268c2ddd),
     (1495, 0x60ed2747fe7bfe54),
     (1217, 0x2399f37f0fb75a4b),
-    (2542, 0x9160021e0b48f450),
+    (2851, 0xa61b3855de3138ac),
     (2149, 0x67de5e594b528162),
     (1986, 0xc57676543209998c),
     (2245, 0x01525b2e87f09618),
-    (1475, 0x7613c35e4ca1f416),
+    (1427, 0x817ce018d392e404),
 ];
 
 #[test]
@@ -1043,7 +1043,7 @@ fn is_cover(material: Option<brick_store::Material>) -> bool {
 const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [179711, -166885, -52092], 44, 0xffd71fede67b4040),
     (1, [89855, -83443, -26046], 12, 0xbbb08b76841fbfb6),
-    (2, [44927, -41722, -13023], 12, 0x812d2f59681d9d08),
+    (2, [44927, -41722, -13023], 12, 0x39c76956901a5f73),
     (0, [-134790, -193404, -85183], 82, 0x2a587829aedb9162),
     (1, [-67395, -96702, -42592], 21, 0x6ea8dede90f71060),
     (2, [-33698, -48351, -21296], 6, 0xea2ed5e583eec409),
@@ -1064,7 +1064,7 @@ const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (2, [-43308, -36807, 26319], 2, 0xebe4479db06d2c8e),
     (0, [203561, 116712, 86417], 81, 0x4865586caf6eee4e),
     (1, [101780, 58356, 43208], 22, 0x5523ee0cc614c390),
-    (2, [50890, 29178, 21604], 0, 0x87481e5966c60e6c),
+    (2, [50890, 29178, 21604], 0, 0x3170d5e72ce8b226),
 ];
 
 #[test]

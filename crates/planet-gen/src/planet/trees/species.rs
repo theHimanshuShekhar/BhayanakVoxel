@@ -675,6 +675,8 @@ static FORMS: [Form; 21] = [
         clump: (0.45, 0.8),
         flat: 0.7,
         fill: 0.1,
+        // Its limbs' coarse masses fill more 3.2 m Voxels than the clusters did 1.6 m ones.
+        mass: 0.9,
         foot: Foot::Bottle,
         ..LEAFY
     },
