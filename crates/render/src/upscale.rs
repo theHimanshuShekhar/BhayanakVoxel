@@ -244,8 +244,9 @@ impl History {
 }
 
 /// How strongly the upscaled image is sharpened in the game, from 0 (none) to 1 (RCAS's
-/// strongest): the mildest of the strengths compared for #489.
-pub const SHARPENING: f32 = 0.25;
+/// strongest): picked from 0.25, 0.5 and 0.85 for #489; near Voxels are crisper than at 0.25 and
+/// far foliage is not roughened as at 0.85.
+pub const SHARPENING: f32 = 0.5;
 
 /// The upscale pass: the compute pipeline of `upscale.wgsl` over the traced image, the G-buffer's
 /// distances and the history.
