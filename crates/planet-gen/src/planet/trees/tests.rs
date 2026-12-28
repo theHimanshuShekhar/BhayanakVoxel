@@ -350,7 +350,9 @@ fn no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound() {
         assert!(site.bound >= site.height.max(site.width) - 1.0, "{site:?}");
     }
     // The bound is where the Voxels are: no part of a tree is further, at any level.
-    for tree in trees().iter().step_by(7) {
+    // Each tree is apart from the others: they are walked side by side.
+    let walked: Vec<&Tree> = trees().iter().step_by(7).collect();
+    machine::par_map(&walked, 1, machine::threads(), |tree| {
         let gap = 2.0 * tree.bound + 8.0;
         for level in [0, 1, 3, 5, 7] {
             let size = f64::from(1u32 << level);
@@ -378,7 +380,7 @@ fn no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound() {
                 }
             }
         }
-    }
+    });
 }
 
 /// [`Planet::plant_layer`] in the plain order: the country first, and every brick asked.
