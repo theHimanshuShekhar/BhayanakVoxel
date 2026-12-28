@@ -1095,7 +1095,8 @@ fn the_levels_with_plants_are_sized_from_the_machine_between_a_floor_and_a_ceili
     // The ceiling is every level, from 12 threads.
     assert_eq!(with(12), MAX_LEVEL);
     assert_eq!(with(256), MAX_LEVEL);
-    // And in between three levels for each four threads more, never fewer for a bigger machine.
+    // And in between, never fewer for a bigger machine. These levels are the last lever to be
+    // given up (#534), so they are all back in the first fifth of the way up.
     let levels: Vec<usize> = (1..=16).map(with).collect();
     assert!(levels.windows(2).all(|w| w[0] <= w[1]), "{levels:?}");
     assert!(
@@ -1103,7 +1104,11 @@ fn the_levels_with_plants_are_sized_from_the_machine_between_a_floor_and_a_ceili
             .iter()
             .all(|l| (PLANT_LEVELS_FLOOR..=MAX_LEVEL).contains(l))
     );
-    assert_eq!(with(8), PLANT_LEVELS_FLOOR + 3);
+    assert!(
+        PLANT_LEVELS_FLOOR < with(5) && with(5) < MAX_LEVEL,
+        "{levels:?}"
+    );
+    assert_eq!(with(6), MAX_LEVEL, "{levels:?}");
 }
 
 #[test]

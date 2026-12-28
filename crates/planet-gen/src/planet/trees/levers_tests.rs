@@ -1,10 +1,10 @@
 //! The levers of weak and strong machines (#534, [`crate::planet::levers`]).
 
-use super::tests::{box_at, texels_of};
+use super::tests::{box_at, scan, texels_of};
 use crate::planet::levers::{DETAIL_REACH, Levers};
 use crate::planet::tests::planet;
 use crate::planet::{PLANT_LEVELS_FLOOR, Planet};
-use brick_store::{Brick, BrickCoord, Material, is_small_plant};
+use brick_store::{Brick, BrickCoord, Material, VoxelCoord, is_small_plant};
 
 const GIB: u64 = machine::GIB;
 const COUNTRIES: [&str; 3] = ["Temperate forest", "Jungle", "Meadow"];
@@ -34,6 +34,20 @@ fn bricks(country: &str, level: usize, half: f64) -> Vec<BrickCoord> {
     let range = |a: usize| (low[a] / side).floor() as i32..(high[a] / side).ceil() as i32;
     range(2)
         .flat_map(|z| range(1).flat_map(move |y| range(0).map(move |x| BrickCoord([x, y, z]))))
+        .collect()
+}
+
+/// The level-0 bricks round the trunks of a dozen Plants of the scan, a metre up.
+fn trunks() -> Vec<BrickCoord> {
+    let sites = &scan().sites;
+    sites
+        .iter()
+        .step_by(sites.len() / 12)
+        .flat_map(|site| {
+            let at = [0, 1, 2].map(|a| (site.anchor[a] + site.up[a] * 20.0).round() as i32);
+            let BrickCoord([x, y, z]) = VoxelCoord(at).brick();
+            (0..27).map(move |k| BrickCoord([x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1]))
+        })
         .collect()
 }
 
@@ -113,8 +127,9 @@ fn a_later_lever_moves_only_when_the_ones_before_are_at_their_floor() {
 #[test]
 fn every_machine_has_the_same_solid_voxels_and_trees_at_level_0() {
     let mut thinned = 0;
-    for country in COUNTRIES {
-        let coords = bricks(country, 0, 40.0);
+    let places = COUNTRIES.map(|c| (c, bricks(c, 0, 40.0)));
+    let mut trees = 0;
+    for (country, coords) in places.into_iter().chain([("Trunks", trunks())]) {
         let worlds = machines().map(|l| {
             made(
                 &planet().clone().with_levers(l),
@@ -132,12 +147,20 @@ fn every_machine_has_the_same_solid_voxels_and_trees_at_level_0() {
                 "{country} {coord:?}"
             );
             thinned += usize::from(low.content_hash() != high.content_hash());
+            trees += usize::from(has_wood(high));
         }
     }
+    assert!(trees > 20, "{trees} bricks with wood");
     assert!(
         thinned > 0,
         "a weak machine has fewer small Plants somewhere"
     );
+}
+
+fn has_wood(brick: &Brick) -> bool {
+    (0..512usize).any(|i| {
+        brick.get([(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8]) == Some(super::WOOD)
+    })
 }
 
 #[test]
@@ -163,8 +186,7 @@ fn a_fingerprint_leaves_out_small_plants_and_keeps_trees() {
         assert_ne!(brick.fingerprint(), bare, "{m:?}");
     }
     // And a changed tree does not match: one Voxel of a forest's wood or leaves dug out.
-    let coords = bricks("Temperate forest", 0, 40.0);
-    let world = made(planet(), 0, &coords, machine::threads());
+    let world = made(planet(), 0, &trunks(), machine::threads());
     let (tree, voxel) = world
         .iter()
         .find_map(|b| {
@@ -191,7 +213,6 @@ fn a_weak_machine_makes_the_same_bricks_at_1_4_and_all_threads() {
     for level in [0, 3, 5] {
         let coords = bricks("Temperate forest", level, f64::from(48u32 << level));
         let hashes = [1, 4, machine::threads()].map(|threads| {
-            // A clone has its own caches of sites only by its levers, so each count asks anew.
             made(&weak, level, &coords, threads)
                 .iter()
                 .map(Brick::content_hash)

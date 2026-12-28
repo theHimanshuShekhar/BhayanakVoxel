@@ -1689,7 +1689,7 @@ impl Planet {
         }
         let (box_low, box_high) = Self::plant_box(layer, point, point, size);
         let cubes = self.plants_in_box(layer, box_low, box_high);
-        let level = size.log2().ceil() as usize;
+        let level = usize::from(super::shape::level_of(size));
         let trees: Vec<&Tree> = cubes
             .iter()
             .flat_map(|cube| cube.iter())
