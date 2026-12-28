@@ -2253,24 +2253,23 @@ The numbers above are from the old 320 km Planet. Today, client seed, 4096² map
 
 Follow-ups (none blocks the merge):
 
-- **Breaks in the sheet.** A walk down the centrelines round four falls finds places where the
-  ground drops more in one Voxel column than the 6-Voxel sheet covers: mostly slivers under 0.25 m
-  where the face is steeper than 6 Voxels a column, and a few real steps, the worst about 5.5 m
-  (16.63° S, 177.10° W). The ground there is main's, unchanged by the curtain. Fix the steps in
-  the junction shaping, or let the sheet's thickness follow the next column's ground.
-- **Mist range.** Feet come only from level-0 fall bricks held in the store, so the mist shows
-  within tens of metres and `FALLS_NEAR_M` 256 m is never reached. Feeding the list from the
-  generator's falls instead would reach it.
-- **Fall clustering** is serial on the frame thread and runs when the level-0 fall set changes;
-  its cost is not measured.
-- **`client lookdev`** gives bricks generated on demand no water entry, so a fall beyond the first
-  load renders dry there.
+- **Breaks in the sheet.** The tall falls are covered from lip to foot: a test walks each column of
+  61 tall reaches. The walk round four falls that found breaks, the worst a step of about 5.5 m
+  (16.63° S, 177.10° W), was made before the tall-fall round and has not been walked again.
+
+### The tall-fall round (generator 40)
+
+Client seed, 4096² map, one thread, release, `--sets "spawn ring,river" --stride 8 --runs 1`, main
+`cfbfd90d` and the branch back to back on the dev box (14 threads, load average 9 to 14 from other
+jobs), µs a brick: spawn ring 15.08 on main and 14.98 on the branch, river 47.04 and 38.89. Neither
+set is dearer; at this load, with one run, a lower figure is not a speed-up. Recorded, not gating.
 
 ## Mist at the foot of falls (#371)
 
 The list (`BrickStore::fall_feet`) keeps the set of level 0's fall-flagged bricks, clusters them
-into feet (one to a fall) only after that set changes, and each frame takes the feet within
-`FALLS_NEAR_M` 256 m, sorts them by distance then coordinate, and truncates to `FALLS_FLOOR` 8 on the low-end profile or
+into feet (one to a fall) only after that set changes, on a thread of its own for a frame, and each
+frame takes the great falls' feet (from the generator) and the feet within `FALLS_NEAR_M` 256 m,
+sorts them by distance then coordinate, and truncates to `FALLS_FLOOR` 8 on the low-end profile or
 `FALLS_CEILING` 24 otherwise. The cloud uniform carries 24 feet (384 bytes) and `cfg.w` is the
 count. The cloud pass runs the mist as its own march (`march_mist`, 0.5 m target steps, at most
 128, spans merged from up to 24 bounding spheres of radius 7 m) beside the clouds, or as a
@@ -2285,10 +2284,18 @@ mist to the light march, while the density cache's fill remains cloud-only.
   entry and `cloud_bytes() == 0`, and after the fall is removed the frame is bit-for-bit the clear
   sky. The same held water time gives the same image; water time 0 vs 5 s and wind `None` vs
   `Some([-17, 0, 11])` both change pixels. `cargo fmt` and the shader lighting check pass.
+- **The list's CPU cost**, the client's 4096² map, the biggest great fall with its crust held to
+  48 m (8,322 fall bricks, 5 feet of them), dev box at load 16: clustering them takes 2.9 to 3.8 ms,
+  which was on the frame thread whenever the set changed. It is now on a thread of the store's own,
+  sent only what changed, and a frame pays 8.6 µs median and 56 µs p99 after a change, 1.5 µs median
+  otherwise, and 225 µs once, when a world's first list is asked for (the whole set is copied and the
+  thread started). The 855 great falls are listed once on the loading thread, in all threads, in 31
+  to 489 ms.
+- **Follow-ups:** the clustering is serial on its own thread; a fall of many more bricks makes the
+  mist follow a change later, never a frame slower. Copying the set once at a world's first ask is
+  the one cost over 0.1 ms on the frame thread.
 - **Open for the 4090** (`needs-benchmark`): real-time costs with a fall near and away on both
-  cloud tiers, `passes[clouds]` recorded on both profiles in the real-time timing, the mist while
-  Reference accumulates in a tour sheet, and the list-gathering CPU cost in the client frame loop
-  (it is a scan of resident level-0 water entries, bounded by 24 after sorting; no claim made
-  here). The mist-only clear-sky pass adds a cloud pass where there was none; its wall cost on the
-  4090 is unmeasured from this environment. Stream bench not expected to move (the loader and
-  culling are unchanged): the `needs-stream-bench` run records it.
+  cloud tiers, `passes[clouds]` recorded on both profiles in the real-time timing, and the mist while
+  Reference accumulates in a tour sheet. The mist-only clear-sky pass adds a cloud pass where there
+  was none; its wall cost on the 4090 is unmeasured from this environment. Stream bench not expected
+  to move (the loader and culling are unchanged): the `needs-stream-bench` run records it.
