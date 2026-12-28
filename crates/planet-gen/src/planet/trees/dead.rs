@@ -20,7 +20,7 @@ use super::*;
 use crate::biomes::Biome;
 use crate::detail;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 // ---- The shares ---------------------------------------------------------------------------
@@ -127,7 +127,7 @@ impl Planet {
     /// The great feet of the cube `cube` of sites of the `layer`. No giant and no mangrove ever
     /// dies, so this asks no tree's fate. A thread keeps the last cubes' answers.
     fn great_feet(&self, layer: Layer, cube: [i32; 3]) -> Rc<[Great]> {
-        type Kept = HashMap<(u64, bool, [i32; 3]), Rc<[Great]>>;
+        type Kept = BTreeMap<(u64, bool, [i32; 3]), Rc<[Great]>>;
         thread_local! {
             static KEPT: RefCell<Kept> = RefCell::default();
         }

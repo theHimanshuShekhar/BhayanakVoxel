@@ -497,15 +497,22 @@ fn the_buttresses_of_a_giant_and_the_stilts_of_a_mangrove_stay_inside_their_foot
         assert!(!can_die(kind));
         let mut wide = 0;
         for i in 0..6 {
-            let t = tree(kind, i, None);
+            let t_of = tree(kind, i, None);
             // Round after round out from the foot's edge, over the first metre of the trunk.
             let out = |r: f64| {
-                let turns = (std::f64::consts::TAU * r).ceil() as u32;
-                (0..turns).any(|a| {
-                    let turn = std::f64::consts::TAU * f64::from(a) / f64::from(turns);
-                    [0.0, 4.0, 10.0, 20.0]
+                // Round the foot: the sides of a square, each point drawn in to the circle,
+                // under a Voxel apart.
+                let along = (2.0 * r).ceil() as u32;
+                (0..=along).any(|a| {
+                    let t = 2.0 * f64::from(a) / f64::from(along) - 1.0;
+                    [[t, 1.0], [t, -1.0], [1.0, t], [-1.0, t]]
                         .iter()
-                        .any(|&h| wood_at(&t, [r * turn.cos(), r * turn.sin(), h]))
+                        .any(|&[x, y]| {
+                            let k = r / (x * x + y * y).sqrt();
+                            [0.0, 4.0, 10.0, 20.0]
+                                .iter()
+                                .any(|&h| wood_at(&t_of, [k * x, k * y, h]))
+                        })
                 })
             };
             for step in 0..10 {
