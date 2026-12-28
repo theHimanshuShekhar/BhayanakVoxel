@@ -188,7 +188,7 @@ A strong machine draws fine detail farther out and has every small Plant. It get
 | 4 share of trees at level 4 and up (half way at 3) | 0.7 | 1 |
 | 5 last level with tree shapes | 2 | 8 |
 
-Bushes and shrubs are on every machine: their twigs are solid. A walk-through Plant never takes a Voxel from a tree's or a bush's wood or leaves. `Brick::fingerprint` leaves the walk-through Plants out. A machine with 16 threads and 16 GiB of video memory draws its bands 1.25 times farther (LOD bias 0.8).
+Bushes and shrubs are on every machine: their twigs are solid. A walk-through Plant never takes a Voxel from a tree's or a bush's wood or leaves. `Brick::fingerprint` leaves the walk-through Plants out. A machine with 16 threads and 16 GiB of video memory draws its bands 1.25 times farther (LOD bias 0.8). Where the video memory is not known it does not: nothing reads it today, so only `--video-memory-mib` or `BHAYANAK_VIDEO_MEMORY_MIB` turns this on.
 
 The limits stay: a scene of 512 MiB on the low end and 4 GiB on the high end; playable in about 15 s and 5 s.
 

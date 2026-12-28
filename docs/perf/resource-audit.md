@@ -2201,7 +2201,7 @@ Vines, beards and woody ropes are more shapes on the trees that have them (`plan
 
 ## Tree levers on weak and strong machines (#534)
 
-One function, `Levers::for_profile` (`planet/levers.rs`), sizes the five levers of `docs/plants.md` §9 from the machine. A machine of 12 threads and 12 GiB of video memory or more has every lever at its ceiling. A strong one (from 12 threads and 12 GiB, all of it at 16 and 16) also starts at a finer LOD bias, down to 0.8, where the memory holds it.
+One function, `Levers::for_profile` (`planet/levers.rs`), sizes the five levers of `docs/plants.md` §9 from the machine. A machine of 12 threads and 12 GiB of video memory or more has every lever at its ceiling. A strong one (from 12 threads and 12 GiB, all of it at 16 and 16) also starts at a finer LOD bias, down to 0.8, where the memory holds it. That needs the video memory to be known, and nothing reads it today: only `--video-memory-mib` or `BHAYANAK_VIDEO_MEMORY_MIB` turns the finer bias on.
 
 **Scene memory, calculated, not measured** (brick records and `brick_refs` of a full ring at all nine levels in one Biome, sampled from the generator's own bricks, the same columns before and after; water, buffer slack and the reserve are not counted):
 
@@ -2228,3 +2228,5 @@ Follow-ups, not cheap:
 
 1. **The low end's Jungle and forest edge cost more to generate at level 0** (Jungle +11 % and +25 % in two pairs, forest edge +17 % and +8 %). A weak machine now keeps every bush and shrub, and a ground-cover candidate that it leaves out is rejected only after its spot and kind are worked out (before, at once). A cheaper early rejection needs the kind to be known from the pick without the spot.
 2. **The strong machine's finer bias is 55 % more scene** (table above) and about as many more bricks to make at the load; load times on the 4090 are not measured.
+3. **Video memory is never read.** `machine::detect` leaves it unknown, so the strong machine's reach (and every other budget that asks for it) sits at the unknown case on every real machine, the 4090 included.
+4. **Cliff curtains (#530) are not thinned on a weak machine.** No lever covers them; their cost on the low end is not measured.

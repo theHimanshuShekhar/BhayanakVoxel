@@ -31,7 +31,9 @@ pub const CARVE_UP_TO: (f64, f64) = (2.0, CLUMP_UP_TO);
 pub const FAR_FOREST: (f64, f64) = (0.7, 1.0);
 /// The strong machine's gain: how many times farther its bands are than the strict rule's (the
 /// client divides its LOD bias by this), from the threads and the video memory at which it
-/// starts to those at which it is all there. More fine detail, and no more trees.
+/// starts to those at which it is all there. More fine detail, and no more trees. Where the video
+/// memory is not known there is none of it, so as not to run a small card out of memory: that is
+/// every machine today unless `--video-memory-mib` says.
 pub const DETAIL_REACH: f64 = 1.25;
 pub const REACH_THREADS: (usize, usize) = (12, 16);
 pub const REACH_VIDEO_MEMORY: (u64, u64) = (12 * machine::GIB, 16 * machine::GIB);

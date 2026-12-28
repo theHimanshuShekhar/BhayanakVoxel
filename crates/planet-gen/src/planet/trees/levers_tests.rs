@@ -82,6 +82,13 @@ fn every_lever_is_at_its_floor_on_the_low_end_and_full_on_the_high_end() {
     // other way round.
     assert_eq!(Levers::for_profile(&profile(32, 4)), low);
     assert_eq!(Levers::for_profile(&profile(4, 24)), low);
+    // With the video memory unknown, however big the machine: every lever full, and no reach.
+    let unknown = machine::Profile {
+        video_memory: None,
+        memory: 64 * machine::GIB,
+        ..profile(32, 4)
+    };
+    assert_eq!(Levers::for_profile(&unknown), Levers::FULL);
 }
 
 #[test]
