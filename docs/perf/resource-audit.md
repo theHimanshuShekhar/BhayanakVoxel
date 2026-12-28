@@ -2259,10 +2259,18 @@ Follow-ups (none blocks the merge):
 
 ### The tall-fall round (generator 40)
 
-Client seed, 4096² map, one thread, release, `--sets "spawn ring,river" --stride 8 --runs 1`, main
-`cfbfd90d` and the branch back to back on the dev box (14 threads, load average 9 to 14 from other
-jobs), µs a brick: spawn ring 15.08 on main and 14.98 on the branch, river 47.04 and 38.89. Neither
-set is dearer; at this load, with one run, a lower figure is not a speed-up. Recorded, not gating.
+`gen_cost` on its 2048² map, one thread, release, `--sets "spawn ring,river" --stride 8 --runs 1`,
+main `cfbfd90d` and the branch back to back on the dev box (14 threads, load average 8 to 14 from
+other jobs), two rounds in opposite orders, µs a brick:
+
+| set | round 1: main, branch | round 2: main, branch |
+|---|---|---|
+| spawn ring (level 0, gated) | 15.08, 14.98 | 13.47, 18.35 |
+| river | 47.04, 38.89 | 31.93, 33.34 |
+
+The load makes one run swing by a third (the spawn ring, which has no fall, reads 13.47 to 18.35),
+so no difference between the sides shows. The river set is 17% lower on the branch in one round and
+4% higher in the other. Recorded, not gating.
 
 ## Mist at the foot of falls (#371)
 
