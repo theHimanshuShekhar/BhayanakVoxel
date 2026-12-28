@@ -33,6 +33,8 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/sampling.wgsl"),
     "\n",
+    include_str!("shaders/blue_noise.wgsl"),
+    "\n",
     include_str!("shaders/specular.wgsl"),
     "\n",
     include_str!("shaders/atmosphere_model.wgsl"),
@@ -650,7 +652,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 25] = [
+    const FILES: [&str; 26] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -658,6 +660,8 @@ mod tests {
         "trace_hw.wgsl",
         "common.wgsl",
         "sampling.wgsl",
+        // Primary's blue-noise tile (#489): lights nothing.
+        "blue_noise.wgsl",
         "specular.wgsl",
         "primary.wgsl",
         "shade.wgsl",
@@ -713,10 +717,11 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 13] = [
+    const SHADE_FILES: [(&str, &str); 14] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
+        ("blue_noise.wgsl", include_str!("shaders/blue_noise.wgsl")),
         ("specular.wgsl", include_str!("shaders/specular.wgsl")),
         (
             "atmosphere_model.wgsl",

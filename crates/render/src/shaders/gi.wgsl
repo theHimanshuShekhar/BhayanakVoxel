@@ -282,10 +282,13 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> CacheSample {
 }
 
 // The light incident on the pixel's surface from the emitters, one bounce and the cache: one sample.
-fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> CacheSample {
+// The bounce's direction is one sequence for every pixel, turned by the blue noise of `texel`
+// (`gi_noise_texel`); the rest of the sample's numbers are the pixel's own.
+fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32, texel: vec2<u32>) -> CacheSample {
     let n = frame.gi.x;
     var light = gi_emitters(ray, hit, normal, sample_group(pixel_seed, n, GI_GROUP_EMITTER, false));
-    let next = gi_bounce(ray, hit, normal, sample_group(pixel_seed, n, GI_GROUP_BOUNCE, false).xy);
+    let turned = sample_group(pcg(GI_SEED), n, GI_GROUP_BOUNCE, false).xy + blue_noise(texel);
+    let next = gi_bounce(ray, hit, normal, fract(turned));
     // lighting: Bounce light
     let landed = trace_within(next, frame.gi_reach.x);
     if !landed.hit {
@@ -346,6 +349,16 @@ fn gi_traced(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> bool {
     let layer = (gi_lattice_index(id) - frame.gi.x) & 3u;
     return layer == 0u
         || (layer < u32(frame.gi_reach.z) && hit.hit && gi_footprint(hit, size) <= GI_NEAR_FOOTPRINT);
+}
+
+// Where in the blue-noise tile `pixel` reads. Where its block traces every pixel, its own place;
+// elsewhere each of the four lattices reads a quarter of the tile of its own, so that the lattice
+// a frame traces is blue by itself and not every other texel of a blue tile.
+fn gi_noise_texel(pixel: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec2<u32> {
+    if frame.gi_reach.z >= 4.0 && gi_footprint(hit, size) <= GI_NEAR_FOOTPRINT {
+        return pixel;
+    }
+    return pixel / 2u + (pixel & vec2<u32>(1u)) * 32u;
 }
 
 // The normal that a pixel's light is gathered about: the smooth one where the normals pass made one,
@@ -483,7 +496,7 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
             normal = smoothed.xyz;
         }
         let pixel_seed = pixel_hash(id.xy, GI_SEED);
-        let gathered = gi_gather(ray, hit, normal, pixel_seed);
+        let gathered = gi_gather(ray, hit, normal, pixel_seed, gi_noise_texel(id.xy, hit, size));
         gi = gathered.light;
         // The cache is fed by the lattice pixels alone: how much of its light comes from what is
         // on screen does not depend on the ray count.
