@@ -39,11 +39,16 @@ pub const REFERENCE: Tolerance = Tolerance {
 /// their goldens are of. The game's is 0.17 U since #490 (about 900 cd/m2), and these tests have no
 /// camera exposure to open up for it: they would measure a nearly black room.
 pub fn with_bright_lamp(resolution: Resolution, scene: &Scene) -> Offscreen {
+    with_lamp(resolution, scene, 10.0)
+}
+
+/// `with_bright_lamp` at an `intensity` of the caller's choosing, for a scene the lamp's light reaches only dimly.
+pub fn with_lamp(resolution: Resolution, scene: &Scene, intensity: f32) -> Offscreen {
     let shipped = include_str!("../../../materials/materials.toml");
     let (before, lamp) = shipped.split_once(r#"name = "warm light""#).unwrap();
     let dim = "emissive_intensity = 0.17";
     assert!(lamp.contains(dim), "the shipped lamp has changed");
-    let lamp = lamp.replacen(dim, "emissive_intensity = 10.0", 1);
+    let lamp = lamp.replacen(dim, &format!("emissive_intensity = {intensity:.1}"), 1);
     let text = format!(r#"{before}name = "warm light"{lamp}"#);
     let table = materials::MaterialTable::parse(&text).unwrap();
     Offscreen::with_materials(resolution, scene, &table).unwrap()

@@ -103,12 +103,17 @@ pub fn measure(timings: &crate::timing::Timings) -> Option<f64> {
 
 /// The budget in milliseconds for a machine whose target rate is `hz`.
 pub fn budget_ms(hz: f64) -> f64 {
+    budget_of(SHARE, hz)
+}
+
+/// `share` of a frame at `hz` frames a second, in milliseconds.
+pub fn budget_of(share: f64, hz: f64) -> f64 {
     let hz = if hz.is_finite() {
         hz
     } else {
         DEFAULT_TARGET_HZ
     };
-    SHARE * 1000.0 / hz.clamp(MIN_TARGET_HZ, MAX_TARGET_HZ)
+    share * 1000.0 / hz.clamp(MIN_TARGET_HZ, MAX_TARGET_HZ)
 }
 
 /// The player's cap on the clouds' quality (`settings.toml`'s `cloud_quality`): Auto, the default,
@@ -285,10 +290,32 @@ pub struct Status {
     pub measured_ms: Option<f64>,
 }
 
-/// Steps along a ladder by the measured time of the cloud passes.
+/// A rung of a ladder that a [`Controller`] climbs: a cloud tier, or the bounce's rays
+/// ([`crate::GiRays`]).
+pub trait Rung: Copy {
+    /// How much more `next`, the rung above, is expected to cost than this one.
+    fn growth(&self, next: &Self) -> f64;
+    /// A climb of several rungs stops short of a rung of another kind (a change of the clouds'
+    /// resolution is a step of its own).
+    fn kind(&self) -> u32;
+}
+
+impl Rung for CloudTier {
+    fn growth(&self, next: &Self) -> f64 {
+        growth(self, next)
+    }
+
+    fn kind(&self) -> u32 {
+        self.march_block()
+    }
+}
+
+/// Steps along a ladder by the measured time of its passes.
 #[derive(Clone, Debug)]
-pub struct Controller {
-    ladder: Vec<CloudTier>,
+pub struct Controller<R = CloudTier> {
+    ladder: Vec<R>,
+    /// The share of a frame at the target rate that the passes may take.
+    share: f64,
     top: usize,
     rung: usize,
     budget_ms: f64,
@@ -308,15 +335,24 @@ impl Controller {
     /// A controller on `ladder` (floor first) that starts at `top` and may not go over it, for a
     /// machine whose target rate is `hz`.
     pub fn new(ladder: Vec<CloudTier>, top: usize, hz: f64) -> Self {
+        let rung = start_rung(&ladder, top.min(ladder.len().saturating_sub(1)));
+        Self::from_rung(ladder, top, rung, SHARE, hz)
+    }
+}
+
+impl<R: Rung> Controller<R> {
+    /// A controller on `ladder` (floor first) that starts at `rung`, may not go over `top`, and holds
+    /// its passes to `share` of a frame at `hz` frames a second.
+    pub fn from_rung(ladder: Vec<R>, top: usize, rung: usize, share: f64, hz: f64) -> Self {
         assert!(!ladder.is_empty(), "a ladder has at least the floor");
         let top = top.min(ladder.len() - 1);
         let rungs = ladder.len();
-        let rung = start_rung(&ladder, top);
         Self {
             ladder,
+            share,
             top,
-            rung,
-            budget_ms: budget_ms(hz),
+            rung: rung.min(top),
+            budget_ms: budget_of(share, hz),
             clock: 0.0,
             settle_left: 0.0,
             window_s: 0.0,
@@ -329,7 +365,7 @@ impl Controller {
     }
 
     /// The tier to draw now.
-    pub fn tier(&self) -> CloudTier {
+    pub fn tier(&self) -> R {
         self.ladder[self.rung]
     }
 
@@ -337,7 +373,7 @@ impl Controller {
         self.rung
     }
 
-    pub fn ladder(&self) -> &[CloudTier] {
+    pub fn ladder(&self) -> &[R] {
         &self.ladder
     }
 
@@ -353,7 +389,7 @@ impl Controller {
 
     /// The same machine at another target rate (a new display): the budget follows it.
     pub fn set_target_hz(&mut self, hz: f64) {
-        self.budget_ms = budget_ms(hz);
+        self.budget_ms = budget_of(self.share, hz);
     }
 
     /// The highest rung allowed: a lower cap takes the rung down at once, a higher one lets it climb.
@@ -442,10 +478,10 @@ impl Controller {
                 let mut cost = measured;
                 while k < MAX_UP && from + k < self.top {
                     let (here, next) = (&self.ladder[from + k], &self.ladder[from + k + 1]);
-                    if k > 0 && next.march_block() != self.ladder[from].march_block() {
+                    if k > 0 && next.kind() != self.ladder[from].kind() {
                         break;
                     }
-                    let expected = cost * growth(here, next);
+                    let expected = cost * here.growth(next);
                     if expected > UP_FIT * self.budget_ms {
                         break;
                     }

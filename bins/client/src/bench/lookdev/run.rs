@@ -129,6 +129,7 @@ Weather's, a light breeze under a clear sky, if not given); --water-tier floor|c
 drawn at (the machine's if not given)\n  \
 --specular-tier floor|ceiling (#404): whether very smooth surfaces get the traced mirror ray (the machine's\n  \
 if not given)\n  \
+--gi-rays 1..4 (#489): the bounce rays a 2x2 block traces near the camera, pinned (the machine's most if not)\n  \
 --d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)\n  \
 --cold T[,T...] (#432): instead of all of the above, the cold start's look: a cold start at the Spawn, level,\n  \
 and at each T seconds of loading after control the frozen fill settled, then the last state (board.png, a PNG\n  \
@@ -410,6 +411,14 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                 options.gi_reach = Some(crate::gi_reach::parse(&value(
                     crate::gi_reach::VALUE_HELP,
                 )?)?);
+            }
+            "--gi-rays" => {
+                let rays = value("1 to 4")?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=4).contains(n))
+                    .ok_or(format!("--gi-rays is 1 to 4\n{USAGE}"))?;
+                render::set_process_gi_rays(Some(render::GiRays::new(rays)));
             }
             "--d0-shift" => {
                 options.d0_shift = value("levels")?
@@ -860,6 +869,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         let mut gpu = Offscreen::with_materials(Resolution::native(w, h), &scene, stamps::table())?;
         gpu.set_flat_ambient(false);
         gpu.set_denoise(render::Denoise::Full);
+        gpu.set_sharpening(render::SHARPENING);
         eprintln!(
             "[{n}] {}: {written} stamp Voxels, ready in {:.0} s; {}",
             shot.name,
@@ -882,6 +892,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // The clouds draw at the machine's ceiling, as a kept picture must: the controller adapts to
         // this run's timings, and a contact sheet does not follow them (#337).
         gpu.pin_cloud_tier_to_machine();
+        gpu.pin_gi_rays_to_machine();
         // The Primary images are drawn under the Weather the flags say (#335); clear by default.
         gpu.set_weather(options.weather);
         gpu.set_water_time(options.water_time);
@@ -989,6 +1000,7 @@ fn gi_versus(
         } else {
             render::Denoise::Full
         });
+        gpu.set_sharpening(if flat { 0.0 } else { render::SHARPENING });
         // A new history, and a cache with nothing in it.
         gpu.reset_accumulation();
         let settled = still_settled(gpu, camera, options);
@@ -996,6 +1008,7 @@ fn gi_versus(
     }
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
     for (slug, image) in images {
         let file = format!("{dir}/{slug}.png");
         write_png(&options.out.join(&file), &image)?;
@@ -1015,6 +1028,8 @@ fn emissive_room(options: &Options) -> Result<Section, Box<dyn Error>> {
     let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &view.scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
+    gpu.pin_gi_rays_to_machine();
     let dir = "room";
     std::fs::create_dir_all(options.out.join(dir))?;
     let mut section = Section {
@@ -1452,13 +1467,22 @@ pub(super) fn settle_frames(options: &Options) -> u32 {
 }
 
 /// What a window shows a view that has stopped: the Primary image after [`settle_frames`] frames of
-/// a still camera, with the exposure set at once on the last one. The exposure adapts over seconds
-/// (tau 2.5 s), so the frames alone would leave it a step of the way to where it settles (#486).
+/// a still camera whose exposure is where it settles. The exposure adapts over seconds (tau 2.5 s),
+/// so frames alone would leave it a step of the way there (#486): it is set at once after a first
+/// run of frames, which gathers the light it is measured from, and the histories then start over.
+/// Set on the last frame instead, the upscaler's history is of the darker or brighter exposure and
+/// its clamp keeps that in squares round every traced pixel that stands out (#489).
 pub(super) fn still_settled(gpu: &mut Offscreen, camera: &Camera, options: &Options) -> Image {
-    for _ in 1..settle_frames(options) {
-        gpu.render_upscaled(camera);
+    let frames = settle_frames(options);
+    for _ in 1..frames {
+        gpu.draw_upscaled(camera);
     }
-    gpu.render_upscaled_first(camera)
+    gpu.render_upscaled_first(camera);
+    gpu.reset_accumulation();
+    for _ in 1..frames {
+        gpu.draw_upscaled(camera);
+    }
+    gpu.render_upscaled(camera)
 }
 
 /// The shot's Primary image from its still camera, at the game's settings: one frame, which has
