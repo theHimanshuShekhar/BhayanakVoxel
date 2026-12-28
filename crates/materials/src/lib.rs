@@ -402,7 +402,7 @@ waterlogged = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 201] = [
+    const IDS: [(u16, &str); 203] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -604,6 +604,8 @@ waterlogged = false
         (217, "vine leaves"),
         (235, "charred wood"),
         (241, "mangrove root"),
+        (247, "cliff vine"),
+        (248, "cliff vine leaves"),
     ];
 
     #[test]

@@ -107,6 +107,9 @@ struct RowDef {
     young: f64,
     #[serde(default)]
     bushes: f64,
+    /// Vines on the Biome's steep rock (#530), from 0 (none) to 1; 0 where the file says nothing.
+    #[serde(default)]
+    vines: f64,
     family: String,
     /// A row the world map puts on a shore, never chosen by its Climate ([`Biome::shore`]).
     #[serde(default)]
@@ -198,6 +201,9 @@ pub struct Biome {
     /// The middle storey of its forest (#435, `planet::trees::middle`): the share of its
     /// candidates that are young trees in a gap or at an edge, and that are bushes by a trunk.
     pub young: f64,
+    /// How much of the Biome's steep rock is under vines, and how thick its cliffs' curtains hang
+    /// (#530): 0 is none.
+    pub vines: f64,
     pub bushes: f64,
     /// Whether the world map puts it on a shore by its own rule, never by its Climate point.
     pub shore: bool,
@@ -502,6 +508,9 @@ impl BiomeTable {
                 }
                 above = end;
             }
+            if !within(def.vines, 0.0, 1.0) {
+                return Err(bad("vines must be from 0 to 1".into()));
+            }
             if !within(def.dead, 0.0, 2.0) {
                 return Err(bad("dead must be from 0 to 2".into()));
             }
@@ -533,6 +542,7 @@ impl BiomeTable {
                 blades: def.blades,
                 cover: def.cover.clone(),
                 young: def.young,
+                vines: def.vines,
                 bushes: def.bushes,
                 shore: def.shore,
                 blend_order: 2 * rows.len() as u16,
@@ -724,6 +734,7 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&[u8::from(def.blades.dry)]);
         push(&def.young.to_bits().to_le_bytes());
         push(&def.bushes.to_bits().to_le_bytes());
+        push(&def.vines.to_bits().to_le_bytes());
         push(&[u8::from(row.shore)]);
         push(&def.dead.to_bits().to_le_bytes());
         push(&[u8::from(def.dead_lies), u8::from(def.fire)]);

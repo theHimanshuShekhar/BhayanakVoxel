@@ -29,6 +29,7 @@ pub mod planet;
 pub mod provinces;
 mod rivers;
 mod strata;
+pub mod vines;
 pub mod weather;
 pub mod world_map;
 

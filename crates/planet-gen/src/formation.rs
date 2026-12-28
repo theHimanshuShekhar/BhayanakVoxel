@@ -35,8 +35,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::caves::Tube;
+use crate::vines::Strand;
 use crate::world_map::{Family, Texel, WorldMap};
 use crate::{Corners, biomes, distance};
+pub(crate) use cliff::CURTAIN_MARGIN;
 
 /// What of a Voxel of half-width `half` a carving shape must hold, as a share of `half`: a ball of
 /// this many `half`s round the Voxel's middle. At least 0.57, so that no tube carves a Voxel of
@@ -161,6 +163,28 @@ pub trait Shape: Send + Sync {
     /// leaning cliff's ledges (#593), which are steep ground's rock otherwise.
     fn holds_snow(&self) -> bool {
         false
+    }
+
+    /// How much the shape's rock is under vines (#530), 0 to 1: its own Biome's `vines`.
+    fn vines(&self) -> f64 {
+        0.0
+    }
+
+    /// Whether the skin of vines covers the shape's face at `point`; `sea` is the sea's radius.
+    fn skinned(&self, _seed: u64, _point: [f64; 3], _sea: f64, _size: f64) -> bool {
+        false
+    }
+
+    /// Calls `visit` for each cord of the shape's curtains (#530) that may have a Voxel `size`
+    /// wide in the box from `low` to `high`.
+    fn strands(
+        &self,
+        _seed: u64,
+        _low: [f64; 3],
+        _high: [f64; 3],
+        _size: f64,
+        _visit: &mut dyn FnMut(&Strand),
+    ) {
     }
 
     /// The tube of the caves that this is, if it is one: the crystal clusters of a cave are grown
@@ -972,6 +996,25 @@ impl Formations {
             });
         }
         found
+    }
+
+    /// Calls `visit` for each cord of a curtain (#530) that may have a Voxel `size` wide in the
+    /// box from `low` to `high`, of the shapes within `margin` of it, in the order of the kinds
+    /// and their cubes.
+    pub(crate) fn strands_in(
+        &self,
+        map: &WorldMap,
+        low: [f64; 3],
+        high: [f64; 3],
+        (size, margin): (f64, f64),
+        visit: &mut dyn FnMut(&Strand),
+    ) {
+        for (at, kind) in self.added_near(map, low, high, margin) {
+            kind.near(self.context(map, at), low, high, margin, &mut |shape| {
+                shape.strands(map.seed(), low, high, size, visit);
+                false
+            });
+        }
     }
 
     /// The added kinds, with their numbers, that are seen at Voxels `margin` apart and allowed

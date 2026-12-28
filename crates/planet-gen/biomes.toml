@@ -224,7 +224,11 @@ bank = "mud"
 roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
-formations = []
+formations = [
+    { kind = "leaning cliffs", density = 1.0 },
+]
+# Vines on steep rock (#530, docs/plants.md §7).
+vines = 1.0
 blades = { chance = 0.3, flowers = 0.015, dry = false }
 young = 0.5
 bushes = 0.45
@@ -370,6 +374,7 @@ roughness = 0.7
 sea_ice = false
 reef_depth = 0.0
 formations = []
+vines = 0.3
 blades = { chance = 0.45, flowers = 0.01, dry = false }
 young = 0.3
 bushes = 0.4
@@ -546,6 +551,7 @@ roughness = 0.85
 sea_ice = false
 reef_depth = 0.0
 formations = []
+vines = 0.8
 blades = { chance = 0.3, flowers = 0.015, dry = false }
 young = 0.6
 bushes = 0.4
