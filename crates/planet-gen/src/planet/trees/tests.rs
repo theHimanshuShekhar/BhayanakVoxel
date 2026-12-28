@@ -1723,10 +1723,14 @@ struct ForestRegion {
 
 impl ForestRegion {
     fn new(half: f64, z_high: f64) -> ForestRegion {
-        let planet = planet();
         let (low, high) = scan().boxes[1];
         let centre: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) * 0.5);
-        let up = unit(centre).expect("a direction");
+        ForestRegion::at(unit(centre).expect("a direction"), half, z_high)
+    }
+
+    /// The same round the ground in the direction `up`.
+    fn at(up: [f64; 3], half: f64, z_high: f64) -> ForestRegion {
+        let planet = planet();
         let (ahead, aside) = tangents(up);
         let ground = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
         ForestRegion {
@@ -2512,11 +2516,58 @@ fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far
     assert!(out_of_band.is_empty(), "{}", out_of_band.join("\n"));
 }
 
+/// `count` places of the Temperate forest, spread over it: away from water, under the slope where
+/// the bedrock shows, with the square of `half` Voxels all in the Biome.
+fn forest_places(count: usize, half: f64) -> Vec<[f64; 3]> {
+    let rock_from = planet().map().drama().look().rock.0;
+    let id = biomes::table().find("Temperate forest").expect("the row");
+    let places: Vec<[f64; 3]> = texels_of("Temperate forest", 3000)
+        .into_iter()
+        .filter(|&up| !planet().by_water(up))
+        .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+        .filter(|&up| box_is_biome(up, half, id))
+        .filter(|&up| away_from_water(up, half))
+        .collect();
+    assert!(places.len() >= count, "{} places", places.len());
+    (0..count)
+        .map(|i| places[i * places.len() / count])
+        .collect()
+}
+
+/// The leaf share of Temperate forest, seen as the mean of the sampled leaf share of many 16 m
+/// squares, from 1 to 25 m above the ground: one square alone is one patch of one lead kind.
+/// Measured over 96 squares with the tree train (generator 38): mean 0.0650, spread (standard
+/// deviation between squares) 0.0202, so the mean's standard error is 0.0021, 3% of it. The band
+/// is the mean a tenth either way, 0.0585 to 0.0715: three standard errors, and a real change of
+/// 15% fails it.
+#[test]
+fn the_leaf_share_of_temperate_forest_holds_over_many_regions() {
+    const REGIONS: usize = 96;
+    const BAND_LOW: f64 = 0.0585;
+    const BAND_HIGH: f64 = 0.0715;
+    let planet = planet();
+    let places = forest_places(REGIONS, 160.0);
+    let shares = machine::par_map(&places, 1, machine::threads(), |&up| {
+        region_leaf_share(planet, &ForestRegion::at(up, 160.0, 500.0))
+    });
+    let mean = shares.iter().sum::<f64>() / shares.len() as f64;
+    let spread = (shares.iter().map(|s| (s - mean) * (s - mean)).sum::<f64>()
+        / (shares.len() - 1) as f64)
+        .sqrt();
+    eprintln!(
+        "{} Temperate forest regions: leaf share mean {mean:.4}, spread {spread:.4}",
+        shares.len()
+    );
+    assert!(
+        (BAND_LOW..=BAND_HIGH).contains(&mean),
+        "leaf share {mean:.4}, want {BAND_LOW} to {BAND_HIGH}"
+    );
+}
+
 /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
-/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 8.6%
-/// with the oak patch that stands there (#523; 7.3% with #522's mix, 8.3% with generator 28's
-/// broadleaf crowns) and each level's mixed bricks are held to about a twentieth over what
-/// they are now. The generated bricks are counted by the
+/// ground round a fixed Temperate forest box of the scan. Each level's mixed bricks are held
+/// to about a twentieth over what they are now (the leaf share is held over many regions, by
+/// the test above). The generated bricks are counted by the
 /// region's own geometry; the reach tests hold the bounds.
 #[test]
 fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
@@ -2528,10 +2579,6 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
         .collect();
     let mixed: Vec<usize> = counts.iter().map(|c| c[2]).collect();
     eprintln!("16 m forest region: leaf share {share:.4}, mixed bricks by level {mixed:?}");
-    assert!(
-        (0.079..=0.093).contains(&share),
-        "leaf share {share:.3}, want 0.079 to 0.093"
-    );
     // The most mixed bricks at each level.
     const MOST_MIXED: [usize; MAX_LEVEL + 1] = [25_500, 5_150, 1_130, 263, 65, 16, 6, 2, 2];
     for (level, &most) in MOST_MIXED.iter().enumerate() {

@@ -60,6 +60,7 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 
 - **One grower per body plan**, with a table row per kind. About three new growers: fronds, a hanging strand and a water strand.
 - **Crowns are porous, and not all alike.** Beech has the densest, closed and layered; oak and maple are fuller than birch, which stays the airiest.
+- **A Temperate forest's leaf share is 6.5%** of the space from 1 to 25 m above the ground: the mean of 96 squares of 16 m (the squares spread 2 points round it). The test holds it between 5.85 and 7.15%.
 - **A tree is in one piece.** Its trunk has no gaps and every leaf clump hangs on a branch, at every Voxel size.
 - **Three ages:** young, grown and very old. 1 tree in 10 is very old, more in old-forest patches.
 - **A middle storey** (#435): in a forest, young trees of 2 to 5 m in its gaps and at its edges, and bushes by the trunks. The young trees are the young age of the kinds, at that size. What is built is in [`terrain.md`](terrain.md).
