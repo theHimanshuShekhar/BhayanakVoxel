@@ -926,6 +926,7 @@ surface_depth = 1.0
 subsoil = "clay"
 subsoil_depth = 8.0
 strata = [{ to = 30.0, material = "limestone" }]
+bands = []
 bedrock = "sandstone"
 bank = "mud"
 roughness = 0.4
