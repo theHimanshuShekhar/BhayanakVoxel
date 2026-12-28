@@ -78,7 +78,11 @@ const H: u32 = 90;
 /// An `Offscreen` of `scene` with the light of the old constants (no exposure to adapt, so the
 /// brightness of a frame is the light's) and GI.
 fn gpu_of(scene: &Scene) -> Offscreen {
-    let mut gpu = common::with_bright_lamp(Resolution::native(W, H), scene);
+    gpu_with_lamp(scene, 10.0)
+}
+
+fn gpu_with_lamp(scene: &Scene, intensity: f32) -> Offscreen {
+    let mut gpu = common::with_lamp(Resolution::native(W, H), scene, intensity);
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
     gpu.set_gi_reach(render::GiReach::FLOOR);
@@ -147,6 +151,55 @@ fn a_room_lit_only_by_an_emissive_block_is_lit_as_the_reference_has_it() {
     assert!(corner > 0.02, "the ceiling is {corner}");
 }
 
+/// The mean luminance of each 8 x 8 block of `image`.
+fn blocks(image: &Image) -> Vec<f32> {
+    let l = luminance(image);
+    let (w, h) = (image.width as usize, image.height as usize);
+    let mut sums = vec![0.0; (w / 8) * (h / 8)];
+    for y in 0..h / 8 * 8 {
+        for x in 0..w / 8 * 8 {
+            sums[y / 8 * (w / 8) + x / 8] += l[y * w + x] / 64.0;
+        }
+    }
+    sums
+}
+
+#[test]
+fn a_ray_for_every_near_pixel_leaves_less_noise_and_the_same_light() {
+    const FRAMES: usize = 24;
+    let scene = lit_room();
+    let camera = room_camera();
+    // The variance from frame to frame of the light of an 8 x 8 block, which is what a filter over
+    // the pixels is given to work with, and the mean light. The whole room is near at this size: a
+    // Voxel is two pixels or more.
+    let measure = |rays| {
+        let mut gpu = common::with_lamp(Resolution::native(2 * W, 2 * H), &scene, 10.0);
+        gpu.use_legacy_light();
+        gpu.set_flat_ambient(false);
+        gpu.set_gi_reach(render::GiReach::FLOOR);
+        gpu.set_specular_tier(render::SpecularTier::FLOOR);
+        gpu.pin_gi_rays(Some(rays));
+        warmed(&mut gpu, &camera, 60);
+        let frames: Vec<Vec<f32>> = (0..FRAMES).map(|_| blocks(&gpu.render(&camera))).collect();
+        let n = frames[0].len();
+        let (mut variance, mut mean) = (0.0, 0.0);
+        for block in 0..n {
+            let m = frames.iter().map(|f| f[block]).sum::<f32>() / FRAMES as f32;
+            variance += frames.iter().map(|f| (f[block] - m).powi(2)).sum::<f32>() / FRAMES as f32;
+            mean += m;
+        }
+        (variance / n as f32, mean / n as f32)
+    };
+    let (one, mean_one) = measure(render::GiRays::FLOOR);
+    let (four, mean_four) = measure(render::GiRays::CEILING);
+    eprintln!("variance {one} at one ray a block, {four} at four; mean {mean_one}, {mean_four}");
+    assert!(four < 0.5 * one, "four rays: {four}, one: {one}");
+    assert!(
+        (mean_four / mean_one - 1.0).abs() < 0.03,
+        "the light moved: {mean_one} to {mean_four}"
+    );
+}
+
 #[test]
 fn the_upscaler_does_not_take_light_from_the_noise_of_one_sample_of_gi() {
     // The history is a mean of noisy samples; a mean in a perceptual encoding of noise is darker than
@@ -168,6 +221,53 @@ fn the_upscaler_does_not_take_light_from_the_noise_of_one_sample_of_gi() {
     );
 }
 
+/// A corridor of sand that doubles back: along x, along z, back along x. The camera looks down the
+/// first leg and the lamp stands at the end of the third, so nearly all the light the camera sees has
+/// bounced three times or more. (The lamp is at 50 U, under the clamp on a cache sample. What is
+/// still missing is cells out of date: refreshed every frame, Primary reaches 0.95 of it.)
+fn doubled_back_corridor() -> Scene {
+    let sand = material("sand");
+    let inside = |x: i32, y: i32, z: i32| {
+        (0..10).contains(&y)
+            && (((0..40).contains(&x) && (0..10).contains(&z))
+                || ((30..40).contains(&x) && (0..30).contains(&z))
+                || ((0..40).contains(&x) && (20..30).contains(&z)))
+    };
+    let mut store = BrickStore::new();
+    for x in -2..42 {
+        for y in -2..12 {
+            for z in -2..32 {
+                if !inside(x, y, z) {
+                    store.set(VoxelCoord([x, y, z]), Some(sand));
+                }
+            }
+        }
+    }
+    for x in 0..6 {
+        for y in 0..10 {
+            for z in 20..30 {
+                store.set(VoxelCoord([x, y, z]), Some(material("warm light")));
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+#[test]
+fn a_cave_lit_round_two_bends_is_lit_as_the_reference_has_it() {
+    let scene = doubled_back_corridor();
+    let camera = Camera::looking_at([2.0, 6.0, 5.0], [34.0, 4.0, 5.0]);
+    let mut gpu = gpu_with_lamp(&scene, 50.0);
+    warmed(&mut gpu, &camera, 120);
+    let p = (0..8).map(|_| mean(&gpu.render(&camera))).sum::<f32>() / 8.0;
+    let r = mean(&gpu.render_reference(&camera, 512));
+    eprintln!("primary {p} reference {r} ratio {}", p / r);
+    assert!(r > 0.002, "the first leg is lit: {r}");
+    assert!(
+        (p / r - 1.0).abs() < 0.3,
+        "Primary's corridor is {p} bright, the Reference's {r}"
+    );
+}
 /// Mean squared error per channel of two images, 0..=255.
 fn mse(a: &Image, b: &Image) -> f64 {
     let sum: u64 = a

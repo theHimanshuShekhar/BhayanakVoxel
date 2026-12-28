@@ -22,7 +22,7 @@ use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
 use crate::emitters::{
     Applied, EmitterIndex, Emitters, INLINE_BOXES, emissive_materials, rank_again,
 };
-use crate::gi::GiReach;
+use crate::gi::{GiRays, GiReach};
 use crate::gpu_materials;
 use crate::light_watch::{Light, LightWatch};
 use crate::look::{Look, LookUniform};
@@ -34,7 +34,7 @@ use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCos
 use crate::specular::SpecularTier;
 use crate::still::{Cuts, Plan, Still};
 use crate::sun::{Sun, SunUniform};
-use crate::upscale::{History, Resolution, UpscalePass};
+use crate::upscale::{History, Resolution, SHARPENING, UpscalePass};
 use crate::water::WaterTier;
 use crate::{Result, shaders};
 
@@ -989,6 +989,13 @@ pub struct Tracer {
     /// A bounce reach that a caller pinned ([`Tracer::set_gi_reach`]: goldens and tests); none draws
     /// at the machine's ([`Tracer::gi_reach`]).
     gi_reach_pin: Option<GiReach>,
+    /// Bounce rays that a caller pinned ([`Tracer::pin_gi_rays`]: goldens, tests and tools); none
+    /// draws what the controller says (`step_gi_rays`).
+    gi_rays_pin: Option<GiRays>,
+    /// The rays of the frame being encoded: what its uniforms say and its `gi` pass dispatches.
+    gi_rays: GiRays,
+    gi_rays_control: Option<cloud_control::Controller<GiRays>>,
+    gi_rays_clock: Option<std::time::Instant>,
     /// A wind the look-dev set, in metres a second ([`Tracer::set_water_wind`]); none reads the
     /// Weather's.
     water_wind: Option<[f32; 3]>,
@@ -1043,6 +1050,8 @@ pub struct Tracer {
     /// The time of the last frame of [`Tracer::encode_frame`], for how far the exposure adapts.
     last_frame_at: Option<std::time::Duration>,
     upscale: UpscalePass,
+    /// How strongly the upscaled image is sharpened ([`Tracer::set_sharpening`]).
+    sharpening: f32,
     /// Decides what each frame of [`Tracer::encode_frame`] draws.
     still: Still<(View, u64)>,
     /// Counts what changes the Planet or the images, which the key of `still` cannot see.
@@ -2145,6 +2154,7 @@ impl Tracer {
         next.leaf_transmission_depth_pin = self.leaf_transmission_depth_pin;
         next.cloud_pin = self.cloud_pin;
         next.gi_reach_pin = self.gi_reach_pin;
+        next.gi_rays_pin = self.gi_rays_pin;
         // The player's cap and the machine's rate are kept; the controller starts again from the
         // top of the new tracer's ladder.
         next.cloud_state = std::sync::Mutex::new(CloudState {
@@ -2594,6 +2604,10 @@ impl Tracer {
             water_time: 0.0,
             water_pin: None,
             gi_reach_pin: None,
+            gi_rays_pin: None,
+            gi_rays: GiRays::FLOOR,
+            gi_rays_control: None,
+            gi_rays_clock: None,
             water_wind: None,
             specular_pin: None,
             sun_and_sky_only: false,
@@ -2618,6 +2632,7 @@ impl Tracer {
             stages: Stages::default(),
             last_frame_at: None,
             upscale: UpscalePass::new(device),
+            sharpening: SHARPENING,
             still: Still::new(),
             scene_epoch: 0,
             cuts: Cuts::default(),
@@ -2754,6 +2769,7 @@ impl Tracer {
         self.note_clouds(camera, &key, target.resolution.internal);
         self.light_camera(camera, sun, &key);
         self.drop_stale_light(encoder, sun);
+        self.gi_rays = self.step_gi_rays(profiler);
         // This path runs no denoiser: the frame's uniforms say so (see `write_uniforms`).
         self.denoise_written = None;
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
@@ -2860,6 +2876,7 @@ impl Tracer {
             camera.position,
         );
         self.denoise_written = Some(frame.write());
+        self.gi_rays = self.step_gi_rays(profiler);
         self.write_uniforms(
             queue,
             camera,
@@ -2896,8 +2913,15 @@ impl Tracer {
         self.gi_boost = self.gi_boost.saturating_sub(1);
         self.own_light_stale = self.own_light_stale.saturating_sub(1);
         self.edit_settling = self.edit_settling.saturating_sub(1);
-        self.upscale
-            .encode(device, queue, profiler, encoder, &frame, target);
+        self.upscale.encode(
+            device,
+            queue,
+            profiler,
+            encoder,
+            &frame,
+            target,
+            self.sharpening,
+        );
     }
 
     /// Records one more sample of the reference path tracer for every pixel of the reference image
@@ -4111,6 +4135,51 @@ impl Tracer {
             })
     }
 
+    /// Pins how many bounce rays a 2 x 2 block traces near the camera (#489), or lets the measured
+    /// time choose again with `None`.
+    pub fn pin_gi_rays(&mut self, rays: Option<GiRays>) {
+        self.gi_rays_pin = rays;
+    }
+
+    /// Pins the rays at the machine's most, or at `--gi-rays`: for the tools, whose pictures and
+    /// timings must not follow this run's clock.
+    pub fn pin_gi_rays_to_machine(&mut self) {
+        let ceiling = GiRays::for_machine(&machine::profile(), self.backend().is_hardware());
+        self.gi_rays_pin = Some(crate::gi::process_gi_rays().unwrap_or(ceiling));
+    }
+
+    /// The rays the last Primary frame was drawn with.
+    pub fn gi_rays(&self) -> GiRays {
+        self.gi_rays
+    }
+
+    /// The rays of a Primary frame: the pinned ones, else the controller's, told the `gi` pass's
+    /// time of the frames before. A device that does not time its passes holds the floor.
+    fn step_gi_rays(&mut self, profiler: &Profiler) -> GiRays {
+        if let Some(rays) = self.gi_rays_pin.or_else(crate::gi::process_gi_rays) {
+            return rays;
+        }
+        let ceiling = GiRays::for_machine(&machine::profile(), self.backend().is_hardware());
+        if ceiling == GiRays::FLOOR || !profiler.supported() {
+            return GiRays::FLOOR;
+        }
+        let now = std::time::Instant::now();
+        let dt = self
+            .gi_rays_clock
+            .replace(now)
+            .map_or(0.0, |at| now.duration_since(at).as_secs_f64());
+        let hz = self.cloud_state.get_mut().unwrap().settings.target_hz;
+        let control = self
+            .gi_rays_control
+            .get_or_insert_with(|| crate::gi::rays_controller(ceiling, hz));
+        control.set_target_hz(hz);
+        let pass = profiler.timings().pass("gi").filter(|pass| pass.active);
+        if let Some(ms) = pass.and_then(|pass| pass.times.last()) {
+            control.observe(ms, dt);
+        }
+        control.tier()
+    }
+
     /// Sets the wind the water's waves are weighted by, in metres a second in the Planet's frame
     /// (the look-dev's wind control); `None` reads the Weather's wind. The wind only weights the
     /// bank's layers, so changing it moves no layer's phase.
@@ -4294,6 +4363,13 @@ impl Tracer {
             self.shadow_rays = rays;
             self.history.reset();
         }
+    }
+
+    /// Sets how strongly the upscaled image is sharpened (#489), from 0 (none) to 1; what is
+    /// outside is cut to it. A `Tracer` has [`SHARPENING`]. It changes the presented image only,
+    /// never the history, so nothing starts over.
+    pub fn set_sharpening(&mut self, strength: f32) {
+        self.sharpening = strength.clamp(0.0, 1.0);
     }
 
     /// Chooses how `shadows` weighs the light of each of its rays ([`ShadowWeight`]). The
@@ -4493,7 +4569,7 @@ impl Tracer {
             gi_reach: [
                 self.gi_reach().reach(),
                 f32::from(u8::from(self.own_light_stale > 0)),
-                0.0,
+                self.gi_rays.per_block as f32,
                 0.0,
             ],
             specular: [
@@ -5066,11 +5142,12 @@ impl Tracer {
         pass.set_bind_group(0, &self.scene.group, &[]);
         self.bind_hw(&mut pass);
         pass.set_bind_group(1, &group, &[]);
-        // One pixel of each 2 x 2 block (`gi_lattice_offset`): a quarter of the threads.
+        // One pixel of each 2 x 2 block (`gi_lattice_offset`), a quarter of the threads, and a layer
+        // more for each further ray near the camera (`gi_traced`).
         pass.dispatch_workgroups(
             width.div_ceil(2).div_ceil(8),
             height.div_ceil(2).div_ceil(8),
-            1,
+            self.gi_rays.per_block,
         );
         pass.set_pipeline(&self.gi_resolve);
         pass.set_bind_group(0, &self.scene.group, &[]);
