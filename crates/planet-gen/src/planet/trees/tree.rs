@@ -51,17 +51,14 @@ pub(crate) struct Tree {
 const CUT_UNDER: f64 = 3.0;
 /// The widest Voxel that shows a snapped log's splinters and furrows: levels 0 to 3.
 const SNAPPED_FINE: f64 = 8.0;
-/// A snapped end: how deep its splinters are cut, in its radius; how many long ones go round it;
-/// and the width of the rings of short ones on its face, in Voxels.
+/// A snapped end: how deep its splinters are cut, in its radius; and how many long ones go round
+/// it ([`splinter::cut`]).
 const SPLINTER_DEEP: f64 = 1.6;
 const SPLINTERS: f64 = 13.0;
-const SPLINTER_RING: f64 = 6.0;
-/// The ridges round a fallen log, how long one runs before it wanders (Voxels) and how deep the
-/// furrows between them go, in its radius.
+/// The ridges round a fallen log and how deep the furrows between them go, in its radius
+/// ([`splinter::furrow`]).
 const LOG_RIDGES: f64 = 22.0;
-const RIDGE_RUN: f64 = 40.0;
 const LOG_FURROW: f64 = 0.1;
-const SPLINTER_SALT: u64 = 0x7370_6c69;
 /// The least radius of wood that a bark's pattern is painted on, and that its relief moves, in
 /// Voxels: thinner wood shows the mean.
 const PATTERN_FROM: f64 = 3.0;
@@ -636,33 +633,19 @@ impl Tree {
         if size <= SNAPPED_FINE {
             let (e1, e2) = across(w);
             let turn = bark::turns(dot(out, e1), dot(out, e2));
-            let pick = |a: i32, b: i32, c: i32| {
-                (crate::hash(self.seed ^ SPLINTER_SALT, [a, b, c]) % 1024) as f64 / 1023.0
-            };
             for (end, (from, radius)) in [(along, ra), (len - along, rb)].into_iter().enumerate() {
                 let deep = radius * SPLINTER_DEEP;
                 if from >= deep {
                     continue;
                 }
-                // Long splinters round it, pointed, and short ones over its cut face.
-                let sector = turn * SPLINTERS;
-                let pointed = (2.0 * sector.fract() - 1.0).abs();
-                let long = pick(sector as i32, end as i32, 0);
-                let short = pick(
-                    (turn * 3.0 * SPLINTERS) as i32,
-                    (q / SPLINTER_RING) as i32,
-                    1 + end as i32,
-                );
-                let cut = deep * (0.6 * long * (0.4 + 0.6 * pointed) + 0.4 * short);
+                let cut = deep * splinter::cut(self.seed, end as i32, turn, q, SPLINTERS);
                 if from < cut {
                     return None;
                 }
                 ends = ends.min(from - cut);
             }
             // The furrows between the ridges, which wander along the log.
-            let wander = pick((along / RIDGE_RUN) as i32, (turn * LOG_RIDGES) as i32, 3);
-            let ridge = (2.0 * (turn * LOG_RIDGES + 0.6 * wander).fract() - 1.0).abs();
-            r *= 1.0 - LOG_FURROW * ridge * ridge;
+            r *= 1.0 - LOG_FURROW * splinter::furrow(self.seed, turn, along, LOG_RIDGES);
         }
         if size <= 1.0 && prim.trunk && r >= RELIEF_FROM && (q - r).abs() <= bark::RELIEF_REACH {
             r = (r + self.relief(prim, p)).max(0.7 * r);
