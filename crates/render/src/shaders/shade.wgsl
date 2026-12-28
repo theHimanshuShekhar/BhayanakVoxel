@@ -105,11 +105,10 @@ fn normals(@builtin(global_invocation_id) id: vec3<u32>) {
 const SUN_SEED = 0x5AD00052u;
 
 // The two numbers in 0..1 that choose a point on the sun's disc: the Reference's own sequence
-// (sampling.wgsl, Owen-scrambled Sobol, the dimensions 2 and 3 of its group), the same for every
-// pixel and turned by the pixel's blue noise (blue_noise.wgsl, #489). Nothing is read from an
-// earlier frame: the same sample number gives the same point.
+// (sampling.wgsl, Owen-scrambled Sobol, the dimensions 2 and 3 of its group), scrambled per pixel.
+// Nothing is read from an earlier frame: the same sample number gives the same point.
 fn sun_sample(pixel: vec2<u32>, sample: u32) -> vec2<f32> {
-    return fract(sample_group(pcg(SUN_SEED), sample, 0u, false).zw + blue_noise(pixel));
+    return sample_group(pixel_hash(pixel, SUN_SEED), sample, 0u, false).zw;
 }
 
 // The sun's light at the hit of each pixel (ADR 0005, "Sun and shadows" and "Leaf translucency"):

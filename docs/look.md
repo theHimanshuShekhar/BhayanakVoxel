@@ -135,11 +135,11 @@ No light is tinted at night either: the violet and the silver-blue are the Grade
 
 ## Crisp close shots
 
-**Built** ([Crisp close shots](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/489)): the scores, and more bounce rays near the camera. Where a surface's Voxel covers 2 traced pixels or more, up to every one of them traces a bounce ray, on a machine above the low end and while the GPU has the time. The samples of the sun and the bounce are spread as blue noise (a 64x64 pattern of our own, never in the Reference), the denoiser no longer loses dim light or leaves dots where few samples are bright, and the upscaled image is sharpened mildly (RCAS at 0.25, after the upscaler, never in its history).
+**Built** ([Crisp close shots](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/489)): the scores, and more bounce rays near the camera. Where a surface's Voxel covers 2 traced pixels or more, up to every one of them traces a bounce ray, on a machine above the low end and while the GPU has the time. The denoiser no longer loses dim light or leaves dots where few samples are bright, and the upscaled image is sharpened mildly (RCAS at 0.25, after the upscaler, never in its history). Blue-noise sampling was tried and is not used: after the denoiser it made the sun's shadows no better, and on the bounce it doubled the noise from one frame to the next.
 
 - **FLIP stays at most 0.05** in the gated views (ADR 0005), judged through the new display chain. It is not enough alone: a rock face at 0.041 still showed blotches.
 - **Three scores beside it:** blotches when Still, lost fine texture, and flicker in motion. They are recorded first. Once you approve the shots by eye, each score plus a small margin blocks merges.
-- **Built in this order:** more bounce rays near the camera (up to 1 per traced pixel), blue-noise sampling, denoiser fixes, then sharpening. More shadow rays and a higher render scale are not used, because they barely changed the grain.
+- **Built in this order:** more bounce rays near the camera (up to 1 per traced pixel), denoiser fixes, then sharpening. More shadow rays and a higher render scale are not used, because they barely changed the grain.
 - **Budget on the 4090:** at most 4 ms extra at 1440p, with the whole frame under 16.7 ms.
 
 ## The low end
@@ -147,7 +147,7 @@ No light is tinted at night either: the violet and the silver-blue are the Grade
 The low end draws the same picture: the same light, air, Camera exposure, curve, Grade, caves and night. It saves in these places only:
 
 - bloom gets cheaper first, if the display chain costs too much
-- 1 bounce ray per 2×2 traced pixels, so more blotches are accepted, with the same blue noise and denoiser fixes
+- 1 bounce ray per 2×2 traced pixels, so more blotches are accepted, with the same denoiser fixes
 - sun highlights and soft reflections, but no traced mirrors
 - the 64 × 32 sky table for clouds reflected in water; strong machines use a larger one
 

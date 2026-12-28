@@ -20,8 +20,6 @@
 pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
-#[cfg(test)]
-mod blue_noise_tests;
 pub mod camera;
 pub mod camera_exposure;
 pub mod cloud_cache;

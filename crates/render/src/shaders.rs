@@ -33,8 +33,6 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/sampling.wgsl"),
     "\n",
-    include_str!("shaders/blue_noise.wgsl"),
-    "\n",
     include_str!("shaders/specular.wgsl"),
     "\n",
     include_str!("shaders/atmosphere_model.wgsl"),
@@ -669,8 +667,6 @@ mod tests {
         "trace_hw.wgsl",
         "common.wgsl",
         "sampling.wgsl",
-        // Primary's blue-noise tile (#489): lights nothing.
-        "blue_noise.wgsl",
         "specular.wgsl",
         "primary.wgsl",
         "shade.wgsl",
@@ -680,6 +676,8 @@ mod tests {
         // The camera's sky share (#486): lights nothing.
         "sky_probe.wgsl",
         "upscale.wgsl",
+        // RCAS over the upscaled image (#489): lights nothing.
+        "sharpen.wgsl",
         "blit.wgsl",
         // The atmosphere's tables: sky.wgsl is read by both views and checked with each; the
         // model and its kernels carry no view's light of their own.
@@ -726,11 +724,10 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 14] = [
+    const SHADE_FILES: [(&str, &str); 13] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
-        ("blue_noise.wgsl", include_str!("shaders/blue_noise.wgsl")),
         ("specular.wgsl", include_str!("shaders/specular.wgsl")),
         (
             "atmosphere_model.wgsl",
