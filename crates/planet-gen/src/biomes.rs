@@ -130,6 +130,16 @@ struct RowDef {
     plants: Vec<Plant>,
     blades: Blades,
     cover: Vec<Allowance>,
+    #[serde(default = "one")]
+    dead: f64,
+    #[serde(default)]
+    dead_lies: bool,
+    #[serde(default)]
+    fire: bool,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 /// The shape of the data file.
@@ -191,6 +201,12 @@ pub struct Biome {
     /// shore row stands before the sea's, where the coast rows that it takes over are. Were it
     /// after them, the mixing noise would swap land and sea floor along every shore it takes.
     pub blend_order: u16,
+    /// How much dead wood its trees have, as a multiple of a forest's (#527, `docs/plants.md`
+    /// §5), and whether more of it lies than stands.
+    pub dead: f64,
+    pub dead_lies: bool,
+    /// Whether fire scars its trees.
+    pub fire: bool,
 }
 
 /// Why the table could not be loaded.
@@ -482,6 +498,9 @@ impl BiomeTable {
                 }
                 above = end;
             }
+            if !within(def.dead, 0.0, 2.0) {
+                return Err(bad("dead must be from 0 to 2".into()));
+            }
             let bands: Vec<(Material, Material)> = def
                 .bands
                 .iter()
@@ -512,6 +531,9 @@ impl BiomeTable {
                 bushes: def.bushes,
                 shore: def.shore,
                 blend_order: 2 * rows.len() as u16,
+                dead: def.dead,
+                dead_lies: def.dead_lies,
+                fire: def.fire,
             });
         }
         if let Some(sea) = rows.iter().position(|row| row.family == Family::Ocean) {
@@ -698,6 +720,8 @@ fn hash_rows(defs: &[RowDef], rows: &[Biome]) -> u64 {
         push(&def.young.to_bits().to_le_bytes());
         push(&def.bushes.to_bits().to_le_bytes());
         push(&[u8::from(row.shore)]);
+        push(&def.dead.to_bits().to_le_bytes());
+        push(&[u8::from(def.dead_lies), u8::from(def.fire)]);
         push(&(row.plants.len() as u64).to_le_bytes());
         for p in &row.plants {
             push(&(p.kind.len() as u64).to_le_bytes());

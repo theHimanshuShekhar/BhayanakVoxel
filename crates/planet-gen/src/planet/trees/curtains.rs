@@ -423,7 +423,7 @@ mod tests {
             false,
             None,
             &mut dice(i),
-            Extra::Placed(Shaping::even(0.5), Stand::Plain),
+            Extra::Placed(Shaping::even(0.5), Stand::Plain, None),
         )
     }
 

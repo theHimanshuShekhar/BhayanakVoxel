@@ -57,11 +57,15 @@
 #                  dryness of the ground. A row that does not list a kind gives it the kind's own
 #                  default (the tubes: all of it; the crystals, until the crystal and cave rows of
 #                  #300 and #304: the world map's crystal country). Empty for every row until then.
+#   dead           how much dead wood its trees have, as a multiple of a forest's 1 tree in 20
+#                  (#527, `docs/plants.md` §5); 1 where not said.
+#   dead_lies      more of its dead wood lies than stands (the Jungle's).
+#   fire           fire scars its trees (and every Biome's pines).
 #   plants         the Plants it grows, `{ kind, density }` (#205, #523, `docs/plants.md` §2): a
 #                  tree of a species ("oak", "maple", "birch", "beech", "pine", "spruce", "fir" or
 #                  "larch", #522; "willow", "poplar", "cherry", "swamp_cypress", "column_cypress",
 #                  "acacia", "baobab", "jungle_tree", "small_jungle_tree" or "palm", #524),
-#                  "cactus" or "log" (a fallen log or a stump).
+#                  or "cactus".
 #                  Before a tree's name and a colon: "copse:" (in the patches of a low-frequency
 #                  noise, and a few lone ones outside them), "riparian:" (only within 40 m of a
 #                  river or a lake) or "spire:" (grown taller than its forest, singly and in small
@@ -112,6 +116,7 @@
 
 [[biome]]
 name = "Glacial peaks"
+dead = 0.2
 family = "range"
 temperature = -12.0
 moisture = 0.4
@@ -137,6 +142,7 @@ plants = []
 
 [[biome]]
 name = "Alpine highlands"
+dead = 0.2
 family = "range"
 temperature = 2.0
 moisture = 0.7
@@ -165,11 +171,11 @@ plants = [
     { kind = "fir", density = 0.079, lead = true, dry = -0.3 },
     { kind = "larch", density = 0.061, lead = true, dry = 0.4 },
     { kind = "pine", density = 0.022, dry = 0.5 },
-    { kind = "log", density = 0.02 },
 ]
 
 [[biome]]
 name = "Rocky mountains"
+dead = 0.2
 family = "range"
 temperature = 9.0
 moisture = 0.4
@@ -201,6 +207,7 @@ plants = [
 
 [[biome]]
 name = "Jungle mountains"
+dead_lies = true
 family = "range"
 temperature = 24.0
 moisture = 0.85
@@ -232,11 +239,11 @@ plants = [
     { kind = "small_jungle_tree", density = 0.13 },
     { kind = "jungle_tree", density = 0.004, wants = "lone jungle giant" },
     { kind = "grove:palm", density = 0.25 },
-    { kind = "log", density = 0.02 },
 ]
 
 [[biome]]
 name = "Arid peaks"
+dead = 0.2
 family = "range"
 temperature = 20.0
 moisture = 0.1
@@ -302,7 +309,6 @@ plants = [
     { kind = "maple", density = 0.183, lead = true, dry = -0.3 },
     { kind = "beech", density = 0.115, cool = 0.3 },
     { kind = "birch", density = 0.033, cool = 0.4 },
-    { kind = "log", density = 0.04 },
     { kind = "bank:willow", density = 0.35 },
     { kind = "grove:cherry", density = 0.2 },
 ]
@@ -341,11 +347,11 @@ plants = [
     { kind = "larch", density = 0.028, lead = true, cool = 0.5, dry = 0.3 },
     { kind = "birch", density = 0.0125, lead = true, cool = -0.6 },
     { kind = "pine", density = 0.044, cool = -0.3, dry = 0.6 },
-    { kind = "log", density = 0.05 },
 ]
 
 [[biome]]
 name = "Wetlands"
+dead = 2.0
 family = "valley"
 temperature = 22.0
 moisture = 0.85
@@ -376,12 +382,12 @@ cover = [
 plants = [
     { kind = "swamp_cypress", density = 0.166, lead = true },
     { kind = "riparian:willow", density = 0.15, lead = true },
-    { kind = "log", density = 0.03 },
     { kind = "grove:palm", density = 0.15, cool = -1.0 },
 ]
 
 [[biome]]
 name = "Tundra valley"
+dead = 0.2
 family = "valley"
 temperature = -15.0
 moisture = 0.25
@@ -412,6 +418,7 @@ plants = [
 
 [[biome]]
 name = "Sandstone valley"
+dead = 0.2
 family = "valley"
 temperature = 26.0
 moisture = 0.1
@@ -472,7 +479,6 @@ cover = [
 plants = [
     { kind = "copse:birch", density = 0.35 },
     { kind = "oak", density = 0.003 },
-    { kind = "log", density = 0.01 },
     { kind = "bank:poplar", density = 0.55 },
     { kind = "bank:willow", density = 0.1 },
     { kind = "grove:cherry", density = 0.15 },
@@ -517,11 +523,11 @@ plants = [
     { kind = "fir", density = 0.014, cool = 1.0 },
     { kind = "spire:spruce", density = 0.06 },
     { kind = "spire:fir", density = 0.05, cool = 0.6 },
-    { kind = "log", density = 0.05 },
 ]
 
 [[biome]]
 name = "Jungle"
+dead_lies = true
 family = "plains"
 temperature = 27.0
 moisture = 0.85
@@ -554,11 +560,12 @@ plants = [
     { kind = "small_jungle_tree", density = 0.16 },
     { kind = "jungle_tree", density = 0.005, wants = "lone jungle giant" },
     { kind = "grove:palm", density = 0.25 },
-    { kind = "log", density = 0.03 },
 ]
 
 [[biome]]
 name = "Savanna"
+dead = 0.2
+fire = true
 family = "plains"
 temperature = 26.0
 moisture = 0.45
@@ -592,6 +599,7 @@ plants = [
 
 [[biome]]
 name = "Desert dunes"
+dead = 0.2
 family = "plains"
 temperature = 27.0
 moisture = 0.07
@@ -624,6 +632,7 @@ plants = [
 
 [[biome]]
 name = "Cold steppe"
+dead = 0.2
 family = "plains"
 temperature = -2.0
 moisture = 0.2
@@ -654,6 +663,7 @@ plants = [
 
 [[biome]]
 name = "Snowy plains"
+dead = 0.5
 family = "plains"
 temperature = -18.0
 moisture = 0.35
@@ -683,6 +693,7 @@ plants = [
 
 [[biome]]
 name = "Sandy beach"
+dead = 0.2
 family = "coast"
 temperature = 20.0
 moisture = 0.4
@@ -712,6 +723,7 @@ plants = [
 
 [[biome]]
 name = "Rocky cliff coast"
+dead = 0.2
 family = "coast"
 temperature = 8.0
 moisture = 0.55
@@ -746,6 +758,7 @@ plants = [
 
 [[biome]]
 name = "Frozen coast"
+dead = 0.2
 family = "coast"
 temperature = -12.0
 moisture = 0.4
@@ -936,6 +949,7 @@ formations = []
 blades = { chance = 0.0, flowers = 0.0, dry = false }
 young = 0.2
 bushes = 0.4
+dead = 0.2
 cover = [
     { kind = "fern", density = 0.05 },
     { kind = "bush", density = 0.03 },

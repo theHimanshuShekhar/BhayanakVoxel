@@ -36,8 +36,6 @@ const ROW_HALF: f64 = 300.0;
 const TEMPERATURE_SPAN: f64 = 5.0;
 const MOISTURE_SPAN: f64 = 0.2;
 const CLIMATE_LEAST: f64 = 0.15;
-/// The chance of a log in old forest, to that of one outside.
-const OLD_LOGS: f64 = 2.0;
 
 const EDGE_SALT: u64 = 0x1f83_d9ab_fb41_bd6b;
 const LEAD_SALT: u64 = 0x9b05_688c_2b3e_6c1f;
@@ -177,7 +175,6 @@ pub(super) fn most_of(layer: Layer, row: &Biome) -> f64 {
     layer_entries(layer, row)
         .map(|(kind, mode, density)| match mode {
             Mode::Bank | Mode::Grove | Mode::Row => 0.0,
-            _ if kind == Kind::Log => density * kind.pack() * OLD_LOGS,
             _ => density * kind.pack(),
         })
         .sum()
@@ -231,11 +228,6 @@ impl Planet {
         let at = self.patch_place(spot.anchor, std::array::from_fn(|_| dice.next()));
         let (patch, old) = self.patch_of(at);
         mix(&row.plants, entries, climate_of(row, spot), patch);
-        if old {
-            for e in entries.iter_mut().filter(|e| e.0 == Kind::Log) {
-                e.2 *= OLD_LOGS;
-            }
-        }
         Forest { old, at }
     }
 

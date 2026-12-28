@@ -1,5 +1,6 @@
 //! A Plant: how it is grown from its kind, and what it says of a Voxel.
 
+use super::dead::{self, Dead, Hollow, Scar, Snag};
 use super::habit::Shaping;
 use super::place::Stand;
 use super::*;
@@ -18,6 +19,14 @@ pub(crate) struct Tree {
     pub(super) moss: bark::Moss,
     /// Whether it is an old tree, which moss likes.
     old: bool,
+    /// Whether it is dead wood (#527): no leaves.
+    pub(super) dead: bool,
+    /// Whether great age took a limb or the top of it (#527).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests alone ask"))]
+    pub(super) broken: bool,
+    /// The cavity in its trunk, and the scar a fire left on it (#527).
+    pub(super) hollow: Option<Hollow>,
+    pub(super) scar: Option<Scar>,
     /// The radius of its trunk at the foot in Voxels, round which its bark is unrolled.
     girth: f32,
     /// How deep the broken shell of its leaves goes, in Voxels.
@@ -126,15 +135,15 @@ pub struct PlantSite {
     pub width: f64,
 }
 
-/// What a Plant's grower is given besides its kind: a fallen log's half length, heading and rise, or
-/// the tilt of the ground under a clump of cover.
+/// What a Plant's grower is given besides its kind: the tilt of the ground under a clump of cover.
 #[derive(Clone, Copy, Debug)]
+// Handed to the grower on the stack and not kept, so its size costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Extra {
     Nothing,
-    Log(f64, [f64; 2], f64),
     Tilt([f64; 2]),
-    /// A species' tree as its place has it (#526).
-    Placed(Shaping, Stand),
+    /// A species' tree as its place has it (#526), dead or living (#527).
+    Placed(Shaping, Stand, Option<Dead>),
 }
 
 impl Tree {
@@ -152,6 +161,12 @@ impl Tree {
         self
     }
 
+    /// Whether it is alive and great age took nothing from it.
+    #[cfg(test)]
+    pub(super) fn whole(&self) -> bool {
+        !self.dead && !self.broken
+    }
+
     pub(super) fn new(
         anchor: [f64; 3],
         up: [f64; 3],
@@ -165,6 +180,7 @@ impl Tree {
         let frame = [ahead, aside, up];
         let seed = dice.seed ^ crate::hash(dice.seed, dice.cube);
         let shell = dice.between(SHELL);
+        let cube = dice.cube;
         let mut b = Builder::new(frame, dice);
         if let Extra::Tilt(tilt) = extra {
             b.tilt = tilt;
@@ -172,18 +188,6 @@ impl Tree {
         let leaf = leaf.unwrap_or(LEAVES);
         match kind {
             Kind::Cactus => b.cactus(),
-            Kind::Log => match extra {
-                Extra::Log(half, heading, rise) => {
-                    let r = b.dice.between((0.2, 0.45));
-                    let l = [heading[0] * half, heading[1] * half];
-                    b.log(
-                        [-l[0], -l[1], r * 0.5 - rise * 0.5],
-                        [l[0], l[1], r * 0.5 + rise * 0.5],
-                        r,
-                    );
-                }
-                _ => b.stump(),
-            },
             Kind::Grass => b.grass(leaf, 1.0),
             Kind::DryGrass => b.grass(leaf, 1.5),
             Kind::Flowers => b.flowers(leaf),
@@ -211,7 +215,7 @@ impl Tree {
             | Kind::Palm
             | Kind::Mangrove => {
                 let (shaping, stand) = match extra {
-                    Extra::Placed(shaping, stand) => (shaping, stand),
+                    Extra::Placed(shaping, stand, _) => (shaping, stand),
                     _ => (Shaping::even(0.5), Stand::Plain),
                 };
                 b.species(
@@ -236,10 +240,22 @@ impl Tree {
         let girth = wood
             .iter()
             .find_map(|p| match p.shape {
-                Shape::Limb { ra, .. } => Some(ra),
+                Shape::Limb { ra, .. } | Shape::Snag(Snag { ra, .. }) => Some(ra),
                 _ => None,
             })
             .unwrap_or(1.0);
+        // Dead wood and the harm of great age take parts of the grown tree away (#527).
+        let (mut hollow, mut broken) = (None, false);
+        let death = match extra {
+            Extra::Placed(_, _, death) => death,
+            _ => None,
+        };
+        if let Some(death) = death {
+            dead::strip(&mut wood, &mut leaves, death, seed, cube);
+            extents = dead::extents_of(&wood);
+        } else if old && !matches!(kind, Kind::Palm | Kind::Mangrove) && kind.form().is_some() {
+            (hollow, broken) = dead::age(&mut wood, &mut leaves, seed, cube);
+        }
         let reach = kind.layer().reach();
         debug_assert!(extents.side <= reach.side, "{kind:?} {}", extents.side);
         debug_assert!(extents.high <= reach.up, "{kind:?} {}", extents.high);
@@ -266,6 +282,10 @@ impl Tree {
             snowy,
             moss: bark::Moss::None,
             old,
+            dead: death.is_some(),
+            broken,
+            hollow,
+            scar: None,
             girth,
             shell,
             seed,
@@ -330,6 +350,19 @@ impl Tree {
     pub(super) fn depth_local(&self, prim: &Prim, p: [f64; 3], size: f64) -> Option<f64> {
         let half = size * 0.5;
         match prim.shape {
+            Shape::Snag(snag) => {
+                let (mut a, mut ab) = (snag.a.map(f64::from), snag.ab.map(f64::from));
+                if prim.rooted && size > 1.0 {
+                    a[2] -= size;
+                    ab[2] += size;
+                }
+                let thick = if prim.trunk && size > 1.0 {
+                    size * SOLID
+                } else {
+                    half
+                };
+                snag.depth(a, ab, p, thick)
+            }
             Shape::Limb {
                 a,
                 ab,
@@ -481,7 +514,7 @@ impl Tree {
             }
             Shape::Cone { .. } => false,
             Shape::Limb { .. } => prim.leaf && curtains::between_clumps(self.seed, prim, p),
-            Shape::Fin { .. } => false,
+            Shape::Fin { .. } | Shape::Snag(_) => false,
         }
     }
 
@@ -514,6 +547,10 @@ impl Tree {
         size: f64,
     ) -> bool {
         if !prim.shows(level) {
+            return false;
+        }
+        // A hollow is air in the trunk (#527).
+        if !prim.leaf && self.hollow.is_some_and(|h| h.holds(p, size)) {
             return false;
         }
         if prim.claims_center()
@@ -635,7 +672,7 @@ impl Tree {
         let woody = self.kind.layer() == Layer::Trees
             && !matches!(
                 self.kind,
-                Kind::Cactus | Kind::Log | Kind::Acacia | Kind::Baobab | Kind::Mangrove
+                Kind::Cactus | Kind::Acacia | Kind::Baobab | Kind::Mangrove
             );
         if !woody || self.snowy {
             return self;
@@ -644,9 +681,12 @@ impl Tree {
         let wet = moisture >= MOSS_WET || (crowd >= MOSS_SHADE && moisture >= MOSS_DAMP);
         // One draw of the tree's own, apart from those that shape it.
         let draw = crate::hash(self.seed ^ MOSS_SALT, [0; 3]) % 100;
-        if self.old && temperate && moisture >= MOSS_DAMP && draw < 70 {
+        // Dead wood takes more moss than living, and a fallen trunk in cushions.
+        let more = if self.dead { 30 } else { 0 };
+        let aged = (self.old || self.dead) && temperate && moisture >= MOSS_DAMP;
+        if (aged && draw < 70) || (self.dead && wet && draw < 90) {
             self.moss = bark::Moss::Cushions;
-        } else if wet && draw < 60 {
+        } else if wet && draw < 60 + more {
             self.moss = bark::Moss::Skirt;
         }
         self
@@ -665,7 +705,7 @@ impl Tree {
         let my = ((self.seed >> 28) & 255) as f64 - 127.5;
         let toward = (mx * mx + my * my).sqrt();
         match prim.shape {
-            Shape::Limb { a, ab, ra, rb, .. } => {
+            Shape::Limb { a, ab, ra, rb, .. } | Shape::Snag(Snag { a, ab, ra, rb, .. }) => {
                 let (a, ab) = (a.map(f64::from), ab.map(f64::from));
                 let (ra, rb) = (f64::from(ra), f64::from(rb));
                 let len = distance(ab);
@@ -743,7 +783,9 @@ impl Tree {
             skin.material = bark::BIRCH_FOOT;
         }
         // Moss on a root grows in patches: whole, it would be a green log.
-        if prim.trunk && (!at.lies || at.wrap.noise(at.u, at.v, 5.0, 5.0, 174) > 0.55) {
+        // Dead wood that lies has more of it.
+        let patches = if self.dead { 0.4 } else { 0.55 };
+        if prim.trunk && (!at.lies || at.wrap.noise(at.u, at.v, 5.0, 5.0, 174) > patches) {
             let place = (at.u, at.v, at.h);
             skin = bark::mossed(self.moss, at.wrap, place, at.side, skin, fine);
         }
@@ -774,6 +816,21 @@ impl Tree {
                 return sunlit(prim.material);
             }
             return prim.material;
+        }
+        // A fire's scar, and the dark inside of a hollow (#527).
+        if size <= FINE_UP_TO {
+            if prim.trunk && self.scar.is_some_and(|s| s.chars([p[0], p[1]], p[2])) {
+                return dead::CHAR;
+            }
+            if self.hollow.is_some_and(|h| h.lines(p, size)) {
+                return bark::DARK_WOOD;
+            }
+        }
+        if let Shape::Snag(snag) = prim.shape
+            && size <= 1.0
+            && snag.on_the_break(p)
+        {
+            return bark::style(prim.material).map_or(prim.material, |s| s.wood);
         }
         let mossy = prim.trunk && self.moss != bark::Moss::None;
         let style = bark::style(prim.material);

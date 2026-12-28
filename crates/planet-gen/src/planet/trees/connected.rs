@@ -169,7 +169,7 @@ fn tree_of(kind: Kind, crowd: f64, i: u64) -> (Tree, usize) {
         false,
         None,
         &mut dice(i),
-        Extra::Placed(Shaping::even(crowd), Stand::Plain),
+        Extra::Placed(Shaping::even(crowd), Stand::Plain, None),
     );
     (tree, age)
 }
@@ -278,7 +278,7 @@ fn a_young_tree_of_the_middle_storey_hangs_together() {
             false,
             None,
             &mut dice(i),
-            Extra::Placed(Shaping::even(1.0), Stand::Under),
+            Extra::Placed(Shaping::even(1.0), Stand::Under, None),
         );
         assert_whole_within(&tree, &format!("young {kind:?} {i}"), CLUMP);
     });

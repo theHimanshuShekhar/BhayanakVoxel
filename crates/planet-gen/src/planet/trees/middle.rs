@@ -54,7 +54,8 @@ impl Planet {
             // Along the ground: without the height between the two.
             let flat = minus(d, up.map(|u| u * dot(d, up)));
             let away = length(flat) / M;
-            if away < n.crown * CORE {
+            // A dead tree leaves a gap over its place, and its trunk is kept clear of.
+            if !n.dead && away < n.crown * CORE {
                 over.crowns += 1;
             }
             if over.nearest.is_none_or(|(least, _)| away < least) {
@@ -450,7 +451,7 @@ mod tests {
                     false,
                     None,
                     &mut dice,
-                    Extra::Placed(Shaping::even(1.0), Stand::Under),
+                    Extra::Placed(Shaping::even(1.0), Stand::Under, None),
                 );
                 most = most.max(tree.prims.len());
                 let site = tree.site();

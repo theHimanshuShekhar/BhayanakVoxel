@@ -496,6 +496,8 @@ pub(super) struct Neighbour {
     pub(super) kind: Kind,
     /// Its crown's radius in metres, about.
     pub(super) crown: f64,
+    /// Dead wood (#527): it shades and crowds nothing, but its trunk still stands there.
+    pub(super) dead: bool,
 }
 
 /// The crowned trees of a cube of sites, a slot each.
@@ -557,7 +559,7 @@ impl Planet {
             let at = [dot(d, ahead) / M, dot(d, aside) / M];
             let away = (at[0] * at[0] + at[1] * at[1]).sqrt();
             // Nearer than a Voxel is the tree itself.
-            if away < 0.05 || away >= NEAR {
+            if n.dead || away < 0.05 || away >= NEAR {
                 return;
             }
             let weight = (1.0 - away / NEAR) * (n.height / FULL_HEIGHT).clamp(0.2, 1.2);
@@ -701,6 +703,7 @@ impl Planet {
                 height: site.about_height(),
                 kind: site.kind,
                 crown: site.about_crown(),
+                dead: self.fate(site).is_some(),
             });
         }
         found

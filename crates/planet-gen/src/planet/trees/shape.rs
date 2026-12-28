@@ -1,5 +1,6 @@
 //! The solids that a Plant is made of, and the levels at which each is drawn.
 
+use super::dead::Snag;
 use super::*;
 
 // ---- The shapes ---------------------------------------------------------------------------
@@ -38,6 +39,8 @@ pub(super) enum Shape {
         half: f32,
         wave: f32,
     },
+    /// A piece of wood with a torn end (#527, `dead`).
+    Snag(Snag),
 }
 
 /// The height of every buttress's foot, in Voxels on the trunk's axis: just under the anchor. It
@@ -52,6 +55,7 @@ impl Shape {
     /// A sphere (centre, radius) in the tree's local frame that holds the shape at level 0.
     pub(super) fn sphere(&self) -> ([f64; 3], f64) {
         match *self {
+            Shape::Snag(s) => s.sphere(),
             Shape::Limb { a, ab, ra, rb, .. } => {
                 let (a, ab) = (a.map(f64::from), ab.map(f64::from));
                 (
@@ -140,6 +144,7 @@ impl Prim {
             hi,
             width,
             trunk: false,
+            rooted: false,
         }
     }
 
@@ -175,7 +180,7 @@ impl Prim {
                 c[2] += f64::from(height) * 0.5;
                 Some(c)
             }
-            Shape::Limb { .. } | Shape::Fin { .. } => None,
+            Shape::Limb { .. } | Shape::Fin { .. } | Shape::Snag(_) => None,
         }
     }
 
@@ -205,7 +210,7 @@ impl Prim {
                 c[2] = floor + r[2];
                 Some(far(*c, r[0].max(r[1]).max(r[2])))
             }
-            Shape::Cone { .. } | Shape::Fin { .. } => None,
+            Shape::Cone { .. } | Shape::Fin { .. } | Shape::Snag(_) => None,
         }
     }
 
@@ -242,4 +247,6 @@ pub(super) struct Prim {
     pub(super) width: f32,
     /// A trunk's wood, which a coarse level keeps thick enough to be one piece.
     pub(super) trunk: bool,
+    /// As [`Shape::Limb`]'s `rooted`, for a torn piece: here, so that a [`Shape`] is no larger.
+    pub(super) rooted: bool,
 }

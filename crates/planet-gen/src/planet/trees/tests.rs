@@ -1,6 +1,6 @@
 use super::habit::Shaping;
 use super::place::Stand;
-use super::porosity::plain_trees;
+use super::porosity::{plain_trees, unharmed_trees};
 use super::*;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
@@ -132,14 +132,7 @@ pub(super) fn box_of(kind: Kind) -> usize {
 /// dozen there, those of many more boxes of the Biomes whose rows name it.
 fn stand_of(kind: Kind) -> Vec<Tree> {
     stand_in(kind, |(low, high)| {
-        planet()
-            .trees_in_box(low, high)
-            .iter()
-            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
-            .filter(move |t| {
-                t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
-            })
-            .collect()
+        unharmed_trees(kind, low, high, Planet::grow)
     })
 }
 
@@ -212,7 +205,8 @@ fn on_trunk(site: &PlantSite) -> [f64; 3] {
     plus(site.anchor, site.up, M)
 }
 
-/// Every Plant of the scan, made once, with its sites, for the tests that look inside.
+/// Every whole, living Plant of the scan, made once, for the tests that look inside (the dead
+/// and the broken have tests of their own, `dead_tests`).
 fn trees() -> &'static [Tree] {
     static TREES: OnceLock<Vec<Tree>> = OnceLock::new();
     TREES.get_or_init(|| {
@@ -221,6 +215,7 @@ fn trees() -> &'static [Tree] {
             .iter()
             .flat_map(|&(low, high)| planet().trees_in_box(low, high))
             .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
+            .filter(Tree::whole)
             .collect()
     })
 }
@@ -292,7 +287,7 @@ fn a_sunlit_leaf_is_lighter_and_keeps_its_own_hue() {
 
 #[test]
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
-    let others = [Kind::Cactus, Kind::Log];
+    let others = [Kind::Cactus];
     for kind in SPECIES.into_iter().chain(others) {
         assert!(kind_count(kind) > 0, "{kind:?} is in no box of the scan");
     }
@@ -1430,11 +1425,7 @@ fn snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers() {
 
 #[test]
 fn the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes() {
-    for tree in trees()
-        .iter()
-        .filter(|t| t.kind != Kind::Cactus && t.kind != Kind::Log)
-        .step_by(5)
-    {
+    for tree in trees().iter().filter(|t| t.kind != Kind::Cactus).step_by(5) {
         for level in 0..=MAX_LEVEL {
             let size = f64::from(1u32 << level);
             let made = tree
@@ -1971,9 +1962,12 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
     for kind in SPECIES {
         let budget = kind.form().expect("a species has a row").budget;
         // The needle trees that stand as spires are taller, with more whorls.
-        let spires = matches!(kind, Kind::Spruce | Kind::Fir)
-            .then_some(Extra::Placed(Shaping::even(1.0), Stand::Spire));
-        let plain = |crowd| Extra::Placed(Shaping::even(crowd), Stand::Plain);
+        let spires = matches!(kind, Kind::Spruce | Kind::Fir).then_some(Extra::Placed(
+            Shaping::even(1.0),
+            Stand::Spire,
+            None,
+        ));
+        let plain = |crowd| Extra::Placed(Shaping::even(crowd), Stand::Plain, None);
         for extra in [0.0, 0.5, 1.0].map(plain).into_iter().chain(spires) {
             let mut most = 0;
             // Enough trees that each crowding has many of each age (the dice draw it).
@@ -2481,7 +2475,7 @@ fn print_the_trees_and_the_cover_of_every_biome() {
             for up in &places {
                 let (low, high) = box_at(*up, half);
                 for site in planet().plant_sites(low, high) {
-                    if site.kind != Kind::Log && site.kind != Kind::Cactus {
+                    if site.kind != Kind::Cactus {
                         trees += 1;
                         *kinds.entry(format!("{:?}", site.kind)).or_insert(0usize) += 1;
                     }
@@ -2546,7 +2540,11 @@ fn on_the_bark(tree: &Tree) -> Vec<(&Prim, [f64; 3])> {
 #[test]
 fn a_trunk_has_no_colour_step_between_levels() {
     let mut checked: Vec<Kind> = Vec::new();
-    for tree in trees() {
+    // A fire's scar and a hollow's dark lining are of the fine levels alone.
+    for tree in trees()
+        .iter()
+        .filter(|t| t.scar.is_none() && t.hollow.is_none())
+    {
         if checked.iter().filter(|&&k| k == tree.kind).count() >= 3 {
             continue;
         }

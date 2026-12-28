@@ -1,4 +1,4 @@
-//! The growers of the Plants that are no species: the cactus, the stump and the fallen log.
+//! The growers of the Plants that are no species: the cactus.
 
 use super::*;
 
@@ -29,30 +29,5 @@ impl Builder<'_> {
                 CACTUS,
             );
         }
-    }
-
-    /// A stump: a short trunk with a flare at its foot.
-    pub(super) fn stump(&mut self) {
-        let d = &mut *self.dice;
-        let height = d.between((0.4, 1.1));
-        let r = d.between((0.25, 0.5));
-        self.limb_rooted(
-            [0.0, 0.0, -EMBED],
-            [0.0, 0.0, height],
-            (r, r * 0.85),
-            bark::GREY_WOOD,
-            true,
-        );
-        self.limb(
-            [0.0, 0.0, -EMBED],
-            [0.0, 0.0, height * 0.3],
-            (r * 1.3, r * 1.1),
-            bark::GREY_WOOD,
-        );
-    }
-
-    /// A log lying along the ground from `from` to `to`, in local metres, `r` thick.
-    pub(super) fn log(&mut self, from: [f64; 3], to: [f64; 3], r: f64) {
-        self.limb(from, to, (r, r * 0.9), bark::GREY_WOOD);
     }
 }
