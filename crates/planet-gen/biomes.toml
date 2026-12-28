@@ -305,7 +305,7 @@ blades = { chance = 0.6, flowers = 0.02, dry = false }
 young = 0.4
 bushes = 0.55
 cover = [
-    { kind = "grass", density = 0.45 },
+    { kind = "grass", density = 0.38 },
     { kind = "flowers", density = 0.3 },
     { kind = "bush", density = 0.11 },
     { kind = "fern", density = 0.07 },
