@@ -280,6 +280,8 @@ const WATER_FALL_TILT = 0.004;
 const WATER_FALL_FOOT = 0.55;
 const WATER_FALL_FOOT_END_M = 30.0;
 const WATER_FALL_FOOT_FADE_M = 6.0;
+// How far the foot foam's noise is warped, in metres.
+const WATER_FALL_FOOT_WARP_M = 1.2;
 
 struct WaterFall {
     // 1 on the steep water of a fall brick (its curtain), 0 on flat water or an underside.
@@ -359,8 +361,17 @@ fn water_fall_streak(
     }
     if top > 0.0 {
         let at = fract(vec2<f32>(tiles[b], tiles[c])) * WATER_TILE_M;
-        let noise = water_foam_noise(at, time);
-        let line = smoothstep(0.30, 0.70, noise);
+        // The foot is a broad patch of water, not a line: the shore's noise over it reads as a
+        // regular lattice, so it is warped by itself and mixed with a finer copy (whole multiples,
+        // so the tile still wraps) into broken, churned patches.
+        let warp = vec2<f32>(
+            water_foam_noise(2.0 * at.yx + vec2<f32>(3.1, 9.7), time),
+            water_foam_noise(2.0 * at + vec2<f32>(31.9, 1.3), time),
+        );
+        let bent = at + (warp - 0.5) * WATER_FALL_FOOT_WARP_M;
+        let noise = 0.45 * water_foam_noise(bent, time)
+            + 0.55 * water_foam_noise(3.0 * bent.yx + vec2<f32>(17.3, 5.1), time);
+        let line = smoothstep(0.45, 0.80, noise);
         let near = 1.0 - smoothstep(WATER_FALL_FOOT_END_M - WATER_FALL_FOOT_FADE_M, WATER_FALL_FOOT_END_M, dist_m);
         out.foam = top * WATER_FALL_FOOT * line * near;
     }
