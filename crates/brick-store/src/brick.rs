@@ -1,6 +1,7 @@
 //! One 8×8×8 brick: a 512-bit occupancy mask plus palette-compressed Material IDs (ADR 0002).
 
 use crate::coord::{BRICK_SIZE, LocalCoord};
+use crate::water::{SEAGRASS_MATERIAL, WATER_MATERIAL};
 
 /// Voxels per brick.
 pub const BRICK_VOXELS: usize = (BRICK_SIZE * BRICK_SIZE * BRICK_SIZE) as usize;
@@ -748,6 +749,29 @@ impl Brick {
         }
         hash
     }
+
+    /// The hash that two machines compare (ADR 0003): [`Brick::content_hash`] with the small
+    /// Plants a character walks through ([`is_small_plant`]) left out, because a weak machine may
+    /// draw fewer of them. Seagrass, which stands in water, counts as water.
+    pub fn fingerprint(&self) -> u64 {
+        let mut kept = self.clone();
+        for i in 0..BRICK_VOXELS {
+            let local = [(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8];
+            match self.get(local) {
+                Some(m) if m == SEAGRASS_MATERIAL => kept.set(local, Some(WATER_MATERIAL)),
+                Some(m) if is_small_plant(m) => kept.set(local, None),
+                _ => {}
+            }
+        }
+        kept.content_hash()
+    }
+}
+
+/// Whether `material` is one of the small Plants a character walks through, which a weak machine
+/// may have fewer of (`docs/plants.md` §9): flowers, grass, ferns, mushrooms, seagrass and the
+/// curtains of vines and beards. Leaves are a tree's and are not: every machine has its trees.
+pub fn is_small_plant(material: Material) -> bool {
+    matches!(material.0, 23 | 71..=79 | 83..=88 | 215..=217)
 }
 
 #[cfg(test)]
