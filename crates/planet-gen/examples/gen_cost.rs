@@ -19,6 +19,8 @@
 //! * `--json PATH`: also write the figures to a file, for a PR to paste.
 //! * `--cover-density D`: the share of the ground cover's candidates that the Planet keeps (default 1,
 //!   all of them; 0 is the Planet as it was before #273, which is the baseline of a ticket's figure).
+//! * `--low-end`: the trees of the low-end reference (`Levers::for_profile(Profile::LOW_END)`,
+//!   #534) in place of `--cover-density`.
 //! * `--no-cache`: build the world map instead of reading it from the cache folder
 //!   (`BHAYANAK_CACHE_DIR`; `BHAYANAK_NO_MAP_CACHE=1` turns it off).
 //!
@@ -76,6 +78,7 @@ use std::time::Instant;
 
 use brick_store::{BRICK_SIZE, BrickCoord, VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::planet::Planet;
+use planet_gen::planet::levers::Levers;
 use planet_gen::world_map::cache;
 use planet_gen::world_map::{NO_LAKE, Relief, SEA_LEVEL, WorldMap, scaling};
 
@@ -101,7 +104,19 @@ struct Options {
     sets: Option<Vec<String>>,
     cache: bool,
     cover_density: f64,
+    low_end: bool,
     ab: bool,
+}
+
+/// The Planet with the plants that the options ask for.
+fn fitted(planet: Planet, options: &Options) -> Planet {
+    if options.low_end {
+        planet.with_levers(Levers::for_profile(&machine::Profile::LOW_END))
+    } else {
+        planet
+            .with_cover_density(options.cover_density)
+            .with_curtain_density(options.cover_density)
+    }
 }
 
 fn parse() -> Options {
@@ -118,6 +133,7 @@ fn parse() -> Options {
         cache: true,
         sets: None,
         cover_density: 1.0,
+        low_end: false,
         ab: false,
     };
     let mut args = std::env::args().skip(1);
@@ -152,6 +168,7 @@ fn parse() -> Options {
             }
             "--no-cache" => options.cache = false,
             "--ab" => options.ab = true,
+            "--low-end" => options.low_end = true,
             "--cover-density" => {
                 options.cover_density = value("--cover-density")
                     .parse()
@@ -429,8 +446,7 @@ fn compare(
     let mut counts = [(0, 0, 0, 0u64); 2];
     for run in 0..options.runs {
         for (side, giants) in [true, false].into_iter().enumerate() {
-            let mut planet =
-                Planet::from_shared_map(map.clone()).with_cover_density(options.cover_density);
+            let mut planet = fitted(Planet::from_shared_map(map.clone()), options);
             if giants {
                 planet.groves();
             } else {
@@ -845,9 +861,7 @@ fn main() {
     );
     let [highest, coast, river, border, forest, meadow] = fixed_places(&map);
     let map = Arc::new(map);
-    let planet = Planet::from_shared_map(map.clone())
-        .with_cover_density(options.cover_density)
-        .with_curtain_density(options.cover_density);
+    let planet = fitted(Planet::from_shared_map(map.clone()), &options);
     let spawn = planet.spawn();
     {
         // Where the Spawn is, so that a change of its rule shows in the figures (#293, #397).

@@ -241,8 +241,9 @@ use super::water::WaterReport;
 /// the profile the run was held to (`threads`, `memory_mib`, `video_memory_mib`, `ray_queries`,
 /// `constrained`), what pinning the process to its processors did (`pinning`, `pinned_cpus`), and
 /// the LOD bias the client started at (`starting_bias`, with the default's in `default_bias`). A
-/// full-size real-time run of the default profile that started at another bias (a machine with under
-/// 9 GiB free starts coarser) has `starting_bias` in `streaming_real_time.gates.over`. Nothing else is
+/// full-size real-time run of the default profile that started coarser (a machine with under
+/// 9 GiB free) has `starting_bias` in `streaming_real_time.gates.over`; a strong machine starts
+/// finer (#534) and is not over by name. Nothing else is
 /// changed.
 ///
 /// 39 (#309) adds `streaming_real_time.runs[].ground`: the Spawn's direction, face, texel, height,

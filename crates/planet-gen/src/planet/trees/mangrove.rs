@@ -133,7 +133,7 @@ impl Planet {
             }
         }
         let mut roots = [0u64; 8];
-        for (_, mask) in claim_plants(&near, &samples, water.map(|w| !w), true) {
+        for (_, mask) in claim_plants(&near, &samples, water.map(|w| !w), [0; 8], true) {
             for (root, claimed) in roots.iter_mut().zip(mask) {
                 *root |= claimed;
             }

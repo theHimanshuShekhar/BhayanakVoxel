@@ -2198,3 +2198,35 @@ Vines, beards and woody ropes are more shapes on the trees that have them (`plan
 - **Plant cache**, the forest cubes of `a_cube_with_plants...`: mean 22 827 → 23 693 bytes a cube (+3.8 %), the fullest 63 440 → 65 324. No budget was raised. **Follow-up:** the test limits a cube to 65 536 bytes, so about 200 bytes are left for the other tree tickets.
 - **The low end** keeps 35 % of the curtains (`Planet::with_curtain_density`, sized from `machine::profile()`), a stable subset.
 - **Longer, ragged swamp cypress beards** (about 19 a tree and to 3 m, from 14 and to 2 m, each one narrower), over 1340 wetland cubes of the test Planet: a cypress with beards holds 23 143 → 23 789 bytes of shapes (+2.8 %); a cube 46 586 → 46 891 bytes on average (+0.7 %). No shape holds anything new, and the forest cubes that the 65 536-byte test measures do not change (65 324). **Follow-up:** the test does not measure wetland cubes, and 279 of the 1340 were already over 65 536 bytes before this (279 after; the fullest 286 832 both times, a cube of willows).
+
+## Tree levers on weak and strong machines (#534)
+
+One function, `Levers::for_profile` (`planet/levers.rs`), sizes the five levers of `docs/plants.md` §9 from the machine. A machine of 12 threads and 12 GiB of video memory or more has every lever at its ceiling. A strong one (from 12 threads and 12 GiB, all of it at 16 and 16) also starts at a finer LOD bias, down to 0.8, where the memory holds it. That needs the video memory to be known, and nothing reads it today: only `--video-memory-mib` or `BHAYANAK_VIDEO_MEMORY_MIB` turns the finer bias on.
+
+**Scene memory, calculated, not measured** (brick records and `brick_refs` of a full ring at all nine levels in one Biome, sampled from the generator's own bricks, the same columns before and after; water, buffer slack and the reserve are not counted):
+
+| MiB | low end before | low end after | high end before (bias 1.0) | high end after (bias 0.8) |
+|---|---|---|---|---|
+| Temperate forest | 191 | 191 | 798 | 1 241 |
+| Jungle | 250 | 252 | 1 107 | 1 687 |
+| Meadow | 185 | 185 | 735 | 1 121 |
+
+The change between the columns is good to a few percent. The absolute figures are not: take them as ±50 % (the recorded measurements of earlier generators are higher than this sum for the low end and lower for the high end). The limits are 512 MiB and 4 GiB.
+
+**Generation** (`gen_cost --stride 8 --runs 1`, level 0, one thread, CPU µs a brick, `8da4f3a9` then this branch, a shared and busy box):
+
+| set | high end | low end | low end again (`--runs 3`, medians) |
+|---|---|---|---|
+| spawn ring | 15.4 → 14.9 | 17.8 → 18.4 | |
+| forest | 44.3 → 45.7 | 49.5 → 49.0 | |
+| meadow | 30.7 → 29.6 | 28.0 → 30.9 | 46.3 → 26.9 (a slow spell in the first) |
+| grove | 32.3 → 30.9 | 29.6 → 28.5 | |
+| jungle | 43.5 → 46.7 | 34.5 → 38.2 | 33.3 → 41.9 |
+| forest edge | 36.0 → 37.2 | 29.2 → 34.3 | 28.2 → 30.4 |
+
+Follow-ups, not cheap:
+
+1. **The low end's Jungle and forest edge cost more to generate at level 0** (Jungle +11 % and +25 % in two pairs, forest edge +17 % and +8 %). A weak machine now keeps every bush and shrub, and a ground-cover candidate that it leaves out is rejected only after its spot and kind are worked out (before, at once). A cheaper early rejection needs the kind to be known from the pick without the spot.
+2. **The strong machine's finer bias is 55 % more scene** (table above) and about as many more bricks to make at the load; load times on the 4090 are not measured.
+3. **Video memory is never read.** `machine::detect` leaves it unknown, so the strong machine's reach (and every other budget that asks for it) sits at the unknown case on every real machine, the 4090 included.
+4. **Cliff curtains (#530) are not thinned on a weak machine.** No lever covers them; their cost on the low end is not measured.

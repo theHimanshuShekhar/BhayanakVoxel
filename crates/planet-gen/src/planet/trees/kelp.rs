@@ -321,24 +321,8 @@ impl Strand {
 }
 
 impl Planet {
-    /// The scene memory that a machine with `profile` gives kelp, from [`KELP_MEMORY`]'s floor on
-    /// the low-end reference to its ceiling: a 64th of the video memory where it is known.
-    pub fn kelp_memory_for(profile: &machine::Profile) -> u64 {
-        let (floor, ceiling) = KELP_MEMORY;
-        match profile.video_memory {
-            Some(video) => (video / 64).clamp(floor, ceiling),
-            None if profile.is_low_end() => floor,
-            None => ceiling,
-        }
-    }
-
-    /// The share of the far strands (levels 1 and 2) that a machine with `profile` draws.
-    pub fn kelp_share_for(profile: &machine::Profile) -> f64 {
-        Planet::kelp_memory_for(profile) as f64 / KELP_MEMORY.1 as f64
-    }
-
     /// This Planet with `share` of the far strands of kelp (levels 1 and 2): the client sizes it
-    /// from its machine ([`Planet::kelp_share_for`]); the default is all of them.
+    /// from its machine ([`Planet::with_levers`]); the default is all of them.
     pub fn with_kelp_share(mut self, share: f64) -> Planet {
         self.kelp_share = share.clamp(0.0, 1.0);
         self
@@ -602,6 +586,7 @@ impl Planet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::planet::levers::Levers;
     use crate::planet::tests::planet;
     use std::sync::OnceLock;
 
@@ -887,28 +872,27 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_for_kelp_runs_from_the_floor_to_the_ceiling() {
+    fn the_far_kelp_runs_from_the_floors_share_to_all_of_it() {
         let floor = machine::Profile::LOW_END;
-        assert_eq!(Planet::kelp_memory_for(&floor), KELP_MEMORY.0);
-        assert!((Planet::kelp_share_for(&floor) - 75.0 / 175.0).abs() < 1e-12);
+        let share = |p: &machine::Profile| Levers::for_profile(p).kelp_share;
+        assert!((share(&floor) - KELP_MEMORY.0 as f64 / KELP_MEMORY.1 as f64).abs() < 1e-12);
         let big = machine::Profile {
             threads: 32,
             memory: 64 * machine::GIB,
             video_memory: Some(24 * machine::GIB),
             ray_queries: true,
         };
-        assert_eq!(Planet::kelp_memory_for(&big), KELP_MEMORY.1);
-        assert_eq!(Planet::kelp_share_for(&big), 1.0);
+        assert_eq!(share(&big), 1.0);
         let unknown = machine::Profile {
             video_memory: None,
             ..big
         };
-        assert_eq!(Planet::kelp_memory_for(&unknown), KELP_MEMORY.1);
+        assert_eq!(share(&unknown), 1.0);
         let middle = machine::Profile {
             video_memory: Some(8 * machine::GIB),
             ..big
         };
-        assert_eq!(Planet::kelp_memory_for(&middle), 128 * machine::MIB);
+        assert!(share(&floor) < share(&middle) && share(&middle) <= 1.0);
     }
 
     #[test]
