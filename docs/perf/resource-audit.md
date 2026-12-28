@@ -2234,8 +2234,8 @@ The numbers above are from the old 320 km Planet. Today, client seed, 4096² map
 Follow-ups (none blocks the merge):
 
 - **Breaks in the sheet.** A walk down the centrelines round four falls finds places where the
-  ground drops more in one Voxel column than the 6-Voxel sheet covers: mostly 0.05-0.2 m slivers
-  where the face is steeper than 6 Voxels a column, and a few real steps, the worst about 6 m
+  ground drops more in one Voxel column than the 6-Voxel sheet covers: mostly slivers under 0.25 m
+  where the face is steeper than 6 Voxels a column, and a few real steps, the worst about 5.5 m
   (16.63° S, 177.10° W). The ground there is main's, unchanged by the curtain. Fix the steps in
   the junction shaping, or let the sheet's thickness follow the next column's ground.
 - **Mist range.** Feet come only from level-0 fall bricks held in the store, so the mist shows
