@@ -157,6 +157,12 @@ pub trait Shape: Send + Sync {
         0.0
     }
 
+    /// Whether snow lies on the open tops inside this shape where the Biome's ground is snow: a
+    /// leaning cliff's ledges (#593), which are steep ground's rock otherwise.
+    fn holds_snow(&self) -> bool {
+        false
+    }
+
     /// The tube of the caves that this is, if it is one: the crystal clusters of a cave are grown
     /// along its tubes' axes.
     fn tube(&self) -> Option<&Tube> {

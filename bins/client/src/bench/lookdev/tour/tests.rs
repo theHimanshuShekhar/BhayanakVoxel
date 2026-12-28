@@ -46,6 +46,7 @@ fn the_tour_is_the_issues_shots_in_order_with_the_range_at_dusk_the_lake_the_fal
         "snowy conifers",
         "jungle canopy",
         "forest edge",
+        "mangrove coast",
     ];
     assert_eq!(names().collect::<Vec<_>>(), expected);
     let reports = tour_on(2);
@@ -283,7 +284,7 @@ fn what_counts_as_a_range_or_a_canyon_follows_the_maps_relief() {
 #[test]
 fn the_report_names_each_shot_as_found_or_missing() {
     let lines = shoot::lines(&tour_on(2));
-    assert_eq!(lines.len(), 19);
+    assert_eq!(lines.len(), 20);
     assert!(lines[0].starts_with("found orbit: "));
     assert!(lines.iter().any(|l| l.starts_with("MISSING volcano: ")));
     assert!(
@@ -291,7 +292,7 @@ fn the_report_names_each_shot_as_found_or_missing() {
             .iter()
             .filter(|l| l.starts_with("found ") || l.starts_with("MISSING "))
             .count()
-            == 19
+            == 20
     );
 }
 
@@ -313,5 +314,5 @@ fn the_tour_on_the_full_planet_says_what_it_finds() {
     for line in shoot::lines(&reports) {
         eprintln!("{line}");
     }
-    assert_eq!(reports.len(), 19);
+    assert_eq!(reports.len(), 20);
 }

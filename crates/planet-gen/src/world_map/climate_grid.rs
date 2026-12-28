@@ -349,11 +349,12 @@ impl CellAverage {
     }
 
     fn biome(&self) -> BiomeId {
+        let order = |id| crate::biomes::table().get(id).blend_order;
         let mut best = 0usize;
         for k in 1..self.biome_len {
             if self.biome_counts[k] > self.biome_counts[best]
                 || (self.biome_counts[k] == self.biome_counts[best]
-                    && self.biomes[k].0 < self.biomes[best].0)
+                    && order(self.biomes[k]) < order(self.biomes[best]))
             {
                 best = k;
             }

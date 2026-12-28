@@ -25,9 +25,21 @@ const FROND_STEPS: u32 = 12;
 impl Builder<'_> {
     pub(super) fn palm_species(&mut self, f: &Form, g: &Grown, shaping: &Shaping, leaf: Material) {
         let (young, old) = (g.age == Age::Young, g.age == Age::Old);
-        let frond = if young { 2.8 } else { 4.6 };
+        // A palm of the middle storey (#435) is as high as its height says, with fronds that
+        // its trunk holds clear of the ground.
+        let frond = if g.under {
+            (0.35 * g.height).clamp(0.9, 1.6)
+        } else if young {
+            2.8
+        } else {
+            4.6
+        };
         // A young palm is a tuft near the ground.
-        let height = if young { 0.6 * g.height } else { g.height };
+        let height = match () {
+            _ if g.under => 0.8 * g.height,
+            _ if young => 0.6 * g.height,
+            _ => g.height,
+        };
         let crown = (height - frond * 0.45).max(0.8);
         // The trunk curves: out at the foot, then straight up to the light.
         let way = self.crown_heading();
@@ -60,7 +72,13 @@ impl Builder<'_> {
         let head = at(1.0);
         // The wind leaves the windward fronds short: none is longer for it.
         let short = shaping.reach.map(|r| r - 1.0);
-        let fronds = if old { 14 } else { 19 };
+        let fronds = if g.under {
+            11
+        } else if old {
+            14
+        } else {
+            19
+        };
         let mut heading = self.crown_heading();
         for k in 0..fronds {
             self.golden_step(&mut heading);

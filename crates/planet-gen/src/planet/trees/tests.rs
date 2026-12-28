@@ -1,6 +1,6 @@
 use super::habit::Shaping;
 use super::place::Stand;
-use super::porosity::plain_trees;
+use super::porosity::{plain_trees, unharmed_trees};
 use super::*;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
@@ -131,25 +131,7 @@ pub(super) fn box_of(kind: Kind) -> usize {
 /// kind that stands in few places (a cherry in its small groves, a lone baobab) and has not a
 /// dozen there, those of many more boxes of the Biomes whose rows name it.
 fn stand_of(kind: Kind) -> Vec<Tree> {
-    stand_in(kind, |(low, high)| {
-        planet()
-            .trees_in_box(low, high)
-            .iter()
-            .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
-            .filter(move |t| {
-                t.kind == kind && (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a])
-            })
-            .collect()
-    })
-}
-
-/// [`stand_of`] with the trees' place switched off: the same sites, as [`plain_trees`] grows them.
-fn plain_stand_of(kind: Kind) -> Vec<Tree> {
-    stand_in(kind, |(low, high)| plain_trees(kind, low, high))
-}
-
-/// The trees of `kind` in the boxes that [`stand_of`] takes, as `of` has them in a box.
-fn stand_in(kind: Kind, of: impl Fn(([f64; 3], [f64; 3])) -> Vec<Tree>) -> Vec<Tree> {
+    let of = |(low, high)| unharmed_trees(kind, low, high, Planet::grow);
     let near = of(scan().boxes[box_of(kind)]);
     if near.len() >= 12 {
         return near;
@@ -164,6 +146,53 @@ fn stand_in(kind: Kind, of: impl Fn(([f64; 3], [f64; 3])) -> Vec<Tree>) -> Vec<T
         .flat_map(|name| texels_of(name, 40))
         .flat_map(|up| of(box_at(up, 1280.0)))
         .collect()
+}
+
+/// The trees of `kind` of all the country that grows it: round forty places of each Biome of
+/// [`COUNTRIES`] whose row names it, and of the Meadow's water for those that grow along it. A
+/// kind's bands hold for the kind and not for the dozen trees of one box, which are whatever
+/// the map happens to put there.
+fn wide_stand_in(kind: Kind, of: impl Fn(([f64; 3], [f64; 3])) -> Vec<Tree> + Sync) -> Vec<Tree> {
+    let table = biomes::table();
+    let mut places: Vec<([f64; 3], f64)> = COUNTRIES
+        .iter()
+        .filter(|name| {
+            let row = table.get(table.find(name).expect(name));
+            entries(row).any(|(named, _, _)| named == kind)
+        })
+        .flat_map(|name| texels_of(name, 40))
+        .map(|up| (up, 1280.0))
+        .collect();
+    if matches!(kind, Kind::Willow | Kind::Poplar) {
+        let wet = texels_of("Meadow", 3000).into_iter();
+        places.extend(
+            wet.filter(|&up| planet().by_water(up))
+                .map(|up| (up, 1280.0)),
+        );
+    }
+    // Mangroves stand at the waterline, as in the scan.
+    if kind == Kind::Mangrove {
+        places.extend(
+            super::mangrove::tests::shores()
+                .iter()
+                .map(|&up| (up, 640.0)),
+        );
+    }
+    let found = machine::par_map(&places, 1, machine::threads(), |&(up, half)| {
+        of(box_at(up, half))
+    });
+    found.into_iter().flatten().collect()
+}
+
+fn wide_stand_of(kind: Kind) -> Vec<Tree> {
+    wide_stand_in(kind, |(low, high)| {
+        unharmed_trees(kind, low, high, Planet::grow)
+    })
+}
+
+/// [`wide_stand_of`] with the trees' place switched off.
+fn plain_wide_stand_of(kind: Kind) -> Vec<Tree> {
+    wide_stand_in(kind, |(low, high)| plain_trees(kind, low, high))
 }
 
 /// Where the test Planet has Plants: boxes round texels of the Biomes of [`COUNTRIES`], and
@@ -183,6 +212,23 @@ pub(in crate::planet) fn scan() -> &'static Scan {
                 sites.extend(planet().plant_sites(low, high));
                 boxes.push((low, high));
             }
+        }
+        // Mangroves stand at the waterline, which a box round a shore texel does not reach.
+        for &up in super::mangrove::tests::shores() {
+            let (low, high) = box_at(up, 640.0);
+            sites.extend(planet().plant_sites(low, high));
+            boxes.push((low, high));
+        }
+        // Poplars grow only along the water (the riparian and bank rows), which the box round
+        // a Meadow's middle need not reach: two of the Meadow's texels by water. Last, so the
+        // boxes before them keep their places.
+        let wet: Vec<_> = (texels_of("Meadow", 3000).into_iter())
+            .filter(|&up| planet().by_water(up))
+            .collect();
+        for &up in wet.iter().step_by((wet.len() / 2).max(1)).take(2) {
+            let (low, high) = box_at(up, 1280.0);
+            sites.extend(planet().plant_sites(low, high));
+            boxes.push((low, high));
         }
         Scan { boxes, sites }
     })
@@ -206,7 +252,8 @@ fn on_trunk(site: &PlantSite) -> [f64; 3] {
     plus(site.anchor, site.up, M)
 }
 
-/// Every Plant of the scan, made once, with its sites, for the tests that look inside.
+/// Every whole, living Plant of the scan, made once, for the tests that look inside (the dead
+/// and the broken have tests of their own, `dead_tests`).
 fn trees() -> &'static [Tree] {
     static TREES: OnceLock<Vec<Tree>> = OnceLock::new();
     TREES.get_or_init(|| {
@@ -215,6 +262,7 @@ fn trees() -> &'static [Tree] {
             .iter()
             .flat_map(|&(low, high)| planet().trees_in_box(low, high))
             .flat_map(|cube| cube.iter().cloned().collect::<Vec<_>>())
+            .filter(Tree::whole)
             .collect()
     })
 }
@@ -286,7 +334,7 @@ fn a_sunlit_leaf_is_lighter_and_keeps_its_own_hue() {
 
 #[test]
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
-    let others = [Kind::Cactus, Kind::Log];
+    let others = [Kind::Cactus];
     for kind in SPECIES.into_iter().chain(others) {
         assert!(kind_count(kind) > 0, "{kind:?} is in no box of the scan");
     }
@@ -302,7 +350,9 @@ fn no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound() {
         assert!(site.bound >= site.height.max(site.width) - 1.0, "{site:?}");
     }
     // The bound is where the Voxels are: no part of a tree is further, at any level.
-    for tree in trees().iter().step_by(7) {
+    // Each tree is apart from the others: they are walked side by side.
+    let walked: Vec<&Tree> = trees().iter().step_by(7).collect();
+    machine::par_map(&walked, 1, machine::threads(), |tree| {
         let gap = 2.0 * tree.bound + 8.0;
         for level in [0, 1, 3, 5, 7] {
             let size = f64::from(1u32 << level);
@@ -330,7 +380,7 @@ fn no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound() {
                 }
             }
         }
-    }
+    });
 }
 
 /// [`Planet::plant_layer`] in the plain order: the country first, and every brick asked.
@@ -388,7 +438,12 @@ fn a_brick_has_the_plants_it_has_when_its_country_is_asked_first() {
             let terrain = planet.terrain(level, coord);
             full += usize::from(terrain.solid_mask() == [u64::MAX; 8]);
             let (mut made, mut plain) = (terrain.clone(), terrain.clone());
-            for layer in [Layer::Trees, Layer::Undergrowth] {
+            for layer in [
+                Layer::Trees,
+                Layer::Middle,
+                Layer::Undergrowth,
+                Layer::Giants,
+            ] {
                 planet.plant_layer(layer, level, coord, &mut made);
                 plant_layer_plain(layer, level, coord, &mut plain);
             }
@@ -422,6 +477,12 @@ fn a_plant_only_fills_air() {
                     for x in 0..8u8 {
                         let local = [x, y, z];
                         match terrain.get(local) {
+                            // The sea holds the roots of the mangroves that stand in it (#533).
+                            Some(WATER) => {
+                                let at = Samples::new(level, coord).at(local);
+                                let rooted = planet.mangrove_at(level, at, Some(WATER));
+                                assert_eq!(made.get(local), rooted);
+                            }
                             Some(m) => assert_eq!(made.get(local), Some(m)),
                             None => plant += usize::from(made.get(local).is_some()),
                         }
@@ -500,6 +561,13 @@ fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
                     for y in 0..8u8 {
                         for x in 0..8u8 {
                             let local = [x, y, z];
+                            if without.get(local) == Some(WATER) {
+                                // The sea holds the roots of its mangroves (#533).
+                                let at = samples.at(local);
+                                let want = planet.mangrove_at(level, at, Some(WATER));
+                                assert_eq!(with.get(local), want, "{coord:?} {local:?} {level}");
+                                continue;
+                            }
                             if without.get(local).is_some() {
                                 assert_eq!(with.get(local), without.get(local));
                                 continue;
@@ -564,7 +632,10 @@ fn the_plants_are_the_same_from_a_fresh_thread_and_a_warm_cache() {
 /// The cubes with Plants of the box, made one by one with nothing kept and no block's bounds:
 /// what the cache and the blocks must give back.
 fn every_cube_of(planet: &Planet, low: [f64; 3], high: [f64; 3]) -> Vec<Vec<PlantSite>> {
-    let (first, last) = (low.map(cube_of), high.map(cube_of));
+    let (first, last) = (
+        low.map(|c| cube_of(c, SITE_CELL)),
+        high.map(|c| cube_of(c, SITE_CELL)),
+    );
     let mut found = Vec::new();
     for z in first[2]..=last[2] {
         for y in first[1]..=last[1] {
@@ -646,7 +717,10 @@ fn the_plants_of_a_cube_are_the_same_to_the_last_digit_in_whatever_order_cubes_a
     let planet = planet();
     let (low, high) = scan().boxes[5];
     let (low, high) = (low.map(|c| c - 600.0), high.map(|c| c + 600.0));
-    let (first, last) = (low.map(cube_of), high.map(cube_of));
+    let (first, last) = (
+        low.map(|c| cube_of(c, SITE_CELL)),
+        high.map(|c| cube_of(c, SITE_CELL)),
+    );
     let mut cubes = Vec::new();
     for z in first[2]..=last[2] {
         for y in first[1]..=last[1] {
@@ -766,7 +840,12 @@ fn the_cache_of_sites_is_sized_from_the_machine_between_a_floor_and_a_ceiling() 
     assert!(bytes(huge) <= SITE_MEMORY.1, "{huge:?}");
     // The slots are not in that budget: their table is small beside it, at both ends.
     for memory in [1, machine::Profile::LOW_END.memory, 1024 * machine::GIB] {
-        for layer in [Layer::Trees, Layer::Undergrowth] {
+        for layer in [
+            Layer::Trees,
+            Layer::Middle,
+            Layer::Undergrowth,
+            Layer::Giants,
+        ] {
             let profile = machine::Profile {
                 memory,
                 ..machine::Profile::LOW_END
@@ -927,7 +1006,10 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
 }
 
 fn every_cube_of_trees(planet: &Planet, low: [f64; 3], high: [f64; 3]) -> Vec<Vec<Tree>> {
-    let (first, last) = (low.map(cube_of), high.map(cube_of));
+    let (first, last) = (
+        low.map(|c| cube_of(c, SITE_CELL)),
+        high.map(|c| cube_of(c, SITE_CELL)),
+    );
     let mut found = Vec::new();
     for z in first[2]..=last[2] {
         for y in first[1]..=last[1] {
@@ -1163,6 +1245,25 @@ fn cover(up: [f64; 3], n: usize, step: f64, size: f64) -> f64 {
     covered as f64 / (n * n) as f64
 }
 
+/// Whether no place of the square of `half` Voxels each way round the ground at `up` is by
+/// water, looked at every 6 m.
+fn away_from_water(up: [f64; 3], half: f64) -> bool {
+    let planet = planet();
+    let (ahead, aside) = tangents(up);
+    let centre = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
+    let steps = (half / (6.0 * M)).ceil() as i32;
+    (-steps..=steps).all(|a| {
+        (-steps..=steps).all(|b| {
+            let (a, b) = (
+                f64::from(a) * half / f64::from(steps),
+                f64::from(b) * half / f64::from(steps),
+            );
+            let at = plus(plus(centre, ahead, a), aside, b);
+            !planet.by_water(unit(at).expect("a direction"))
+        })
+    })
+}
+
 /// The cover of up to `texels` places of the land of the Biome `name` that have any Plants at
 /// all (a texel on a beach or a bare slope has none), those by water (within [`BAND`] of a
 /// river or a lake, over a 36 m square) if `wet`, else those that are not (a 72 m square).
@@ -1189,6 +1290,9 @@ fn covers(name: &str, texels: usize, wet: bool, size: f64) -> Vec<f64> {
     places
         .into_iter()
         .step_by(step)
+        // And away from water means all of the square: a river through its corner has its
+        // band's trees there.
+        .filter(|&up| wet || away_from_water(up, half))
         .map(|up| cover(up, if wet { 12 } else { 24 }, 60.0, size))
         .filter(|&c| c > 0.0)
         .take(texels)
@@ -1411,11 +1515,7 @@ fn snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers() {
 
 #[test]
 fn the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes() {
-    for tree in trees()
-        .iter()
-        .filter(|t| t.kind != Kind::Cactus && t.kind != Kind::Log)
-        .step_by(5)
-    {
+    for tree in trees().iter().filter(|t| t.kind != Kind::Cactus).step_by(5) {
         for level in 0..=MAX_LEVEL {
             let size = f64::from(1u32 << level);
             let made = tree
@@ -1625,10 +1725,14 @@ struct ForestRegion {
 
 impl ForestRegion {
     fn new(half: f64, z_high: f64) -> ForestRegion {
-        let planet = planet();
         let (low, high) = scan().boxes[1];
         let centre: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) * 0.5);
-        let up = unit(centre).expect("a direction");
+        ForestRegion::at(unit(centre).expect("a direction"), half, z_high)
+    }
+
+    /// The same round the ground in the direction `up`.
+    fn at(up: [f64; 3], half: f64, z_high: f64) -> ForestRegion {
+        let planet = planet();
         let (ahead, aside) = tangents(up);
         let ground = up.map(|u| u * (planet.sea_radius() + planet.ground_height(up)));
         ForestRegion {
@@ -1923,7 +2027,7 @@ fn the_widest_leafy_trees_stay_under_the_side_limit() {
     }
 }
 
-const SPECIES: [Kind; 18] = [
+const SPECIES: [Kind; 19] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -1942,6 +2046,7 @@ const SPECIES: [Kind; 18] = [
     Kind::JungleTree,
     Kind::SmallJungleTree,
     Kind::Palm,
+    Kind::Mangrove,
 ];
 
 /// Every species has leaf clusters, masses and an envelope, so that it holds at every level, and
@@ -1951,9 +2056,12 @@ fn every_species_has_level_bands_and_keeps_its_shape_budget() {
     for kind in SPECIES {
         let budget = kind.form().expect("a species has a row").budget;
         // The needle trees that stand as spires are taller, with more whorls.
-        let spires = matches!(kind, Kind::Spruce | Kind::Fir)
-            .then_some(Extra::Placed(Shaping::even(1.0), Stand::Spire));
-        let plain = |crowd| Extra::Placed(Shaping::even(crowd), Stand::Plain);
+        let spires = matches!(kind, Kind::Spruce | Kind::Fir).then_some(Extra::Placed(
+            Shaping::even(1.0),
+            Stand::Spire,
+            None,
+        ));
+        let plain = |crowd| Extra::Placed(Shaping::even(crowd), Stand::Plain, None);
         for extra in [0.0, 0.5, 1.0].map(plain).into_iter().chain(spires) {
             let mut most = 0;
             // Enough trees that each crowding has many of each age (the dice draw it).
@@ -2215,7 +2323,13 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
     }
 }
 
-/// The leaf volume of each kind at each level, summed over twelve trees: levels 1 to 4 stay
+/// How many trees of each kind the leaf volume tests measure, spread over their sizes. A dozen
+/// are too few for levels 5 and 6, whose Voxels are 1.6 and 3.2 m: which of them a small crown
+/// fills goes with where it stands in their grid, and the dozen's sum with it.
+const PICKS: usize = 96;
+
+/// The leaf volume of each kind at each level, summed over [`PICKS`] trees of all the country
+/// that grows it: levels 1 to 4 stay
 /// within 0.5 to 2 times level 0 and levels 5 and 6 within 0.5 to 3.5 times. From one level to
 /// the next, up to level 6, it changes by 0.67 to 1.5 times below level 5 and 0.67 to 1.8 times
 /// at levels 5 and 6 (and for the conifers at level 3); the reasons are at the asserts. Every
@@ -2229,7 +2343,7 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 /// A tree shaped by its place has its own, wider limits on a step, in the test after this one.
 #[test]
 fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
-    check_the_leaf_volume_bands(plain_stand_of, 1.5, 1.8);
+    check_the_leaf_volume_bands(plain_wide_stand_of, 1.5, 1.8);
 }
 
 /// The bands of the test before this one for the trees as they stand, shaped by their place
@@ -2237,10 +2351,10 @@ fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
 /// and 2.0 times at levels 5 and 6. All the other limits are the plain tree's.
 #[test]
 fn every_shaped_trees_leaf_volume_stays_within_a_band_at_every_level() {
-    check_the_leaf_volume_bands(stand_of, 1.7, 2.0);
+    check_the_leaf_volume_bands(wide_stand_of, 1.7, 2.0);
 }
 
-/// Checks the leaf volume of twelve trees of each kind of `stand`, level by level. A level is at
+/// Checks the leaf volume of [`PICKS`] trees of each kind of `stand`, level by level. A level is at
 /// most `near_step` times the one below it up to level 4 and `far_step` times at levels 5 and 6.
 fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far_step: f64) {
     let mut out_of_band = Vec::new();
@@ -2248,9 +2362,13 @@ fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far
         let mut ts = stand(kind);
         assert!(!ts.is_empty(), "no {kind:?} in the scan");
         ts.sort_by(|a, b| a.bound.total_cmp(&b.bound));
-        let picks: Vec<usize> = (0..12).map(|i| ts.len() * (i + 1) / 13).collect();
-        let mut vols = [0.0_f64; MAX_LEVEL + 1];
-        for (pick_idx, &pick) in picks.iter().enumerate() {
+        let picks: Vec<(usize, usize)> = (0..PICKS)
+            .map(|i| (i, ts.len() * (i + 1) / (PICKS + 1)))
+            .collect();
+        // Each tree's volume by level, and what is gone of it: side by side, summed below in
+        // the picks' order.
+        let measured = machine::par_map(&picks, 1, machine::threads(), |&(pick_idx, pick)| {
+            let (mut vols, mut gone) = ([0.0_f64; MAX_LEVEL + 1], Vec::new());
             let tree = &ts[pick.min(ts.len() - 1)];
             let leaf_prims: Vec<&Prim> = tree.prims.iter().filter(|p| p.leaf).collect();
             // The crown's box in world coordinates.
@@ -2316,7 +2434,7 @@ fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far
                 };
                 if hits == 0 {
                     // Listed with the rest, so that one tree does not hide the other kinds.
-                    out_of_band.push(format!(
+                    gone.push(format!(
                         "{kind:?} tree {pick_idx} level {level}: no leaf Voxel (gone), {:.1} m \
                          tall and {:.1} m wide",
                         tree.height / M,
@@ -2326,6 +2444,12 @@ fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far
                 *vol +=
                     hits as f64 / total as f64 * n_vox as f64 * width * width * width / (M * M * M);
             }
+            (vols, gone)
+        });
+        let mut vols = [0.0_f64; MAX_LEVEL + 1];
+        for (of_tree, gone) in measured {
+            vols.iter_mut().zip(of_tree).for_each(|(sum, v)| *sum += v);
+            out_of_band.extend(gone);
         }
         let base = vols[0];
         eprintln!(
@@ -2394,11 +2518,58 @@ fn check_the_leaf_volume_bands(stand: fn(Kind) -> Vec<Tree>, near_step: f64, far
     assert!(out_of_band.is_empty(), "{}", out_of_band.join("\n"));
 }
 
+/// `count` places of the Temperate forest, spread over it: away from water, under the slope where
+/// the bedrock shows, with the square of `half` Voxels all in the Biome.
+fn forest_places(count: usize, half: f64) -> Vec<[f64; 3]> {
+    let rock_from = planet().map().drama().look().rock.0;
+    let id = biomes::table().find("Temperate forest").expect("the row");
+    let places: Vec<[f64; 3]> = texels_of("Temperate forest", 3000)
+        .into_iter()
+        .filter(|&up| !planet().by_water(up))
+        .filter(|&up| planet().map().fields_and_blend_at(up).1.slope < rock_from)
+        .filter(|&up| box_is_biome(up, half, id))
+        .filter(|&up| away_from_water(up, half))
+        .collect();
+    assert!(places.len() >= count, "{} places", places.len());
+    (0..count)
+        .map(|i| places[i * places.len() / count])
+        .collect()
+}
+
+/// The leaf share of Temperate forest, seen as the mean of the sampled leaf share of many 16 m
+/// squares, from 1 to 25 m above the ground: one square alone is one patch of one lead kind.
+/// Measured over 96 squares with the tree train (generator 38): mean 0.0650, spread (standard
+/// deviation between squares) 0.0202, so the mean's standard error is 0.0021, 3% of it. The band
+/// is the mean a tenth either way, 0.0585 to 0.0715: three standard errors, and a real change of
+/// 15% fails it.
+#[test]
+fn the_leaf_share_of_temperate_forest_holds_over_many_regions() {
+    const REGIONS: usize = 96;
+    const BAND_LOW: f64 = 0.0585;
+    const BAND_HIGH: f64 = 0.0715;
+    let planet = planet();
+    let places = forest_places(REGIONS, 160.0);
+    let shares = machine::par_map(&places, 1, machine::threads(), |&up| {
+        region_leaf_share(planet, &ForestRegion::at(up, 160.0, 500.0))
+    });
+    let mean = shares.iter().sum::<f64>() / shares.len() as f64;
+    let spread = (shares.iter().map(|s| (s - mean) * (s - mean)).sum::<f64>()
+        / (shares.len() - 1) as f64)
+        .sqrt();
+    eprintln!(
+        "{} Temperate forest regions: leaf share mean {mean:.4}, spread {spread:.4}",
+        shares.len()
+    );
+    assert!(
+        (BAND_LOW..=BAND_HIGH).contains(&mean),
+        "leaf share {mean:.4}, want {BAND_LOW} to {BAND_HIGH}"
+    );
+}
+
 /// A small Temperate forest region's crown gaps: a 16 m square and from 1 to 25 m above the
-/// ground round a fixed Temperate forest box of the scan. The sampled leaf share is 8.6%
-/// with the oak patch that stands there (#523; 7.3% with #522's mix, 8.3% with generator 28's
-/// broadleaf crowns) and each level's mixed bricks are held to about a twentieth over what
-/// they are now. The generated bricks are counted by the
+/// ground round a fixed Temperate forest box of the scan. Each level's mixed bricks are held
+/// to about a twentieth over what they are now (the leaf share is held over many regions, by
+/// the test above). The generated bricks are counted by the
 /// region's own geometry; the reach tests hold the bounds.
 #[test]
 fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
@@ -2410,10 +2581,6 @@ fn a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks() {
         .collect();
     let mixed: Vec<usize> = counts.iter().map(|c| c[2]).collect();
     eprintln!("16 m forest region: leaf share {share:.4}, mixed bricks by level {mixed:?}");
-    assert!(
-        (0.079..=0.093).contains(&share),
-        "leaf share {share:.3}, want 0.079 to 0.093"
-    );
     // The most mixed bricks at each level.
     const MOST_MIXED: [usize; MAX_LEVEL + 1] = [25_500, 5_150, 1_130, 263, 65, 16, 6, 2, 2];
     for (level, &most) in MOST_MIXED.iter().enumerate() {
@@ -2461,7 +2628,7 @@ fn print_the_trees_and_the_cover_of_every_biome() {
             for up in &places {
                 let (low, high) = box_at(*up, half);
                 for site in planet().plant_sites(low, high) {
-                    if site.kind != Kind::Log && site.kind != Kind::Cactus {
+                    if site.kind != Kind::Cactus {
                         trees += 1;
                         *kinds.entry(format!("{:?}", site.kind)).or_insert(0usize) += 1;
                     }
@@ -2526,7 +2693,11 @@ fn on_the_bark(tree: &Tree) -> Vec<(&Prim, [f64; 3])> {
 #[test]
 fn a_trunk_has_no_colour_step_between_levels() {
     let mut checked: Vec<Kind> = Vec::new();
-    for tree in trees() {
+    // A fire's scar and a hollow's dark lining are of the fine levels alone.
+    for tree in trees()
+        .iter()
+        .filter(|t| t.scar.is_none() && t.hollow.is_none())
+    {
         if checked.iter().filter(|&&k| k == tree.kind).count() >= 3 {
             continue;
         }
@@ -2637,8 +2808,9 @@ fn jungle_trees_have_buttresses() {
             assert_eq!(fins, 0, "{:?}", tree.kind);
         }
         if tree.kind == Kind::JungleTree && tree.height < 15.0 * M {
-            // The flare is a short upright limb of trunk at the foot, half again as wide at
-            // the ground as the trunk is there.
+            // The flare is a short limb of trunk at the foot, half again as wide at the
+            // ground as the trunk is there: upright, or leant with the trunk where the tree's
+            // place (#526) moves its top by too much for it to stay round the trunk.
             let trunk = (tree.prims.iter())
                 .find_map(|p| match p.shape {
                     Shape::Limb {
@@ -2651,8 +2823,19 @@ fn jungle_trees_have_buttresses() {
                 .filter(|p| {
                     p.trunk
                         && matches!(p.shape, Shape::Limb { a, ab, ra, rooted: false, .. }
-                            if a[0] == 0.0 && a[1] == 0.0 && ab[0] == 0.0 && ab[1] == 0.0
-                                && a[2] < 0.0 && ra >= 1.4 * trunk)
+                        if a[0] == 0.0 && a[1] == 0.0 && a[2] < 0.0 && ra >= 1.4 * trunk
+                            && {
+                                // Where the unbent flare's top is: two trunk radii up,
+                                // a metre at most.
+                                let top = (2.0 * f64::from(trunk)).min(M);
+                                let moved = distance([
+                                    f64::from(ab[0]),
+                                    f64::from(ab[1]),
+                                    f64::from(a[2] + ab[2]) - top,
+                                ]);
+                                ab[..2] == [0.0; 2]
+                                    || moved >= super::species::FLARE_HOLDS * f64::from(trunk)
+                            })
                 })
                 .count();
             assert_eq!(flares, 1, "a young jungle tree of {} m", tree.height / M);

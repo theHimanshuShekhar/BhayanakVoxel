@@ -25,7 +25,7 @@ use crate::world_map::Family;
 /// How far to its side a tree looks for neighbours, in metres. A forest's trees stand far enough
 /// apart that within one cube of sites (6.4 m) a third of them have a side with nobody on it;
 /// within this, one in eighty.
-const NEAR: f64 = 9.6;
+pub(super) const NEAR: f64 = 9.6;
 /// A neighbour more than this far above or below, in metres, does not shade.
 const NEAR_HIGH: f64 = 8.0;
 /// The height of a neighbour, in metres, that counts as one grown tree.
@@ -166,6 +166,8 @@ pub(super) struct Bend {
     pub(super) turn: f64,
     /// What a mat keeps of its height.
     pub(super) squash: f64,
+    /// How far out, in metres, the tree's layer lets the bend take a shape.
+    pub(super) side: f64,
 }
 
 pub(super) const UPRIGHT: Bend = Bend {
@@ -179,6 +181,7 @@ pub(super) const UPRIGHT: Bend = Bend {
     twist: [0.0; 2],
     turn: 1.0,
     squash: 1.0,
+    side: SIDE_REACH / M,
 };
 
 /// 0 at 0 and 1 from 1 on, leaving 0 steeply and arriving level.
@@ -211,7 +214,7 @@ impl Bend {
             }
             .shift(height),
         );
-        let most = (SIDE_REACH / M - EDGE_ROOM - LEE_LEAST - other).clamp(0.0, SWEPT_MOST);
+        let most = (self.side - EDGE_ROOM - LEE_LEAST - other).clamp(0.0, SWEPT_MOST);
         let far = long(self.sweep) * top;
         let keep = if far > most { most / far } else { 1.0 };
         Bend {
@@ -245,7 +248,7 @@ impl Bend {
         if self.sweep == [0.0; 2] {
             return f64::INFINITY;
         }
-        let most = SIDE_REACH / M - EDGE_ROOM;
+        let most = self.side - EDGE_ROOM;
         let shift = self.shift(height);
         let along = shift[0] * heading[0] + shift[1] * heading[1];
         let square = along * along - shift[0] * shift[0] - shift[1] * shift[1] + most * most;
@@ -261,7 +264,7 @@ impl Bend {
             + long(self.out)
             + long(self.lean) * height
             + long(self.twist) * self.turn;
-        let room = (SIDE_REACH / M - EDGE_ROOM - wide).max(0.5);
+        let room = (self.side - EDGE_ROOM - wide).max(0.5);
         if shift <= room {
             return self;
         }
@@ -284,7 +287,7 @@ impl Bend {
         }
         let shift = self.shift(p[2]);
         let [x, y] = [p[0] + shift[0], p[1] + shift[1]];
-        let most = SIDE_REACH / M - EDGE_ROOM;
+        let most = self.side - EDGE_ROOM;
         let away = (x * x + y * y).sqrt();
         let keep = if away > most { most / away } else { 1.0 };
         let height = if p[2] > 0.0 { p[2] * self.squash } else { p[2] };
@@ -341,6 +344,9 @@ impl Shaping {
         0.25 * self.crowd.iter().sum::<f64>()
     }
 }
+
+/// The crowding that a giant outside a grove grows by (#528).
+const LONE_CROWD: f64 = 0.3;
 
 /// The size that a leaf mass at `c` (metres from the axis) keeps of its own in the wind `blown`:
 /// the windward side is thinned.
@@ -493,6 +499,11 @@ pub(super) struct Neighbour {
     pub(super) anchor: [f64; 3],
     /// Its height in metres, about.
     pub(super) height: f64,
+    pub(super) kind: Kind,
+    /// Its crown's radius in metres, about.
+    pub(super) crown: f64,
+    /// Dead wood (#527): it shades and crowds nothing, but its trunk still stands there.
+    pub(super) dead: bool,
 }
 
 /// The crowned trees of a cube of sites, a slot each.
@@ -548,14 +559,37 @@ impl Planet {
         frame: [[f64; 3]; 3],
         cache: &mut detail::Cache,
     ) -> [f64; 4] {
+        let [ahead, aside, up] = frame;
+        let mut sides = [0.0; 4];
+        self.for_neighbours(anchor, up, cache, |n, d| {
+            let at = [dot(d, ahead) / M, dot(d, aside) / M];
+            let away = (at[0] * at[0] + at[1] * at[1]).sqrt();
+            // Nearer than a Voxel is the tree itself.
+            if n.dead || away < 0.05 || away >= NEAR {
+                return;
+            }
+            let weight = (1.0 - away / NEAR) * (n.height / FULL_HEIGHT).clamp(0.2, 1.2);
+            onto(&mut sides, [at[0] / away, at[1] / away], weight);
+        });
+        sides
+    }
+
+    /// Calls `see` with each crowned tree of the cubes of sites within [`NEAR`] of `anchor` that
+    /// is not more than [`NEAR_HIGH`] above or below it, and the way to it in Voxels, in the order
+    /// of the cubes and of each cube's list.
+    pub(super) fn for_neighbours(
+        &self,
+        anchor: [f64; 3],
+        up: [f64; 3],
+        cache: &mut detail::Cache,
+        mut see: impl FnMut(&Neighbour, [f64; 3]),
+    ) {
         let id = self.sites_id(Layer::Trees);
         let reach = NEAR * M;
         let (first, last) = (
-            anchor.map(|c| cube_of(c - reach)),
-            anchor.map(|c| cube_of(c + reach)),
+            anchor.map(|c| cube_of(c - reach, SITE_CELL)),
+            anchor.map(|c| cube_of(c + reach, SITE_CELL)),
         );
-        let [ahead, aside, up] = frame;
-        let mut sides = [0.0; 4];
         for z in first[2]..=last[2] {
             for y in first[1]..=last[1] {
                 for x in first[0]..=last[0] {
@@ -564,19 +598,13 @@ impl Planet {
                         .unwrap_or_else(|| self.neighbours_of(id, cube, cache));
                     for n in found.iter().flatten() {
                         let d = minus(n.anchor, anchor);
-                        let at = [dot(d, ahead) / M, dot(d, aside) / M];
-                        let away = (at[0] * at[0] + at[1] * at[1]).sqrt();
-                        // Nearer than a Voxel is the tree itself.
-                        if away < 0.05 || away >= NEAR || dot(d, up).abs() > NEAR_HIGH * M {
-                            continue;
+                        if dot(d, up).abs() <= NEAR_HIGH * M {
+                            see(n, d);
                         }
-                        let weight = (1.0 - away / NEAR) * (n.height / FULL_HEIGHT).clamp(0.2, 1.2);
-                        onto(&mut sides, [at[0] / away, at[1] / away], weight);
                     }
                 }
             }
         }
-        sides
     }
 
     /// What the ground, the water, the wind and the Climate say round the tree of `spot` in `row`.
@@ -663,7 +691,17 @@ impl Planet {
         let row = biomes::table().get(spot.biome);
         let mut around = self.surroundings(row, spot, cache);
         let (ahead, aside) = tangents(spot.up);
-        around.crowd = self.crowding(spot.anchor, [ahead, aside, spot.up], cache);
+        around.crowd = if site.kind.layer() == Layer::Giants {
+            // A giant stands over the trees: a grove's redwoods are one another's forest, and a
+            // lone jungle giant is open above the canopy.
+            [self.grove_share(spot.up).max(LONE_CROWD); 4]
+        } else {
+            // In a redwood grove the giants' shade crowds a tree as a forest does, though few
+            // of its own layer are left round it.
+            let shade = self.grove_share(spot.up) * SOME_SIDE;
+            self.crowding(spot.anchor, [ahead, aside, spot.up], cache)
+                .map(|w| w.max(shade))
+        };
         // A draw of its own, far past what the tree's growth takes.
         let mut dice = site.dice_after(TWIST_DRAW);
         let (x, y) = (dice.between((-1.0, 1.0)), dice.between((-1.0, 1.0)));
@@ -679,6 +717,9 @@ impl Planet {
             *slot = Some(Neighbour {
                 anchor: site.spot.anchor,
                 height: site.about_height(),
+                kind: site.kind,
+                crown: site.about_crown(),
+                dead: self.fate(site).is_some(),
             });
         }
         found

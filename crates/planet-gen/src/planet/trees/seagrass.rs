@@ -619,7 +619,14 @@ mod tests {
         let bare = full.clone().without_blades();
         for &up in meadows() {
             for coord in block(&full, 0, up) {
-                assert!(!bare.sea_plants_may_stand(0, coord));
+                // Without the blades only the mangroves of a shore near by (#533) may.
+                let low = coord.0.map(|c| f64::from(c) * f64::from(BRICK_SIZE));
+                let high = low.map(|l| l + f64::from(BRICK_SIZE));
+                let corners = std::array::from_fn(|i| {
+                    std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
+                });
+                let mangroves = bare.mangroves_in_box(&corners, radii_of_box(low, high));
+                assert_eq!(bare.sea_plants_may_stand(0, coord), mangroves);
             }
             let deep = up.map(|u| u * (full.shape.sea - 20.0 * VOXELS_PER_METRE));
             let high = up.map(|u| u * (full.shape.sea + 2.0 * VOXELS_PER_METRE));

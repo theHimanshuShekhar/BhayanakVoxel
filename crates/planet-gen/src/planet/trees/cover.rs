@@ -362,7 +362,11 @@ mod tests {
             assert_eq!(kind.layer(), Layer::Undergrowth, "{name}");
         }
         for name in super::super::KIND_NAMES {
-            assert_eq!(Kind::parse(name).unwrap().0.layer(), Layer::Trees, "{name}");
+            let layer = match name {
+                "redwood" | "jungle_giant" => Layer::Giants,
+                _ => Layer::Trees,
+            };
+            assert_eq!(Kind::parse(name).unwrap().0.layer(), layer, "{name}");
             assert!(Kind::parse_cover(name).is_none(), "{name}");
         }
         assert!(Kind::parse_cover("moss").is_none());
@@ -573,11 +577,11 @@ mod tests {
                                     continue;
                                 }
                                 checked += 1;
-                                let want = full.plant_in(
-                                    Layer::Undergrowth,
-                                    samples.at(local),
-                                    samples.size,
-                                );
+                                // The middle storey's bushes are thinned as cover is (#435),
+                                // and they win over it.
+                                let ask =
+                                    |layer| full.plant_in(layer, samples.at(local), samples.size);
+                                let want = ask(Layer::Middle).or_else(|| ask(Layer::Undergrowth));
                                 assert_eq!(with.get(local), want, "{coord:?} {local:?} {level}");
                                 if let Some(m) = want {
                                     cover += 1;
@@ -626,7 +630,9 @@ mod tests {
                         with_cover += 1;
                         assert!(!full.air_below(level, coord), "a hole: {coord:?} {level}");
                         assert!(
-                            full.plant_reach(Layer::Undergrowth, level, low, high) > 0.0,
+                            [Layer::Middle, Layer::Undergrowth]
+                                .iter()
+                                .any(|&l| full.plant_reach(l, level, low, high) > 0.0),
                             "{coord:?} {level}"
                         );
                         // Nor is any brick above it, at any level up the pyramid: the loader
@@ -817,12 +823,15 @@ mod tests {
         // The most that a cube of cover holds is under what the budget counts.
         let planet = planet();
         let (first, last) = (
-            scan().boxes[0].1.map(cube_of),
-            scan().boxes[0].2.map(cube_of),
+            scan().boxes[0].1.map(|c| cube_of(c, SITE_CELL)),
+            scan().boxes[0].2.map(|c| cube_of(c, SITE_CELL)),
         );
         let mut most = 0;
         for &(_, low, high) in &scan().boxes {
-            let (first, last) = (low.map(cube_of), high.map(cube_of));
+            let (first, last) = (
+                low.map(|c| cube_of(c, SITE_CELL)),
+                high.map(|c| cube_of(c, SITE_CELL)),
+            );
             for z in first[2]..=last[2] {
                 for y in first[1]..=last[1] {
                     for x in first[0]..=last[0] {

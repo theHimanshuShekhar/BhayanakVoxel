@@ -242,7 +242,7 @@ fn grows_whole(kind: Kind, age: usize, shaping: Shaping, name: &str) {
         false,
         None,
         &mut super::connected::dice(dice),
-        Extra::Placed(shaping, super::place::Stand::Plain),
+        Extra::Placed(shaping, super::place::Stand::Plain, None),
     );
     assert!(
         tree.height <= UP_REACH && tree.width <= SIDE_REACH,

@@ -185,6 +185,7 @@ fn biome_rgb(name: &str) -> Rgb {
         "Cold steppe" => [170, 170, 120],
         "Snowy plains" => [250, 252, 255],
         "Sandy beach" => [250, 235, 170],
+        "Mangrove coast" => [20, 110, 90],
         "Rocky cliff coast" => [110, 100, 100],
         "Frozen coast" => [200, 225, 235],
         "Warm shelf" => [60, 190, 200],
