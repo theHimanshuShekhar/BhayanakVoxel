@@ -345,14 +345,11 @@ impl Planet {
         let bits = self.cover_density.to_bits();
         let curtains = self.curtain_density.to_bits();
         // What [`Tree::fitted`] changes of a tree as it is built.
-        let fit = [
-            i32::from(self.mass_from),
-            self.carve_up_to.to_bits() as i32,
-            (self.carve_up_to.to_bits() >> 32) as i32,
-        ];
-        let id = if fit == [6, 0, (CLUMP_UP_TO.to_bits() >> 32) as i32] {
+        let id = if self.mass_from == MASS_LEVELS.0 && self.carve_up_to == CLUMP_UP_TO {
             id
         } else {
+            let bits = self.carve_up_to.to_bits();
+            let fit = [i32::from(self.mass_from), bits as i32, (bits >> 32) as i32];
             crate::hash(id, fit)
         };
         match layer {

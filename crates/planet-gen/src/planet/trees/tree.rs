@@ -29,10 +29,10 @@ pub(crate) struct Tree {
     pub(super) broken: bool,
     /// The cavity in its trunk, and the scar a fire left on it (#527).
     pub(super) hollow: Option<Hollow>,
+    pub(super) scar: Option<Scar>,
     /// The widest Voxel that shows the holes in its leaves ([`CLUMP_UP_TO`], less on a weak
     /// machine).
     carve_up_to: f64,
-    pub(super) scar: Option<Scar>,
     /// The radius of its trunk at the foot in Voxels, round which its bark is unrolled.
     pub(super) girth: f32,
     /// How deep the broken shell of its leaves goes, in Voxels.
@@ -806,12 +806,10 @@ impl Tree {
         self.width = self.width.max(extents.side);
     }
 
-    /// The moss that the tree takes where it grows: cushions on an old temperate tree, a skirt
-    /// round a foot in a wet or a shady place, none elsewhere (#525).
     /// The tree as a machine draws it (#534): the holes in its leaves up to Voxels `carve_up_to`
     /// wide, and, on a tree or a giant that has masses, those from level `mass_from` in place of
-    /// its clusters. Nothing of level 0 changes but which Voxels of a crown are holes above
-    /// `carve_up_to`, which is at least 2.
+    /// its clusters. Level 0 does not change: `carve_up_to` is at least 2, and its Voxels are 1
+    /// wide.
     pub(super) fn fitted(mut self, layer: Layer, mass_from: u8, carve_up_to: f64) -> Tree {
         self.carve_up_to = carve_up_to;
         let masses = |p: &Prim| p.leaf && p.lo & !CENTER_CLAIM == MASS_LEVELS.0;
@@ -830,6 +828,8 @@ impl Tree {
         self
     }
 
+    /// The moss that the tree takes where it grows: cushions on an old temperate tree, a skirt
+    /// round a foot in a wet or a shady place, none elsewhere (#525).
     pub(super) fn mossy(mut self, moisture: f64, crowd: f64) -> Tree {
         // A mangrove's roots stand in salt water, where no moss grows.
         let woody = self.kind.layer() != Layer::Undergrowth
