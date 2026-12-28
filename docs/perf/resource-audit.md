@@ -2211,6 +2211,41 @@ pass, texture or buffer.
   branch and a few noise evaluations on a fall-flagged water face, fading out past 100 m, and flat
   water is bit-for-bit unchanged; no GPU timing gate is added.
 
+### Brought onto main (generator 37, 100 km Planet)
+
+The numbers above are from the old 320 km Planet. Today, client seed, 4096² map:
+
+- **Counts**: 859 junction drops of 2 m or more, 19,788 steep edges (slope over 0.3), 146,800 river
+  edges; 117 places where a river drops over 4 m into the sea (up to 56 m). The tallest junction
+  drop is 25 m and the tallest steep edge falls 75 m.
+- **`gen_cost`**, one thread, release, `--sets "spawn ring,river" --runs 5 --stride 4`, main
+  `9904ae84` then this change, back to back on a shared Windows box (16 threads, other jobs and a
+  game open), median µs a brick with the range of the five runs:
+
+  | set | main `9904ae84` | with falls (`fbc801b6`) |
+  |---|---|---|
+  | spawn ring (level 0, gated) | 35.14 (29.27–37.67) | 32.76 (31.45–40.57) |
+  | river | 127.46 (110.73–200.95) | 83.48 (76.91–91.81) |
+
+  No regression shows, and nothing finer can be read from it: main's run took the load (and built
+  the map first), so the lower river number is not a speed-up. The river set's bounds scan reads
+  1.75 µs a brick on main and 2.64 µs with falls, though on the quieter run. Recorded, not gating.
+
+Follow-ups (none blocks the merge):
+
+- **Breaks in the sheet.** A walk down the centrelines round four falls finds places where the
+  ground drops more in one Voxel column than the 6-Voxel sheet covers: mostly 0.05-0.2 m slivers
+  where the face is steeper than 6 Voxels a column, and a few real steps, the worst about 6 m
+  (16.63° S, 177.10° W). The ground there is main's, unchanged by the curtain. Fix the steps in
+  the junction shaping, or let the sheet's thickness follow the next column's ground.
+- **Mist range.** Feet come only from level-0 fall bricks held in the store, so the mist shows
+  within tens of metres and `FALLS_NEAR_M` 256 m is never reached. Feeding the list from the
+  generator's falls instead would reach it.
+- **Fall clustering** is serial on the frame thread and runs when the level-0 fall set changes;
+  its cost is not measured.
+- **`client lookdev`** gives bricks generated on demand no water entry, so a fall beyond the first
+  load renders dry there.
+
 ## Mist at the foot of falls (#371)
 
 The list (`BrickStore::fall_feet`) keeps the set of level 0's fall-flagged bricks, clusters them
