@@ -107,6 +107,10 @@ const CHUTE_WALL: f64 = 1.5;
 
 /// How much deeper than a river of its width a tall fall's chute is cut, in metres.
 const CHUTE_DEEPER: f64 = 0.4;
+
+/// Past the node where a tall fall's reach starts, how far along its chord, in metres, the reach
+/// above has given up what is left of its own fall and stands at the lower one's level.
+const CHUTE_JOIN: f64 = 6.0;
 /// `2^(k/32)` for `k` in 0 to 31, by repeated multiplication (no `powf`).
 const ROOT: [f64; 32] = {
     let step = 1.021_897_148_654_116_7; // 2^(1/32)
@@ -309,6 +313,9 @@ struct Edge {
     /// distance, both in Voxels), else 0: the round end of this one goes on falling so, and does
     /// not hang at the end's level over what falls away from there.
     past: f64,
+    /// The direction [`Edge::past`] is measured along: the next reach's chord, so that the two
+    /// reaches have one level past the node however the river bends there.
+    past_along: [f64; 3],
     /// A cap of the unit sphere that holds the polyline: centre and radius (a chord).
     centre: [f64; 3],
     radius: f64,
@@ -395,7 +402,7 @@ pub(crate) struct Bounds {
     pub high: f64,
     /// The highest the water can be there (negative infinity if there is none), the channels' and
     /// lakes' surfaces and the wet film of a junction step under [`LEDGE`] (0.12 m over the lip's
-    /// ground).
+    /// ground, [`CURTAIN`] Voxels on a tall fall's chute).
     pub water: f64,
     /// The lowest the water can be there (positive infinity if there is none): a brick over a fall
     /// has the upper pool's surface and the lower one's, and the bed under the lower one is within
@@ -995,7 +1002,7 @@ impl Near {
         }
         let high = carved.max(lip).min(cap);
         // At a junction step of two channels within `LEDGE` of each other, `shape` wets a dry lip
-        // with a film 0.12 m over the ground (0.09 m over the lip's original ground), which is
+        // with a film 0.12 m over the ground (on a tall fall's chute `CURTAIN` Voxels), which is
         // above every channel's own level: the water bound covers it wherever such a pair of
         // channels can be in fall range over the hull.
         let film = fall_levels.iter().enumerate().any(|(i, &(lo, hi))| {
@@ -1004,7 +1011,7 @@ impl Near {
             })
         });
         if water.is_finite() && film {
-            water = water.max((lip + 0.12) * VPM);
+            water = water.max(lip * VPM + CURTAIN);
         }
         // The curtain of a junction drop: where a higher channel's cap holds up a lower
         // channel's ground over the hull, and the point is within the higher river's width at
@@ -1405,7 +1412,7 @@ impl Near {
                     // A junction ledge at or over the fall threshold, as wide as the higher
                     // river at its lip: the curtain's face is the lower channel's ground here,
                     // held up by this higher channel's cap (#370).
-                    if gap > LEDGE && r.s <= q.raw_half && !chute {
+                    if gap > LEDGE && r.s <= q.raw_half {
                         cap_high = cap_high.max(q.water);
                     }
                 }
@@ -1461,11 +1468,22 @@ impl Near {
         // At a junction step of 2 m or less a dry lip keeps a thin film of water on its
         // ground, so the river continues instead of breaking into dry strips; a real fall
         // (over 2 m) may still leave its dry ledge (#370, #389).
-        if fall_span > 0.0 && fall_span <= LEDGE && water.is_finite() && surface <= ground * VPM {
+        // On a tall fall's chute the film is as thick as a curtain, and water thinner than a
+        // film is one: the next Voxel column down is several Voxels lower, and a thinner sheet
+        // shows the rock between them.
+        let chute = fall_span > 0.0 && all().any(|r| self.edges[r.edge].straight && r.s < r.half);
+        let thin = if chute { 0.12 * VPM } else { 0.0 };
+        if fall_span > 0.0
+            && fall_span <= LEDGE
+            && water.is_finite()
+            && surface <= ground * VPM + thin
+        {
             let natural = surface / VPM;
             let drop = if ground - natural > 0.6 { 0.25 } else { 0.03 };
-            ground -= drop;
-            surface = (ground + 0.12) * VPM;
+            if surface <= ground * VPM {
+                ground -= drop;
+            }
+            surface = (ground + if chute { CURTAIN / VPM } else { 0.12 }) * VPM;
         }
         // Water only where the ground is under its surface: a dry ledge or fall has none.
         if surface <= ground * VPM {
@@ -1628,25 +1646,29 @@ impl Edge {
 
     /// The surface in Voxels at the point `dir`, a share `t` of the way along: [`Edge::level_at`],
     /// falling on past the end where a straight stretch starts there ([`Edge::past`]), for as far
-    /// as the river is wide there.
+    /// as the river is wide there. Past the node is measured along the next reach's chord
+    /// ([`Edge::past_along`]), as that reach measures its own level: the two agree however the
+    /// river bends at the node, so neither stands over the other as a shelf or a wall of water.
     fn level_near(&self, dir: [f64; 3], t: f64, planet: f64) -> f64 {
         let level = self.level_at(t);
         if self.past == 0.0 || t <= 0.5 {
             return level;
         }
-        let end = self.pts[PARTS];
-        let along = norm(sub(end, self.pts[PARTS - 1]));
-        let beyond = (dot(sub(dir, end), along) * planet).clamp(0.0, 2.0 * self.hw[1] * VPM);
-        level - self.past * beyond
+        let beyond = (dot(sub(dir, self.pts[PARTS]), self.past_along) * planet)
+            .clamp(0.0, 2.0 * self.hw[1] * VPM);
+        // Past the node along that chord the level is the next reach's: what is left of this
+        // one's own fall, where the point is short of the node on its own chord, is given up.
+        let own = (level - self.level[1]) * smoothstep(0.0, CHUTE_JOIN * VPM, beyond);
+        level - (self.past * beyond + own) * smoothstep(0.5, 0.75, t)
     }
 
     /// The least the surface is from `t` down the edge to the end and past it.
     fn lowest(&self, t: f64) -> f64 {
         let level = self.level_at(t);
-        if self.past == 0.0 || t < 0.999 {
+        if self.past == 0.0 || t <= 0.5 {
             level
         } else {
-            level - self.past * 2.0 * self.hw[1] * VPM
+            self.level[1] - self.past * 2.0 * self.hw[1] * VPM
         }
     }
 
@@ -1754,16 +1776,18 @@ impl Edge {
         let metres = planet / VPM;
         let straight = map.falls().tall(map, (f, i, j));
         // How fast a tall fall after this one falls where it starts.
-        let past = map
+        let (past, past_along) = map
             .falls()
             .receiver(map, (rf, ri, rj))
             .filter(|_| !ocean && map.falls().tall(map, (rf, ri, rj)))
             .and_then(|(nf, ni, nj)| {
                 let (_, level, _) = Edge::ends(map, (rf, ri, rj), (nf, ni, nj))?;
-                let far = chord(pb, node(nf, ni, nj)) * planet;
-                Some((level[0] - level[1]).max(0.0) / far.max(1.0))
+                let next = node(nf, ni, nj);
+                let far = chord(pb, next) * planet;
+                let slope = (level[0] - level[1]).max(0.0) / far.max(1.0);
+                Some((slope, norm(sub(next, pb))))
             })
-            .unwrap_or(0.0);
+            .unwrap_or((0.0, [0.0; 3]));
         let tangent = |face: usize, i: u32, j: u32, code: u8, toward: [f64; 3]| {
             let (di, dj) = flow_direction(code);
             if di == 0.0 && dj == 0.0 {
@@ -1828,6 +1852,7 @@ impl Edge {
             level: [level_a, level_b],
             straight,
             past,
+            past_along,
             centre: c,
             radius: r,
         })
@@ -3721,7 +3746,7 @@ mod tests {
                 .iter()
                 .map(|across| {
                     let off = across * hw * VPM / planet;
-                    let mut line = Vec::new();
+                    let mut dirs: Vec<[f64; 3]> = Vec::new();
                     for seg in edge.pts.windows(2) {
                         let side = norm(cross(seg[0], sub(seg[1], seg[0])));
                         let n = (chord(seg[0], seg[1]) * planet).ceil().max(1.0) as usize;
@@ -3729,11 +3754,24 @@ mod tests {
                             let t = k as f64 / n as f64;
                             let on = norm(add(seg[0], mul(sub(seg[1], seg[0]), t)));
                             let dir = norm(add(on, mul(side, off)));
-                            let (elev, shape) = shaped(&near, dir, 1.0);
-                            line.push((elev + shape.offset, shape.water));
+                            // Beside a bend the line jumps at the joint between two stretches:
+                            // the columns it jumps over are walked too.
+                            if let Some(&last) = dirs.last() {
+                                let gap = (chord(last, dir) * planet).ceil() as usize;
+                                for g in 1..gap {
+                                    let share = g as f64 / gap as f64;
+                                    dirs.push(norm(add(last, mul(sub(dir, last), share))));
+                                }
+                            }
+                            dirs.push(dir);
                         }
                     }
-                    line
+                    dirs.into_iter()
+                        .map(|dir| {
+                            let (elev, shape) = shaped(&near, dir, 1.0);
+                            (elev + shape.offset, shape.water)
+                        })
+                        .collect()
                 })
                 .collect()
         };
