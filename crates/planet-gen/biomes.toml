@@ -348,7 +348,7 @@ cover = [
     { kind = "mushroom", density = 0.12 },
 ]
 plants = [
-    { kind = "spruce", density = 0.389, lead = true, cool = 0.2 },
+    { kind = "spruce", density = 0.65, lead = true, cool = 0.2 },
     { kind = "fir", density = 0.071, lead = true, dry = -0.4 },
     { kind = "larch", density = 0.028, lead = true, cool = 0.5, dry = 0.3 },
     { kind = "birch", density = 0.0125, lead = true, cool = -0.6 },

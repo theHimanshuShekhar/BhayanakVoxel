@@ -44,6 +44,7 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 
 - **Rivers of the dry Biomes stay green ribbons.** Willow, oak and acacia are mixed in by the water with the palms and poplars, so the band within 40 m of it has trees at a forest's density. Away from water these Biomes are as they were.
 - **Counts stay as today.** The crown cover per Biome doesn't change; only the kinds do.
+- **Boreal valleys are denser** (2026-12-28). With the whole tree train their canopy cover was 0.47, under the 0.50 floor, so spruce is 0.65 in their row (0.389 before): about 9% more trees, as many as the row can hold (every candidate spot takes one), and spruce 84% of them (76% before). Fir, larch, birch and pine are each about a third rarer there. Cover is 0.51.
 - **Patches.** Each patch of 50 to 150 m has one lead kind, with the others mixed in.
 - **The mix follows the Climate** inside a Biome, so a cool Temperate forest has more fir and pine than a warm one. No hard line between Biomes.
 - **Old-forest patches:** 1 patch in 20, 100 to 300 m across, where very old trees and dead wood are common.
