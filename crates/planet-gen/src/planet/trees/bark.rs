@@ -590,6 +590,8 @@ pub(super) enum Moss {
     Skirt,
     /// Cushions up one side with lichen above, on old temperate trees.
     Cushions,
+    /// Along the top of a trunk that lies, in a damp place.
+    Top,
 }
 
 /// `under` with `moss` over it, `side` being 1 on the mossy side of the trunk and -1 on the dry
@@ -618,6 +620,14 @@ pub(super) fn mossed(
     };
     match moss {
         Moss::None => under,
+        // `side` is how far up the trunk's side the place is.
+        Moss::Top => {
+            if side + 0.9 * (clump - 0.5) + 0.3 * (speckle - 0.5) > 0.66 {
+                grown(under.relief.max(-0.5) + 0.4)
+            } else {
+                under
+            }
+        }
         Moss::Skirt => {
             if h + 5.0 * (speckle - 0.5) < 4.0 + 16.0 * clump {
                 grown(under.relief.max(-0.5) + 0.4)

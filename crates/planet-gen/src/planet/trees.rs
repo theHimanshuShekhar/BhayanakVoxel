@@ -149,6 +149,7 @@ mod seagrass;
 mod shape;
 mod sites;
 mod species;
+mod splinter;
 mod strands;
 #[cfg(test)]
 pub(in crate::planet) mod tests;
