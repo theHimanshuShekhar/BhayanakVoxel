@@ -392,13 +392,7 @@ pub(in crate::planet) mod tests {
                 }
                 for (local, material) in voxels(&brick).step_by(5) {
                     let at = samples.at(local);
-                    if material == Some(MANGROVE_ROOT_MATERIAL) {
-                        assert_eq!(
-                            planet.mangrove_at(level, at, Some(WATER)),
-                            material,
-                            "level {level} {at:?}"
-                        );
-                    } else if material == Some(WATER) {
+                    if material == Some(MANGROVE_ROOT_MATERIAL) || material == Some(WATER) {
                         assert_eq!(
                             planet.mangrove_at(level, at, Some(WATER)),
                             material,
