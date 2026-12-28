@@ -131,7 +131,12 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// depth, the past ice age carves the valleys, cirques and fjords, and Glaciers lie in them
 /// today, with stripes of rubble and crevasses. No Plant, Formation, crystal cluster or Spawn
 /// stands under their ice.
-pub const GENERATOR_VERSION: u32 = 37;
+///
+/// 38 is the tree train: young trees and bushes of the middle storey (#435), leaning cliffs of
+/// broken rock beds (#593), the Mangrove coast (#533), vines, beards and woody ropes (#529),
+/// dead wood, broken tops, hollows, fire scars and storm gaps (#527), and the giants: redwood
+/// groves and lone jungle giants (#528).
+pub const GENERATOR_VERSION: u32 = 38;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
