@@ -39,9 +39,10 @@ const MARGIN: i32 = 32;
 const BAND: f64 = (2 * MARGIN) as f64;
 /// Lattice points along a side of a tile, margins included.
 const SIDE: usize = (CORE + 2 * MARGIN) as usize + 1;
-/// The size of the Voxels that the input surface is sampled with: 6.4 m, so it has the detail's
-/// octaves down to 25.6 m.
-const INPUT_SIZE: f64 = 128.0;
+/// The size of the Voxels that the input surface is sampled with: 32 m, so it has the detail's
+/// octaves down to 128 m only. With the finer ones the water stopped in their hollows and the pass
+/// made short pits, not gullies.
+const INPUT_SIZE: f64 = 640.0;
 /// Lattice cells between samples of the input surface (16 m), and of the hardness (64 m).
 const INPUT_STEP: usize = 2;
 const HARD_STEP: usize = 8;
@@ -73,22 +74,26 @@ const WIDE: f64 = 128.0;
 /// metres), the area under which no channel forms and the area over which it grows no stronger (the
 /// map's valleys carry what is more), and the share of each point's distance to its neighbours'
 /// mean that the hillslopes' diffusion takes at a step.
-const AREA_REACH: usize = 18;
+const AREA_REACH: usize = 30;
 const STEPS: usize = 7;
-const ERODIBILITY: f64 = 0.045;
+const ERODIBILITY: f64 = 0.1;
 const CHANNEL_AREA: f64 = 400.0;
 const MOST_AREA: f64 = 20_000.0;
 const DIFFUSION: f64 = 0.05;
+/// How much deeper the kept high-pass is made than the erosion left it: as it was left, half of the
+/// ground moved by under 0.7 m, which no eye finds among the detail's bumps.
+const DEPTH: f64 = 3.0;
 /// The half width of the box blur of the high-pass, in cells, run twice.
 const BLUR: usize = 6;
 /// Sweeps that raise a hollow of the routing surface towards its way out.
 const FILLS: usize = 4;
 /// The seed noise that decides where the water first gathers on an even slope: (cells, metres).
-const NOISE: [(i32, f64); 2] = [(4, 0.9), (2, 0.4)];
+const NOISE: [(i32, f64); 2] = [(4, 0.25), (2, 0.1)];
 const NOISE_SALT: u64 = 0x5b8d_1c73_90ae_f241;
 
-/// The share of the gullies that Voxels `size` wide have: whole up to 40 cm (level 3, within about
-/// 800 m), then less with each level, and none from 3.2 m (level 6, about 3 km) up.
+/// The share of the gullies that Voxels `size` wide have: whole up to 40 cm (level 3), then less
+/// with each level, and none from 3.2 m (level 6) up. Level L starts 2^L times `d0` from the eye,
+/// so at 1080p they are whole to about 600 m and gone from about 2.5 km.
 pub(crate) fn size_weight(size: f64) -> f64 {
     if size < 16.0 {
         1.0
@@ -431,7 +436,7 @@ impl Gullies {
         let dry = distance_from(&ground.wet);
         (0..SIDE * SIDE)
             .map(|k| {
-                let high = (change[k] - low_pass[k]) * VOXELS_PER_METRE;
+                let high = (change[k] - low_pass[k]) * DEPTH * VOXELS_PER_METRE;
                 let clamp = if high < 0.0 { CUT } else { RIB };
                 let kept = high / (1.0 + high.abs() / clamp) * smooth(dry[k] / WET_FADE);
                 (kept * UNIT) as i16
