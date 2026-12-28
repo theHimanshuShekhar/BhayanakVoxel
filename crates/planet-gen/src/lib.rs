@@ -137,7 +137,10 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// broken rock beds (#593), the Mangrove coast (#533), vines, beards and woody ropes (#529),
 /// dead wood, broken tops, hollows, fire scars and storm gaps (#527), and the giants: redwood
 /// groves and lone jungle giants (#528).
-pub const GENERATOR_VERSION: u32 = 38;
+///
+/// 39 is the vines of cliffs (#530): a skin of vines on steep rock and curtains from leaning
+/// cliffs' lips in the jungles and Wetlands, and leaning cliffs in the Jungle mountains.
+pub const GENERATOR_VERSION: u32 = 39;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
