@@ -29,3 +29,5 @@ libc = "0.2"
 png = "0.18.1"
 # The examples time a thread by its own CPU time, which a loaded machine does not stretch.
 libc = "0.2"
+zstd = "0.14.6"
+lz4_flex = "1.0.1"
