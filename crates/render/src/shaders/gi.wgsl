@@ -324,6 +324,30 @@ fn gi_lattice_offset(n: u32) -> vec2<u32> {
     return vec2<u32>(select(0u, 1u, k == 1u || k == 2u), select(0u, 1u, k == 1u || k == 3u));
 }
 
+// More rays where the camera is near (#489): beyond its lattice pixel, a 2 x 2 block traces up to
+// `frame.gi_reach.z` of its pixels a frame, where a Voxel is two pixels or more (`footprint`, Voxels
+// a pixel, at most this). Far surfaces keep the one.
+const GI_NEAR_FOOTPRINT = 0.5;
+
+fn gi_footprint(hit: Hit, size: vec2<u32>) -> f32 {
+    return hit.t * 2.0 * camera.params.x / f32(size.y);
+}
+
+// Which frame of the four of `gi_lattice_offset` pixel `id` is the lattice's in.
+fn gi_lattice_index(id: vec2<u32>) -> u32 {
+    let o = id & vec2<u32>(1u);
+    return select(select(0u, 3u, o.y == 1u), select(2u, 1u, o.y == 1u), o.x == 1u);
+}
+
+// Whether `gi_trace` traces pixel `id` (of `hit`) this frame: the block's lattice pixel always, and
+// the next `rays - 1` of the lattice's order where the surface is near. `dispatch_gi` runs a layer
+// of blocks for each.
+fn gi_traced(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> bool {
+    let layer = (gi_lattice_index(id) - frame.gi.x) & 3u;
+    return layer == 0u
+        || (layer < u32(frame.gi_reach.z) && hit.hit && gi_footprint(hit, size) <= GI_NEAR_FOOTPRINT);
+}
+
 // The normal that a pixel's light is gathered about: the smooth one where the normals pass made one,
 // else the face's.
 fn gi_normal(pixel: vec2<u32>, hit: Hit) -> vec3<f32> {
@@ -342,12 +366,17 @@ fn gi_light_at(at: vec2<u32>) -> vec3<f32> {
     return stored.xyz / max(stored.w, 1.0);
 }
 
-// The light of the pixel `id` of `hit`, from the samples that `gi_trace` wrote this frame: the
+// The light of the pixel `id` of `hit`, from the samples that `gi_trace` wrote this frame: its own
+// where it was traced (`gi_traced`), else the
 // bilinear mean of the lattice's four points round it, of those on its surface (the point's normal
 // is the pixel's, the smooth one, so that the faces of a rough ground are one surface, and it is
 // within a few voxels of the pixel's plane: a sample from across an edge is not its light). If none
 // is, the nearest in plane distance of the ones that hit anything.
 fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
+    if gi_traced(id, hit, size) {
+        // lighting: Bounce light
+        return gi_light_at(id);
+    }
     let normal = gi_normal(id, hit);
     let offset = vec2<i32>(gi_lattice_offset(frame.gi.x));
     let rel = vec2<i32>(id) - offset;
@@ -356,7 +385,7 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
     // Within a few voxels of the plane, and a little more the farther the pixel is (its footprint
     // grows with the distance): the voxel's own quantisation and a rough ground, not a second
     // surface behind an edge.
-    let footprint = hit.t * 2.0 * camera.params.x / f32(size.y);
+    let footprint = gi_footprint(hit, size);
     let tolerance = 2.0 + 2.0 * footprint;
     var sum = vec3<f32>(0.0);
     var total = 0.0;
@@ -432,12 +461,17 @@ fn gi_samples(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
     let size = textureDimensions(gbuffer);
-    let id = vec3<u32>(block.xy * 2u + gi_lattice_offset(frame.gi.x), 0u);
+    // Layer 0 is the block's lattice pixel; each layer after it is the next pixel of the lattice's
+    // order, traced only where the camera is near (`gi_traced`).
+    let id = vec3<u32>(block.xy * 2u + gi_lattice_offset(frame.gi.x + block.z), 0u);
     if id.x >= size.x || id.y >= size.y {
         return;
     }
     var gi = vec3<f32>(0.0);
     var hit = load_hit(id.xy);
+    if !gi_traced(id.xy, hit, size) {
+        return;
+    }
     // Only with the cache's GI: the sun-and-sky-only view has none, and the bench's flat-ambient
     // baseline has its constant in `shade` instead.
     if hit.hit && frame.light.y == 1u {
@@ -451,7 +485,9 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
         let pixel_seed = pixel_hash(id.xy, GI_SEED);
         let gathered = gi_gather(ray, hit, normal, pixel_seed);
         gi = gathered.light;
-        if pixel_hash(id.xy, GI_SEED ^ frame.gi.x) % GI_FEED_ONE_IN == 0u {
+        // The cache is fed by the lattice pixels alone: how much of its light comes from what is
+        // on screen does not depend on the ray count.
+        if block.z == 0u && pixel_hash(id.xy, GI_SEED ^ frame.gi.x) % GI_FEED_ONE_IN == 0u {
             // The surface's own sample, with the sun's light there as `shadows` found it, is what
             // the cell holds.
             // The clouds over the surface take their share of the key light; `gi` has the sky's

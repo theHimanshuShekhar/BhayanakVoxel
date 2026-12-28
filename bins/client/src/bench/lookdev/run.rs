@@ -128,6 +128,7 @@ Weather's, a light breeze under a clear sky, if not given); --water-tier floor|c
 drawn at (the machine's if not given)\n  \
 --specular-tier floor|ceiling (#404): whether very smooth surfaces get the traced mirror ray (the machine's\n  \
 if not given)\n  \
+--gi-rays 1..4 (#489): the bounce rays a 2x2 block traces near the camera, pinned (the machine's most if not)\n  \
 --d0-shift LEVELS: test only, draw every level LEVELS coarser (d0 / 2^LEVELS; 0 to 10, default 0)\n  \
 --cold T[,T...] (#432): instead of all of the above, the cold start's look: a cold start at the Spawn, level,\n  \
 and at each T seconds of loading after control the frozen fill settled, then the last state (board.png, a PNG\n  \
@@ -409,6 +410,14 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                 options.gi_reach = Some(crate::gi_reach::parse(&value(
                     crate::gi_reach::VALUE_HELP,
                 )?)?);
+            }
+            "--gi-rays" => {
+                let rays = value("1 to 4")?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=4).contains(n))
+                    .ok_or(format!("--gi-rays is 1 to 4\n{USAGE}"))?;
+                render::set_process_gi_rays(Some(render::GiRays::new(rays)));
             }
             "--d0-shift" => {
                 options.d0_shift = value("levels")?
@@ -863,6 +872,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         // The clouds draw at the machine's ceiling, as a kept picture must: the controller adapts to
         // this run's timings, and a contact sheet does not follow them (#337).
         gpu.pin_cloud_tier_to_machine();
+        gpu.pin_gi_rays_to_machine();
         // The Primary images are drawn under the Weather the flags say (#335); clear by default.
         gpu.set_weather(options.weather);
         gpu.set_water_time(options.water_time);
@@ -996,6 +1006,7 @@ fn emissive_room(options: &Options) -> Result<Section, Box<dyn Error>> {
     let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &view.scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.pin_gi_rays_to_machine();
     let dir = "room";
     std::fs::create_dir_all(options.out.join(dir))?;
     let mut section = Section {

@@ -268,6 +268,7 @@ fn set_up(
     gpu.set_planet_radius(planet.sea_radius());
     // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
+    gpu.pin_gi_rays_to_machine();
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
     gpu.set_weather(settings.weather);
     gpu.set_water_time(settings.water_time);

@@ -148,6 +148,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     let mut gpu = Offscreen::new(w, h, &Scene::default())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.pin_gi_rays_to_machine();
     let built = build_full(&GenHooks::default())?;
     // The player has control when `load` returns: the loader is running from here on.
     let control = Instant::now();

@@ -519,6 +519,9 @@ impl Offscreen {
         // A golden must not depend on the machine's foliage shadow-ray depth: Offscreen starts at
         // the floor, and a caller that wants another pins it with `set_leaf_transmission_depth`.
         tracer.set_leaf_transmission_depth(Some(crate::tracer::LEAF_TRANSMISSION_DEPTH_FLOOR));
+        // Nor on the machine's bounce rays or this run's clock: one a block, until a caller pins
+        // others (`pin_gi_rays`).
+        tracer.pin_gi_rays(Some(crate::GiRays::FLOOR));
         // Nor may it depend on when a thread finishes: the light tree is built where it is asked
         // for, unless a test turns [`Offscreen::set_background_emitters`] on.
         tracer.set_background_emitters(false);
@@ -720,6 +723,16 @@ impl Offscreen {
     /// Pins the bounce reach, or gives it back to the machine with `None`.
     pub fn pin_gi_reach(&mut self, reach: Option<crate::GiReach>) {
         self.tracer.pin_gi_reach(reach);
+    }
+
+    /// See [`Tracer::pin_gi_rays`]; an `Offscreen` starts at the floor.
+    pub fn pin_gi_rays(&mut self, rays: Option<crate::GiRays>) {
+        self.tracer.pin_gi_rays(rays);
+    }
+
+    /// See [`Tracer::pin_gi_rays_to_machine`].
+    pub fn pin_gi_rays_to_machine(&mut self) {
+        self.tracer.pin_gi_rays_to_machine();
     }
 
     /// The bounce reach in use: the pinned one, the `--gi-reach` override, or the machine's for

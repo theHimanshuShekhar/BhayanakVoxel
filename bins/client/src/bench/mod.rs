@@ -704,6 +704,7 @@ fn prepare(gpu: &mut Offscreen, plan: &Plan, time_of_day: Option<f64>) {
     // them and no denoiser.
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.pin_gi_rays_to_machine();
     if !plan.patch {
         // The atmosphere measures the camera's height from the Planet's sea level.
         gpu.set_planet_radius(f64::from(crate::tool_planet().radius));
@@ -861,6 +862,7 @@ fn run_streaming(
     let mut gpu = Offscreen::with_resolution(resolution, streamer.scene())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.pin_gi_rays_to_machine();
     gpu.set_planet_radius(f64::from(planet_gen::world_map::TEST_RADIUS));
     streamer.set_scene_paging(gpu.scene_paging());
     // A frame is drawn every frame in a measurement, and every tenth in a smoke test, where a

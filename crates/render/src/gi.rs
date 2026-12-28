@@ -1,4 +1,5 @@
-//! How far Primary's bounce rays look, by machine (#406; ADR 0005, "Bounce light").
+//! How far Primary's bounce rays look (#406) and how many of them there are near the camera (#489),
+//! by machine (ADR 0005, "Bounce light").
 //!
 //! A fixed reach was a fixed budget, which `AGENTS.md` ("Use the whole machine") calls a defect.
 //! The reach is the number of Voxels along a bounce ray from the shaded surface: what is further
@@ -10,6 +11,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::cloud_cache::MachineClass;
+use crate::cloud_control::{Controller, Rung};
 
 /// A process-wide reach pinned before any renderer is made (the client's `--gi-reach`, #406):
 /// 0 is none. A [`GiReach`] pin on a renderer or test still takes precedence over it.
@@ -74,6 +76,84 @@ impl Default for GiReach {
     }
 }
 
+/// How many pixels of each 2 x 2 block of traced pixels trace a bounce ray a frame where the camera
+/// is near (a Voxel is two pixels or more): 1 is one for the block, 4 one for each pixel (#489). Far
+/// surfaces keep the one. A machine's ceiling comes from its class; how far up it goes is what the
+/// measured time of the `gi` pass leaves room for (`rays_controller`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GiRays {
+    /// Pixels of a 2 x 2 block that trace, 1 to 4.
+    pub per_block: u32,
+}
+
+impl GiRays {
+    /// One ray a block, everywhere: the low end, goldens and tests.
+    pub const FLOOR: GiRays = GiRays { per_block: 1 };
+
+    /// One ray a pixel near the camera.
+    pub const CEILING: GiRays = GiRays { per_block: 4 };
+
+    /// `per_block` held between the floor and the ceiling.
+    pub fn new(per_block: u32) -> GiRays {
+        GiRays {
+            per_block: per_block.clamp(Self::FLOOR.per_block, Self::CEILING.per_block),
+        }
+    }
+
+    /// The most a machine and the active backend may take: [`GiRays::FLOOR`] where [`MachineClass`]
+    /// says floor, else [`GiRays::CEILING`].
+    pub fn for_machine(profile: &machine::Profile, hardware_backend: bool) -> GiRays {
+        match MachineClass::of(profile, hardware_backend) {
+            MachineClass::Floor => Self::FLOOR,
+            MachineClass::Mid | MachineClass::Big => Self::CEILING,
+        }
+    }
+}
+
+impl Default for GiRays {
+    fn default() -> Self {
+        Self::FLOOR
+    }
+}
+
+impl Rung for GiRays {
+    // Every ray costs the same and the far pixels take none: at most the ratio of the counts.
+    fn growth(&self, next: &Self) -> f64 {
+        f64::from(next.per_block) / f64::from(self.per_block)
+    }
+
+    fn kind(&self) -> u32 {
+        0
+    }
+}
+
+/// The share of a frame at the target rate that the whole `gi` pass may take while it climbs: 4 ms at
+/// 60 frames a second, so the extra rays add less than that.
+pub const RAYS_SHARE: f64 = 0.24;
+
+/// The controller of the bounce's rays up to `ceiling`: it starts at the floor and climbs while the
+/// `gi` pass has room in its share of a frame, with the clouds' hysteresis
+/// ([`crate::cloud_control`]).
+pub(crate) fn rays_controller(ceiling: GiRays, hz: f64) -> Controller<GiRays> {
+    let ladder: Vec<GiRays> = (1..=ceiling.per_block).map(GiRays::new).collect();
+    let top = ladder.len() - 1;
+    Controller::from_rung(ladder, top, 0, RAYS_SHARE, hz)
+}
+
+/// Rays pinned for the whole process (look-dev's `--gi-rays`): 0 is none.
+static PROCESS_RAYS: AtomicU32 = AtomicU32::new(0);
+
+/// Pins the rays for the whole process, or clears it.
+pub fn set_process_gi_rays(rays: Option<GiRays>) {
+    PROCESS_RAYS.store(rays.map_or(0, |r| r.per_block), Ordering::Relaxed);
+}
+
+/// The rays pinned for the process, if any.
+pub(crate) fn process_gi_rays() -> Option<GiRays> {
+    let per_block = PROCESS_RAYS.load(Ordering::Relaxed);
+    (per_block != 0).then(|| GiRays::new(per_block))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +187,41 @@ mod tests {
         assert!((GiReach::FLOOR.metres() - 819.2).abs() < 1e-9);
         assert!((GiReach::MID.metres() - 1638.4).abs() < 1e-9);
         assert!((GiReach::CEILING.metres() - 3276.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_rays_are_one_on_the_low_end_and_up_to_four_above_it() {
+        let low = machine::Profile::LOW_END;
+        assert_eq!(GiRays::for_machine(&low, true), GiRays::FLOOR);
+        assert_eq!(GiRays::for_machine(&big(), false), GiRays::FLOOR);
+        assert_eq!(GiRays::for_machine(&mid(), true), GiRays::CEILING);
+        assert_eq!(GiRays::for_machine(&big(), true), GiRays::CEILING);
+        assert_eq!(GiRays::new(0), GiRays::FLOOR);
+        assert_eq!(GiRays::new(9), GiRays::CEILING);
+    }
+
+    /// Ten seconds of 60 frames of a `gi` pass that costs `ms_a_ray` for each ray a block.
+    fn run(control: &mut Controller<GiRays>, ms_a_ray: f64) -> GiRays {
+        for _ in 0..600 {
+            let ms = ms_a_ray * f64::from(control.tier().per_block);
+            control.observe(ms, 1.0 / 60.0);
+        }
+        control.tier()
+    }
+
+    #[test]
+    fn the_rays_climb_while_there_is_room_and_come_down_when_there_is_not() {
+        let mut control = rays_controller(GiRays::CEILING, 60.0);
+        assert_eq!(control.tier(), GiRays::FLOOR);
+        assert_eq!(run(&mut control, 0.5), GiRays::CEILING);
+        // 4 ms at 60 Hz: 3 ms a ray leaves room for one.
+        assert_eq!(run(&mut control, 3.0), GiRays::FLOOR);
+        // And for two, not three, of 1.4 ms.
+        let mut control = rays_controller(GiRays::CEILING, 60.0);
+        assert_eq!(run(&mut control, 1.4).per_block, 2);
+        // The floor's ladder is the floor alone, however much room there is.
+        let mut control = rays_controller(GiRays::FLOOR, 60.0);
+        assert_eq!(run(&mut control, 0.01), GiRays::FLOOR);
     }
 
     #[test]

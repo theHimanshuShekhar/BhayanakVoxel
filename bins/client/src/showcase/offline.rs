@@ -298,6 +298,7 @@ fn fly(
     gpu.set_planet_radius(f64::from(planet.radius()));
     // A kept frame is of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
+    gpu.pin_gi_rays_to_machine();
     gpu.pin_water_tier(crate::bench_tier());
     world.set_scene_paging(gpu.scene_paging());
     gpu.take_hardware_updates();
