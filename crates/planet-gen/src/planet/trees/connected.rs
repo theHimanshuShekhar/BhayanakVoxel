@@ -169,7 +169,7 @@ fn tree_of(kind: Kind, crowd: f64, i: u64) -> (Tree, usize) {
         false,
         None,
         &mut dice(i),
-        Extra::Placed(Shaping::even(crowd), Stand::Plain),
+        Extra::Placed(Shaping::even(crowd), Stand::Plain, None),
     );
     (tree, age)
 }
@@ -191,7 +191,7 @@ fn cases(kind: Kind, crowd: f64, n: usize) -> Vec<(u64, usize)> {
     out
 }
 
-pub(super) const SPECIES: [Kind; 18] = [
+pub(super) const SPECIES: [Kind; 19] = [
     Kind::Oak,
     Kind::Maple,
     Kind::Birch,
@@ -210,6 +210,7 @@ pub(super) const SPECIES: [Kind; 18] = [
     Kind::JungleTree,
     Kind::SmallJungleTree,
     Kind::Palm,
+    Kind::Mangrove,
 ];
 
 /// The most leaf Voxels of a level 0 tree in a hundred with no wood in their piece, and the most
@@ -260,6 +261,27 @@ pub(super) fn assert_whole_within(tree: &Tree, name: &str, clump: usize) {
         "{name}: a clump of {} Voxels hangs free",
         found.clumps.2
     );
+}
+
+/// The middle storey's young trees (#435) hang together as the grown ones do, with no clump of a
+/// size to be seen floating.
+#[test]
+fn a_young_tree_of_the_middle_storey_hangs_together() {
+    let trees: Vec<(Kind, u64)> = (SPECIES.into_iter())
+        .flat_map(|kind| (0..6).map(move |i| (kind, i)))
+        .collect();
+    machine::par_map(&trees, 1, machine::threads(), |&(kind, i)| {
+        let tree = Tree::new(
+            [0.0, 2.0e6, 0.0],
+            [0.0, 1.0, 0.0],
+            kind,
+            false,
+            None,
+            &mut dice(i),
+            Extra::Placed(Shaping::even(1.0), Stand::Under, None),
+        );
+        assert_whole_within(&tree, &format!("young {kind:?} {i}"), CLUMP);
+    });
 }
 
 /// An acacia's pads stand clear above its bole: at level 3 (40 cm Voxels, the savanna from

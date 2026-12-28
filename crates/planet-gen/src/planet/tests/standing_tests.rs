@@ -330,28 +330,100 @@ fn leaning_cliffs_grow_on_slopes_over_45_degrees_and_lean_downhill() {
         let steepness = distance(map.grain_at(up).slope);
         assert!(steepness >= 1.0, "{steepness}");
         let height = m(s.height);
-        assert!((30.0..=200.0).contains(&height), "{height}");
-        assert!(m(s.lean) <= 30.0 + 1e-9 && s.lean <= 0.4 * s.height + 1e-9);
-        // Downhill is the way the ground falls, and the top is that far over it.
+        assert!((15.0..=60.0).contains(&height), "{height}");
+        assert!((5.0..=13.0).contains(&m(s.foot)), "{}", m(s.foot));
+        assert!(m(s.lip) <= 12.0 + 1e-9 && s.lip <= 0.4 * s.height + 1e-9);
+        // Downhill is the way the ground falls.
         let slope = map.grain_at(up).slope;
         assert!(dot3(s.downhill, slope) < 0.0, "downhill falls");
     }
-    // The tops overhang: for the slabs with a lean of 5 m or more, a Voxel just under the top, a
-    // lean away from the foot's line, is inside, and the same height over the foot's line is not
-    // when the lean is more than the thickness.
-    let (mut leaning, mut overhangs) = (0, 0);
-    for s in slabs.iter().filter(|s| s.lean > 2.5 * s.half_thick) {
+    // The tops lean out: where a slab has a lip of 8 m or more, the face high up juts farther
+    // downhill than the face halfway, over its columns taken together.
+    let (mut leaning, mut jut) = (0, 0.0);
+    for s in slabs.iter().filter(|s| m(s.lip) >= 8.0) {
         leaning += 1;
-        let at_top = |off: f64| -> [f64; 3] {
-            std::array::from_fn(|k| {
-                s.anchor[k] + s.up[k] * 0.95 * s.height + s.downhill[k] * (off * s.lean * 0.95)
-            })
-        };
-        let inside = |p| s.value(p) > 0.0;
-        overhangs += usize::from(inside(at_top(1.0)) && !inside(at_top(0.0)));
+        for k in -4..=4 {
+            let x = f64::from(k) * 0.1 * s.half_length;
+            let crest = s.crest(x);
+            jut += outermost(s, 0.85 * crest, x) - outermost(s, 0.45 * crest, x);
+        }
     }
     assert!(leaning > 10, "{leaning} slabs lean");
-    assert_eq!(overhangs, leaning);
+    let mean = m(jut / f64::from(9 * leaning));
+    assert!(mean > 2.0, "{mean} m");
+}
+
+/// The point `t` over the fitted ground, `x` along and `z` downhill of a slab's anchor.
+fn in_slab(s: &Slab, t: f64, x: f64, z: f64) -> [f64; 3] {
+    let t = t + s.ground(x);
+    std::array::from_fn(|k| s.anchor[k] + s.up[k] * t + s.along[k] * x + s.downhill[k] * z)
+}
+
+/// How far downhill of the anchor the face of `s` is, at `t` up and `x` along: the outermost
+/// covered point, stepping in half a metre.
+fn outermost(s: &Slab, t: f64, x: f64) -> f64 {
+    let step = 10.0;
+    (0..400)
+        .map(|k| 90.0 * 20.0 - f64::from(k) * step)
+        .find(|&z| s.covers(seed(), in_slab(s, t, x, z), 0.0, &mut None))
+        .unwrap_or(-90.0 * 20.0)
+}
+
+#[test]
+fn a_leaning_cliffs_face_and_crest_are_broken_and_nothing_of_it_floats() {
+    let planet = planet();
+    let above_ground = |p: [f64; 3]| {
+        let up = p.map(|c| c / distance(p));
+        let ground = planet.ground_height(up.map(|c| c * planet.sea_radius()));
+        distance(p) - planet.sea_radius() > ground
+    };
+    let (mut slabs_seen, mut broken, mut jagged) = (0, 0, 0);
+    let (mut walked, mut grounded) = (0, 0);
+    for s in slabs().iter().step_by(3).take(80) {
+        slabs_seen += 1;
+        // The face at one height goes in and out by 4 m or more along the middle of the slab, and
+        // the crest goes up and down by a tenth of the height.
+        let face: Vec<f64> = (-20..=20)
+            .map(|k| outermost(s, 0.3 * s.height, f64::from(k) * 0.025 * s.half_length))
+            .collect();
+        let crest: Vec<f64> = (-20..=20)
+            .map(|k| s.crest(f64::from(k) * 0.025 * s.half_length))
+            .collect();
+        let range = |v: &[f64]| {
+            v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min)
+        };
+        broken += usize::from(m(range(&face)) >= 4.0);
+        jagged += usize::from(range(&crest) >= 0.1 * s.height);
+        // From a covered point, going into the hill and down stays in the slab until the ground.
+        for p in points_in(in_slab(s, s.height / 2.0, 0.0, 0.0), s.height, 60, 0xf10a) {
+            if !above_ground(p) || !s.covers(seed(), p, 0.0, &mut None) {
+                continue;
+            }
+            walked += 1;
+            let up = p.map(|c| c / distance(p));
+            let mut q = p;
+            for _ in 0..600 {
+                if !above_ground(q) {
+                    grounded += 1;
+                    break;
+                }
+                let into: [f64; 3] = std::array::from_fn(|k| q[k] - s.downhill[k] * 20.0);
+                let down: [f64; 3] = std::array::from_fn(|k| q[k] - up[k] * 20.0);
+                q = if s.covers(seed(), into, 0.0, &mut None) {
+                    into
+                } else if s.covers(seed(), down, 0.0, &mut None) {
+                    down
+                } else {
+                    break;
+                };
+            }
+        }
+    }
+    assert!(slabs_seen > 50, "{slabs_seen}");
+    assert!(10 * broken >= 9 * slabs_seen, "{broken} of {slabs_seen}");
+    assert!(10 * jagged >= 9 * slabs_seen, "{jagged} of {slabs_seen}");
+    assert!(walked > 200, "{walked}");
+    assert_eq!(grounded, walked);
 }
 
 #[test]
@@ -370,6 +442,10 @@ fn a_leaning_cliffs_value_is_an_upper_bound_with_the_slope_it_declares() {
             let q: [f64; 3] = std::array::from_fn(|k| p[k] + dice.between((-5.0, 5.0)));
             if s.covers(seed(), p, 0.0, &mut None) {
                 assert!(s.value(p) > 0.0, "{p:?} {s:?}");
+                // And a box that holds it is reached.
+                let off = dice.between((0.0, 200.0));
+                let (low, high) = (p.map(|c| c - off), p.map(|c| c + 200.0 - off));
+                assert!(s.reaches(low, high, 0.0), "{p:?} {s:?}");
                 covered += 1;
             }
             let step = distance(minus3(p, q));
@@ -386,7 +462,8 @@ fn a_slab_stays_within_its_reach_and_its_cube() {
     for s in slabs().iter().step_by(3).take(80) {
         let cell = kind.cell_of(s.anchor);
         let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
-        for p in points_in(middle, 0.8 * s.height, 300, 0xc1) {
+        let half = s.height.max(s.half_length + s.widen).max(s.jut());
+        for p in points_in(middle, half, 2_000, 0xc1) {
             if !s.covers(seed(), p, 0.0, &mut None) {
                 continue;
             }
@@ -407,7 +484,7 @@ fn slabs_skip_rivers_and_lakes() {
     for s in slabs().iter() {
         let up = s.anchor.map(|c| c / distance(s.anchor));
         let wet = Near::build(planet().map(), &[up], 1.0)
-            .is_some_and(|near| near.within(up, m(s.half_length)));
+            .is_some_and(|near| near.within(up, m(s.half_length + s.widen)));
         assert!(!wet);
     }
 }
@@ -840,7 +917,8 @@ fn an_arch_band_agrees_between_levels_and_stays_a_voxel_across() {
 #[test]
 fn a_leaning_cliff_agrees_in_volume_between_levels() {
     // A leaning cliff keeps the normal rule: it agrees where it is 4 Voxels across, and in volume
-    // (within 1.5x) below that, and is not thickened.
+    // (within 1.5x) below that, and is not thickened. At the coarsest level one Voxel is as much
+    // as a slab, so there the volume of all slabs is summed (within 1.25x), and none may vanish.
     let slab: Vec<&Arc<Slab>> = slabs()
         .iter()
         .filter(|s| m(s.height) < 45.0 && m(s.half_length) < 30.0)
@@ -848,6 +926,10 @@ fn a_leaning_cliff_agrees_in_volume_between_levels() {
         .collect();
     assert_eq!(slab.len(), 2);
     let kind = slab_kind();
+    let coarsest = (3..=12usize)
+        .take_while(|&l| kind.seen_at(f64::from(1u32 << l)))
+        .last()
+        .expect("a level");
     for s in slab {
         let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
         let half = 0.75 * s.height.max(s.half_length * 2.0);
@@ -857,7 +939,7 @@ fn a_leaning_cliff_agrees_in_volume_between_levels() {
         let truth = volume_at(fine);
         for level in 3..=10usize {
             let size = f64::from(1u32 << level);
-            if !kind.seen_at(size) {
+            if !kind.seen_at(size) || level == coarsest {
                 break;
             }
             let seen = volume_at(size);
@@ -870,6 +952,30 @@ fn a_leaning_cliff_agrees_in_volume_between_levels() {
             );
         }
     }
+    let size = f64::from(1u32 << coarsest);
+    let all: Vec<&Arc<Slab>> = slabs().iter().collect();
+    let volumes = machine::par_map(&all, 1, machine::threads(), |s| {
+        let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
+        let half = 0.75 * s.height.max(s.half_length * 2.0);
+        let volume_at =
+            |size: f64| volume_of(middle, half, size, |p| s.covers(seed(), p, 0.0, &mut None));
+        let fine = (2.0 * half / 100.0).ceil().max(4.0);
+        (volume_at(fine), volume_at(size))
+    });
+    let (truth, seen) = volumes
+        .iter()
+        .fold((0.0, 0.0), |(t, s), &(truth, seen)| (t + truth, s + seen));
+    let gone = volumes.iter().filter(|v| v.1 == 0.0).count();
+    let ratio = seen / truth;
+    eprintln!(
+        "{} slabs at level {coarsest}: volume x{ratio:.3}, {gone} gone",
+        volumes.len()
+    );
+    assert_eq!(gone, 0, "slabs vanish at level {coarsest}");
+    assert!(
+        (1.0 / 1.25..=1.25).contains(&ratio),
+        "summed volume x{ratio} at level {coarsest}"
+    );
 }
 
 /// The volume, in Voxels cubed, that `inside` says a shape has, counted on lattices of `size` Voxels in
@@ -912,7 +1018,7 @@ fn the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_ar
         .iter()
         .max_by(|a, b| a.half_length.total_cmp(&b.half_length))
         .unwrap();
-    let volume = |s: &Slab| s.height * 2.0 * s.half_length * 2.0 * s.half_thick;
+    let volume = |s: &Slab| s.height * s.half_length * s.jut();
     let big = all
         .iter()
         .max_by(|a, b| volume(a).total_cmp(&volume(b)))
@@ -925,7 +1031,7 @@ fn the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_ar
         ("biggest slab", big),
     ] {
         let middle = std::array::from_fn(|k| s.anchor[k] + s.up[k] * s.height / 2.0);
-        let half = 1.1 * (s.height.max(s.half_length) + s.lean);
+        let half = 1.1 * s.height.max(s.half_length + s.widen).max(s.jut());
         // Truth at a size that the box is a few hundred cells across.
         let fine = (2.0 * half / 300.0).ceil().max(8.0);
         let truth = volume_of(middle, half, fine, |p| s.covers(seed(), p, 0.0, &mut None));
@@ -944,11 +1050,11 @@ fn the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_ar
                 seen,
                 &format!("{what} {:.0} m", m(s.height)),
             );
-            if 2.0 * s.half_thick < 4.0 * size {
+            if s.height < 4.0 * size {
                 checked_below_four_across |= checked;
             }
         }
-        // The 1.5x rule was asserted where the slab is thinner than 4 Voxels across.
+        // The 1.5x rule was asserted where the slab is lower than 4 Voxels.
         assert!(
             checked_below_four_across,
             "{what} {:.0} m was never checked below 4 Voxels across",
@@ -1291,15 +1397,16 @@ fn spire_groups_arches_and_slabs_are_as_dense_as_the_terrain_spec_says_where_all
     // Where allowed is a few dozen square kilometres (46 km² on this map): about five sites
     // expected at one per 10 km², so allow for the count's spread.
     assert!((0.05..=0.20).contains(&per_km2), "{per_km2} sites a km²");
-    // Slabs: along most steep faces: one for about every 150 m of face; a texel's steep ground is
-    // measured by the texels (the slabs a texel of 0.06 km² holds).
+    // Slabs: fewer than one a cube of steep face (#593): they stand only on their blocks' cliff
+    // lines, where they overlap into bands; a texel's steep ground is measured by the texels (the
+    // slabs a texel of 0.06 km² holds).
     let slab = LeaningCliffs::new();
     let n = cubes_over_the_ground(|p| slab.cell_of(p))
         .into_iter()
         .filter(|&c| !slab.slabs_of(at(11), c).is_empty())
         .count();
     let (per_km2, _) = density_of(crate::formation::LEANING_CLIFFS, n);
-    assert!((3.0..=25.0).contains(&per_km2), "{per_km2} slabs a km²");
+    assert!((1.0..=8.0).contains(&per_km2), "{per_km2} slabs a km²");
     // Sea stacks.
     let stacks = Spires::sea_stacks();
     let n = cubes_over_the_ground(|p| stacks.cell_of(p))
@@ -1501,7 +1608,7 @@ fn from_level_10_a_brick_has_no_slab_and_its_bounds_still_hold_the_slabs_under_i
         .with_formations(vec![Arc::new(
             LeaningCliffs::new().with_rule(on_steep_land),
         )]);
-    let volume = |s: &Slab| s.height * s.half_length * s.half_thick;
+    let volume = |s: &Slab| s.height * s.half_length * s.jut();
     let mut biggest = slabs().clone();
     biggest.sort_by(|a, b| volume(b).total_cmp(&volume(a)));
     // The bricks of levels 9 to 11 that hold a Voxel of level 0 that only a slab makes solid.

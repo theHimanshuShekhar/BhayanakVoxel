@@ -26,7 +26,8 @@ use brick_store::{Material, VoxelMask};
 use super::super::crystals::{dot, unit};
 use super::super::*;
 use super::blade_columns::{Columns, Eval, Key, TILE, Tile};
-use super::{Layer, Tree, seagrass};
+use super::mangrove::lowest_floor;
+use super::{LAND_MIN, Layer, Tree, seagrass};
 use crate::biomes;
 
 /// How far above its column's ground a blade can be, in Voxels: the most that any shortcut for the
@@ -475,11 +476,16 @@ impl Planet {
         if none(&blend) && none(&self.map.frayed_blend(up, 1.0, &mut cache.warp)) {
             return None;
         }
-        let footing = self.footing(up, fields, &blend, None, cache)?;
-        if !footing.own || footing.snowy {
+        let floor = lowest_floor(Layer::Undergrowth);
+        let footing = self.footing(up, fields, &blend, floor, None, cache)?;
+        if !footing.own || footing.bare || footing.snowy {
             return None;
         }
         let row = table.get(footing.biome);
+        // Only a shore row's grass comes down to the water (#533).
+        if !row.shore && footing.radius - self.shape.sea < LAND_MIN {
+            return None;
+        }
         let chance = row.blades.chance * self.cover_density;
         if chance_hit >= chance {
             return None;
@@ -490,7 +496,7 @@ impl Planet {
             height,
             body,
             tip,
-            surface: row.surface,
+            surface: row.turf.map_or(row.surface, |turf| turf.material),
             hardy: chance_hit < chance * UNDER_CROWN.0,
         })
     }
@@ -710,11 +716,19 @@ mod tests {
         up: [f64; 3],
         trees: &[Arc<Vec<Tree>>],
     ) -> Option<Blade> {
-        let spot = planet.plant_spot(up)?;
-        if !spot.own || spot.snowy {
+        let mut cache = crate::detail::Cache::default();
+        let (fields, blend) = planet
+            .map()
+            .fields_and_blend_sized(up, 1.0, &mut cache.warp);
+        let floor = lowest_floor(Layer::Undergrowth);
+        let spot = planet.plant_spot_with(up, fields, &blend, floor, None, &mut cache)?;
+        if !spot.own || spot.bare || spot.snowy {
             return None;
         }
         let row = biomes::table().get(spot.biome);
+        if !row.shore && distance(spot.anchor) - planet.shape.sea < LAND_MIN {
+            return None;
+        }
         let mut chance = row.blades.chance * planet.cover_density;
         if under_crown(trees, spot.anchor, up) {
             chance *= UNDER_CROWN.0;
@@ -734,7 +748,7 @@ mod tests {
             lean: lean_of(up, more),
             body,
             tip,
-            surface: row.surface,
+            surface: row.turf.map_or(row.surface, |turf| turf.material),
         })
     }
 
@@ -940,7 +954,7 @@ mod tests {
             .ids()
             .map(|id| table.get(id))
             .filter(|row| row.blades.chance > 0.0)
-            .map(|row| row.surface)
+            .map(|row| row.turf.map_or(row.surface, |turf| turf.material))
             .collect();
         let full = planet().clone().with_cover_density(1.0);
         let added = changed(&full, 0);

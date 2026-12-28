@@ -127,7 +127,7 @@ struct Shot {
 
 /// The shots of #239 in order (the range twice: at noon and at dusk), with #206's lake shot and
 /// the four of the Plants (#205).
-const SHOTS: [Shot; 18] = [
+const SHOTS: [Shot; 19] = [
     Shot {
         name: "orbit",
         subject: "the whole Planet from 2.3 radii, the biggest continent facing the camera",
@@ -217,6 +217,11 @@ const SHOTS: [Shot; 18] = [
         name: "forest edge",
         subject: "a forest's edge, with open land beside it, from 20 km and 1.5 km up (#205)",
         search: forests::forest_edge,
+    },
+    Shot {
+        name: "mangrove coast",
+        subject: "a mangrove coast from the water, 2 m up, 60 m out (#533)",
+        search: forests::mangrove_coast,
     },
 ];
 

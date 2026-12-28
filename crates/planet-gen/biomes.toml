@@ -47,6 +47,11 @@
 #                  sand and snow are smoothed, jagged ground is not.
 #   sea_ice        an ocean row whose water is frozen over with 60 cm of ice
 #                  (`planet::ICE_THICKNESS`).
+#   turf           optional, a shore row's ground away from the water (#533): `{ material, from,
+#                  ragged, depth }`. From `from` metres over the sea, moved up or down by at most
+#                  `ragged` metres by a noise, the top `depth` metres of the surface are
+#                  `material`. The blades and the ground cover grow on it only, and may stand lower
+#                  than the 2 m that they keep to elsewhere.
 #   reef_depth     an ocean row's reef: in metres, how shallow the sea floor is for the surface to
 #                  be reef, in patches (`planet::surface`, #294); 0 for a row with none, which is
 #                  every row but the warm shelf's.
@@ -57,11 +62,15 @@
 #                  dryness of the ground. A row that does not list a kind gives it the kind's own
 #                  default (the tubes: all of it; the crystals, until the crystal and cave rows of
 #                  #300 and #304: the world map's crystal country). Empty for every row until then.
+#   dead           how much dead wood its trees have, as a multiple of a forest's 1 tree in 20
+#                  (#527, `docs/plants.md` §5); 1 where not said.
+#   dead_lies      more of its dead wood lies than stands (the Jungle's).
+#   fire           fire scars its trees (and every Biome's pines).
 #   plants         the Plants it grows, `{ kind, density }` (#205, #523, `docs/plants.md` §2): a
 #                  tree of a species ("oak", "maple", "birch", "beech", "pine", "spruce", "fir" or
 #                  "larch", #522; "willow", "poplar", "cherry", "swamp_cypress", "column_cypress",
 #                  "acacia", "baobab", "jungle_tree", "small_jungle_tree" or "palm", #524),
-#                  "cactus" or "log" (a fallen log or a stump).
+#                  or "cactus".
 #                  Before a tree's name and a colon: "copse:" (in the patches of a low-frequency
 #                  noise, and a few lone ones outside them), "riparian:" (only within 40 m of a
 #                  river or a lake) or "spire:" (grown taller than its forest, singly and in small
@@ -99,6 +108,12 @@
 #                  is left of a candidate is bare ground). It only stands on the row's own
 #                  surface (not snow, a bank or bare rock) and under or between the trees, which
 #                  win. Empty for a row with none (`planet::trees::cover`).
+#   young, bushes  the middle storey of a forest (#435, `planet::trees::middle`), both optional (0
+#                  where a row says nothing) and together at most 1: the share of its candidates
+#                  (two a cube of 6.4 m) that are young trees of 2 to 5 m, of the kind of the
+#                  nearest tree, where no crown covers the ground (a gap, a forest's edge; a third
+#                  of it under one crown and an eighth under more), and the share that are bushes
+#                  (shrubs in a row whose cover has no "bush") within 2.5 m of a trunk.
 #
 # Materials are named as in `materials.toml`.
 
@@ -106,6 +121,7 @@
 
 [[biome]]
 name = "Glacial peaks"
+dead = 0.2
 family = "range"
 temperature = -12.0
 moisture = 0.4
@@ -131,6 +147,7 @@ plants = []
 
 [[biome]]
 name = "Alpine highlands"
+dead = 0.2
 family = "range"
 temperature = 2.0
 moisture = 0.7
@@ -159,11 +176,11 @@ plants = [
     { kind = "fir", density = 0.079, lead = true, dry = -0.3 },
     { kind = "larch", density = 0.061, lead = true, dry = 0.4 },
     { kind = "pine", density = 0.022, dry = 0.5 },
-    { kind = "log", density = 0.02 },
 ]
 
 [[biome]]
 name = "Rocky mountains"
+dead = 0.2
 family = "range"
 temperature = 9.0
 moisture = 0.4
@@ -195,6 +212,7 @@ plants = [
 
 [[biome]]
 name = "Jungle mountains"
+dead_lies = true
 family = "range"
 temperature = 24.0
 moisture = 0.85
@@ -213,22 +231,25 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.3, flowers = 0.015, dry = false }
+young = 0.5
+bushes = 0.45
 cover = [
-    { kind = "fern", density = 0.35 },
+    { kind = "fern", density = 0.38 },
     { kind = "grass", density = 0.2 },
-    { kind = "bush", density = 0.1 },
+    { kind = "bush", density = 0.14 },
     { kind = "mushroom", density = 0.05 },
 ]
 plants = [
     { kind = "jungle_tree", density = 0.106, lead = true },
     { kind = "small_jungle_tree", density = 0.13 },
-    { kind = "jungle_tree", density = 0.004, wants = "lone jungle giant" },
     { kind = "grove:palm", density = 0.25 },
-    { kind = "log", density = 0.02 },
 ]
+# Lone jungle giants (#528): the share of the giants' candidates (one to 165 m2 of ground).
+giants = [{ kind = "jungle_giant", density = 0.02 }]
 
 [[biome]]
 name = "Arid peaks"
+dead = 0.2
 family = "range"
 temperature = 20.0
 moisture = 0.1
@@ -281,18 +302,19 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.6, flowers = 0.02, dry = false }
+young = 0.4
+bushes = 0.55
 cover = [
-    { kind = "grass", density = 0.45 },
+    { kind = "grass", density = 0.38 },
     { kind = "flowers", density = 0.3 },
-    { kind = "bush", density = 0.08 },
-    { kind = "fern", density = 0.05 },
+    { kind = "bush", density = 0.11 },
+    { kind = "fern", density = 0.07 },
 ]
 plants = [
     { kind = "oak", density = 0.133, lead = true, cool = -0.3 },
     { kind = "maple", density = 0.183, lead = true, dry = -0.3 },
     { kind = "beech", density = 0.115, cool = 0.3 },
     { kind = "birch", density = 0.033, cool = 0.4 },
-    { kind = "log", density = 0.04 },
     { kind = "bank:willow", density = 0.35 },
     { kind = "grove:cherry", density = 0.2 },
 ]
@@ -317,23 +339,25 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.25, flowers = 0.01, dry = false }
+young = 0.6
+bushes = 0.35
 cover = [
-    { kind = "fern", density = 0.25 },
+    { kind = "fern", density = 0.28 },
     { kind = "grass", density = 0.15 },
-    { kind = "shrub", density = 0.15 },
+    { kind = "shrub", density = 0.19 },
     { kind = "mushroom", density = 0.12 },
 ]
 plants = [
-    { kind = "spruce", density = 0.389, lead = true, cool = 0.2 },
+    { kind = "spruce", density = 0.65, lead = true, cool = 0.2 },
     { kind = "fir", density = 0.071, lead = true, dry = -0.4 },
     { kind = "larch", density = 0.028, lead = true, cool = 0.5, dry = 0.3 },
     { kind = "birch", density = 0.0125, lead = true, cool = -0.6 },
     { kind = "pine", density = 0.044, cool = -0.3, dry = 0.6 },
-    { kind = "log", density = 0.05 },
 ]
 
 [[biome]]
 name = "Wetlands"
+dead = 2.0
 family = "valley"
 temperature = 22.0
 moisture = 0.85
@@ -352,22 +376,24 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.45, flowers = 0.01, dry = false }
+young = 0.3
+bushes = 0.4
 cover = [
     { kind = "grass", density = 0.3 },
-    { kind = "fern", density = 0.15 },
+    { kind = "fern", density = 0.17 },
     { kind = "mushroom", density = 0.1 },
-    { kind = "bush", density = 0.08 },
+    { kind = "bush", density = 0.11 },
     { kind = "flowers", density = 0.05 },
 ]
 plants = [
     { kind = "swamp_cypress", density = 0.166, lead = true },
     { kind = "riparian:willow", density = 0.15, lead = true },
-    { kind = "log", density = 0.03 },
     { kind = "grove:palm", density = 0.15, cool = -1.0 },
 ]
 
 [[biome]]
 name = "Tundra valley"
+dead = 0.2
 family = "valley"
 temperature = -15.0
 moisture = 0.25
@@ -398,6 +424,7 @@ plants = [
 
 [[biome]]
 name = "Sandstone valley"
+dead = 0.2
 family = "valley"
 temperature = 26.0
 moisture = 0.1
@@ -458,7 +485,6 @@ cover = [
 plants = [
     { kind = "copse:birch", density = 0.35 },
     { kind = "oak", density = 0.003 },
-    { kind = "log", density = 0.01 },
     { kind = "bank:poplar", density = 0.55 },
     { kind = "bank:willow", density = 0.1 },
     { kind = "grove:cherry", density = 0.15 },
@@ -485,11 +511,13 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.4, flowers = 0.01, dry = false }
+young = 0.55
+bushes = 0.44
 cover = [
-    { kind = "fern", density = 0.25 },
-    { kind = "grass", density = 0.25 },
+    { kind = "fern", density = 0.28 },
+    { kind = "grass", density = 0.19 },
     { kind = "mushroom", density = 0.12 },
-    { kind = "bush", density = 0.12 },
+    { kind = "bush", density = 0.15 },
     { kind = "flowers", density = 0.04 },
 ]
 plants = [
@@ -501,11 +529,11 @@ plants = [
     { kind = "fir", density = 0.014, cool = 1.0 },
     { kind = "spire:spruce", density = 0.06 },
     { kind = "spire:fir", density = 0.05, cool = 0.6 },
-    { kind = "log", density = 0.05 },
 ]
 
 [[biome]]
 name = "Jungle"
+dead_lies = true
 family = "plains"
 temperature = 27.0
 moisture = 0.85
@@ -524,9 +552,11 @@ sea_ice = false
 reef_depth = 0.0
 formations = []
 blades = { chance = 0.3, flowers = 0.015, dry = false }
+young = 0.6
+bushes = 0.4
 cover = [
-    { kind = "fern", density = 0.4 },
-    { kind = "bush", density = 0.15 },
+    { kind = "fern", density = 0.43 },
+    { kind = "bush", density = 0.2 },
     { kind = "grass", density = 0.15 },
     { kind = "mushroom", density = 0.06 },
     { kind = "flowers", density = 0.05 },
@@ -534,13 +564,15 @@ cover = [
 plants = [
     { kind = "jungle_tree", density = 0.125, lead = true },
     { kind = "small_jungle_tree", density = 0.16 },
-    { kind = "jungle_tree", density = 0.005, wants = "lone jungle giant" },
     { kind = "grove:palm", density = 0.25 },
-    { kind = "log", density = 0.03 },
 ]
+# Lone jungle giants (#528): the share of the giants' candidates (one to 165 m2 of ground).
+giants = [{ kind = "jungle_giant", density = 0.02 }]
 
 [[biome]]
 name = "Savanna"
+dead = 0.2
+fire = true
 family = "plains"
 temperature = 26.0
 moisture = 0.45
@@ -574,6 +606,7 @@ plants = [
 
 [[biome]]
 name = "Desert dunes"
+dead = 0.2
 family = "plains"
 temperature = 27.0
 moisture = 0.07
@@ -606,6 +639,7 @@ plants = [
 
 [[biome]]
 name = "Cold steppe"
+dead = 0.2
 family = "plains"
 temperature = -2.0
 moisture = 0.2
@@ -636,6 +670,7 @@ plants = [
 
 [[biome]]
 name = "Snowy plains"
+dead = 0.5
 family = "plains"
 temperature = -18.0
 moisture = 0.35
@@ -665,6 +700,7 @@ plants = [
 
 [[biome]]
 name = "Sandy beach"
+dead = 0.2
 family = "coast"
 temperature = 20.0
 moisture = 0.4
@@ -694,6 +730,7 @@ plants = [
 
 [[biome]]
 name = "Rocky cliff coast"
+dead = 0.2
 family = "coast"
 temperature = 8.0
 moisture = 0.55
@@ -728,6 +765,7 @@ plants = [
 
 [[biome]]
 name = "Frozen coast"
+dead = 0.2
 family = "coast"
 temperature = -12.0
 moisture = 0.4
@@ -888,3 +926,47 @@ formations = []
 blades = { chance = 0.0, flowers = 0.0, dry = false }
 cover = []
 plants = []
+
+# ---- Shore rows -------------------------------------------------------------------------------
+# A `shore` row is never chosen by its Climate point: the world map puts it on the low, gentle,
+# warm and wet land beside the sea (`biomes::BiomeTable::on_shore`). Its temperature and moisture
+# only say what it is like.
+
+# Mangroves on stilt roots in up to 1.5 m of water, palms on the dry side (`docs/plants.md`, #533).
+# Bare mud near the water, then turf with low grass and shrubs.
+[[biome]]
+name = "Mangrove coast"
+family = "coast"
+shore = true
+temperature = 26.0
+moisture = 0.7
+variant = []
+min_depth = 0.0
+surface = "mud"
+surface_depth = 1.0
+subsoil = "clay"
+subsoil_depth = 8.0
+strata = [{ to = 30.0, material = "limestone" }]
+bands = []
+bedrock = "sandstone"
+bank = "mud"
+roughness = 0.4
+sea_ice = false
+reef_depth = 0.0
+formations = []
+turf = { material = "grassy soil", from = 0.6, ragged = 0.35, depth = 0.4 }
+blades = { chance = 0.45, flowers = 0.015, dry = false }
+young = 0.2
+bushes = 0.4
+dead = 0.2
+cover = [
+    { kind = "grass", density = 0.4 },
+    { kind = "shrub", density = 0.08 },
+    { kind = "bush", density = 0.05 },
+    { kind = "fern", density = 0.05 },
+    { kind = "flowers", density = 0.06 },
+]
+plants = [
+    { kind = "mangrove", density = 0.8 },
+    { kind = "palm", density = 0.2 },
+]

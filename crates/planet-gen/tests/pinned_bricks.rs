@@ -147,6 +147,7 @@ fn coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones() {
 
 /// Pinned from a958c805.
 /// The Glaciers (#418, generator 37) moved them.
+/// Generator 38's train (#435) moved the spawn's level 13.
 const PINNED: [(&str, [u64; 7]); 3] = [
     (
         "spawn",
@@ -157,7 +158,7 @@ const PINNED: [(&str, [u64; 7]); 3] = [
             1583862222669384582,
             17285950963000726545,
             1211871673494579631,
-            7338098053316542375,
+            2083597251062794655,
         ],
     ),
     (
@@ -225,6 +226,8 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// Trees that answer their place (#526, generator 36) moved all three sites' Plants and levels 6
 /// and 8, not the numbers.
 /// The Glaciers (#418, generator 37) moved them and the numbers.
+/// Generator 38's train (#435: trees, the Mangrove coast) moved levels 6 and 8 of the ridged and
+/// river sites, and the plain's Plants, number and levels 6 and 8.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
@@ -232,8 +235,8 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             12706672594228827075,
             6016340178402533617,
-            12727069700320352375,
-            13292330809149133444,
+            4313969445920405885,
+            9985898356015400000,
         ],
     ),
     (
@@ -242,18 +245,18 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             5662246060194568070,
             16399761905421670411,
-            4586961456001755431,
-            5013679011979248640,
+            7427679499950234076,
+            6683370570275225717,
         ],
     ),
     (
         "plain",
-        148,
+        149,
         [
-            7397258430336212760,
+            11610571192441216730,
             11058634799635055559,
-            1856985417201944780,
-            5101831906152512930,
+            1166527148834828807,
+            4173543353849738372,
         ],
     ),
 ];
@@ -516,19 +519,20 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// train (#362's ragged Biome borders, #524, #525, the dry Biomes' river mix) moved every level but 9.
 /// Trees that answer their place (#526, generator 36) moved levels 1 to 8.
 /// The Glaciers (#418, generator 37) moved them.
+/// Generator 38's train (#435) moved all fourteen levels.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    16057946578027235562,
-    12319607612529536023,
-    14568151570264882215,
-    17911618313650886099,
-    6744939637891362380,
-    9878243751249991723,
-    5938635605987903596,
-    1610031033595786195,
-    13127262537600674320,
-    15793370912860907205,
-    17693124252674868542,
-    7022516072173932342,
-    5592899487180400349,
-    1985524079893731921,
+    14403221718528229173,
+    3553983116454697911,
+    4464821755202040276,
+    9841002263601198008,
+    10029888746650245502,
+    2656918330474663320,
+    251800369969196460,
+    18069548627713416306,
+    6559805486846649890,
+    3992851138913812368,
+    9221551982432782867,
+    10683850196221813169,
+    3680783070208891196,
+    12709110612254861359,
 ];

@@ -44,12 +44,13 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 
 - **Rivers of the dry Biomes stay green ribbons.** Willow, oak and acacia are mixed in by the water with the palms and poplars, so the band within 40 m of it has trees at a forest's density. Away from water these Biomes are as they were.
 - **Counts stay as today.** The crown cover per Biome doesn't change; only the kinds do.
+- **Boreal valleys are denser** (2026-12-28). With the whole tree train their canopy cover was 0.47, under the 0.50 floor, so spruce is 0.65 in their row (0.389 before): about 9% more trees, as many as the row can hold (every candidate spot takes one), and spruce 84% of them (76% before). Fir, larch, birch and pine are each about a third rarer there. Cover is 0.51.
 - **Patches.** Each patch of 50 to 150 m has one lead kind, with the others mixed in.
 - **The mix follows the Climate** inside a Biome, so a cool Temperate forest has more fir and pine than a warm one. No hard line between Biomes.
 - **Old-forest patches:** 1 patch in 20, 100 to 300 m across, where very old trees and dead wood are common.
 - **Column cypress** stands alone, in pairs or in rows.
 - **Cherry and palm** are small groves until #304 brings the Cherry valley and the Desert oasis.
-- **Mangrove coast** is a new Biome on warm, wet, gentle shores. It is built after seagrass.
+- **Mangrove coast** is a new Biome on warm, wet, gentle shores. It is built after seagrass. Its mud is bare only near the water; behind it low grass, shrubs, bushes, ferns and flowers grow among the palms (`terrain.md`).
 
 ### Redwood groves
 
@@ -59,8 +60,10 @@ If time runs short, these stand-ins are allowed, and the ticket says so: spruce 
 
 - **One grower per body plan**, with a table row per kind. About three new growers: fronds, a hanging strand and a water strand.
 - **Crowns are porous, and not all alike.** Beech has the densest, closed and layered; oak and maple are fuller than birch, which stays the airiest.
+- **A Temperate forest's leaf share is 6.5%** of the space from 1 to 25 m above the ground: the mean of 96 squares of 16 m (the squares spread 2 points round it). The test holds it between 5.85 and 7.15%.
 - **A tree is in one piece.** Its trunk has no gaps and every leaf clump hangs on a branch, at every Voxel size.
 - **Three ages:** young, grown and very old. 1 tree in 10 is very old, more in old-forest patches.
+- **A middle storey** (#435): in a forest, young trees of 2 to 5 m in its gaps and at its edges, and bushes by the trunks. The young trees are the young age of the kinds, at that size. What is built is in [`terrain.md`](terrain.md).
 - **Colour in autumn and movement in wind** are fields of the kind that shading reads (#152 does the moving). They never change Voxels.
 - **Every kind has level bands and a shape budget**, as `plant_level_cost` measures today. A kind that has no budget fails a test.
 - **A tree reads its neighbours' sites, never their shapes.** That keeps a brick's answer the same at any level and in any order (ADR 0003).
@@ -87,7 +90,7 @@ The seed picks the tree; the ground and the neighbours then shape it. The shape 
 
 - **Bark by kind.** Birch, smooth and white with dashes; beech, smooth and pale; oak, ridged and a warmer brown; pine, spruce and redwood, plated, each in its own way; cherry, peeling; palm, ringed, with old frond stubs on the oasis ones; jungle tree, smooth and pale, some with vines and moss.
 - **Moss** in wet and shady places, thicker in old temperate forest.
-- **Roots** flare with age and widen on open ground, and run over rock. Jungle trees and giants have buttresses by size; the mangrove has stilts; the swamp cypress has a wide foot and knees.
+- **Roots** flare with age and widen on open ground, and run over rock. Jungle trees have buttresses by size, and redwoods and jungle giants stand on thin blade roots; the mangrove has stilts; the swamp cypress has a wide foot and knees.
 - **Leaves:** lighter on top in the kind's own hue (a larch's top is gold), deep inside the crown. The oak, the maple and the beech are a little apart in green, so a patch of one shows from far.
 - **Cut wood** has 5 common tones (pale, wood, red, dark, grey) and 6 for builders (white, amber, rose, ebony, olive, silver).
 - **Dead wood** is .213 .196 .171.
@@ -113,18 +116,29 @@ The bark's relief must be measured for memory and tracing cost, and the coarse l
 - **Storm gaps** are small, with the trunks lying along the wind.
 - **Fallen giants** lie in pieces of up to about 30 m.
 - **A flat stump means a player was there.** The generator makes only broken ones. Felling comes later (#275, #172).
+- **Nothing dead in a great foot:** no dead tree stands or lies within 9 m of a redwood's trunk, 6.5 m of a jungle giant's or 4 m of a mangrove's (`in_a_foot`, `trees/dead.rs`); a tree there lives. Giants and mangroves do not die and are not harmed by age. A giant's dead are its fallen pieces.
+- **A dead trunk is weathered, not smooth:** grey wood with furrows and cracks along it, patches of the kind's own bark left on it, and moss along the top of one that lies in a damp place. It tapers, and its broken ends are splintered.
+- **A hollow's opening is ragged,** narrower at the top, with a worn lip.
 
 ## 6. Giants
 
-Redwoods and jungle giants are up to about 82 m high and 25 m to the side. A reach that big for every tree would cost 2 to 7 times the cubes, so giants have their own `Layer`: 25.6 m cubes with their own reach (about 90 m up, 28 m to the side) and their own cache. The research measured 3 to 20% more cubes for it.
+Redwoods and jungle giants are up to about 82 m high and 27 m to the side. A reach that big for every tree would cost 2 to 7 times the cubes, so giants have their own `Layer`: 25.6 m cubes with their own reach (about 90 m up, 28 m to the side) and their own cache. The research measured 3 to 20% more cubes for it.
 
 Their far levels and Far trees are built **before** they are planted, since a redwood is seen from kilometres away.
+
+**How it is built** (`planet/trees/giants.rs`, #528; `docs/terrain.md` has the rest):
+
+- A redwood keeps a budget of 1,100 shapes and a jungle giant 800. Their shapes are in levels 0 to 8, as every tree's are; there is no level 9.
+- A grove's redwoods are 62 to 76 m high by the table (a very old one is shorter and fuller), and jungle giants 50 to 58 m. A trunk is at most 9 m through, so that its roots stay within the reach down.
+- A jungle giant's crown is about 50 m wide on thick limbs, so it stands over the canopy.
+- A fallen giant has no leaves, tapers, has ridged bark and ends in snapped, splintered wood; its wood is drawn only while it is wide enough for the level: every piece is there up to voxels of 3.2 m, and only the thickest beyond.
 
 ## 7. Vines, cliffs and hanging Plants
 
 In this order:
 
-1. **On trees:** vines in the Jungle and Jungle mountains, thinly in the Wetlands, 2 to 8 m and at most 15 m. Beards in the Wetlands to 2 m, and short pale ones in cool wet forests. Woody ropes, within one tree. All are one curtain shape that belongs to its host tree.
+1. **On trees:** vines in the Jungle and Jungle mountains, thinly in the Wetlands, 2 to 8 m and at most 15 m. Beards in the Wetlands to 3 m, and short pale ones in cool wet forests. Woody ropes, within one tree. All are one curtain shape that belongs to its host tree.
+    - **As built (#529):** one shape, cords of walk-through leaf capsules that hang from a tree's own leaf clusters and boughs (`trees/curtains.rs`). A vine or a beard is a thin core with clumps of leaves of 20 cm that reach out unevenly, up to 20 cm (vine) or 18 cm (beard) from it; a rope is smooth. Vines on the jungle trees whose bark has a painted vine (one in three), none of them nearer the trunk than 1 m from the axis to hang from; a few vines and up to three ropes on one more jungle tree in three; short vines on two small jungle trees in three. Wetlands: beards on two swamp cypresses in three, thin vines on one in six. A cypress has about 19 beards of 0.8 to 2.6 m, one in ten of 2.6 to 3 m, leaning to the lowest limbs of its crown, on clusters 0.9 m or more apart so that the trees behind show between them. Each is one or two narrow ragged strands, 0.3 m or more apart, that reach 15 cm, their clumps mostly short with a long tuft here and there, on a core 10 cm across at level 0; one in four is fuller, always of two strands, which reach 18 cm (a young cypress has them down to head height; you walk through them). Temperate forest and Alpine highlands: short pale beards on one conifer or broadleaf of 8 m or more in four. They are cords to level 1; vines are one column of 35 cm radius a curtain at levels 2 and 3, and beards and ropes end at level 1; beyond that there are none. The low end keeps 35% of the curtains (`Planet::with_curtain_density`), each chosen by its own draw, so what it keeps is what every other machine has. Materials: "beard moss" (215), "liana" (216), "vine leaves" (217).
 2. **On cliffs:** a clinging skin on steep faces, then curtains from the lips of Formations, reaching about 15 m down. The Jungle mountains get leaning cliffs with this ticket.
 3. **At cave mouths:** after #298.
 
