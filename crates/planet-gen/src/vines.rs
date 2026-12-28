@@ -39,6 +39,14 @@ const GAIN: f64 = 1.6;
 /// How far the threshold moves for a share of 1: the share covered follows the share asked.
 const SPREAD: f64 = 0.55;
 const PATCH_SALT: u64 = 0x7669_6e65_5ca1_0530;
+/// The leaf-sized grain of a patch, at levels 0 and 1: cells of 10 cm, which move the threshold
+/// by up to half of this each way (ragged edges and specks), ...
+const RAGGED: f64 = 0.3;
+/// ... and slits of bare rock where the 40 cm noise is over this.
+const SLIT: f64 = 0.3;
+/// How much of its share a patch loses to the slits: a coarser Voxel, which holds neither, takes
+/// that much less, so the share stays the same from far.
+const SLIT_LOSS: f64 = 0.07;
 
 /// Whether the skin covers the rock at `point` (in Voxels from the centre), where `share` of the
 /// rock is under it: the patches that a Voxel `size` Voxels wide can hold.
@@ -49,14 +57,25 @@ pub(crate) fn covered(seed: u64, point: [f64; 3], sea: f64, size: f64, share: f6
     let radius = distance(point);
     let scale = (sea + (radius - sea) / TALL) / radius;
     let at = point.map(|c| (c * scale).floor() as i32);
+    let fine = size <= 2.0;
     let mut total = 0.0;
     for (k, &(cell, weight)) in PATCHES.iter().enumerate() {
         if f64::from(cell) >= 4.0 * size {
             let salt = seed ^ PATCH_SALT ^ (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            total += weight * value_noise(salt, at, cell, &mut None);
+            let noise = value_noise(salt, at, cell, &mut None);
+            if fine && cell == 8 && noise > SLIT {
+                return false;
+            }
+            total += weight * noise;
         }
     }
-    0.5 + 0.5 * GAIN * total < 0.5 + (share - 0.5) * SPREAD
+    let grain = if fine {
+        let cell = point.map(|c| (c / 2.0).floor() as i32);
+        RAGGED * ((hash(seed ^ PATCH_SALT, cell) & 0xff) as f64 / 255.0 - 0.5)
+    } else {
+        SLIT_LOSS
+    };
+    0.5 + 0.5 * GAIN * total + grain < 0.5 + (share - 0.5) * SPREAD
 }
 
 /// The radius of a cord's stem.
