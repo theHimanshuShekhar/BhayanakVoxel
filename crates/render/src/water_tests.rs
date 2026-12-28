@@ -1100,6 +1100,47 @@ fn a_fall_streaks_a_horizontal_normal_face_and_leaves_flat_water_unchanged() {
 }
 
 #[test]
+fn a_fall_streaks_wherever_it_is_on_the_planet() {
+    // The up at 21 degrees north, 51 east: no grid axis is near level there, so a test of the Voxel
+    // face found no curtain. The surface's smooth normal does.
+    let up = [0.59f32, 0.73, 0.35];
+    let length = up.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let up = up.map(|v| v / length);
+    // A level direction: +x with its part along the up taken out, which is a sheer curtain's normal.
+    let level = [1.0 - up[0] * up[0], -up[0] * up[1], -up[0] * up[2]];
+    let length = level.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let level = level.map(|v| v / length);
+    let word = WaterEntry::new(up.map(f64::from), [0, 0], 128, WaterEntry::FALL).pack();
+    let at = |voxel: [i32; 3], normal: [f32; 3]| {
+        let case = Case {
+            up,
+            wind: normal,
+            ..fall_case(voxel, word, 3.25)
+        };
+        run_fall(&[case])[0]
+    };
+    let (face, streak, foam) = at([300, 200, 400], level);
+    assert!((face - 1.0).abs() < 1e-4 && streak > 0.2, "{face} {streak}");
+    assert_eq!(foam, 0.0);
+    // Flat water there is the foot, with no streak.
+    let (face, streak, _) = at([300, 200, 400], up);
+    assert_eq!((face, streak), (0.0, 0.0));
+    // Stretched along the fall: the curtain's level line is nearest the z axis here.
+    let mut across_change = 0.0f32;
+    let mut along_change = 0.0f32;
+    for i in 0..32 {
+        let base = [100 + i * 13, 300 + i * 17, 200 + i * 5];
+        let here = at(base, level).1;
+        across_change += (here - at([base[0], base[1], base[2] + 5], level).1).abs();
+        along_change += (here - at([base[0], base[1] + 5, base[2]], level).1).abs();
+    }
+    assert!(
+        across_change > 4.0 * along_change,
+        "across {across_change}, along {along_change}"
+    );
+}
+
+#[test]
 fn the_fall_streak_scrolls_downward_stretched_along_the_fall_and_foams_at_the_foot() {
     let fall = WaterEntry::new(
         [0.0, 1.0, 0.0],
@@ -1139,7 +1180,7 @@ fn the_fall_streak_scrolls_downward_stretched_along_the_fall_and_foams_at_the_fo
     let mut along_change = 0.0f32;
     for i in 0..32 {
         let base = [100 + i * 13, 300 + i * 17, 200];
-        let across = [base[0] + 5, base[1], base[2]]; // 0.25 m across
+        let across = [base[0], base[1], base[2] + 5]; // 0.25 m across the x-facing surface
         let along = [base[0], base[1] + 5, base[2]]; // 0.25 m along
         let s = |v: [i32; 3]| run_fall(&[fall_case(v, fall, 20.0)])[0].1;
         across_change += (s(base) - s(across)).abs();

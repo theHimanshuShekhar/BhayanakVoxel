@@ -296,20 +296,26 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
         surface.face = water_tread(hit, up);
     }
     let time = frame.water.x;
-    // Whether the face is a side of a fall's curtain (#370): it keeps its own face and its ray.
+    // Whether the hit is on a fall's curtain (#370): it keeps its own face and its ray.
     var curtain = false;
     if tilt_ok {
         let offset = clamp(hit.position - vec3<f32>(hit.voxel - ray.cell), vec3<f32>(0.0), vec3<f32>(1.0));
         let wind = frame.water_wind.xyz;
-        // The fall's streaks (#370): a horizontal-normal face in a fall brick takes the face's own
-        // normal with its detail scrolled downward and stretched along the fall, and the foot's foam;
-        // every other water face keeps the waves' and the river's detail.
+        // The fall's streaks (#370): the steep water of a fall brick takes its own smooth normal
+        // with the detail scrolled downward and stretched along the fall, and its flat water the
+        // foot's foam; every other water face keeps the waves' and the river's detail. Steep is the
+        // surface's, not the face's (the grid lies at any angle to the up), so a fall brick's hit
+        // takes the smooth normal.
         let dist_m = hit.t / WATER_VOXELS_PER_M;
-        let fall = water_fall_streak(hit.voxel, offset, up, hit.normal, word, time, dist_m);
+        var slope = hit.normal;
+        if (((word >> 24u) & WATER_ENTRY_FALL) != 0u) {
+            slope = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level);
+        }
+        let fall = water_fall_streak(hit.voxel, offset, up, slope, word, time, dist_m);
         curtain = fall.face > 0.5;
         if curtain {
             surface.face = hit.normal;
-            surface.normal = normalize(hit.normal + fall.tilt);
+            surface.normal = normalize(slope + fall.tilt);
         } else {
             surface.normal = water_normal_at(
                 hit.voxel, offset, up, word, time, wind, frame.water_tier.x, dist_m,
