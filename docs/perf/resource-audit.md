@@ -2178,3 +2178,18 @@ The order is now: the bubble within about 25 m (ground and its trees), then what
 - **The 13 frames a second** of these runs is the present wait, not the game. With Fifo the GPU is 0 to 25 % busy and each frame waits about 65 ms for the surface; with vsync off (instrumented build) the same scene ran at 80 to 170 frames a second with the GPU at 99 %. `nvidia-smi` reported no active display on the card during the runs, so the likeliest cause is a monitor that is off or on another input; that was not checked at the desk. Workers held back (512 jobs not yet taken in) were 0.6 to 0.7 of 14 in the first 29 s with Fifo and 1.1 with vsync off.
 - **The scene thread** used 0.47 to 0.50 of a core on average, over 0.7 of one in about a third of the seconds (mostly taking finished bricks in), and held the workers back by 0.1 to 0.2 of 14 on average: not what limits loading here.
 - **Memory with mimalloc.** At the same number of finished jobs (480 000) the peak working set so far was 6.9 GB with the process heap and 7.2 to 7.5 GB with mimalloc, so about 0.2 to 0.6 GB of the 2.1 GB above is the allocator and the rest is more of the world loaded (4 million further jobs). The heap also gave memory back late in its runs (down to 4.4 to 5.5 GB), mimalloc did not.
+
+## The 8 m gully pass (#419)
+
+`gully.rs` builds a 1 km tile (193² samples) the first time a brick or a collision asks for it, on the thread that asks, outside the lock. 16 threads, 4096² map, `gen_cost --size 4096 --stride 8 --runs 3`, without and with the pass in two interleaved passes, CPU µs a brick, measured before the gullies were made longer and deeper:
+
+| | Without | With | |
+|---|---|---|---|
+| Spawn ring | 47.9, 49.7 | 53.9, 52.5 | +12%, +6% |
+| A badlands place | 41.7, 43.3 | 46.6, 48.6 | +12%, +12% |
+
+- **Bricks asked for:** +0.8% on the spawn ring, +2% on the badlands set.
+- **Tiles:** 70 built and held for the view round the spawn (to 3.3 km), 80 after a 1 km walk. 42 ms a tile on one thread (other work was running), 74 KiB a tile.
+- **Cache:** a 512th of the machine's memory, 8 to 64 MiB (`machine::Profile::gully_budget`): 27 MiB (381 tiles) on this PC, 10 MiB (140 tiles) on the low-end profile.
+
+**Follow-ups, with their cost.** A tile is built by one thread, and a worker that wants a tile being built waits for it: about 3 s of CPU for the 70 tiles of the first view. Building one tile over several threads would shorten that wait; not tried.
