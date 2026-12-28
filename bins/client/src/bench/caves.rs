@@ -11,7 +11,9 @@
 use std::error::Error;
 use std::path::Path;
 
-use brick_store::{BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_from};
+use brick_store::{
+    BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord, children_water, children_with_solid,
+};
 use planet_gen::planet::{Planet, tangents};
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use render::lod::{Bands, brick_distance};
@@ -197,11 +199,15 @@ pub(super) fn fill(
         let made = {
             let store: &BrickStore = store;
             machine::par_map(&done, 1, machine::bulk_threads(), |&(level, coord)| {
-                children_from(&*source, level, coord, |c| store.holds(level - 1, c))
+                let skip = |c| store.holds(level - 1, c);
+                let bricks = children_with_solid(&*source, level, coord, skip);
+                // As the game's loader does: a brick made on demand has its water's entry too.
+                let water = children_water(&*source, level - 1, &bricks);
+                (bricks, water)
             })
         };
-        for (&(level, coord), bricks) in done.iter().zip(made) {
-            store.hold_children(level, coord, bricks);
+        for (&(level, coord), (bricks, water)) in done.iter().zip(made) {
+            store.hold_children_with_water(level, coord, bricks, &water);
         }
         scene.arrive(store, &done)?;
     }
