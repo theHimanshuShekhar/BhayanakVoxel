@@ -248,7 +248,11 @@ _Avoid_: Edit log, write-ahead log, history (the undo history is another thing)
 
 **Kept ground**:
 The generated land within about 16 m of an Edit, stored in the Save as it was when the Edit was made. A game update that changes how land is generated leaves it alone, with a seam where the new land begins.
-_Avoid_: Saved chunks, protected area (a Claim is another thing)
+_Avoid_: Saved chunks, protected area (a Claim is another thing), Ground cache (that one can be deleted)
+
+**Ground cache**:
+Generated ground that a player's computer keeps only so that it loads faster: places they have been, and places built ahead for them. It is not part of the Save, never holds an Edit or Kept ground, and can be deleted at any time, because the seed makes the same ground again.
+_Avoid_: Stored ground, prebuilt ground, disk store, Kept ground
 
 ### The solar system
 
