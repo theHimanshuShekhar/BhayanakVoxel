@@ -2181,15 +2181,15 @@ The order is now: the bubble within about 25 m (ground and its trees), then what
 
 ## The 8 m gully pass (#419)
 
-`gully.rs` builds a 1 km tile (193² samples) the first time a brick or a collision asks for it, on the thread that asks, outside the lock. 16 threads, 4096² map, `gen_cost --size 4096 --stride 8 --runs 3`, without and with the pass in two interleaved passes, CPU µs a brick, measured before the gullies were made longer and deeper:
+`gully.rs` builds a 1 km tile (193² samples) the first time a brick or a collision asks for it, on the thread that asks, outside the lock. 16 threads, 4096² map, `gen_cost --size 4096 --stride 8 --runs 3`, without and with the pass in two interleaved passes, CPU µs a brick (the game and two other jobs running):
 
 | | Without | With | |
 |---|---|---|---|
-| Spawn ring | 47.9, 49.7 | 53.9, 52.5 | +12%, +6% |
-| A badlands place | 41.7, 43.3 | 46.6, 48.6 | +12%, +12% |
+| Spawn ring | 46.9, 45.2 | 54.2, 53.3 | +16%, +18% |
+| A badlands place | 43.7, 38.1 | 41.2, 46.3 | −6%, +22% (noisy) |
 
-- **Bricks asked for:** +0.8% on the spawn ring, +2% on the badlands set.
-- **Tiles:** 70 built and held for the view round the spawn (to 3.3 km), 80 after a 1 km walk. 42 ms a tile on one thread (other work was running), 74 KiB a tile.
+- **Bricks asked for:** +1.7% on the spawn ring, +3.0% on the badlands set.
+- **Tiles:** 70 built and held for the view round the spawn (to 3.3 km), 80 after a 1 km walk. 40 to 57 ms a tile on one thread (the machine was busy), 74 KiB a tile.
 - **Cache:** a 512th of the machine's memory, 8 to 64 MiB (`machine::Profile::gully_budget`): 27 MiB (381 tiles) on this PC, 10 MiB (140 tiles) on the low-end profile.
 
-**Follow-ups, with their cost.** A tile is built by one thread, and a worker that wants a tile being built waits for it: about 3 s of CPU for the 70 tiles of the first view. Building one tile over several threads would shorten that wait; not tried.
+**Follow-ups, with their cost.** A tile is built by one thread, and a worker that wants a tile being built waits for it: 3 to 4 s of CPU for the 70 tiles of the first view. Building one tile over several threads would shorten that wait; not tried.
