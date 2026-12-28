@@ -135,7 +135,7 @@ No light is tinted at night either: the violet and the silver-blue are the Grade
 
 ## Crisp close shots
 
-**Decided, not built yet** ([Crisp close shots](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/489)).
+**Partly built** ([Crisp close shots](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/489)): the scores, and more bounce rays near the camera. Where a surface's Voxel covers 2 traced pixels or more, up to every one of them traces a bounce ray, on a machine above the low end and while the GPU has the time. Blue noise, the denoiser fixes and sharpening are **decided, not built yet**.
 
 - **FLIP stays at most 0.05** in the gated views (ADR 0005), judged through the new display chain. It is not enough alone: a rock face at 0.041 still showed blotches.
 - **Three scores beside it:** blotches when Still, lost fine texture, and flicker in motion. They are recorded first. Once you approve the shots by eye, each score plus a small margin blocks merges.
