@@ -446,7 +446,7 @@ fn compare(
     let mut counts = [(0, 0, 0, 0u64); 2];
     for run in 0..options.runs {
         for (side, giants) in [true, false].into_iter().enumerate() {
-            let mut planet = fitted(Planet::from_shared_map(map.clone()), &options);
+            let mut planet = fitted(Planet::from_shared_map(map.clone()), options);
             if giants {
                 planet.groves();
             } else {
