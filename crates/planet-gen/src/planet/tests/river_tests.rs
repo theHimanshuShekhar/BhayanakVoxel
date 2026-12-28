@@ -500,3 +500,70 @@ fn the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out() {
         "{evaluated} of {made} bricks worked out: {share:.3}"
     );
 }
+
+/// No bed under a lake's water has air beside it over the ground: with the bed a fraction of a
+/// Voxel under the surface, the tilted grid left dry gravel steps in the water, a zigzag (#621).
+#[test]
+fn a_bed_under_a_lakes_water_has_no_air_beside_it() {
+    let (planet, map) = (planet(), planet().map());
+    let sea = planet.sea_radius();
+    let relief = |point: [f64; 3], cache: &mut detail::Cache| {
+        let fields = map.fields_at(point);
+        let r = planet.relief_at(point, distance(point), fields, 1.0, cache);
+        (fields.elevation + r.offset, r.water)
+    };
+    let mut lakes = Vec::new();
+    for f in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() {
+                if map.texel(f, i, j).lake != NO_LAKE {
+                    lakes.push((f, i, j));
+                }
+            }
+        }
+    }
+    let (mut shallows, mut bed) = (0, 0);
+    for (f, i, j) in lakes.into_iter().step_by(3) {
+        // Out from the lake texel's middle to where its water gets shallow.
+        let here = map.texel_direction(f, i, j);
+        let (side, _) = tangents(here);
+        let mut cache = detail::Cache::for_brick(1.0);
+        let Some(shore) = (0..400).find_map(|k| {
+            let out: [f64; 3] =
+                std::array::from_fn(|a| here[a] * sea + side[a] * f64::from(k) * 2.0);
+            let d = out.map(|c| c / distance(out));
+            let ground = relief(d.map(|c| c * sea), &mut cache).0;
+            let point = d.map(|c| c * (sea + ground));
+            let (ground, water) = relief(point, &mut cache);
+            (water.is_finite() && water - ground < 2.0).then_some(point)
+        }) else {
+            continue;
+        };
+        shallows += 1;
+        let middle = shore.map(|c| c.floor() as i32);
+        for k in 0..729 {
+            let v = [k % 9, k / 9 % 9, k / 81].map(|n| n - 4);
+            let at: [i32; 3] = std::array::from_fn(|a| middle[a] + v[a]);
+            let point = at.map(f64::from);
+            let (ground, water) = relief(point, &mut cache);
+            let ground_voxel =
+                water.is_finite() && planet.voxel(VoxelCoord(at)).is_some_and(|m| m != WATER);
+            if !ground_voxel || distance(point) > sea + ground {
+                continue;
+            }
+            bed += 1;
+            for (axis, step) in (0..3).flat_map(|a| [(a, -1), (a, 1)]) {
+                let mut next = at;
+                next[axis] += step;
+                let beside = next.map(f64::from);
+                // Air under the ground is a cave's.
+                let open = distance(beside) > sea + relief(beside, &mut cache).0;
+                assert!(
+                    !open || planet.voxel(VoxelCoord(next)).is_some(),
+                    "lake {f} {i} {j}: the bed at {at:?} has air at {next:?}"
+                );
+            }
+        }
+    }
+    assert!(shallows > 10 && bed > 500, "{shallows} shallows, {bed} of bed");
+}
