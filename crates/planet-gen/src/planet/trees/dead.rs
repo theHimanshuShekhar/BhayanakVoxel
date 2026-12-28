@@ -16,11 +16,14 @@ use super::build::{Extents, cross};
 use super::habit::Shaping;
 use super::place::{Site, Spot, Stand, cube_of};
 use super::shape::as_f32;
+use super::splinter;
+use super::tree::Unrolled;
 use super::*;
 use crate::biomes::Biome;
 use crate::detail;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 use std::rc::Rc;
 
 // ---- The shares ---------------------------------------------------------------------------
@@ -104,6 +107,26 @@ const STORM_SALT: u64 = 0x7374_6f72_6d67_6170;
 const FIRE_SALT: u64 = 0x6669_7265_7363_6172;
 const LIE_SALT: u64 = 0x6c69_6573_646f_776e;
 const JAG_SALT: u64 = 0x6a61_6767_6564_656e;
+/// How much of its foot's radius a fallen trunk has lost at its top.
+const TAPER: f64 = 0.25;
+/// How deep a tear goes, as a share of its longest splinter, and the Voxels of the rim that a
+/// long splinter is wide.
+const TEAR: f64 = 1.5;
+const SPLINTER_WIDE: f64 = 3.5;
+/// The deepest furrow of a weathered trunk, as a share of its radius, and the Voxels round the
+/// trunk's foot that one is wide.
+const FURROW: f64 = 0.1;
+const FURROW_WIDE: f64 = 7.0;
+/// Bark stays on where its noise is over this, and a white birch has shed it where over that.
+const BARK_LEFT: f64 = 0.56;
+const BARK_SHED: f64 = 0.64;
+/// The half width of a hollow's opening at most, the width of the worn lip round it and how far
+/// the lip stands out, in Voxels.
+const OPENING: f64 = 4.5;
+const LIP: f64 = 2.5;
+const LIP_OUT: f64 = 1.6;
+/// How far out from the outline the lip's worn wood is bare.
+const LIP_BARE: f64 = 1.8;
 
 /// Charred wood, the scar of a fire (`materials.toml`).
 pub(super) const CHAR: Material = Material(235);
@@ -582,19 +605,6 @@ impl Snag {
         )
     }
 
-    /// The rim's height over the end at `turn` (0 to 1 round the wood), from -0.5 to 1 of a
-    /// splinter: eight torn points, and straight between them.
-    fn torn(&self, turn: f64) -> f64 {
-        let h = crate::hash(
-            JAG_SALT ^ u64::from(self.ra.to_bits()),
-            self.a.map(|c| c.to_bits() as i32),
-        );
-        let at = turn * 8.0;
-        let i = (at as u32).min(7);
-        let of = |i: u32| f64::from((h >> (8 * (i % 8))) as u8) / 255.0 * 1.5 - 0.5;
-        of(i) + (of(i + 1) - of(i)) * (at - f64::from(i))
-    }
-
     /// How far `p` (from `a` as given) is along the piece and out from its axis, the radius
     /// there and how far along the wood goes there.
     fn place(&self, a: [f64; 3], ab: [f64; 3], p: [f64; 3], least: f64) -> (f64, f64, f64, f64) {
@@ -613,14 +623,38 @@ impl Snag {
             e1.map(|c| c / n)
         };
         let e2 = cross(w, e1);
-        let turn = bark::turns(dot(off, e1), dot(off, e2));
-        let top = len + self.splinter() * self.torn(turn) * (q / r).min(1.0);
+        let longest = self.splinter();
+        let mut top = len;
+        // Under the deepest of the tear the rim says nothing, and is not worked out.
+        if longest > 0.0 {
+            top += (1.0 - TEAR) * longest;
+            if s > top {
+                let turn = bark::turns(dot(off, e1), dot(off, e2));
+                let splinters = (TAU * rb / SPLINTER_WIDE + 0.5).floor().clamp(5.0, 13.0);
+                let seed = crate::hash(
+                    JAG_SALT ^ u64::from(self.ra.to_bits()),
+                    self.a.map(|c| c.to_bits() as i32),
+                );
+                let cut = splinter::cut(seed, 1, turn, q, splinters);
+                // Flat in the heart, torn to the rim.
+                let rim = longest - TEAR * longest * cut;
+                top = len + rim * (0.3 + 0.7 * (q / r).min(1.0));
+            }
+        }
         (s, q, r, top)
     }
 
-    /// How deep inside the piece `p` is, if it is: `a` and `ab` as a coarse level moves them,
-    /// and no radius under `least`.
-    pub(super) fn depth(&self, a: [f64; 3], ab: [f64; 3], p: [f64; 3], least: f64) -> Option<f64> {
+    /// How deep inside the piece `p` is, if it is: `a` and `ab` as a coarse level of Voxels of
+    /// `size` moves them, no radius under `least`, and below the tear its surface moved out by
+    /// what `relief` says of a point `q` from the axis where the radius is `r`.
+    pub(super) fn depth(
+        &self,
+        a: [f64; 3],
+        ab: [f64; 3],
+        p: [f64; 3],
+        (least, size): (f64, f64),
+        relief: impl FnOnce(f64, f64) -> f64,
+    ) -> Option<f64> {
         let (s, q, r, top) = self.place(a, ab, p, least);
         if s <= 0.0 {
             // The other end is round.
@@ -628,16 +662,42 @@ impl Snag {
             let r = f64::from(self.ra).max(least);
             return (q <= r).then_some(r - q);
         }
+        let len = distance(ab);
         // Over the end only the inner wood stands up: its rim would break into lone Voxels.
-        let over = s > distance(ab) && q > r - 1.5;
-        (q <= r && s <= top && !over).then(|| (r - q).min(top - s))
+        let holds =
+            |s: f64, q: f64, r: f64, top: f64| q <= r && s <= top && !(s > len && q > r - 1.5);
+        let longest = self.splinter();
+        // Where the deepest of the tear ends.
+        let full = len + (1.0 - TEAR) * longest;
+        if longest == 0.0 || s <= full {
+            let r = (r + relief(q, r)).max(0.7 * r);
+            return holds(s, q, r, top).then(|| (r - q).min(top - s));
+        }
+        if !holds(s, q, r, top) {
+            return None;
+        }
+        // A splinter is kept only where it stands on its own wood: every Voxel under it, down
+        // the lattice to where the tear ends, is wood too, or its tip would be a lone crumb.
+        let w = ab.map(|c| c / len.max(1e-9));
+        let k = (1..3).fold(0, |k, i| if w[i].abs() > w[k].abs() { i } else { k });
+        let (mut under, mut at) = (p, s);
+        while at > full {
+            under[k] -= size * w[k].signum();
+            let (s, q, r, top) = self.place(a, ab, under, least);
+            if !holds(s, q, r, top) {
+                return None;
+            }
+            at = s;
+        }
+        Some((r - q).min(top - s))
     }
 
-    /// Whether `p`, inside the piece, is on its torn end, where the wood shows.
-    pub(super) fn on_the_break(&self, p: [f64; 3]) -> bool {
+    /// If `p`, inside the piece, is on its torn end, where the wood shows: how far out from the
+    /// axis it is, as a share of the radius.
+    pub(super) fn on_the_break(&self, p: [f64; 3]) -> Option<f64> {
         let (a, ab) = (self.a.map(f64::from), self.ab.map(f64::from));
-        let (s, _, r, top) = self.place(a, ab, p, 0.0);
-        s > 0.0 && top - s < 1.5 && r > 0.0
+        let (s, q, r, top) = self.place(a, ab, p, 0.0);
+        (s > 0.0 && top - s < 1.5 && r > 0.0).then(|| q / r)
     }
 }
 
@@ -1176,6 +1236,7 @@ pub(super) fn strip(
                 let mut gone = break_at(wood, draws.between(SNAPPED_AT) * high);
                 prune(wood, &mut gone);
                 hold(wood, &mut gone);
+                tear_the_top(wood, &gone);
             }
         }
         Dead::Stump => {
@@ -1183,6 +1244,7 @@ pub(super) fn strip(
             let mut gone = break_at(wood, cut);
             prune(wood, &mut gone);
             hold(wood, &mut gone);
+            tear_the_top(wood, &gone);
         }
         Dead::Fallen(lie) => {
             // Limbs are broken short.
@@ -1198,6 +1260,7 @@ pub(super) fn strip(
             gone.extend(break_at(wood, lie.long.min(0.9 * top)));
             prune(wood, &mut gone);
             hold(wood, &mut gone);
+            tear_the_top(wood, &gone);
             // Only the trunk and its stubs lie: the flare, the knees and the walls of a
             // buttress are left out.
             let chain = trunk_of(wood).len();
@@ -1217,6 +1280,21 @@ pub(super) fn strip(
     }
 }
 
+/// Tears the top of a trunk that lost wood: where the break fell at a joint of two pieces, the
+/// short one over it is pruned away and the one under it would end round.
+fn tear_the_top(wood: &mut [Prim], gone: &[Piece]) {
+    let Some(end) = trunk_of(wood).pop().filter(|_| !gone.is_empty()) else {
+        return;
+    };
+    if let Some(prim) = wood.iter_mut().find(|p| {
+        p.trunk
+            && matches!(p.shape, Shape::Limb { .. })
+            && Piece::of(p).is_some_and(|p| distance(minus(p.b, end.b)) < 0.5)
+    }) {
+        *prim = snapped(prim, 1.0);
+    }
+}
+
 /// Lays the standing `wood` down along the lie: its height runs along the ground, its trunk
 /// straightened, resting on the ground with its middle over the anchor.
 fn lay(wood: &mut Vec<Prim>, trunk: &[Piece], lie: Lie) {
@@ -1229,11 +1307,15 @@ fn lay(wood: &mut Vec<Prim>, trunk: &[Piece], lie: Lie) {
         let t = ((s + 0.5 * lie.long) / lie.long).clamp(0.0, 1.0);
         lie.ends[0] + (lie.ends[1] - lie.ends[0]) * t
     };
+    // It tapers from its foot to where it broke.
+    let taper = |z: f64| 1.0 - TAPER * ((z - foot) / (top - foot).max(1.0)).clamp(0.0, 1.0);
     // The trunk rests on the line between the ends' heights, sunk a little into it.
     let at = |p: [f64; 3]| -> [f64; 3] {
         let z = p[2].clamp(foot, top);
         let (mid, r) = axis_at(trunk, z);
-        let (out, up) = (p[0] - mid[0], p[1] - mid[1]);
+        let thin = taper(z);
+        let (out, up) = ((p[0] - mid[0]) * thin, (p[1] - mid[1]) * thin);
+        let r = r * thin;
         let s = p[2] - 0.5 * top;
         [
             way[0] * s + across[0] * out,
@@ -1256,13 +1338,25 @@ fn lay(wood: &mut Vec<Prim>, trunk: &[Piece], lie: Lie) {
             Shape::Limb {
                 a: from,
                 ab: to,
+                ra,
+                rb,
                 rooted,
-                ..
             } => {
                 (*from, *to, *rooted) = (as_f32(a), ab, false);
+                if p.trunk {
+                    (*ra, *rb) = ((p.ra * taper(p.a[2])) as f32, (p.rb * taper(p.b[2])) as f32);
+                }
             }
-            Shape::Snag(s) => (s.a, s.ab) = (as_f32(a), ab),
+            Shape::Snag(s) => {
+                (s.a, s.ab) = (as_f32(a), ab);
+                if p.trunk {
+                    (s.ra, s.rb) = ((p.ra * taper(p.a[2])) as f32, (p.rb * taper(p.b[2])) as f32);
+                }
+            }
             _ => {}
+        }
+        if p.trunk {
+            prim.width = (p.ra * taper(p.a[2]) + p.rb * taper(p.b[2])) as f32;
         }
         // The foot tore from the ground: its end is torn too, where the trunk goes on past the
         // first piece.
@@ -1278,6 +1372,49 @@ fn lay(wood: &mut Vec<Prim>, trunk: &[Piece], lie: Lie) {
         first = false;
         true
     });
+    tear_the_foot(wood);
+}
+
+/// A trunk broken so short that one torn piece is all of it: its foot's half is made a torn
+/// piece of its own, the other way round.
+fn tear_the_foot(wood: &mut Vec<Prim>) {
+    let Some(first) = wood.first_mut() else {
+        return;
+    };
+    let Shape::Snag(s) = first.shape else {
+        return;
+    };
+    // The reversed foot of a longer trunk is followed by wood that goes on from its `a`.
+    let goes_on = |prim: &Prim| {
+        prim.trunk
+            && Piece::of(prim).is_some_and(|p| distance(minus(p.a, s.a.map(f64::from))) < 0.5)
+    };
+    let (ra, rb) = (s.ra, s.rb);
+    let half = s.ab.map(|c| 0.5 * c);
+    let mid: [f32; 3] = std::array::from_fn(|i| s.a[i] + half[i]);
+    let waist = 0.5 * (ra + rb);
+    let foot = Prim {
+        shape: Shape::Snag(Snag {
+            a: mid,
+            ab: half.map(|c| -c),
+            ra: waist,
+            rb: ra,
+        }),
+        ..*first
+    };
+    let head = Prim {
+        shape: Shape::Snag(Snag {
+            a: mid,
+            ab: half,
+            ra: waist,
+            rb,
+        }),
+        ..*first
+    };
+    if !wood[1..].iter().any(goes_on) {
+        wood[0] = head;
+        wood.insert(1, foot);
+    }
 }
 
 /// The extents of a dead tree's wood, which has been broken and moved.
@@ -1301,6 +1438,56 @@ pub(super) fn extents_of(wood: &[Prim]) -> Extents {
             }));
     }
     e
+}
+
+// ---- A weathered trunk --------------------------------------------------------------------
+
+impl Tree {
+    /// What the weather has left of a dead trunk at the place `at`: bare grey wood, streaked and
+    /// cracked along its length, with patches of the kind's own bark still on it. A white
+    /// birch's dead wood keeps most of its bark.
+    pub(super) fn weathered(&self, at: &Unrolled, fine: bool) -> bark::Skin {
+        let (w, u, v) = (at.wrap, at.u, at.v);
+        let patch = w.noise(u, v, 9.0, 24.0, 181) + 0.35 * (w.noise(u, v, 3.0, 6.0, 182) - 0.5);
+        let barked = if self.bark == species::BIRCH_BARK {
+            patch <= BARK_SHED
+        } else {
+            patch > BARK_LEFT
+        };
+        // Not a perfect round.
+        let lumps = 0.14 * at.r * (w.noise(u, v, 12.0, 22.0, 185) - 0.65);
+        if barked {
+            let mut skin = match bark::style(self.bark) {
+                Some(style) if fine => bark::pattern(style, w, u, v, at.h),
+                _ => bark::Skin {
+                    relief: 0.0,
+                    material: self.bark,
+                },
+            };
+            // What is left of the bark stands proud of the bare wood.
+            skin.relief = 0.5 * skin.relief.max(-0.6) + 0.3 + lumps;
+            return skin;
+        }
+        let ridges = (TAU * f64::from(self.girth) / FURROW_WIDE + 0.5)
+            .floor()
+            .clamp(5.0, 22.0);
+        let turn = u / w.around;
+        let deep = splinter::furrow(self.seed, turn - turn.floor(), v, ridges);
+        let cracked = deep > 0.7 && w.noise(u, v, 4.0, 28.0, 183) > 0.45;
+        let streak = w.noise(u, v, 2.0, 20.0, 184);
+        let material = match () {
+            _ if !fine => bark::GREY_WOOD,
+            _ if cracked => bark::OAK_FURROW,
+            _ if streak > 0.68 => bark::BEECH_PLAIN,
+            _ if streak < 0.3 => bark::PINE_GREY,
+            _ => bark::GREY_WOOD,
+        };
+        let crack = if cracked { 0.8 } else { 0.0 };
+        bark::Skin {
+            relief: lumps - FURROW * at.r * deep - crack,
+            material,
+        }
+    }
 }
 
 // ---- Hollows ------------------------------------------------------------------------------
@@ -1368,11 +1555,77 @@ impl Hollow {
         if q <= inner {
             return true;
         }
-        if p[2] > f64::from(self.door_top) || q > f64::from(self.outer) {
-            return false;
+        q <= f64::from(self.outer) && self.outline([x, y], p[2], 0.0).is_some_and(|d| d <= 0.0)
+    }
+
+    /// The point `p` of the tree's frame from the trunk's middle at its height.
+    fn off_middle(&self, p: [f64; 3]) -> [f64; 2] {
+        let (floor, roof) = (f64::from(self.floor), f64::from(self.roof));
+        let t = ((p[2] - floor) / (roof - floor)).clamp(0.0, 1.0);
+        std::array::from_fn(|i| {
+            let (a, b) = (f64::from(self.mid[0][i]), f64::from(self.mid[1][i]));
+            p[i] - (a + (b - a) * t)
+        })
+    }
+
+    /// How far outside the ragged outline of the opening `[x, y]` from the trunk's middle is at
+    /// the height `z`, in Voxels and negative inside it, with the opening `grow` wider and
+    /// higher: `None` on the far side of the trunk. It is narrower at the top than at the foot,
+    /// each side torn its own way, and it ends in a crooked point.
+    fn outline(&self, [x, y]: [f64; 2], z: f64, grow: f64) -> Option<f64> {
+        let [dx, dy] = self.door.map(f64::from);
+        if x * dx + y * dy <= 0.0 {
+            return None;
+        }
+        let aside = x * dy - y * dx;
+        let lat = aside.abs();
+        let (floor, top) = (f64::from(self.floor), f64::from(self.door_top));
+        let half = f64::from(self.inner).min(OPENING);
+        let up = ((z - floor) / (top - floor).max(1.0)).clamp(0.0, 1.0);
+        let jag = |cell: f64, side: i32| {
+            let seed = JAG_SALT ^ u64::from(self.inner.to_bits());
+            let at = [cell.floor() as i32, side, self.door[0].to_bits() as i32];
+            (crate::hash(seed, at) % 1024) as f64 / 511.5 - 1.0
+        };
+        let side = i32::from(aside > 0.0);
+        // Each side torn its own way, and the point off the middle.
+        let wide = half * (1.15 - 0.6 * up * up) * (1.0 + 0.12 * jag(0.0, 3 + side))
+            + 1.3 * jag(z / 2.5, side)
+            + 0.5 * jag(z / 1.2, 5 + side);
+        let lid = top - 1.2 * (aside - 1.5 * jag(0.0, 7)).abs() + jag(aside / 1.6, 2);
+        Some((lat - wide).max(z - lid) - grow)
+    }
+
+    /// How far the thick lip round the opening stands out at `p`, in Voxels.
+    pub(super) fn lip(&self, p: [f64; 3]) -> f64 {
+        let (floor, top) = (f64::from(self.floor), f64::from(self.door_top));
+        if p[2] < floor - LIP || p[2] > top + LIP + 1.0 {
+            return 0.0;
+        }
+        match self.outline(self.off_middle(p), p[2], 0.0) {
+            Some(d) if d < LIP => {
+                let t = d.max(0.0) / LIP;
+                LIP_OUT * (1.0 - t * t)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// If the wood at `p` is the worn lip of the opening, the number from 0 to 1 of the streak
+    /// that it is in.
+    pub(super) fn rim(&self, p: [f64; 3]) -> Option<f64> {
+        let (floor, top) = (f64::from(self.floor), f64::from(self.door_top));
+        if p[2] < floor - LIP_BARE || p[2] > top + LIP_BARE + 1.0 {
+            return None;
+        }
+        let from = self.off_middle(p);
+        if !self.outline(from, p[2], 0.0).is_some_and(|d| d < LIP_BARE) {
+            return None;
         }
         let [dx, dy] = self.door.map(f64::from);
-        x * dx + y * dy > 0.0 && (x * dy - y * dx).abs() <= inner.min(4.5)
+        let aside = from[0] * dy - from[1] * dx;
+        let cell = [aside.floor() as i32, (p[2] / 5.0).floor() as i32, 0];
+        Some((crate::hash(JAG_SALT, cell) % 1024) as f64 / 1023.0)
     }
 
     /// Whether the wood at `p` is the hollow's wall, whose inner face is dark.

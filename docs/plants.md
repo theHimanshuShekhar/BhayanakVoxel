@@ -117,6 +117,8 @@ The bark's relief must be measured for memory and tracing cost, and the coarse l
 - **Fallen giants** lie in pieces of up to about 30 m.
 - **A flat stump means a player was there.** The generator makes only broken ones. Felling comes later (#275, #172).
 - **Nothing dead in a great foot:** no dead tree stands or lies within 9 m of a redwood's trunk, 6.5 m of a jungle giant's or 4 m of a mangrove's (`in_a_foot`, `trees/dead.rs`); a tree there lives. Giants and mangroves do not die and are not harmed by age. A giant's dead are its fallen pieces.
+- **A dead trunk is weathered, not smooth:** grey wood with furrows and cracks along it, patches of the kind's own bark left on it, and moss along the top of one that lies in a damp place. It tapers, and its broken ends are splintered.
+- **A hollow's opening is ragged,** narrower at the top, with a worn lip.
 
 ## 6. Giants
 
