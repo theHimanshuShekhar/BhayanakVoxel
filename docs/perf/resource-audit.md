@@ -2179,6 +2179,21 @@ The order is now: the bubble within about 25 m (ground and its trees), then what
 - **The scene thread** used 0.47 to 0.50 of a core on average, over 0.7 of one in about a third of the seconds (mostly taking finished bricks in), and held the workers back by 0.1 to 0.2 of 14 on average: not what limits loading here.
 - **Memory with mimalloc.** At the same number of finished jobs (480 000) the peak working set so far was 6.9 GB with the process heap and 7.2 to 7.5 GB with mimalloc, so about 0.2 to 0.6 GB of the 2.1 GB above is the allocator and the rest is more of the world loaded (4 million further jobs). The heap also gave memory back late in its runs (down to 4.4 to 5.5 GB), mimalloc did not.
 
+## The 8 m gully pass (#419)
+
+`gully.rs` builds a 1 km tile (193² samples) the first time a brick or a collision asks for it, on the thread that asks, outside the lock. 16 threads, 4096² map, `gen_cost --size 4096 --stride 8 --runs 3`, without and with the pass in two interleaved passes, CPU µs a brick (the game and two other jobs running):
+
+| | Without | With | |
+|---|---|---|---|
+| Spawn ring | 46.9, 45.2 | 54.2, 53.3 | +16%, +18% |
+| A badlands place | 43.7, 38.1 | 41.2, 46.3 | −6%, +22% (noisy) |
+
+- **Bricks asked for:** +1.7% on the spawn ring, +3.0% on the badlands set.
+- **Tiles:** 70 built and held for the view round the spawn (to 3.3 km), 80 after a 1 km walk. 40 to 57 ms a tile on one thread (the machine was busy), 74 KiB a tile.
+- **Cache:** a 512th of the machine's memory, 8 to 64 MiB (`machine::Profile::gully_budget`): 27 MiB (381 tiles) on this PC, 10 MiB (140 tiles) on the low-end profile.
+
+**Follow-ups, with their cost.** A tile is built by one thread, and a worker that wants a tile being built waits for it: 3 to 4 s of CPU for the 70 tiles of the first view. Building one tile over several threads would shorten that wait; not tried.
+
 ## The middle storey (#435)
 
 A third layer of Plants: young trees and bushes, at most 2 candidates a 6.4 m cube, in levels 0 to 4.

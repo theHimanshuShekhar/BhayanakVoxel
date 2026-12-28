@@ -194,6 +194,8 @@ pub(crate) struct Cache {
     pub(crate) strata: crate::strata::Cache,
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
+    /// The blend of the 8 m gully pass's tiles (#419) at a lattice point, kept as the sums are.
+    gullies: Vec<Option<([i32; 3], f64)>>,
     ridged: ridged::Cache,
     /// The rivers and lakes near the points asked for (#292): for one brick, those that can reach
     /// it (`Some(None)` when none can), made once with its bounds; else those near the last point,
@@ -296,6 +298,14 @@ pub(crate) struct Detail {
     ridged: Ridged,
 }
 
+/// Where a [`Cache`] keeps what it knows of the lattice point `at`.
+fn slot(at: [i32; 3]) -> usize {
+    (at[0].wrapping_mul(73_856_093)
+        ^ at[1].wrapping_mul(19_349_663)
+        ^ at[2].wrapping_mul(83_492_791)) as u32 as usize
+        % SUMS
+}
+
 /// The salt of octave `k`'s noise.
 fn salt(seed: u64, k: usize) -> u64 {
     seed ^ (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -337,6 +347,32 @@ impl Detail {
         point.map(|c| crate::round_i32(c * scale))
     }
 
+    /// `value` at the lattice point under `point`, which is `radius` from the centre, kept in a
+    /// level-0 brick's cache as the octaves' sums are. For the 8 m gully pass (#419), so that
+    /// its tiles are read once a lattice point and not once a Voxel.
+    pub fn kept_at_lattice(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        cache: &mut Cache,
+        value: impl FnOnce([f64; 3]) -> f64,
+    ) -> f64 {
+        let at = self.lattice(point, radius);
+        if cache.sums.is_empty() {
+            return value(at.map(f64::from));
+        }
+        cache.gullies.resize(SUMS, None);
+        let slot = slot(at);
+        match cache.gullies[slot] {
+            Some((kept, value)) if kept == at => value,
+            _ => {
+                let value = value(at.map(f64::from));
+                cache.gullies[slot] = Some((at, value));
+                value
+            }
+        }
+    }
+
     /// The detail, in Voxels, at `point`, `radius` from the centre (not zero), where the map's
     /// fields are `fields`, in a brick sampled `size` Voxels apart.
     pub fn height(
@@ -352,10 +388,7 @@ impl Detail {
             elevation, rough, ..
         } = fields;
         let at = self.lattice(point, radius);
-        let slot = (at[0].wrapping_mul(73_856_093)
-            ^ at[1].wrapping_mul(19_349_663)
-            ^ at[2].wrapping_mul(83_492_791)) as u32 as usize
-            % SUMS;
+        let slot = slot(at);
         let share = ridged_share(elevation);
         let kept = match cache.sums.get(slot) {
             Some(Some((kept, total, ridge))) if *kept == at => Some((*total, *ridge)),

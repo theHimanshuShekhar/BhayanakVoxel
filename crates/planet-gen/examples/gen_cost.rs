@@ -21,6 +21,9 @@
 //!   all of them; 0 is the Planet as it was before #273, which is the baseline of a ticket's figure).
 //! * `--no-cache`: build the world map instead of reading it from the cache folder
 //!   (`BHAYANAK_CACHE_DIR`; `BHAYANAK_NO_MAP_CACHE=1` turns it off).
+//! * `--no-gullies`: the Planet without the 8 m gully pass (#419), the other side of its figure.
+//!   The `badlands` set is a ring on a badlands slope. The 1 km gully tiles are built in the first
+//!   run that needs them, so that run's time (on stderr) is the cold figure.
 //!
 //! **The sets** are the bricks that `Planet::crust_around` asks the generator for, air included
 //! (`Planet::crust_coords`), in its order, made with `Planet::brick` on the calling thread:
@@ -85,6 +88,9 @@ const SITE_FROM_M: f64 = 300.0;
 const BALL: i32 = 10;
 const BALL_SITES: usize = 6;
 
+/// A badlands slope of the client's Planet (on the 4096 map: `--size 4096`), bare cold steppe.
+const BADLANDS: [f64; 3] = [1_085_218.2, 1_324_414.9, 1_033_550.6];
+
 /// The client's seed (`bins/client`).
 const SEED: u64 = 0xB4A7_A9AC;
 
@@ -101,6 +107,7 @@ struct Options {
     sets: Option<Vec<String>>,
     cache: bool,
     cover_density: f64,
+    gullies: bool,
     ab: bool,
 }
 
@@ -118,6 +125,7 @@ fn parse() -> Options {
         cache: true,
         sets: None,
         cover_density: 1.0,
+        gullies: true,
         ab: false,
     };
     let mut args = std::env::args().skip(1);
@@ -151,6 +159,7 @@ fn parse() -> Options {
                 )
             }
             "--no-cache" => options.cache = false,
+            "--no-gullies" => options.gullies = false,
             "--ab" => options.ab = true,
             "--cover-density" => {
                 options.cover_density = value("--cover-density")
@@ -431,6 +440,9 @@ fn compare(
         for (side, giants) in [true, false].into_iter().enumerate() {
             let mut planet =
                 Planet::from_shared_map(map.clone()).with_cover_density(options.cover_density);
+            if !options.gullies {
+                planet = planet.without_gullies();
+            }
             if giants {
                 planet.groves();
             } else {
@@ -848,6 +860,11 @@ fn main() {
     let planet = Planet::from_shared_map(map.clone())
         .with_cover_density(options.cover_density)
         .with_curtain_density(options.cover_density);
+    let planet = if options.gullies {
+        planet
+    } else {
+        planet.without_gullies()
+    };
     let spawn = planet.spawn();
     {
         // Where the Spawn is, so that a change of its rule shows in the figures (#293, #397).
@@ -898,6 +915,13 @@ fn main() {
             ("meadow", at, ring(at), 0)
         },
         ("steep", steep_at, steep_bricks, 0),
+        {
+            let length = BADLANDS.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let up = BADLANDS.map(|c| c / length);
+            let radius = planet.sea_radius() + planet.ground_height(up);
+            let at = up.map(|c| c * radius);
+            ("badlands", at, ring(at), 0)
+        },
         {
             let at = shallows(&planet);
             ("shallows", at, ring(at), 0)
@@ -982,7 +1006,8 @@ fn main() {
     let measured: Vec<Measured> = places
         .into_iter()
         .map(|(name, at, coords, level)| {
-            measure(
+            let built = planet.gully_tiles().0;
+            let measured = measure(
                 &planet,
                 name,
                 at,
@@ -990,7 +1015,13 @@ fn main() {
                 options.runs,
                 options.stride,
                 level,
-            )
+            );
+            let (now, held, room) = planet.gully_tiles();
+            eprintln!(
+                "  {name}: {} gully tiles built, {held} held of at most {room}",
+                now - built
+            );
+            measured
         })
         .collect();
     println!();

@@ -24,6 +24,7 @@ mod caves;
 pub mod cost;
 mod detail;
 pub mod formation;
+mod gully;
 pub mod noise;
 pub mod planet;
 pub mod provinces;

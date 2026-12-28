@@ -34,6 +34,7 @@
 //! is never read at run time: the output depends on these numbers and `GENERATOR_VERSION`, not
 //! on what the data file calls a Material.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::fmt;
 use std::rc::Rc;
@@ -78,6 +79,7 @@ use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
 use crate::formation::{self, Carver, Effect, Formations, Kind};
+use crate::gully::{self, Gullies};
 use crate::rivers::{self, Near};
 use crate::strata::{self, Strata};
 use crate::world_map::glacier;
@@ -176,6 +178,10 @@ pub const fn interior_radius(radius: i32) -> i32 {
 pub const fn interior_radius_for(radius: i32, relief: Relief) -> i32 {
     radius - relief.trench - DETAIL_REACH_DOWN - STRATA_DEPTH
 }
+
+/// A box wider than this, in Voxels, asks about its ground without the gullies' tiles, with their
+/// widest bounds instead.
+const WIDE_BOX: f64 = 128.0;
 
 /// Every Voxel of a Planet of `radius` Voxels is within this many Voxels of its centre: sea
 /// level's radius plus the highest its ground goes, and the crystals that can stand on it (#204).
@@ -492,6 +498,9 @@ pub struct Planet {
     formations: Arc<Formations>,
     shape: Shape,
     detail: Detail,
+    /// The 8 m gully pass's tiles (#419), which the clones share; none for a Planet
+    /// [`Planet::without_gullies`].
+    gullies: Option<Arc<Gullies>>,
     strata: Strata,
     /// The noises that mix the Biomes where they meet (#294).
     mixer: Mixer,
@@ -588,8 +597,12 @@ impl Planet {
         // player from here on (#417). A machine with room for the whole map keeps it.
         map.trim_pages(machine::profile().map_pages_budget());
         let mut shape = Shape::new(map.radius(), map.relief());
-        // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
-        shape.max += formations.largest_reach().ceil() as i32;
+        // The highest ground widens by the greatest reach of a kind that is allowed anywhere, and
+        // by the highest rib of the gullies.
+        shape.max += formations.largest_reach().ceil() as i32 + gully::RIB as i32 + 1;
+        let detail = Detail::new(map.seed(), map.radius());
+        let budget = machine::profile().gully_budget();
+        let gullies = Some(Arc::new(Gullies::new(map.clone(), detail, budget)));
         let strata = Strata::new(&map);
         Planet {
             groves: Default::default(),
@@ -602,7 +615,8 @@ impl Planet {
             curtain_density: 1.0,
             kelp_share: 1.0,
             shape,
-            detail: Detail::new(map.seed(), map.radius()),
+            detail,
+            gullies,
             mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
             formations: Arc::new(formations),
             caves,
@@ -624,7 +638,7 @@ impl Planet {
         let formations = Formations::new(&self.map, all);
         self.map.trim_pages(machine::profile().map_pages_budget());
         self.shape = Shape::new(self.map.radius(), self.map.relief());
-        self.shape.max += formations.largest_reach().ceil() as i32;
+        self.shape.max += formations.largest_reach().ceil() as i32 + gully::RIB as i32 + 1;
         self.formations = Arc::new(formations);
         self
     }
@@ -700,6 +714,28 @@ impl Planet {
     pub fn without_plants(mut self) -> Planet {
         self.plants = false;
         self
+    }
+
+    /// This Planet without the gully pass (#419): for the measurements of what it costs, and for
+    /// what stands on ground that is too far away to have it.
+    pub fn without_gullies(mut self) -> Planet {
+        self.gullies = None;
+        self
+    }
+
+    /// The gully tiles built since the start, those held now and the most held.
+    pub fn gully_tiles(&self) -> (usize, usize, usize) {
+        self.gullies.as_ref().map_or((0, 0, 0), |g| g.counts())
+    }
+
+    /// The Planet whose ground Voxels `size` wide see: without the gullies where they have none,
+    /// so that what stands on the ground there builds no tile.
+    pub(crate) fn seen_from(&self, size: f64) -> Cow<'_, Planet> {
+        if self.gullies.is_some() && gully::size_weight(size) == 0.0 {
+            Cow::Owned(self.clone().without_gullies())
+        } else {
+            Cow::Borrowed(self)
+        }
     }
 
     /// This Planet with the bed drawn to `metres` under the surface of its water (ADR 0014,
@@ -863,9 +899,16 @@ impl Planet {
         size: f64,
         cache: &mut detail::Cache,
     ) -> (rivers::Shaped, f64) {
-        let detail = self
+        let mut detail = self
             .detail
             .height(&self.map, point, radius, fields, size, cache);
+        if let Some(gullies) = &self.gullies {
+            let share = gully::share(size, fields.elevation + detail);
+            if share > 0.0 {
+                let blend = |at| gullies.blend(at);
+                detail += share * self.detail.kept_at_lattice(point, radius, cache, blend);
+            }
+        }
         // The beds step the Relief before the channels are cut through it, which damp the step
         // as they damp the detail (#418).
         let (shift, steepening) = self.strata.step(
@@ -980,7 +1023,12 @@ impl Planet {
         } else {
             self.map.field_range_loose(corners, size)
         };
-        let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
+        let (mut below, mut above) = self.detail.bounds(&self.map, corners, size, fields);
+        if let Some(gullies) = &self.gullies {
+            let height = (fields.elevation.0 + below, fields.elevation.1 + above);
+            let (cut, rib) = gullies.range(corners, size, height);
+            (below, above) = (below + cut, above + rib);
+        }
         let stepped = self.stepped_range(corners, size, fields, (below, above));
         // The channels damp the detail and the step together.
         let detail = (below + stepped.down, above + stepped.up);
@@ -2342,7 +2390,7 @@ impl Planet {
         // that is not solid is told so here.
         if far >= sea
             && near > sea / 2.0
-            && sea + self.height_in(low, high) + ROUNDING - far - SLACK <= 0.0
+            && sea + self.height_in(low, high).1 + ROUNDING - far - SLACK <= 0.0
         {
             return false;
         }
@@ -2373,15 +2421,28 @@ impl Planet {
     /// The height of the ground above sea level at the middle of the box from `low` to `high`,
     /// which is away from the Planet's centre, with the rivers and lakes there: what
     /// [`Planet::ground_range`] of the box holds between its ends. So a proof that fails for this
-    /// height alone fails for the box's bounds too, without working them out.
-    fn height_in(&self, low: [f64; 3], high: [f64; 3]) -> f64 {
+    /// height alone fails for the box's bounds too, without working them out. The least and the most
+    /// it can be: the two are one, but over a box so wide that the gully tiles of its middle are
+    /// not worth building (#419).
+    fn height_in(&self, low: [f64; 3], high: [f64; 3]) -> (f64, f64) {
+        let wide = self.gullies.is_some() && high[0] - low[0] > WIDE_BOX;
+        let planet = if wide {
+            Cow::Owned(self.clone().without_gullies())
+        } else {
+            Cow::Borrowed(self)
+        };
         let point: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) / 2.0);
         let mut cache = detail::Cache::default();
         let fields = self.map.fields_at_sized(point, 1.0, &mut cache.warp);
-        fields.elevation
-            + self
+        let height = fields.elevation
+            + planet
                 .relief_at(point, distance(point), fields, 1.0, &mut cache)
-                .offset
+                .offset;
+        if wide {
+            (height - gully::CUT, height + gully::RIB)
+        } else {
+            (height, height)
+        }
     }
 
     /// Whether a box of `corners`, whose nearest point is `near` from the centre, is `reach` or
@@ -2428,7 +2489,7 @@ impl Planet {
         }
         // Whether the box reaches into `reach` over the ground at its middle: then it is not that
         // far above the highest ground under it, whose bounds need not be worked out (#544).
-        let height = self.height_in(low, high);
+        let height = self.height_in(low, high).0;
         let into = |reach: f64| near < self.shape.sea + height + reach + SLACK - ROUNDING;
         // In the ground or on it: no reach is above it, so the reaches need not be found.
         if into(0.0) {
@@ -4759,11 +4820,11 @@ mod tests {
                 let near = Near::build(&planet.map, &corners, 1.0);
                 watered += usize::from(near.is_some());
                 let bounds = planet.ground_range_water(&corners, 1.0, near.as_ref());
-                let height = planet.height_in(low, low.map(|l| l + width));
+                let (under, over) = planet.height_in(low, low.map(|l| l + width));
                 let highest = bounds.high.max(bounds.water);
                 assert!(
-                    bounds.low <= height + ROUNDING && height <= highest + ROUNDING,
-                    "level {level} at {direction:?}: {height} out of {} to {highest}",
+                    bounds.low <= over + ROUNDING && under <= highest + ROUNDING,
+                    "level {level} at {direction:?}: {under} to {over} out of {} to {highest}",
                     bounds.low
                 );
             }
