@@ -21,6 +21,9 @@ use crate::world_map::{NO_LAKE, NO_RECEIVER, WorldMap};
 const FALL_SLOPE: f64 = 0.6;
 /// The same for a cliff, where a river that nothing runs into is not drawn.
 const CLIFF_SLOPE: f64 = 0.9;
+/// A river one reach long that nothing runs into is not drawn where the ground falls faster than
+/// this along it, in metres a metre: a strip of water from nothing on a hillside.
+pub(super) const LONE_SLOPE: f64 = 0.15;
 /// How many texels sideways a river on a fall goes to reach a lower one.
 const JOIN_STEPS: usize = 4;
 /// No texel: the river of this texel is not drawn.
@@ -243,20 +246,23 @@ impl FallRoutes {
             .collect();
         let mut work: Vec<u32> = lost.iter().copied().chain(cliffs.iter().copied()).collect();
         work.sort_unstable();
-        while let Some(at) = work.pop() {
-            let cliff = cliffs.binary_search(&at).is_ok();
-            if !is_river(at) || to.get(&at) == Some(&UNDRAWN) || !(cliff || lost.contains(&at)) {
-                continue;
-            }
+        // Whether a river runs into the river of texel `at`.
+        let is_fed = |to: &BTreeMap<u32, u32>, into: &BTreeMap<u32, u32>, at: u32| {
             let (f, i, j) = map.texel_of(at);
-            let fed = into.get(&at).is_some_and(|&n| n > 0)
+            into.get(&at).is_some_and(|&n| n > 0)
                 || (0..8).any(|slot| {
                     map.neighbour8(f, i, j, slot).is_some_and(|(nf, ni, nj)| {
                         let n = map.index_of(nf, ni, nj);
                         is_river(n) && !to.contains_key(&n) && receiver_of(map, n) == Some(at)
                     })
-                });
-            if fed {
+                })
+        };
+        while let Some(at) = work.pop() {
+            let cliff = cliffs.binary_search(&at).is_ok();
+            if !is_river(at) || to.get(&at) == Some(&UNDRAWN) || !(cliff || lost.contains(&at)) {
+                continue;
+            }
+            if is_fed(&to, &into, at) {
                 continue;
             }
             let next = target(&to, at);
@@ -272,6 +278,23 @@ impl FallRoutes {
                 work.push(next);
             }
         }
+        // A lone reach down a hillside: nothing runs into it and it runs into no river, so it is
+        // the tip of a catchment that only just makes a river, a strip of water from nothing.
+        // Nothing hangs on it, so it changes no other river.
+        let lone: Vec<u32> = machine::par_pieces(pieces, threads, |piece| {
+            let mut found = Vec::new();
+            each(river, piece, &mut |at| {
+                if target(&to, at).is_some_and(|next| !is_river(next))
+                    && slope(map, at).is_some_and(|s| s > LONE_SLOPE)
+                    && !is_fed(&to, &into, at)
+                {
+                    found.push(at);
+                }
+            });
+            found
+        })
+        .concat();
+        to.extend(lone.iter().map(|&at| (at, UNDRAWN)));
         let mut through: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for rerouted in &found {
             for &(at, first, trunk) in rerouted {
@@ -316,7 +339,7 @@ fn receiver_of(map: &WorldMap, at: u32) -> Option<u32> {
 }
 
 /// How steeply the river texel `at` falls to its receiver: dry land or the sea, not a lake.
-fn slope(map: &WorldMap, at: u32) -> Option<f64> {
+pub(super) fn slope(map: &WorldMap, at: u32) -> Option<f64> {
     let next = receiver_of(map, at)?;
     drop_between(map, at, next)
 }

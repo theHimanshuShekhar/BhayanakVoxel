@@ -2336,6 +2336,9 @@ density cache's fill remains cloud-only.
   thread: 1.4 µs median, 2.7 µs p99.
 - **Follow-ups:** the per-frame filter walks the whole list; a grid over it would cut that if a
   timing shows it.
+- **The sun at the mist** (`mist_sun`, the land's shadow on it): 18 shadow rays a fall in the list, 432
+  a frame at most and none with no fall near, through the surfaces' own traversal. Its GPU time is
+  not measured; it is for the `needs-benchmark` run.
 - **Open for the 4090** (`needs-benchmark`): real-time costs with a fall near and away on both
   cloud tiers, `passes[clouds]` recorded on both profiles in the real-time timing, and the mist while
   Reference accumulates in a tour sheet. The mist-only clear-sky pass adds a cloud pass where there

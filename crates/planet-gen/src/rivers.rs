@@ -3779,6 +3779,31 @@ mod tests {
         }
         let (rerouted, undrawn) = routes.counts();
         assert!(rerouted > 0 && undrawn > 0, "{rerouted} {undrawn}");
+        // No strip of water from nothing on a hillside: a river that nothing runs into and that
+        // is one reach long is on nearly flat ground.
+        let bits = m.river_bits();
+        let is_river = |(f, i, j): (usize, u32, u32)| {
+            let at = m.index_of(f, i, j);
+            bits[at as usize / 64] >> (at % 64) & 1 != 0
+        };
+        let drawn: Vec<_> = (0..(bits.len() * 64) as u32)
+            .filter(|&at| bits[at as usize / 64] >> (at % 64) & 1 != 0)
+            .filter_map(|at| {
+                let from = m.texel_of(at);
+                routes.receiver(m, from).map(|to| (from, to))
+            })
+            .collect();
+        let fed: std::collections::BTreeSet<_> = drawn.iter().map(|&(_, to)| to).collect();
+        for &(at, to) in &drawn {
+            if fed.contains(&at) || is_river(to) {
+                continue;
+            }
+            let steep = crate::rivers::falls::slope(m, m.index_of(at.0, at.1, at.2));
+            assert!(
+                steep.is_none_or(|s| s <= crate::rivers::falls::LONE_SLOPE),
+                "a lone reach from {at:?} on a slope of {steep:?}"
+            );
+        }
         for mut at in river_texels(threshold_code(area())) {
             let mut steps = 0;
             while let Some(next) = routes.receiver(m, at) {
