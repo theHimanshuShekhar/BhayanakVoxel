@@ -1,5 +1,5 @@
 diff --git a/crates/render/src/post.rs b/crates/render/src/post.rs
-index 77e8bf10..67a3bfef 100644
+index 77e8bf10..77db9227 100644
 --- a/crates/render/src/post.rs
 +++ b/crates/render/src/post.rs
 @@ -140,6 +140,13 @@ pub const LOTTES_MID_OUT: f32 = 0.32;
@@ -29,7 +29,7 @@ index 77e8bf10..67a3bfef 100644
      }
      let gain = |x: f32| {
          if x < 0.5 {
-@@ -1218,6 +1231,25 @@ mod tests {
+@@ -1218,6 +1231,28 @@ mod tests {
          assert!(saturation(grade(leaf, 0.0, 1.0)) < saturation(leaf) * 1.1);
      }
  
@@ -40,7 +40,10 @@ index 77e8bf10..67a3bfef 100644
 +        let saturation = |c: [f32; 3]| rgb_to_hsv(c.map(f32::sqrt))[1];
 +        let shaded_rock = [0.12, 0.18, 0.27];
 +        let after = grade(shaded_rock, 0.0, 1.0);
-+        assert!(saturation(after) < saturation(shaded_rock) * 0.8, "{after:?}");
++        assert!(
++            saturation(after) < saturation(shaded_rock) * 0.8,
++            "{after:?}"
++        );
 +        let sky = [0.09, 0.25, 0.55];
 +        assert!(saturation(grade(sky, 0.0, 1.0)) > saturation(sky) * 1.05);
 +        for warm in [[0.6, 0.6, 0.6], [0.42, 0.36, 0.27]] {
@@ -55,7 +58,7 @@ index 77e8bf10..67a3bfef 100644
      #[test]
      fn the_shader_has_the_same_numbers_as_the_cpu_twin() {
          let shader = shaders::POST;
-@@ -1240,6 +1272,19 @@ mod tests {
+@@ -1240,6 +1275,19 @@ mod tests {
              format!("{GRADE_TEAL_HUE_HALF_WIDTH:?}"),
          );
          has("GAIN", format!("{GRADE_GAIN:?}"));
