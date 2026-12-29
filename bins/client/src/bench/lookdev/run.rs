@@ -876,9 +876,12 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu.pin_gi_rays_to_machine();
         // The Primary images are drawn under the Weather the flags say (#335); clear by default.
         gpu.set_weather(options.weather);
-        let great = planet.map().great_falls();
         let position = still_camera(shot).position;
-        gpu.set_falls(&store.fall_feet(position, great, &machine::profile()));
+        gpu.set_falls(&brick_store::nearest_fall_feet(
+            position,
+            planet.map().mist_falls(),
+            &machine::profile(),
+        ));
         gpu.set_water_time(options.water_time);
         gpu.set_water_wind(options.water_wind);
         gpu.pin_water_tier(options.water_tier);

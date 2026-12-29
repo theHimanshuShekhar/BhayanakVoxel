@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::brick::{Brick, BrickView, Material};
 use crate::coord::{BrickCoord, VoxelCoord};
-use crate::feet::Feet;
 use crate::lod::{BrickSource, ChildAnswers, downsample, fold_sea_plants};
 use crate::water::WaterEntry;
 
@@ -41,11 +40,6 @@ pub struct BrickStore {
     /// or lake water or a fall, and no others. Kept beside the brick, taken out with it, and not
     /// part of what is saved or hashed ([`Self::content_hash`]).
     water: HashMap<BrickCoord, WaterEntry>,
-    /// The coordinates of `water`'s entries with the fall flag, and the feet of the falls they are
-    /// ([`crate::water::fall_clusters`]), made again after a change. Level 0's are what
-    /// [`Self::fall_feet`] reads.
-    falls: std::collections::BTreeSet<BrickCoord>,
-    feet: Feet,
     /// Mip levels 1 and up, finest first. Empty when there is no pyramid; the stores in it have
     /// no pyramid or source of their own.
     coarse: Vec<BrickStore>,
@@ -651,7 +645,7 @@ impl BrickStore {
     pub fn remove(&mut self, coord: BrickCoord) -> Option<Brick> {
         self.plant_pending.remove(&(0, coord));
         let removed = self.take_brick(&coord);
-        self.drop_water(coord);
+        self.water.remove(&coord);
         self.diverged.unmark(coord);
         if self.streaming.is_some()
             && let Some(source) = &self.source
@@ -660,7 +654,7 @@ impl BrickStore {
             let generated = source.brick(0, coord);
             if !generated.is_air() {
                 if let Some(entry) = source.water(0, coord, &generated) {
-                    self.put_water(coord, entry);
+                    self.water.insert(coord, entry);
                 }
                 self.put_brick(coord, generated);
             }
@@ -673,7 +667,7 @@ impl BrickStore {
     pub fn discard(&mut self, coord: BrickCoord) -> Option<Brick> {
         self.plant_pending.remove(&(0, coord));
         self.diverged.unmark(coord);
-        self.drop_water(coord);
+        self.water.remove(&coord);
         self.take_brick(&coord)
     }
 
@@ -762,67 +756,16 @@ impl BrickStore {
     /// ([`Self::hold_children_with_water`] holds entries only for the children it holds).
     pub fn hold_water(&mut self, level: usize, coord: BrickCoord, entry: WaterEntry) {
         if level == 0 {
-            self.put_water(coord, entry);
+            self.water.insert(coord, entry);
         } else {
-            self.coarse[level - 1].put_water(coord, entry);
+            self.coarse[level - 1].water.insert(coord, entry);
         }
-    }
-
-    /// Puts `entry` in this level's side table.
-    fn put_water(&mut self, coord: BrickCoord, entry: WaterEntry) {
-        let changed = if entry.is_fall() {
-            self.falls.insert(coord)
-        } else {
-            self.falls.remove(&coord)
-        };
-        if changed {
-            self.feet.changed(coord, entry.is_fall());
-        }
-        self.water.insert(coord, entry);
-    }
-
-    /// Takes the entry at `coord` out of this level's side table.
-    fn drop_water(&mut self, coord: BrickCoord) {
-        if self.falls.remove(&coord) {
-            self.feet.changed(coord, false);
-        }
-        self.water.remove(&coord);
     }
 
     /// The water entry of the brick at `coord` of mip `level`, if it has one and it is held:
     /// bricks that hold river or lake water or a fall have one, and a brick an Edit made has not.
     pub fn water_at(&self, level: usize, coord: BrickCoord) -> Option<WaterEntry> {
         self.level(level)?.water.get(&coord).copied()
-    }
-
-    /// The falls' feet with spray near `camera` (in Voxels, the Planet's frame): those of the
-    /// resident level 0 bricks whose entry has the fall flag, within [`crate::FALLS_NEAR_M`], and
-    /// the `great` falls' (from the generator) within [`crate::great_falls_near_m`], nearest first
-    /// with ties broken by coordinate and held to the machine's limit. The brick feet are
-    /// clustered once between changes, on this thread; the rest is a scan of two short lists.
-    pub fn fall_feet(
-        &self,
-        camera: [f64; 3],
-        great: &[crate::FallFoot],
-        profile: &machine::Profile,
-    ) -> Vec<crate::FallFoot> {
-        self.feet.now(&self.falls, |feet| {
-            crate::water::nearest_fall_feet(camera, feet, great, profile)
-        })
-    }
-
-    /// [`Self::fall_feet`] for a frame, which hands the result to the cloud pass for the mist at
-    /// the falls' feet: the brick feet are clustered on a thread of the store's own, so after a
-    /// change of the fall bricks the list is the one from before it until the new one comes.
-    pub fn fall_feet_without_waiting(
-        &self,
-        camera: [f64; 3],
-        great: &[crate::FallFoot],
-        profile: &machine::Profile,
-    ) -> Vec<crate::FallFoot> {
-        self.feet.latest(&self.falls, |feet| {
-            crate::water::nearest_fall_feet(camera, feet, great, profile)
-        })
     }
 
     /// How many water entries are held, at every level.
@@ -1349,7 +1292,7 @@ impl BrickStore {
             };
             removed += usize::from(store.take_brick(&child).is_some());
             store.solid_below.remove(&child);
-            store.drop_water(child);
+            store.water.remove(&child);
         }
         let s = self.streaming.as_mut().expect("it was streaming");
         s.resident.remove(&(level, coord));

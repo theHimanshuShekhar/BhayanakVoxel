@@ -2314,16 +2314,15 @@ so no difference between the sides shows. The river set is 17% lower on the bran
 
 ## Mist at the foot of falls (#371)
 
-The list (`BrickStore::fall_feet`) keeps the set of level 0's fall-flagged bricks, clusters them
-into feet (one to a fall) only after that set changes, on a thread of its own for a frame, and each
-frame takes the great falls' feet (from the generator) and the feet within `FALLS_NEAR_M` 256 m,
-sorts them by distance then coordinate, and truncates to `FALLS_FLOOR` 8 on the low-end profile or
-`FALLS_CEILING` 24 otherwise. The cloud uniform carries 24 feet (384 bytes) and `cfg.w` is the
-count. The cloud pass runs the mist as its own march (`march_mist`, 0.5 m target steps, at most
-128, spans merged from up to 24 bounding spheres of radius 7 m) beside the clouds, or as a
-mist-only pass under a clear sky (`Weather::Clear` with a fall near: no cloud layers, no shadow
-map, no density cache; no fall near runs no pass and holds no cloud bytes). `ext_lit` adds the
-mist to the light march, while the density cache's fill remains cloud-only.
+The list is the generator's (`WorldMap::mist_falls`), made once on the loading thread in all
+threads; each frame `brick_store::nearest_fall_feet` filters it by distance, sorts and truncates it
+to `FALLS_FLOOR` 8 on the low-end profile or `FALLS_CEILING` 24 otherwise. The cloud uniform carries
+24 feet (384 bytes) and `cfg.w` is the count. The cloud pass runs the mist as its own march
+(`march_mist`, 0.5 m target steps, at most 128, spans merged from up to 24 bounding spheres, one per
+foot, sized from its mist) beside the clouds, or as a mist-only pass under a clear sky
+(`Weather::Clear` with a fall near: no cloud layers, no shadow map, no density cache; no fall near
+runs no pass and holds no cloud bytes). `ext_lit` adds the mist to the light march, while the
+density cache's fill remains cloud-only.
 
 - **Dev box tests** (lavapipe, release): the clear-sky mist test at 256×144 on the floor tier
   changes 20,199 of 36,864 pixels, max channel difference 12, counters 2,304 rays, 17,051 steps,
@@ -2332,16 +2331,11 @@ mist to the light march, while the density cache's fill remains cloud-only.
   entry and `cloud_bytes() == 0`, and after the fall is removed the frame is bit-for-bit the clear
   sky. The same held water time gives the same image; water time 0 vs 5 s and wind `None` vs
   `Some([-17, 0, 11])` both change pixels. `cargo fmt` and the shader lighting check pass.
-- **The list's CPU cost**, the client's 4096² map, the biggest great fall with its crust held to
-  48 m (8,322 fall bricks, 5 feet of them), dev box at load 16: clustering them takes 2.9 to 3.8 ms,
-  which was on the frame thread whenever the set changed. It is now on a thread of the store's own,
-  sent only what changed, and a frame pays 8.6 µs median and 56 µs p99 after a change, 1.5 µs median
-  otherwise, and 225 µs once, when a world's first list is asked for (the whole set is copied and the
-  thread started). The 855 great falls are listed once on the loading thread, in all threads, in 31
-  to 489 ms.
-- **Follow-ups:** the clustering is serial on its own thread; a fall of many more bricks makes the
-  mist follow a change later, never a frame slower. Copying the set once at a world's first ask is
-  the one cost over 0.1 ms on the frame thread.
+- **The list's CPU cost**: the falls are listed once on the loading thread, in all threads (855
+  great falls took 31 to 489 ms on the dev box; the list from 4 m up is longer and is not timed
+  there). A frame then filters and sorts it, on the frame thread.
+- **Follow-ups:** the per-frame filter walks the whole list; a grid over it would cut that if a
+  timing shows it.
 - **Open for the 4090** (`needs-benchmark`): real-time costs with a fall near and away on both
   cloud tiers, `passes[clouds]` recorded on both profiles in the real-time timing, and the mist while
   Reference accumulates in a tour sheet. The mist-only clear-sky pass adds a cloud pass where there

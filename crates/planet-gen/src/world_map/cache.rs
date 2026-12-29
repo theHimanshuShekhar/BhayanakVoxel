@@ -455,7 +455,7 @@ fn read(threads: usize, path: &Path, seed: u64, size: u32, radius: i32) -> Resul
         river,
         blocks: std::sync::OnceLock::from(blocks),
         falls: std::sync::OnceLock::new(),
-        great: std::sync::OnceLock::new(),
+        mist_falls: std::sync::OnceLock::new(),
         wet,
         texels,
         climate,

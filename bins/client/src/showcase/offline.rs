@@ -421,9 +421,9 @@ fn fly(
                 -over
             ));
         }
-        let falls = world.store().fall_feet(
+        let falls = brick_store::nearest_fall_feet(
             camera.position,
-            planet.map().great_falls(),
+            planet.map().mist_falls(),
             &machine::profile(),
         );
         gpu.set_falls(&falls);

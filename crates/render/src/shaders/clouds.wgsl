@@ -485,18 +485,25 @@ fn ext_soft(p: vec3<f32>) -> f32 {
 }
 
 // ------------------------------------------------------------------------------------------
-// The falls' mist (#371, docs/water.md "Falls"): a light, low density at the foot of each fall brick
+// The falls' mist (#371, docs/water.md "Falls"): a light, low density at the foot of each fall
 // near the camera, in the same march and lit and shadowed like the clouds. `cfg.w` says how many
 // feet are in `cu.falls` (0: none, and the mist code does nothing). It drifts with the water time
 // and the wind the water reads (`frame.water` and `frame.water_wind`).
-// The spread and the height of the mist of a small fall, whose extinction is `MIST_EXTINCTION`: a
-// wider one (a great fall's) is thinner, so that light still goes through it.
-const MIST_SIGMA_M = 2.8;
-const MIST_EXTINCTION = 0.3;
+// The mist at a fall's foot is a soft, thin ball of spray: its density falls off as a Gaussian
+// from a middle just above the foot, `size.x` metres across and `size.y` up and down, and reaches
+// nothing smoothly on every side, so it has no dome and no flat bottom. Its thickness is given as
+// the optical depth through its middle: a great fall's mist takes less than half of what is behind
+// it, a small one's less still (`size.z`).
+const MIST_DEPTH = 0.6;
+// The most the mist of feet that overlap takes a metre.
+const MIST_MAX_EXTINCTION = 0.12;
+// The exponent at which a ball ends, and how many heights above the foot its middle stands.
+const MIST_CUT = 3.4;
+const MIST_LIFT = 0.6;
 
 // The radius of the sphere about a foot that holds its mist.
 fn mist_bound(size: vec2<f32>) -> f32 {
-    return max(2.5 * size.x, 2.8 * size.y);
+    return MIST_LIFT * size.y + sqrt(2.0 * MIST_CUT) * max(size.x, size.y);
 }
 
 fn fall_count() -> u32 {
@@ -510,35 +517,29 @@ fn mist_ext(p: vec3<f32>) -> f32 {
         return 0.0;
     }
     let drift = frame.water_wind.xyz * frame.water.x;
+    let end = exp(-MIST_CUT);
     var d = 0.0;
     for (var i = 0u; i < n; i++) {
         let foot = cu.falls[i].xyz;
         let r = length(foot);
         let up = select(vec3<f32>(0.0, 1.0, 0.0), foot / max(r, 1.0e-6), r > 1.0);
         let rel = p - foot;
-        let h = dot(rel, up);
-        let size = cu.fall_sizes[i].xy;
-        if h < -2.0 || h > 4.0 * size.y {
+        let size = cu.fall_sizes[i].xyz;
+        let along = dot(rel, up);
+        let flat = rel - up * along;
+        let h = along - MIST_LIFT * size.y;
+        let q = dot(flat, flat) / (2.0 * size.x * size.x) + h * h / (2.0 * size.y * size.y);
+        if q >= MIST_CUT {
             continue;
         }
-        let flat = rel - up * h;
-        let hor2 = dot(flat, flat);
-        let cut = 2.6 * size.x;
-        if hor2 > cut * cut {
-            continue;
-        }
-        // Low: a soft base at the foot's height, thinning quickly with height.
-        let vertical = smoothstep(-0.5, 0.25, h) * exp(-max(h, 0.0) / size.y);
-        if vertical <= 0.0 {
-            continue;
-        }
-        let puff = exp(-hor2 / (2.0 * size.x * size.x));
+        let puff = (exp(-q) - end) / (1.0 - end);
         // The wisps churn with the wind and the water time.
         let w = nz((p - drift) / 8.0 + vec3<f32>(0.13, 0.29, 0.41)).g;
-        let thin = pow(MIST_SIGMA_M / size.x, 0.75);
-        d += thin * puff * vertical * (0.4 + 0.6 * smoothstep(0.2, 0.85, w));
+        // Through the middle the ball's integral is sqrt(2 pi) of its spread.
+        let peak = MIST_DEPTH * size.z / (2.5066 * size.x);
+        d += peak * puff * (0.6 + 0.6 * smoothstep(0.2, 0.85, w));
     }
-    return min(d, 1.6) * MIST_EXTINCTION;
+    return min(d, MIST_MAX_EXTINCTION);
 }
 
 // ------------------------------------------------------------------------------------------

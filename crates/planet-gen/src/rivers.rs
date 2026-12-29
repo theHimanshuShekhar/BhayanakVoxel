@@ -45,7 +45,7 @@
 //! The floats are `+ - * /` and `sqrt` only (ADR 0003), so the same on every machine.
 
 mod falls;
-pub(crate) use falls::{FallRoutes, great};
+pub(crate) use falls::{FallRoutes, mist_falls};
 
 use brick_store::VOXELS_PER_METRE as VPM;
 use std::rc::Rc;
@@ -3746,17 +3746,31 @@ mod tests {
                 "{threads}"
             );
         }
-        // The great falls listed for their spray: some, the same at any thread count, each with a
-        // mist at least as big as a small fall's.
-        let great = crate::rivers::great(m, 1);
+        // The falls listed for their spray: some, the same at any thread count, each with a
+        // mist at least as big as a small fall's, no two in one place and none under a
+        // Glacier's ice.
+        let great = crate::rivers::mist_falls(m, 1);
         for threads in [4, machine::threads()] {
-            assert!(great == crate::rivers::great(m, threads), "{threads}");
+            assert!(great == crate::rivers::mist_falls(m, threads), "{threads}");
         }
         assert!(!great.is_empty(), "no great fall");
         assert!(
             great.iter().all(|g| g.size[0] >= brick_store::MIST_SIZE[0]
                 && g.size[1] >= brick_store::MIST_SIZE[1])
         );
+        let mut places = std::collections::BTreeSet::new();
+        let planet = f64::from(m.radius());
+        for fall in &great {
+            let at = fall.at.map(f64::from);
+            let out = at.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let height = out - planet;
+            assert!(
+                places.insert(at.map(|x| x.round() as i64)),
+                "two feet at {at:?}"
+            );
+            let ice = m.fields_at(at.map(|x| x / out)).ice;
+            assert!(ice <= height + 1.0, "a foot under {ice} of ice at {height}");
+        }
         let (rerouted, undrawn) = routes.counts();
         assert!(rerouted > 0 && undrawn > 0, "{rerouted} {undrawn}");
         for mut at in river_texels(threshold_code(area())) {

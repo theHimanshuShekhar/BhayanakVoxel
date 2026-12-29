@@ -7,9 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use brick_store::{FallFoot, GREAT_FALL_DROP_M, great_fall_foot};
+use brick_store::{FallFoot, MIST_FALL_DROP_M, great_fall_foot};
 
-use super::{Edge, JITTER, chord, jitter_of};
+use super::{Edge, JITTER, PARTS, chord, jitter_of, norm};
 
 use brick_store::VOXELS_PER_METRE as VPM;
 
@@ -344,10 +344,37 @@ fn drop_between(map: &WorldMap, from: u32, to: u32) -> Option<f64> {
     Some((map.elevation_of(&a) - below) / VPM / apart)
 }
 
-/// The feet of the Planet's great falls, for their spray (#370, #371): each run of steep reaches
-/// (and each tall fall) that drops [`GREAT_FALL_DROP_M`] or more, at its foot, in the order of
-/// the last reach's texel. The same at any thread count.
-pub(crate) fn great(map: &WorldMap, threads: usize) -> Vec<FallFoot> {
+/// The water is at the foot of a fall where it falls no faster than this, in metres a metre.
+const FOOT_SLOPE: f64 = 0.25;
+
+/// Where the fall that ends at the node of the texel `to` comes to rest, and the surface's level
+/// there in Voxels. A run of steep reaches ends at a node, but the next reach, eased as it is
+/// (see [`Edge::level_at`]), can still fall fast from there: its spray is where it eases out, not
+/// part way down it. `None` where no reach goes on from `to`.
+fn pool_below(map: &WorldMap, to: (usize, u32, u32), from: [f64; 3]) -> Option<([f64; 3], f64)> {
+    let edge = Edge::make(map, to, 0.0, from, f64::INFINITY)?;
+    let slope = edge.slope_at(0.0, f64::from(map.radius()));
+    if slope <= FOOT_SLOPE {
+        return None;
+    }
+    // An eased reach's slope falls evenly from `slope` to 0; a straight one's does not ease.
+    let t = if edge.straight {
+        1.0
+    } else {
+        1.0 - FOOT_SLOPE / slope
+    };
+    let k = (t * PARTS as f64).min(PARTS as f64 - 1e-9);
+    let (i, share) = (k as usize, k.fract());
+    let (a, b) = (edge.pts[i], edge.pts[i + 1]);
+    let point = norm(std::array::from_fn(|c| a[c] + (b[c] - a[c]) * share));
+    Some((point, edge.level_at(t)))
+}
+
+/// The feet of the Planet's falls, for their spray (#370, #371): each run of steep reaches (and
+/// each tall fall) that drops [`MIST_FALL_DROP_M`] or more, where its water comes to rest
+/// ([`pool_below`]), in the order of the node the run ends at, one to a node, and none under a
+/// Glacier's ice. The same at any thread count.
+pub(crate) fn mist_falls(map: &WorldMap, threads: usize) -> Vec<FallFoot> {
     let routes = map.falls();
     let river = map.river_bits();
     let planet = f64::from(map.radius());
@@ -378,25 +405,36 @@ pub(crate) fn great(map: &WorldMap, threads: usize) -> Vec<FallFoot> {
     .into_iter()
     .flatten()
     .collect();
-    // Each run by the reach it ends with: the highest top of those that run into it.
-    let mut runs: BTreeMap<u32, f64> = BTreeMap::new();
-    for (&at, &(mut next, top, ..)) in &falling {
-        let mut end = at;
-        while let Some(&(after, ..)) = falling.get(&next) {
-            (end, next) = (next, after);
+    // Each run by the node it ends at: the highest top of those that run into it, and the level
+    // and half-width of the widest reach that ends there.
+    let mut runs: BTreeMap<u32, (f64, f64, f64)> = BTreeMap::new();
+    for &(mut next, top, mut foot, mut hw) in falling.values() {
+        while let Some(&(after, _, low, wide)) = falling.get(&next) {
+            (next, foot, hw) = (after, low, wide);
         }
-        let held = runs.entry(end).or_insert(top);
-        *held = held.max(top);
+        let held = runs.entry(next).or_insert((top, foot, hw));
+        *held = (held.0.max(top), held.1.min(foot), held.2.max(hw));
     }
     let warp = map.warp();
     runs.into_iter()
-        .filter_map(|(end, top)| {
-            let (to, _, foot, hw) = falling[&end];
+        .filter_map(|(to, (top, foot, hw))| {
+            let at = map.texel_of(to);
+            let from = node(at);
+            let (point, foot) = pool_below(map, at, from).unwrap_or((from, foot));
             let drop = (top - foot) / VPM;
-            (drop >= GREAT_FALL_DROP_M).then(|| {
-                let up = warp.inverse_direction(node(map.texel_of(to)), 1.0);
-                great_fall_foot(up.map(|c| c * (planet + foot)), drop, 2.0 * hw)
-            })
+            if drop < MIST_FALL_DROP_M {
+                return None;
+            }
+            let up = warp.inverse_direction(point, 1.0);
+            // Under a Glacier the fall is inside the ice: no spray to see.
+            if map.fields_at(up).ice > foot {
+                return None;
+            }
+            Some(great_fall_foot(
+                up.map(|c| c * (planet + foot)),
+                drop,
+                2.0 * hw,
+            ))
         })
         .collect()
 }

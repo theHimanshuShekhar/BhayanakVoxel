@@ -1047,7 +1047,7 @@ pub struct WorldMap {
     /// Where the rivers of tall falls go in place of their texel's receiver (derived, not stored,
     /// not hashed): made on first use (#370).
     falls: OnceLock<crate::rivers::FallRoutes>,
-    great: OnceLock<Vec<brick_store::FallFoot>>,
+    mist_falls: OnceLock<Vec<brick_store::FallFoot>>,
     /// What each square of texels holds (derived, not stored, not hashed): made with the map,
     /// and made again on first use where a test edited the texels.
     blocks: OnceLock<blocks::Blocks>,
@@ -1486,7 +1486,7 @@ impl WorldMap {
             river,
             blocks: OnceLock::from(blocks),
             falls: OnceLock::new(),
-            great: OnceLock::new(),
+            mist_falls: OnceLock::new(),
             wet,
             texels: MapTexels::Owned(texels),
             climate: climate_cells,
@@ -1543,7 +1543,7 @@ impl WorldMap {
     /// the relief, or the relief is not at least a Voxel each way.
     pub fn with_relief(mut self, relief: Relief) -> WorldMap {
         self.falls = OnceLock::new();
-        self.great = OnceLock::new();
+        self.mist_falls = OnceLock::new();
         self.uid = next_uid();
         assert!(
             relief.peak > 0 && relief.trench > 0,
@@ -1645,7 +1645,7 @@ impl WorldMap {
         // before the edit.
         self.blocks = OnceLock::new();
         self.falls = OnceLock::new();
-        self.great = OnceLock::new();
+        self.mist_falls = OnceLock::new();
         self.uid = next_uid();
         match &mut self.texels {
             MapTexels::Owned(texels) => texels,
@@ -1985,11 +1985,11 @@ impl WorldMap {
             .get_or_init(|| crate::rivers::FallRoutes::build(self, machine::threads()))
     }
 
-    /// The feet of the Planet's great falls, for their spray (#370, #371), made by the first
+    /// The feet of the Planet's falls, for their spray (#370, #371), made by the first
     /// caller: call it where the Planet loads, not on the frame thread.
-    pub fn great_falls(&self) -> &[brick_store::FallFoot] {
-        self.great
-            .get_or_init(|| crate::rivers::great(self, machine::threads()))
+    pub fn mist_falls(&self) -> &[brick_store::FallFoot] {
+        self.mist_falls
+            .get_or_init(|| crate::rivers::mist_falls(self, machine::threads()))
     }
 
     /// The river bits (see [`WorldMap::is_river`]), 64 texels a word in the order of [`join`].

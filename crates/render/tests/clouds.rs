@@ -2036,13 +2036,14 @@ fn a_reset_makes_the_next_frame_of_its_own_time_whole_generations_and_all() {
 
 // ---- The falls' mist (#371, docs/water.md "Falls").
 
-/// A fall brick's foot on the floor ahead of `look_at_the_floor`, as the client gathers it: in
+/// A great fall's foot on the floor ahead of `look_at_the_floor`, as the client gathers it: in
 /// Voxels in the Planet's frame (the floor's top face is at x = GROUND_LEVEL).
 fn foot_ahead() -> FallFoot {
     FallFoot {
         at: [GROUND_LEVEL, 40.0, 0.0],
         coord: BrickCoord([0, 0, 0]),
         size: brick_store::MIST_SIZE,
+        drop_m: brick_store::GREAT_FALL_DROP_M as f32,
     }
 }
 

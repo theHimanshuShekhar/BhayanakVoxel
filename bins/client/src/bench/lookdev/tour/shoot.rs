@@ -272,7 +272,11 @@ fn set_up(
     gpu.pin_gi_rays_to_machine();
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
     gpu.set_weather(settings.weather);
-    gpu.set_falls(&store.fall_feet(position, planet.map().great_falls(), &machine::profile()));
+    gpu.set_falls(&brick_store::nearest_fall_feet(
+        position,
+        planet.map().mist_falls(),
+        &machine::profile(),
+    ));
     gpu.set_water_time(settings.water_time);
     gpu.set_water_wind(settings.water_wind);
     gpu.pin_water_tier(settings.water_tier);

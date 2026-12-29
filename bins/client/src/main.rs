@@ -927,7 +927,7 @@ fn generate_ground(
     );
     let started = Instant::now();
     // Listed here, on the loading thread, and only read on the frame thread.
-    planet.map().great_falls();
+    planet.map().mist_falls();
     let store = planet.crust_around(ground, reach, levels - 1);
     eprintln!(
         "spawn ring ({} m): {} bricks in {:.2?}",
@@ -1446,8 +1446,8 @@ struct App {
     clock: FixedTimestep,
     /// Where the character was set down, once the Planet is loaded.
     spawn: Option<[f64; 3]>,
-    /// The great falls of the Planet that is loaded, for their spray (#370).
-    great_falls: Vec<brick_store::FallFoot>,
+    /// The feet of the falls of the Planet that is loaded, for their mist (#370).
+    mist_falls: Vec<brick_store::FallFoot>,
     /// The eyes after the previous and the latest character tick, which the camera is drawn
     /// between so that it moves smoothly at any frame rate.
     eyes: Option<([f64; 3], [f64; 3])>,
@@ -1637,7 +1637,7 @@ impl App {
             walking: true,
             clock: FixedTimestep::new(Duration::from_secs(1) / TICK_RATE_HZ, MAX_TICKS_PER_FRAME),
             spawn: None,
-            great_falls: Vec::new(),
+            mist_falls: Vec::new(),
             eyes: None,
             editor: Editor::default(),
             digging: false,
@@ -1768,7 +1768,7 @@ impl App {
                     self.day.clock_mut().set_time_of_day(fit.start_time());
                 }
                 self.spawn = Some(loaded.ground);
-                self.great_falls = loaded.map.great_falls().to_vec();
+                self.mist_falls = loaded.map.mist_falls().to_vec();
                 if let (Some(flight), Some(run)) = (loaded.flight, &self.flight_run) {
                     let (flight, render) = flight?;
                     let planet = Planet::from_shared_map(loaded.map.clone());
@@ -2044,11 +2044,8 @@ impl App {
             renderer.set_day_sky(drive.sky, drive.jumped);
             renderer.set_water_time(t);
             renderer.set_weather(weather);
-            let falls = world.store().fall_feet_without_waiting(
-                position,
-                &self.great_falls,
-                &machine::profile(),
-            );
+            let falls =
+                brick_store::nearest_fall_feet(position, &self.mist_falls, &machine::profile());
             renderer.set_falls(&falls);
         }
         if flying.advance(dt, streaming) {
@@ -2751,19 +2748,16 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(renderer) = &mut self.renderer {
-                    // The falls' feet near the camera, from the resident fall bricks: the mist at
-                    // each foot, which runs the cloud pass under a clear sky when one is near (#371).
-                    let falls = self
-                        .world
-                        .as_ref()
-                        .map(|world| {
-                            world.store().fall_feet_without_waiting(
-                                self.camera.position,
-                                &self.great_falls,
-                                &machine::profile(),
-                            )
-                        })
-                        .unwrap_or_default();
+                    // The falls' feet near the camera: the mist at each foot, which runs the cloud
+                    // pass under a clear sky when one is near (#371).
+                    let falls = match &self.world {
+                        Some(_) => brick_store::nearest_fall_feet(
+                            self.camera.position,
+                            &self.mist_falls,
+                            &machine::profile(),
+                        ),
+                        None => Vec::new(),
+                    };
                     renderer.set_falls(&falls);
                     renderer.render(&self.camera, overlay.zip(ctx.as_ref()).map(|(o, c)| (c, o)));
                     let drawn = renderer.last_cpu();

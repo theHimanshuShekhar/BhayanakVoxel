@@ -2,7 +2,6 @@
 
 mod brick;
 mod coord;
-mod feet;
 mod lod;
 mod memo;
 mod store;
@@ -20,7 +19,7 @@ pub use store::{BrickStore, Budget, Candidate, LodRefresh, LodWork, StoreMemory,
 pub use water::{
     FALLS_CEILING, FALLS_FLOOR, FALLS_NEAR_M, FLOW_MAX, FLOW_STEP, FallFoot, GREAT_FALL_DROP_M,
     KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, MANGROVE_ROOT_MATERIAL, MAX_FALLS,
-    MIST_SIZE, SEA_BAND_M, SEAGRASS_MATERIAL, WATER_MATERIAL, WaterEntry, falls_limit,
-    gather_fall_feet, great_fall_foot, great_falls_near_m, is_sea_plant_shape, is_waterlogged,
-    is_wet, water_hash,
+    MIST_FALL_DROP_M, MIST_SIZE, SEA_BAND_M, SEAGRASS_MATERIAL, WATER_MATERIAL, WaterEntry,
+    falls_limit, great_fall_foot, great_falls_near_m, is_sea_plant_shape, is_waterlogged, is_wet,
+    nearest_fall_feet, water_hash,
 };
