@@ -118,9 +118,15 @@ pub(crate) fn mean_texel_area_km2(radius_voxels: i32, size: u32) -> f64 {
 /// texel area is `area_km2`. The code is 16 steps of log base 2; only `+ - * /` are used, so it
 /// is the same on every machine.
 pub(crate) fn threshold_code(area_km2: f64) -> u8 {
+    code_for(THRESHOLD_KM2, area_km2)
+}
+
+/// The drainage code at which a texel's catchment reaches `catchment_km2`, as
+/// [`threshold_code`].
+pub(crate) fn code_for(catchment_km2: f64, area_km2: f64) -> u8 {
     const STEP: f64 = 1.044_273_782_427_413_8; // 2^(1/16)
     const HALF: f64 = 1.021_897_148_654_116_7; // 2^(1/32)
-    let mut texels = THRESHOLD_KM2 / area_km2;
+    let mut texels = catchment_km2 / area_km2;
     let mut exp = 0i32;
     while texels >= 2.0 {
         texels *= 0.5;
