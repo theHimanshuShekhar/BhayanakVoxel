@@ -35,8 +35,8 @@
 //! So the cover adds bricks only to the shell of air that is a few metres over the ground and
 //! within the finest rings of the loader's bands: `docs/perf/resource-audit.md`, "Ground cover".
 //!
-//! **A thin machine** keeps a share of the candidates (`Planet::cover_density_for`, from 0.35 on the
-//! 4-thread floor to all of them from 12 threads): a candidate has a rank that is drawn at the same
+//! **A thin machine** keeps a share of the clumps that a character walks through (all but bushes and
+//! shrubs, whose twigs are solid; [`crate::planet::levers`], lever 3, from 0.35): a candidate has a rank that is drawn at the same
 //! place of its stream whatever the share, and is dropped if the rank is over it, so the clumps of
 //! a thin Planet are a subset of a full one's, bit for bit. The Planet that a test makes has all.
 //!
@@ -247,6 +247,7 @@ impl Builder<'_> {
 mod tests {
     use super::super::tests::{box_at, box_is_biome, texels_of};
     use super::*;
+    use crate::planet::levers::Levers;
     use crate::planet::tests::planet;
     use brick_store::VoxelCoord;
     use std::collections::BTreeMap;
@@ -562,6 +563,8 @@ mod tests {
         let full = &planet().clone().without_blades();
         let bare = full.clone().with_cover_density(0.0);
         let (mut cover, mut checked, mut kinds) = (0, 0, BTreeMap::new());
+        // What the bushes and shrubs have: solid, so a Planet with no cover keeps them (#534).
+        let mut solid = BTreeMap::new();
         for (_, site) in scan().sites.iter().step_by(23) {
             for level in 0..=COVER_MAX_LEVEL {
                 for coord in bricks_round(site, level) {
@@ -574,6 +577,14 @@ mod tests {
                                 let local = [x, y, z];
                                 if let Some(m) = without.get(local) {
                                     assert_eq!(with.get(local), Some(m), "{coord:?} {local:?}");
+                                    let bush =
+                                        [Layer::Middle, Layer::Undergrowth].iter().any(|&l| {
+                                            let (at, size) = (samples.at(local), samples.size);
+                                            bare.plant_in(l, at, size) == Some(m)
+                                        });
+                                    if bush {
+                                        *solid.entry(m.0).or_insert(0) += 1;
+                                    }
                                     continue;
                                 }
                                 checked += 1;
@@ -604,8 +615,11 @@ mod tests {
         for (m, n) in &kinds {
             assert!(allowed.contains(m), "material {m} x{n}");
         }
-        for m in [GRASS_TUFT, FERN, WOOD, LEAVES, BRIGHT_LEAVES, DEEP_LEAVES] {
+        for m in [GRASS_TUFT, FERN] {
             assert!(kinds.get(&m.0).copied().unwrap_or(0) > 30, "{kinds:?}");
+        }
+        for m in [WOOD, LEAVES, BRIGHT_LEAVES, DEEP_LEAVES] {
+            assert!(solid.get(&m.0).copied().unwrap_or(0) > 30, "{solid:?}");
         }
     }
 
@@ -744,11 +758,15 @@ mod tests {
     /// what the machine says, between the floor and the ceiling.
     #[test]
     fn a_thin_machine_keeps_a_share_of_the_clumps_that_are_the_full_ones() {
+        // A machine with memory to spare, so that the threads say.
         let at = |threads: usize| {
-            Planet::cover_density_for(&machine::Profile {
+            let profile = machine::Profile {
                 threads,
+                memory: 32 * machine::GIB,
+                video_memory: Some(12 * machine::GIB),
                 ..machine::Profile::LOW_END
-            })
+            };
+            Levers::for_profile(&profile).cover_density
         };
         assert_eq!(at(1), COVER_DENSITY.0, "the floor");
         assert_eq!(
@@ -767,10 +785,15 @@ mod tests {
         for &(_, low, high) in scan().boxes.iter().step_by(2) {
             let all = planet().cover_sites(low, high);
             let some = thin.cover_sites(low, high);
-            full += all.len();
-            kept += some.len();
+            // Bushes and shrubs are solid: all stay (#534). The rest are thinned.
+            let solid = |kind: Kind| matches!(kind, Kind::Bush | Kind::Shrub);
+            full += all.iter().filter(|s| !solid(s.kind)).count();
+            kept += some.iter().filter(|s| !solid(s.kind)).count();
             for site in &some {
                 assert!(all.contains(site), "{site:?}");
+            }
+            for site in all.iter().filter(|s| solid(s.kind)) {
+                assert!(some.contains(site), "{site:?}");
             }
         }
         assert!(full > 1500, "{full}");

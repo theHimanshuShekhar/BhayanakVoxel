@@ -12,8 +12,7 @@
 //!   at an edge (no crown over it), less under one crown and less again under more;
 //! - a **bush** with the row's `bushes` share by a trunk, and [`BUSH_AWAY`] of it elsewhere.
 //!
-//! The young trees are Plants that every machine has; the bushes are walked through like the
-//! ground cover's, and a low-end machine thins them as it thins the cover.
+//! Young trees and bushes are on every machine: a bush's twigs are solid (#534).
 
 use super::build::length;
 use super::place::{Site, Stand};
@@ -68,13 +67,8 @@ impl Planet {
     /// What the candidate `site` of the middle storey is among its neighbours, if anything.
     pub(super) fn middle_site(&self, mut site: Site, cache: &mut detail::Cache) -> Option<Site> {
         let row = biomes::table().get(site.spot.biome);
-        // The candidate's pick and rank, as `plant_candidate` drew them.
-        let mut draws = site.dice_from_start();
-        let pick = draws.next();
-        for _ in 0..4 {
-            draws.next();
-        }
-        let rank = draws.next();
+        // The candidate's pick, as `plant_candidate` drew it.
+        let pick = site.dice_from_start().next();
         let over = self.over(site.spot.anchor, site.spot.up, cache);
         let (away, kind) = over.nearest?;
         let young = if away < YOUNG_CLEAR {
@@ -100,7 +94,7 @@ impl Planet {
             // The snow lies on the crown over it: the two are in different layers, whose own
             // cover test (`covered_by_other`) does not see each other.
             site.spot.snowy &= over.crowns == 0;
-        } else if pick < young + bushes && rank < self.cover_density && !site.spot.snowy {
+        } else if pick < young + bushes && !site.spot.snowy {
             // A row whose cover has no bush has its low shrub.
             if !row.cover.iter().any(|a| a.kind == "bush") {
                 site.kind = Kind::Shrub;
@@ -121,6 +115,7 @@ mod tests {
     use super::super::*;
     use super::*;
     use crate::planet::Samples;
+    use crate::planet::levers::Levers;
     use crate::planet::tests::planet;
     use cube_of;
 
@@ -300,7 +295,7 @@ mod tests {
         let planet = planet();
         let low_end = planet
             .clone()
-            .with_cover_density(Planet::cover_density_for(&machine::Profile::LOW_END));
+            .with_levers(Levers::for_profile(&machine::Profile::LOW_END));
         // Young trees and metres of ground: in the open, and under a crown.
         let (mut young, mut ground) = ([0usize; 2], [0usize; 2]);
         // Bushes and metres of ground: by a trunk, and away from every one.
@@ -309,7 +304,7 @@ mod tests {
             // A shore is mostly water: its bushes are counted by the hectare of dry ground.
             let table = biomes::table();
             let shore = table.get(table.find(name).expect("the row")).shore;
-            let (mut ha, mut land, mut counts) = (0.0, 0.0, [0usize; 4]);
+            let (mut ha, mut land, mut counts) = (0.0, 0.0, [0usize; 3]);
             for up in texels_of(name, 3) {
                 let disk = Disk::new(planet, up, 30.0);
                 let thin = Disk::new(&low_end, up, 30.0);
@@ -322,17 +317,12 @@ mod tests {
                 counts[0] += disk.standing_trees();
                 counts[1] += disk.young.len();
                 counts[2] += disk.bushes.len();
-                counts[3] += thin.bushes.len();
-                // The young trees are every machine's; the bushes of a thin one are a subset.
+                // The young trees and the bushes are every machine's: a bush's twigs are solid.
                 let places = |sites: &[PlantSite]| -> Vec<[u64; 3]> {
                     sites.iter().map(|s| s.anchor.map(f64::to_bits)).collect()
                 };
                 assert_eq!(places(&thin.young), places(&disk.young), "{name}");
-                let full = places(&disk.bushes);
-                assert!(
-                    places(&thin.bushes).iter().all(|b| full.contains(b)),
-                    "{name}"
-                );
+                assert_eq!(places(&thin.bushes), places(&disk.bushes), "{name}");
                 let crowns = disk.crowns(planet);
                 let under = |at: [f64; 2]| crowns.contains(&at.map(|a| a.floor() as i32));
                 for x in -30..30 {
@@ -362,20 +352,15 @@ mod tests {
             let per = |n: usize| (n as f64 / ha).round();
             let per_land = |n: usize| (n as f64 / land).round();
             eprintln!(
-                "{name}: a hectare has {} trees, {} young, {} bushes ({} on the low-end machine)",
+                "{name}: a hectare has {} trees, {} young, {} bushes",
                 per(counts[0]),
                 per(counts[1]),
                 per_land(counts[2]),
-                per_land(counts[3]),
             );
             assert!(per(counts[1]) >= 10.0, "{name}: young trees {counts:?}");
             assert!(
                 per_land(counts[2]) >= 20.0,
                 "{name}: bushes {counts:?} on {land} ha"
-            );
-            assert!(
-                per_land(counts[3]) >= 5.0,
-                "{name}: low-end bushes {counts:?}"
             );
         }
         let density = |n: [usize; 2], m: [usize; 2]| [0, 1].map(|i| n[i] as f64 / m[i] as f64);

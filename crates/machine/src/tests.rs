@@ -796,3 +796,121 @@ fn it_is_loading_until_the_last_load_is_over() {
     drop(two);
     assert!(!is_loading());
 }
+
+/// A heap of `mib` MiB.
+fn heap(mib: u64, device_local: bool) -> Heap {
+    Heap {
+        bytes: mib * MIB,
+        device_local,
+    }
+}
+
+fn card_of(kind: CardKind, heaps: &[Heap]) -> Card {
+    Card {
+        name: "a card".to_string(),
+        kind,
+        heaps: heaps.to_vec(),
+    }
+}
+
+#[test]
+fn a_cards_memory_is_its_biggest_device_local_heap_and_the_bar_window_does_not_count_twice() {
+    // A 4090 (24 GB) as NVIDIA's driver shows it: its memory, the PC's, and the 246 MiB window
+    // that the processor sees.
+    let nvidia = card_of(
+        CardKind::Discrete,
+        &[heap(24564, true), heap(48000, false), heap(246, true)],
+    );
+    assert_eq!(nvidia.dedicated_bytes(), Some(24564 * MIB));
+    assert_eq!(nvidia.video_memory(), Some(24 * GIB));
+    // An 8 GB AMD card without resizable BAR: the window is carved out of the card's memory.
+    let amd = card_of(
+        CardKind::Discrete,
+        &[heap(7920, true), heap(16000, false), heap(256, true)],
+    );
+    assert_eq!(amd.video_memory(), Some(8 * GIB));
+    // Cards report a little under their size: a threshold at the size is not missed.
+    for (mib, gib) in [
+        (4044, 4),
+        (4096, 4),
+        (6009, 6),
+        (8188, 8),
+        (11_264, 11),
+        (12_282, 12),
+        (16_311, 16),
+    ] {
+        let card = card_of(CardKind::Discrete, &[heap(mib, true)]);
+        assert_eq!(card.video_memory(), Some(gib * GIB), "{mib} MiB");
+    }
+}
+
+#[test]
+fn a_card_that_shares_the_pcs_memory_or_does_not_say_is_not_known() {
+    // An integrated GPU: its device-local heap is the PC's memory. llvmpipe the same.
+    for kind in [CardKind::Integrated, CardKind::Software, CardKind::Other] {
+        let card = card_of(kind, &[heap(16_000, true), heap(16_000, false)]);
+        assert_eq!(card.video_memory(), None, "{kind:?}");
+        assert!(card.describe().contains("not known"), "{}", card.describe());
+    }
+    for heaps in [&[][..], &[heap(8000, false)], &[heap(0, true)]] {
+        assert_eq!(card_of(CardKind::Discrete, heaps).video_memory(), None);
+    }
+}
+
+#[test]
+fn of_two_cards_only_the_one_reported_counts_and_nothing_adds_them_up() {
+    let big = card_of(CardKind::Discrete, &[heap(24564, true)]);
+    let small = card_of(CardKind::Discrete, &[heap(8188, true)]);
+    let slot = card::Slot::new();
+    let (first, second) = (slot.expect(), slot.expect());
+    first.report(Some(small.clone()));
+    second.report(Some(big));
+    assert_eq!(slot.get(), Some(&small));
+    assert_eq!(slot.get().and_then(Card::video_memory), Some(8 * GIB));
+}
+
+#[test]
+fn a_card_that_was_never_asked_for_or_never_told_is_not_known_and_nothing_hangs() {
+    assert_eq!(card::Slot::new().get(), None);
+    let slot = card::Slot::new();
+    drop(slot.expect());
+    assert_eq!(slot.get(), None);
+    // The profile waits for a report that comes from another thread.
+    let slot = card::Slot::new();
+    let report = slot.expect();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            report.report(Some(card_of(CardKind::Discrete, &[heap(8188, true)])));
+        });
+        assert_eq!(slot.get().and_then(Card::video_memory), Some(8 * GIB));
+    });
+}
+
+#[test]
+fn flags_and_the_low_end_only_lower_the_cards_memory() {
+    let card = Some(24 * GIB);
+    let held = |video_memory| Profile {
+        video_memory,
+        ..big()
+    };
+    // No flag: the card's. A flag under it lowers, one over it does not raise.
+    assert_eq!(held(None).with_card(card).video_memory, card);
+    assert_eq!(
+        held(Some(4 * GIB)).with_card(card).video_memory,
+        Some(4 * GIB)
+    );
+    assert_eq!(held(Some(64 * GIB)).with_card(card).video_memory, card);
+    assert_eq!(Profile::LOW_END.with_card(card).video_memory, Some(4 * GIB));
+    // A card smaller than the low end's stays itself.
+    assert_eq!(
+        Profile::LOW_END.with_card(Some(2 * GIB)).video_memory,
+        Some(2 * GIB)
+    );
+    // No card: what the flag says, as before.
+    assert_eq!(
+        held(Some(6 * GIB)).with_card(None).video_memory,
+        Some(6 * GIB)
+    );
+    assert_eq!(held(None).with_card(None).video_memory, None);
+}
