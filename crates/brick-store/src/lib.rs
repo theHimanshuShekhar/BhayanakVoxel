@@ -8,7 +8,7 @@ mod memo;
 mod store;
 mod water;
 
-pub use brick::{BRICK_VOXELS, Brick, BrickView, Material, VoxelMask};
+pub use brick::{BRICK_VOXELS, Brick, BrickView, Material, VoxelMask, is_small_plant};
 pub use coord::{BRICK_SIZE, BrickCoord, LocalCoord, VOXELS_PER_METRE, VoxelCoord};
 pub use lod::{
     BrickSource, ChildAnswers, Interior, SEA_PLANT_SHAPE_LEVELS, children_from, children_generated,

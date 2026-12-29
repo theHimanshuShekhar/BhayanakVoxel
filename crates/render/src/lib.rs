@@ -69,7 +69,7 @@ pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
 pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, MoonBody, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
-pub use gi::{GiReach, set_process_gi_reach};
+pub use gi::{GiRays, GiReach, set_process_gi_rays, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
@@ -89,7 +89,7 @@ pub use tracer::{
     DEFAULT_SHADOW_RAYS, EmitterEstimator, Fault, MAX_SHADOW_RAYS, ReferenceOptions, ShadowWeight,
     SkyEstimator, WATER_PERIOD,
 };
-pub use upscale::Resolution;
+pub use upscale::{Resolution, SHARPENING};
 pub use water::{Reflection, WaterTier};
 pub use window::{Mode, Renderer};
 

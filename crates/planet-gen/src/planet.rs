@@ -41,6 +41,7 @@ use std::sync::Arc;
 
 mod cliff_vines;
 mod crystals;
+pub mod levers;
 pub(crate) mod spawn;
 mod surface;
 mod trees;
@@ -105,7 +106,7 @@ pub use trees::{
 };
 
 /// The last level with the Plants' shapes on the smallest machine (see
-/// [`Planet::plant_levels_for`]): levels 0 to 2, Voxels up to 4 times the finest. Measured on the
+/// [`levers::Levers`]): levels 0 to 2, Voxels up to 4 times the finest. Measured on the
 /// low-end profile: 4 is 431 s for the cold fill and does not settle after a flight, 2 is 265 s and
 /// settles (`docs/perf/resource-audit.md`).
 pub const PLANT_LEVELS_FLOOR: usize = 2;
@@ -509,18 +510,22 @@ pub struct Planet {
     blades: bool,
     /// The coarsest mip level whose bricks have the Plants' shapes: [`PLANT_MAX_LEVEL`] (8), or
     /// fewer on a machine that is too small for the coarse Plants (see
-    /// [`Planet::plant_levels_for`]); above it a coarse ground Voxel takes the canopy's tint.
+    /// [`levers::Levers`]); above it a coarse ground Voxel takes the canopy's tint.
     plant_levels: usize,
     /// The share of the ground cover's candidates (#273) that this Planet keeps, from 0 to 1: 1 for a
-    /// Planet that a test makes, and a machine's (see [`Planet::cover_density_for`]) for the
+    /// Planet that a test makes, and a machine's (see [`levers::Levers`]) for the
     /// game's. The clumps a thin Planet keeps are a subset of the full Planet's, bit for bit.
     cover_density: f64,
     /// The share of the trees' vines, beards and ropes (#529) that this Planet keeps, from 0 to 1,
     /// as [`Planet::cover_density`] is of the ground cover's.
     curtain_density: f64,
     /// The share of the far strands of kelp (levels 1 and 2, #532) that this Planet draws, from 0
-    /// to 1: 1 for a test's, and a machine's (see [`Planet::kelp_share_for`]) for the game's.
+    /// to 1: 1 for a test's, and a machine's (see [`levers::Levers`]) for the game's.
     kelp_share: f64,
+    /// The levers of [`Planet::with_levers`] that a tree is built with.
+    mass_from: u8,
+    carve_up_to: f64,
+    far_forest: f64,
     /// How far under the surface of its water the bed is drawn, in Voxels (the tier's D, ADR 0014);
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
@@ -602,6 +607,9 @@ impl Planet {
             cover_density: 1.0,
             curtain_density: 1.0,
             kelp_share: 1.0,
+            mass_from: levers::Levers::FULL.mass_from,
+            carve_up_to: levers::Levers::FULL.carve_up_to,
+            far_forest: levers::Levers::FULL.far_forest,
             shape,
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
@@ -630,21 +638,8 @@ impl Planet {
         self
     }
 
-    /// The levels with the Plants' shapes that a machine with `profile` makes, from the floor
-    /// ([`PLANT_LEVELS_FLOOR`], the low-end reference: 4 threads) to the ceiling
-    /// ([`PLANT_MAX_LEVEL`], 12 threads and over): three levels for each four threads over
-    /// the floor's. A coarse brick's Plants cost far more than a fine one's (one at the level 8 reads
-    /// the Plants of 10^5 cubes of sites and in a temperate forest costs about 5 ms with the cubes
-    /// cached and 12 ms without, where a brick of the ground costs 0.09), and are the loader's
-    /// biggest cost on the floor machine, so a small machine has fewer levels:
-    /// the ground above them takes the canopy's tint, which is only a coarser look at a distance.
-    pub fn plant_levels_for(profile: &machine::Profile) -> usize {
-        (PLANT_LEVELS_FLOOR + profile.threads.saturating_sub(4) * 3 / 4)
-            .clamp(PLANT_LEVELS_FLOOR, PLANT_MAX_LEVEL)
-    }
-
     /// This Planet with the Plants' shapes at the levels up to `levels` (at most
-    /// [`PLANT_MAX_LEVEL`]): the client sizes it from its machine ([`Planet::plant_levels_for`]);
+    /// [`PLANT_MAX_LEVEL`]): the client sizes it from its machine ([`Planet::with_levers`]);
     /// the default is all of them, whatever the machine, so that the Planet that a test reads is
     /// the same on every machine.
     pub fn with_plant_levels(mut self, levels: usize) -> Planet {
@@ -652,18 +647,8 @@ impl Planet {
         self
     }
 
-    /// The share of the ground cover's candidates that a machine with `profile` keeps (#273),
-    /// from [`COVER_DENSITY`]'s floor on the low-end reference (4 threads and under) to its ceiling
-    /// from 12 threads, in between by the threads over 4 (a clump is dear to find: the cache of its
-    /// sites is the machine's, and a small machine thins the ground cover and keeps the trees).
-    pub fn cover_density_for(profile: &machine::Profile) -> f64 {
-        let (floor, ceiling) = COVER_DENSITY;
-        let steps = (profile.threads.saturating_sub(4)).min(8) as f64;
-        floor + (ceiling - floor) * steps / 8.0
-    }
-
     /// This Planet with `share` (0 to 1) of the ground cover's candidates: the client sizes it from
-    /// its machine ([`Planet::cover_density_for`]); the default is all of them, whatever the
+    /// its machine ([`Planet::with_levers`]); the default is all of them, whatever the
     /// machine, so that the Planet that a test reads is the same on every machine.
     pub fn with_cover_density(mut self, share: f64) -> Planet {
         self.cover_density = share.clamp(0.0, 1.0);
@@ -672,7 +657,7 @@ impl Planet {
 
     /// This Planet with `share` (0 to 1) of its trees' vines, beards and ropes (#529): the client
     /// gives it its machine's share of the small Plants you walk through
-    /// ([`Planet::cover_density_for`]). The curtains a thin Planet keeps are a subset of a full
+    /// ([`Planet::with_levers`]). The curtains a thin Planet keeps are a subset of a full
     /// Planet's, bit for bit.
     pub fn with_curtain_density(mut self, share: f64) -> Planet {
         self.curtain_density = share.clamp(0.0, 1.0);

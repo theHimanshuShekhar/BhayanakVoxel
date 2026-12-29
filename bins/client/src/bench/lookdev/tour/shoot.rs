@@ -96,7 +96,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn of(options: &Options) -> Self {
+    pub fn of(options: &Options) -> Self {
         Self {
             size: options.size,
             weather: options.weather,
@@ -135,17 +135,32 @@ pub fn build(
     guard_first: usize,
     settings: &Settings,
 ) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
-    build_lit(planet, world, found, guard_first, settings, &[])
+    build_stamped(
+        planet,
+        world,
+        found,
+        guard_first,
+        settings,
+        &Stamps::default(),
+    )
 }
 
-/// [`build`], with a lamp on a post at each of `lamps` (`[ahead, right]` metres from the camera).
-fn build_lit(
+/// What is put into the store of a place before its scene is built.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stamps {
+    /// A lamp on a post at each, `[ahead, right]` metres from the camera.
+    pub lamps: Vec<[f64; 2]>,
+    pub cubes: Vec<stamps::Cube>,
+}
+
+/// [`build`], with `put` stamped into the store.
+fn build_stamped(
     planet: &Planet,
     world: &World,
     found: &Found,
     guard_first: usize,
     settings: &Settings,
-    lamps: &[[f64; 2]],
+    put: &Stamps,
 ) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
     let size = settings.size;
     let d0 =
@@ -153,9 +168,10 @@ fn build_lit(
     let site = found.site.resolve(world);
     let mut store = planet.crust_around(site, ring(settings.short), crate::RING_LEVELS - 1);
     crate::loader::hold_guard(&mut store, planet, guard_first);
-    if !lamps.is_empty() {
+    if *put != Stamps::default() {
         let (from, to) = (found.camera.resolve(world), found.target.resolve(world));
-        stamps::lamps(&mut store, from, to, lamps);
+        stamps::lamps(&mut store, from, to, &put.lamps);
+        stamps::cubes(&mut store, from, to, &put.cubes)?;
     }
     let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
     caves::fill(&mut scene, &mut store, site)?;
@@ -171,32 +187,89 @@ pub fn place(
     guard_first: usize,
     settings: &Settings,
 ) -> Result<Placed, Box<dyn Error>> {
-    place_lit(planet, world, found, guard_first, settings, &[])
+    let none = Stamps::default();
+    let (store, scene) = build_stamped(planet, world, found, guard_first, settings, &none)?;
+    set_up(planet, world, found, settings, 1.0, &store, &scene)
 }
 
-/// [`place`], with `lamps` (see [`build_lit`]).
-fn place_lit(
+/// The places built, the last one kept: shots of one place with the same stamps are built once.
+#[derive(Default)]
+pub struct Builds {
+    last: Option<(BuildKey, brick_store::BrickStore, render::Scene)>,
+}
+
+/// What a built place is of. The stamps are put where the camera looks, so with any, the camera and
+/// its target are part of it.
+#[derive(PartialEq)]
+struct BuildKey {
+    site: [f64; 3],
+    stamps: Stamps,
+    view: Option<[[f64; 3]; 2]>,
+}
+
+impl Builds {
+    /// The place of `found` with `put` in it, traced at `scale` of the image's size.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place(
+        &mut self,
+        planet: &Planet,
+        world: &World,
+        found: &Found,
+        guard_first: usize,
+        settings: &Settings,
+        put: &Stamps,
+        scale: f32,
+    ) -> Result<Placed, Box<dyn Error>> {
+        let key = BuildKey {
+            site: found.site.resolve(world),
+            stamps: put.clone(),
+            view: (*put != Stamps::default())
+                .then(|| [found.camera.resolve(world), found.target.resolve(world)]),
+        };
+        if !matches!(&self.last, Some((last, ..)) if *last == key) {
+            // Let the old one go first: two places at once are a lot of memory.
+            self.last = None;
+            let (store, scene) = build_stamped(planet, world, found, guard_first, settings, put)?;
+            self.last = Some((key, store, scene));
+        }
+        let (_, store, scene) = self.last.as_ref().ok_or("a place was built")?;
+        set_up(planet, world, found, settings, scale, store, scene)
+    }
+}
+
+/// The camera of a shot that stands at `position` and looks at `target`.
+pub fn camera_of(position: [f64; 3], target: [f64; 3]) -> render::Camera {
+    let key = Keyframe { position, target };
+    CameraPath::new(vec![key, key]).radial().camera_at(0, 1)
+}
+
+/// The GPU with the scene of a place, set up as the game draws it.
+fn set_up(
     planet: &Planet,
     world: &World,
     found: &Found,
-    guard_first: usize,
     settings: &Settings,
-    lamps: &[[f64; 2]],
+    scale: f32,
+    store: &brick_store::BrickStore,
+    scene: &render::Scene,
 ) -> Result<Placed, Box<dyn Error>> {
     let (w, h) = settings.size;
     let (position, target) = (found.camera.resolve(world), found.target.resolve(world));
-    let (store, scene) = build_lit(planet, world, found, guard_first, settings, lamps)?;
     let (water_entries, water_bytes) = (store.water_len(), store.water_bytes());
     let drawn_bricks = (0..render::lod::LEVELS)
         .map(|l| scene.level_bricks(l))
         .sum();
     let scene_words = scene.used_words().unwrap_or_default();
-    let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &scene)?;
+    // The Reference at the output size, as the window's is (ADR 0005): an upscaled Primary is
+    // scored against it pixel for pixel. At scale 1 the two sizes are the same.
+    let mut gpu = Offscreen::with_full_reference(Resolution::scaled((w, h), scale), scene)?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
     gpu.set_planet_radius(planet.sea_radius());
     // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
+    gpu.pin_gi_rays_to_machine();
     // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
     gpu.set_weather(settings.weather);
     gpu.set_falls(&store.fall_feet(position, planet.map().great_falls(), &machine::profile()));
@@ -206,8 +279,7 @@ fn place_lit(
     gpu.pin_specular_tier(settings.specular_tier);
     gpu.set_look(look(found));
     gpu.set_stages(stages(found));
-    let key = Keyframe { position, target };
-    let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
+    let camera = camera_of(position, target);
     match found.sun {
         Sun::From(d) => gpu.set_sun(
             render::Sun::new(norm(d).map(|c| c as f32), DEFAULT_ANGULAR_RADIUS)
@@ -252,23 +324,25 @@ fn place_lit(
 /// Builds the place of `found` and draws it twice: the Primary image, settled over the frames that
 /// the window shows a view that has stopped over, and the Reference.
 pub fn draw(
+    builds: &mut Builds,
     planet: &Planet,
     world: &World,
     found: &Found,
     guard_first: usize,
     options: &Options,
-    lamps: &[[f64; 2]],
+    put: &Stamps,
 ) -> Result<Drawn, Box<dyn Error>> {
     let began = Instant::now();
     let Placed {
         mut gpu, camera, ..
-    } = place_lit(
+    } = builds.place(
         planet,
         world,
         found,
         guard_first,
         &Settings::of(options),
-        lamps,
+        put,
+        1.0,
     )?;
     eprintln!(
         "    place ready in {:.0} s; {}",
@@ -341,6 +415,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
 
     let mut rows = Vec::new();
     let mut drawn_s = 0.0;
+    let mut builds = Builds::default();
     let (mut found_count, mut missing_count) = (0, 0);
     for (n, r) in &reports {
         let mut label = vec![
@@ -352,7 +427,15 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
             Ok(found) => {
                 found_count += 1;
                 eprintln!("[{n}] {}: building the place", r.name);
-                let drawn = draw(&planet, &world, found, guard_first, options, &[])?;
+                let drawn = draw(
+                    &mut builds,
+                    &planet,
+                    &world,
+                    found,
+                    guard_first,
+                    options,
+                    &Stamps::default(),
+                )?;
                 eprintln!("[{n}] {}: done in {:.0} s", r.name, drawn.seconds);
                 drawn_s += drawn.seconds;
                 let dir = format!("{n:02}-{}", slug(r.name));

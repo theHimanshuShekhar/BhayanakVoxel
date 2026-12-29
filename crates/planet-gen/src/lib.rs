@@ -144,7 +144,8 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// 40 is the falls (#370, #371): a curtain of water over the face of a junction drop of 2 m or
 /// more and of a steep stretch of a river, water to both tracers, its bricks in the side table
 /// with the fall flag; and tall falls, where steep rivers side by side join into one stream in a
-/// narrow rock channel.
+/// narrow rock channel. 40 also covers the tree levers (#534), which changed the high end's bytes
+/// a little without a number of their own.
 pub const GENERATOR_VERSION: u32 = 40;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.

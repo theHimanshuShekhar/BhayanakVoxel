@@ -572,3 +572,83 @@ fn far_grazing_ground_keeps_its_history_through_a_yaw() {
         "far ground fell to one frame of history: {young} of {far} pixels"
     );
 }
+
+/// FSR 1's RCAS as `sharpen.wgsl` has it, on the 8-bit image: what a sharpened frame is to be.
+fn rcas(plain: &Image, strength: f64) -> Image {
+    let (w, h) = (i64::from(plain.width), i64::from(plain.height));
+    let load = |x: i64, y: i64| -> [f64; 3] {
+        let at = ((y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) * 4) as usize;
+        std::array::from_fn(|c| f64::from(plain.rgba[at + c]) / 255.0)
+    };
+    let brightness = |c: [f64; 3]| c[1] + 0.5 * (c[0] + c[2]);
+    let mut out = plain.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let around = [
+                load(x, y - 1),
+                load(x - 1, y),
+                load(x + 1, y),
+                load(x, y + 1),
+            ];
+            let own = load(x, y);
+            let mut room = f64::NEG_INFINITY;
+            for c in 0..3 {
+                let low = around.iter().map(|n| n[c]).fold(1.0, f64::min);
+                let high = around.iter().map(|n| n[c]).fold(0.0, f64::max);
+                let to_black = low.min(own[c]) / (4.0 * high).max(1e-4);
+                let to_white = (1.0 - high.max(own[c])) / (4.0 * low - 4.0).min(-1e-4);
+                room = room.max((-to_black).max(to_white));
+            }
+            let mut lobe = room.clamp(-(0.25 - 1.0 / 16.0), 0.0) * strength;
+            let lumas: Vec<f64> = around.iter().map(|&n| brightness(n)).collect();
+            let o = brightness(own);
+            let range =
+                lumas.iter().copied().fold(o, f64::max) - lumas.iter().copied().fold(o, f64::min);
+            let spike = ((0.25 * lumas.iter().sum::<f64>() - o).abs() / range.max(1e-4)).min(1.0);
+            lobe *= 1.0 - 0.5 * spike;
+            for c in 0..3 {
+                let sum: f64 = around.iter().map(|n| n[c]).sum();
+                let v = (lobe * sum + own[c]) / (4.0 * lobe + 1.0);
+                out.rgba[((y * w + x) * 4) as usize + c] =
+                    (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+/// The greatest difference of one channel between two images.
+fn furthest(a: &Image, b: &Image) -> u8 {
+    a.rgba
+        .iter()
+        .zip(&b.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn sharpening_is_rcas_of_the_upscaled_image_and_is_not_carried_into_the_history() {
+    let mut plain = gpu();
+    let mut sharp = gpu();
+    sharp.set_sharpening(1.0);
+    // A first frame is plain primary visibility.
+    assert_eq!(
+        sharp.render_upscaled(&view()),
+        plain.render_upscaled(&view())
+    );
+    for _ in 0..8 {
+        let unsharpened = plain.render_upscaled(&view());
+        let sharpened = sharp.render_upscaled(&view());
+        let expected = rcas(&unsharpened, 1.0);
+        // The shader reads the history before it is rounded to 8 bits, the CPU after.
+        assert!(furthest(&sharpened, &expected) <= 3, "not RCAS");
+        assert!(furthest(&sharpened, &unsharpened) > 8, "nothing sharpened");
+    }
+    sharp.set_sharpening(0.0);
+    assert_eq!(
+        sharp.render_upscaled(&view()),
+        plain.render_upscaled(&view()),
+        "the history was sharpened"
+    );
+}

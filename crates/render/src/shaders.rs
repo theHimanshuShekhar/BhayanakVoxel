@@ -120,6 +120,9 @@ pub const DENOISE: &str = include_str!("shaders/denoise.wgsl");
 /// The temporal upscaler: the compute kernel that builds the output image from the traced one.
 pub const UPSCALE: &str = include_str!("shaders/upscale.wgsl");
 
+/// Sharpens the upscaled image (#489), after the upscaler.
+pub const SHARPEN: &str = include_str!("shaders/sharpen.wgsl");
+
 /// Copies the traced image to the window.
 pub const BLIT: &str = include_str!("shaders/blit.wgsl");
 
@@ -443,6 +446,12 @@ mod tests {
     }
 
     #[test]
+    fn the_sharpening_kernel_is_valid_wgsl_and_does_not_touch_the_planet() {
+        assert_eq!(entry_points(SHARPEN), ["sharpen_pass"]);
+        assert!(!SHARPEN.contains("trace("));
+    }
+
+    #[test]
     fn the_blit_shader_is_valid_wgsl() {
         assert_eq!(entry_points(BLIT), ["vertex", "fragment"]);
     }
@@ -650,7 +659,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 25] = [
+    const FILES: [&str; 26] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -667,6 +676,8 @@ mod tests {
         // The camera's sky share (#486): lights nothing.
         "sky_probe.wgsl",
         "upscale.wgsl",
+        // RCAS over the upscaled image (#489): lights nothing.
+        "sharpen.wgsl",
         "blit.wgsl",
         // The atmosphere's tables: sky.wgsl is read by both views and checked with each; the
         // model and its kernels carry no view's light of their own.
@@ -1215,6 +1226,7 @@ mod tests {
             include_str!("shaders/post.wgsl"),
             include_str!("shaders/probe.wgsl"),
             UPSCALE,
+            SHARPEN,
             BLIT,
         ] {
             assert_eq!(other.matches("fn trace(").count(), 0);

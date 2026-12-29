@@ -1692,7 +1692,8 @@ pub struct ProfileReport {
     pub pinned_cpus: Vec<usize>,
     /// The LOD bias that the client starts at on this machine (`bias_for` the profile's memory) and
     /// the default's. **The gates are the default's: a default-profile run of the full-size mode
-    /// that starts at any other bias has `starting_bias` in `gates.over`.**
+    /// that starts coarser has `starting_bias` in `gates.over`.** A finer start (a strong machine,
+    /// #534) draws more than the gates are budgeted for, and is not over by name.
     pub starting_bias: f64,
     pub default_bias: f64,
     /// The depth, in levels, that ADR 0009's speed ramp ends at on this profile (#312): 3 on the
@@ -1732,7 +1733,7 @@ impl ProfileReport {
     /// makes the client start coarser. `--no-ray-queries` or a video memory limit alone leave the
     /// machine as it is and do not exempt a run.
     pub fn bias_is_not_the_gates(&self) -> bool {
-        !self.lowered && self.starting_bias != self.default_bias
+        !self.lowered && self.starting_bias > self.default_bias
     }
 }
 
@@ -4069,6 +4070,12 @@ fn run_once(
     } else {
         render::Denoise::Full
     });
+    gpu.set_sharpening(if flat_ambient {
+        0.0
+    } else {
+        render::SHARPENING
+    });
+    gpu.pin_gi_rays_to_machine();
     // The atmosphere measures the camera's height from the Planet's sea level.
     gpu.set_planet_radius(f64::from(if full {
         crate::tool_planet().radius
@@ -4262,6 +4269,10 @@ mod tests {
         assert_eq!(report.gates.over, ["starting_bias"]);
         assert_eq!(exit_code(&report, false), EXIT_OVER_BUDGET);
         assert_eq!(exit_code(&report, true), 0, "--no-fail still says no");
+        // A strong machine starts finer (#534): it drew more, so the gates it passed it passed.
+        let mut report = report_at(false, 0.8);
+        hold_to_the_default_bias(true, &mut report);
+        assert!(report.gates.over.is_empty(), "{:?}", report.gates.over);
         // The smoke run on the test Planet (CI's lavapipe) and a run of a constrained profile are
         // not held to it, and the report says what the bias was.
         for (full, lowered) in [(false, false), (true, true), (false, true)] {

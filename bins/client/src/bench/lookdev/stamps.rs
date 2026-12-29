@@ -149,10 +149,13 @@ pub fn stamp(store: &mut BrickStore, place: &Place, cave_bed: Option<Hue>) -> us
     w.written
 }
 
-/// A warm lamp on a post at each of `lamps`, `[ahead, right]` metres over the ground from a camera
-/// at `from` that looks at `to` (Voxels from the Planet's centre): a 1.5 m wooden post with a 20 cm
-/// lamp on it. For the night's pictures (#490).
-pub fn lamps(store: &mut BrickStore, from: [f64; 3], to: [f64; 3], lamps: &[[f64; 2]]) -> usize {
+/// The point `[ahead, right]` metres over the ground from a camera at `from` that looks at `to`
+/// (Voxels from the Planet's centre), and the way up there.
+fn over_the_ground(
+    from: [f64; 3],
+    to: [f64; 3],
+    [forward, side]: [f64; 2],
+) -> ([f64; 3], [f64; 3]) {
     let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
     let unit = |a: [f64; 3]| a.map(|c| c / dot(a, a).sqrt());
     let up = unit(from);
@@ -163,25 +166,44 @@ pub fn lamps(store: &mut BrickStore, from: [f64; 3], to: [f64; 3], lamps: &[[f64
         ahead[2] * up[0] - ahead[0] * up[2],
         ahead[0] * up[1] - ahead[1] * up[0],
     ];
+    let metre = brick_store::VOXELS_PER_METRE;
+    let flat: [f64; 3] =
+        std::array::from_fn(|a| from[a] + (ahead[a] * forward + right[a] * side) * metre);
+    (flat, unit(flat))
+}
+
+fn voxel(flat: [f64; 3], up: [f64; 3], h: f64) -> [i32; 3] {
+    std::array::from_fn(|a| (flat[a] + up[a] * h).floor() as i32)
+}
+
+/// The height, along `up` from `flat`, of the first ground under 10 m over it, through any tree.
+fn ground(w: &Writer, flat: [f64; 3], up: [f64; 3]) -> f64 {
+    let (bark, leaves) = (id("bark"), id("leaves"));
+    let metre = brick_store::VOXELS_PER_METRE;
+    let mut h = 10.0 * metre;
+    while h > -30.0 * metre
+        && w.store
+            .get(VoxelCoord(voxel(flat, up, h)))
+            .is_none_or(|m| m == bark || m == leaves)
+    {
+        h -= 0.5;
+    }
+    h
+}
+
+/// A warm lamp on a post at each of `lamps`, `[ahead, right]` metres over the ground from a camera
+/// at `from` that looks at `to` (Voxels from the Planet's centre): a 1.5 m wooden post with a 20 cm
+/// lamp on it. For the night's pictures (#490).
+pub fn lamps(store: &mut BrickStore, from: [f64; 3], to: [f64; 3], lamps: &[[f64; 2]]) -> usize {
     let (bark, light) = (id("bark"), id("warm light"));
     let mut w = Writer { store, written: 0 };
-    let metre = brick_store::VOXELS_PER_METRE;
-    for [forward, side] in lamps {
-        let flat: [f64; 3] =
-            std::array::from_fn(|a| from[a] + (ahead[a] * forward + right[a] * side) * metre);
-        let up = unit(flat);
-        let voxel =
-            |h: f64| -> [i32; 3] { std::array::from_fn(|a| (flat[a] + up[a] * h).floor() as i32) };
-        // Down from 10 m over the camera's height to the first ground, through any tree.
-        let tree = |m| m == bark || m == id("leaves");
-        let mut h = 10.0 * metre;
-        while h > -30.0 * metre && w.store.get(VoxelCoord(voxel(h))).is_none_or(tree) {
-            h -= 0.5;
-        }
+    for &lamp in lamps {
+        let (flat, up) = over_the_ground(from, to, lamp);
+        let h = ground(&w, flat, up);
         for post in 1..=30 {
-            w.put(voxel(h + f64::from(post)), bark);
+            w.put(voxel(flat, up, h + f64::from(post)), bark);
         }
-        let top = voxel(h + 32.0);
+        let top = voxel(flat, up, h + 32.0);
         for x in 0..4 {
             for y in 0..4 {
                 for z in 0..4 {
@@ -191,6 +213,49 @@ pub fn lamps(store: &mut BrickStore, from: [f64; 3], to: [f64; 3], lamps: &[[f64
         }
     }
     w.written
+}
+
+/// A cube of a Material on the ground: what a shot list's `cubes` puts.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Cube {
+    /// The Material's name in `materials.toml`.
+    pub material: String,
+    /// `[ahead, right]` in metres from the camera over the ground.
+    pub at: [f64; 2],
+}
+
+/// The side of a [`Cube`] in Voxels: 0.8 m.
+const CUBE: i32 = 16;
+
+/// Puts each of `cubes` on the ground, `[ahead, right]` metres from a camera at `from` that looks
+/// at `to`: for the close shots of block faces (#489).
+pub fn cubes(
+    store: &mut BrickStore,
+    from: [f64; 3],
+    to: [f64; 3],
+    cubes: &[Cube],
+) -> Result<usize, String> {
+    let mut w = Writer { store, written: 0 };
+    for cube in cubes {
+        let material = table()
+            .by_name(&cube.material)
+            .ok_or_else(|| format!("no Material {}", cube.material))?;
+        let material = Material(material.id);
+        let (flat, up) = over_the_ground(from, to, cube.at);
+        // The centre, so that the cube sits a little into the ground and nothing floats.
+        let h = ground(&w, flat, up) + f64::from(CUBE) * 0.4;
+        let centre = voxel(flat, up, h);
+        let half = CUBE / 2;
+        for x in -half..half {
+            for y in -half..half {
+                for z in -half..half {
+                    w.put([centre[0] + x, centre[1] + y, centre[2] + z], material);
+                }
+            }
+        }
+    }
+    Ok(w.written)
 }
 
 /// A cluster of faceted spires: one tall, a few leaning, a few small.

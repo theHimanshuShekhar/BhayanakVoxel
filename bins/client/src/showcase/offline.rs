@@ -295,9 +295,11 @@ fn fly(
         Offscreen::with_resolution(Resolution::scaled((w, h), render.scale), world.scene())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
     gpu.set_planet_radius(f64::from(planet.radius()));
     // A kept frame is of the machine's ceiling, not of what the controller made of this run's timings (#337).
     gpu.pin_cloud_tier_to_machine();
+    gpu.pin_gi_rays_to_machine();
     gpu.pin_water_tier(crate::bench_tier());
     world.set_scene_paging(gpu.scene_paging());
     gpu.take_hardware_updates();
