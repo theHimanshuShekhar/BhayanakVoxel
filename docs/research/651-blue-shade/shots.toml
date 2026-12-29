@@ -1,0 +1,20 @@
+[[shot]]
+name = "tall1200"
+at = { lat = -16.985295, lon = -177.764483, height = 680.1, from = "sea" }
+look = { lat = -16.634314, lon = -177.096266, height = 624.1, from = "sea" }
+
+[[shot]]
+name = "drop240"
+at = { lat = -16.755857, lon = -177.223117, height = 660, from = "sea" }
+look = { lat = -16.634314, lon = -177.096266, height = 640, from = "sea" }
+
+[[shot]]
+name = "sunset"
+at = { lat = -56.645079, lon = -93.570697, height = 19, from = "sea" }
+look = { lat = -56.497065, lon = -93.525977, height = 8.8, from = "sea" }
+sun = 4
+
+[[shot]]
+name = "fjord"
+at = { lat = -5.457074, lon = 21.011036, height = 17.2, from = "sea" }
+look = { lat = -5.349950, lon = 21.103833, height = 13.9, from = "sea" }

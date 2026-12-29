@@ -1,0 +1,104 @@
+diff --git a/crates/render/src/post.rs b/crates/render/src/post.rs
+index 77e8bf10..67a3bfef 100644
+--- a/crates/render/src/post.rs
++++ b/crates/render/src/post.rs
+@@ -140,6 +140,13 @@ pub const LOTTES_MID_OUT: f32 = 0.32;
+ pub const GRADE_TEAL: f32 = 0.10;
+ pub const GRADE_TEAL_HUE: f32 = 210.0;
+ pub const GRADE_TEAL_HUE_HALF_WIDTH: f32 = 20.0;
++/// How much saturation the Grade takes off dim blue, which is what a face lit by the sky alone is
++/// (#651): the hue (degrees), how far from it that reaches, and the values (square-root space)
++/// over which it fades out, so that the sky and the sunlit land keep theirs.
++pub const GRADE_SHADE: f32 = 0.35;
++pub const GRADE_SHADE_HUE: f32 = 212.0;
++pub const GRADE_SHADE_HUE_HALF_WIDTH: f32 = 18.0;
++pub const GRADE_SHADE_VALUE: [f32; 2] = [0.55, 0.70];
+ /// The Grade's gain: darks a little darker and lights a little lighter, the middle where it was.
+ pub const GRADE_GAIN: f32 = 1.05;
+ /// How much the corners are darkened.
+@@ -255,6 +262,12 @@ fn lifted_grade(colour: [f32; 3], golden: f32, lift: [f32; 3]) -> [f32; 3] {
+         if d <= 1.0 {
+             hsv[1] *= 1.0 + GRADE_TEAL * (1.0 - d * d * (3.0 - 2.0 * d));
+         }
++        // By day: the shader takes this off at night.
++        let d = (hsv[0] * 360.0 - GRADE_SHADE_HUE).abs() / GRADE_SHADE_HUE_HALF_WIDTH;
++        if d <= 1.0 {
++            let bright = smoothstep(GRADE_SHADE_VALUE[0], GRADE_SHADE_VALUE[1], hsv[2]);
++            hsv[1] *= 1.0 - GRADE_SHADE * (1.0 - d * d * (3.0 - 2.0 * d)) * (1.0 - bright);
++        }
+     }
+     let gain = |x: f32| {
+         if x < 0.5 {
+@@ -1218,6 +1231,25 @@ mod tests {
+         assert!(saturation(grade(leaf, 0.0, 1.0)) < saturation(leaf) * 1.1);
+     }
+ 
++    /// Rock lit by the sky alone is less blue after the Grade, and the sky, a sunlit white and a
++    /// sunlit tan are as they were (#651).
++    #[test]
++    fn the_grade_calms_dim_blue_and_nothing_else() {
++        let saturation = |c: [f32; 3]| rgb_to_hsv(c.map(f32::sqrt))[1];
++        let shaded_rock = [0.12, 0.18, 0.27];
++        let after = grade(shaded_rock, 0.0, 1.0);
++        assert!(saturation(after) < saturation(shaded_rock) * 0.8, "{after:?}");
++        let sky = [0.09, 0.25, 0.55];
++        assert!(saturation(grade(sky, 0.0, 1.0)) > saturation(sky) * 1.05);
++        for warm in [[0.6, 0.6, 0.6], [0.42, 0.36, 0.27]] {
++            let graded = grade(warm, 0.0, 1.0);
++            assert!(
++                (saturation(graded) - saturation(warm)).abs() < 0.05,
++                "{warm:?} -> {graded:?}"
++            );
++        }
++    }
++
+     #[test]
+     fn the_shader_has_the_same_numbers_as_the_cpu_twin() {
+         let shader = shaders::POST;
+@@ -1240,6 +1272,19 @@ mod tests {
+             format!("{GRADE_TEAL_HUE_HALF_WIDTH:?}"),
+         );
+         has("GAIN", format!("{GRADE_GAIN:?}"));
++        has("SHADE", format!("{GRADE_SHADE:?}"));
++        has("SHADE_HUE", format!("{GRADE_SHADE_HUE:?}"));
++        has(
++            "SHADE_HUE_HALF_WIDTH",
++            format!("{GRADE_SHADE_HUE_HALF_WIDTH:?}"),
++        );
++        has(
++            "SHADE_VALUE",
++            format!(
++                "vec2<f32>({:.2}, {:.2})",
++                GRADE_SHADE_VALUE[0], GRADE_SHADE_VALUE[1]
++            ),
++        );
+         has("VIGNETTE", format!("{GRADE_VIGNETTE:?}"));
+         has("LIFT", format!("{GRADE_LIFT:?}"));
+         has("NIGHT_LIFT", format!("{NIGHT_LIFT:?}"));
+diff --git a/crates/render/src/shaders/post.wgsl b/crates/render/src/shaders/post.wgsl
+index 56edd0e1..5f4c0e0f 100644
+--- a/crates/render/src/shaders/post.wgsl
++++ b/crates/render/src/shaders/post.wgsl
+@@ -124,6 +124,11 @@ const LOTTES_MID_OUT = 0.32;
+ const TEAL = 0.10;
+ const TEAL_HUE = 210.0;
+ const TEAL_HUE_HALF_WIDTH = 20.0;
++// Saturation taken off dim blue, a face lit by the sky alone (post.rs `GRADE_SHADE`).
++const SHADE = 0.35;
++const SHADE_HUE = 212.0;
++const SHADE_HUE_HALF_WIDTH = 18.0;
++const SHADE_VALUE = vec2<f32>(0.55, 0.70);
+ const GAIN = 1.05;
+ const VIGNETTE = 0.05;
+ const LIFT = 0.03;
+@@ -464,6 +469,10 @@ fn grade(colour: vec3<f32>, golden: f32, muted: f32, moonlit: f32) -> vec3<f32>
+     var hsv = rgb_to_hsv(rgb);
+     if hsv.y >= 1e-2 && hsv.z >= 1e-2 {
+         hsv.y *= 1.0 + TEAL * hue_pulse(hsv.x * 360.0, TEAL_HUE, TEAL_HUE_HALF_WIDTH);
++        // By day only: the night's blue is meant.
++        hsv.y *= 1.0 - SHADE * hue_pulse(hsv.x * 360.0, SHADE_HUE, SHADE_HUE_HALF_WIDTH)
++            * (1.0 - smoothstep(SHADE_VALUE.x, SHADE_VALUE.y, hsv.z))
++            * saturate(1.0 - 4.0 * muted);
+     }
+     rgb = hsv_to_rgb(hsv);
+     rgb = vec3<f32>(photon_gain(rgb.r, GAIN), photon_gain(rgb.g, GAIN), photon_gain(rgb.b, GAIN));

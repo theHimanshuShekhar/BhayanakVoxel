@@ -54,7 +54,8 @@ fn main() {
     let tilt = dot(f, zen);
     let flat = norm(std::array::from_fn(|i| f[i] - zen[i] * tilt));
     let side = cross(zen, flat);
-    let (az, el) = (70f64.to_radians(), 60f64.to_radians());
+    let elevation: f64 = args.get(7).map_or(60.0, |s| s.parse().unwrap());
+    let (az, el) = (70f64.to_radians(), elevation.to_radians());
     let sun: [f64; 3] = std::array::from_fn(|i| {
         zen[i] * el.sin() + (flat[i] * az.cos() + side[i] * az.sin()) * el.cos()
     });
@@ -76,7 +77,7 @@ fn main() {
                 break;
             }
             if t > 100_000.0 || len(at(t)) - sea > 40_000.0 {
-                return (0u16, 0u8, 0.0);
+                return (0u16, 0u8, 0.0, [0.0f64; 3], [[0.0f64; 3]; 2]);
             }
             prev = t;
             t += (gap * 0.4).max(4.0).max(t * 0.001);
@@ -118,7 +119,7 @@ fn main() {
         }
         let facing = dot(nn, sun);
         let mut s = 40.0;
-        let mut lit = facing > 0.12;
+        let mut lit = facing > 0.0;
         while lit && s < 30_000.0 {
             let p: [f64; 3] = std::array::from_fn(|i| surf[i] + sun[i] * s);
             if over(p) < 0.0 {
@@ -126,7 +127,10 @@ fn main() {
             }
             s += (s * 0.04).max(10.0);
         }
-        (mat, u8::from(lit) + 1, facing)
+        // Slope in degrees, the surface's height over the sea in metres, and the distance.
+        let slope = dot(nn, n).clamp(-1.0, 1.0).acos().to_degrees();
+        let about = [slope, (len(surf) - sea) / VPM, hi / VPM];
+        (mat, u8::from(lit) + 1, facing, about, [surf, nn])
     });
     let colour = |m: u16| -> [u8; 3] {
         match m {
@@ -147,20 +151,61 @@ fn main() {
         }
     };
     let mut seen = std::collections::BTreeMap::new();
-    for &(m, l, _) in &found {
+    for &(m, l, _, _, _) in &found {
         let e = seen.entry(m).or_insert((0u32, 0u32));
         e.0 += 1;
         e.1 += u32::from(l == 2);
     }
     println!("Material: (pixels, sunlit): {seen:?}");
-    for (x, y) in [(200, 300), (150, 250), (580, 380), (850, 350), (200, 100), (200, 600), (900, 600), (850, 150)] {
-        let (m, l, n) = found[(y / 4) * w + x / 4];
-        println!("px {x},{y}: material {m}, lit {}, n.sun {n:.2}", l == 2);
+    // The pixels asked for, as `x,y` of the 1280x720 picture.
+    for pixel in args.iter().skip(8) {
+        let (x, y) = pixel.split_once(',').unwrap();
+        let (x, y): (usize, usize) = (x.parse().unwrap(), y.parse().unwrap());
+        let (m, l, n, [slope, height, far], [surf, normal]) = found[(y / 4) * w + x / 4];
+        println!(
+            "px {x},{y}: material {m}, lit {}, n.sun {n:.2}, slope {slope:.0}, height {height:.1} m, {far:.0} m away",
+            l == 2
+        );
+        if m != 0 {
+            // The highest Voxel under the point, going down, in each level's own brick.
+            let up = norm(surf);
+            let levels: Vec<u16> = (0..=5usize)
+                .map(|level| {
+                    let mut made = std::collections::BTreeMap::new();
+                    (-96..=64)
+                        .rev()
+                        .find_map(|k| {
+                            let c = VoxelCoord(std::array::from_fn(|i| {
+                                ((surf[i] + up[i] * f64::from(k)).floor() as i32) >> level
+                            }));
+                            let at = c.brick();
+                            made.entry(at.0)
+                                .or_insert_with(|| match level {
+                                    0 => planet.brick(at),
+                                    n => planet.coarse_brick(n, at),
+                                })
+                                .get(c.local())
+                                .map(|m| m.0)
+                        })
+                        .unwrap_or(999)
+                })
+                .collect();
+            println!("  levels 0..5: {levels:?}");
+            rays(
+                &planet,
+                surf,
+                normal,
+                sun,
+                flat,
+                zen,
+                &format!("{out}-rays-{x},{y}.txt"),
+            );
+        }
     }
     for (name, lit) in [("material", false), ("sun", true)] {
         let data: Vec<u8> = found
             .iter()
-            .flat_map(|&(m, l, _)| {
+            .flat_map(|&(m, l, _, _, _)| {
                 if !lit || m == 0 {
                     colour(m)
                 } else if l == 2 {
@@ -176,4 +221,99 @@ fn main() {
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().unwrap().write_image_data(&data).unwrap();
     }
+}
+
+/// 400 cosine-weighted rays off a surface over the height field (3.3 km): what each meets.
+/// `s MU DPHI`: sky, by the sine of the elevation and the azimuth from the sun.
+/// `h MATERIAL N.SUN LIT HEIGHT METRES`: ground, lit by the sun or not.
+fn rays(
+    planet: &Planet,
+    surf: [f64; 3],
+    normal: [f64; 3],
+    sun: [f64; 3],
+    flat: [f64; 3],
+    zen: [f64; 3],
+    file: &str,
+) {
+    let sea = planet.sea_radius();
+    let over = |p: [f64; 3]| len(p) - sea - planet.ground_height(norm(p));
+    let up = norm(surf);
+    let t = norm(cross(
+        if up[1].abs() < 0.99 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        },
+        normal,
+    ));
+    let bt = cross(normal, t);
+    let rays: Vec<usize> = (0..400).collect();
+    let lines = machine::par_map(&rays, 4, machine::threads(), |&i| {
+        let r = (((i / 20) as f64 + 0.5) / 20.0).sqrt();
+        let ph = std::f64::consts::TAU * ((i % 20) as f64 + 0.5) / 20.0;
+        let (x, y, z) = (r * ph.cos(), r * ph.sin(), (1.0 - r * r).max(0.0).sqrt());
+        let d: [f64; 3] = std::array::from_fn(|a| t[a] * x + bt[a] * y + normal[a] * z);
+        let start: [f64; 3] = std::array::from_fn(|a| surf[a] + normal[a] * 20.0);
+        let at = |k: f64| -> [f64; 3] { std::array::from_fn(|a| start[a] + d[a] * k) };
+        let mut k = 10.0;
+        loop {
+            let gap = over(at(k));
+            if gap <= 0.0 {
+                break;
+            }
+            if k > 66_000.0 || len(at(k)) - sea > 40_000.0 {
+                let mu = dot(d, zen);
+                let h = norm(std::array::from_fn(|a| d[a] - zen[a] * mu));
+                let side = cross(zen, flat);
+                let sun_az = 70f64.to_radians();
+                let dphi = dot(h, flat).clamp(-1.0, 1.0).acos();
+                let az = dot(h, side).atan2(dot(h, flat));
+                let _ = (dphi, side);
+                let rel = (az - sun_az).rem_euclid(std::f64::consts::TAU);
+                let rel = rel.min(std::f64::consts::TAU - rel);
+                return format!("s {mu:.4} {rel:.4}");
+            }
+            k += (gap * 0.4).max(4.0).max(k * 0.002);
+        }
+        let hit = at(k);
+        let mat = [6.0, 40.0]
+            .iter()
+            .find_map(|&deeper| planet.voxel(VoxelCoord(at(k + deeper).map(|c| c.floor() as i32))))
+            .map_or(999, |m| m.0);
+        let n = norm(hit);
+        let a = norm(cross(n, d));
+        let b = cross(n, a);
+        let ground = |u: [f64; 3], s: f64| -> [f64; 3] {
+            let q = norm(std::array::from_fn(|i| hit[i] + u[i] * s));
+            let h = planet.ground_height(q);
+            q.map(|c| c * (h + sea))
+        };
+        let (pa, ma) = (ground(a, 40.0), ground(a, -40.0));
+        let (pb, mb) = (ground(b, 40.0), ground(b, -40.0));
+        let mut nn = norm(cross(
+            std::array::from_fn(|i| pa[i] - ma[i]),
+            std::array::from_fn(|i| pb[i] - mb[i]),
+        ));
+        if dot(nn, n) < 0.0 {
+            nn = nn.map(|c| -c);
+        }
+        let facing = dot(nn, sun);
+        let mut s = 40.0;
+        let mut lit = facing > 0.0;
+        while lit && s < 30_000.0 {
+            let p: [f64; 3] = std::array::from_fn(|i| hit[i] + sun[i] * s);
+            if over(p) < 0.0 {
+                lit = false;
+            }
+            s += (s * 0.04).max(10.0);
+        }
+        format!(
+            "h {mat} {facing:.3} {} {:.1} {:.0} {:.3}",
+            u8::from(lit),
+            (len(hit) - sea) / VPM,
+            k / VPM,
+            dot(nn, n)
+        )
+    });
+    std::fs::write(file, lines.join("\n") + "\n").unwrap();
 }

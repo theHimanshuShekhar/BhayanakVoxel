@@ -1,0 +1,58 @@
+diff --git a/crates/render/src/post.rs b/crates/render/src/post.rs
+index 77e8bf10..1e73bc51 100644
+--- a/crates/render/src/post.rs
++++ b/crates/render/src/post.rs
+@@ -135,6 +135,8 @@ pub const LOTTES_HDR_MAX: f32 = 8.0;
+ pub const LOTTES_MID_IN: f32 = 0.26;
+ pub const LOTTES_MID_OUT: f32 = 0.32;
+ 
++/// The white balance by day away from the Golden hour (#651), on the linear, exposed colour.
++pub const NOON_BALANCE: [f32; 3] = [1.05, 1.0, 0.92];
+ /// How much more saturated the Grade makes the hues of skies and water, the hue (degrees) and how
+ /// far from it that reaches.
+ pub const GRADE_TEAL: f32 = 0.10;
+@@ -313,8 +315,12 @@ pub fn night_mute(colour: [f32; 3], weight: f32, moonlit: f32) -> [f32; 3] {
+ /// `golden` of the Golden hour and `daylight` of the shadow lift (the CPU twin of `tone` in
+ /// `post.wgsl`), as 0..1 encoded values.
+ pub fn display(colour: [f32; 3], golden: f32, daylight: f32, (u, v): (f32, f32)) -> [f32; 3] {
+-    let balanced =
+-        std::array::from_fn(|c| colour[c].max(0.0) * (1.0 + (GOLDEN_BALANCE[c] - 1.0) * golden));
++    let noon = (1.0 - golden) * daylight;
++    let balanced = std::array::from_fn(|c| {
++        colour[c].max(0.0)
++            * (1.0 + (GOLDEN_BALANCE[c] - 1.0) * golden)
++            * (1.0 + (NOON_BALANCE[c] - 1.0) * noon)
++    });
+     let dark = vignette(u, v);
+     grade(lottes(balanced), golden, daylight)
+         .map(|x| crate::srgb_encode((x * dark).clamp(0.0, 1.0)))
+@@ -1254,6 +1260,7 @@ mod tests {
+             format!("{:?}", camera_exposure::CANOPY_GOLDEN_STOPS),
+         );
+         has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
++        has("NOON_BALANCE", vec3(NOON_BALANCE));
+         has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
+         has("NIGHT_COOL", vec3(NIGHT_COOL));
+         has("MOONLIT_COOL", vec3(MOONLIT_COOL));
+diff --git a/crates/render/src/shaders/post.wgsl b/crates/render/src/shaders/post.wgsl
+index 56edd0e1..75273961 100644
+--- a/crates/render/src/shaders/post.wgsl
++++ b/crates/render/src/shaders/post.wgsl
+@@ -125,6 +125,7 @@ const TEAL = 0.10;
+ const TEAL_HUE = 210.0;
+ const TEAL_HUE_HALF_WIDTH = 20.0;
+ const GAIN = 1.05;
++const NOON_BALANCE = vec3<f32>(1.05, 1.0, 0.92);
+ const VIGNETTE = 0.05;
+ const LIFT = 0.03;
+ const NIGHT_LIFT = 0.04;
+@@ -523,6 +524,9 @@ fn tone(@builtin(global_invocation_id) id: vec3<u32>) {
+         let muted = min(post.light.x * (1.0 + MOONLIT_MUTE * saturate(moonlit)), post.light.y);
+         colour = night_mute(colour, muted * daylight_weight(), moonlit);
+         colour *= mix(vec3<f32>(1.0), GOLDEN_BALANCE, golden);
++        // Daylight only: not underground, not at night, not in the Golden hour.
++        colour *= mix(vec3<f32>(1.0), NOON_BALANCE,
++            daylight_weight() * (1.0 - golden) * saturate(1.0 - 4.0 * muted));
+         colour = grade(lottes(colour), golden, muted, moonlit) * vignette(uv);
+     }
+     textureStore(shown, id.xy, vec4<f32>(encode_srgb(colour), 1.0));
