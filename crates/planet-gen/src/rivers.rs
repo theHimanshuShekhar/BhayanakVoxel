@@ -94,6 +94,11 @@ const LEDGE_SLOPE: f64 = 4.0;
 pub(crate) const STEEP: f64 = 0.3;
 /// The two metres of fall at a node, or more, that make a ledge a fall (`by_a_fall`'s rule).
 const LEDGE: f64 = 2.0;
+
+/// How far a bed that is under its water is under it at least, in Voxels. With less, Voxels of the
+/// bed whose centres are under the surface have air over them on the tilted grid, and the dry
+/// steps show through the water as a zigzag (#621).
+const BED_UNDER: f64 = 1.0;
 /// The most a junction's water surface may stand above the ground beside it, in metres (#334).
 const JUNCTION_WALL: f64 = 0.5;
 /// How thick a fall's curtain is above its face, in Voxels: one or two (`docs/water.md`,
@@ -984,7 +989,7 @@ impl Near {
             return Bounds {
                 reached,
                 ice: f64::NEG_INFINITY,
-                low: (elev_lo + detail_lo) * VPM,
+                low: ((elev_lo + detail_lo) * VPM).min(water_low - BED_UNDER),
                 high: (elev_hi + detail_hi) * VPM,
                 water,
                 water_low,
@@ -1054,7 +1059,7 @@ impl Near {
         Bounds {
             reached,
             ice: f64::NEG_INFINITY,
-            low: (base_lo + pull).min(core_floor) * VPM,
+            low: ((base_lo + pull).min(core_floor) * VPM).min(water_low - BED_UNDER),
             high: high * VPM,
             water,
             water_low,
@@ -1505,6 +1510,8 @@ impl Near {
         // Water only where the ground is under its surface: a dry ledge or fall has none.
         if surface <= ground * VPM {
             surface = f64::NEG_INFINITY;
+        } else {
+            ground = ground.min((surface - BED_UNDER) / VPM);
         }
         Shaped {
             offset: ground * VPM - elevation,

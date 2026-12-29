@@ -174,6 +174,33 @@ fn water_wave_slope(p: vec2<f32>, time: f32, wind2: vec2<f32>, layers: u32, dist
     return slope * calm;
 }
 
+// The Moon's glitter (#621): the water's own ripples (the detail's six, and the same six a third as
+// long) running as waves, whose tilts break the Moon's path into moving flecks. The slope of each.
+const GLITTER_SLOPE = 0.026;
+
+// Their slope along b and c at the tile point `p` and `time`, and in z the mean square slope along one
+// axis of the ripples left out: a pixel that covers `footprint` metres of the surface sees a ripple of
+// under two of those only as its share of the spread, so none flickers and the path's light is kept.
+// Each runs as deep water's waves do, a whole number of cycles in the period.
+fn water_glitter_slope(p: vec2<f32>, time: f32, footprint: f32) -> vec3<f32> {
+    let r = fract(p / WATER_TILE_M);
+    let t_cycles = time / WATER_PERIOD;
+    var out = vec3<f32>(0.0);
+    for (var j = 0u; j < 2u * DETAIL_COUNT; j++) {
+        let k = j % DETAIL_COUNT;
+        let n = DETAIL_CYCLES[k] * select(1.0, 3.0, j >= DETAIL_COUNT);
+        let len = length(n);
+        let wavelength = WATER_TILE_M / len;
+        let seen = 1.0 - smoothstep(0.25 * wavelength, 0.5 * wavelength, footprint);
+        // sqrt(9.81 / (2 pi wavelength)) Hz, in whole cycles of the period.
+        let cycles = floor(WATER_PERIOD * sqrt(1.5613 / wavelength));
+        let phase = fract(dot(n, r) + DETAIL_PHASE[k] - fract(cycles * t_cycles));
+        let slope = (n / len) * (GLITTER_SLOPE * seen * cos(WATER_TAU * phase));
+        out += vec3<f32>(slope, GLITTER_SLOPE * GLITTER_SLOPE * (1.0 - seen * seen) / 4.0);
+    }
+    return out;
+}
+
 // The sum of the river's ripples at the tile point `q` (any real: the pattern repeats across the
 // tile): its slope along b and c.
 fn water_detail_slope(q: vec2<f32>) -> vec2<f32> {
@@ -240,6 +267,25 @@ fn water_normal_at(
         tilt = mix(other, tilt, frames.weight);
     }
     return normalize(up + tilt);
+}
+
+// The glitter's tilt (a vector in the surface's plane) at the hit, mixed across a switch of the frame's
+// axis as the waves' is, and in w its left-out spread (`water_glitter_slope`).
+fn water_glitter_tilt(voxel: vec3<i32>, offset: vec3<f32>, up: vec3<f32>, time: f32, footprint: f32) -> vec4<f32> {
+    let frames = water_frames(up);
+    var tilt = water_glitter_frame(voxel, offset, up, time, footprint, frames.a);
+    if frames.weight < 1.0 {
+        tilt = mix(water_glitter_frame(voxel, offset, up, time, footprint, frames.a2), tilt, frames.weight);
+    }
+    return tilt;
+}
+
+fn water_glitter_frame(voxel: vec3<i32>, offset: vec3<f32>, up: vec3<f32>, time: f32, footprint: f32, a: u32) -> vec4<f32> {
+    let slope = water_glitter_slope(water_tile_point(voxel, offset, a), time, footprint);
+    var tilt = vec3<f32>(0.0);
+    tilt[(a + 1u) % 3u] = -slope.x;
+    tilt[(a + 2u) % 3u] = -slope.y;
+    return vec4<f32>(tilt - up * dot(tilt, up), slope.z);
 }
 
 // The share of the light that a surface of index of refraction `ior` mirrors, for a ray along `view`

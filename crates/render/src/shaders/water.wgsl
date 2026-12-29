@@ -38,6 +38,12 @@ struct WaterSurface {
     // The mirrored direction of the view about it, kept above the surface and on `face`'s side, so
     // that it is the direction a ray can leave that face along (`water_leave`) in either view.
     reflected: vec3<f32>,
+    // The plane's own mirror: kept above the surface only, not turned to `face`'s side, which on the
+    // tilted grid is off the plane. The Moon's path lies in it (#621).
+    plane: vec3<f32>,
+    // The ripples that break the Moon's path: their tilt in the plane, and in w the spread of those
+    // too small for the pixel (`water_glitter_tilt`).
+    glitter: vec4<f32>,
     // The face the mirror leaves by: the hit's own, or the tread over a side face of the staircase
     // (`water_tread`).
     face: vec3<f32>,
@@ -288,8 +294,9 @@ fn water_sun_ray(ray: Ray, hit: Hit, to_sun: vec3<f32>) -> Ray {
 // The first hit on water, the one function both views take it from: the animated normal (the waves and
 // the river's flow at the water time, the wind and the tier's layers), the Fresnel term with the Material's
 // index of refraction, the mirrored direction and the foam. `ray` is the ray that found `hit`, whose
-// `position` is set. A face that looks down keeps its normal and gets no foam.
-fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
+// `position` is set, and `pixel` the angle between two pixels' rays. A face that looks down keeps its
+// normal and gets no foam.
+fn water_surface(ray: Ray, hit: Hit, style: WaterStyle, pixel: f32) -> WaterSurface {
     var surface: WaterSurface;
     surface.normal = hit.normal;
     surface.foam = 0.0;
@@ -337,6 +344,12 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
         // The wave size is that of the wind on the surface's plane, so it is the same on every arc.
         let size = water_wave_size(length(wind - up * dot(wind, up)), water_calm(word));
         surface.foam = max(water_foam(hit, up, offset, size, time, look.foam), fall.foam);
+        // Only the Moon's mirror reads it. A pixel covers more of the surface the flatter it looks.
+        // lighting: Moon and stars
+        if frame.moon.w <= 1.0 {
+            let footprint = pixel * hit.t / WATER_VOXELS_PER_M / max(abs(dot(ray.dir, up)), 0.1);
+            surface.glitter = water_glitter_tilt(hit.voxel, offset, up, time, footprint);
+        }
     } else if ((word >> 24u) & WATER_ENTRY_FALL) != 0u && frame.water_wind.w > 0.0 {
         // The underside of a step of falling water, seen from below (a coarse level's steps are
         // large, and a low camera looks up at them): the same white water as the curtain, not the
@@ -364,6 +377,7 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
     if below < 0.0 {
         reflected -= 2.0 * below * up;
     }
+    surface.plane = reflected;
     // A side face looks at the camera and its mirror goes away from it: folded to that face's side the
     // mirror would be turned back at the camera, and a staircase's treads and risers would show two
     // skies, in stripes. That is why a step's face is the tread's (`water_tread`); a wall's mirror
@@ -395,12 +409,51 @@ fn water_body(colour: vec3<f32>, surface: WaterSurface) -> vec3<f32> {
 // the sun's cone, and zero outside. The disc's own radiance is the sun's light on a surface facing it
 // (`sun_radiance`, albedo times it by the cosine) over the solid angle of the disc's cosine mean, so
 // that a mirror of the sun and the sun's next-event sample for a diffuse surface add up to the same light.
-fn water_sun_disc(dir: vec3<f32>, glint: f32) -> vec3<f32> {
+fn water_sun_disc(dir: vec3<f32>, plane: vec3<f32>, glitter: vec4<f32>, glint: f32) -> vec3<f32> {
+    // By night the key light is the Moon, and the mirror shows its path (`water_moon_path`) instead.
+    // lighting: Sun and shadows
+    // lighting: Moon and stars
+    if frame.moon.w <= 1.0 && dot(normalize(frame.sun.xyz), frame.moon.xyz) > 0.99999 {
+        // lighting: Moon and stars
+        return water_moon_path(plane, glitter, frame.moon.xyz) * glint;
+    }
     // lighting: Sun and shadows
     let inside = dot(dir, normalize(frame.sun.xyz)) >= frame.sun.w;
     // lighting: Sun and shadows
     let radiance = frame.sun_radiance.xyz / (2.0 * max(1.0 - frame.sun.w, 1e-6));
     return select(vec3<f32>(0.0), radiance * glint, inside);
+}
+
+// The root mean square slope of the waves too small to draw at any distance: along the line to the
+// Moon, and across it (narrower, so the path is long and thin, #621).
+const MOON_SPREAD = vec2<f32>(0.045, 0.028);
+// What the ripples' tilts count for in those two directions.
+const MOON_RIPPLE = vec2<f32>(1.4, 0.85);
+// The path's brightness, as a share of the mirrored disc's: under 1, so that it is not a solid core.
+const MOON_GLITTER: f32 = 0.18;
+
+// The Moon as the water mirrors it along `dir` (#621): the disc's light over the directions that the
+// small waves turn a mirrored ray to, as the disc alone falls between the pixels. `glitter` is the
+// ripples drawn here (`WaterSurface.glitter`): they move where the mirror finds the Moon, so the path
+// is flecks, thick under the Moon and loose at its ends. A slope turns the ray by twice it up and down,
+// and by that times the sine of the Moon's height sideways, so the path is long towards the camera.
+fn water_moon_path(dir: vec3<f32>, glitter: vec4<f32>, moon: vec3<f32>) -> vec3<f32> {
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), normalize(atmo.up.xyz), atmosphere_on());
+    let height = dot(moon, up);
+    if height <= 0.0 || dot(dir, moon) <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let rise = normalize(up - moon * height);
+    let across = cross(moon, rise);
+    let toward = normalize(moon - up * height + rise * 1e-6);
+    let steep = max(height, 0.05);
+    var slope = vec2<f32>(dot(dir, rise) / 2.0, dot(dir, across) / (2.0 * steep));
+    slope += MOON_RIPPLE * vec2<f32>(-dot(glitter.xyz, toward), dot(glitter.xyz, across));
+    let spread = MOON_SPREAD * MOON_SPREAD + 2.0 * glitter.w * MOON_RIPPLE * MOON_RIPPLE;
+    let off = dot(slope * slope, 1.0 / spread);
+    // The key light by night, which is the Moon.
+    // lighting: Sun and shadows
+    return frame.sun_radiance.xyz * (MOON_GLITTER * exp(-off) / (4.0 * sqrt(spread.x * spread.y) * steep));
 }
 
 // What a mirror that finds no surface sees along `dir`: the sky as the water's own surface sees it
@@ -411,13 +464,14 @@ fn water_sun_disc(dir: vec3<f32>, glint: f32) -> vec3<f32> {
 // light's disc is the sun's by day and the moon's by night, so the moon's own disc is not added: it
 // would be counted twice. `sun_seen` is how much of the disc shows (0 to 1: Primary, which casts no
 // ray along the mirror, takes the sun's visibility at the surface for it; the Reference, which
-// traced the ray, passes 1). `glint` is the body's glint scale (`WaterSurface.glint`).
-fn water_sky(dir: vec3<f32>, sun_seen: f32, glint: f32) -> vec3<f32> {
+// traced the ray, passes 1). `plane` is the plane's mirror (`WaterSurface.plane`), for the Moon's
+// path, and `glitter` its ripples. `glint` is the body's glint scale (`WaterSurface.glint`).
+fn water_sky(dir: vec3<f32>, plane: vec3<f32>, glitter: vec4<f32>, sun_seen: f32, glint: f32) -> vec3<f32> {
     // lighting: Sky and atmosphere
     let sky_light = night_violet(reflected_sky(dir));
     // lighting: Moon and stars
     let stars = water_night_stars(dir, sky_light);
-    return sky_light + stars + water_sun_disc(dir, glint) * sun_seen;
+    return sky_light + stars + water_sun_disc(dir, plane, glitter, glint) * sun_seen;
 }
 
 // What the straight-on ray under a water hit found.

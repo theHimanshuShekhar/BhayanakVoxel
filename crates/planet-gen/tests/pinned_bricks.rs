@@ -229,6 +229,7 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// The Glaciers (#418, generator 37) moved them and the numbers.
 /// Generator 38's train (#435: trees, the Mangrove coast) moved levels 6 and 8 of the ridged and
 /// river sites, and the plain's Plants, number and levels 6 and 8.
+/// A bed at least a Voxel under its water (#621, generator 40) moved level 0 of the river.
 /// The falls (#370, generator 41) moved the river site's Plants, not their number or its bricks.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
@@ -246,7 +247,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         72,
         [
             6803127547718712029,
-            16399761905421670411,
+            9415406876088227926,
             7427679499950234076,
             6683370570275225717,
         ],
@@ -523,10 +524,11 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// Trees that answer their place (#526, generator 36) moved levels 1 to 8.
 /// The Glaciers (#418, generator 37) moved them.
 /// Generator 38's train (#435) moved all fourteen levels.
+/// A bed at least a Voxel under its water (#621, generator 40) moved levels 0 to 2, at the river.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    14403221718528229173,
-    3553983116454697911,
-    4464821755202040276,
+    4513780203341081205,
+    528891377704683011,
+    14798731648603258095,
     9841002263601198008,
     10029888746650245502,
     2656918330474663320,

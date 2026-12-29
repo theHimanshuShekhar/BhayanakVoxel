@@ -191,7 +191,7 @@ const PLACE_GOLDEN: &[(&str, u64)] = &[
     ("deep ocean floor", 0x0e6701cee2c19d70),
     ("shallow coast", 0x68b51ca5fc5ef66d),
     ("polar sea surface", 0x25cc8bc81555c715),
-    ("river", 0x6da57161d5ed9f55),
+    ("river", 0x8187c223428ea421),
     ("lake", 0x2dbfae0b985f6141),
     ("cave mouth", 0xdb34270986cd3ca1),
     ("chamber", 0x6ab05ef9aa8b9b25),
@@ -786,13 +786,15 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// Trees that answer their place (#526, generator 36) moved the hashes, not the counts; the bricks
 /// were picked again.
 /// The Glaciers (#418, generator 37) moved the hashes and counts; the bricks were picked again.
+/// A bed at least a Voxel under its water (#621, generator 40) widens one waterside tree in each of
+/// the third and sixth boxes.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
     (737, 0xa750df44887ff8be),
     (804, 0x4a901e7742513cba),
-    (443, 0x092f709224088055),
+    (443, 0x80a8f8a198406ddd),
     (463, 0x3028aa347fa1ad9b),
     (800, 0x28993757194269de),
-    (784, 0x7adde4cf4f90319a),
+    (784, 0xf25071de0cbea079),
 ];
 
 #[test]

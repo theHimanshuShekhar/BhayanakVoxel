@@ -329,7 +329,7 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         var mirror = traced.xyz;
         if traced.w < 0.5 {
             // lighting: Water
-            mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0), water.glint);
+            mirror = water_sky(water.reflected, water.plane, water.glitter, clamp(sun / facing, 0.0, 1.0), water.glint);
         }
         // lighting: Water
         light = mix(light, mirror, water.fresnel);
@@ -543,7 +543,7 @@ fn shade_pass(@builtin(global_invocation_id) id: vec3<u32>) {
             // the body's own light is the still normal's, from the denoised signals below. Its albedo is
             // what `water_pass` saw through it, and the mirror's hit is its too.
             // lighting: Water
-            water = water_surface(ray, hit, water_style(hit));
+            water = water_surface(ray, hit, water_style(hit), pixel_angle(size.y));
             // lighting: Water
             colour = water_body(textureLoad(water_albedo, id.xy, 0).xyz, water);
             // lighting: Water
@@ -617,7 +617,7 @@ fn water_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     var traced = vec4<f32>(0.0);
     if frame.water_tier.y == 1u {
         // lighting: Water
-        let surface = water_surface(ray, hit, style);
+        let surface = water_surface(ray, hit, style, pixel_angle(size.y));
         // A mirror of nothing (the foam takes all of it) is not traced. A riser of the sea's
         // staircase mirrors the sky alone (water.wgsl), as the Reference's does.
         if surface.fresnel > 0.001 && !surface.riser {
