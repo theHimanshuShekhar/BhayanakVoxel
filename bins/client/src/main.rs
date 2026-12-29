@@ -2836,25 +2836,36 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     // A constrained profile holds the whole process to its threads' processors, so that the frame
     // thread, the scene thread, the simulation and the driver's threads share them too.
     let pinning = machine::pin_to_profile();
-    eprintln!(
-        "machine: {}; {}; starting LOD bias {}",
-        machine::profile().describe(),
-        pinning.describe(),
-        default_bias()
-    );
+    // The card the renderers will draw with, for the profile (#646): read on a thread of its own,
+    // and waited for where the first budget needs it.
+    render::read_card();
+    // The start-up line: it waits for the card, so the window's run says it once its loading
+    // thread is under way.
+    let say_machine = || {
+        eprintln!(
+            "machine: {}; card: {}; {}; starting LOD bias {}",
+            machine::profile().describe(),
+            machine::card().map_or("none read".to_string(), machine::Card::describe),
+            pinning.describe(),
+            default_bias()
+        );
+    };
     let mut args = args.into_iter();
     let mut flight_run = None;
     let mut flying_planet = None;
     match args.next().as_deref() {
         Some("bench") => {
+            say_machine();
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(bench::main(args));
         }
         Some("lookdev") => {
+            say_machine();
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(bench::lookdev::main(args));
         }
         Some("map-build") => {
+            say_machine();
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(mapbuild::main(args));
         }
@@ -2862,7 +2873,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             let config = planet_flags.resolve_pinned();
             set_tool_planet(config);
             match showcase::parse(args) {
-                Ok(showcase::Command::Offline(run)) => return Ok(showcase::main_offline(&run)),
+                Ok(showcase::Command::Offline(run)) => {
+                    say_machine();
+                    return Ok(showcase::main_offline(&run));
+                }
                 Ok(showcase::Command::Window(run)) => {
                     flying_planet = Some(config);
                     flight_run = Some(run);
@@ -2879,6 +2893,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(flight_run, planet);
+    say_machine();
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(ExitCode::SUCCESS), Err)
 }
@@ -3410,5 +3425,91 @@ mod tests {
         assert!(is_rebuild(8192, 4096));
         assert!(!is_rebuild(4095, 4096));
         assert!(!is_rebuild(0, 0));
+    }
+
+    /// What each size of card gets of every budget that takes the video memory, and what it got
+    /// while the memory was not known (#646). `cargo test -p client --bin client --
+    /// --nocapture what_each_card_gets` prints it.
+    #[test]
+    fn what_each_card_gets_now_and_before() {
+        // A high-end PC but for the card, which reports a little under its size.
+        let pc = machine::Profile {
+            threads: 16,
+            memory: 24 * machine::GIB,
+            video_memory: None,
+            ray_queries: true,
+        };
+        let card = |mib: u64| machine::Card {
+            name: "a card".to_string(),
+            kind: machine::CardKind::Discrete,
+            heaps: vec![machine::Heap {
+                bytes: mib * machine::MIB,
+                device_local: true,
+            }],
+        };
+        let row = |name: &str, profile: machine::Profile| {
+            let levers = Levers::for_profile(&profile);
+            let clouds = [(1920, 1080), (2560, 1440), (3840, 2160)].map(|size| {
+                match render::CloudTier::for_machine_at(&profile, true, size).march_block() {
+                    1 => "full",
+                    2 => "half",
+                    _ => "quarter",
+                }
+            });
+            println!(
+                "| {name} | {} | {} | {} | {} | {} | {} | {} | {:.2} | {:.2} | {:.3} | {} | {:.2} |",
+                profile.scene_budget() / machine::MIB,
+                render::march_image_budget(&profile) / machine::MIB,
+                clouds.join(" / "),
+                if render::SpecularTier::for_machine(&profile, true).mirror_rays {
+                    "yes"
+                } else {
+                    "no"
+                },
+                levers.mass_from,
+                levers.carve_up_to * 5.0,
+                levers.plant_levels,
+                levers.cover_density,
+                levers.kelp_share,
+                levers.far_forest,
+                levers.detail_reach,
+                fine_bias(profile.memory, levers.detail_reach),
+            );
+            levers
+        };
+        println!(
+            "| card | scene MiB | cloud MiB | clouds 1080p / 1440p / 4K | mirror rays | crowns one mass \
+             from level | leaf holes to cm | tree levels | small plants | kelp | far forest | reach | \
+             start bias |"
+        );
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        assert_eq!(row("before (not known)", pc), Levers::FULL);
+        for (gib, mib) in [
+            (4, 4044),
+            (6, 6009),
+            (8, 8188),
+            (12, 12_282),
+            (16, 16_311),
+            (24, 24_564),
+        ] {
+            let card = card(mib);
+            assert_eq!(card.video_memory(), Some(gib * machine::GIB));
+            let profile = pc.limited_to(machine::Profile {
+                video_memory: card.video_memory(),
+                ..pc
+            });
+            let levers = row(&format!("{gib} GiB"), profile);
+            // Both ends of the levers, as the table in the pull request says.
+            match gib {
+                4 => assert_eq!(levers.plant_levels, planet_gen::planet::PLANT_LEVELS_FLOOR),
+                16 | 24 => assert!(levers.detail_reach > 1.0),
+                _ => assert_eq!(levers, Levers::FULL),
+            }
+            // The low end's own run is as it was, whatever card the PC has.
+            assert_eq!(
+                machine::Profile::LOW_END.limited_to(profile),
+                machine::Profile::LOW_END
+            );
+        }
     }
 }

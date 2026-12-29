@@ -178,7 +178,7 @@ A weak machine gives up, in this order, each step only if the one before was not
 
 A strong machine draws fine detail farther out and has every small Plant. It gets no extra trees.
 
-**As built (#534).** `planet-gen`'s `planet::levers` has one function from the machine's profile to every value. The machine's strength runs from 0 (4 threads, or 4 GiB of video memory) to 1 (12 threads and 12 GiB), the weaker of the two; each lever has one fifth of that range, the first at the top, so a later one moves only when those before are at their floor.
+**As built (#534).** `planet-gen`'s `planet::levers` has one function from the machine's profile to every value. The machine's strength runs from 0 (4 threads, 4 GiB of video memory or 5 GiB of free memory) to 1 (12 threads, 6 GiB and 11 GiB), the weakest of the three; each lever has one fifth of that range, the first at the top, so a later one moves only when those before are at their floor.
 
 | lever | floor | full |
 |---|---|---|
@@ -188,7 +188,7 @@ A strong machine draws fine detail farther out and has every small Plant. It get
 | 4 share of trees at level 4 and up (half way at 3) | 0.7 | 1 |
 | 5 last level with tree shapes | 2 | 8 |
 
-Bushes and shrubs are on every machine: their twigs are solid. A walk-through Plant never takes a Voxel from a tree's or a bush's wood or leaves. `Brick::fingerprint` leaves the walk-through Plants out. A machine with 16 threads and 16 GiB of video memory draws its bands 1.25 times farther (LOD bias 0.8). Where the video memory is not known it does not: nothing reads it today, so only `--video-memory-mib` or `BHAYANAK_VIDEO_MEMORY_MIB` turns this on.
+Bushes and shrubs are on every machine: their twigs are solid. A walk-through Plant never takes a Voxel from a tree's or a bush's wood or leaves. `Brick::fingerprint` leaves the walk-through Plants out. A machine with 16 threads and 16 GiB of video memory draws its bands 1.25 times farther (LOD bias 0.8). Where the video memory is not known it does not. Since #646 it is read from a discrete card (integrated and software GPUs stay not known), so a card under 6 GiB is thinned, a 4 GiB one to the floor. A video memory that is not known holds nothing back: the threads and the free memory set the strength.
 
 The limits stay: a scene of 512 MiB on the low end and 4 GiB on the high end; playable in about 15 s and 5 s.
 

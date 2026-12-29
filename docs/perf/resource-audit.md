@@ -413,7 +413,7 @@ For the owner. None is filed (the ticket said to list them).
    the calls reached 2 048 bricks. A round of 4 000 instead of 400 took the fill from 110 s to
    92.65 s (the part of `arrive` that grows with the number of rounds falls) but it changes the
    order the bricks are loaded in, which the look-dev's stills depend on, so it is not done.
-2. **The adapter's video memory is not read.** `wgpu` does not expose it. `Profile::video_memory`
+2. **The adapter's video memory is not read.** (Done in #646, see the end.) `wgpu` does not expose it. `Profile::video_memory`
    is only what `--video-memory-mib` or the low-end profile's 4 GiB says; `Profile::scene_budget`
    and the clouds' budget use it when it is known, but the default profile has `None` until a read
    through the adapter's raw handle (Vulkan's memory heaps, DXGI's `QueryVideoMemoryInfo`) is
@@ -546,7 +546,7 @@ For the owner. None is filed (the ticket said to list them).
     used, so a backend switch cannot carry the old one. Tested at both ends (`clouds::tests`,
     `crates/render/tests/clouds.rs`); `passes[clouds]` is held at 0.25 ms at the floor and 2.0 ms at the
     ceiling (`[clouds]` in `bench-budgets.toml`, the pass including its copy over the lit image). It is a
-    proxy: a machine with ray queries and a weak GPU gets the ceiling, and the 4 GB of video memory is not read
+    proxy: a machine with ray queries and a weak GPU gets the ceiling, and the 4 GB of video memory is not read (read since #646)
     (item 2). **Follow-up, done in #337 (item 17):** the adaptive controller steps the tier by the pass's
     measured time, with a cap, and the resolution, octaves, density cache, extras and shadow map scale up
     from the floor there; `for_machine` is now the ceiling it steps down from, and the proxy only fixes
@@ -596,7 +596,7 @@ For the owner. None is filed (the ticket said to list them).
     and no fixed cap**. Every budget has its floor and its ceiling and is tested at both (`cloud_control::tests`,
     `cloud_cache::tests`, `tests/clouds.rs`): the ladder is 1 rung on the floor, 12 on a middling machine and
     13 on a big one; the controller reaches the floor under a heavy synthetic load and the ceiling under a light
-    one, holds under a long load, and does not pump inside a second. **GPU memory of the march's images** (`clouds::march_image_bytes`; the first version of this item left them out): the march, the history's two and the composite are **56 bytes an internal pixel at the full resolution** (196 MiB at 2560 x 1440, 442 MiB at 4K, 111 MiB at 1080p), **20 at half** (70 MiB at 1440p, 158 at 4K) and **11 at quarter** (39 and 87). They are held to a budget by the machine, a thirty-second of its video memory held between 64 MiB (floor) and 1 GiB (ceiling), 256 MiB where it is not known (`march_image_budget`; `CloudTier::for_machine_at`): a 4 GiB card (an RTX 3050 4 GB) has 128 MiB, so the full resolution to 1080p, half at 1440p, quarter at 4K, and never the 196 MiB at launch (the controller also starts at Medium, half resolution, and climbs). Tested at the floor, the budget and the ceiling (`clouds::tests`, `tests/clouds.rs`). **Follow-up: the adapter's video memory is not read** (`wgpu` gives no figure), so an unknown profile is an 8 GiB card's: a 24 GiB 4090 at 4K gets half resolution until `--video-memory-mib` says what it has. **GPU memory of the cache:** the density cache is
+    one, holds under a long load, and does not pump inside a second. **GPU memory of the march's images** (`clouds::march_image_bytes`; the first version of this item left them out): the march, the history's two and the composite are **56 bytes an internal pixel at the full resolution** (196 MiB at 2560 x 1440, 442 MiB at 4K, 111 MiB at 1080p), **20 at half** (70 MiB at 1440p, 158 at 4K) and **11 at quarter** (39 and 87). They are held to a budget by the machine, a thirty-second of its video memory held between 64 MiB (floor) and 1 GiB (ceiling), 256 MiB where it is not known (`march_image_budget`; `CloudTier::for_machine_at`): a 4 GiB card (an RTX 3050 4 GB) has 128 MiB, so the full resolution to 1080p, half at 1440p, quarter at 4K, and never the 196 MiB at launch (the controller also starts at Medium, half resolution, and climbs). Tested at the floor, the budget and the ceiling (`clouds::tests`, `tests/clouds.rs`). **Follow-up, done in #646: the adapter's video memory was not read** (`wgpu` gives no figure), so an unknown profile was an 8 GiB card's: a 24 GiB 4090 at 4K gets half resolution until `--video-memory-mib` says what it has. **GPU memory of the cache:** the density cache is
     64 x 64 x 32 half-float cells a level (1 MiB), two generations of up to three levels: 0 at the floor and 6 MiB on every
     machine above it, against the scene's 704 MiB; the shadow map's 2, 16 and
     24 MiB are as in item 16. **CPU:** the controller is one trimmed mean a second and a comparison, on the frame
@@ -1143,7 +1143,7 @@ treats it as a blocking hard floor (graceful low end / no out-of-memory) and rec
 
 - **Every tier:** `shade_pass` shades the lobe for pixels whose Material shines (a dielectric under roughness 0.6, or a metal): the sun's highlight by formula and, with bounce light on, a split-sum term over the sky table and the radiance cache (four cache reads a shining pixel, blended between the cells nearest it, so a metal face is not drawn in 40 cm blocks). Every other pixel returns before any of it. A radiance cache slot grows from 12 words to 18 (word 11, which was padding: the share of bounce rays that escaped; words 12 to 17: the light from surfaces and emitters and its running sum), so the buffer is **36 MiB instead of 24** on every machine. It is a fixed size, as the cache already was: sizing it from the machine is a follow-up. No new ray.
 - **Ceiling tier only** (`SpecularTier`: ray queries and at least 6 GiB of video memory, unknown counting as enough): the `specular` pass traces one mirror ray for each pixel at roughness under 0.2 that shines. It has its own timer. On the floor tier the pass is begun and dispatches nothing, so the pass list is the same everywhere. No memory budget of its own beyond one internal-size texture. The diffuse part's share (`diffuse_kept`) is one polynomial per shining pixel and per Reference hit.
-- **Not measured:** the cost on the 4090 and the low-end profile; both are owed to the showcase run. Follow-ups: read video memory from the adapter (`machine::Profile::video_memory` is unset on the machines that do not report it, so a small card with ray queries gets the ceiling), and the water tier judges the machine by CPU class.
+- **Not measured:** the cost on the 4090 and the low-end profile; both are owed to the showcase run. Follow-ups: read video memory from the adapter (done in #646; before it, `machine::Profile::video_memory` is unset on the machines that do not report it, so a small card with ray queries gets the ceiling), and the water tier judges the machine by CPU class.
 
 ## Where the first fill's time goes near the player (#544)
 
@@ -1632,7 +1632,7 @@ bytes); the 4090's pass times, streaming peaks and the past-2-GiB run are the or
     a new fixed page without copying, and a ring rebuild reuses its pages). On the test Planet the
     short run's `scene_gpu_peak_growth_mib` was 8.4 MiB; the 4090's `scene_gpu_peak_growth_mib`
     measures it at full size.
-  - **The adapter's VRAM is still not read**, so the 4 GB card cap only applies when a flag or the
+  - **The adapter's VRAM is still not read** (done in #646), so the 4 GB card cap only applies when a flag or the
     environment gives `video_memory`; the default profile's budget stays the 4 GiB ceiling until
     follow-up 4 of the hardware research.
   - **The 4090's pass times, streaming peaks and the run past 2 GiB** are not measured here
@@ -2201,7 +2201,7 @@ Vines, beards and woody ropes are more shapes on the trees that have them (`plan
 
 ## Tree levers on weak and strong machines (#534)
 
-One function, `Levers::for_profile` (`planet/levers.rs`), sizes the five levers of `docs/plants.md` §9 from the machine. A machine of 12 threads and 12 GiB of video memory or more has every lever at its ceiling. A strong one (from 12 threads and 12 GiB, all of it at 16 and 16) also starts at a finer LOD bias, down to 0.8, where the memory holds it. That needs the video memory to be known, and nothing reads it today: only `--video-memory-mib` or `BHAYANAK_VIDEO_MEMORY_MIB` turns the finer bias on.
+One function, `Levers::for_profile` (`planet/levers.rs`), sizes the five levers of `docs/plants.md` §9 from the machine. A machine of 12 threads, 6 GiB of video memory and 11 GiB of free memory or more has every lever at its ceiling (12 GiB of video memory, and the free memory only where that was unknown, until #646). A strong one (from 12 threads and 12 GiB, all of it at 16 and 16) also starts at a finer LOD bias, down to 0.8, where the memory holds it. That needs the video memory to be known, which it is for a discrete card since #646.
 
 **Scene memory, calculated, not measured** (brick records and `brick_refs` of a full ring at all nine levels in one Biome, sampled from the generator's own bricks, the same columns before and after; water, buffer slack and the reserve are not counted):
 
@@ -2228,8 +2228,16 @@ Follow-ups, not cheap:
 
 1. **The low end's Jungle and forest edge cost more to generate at level 0** (Jungle +11 % and +25 % in two pairs, forest edge +17 % and +8 %). A weak machine now keeps every bush and shrub, and a ground-cover candidate that it leaves out is rejected only after its spot and kind are worked out (before, at once). A cheaper early rejection needs the kind to be known from the pick without the spot.
 2. **The strong machine's finer bias is 55 % more scene** (table above) and about as many more bricks to make at the load; load times on the 4090 are not measured.
-3. **Video memory is never read.** `machine::detect` leaves it unknown, so the strong machine's reach (and every other budget that asks for it) sits at the unknown case on every real machine, the 4090 included.
+3. **Video memory is never read.** (Done in #646, see below.) `machine::detect` leaves it unknown, so the strong machine's reach (and every other budget that asks for it) sits at the unknown case on every real machine, the 4090 included.
 4. **Cliff curtains (#530) are not thinned on a weak machine.** No lever covers them; their cost on the low end is not measured.
+
+## The card's memory is read (#646)
+
+`render::read_card`, called at the client's start, reads the adapter that the renderers ask for on a thread of its own and hands it to `machine` (`machine::Card`), which does not depend on wgpu. The figure is the biggest device-local Vulkan heap of a discrete card, rounded up to 512 MiB (the total, not what is free). Integrated and software GPUs stay not known, the server reads no card, and `--video-memory-mib`, the variable and `--profile low-end` still only lower it. `machine::profile()` waits for the read; `machine::threads()` and the pool do not.
+
+It reaches the levers of the Plants (#534), the scene's budget, the clouds' march images and the mirror ray. The levers' video memory range is now 4 to 6 GiB (4 to 12 before), so only a card under 6 GiB is thinned, a 4 GiB one to the floor. The levers follow the weakest of the threads, the video memory and the free memory (the free memory counted only where the card was unknown before), so a good card does not thicken the Plants of a PC short of memory. With full Plants the calculated scene (the #534 table, ±50%) is 735 to 1107 MiB at bias 1.0, against a budget of 1610 MiB at 6 GiB.
+
+**Cost**, on lavapipe in a release build: a second adapter request from the same instance takes 0.16 to 0.18 ms and reading the heaps 1 to 20 µs. The instance (21 ms) and the first request (8 ms) were made at every start before; they are now made on the read's thread, and the window's renderer shares the instance. The main thread waits for them before it opens the window. On a real driver the start-up line `card: …; read in X` gives the instance and first request; the second request is not measured there.
 
 ## Falls: curtains and streaks (#370)
 

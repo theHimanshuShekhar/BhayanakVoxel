@@ -4,7 +4,7 @@
 //! call. On the per-tick paths that was the ground fill starting threads every tick, and a thread
 //! start costs more than the small piece of work most ticks hand it. This pool is made once,
 //! lazily, on the first call with more than one thread, with [`profile`](crate::profile)'s
-//! `threads - 1` workers. Every later call publishes its pieces to those workers; no OS thread is
+//! `threads - 1` workers (it does not wait for the card for them). Every later call publishes its pieces to those workers; no OS thread is
 //! started per call.
 //!
 //! **The caller helps.** It takes pieces from its own call at its own priority, so a call from
@@ -27,7 +27,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
-use crate::profile;
+use crate::own_threads;
 
 /// How many times a waiting caller looks for its finished pieces before it sleeps: about 20 µs.
 const SPINS: u32 = 4_000;
@@ -154,7 +154,7 @@ static POOL: OnceLock<Pool> = OnceLock::new();
 /// The pool, made once from `profile().threads - 1` workers.
 fn pool() -> &'static Pool {
     POOL.get_or_init(|| {
-        let wanted = profile().threads.saturating_sub(1);
+        let wanted = own_threads().saturating_sub(1);
         let state = Arc::new(State {
             state: Mutex::new(PoolState {
                 jobs: Vec::new(),

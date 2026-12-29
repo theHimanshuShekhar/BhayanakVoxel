@@ -13,6 +13,8 @@
 //!   [`pin_to_profile`] then holds the process to that many logical processors, so that every
 //!   thread (the frame thread, the scene thread, the simulation, the driver's) shares them, as on
 //!   a real machine of that size.
+//! * The video memory is the card's that the game draws with, which the program that draws reads
+//!   and hands in ([`expect_card`], #646): [`profile`] waits for it, the thread counts do not.
 //! * [`threads`], [`bulk_threads`] and [`loader_workers`] are the thread counts the rest of the
 //!   workspace derives from it: no `available_parallelism` call is made elsewhere.
 //! * [`par_pieces`], [`par_map`] and [`par_fill`] share work among those threads **deterministically**:
@@ -30,8 +32,10 @@
 //!   spawned once for the whole job and each round is handed to them, so a round costs a few
 //!   microseconds and not the spawn of a thread each.
 
+mod card;
 mod crew;
 mod pool;
+pub use card::{Card, CardKind, CardReport, Heap, card, expect_card};
 pub use crew::{Crew, with_crew};
 pub use pool::lower_worker_priority;
 
@@ -48,10 +52,11 @@ pub struct Profile {
     /// Memory the process may use, in bytes: what is free of the machine's, or of the container's
     /// limit.
     pub memory: u64,
-    /// Video memory, in bytes: only what a flag or the environment says (`--video-memory-mib`) or
-    /// [`Profile::LOW_END`]'s 4 GiB, since no adapter's figure is read yet (`wgpu` does not give
-    /// one: `docs/perf/resource-audit.md`). [`Profile::scene_budget`] and the clouds' budget use
-    /// it where it is known; `None` is not known.
+    /// Video memory, in bytes: the card's that the game draws with ([`Card::video_memory`]), held
+    /// to what a flag or the environment says (`--video-memory-mib`) or to [`Profile::LOW_END`]'s
+    /// 4 GiB. [`Profile::scene_budget`], the clouds' budget, the specular tier and the trees' levers
+    /// use it where it is known; `None` is not known: an integrated or software GPU, no card read
+    /// (the server, the tests) and no flag.
     pub video_memory: Option<u64>,
     /// Whether the adapter has the ray queries that the hardware backend needs. Read by the
     /// renderer, which only ever turns it off here.
@@ -129,9 +134,9 @@ impl Profile {
     /// less the Windows/driver share (512 MiB on a 4 GB card, 1 GiB on a bigger one) and the other
     /// buffers (about 1.1 GiB on the compute path and 1.9 GiB on the hardware path), half of what
     /// is left being the scene in use when the allocator reserves about twice that. It is held
-    /// between [`SCENE_FLOOR`] and [`SCENE_CEILING`]. The low end's own budget stays the floor;
-    /// the adapter's VRAM is not read yet (follow-up 4), so a default profile gets this cap only
-    /// when a flag or the environment gives its video memory.
+    /// between [`SCENE_FLOOR`] and [`SCENE_CEILING`]. The low end's own budget stays the floor. A
+    /// discrete card's memory is read (#646), so it gets this cap; where the memory is not known
+    /// the budget is the tier's.
     pub fn scene_budget(&self) -> u64 {
         let tier = if self.is_low_end() {
             SCENE_FLOOR
@@ -264,34 +269,69 @@ pub fn take_flags(args: Vec<String>) -> Result<Vec<String>, String> {
 }
 
 static PROFILE: OnceLock<Profile> = OnceLock::new();
-static FOUND: OnceLock<Profile> = OnceLock::new();
+static BASE: OnceLock<Base> = OnceLock::new();
 static LIMIT: OnceLock<Profile> = OnceLock::new();
+
+/// The profile without the card, which does not wait for it ([`expect_card`]).
+struct Base {
+    /// What [`detect`] said.
+    found: Profile,
+    /// That, held to the flags and the environment.
+    held: Profile,
+}
+
+fn base() -> &'static Base {
+    BASE.get_or_init(|| {
+        let found = detect();
+        let mut held = found;
+        if let Some(limit) = LIMIT.get() {
+            held = held.limited_to(*limit);
+        }
+        Base {
+            found,
+            held: from_environment(held, |name| std::env::var(name).ok()),
+        }
+    })
+}
+
+impl Profile {
+    /// This profile on a card with `video` memory: a limit that was already on the profile (a
+    /// flag, the environment, the low end) only lowers it.
+    fn with_card(self, video: Option<u64>) -> Profile {
+        self.limited_to(Profile {
+            threads: usize::MAX,
+            memory: u64::MAX,
+            video_memory: video,
+            ray_queries: true,
+        })
+    }
+}
 
 /// Holds the profile to `limit` for the whole run: the flag form of [`ENV_PROFILE`]. It has to be
 /// called before [`profile`] is first read (the first read fixes it); returns whether it took
 /// effect.
 pub fn constrain(limit: Profile) -> bool {
-    LIMIT.set(limit).is_ok() && PROFILE.get().is_none()
+    LIMIT.set(limit).is_ok() && BASE.get().is_none()
 }
 
 /// The machine's profile, read once: what was found, held to the limit [`constrain`] set and to the
-/// environment's ([`ENV_PROFILE`] and the rest).
+/// environment's ([`ENV_PROFILE`] and the rest). Where the card is being read ([`expect_card`]) it
+/// waits for that, once.
 pub fn profile() -> Profile {
     *PROFILE.get_or_init(|| {
-        let mut found = detect();
-        let _ = FOUND.set(found);
-        if let Some(limit) = LIMIT.get() {
-            found = found.limited_to(*limit);
-        }
-        from_environment(found, |name| std::env::var(name).ok())
+        base()
+            .held
+            .with_card(card::card().and_then(Card::video_memory))
     })
 }
 
 /// What the machine has, as [`profile`] found it before any flag or environment variable held it
 /// down (read once, with the profile).
 pub fn found() -> Profile {
-    profile();
-    *FOUND.get().expect("profile() sets what it found")
+    Profile {
+        video_memory: card::card().and_then(Card::video_memory),
+        ..base().found
+    }
 }
 
 /// Whether [`profile`] is different from the machine: a flag or the environment held something
@@ -352,8 +392,9 @@ pub fn from_environment(found: Profile, get: impl Fn(&str) -> Option<String>) ->
 }
 
 /// What the machine has, before any override: the processors the process may run on (the standard
-/// library's answer, which honours a container's CPU limit and the process's affinity), the memory
-/// that is free, and ray queries and video memory as not known (the renderer fills those in).
+/// library's answer, which honours a container's CPU limit and the process's affinity) and the
+/// memory that is free. Ray queries are taken as allowed, and the video memory is not known here:
+/// it is the card's, handed in by the program that draws ([`expect_card`]).
 pub fn detect() -> Profile {
     Profile {
         threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
@@ -552,7 +593,9 @@ pub fn cpus_for(allowed: &[usize], wanted: usize) -> Option<Vec<usize>> {
 pub fn pin_to_profile() -> Pinning {
     PINNING
         .get_or_init(|| {
-            if constrained() {
+            // Not `constrained`, which waits for the card: pinning comes before the card is read.
+            let base = base();
+            if base.held != base.found {
                 pin(threads())
             } else {
                 Pinning::NotNeeded
@@ -670,9 +713,15 @@ pub fn with_cores<R>(cores: usize, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// The profile's threads, without waiting for the card ([`expect_card`]): they do not depend on
+/// it, and the loading that they do goes on while it is read.
+pub(crate) fn own_threads() -> usize {
+    base().held.threads
+}
+
 /// Threads of the machine (see [`Profile::threads`]), at least one.
 pub fn threads() -> usize {
-    let own = profile().threads.max(1);
+    let own = own_threads().max(1);
     match CORES.load(std::sync::atomic::Ordering::Relaxed) {
         0 => own,
         cores => cores.min(own),
