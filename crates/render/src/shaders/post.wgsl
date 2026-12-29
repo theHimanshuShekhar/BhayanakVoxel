@@ -103,6 +103,14 @@ const HIGHLIGHT_STEP = 0.5;
 const CANOPY_SHARE = vec2<f32>(0.2, 0.55);
 const CANOPY_MOON_STOPS = 4.0;
 const CANOPY_GOLDEN_STOPS = 0.35;
+// How much the Grade lifts the darkest tones under a canopy by the Moon (#621), as a share of each:
+// trunks and the ground close by can be made out. A lift in the Grade and not more exposure, which
+// the highlights guard holds, so that a lamp there looks as it does without it.
+const CANOPY_MOON_LIFT = 0.8;
+// The lift takes every tone up to the first of these (in the Grade's square-root space), tinted or
+// not, and none of the untinted ones past the second: a leaf lit only by a bounce off brown bark
+// reads as warm to `moon_tinted` and would stay a black speck among the lifted ones.
+const CANOPY_LIFT_DARK = vec2<f32>(0.09, 0.17);
 
 // The Lottes curve (post.rs `Lottes`): contrast, shoulder, the most light it holds, and the grey
 // it takes to what grey.
@@ -144,11 +152,15 @@ fn daylight_weight() -> f32 {
     return smoothstep(0.0, post.light.z, sky_share[0]);
 }
 
+// How far under a canopy the camera counts itself, 0 to 1.
+fn canopy_share() -> f32 {
+    return smoothstep(CANOPY_SHARE.x, CANOPY_SHARE.y, sky_share[1]);
+}
+
 // The stops the camera opens further under a canopy (camera_exposure.rs `canopy_stops`): by the
 // Moon, and at the Golden hour.
 fn canopy_stops() -> f32 {
-    let canopy = smoothstep(CANOPY_SHARE.x, CANOPY_SHARE.y, sky_share[1]);
-    return canopy * (CANOPY_MOON_STOPS * saturate(post.dusk.w)
+    return canopy_share() * (CANOPY_MOON_STOPS * saturate(post.dusk.w)
         + CANOPY_GOLDEN_STOPS * post.light.w * daylight_weight());
 }
 
@@ -459,6 +471,11 @@ fn grade(colour: vec3<f32>, golden: f32, muted: f32, moonlit: f32) -> vec3<f32> 
     let night = post.light.y + muted * (sqrt(mix(NIGHT_COOL, MOONLIT_COOL, moonlit)) - vec3<f32>(1.0));
     let lift = LIFT + NIGHT_LIFT * night;
     rgb += lift * post.sigmas.w * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
+    // `moonlit` is none for the sky's gaps and for a lamp's pool, so their bright tones keep theirs.
+    let brightest = max(rgb.r, max(rgb.g, rgb.b));
+    let dark = saturate(post.dusk.w) * (1.0 - smoothstep(CANOPY_LIFT_DARK.x, CANOPY_LIFT_DARK.y, brightest));
+    let shade = canopy_share() * max(saturate(moonlit), dark);
+    rgb *= 1.0 + CANOPY_MOON_LIFT * shade * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
     return clamp(rgb * rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
