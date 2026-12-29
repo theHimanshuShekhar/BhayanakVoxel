@@ -14,10 +14,10 @@
 use super::trees::CLUMP_UP_TO;
 use super::{COVER_DENSITY, KELP_MEMORY, PLANT_LEVELS_FLOOR, PLANT_MAX_LEVEL, Planet};
 
-/// The threads, and the video memory (or, where it is unknown, the memory) at which the levers
-/// are at their floors and at their ceilings. The check at the showcase tunes these.
+/// The threads, the video memory and the free memory at which the levers are at their floors and
+/// at their ceilings. The check at the showcase tunes these.
 pub const THREADS: (usize, usize) = (4, 12);
-pub const VIDEO_MEMORY: (u64, u64) = (4 * machine::GIB, 12 * machine::GIB);
+pub const VIDEO_MEMORY: (u64, u64) = (4 * machine::GIB, 6 * machine::GIB);
 pub const MEMORY: (u64, u64) = (5 * machine::GIB, 11 * machine::GIB);
 
 /// Lever 1, simpler far trees: the first level at which a crown is drawn as one mass a limb, in
@@ -32,8 +32,8 @@ pub const FAR_FOREST: (f64, f64) = (0.7, 1.0);
 /// The strong machine's gain: how many times farther its bands are than the strict rule's (the
 /// client divides its LOD bias by this), from the threads and the video memory at which it
 /// starts to those at which it is all there. More fine detail, and no more trees. Where the video
-/// memory is not known there is none of it, so as not to run a small card out of memory: that is
-/// every machine today unless `--video-memory-mib` says.
+/// memory is not known there is none of it, so as not to run a small card out of memory: an
+/// integrated or software GPU, unless `--video-memory-mib` says.
 pub const DETAIL_REACH: f64 = 1.25;
 pub const REACH_THREADS: (usize, usize) = (12, 16);
 pub const REACH_VIDEO_MEMORY: (u64, u64) = (12 * machine::GIB, 16 * machine::GIB);
@@ -64,15 +64,15 @@ fn along(at: u64, (from, to): (u64, u64)) -> f64 {
     (at.saturating_sub(from) as f64 / (to - from) as f64).min(1.0)
 }
 
-/// How strong the machine of `profile` is for trees, from 0 to 1: the weaker of its threads and
-/// its video memory (its memory where that is unknown).
+/// How strong the machine of `profile` is for trees, from 0 to 1: the weakest of its threads, its
+/// video memory and its free memory (a video memory that is unknown holds nothing back).
 pub fn strength(profile: &machine::Profile) -> f64 {
     let threads = along(profile.threads as u64, (THREADS.0 as u64, THREADS.1 as u64));
-    let memory = match profile.video_memory {
-        Some(video) => along(video, VIDEO_MEMORY),
-        None => along(profile.memory, MEMORY),
-    };
-    threads.min(memory)
+    let memory = along(profile.memory, MEMORY);
+    let video = profile
+        .video_memory
+        .map_or(1.0, |video| along(video, VIDEO_MEMORY));
+    threads.min(memory).min(video)
 }
 
 impl Levers {

@@ -311,7 +311,7 @@ impl CloudTier {
     /// Above the floor, the shadow map's cascades ([`ShadowPlan::for_machine`]) and the density
     /// cache's levels ([`crate::cloud_cache::MachineClass`]) are the machine's own, two or three on
     /// a big one; the resolution, the octaves and the extras are the controller's, by the measured
-    /// time of the pass. (There is no video memory's figure yet to size from.)
+    /// time of the pass.
     pub fn for_machine(profile: &machine::Profile, adapter_ray_queries: bool) -> CloudTier {
         let class = MachineClass::of(profile, adapter_ray_queries);
         if class == MachineClass::Floor {
@@ -361,8 +361,8 @@ pub fn march_image_bytes(block: u32, internal: (u32, u32)) -> u64 {
 }
 
 /// What the machine gives the march's images, in bytes: a thirty-second of its video memory where the
-/// profile has it (`--video-memory-mib`, the environment, the low end's 4 GiB), between a floor of
-/// 64 MiB and a ceiling of 1 GiB; where it does not (no adapter's figure is read yet) 256 MiB, the
+/// profile has it (a discrete card's own, #646; or less: `--video-memory-mib`, the environment, the
+/// low end's 4 GiB), between a floor of 64 MiB and a ceiling of 1 GiB; where it does not 256 MiB, the
 /// share of 8 GiB. So the low end's 4 GiB gives 128 MiB (full resolution to 1080p), 8 GiB or unknown
 /// 256 MiB (to 2560 x 1440), 16 GiB 512 MiB (4K) and a 24 GiB card 768 MiB.
 pub fn march_image_budget(profile: &machine::Profile) -> u64 {

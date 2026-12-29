@@ -17,7 +17,7 @@ use crate::sun::Sun;
 use crate::timing::Timings;
 use crate::tracer::{Target, Tracer, View};
 use crate::upscale::{DEFAULT_SCALE, Resolution};
-use crate::{Result, RtBackend, RtChoice, RtDevice, create_instance};
+use crate::{Result, RtBackend, RtChoice, RtDevice, card, shared_instance};
 
 /// **Debug builds only:** if this environment variable is set, the Planet's first hardware build
 /// fails, so that the replacement of the device (#271) can be run on a real window.
@@ -122,7 +122,8 @@ impl Renderer {
         scene: &Scene,
         backend: RtBackend,
     ) -> Result<Self> {
-        let instance = create_instance();
+        // The one instance that the card was read through (#646).
+        let instance = shared_instance().clone();
         // Kept, so that the surface can be made again for a replacement device (#271): a surface
         // is configured on one device, and the swapchain it holds cannot move to another.
         let make_surface: MakeSurface =
@@ -153,6 +154,7 @@ impl Renderer {
             &Tracer::on_backend,
         )?;
         tracer.set_adapter_ray_queries(rt_device.unavailable.is_none());
+        card::warn_if_another(&adapter);
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or("surface is not supported by the adapter")?;
