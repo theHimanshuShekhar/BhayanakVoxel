@@ -8,13 +8,10 @@ name = "drop240"
 at = { lat = -16.755857, lon = -177.223117, height = 660, from = "sea" }
 look = { lat = -16.634314, lon = -177.096266, height = 640, from = "sea" }
 
+# Snow below the highest summit, seen from the north, in part shade: a 32 degree sun, above the
+# Golden hour.
 [[shot]]
-name = "sunset"
-at = { lat = -56.645079, lon = -93.570697, height = 19, from = "sea" }
-look = { lat = -56.497065, lon = -93.525977, height = 8.8, from = "sea" }
-sun = 4
-
-[[shot]]
-name = "fjord"
-at = { lat = -5.457074, lon = 21.011036, height = 17.2, from = "sea" }
-look = { lat = -5.349950, lon = 21.103833, height = 13.9, from = "sea" }
+name = "snow"
+at = { lat = 44.45, lon = 42.30809, height = 4650, from = "sea" }
+look = { lat = 44.08697, lon = 42.30809, height = 4250, from = "sea" }
+sun = 32
