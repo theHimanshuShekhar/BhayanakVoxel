@@ -59,6 +59,7 @@ mod ice;
 mod landform;
 mod plates;
 mod province_map;
+mod province_numbers;
 pub mod routing;
 pub(crate) mod warp;
 
@@ -74,6 +75,7 @@ pub use fray::BAND as BIOME_BAND;
 pub use glacier::{GlacierReport, Glaciers};
 pub use ice::FjordReport;
 pub use province_map::{PROVINCE_BLEND_KM, PlateSetting, ProvinceSample, ProvinceSite, Provinces};
+pub use province_numbers::{LandNumbers, ProvinceNumbers, VALLEY_CATCHMENT_KM2};
 pub use routing::{NO_LAKE, NO_RECEIVER};
 
 use super::{noise, value_noise};
@@ -1133,6 +1135,7 @@ impl WorldMap {
             drama::current(),
             ClimateGridPlan::for_radius(radius),
             true,
+            true,
             Some(progress),
         )
     }
@@ -1217,6 +1220,30 @@ impl WorldMap {
             drama::current(),
             ClimateGridPlan::for_radius(radius),
             false,
+            true,
+            None,
+        )
+    }
+
+    /// [`WorldMap::with_threads`] without the thermal pass of #383 (and so without its slope
+    /// limit, or the carved walls'): the map that #420 measures it against. The map is not the
+    /// Planet's.
+    pub fn without_thermal(
+        seed: u64,
+        size: u32,
+        radius: i32,
+        threads: usize,
+    ) -> (WorldMap, BuildTimes) {
+        Self::generate_on_with_progress(
+            seed,
+            size,
+            radius,
+            threads,
+            ErosionMode::DEFAULT,
+            drama::current(),
+            ClimateGridPlan::for_radius(radius),
+            true,
+            false,
             None,
         )
     }
@@ -1239,6 +1266,7 @@ impl WorldMap {
             strength,
             climate_plan,
             true,
+            true,
             None,
         )
     }
@@ -1253,6 +1281,7 @@ impl WorldMap {
         strength: Strength,
         climate_plan: ClimateGridPlan,
         past_ice: bool,
+        thermal: bool,
         progress: Option<&(dyn Fn(BuildProgress) + Send + Sync)>,
     ) -> (WorldMap, BuildTimes) {
         let report = |stage: &'static str, fraction: f64| {
@@ -1339,18 +1368,19 @@ impl WorldMap {
         };
         let ice_took = lap();
         report("Thermal erosion and the slope limit", 0.71);
-        let young = youth(&eroded, &uplift, threads);
-        erode(
-            &mut eroded,
-            size,
-            units,
-            threads,
-            &young,
-            strength.look(),
-            &carved.mask,
-        );
+        if thermal {
+            let young = youth(&eroded, &uplift, threads);
+            erode(
+                &mut eroded,
+                size,
+                units,
+                threads,
+                &young,
+                strength.look(),
+                &carved.mask,
+            );
+        }
         drop(uplift);
-        drop(young);
         let (ice_carved, ice_cirques) = (carved.texels, carved.cirques);
         let fjords = carved.fjords.clone();
         let erode_took = lap();

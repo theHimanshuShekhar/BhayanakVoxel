@@ -29,7 +29,7 @@ use render::sun::DEFAULT_ANGULAR_RADIUS;
 use render::{Camera, DaySky, Image, Look, NormalBias, Offscreen, Resolution, Stages, Sun};
 
 use super::stamps;
-use super::{Hue, Place, SHOTS, Shot, Stamp};
+use super::{Hue, PROVINCE_SHOTS, Place, SHOTS, Shot, Stamp};
 use crate::bench::write_png;
 
 /// Voxels round a shot's place that the level 0 ring holds: 30 m.
@@ -102,6 +102,7 @@ sky and haze, then with the game's atmosphere, in both views; then a time-of-day
 the canyon, the Reference view at sun elevations of -12, -4, 0, 8, 25 and 60 degrees\n  \
 (on lavapipe: client lookdev --out DIR --atmosphere --size 480x270 --spp 16)\n  \
 --shot: only the shots whose name has NAME in it (e.g. --shot canyon --shot forest), for a quick look\n  \
+--shot province: the eight Province places (#420), one of each kind, picked only by a NAME with \"province\" in it (e.g. --shot \"province fjord\"); their sun is 25 degrees up\n  \
 --at LAT,LON[,HEIGHT] | --at-brick X,Y,Z[,HEIGHT] [--look BEARING[,PITCH]] [--sun DEGREES] [--from ground|sea] | --shots FILE.toml (#364):\n  \
 instead of all of the above, the Primary image (settled) and the Reference at those places (HEIGHT in metres over the\n  \
 ground, 2 by default; a brick is the place under it, of the client's Planet). --at and --at-brick repeat.\n  \
@@ -564,6 +565,19 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
 }
 
+/// The Province places' sun (#420) is higher than the other shots': at [`SUN_ELEVATION`] the floor
+/// of a valley between walls hundreds of metres high is all shadow.
+const PROVINCE_SUN_ELEVATION: f64 = 25.0;
+
+/// The sun of `shot` seen from `camera`: [`sun_for`]'s, higher for a Province place.
+fn sun_of(shot: &Shot, camera: &Camera) -> Sun {
+    if PROVINCE_SHOTS.iter().any(|p| p.name == shot.name) {
+        sun_at(camera, PROVINCE_SUN_ELEVATION)
+    } else {
+        sun_for(camera)
+    }
+}
+
 /// The sun of a shot, in the shot's own frame: [`SUN_FROM_FORWARD`] degrees from `camera`'s
 /// forward (flattened to the horizon), on the same side as the prototype's (`cross(up, forward)`,
 /// the camera's left), [`SUN_ELEVATION`] degrees above the horizon, with the default radius (0.03).
@@ -782,6 +796,8 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     } else {
         f64::from(crate::tool_planet().radius)
     };
+    // The shot list, then the eight Province places (#420), which `--shot` picks by name.
+    let all: Vec<&Shot> = SHOTS.iter().chain(&PROVINCE_SHOTS).collect();
     let (planet, guard_first, shots): (Planet, usize, Vec<usize>) = if options.short {
         // The shots' places are those of the home 100 km Planet. On the test one they are in
         // empty space, which is enough to run every step of the render.
@@ -799,24 +815,27 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         eprintln!("making the world map (about 25 s)...");
         let planet = crate::planet_of(crate::world_map().0);
         let first = crate::loader::GUARD_FIRST;
-        (planet, first, (0..SHOTS.len()).collect())
+        (planet, first, (0..all.len()).collect())
     };
     // `--shot`: only the shots with those names in them, in a short run too.
     let shots: Vec<usize> = shots
         .into_iter()
+        // A Province place only by a name that says so, so that `--shot canyon` and a run without
+        // `--shot` stay the shot list's.
+        .filter(|&n| n < SHOTS.len() || options.only.iter().any(|o| o.contains("province")))
         .filter(|&n| {
             // The day sheet has its own shots, unless some are asked for by name.
             !options.day
                 || options.short
                 || !options.only.is_empty()
-                || DAY_SHOTS.contains(&SHOTS[n].name)
+                || DAY_SHOTS.contains(&all[n].name)
         })
         .filter(|&n| {
             options.only.is_empty()
                 || options
                     .only
                     .iter()
-                    .any(|o| SHOTS[n].name.contains(o.as_str()))
+                    .any(|o| all[n].name.contains(o.as_str()))
         })
         .collect();
     if shots.is_empty() {
@@ -831,7 +850,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     let d0 = f64::from(h) / (2.0 * 35f64.to_radians().tan()) / f64::from(1u32 << options.d0_shift);
     let mut sections = Vec::new();
     for n in shots {
-        let shot = &SHOTS[n];
+        let shot = all[n];
         let t = Instant::now();
         eprintln!("[{n}] {}: building the place", shot.name);
         let site = shot.keys[0].position;
@@ -882,7 +901,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu.pin_specular_tier(options.specular_tier);
         if options.gi {
             let camera = still_camera(shot);
-            gpu.set_sun(sun_for(&camera));
+            gpu.set_sun(sun_of(shot, &camera));
             let spp = if shot.cave.is_some() {
                 options.spp * CAVE_SPP_FACTOR
             } else {
@@ -1116,7 +1135,7 @@ fn versus(
     section: &mut Section,
 ) -> Result<(), Box<dyn Error>> {
     let camera = still_camera(shot);
-    gpu.set_sun(sun_for(&camera));
+    gpu.set_sun(sun_of(shot, &camera));
     gpu.set_stages(Stages::default());
     let spp = if shot.cave.is_some() {
         options.spp * CAVE_SPP_FACTOR
@@ -1481,7 +1500,7 @@ fn primary_still(
 ) -> Result<(), Box<dyn Error>> {
     let camera = still_camera(shot);
     gpu.set_stages(Stages::default());
-    gpu.set_sun(sun_for(&camera));
+    gpu.set_sun(sun_of(shot, &camera));
     gpu.reset_accumulation();
     let primary = gpu.render_upscaled(&camera);
     let file = format!("{dir}/primary.png");
@@ -1526,7 +1545,7 @@ fn combinations(
         }
     }
     let camera = still_camera(shot);
-    gpu.set_sun(sun_for(&camera));
+    gpu.set_sun(sun_of(shot, &camera));
     let spp = if shot.cave.is_some() {
         options.spp * CAVE_SPP_FACTOR
     } else {
