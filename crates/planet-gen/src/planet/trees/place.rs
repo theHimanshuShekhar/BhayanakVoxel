@@ -5,6 +5,7 @@ use super::habit::{Shaping, keep_neighbours};
 use super::mangrove::{CROWN_CLEAR, DEEPEST, floor_of, lowest_floor};
 use super::species::age_and_size;
 use super::*;
+use brick_store::is_small_plant;
 
 /// Half the length of a piece of a fallen giant, in metres.
 const FALLEN_HALF: (f64, f64) = (8.0, 15.0);
@@ -343,6 +344,14 @@ impl Planet {
         let id = self.caves.id();
         let bits = self.cover_density.to_bits();
         let curtains = self.curtain_density.to_bits();
+        // What [`Tree::fitted`] changes of a tree as it is built.
+        let id = if self.mass_from == MASS_LEVELS.0 && self.carve_up_to == CLUMP_UP_TO {
+            id
+        } else {
+            let bits = self.carve_up_to.to_bits();
+            let fit = [i32::from(self.mass_from), bits as i32, (bits >> 32) as i32];
+            crate::hash(id, fit)
+        };
         match layer {
             Layer::Trees if self.curtain_density >= 1.0 => id,
             Layer::Trees => crate::hash(id, [curtains as i32, (curtains >> 32) as i32, 0]),
@@ -888,9 +897,6 @@ impl Planet {
         if weight * (far - near) >= cell {
             return None;
         }
-        if layer == Layer::Undergrowth && rank.is_some_and(|rank| rank >= self.cover_density) {
-            return None;
-        }
         // A redwood grove (#528) keeps few of the ordinary trees' candidates under its giants.
         if layer == Layer::Trees {
             let grove = self.grove_share(up);
@@ -1006,7 +1012,17 @@ impl Planet {
                     _ => 1.0,
                 }
         };
+        // A thin machine leaves out clumps that a character walks through, never a bush (#534):
+        // by the rank, after every other draw, so that what it keeps is the full Planet's.
+        let thinned = |kind: Kind| {
+            !matches!(kind, Kind::Bush | Kind::Shrub)
+                && layer == Layer::Undergrowth
+                && rank.is_some_and(|rank| rank >= self.cover_density)
+        };
         if let Some(kind) = planted.and_then(|u| row_kind(row, &spot, u)) {
+            if thinned(kind) {
+                return None;
+            }
             let stands = floor >= LAND_MIN || self.stands(kind, Stand::Plain, row.shore, anchor);
             return (spot.slope <= kind.max_slope() && stands).then_some(Site {
                 spot,
@@ -1062,6 +1078,9 @@ impl Planet {
                 _ if forest.is_some_and(|f| f.old) => Stand::Old,
                 _ => Stand::Plain,
             };
+            if thinned(kind) {
+                return None;
+            }
             let kind = match forest {
                 Some(forest) if kind.leaf().is_some() && stand != Stand::Spire => {
                     self.substitute(row, &spot, kind, &forest, &mut dice)
@@ -1193,7 +1212,8 @@ impl Planet {
         tree.scar = scar;
         let tree = tree
             .mossy(spot.moisture, cover)
-            .draped(&biome.name, self.curtain_density);
+            .draped(&biome.name, self.curtain_density)
+            .fitted(kind.layer(), self.mass_from, self.carve_up_to);
         if kind == Kind::Mangrove {
             let foot = dot(spot.anchor, spot.anchor).sqrt() - self.shape.sea;
             tree.crown_above(CROWN_CLEAR - foot)
@@ -1490,6 +1510,7 @@ impl Planet {
             .iter()
             .flat_map(|cube| cube.iter())
             .filter(|t| t.reaches(reach_low, reach_high, size))
+            .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
             .collect();
         // The country after the Plants: it is a range of the warped map over a box tens of metres
         // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
@@ -1502,16 +1523,43 @@ impl Planet {
 
     /// Makes plant of the air Voxels of `brick`, sampled by `samples`, that one of `near` has.
     pub(super) fn put_plants(near: &[&Tree], samples: &Samples, brick: &mut Brick) {
-        brick.fill_masks(&claim_plants(near, samples, brick.solid_mask(), false));
+        // A small Plant that an earlier layer put here gives way to what a character cannot walk
+        // through: else a machine that left it out would have something here that others lack.
+        let mut occupied = brick.solid_mask();
+        let mut small: VoxelMask = [0; 8];
+        for at in 0..512usize {
+            let bit = 1u64 << (at % 64);
+            let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
+            if occupied[at / 64] & bit != 0 && brick.get(local).is_some_and(is_small_plant) {
+                occupied[at / 64] &= !bit;
+                small[at / 64] |= bit;
+            }
+        }
+        brick.fill_masks(&claim_plants(near, samples, occupied, small, false));
     }
 }
 
+/// The first of `found` that is not a small walk-through Plant, else the first of all.
+fn firm_or_first(found: impl Iterator<Item = Material>) -> Option<Material> {
+    let mut first = None;
+    for material in found {
+        if !is_small_plant(material) {
+            return Some(material);
+        }
+        first = first.or(Some(material));
+    }
+    first
+}
+
 /// What the Plants `near` make of the Voxels of `samples` that are not `occupied`, the first Plant
-/// that has a Voxel taking it: a mask of each Material. With `wood` the leaves are left out.
+/// that has a Voxel taking it: a mask of each Material. A small walk-through Plant holds its Voxel
+/// only until another has it (`small` marks those already there). With `wood` the leaves are left
+/// out.
 pub(super) fn claim_plants(
     near: &[&Tree],
     samples: &Samples,
     mut occupied: VoxelMask,
+    mut small: VoxelMask,
     wood: bool,
 ) -> Vec<(Material, VoxelMask)> {
     let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
@@ -1578,8 +1626,21 @@ pub(super) fn claim_plants(
             let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
             let covered = |above| covered_by_other(near, tree, above, size);
             let material = tree.with_snow(&live, samples.at(local), size, claim, &covered);
+            let bit = 1u64 << (at % 64);
+            if is_small_plant(material) {
+                if small[at / 64] & bit != 0 {
+                    continue;
+                }
+                small[at / 64] |= bit;
+            } else {
+                if small[at / 64] & bit != 0 {
+                    for (_, mask) in &mut masks {
+                        mask[at / 64] &= !bit;
+                    }
+                }
+                occupied[at / 64] |= bit;
+            }
             add_mask(&mut masks, at, material);
-            occupied[at / 64] |= 1 << (at % 64);
         }
     }
     masks
@@ -1589,10 +1650,16 @@ impl Planet {
     /// The Material of the Plant that `point` is in, a Voxel `size` Voxels wide (see
     /// [`Planet::terrain_sized`] for the terrain): `None` if it is in none. Level 0 is `size` 1.
     pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {
-        self.plant_in(Layer::Giants, point, size)
-            .or_else(|| self.plant_in(Layer::Trees, point, size))
-            .or_else(|| self.plant_in(Layer::Middle, point, size))
-            .or_else(|| self.plant_in(Layer::Undergrowth, point, size))
+        firm_or_first(
+            [
+                Layer::Giants,
+                Layer::Trees,
+                Layer::Middle,
+                Layer::Undergrowth,
+            ]
+            .into_iter()
+            .filter_map(|layer| self.plant_in(layer, point, size)),
+        )
     }
 
     /// Whether the Voxel `size` wide sampled at `point` is ground cover's (#273): a clump has it
@@ -1622,12 +1689,17 @@ impl Planet {
         }
         let (box_low, box_high) = Self::plant_box(layer, point, point, size);
         let cubes = self.plants_in_box(layer, box_low, box_high);
-        let trees: Vec<&Tree> = cubes.iter().flat_map(|cube| cube.iter()).collect();
-        trees.iter().find_map(|t| {
+        let level = usize::from(super::shape::level_of(size));
+        let trees: Vec<&Tree> = cubes
+            .iter()
+            .flat_map(|cube| cube.iter())
+            .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
+            .collect();
+        firm_or_first(trees.iter().filter_map(|t| {
             t.material_with(point, size, &|above| {
                 covered_by_other(&trees, t, above, size)
             })
-        })
+        }))
     }
 
     /// The Plants whose anchor is in the box from `low` to `high`, in the order of the cubes of

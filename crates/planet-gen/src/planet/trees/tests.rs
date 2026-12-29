@@ -2,6 +2,7 @@ use super::habit::Shaping;
 use super::place::Stand;
 use super::porosity::{plain_trees, unharmed_trees};
 use super::*;
+use crate::planet::levers::Levers;
 use crate::planet::tests::planet;
 use brick_store::VoxelCoord;
 use std::sync::OnceLock;
@@ -1075,22 +1076,27 @@ fn the_coarse_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads_up_to_the_l
 
 #[test]
 fn the_levels_with_plants_are_sized_from_the_machine_between_a_floor_and_a_ceiling() {
+    // A machine with memory to spare, so that the threads say.
     let with = |threads: usize| {
-        Planet::plant_levels_for(&machine::Profile {
+        let profile = machine::Profile {
             threads,
+            memory: 32 * machine::GIB,
+            video_memory: Some(12 * machine::GIB),
             ..machine::Profile::LOW_END
-        })
+        };
+        Levers::for_profile(&profile).plant_levels
     };
     // The floor is the low-end reference (4 threads), and a machine smaller than it.
     assert_eq!(
-        Planet::plant_levels_for(&machine::Profile::LOW_END),
+        Levers::for_profile(&machine::Profile::LOW_END).plant_levels,
         PLANT_LEVELS_FLOOR
     );
     assert_eq!(with(1), PLANT_LEVELS_FLOOR);
     // The ceiling is every level, from 12 threads.
     assert_eq!(with(12), MAX_LEVEL);
     assert_eq!(with(256), MAX_LEVEL);
-    // And in between three levels for each four threads more, never fewer for a bigger machine.
+    // And in between, never fewer for a bigger machine. These levels are the last lever to be
+    // given up (#534), so they are all back in the first fifth of the way up.
     let levels: Vec<usize> = (1..=16).map(with).collect();
     assert!(levels.windows(2).all(|w| w[0] <= w[1]), "{levels:?}");
     assert!(
@@ -1098,7 +1104,11 @@ fn the_levels_with_plants_are_sized_from_the_machine_between_a_floor_and_a_ceili
             .iter()
             .all(|l| (PLANT_LEVELS_FLOOR..=MAX_LEVEL).contains(l))
     );
-    assert_eq!(with(8), PLANT_LEVELS_FLOOR + 3);
+    assert!(
+        PLANT_LEVELS_FLOOR < with(5) && with(5) < MAX_LEVEL,
+        "{levels:?}"
+    );
+    assert_eq!(with(6), MAX_LEVEL, "{levels:?}");
 }
 
 #[test]
