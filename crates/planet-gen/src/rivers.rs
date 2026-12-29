@@ -3818,6 +3818,8 @@ mod tests {
     /// with no steep reach: its foot is listed, in the pool (#371).
     #[test]
     #[ignore = "slow without a cached map: builds the full-size world map, minutes"]
+    // The platform's trig is fine to name a place to look at: nothing is made from it.
+    #[allow(clippy::disallowed_methods)]
     fn the_junction_drop_by_the_home_planets_near_fall_has_a_mist_foot() {
         use crate::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, cache};
         let dir = cache::default_dir();
