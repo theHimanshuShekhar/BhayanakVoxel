@@ -286,6 +286,11 @@ fn leave(ray: Ray, hit: Hit, dir: vec3<f32>) -> Ray {
     return next;
 }
 
+// The angle between the rays of two neighbouring pixels of an image `height` pixels high.
+fn pixel_angle(height: u32) -> f32 {
+    return 2.0 * camera.params.x / f32(height);
+}
+
 // The ray from the camera through `pixel` of an image `size` pixels across. `offset` says where
 // in the pixel, from (0, 0) at its top left to (1, 1); (0.5, 0.5) is the centre.
 fn camera_ray(pixel: vec2<u32>, size: vec2<u32>, offset: vec2<f32>) -> Ray {

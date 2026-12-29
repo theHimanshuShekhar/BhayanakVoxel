@@ -492,7 +492,8 @@ fn moon_path(tilt: f64) {
         camera.fov_y = 0.3;
         camera
     };
-    // The mean and the least luminance of the middle of the image, in both views.
+    // The mean luminance of the middle of the image and how much it varies there (the standard
+    // deviation), in both views.
     let render = |bearing: f32, phase: f32| {
         let mut gpu = Offscreen::new(96, 96, &scene).unwrap();
         gpu.set_ground_level(RADIUS);
@@ -521,7 +522,8 @@ fn moon_path(tilt: f64) {
                 })
                 .collect();
             let mean = luminance.iter().sum::<f32>() / luminance.len() as f32;
-            (mean, luminance.iter().copied().fold(f32::MAX, f32::min))
+            let spread = luminance.iter().map(|l| (l - mean).powi(2)).sum::<f32>();
+            (mean, (spread / luminance.len() as f32).sqrt())
         })
     };
     let (ahead, aside) = (render(0.0, 1.0), render(1.6, 1.0));
@@ -535,10 +537,10 @@ fn moon_path(tilt: f64) {
             ahead[view].0 > 1.5 * aside[view].0,
             "tilt {tilt}: {name} has no path under the Moon"
         );
-        // No single dots: the darkest pixel of the path is brighter than the water beside it.
+        // Flecks on the ripples, not one even patch.
         assert!(
-            ahead[view].1 > aside[view].0,
-            "tilt {tilt}: {name}: the path is broken into dots"
+            ahead[view].1 > 2.0 * aside[view].1 + 4.0,
+            "tilt {tilt}: {name}: the path does not vary"
         );
         assert!(
             (new_ahead[view].0 - new_aside[view].0).abs() < 0.1 * new_aside[view].0.max(2.0),
