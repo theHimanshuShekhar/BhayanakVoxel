@@ -457,6 +457,9 @@ pub(crate) struct CloudUniform {
     /// The mist at each foot: its spread across and its height in metres in x and y, and how thick
     /// it is against a great fall in z.
     fall_sizes: [[f32; 4]; brick_store::MAX_FALLS],
+    /// The share of the key light that gets past the land to each foot's mist. Written as 1 and
+    /// then, in the same frame, copied over from the tracer's `mist_sun` kernel.
+    fall_sun: [[f32; 4]; brick_store::MAX_FALLS],
 }
 
 /// What the lit image's kernels read of the shadow map (`cloud_shadow.wgsl`'s `CloudShadowU`).
@@ -1337,6 +1340,13 @@ impl Clouds {
     }
 
     /// The frame's work that comes **before** the lit image is drawn, for a frame of `view` under
+    /// Where in which buffer the march reads the sun at the falls' mist from: after
+    /// [`Clouds::prepare`] of the frame, what is copied there is what it reads.
+    pub(crate) fn mist_sun_target(&self) -> (&wgpu::Buffer, u64) {
+        let at = std::mem::offset_of!(CloudUniform, fall_sun);
+        (&self.uniform, at as u64)
+    }
+
     /// `weather` at `tier`, with `falls` the feet of the falls near the camera (in metres from the
     /// Planet's centre) that the mist sits at. `weather` none is the mist-only pass of a clear sky
     /// with a fall near (#371): no cloud layers, no shadow map and no density cache, only the
@@ -1636,6 +1646,7 @@ impl Clouds {
             cl_shift: cache_shift,
             falls: fall_array,
             fall_sizes: size_array,
+            fall_sun: [[1.0; 4]; brick_store::MAX_FALLS],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);

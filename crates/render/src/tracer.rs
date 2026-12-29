@@ -896,6 +896,11 @@ pub struct Tracer {
     normals: wgpu::ComputePipeline,
     shadows_layout: wgpu::BindGroupLayout,
     shadows: wgpu::ComputePipeline,
+    mist_sun_layout: wgpu::BindGroupLayout,
+    mist_sun: wgpu::ComputePipeline,
+    /// What `mist_sun` reads (the falls' feet and mist sizes) and what it writes.
+    mist_feet: wgpu::Buffer,
+    mist_sun_shares: wgpu::Texture,
     gi_layout: wgpu::BindGroupLayout,
     gi: wgpu::ComputePipeline,
     gi_resolve_layout: wgpu::BindGroupLayout,
@@ -1265,6 +1270,7 @@ struct PassLayouts<'a> {
     scene: &'a wgpu::BindGroupLayout,
     normals: &'a wgpu::BindGroupLayout,
     shadows: &'a wgpu::BindGroupLayout,
+    mist_sun: &'a wgpu::BindGroupLayout,
     gi: &'a wgpu::BindGroupLayout,
     gi_resolve: &'a wgpu::BindGroupLayout,
     samples: &'a wgpu::BindGroupLayout,
@@ -1280,6 +1286,7 @@ struct PassPipelines {
     reference: wgpu::ComputePipeline,
     normals: wgpu::ComputePipeline,
     shadows: wgpu::ComputePipeline,
+    mist_sun: wgpu::ComputePipeline,
     gi: wgpu::ComputePipeline,
     gi_resolve: wgpu::ComputePipeline,
     samples: wgpu::ComputePipeline,
@@ -1321,6 +1328,13 @@ impl PassPipelines {
             ),
             normals: make("normals", shaders::SHADE, "normals", layouts.normals, &[]),
             shadows: make("shadows", shaders::SHADE, "shadows", layouts.shadows, &[]),
+            mist_sun: make(
+                "mist sun",
+                shaders::SHADE,
+                "mist_sun",
+                layouts.mist_sun,
+                &[],
+            ),
             gi: make("gi", shaders::SHADE, "gi_trace", layouts.gi, &[]),
             gi_resolve: make(
                 "gi resolve",
@@ -2377,6 +2391,35 @@ impl Tracer {
                 layout_entry(9, storage_texture(SUN_FORMAT)),
             ],
         });
+        let mist_sun_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mist sun"),
+            entries: &[
+                layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(4, buffer_binding(STORAGE_READ)),
+                layout_entry(40, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(41, storage_texture(wgpu::TextureFormat::Rgba32Float)),
+            ],
+        });
+        let mist_feet = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mist feet"),
+            size: size_of::<[[[f32; 4]; brick_store::MAX_FALLS]; 2]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mist_sun_shares = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mist sun"),
+            size: wgpu::Extent3d {
+                width: brick_store::MAX_FALLS as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
         let gi_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gi"),
             entries: &[
@@ -2521,6 +2564,7 @@ impl Tracer {
                 scene: &scene_layout,
                 normals: &normals_layout,
                 shadows: &shadows_layout,
+                mist_sun: &mist_sun_layout,
                 gi: &gi_layout,
                 gi_resolve: &gi_resolve_layout,
                 samples: &samples_layout,
@@ -2562,6 +2606,10 @@ impl Tracer {
             normals: pipelines.normals,
             shadows_layout,
             shadows: pipelines.shadows,
+            mist_sun_layout,
+            mist_sun: pipelines.mist_sun,
+            mist_feet,
+            mist_sun_shares,
             gi_layout,
             gi: pipelines.gi,
             gi_resolve_layout,
@@ -3142,6 +3190,7 @@ impl Tracer {
                 scene: &self.scene_layout,
                 normals: &self.normals_layout,
                 shadows: &self.shadows_layout,
+                mist_sun: &self.mist_sun_layout,
                 gi: &self.gi_layout,
                 gi_resolve: &self.gi_resolve_layout,
                 samples: &self.samples_layout,
@@ -3158,6 +3207,7 @@ impl Tracer {
         self.reference = pipelines.reference;
         self.normals = pipelines.normals;
         self.shadows = pipelines.shadows;
+        self.mist_sun = pipelines.mist_sun;
         self.gi = pipelines.gi;
         self.gi_resolve = pipelines.gi_resolve;
         self.samples = pipelines.samples;
@@ -5020,7 +5070,71 @@ impl Tracer {
             &target.lit_hdr,
             self.post.light().pre_exposure,
         );
+        self.dispatch_mist_sun(device, queue, encoder, clouds);
         true
+    }
+
+    /// The sun at each fall's mist past the land (`mist_sun` in `shade.wgsl`), copied to where the
+    /// cloud pass reads it. Nothing with no fall near.
+    fn dispatch_mist_sun(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        clouds: &Clouds,
+    ) {
+        let count = self.falls.len().min(brick_store::MAX_FALLS);
+        if count == 0 {
+            return;
+        }
+        let mut feet = [[[0.0f32; 4]; brick_store::MAX_FALLS]; 2];
+        for (i, (at, size)) in self.falls.iter().take(count).enumerate() {
+            feet[0][i] = [at[0], at[1], at[2], 0.0];
+            feet[1][i] = [size[0], size[1], 0.0, 0.0];
+        }
+        queue.write_buffer(&self.mist_feet, 0, bytemuck::bytes_of(&feet));
+        let shares = self.mist_sun_shares.create_view(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mist sun"),
+            layout: &self.mist_sun_layout,
+            entries: &[
+                buffer_entry(2, &self.frame_buffer),
+                buffer_entry(4, &self.materials),
+                buffer_entry(40, &self.mist_feet),
+                wgpu::BindGroupEntry {
+                    binding: 41,
+                    resource: wgpu::BindingResource::TextureView(&shares),
+                },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mist sun"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.mist_sun);
+            pass.set_bind_group(0, &self.scene.group, &[]);
+            self.bind_hw(&mut pass);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(count as u32, 1, 1);
+        }
+        let (target, at) = clouds.mist_sun_target();
+        encoder.copy_texture_to_buffer(
+            self.mist_sun_shares.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: target,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: at,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: count as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// The cloud pass over the lit image, after [`Tracer::prepare_clouds`] of the frame.

@@ -311,6 +311,7 @@ mod tests {
                 "gi_resolve",
                 "normals",
                 "shadows",
+                "mist_sun",
                 "shade_pass",
                 "water_pass",
                 "specular",
@@ -558,7 +559,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 64] = [
+    const BINDINGS: [&str; 66] = [
         "scene",
         "table",
         "regions",
@@ -581,6 +582,10 @@ mod tests {
         // "Sun and shadows", whose row it is covered by.
         "sun_weights_out",
         "sun_weights",
+        // The falls' feet (`mist_sun` reads them) and the sun's share at each one's mist, which it
+        // writes and the cloud pass lights the mist by: "Sun and shadows", marked at its rays.
+        "mist_feet",
+        "mist_sun_out",
         "probe_rays",
         // The atmosphere's tables (sky.wgsl reads them; atmosphere.wgsl fills them): the sky and the
         // air, covered by the "Sky and atmosphere" row, whose reads (`sky(`, `escaped_sky(`,

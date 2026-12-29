@@ -2106,6 +2106,70 @@ fn a_clear_sky_with_no_fall_near_runs_no_pass_and_a_fall_adds_mist() {
     assert_eq!(gpu.cloud_bytes(), 0);
 }
 
+/// The floor with a roof 12 m over it, wide enough that no sun ray from the mist of a fall 10 m
+/// ahead gets past.
+fn floor_under_a_roof() -> Scene {
+    let mut store = BrickStore::new();
+    let g = GROUND_LEVEL as i32;
+    for (x, y, z) in [
+        (g - 3..g, -96..96, -96..96),
+        (g + 240..g + 242, -500..200, -300..300),
+    ] {
+        for x in x {
+            for y in y.clone() {
+                for z in z.clone() {
+                    store.set(VoxelCoord([x, y, z]), Some(Material(1)));
+                }
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+#[test]
+fn the_mist_takes_the_lands_shadow() {
+    // A fall 10 m ahead, seen against the sky. The roof in view moves the exposure a few levels, so
+    // what is compared is what the mist adds to the sky behind it in each scene: in the sun it
+    // brightens the sky, in the land's shadow it can only dim it.
+    let camera = view_at(0.0, 0.0);
+    let foot = FallFoot {
+        at: [GROUND_LEVEL, -200.0, 0.0],
+        ..foot_ahead()
+    };
+    let draw = |scene: &Scene| {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_scene(scene).unwrap();
+        let clear = frames(&mut gpu, &camera, 4);
+        gpu.set_falls(&[foot]);
+        (clear, frames(&mut gpu, &camera, FRAMES))
+    };
+    let (open_clear, open) = draw(&side_floor());
+    let (roofed_clear, roofed) = draw(&floor_under_a_roof());
+    let light = |p: &[u8]| p[..3].iter().map(|&v| f64::from(v)).sum::<f64>() / 3.0;
+    let (mut pixels, mut in_sun, mut in_shade) = (0u32, 0.0, 0.0);
+    for i in (0..open.rgba.len()).step_by(4) {
+        let p = i..i + 4;
+        let behind = light(&open_clear.rgba[p.clone()]);
+        let behind_roofed = light(&roofed_clear.rgba[p.clone()]);
+        let added = light(&open.rgba[p.clone()]) - behind;
+        if (behind - behind_roofed).abs() <= 12.0 && added > 2.0 {
+            pixels += 1;
+            in_sun += added;
+            in_shade += light(&roofed.rgba[p]) - behind_roofed;
+        }
+    }
+    let darker = (in_sun - in_shade) / f64::from(pixels.max(1));
+    eprintln!("the mist in the land's shadow: {pixels} pixels, {darker:.1} levels darker");
+    assert!(
+        pixels > 200,
+        "too little mist against the sky: {pixels} pixels"
+    );
+    assert!(
+        darker > 3.0,
+        "the mist ignores the land's shadow: {darker:.1} levels"
+    );
+}
+
 #[test]
 fn the_mist_only_pass_is_recorded_on_both_profiles() {
     for (name, profile, tier) in [

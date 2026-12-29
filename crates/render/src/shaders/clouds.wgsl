@@ -93,6 +93,9 @@ struct CloudU {
     falls: array<vec4<f32>, MAX_FALLS>,
     // The mist at each foot: its spread across and its height in metres in x and y.
     fall_sizes: array<vec4<f32>, MAX_FALLS>,
+    // The share of the key light that gets past the land to each foot's mist, low in the ball in x
+    // and high in it in y (`mist_sun` in shade.wgsl).
+    fall_sun: array<vec4<f32>, MAX_FALLS>,
 }
 
 // The camera, the frame and `output` (the composite's image) are common.wgsl's.
@@ -510,15 +513,17 @@ fn fall_count() -> u32 {
     return cu.cfg.w;
 }
 
-// The extinction per metre of the mist at `p`, summed over the feet near the camera, or 0 with none.
-fn mist_ext(p: vec3<f32>) -> f32 {
+// The extinction per metre of the mist at `p`, summed over the feet near the camera, or 0 with none,
+// in x, and in y the share of the key light that the land lets through to it.
+fn mist_at(p: vec3<f32>) -> vec2<f32> {
     let n = min(fall_count(), MAX_FALLS);
     if n == 0u {
-        return 0.0;
+        return vec2<f32>(0.0, 1.0);
     }
     let drift = frame.water_wind.xyz * frame.water.x;
     let end = exp(-MIST_CUT);
     var d = 0.0;
+    var lit = 0.0;
     for (var i = 0u; i < n; i++) {
         let foot = cu.falls[i].xyz;
         let r = length(foot);
@@ -537,9 +542,16 @@ fn mist_ext(p: vec3<f32>) -> f32 {
         let w = nz((p - drift) / 8.0 + vec3<f32>(0.13, 0.29, 0.41)).g;
         // Through the middle the ball's integral is sqrt(2 pi) of its spread.
         let peak = MIST_DEPTH * size.z / (2.5066 * size.x);
-        d += peak * puff * (0.6 + 0.6 * smoothstep(0.2, 0.85, w));
+        let e = peak * puff * (0.6 + 0.6 * smoothstep(0.2, 0.85, w));
+        let sun = cu.fall_sun[i];
+        d += e;
+        lit += e * mix(sun.x, sun.y, smoothstep(0.35 * size.y, 1.6 * size.y, along));
     }
-    return min(d, MIST_MAX_EXTINCTION);
+    return vec2<f32>(min(d, MIST_MAX_EXTINCTION), select(1.0, lit / d, d > 0.0));
+}
+
+fn mist_ext(p: vec3<f32>) -> f32 {
+    return mist_at(p).x;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -818,7 +830,8 @@ fn march_mist(
     for (var i = 0u; i < 128u && t < t1; i++) {
         let p = ro + rd * t;
         out.steps += 1u;
-        let d = mist_ext(p);
+        let at = mist_at(p);
+        let d = at.x;
         if d > 1.0e-5 {
             out.entered = true;
             let a = 1.0 - exp(-d * step);
@@ -829,14 +842,17 @@ fn march_mist(
                     od_last = od_l;
                     t_od = t;
                 }
-                // The mist is low in its column, so `cloud_light` sees it as a puff's base.
-                let hf = 0.08;
+                // The mist is thin spray open to the whole sky, not the shaded base of a cloud: so
+                // `cloud_light` sees it where a layer has no base darkening. In the land's shadow the
+                // sky is all the light it has, and as a base it could not be seen there.
+                let hf = 0.6;
                 // lighting: Clouds
                 let s_light = cloud_light(
                     od_l,
                     cos_t,
                     hf,
-                    key_visible(p),
+                    // The Planet's shadow, and the land's (`mist_sun`).
+                    key_visible(p) * at.y,
                     amb_top,
                     amb_hor,
                     ground_bounce(p, hf, amb_hor),

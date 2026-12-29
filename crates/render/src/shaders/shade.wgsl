@@ -215,6 +215,81 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(sun_weights_out, id.xy, vec4<f32>(weight, 0.0, 0.0, 0.0));
 }
 
+// The sun at the falls' mist (#371, docs/water.md "Falls"): the share of the key light that reaches
+// each foot's mist past the land, by the surfaces' own shadow rays, one invocation a fall. The rays
+// start on a ring across the mist and in its middle, low in the ball and high in it, so that a
+// cliff's shadow dims the mist by the part of it that it covers. The cloud pass reads the two shares
+// (`march_mist`).
+const MIST_FEET = 24u;
+// A ray that is stopped this near, in Voxels, started in rock or in the falling water: what is there
+// is not mist that is seen, so it has no say in the share.
+const MIST_IN_ROCK = 2.0;
+// Where across the mist, in its spreads, the rays of one height start.
+const MIST_SUN_ACROSS = array<vec2<f32>, 9>(
+    vec2<f32>(0.0, 0.0),
+    vec2<f32>(1.0, 0.0),
+    vec2<f32>(0.707, 0.707),
+    vec2<f32>(0.0, 1.0),
+    vec2<f32>(-0.707, 0.707),
+    vec2<f32>(-1.0, 0.0),
+    vec2<f32>(-0.707, -0.707),
+    vec2<f32>(0.0, -1.0),
+    vec2<f32>(0.707, -0.707),
+);
+
+struct MistFeet {
+    // Each foot, in metres from the Planet's centre.
+    foot: array<vec4<f32>, MIST_FEET>,
+    // Its mist's spread across and height, in metres, in x and y.
+    size: array<vec4<f32>, MIST_FEET>,
+}
+
+@group(1) @binding(40) var<uniform> mist_feet: MistFeet;
+// One texel for each foot: the share of the sun low in its mist and high in it. A texture, so the
+// module's storage buffers stay within the count the brick pages are sized by (paging.rs).
+@group(1) @binding(41) var mist_sun_out: texture_storage_2d<rgba32float, write>;
+
+// The share of the key light that reaches the places about `middle`, `across` metres to each side
+// along `side` and `other`.
+fn mist_sunlit(middle: vec3<f32>, side: vec3<f32>, other: vec3<f32>, across: f32) -> f32 {
+    var lit = 0.0;
+    var seen = 0.0;
+    for (var k = 0u; k < 9u; k++) {
+        let o = MIST_SUN_ACROSS[k] * across;
+        let at = (middle + side * o.x + other * o.y) * AIR_VOXELS_PER_METRE;
+        var ray: Ray;
+        ray.cell = vec3<i32>(floor(at));
+        ray.origin = at - floor(at);
+        // lighting: Sun and shadows
+        ray.dir = normalize(frame.sun.xyz);
+        // lighting: Sun and shadows
+        let through = trace_through(ray, 3.4e38, frame.gi.w);
+        if through.hit.hit && through.hit.t < MIST_IN_ROCK {
+            continue;
+        }
+        seen += 1.0;
+        // lighting: Sun and shadows
+        lit += select(through.transmittance, 0.0, through.hit.hit);
+    }
+    return lit / max(seen, 1.0);
+}
+
+@compute @workgroup_size(1)
+fn mist_sun(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= MIST_FEET {
+        return;
+    }
+    let foot = mist_feet.foot[i].xyz;
+    let size = mist_feet.size[i].xy;
+    let up = normalize(foot);
+    let side = normalize(cross(up, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(up.x) > 0.9)));
+    let other = cross(up, side);
+    let low = mist_sunlit(foot + up * (0.35 * size.y), side, other, size.x);
+    let high = mist_sunlit(foot + up * (1.6 * size.y), side, other, size.x);
+    textureStore(mist_sun_out, vec2<u32>(i, 0u), vec4<f32>(low, high, 0.0, 0.0));
+}
+
 // The light leaving the hit, towards the camera; `colour` is its surface_albedo, `sun` the weight of
 // the sun's light there (`shadows`) and `gi` the incident light from everything else (`gi_trace`,
 // gi.wgsl); `uv` is the pixel's place in the image, 0 to 1, which the air between it and the camera
