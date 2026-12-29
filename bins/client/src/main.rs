@@ -1864,7 +1864,11 @@ impl App {
     /// Holds a Dig for `dt` seconds, while the button is down on one: it is made, as an ordinary
     /// Edit, once the Material aimed at has been held on for as long as its hardness says.
     fn dig_step(&mut self, dt: f64) -> Result<(), Box<dyn Error>> {
-        let holding = self.digging && self.walking && self.grabbed && !self.editor.palette_open;
+        let holding = self.digging
+            && self.walking
+            && self.grabbed
+            && !self.editor.palette_open
+            && self.editor.editing;
         let aim = self
             .world
             .as_ref()
@@ -1886,12 +1890,24 @@ impl App {
         }
     }
 
+    /// Feeds `input` to the editor. Switching Editing off lets go of a held Dig, so a button
+    /// held through off and on again does not start it again.
+    fn editor_input(&mut self, input: Input) -> Option<Grab> {
+        apply_editor_input(
+            &mut self.editor,
+            input,
+            self.grabbed,
+            &mut self.digging,
+            &mut self.dig,
+        )
+    }
+
     /// Shows what a click would change, while the character has the mouse. It is the Edit's own
     /// list of Voxels, so it is what the click does once it is up to date; while the bricks it
     /// reads are being made, or the aim moves faster than they are, it shows the last Edit made
     /// the ghost of, a little way off (see `World::show_ghost`).
     fn aim(&mut self) {
-        let aimed = self.walking && self.grabbed;
+        let aimed = self.walking && self.grabbed && self.editor.editing;
         match &mut self.world {
             Some(world) if aimed => world.show_ghost(&self.camera, &self.editor.tool),
             Some(world) => world.hide_ghost(),
@@ -2221,8 +2237,8 @@ impl App {
         gui.state.on_window_event(window, event).consumed
     }
 
-    /// Lays out the overlay for this frame (the hotbar always, the debug panel if it is shown) and
-    /// applies what the user changed in it.
+    /// Lays out the overlay for this frame (the hotbar while Editing is on, the debug panel if it
+    /// is shown) and applies what the user changed in it.
     fn run_overlay(&mut self) -> Option<egui::FullOutput> {
         let (Some(window), Some(renderer), Some(gui)) =
             (&self.window, &mut self.renderer, &mut self.gui)
@@ -2274,6 +2290,7 @@ impl App {
         let slots = tool::slot_labels();
         let status = self.editor.tool.describe();
         let (selected, material) = (self.editor.tool.slot(), self.editor.tool.material.0);
+        let editing = self.editor.editing;
         let dig = self.dig.progress(self.dig_seconds);
         // The stamina bar is there only while the character is climbing.
         let stamina = self
@@ -2339,6 +2356,7 @@ impl App {
                 events = overlay::hud(
                     ctx,
                     Hud {
+                        editing,
                         slots: &slots,
                         selected,
                         status: &status,
@@ -2451,6 +2469,30 @@ fn lod_info(world: &World) -> Option<LodInfo> {
     })
 }
 
+/// Feeds `input` to `editor`. When it switches Editing off, a Dig being held is let go of, so
+/// holding the button through off and on again does not restart it.
+fn apply_editor_input(
+    editor: &mut Editor,
+    input: Input,
+    captured: bool,
+    digging: &mut bool,
+    dig: &mut Dig,
+) -> Option<Grab> {
+    let was_editing = editor.editing;
+    let grab = editor.input(input, captured);
+    if was_editing && !editor.editing {
+        *digging = false;
+        dig.release();
+    }
+    grab
+}
+
+/// Whether an editor action applies to a key event: the keys that size and pick repeat while
+/// held, and the rest act once.
+fn editor_action_applies(action: Action, repeat: bool) -> bool {
+    !repeat || editor::repeats(action)
+}
+
 impl App {
     /// Does `action`, which its key has just `pressed` or released (`repeat`: held down and sent
     /// again), unless the overlay has the key. The order is what the keys did when they were
@@ -2478,7 +2520,7 @@ impl App {
                 || (action == Action::FreeMouse && self.editor.palette_open))
         {
             // The palette's own keys, which its search box would otherwise take.
-            let grab = self.editor.input(Input::Action(action), self.grabbed);
+            let grab = self.editor_input(Input::Action(action));
             self.apply_grab(grab);
         } else if action.is_held() {
             // A key the overlay is typing with does not move the camera, but its
@@ -2565,8 +2607,8 @@ impl App {
                     eprintln!("{}", self.water.describe());
                 }
                 // The editor's actions; the ones that size and pick may repeat.
-                action if !repeat || editor::repeats(action) => {
-                    self.editor.input(Input::Action(action), self.grabbed);
+                action if editor_action_applies(action, repeat) => {
+                    self.editor_input(Input::Action(action));
                 }
                 _ => {}
             }
@@ -2616,15 +2658,17 @@ impl ApplicationHandler for App {
                         // A click on the overlay is not for the camera. The click that captures
                         // the mouse does not dig, and with the palette open there is nothing to
                         // capture it for. A Dig is made when its hold has lasted, and the other
-                        // tools at once.
+                        // tools at once, while Editing is on; off, a captured click does nothing.
                         if !used_by_overlay && !self.editor.palette_open {
                             if !self.grabbed {
                                 self.grab(true);
-                            } else if self.editor.tool.mode == EditMode::Dig {
-                                self.digging = true;
-                            } else if let Err(err) = self.edit() {
-                                self.error = Some(err);
-                                event_loop.exit();
+                            } else if self.editor.editing {
+                                if self.editor.tool.mode == EditMode::Dig {
+                                    self.digging = true;
+                                } else if let Err(err) = self.edit() {
+                                    self.error = Some(err);
+                                    event_loop.exit();
+                                }
                             }
                         }
                     } else {
@@ -2642,9 +2686,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / PIXELS_PER_LINE,
                 };
                 if let Some(action) = self.bindings.scroll(self.modifiers) {
-                    let grab = self
-                        .editor
-                        .input(Input::Scroll { action, lines }, self.grabbed);
+                    let grab = self.editor_input(Input::Scroll { action, lines });
                     self.apply_grab(grab);
                 }
             }
@@ -3300,6 +3342,60 @@ mod tests {
         for mode in [Walk, Swim, Fly] {
             assert_eq!(stamina_bar(mode, 0.25), None, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn switching_editing_off_cancels_a_held_dig_and_holding_the_button_does_not_restart_it() {
+        let mut editor = Editor::default();
+        let (mut digging, mut dig) = (false, Dig::default());
+        let b = Input::Action(Action::ToggleEditing);
+        let op = net::EditOp::dig_sphere(VoxelCoord([0, 0, 0]), 10);
+        let aim = Some((op, 1.0));
+        // B turns Editing on, and a held button starts a Dig.
+        assert_eq!(
+            apply_editor_input(&mut editor, b, false, &mut digging, &mut dig),
+            None
+        );
+        assert!(editor.editing);
+        digging = true;
+        assert!(!dig.hold(0.5, aim));
+        assert_eq!(dig.progress(1.0), Some(0.5));
+        // B off while the button is held lets go of the hold and of the Dig's progress.
+        apply_editor_input(&mut editor, b, false, &mut digging, &mut dig);
+        assert!(!editor.editing);
+        assert!(!digging);
+        assert_eq!(dig.progress(1.0), None);
+        // B on with the button still held does not restart the Dig: the frame sees no hold, and
+        // a full second aimed at the same Edit does not make it.
+        apply_editor_input(&mut editor, b, false, &mut digging, &mut dig);
+        assert!(editor.editing);
+        assert!(!digging);
+        let frame_aim = if digging { aim } else { None };
+        assert!(!dig.hold(1.0, frame_aim));
+        // A new press starts it again.
+        digging = true;
+        let frame_aim = if digging { aim } else { None };
+        assert!(!dig.hold(0.5, frame_aim));
+        assert_eq!(dig.progress(1.0), Some(0.5));
+    }
+
+    #[test]
+    fn a_held_b_toggles_editing_once() {
+        let mut editor = Editor::default();
+        let (mut digging, mut dig) = (false, Dig::default());
+        // The press, then the repeats while B stays held.
+        for repeat in [false, true, true] {
+            if editor_action_applies(Action::ToggleEditing, repeat) {
+                apply_editor_input(
+                    &mut editor,
+                    Input::Action(Action::ToggleEditing),
+                    false,
+                    &mut digging,
+                    &mut dig,
+                );
+            }
+        }
+        assert!(editor.editing, "only the press toggles");
     }
 
     #[test]

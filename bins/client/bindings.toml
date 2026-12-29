@@ -67,7 +67,9 @@ cycle_water_wind = ["KeyU"]
 cycle_water_tier = ["KeyI"]
 
 # The editor.
-# Captures the mouse; with it captured, makes the Edit (or holds a Dig).
+# Turns Editing on and off; it starts off each time the game opens.
+toggle_editing = ["KeyB"]
+# Captures the mouse; with it captured and Editing on, makes the Edit (or holds a Dig).
 use_tool = ["MouseLeft"]
 palette = ["Tab"]
 brush_smaller = ["BracketLeft"]
