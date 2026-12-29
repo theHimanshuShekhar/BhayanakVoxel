@@ -565,5 +565,8 @@ fn a_bed_under_a_lakes_water_has_no_air_beside_it() {
             }
         }
     }
-    assert!(shallows > 10 && bed > 500, "{shallows} shallows, {bed} of bed");
+    assert!(
+        shallows > 10 && bed > 500,
+        "{shallows} shallows, {bed} of bed"
+    );
 }
