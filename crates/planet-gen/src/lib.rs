@@ -140,7 +140,10 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 ///
 /// 39 is the vines of cliffs (#530): a skin of vines on steep rock and curtains from leaning
 /// cliffs' lips in the jungles and Wetlands, and leaning cliffs in the Jungle mountains.
-pub const GENERATOR_VERSION: u32 = 39;
+///
+/// 40 puts a river's or a lake's bed at least a Voxel under its water (#621), so that no dry
+/// steps of a shallow bed show through it.
+pub const GENERATOR_VERSION: u32 = 40;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

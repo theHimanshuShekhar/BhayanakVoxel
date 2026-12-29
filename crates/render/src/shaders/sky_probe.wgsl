@@ -8,6 +8,7 @@
 // adaptation smooths them. The result stays on the GPU, in the buffer the display pass reads.
 //
 // Foliage and water count as sky: a forest's canopy and the surface over a swimmer are not a cave.
+// The share that ends in foliage is kept too: how far under a canopy the camera is (#621).
 
 struct SkyProbeView {
     // The camera's local up, then one unused.
@@ -22,7 +23,7 @@ struct SkyProbeCamera {
 
 @group(1) @binding(0) var<uniform> probe_camera: SkyProbeCamera;
 @group(1) @binding(1) var<uniform> probe_view: SkyProbeView;
-// The share in [0].
+// The sky share in [0], the foliage share in [1].
 @group(1) @binding(2) var<storage, read_write> sky_share: array<f32>;
 
 const RAYS = 256u;
@@ -31,6 +32,7 @@ const PROBE_WATER = 27u;
 const GOLDEN_ANGLE = 2.3999632;
 
 var<workgroup> open_rays: atomic<u32>;
+var<workgroup> leaf_rays: atomic<u32>;
 
 fn sky_direction(k: u32, up: vec3<f32>) -> vec3<f32> {
     let u = (f32(k) + 0.5) / f32(RAYS);
@@ -55,12 +57,17 @@ fn sky_probe(@builtin(local_invocation_index) k: u32) {
     ray.origin = probe_camera.origin.xyz;
     ray.dir = sky_direction(k, normalize(probe_view.up.xyz));
     let hit = trace(ray);
-    if !hit.hit || transmission(hit.material) > 0.0 || hit.material == PROBE_WATER
-        || is_waterlogged(hit.material) {
+    let water = hit.hit && (hit.material == PROBE_WATER || is_waterlogged(hit.material));
+    let leaves = hit.hit && !water && transmission(hit.material) > 0.0;
+    if !hit.hit || water || leaves {
         atomicAdd(&open_rays, 1u);
+    }
+    if leaves {
+        atomicAdd(&leaf_rays, 1u);
     }
     workgroupBarrier();
     if k == 0u {
         sky_share[0] = f32(atomicLoad(&open_rays)) / f32(RAYS);
+        sky_share[1] = f32(atomicLoad(&leaf_rays)) / f32(RAYS);
     }
 }

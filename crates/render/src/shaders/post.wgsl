@@ -72,7 +72,8 @@ struct Post {
 @group(0) @binding(13) var bloom_in: texture_2d<f32>;
 @group(0) @binding(14) var bloom_sampler: sampler;
 @group(0) @binding(15) var shown: texture_storage_2d<rgba8unorm, write>;
-// x is the share of the sky that the camera sees, 0 to 1 (sky_probe.wgsl).
+// x is the share of the sky that the camera sees, 0 to 1; y the share of the probe's rays that end
+// in foliage (sky_probe.wgsl).
 @group(0) @binding(16) var<storage, read> sky_share: array<f32>;
 // The bright pixels, by how far they are over HIGHLIGHT at the night limit's exposure: bins of half
 // a stop from HIGHLIGHT_FIRST. The first HIGHLIGHT_BINS words count each bin's pixels, the rest sum
@@ -97,6 +98,19 @@ const HIGHLIGHT_MOST = 6.0;
 const HIGHLIGHT_BINS = 32u;
 const HIGHLIGHT_FIRST = -4.0;
 const HIGHLIGHT_STEP = 0.5;
+
+// Under a canopy (camera_exposure.rs `canopy_stops`, which says what these are).
+const CANOPY_SHARE = vec2<f32>(0.2, 0.55);
+const CANOPY_MOON_STOPS = 4.0;
+const CANOPY_GOLDEN_STOPS = 0.35;
+// How much the Grade lifts the darkest tones under a canopy by the Moon (#621), as a share of each:
+// trunks and the ground close by can be made out. A lift in the Grade and not more exposure, which
+// the highlights guard holds, so that a lamp there looks as it does without it.
+const CANOPY_MOON_LIFT = 0.8;
+// The lift takes every tone up to the first of these (in the Grade's square-root space), tinted or
+// not, and none of the untinted ones past the second: a leaf lit only by a bounce off brown bark
+// reads as warm to `moon_tinted` and would stay a black speck among the lifted ones.
+const CANOPY_LIFT_DARK = vec2<f32>(0.09, 0.17);
 
 // The Lottes curve (post.rs `Lottes`): contrast, shoulder, the most light it holds, and the grey
 // it takes to what grey.
@@ -136,6 +150,18 @@ fn light_of(stored: vec3<f32>) -> vec3<f32> {
 // How much of the camera's setting is the daylight's (camera_exposure.rs `daylight_weight`).
 fn daylight_weight() -> f32 {
     return smoothstep(0.0, post.light.z, sky_share[0]);
+}
+
+// How far under a canopy the camera counts itself, 0 to 1.
+fn canopy_share() -> f32 {
+    return smoothstep(CANOPY_SHARE.x, CANOPY_SHARE.y, sky_share[1]);
+}
+
+// The stops the camera opens further under a canopy (camera_exposure.rs `canopy_stops`): by the
+// Moon, and at the Golden hour.
+fn canopy_stops() -> f32 {
+    return canopy_share() * (CANOPY_MOON_STOPS * saturate(post.dusk.w)
+        + CANOPY_GOLDEN_STOPS * post.light.w * daylight_weight());
 }
 
 // The least and the most stops the light allows (camera_exposure.rs `exposure_window`). Outdoors
@@ -294,6 +320,9 @@ fn exposure_adapt(@builtin(local_invocation_index) local: u32) {
             stops -= post.dusk.x * w * max(stops - post.dusk.y, 0.0);
             target_stops = min(stops, window.y);
         }
+        // Under a canopy it opens further, past the night limit too (#621); before the highlights,
+        // which still close it for a lamp.
+        target_stops += canopy_stops();
         // The highlights close the camera further once the sun is down: a lamp.
         if post.dusk.z > 0.0 {
             let held = post.camera.y - min(highlight_mean(), HIGHLIGHT_MOST);
@@ -442,6 +471,11 @@ fn grade(colour: vec3<f32>, golden: f32, muted: f32, moonlit: f32) -> vec3<f32> 
     let night = post.light.y + muted * (sqrt(mix(NIGHT_COOL, MOONLIT_COOL, moonlit)) - vec3<f32>(1.0));
     let lift = LIFT + NIGHT_LIFT * night;
     rgb += lift * post.sigmas.w * daylight_weight() * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
+    // `moonlit` is none for the sky's gaps and for a lamp's pool, so their bright tones keep theirs.
+    let brightest = max(rgb.r, max(rgb.g, rgb.b));
+    let dark = saturate(post.dusk.w) * (1.0 - smoothstep(CANOPY_LIFT_DARK.x, CANOPY_LIFT_DARK.y, brightest));
+    let shade = canopy_share() * max(saturate(moonlit), dark);
+    rgb *= 1.0 + CANOPY_MOON_LIFT * shade * pow(max(1.0 - rgb, vec3<f32>(0.0)), vec3<f32>(4.0));
     return clamp(rgb * rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
