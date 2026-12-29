@@ -213,7 +213,7 @@ pub const FALLS_NEAR_M: f64 = 256.0;
 
 /// The least spread across (the standard deviation) and height (its standard deviation up and
 /// down) of the mist at a fall's foot, in metres: a small fall's.
-pub const MIST_SIZE: [f32; 2] = [2.8, 2.5];
+pub const MIST_SIZE: [f32; 2] = [3.5, 3.5];
 
 /// The least a fall drops, in metres, for the generator to list its foot: under this it throws no
 /// spray to see.
@@ -266,8 +266,8 @@ impl FallFoot {
 /// river `width_m` metres wide: its mist is as wide and as high as those make it.
 pub fn great_fall_foot(at: [f64; 3], drop_m: f64, width_m: f64) -> FallFoot {
     let size = [
-        (0.5 * width_m + 0.03 * drop_m).clamp(f64::from(MIST_SIZE[0]), 10.0) as f32,
-        (0.08 * drop_m).clamp(f64::from(MIST_SIZE[1]), 12.0) as f32,
+        (0.5 * width_m + 0.06 * drop_m).clamp(f64::from(MIST_SIZE[0]), 18.0) as f32,
+        (0.12 * drop_m).clamp(f64::from(MIST_SIZE[1]), 22.0) as f32,
     ];
     let coord = BrickCoord(at.map(|v| (v / f64::from(BRICK_SIZE)).floor() as i32));
     FallFoot {

@@ -495,9 +495,9 @@ fn ext_soft(p: vec3<f32>) -> f32 {
 // The mist at a fall's foot is a soft haze of spray: its density falls off as a Gaussian from a
 // middle just above the foot, `size.x` metres across, `size.y` down and `MIST_RISE` times that up,
 // and reaches nothing smoothly on every side, so it has no dome and no flat bottom. Its thickness is given as
-// the optical depth through its middle: a great fall's mist takes less than half of what is behind
-// it, a small one's less still (`size.z`).
-const MIST_DEPTH = 0.5;
+// the optical depth through its middle: a great fall's mist takes about three quarters of what is
+// behind it there and little at its sides, a small one's less (`size.z`).
+const MIST_DEPTH = 1.4;
 // The most the mist of feet that overlap takes a metre.
 const MIST_MAX_EXTINCTION = 0.12;
 // The exponent at which the mist ends, how many heights above the foot its middle stands, and how
