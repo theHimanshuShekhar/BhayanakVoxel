@@ -1339,7 +1339,6 @@ impl Clouds {
         self.noise.as_ref().expect("made above")
     }
 
-    /// The frame's work that comes **before** the lit image is drawn, for a frame of `view` under
     /// Where in which buffer the march reads the sun at the falls' mist from: after
     /// [`Clouds::prepare`] of the frame, what is copied there is what it reads.
     pub(crate) fn mist_sun_target(&self) -> (&wgpu::Buffer, u64) {
@@ -1347,6 +1346,7 @@ impl Clouds {
         (&self.uniform, at as u64)
     }
 
+    /// The frame's work that comes **before** the lit image is drawn, for a frame of `view` under
     /// `weather` at `tier`, with `falls` the feet of the falls near the camera (in metres from the
     /// Planet's centre) that the mist sits at. `weather` none is the mist-only pass of a clear sky
     /// with a fall near (#371): no cloud layers, no shadow map and no density cache, only the
