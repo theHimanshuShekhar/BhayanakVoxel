@@ -494,7 +494,7 @@ fn ext_soft(p: vec3<f32>) -> f32 {
 // nothing smoothly on every side, so it has no dome and no flat bottom. Its thickness is given as
 // the optical depth through its middle: a great fall's mist takes less than half of what is behind
 // it, a small one's less still (`size.z`).
-const MIST_DEPTH = 0.6;
+const MIST_DEPTH = 0.3;
 // The most the mist of feet that overlap takes a metre.
 const MIST_MAX_EXTINCTION = 0.12;
 // The exponent at which a ball ends, and how many heights above the foot its middle stands.
