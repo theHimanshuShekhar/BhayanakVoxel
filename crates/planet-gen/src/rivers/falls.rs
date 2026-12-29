@@ -9,11 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use brick_store::{FallFoot, MIST_FALL_DROP_M, great_fall_foot};
 
-use super::{Edge, JITTER, PARTS, chord, jitter_of, norm};
+use super::{Edge, JITTER, Near, PARTS, chord, jitter_of, norm};
 
 use brick_store::VOXELS_PER_METRE as VPM;
 
-use crate::world_map::{NO_LAKE, NO_RECEIVER, WorldMap};
+use crate::world_map::{NO_LAKE, NO_RECEIVER, WarpCache, WorldMap};
 
 /// The fall of the ground from a river's texel to its receiver, in metres a metre between their
 /// middles, above which the reach is steep: two or more steep reaches one after another are a
@@ -393,18 +393,240 @@ fn pool_below(map: &WorldMap, to: (usize, u32, u32), from: [f64; 3]) -> Option<(
     Some((point, edge.level_at(t)))
 }
 
-/// The feet of the Planet's falls, for their spray (#370, #371): each run of steep reaches (and
-/// each tall fall) that drops [`MIST_FALL_DROP_M`] or more, where its water comes to rest
-/// ([`pool_below`]), in the order of the node the run ends at, one to a node, and none under a
-/// Glacier's ice. The same at any thread count.
+/// The step of the walk down a junction drop's face, and the farthest it goes, in metres.
+const JUNCTION_STEP_M: f64 = 0.5;
+const JUNCTION_WALK_M: f64 = 60.0;
+/// A junction drop's foot stands this far out in the pool from the first column of open water in
+/// front of its face, in metres: in front of the curtain and not in it.
+const JUNCTION_OUT_M: f64 = 1.5;
+/// Two feet nearer than this, in metres, are one fall's.
+const ONE_FALL_M: f64 = 20.0;
+
+/// One end of a river's reach at a node.
+#[derive(Clone, Copy)]
+struct End {
+    node: u32,
+    /// The texel whose river the reach is.
+    source: u32,
+    /// The water's surface there, in Voxels above sea level, and the river's half-width in metres.
+    level: f64,
+    half_width: f64,
+}
+
+/// A node where reaches meet at levels [`MIST_FALL_DROP_M`] or more apart: the lowest of them
+/// there, and the highest level and its widest half-width.
+struct Junction {
+    low: End,
+    top: f64,
+    half_width: f64,
+}
+
+/// The nodes where rivers meet at different heights, in the order of the node.
+fn junctions(map: &WorldMap, threads: usize) -> Vec<Junction> {
+    let routes = map.falls();
+    let river = map.river_bits();
+    let pieces = river.len().div_ceil(PIECE);
+    let mut ends: Vec<End> = machine::par_pieces(pieces, threads, |piece| {
+        let mut found = Vec::new();
+        each(river, piece, &mut |at| {
+            let from = map.texel_of(at);
+            let Some(to) = routes.receiver(map, from) else {
+                return;
+            };
+            let Some((hw, level, _)) = Edge::ends(map, from, to) else {
+                return;
+            };
+            for (k, node) in [at, map.index_of(to.0, to.1, to.2)].into_iter().enumerate() {
+                found.push(End {
+                    node,
+                    source: at,
+                    level: level[k],
+                    half_width: hw[k],
+                });
+            }
+        });
+        found
+    })
+    .concat();
+    // By node; at a node the lowest first, the widest of equal ones first.
+    ends.sort_unstable_by(|a, b| {
+        a.node
+            .cmp(&b.node)
+            .then_with(|| a.level.total_cmp(&b.level))
+            .then_with(|| b.half_width.total_cmp(&a.half_width))
+            .then_with(|| a.source.cmp(&b.source))
+    });
+    ends.chunk_by(|a, b| a.node == b.node)
+        .filter_map(|at_node| {
+            let (low, top) = (at_node[0], at_node[at_node.len() - 1].level);
+            let half_width = at_node
+                .iter()
+                .filter(|end| top - end.level < VPM)
+                .fold(0.0_f64, |widest, end| widest.max(end.half_width));
+            (top - low.level >= MIST_FALL_DROP_M * VPM).then_some(Junction {
+                low,
+                top,
+                half_width,
+            })
+        })
+        .collect()
+}
+
+/// The foot of the fall at a junction drop, where the higher river's water is held over the
+/// lower one's bed and runs down the face as a curtain (`Near::shape`): the walk goes from the
+/// node along the lower reach, over the ground and water as they are shaped, to the first open
+/// water at the lower river's level, and [`JUNCTION_OUT_M`] on. `None` where the walk finds no
+/// such water, or the water that stands over it is less than [`MIST_FALL_DROP_M`] higher.
+fn junction_foot(map: &WorldMap, junction: &Junction) -> Option<FallFoot> {
+    let planet = f64::from(map.radius());
+    let node = node_at(map, map.texel_of(junction.low.node));
+    let near = Near::scan(map, &[node], 1.0, true)?;
+    let edge = Edge::make(
+        map,
+        map.texel_of(junction.low.source),
+        0.0,
+        node,
+        f64::INFINITY,
+    )?;
+    let mut pts = edge.pts;
+    if chord(pts[PARTS], node) < chord(pts[0], node) {
+        pts.reverse();
+    }
+    let mut cache = WarpCache::default();
+    // The highest water seen, and the first open water at the lower level: how far along it is.
+    let mut highest = f64::NEG_INFINITY;
+    let mut pooled: Option<(f64, [f64; 3], f64)> = None;
+    let mut walked = 0.0;
+    'walk: for seg in pts.windows(2) {
+        let long = chord(seg[0], seg[1]) * planet / VPM;
+        let steps = (long / JUNCTION_STEP_M).ceil().max(1.0) as u32;
+        for k in 1..=steps {
+            walked += long / f64::from(steps);
+            if walked > JUNCTION_WALK_M {
+                break 'walk;
+            }
+            let t = f64::from(k) / f64::from(steps);
+            let dir = norm(std::array::from_fn(|c| {
+                seg[0][c] + (seg[1][c] - seg[0][c]) * t
+            }));
+            let low = edge.level_at(edge.nearest(dir, planet).1);
+            let elevation = map.fields_at_map(dir).elevation;
+            let shaped = near.shape_cached(dir, elevation, 0.0, 1.0, &mut cache);
+            let ground = elevation + shaped.offset;
+            let open =
+                shaped.water.is_finite() && shaped.water <= low + 0.5 * VPM && ground < low;
+            match pooled {
+                None if open => pooled = Some((walked, dir, shaped.water)),
+                None => highest = highest.max(shaped.water),
+                Some((first, ..)) if open => {
+                    pooled = Some((first, dir, shaped.water));
+                    if walked - first >= JUNCTION_OUT_M {
+                        break 'walk;
+                    }
+                }
+                Some(_) => break 'walk,
+            }
+        }
+    }
+    let (_, point, level) = pooled?;
+    let drop = (highest.min(junction.top) - level) / VPM;
+    (drop >= MIST_FALL_DROP_M)
+        .then(|| foot_at(map, point, level, drop, junction.half_width))
+        .flatten()
+}
+
+/// The node of the texel `(f, i, j)`: where its river's reach starts.
+fn node_at(map: &WorldMap, (f, i, j): (usize, u32, u32)) -> [f64; 3] {
+    let (jx, jy) = jitter_of(map.seed(), f, i, j, 0);
+    map.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER)
+}
+
+/// The foot at the map's direction `point`, its water `level` Voxels above sea level, of a fall
+/// that drops `drop` metres from a river `half_width` metres to each side. `None` under a
+/// Glacier, where the fall is inside the ice: no spray to see.
+fn foot_at(
+    map: &WorldMap,
+    point: [f64; 3],
+    level: f64,
+    drop: f64,
+    half_width: f64,
+) -> Option<FallFoot> {
+    let up = map.warp().inverse_direction(point, 1.0);
+    if map.fields_at(up).ice > level {
+        return None;
+    }
+    let planet = f64::from(map.radius());
+    Some(great_fall_foot(
+        up.map(|c| c * (planet + level)),
+        drop,
+        2.0 * half_width,
+    ))
+}
+
+/// `feet` with those of `more` that are a fall of their own: the biggest drops first (ties by
+/// their brick), each kept if no foot kept so far is within [`ONE_FALL_M`], in the order of
+/// `more`.
+fn with_other_falls(mut feet: Vec<FallFoot>, more: Vec<FallFoot>) -> Vec<FallFoot> {
+    let apart = ONE_FALL_M * VPM;
+    let cell = |at: [f64; 3]| at.map(|v| (v / apart).floor() as i64);
+    let mut held: BTreeMap<[i64; 3], Vec<[f64; 3]>> = BTreeMap::new();
+    for foot in &feet {
+        held.entry(cell(foot.at)).or_default().push(foot.at);
+    }
+    let mut order: Vec<usize> = (0..more.len()).collect();
+    order.sort_by(|&a, &b| {
+        more[b]
+            .drop_m
+            .total_cmp(&more[a].drop_m)
+            .then_with(|| more[a].coord.0.cmp(&more[b].coord.0))
+    });
+    let mut kept = vec![false; more.len()];
+    for i in order {
+        let at = more[i].at;
+        let c = cell(at);
+        let taken = (0..27).any(|n| {
+            let key = [c[0] + n % 3 - 1, c[1] + n / 3 % 3 - 1, c[2] + n / 9 - 1];
+            held.get(&key).is_some_and(|others| {
+                others.iter().any(|o| {
+                    (0..3).map(|k| (o[k] - at[k]) * (o[k] - at[k])).sum::<f64>() < apart * apart
+                })
+            })
+        });
+        if !taken {
+            held.entry(c).or_default().push(at);
+            kept[i] = true;
+        }
+    }
+    feet.extend(
+        more.into_iter()
+            .zip(kept)
+            .filter_map(|(foot, keep)| keep.then_some(foot)),
+    );
+    feet
+}
+
+/// The feet of the Planet's falls, for their spray (#370, #371), of two kinds. First each run of
+/// steep reaches (and each tall fall) that drops [`MIST_FALL_DROP_M`] or more, where its water
+/// comes to rest ([`pool_below`]), in the order of the node the run ends at, one to a node. Then
+/// each drop as big where two rivers meet ([`junction_foot`]), in the order of its node, unless
+/// a foot is there already ([`ONE_FALL_M`]). None under a Glacier's ice. The same at any thread
+/// count.
 pub(crate) fn mist_falls(map: &WorldMap, threads: usize) -> Vec<FallFoot> {
+    let runs = run_feet(map, threads);
+    let junctions = junctions(map, threads);
+    let others = machine::par_map(&junctions, 4, threads, |j| junction_foot(map, j))
+        .into_iter()
+        .flatten()
+        .collect();
+    with_other_falls(runs, others)
+}
+
+/// The feet of the runs of steep reaches.
+pub(super) fn run_feet(map: &WorldMap, threads: usize) -> Vec<FallFoot> {
     let routes = map.falls();
     let river = map.river_bits();
     let planet = f64::from(map.radius());
-    let node = |(f, i, j): (usize, u32, u32)| {
-        let (jx, jy) = jitter_of(map.seed(), f, i, j, 0);
-        map.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER)
-    };
+    let node = |at| node_at(map, at);
     // A falling reach: the texel it runs to, the surface's level at its top and at its foot in
     // Voxels, and the half-width at its foot in metres.
     let reach = |at: u32| -> Option<(u32, f64, f64, f64)> {
@@ -438,7 +660,6 @@ pub(crate) fn mist_falls(map: &WorldMap, threads: usize) -> Vec<FallFoot> {
         let held = runs.entry(next).or_insert((top, foot, hw));
         *held = (held.0.max(top), held.1.min(foot), held.2.max(hw));
     }
-    let warp = map.warp();
     runs.into_iter()
         .filter_map(|(to, (top, foot, hw))| {
             let at = map.texel_of(to);
@@ -448,16 +669,7 @@ pub(crate) fn mist_falls(map: &WorldMap, threads: usize) -> Vec<FallFoot> {
             if drop < MIST_FALL_DROP_M {
                 return None;
             }
-            let up = warp.inverse_direction(point, 1.0);
-            // Under a Glacier the fall is inside the ice: no spray to see.
-            if map.fields_at(up).ice > foot {
-                return None;
-            }
-            Some(great_fall_foot(
-                up.map(|c| c * (planet + foot)),
-                drop,
-                2.0 * hw,
-            ))
+            foot_at(map, point, foot, drop, hw)
         })
         .collect()
 }

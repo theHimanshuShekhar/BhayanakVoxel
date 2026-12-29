@@ -3747,6 +3747,110 @@ mod tests {
         );
     }
 
+    /// A drop where two rivers meet throws spray as a steep reach does (#371): each junction
+    /// drop of [`MIST_FALL_DROP_M`] or more on the test Planet has a foot by it, but where the
+    /// walk finds no face, ice covers it or a lake holds it. A junction's foot is at the surface
+    /// of open water (not in rock, not under water), and no two feet are one fall's.
+    #[test]
+    fn a_drop_where_two_rivers_meet_has_a_mist_foot() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let feet = crate::rivers::mist_falls(m, machine::threads());
+        let apart = |a: [f64; 3], b: [f64; 3]| {
+            (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum::<f64>().sqrt() / VPM
+        };
+        let (mut drops, mut listed) = (0, 0);
+        for drop in junction_drops(usize::MAX) {
+            if drop.hi_m - drop.lo_m < brick_store::MIST_FALL_DROP_M + 1.0
+                || !drop.near.lakes.is_empty()
+            {
+                continue;
+            }
+            let up = m.warp().inverse_direction(drop.node, 1.0);
+            if m.fields_at(up).ice > drop.lo_m * VPM {
+                continue;
+            }
+            drops += 1;
+            let at = up.map(|c| c * (planet + drop.lo_m * VPM));
+            if feet.iter().any(|foot| apart(foot.at, at) < 60.0) {
+                listed += 1;
+            }
+        }
+        assert!(drops > 0, "no junction drop on the test Planet");
+        assert!(listed * 10 >= drops * 9, "{listed} of {drops} junction drops have a foot");
+        // The junctions' own feet, those that the runs do not have.
+        let runs = crate::rivers::falls::run_feet(m, machine::threads());
+        let others = &feet[runs.len()..];
+        assert!(!others.is_empty(), "no foot from a junction drop");
+        for foot in others {
+            let out = foot.at.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let up = foot.at.map(|x| x / out);
+            let mut cache = WarpCache::default();
+            let dir = m.warped_direction(up, 1.0, &mut cache);
+            let near = Near::build_map(m, &[dir], 1.0).expect("a river at a foot");
+            let elevation = m.fields_at_map(dir).elevation;
+            let shaped = near.shape_cached(dir, elevation, 0.0, 1.0, &mut cache);
+            let level = out - planet;
+            assert!(
+                (shaped.water - level).abs() < 0.5 * VPM && elevation + shaped.offset < level,
+                "water {} and ground {} at a foot at {level}",
+                shaped.water,
+                elevation + shaped.offset
+            );
+            assert!(
+                feet.iter()
+                    .filter(|other| apart(other.at, foot.at) < 20.0)
+                    .count()
+                    == 1,
+                "two feet for one fall"
+            );
+        }
+    }
+
+    /// The fall close by at 20.813 N 51.153 E on the home Planet drops 25 m where two rivers meet,
+    /// with no steep reach: its foot is listed, in the pool (#371).
+    #[test]
+    #[ignore = "slow without a cached map: builds the full-size world map, minutes"]
+    fn the_junction_drop_by_the_home_planets_near_fall_has_a_mist_foot() {
+        use crate::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, cache};
+        let dir = cache::default_dir();
+        let m = cache::load_or_build(
+            dir.as_deref(),
+            0xB4A7_A9AC,
+            WORLD_MAP_SIZE,
+            WORLD_RADIUS,
+            machine::threads(),
+        )
+        .map;
+        let started = std::time::Instant::now();
+        let runs = crate::rivers::falls::run_feet(&m, machine::threads());
+        let runs_took = started.elapsed();
+        let feet = crate::rivers::mist_falls(&m, machine::threads());
+        eprintln!(
+            "{} feet of runs in {runs_took:.2?}, {} of junctions, {:.2?} for the list on {} threads",
+            runs.len(),
+            feet.len() - runs.len(),
+            started.elapsed() - runs_took,
+            machine::threads()
+        );
+        let (lat, lon) = (20.813_337_f64.to_radians(), 51.153_423_f64.to_radians());
+        let place = [lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()]
+            .map(|c| c * (f64::from(m.radius()) + 1394.0 * VPM));
+        let near: Vec<_> = feet[runs.len()..]
+            .iter()
+            .filter(|foot| {
+                (0..3)
+                    .map(|k| (foot.at[k] - place[k]) * (foot.at[k] - place[k]))
+                    .sum::<f64>()
+                    .sqrt()
+                    < 60.0 * VPM
+            })
+            .collect();
+        eprintln!("by the near fall: {near:?}");
+        assert_eq!(near.len(), 1, "one junction foot by the near fall");
+        assert!(near[0].drop_m > 20.0, "{}", near[0].drop_m);
+    }
+
     /// The reaches of tall falls are routed the same at 1, 4 and all threads, and every river
     /// there comes to an end going down: no river is routed round in a ring (#370).
     #[test]
