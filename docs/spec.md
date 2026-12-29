@@ -82,7 +82,7 @@ Every Milestone is **done** only when all of the following hold:
   - The character controller: walk, run, crouch, jump, swim, climb with stamina, fly.
   - The camera modes and the full **Zoom** to ~20 R (scroll plus the cinematic key, with an orbit look-around).
   - The voxel avatar.
-- **Editing:** the Material set loaded from a data file, the palette and hotbar UI, Brushes (dig, place, smooth/flatten), hardness-timed digging, and local-tangent snapping.
+- **Editing:** the Material set loaded from a data file, the palette and hotbar UI, Brushes (dig, place, smooth/flatten), hardness-timed digging, and local-tangent snapping. **Editing is switched on and off** by a key (`B` by default) and is off each time the game opens: off, there is no hotbar and no Ghost, a click changes nothing and the tool keys do nothing (decided 2026-12-29).
 - **Saves:** SQLite, the Edit journal, checkpoints, backups, named worlds, the start menu, and the generator-version guard.
 
 **Acceptance**
@@ -303,7 +303,7 @@ Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. These are 
       - The player comes back at their **Home** (a bed, or an activated Waystone chosen as Home), or at the Spawn without one.
       - No other penalty. Creative players cannot die.
     - **Needs:** health, a gentle hunger, and **Exposure**: cold, heat and a lack of air in harsh Biomes and on hostile Planets, kept off by clothing, suits and shelter. Exposure is a rung of the goal chain on the way to the Rocket.
-    - **HUD:** minimal and fading. Bars show while they change or run low; the compass strip and minimap stay; one key hides everything.
+    - **HUD:** minimal and fading. Bars show while they change or run low; the compass strip and minimap stay; one key hides everything. Survival has no Editing switch, which is Creative's: what the character holds decides what a click does (a Tool digs, a Piece places).
       - A small, always-on **look-at label** names what the player aims at: its Material or Plant, the Tool and tier that digs it, and whose Container, Grave or Claim it is.
     - **Ruins:** dense and of many kinds (towers, camps, cave shrines, empty villages, alien sites on other Planets), each kind tied to Biomes and Planets. They are made from Ruin kinds fitted to the ground by placement rules, as forgotten Voxels like Plants; only their loot Containers and Waystones keep a record (ADR 0011).
       - A Ruin holds progress on the goal chain (Recipe book unlocks, rare Materials), often a Waystone, and modest loot.
