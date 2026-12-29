@@ -449,3 +449,100 @@ fn a_full_moon_tints_open_ground_blue_and_leaves_a_warm_lamps_pool_warm() {
         "the Moon's tint reaches into the lamp's pool: {pool:?}"
     );
 }
+
+/// The Moon's path on the water (#621): soft and wide under the Moon in both views, and none with a
+/// new Moon. The same water is seen with the Moon ahead and with it off to the side. On a Planet
+/// whose up is well off the grid's the water's Voxels are a staircase whose treads are not the
+/// water's plane, and the path still lies under the Moon.
+#[test]
+fn the_moon_lays_a_path_on_the_water_and_a_new_moon_none() {
+    for tilt in [0.0, 0.6] {
+        moon_path(tilt);
+    }
+}
+
+fn moon_path(tilt: f64) {
+    const RADIUS: f64 = 100_000.0;
+    let water = material(MaterialTable::built_in(), "water");
+    let (sin, cos) = tilt.sin_cos();
+    // From the level frame, up +y, to the Planet's frame at the water.
+    let turned = move |[x, y, z]: [f64; 3]| [x, y * cos - z * sin, y * sin + z * cos];
+    let [_, middle_y, middle_z] = turned([0.0, RADIUS, 0.0]).map(|c| c.round() as i32);
+    let mut store = BrickStore::new();
+    for x in -128..128 {
+        for z in middle_z - 128..middle_z + 128 {
+            for y in middle_y - 120..middle_y + 120 {
+                let over = f64::from(y) * cos + (f64::from(z) + 0.5) * sin - RADIUS;
+                if (-4.0..0.0).contains(&over) {
+                    store.set(VoxelCoord([x, y, z]), Some(water));
+                }
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let height = 0.45f32;
+    // Down at the water along the mirror of a Moon straight ahead.
+    let camera = {
+        let down = [0.0, -f64::from(height.sin()), f64::from(height.cos())];
+        let at = [0.0, RADIUS, 48.0];
+        let from = [0, 1, 2].map(|a| at[a] - down[a] * 80.0);
+        let mut camera = Camera::looking_at(from, at);
+        camera.carry_up(turned([0.0, 1.0, 0.0]));
+        camera.position = turned(from);
+        camera.fov_y = 0.3;
+        camera
+    };
+    // The mean and the least luminance of the middle of the image, in both views.
+    let render = |bearing: f32, phase: f32| {
+        let mut gpu = Offscreen::new(96, 96, &scene).unwrap();
+        gpu.set_ground_level(RADIUS);
+        gpu.set_stages(Stages::default());
+        gpu.set_flat_ambient(false);
+        gpu.set_water_tier(render::WaterTier::FLOOR);
+        gpu.set_water_wind(Some([0.0; 3]));
+        gpu.set_water_time(0.0);
+        gpu.set_day_sky(DaySky::at(0.0), true);
+        let level = [
+            bearing.sin() * height.cos(),
+            height.sin(),
+            bearing.cos() * height.cos(),
+        ];
+        let towards = turned(level.map(f64::from)).map(|c| c as f32);
+        gpu.set_moon_body(Some(MoonBody::new(towards, 0.0045, phase).expect("a moon")));
+        let primary = gpu.render(&camera);
+        let reference = gpu.render_reference(&camera, 16);
+        [primary, reference].map(|image| {
+            let luminance: Vec<f32> = (32..64)
+                .flat_map(|y| (32..64).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let at = (y * image.width + x) as usize * 4;
+                    let [r, g, b] = [0, 1, 2].map(|c| image.rgba[at + c]);
+                    0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
+                })
+                .collect();
+            let mean = luminance.iter().sum::<f32>() / luminance.len() as f32;
+            (mean, luminance.iter().copied().fold(f32::MAX, f32::min))
+        })
+    };
+    let (ahead, aside) = (render(0.0, 1.0), render(1.6, 1.0));
+    let (new_ahead, new_aside) = (render(0.0, 0.0), render(1.6, 0.0));
+    for (view, name) in [(0, "Primary"), (1, "the Reference")] {
+        eprintln!(
+            "tilt {tilt}, {name}: ahead {:?}, aside {:?}, new Moon {:?} and {:?}",
+            ahead[view], aside[view], new_ahead[view], new_aside[view]
+        );
+        assert!(
+            ahead[view].0 > 1.5 * aside[view].0,
+            "tilt {tilt}: {name} has no path under the Moon"
+        );
+        // No single dots: the darkest pixel of the path is brighter than the water beside it.
+        assert!(
+            ahead[view].1 > aside[view].0,
+            "tilt {tilt}: {name}: the path is broken into dots"
+        );
+        assert!(
+            (new_ahead[view].0 - new_aside[view].0).abs() < 0.1 * new_aside[view].0.max(2.0),
+            "tilt {tilt}: {name} has a path with a new Moon"
+        );
+    }
+}

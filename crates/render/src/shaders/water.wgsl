@@ -34,6 +34,9 @@ struct WaterSurface {
     // The mirrored direction of the view about it, kept above the surface and on `face`'s side, so
     // that it is the direction a ray can leave that face along (`water_leave`) in either view.
     reflected: vec3<f32>,
+    // The plane's own mirror: kept above the surface only, not turned to `face`'s side, which on the
+    // tilted grid is off the plane. The Moon's path lies in it (#621).
+    plane: vec3<f32>,
     // The face the mirror leaves by: the hit's own, or the tread over a side face of the staircase
     // (`water_tread`).
     face: vec3<f32>,
@@ -308,6 +311,7 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
     if below < 0.0 {
         reflected -= 2.0 * below * up;
     }
+    surface.plane = reflected;
     // A side face looks at the camera and its mirror goes away from it: folded to that face's side the
     // mirror would be turned back at the camera, and a staircase's treads and risers would show two
     // skies, in stripes. That is why a step's face is the tread's (`water_tread`); a wall's mirror
@@ -332,12 +336,42 @@ fn water_body(colour: vec3<f32>, surface: WaterSurface) -> vec3<f32> {
 // the sun's cone, and zero outside. The disc's own radiance is the sun's light on a surface facing it
 // (`sun_radiance`, albedo times it by the cosine) over the solid angle of the disc's cosine mean, so
 // that a mirror of the sun and the sun's next-event sample for a diffuse surface add up to the same light.
-fn water_sun_disc(dir: vec3<f32>, glint: f32) -> vec3<f32> {
+fn water_sun_disc(dir: vec3<f32>, plane: vec3<f32>, glint: f32) -> vec3<f32> {
+    // By night the key light is the Moon, and the mirror shows its path (`water_moon_path`) instead.
+    // lighting: Sun and shadows
+    // lighting: Moon and stars
+    if frame.moon.w <= 1.0 && dot(normalize(frame.sun.xyz), frame.moon.xyz) > 0.99999 {
+        // lighting: Moon and stars
+        return water_moon_path(plane, frame.moon.xyz) * glint;
+    }
     // lighting: Sun and shadows
     let inside = dot(dir, normalize(frame.sun.xyz)) >= frame.sun.w;
     // lighting: Sun and shadows
     let radiance = frame.sun_radiance.xyz / (2.0 * max(1.0 - frame.sun.w, 1e-6));
     return select(vec3<f32>(0.0), radiance * glint, inside);
+}
+
+// The root mean square slope of the waves too small for the mirror's normal. They spread the Moon's
+// image into a path (#621).
+const MOON_PATH_SLOPE: f32 = 0.07;
+
+// The Moon as the water mirrors it along `dir` (#621): the disc's light over the directions that the
+// small waves turn a mirrored ray to, as the disc alone falls between the pixels or shows as single
+// dots. A slope turns the ray by twice it up and down, and by that times the sine of the Moon's height
+// sideways, so the path is long towards the camera.
+fn water_moon_path(dir: vec3<f32>, moon: vec3<f32>) -> vec3<f32> {
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), normalize(atmo.up.xyz), atmosphere_on());
+    let height = dot(moon, up);
+    if height <= 0.0 || dot(dir, moon) <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let rise = normalize(up - moon * height);
+    let steep = max(height, 0.05);
+    let slope = vec2<f32>(dot(dir, rise) / 2.0, dot(dir, cross(moon, rise)) / (2.0 * steep));
+    let spread = MOON_PATH_SLOPE * MOON_PATH_SLOPE;
+    // The key light by night, which is the Moon.
+    // lighting: Sun and shadows
+    return frame.sun_radiance.xyz * (exp(-dot(slope, slope) / spread) / (4.0 * spread * steep));
 }
 
 // What a mirror that finds no surface sees along `dir`: the sky as the water's own surface sees it
@@ -348,13 +382,14 @@ fn water_sun_disc(dir: vec3<f32>, glint: f32) -> vec3<f32> {
 // light's disc is the sun's by day and the moon's by night, so the moon's own disc is not added: it
 // would be counted twice. `sun_seen` is how much of the disc shows (0 to 1: Primary, which casts no
 // ray along the mirror, takes the sun's visibility at the surface for it; the Reference, which
-// traced the ray, passes 1). `glint` is the body's glint scale (`WaterSurface.glint`).
-fn water_sky(dir: vec3<f32>, sun_seen: f32, glint: f32) -> vec3<f32> {
+// traced the ray, passes 1). `plane` is the plane's mirror (`WaterSurface.plane`), for the Moon's
+// path. `glint` is the body's glint scale (`WaterSurface.glint`).
+fn water_sky(dir: vec3<f32>, plane: vec3<f32>, sun_seen: f32, glint: f32) -> vec3<f32> {
     // lighting: Sky and atmosphere
     let sky_light = night_violet(reflected_sky(dir));
     // lighting: Moon and stars
     let stars = water_night_stars(dir, sky_light);
-    return sky_light + stars + water_sun_disc(dir, glint) * sun_seen;
+    return sky_light + stars + water_sun_disc(dir, plane, glint) * sun_seen;
 }
 
 // What the straight-on ray under a water hit found.

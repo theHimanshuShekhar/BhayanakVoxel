@@ -254,7 +254,7 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         var mirror = traced.xyz;
         if traced.w < 0.5 {
             // lighting: Water
-            mirror = water_sky(water.reflected, clamp(sun / facing, 0.0, 1.0), water.glint);
+            mirror = water_sky(water.reflected, water.plane, clamp(sun / facing, 0.0, 1.0), water.glint);
         }
         // lighting: Water
         light = mix(light, mirror, water.fresnel);

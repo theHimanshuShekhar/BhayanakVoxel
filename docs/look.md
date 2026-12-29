@@ -121,6 +121,7 @@ No light is tinted at night either: the violet and the silver-blue are the Grade
 - **The shadow's handoff** between the sun and the Moon (ADR 0005) is over a lead of 0.0005 U by day, divided by the pre-exposure scale at night.
 - **Pre-exposure** ([Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)): light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure, by its whole stops, from none by day to at most 10 (×1024). It changes nothing you can see. The handoff above, the denoiser's floors and the light cache's smallest step follow the same scale. At ×1024 an image holds at most about 64 U; the brightest emitter (the molten core, 12 U) is under it.
 - **No Moon:** the ground is nearly black, and the skyline shows against the faint starry sky.
+- **The Moon in water** is a soft path under it ([`water.md`](water.md)).
 - **Emitters** have real strengths, per Material, in U:
 
 | Material | Strength | What it looks like |

@@ -216,6 +216,8 @@ fn radiance(
     var mirror_dir = vec3<f32>(0.0, 0.0, 1.0);
     // The glint scale of the water body whose mirror this ray may be (water.wgsl, #386).
     var mirror_glint = 1.0;
+    // The plane's mirror of that water (`WaterSurface.plane`), for the Moon's path (#621).
+    var mirror_plane = vec3<f32>(0.0);
     // The water hit whose mirror this ray is and the distance already skipped past staircase steps
     // before this ray's origin, for comparing and hazing the mirror (#386).
     var mirror_origin = miss();
@@ -249,7 +251,7 @@ fn radiance(
         if !hit.hit {
             if mirrored {
                 // lighting: Water
-                light += throughput * water_sky(ray.dir, 1.0, mirror_glint);
+                light += throughput * water_sky(ray.dir, mirror_plane, 1.0, mirror_glint);
             } else if depth == 0u {
                 // lighting: Sky and atmosphere
                 light += throughput * sky(ray.dir);
@@ -314,13 +316,14 @@ fn radiance(
             // lighting: Water
             colour = water_body(water_see_through(first, hit, colour, FLAT_COLOURS, style), water);
             mirror_glint = water.glint;
+            mirror_plane = water.plane;
             if hashed_f32(pixel_seed, sample, WATER_COIN_DIM) < water.fresnel {
                 mirrored = true;
                 mirror_origin = hit;
                 // A wall of water mirrors the sky alone, as Primary's does (water.wgsl).
                 if water.riser {
                     // lighting: Water
-                    light += throughput * water_sky(water.reflected, 1.0, water.glint);
+                    light += throughput * water_sky(water.reflected, water.plane, 1.0, water.glint);
                     break;
                 }
                 // The mirror goes on past the sun-and-sky-only view's first surface too.
