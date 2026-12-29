@@ -92,7 +92,8 @@ fn every_lever_is_at_its_floor_on_the_low_end_and_full_on_the_high_end() {
 }
 
 /// A card as its driver reports it (#646), a little under its size, meets the levers' ends: a
-/// 4 GB one is at the floor, a 12 GB one has every lever full and a 16 GB one the reach too.
+/// 4 GB one is at the floor, a 5 GB one half way, a 6 GB or 8 GB one has every lever full and a
+/// 16 GB one the reach too.
 #[test]
 fn a_card_that_reports_a_little_under_its_size_is_at_that_size_for_the_levers() {
     let [low, _, high] = machines();
@@ -111,8 +112,54 @@ fn a_card_that_reports_a_little_under_its_size_is_at_that_size_for_the_levers() 
         })
     };
     assert_eq!(on(4044), low);
-    assert_eq!(on(12_282), Levers::FULL);
+    let half = on(5059);
+    assert!(
+        half.cover_density > low.cover_density && half.cover_density < 1.0,
+        "{half:?}"
+    );
+    assert_eq!(on(6009), Levers::FULL);
+    assert_eq!(on(8188), Levers::FULL);
     assert_eq!(on(16_311), high);
+}
+
+/// A good card does not make up for a PC with little free memory (#646): the levers are those of
+/// the same PC whose card is not known. The reach is the threads' and the card's alone, and the
+/// starting bias holds it to the memory.
+#[test]
+fn a_good_card_with_little_free_memory_has_the_levers_of_the_memory() {
+    let [low, _, high] = machines();
+    let with = |gib: u64, video_memory| {
+        Levers::for_profile(&machine::Profile {
+            memory: gib * GIB,
+            video_memory,
+            ..profile(32, 0)
+        })
+    };
+    let card = Some(24 * GIB);
+    assert_eq!(
+        with(5, card),
+        Levers {
+            detail_reach: high.detail_reach,
+            ..low
+        }
+    );
+    for gib in [5, 6, 8, 10, 11, 24] {
+        let unknown = with(gib, None);
+        assert_eq!(
+            with(gib, card),
+            Levers {
+                detail_reach: high.detail_reach,
+                ..unknown
+            },
+            "{gib} GiB free"
+        );
+    }
+    let half = with(8, card);
+    assert!(
+        half.cover_density > low.cover_density && half.cover_density < 1.0,
+        "{half:?}"
+    );
+    assert_eq!(with(11, card), high);
 }
 
 #[test]
@@ -137,8 +184,8 @@ fn a_later_lever_moves_only_when_the_ones_before_are_at_their_floor() {
             ),
         ]
     };
-    // As a machine gets weaker: from 12 GiB of video memory down to 4, by 64 MiB.
-    for mib in (4 * 1024..=12 * 1024).step_by(64) {
+    // As a machine gets weaker: from 6 GiB of video memory down to 4, by 16 MiB.
+    for mib in (4 * 1024..=6 * 1024).step_by(16) {
         let mut machine = profile(32, 0);
         machine.video_memory = Some(mib * machine::MIB);
         let levers = Levers::for_profile(&machine);

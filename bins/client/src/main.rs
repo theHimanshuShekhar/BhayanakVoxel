@@ -3476,9 +3476,8 @@ mod tests {
             // Both ends of the levers, as the table in the pull request says.
             match gib {
                 4 => assert_eq!(levers.plant_levels, planet_gen::planet::PLANT_LEVELS_FLOOR),
-                12 => assert_eq!(levers, Levers::FULL),
                 16 | 24 => assert!(levers.detail_reach > 1.0),
-                _ => assert!(levers.cover_density < 1.0),
+                _ => assert_eq!(levers, Levers::FULL),
             }
             // The low end's own run is as it was, whatever card the PC has.
             assert_eq!(
