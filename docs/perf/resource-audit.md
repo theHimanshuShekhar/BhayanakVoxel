@@ -2297,7 +2297,7 @@ Follow-ups (none blocks the merge):
   61 tall reaches. The walk round four falls that found breaks, the worst a step of about 5.5 m
   (16.63° S, 177.10° W), was made before the tall-fall round and has not been walked again.
 
-### The tall-fall round (generator 40)
+### The tall-fall round (generator 41)
 
 `gen_cost` on its 2048² map, one thread, release, `--sets "spawn ring,river" --stride 8 --runs 1`,
 main `cfbfd90d` and the branch back to back on the dev box (14 threads, load average 8 to 14 from

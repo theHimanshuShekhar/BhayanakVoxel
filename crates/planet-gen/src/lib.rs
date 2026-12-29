@@ -141,12 +141,15 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// 39 is the vines of cliffs (#530): a skin of vines on steep rock and curtains from leaning
 /// cliffs' lips in the jungles and Wetlands, and leaning cliffs in the Jungle mountains.
 ///
-/// 40 is the falls (#370, #371): a curtain of water over the face of a junction drop of 2 m or
+/// 40 puts a river's or a lake's bed at least a Voxel under its water (#621), so that no dry
+/// steps of a shallow bed show through it.
+///
+/// 41 is the falls (#370, #371): a curtain of water over the face of a junction drop of 2 m or
 /// more and of a steep stretch of a river, water to both tracers, its bricks in the side table
 /// with the fall flag; and tall falls, where steep rivers side by side join into one stream in a
-/// narrow rock channel. 40 also covers the tree levers (#534), which changed the high end's bytes
+/// narrow rock channel. 41 also covers the tree levers (#534), which changed the high end's bytes
 /// a little without a number of their own.
-pub const GENERATOR_VERSION: u32 = 40;
+pub const GENERATOR_VERSION: u32 = 41;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
