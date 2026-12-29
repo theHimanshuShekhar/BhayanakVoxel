@@ -102,6 +102,7 @@ const HIGHLIGHT_STEP = 0.5;
 // Under a canopy (camera_exposure.rs `canopy_stops`, which says what these are).
 const CANOPY_SHARE = vec2<f32>(0.2, 0.55);
 const CANOPY_MOON_STOPS = 4.0;
+const CANOPY_GOLDEN_STOPS = 0.35;
 
 // The Lottes curve (post.rs `Lottes`): contrast, shoulder, the most light it holds, and the grey
 // it takes to what grey.
@@ -144,10 +145,11 @@ fn daylight_weight() -> f32 {
 }
 
 // The stops the camera opens further under a canopy (camera_exposure.rs `canopy_stops`): by the
-// Moon.
+// Moon, and at the Golden hour.
 fn canopy_stops() -> f32 {
     let canopy = smoothstep(CANOPY_SHARE.x, CANOPY_SHARE.y, sky_share[1]);
-    return canopy * CANOPY_MOON_STOPS * saturate(post.dusk.w);
+    return canopy * (CANOPY_MOON_STOPS * saturate(post.dusk.w)
+        + CANOPY_GOLDEN_STOPS * post.light.w * daylight_weight());
 }
 
 // The least and the most stops the light allows (camera_exposure.rs `exposure_window`). Outdoors

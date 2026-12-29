@@ -1249,6 +1249,10 @@ mod tests {
             "CANOPY_MOON_STOPS",
             format!("{:?}", camera_exposure::CANOPY_MOON_STOPS),
         );
+        has(
+            "CANOPY_GOLDEN_STOPS",
+            format!("{:?}", camera_exposure::CANOPY_GOLDEN_STOPS),
+        );
         has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
         has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
         has("NIGHT_COOL", vec3(NIGHT_COOL));

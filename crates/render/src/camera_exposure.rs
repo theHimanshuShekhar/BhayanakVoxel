@@ -49,6 +49,9 @@ pub const CANOPY_SHARE: [f32; 2] = [0.2, 0.55];
 /// nearly black. The highlights still hold the camera to 4 stops over the night limit for a lamp
 /// (`post.wgsl` `exposure_adapt`), so more than this changes nothing.
 pub const CANOPY_MOON_STOPS: f32 = 4.0;
+/// The stops it opens further under a canopy at the Golden hour, by day (#621): deep shade a
+/// little brighter.
+pub const CANOPY_GOLDEN_STOPS: f32 = 0.35;
 
 /// The most light is multiplied by before it is stored ([`pre_exposure_stops`]), as a power of
 /// two: what the brightest Material gives (12 U) is still far under half a float's end (65504).
@@ -217,13 +220,14 @@ pub fn daylight_weight(share: f32) -> f32 {
 }
 
 /// The stops the camera opens further under a canopy (#621): `leaves` of the probe's rays end in
-/// foliage ([`CANOPY_SHARE`]) and `moonlit` is the Moon's share of the night's light.
+/// foliage ([`CANOPY_SHARE`]), `moonlit` is the Moon's share of the night's light, `golden` how
+/// much of the Golden hour there is, and `daylight` the daylight's weight ([`daylight_weight`]).
 /// `post.wgsl` has the same.
-pub fn canopy_stops(leaves: f32, moonlit: f32) -> f32 {
+pub fn canopy_stops(leaves: f32, moonlit: f32, golden: f32, daylight: f32) -> f32 {
     let [from, to] = CANOPY_SHARE;
     let x = ((leaves - from) / (to - from)).clamp(0.0, 1.0);
     let canopy = x * x * (3.0 - 2.0 * x);
-    canopy * CANOPY_MOON_STOPS * moonlit.clamp(0.0, 1.0)
+    canopy * (CANOPY_MOON_STOPS * moonlit.clamp(0.0, 1.0) + CANOPY_GOLDEN_STOPS * golden * daylight)
 }
 
 /// How far the pixels may open the camera past the light's setting with the sun
@@ -781,13 +785,15 @@ mod tests {
     }
 
     #[test]
-    fn a_canopy_opens_the_camera_only_by_the_moon() {
-        assert_eq!(canopy_stops(0.8, 1.0), CANOPY_MOON_STOPS);
-        // No Moon: nothing changes under trees.
-        assert_eq!(canopy_stops(0.8, 0.0), 0.0);
+    fn a_canopy_opens_the_camera_only_by_the_moon_or_at_the_golden_hour() {
+        // Under trees: by a full Moon and at the Golden hour.
+        assert_eq!(canopy_stops(0.8, 1.0, 0.0, 1.0), CANOPY_MOON_STOPS);
+        assert_eq!(canopy_stops(0.8, 0.0, 1.0, 1.0), CANOPY_GOLDEN_STOPS);
+        // No Moon and noon: nothing changes under trees.
+        assert_eq!(canopy_stops(0.8, 0.0, 0.0, 1.0), 0.0);
         // Open land with a tree by it, and a cave (no leaves): nothing changes at any hour.
         for leaves in [0.0, CANOPY_SHARE[0]] {
-            assert_eq!(canopy_stops(leaves, 1.0), 0.0, "{leaves}");
+            assert_eq!(canopy_stops(leaves, 1.0, 1.0, 1.0), 0.0, "{leaves}");
         }
     }
 
