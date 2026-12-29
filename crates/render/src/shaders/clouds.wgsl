@@ -492,21 +492,38 @@ fn ext_soft(p: vec3<f32>) -> f32 {
 // near the camera, in the same march and lit and shadowed like the clouds. `cfg.w` says how many
 // feet are in `cu.falls` (0: none, and the mist code does nothing). It drifts with the water time
 // and the wind the water reads (`frame.water` and `frame.water_wind`).
-// The mist at a fall's foot is a soft, thin ball of spray: its density falls off as a Gaussian
-// from a middle just above the foot, `size.x` metres across and `size.y` up and down, and reaches
-// nothing smoothly on every side, so it has no dome and no flat bottom. Its thickness is given as
+// The mist at a fall's foot is a soft haze of spray: its density falls off as a Gaussian from a
+// middle just above the foot, `size.x` metres across, `size.y` down and `MIST_RISE` times that up,
+// and reaches nothing smoothly on every side, so it has no dome and no flat bottom. Its thickness is given as
 // the optical depth through its middle: a great fall's mist takes less than half of what is behind
 // it, a small one's less still (`size.z`).
 const MIST_DEPTH = 0.5;
 // The most the mist of feet that overlap takes a metre.
 const MIST_MAX_EXTINCTION = 0.12;
-// The exponent at which a ball ends, and how many heights above the foot its middle stands.
+// The exponent at which the mist ends, how many heights above the foot its middle stands, and how
+// many times its spread above the middle is that below it: the spray drifts up.
 const MIST_CUT = 3.4;
 const MIST_LIFT = 0.6;
+const MIST_RISE = 1.6;
 
-// The radius of the sphere about a foot that holds its mist.
-fn mist_bound(size: vec2<f32>) -> f32 {
-    return MIST_LIFT * size.y + sqrt(2.0 * MIST_CUT) * max(size.x, size.y);
+// Near and far distance of the ray in the ellipsoid about a foot that holds its mist; far < near if
+// it misses. The ellipsoid is the upper half's, which holds the lower one too.
+fn mist_span(ro: vec3<f32>, rd: vec3<f32>, foot: vec3<f32>, size: vec2<f32>) -> vec2<f32> {
+    let up = normalize(foot);
+    let out = ro - foot - up * (MIST_LIFT * size.y);
+    let across = sqrt(2.0 * MIST_CUT) * size.x;
+    let high = sqrt(2.0 * MIST_CUT) * size.y * MIST_RISE;
+    // Squeezed so that the ellipsoid is the unit ball.
+    let o = (out - up * dot(out, up)) / across + up * (dot(out, up) / high);
+    let d = (rd - up * dot(rd, up)) / across + up * (dot(rd, up) / high);
+    let a = dot(d, d);
+    let b = dot(o, d);
+    let h = b * b - a * (dot(o, o) - 1.0);
+    if h < 0.0 {
+        return vec2<f32>(0.0, -1.0);
+    }
+    let s = sqrt(h);
+    return vec2<f32>(-b - s, -b + s) / a;
 }
 
 fn fall_count() -> u32 {
@@ -533,7 +550,8 @@ fn mist_at(p: vec3<f32>) -> vec2<f32> {
         let along = dot(rel, up);
         let flat = rel - up * along;
         let h = along - MIST_LIFT * size.y;
-        let q = dot(flat, flat) / (2.0 * size.x * size.x) + h * h / (2.0 * size.y * size.y);
+        let tall = size.y * select(1.0, MIST_RISE, h > 0.0);
+        let q = dot(flat, flat) / (2.0 * size.x * size.x) + h * h / (2.0 * tall * tall);
         if q >= MIST_CUT {
             continue;
         }
@@ -1072,14 +1090,14 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
     }
     out.steps = steps;
     if mist && fall_count() > 0u {
-        // The mist's spans on the ray: each foot's bounding sphere clipped to the surface's
+        // The mist's spans on the ray: each foot's bounding ellipsoid clipped to the surface's
         // distance, sorted along the ray and merged where they overlap, so a ray through two
-        // falls' spheres marches each stretch of air once.
+        // falls' mist marches each stretch of air once.
         let nf = min(fall_count(), MAX_FALLS);
         var segs: array<vec2<f32>, MAX_FALLS>;
         var nsegs = 0u;
         for (var i = 0u; i < nf; i++) {
-            let s = sphere_hit(ro - cu.falls[i].xyz, rd, mist_bound(cu.fall_sizes[i].xy));
+            let s = mist_span(ro, rd, cu.falls[i].xyz, cu.fall_sizes[i].xy);
             let a = max(s.x, 0.0);
             let b = min(s.y, t_max);
             if b > a {

@@ -513,8 +513,7 @@ fn junction_foot(map: &WorldMap, junction: &Junction) -> Option<FallFoot> {
             let elevation = map.fields_at_map(dir).elevation;
             let shaped = near.shape_cached(dir, elevation, 0.0, 1.0, &mut cache);
             let ground = elevation + shaped.offset;
-            let open =
-                shaped.water.is_finite() && shaped.water <= low + 0.5 * VPM && ground < low;
+            let open = shaped.water.is_finite() && shaped.water <= low + 0.5 * VPM && ground < low;
             match pooled {
                 None if open => pooled = Some((walked, dir, shaped.water)),
                 None => highest = highest.max(shaped.water),

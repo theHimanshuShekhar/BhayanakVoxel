@@ -3757,7 +3757,11 @@ mod tests {
         let planet = f64::from(m.radius());
         let feet = crate::rivers::mist_falls(m, machine::threads());
         let apart = |a: [f64; 3], b: [f64; 3]| {
-            (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum::<f64>().sqrt() / VPM
+            (0..3)
+                .map(|k| (a[k] - b[k]) * (a[k] - b[k]))
+                .sum::<f64>()
+                .sqrt()
+                / VPM
         };
         let (mut drops, mut listed) = (0, 0);
         for drop in junction_drops(usize::MAX) {
@@ -3777,7 +3781,10 @@ mod tests {
             }
         }
         assert!(drops > 0, "no junction drop on the test Planet");
-        assert!(listed * 10 >= drops * 9, "{listed} of {drops} junction drops have a foot");
+        assert!(
+            listed * 10 >= drops * 9,
+            "{listed} of {drops} junction drops have a foot"
+        );
         // The junctions' own feet, those that the runs do not have.
         let runs = crate::rivers::falls::run_feet(m, machine::threads());
         let others = &feet[runs.len()..];

@@ -2044,6 +2044,7 @@ fn foot_ahead() -> FallFoot {
         coord: BrickCoord([0, 0, 0]),
         size: brick_store::MIST_SIZE,
         drop_m: brick_store::GREAT_FALL_DROP_M as f32,
+        fade: 1.0,
     }
 }
 

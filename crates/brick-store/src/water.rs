@@ -223,10 +223,15 @@ pub const MIST_FALL_DROP_M: f64 = 4.0;
 pub const GREAT_FALL_DROP_M: f64 = 12.0;
 
 /// How near the camera, in metres, a great fall's foot is for the client to gather it: further on a
-/// bigger machine than on the low end.
+/// bigger machine than on the low end. Its mist is at its full strength out to [`FADE_FROM`] of
+/// this (512 m on the low end, 1536 m on a bigger machine) and fades to nothing over the rest.
 pub fn great_falls_near_m(profile: &machine::Profile) -> f64 {
-    if profile.is_low_end() { 512.0 } else { 1536.0 }
+    if profile.is_low_end() { 640.0 } else { 1920.0 }
 }
+
+/// The share of the way to the edge of the list at which a foot's mist starts to fade
+/// ([`nearest_fall_feet`]).
+pub const FADE_FROM: f64 = 0.8;
 
 /// The foot of a fall: where its water comes to rest, and the mist there.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,6 +244,9 @@ pub struct FallFoot {
     pub size: [f32; 2],
     /// How far the fall drops, in metres.
     pub drop_m: f32,
+    /// How much of the mist is shown, 1 but near the edge of the list ([`nearest_fall_feet`]),
+    /// where it goes to 0 so that no mist pops in or out as the camera moves.
+    pub fade: f32,
 }
 
 impl FallFoot {
@@ -247,9 +255,10 @@ impl FallFoot {
         f64::from(self.drop_m) >= GREAT_FALL_DROP_M
     }
 
-    /// How thick the mist is, against a great fall's 1: a small fall throws less spray.
+    /// How thick the mist is, against a great fall's 1: a small fall throws less spray, and a
+    /// foot near the edge of the list is fading ([`FallFoot::fade`]).
     pub fn strength(&self) -> f32 {
-        (self.drop_m / GREAT_FALL_DROP_M as f32).clamp(0.0, 1.0)
+        (self.drop_m / GREAT_FALL_DROP_M as f32).clamp(0.0, 1.0) * self.fade
     }
 }
 
@@ -266,6 +275,7 @@ pub fn great_fall_foot(at: [f64; 3], drop_m: f64, width_m: f64) -> FallFoot {
         coord,
         size,
         drop_m: drop_m as f32,
+        fade: 1.0,
     }
 }
 
@@ -283,6 +293,11 @@ pub fn falls_limit(profile: &machine::Profile) -> usize {
 /// broken by the brick's coordinate, held to the profile's limit: the list the client hands the
 /// cloud pass. `feet` are the generator's, a great fall's within [`great_falls_near_m`] and any
 /// other within [`FALLS_NEAR_M`].
+///
+/// Each foot is measured as a share of its own reach, and over the limit those furthest along it
+/// are left out. The edge of the list is that reach, or the share of the first foot left out; a
+/// foot's [`FallFoot::fade`] goes from 1 at [`FADE_FROM`] of the way to the edge down to 0 on it,
+/// so a foot comes into the list and leaves it with no mist to see.
 pub fn nearest_fall_feet(
     camera: [f64; 3],
     feet: &[FallFoot],
@@ -291,13 +306,29 @@ pub fn nearest_fall_feet(
     let dist2 =
         |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum::<f64>();
     let far = great_falls_near_m(profile);
-    let mut near: Vec<FallFoot> = feet
+    // The square of each foot's share of its reach.
+    let mut near: Vec<(f64, FallFoot)> = feet
         .iter()
-        .copied()
-        .filter(|foot| {
+        .filter_map(|foot| {
             let m = if foot.is_great() { far } else { FALLS_NEAR_M };
             let reach = m * VOXELS_PER_METRE;
-            dist2(foot.at, camera) <= reach * reach
+            let share2 = dist2(foot.at, camera) / (reach * reach);
+            (share2 < 1.0).then_some((share2, *foot))
+        })
+        .collect();
+    near.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.coord.0.cmp(&b.1.coord.0))
+    });
+    let limit = falls_limit(profile);
+    let edge = near.get(limit).map_or(1.0, |out| out.0.sqrt()).max(1.0e-9);
+    near.truncate(limit);
+    let mut near: Vec<FallFoot> = near
+        .into_iter()
+        .map(|(share2, mut foot)| {
+            let t = ((edge - share2.sqrt()) / ((1.0 - FADE_FROM) * edge)).clamp(0.0, 1.0);
+            foot.fade = (t * t * (3.0 - 2.0 * t)) as f32;
+            foot
         })
         .collect();
     near.sort_by(|a, b| {
@@ -305,7 +336,6 @@ pub fn nearest_fall_feet(
             .total_cmp(&dist2(b.at, camera))
             .then_with(|| a.coord.0.cmp(&b.coord.0))
     });
-    near.truncate(falls_limit(profile));
     near
 }
 
@@ -457,8 +487,49 @@ mod tests {
         let feet: Vec<_> = (1..=40).map(|x| foot(f64::from(x), 20.0)).collect();
         let a = nearest_fall_feet([0.0; 3], &feet, &low);
         let b = nearest_fall_feet([0.0; 3], &feet, &big);
-        assert_eq!(a, feet[..FALLS_FLOOR]);
-        assert_eq!(b, feet[..FALLS_CEILING]);
+        let at = |feet: &[FallFoot]| feet.iter().map(|f| f.at).collect::<Vec<_>>();
+        assert_eq!(at(&a), at(&feet[..FALLS_FLOOR]));
+        assert_eq!(at(&b), at(&feet[..FALLS_CEILING]));
+        // The last ones kept are fading: the next one is about to take their place.
+        for near in [a, b] {
+            assert_eq!(near[0].fade, 1.0);
+            assert!(near.last().unwrap().fade < 1.0);
+        }
+    }
+
+    /// How thick each of `feet` is drawn from `x` metres along x.
+    fn drawn(x: f64, feet: &[FallFoot], profile: &machine::Profile) -> Vec<f32> {
+        let near = nearest_fall_feet([x * VOXELS_PER_METRE, 0.0, 0.0], feet, profile);
+        feet.iter()
+            .map(|f| {
+                near.iter()
+                    .find(|n| n.at == f.at)
+                    .map_or(0.0, FallFoot::strength)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_mist_pops_at_the_edge_of_a_reach_or_of_the_list() {
+        // More great falls than the low end holds, some past its reach, and small ones among
+        // them: a camera that walks past them sees each come and go a little at a time.
+        let mut feet: Vec<_> = (0..14).map(|k| foot(f64::from(k) * 97.0, 40.0)).collect();
+        feet.extend((0..6).map(|k| foot(f64::from(k) * 211.0 + 13.0, 6.0)));
+        for profile in [machine::Profile::LOW_END, big_profile()] {
+            let mut before = drawn(-2500.0, &feet, &profile);
+            assert!(before.iter().all(|&s| s == 0.0));
+            let (mut most, mut full) = (0.0_f32, false);
+            for step in 1..=4000 {
+                let now = drawn(-2500.0 + f64::from(step), &feet, &profile);
+                for (a, b) in before.iter().zip(&now) {
+                    most = most.max((a - b).abs());
+                }
+                full |= now.contains(&1.0);
+                before = now;
+            }
+            // A metre's step, the least reach 256 m: a few hundredths.
+            assert!(most < 0.1 && full, "a step of {most}");
+        }
     }
 
     #[test]
