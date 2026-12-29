@@ -500,7 +500,14 @@ impl Finder<'_> {
         let eye_at = self.walk(spot, way, -back);
         let look_at = self.walk(spot, way, forward);
         let target_height = self.ground(look_at, cache) + lift;
-        let mut eye_height = (floor + height).max(self.ground(eye_at, cache) + 60.0);
+        // An alpine valley of a cold range holds a Glacier, which the ground's height leaves out:
+        // that much higher the camera is over the ice and not in it.
+        let clear = if kind == ProvinceKind::Alpine {
+            250.0
+        } else {
+            60.0
+        };
+        let mut eye_height = (floor + height).max(self.ground(eye_at, cache) + clear);
         // Raise the camera until the ground does not hide the target.
         for _ in 0..20 {
             let (a, b) = (self.at(eye_at, eye_height), self.at(look_at, target_height));
