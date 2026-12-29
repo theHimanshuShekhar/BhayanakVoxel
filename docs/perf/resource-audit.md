@@ -2318,8 +2318,8 @@ The list is the generator's (`WorldMap::mist_falls`), made once on the loading t
 threads; each frame `brick_store::nearest_fall_feet` filters it by distance, sorts and truncates it
 to `FALLS_FLOOR` 8 on the low-end profile or `FALLS_CEILING` 24 otherwise. The cloud uniform carries
 24 feet (384 bytes) and `cfg.w` is the count. The cloud pass runs the mist as its own march
-(`march_mist`, 0.5 m target steps, at most 128, spans merged from up to 24 bounding spheres, one per
-foot, sized from its mist) beside the clouds, or as a mist-only pass under a clear sky
+(`march_mist`, 0.5 m target steps, at most 128, spans merged from up to 24 bounding ellipsoids, one
+per foot, sized from its mist) beside the clouds, or as a mist-only pass under a clear sky
 (`Weather::Clear` with a fall near: no cloud layers, no shadow map, no density cache; no fall near
 runs no pass and holds no cloud bytes). `ext_lit` adds the mist to the light march, while the
 density cache's fill remains cloud-only.
@@ -2331,9 +2331,17 @@ density cache's fill remains cloud-only.
   entry and `cloud_bytes() == 0`, and after the fall is removed the frame is bit-for-bit the clear
   sky. The same held water time gives the same image; water time 0 vs 5 s and wind `None` vs
   `Some([-17, 0, 11])` both change pixels. `cargo fmt` and the shader lighting check pass.
-- **The list's CPU cost**, the client's 4096² map on the 4090 PC: the 497 falls are listed once on
-  the loading thread, in all threads, in 23 ms. A frame then filters and sorts the list on the frame
-  thread: 1.4 µs median, 2.7 µs p99.
+- **The list's CPU cost.** The list holds 802 feet on the client's 4096² map (497 at the ends of
+  steep runs, 305 at junction drops), made once on the loading thread. On the dev box (8 threads,
+  load average 8 to 13 from other work, so these are upper figures; release), the map read from the
+  cache: 50 to 72 ms at 4 to 8 threads and 108 ms at 1. The first call in a process that had just
+  built the map was 1.38 s for the runs' part, which includes routing the rivers. The list of the
+  497 runs alone took 23 ms on the 4090 PC.
+- **The per-frame filter** was 1.4 µs median and 2.7 µs p99 on the 4090 PC with 497 feet. It now
+  walks 802 and sorts twice (for the fade); not measured again.
+- **Pixels.** The mist is up to 18 m across and 22 m of spread (10 and 12 before), and a great
+  fall's is listed out to 1920 m (1536 before), so more rays march it and march it further. The GPU
+  cost on the 4090 is not measured (`needs-benchmark`).
 - **Follow-ups:** the per-frame filter walks the whole list; a grid over it would cut that if a
   timing shows it.
 - **The sun at the mist** (`mist_sun`, the land's shadow on it): 18 shadow rays a fall in the list, 432
