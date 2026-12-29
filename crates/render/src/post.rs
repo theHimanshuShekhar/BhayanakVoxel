@@ -1243,6 +1243,12 @@ mod tests {
         has("VIGNETTE", format!("{GRADE_VIGNETTE:?}"));
         has("LIFT", format!("{GRADE_LIFT:?}"));
         has("NIGHT_LIFT", format!("{NIGHT_LIFT:?}"));
+        let [from, to] = camera_exposure::CANOPY_SHARE;
+        has("CANOPY_SHARE", format!("vec2<f32>({from:?}, {to:?})"));
+        has(
+            "CANOPY_MOON_STOPS",
+            format!("{:?}", camera_exposure::CANOPY_MOON_STOPS),
+        );
         has("GOLDEN_BALANCE", vec3(GOLDEN_BALANCE));
         has("GOLDEN_SLOPE", vec3(GOLDEN_SLOPE));
         has("NIGHT_COOL", vec3(NIGHT_COOL));

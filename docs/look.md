@@ -73,6 +73,7 @@ These are computed from the coefficients and ignore the Planet's curvature.
 - **One even evening:** left alone, the camera would make up for the failing light until it met the night limit, so the land stayed day-bright to 12° under and was black 3° later. Instead, from the horizon to 18° below it, the picture's brightness goes in even steps from what the day's metering would show to what the night will show (the light still to go, counted in stops above the night's own). Noon and midnight are unchanged.
 - **Lamps do not blow out:** after dusk the camera also closes until the brightest 2% of the picture's pixels sit at 2.0 in linear light (as their geometric mean), by at most 6 stops under the night limit. It comes in over the first 5° of dusk and does nothing by day. It is measured from a histogram of the whole picture, so it moves smoothly as a lamp enters or leaves the view, at the adaptation's own speed.
 - **Caves and closed rooms:** 256 rays from the camera measure the share of the sky it sees (water and foliage count as sky). Under a quarter of the sky, the less it sees, the more its setting moves from daylight to the night limit. A cave therefore looks the same at noon and at midnight. Near lamps or lava it darkens as far as it needs to, beyond 2.5 stops if necessary. An unlit cave is black.
+- **Under a canopy** (#621): the same rays count the share that ends in foliage. From a fifth of them, and in full from 55%, the camera opens further: by up to **4 stops**, by the Moon's share of the night's light. It is the camera only: no light is added. Open land with a tree by it, caves, noon and nights with no Moon are unchanged. The highlights still close it for a lamp, and hold it to at most 4 stops over the night limit.
 
 ## Tone and bloom
 
@@ -121,6 +122,7 @@ No light is tinted at night either: the violet and the silver-blue are the Grade
 - **The shadow's handoff** between the sun and the Moon (ADR 0005) is over a lead of 0.0005 U by day, divided by the pre-exposure scale at night.
 - **Pre-exposure** ([Moon precision](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/488)): light this weak loses precision in half-float images, so they store light already scaled by the Camera exposure, by its whole stops, from none by day to at most 10 (×1024). It changes nothing you can see. The handoff above, the denoiser's floors and the light cache's smallest step follow the same scale. At ×1024 an image holds at most about 64 U; the brightest emitter (the molten core, 12 U) is under it.
 - **No Moon:** the ground is nearly black, and the skyline shows against the faint starry sky.
+- **Forest nights** (#621, *to settle*): under a full Moon a forest is dim, with trunks and the ground close by just visible; with no Moon it stays nearly black, so lamps matter. See Camera exposure.
 - **The Moon in water** is a soft path under it ([`water.md`](water.md)).
 - **Emitters** have real strengths, per Material, in U:
 

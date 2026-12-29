@@ -40,6 +40,15 @@ pub const SUNLIT_FACE_EV100: f32 = 15.0;
 /// The share of the sky (`post.wgsl`'s probe) at which the camera counts itself fully outdoors.
 /// Under this it goes over to the night limit, smoothly, down to none at all.
 pub const OPEN_SKY_SHARE: f32 = 0.25;
+/// The share of the probe's rays that end in foliage at which the camera counts itself under a
+/// canopy (#621): not at all up to the first, so that a tree by an open view changes nothing, and
+/// fully from the second.
+pub const CANOPY_SHARE: [f32; 2] = [0.2, 0.55];
+/// The stops the camera opens further under a canopy by the Moon (#621): the forest floor is dim,
+/// with trunks and the ground close by just visible. With no Moon there are none, so it stays
+/// nearly black. The highlights still hold the camera to 4 stops over the night limit for a lamp
+/// (`post.wgsl` `exposure_adapt`), so more than this changes nothing.
+pub const CANOPY_MOON_STOPS: f32 = 4.0;
 
 /// The most light is multiplied by before it is stored ([`pre_exposure_stops`]), as a power of
 /// two: what the brightest Material gives (12 U) is still far under half a float's end (65504).
@@ -205,6 +214,16 @@ pub fn moon_share(air: &Atmosphere, moon_light: [f32; 3], moon_mu: f32) -> f32 {
 pub fn daylight_weight(share: f32) -> f32 {
     let x = (share / OPEN_SKY_SHARE).clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
+}
+
+/// The stops the camera opens further under a canopy (#621): `leaves` of the probe's rays end in
+/// foliage ([`CANOPY_SHARE`]) and `moonlit` is the Moon's share of the night's light.
+/// `post.wgsl` has the same.
+pub fn canopy_stops(leaves: f32, moonlit: f32) -> f32 {
+    let [from, to] = CANOPY_SHARE;
+    let x = ((leaves - from) / (to - from)).clamp(0.0, 1.0);
+    let canopy = x * x * (3.0 - 2.0 * x);
+    canopy * CANOPY_MOON_STOPS * moonlit.clamp(0.0, 1.0)
 }
 
 /// How far the pixels may open the camera past the light's setting with the sun
@@ -759,6 +778,17 @@ mod tests {
             .map(|k| trim_up_stops(2.5 + k as f32 * 0.05))
             .collect();
         assert!(fade.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.05));
+    }
+
+    #[test]
+    fn a_canopy_opens_the_camera_only_by_the_moon() {
+        assert_eq!(canopy_stops(0.8, 1.0), CANOPY_MOON_STOPS);
+        // No Moon: nothing changes under trees.
+        assert_eq!(canopy_stops(0.8, 0.0), 0.0);
+        // Open land with a tree by it, and a cave (no leaves): nothing changes at any hour.
+        for leaves in [0.0, CANOPY_SHARE[0]] {
+            assert_eq!(canopy_stops(leaves, 1.0), 0.0, "{leaves}");
+        }
     }
 
     #[test]
