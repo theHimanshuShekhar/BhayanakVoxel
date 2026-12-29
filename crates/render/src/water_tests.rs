@@ -1063,9 +1063,22 @@ fn a_fall_streaks_a_horizontal_normal_face_and_leaves_flat_water_unchanged() {
         assert_eq!(got.1, 0.0, "{why}: {got:?}");
         assert_eq!(got.2, 0.0, "{why}: {got:?}");
     }
-    // A sloped face that is not horizontal has no streak (it may still be the foot's top).
-    let sloped = at([0.5, 0.8, 0.3], fall, 3.25);
-    assert_eq!((sloped.0, sloped.1), (0.0, 0.0), "{sloped:?}");
+    // A chute is falling water too: a slope of 37 degrees has all of the streak, not only a sheer
+    // curtain (the sunset fall was a dark ladder of bare steps). One of 12 degrees has none.
+    let chute = at([0.53, 0.8, 0.27], fall, 3.25);
+    assert!((chute.0 - 1.0).abs() < 1e-4 && chute.1 > 0.6, "{chute:?}");
+    let gentle = at([0.2, 0.975, 0.05], fall, 3.25);
+    assert_eq!((gentle.0, gentle.1), (0.0, 0.0), "{gentle:?}");
+    // Far off, where a band is finer than a pixel, the streak is the same everywhere: no hatching.
+    let far = |voxel: [i32; 3]| {
+        let case = Case {
+            dist_m: 300.0,
+            ..fall_case(voxel, fall, 3.25)
+        };
+        run_fall(&[case])[0].1
+    };
+    assert_eq!(far([300, 200, 400]), far([337, 211, 463]));
+    assert!(far([300, 200, 400]) > 0.8);
     // The top face in a fall brick is the foot: no streak, but foam.
     let foot = at([0.0, 1.0, 0.0], fall, 3.25);
     assert_eq!((foot.0, foot.1), (0.0, 0.0), "{foot:?}");

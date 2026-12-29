@@ -26,7 +26,7 @@ const FOAM_FADE_M = 6.0;
 const FOAM_WHITE = vec3<f32>(0.95, 0.97, 0.98);
 // A fall's streaks are whiter than flat water (this share of FOAM_WHITE) and brighter (this much
 // added to the body's colour); a falling face is 0 on flat water, so it changes nothing there (#370).
-const FALL_WHITE = 0.72;
+const FALL_WHITE = 0.85;
 const FALL_BRIGHTEN = 0.55;
 // The chosen look and its per-body leans live in water_waves.wgsl (`water_look`, #386): the body's
 // colours, falloff, foam, glint and transparency are one shared look both views call.
@@ -143,7 +143,19 @@ fn water_style(hit: Hit) -> WaterStyle {
 // arcs). A flat scene with no Planet (water_wind.w <= 0) keeps the collected shading normal.
 fn water_lighting_normal(hit: Hit) -> vec3<f32> {
     if is_water(hit.material) && frame.water_wind.w > 0.0 {
-        return water_surface_up(hit);
+        let up = water_surface_up(hit);
+        // Falling water is white spray, not a still plane: a steep face of a fall that looks more
+        // at the sun than the sky does takes the sun on its slope, so a low sun tints it instead of
+        // leaving it dark. Never less light than the still plane's.
+        if ((water_style(hit).word >> 24u) & WATER_ENTRY_FALL) != 0u {
+            let slope = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level);
+            // lighting: Sun and shadows
+            let sun = normalize(frame.sun.xyz);
+            if dot(slope, up) < WATER_FALL_STEEP && dot(slope, sun) > dot(up, sun) {
+                return slope;
+            }
+        }
+        return up;
     }
     return shading_normal(hit);
 }
@@ -325,6 +337,22 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
         // The wave size is that of the wind on the surface's plane, so it is the same on every arc.
         let size = water_wave_size(length(wind - up * dot(wind, up)), water_calm(word));
         surface.foam = max(water_foam(hit, up, offset, size, time, look.foam), fall.foam);
+    } else if ((word >> 24u) & WATER_ENTRY_FALL) != 0u && frame.water_wind.w > 0.0 {
+        // The underside of a step of falling water, seen from below (a coarse level's steps are
+        // large, and a low camera looks up at them): the same white water as the curtain, not the
+        // dark mirror of what lies under it. Without this a fall was a ladder of dark bars.
+        let offset = clamp(hit.position - vec3<f32>(hit.voxel - ray.cell), vec3<f32>(0.0), vec3<f32>(1.0));
+        let smooth_face = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level);
+        // The curtain's outward side: the level part of the surface's normal, or of the way back to
+        // the camera where the surface is nearly level.
+        var outward = smooth_face - up * dot(smooth_face, up);
+        if length(outward) < 0.2 {
+            outward = up * dot(ray.dir, up) - ray.dir;
+        }
+        surface.streak = water_fall_streak(
+            hit.voxel, offset, up, normalize(outward + up * 1e-4), word, time,
+            hit.t / WATER_VOXELS_PER_M,
+        ).streak;
     }
     // A sea Plant's surface is the water's, not its own.
     let ior = materials[WATER_MATERIAL * RECORD_VEC4S + 3u].y;
@@ -347,7 +375,10 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle) -> WaterSurface {
         reflected -= 2.0 * into * surface.face;
     }
     surface.reflected = reflected;
-    surface.fresnel = water_fresnel(ray.dir, surface.normal, ior) * (1.0 - surface.foam);
+    // The white of foam and of a fall's streaks is no mirror: at a grazing look a falling face showed
+    // the dark wall across from it, in stripes on a chute's steps.
+    surface.fresnel = water_fresnel(ray.dir, surface.normal, ior) * (1.0 - surface.foam)
+        * (1.0 - FALL_WHITE * surface.streak);
     return surface;
 }
 

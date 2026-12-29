@@ -274,7 +274,14 @@ fn water_foam_noise(p: vec2<f32>, time: f32) -> f32 {
 // water time. Steep and flat are the *surface's* (the smooth normal against the Planet's up), not the
 // Voxel face's: on a sphere the grid's faces lie at any angle to the up. Water that is not in a fall
 // brick is unchanged.
-const WATER_FALL_BASE = 0.28;
+// The least the streak whitens a falling face: the dark bands between the streaks are still white
+// water, not the dark river under it.
+const WATER_FALL_BASE = 0.65;
+// Falling water is steep water: all of the streak from a surface this far from level (the cosine
+// against the up, about 26 degrees), none above the second (about 14). A chute is white, not only a
+// sheer curtain.
+const WATER_FALL_STEEP = 0.90;
+const WATER_FALL_LEVEL = 0.97;
 const WATER_FALL_WHITE = 0.72;
 const WATER_FALL_TILT = 0.004;
 const WATER_FALL_FOOT = 0.55;
@@ -315,8 +322,9 @@ fn water_fall_streak(
     let local = (vec3<f32>(vox) + offset) / WATER_VOXELS_PER_M;
     let tiles = local / WATER_TILE_M;
     let vertical = dot(normal, up);
-    // The curtain: a surface steeper than about 37 degrees, all of it from 53. Not an underside.
-    let side = (1.0 - smoothstep(0.08, 0.35, -vertical)) * (1.0 - smoothstep(0.6, 0.8, vertical));
+    // The falling water: steep water, a chute's as well as a sheer curtain's. Not an underside.
+    let side = (1.0 - smoothstep(0.08, 0.35, -vertical))
+        * (1.0 - smoothstep(WATER_FALL_STEEP, WATER_FALL_LEVEL, vertical));
     // The water's top at the foot of a fall: the flatter surface.
     let top = smoothstep(0.8, 0.95, vertical);
     let height_sign = select(1.0, -1.0, up[a] < 0.0);
@@ -339,7 +347,10 @@ fn water_fall_streak(
     let s1 = sin(WATER_TAU * p1);
     let s2 = sin(WATER_TAU * p2);
     let s3 = sin(WATER_TAU * p3);
-    let band = clamp(0.5 + 0.5 * (0.55 * s1 + 0.30 * s2 + 0.15 * s3), 0.0, 1.0);
+    // The bands fade to their mean where they would be finer than a pixel: a far fall is evenly
+    // white, not hatched.
+    let fade = 1.0 - smoothstep(100.0, 250.0, dist_m);
+    let band = clamp(0.5 + 0.5 * (0.55 * s1 + 0.30 * s2 + 0.15 * s3) * fade, 0.0, 1.0);
     out.face = side;
     out.streak = side * (WATER_FALL_BASE + (1.0 - WATER_FALL_BASE) * band);
     if side > 0.0 {
@@ -351,7 +362,6 @@ fn water_fall_streak(
         let c3 = cos(WATER_TAU * p3);
         let slope_across = WATER_TAU * (0.55 * 19.0 * c1 - 0.30 * 31.0 * c2 + 0.15 * 47.0 * c3);
         let slope_along = WATER_TAU * (0.55 * 2.0 * c1 + 0.30 * 3.0 * c2 + 0.15 * 5.0 * c3);
-        let fade = 1.0 - smoothstep(100.0, 250.0, dist_m);
         var across_dir = vec3<f32>(0.0);
         across_dir[across_axis] = across_sign;
         across_dir = across_dir - normal * dot(across_dir, normal);
