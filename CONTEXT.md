@@ -173,6 +173,10 @@ A fixed Weather (its kind of Clouds, how much cover, the wind, and a held time) 
 A player-caused change to the Planet's Voxels: digging (removing) or placing.
 _Avoid_: Modification, build
 
+**Editing**:
+Whether a Creative player's clicks make Edits, which the player switches on and off. While it is off there is no Ghost and no hotbar, and a click changes nothing. Survival has no such switch: what the character holds decides.
+_Avoid_: Build mode, edit mode
+
 **Brush**:
 The shape and size an Edit applies to the Planet (e.g. a 1 m sphere).
 _Avoid_: Tool size (a Tool is what a character holds), cursor
