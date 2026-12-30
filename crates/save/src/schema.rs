@@ -209,8 +209,10 @@ pub(crate) fn decode_f64s(bytes: &[u8], count: usize, what: &str) -> Result<Vec<
         ));
     }
     Ok(bytes
-        .chunks_exact(8)
-        .map(|chunk| f64::from_bits(u64::from_le_bytes(chunk.try_into().expect("eight bytes"))))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| f64::from_bits(u64::from_le_bytes(*chunk)))
         .collect())
 }
 

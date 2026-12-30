@@ -696,7 +696,7 @@ impl Server {
             }
         }
         if self.save.is_some()
-            && self.tick_count % self.checkpoint_ticks == 0
+            && self.tick_count.is_multiple_of(self.checkpoint_ticks)
             && !self.diverged.is_empty()
         {
             self.request_checkpoint();
