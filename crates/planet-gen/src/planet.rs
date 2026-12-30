@@ -1771,8 +1771,30 @@ impl Planet {
     fn may_be_bare(&self, corners: &[[f64; 3]; 8], size: f64, set: &GroundSet) -> bool {
         let from = self.mixer.rock().0;
         let steps = |rough| set.steepest * self.strata.most_steepening(rough, size) > from;
-        set.steepest > from
-            || (steps(1.0) && steps(self.map.field_range_sized(corners, size).rough.1))
+        set.steepest > from || (steps(1.0) && self.rough_could_step(corners, size, steps))
+    }
+
+    /// Whether `steps` holds for the greatest `rough` of the exact field range over the box of
+    /// `corners`, for a `steps` that stays true as `rough` rises. The exact range reads the warp
+    /// lattice point by lattice point, so it is only asked where neither the box's middle (which
+    /// it holds) nor the loose range (which holds it) can tell.
+    fn rough_could_step(
+        &self,
+        corners: &[[f64; 3]; 8],
+        size: f64,
+        steps: impl Fn(f64) -> bool,
+    ) -> bool {
+        // More than rounding can put a bound on the wrong side of what it bounds.
+        const ROUNDING: f64 = 1e-9;
+        // With no box of directions to bound, the exact range is the whole map's.
+        let middle = std::array::from_fn(|k| corners.iter().map(|c| c[k]).sum::<f64>() / 8.0);
+        let rough = self
+            .map
+            .fields_at_sized(middle, size, &mut crate::world_map::WarpCache::default())
+            .rough;
+        steps(rough - ROUNDING)
+            || (steps(self.map.field_range_loose(corners, size).rough.1 + ROUNDING)
+                && steps(self.map.field_range_sized(corners, size).rough.1))
     }
 
     /// Whether the brick's rock can take the beds' colour bands (#418) over the box of `corners`,
@@ -2979,6 +3001,48 @@ mod tests {
     fn along(direction: [f64; 3], radius: f64) -> VoxelCoord {
         let length = direction.iter().map(|d| d * d).sum::<f64>().sqrt();
         VoxelCoord(direction.map(|d| (d / length * radius).round() as i32))
+    }
+
+    /// [`Planet::may_be_bare`] asks the box's middle and the loose field range before the exact
+    /// one: they must lie below and above it, and the answer must be the one the exact range
+    /// alone gives.
+    #[test]
+    fn the_middle_and_the_loose_range_give_the_exact_answer_on_bare_ground() {
+        let planet = terrain_planet();
+        let from = planet.mixer.rock().0;
+        let (mut boxes, mut sets, mut stepping) = (0, 0, 0);
+        for n in 0..6000 {
+            // A golden spiral over the sphere, so that every face and its edges are taken.
+            let z = 1.0 - 2.0 * (f64::from(n) + 0.5) / 6000.0;
+            let turn = f64::from(n) * 2.399963229728653;
+            let across = (1.0 - z * z).sqrt();
+            let radius = planet.shape.sea;
+            let centre = [across * turn.cos(), across * turn.sin(), z].map(|d| d * radius);
+            let size = f64::from(1u32 << (n % 10));
+            let corners: [[f64; 3]; 8] = std::array::from_fn(|c| {
+                std::array::from_fn(|k| centre[k] + if c >> k & 1 == 0 { -4.0 } else { 4.0 } * size)
+            });
+            let exact = planet.map.field_range_sized(&corners, size).rough.1;
+            let loose = planet.map.field_range_loose(&corners, size).rough.1;
+            assert!(loose + 1e-9 >= exact, "box {n}: {loose} < {exact}");
+            let middle = std::array::from_fn(|k| corners.iter().map(|c| c[k]).sum::<f64>() / 8.0);
+            let cache = &mut crate::world_map::WarpCache::default();
+            let rough = planet.map.fields_at_sized(middle, size, cache).rough;
+            assert!(rough - 1e-9 <= exact, "box {n}: {rough} > {exact}");
+            boxes += 1;
+            let Some(set) = planet.layers_over(&corners, size, (0.0, 8.0 * size)) else {
+                continue;
+            };
+            sets += 1;
+            let old = set.steepest > from
+                || set.steepest * planet.strata.most_steepening(exact, size) > from;
+            assert_eq!(planet.may_be_bare(&corners, size, &set), old, "box {n}");
+            stepping += u32::from(planet.strata.most_steepening(exact, size) > 1.0);
+        }
+        assert!(
+            boxes == 6000 && sets > 1000 && stepping > 100,
+            "{sets} {stepping}"
+        );
     }
 
     /// The direction of the middle of the first texel for which `pick` holds, with no river or
