@@ -81,15 +81,17 @@ Options:
                    changes only that side
   --no-convergence Leave out the convergence phase (ADR 0005), which otherwise runs last of the
                    timed phases: the Reference view on the still views (the reference golden's,
-                   the pit, the room, the two water views, and in the full phase the three
-                   full-planet views of #399, with the pinned motion score) at the output
-                   resolution, scored with FLIP and squared error against a truth (the same view,
-                   another seed) after 1, 4, 16, 64, 256 and 1024 samples. It adds a `convergence`
-                   block to report.json, convergence.csv and a convergence/ folder of pictures and
-                   truths. It takes about 45 s at the default 1024 on the 4090 for the patch views,
-                   and says so in the block as `wall_s`; the full-planet views build the 320 km
-                   world map and their scenes, adding time. With --short it is a tiny run with no
-                   FLIP and leaves out the full-planet views and the motion score
+                   the pit, the room and the two water views) at the output resolution, scored
+                   with FLIP and squared error against a truth (the same view, another seed) after
+                   1, 4, 16, 64, 256 and 1024 samples. It adds a `convergence` block to
+                   report.json, convergence.csv and a convergence/ folder of pictures and truths.
+                   It takes about 45 s at the default 1024 on the 4090 for the patch views, and
+                   says so in the block as `wall_s`. With --short it is a tiny run with no FLIP
+  --world-views    With the full convergence phase, also run the three full-planet views of #399
+                   (forest_floor, far_landscape, night_emitters) and the pinned motion score.
+                   They build the 320 km world map and their scenes. Off by default: they are
+                   recorded, not gated, and add about 38 minutes on the 4090. Use it for a change
+                   to far landscape, forest, night light or ghosting, and for the final check
   --flip-gamma-2-2 With the convergence phase's FLIP, also score every image as the old gamma-2.2
                    curve would have drawn it (#188), from the same samples: the report's
                    `flip_mean_gamma22` columns. They separate what the true sRGB curve moved from
@@ -234,6 +236,9 @@ pub struct Args {
     pub truth_spp: Option<u32>,
     /// `--flip-gamma-2-2`: the convergence phase also scores the old curve's images (#188).
     pub flip_gamma22: bool,
+    /// `--world-views`: the convergence phase also runs the full-planet views and the motion score
+    /// (#399).
+    pub world_views: bool,
     /// `--shadow-rays N`: the shadow rays a pixel of Primary casts in the convergence phase's
     /// sun-and-sky view (#52), where the renderer's default is not wanted.
     pub shadow_rays: Option<u32>,
@@ -297,6 +302,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         convergence: true,
         truth_spp: None,
         flip_gamma22: false,
+        world_views: false,
         shadow_rays: None,
         rt: RtMode::default(),
         gi_reach: None,
@@ -345,6 +351,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--no-fail" => parsed.no_fail = true,
             "--no-convergence" => parsed.convergence = false,
             "--flip-gamma-2-2" => parsed.flip_gamma22 = true,
+            "--world-views" => parsed.world_views = true,
             "--truth-spp" => parsed.truth_spp = Some(truth_spp(&value("--truth-spp")?)?),
             "--shadow-rays" => parsed.shadow_rays = Some(shadow_rays(&value("--shadow-rays")?)?),
             "--rt-backend" => parsed.rt = RtMode::parse(&value("--rt-backend")?)?,
@@ -434,6 +441,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         return Err(
             "--flip-gamma-2-2 is for the convergence phase's FLIP, which --no-convergence leaves \
              out and --short does not run"
+                .into(),
+        );
+    }
+    if parsed.world_views && (!parsed.convergence || parsed.short) {
+        return Err(
+            "--world-views is for the full convergence phase, which --no-convergence leaves out \
+             and --short does not run"
                 .into(),
         );
     }
@@ -626,6 +640,7 @@ mod tests {
                 convergence: true,
                 truth_spp: None,
                 flip_gamma22: false,
+                world_views: false,
                 shadow_rays: None,
                 rt: RtMode::Auto,
                 gi_reach: None,
@@ -935,6 +950,22 @@ mod tests {
             &["--flip-gamma-2-2", "--short"],
         ] {
             assert!(parse_all(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_full_planet_views_run_only_when_asked_and_only_in_the_full_phase() {
+        assert!(!run(&[]).world_views);
+        assert!(run(&["--world-views"]).world_views);
+        assert!(run(&["--world-views", "--truth-spp", "8192"]).world_views);
+        for bad in [
+            &["--world-views", "--no-convergence"][..],
+            &["--world-views", "--short"],
+        ] {
+            assert!(
+                parse_all(bad).unwrap_err().contains("--world-views"),
+                "{bad:?}"
+            );
         }
     }
 
