@@ -2,13 +2,14 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::brick::{Brick, BrickView, Material};
 use crate::coord::{BrickCoord, VoxelCoord};
-use crate::lod::{BrickSource, downsample};
+use crate::lod::{BrickSource, ChildAnswers, downsample, fold_sea_plants};
 use crate::water::WaterEntry;
 
 /// The Planet's bricks. A brick that is absent reads as air.
@@ -59,6 +60,10 @@ pub struct BrickStore {
     /// The cells of a Guard that is not held yet (see [`Self::defer_guard`]): bricks of the top
     /// level of the pyramid, each the root of the bricks of the Guard's levels under it.
     guard_pending: HashSet<BrickCoord>,
+    /// Coarse bricks `(level, coordinate)` whose ground pass arrived and whose Plant pass is
+    /// still to come (#431). An Edit or eviction of one clears its entry, so that the Plant pass,
+    /// which is made from the source, never overwrites an Edit.
+    plant_pending: HashSet<(usize, BrickCoord)>,
     /// Units whose children [`Self::evict_children`] took since [`Self::take_evicted`] was last
     /// called, in the order they were taken: what a scene drains to keep its hole count exact
     /// without every caller having to tell it.
@@ -207,7 +212,7 @@ const SHARDS: usize = 4096;
 
 #[derive(Clone, Debug)]
 struct Resident {
-    shards: Vec<HashMap<(usize, BrickCoord), Stamp>>,
+    shards: Vec<HashMap<(usize, BrickCoord), Unit>>,
     len: usize,
 }
 
@@ -250,9 +255,32 @@ impl Resident {
         self.shards[Self::shard(key)].contains_key(key)
     }
 
+    /// Marks the unit `key` resident, or only stamps it again if it is: what it knows stays.
     fn insert(&mut self, key: (usize, BrickCoord), stamp: Stamp) {
-        if self.shards[Self::shard(&key)].insert(key, stamp).is_none() {
-            self.len += 1;
+        match self.shards[Self::shard(&key)].entry(key) {
+            Entry::Occupied(mut unit) => unit.get_mut().stamp = stamp,
+            Entry::Vacant(free) => {
+                free.insert(Unit {
+                    stamp,
+                    answers: None,
+                });
+                self.len += 1;
+            }
+        }
+    }
+
+    fn get_mut(&mut self, key: &(usize, BrickCoord)) -> Option<&mut Unit> {
+        self.shards[Self::shard(key)].get_mut(key)
+    }
+
+    fn answers(&self, key: &(usize, BrickCoord)) -> Option<ChildAnswers> {
+        self.shards[Self::shard(key)].get(key)?.answers
+    }
+
+    /// Forgets what every unit knows of its children, which was one source's.
+    fn forget_answers(&mut self) {
+        for unit in self.shards.iter_mut().flat_map(HashMap::values_mut) {
+            unit.answers = None;
         }
     }
 
@@ -263,8 +291,19 @@ impl Resident {
     }
 
     fn part(&self, part: usize) -> impl Iterator<Item = (&(usize, BrickCoord), &Stamp)> {
-        self.shards[part].iter()
+        self.shards[part]
+            .iter()
+            .map(|(key, unit)| (key, &unit.stamp))
     }
+}
+
+/// What is kept of a unit whose children are resident.
+#[derive(Clone, Debug)]
+struct Unit {
+    /// When it was last wanted.
+    stamp: Stamp,
+    /// What the source says of each of the eight, if it was worked out when they arrived.
+    answers: Option<ChildAnswers>,
 }
 
 /// A unit that [`BrickStore::eviction_candidates`] found may be taken away.
@@ -485,6 +524,51 @@ pub struct LodRefresh {
     pub changed: Vec<(usize, BrickCoord)>,
 }
 
+/// Whether every Voxel of `brick` is there and is water or stands in water: what can be seen
+/// through ([`BrickStore::is_see_through`]).
+fn all_wet(brick: &Brick) -> bool {
+    match brick.view() {
+        BrickView::Air => false,
+        BrickView::Solid(material) => crate::water::is_wet(material),
+        BrickView::Mixed { palette, .. } => {
+            brick.is_full() && palette.iter().all(|&m| crate::water::is_wet(m))
+        }
+    }
+}
+
+/// Whether `brick` holds both what is seen through and what is not: water and, in the same brick,
+/// the bed under it ([`BrickStore::water_shows`]). A palette may name a Material no Voxel has any
+/// more, which draws a brick that could have been left out, and never leaves one out.
+fn wet_and_dry(brick: &Brick) -> bool {
+    match brick.view() {
+        BrickView::Mixed { palette, .. } => {
+            palette.iter().any(|&m| crate::water::is_wet(m))
+                && palette.iter().any(|&m| !crate::water::is_wet(m))
+        }
+        BrickView::Air | BrickView::Solid(_) => false,
+    }
+}
+
+/// Whether any Voxel of `brick` in the layer `layer` across `axis` is seen through.
+fn wet_in_layer(brick: &Brick, axis: usize, layer: u8) -> bool {
+    match brick.view() {
+        BrickView::Air => false,
+        BrickView::Solid(material) => crate::water::is_wet(material),
+        BrickView::Mixed { palette, .. } => {
+            palette.iter().any(|&m| crate::water::is_wet(m))
+                && (0..8).any(|a| {
+                    (0..8).any(|b| {
+                        let mut local = [0; 3];
+                        local[axis] = layer;
+                        local[(axis + 1) % 3] = a;
+                        local[(axis + 2) % 3] = b;
+                        brick.get(local).is_some_and(crate::water::is_wet)
+                    })
+                })
+        }
+    }
+}
+
 impl BrickStore {
     pub fn new() -> Self {
         Self::default()
@@ -536,6 +620,7 @@ impl BrickStore {
         if self.streaming.is_some() {
             self.diverged.mark(coord);
         }
+        self.plant_pending.remove(&(0, coord));
         Some(answer)
     }
 
@@ -544,6 +629,7 @@ impl BrickStore {
     /// [`Self::hold`]): it is then diverged, and kept from eviction ([`Self::evict_children`]).
     pub fn insert(&mut self, coord: BrickCoord, brick: Brick) {
         self.put_brick(coord, brick);
+        self.plant_pending.remove(&(0, coord));
         if self.streaming.is_some() {
             self.diverged.mark(coord);
         }
@@ -557,6 +643,7 @@ impl BrickStore {
     /// not hold a brick that was held when they were asked for): this is how an Edit is taken
     /// back. [`Self::discard`] removes without that.
     pub fn remove(&mut self, coord: BrickCoord) -> Option<Brick> {
+        self.plant_pending.remove(&(0, coord));
         let removed = self.take_brick(&coord);
         self.water.remove(&coord);
         self.diverged.unmark(coord);
@@ -578,6 +665,7 @@ impl BrickStore {
     /// Removes the brick at `coord` and nothing else, for a brick that was only held for a moment
     /// to work on, and was known to read as the source gives it when it was.
     pub fn discard(&mut self, coord: BrickCoord) -> Option<Brick> {
+        self.plant_pending.remove(&(0, coord));
         self.diverged.unmark(coord);
         self.water.remove(&coord);
         self.take_brick(&coord)
@@ -610,6 +698,9 @@ impl BrickStore {
         // Every thread that asks the source shares what it is told (see [`crate::Memoized`]).
         self.source = Some(Arc::new(crate::memo::Memoized::new(source)));
         self.source_id = SOURCES.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(streaming) = &mut self.streaming {
+            streaming.resident.forget_answers();
+        }
         self.build_lod(self.coarse.len());
     }
 
@@ -628,6 +719,9 @@ impl BrickStore {
         let Some(source) = &self.source else {
             return false;
         };
+        if let Some(answers) = self.answers_beside(level, coord) {
+            return answers.solid_below(coord);
+        }
         if self.source_id == 0 {
             return source.solid_below(level, coord);
         }
@@ -643,7 +737,10 @@ impl BrickStore {
     pub fn may_have_ground_below(&self, level: usize, coord: BrickCoord) -> bool {
         self.source
             .as_ref()
-            .is_some_and(|source| !source.air_below(level, coord))
+            .is_some_and(|source| !match self.answers_beside(level, coord) {
+                Some(answers) => answers.air_below(coord),
+                None => source.air_below(level, coord),
+            })
     }
 
     /// Keeps `entry` as the water entry of the brick at `coord` of mip `level`, which is held (or
@@ -711,6 +808,14 @@ impl BrickStore {
     /// (what the source says, see [`BrickSource::solid_below`]), for a caller that worked it out
     /// on several threads.
     pub fn hold(&mut self, level: usize, coord: BrickCoord, brick: Brick, solid: bool) {
+        self.plant_pending.remove(&(level, coord));
+        self.hold_raw(level, coord, brick, solid);
+    }
+
+    /// [`Self::hold`] without clearing a Plant pass that is pending for the brick: for the ground
+    /// pass, whose caller marks the Plant pass pending afterwards, and for a Plant pass, which
+    /// clears its own pending entry first.
+    fn hold_raw(&mut self, level: usize, coord: BrickCoord, brick: Brick, solid: bool) {
         if level == 0 {
             self.put_brick(coord, brick);
             return;
@@ -722,6 +827,87 @@ impl BrickStore {
         } else {
             store.solid_below.remove(&coord);
         }
+    }
+
+    /// Holds the ground bricks `bricks` of the children of the brick at `coord` of `level` (the
+    /// second-pass path of #431, as [`Self::hold_children_with_water`] holds a one-pass arrival),
+    /// marks their children resident, and marks `plants`, the children that have a Plant pass to
+    /// come, pending. Returns the `plants` that the loader is to request: every pending child
+    /// whose plant pass is not already in flight (the loader ignores one it has asked for). A
+    /// child held already that is not pending was changed by an Edit or finished already, and is
+    /// left as it is.
+    pub fn hold_ground_children_with_water(
+        &mut self,
+        level: usize,
+        coord: BrickCoord,
+        bricks: Vec<(BrickCoord, Brick, bool)>,
+        water: &[(BrickCoord, WaterEntry)],
+        plants: &[BrickCoord],
+    ) -> Vec<BrickCoord> {
+        let below = level - 1;
+        // The Plant children that were held before this ground pass arrived (an Edit's, or an
+        // earlier pass's): those are not marked pending or asked for again, unless one was
+        // pending already (its Plant pass is still in flight).
+        let held_before: Vec<bool> = plants.iter().map(|&c| self.holds(below, c)).collect();
+        for (child, brick, solid) in bricks {
+            if self.holds(below, child) {
+                continue;
+            }
+            self.hold_raw(below, child, brick, solid);
+            if let Some((_, entry)) = water.iter().find(|(c, _)| *c == child) {
+                self.hold_water(below, child, *entry);
+            }
+        }
+        self.set_children_resident(level, coord);
+        let mut jobs = Vec::new();
+        for (&child, was_held) in plants.iter().zip(held_before) {
+            let key = (below, child);
+            if was_held && !self.plant_pending.contains(&key) {
+                continue;
+            }
+            self.plant_pending.insert(key);
+            jobs.push(child);
+        }
+        jobs
+    }
+
+    /// Applies the Plant pass of the brick at `coord` of `level` (#431): [`Self::hold`] for a
+    /// brick whose Plant pass is pending, and nothing for one whose pending entry was cleared
+    /// (an Edit or an eviction replaced it, or its Plant pass came already). Returns whether the
+    /// brick was changed and the scene is to be told. The final brick is what the one-pass path
+    /// holds, bit for bit: air is not held.
+    pub fn apply_plant(
+        &mut self,
+        level: usize,
+        coord: BrickCoord,
+        brick: Brick,
+        solid: bool,
+    ) -> bool {
+        if !self.plant_pending.remove(&(level, coord)) {
+            return false;
+        }
+        if brick.is_air() {
+            if level == 0 {
+                self.take_brick(&coord);
+            } else {
+                let store = &mut self.coarse[level - 1];
+                store.take_brick(&coord);
+                store.solid_below.remove(&coord);
+            }
+        } else {
+            self.hold_raw(level, coord, brick, solid);
+        }
+        true
+    }
+
+    /// Whether a Plant pass is pending for the brick at `coord` of `level` (#431).
+    pub fn plant_pending(&self, level: usize, coord: BrickCoord) -> bool {
+        self.plant_pending.contains(&(level, coord))
+    }
+
+    /// How many coarse bricks have a Plant pass pending (#431).
+    pub fn plant_pending_len(&self) -> usize {
+        self.plant_pending.len()
     }
 
     /// Puts `brick` in this level's table, keeping `mixed_heap_bytes` in step.
@@ -754,6 +940,18 @@ impl BrickStore {
             } else if let Some(store) = self.coarse.get_mut(level - 1) {
                 store.bricks.reserve(n);
                 store.solid_below.reserve(n);
+            }
+        }
+    }
+
+    /// Makes room for `water[level]` more water entries at each level, as [`Self::reserve`] does
+    /// for the bricks.
+    pub fn reserve_water(&mut self, water: &[usize]) {
+        for (level, &n) in water.iter().enumerate() {
+            if level == 0 {
+                self.water.reserve(n);
+            } else if let Some(store) = self.coarse.get_mut(level - 1) {
+                store.water.reserve(n);
             }
         }
     }
@@ -800,7 +998,7 @@ impl BrickStore {
             ));
         }
         if let Some(streaming) = &self.streaming {
-            sizes.push(TableSize::hash::<((usize, BrickCoord), Stamp)>(
+            sizes.push(TableSize::hash::<((usize, BrickCoord), Unit)>(
                 "store resident",
                 streaming.resident.len(),
                 streaming.resident.capacity(),
@@ -915,6 +1113,24 @@ impl BrickStore {
             let now = s.clock.get();
             s.resident.insert((level, coord), Stamp::new(now));
         }
+    }
+
+    /// Keeps what the source says of the eight bricks under the brick at `coord` of `level`
+    /// ([`ChildAnswers::of`], of this store's source) beside the mark that they are resident, to
+    /// be given in place of asking the source. It goes when the mark does
+    /// ([`Self::evict_children`]). Does nothing where there is no mark.
+    pub fn set_children_answers(&mut self, level: usize, coord: BrickCoord, answers: ChildAnswers) {
+        if let Some(s) = &mut self.streaming
+            && let Some(unit) = s.resident.get_mut(&(level, coord))
+        {
+            unit.answers = Some(answers);
+        }
+    }
+
+    /// The answers kept beside the parent of the brick at `coord` of `level`, if there are any.
+    fn answers_beside(&self, level: usize, coord: BrickCoord) -> Option<ChildAnswers> {
+        let s = self.streaming.as_ref()?;
+        s.resident.answers(&(level + 1, coord.parent()))
     }
 
     /// Sets how much the store may hold. It only takes effect once the store streams.
@@ -1068,6 +1284,7 @@ impl BrickStore {
         }
         let mut removed = 0;
         for child in coord.children() {
+            self.plant_pending.remove(&(level - 1, child));
             let store = if level == 1 {
                 &mut *self
             } else {
@@ -1216,22 +1433,69 @@ impl BrickStore {
         }
     }
 
-    /// Whether the brick at `coord` of mip `level` is clear water within reach of its surface
-    /// ([`Self::is_clear_water`] and [`BrickSource::water_in_reach`]): the water that does not
+    /// Whether the brick at `coord` of mip `level` can be seen through (every Voxel water or
+    /// standing in water, [`BrickSource::see_through`]), as far as is known without generating it:
+    /// a held brick its Voxels, one that is not held in a store that streams only what the source
+    /// proves. Otherwise the same as reading it.
+    pub fn is_see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        match self.level(level).and_then(|l| l.bricks.get(&coord)) {
+            Some(brick) => all_wet(brick),
+            None if self.streaming.is_some() => self
+                .source
+                .as_ref()
+                .is_some_and(|source| source.see_through(level, coord)),
+            None => all_wet(&self.brick_at(level, coord)),
+        }
+    }
+
+    /// Whether the brick at `coord` of mip `level` is see-through water within reach of its surface
+    /// ([`Self::is_see_through`] and [`BrickSource::water_in_reach`]): the water that does not
     /// bury the bed beside it (ADR 0014). Asked beside every full brick that is looked at, so it
     /// asks what is cheapest first: a held brick its Voxels, one that is not held the geometry
     /// (most are far from any surface) and then the proof.
-    pub fn is_clear_water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+    pub fn is_see_through_water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
         let Some(source) = &self.source else {
             return false;
         };
         match self.level(level).and_then(|l| l.bricks.get(&coord)) {
-            Some(brick) => {
-                matches!(brick.view(), BrickView::Solid(m) if m == crate::water::WATER_MATERIAL)
-                    && source.water_in_reach(level, coord)
-            }
-            None => source.water_in_reach(level, coord) && self.is_clear_water(level, coord),
+            Some(brick) => all_wet(brick) && source.water_in_reach(level, coord),
+            None => source.water_in_reach(level, coord) && self.is_see_through(level, coord),
         }
+    }
+
+    /// Whether water within reach of its surface shows a face of `brick`, the brick at `coord` of
+    /// mip `level`, to a ray: the bed under it is drawn (ADR 0014). That is so where the brick
+    /// holds water and bed together, and where a brick beside it has water against the face they
+    /// share. A sea bed brick seldom has a brick of water alone beside it on a slope, since the
+    /// ground crosses its neighbours too (#584).
+    ///
+    /// A neighbour that is not held is read as [`Self::is_see_through_water_in_reach`] has it in
+    /// a store that streams: what is not proved see-through does not count, and the brick is
+    /// looked at again when the neighbour arrives.
+    pub fn water_shows(&self, level: usize, coord: BrickCoord, brick: &Brick) -> bool {
+        let Some(source) = &self.source else {
+            return false;
+        };
+        if wet_and_dry(brick) && source.water_in_reach(level, coord) {
+            return true;
+        }
+        (0..6).any(|face| {
+            let (axis, up) = (face / 2, face % 2 == 1);
+            let mut beside = coord;
+            beside.0[axis] += if up { 1 } else { -1 };
+            // The layer of the neighbour that is against `coord`.
+            let layer = if up { 0 } else { 7 };
+            match self.level(level).and_then(|l| l.bricks.get(&beside)) {
+                Some(n) => wet_in_layer(n, axis, layer) && source.water_in_reach(level, beside),
+                None if self.streaming.is_some() => {
+                    self.is_see_through_water_in_reach(level, beside)
+                }
+                None => {
+                    source.water_in_reach(level, beside)
+                        && wet_in_layer(&self.brick_at(level, beside), axis, layer)
+                }
+            }
+        })
     }
 
     /// Whether every Voxel of level 0 under the brick at `coord` of mip `level` is solid, exactly
@@ -1424,9 +1688,10 @@ impl BrickStore {
         let any_held = children.iter().any(|c| finer.bricks.contains_key(c));
         if !any_held && self.streaming.is_some() {
             let kept = self.coarse[level - 1].bricks.get(&coord).cloned();
-            if direct && let Some(source) = &self.source {
+            if direct && let Some(source) = self.source.clone() {
                 let made = source.brick(level, coord);
                 let coarse = &mut self.coarse[level - 1];
+                self.plant_pending.remove(&(level, coord));
                 if made.is_air() {
                     coarse.take_brick(&coord);
                 } else {
@@ -1436,15 +1701,33 @@ impl BrickStore {
             return kept;
         }
         let brick = any_held.then(|| {
-            let read = children.map(|child| self.brick_at(level - 1, child));
+            // A child whose Plant pass is still to come was held as its ground only (or read as
+            // air, if its ground is air): the parent is remade over what the child will be, the
+            // source's full brick (#431), so that an Edit between a child's two passes gives the
+            // one-pass result. The child stays pending and its Plant pass still rewrites it.
+            let source = self.source.clone();
+            let pending = &self.plant_pending;
+            let read = |lvl: usize, at: BrickCoord| -> Cow<'_, Brick> {
+                if pending.contains(&(lvl, at))
+                    && let Some(source) = &source
+                {
+                    Cow::Owned(source.brick(lvl, at))
+                } else {
+                    self.brick_at(lvl, at)
+                }
+            };
+            let read_children = children.map(|child| read(level - 1, child));
             let around = |at: [i32; 3]| {
-                self.brick_at(
+                read(
                     level - 1,
                     BrickCoord([0, 1, 2].map(|a| children[0].0[a] + at[a])),
                 )
             };
-            downsample(read.each_ref().map(|c| &**c), around)
+            let mut brick = downsample(read_children.each_ref().map(|c| &**c), around);
+            fold_sea_plants(level, &mut brick);
+            brick
         });
+        self.plant_pending.remove(&(level, coord));
         let coarse = &mut self.coarse[level - 1];
         match brick {
             Some(brick) => coarse.put_brick(coord, brick),
@@ -2492,6 +2775,163 @@ mod tests {
         assert!(store.solid_below(0, shallow), "held bricks are known");
     }
 
+    /// Sea to the west, a shore and land to the east, with a cave under the land. What it says of
+    /// a brick is exact over the Voxels of level 0 under it, and it counts the asks.
+    #[derive(Debug, Default)]
+    struct Coast(std::sync::atomic::AtomicUsize);
+
+    impl Coast {
+        const CAVE: [[i64; 2]; 3] = [[24, 48], [-24, -8], [0, 16]];
+
+        /// The least and the one past the greatest Voxel of level 0 under a brick, by axis.
+        fn span(level: usize, coord: BrickCoord) -> [[i64; 2]; 3] {
+            let size = 8i64 << level;
+            coord
+                .0
+                .map(|c| [i64::from(c) * size, (i64::from(c) + 1) * size])
+        }
+
+        fn ground(x: i64) -> i64 {
+            x.clamp(-40, 30)
+        }
+
+        fn at([x, y, z]: [i64; 3]) -> Option<Material> {
+            let cave = [x, y, z]
+                .iter()
+                .zip(Self::CAVE)
+                .all(|(&v, [lo, hi])| (lo..hi).contains(&v));
+            if y < Self::ground(x) && !cave {
+                Some(ROCK)
+            } else if y < 0 && !cave {
+                Some(crate::water::WATER_MATERIAL)
+            } else {
+                None
+            }
+        }
+    }
+
+    impl BrickSource for Coast {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            let [x, y, z] = Self::span(level, coord).map(|[lo, _]| lo);
+            let step = 1i64 << level;
+            let mut brick = Brick::AIR;
+            for index in 0..512 {
+                let [i, j, k] = [index % 8, index / 8 % 8, index / 64];
+                let voxel = Self::at([x + i * step, y + j * step, z + k * step]);
+                brick.set([i as u8, j as u8, k as u8], voxel);
+            }
+            brick
+        }
+
+        fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let span = Self::span(level, coord);
+            let cave = span
+                .iter()
+                .zip(Self::CAVE)
+                .all(|(&[a, b], [lo, hi])| a < hi && b > lo);
+            span[1][1] <= Self::ground(span[0][0]) && !cave
+        }
+
+        fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let span = Self::span(level, coord);
+            span[1][0] >= Self::ground(span[0][1] - 1).max(0)
+        }
+
+        fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+            let span = Self::span(level, coord);
+            span[1][1] <= 0 && span[1][0] >= Self::ground(span[0][1] - 1)
+        }
+    }
+
+    #[test]
+    fn what_is_kept_beside_resident_children_answers_as_the_source_does() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let source = Arc::new(Coast::default());
+        let store_of = || {
+            let mut store = BrickStore::new();
+            store.source = Some(source.clone());
+            store.build_lod(3);
+            store.stream_from(2);
+            store
+        };
+        let (mut kept, mut asked) = (store_of(), store_of());
+        let mut units = Vec::new();
+        for level in [2, 1] {
+            let shrink = 2 - level as i32;
+            let n = 1i32 << shrink;
+            for x in -3 * n..3 * n {
+                for y in -2 * n..2 * n {
+                    for z in 0..n {
+                        units.push((level, BrickCoord([x, y, z])));
+                    }
+                }
+            }
+        }
+        for &(level, coord) in &units {
+            let bricks = crate::children_from(&*source, level, coord, |_| false);
+            kept.hold_children(level, coord, bricks.clone());
+            asked.hold_children(level, coord, bricks);
+            let answers = ChildAnswers::of(&*source, level, coord);
+            kept.set_children_answers(level, coord, answers);
+        }
+        let check = |kept: &BrickStore, asked: &BrickStore| {
+            let (mut solid, mut air) = (0, 0);
+            for &(level, coord) in &units {
+                for child in coord.children() {
+                    let below = level - 1;
+                    let all = |s: &BrickStore| {
+                        [
+                            s.source_solid_below(below, child),
+                            s.may_have_ground_below(below, child),
+                            s.reads_full_from_source(below, child),
+                            s.is_full_known(below, child),
+                            s.solid_below(below, child),
+                            s.unheld_is_made(below, child),
+                            s.is_see_through_water_in_reach(below, child),
+                        ]
+                    };
+                    let want = all(asked);
+                    assert_eq!(all(kept), want, "level {below} at {child:?}");
+                    solid += usize::from(want[0]);
+                    air += usize::from(!want[1]);
+                }
+            }
+            assert!(solid > 100 && air > 100, "{solid} solid, {air} air");
+        };
+        check(&kept, &asked);
+        // Nothing is asked of a brick whose parent's children are resident.
+        let before = source.0.load(Relaxed);
+        for &(level, coord) in &units {
+            for child in coord.children() {
+                kept.source_solid_below(level - 1, child);
+                kept.may_have_ground_below(level - 1, child);
+            }
+        }
+        assert_eq!(source.0.load(Relaxed), before);
+        // An Edit changes what is held and not what the source says.
+        for store in [&mut kept, &mut asked] {
+            store.insert(BrickCoord([1, -1, 0]), Brick::AIR);
+            store.insert(BrickCoord([0, 3, 0]), Brick::solid(ROCK));
+        }
+        check(&kept, &asked);
+        // Marked again, a unit keeps what it knows; evicted, it forgets.
+        let (level, coord) = *units.last().expect("there are units");
+        let child = coord.children()[0];
+        kept.set_children_resident(level, coord);
+        assert!(kept.answers_beside(level - 1, child).is_some());
+        let unit = (1, BrickCoord([-6, -4, 0]));
+        assert!(kept.answers_beside(0, unit.1.children()[0]).is_some());
+        for store in [&mut kept, &mut asked] {
+            store.diverged = Default::default();
+            assert!(store.evict_children(unit.0, unit.1, |_, _| false).is_some());
+        }
+        assert!(kept.answers_beside(0, unit.1.children()[0]).is_none());
+        check(&kept, &asked);
+    }
+
     #[test]
     fn loading_the_children_of_a_brick_holds_the_ones_not_air_and_never_replaces_a_held_one() {
         let mut store = BrickStore::new();
@@ -3092,5 +3532,153 @@ mod tests {
             Some(7)
         );
         assert_eq!(store.water_at(0, BrickCoord([0, 0, 0])), None);
+    }
+
+    /// A source that makes the bricks of level 1 in two passes (#431): two children at level 1
+    /// have Plants (one on ground and one in air), the others are their ground alone.
+    #[derive(Debug)]
+    struct TwoPass;
+
+    const LEAF: Material = Material(9);
+
+    impl TwoPass {
+        const GROUND: BrickCoord = BrickCoord([0, 0, 0]);
+        const AIR_PLANT: BrickCoord = BrickCoord([0, 1, 0]);
+        fn ground(level: usize, coord: BrickCoord) -> Brick {
+            if level == 1 && coord.0[1] == 0 {
+                Brick::solid(ROCK)
+            } else {
+                Brick::AIR
+            }
+        }
+        fn planted(coord: BrickCoord) -> bool {
+            coord == Self::GROUND || coord == Self::AIR_PLANT
+        }
+    }
+
+    impl BrickSource for TwoPass {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            if Self::planted(coord) {
+                Brick::solid(LEAF)
+            } else {
+                Self::ground(level, coord)
+            }
+        }
+        fn two_pass(&self, level: usize) -> bool {
+            level == 1
+        }
+        fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            Self::ground(level, coord)
+        }
+        fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            self.brick(level, coord)
+        }
+        fn has_plants(&self, level: usize, coord: BrickCoord, _ground: &Brick) -> bool {
+            level == 1 && Self::planted(coord)
+        }
+    }
+
+    #[test]
+    fn a_ground_pass_and_a_plant_pass_hold_what_the_one_pass_gives_bit_for_bit() {
+        let parent = BrickCoord([0, 0, 0]);
+        let mut one = BrickStore::new();
+        one.set_source(TwoPass);
+        one.build_lod(2);
+        one.stream_from(2);
+        let source = one.source().unwrap();
+        let (bricks, _) = crate::children_generated(&*source, 2, parent, |_| false);
+        one.hold_children_with_water(2, parent, bricks, &[]);
+
+        let mut two = BrickStore::new();
+        two.set_source(TwoPass);
+        two.build_lod(2);
+        two.stream_from(2);
+        let source = two.source().unwrap();
+        let (ground, plants, _) = crate::children_generated_plants(&*source, 2, parent, |_| false);
+        assert_eq!(plants, [TwoPass::GROUND, TwoPass::AIR_PLANT]);
+        let jobs = two.hold_ground_children_with_water(2, parent, ground, &[], &plants);
+        assert_eq!(jobs, plants);
+        // The ground brick is held and drawn; the one whose ground is air is not held, and reads
+        // as air while its Plant pass is pending, never as a hole.
+        assert!(two.holds(1, TwoPass::GROUND));
+        assert!(!two.holds(1, TwoPass::AIR_PLANT));
+        assert_eq!(*two.brick_at(1, TwoPass::GROUND), Brick::solid(ROCK));
+        assert_eq!(*two.brick_at(1, TwoPass::AIR_PLANT), Brick::AIR);
+        assert!(two.plant_pending(1, TwoPass::GROUND));
+        assert!(two.plant_pending(1, TwoPass::AIR_PLANT));
+        assert_eq!(two.plant_pending_len(), 2);
+
+        for child in plants {
+            let full = source.brick(1, child);
+            assert!(two.apply_plant(1, child, full.clone(), false));
+            assert!(!two.apply_plant(1, child, full, false));
+        }
+        assert_eq!(two.plant_pending_len(), 0);
+        assert_eq!(two.content_hash(), one.content_hash());
+        assert_eq!(two.lod_hash(), one.lod_hash());
+        assert_eq!(
+            two.sorted_coords().len(),
+            one.sorted_coords().len(),
+            "the Plant pass holds the same bricks, including the one whose ground was air"
+        );
+    }
+
+    #[test]
+    fn an_edit_between_the_two_passes_gives_what_the_one_pass_path_gives() {
+        let parent = BrickCoord([0, 0, 0]);
+        let edit = BrickCoord([0, 0, 0]);
+        let make = |two_pass: bool| {
+            let mut store = BrickStore::new();
+            store.set_source(TwoPass);
+            store.build_lod(2);
+            store.stream_from(2);
+            let source = store.source().unwrap();
+            if two_pass {
+                let (ground, plants, _) =
+                    crate::children_generated_plants(&*source, 2, parent, |_| false);
+                store.hold_ground_children_with_water(2, parent, ground, &[], &plants);
+            } else {
+                let (bricks, _) = crate::children_generated(&*source, 2, parent, |_| false);
+                store.hold_children_with_water(2, parent, bricks, &[]);
+            }
+            store.insert(edit, Brick::solid(ROCK));
+            store.refresh_lod([edit]);
+            store
+        };
+        let one = make(false);
+        let mut two = make(true);
+        // The edit remade the level-1 brick over it (clearing its pending Plant pass, so the
+        // late arrival is ignored), and the level-2 brick read its sibling whose Plant pass was
+        // pending as the full source brick.
+        assert!(two.plant_pending(1, TwoPass::AIR_PLANT));
+        assert!(!two.plant_pending(1, TwoPass::GROUND));
+        let source = two.source().unwrap();
+        assert!(!two.apply_plant(1, TwoPass::GROUND, Brick::solid(LEAF), false));
+        assert!(two.apply_plant(
+            1,
+            TwoPass::AIR_PLANT,
+            source.brick(1, TwoPass::AIR_PLANT),
+            false,
+        ));
+        assert_eq!(two.plant_pending_len(), 0);
+        assert_eq!(two.content_hash(), one.content_hash());
+        assert_eq!(two.lod_hash(), one.lod_hash());
+    }
+
+    #[test]
+    fn evicting_the_children_of_a_brick_clears_their_pending_plant_passes() {
+        let parent = BrickCoord([0, 0, 0]);
+        let mut store = BrickStore::new();
+        store.set_source(TwoPass);
+        store.build_lod(2);
+        store.stream_from(2);
+        let source = store.source().unwrap();
+        let (ground, plants, _) = crate::children_generated_plants(&*source, 2, parent, |_| false);
+        store.hold_ground_children_with_water(2, parent, ground, &[], &plants);
+        assert_eq!(store.plant_pending_len(), 2);
+        assert_eq!(store.evict_children(2, parent, |_, _| false), Some(4));
+        assert_eq!(store.plant_pending_len(), 0);
+        // The late Plant arrival is ignored now.
+        assert!(!store.apply_plant(1, TwoPass::AIR_PLANT, Brick::solid(LEAF), false));
     }
 }

@@ -81,6 +81,23 @@ fn a_brick_proven_clear_water_is_all_water_and_solid_below_and_there_are_many() 
 }
 
 #[test]
+fn clear_water_is_what_is_seen_through_where_no_sea_plant_can_stand() {
+    for level in [0, 3] {
+        for coord in bricks(level) {
+            let may = planet().sea_plants_may_stand(level, coord);
+            assert_eq!(
+                planet().see_through(level, coord) && !may,
+                planet().clear_water(level, coord)
+            );
+            // And what is called plain water has nothing else in it.
+            if planet().clear_water(level, coord) && level == 0 {
+                assert_eq!(planet().brick(coord), Brick::solid(WATER));
+            }
+        }
+    }
+}
+
+#[test]
 fn clear_water_does_not_depend_on_the_reach() {
     for level in 0..4 {
         for coord in bricks(level) {
@@ -124,7 +141,7 @@ fn a_brick_of_lake_or_river_water_that_is_within_reach_has_the_surface_within_th
         let planet = at_reach(metres);
         let reach = metres * VPM;
         for level in [0usize, 1] {
-            for coord in bricks_near_water(level, 400, 900 + level as i32) {
+            for coord in bricks_near_water(level, 600, 900 + level as i32) {
                 let brick = planet.generate(level, coord);
                 if !is_clear_water(&brick) {
                     continue;
@@ -193,7 +210,7 @@ fn air_below_is_the_same_at_1_4_and_all_threads_near_water() {
     let answers = |threads: usize| -> Vec<bool> {
         let mut all = Vec::new();
         for level in [0usize, 1, 2, 4] {
-            let coords = bricks_near_water(level, 400, 900 + level as i32);
+            let coords = bricks_near_water(level, 600, 900 + level as i32);
             all.extend(machine::par_map(&coords, 4, threads, |&coord| {
                 planet().air_below(level, coord)
             }));
@@ -393,7 +410,7 @@ fn a_brick_over_a_fall_is_within_reach_of_the_lower_pool_when_a_brick_under_it_i
     for metres in [2.0, 8.0] {
         let planet = at_reach(metres);
         for level in 2..7usize {
-            for coord in bricks_near_water(level, 400, 900 + level as i32) {
+            for coord in bricks_near_water(level, 600, 900 + level as i32) {
                 let parent_in = planet.water_surface_in_reach(level, coord);
                 let child_in = coord
                     .children()
@@ -476,7 +493,7 @@ fn edits_beside_the_bed(kind: Kind) {
                 assert!(store.is_clear_water(0, coord), "{metres} m {coord:?}");
                 let in_reach = at_reach(metres).water_surface_in_reach(0, coord);
                 assert_eq!(
-                    store.is_clear_water_in_reach(0, coord),
+                    store.is_see_through_water_in_reach(0, coord),
                     in_reach,
                     "{metres} m {coord:?}"
                 );
@@ -485,7 +502,7 @@ fn edits_beside_the_bed(kind: Kind) {
                     !store.is_clear_water(0, coord),
                     "{metres} m {coord:?} with rock"
                 );
-                assert!(!store.is_clear_water_in_reach(0, coord));
+                assert!(!store.is_see_through_water_in_reach(0, coord));
                 assert_eq!(store.voxel_at(0, water_voxel), Some(Material(7)));
                 dug += 1;
                 filled += 1;

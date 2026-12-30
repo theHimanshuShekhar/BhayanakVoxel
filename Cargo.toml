@@ -12,6 +12,7 @@ publish = false
 brick-store = { path = "crates/brick-store" }
 machine = { path = "crates/machine" }
 materials = { path = "crates/materials" }
+memmap2 = "0.9"
 planet-gen = { path = "crates/planet-gen" }
 sim = { path = "crates/sim" }
 net = { path = "crates/net" }

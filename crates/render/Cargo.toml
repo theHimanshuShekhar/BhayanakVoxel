@@ -12,6 +12,8 @@ machine.workspace = true
 # (`clouds::Weather::seeded` and `WeatherOverride::from_seeded`). CPU only, no GPU, and the
 # server does not depend on `render`.
 planet-gen.workspace = true
+# Vulkan's memory heaps, for the card's memory (#646): the version wgpu-hal itself uses.
+ash = { version = "0.38", default-features = false, features = ["std"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 egui.workspace = true
 egui-wgpu.workspace = true

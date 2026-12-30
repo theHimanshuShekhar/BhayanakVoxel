@@ -33,7 +33,7 @@
 
 mod gi;
 mod motion;
-mod score;
+pub(super) mod score;
 mod shadows;
 mod still;
 mod views;
@@ -49,6 +49,7 @@ use std::time::Instant;
 use render::{Camera, GpuInfo, Image, Offscreen, Resolution};
 use serde::Serialize;
 
+use super::realtime;
 use super::stats::Stats;
 use super::write_png;
 use score::{Flip, How, Reach};
@@ -367,6 +368,7 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
         views::room(),
         views::water_shore(),
         views::water_open(),
+        views::glossy(),
     ] {
         views.push(run_view(view, settings, out)?);
     }
@@ -380,8 +382,15 @@ pub fn run(settings: &Settings, out: &Path) -> Result<ConvergenceReport, Box<dyn
         };
         let fit = render::daylight::SkyFit::at_spawn(crate::spawn_latitude(&planet));
         for spec in views::pinned_world_views() {
-            let view = views::build_world_view(&planet, fit, &spec)?;
-            views.push(run_view(view, settings, out)?);
+            // None of them gates, so one that fails (a view whose ground the generator has moved
+            // panics) is left out, and does not take the gated views' results with it.
+            let ran = realtime::catching(|| {
+                run_view(views::build_world_view(&planet, fit, &spec)?, settings, out)
+            });
+            match ran {
+                Ok(report) => views.push(report),
+                Err(e) => eprintln!("warning: {} is left out of the report: {e}", spec.name),
+            }
         }
     }
     let shadows = shadows::run(&settings.shadows, out)?;
@@ -1269,10 +1278,10 @@ mod tests {
     /// settled over 32 frames and Reference at 8 samples (at the target's traced 320x180 size),
     /// written as `<name>-primary.png` and `<name>-reference.png` under `CONVERGENCE_TEST_VIEW_OUT`
     /// (default the system temp directory's `bhayanak-399-views`).
-    /// Run by hand on lavapipe (needs the 320 km map; the map cache makes it much faster):
+    /// Run by hand on lavapipe (needs the home map; the map cache makes it much faster):
     /// `cargo test -p client --bin client -- --ignored the_three_full_planet_views_can_be_drawn_alone`.
     #[test]
-    #[ignore = "draws the 320 km Planet's three full-planet views; by hand for local pictures"]
+    #[ignore = "draws the home Planet's three full-planet views; by hand for local pictures"]
     fn the_three_full_planet_views_can_be_drawn_alone() {
         let out = std::env::var_os("CONVERGENCE_TEST_VIEW_OUT")
             .map(std::path::PathBuf::from)
@@ -1293,6 +1302,7 @@ mod tests {
             view.light(&mut gpu);
             gpu.set_flat_ambient(false);
             gpu.set_denoise(render::Denoise::Full);
+            gpu.set_sharpening(render::SHARPENING);
             let _ = gpu.render_upscaled_first(&view.camera);
             for _ in 1..32 {
                 gpu.draw_upscaled(&view.camera);
@@ -1369,7 +1379,7 @@ mod tests {
         eprintln!("the phase took {:.1?}", began.elapsed());
         print_summary(&report);
         assert_eq!(report.flip.as_ref().map(|f| f.ppd), Some(67.02));
-        assert_eq!(report.views.len(), 5);
+        assert_eq!(report.views.len(), 6);
         for view in &report.views {
             // The curve falls: more samples are closer to the truth, by every score.
             let flips: Vec<f64> = view.curve.iter().map(|p| p.flip_mean.unwrap()).collect();

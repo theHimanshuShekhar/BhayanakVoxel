@@ -17,7 +17,7 @@ use crate::sun::Sun;
 use crate::timing::Timings;
 use crate::tracer::{Target, Tracer, View};
 use crate::upscale::{DEFAULT_SCALE, Resolution};
-use crate::{Result, RtBackend, RtChoice, RtDevice, create_instance};
+use crate::{Result, RtBackend, RtChoice, RtDevice, card, shared_instance};
 
 /// **Debug builds only:** if this environment variable is set, the Planet's first hardware build
 /// fails, so that the replacement of the device (#271) can be run on a real window.
@@ -91,6 +91,9 @@ pub struct Renderer {
     /// The sky of the world clock's time of day (see [`Renderer::set_day_sky`]); it replaces the
     /// sun above while there is one.
     day_sky: Option<DaySky>,
+    /// The Moon body that drives the Moon's direction, size and phase (#405), in place of the
+    /// stand-in sky's moon when #398's Moon body is wired in.
+    moon_body: Option<crate::daylight::MoonBody>,
     /// Copies the images to the surface, mixing the Reference view over Primary's as it fades in.
     composite: Composite,
     /// What `composite` reads: the upscaled image and the reference image.
@@ -119,7 +122,8 @@ impl Renderer {
         scene: &Scene,
         backend: RtBackend,
     ) -> Result<Self> {
-        let instance = create_instance();
+        // The one instance that the card was read through (#646).
+        let instance = shared_instance().clone();
         // Kept, so that the surface can be made again for a replacement device (#271): a surface
         // is configured on one device, and the swapchain it holds cannot move to another.
         let make_surface: MakeSurface =
@@ -150,11 +154,12 @@ impl Renderer {
             &Tracer::on_backend,
         )?;
         tracer.set_adapter_ray_queries(rt_device.unavailable.is_none());
+        card::warn_if_another(&adapter);
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or("surface is not supported by the adapter")?;
-        // The traced image already holds display-encoded values (AgX-like by default; the true sRGB
-        // curve for Neutral and with the transform off), so present it to a surface that does not
+        // The traced image already holds display-encoded values (Lottes and the Grade by default; the plain
+        // sRGB curve with the transform off), so present it to a surface that does not
         // encode them a second time.
         let formats = surface.get_capabilities(&adapter).formats;
         if let Some(format) = formats.iter().copied().find(|f| !f.is_srgb()) {
@@ -200,6 +205,7 @@ impl Renderer {
                 crate::sun::DEFAULT_ANGULAR_RADIUS,
             )),
             day_sky: None,
+            moon_body: None,
             composite,
             composite_group,
             began: Instant::now(),
@@ -505,8 +511,17 @@ impl Renderer {
         if jumped || self.day_sky.is_none() {
             self.tracer.sun_changed();
         }
+        if jumped {
+            self.tracer.clock_jumped();
+        }
         self.day_sky = Some(sky);
         self.local_sun = None;
+    }
+
+    /// Sets the Moon body that drives the Moon's direction, its size and its phase (#405), or
+    /// `None` for the stand-in sky's moon. #398's Moon body will call this with its body.
+    pub fn set_moon_body(&mut self, body: Option<crate::daylight::MoonBody>) {
+        self.moon_body = body;
     }
 
     /// Sets the water time, in seconds of the shown World clock (docs/water.md, "The water time"):
@@ -534,22 +549,31 @@ impl Renderer {
         self.tracer.set_water_wind(wind);
     }
 
-    /// The sun and the night for a frame seen from `camera`.
-    fn sky_for(&self, camera: &Camera) -> (Sun, Night) {
+    /// The sun, the night and the dawn haze for a frame seen from `camera`.
+    fn sky_for(&self, camera: &Camera) -> (Sun, Night, f32) {
         if let Some(sky) = &self.day_sky {
             let frame = LocalFrame::of(camera);
-            return (sky.sun_in(&frame), sky.night_in(&frame));
+            let night = match self.moon_body {
+                Some(body) => sky.night_in(&frame).with_moon_body(body),
+                None => sky.night_in(&frame),
+            };
+            return (sky.sun_in(&frame), night, sky.dawn_haze());
         }
         let sun = match self.local_sun {
             Some((azimuth, elevation, radius)) => Sun::local(camera, azimuth, elevation, radius),
             None => self.sun,
         };
-        (sun, Night::NONE)
+        (sun, Night::NONE, 1.0)
     }
 
     /// How many times the sun has jumped: see [`Tracer::sun_epoch`](crate::tracer::Tracer::sun_epoch).
     pub fn sun_epoch(&self) -> u64 {
         self.tracer.sun_epoch()
+    }
+
+    /// Sets how much the Weather's humidity thickens the haze (see [`Tracer::set_humid_haze`]).
+    pub fn set_humid_haze(&mut self, thickening: f32) {
+        self.tracer.set_humid_haze(thickening);
     }
 
     /// Sets the light's palette (see [`Look`]).
@@ -579,6 +603,14 @@ impl Renderer {
 
     pub fn weather(&self) -> crate::clouds::Weather {
         self.tracer.weather()
+    }
+
+    /// Sets the feet of the falls near the camera (#371, `docs/water.md` "Falls"), picked from the
+    /// generator's list ([`brick_store::nearest_fall_feet`]): the cloud pass draws a light
+    /// mist at each foot and runs for them even under a clear sky. An empty list under a clear sky
+    /// lets the pass release its memory and not run.
+    pub fn set_falls(&mut self, feet: &[brick_store::FallFoot]) {
+        self.tracer.set_falls(feet);
     }
 
     /// Sets the player's cap on the clouds' quality (#337): Auto, the default, has none, and the
@@ -634,8 +666,14 @@ impl Renderer {
     /// What the reference image would be of with the view from `camera`: it starts over when this
     /// changes (see [`View`]), so comparing it from frame to frame tells whether the view is still.
     pub fn view(&self, camera: &Camera) -> View {
-        let (sun, night) = self.sky_for(camera);
-        View::new(camera, &sun, &night, &self.target)
+        let (sun, night, dawn) = self.sky_for(camera);
+        View::new(
+            camera,
+            &sun,
+            &night,
+            dawn * self.tracer.humid_haze(),
+            &self.target,
+        )
     }
 
     /// Reconfigures the surface and the images. Zero-sized windows (minimised) are ignored.
@@ -733,8 +771,9 @@ impl Renderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.profiler.begin_frame();
-        let (sun, night) = self.sky_for(camera);
+        let (sun, night, dawn) = self.sky_for(camera);
         self.tracer.set_night(night);
+        self.tracer.set_dawn_haze(dawn);
         self.plan = self.tracer.encode_frame(
             &self.device,
             &self.queue,

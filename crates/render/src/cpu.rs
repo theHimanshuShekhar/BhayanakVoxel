@@ -40,11 +40,9 @@ pub enum Row {
     GroundFill,
     /// Bricks the ground generated in those ticks.
     GroundBricks,
-    /// Running inputs again after the server and the prediction differed, the ground made
-    /// whole at once included.
+    /// Running inputs again after the server and the prediction differed, with the bricks that
+    /// made.
     Resim,
-    /// Times that resimulation made a whole ball of ground at once.
-    FullFills,
     /// Holding a dig, and the Edit it makes.
     Dig,
     /// Taking in the server's messages, less what resimulation took.
@@ -81,13 +79,12 @@ pub enum Row {
 
 impl Row {
     /// Every row, in the order the overlay shows them (and the order they are declared in).
-    pub const ALL: [Row; 20] = [
+    pub const ALL: [Row; 19] = [
         Row::SimTicks,
         Row::Ticks,
         Row::GroundFill,
         Row::GroundBricks,
         Row::Resim,
-        Row::FullFills,
         Row::Dig,
         Row::Poll,
         Row::Recentre,
@@ -112,7 +109,6 @@ impl Row {
             Row::GroundFill => "ground fill",
             Row::GroundBricks => "  ground bricks",
             Row::Resim => "resim",
-            Row::FullFills => "  full fills",
             Row::Dig => "dig",
             Row::Poll => "server poll",
             Row::Recentre => "recentre",
@@ -133,7 +129,7 @@ impl Row {
     /// What the row's values are.
     pub fn unit(self) -> Unit {
         match self {
-            Row::Ticks | Row::GroundBricks | Row::FullFills | Row::Rebuilds => Unit::Count,
+            Row::Ticks | Row::GroundBricks | Row::Rebuilds => Unit::Count,
             Row::SceneBytes => Unit::Bytes,
             Row::SimTicks
             | Row::GroundFill

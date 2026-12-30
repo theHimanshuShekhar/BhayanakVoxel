@@ -1,7 +1,7 @@
 //! The still views of the convergence phase (ADR 0005): the five on the patch of the **test
-//! Planet** (the small sphere of 1500 Voxels, not the 320 km Planet) that the golden image tests
+//! Planet** (the small sphere of 1500 Voxels, not the home Planet) that the golden image tests
 //! draw, and the three full-planet views of #399 (the forest floor, a far landscape and a night
-//! with emitters), pinned on the 320 km home Planet's seed.
+//! with emitters), pinned on the home Planet (seed `0xB4A7A9AC`, 100 km radius).
 //!
 //! The numbers on #99 were taken at these cameras, suns and this pit, so a baseline made here can
 //! be set beside them. The geometry is in Voxels and is the same as it was then; what a Voxel
@@ -35,12 +35,12 @@ pub struct View {
     /// [`water_open`] and the full-planet views): those are drawn under their own sun, not the
     /// legacy one, and are measured and not gated.
     pub water: Option<WaterLook>,
+    /// Whether a view on the legacy light draws its own `sun` and not the legacy one
+    /// ([`glossy`]; the water views do by having water).
+    pub own_sun: bool,
     /// How the view is lit: the legacy light of the phase's first numbers, or the game's light at
     /// a pinned time of day, Weather and look (the full-planet views of #399).
     pub light: Light,
-    /// The look of a game-lighted view (the tour's thinned haze, so far terrain reads); `None` is
-    /// the legacy look, and [`Look::HERO_B`] for a game view with no override.
-    pub look: Option<Look>,
     /// Whether the view's settled FLIP and no-further gates are held. The first views gate; the
     /// full-planet views of #399 are recorded, not gating, until the optimisation pass.
     pub gated: bool,
@@ -77,15 +77,17 @@ impl View {
         match self.light {
             Light::Legacy => {
                 gpu.use_legacy_light();
-                if let Some(water) = self.water {
+                if self.own_sun || self.water.is_some() {
                     gpu.set_sun(self.sun);
+                }
+                if let Some(water) = self.water {
                     gpu.set_water_tier(water.tier);
                     gpu.set_water_wind(Some(water.wind));
                     gpu.set_water_time(water.time);
                 }
             }
             Light::Game { sky, ground_level } => {
-                gpu.set_look(self.look.unwrap_or(Look::HERO_B));
+                gpu.set_look(Look::PHYSICAL);
                 gpu.set_stages(Stages::default());
                 gpu.set_ground_level(ground_level);
                 gpu.set_weather(render::Weather::Clear);
@@ -98,11 +100,13 @@ impl View {
                 }
             }
         }
+        // Pinned so that a view is the same on every machine and its truth compares from run to run.
+        gpu.set_specular_tier(render::SpecularTier::CEILING);
     }
 
     /// The description the report names: under the legacy sun unless the view's own is drawn.
     pub fn described(mut self) -> View {
-        if matches!(self.light, Light::Legacy) && self.water.is_none() {
+        if matches!(self.light, Light::Legacy) && self.water.is_none() && !self.own_sun {
             self.description = under_the_legacy_sun(self.description);
         }
         self
@@ -211,17 +215,17 @@ pub fn golden() -> View {
             None,
         ),
         water: None,
+        own_sun: false,
         light: Light::Legacy,
-        look: None,
         gated: true,
     }
 }
 
 /// The sun-and-sky view (#52): the golden view's camera, with the **hero sun's** geometry (8
-/// degrees up, 0.12 radians wide, the game's `Sun::default()`) so that Primary's shadows are
+/// degrees up, 0.03 radians wide, the game's `Sun::default()`) so that Primary's shadows are
 /// scored where the cosine at the disc's centre and the cosine of each sample differ most, and
 /// drawn with the sun and the sky alone, no GI and no emitters, in both views. The terraces throw
-/// long shadows across each other, with a wide penumbra. The legacy palette stays (see
+/// long shadows across each other. The legacy palette stays (see
 /// `run`), and the sun is set after it, so this is the sun that is drawn.
 pub fn sun() -> View {
     let golden = golden();
@@ -234,7 +238,7 @@ pub fn sun() -> View {
         name: "sun",
         sun: Sun::from_angles(azimuth, elevation, radius),
         description: Description {
-            what: "the golden view's camera with the hero sun (8 degrees up, 0.12 radians wide) \
+            what: "the golden view's camera with the hero sun (8 degrees up, 0.03 radians wide) \
                    and the sun and the sky alone (no GI, no emitters) in both views: the \
                    terraces' shadows on each other",
             sun_azimuth: azimuth,
@@ -338,8 +342,8 @@ pub fn pit() -> View {
             Some(pit),
         ),
         water: None,
+        own_sun: false,
         light: Light::Legacy,
-        look: None,
         gated: true,
     }
 }
@@ -388,8 +392,8 @@ fn water_view(
         sun: Sun::from_angles(sun_angles.0, sun_angles.1, sun_angles.2),
         description: description(what, (from, to), &camera, sun_angles, None),
         water: Some(water_look()),
+        own_sun: false,
         light: Light::Legacy,
-        look: None,
         gated: true,
     }
 }
@@ -417,6 +421,69 @@ pub fn water_open() -> View {
         ([4.0, 11.0, 20.0], [-40.0, 8.0, 0.0]),
         (-1.99, 0.3, 0.04),
     )
+}
+
+/// The glossy view (#404): a floor of granite with a slab of obsidian in it, and blocks of crystal,
+/// ice, marble, steel, copper and mud round it, under a sun as wide as the game's
+/// ([`render::sun::DEFAULT_ANGULAR_RADIUS`]). The camera is placed so that the slab's mirror
+/// direction at the centre of the view is the sun's direction: the slab shows the sun's disc and
+/// the blocks beside it, and the rough granite sees only the soft sky and bounced light.
+fn glossy_store() -> BrickStore {
+    let mut store = BrickStore::new();
+    let mut block = |name: &str, x: (i32, i32), y: (i32, i32), z: (i32, i32)| {
+        let m = material(name);
+        for x in x.0..x.1 {
+            for y in y.0..y.1 {
+                for z in z.0..z.1 {
+                    store.set(VoxelCoord([x, y, z]), Some(m));
+                }
+            }
+        }
+    };
+    block("granite", (-32, 32), (-4, 0), (-32, 32));
+    block("obsidian", (-6, 6), (-1, 0), (-6, 6));
+    // Beside the line from the slab's centre to the sun, so that none shades the highlight.
+    block("marble", (7, 11), (0, 5), (-4, 0));
+    block("steel", (2, 6), (0, 4), (7, 11));
+    block("copper", (12, 16), (0, 4), (2, 6));
+    block("ice", (-4, 0), (0, 3), (8, 12));
+    block("crystal", (12, 16), (0, 4), (-10, -6));
+    block("mud", (2, 10), (0, 2), (-13, -8));
+    store
+}
+
+/// The glossy view's camera position and the point it looks at, in Voxels.
+const GLOSSY_CAMERA: ([f64; 3], [f64; 3]) = ([-10.0, 7.0, -6.0], [0.0, 0.0, 0.0]);
+
+pub fn glossy() -> View {
+    let (from, to) = GLOSSY_CAMERA;
+    let camera = Camera::looking_at(from, to);
+    // The mirror, about the floor's up, of the direction from the slab's centre to the camera.
+    let mirror: [f64; 3] = [to[0] - from[0], from[1] - to[1], to[2] - from[2]];
+    let azimuth = mirror[0].atan2(mirror[2]) as f32;
+    let elevation = mirror[1].atan2(mirror[0].hypot(mirror[2])) as f32;
+    let radius = render::sun::DEFAULT_ANGULAR_RADIUS;
+    let store = glossy_store();
+    View {
+        name: "glossy",
+        scene_name: "a granite floor with an obsidian slab and blocks of the shining Materials \
+                     (flat test scene)",
+        scene: Scene::new(&store, None),
+        camera,
+        sun: Sun::from_angles(azimuth, elevation, radius),
+        description: description(
+            "an obsidian slab in a granite floor with blocks of crystal, ice, marble, steel, \
+             copper and mud: the slab mirrors the game's 0.03 rad sun and the blocks",
+            (from, to),
+            &camera,
+            (azimuth, elevation, radius),
+            None,
+        ),
+        water: None,
+        own_sun: true,
+        light: Light::Legacy,
+        gated: true,
+    }
 }
 
 /// The rock of the room's walls and the block of light in it.
@@ -482,8 +549,8 @@ pub fn room() -> View {
             None,
         ),
         water: None,
+        own_sun: false,
         light: Light::Legacy,
-        look: None,
         gated: true,
     }
 }
@@ -556,9 +623,9 @@ pub fn room_gap() -> Vec<VoxelCoord> {
 pub const WORLD_VIEWS: [&str; 3] = ["forest_floor", "far_landscape", "night_emitters"];
 
 /// What a full-planet view pins: a place on the home Planet (its seed and radius are the client's),
-/// a time of day, the clear-sky Weather override and how much of the tour's haze thinning its
-/// look keeps. The coordinates are in Voxels from the Planet's centre, pinned on the 320 km Planet
-/// (seed `0xB4A7A9AC`), and move when the 100 km shrink (#397) lands.
+/// a time of day and the clear-sky Weather override. The coordinates are in Voxels from the Planet's
+/// centre, pinned on the 100 km Planet of seed `0xB4A7A9AC`, and move when the generator, the radius
+/// or the seed changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PinnedWorld {
     pub name: &'static str,
@@ -568,79 +635,57 @@ pub struct PinnedWorld {
     pub to: [f64; 3],
     /// The world clock's time of day, in `[0, 1)` (0 midnight, 0.5 noon).
     pub time_of_day: f64,
-    /// The tour's haze share (see `lookdev::tour::shoot::look`), so that the far levels read.
-    pub haze: f32,
     /// Whether the scene gets the pinned emissive Voxels of the night view (`night_emitters`).
     pub emissive: bool,
     /// The camera's height above the Planet's ground at `from`, in metres: eye height for the
-    /// two ground views, and 3.388 km above the terrain (5 km above sea level) for the far one.
-    /// Checked in [`build_world_view`], so a move of the Planet (#397) fails loudly instead of
-    /// drawing a view far above the ground.
+    /// two ground views, and 6.7 km above the sea floor (5 km above sea level) for the far one.
+    /// Checked in [`build_world_view`] and by a test on the CPU, so a move of the Planet fails
+    /// loudly instead of drawing a view from underground or far above the ground.
     pub height_metres: f64,
 }
 
-/// The three pinned full-planet views of #399. The places were found on the client's 320 km home
-/// Planet (seed `0xB4A7A9AC`, generator 21): the forest floor the tour's search picks (247 trees
-/// within 40 m, a 17 m broadleaf 12 m ahead), the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out
-/// aimed at the 7995 m peak, and a valley floor at 135 m with 6477 m of relief within 22 km for
-/// the night camp. They move when the Planet's radius or seed changes (#397).
+/// The three pinned full-planet views of #399, found on the 100 km home Planet (seed
+/// `0xB4A7A9AC`, generator 26) by the look-dev tour's searches: its forest floor (247 trees within
+/// 40 m, a 31 m tree 12 m ahead), its greatest range at noon from 5 km above sea level, aimed at
+/// the 4596 m peak, and its valley floor at 45 m, with that peak above it within 22 km, for the
+/// night camp. They move when the generator, the Planet's radius or the seed changes.
 pub fn pinned_world_views() -> [PinnedWorld; 3] {
-    const W: &str = "the 320 km home Planet (seed 0xB4A7A9AC)";
+    const W: &str = "the 100 km home Planet (seed 0xB4A7A9AC)";
     [
         PinnedWorld {
             name: WORLD_VIEWS[0],
-            what: "the floor of a temperate forest at eye height, 12 m from a 17 m tree, with the \
+            what: "the floor of a temperate forest at eye height, 12 m from a 31 m tree, with the \
                    canopy and the generated ground cover (#205, #273) in view, midday",
             scene_name: W,
-            from: [-4509171.953020644, 4488342.446202322, -799831.516422145],
-            to: [-4509051.065580731, 4488558.121725745, -799869.950227725],
+            from: [-1437298.2916968595, 1374303.1430127067, -285586.33926587104],
+            to: [-1437161.4302426432, 1374500.7397682176, -285627.4007553569],
             time_of_day: 0.5,
-            haze: 0.02,
             emissive: false,
             height_metres: 1.7,
         },
         PinnedWorld {
             name: WORLD_VIEWS[1],
-            what: "the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out, aimed at its 7995 m peak: the \
+            what: "the greatest range from 5 km above sea level, aimed at its 4596 m peak: the \
                    far LOD levels, the haze and the distant trees, midday",
             scene_name: W,
-            from: [3653880.249344925, 4214198.504202722, 3337617.4272409678],
-            to: [3484215.90652563, 4556672.510470227, 3182638.438130258],
+            from: [914463.3927431427, 1307417.1674471358, 1365436.579851737],
+            to: [1112228.426918534, 1446131.0493103436, 1023605.0164755308],
             time_of_day: 0.5,
-            haze: 0.0075,
             emissive: false,
-            height_metres: 3388.225,
+            height_metres: 6723.155,
         },
         PinnedWorld {
             name: WORLD_VIEWS[2],
-            what: "a valley floor at 135 m after dark (midnight), lit by pinned emissive Voxels \
+            what: "a valley floor at 45 m after dark (midnight), lit by pinned emissive Voxels \
                    (crystal clusters, warm light blocks and glowing Plants) and the Moon light",
             scene_name: W,
-            from: [-5036399.832047791, -3952817.8145213826, 67890.40806392433],
-            to: [-5036733.999599621, -3952396.6159669785, 67624.09279010005],
+            from: [779812.3277503668, 1430783.7944061316, 1161135.988777071],
+            to: [1112228.426918534, 1446131.0493103436, 1023605.0164755308],
             time_of_day: 0.0,
-            haze: 0.015,
             emissive: true,
             height_metres: 1.7,
         },
     ]
-}
-
-/// The lookdev tour's ground look at a pinned haze share: the game's hero light B with its thick
-/// low Mie layer thinned so that a range or a forest reads (the tour's 0.7 of the air's Mie
-/// scattering, as `lookdev::tour::shoot::look` sets it). The game's picked D extra haze is kept as
-/// it is; only the unused gradient look's haze scales by 0.3 of the share.
-fn tour_look(share: f32) -> Look {
-    let base = Look::HERO_B;
-    let mut air = base.atmosphere.expect("hero light B has an atmosphere");
-    let mie = (share * 0.7).min(1.0);
-    air.mie_scattering = air.mie_scattering.map(|c| c * mie);
-    air.mie_absorption = air.mie_absorption.map(|c| c * mie);
-    Look {
-        haze_per_metre: base.haze_per_metre * share * 0.3,
-        atmosphere: Some(air),
-        ..base
-    }
 }
 
 /// The pinned water of the full-planet views: the ceiling tier, the clear sky's breeze and time 0.
@@ -897,6 +942,13 @@ fn fill_scene(
     }
 }
 
+/// The height of `from`, in Voxels from the Planet's centre, above the ground under it, in metres.
+fn camera_height(planet: &Planet, from: [f64; 3]) -> f64 {
+    let len = from.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let up = from.map(|v| v / len);
+    (len - planet.sea_radius() - planet.ground_height(up)) / brick_store::VOXELS_PER_METRE
+}
+
 /// Builds the scene and the view of a pinned full-planet view at `size` (the output/reference
 /// resolution, which sets the LOD bands).
 pub fn build_world_view(
@@ -905,16 +957,13 @@ pub fn build_world_view(
     spec: &PinnedWorld,
 ) -> Result<View, Box<dyn std::error::Error>> {
     // The camera must be at the height its spec pinned (eye height, or 5 km above sea level for
-    // the far view): a move of the Planet (#397, the 100 km shrink) leaves the old coordinates
-    // thousands of km above the ground, and this fails loudly rather than draw an empty view.
-    let len = spec.from.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let up = spec.from.map(|v| v / len);
-    let height =
-        (len - planet.sea_radius() - planet.ground_height(up)) / brick_store::VOXELS_PER_METRE;
+    // the far view): a move of the Planet leaves the old coordinates underground or far above it,
+    // and this fails loudly rather than draw an empty view.
+    let height = camera_height(planet, spec.from);
     assert!(
         (height - spec.height_metres).abs() <= 1.0,
         "pinned view {}: the camera is {:.2} m above the ground, not {:.2} m: the Planet moved \
-         (does #397 pin it again?)",
+         (pin it again)",
         spec.name,
         height,
         spec.height_metres
@@ -984,11 +1033,11 @@ pub fn build_world_view(
         sun: Sun::default(),
         description,
         water: Some(world_water_look()),
+        own_sun: false,
         light: Light::Game {
             sky,
             ground_level: planet.sea_radius(),
         },
-        look: Some(tour_look(spec.haze)),
         gated: false,
     })
 }
@@ -1156,8 +1205,8 @@ pub fn motion_view() -> View {
             None,
         ),
         water: None,
+        own_sun: false,
         light: Light::Legacy,
-        look: None,
         gated: false,
     }
 }
@@ -1171,7 +1220,7 @@ mod tests {
         let sun = sun();
         let (azimuth, elevation) = sun.sun.angles();
         assert!((elevation - 8f32.to_radians()).abs() < 1e-5, "{elevation}");
-        assert_eq!(sun.sun.angular_radius(), 0.12);
+        assert_eq!(sun.sun.angular_radius(), 0.03);
         assert_eq!(
             sun.description.sun_elevation,
             render::sun::DEFAULT_ELEVATION
@@ -1207,6 +1256,45 @@ mod tests {
     }
 
     #[test]
+    fn the_glossy_view_mirrors_the_games_sun_in_its_slab_among_the_shining_materials() {
+        let view = glossy();
+        assert_eq!(view.name, "glossy");
+        let store = glossy_store();
+        // The shining Materials of the ticket (#404), on a rough floor.
+        for (at, name) in [
+            ([8, 2, -2], "marble"),
+            ([4, 2, 8], "steel"),
+            ([14, 2, 4], "copper"),
+            ([-2, 1, 10], "ice"),
+            ([14, 2, -8], "crystal"),
+            ([6, 1, -10], "mud"),
+            ([0, -1, 0], "obsidian"),
+            ([-20, -1, 0], "granite"),
+        ] {
+            assert_eq!(store.get(VoxelCoord(at)), Some(material(name)), "{name}");
+        }
+        // At the slab's centre the camera's mirror direction is the sun's, and the sun is the
+        // game's width.
+        assert_eq!(
+            view.sun.angular_radius(),
+            render::sun::DEFAULT_ANGULAR_RADIUS
+        );
+        let p = view.camera.position;
+        let len = p.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let mirror = [-p[0] / len, p[1] / len, -p[2] / len];
+        let sun = view.sun.direction().map(f64::from);
+        for a in 0..3 {
+            assert!((mirror[a] - sun[a]).abs() < 1e-6, "{mirror:?} vs {sun:?}");
+        }
+        // Nothing stands between the slab's centre and the sun.
+        for step in 1..400 {
+            let t = f64::from(step) * 0.1;
+            let at: [i32; 3] = std::array::from_fn(|a| (sun[a] * t).floor() as i32);
+            assert_eq!(store.get(VoxelCoord(at)), None, "{at:?} shades the slab");
+        }
+    }
+
+    #[test]
     fn the_world_views_are_pinned_on_the_home_planet_with_their_times_and_clear_weather() {
         let views = pinned_world_views();
         assert_eq!(
@@ -1217,19 +1305,33 @@ mod tests {
             assert!(view.from.iter().chain(&view.to).all(|c| c.is_finite()));
             assert_ne!(view.from, view.to);
             assert!((0.0..1.0).contains(&view.time_of_day));
-            assert!(view.haze > 0.0 && view.haze < 0.1, "{}", view.haze);
             assert!(view.scene_name.contains("seed 0xB4A7A9AC"));
         }
         // The night view is the one with the emitted light, and its Moon is up at midnight.
         assert!(views[2].emissive && !views[0].emissive && !views[1].emissive);
         assert_eq!(views[2].time_of_day, 0.0);
-        // The tour's thinning makes the ground look's haze far thinner than the game's.
-        let thinned = tour_look(0.0075);
-        assert!(thinned.haze_per_metre < Look::HERO_B.haze_per_metre / 100.0);
-        assert!(
-            thinned.atmosphere.unwrap().mie_scattering[0]
-                < Look::HERO_B.atmosphere.unwrap().mie_scattering[0] / 100.0
-        );
+    }
+
+    /// On the CPU, so that a Planet that moved fails in CI and not only on the machine with a GPU.
+    #[test]
+    fn every_world_view_has_its_camera_in_air_at_its_height_over_the_ground() {
+        let planet = Planet::new(crate::world_map().0);
+        for view in pinned_world_views() {
+            let height = camera_height(&planet, view.from);
+            assert!(
+                (height - view.height_metres).abs() <= 1.0 && (1.0..10_000.0).contains(&height),
+                "{}: {height} m over the ground, pinned {} m",
+                view.name,
+                view.height_metres
+            );
+            let at = VoxelCoord(view.from.map(|c| c.floor() as i32));
+            assert_eq!(
+                planet.voxel(at),
+                None,
+                "{}: the camera is in solid",
+                view.name
+            );
+        }
     }
 
     #[test]

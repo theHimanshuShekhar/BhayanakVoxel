@@ -7,21 +7,33 @@
 // it in the same pass.
 //
 // For each pixel with a surface:
-//   * one emitter sample (the Reference's `sample_emitter`, from the cell's list of emitters), which
-//     counts where the first thing along it is that emitter;
+//   * one emitter sample (the Reference's `sample_emitter`, from the scene's light tree of
+//     emitters), which counts where the first thing along it is that emitter;
 //   * one bounce ray, cosine-weighted about the shading normal as the Reference's first bounce is.
 //     Where it lands: on nothing, the sky as a surface sees it (`escaped_sky`); on an emitter,
-//     its light, unless the list the emitter sample came from holds that emitter (then the sample
-//     counted it: the two share the light, as the Reference's weights do, by a partition here
-//     rather than a weighing, which has the same mean); on a surface, the light the cache has
+//     its light, shared with the emitter sample by the balance heuristic if the light tree holds
+//     that emitter, as the Reference shares it, so that no sample's value passes the lamp's own
+//     light (the sample alone counts where no bounce ray reaches: behind foliage, on a leaf's far
+//     side, past the reach of these rays); on a surface, the light the cache has
 //     there times its colour. Where the cache has nothing there yet, or has a cell that no one has
 //     fed for a while, the pixel works out the landing's light itself (`gi_fill`: the sun, an
-//     emitter sample and one more bounce, read from the cache) and adds it to the cache. The
+//     emitter sample and one more bounce, read from the cache, or walked on from where the cache
+//     has nothing: `gi_walk`) and adds it to the cache. The
 //     sample that the pixel took of its own surface is added to the cache too, for one pixel in
 //     sixteen (the cell's light is then the mean of a surface's pixels), so that the cache is
 //     fed from what the camera sees, and the contention of the adds stays bounded.
 // Nothing is kept from a frame but the cache; the noise of a pixel's sample is the upscaler's to
 // average, as it is with the sun's two rays.
+//
+// **The bounce stays diffuse (#404).** The one bounce ray here is cosine-weighted about the shading
+// normal for every surface, glossy ones included; a glossy Material's specular reflection is not
+// followed by this bounce: `shade.wgsl`'s `glossy_sun` and `glossy_indirect` add the highlight and
+// the environment (the `specular` pass's mirror ray for polished surfaces on a tier that traces one,
+// else the sky along the mirror, as far as the cell sees it, and the incident light), and `shade` weights the diffuse part by
+// `1 - metalness`. That is a stated bias: the Reference follows the combined diffuse/GI-specular
+// lobe exactly (ADR 0005, "Glossy reflections"), while Primary's diffuse GI ignores that a glossy
+// dielectric's diffuse lobe is partly shadowed by its specular one and its glossy bounce replaces
+// the diffuse bounce's geometry; the convergence phase's `glossy` view measures the gap.
 //
 // **One pixel in four.** `gi_trace` runs for one pixel of every 2 x 2 block, a different one of the
 // four each frame (`gi_lattice_offset`), as a dispatch of a quarter of the size, so that the warps
@@ -84,9 +96,11 @@ fn gi_bounce(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec2<f32>) -> Ray {
     return leave(ray, hit, dir);
 }
 
-// The light of the emitter that one sample of the cell's list found from `hit`, as incident light:
-// its emission times the bounce's density of the direction over the density it was chosen with, if
-// the first opaque thing the ray finds is that emitter through any foliage on the way (#402).
+// The light of the emitter that one sample of the light tree found from `hit`, as incident light:
+// its emission times the bounce's density of the direction over that density and the one it was
+// chosen with (the balance heuristic), if the first opaque thing the ray finds is that emitter
+// through any foliage on the way (#402). Where no bounce ray can find the emitter the sample counts
+// it alone.
 fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32> {
     if frame.light.z == 0u {
         return vec3<f32>(0.0);
@@ -109,8 +123,14 @@ fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32>
     // lighting: Leaf translucency
     let seen = trace_through(shadow, 3.4e38, frame.gi.w);
     if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
+        // A bounce ray goes above the face only, stops at foliage and reaches no further than
+        // Primary's rays do.
+        // lighting: Leaf translucency
+        let alone = dot(lamp.dir, hit.normal) <= 0.0 || seen.crossed > 0u
+            || seen.hit.t > frame.gi_reach.x;
+        let weight = select(toward / (toward + lamp.pdf), toward / lamp.pdf, alone);
         // lighting: Emissive Voxels
-        return emission(lamp.material) * (toward / lamp.pdf) * seen.transmittance;
+        return emission(lamp.material) * weight * seen.transmittance;
     }
     return vec3<f32>(0.0);
 }
@@ -150,14 +170,18 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(0.0);
 }
 
-// The emitted light of `landed`, which a bounce ray (`ray`) from the surface of `voxel` found: all
-// of it, unless the emitter is one that the sample of `voxel`'s cell's list could choose, which
-// counted it already.
-fn gi_emitted(ray: Ray, landed: Hit, voxel: vec3<i32>) -> vec3<f32> {
+// The emitted light of `landed`, which a bounce ray (`ray`) found from the surface of `voxel` with
+// shading normal `normal` and face `face`: all of it, unless the emitter is one that the light
+// tree's sample could choose, and then the bounce's share of the two by the balance heuristic.
+fn gi_emitted(ray: Ray, landed: Hit, voxel: vec3<i32>, normal: vec3<f32>, face: vec3<f32>) -> vec3<f32> {
     // lighting: Emissive Voxels
     let light = emission(landed.material) * f32(frame.light.z);
-    if any(light > vec3<f32>(0.0)) && emitter_hit_pdf(ray, landed, voxel) > 0.0 {
-        return vec3<f32>(0.0);
+    if any(light > vec3<f32>(0.0)) {
+        let listed = emitter_hit_pdf(ray, landed, voxel);
+        if listed > 0.0 {
+            let bounce = bounce_pdf(normal, face, ray.dir);
+            return light * (bounce / (bounce + listed));
+        }
     }
     return light;
 }
@@ -168,14 +192,72 @@ fn gi_distance(ray: Ray, landed: Hit) -> f32 {
     return length(vec3<f32>(ray.cell - camera.cell.xyz) + landed.position - camera.origin.xyz);
 }
 
+// The most surfaces past the first landing that `gi_walk` goes over, and the number of them it
+// takes before the roulette may end it.
+const GI_WALK_MAX = 8u;
+const GI_WALK_SURE = 2u;
+const GI_WALK_SEED = 0x9e3779b9u;
+
+// The light incident on `start`, a surface the ray `came` landed on that the cache has no cell for: a
+// path of its own, which takes the sun, an emitter and the sky at each surface it goes over, until
+// it lands on one the cache knows. Only visible surfaces and the landings of their bounces get
+// cells, so to count an unknown one as dark loses every light that arrives by more bounces than
+// those (most of a cave's daylight, #489). No cell is added for a surface of the path: nothing
+// would feed it.
+fn gi_walk(came: Ray, start: Hit, pixel_seed: u32) -> vec3<f32> {
+    let n = frame.gi.x;
+    var ray = came;
+    var hit = start;
+    var total = vec3<f32>(0.0);
+    var through = vec3<f32>(1.0);
+    for (var k = 0u; k < GI_WALK_MAX; k++) {
+        let seed = pixel_seed ^ (GI_WALK_SEED * (k + 1u));
+        let g = sample_group(seed, n, GI_GROUP_FILL, false);
+        let lamps = sample_group(seed, n, GI_GROUP_FILL_EMITTER, false);
+        total += through * (gi_sun(ray, hit, g.zw) + gi_emitters(ray, hit, hit.normal, lamps));
+        let next = gi_bounce(ray, hit, hit.normal, g.xy);
+        // lighting: Bounce light
+        let landed = trace_within(next, frame.gi_reach.x);
+        if !landed.hit {
+            // lighting: Clouds
+            let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
+            // lighting: Sky and atmosphere
+            total += through * surface_sky(next.dir, select(frame.night.w, 0.0, is_water(hit.material))) * dim;
+            break;
+        }
+        total += through * gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
+        // lighting: Per-Voxel colour variation
+        let albedo = surface_albedo(landed, false);
+        through *= albedo;
+        // lighting: Bounce light
+        let cell = cache_incident(landed.voxel, landed.normal, gi_distance(next, landed));
+        if cell.known {
+            total += through * cell.light;
+            break;
+        }
+        // Russian roulette by the last surface's brightest channel: a path of dark rock ends soon,
+        // one over snow goes on.
+        if k >= GI_WALK_SURE {
+            let keep = min(max(albedo.r, max(albedo.g, albedo.b)), 1.0);
+            if unit_f32(pixel_hash(vec2<u32>(seed, n), GI_SEED)) >= keep {
+                break;
+            }
+            through /= keep;
+        }
+        ray = next;
+        hit = landed;
+    }
+    return total;
+}
+
 // One sample of the light incident on the surface `hit` that a bounce ray landed on: the sun, an
-// emitter, and one more bounce that reads the cache where it lands (what the cache does not have
-// yet it counts as dark). This is what the cache's cells are made of.
-fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> vec3<f32> {
+// emitter, and one more bounce that reads the cache where it lands, or walks on from there
+// (`gi_walk`) if the cache has nothing yet. This is what the cache's cells are made of.
+fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> CacheSample {
     let n = frame.gi.x;
     let g = sample_group(pixel_seed, n, GI_GROUP_FILL, false);
-    var light = gi_sun(ray, hit, g.zw);
-    light += gi_emitters(ray, hit, hit.normal, sample_group(pixel_seed, n, GI_GROUP_FILL_EMITTER, false));
+    let sun = gi_sun(ray, hit, g.zw);
+    var light = gi_emitters(ray, hit, hit.normal, sample_group(pixel_seed, n, GI_GROUP_FILL_EMITTER, false));
     let next = gi_bounce(ray, hit, hit.normal, g.xy);
     // lighting: Bounce light
     let landed = trace_within(next, frame.gi_reach.x);
@@ -185,20 +267,23 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> vec3<f32> {
         // lighting: Clouds
         let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
         // lighting: Sky and atmosphere
-        return light + escaped_sky(next.dir) * dim;
+        let calm = select(frame.night.w, 0.0, is_water(hit.material));
+        return CacheSample(sun + light + surface_sky(next.dir, calm) * dim, light, true);
     }
-    light += gi_emitted(next, landed, hit.voxel);
+    light += gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
     // lighting: Bounce light
     let cell = cache_incident(landed.voxel, landed.normal, gi_distance(next, landed));
-    if cell.known {
-        // lighting: Per-Voxel colour variation
-        light += surface_albedo(landed, false) * cell.light;
+    var beyond = cell.light;
+    if !cell.known {
+        beyond = gi_walk(next, landed, pixel_seed);
     }
-    return light;
+    // lighting: Per-Voxel colour variation
+    light += surface_albedo(landed, false) * beyond;
+    return CacheSample(sun + light, light, false);
 }
 
 // The light incident on the pixel's surface from the emitters, one bounce and the cache: one sample.
-fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec3<f32> {
+fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> CacheSample {
     let n = frame.gi.x;
     var light = gi_emitters(ray, hit, normal, sample_group(pixel_seed, n, GI_GROUP_EMITTER, false));
     let next = gi_bounce(ray, hit, normal, sample_group(pixel_seed, n, GI_GROUP_BOUNCE, false).xy);
@@ -210,9 +295,10 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec3<f32
         // lighting: Clouds
         let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_place(ray, hit)).y);
         // lighting: Sky and atmosphere
-        return light + escaped_sky(next.dir) * dim;
+        let calm = select(frame.night.w, 0.0, is_water(hit.material));
+        return CacheSample(light + surface_sky(next.dir, calm) * dim, light, true);
     }
-    light += gi_emitted(next, landed, hit.voxel);
+    light += gi_emitted(next, landed, hit.voxel, normal, hit.normal);
     // lighting: Bounce light
     let cell = cache_incident(landed.voxel, landed.normal, gi_distance(next, landed));
     var incident = cell.light;
@@ -225,11 +311,12 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec3<f32
         let fresh = gi_fill(next, landed, pixel_seed);
         cache_add(cell, fresh);
         if !cell.known {
-            incident = fresh;
+            incident = fresh.light;
         }
     }
     // lighting: Per-Voxel colour variation
-    return light + surface_albedo(landed, false) * incident;
+    let gathered = light + surface_albedo(landed, false) * incident;
+    return CacheSample(gathered, gathered, false);
 }
 
 // Which pixel of each 2 x 2 block traces in frame `n`: the four in turn, in an order that puts
@@ -237,6 +324,30 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> vec3<f32
 fn gi_lattice_offset(n: u32) -> vec2<u32> {
     let k = n & 3u;
     return vec2<u32>(select(0u, 1u, k == 1u || k == 2u), select(0u, 1u, k == 1u || k == 3u));
+}
+
+// More rays where the camera is near (#489): beyond its lattice pixel, a 2 x 2 block traces up to
+// `frame.gi_reach.z` of its pixels a frame, where a Voxel is two pixels or more (`footprint`, Voxels
+// a pixel, at most this). Far surfaces keep the one.
+const GI_NEAR_FOOTPRINT = 0.5;
+
+fn gi_footprint(hit: Hit, size: vec2<u32>) -> f32 {
+    return hit.t * 2.0 * camera.params.x / f32(size.y);
+}
+
+// Which frame of the four of `gi_lattice_offset` pixel `id` is the lattice's in.
+fn gi_lattice_index(id: vec2<u32>) -> u32 {
+    let o = id & vec2<u32>(1u);
+    return select(select(0u, 3u, o.y == 1u), select(2u, 1u, o.y == 1u), o.x == 1u);
+}
+
+// Whether `gi_trace` traces pixel `id` (of `hit`) this frame: the block's lattice pixel always, and
+// the next `rays - 1` of the lattice's order where the surface is near. `dispatch_gi` runs a layer
+// of blocks for each.
+fn gi_traced(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> bool {
+    let layer = (gi_lattice_index(id) - frame.gi.x) & 3u;
+    return layer == 0u
+        || (layer < u32(frame.gi_reach.z) && hit.hit && gi_footprint(hit, size) <= GI_NEAR_FOOTPRINT);
 }
 
 // The normal that a pixel's light is gathered about: the smooth one where the normals pass made one,
@@ -249,12 +360,25 @@ fn gi_normal(pixel: vec2<u32>, hit: Hit) -> vec3<f32> {
     return hit.normal;
 }
 
-// The light of the pixel `id` of `hit`, from the samples that `gi_trace` wrote this frame: the
+// The bounce light at `at` as `gi_gather` left it, which may be some frames old: the scale it was
+// stored with is in its w, so that a change of the pre-exposure since (#488) does not touch it.
+fn gi_light_at(at: vec2<u32>) -> vec3<f32> {
+    // lighting: bounce light
+    let stored = textureLoad(gi_light, at, 0);
+    return stored.xyz / max(stored.w, 1.0);
+}
+
+// The light of the pixel `id` of `hit`, from the samples that `gi_trace` wrote this frame: its own
+// where it was traced (`gi_traced`), else the
 // bilinear mean of the lattice's four points round it, of those on its surface (the point's normal
 // is the pixel's, the smooth one, so that the faces of a rough ground are one surface, and it is
 // within a few voxels of the pixel's plane: a sample from across an edge is not its light). If none
 // is, the nearest in plane distance of the ones that hit anything.
 fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
+    if gi_traced(id, hit, size) {
+        // lighting: Bounce light
+        return gi_light_at(id);
+    }
     let normal = gi_normal(id, hit);
     let offset = vec2<i32>(gi_lattice_offset(frame.gi.x));
     let rel = vec2<i32>(id) - offset;
@@ -263,7 +387,7 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
     // Within a few voxels of the plane, and a little more the farther the pixel is (its footprint
     // grows with the distance): the voxel's own quantisation and a rough ground, not a second
     // surface behind an edge.
-    let footprint = hit.t * 2.0 * camera.params.x / f32(size.y);
+    let footprint = gi_footprint(hit, size);
     let tolerance = 2.0 + 2.0 * footprint;
     var sum = vec3<f32>(0.0);
     var total = 0.0;
@@ -285,7 +409,7 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
             continue;
         }
         // lighting: Bounce light
-        let light = textureLoad(gi_light, vec2<u32>(at), 0).xyz;
+        let light = gi_light_at(vec2<u32>(at));
         let plane = abs(dot(normal, vec3<f32>(other.voxel - hit.voxel)));
         if plane < nearest_plane {
             nearest_plane = plane;
@@ -305,8 +429,12 @@ fn gi_reconstruct(id: vec2<u32>, hit: Hit, size: vec2<u32>) -> vec3<f32> {
     if nearest_plane < 1.0e30 {
         return nearest;
     }
+    // Just after a jump of the light that is the old light's (#509): none, as on a first frame.
+    if frame.gi_reach.y > 0.0 {
+        return vec3<f32>(0.0);
+    }
     // lighting: Bounce light
-    return textureLoad(gi_light, id, 0).xyz;
+    return gi_light_at(id);
 }
 
 // The frame's samples at every pixel, for the denoiser: the incident light the lattice's samples give
@@ -335,12 +463,17 @@ fn gi_samples(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
     let size = textureDimensions(gbuffer);
-    let id = vec3<u32>(block.xy * 2u + gi_lattice_offset(frame.gi.x), 0u);
+    // Layer 0 is the block's lattice pixel; each layer after it is the next pixel of the lattice's
+    // order, traced only where the camera is near (`gi_traced`).
+    let id = vec3<u32>(block.xy * 2u + gi_lattice_offset(frame.gi.x + block.z), 0u);
     if id.x >= size.x || id.y >= size.y {
         return;
     }
     var gi = vec3<f32>(0.0);
     var hit = load_hit(id.xy);
+    if !gi_traced(id.xy, hit, size) {
+        return;
+    }
     // Only with the cache's GI: the sun-and-sky-only view has none, and the bench's flat-ambient
     // baseline has its constant in `shade` instead.
     if hit.hit && frame.light.y == 1u {
@@ -352,8 +485,11 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
             normal = smoothed.xyz;
         }
         let pixel_seed = pixel_hash(id.xy, GI_SEED);
-        gi = gi_gather(ray, hit, normal, pixel_seed);
-        if pixel_hash(id.xy, GI_SEED ^ frame.gi.x) % GI_FEED_ONE_IN == 0u {
+        let gathered = gi_gather(ray, hit, normal, pixel_seed);
+        gi = gathered.light;
+        // The cache is fed by the lattice pixels alone: how much of its light comes from what is
+        // on screen does not depend on the ray count.
+        if block.z == 0u && pixel_hash(id.xy, GI_SEED ^ frame.gi.x) % GI_FEED_ONE_IN == 0u {
             // The surface's own sample, with the sun's light there as `shadows` found it, is what
             // the cell holds.
             // The clouds over the surface take their share of the key light; `gi` has the sky's
@@ -365,8 +501,8 @@ fn gi_trace(@builtin(global_invocation_id) block: vec3<u32>) {
             let incident = gi + frame.sun_radiance.xyz * textureLoad(sun_weights, id.xy, 0).x * through;
             // lighting: Bounce light
             let own = cache_incident(hit.voxel, hit.normal, hit.t);
-            cache_add(own, incident);
+            cache_add(own, CacheSample(incident, gathered.surfaces, gathered.escaped));
         }
     }
-    textureStore(gi_out, id.xy, vec4<f32>(gi, 0.0));
+    textureStore(gi_out, id.xy, vec4<f32>(to_stored(gi), frame.pre_exposure.x));
 }

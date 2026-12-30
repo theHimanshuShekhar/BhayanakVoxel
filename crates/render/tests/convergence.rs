@@ -10,7 +10,7 @@ use render::{Camera, Offscreen, ReferenceOptions, Scene, Sun};
 
 /// Rock in `materials.toml`.
 const STONE: Material = Material(1);
-const STONE_ALBEDO: [f64; 3] = [0.45, 0.43, 0.40];
+const STONE_ALBEDO: [f64; 3] = [0.315, 0.3, 0.276];
 /// `SUN_RADIANCE` in `pathtrace.wgsl`.
 const SUN_RADIANCE: [f64; 3] = [1.6, 1.5, 1.35];
 /// The sky's gradient in the ray's y, as `common.wgsl` has it.

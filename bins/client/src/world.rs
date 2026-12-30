@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use brick_store::{Material, TableSize, VoxelCoord};
 use net::{ClientEnd, Disconnected, EditMode, EditOp, MoveInput, TryRecvError};
-use render::reference::{Hit, Ray, trace};
+use render::reference::{Hit, Ray, trace, trace_through};
 use render::{Camera, Mode, RingsFull, Scene, SceneUpdate, camera};
 use sim::{Predictor, dig_seconds, target_hardness};
 
@@ -493,15 +493,17 @@ struct UnshownEdit {
 
 /// The first solid Voxel along the camera's view through the middle of the screen.
 pub(crate) fn centre_hit(scene: &Scene, camera: &Camera) -> Option<Hit> {
+    trace(scene, &centre_ray(camera))
+}
+
+/// The camera's view through the middle of the screen.
+fn centre_ray(camera: &Camera) -> Ray {
     let (cell, origin) = camera::split(camera.position);
-    trace(
-        scene,
-        &Ray {
-            cell,
-            origin,
-            dir: camera.forward().map(|c| c as f32),
-        },
-    )
+    Ray {
+        cell,
+        origin,
+        dir: camera.forward().map(|c| c as f32),
+    }
 }
 
 impl World {
@@ -718,6 +720,15 @@ impl World {
     pub fn measure_far_ring(&self, tolerance: Option<u8>) {
         if let Some(worker) = &self.worker {
             worker.measure_far_ring(tolerance);
+        }
+    }
+
+    /// Has the scene thread measure whether every drawn brick within `metres` of the camera is at
+    /// its band's level, or stop with `None` (`Stats::near_pass`, #544): a diagnostic of the
+    /// real-time bench.
+    pub fn measure_near(&self, metres: Option<u16>) {
+        if let Some(worker) = &self.worker {
+            worker.measure_near(metres);
         }
     }
 
@@ -1000,7 +1011,7 @@ impl World {
     }
 
     /// Runs one tick of the character on `input` here and on the server. Does nothing before
-    /// the character has spawned, and while it waits for its ground.
+    /// the character has spawned, and while it waits for the server's word on how far it may go.
     pub fn walk(&mut self, input: MoveInput) -> Result<(), Stopped> {
         if let Some(request) = self.predictor.walk(input) {
             self.link.send(request)?;
@@ -1011,11 +1022,6 @@ impl World {
     /// Bricks the character's ground has generated so far.
     pub fn ground_generated(&self) -> u64 {
         self.predictor.ground().generated()
-    }
-
-    /// Times resimulating after a desync has made a whole ball of ground at once.
-    pub fn full_fills(&self) -> u64 {
-        self.predictor.full_fills()
     }
 
     /// The time spent running inputs again after a desync since the last call.
@@ -1042,6 +1048,14 @@ impl World {
     /// Where the character's eyes are, if it has spawned.
     pub fn eye(&self) -> Option<[f64; 3]> {
         self.predictor.character().map(sim::Character::eye)
+    }
+
+    /// Which way the player looks, a unit vector: a world that streams loads what is in the view
+    /// first (#544). It changes nothing of what is loaded.
+    pub fn look(&self, view: [f64; 3]) {
+        if let Some(worker) = &self.worker {
+            worker.look(view);
+        }
     }
 
     /// Moves the rings of the Planet to centre on `camera`, a position in Voxels. Returns how
@@ -1313,9 +1327,17 @@ impl World {
         ))
     }
 
-    /// [`World::aim`] with the Voxel that the view hit.
+    /// [`World::aim`] with the Voxel that the view hit. Only Place stops at water: Dig, Flatten
+    /// and Smooth go through it to the bed and to what grows on it (#531).
     fn aim_hit(&self, camera: &Camera, tool: &Tool) -> Option<(EditOp, Hit)> {
-        let hit = centre_hit(&self.scene, camera)?;
+        let hit = match tool.mode {
+            EditMode::Place => centre_hit(&self.scene, camera),
+            EditMode::Dig | EditMode::Flatten | EditMode::Smooth => trace_through(
+                &self.scene,
+                &centre_ray(camera),
+                brick_store::WATER_MATERIAL,
+            ),
+        }?;
         let out = if tool.mode == EditMode::Place {
             i32::from(tool.radius) + 1
         } else {

@@ -43,7 +43,7 @@ use brick_store::BrickStore;
 use net::EditMode;
 use render::{Camera, HwUpdate, Image, Mode, Offscreen, Resolution, RtBackend, Scene};
 
-use args::{Args, Diag, Parsed, USAGE};
+use args::{Args, Diag, Parsed, usage};
 use budget::{Budgets, Status};
 use path::{CameraPath, Keyframe};
 use report::{
@@ -133,7 +133,7 @@ impl Plan {
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args::parse(args) {
         Ok(Parsed::Help) => {
-            println!("{USAGE}");
+            println!("{}", usage());
             ExitCode::SUCCESS
         }
         Ok(Parsed::Run(args)) => {
@@ -149,7 +149,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             }
         }
         Err(err) => {
-            eprintln!("{err}\n\n{USAGE}");
+            eprintln!("{err}\n\n{}", usage());
             ExitCode::FAILURE
         }
     }
@@ -704,6 +704,8 @@ fn prepare(gpu: &mut Offscreen, plan: &Plan, time_of_day: Option<f64>) {
     // them and no denoiser.
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
+    gpu.pin_gi_rays_to_machine();
     if !plan.patch {
         // The atmosphere measures the camera's height from the Planet's sea level.
         gpu.set_planet_radius(f64::from(crate::tool_planet().radius));
@@ -861,6 +863,8 @@ fn run_streaming(
     let mut gpu = Offscreen::with_resolution(resolution, streamer.scene())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
+    gpu.pin_gi_rays_to_machine();
     gpu.set_planet_radius(f64::from(planet_gen::world_map::TEST_RADIUS));
     streamer.set_scene_paging(gpu.scene_paging());
     // A frame is drawn every frame in a measurement, and every tenth in a smoke test, where a
@@ -1438,6 +1442,15 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             "    far ring (1–5 km): within 1 level {}, within 2 levels {} after control",
             seconds(c.far_ring_within_1_s),
             seconds(c.far_ring_within_2_s)
+        );
+        eprintln!(
+            "    near the camera, complete after the load: {}",
+            realtime::NEAR_RADII_M
+                .iter()
+                .zip(c.near_complete_s)
+                .map(|(m, s)| format!("{m} m {}", seconds(s)))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         for p in run.paths.iter().chain([&run.unpaced_control]) {
             eprintln!(

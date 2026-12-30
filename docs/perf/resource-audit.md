@@ -63,7 +63,7 @@ prints the profile it runs with on its first line (`machine: ...`).
 | 5 | `par_bricks` (the spawn ring, `generate_region`, `generate_planet`, `Planet::guard`) and `Planet::guard_in` (the Guard's cells), `planet-gen` | slabs of constant x (about a hundred for the spawn ring, so that a slab that held the surface left the others idle at the end) | columns of constant x and y, the next free thread takes the next; a cell a piece in `guard_in`. Output in the order of x, y, z whatever the threads (it was in no order) | `threads()` = 4 | all `threads()` |
 | 6 | `loader::workers_for`, `GUARD_WORKERS` | `cores − 2`; the Guard's background share 2 workers whatever the workers | `workers_for` is `machine::loader_workers_for`, so a constrained profile gets 2 workers on 4 threads; the Guard's share is `max(2, workers / 3)` (`guard_share`) | 2 workers; the Guard has all but one when the queue is empty, one beside it | 30 workers on a 32-thread machine, 10 on the Guard beside the queue (was 2) |
 | 7 | **Not fixed:** `Selection::arrived` and `Scene::arrive`, the scene thread's tree update (`select.rs`, `rings.rs`) | 43 to 54 s of the shot fill's 92 to 131 s, on one core: `decide` for each brick that arrived and its children was 43 s of the 131 s of the full-size fill (2.8 million decisions, 15 µs) | **A parallel plan was tried (#269) and reverted: it did not help on the 4090 and cost the frame thread** (follow-up 1). #309: the source's answers are shared by every thread (`brick_store::Memoized`, below), 43% of the scene thread's source queries hit it and `decide` fell from 12.6 to 9.3 µs a call on the dev box | | follow-up 1 below |
-| 10 | The start of the load (`load`, `crust_around`, `Scene::pack_rings`' buffers, `BrickStore::build_lod`) | 1.77 to 1.88 s to control on the dev box (the spawn ring 0.85 to 0.93 s and 0.92 to 1.00 s of setup, on one thread): the ring's table grew a dozen times over its 1.1 million bricks, `build_lod(0)` collected 1.1 million keys to remake no level, and the scene's two buffers (813 MiB at full size) were written on one thread | **1.41 to 1.53 s** (the ring 0.81 to 0.90 s, the setup 0.60 to 0.63 s): the ring's store reserves room for what it found before inserting (about 0.1 s), `build_lod(0)` returns at once (80 ms), and the buffers are made in pieces of 1 MiB on `bulk_threads()` (`rings::extended`, 0.3 s; the threads run `worker_start`, so they stay under the frame thread; `make_room` uses it, and the frame thread's copy, `mirror`, is the code it was; **a buffer that grows now keeps the old one beside the new until it is copied, where `resize` could move it in place on Linux: about 400 MiB more at the peak of the load at full size**). The same words | the same pieces on 3 threads | the load's remaining serial setup is listed in follow-up 8 |
+| 10 | The start of the load (`load`, `crust_around`, `Scene::pack_rings`' buffers, `BrickStore::build_lod`) | 1.77 to 1.88 s to control on the dev box (the spawn ring 0.85 to 0.93 s and 0.92 to 1.00 s of setup, on one thread): the ring's table grew a dozen times over its 1.1 million bricks, `build_lod(0)` collected 1.1 million keys to remake no level, and the scene's two buffers (813 MiB at full size) were written on one thread | **1.41 to 1.53 s** (the ring 0.81 to 0.90 s, the setup 0.60 to 0.63 s): the ring's store reserves room for what it found before inserting (about 0.1 s), `build_lod(0)` returns at once (80 ms), and the buffers are made in pieces of 1 MiB on `bulk_threads()` (`rings::extended`, 0.3 s; the pool's workers run below the frame thread; `make_room` uses it, and the frame thread's copy, `mirror`, is the code it was; **a buffer that grows now keeps the old one beside the new until it is copied, where `resize` could move it in place on Linux: about 400 MiB more at the peak of the load at full size**). The same words | the same pieces on 3 threads | the load's remaining serial setup is listed in follow-up 8 |
 | 8 | The LOD bias the client starts at, `bias_for` in `bins/client/src/main.rs` | 1.0 whatever the memory | 1.0 where the machine has the room (the peak is estimated as `MEMORY_FIXED` 3265 MiB + `MEMORY_SCALED` 4927 MiB / bias², and may be 90% of the memory; the fit holds 8192 MiB at bias 1.0, 90% of **9 GiB free**, so a median 16 GB PC with 9–11 GiB free starts at 1.0; the 4090's 18.7 GiB has the room). The two runs it is fitted to differ in more than the bias (hardware RT vs compute, 32 vs 4 threads, Plant levels 8 vs 2, cover density, site caches 146 vs 40/48 MiB), so the fit is an approximation: it keeps the measured low-end point (5455 MiB at 1.5) and the default's 9 GiB threshold rather than charging all of that difference to `1/bias²`. Coarser in the square root of the shortfall, up to 3.0, below that. The tables (`room_for`, `budget_for`, `expected_words`) scale with `d0²`, so a larger bias is a smaller resident set. A multiple of 0.05. **The report says it** (`machine.profile.starting_bias`) and a full-size real-time run of the default profile that did not start at 1.0 has `starting_bias` in `gates.over`: the gates are budgeted for 1.0. The store's budget keeps its measured 19.8 per `d0²` on every profile (#439): the low end's 8.53 M bricks at bias 1.5 scale to about 5.05 M at bias 1.95, under the 6.06 M limit (`19.8 × 1.1 × d0²`), so cutting it is not needed and would only coarsen. The site caches are a 128th of memory with floors and ceilings (`SiteBudget`); the loader queue cap was taken out of #439 (follow-up below) | the low-end reference (5 GiB) gets **1.95** (estimated peak 4561 MiB, 89% of its 5 GiB); never fails, never below the Guard and the ring | the ceiling is the default 1.0: spending spare memory and GPU on quality is #230's |
 | 9 | The constrained profile's ray queries, `request_gpu_for` in `crates/render/src/lib.rs` | the adapter's | `ray_queries = false` removes `EXPERIMENTAL_RAY_QUERY` from the requested features and the experimental opt-in from the device, as the compute setting does (#260), so the compute tracer runs on any machine. A hardware tracer that fails to build at start, or a device request that fails, falls back to compute or to fewer demands (#271) | the compute tracer | the adapter's |
 | 11 | The world map's plates and shape stages (#290), `world_map/plates.rs`, `landform.rs` | the old shape stage: **12.5 to 14 s in all** at 2048² on 8 threads (75 s of CPU, 540% of a core), **365 MiB** peak; 21 s, 70 s of CPU and 347 MiB on 4 pinned processors | **plates 10.7 s and shape 5.5 s, 25 to 27 s in all** on the shared dev box (136 to 165 s of CPU, 440 to 540% of a core; **788 MiB** peak: the stage's `Cell`s of 16-bit fields for 25 million texels). Every stage is in fixed pieces on `machine::par_*`, reduced in piece order; the same hash at 1, 4 and 8 threads. The sea early-outs to the sea-floor terms (the same heights). CPU adds up: 130 s of CPU over 4 processors is 33 s, and the low end took 36 to 37 s at 350% | **36 to 37 s, 350% of the 4 pinned processors, 787 MiB** (plates 16.6 to 17.3 s, shape 5.7 to 5.8 s): in the 5 GiB, and under the 2 minutes. Never fails | all threads, to the pieces |
@@ -72,6 +72,7 @@ prints the profile it runs with on its first line (`machine: ...`).
 | 14 | The detail's gradient octaves, bounds and ridged layer (#295), `detail.rs`, `detail/ridged.rs`, `noise.rs` | `main` `ddb6d64`, `gen_cost`, one thread, 5 runs, `--stride 4`, a load of 2.5 to 3.5, two runs back to back: spawn ring **3.66 and 3.65 µs a brick** (1 136 977 bricks, 92.6% decided by bounds), range 4.66, coast 4.05, river 14.46, border 8.84, **steep ground 33.88** (51.8%) | spawn ring **4.18 and 4.04** (1 273 525 bricks, +12%; 93.1%), range 4.74 and 4.61 (2 372 850 bricks, +49%; 95.3%), coast 7.26 and 6.95 (91.1%), river 13.78 and 13.35, border 8.55 and 8.19, **steep 34.10 and 32.39 (54.5% decided), -1.3 to +0.4 µs against `main`'s 33.7 to 33.9: inside the owner's 10 µs and #247's 25 to 35 µs**; the kilometre walk's p99 10.4 to 10.8 ms (`main` 11.4). After the profile (below): `lattice_box` 9 to 13 points wide for a brick and the worst-case remainders of the octaves' ranges were the cost, not the noise. Coarse levels, one thread, µs a brick over the test Planet's Spawn, `main` -> head: levels 0 to 6 about 15 to 35 -> 30 to 60 (1.7 to 2 times), levels 7 to 13 equal. Nothing serial; the caches are per thread. **The cut into pieces of the first version is off** (a piece is 25 µs; a coarse brick of levels 4 to 9 was 140 to 580 µs against 20 to 35, and the real-thread tests did not finish their cold start in 600 s on CI), which gave the real-thread suite back 3 times (the lib tests 420 s -> 130 s) | not measured | the same per brick; every thread |
 | 15 | The sim's ground fill, `sim::Ground::fill` and `follow_moving` (#355), `crates/sim/src/ground.rs` | a **fixed 1024 bricks a fill**, made one after another on the calling thread (`RATE`), whatever the speed: a boosted flier (50 m/s) was held at the edge of the leash to **17.1 m/s**, the client snapped back 10 times in 10 s (the 4090 saw 17 to 19 m/s). Per tick on the dev box (the loopback flight, `sim/examples/flight_cost`): server 3.66 ms and client 3.80 ms of CPU, all on one thread, wall the same; a walk at 7 m/s 2.47 and 2.53 ms | The rate is **what the speed needs**: the bricks of the ball's cross-section for each brick the character goes in a tick, 1.25 times, between the floor (1 345, the one-brick crescent of the full 160-Voxel ball that a leash's centre can ask for in one tick, which is every walker's and the goldens') and the machine's ceiling (`Ground::ceiling_for`: the bulk threads' half of a tick at 12.5 µs a brick). The ball shrinks from 8 m to 6 m from 12 to 50 m/s (the cross-section goes with its square) and its centre leads the character by up to 3 m along its velocity. The bricks are made on the machine's threads, in pieces of 16 (`par_map_joined`, a thread for each 64 bricks of a fill at least), put in their slots in order. **Boosted flight: 49.9 m/s, 0 corrections in 10 s**; server 7.1 and client 7.1 ms of CPU a tick on all threads, 1.6 and 1.7 ms of wall time (about 1.9 times the CPU for a flight that is 2.9 times as fast, on a dev box whose load was 7 to 18; the ceiling there is 4 666). A walk: 2.8 to 3.0 ms of CPU, wall 0.9 to 1.1 ms (it was 2.5, all on one thread). The ground is the same at 1, 4 and all threads (hash of a flight, `the_ground_of_a_boosted_flight_is_the_same_on_1_4_and_all_threads`; the loopback flight too) | **4 threads (`--profile low-end`): ceiling 2 000** (3 bulk threads): **49.9 m/s with no snaps in 10 s** at 2 000, server 4.4 ms and client 4.5 ms of CPU a tick (the 3 threads that make bricks, with the one that ticks), 1.7 ms of wall time; a walk 2.7 ms. At **1 or 2 threads the ceiling is the floor, 1 345**: the flight is held to the leash as it was, never stalled (**26.0 m/s** over 10 s with 14 corrections, deterministic; the old code's 17.1 at 10 cm) | the ceiling goes on up with the threads (10 000 at 16, 20 000 at 32); the rate is what the speed needs (2 095 at 50 m/s), so a big machine does not make more than that, and its cores are used for the pieces and the rest is the loader's and the renderer's |
 | 16 | The Formations' cache of cubes (#297), `formation::cached`, `formation::cache_cells`; the tubes' `caves::KEPT` | a fixed **48 cubes** a thread whatever the machine | **a 512th of the machine's memory shared among its threads, in cubes of 16 KiB, from 48 (the floor) to 256 (the ceiling)**; one cache, **one budget a thread in all** (a ring of every type of cube, not a ring per type), for the tubes and every other kind; a cube is the same however it is got, so only cost depends on the size. Generator cost against the base (`gen_cost`, 1 thread, 3 runs, 2048² map, generator 16 against 17, back to back on a shared box with other builds running, so the spread is wide): spawn ring **5.53 µs (4.58 to 7.32) -> 5.89 (5.33 to 7.80)**, range 9.10 -> 7.79, coast 10.25 -> 11.24, river 23.92 -> 17.59, border 7.57 -> 9.79, forest 14.85 -> 14.57, steep 49.93 -> 50.51; the sets are the same bricks (counts and the share decided by bounds are equal) and the medians move both ways by more than the spread: no cost that the change adds is measurable. Recorded, not gating | 4 threads and 5 GiB: **160 cubes a thread** (2.5 MiB); a machine with next to no memory 48 | 64 GiB and 16 threads or more: 256 cubes a thread. The scan of the map for where an added kind is allowed (`Allowed`, #302: a bit a texel and kind) is on all the threads in rows, and runs only for a Planet with an added kind; its cost at 2048² is in the #302 section |
+| 17 | The `par_*` helpers' thread spawns per call (#359), `crates/machine/src/pool.rs` and `src/lib.rs`; the sim's ground fill on every tick | Every `par_*` call opened `std::thread::scope` and spawned `threads - 1` OS threads: the ground fill (`par_map_joined`) did it on every server input and every client tick. On the shared dev box (12 visible threads, 3 interleaved base/head runs of release `sim/examples/flight_cost`, 10 s = 600 ticks, client and server stepped together; the box was loaded, so take the medians): default walking **8.44 + 8.58 ms of CPU a tick** (server + client, all threads, process `/proc/PID/task` CPU), process CPU 10.21 s; default boost **35.69 + 35.93 ms**, process CPU 42.98 s. Low end (`--profile low-end`, 4 pinned processors): walking **7.17 + 7.26 ms**, process CPU 8.66 s; boost **22.77 + 22.95 ms**, process CPU 27.43 s. The per-thread sample at the end showed only the caller alive because the helpers had exited: 4.34 s walking and 4.30 s boosted in the first pair, the rest of the process CPU in ended threads | **One persistent pool**, made lazily on the first call with more than one thread, of `machine::profile().threads - 1` workers. Every `par_*` call publishes its fixed pieces to the pool; the caller also takes pieces at its own priority, so nested or re-entrant calls cannot deadlock and an oversubscribed caller is never idle. Workers yield after each piece to a newer job with a free slot (each job has a push sequence number; a worker on a preferred `par_map_joined` job stays, and a bulk worker prefers a newer preferred job, so a newer bulk pass cannot pull the tick's workers off it and a worker never falls back to an older job), and `par_chunks`/`par_fill` take one chunk per pool piece so they yield between chunks; a long bulk pass does not hold every worker while a per-tick call waits. Workers run at intermediate priority (Linux nice `max(current, 10)`, Windows `THREAD_PRIORITY_BELOW_NORMAL`), below the frame thread and above the loader's nice 19 / `LOWEST`. Panics in a piece are caught, the caller raises the first once every piece is done, and the pool goes on. Results are unchanged at 1, 4 and all threads. **Medians of the 3 interleaved runs:** default walking **8.04 + 8.27 ms** (-4.7% / -3.6%), process CPU 9.79 s; default boost **30.09 + 30.31 ms** (-15.7% / -15.6%), process CPU 36.24 s; low-end walking **6.16 + 6.27 ms** (-14.1% / -13.6%), process CPU 7.42 s; low-end boost **21.25 + 21.42 ms** (-6.7% / -6.7%), process CPU 25.60 s. Per-thread samples now persist: in the first pair, default walking caller 3.15 s plus 11 `mach-worker` threads at 0.55 to 0.62 s each; default boost caller 4.05 s plus 11 workers at 2.80 to 3.03 s each; low-end walking caller 4.28 s plus 3 workers at 1.27 to 1.32 s each; low-end boost caller 8.97 s plus 3 workers at 5.59 to 5.64 s each. **The boost saving is larger than #359's 60 µs a thread start:** a boosted ground fill starts 10 helper threads a side a tick (20 a loop tick, 12,000 over the 10 s), which at 60 µs is only 0.72 s of the 6.74 s process-CPU saving; the rest is thread create/join and cold helper stacks/caches under the loaded box, not separated further. A test counts `/proc/self/task` and `gettid()` across 40 ground fills (none started after the pool's first call; fails on the old scoped code), a unit test records the thread ids inside 100 rounds of every helper, a subprocess test runs `BHAYANAK_PROFILE=low-end` and counts the 3 started workers, a scheduling test holds every worker in a long call and shows a short call still gets a helper, that a newer bulk job does not pull workers off a preferred tick call, and that a bulk worker does not fall back to an older job when a newer one is full; `sim`'s 1/4/all-thread hash tests and goldens are unchanged | 4 threads: 3 workers, counted in the subprocess test; boost still 49.3 m/s with no corrections (the same base and head); walk and boost medians above. 1 or 2 threads: 0 or 1 worker (none for 1), the caller does the pieces inline, same results | 12 threads: 11 workers, the ceiling uses all bulk threads through the pieces; the pool is sized from the profile, so a 16- or 32-thread machine gets 15 or 31. The 4090 `needs-stream-bench` run has to say that the helpers at intermediate priority give the loader no lag |
 Rows 1 to 3 are what the owner saw: the load, and the look-dev's shot build.
 
 The 4090 PC (16 threads) measured this branch (56a26fb) against `main` (89273fd), back to back, default profile, all gates passing, two runs: Guard 16.0 s to 8.4 s; the map at launch 15.5 to 16.0 s to 6.8 s cold and 0.09 to 0.12 s from the cache; time to control 1.10 s to 1.10 and 1.14 s; scene lag d0 max 1.49 to 1.46 to 1.52; frame time p99 9.78 ms to 9.62 to 10.4 ms; fill 119 s to 120 s; `resident_peak_mib` 8508 to 8607 to 8377 to 8850. `map-build`: 6.50 s cold on 16 threads, 23.1 s cold on 4 pinned threads, 81 ms from the cache, the same hash. During the load 15 threads ran at about 40% and one, the scene thread (follow-up 1 below), at 100%. The low-end profile (pinned to CPUs 0 to 3, bias 1.35) completed with no holes, over its soft-miss and time-to-control gates (108 frames, 2.25 s; #230 sets those), and its `resident_peak_mib` of 4941 to 5228 was over the 5 GiB: the memory model of item 8 was recalibrated from it (see the checklist below).
@@ -130,8 +131,8 @@ the source was asked about twice as often, 4 604 against 2 312 asks for 244 pare
 
 No gain in the fill or in the sweep's slope, and a frame thread that is slower in every path
 that was measured: the threads that plan compete with the frame thread for cores. **If arrival
-planning is made parallel again, it has to run on `bulk_threads()` (the one tried did, with
-`worker_start`) and must not raise the frame thread's p99** (the worst path 6.25 ms on `main`, the gate 8.0). The sea-level
+planning is made parallel again, it has to run on `bulk_threads()` (the one tried did, at lowered
+priority) and must not raise the frame thread's p99** (the worst path 6.25 ms on `main`, the gate 8.0). The sea-level
 crossing's p99 doubling is also the thing to look at in `make_room`'s threaded `extended` (a rebuild
 calls it), which stayed.
 
@@ -199,8 +200,9 @@ What changed:
     no lock on the store** (a look at which bricks to make, under one short read guard on the
     frame thread, is all that touches it: a worker preempted while it held the read lock kept the
     scene thread's write waiting, and the frame thread's read behind that, #309 review). The thread
-    makes a job on `bulk_threads()` in fixed pieces of 8 (`machine::par_map_with`), **at the lowest
-    priority** (`machine::worker_start`), one job at a time; a call for another aim while one
+    makes a job on `bulk_threads()` in fixed pieces of 8 (`machine::par_map`), **below the frame
+    thread's priority and above the loader's** (`machine::lower_worker_priority`), one job at a
+    time; a call for another aim while one
     is made waits for it. **The bricks of every job are kept in the cache whatever aim it was for**
     (the cache is valid for any coordinate), so an aim that moves a little finds most of what the
     last one made; and `take_warmed` says which aim the last job was for, so that an aim that
@@ -411,7 +413,7 @@ For the owner. None is filed (the ticket said to list them).
    the calls reached 2 048 bricks. A round of 4 000 instead of 400 took the fill from 110 s to
    92.65 s (the part of `arrive` that grows with the number of rounds falls) but it changes the
    order the bricks are loaded in, which the look-dev's stills depend on, so it is not done.
-2. **The adapter's video memory is not read.** `wgpu` does not expose it. `Profile::video_memory`
+2. **The adapter's video memory is not read.** (Done in #646, see the end.) `wgpu` does not expose it. `Profile::video_memory`
    is only what `--video-memory-mib` or the low-end profile's 4 GiB says; `Profile::scene_budget`
    and the clouds' budget use it when it is known, but the default profile has `None` until a read
    through the adapter's raw handle (Vulkan's memory heaps, DXGI's `QueryVideoMemoryInfo`) is
@@ -544,7 +546,7 @@ For the owner. None is filed (the ticket said to list them).
     used, so a backend switch cannot carry the old one. Tested at both ends (`clouds::tests`,
     `crates/render/tests/clouds.rs`); `passes[clouds]` is held at 0.25 ms at the floor and 2.0 ms at the
     ceiling (`[clouds]` in `bench-budgets.toml`, the pass including its copy over the lit image). It is a
-    proxy: a machine with ray queries and a weak GPU gets the ceiling, and the 4 GB of video memory is not read
+    proxy: a machine with ray queries and a weak GPU gets the ceiling, and the 4 GB of video memory is not read (read since #646)
     (item 2). **Follow-up, done in #337 (item 17):** the adaptive controller steps the tier by the pass's
     measured time, with a cap, and the resolution, octaves, density cache, extras and shadow map scale up
     from the floor there; `for_machine` is now the ceiling it steps down from, and the proxy only fixes
@@ -594,7 +596,7 @@ For the owner. None is filed (the ticket said to list them).
     and no fixed cap**. Every budget has its floor and its ceiling and is tested at both (`cloud_control::tests`,
     `cloud_cache::tests`, `tests/clouds.rs`): the ladder is 1 rung on the floor, 12 on a middling machine and
     13 on a big one; the controller reaches the floor under a heavy synthetic load and the ceiling under a light
-    one, holds under a long load, and does not pump inside a second. **GPU memory of the march's images** (`clouds::march_image_bytes`; the first version of this item left them out): the march, the history's two and the composite are **56 bytes an internal pixel at the full resolution** (196 MiB at 2560 x 1440, 442 MiB at 4K, 111 MiB at 1080p), **20 at half** (70 MiB at 1440p, 158 at 4K) and **11 at quarter** (39 and 87). They are held to a budget by the machine, a thirty-second of its video memory held between 64 MiB (floor) and 1 GiB (ceiling), 256 MiB where it is not known (`march_image_budget`; `CloudTier::for_machine_at`): a 4 GiB card (an RTX 3050 4 GB) has 128 MiB, so the full resolution to 1080p, half at 1440p, quarter at 4K, and never the 196 MiB at launch (the controller also starts at Medium, half resolution, and climbs). Tested at the floor, the budget and the ceiling (`clouds::tests`, `tests/clouds.rs`). **Follow-up: the adapter's video memory is not read** (`wgpu` gives no figure), so an unknown profile is an 8 GiB card's: a 24 GiB 4090 at 4K gets half resolution until `--video-memory-mib` says what it has. **GPU memory of the cache:** the density cache is
+    one, holds under a long load, and does not pump inside a second. **GPU memory of the march's images** (`clouds::march_image_bytes`; the first version of this item left them out): the march, the history's two and the composite are **56 bytes an internal pixel at the full resolution** (196 MiB at 2560 x 1440, 442 MiB at 4K, 111 MiB at 1080p), **20 at half** (70 MiB at 1440p, 158 at 4K) and **11 at quarter** (39 and 87). They are held to a budget by the machine, a thirty-second of its video memory held between 64 MiB (floor) and 1 GiB (ceiling), 256 MiB where it is not known (`march_image_budget`; `CloudTier::for_machine_at`): a 4 GiB card (an RTX 3050 4 GB) has 128 MiB, so the full resolution to 1080p, half at 1440p, quarter at 4K, and never the 196 MiB at launch (the controller also starts at Medium, half resolution, and climbs). Tested at the floor, the budget and the ceiling (`clouds::tests`, `tests/clouds.rs`). **Follow-up, done in #646: the adapter's video memory was not read** (`wgpu` gives no figure), so an unknown profile was an 8 GiB card's: a 24 GiB 4090 at 4K gets half resolution until `--video-memory-mib` says what it has. **GPU memory of the cache:** the density cache is
     64 x 64 x 32 half-float cells a level (1 MiB), two generations of up to three levels: 0 at the floor and 6 MiB on every
     machine above it, against the scene's 704 MiB; the shadow map's 2, 16 and
     24 MiB are as in item 16. **CPU:** the controller is one trimmed mean a second and a comparison, on the frame
@@ -942,15 +944,71 @@ One thread of the dev box (12 threads, shared with the owner), `--runs 3`, gener
 So the cover's share of a ring brick is **under the machine's noise (about 0.2 µs, 4%)**: about 1 to 2% of a ring's bricks are in the air within 2.8 m of the ground, and a tuft is read from the cube cache. This is the generator only (`Planet::brick`); the loader's `air_below` for the bricks of the band of air over the ground, and the loader's wall time on the low-end profile, are not in it and are the 4090 run's.
 
 
-The cost is in the **bricks of the ground and of the air within 2.8 m of it, at levels 0 to 2** (the ring is level 0); a brick of the air above that is not asked where the clumps are (`air_below`, as for the crystals), and a brick of level 3 and up never is. A cube of cover candidates is made once and read from the cache for every brick near it: 2.0 µs a cube of sites, 8 candidates, 15 µs a clump, measured in a Meadow and a forest (`explore_cost`, thrown away), 86 µs for the cube that has the ground in it, which is a 6.4 m cube of about 800 bricks of level 0 (0.1 µs a brick), and the cover's cache holds 2 150 cubes in the 48 MiB that the low-end reference gives it (a 300 m square of ground).
+The cost is in the **bricks of the ground and of the air within 2.8 m of it, at levels 0 to 2** (the ring is level 0); a brick of the air above that is not asked where the clumps are (`air_below`, as for the crystals), and a brick of level 3 and up never is. A cube of cover candidates is made once and read from the cache for every brick near it: 2.0 µs a cube of sites, 8 candidates, 15 µs a clump, measured in a Meadow and a forest (`explore_cost`, thrown away), 86 µs for the cube that has the ground in it, which is a 6.4 m cube of about 800 bricks of level 0 (0.1 µs a brick), and the cover's cache has room for 5 376 nominal cubes in the 48 MiB that the low-end reference gives it (#403; a square of ground about 470 m a side).
 
 ### Not cheap, and what is known (for the owner)
 
-- **The clump's shapes are 130 bytes each (`Prim`).** A cube of cover is up to 15.7 KB (`COVER_CUBE_BYTES` is 20 KiB), 8 clumps of 10 to 17 parts; a flower is 2 parts and a leaf cone, a bush 10. A smaller `Prim` (the shape in `f32` is not allowed: the floats must be the generator's) or a clump that is one part with a count would hold several times the cubes in the same memory. Not done: the cache is not what costs on the machines measured.
+- **The clump's shapes are 48 bytes each (`Prim`, packed `f32` local shapes, #403).** The largest of the test Planet's cubes of cover is 6 336 bytes (`COVER_CUBE_BYTES` is 8 KiB, and a test holds the cubes to it), 8 clumps of 10 to 17 parts; a flower is 2 parts and a leaf cone, a bush 10. The smaller `Prim` (it was about 130 bytes) holds several times as many cubes in the same memory.
 - **The tilt of the ground under a clump is 3 `ground_height`s** (a fresh `detail::Cache` each, as `log_rise`'s are, so the clump does not depend on the thread's last rivers). Its cost was not measured apart; a tilt cached per cube would make it once for the clumps of a cube.
 - **The cover has no tint at the coarse levels.** A Meadow of grass at level 3 and up is the ground's grassy Material, as it was; a tint of the ground's Material over the cover's density (as the canopy's) would show the tufts' green from a hundred metres. Not built: it would change every coarse brick of the land, and the ticket's "open ground stays the grassy Materials".
 - **The low-end profile run** (`--profile low-end --streaming --real-time`, the cold fill and the stop after a flight) and the 4090's default run are the owner's; the figures above are the single-thread cost.
 - **The landscape goldens** (`bins/client/golden/landscape_*.png`) and the look-dev tour's shots of a meadow, a forest floor and a savanna at eye height and from 50 m need the GPU; they are not remade in this PR (see its description).
+
+## Grass blades and flowers (#434): what they cost, and what is not cheap
+
+Blades of grass on the grassy Biomes' ground: Voxels at levels 0 and 1, a tint of the ground's surface Voxel at level 2, nothing above (`planet/trees/blades.rs`; `docs/terrain.md`). Generator 31. No image golden was re-recorded and no 4090 or low-end run was made (no gates until the showcase); the streaming, frame-time and FLIP runs are owed at the final run.
+
+### Generator cost: the bricks that hold blades
+
+One thread of the dev box (shared, in use), release, CPU time, the median of 7 rounds after a warm one, the same Planet with and without its blades (`without_blades()`), on a patch of bricks on the ground round the Spawn meadow (-36.3331, 142.9814; about 7,800 bricks a level). "Before" is the blades as first built, "after" with the savings below; the two were run in turn, three times each, and the blade cache starts each round empty. A throwaway example, not committed.
+
+| level (Voxel) | bricks | without, µs a brick | with, before → after, µs a brick | ratio before | ratio after |
+|---|---|---|---|---|---|
+| 0 (5 cm), bricks the blades change | 4,989 | 95 to 97 (125 in a loaded round) | 315 → 159 (209 loaded) | 3.27 to 3.33 | **1.64 to 1.67** |
+| 0, all bricks with anything in them | 7,085 | 98 to 100 | 261 → 145 | 2.61 to 2.62 | **1.44 to 1.48** |
+| 1 (10 cm), bricks the blades change | 4,111 | 267 to 269 | 478 → 328 | 1.76 to 1.80 | 1.18 to 1.22 |
+| 2 (20 cm), bricks the blades change | 3,982 | 311 to 320 | 485 → 370 | 1.55 to 1.56 | 1.16 to 1.19 |
+
+**Level 0 is now under the doubling line**: what the blades add to a brick they change fell from about 218 µs to 63 µs. The same bricks come out, bit for bit (the value goldens did not move with this work, and a test compares it with a plain evaluation over many bricks at 1, 4 and all threads).
+
+What did it:
+
+- A column is asked only if its line, as far as the blade can lean, passes through the brick's box, not a sphere round it.
+- A column's ground is kept by tiles of 8 × 8 columns for the bricks beside and over it (`planet/trees/blade_columns.rs`): a 256th of the machine's memory from 8 to 256 MiB (20 MiB on the low-end reference), 256 locks, direct-mapped. It only saves work. Each column starts from an empty river lookup (`forget_near`), so what is kept does not depend on which column was asked before it.
+- The bricks' Voxels are written in one go (`Brick::fill_masks`), not one `set` at a time.
+- The pass is left out with the looser ground bound, a column the chance or the radius rules out is dropped before its ground or its drawing, and the Plants and carvers are only fetched when a column needs them.
+
+What is left at level 0, from timers put round the parts (µs a brick the blades change, the timers' own cost included): 166 in all, 70 of it the blades: walking about 250 columns (the hash, the column's way up, the box tests, the lean) and the tile lookups about 34, drawing 13, evaluating the columns the cache did not hold 11 (29 a brick), the ground bound 4, the crowns over them 4, writing the Voxels 3, carvers 1.
+
+Wall figures of `gen_cost --runs 3 --stride 4` (every 4th brick of a 20 m ring, level 0, one thread), from **before the savings**: `main` and the branch in turn, twice; both built on the same base (`5b3edfb2`), before the later merge of `main`:
+
+| set | `main`, median µs a brick (two rounds) | branch, round 1 | branch, round 2 (loaded) |
+|---|---|---|---|
+| spawn ring (Meadow, gated figure) | 15.66, 14.26 | 18.64 | 27.41 |
+| forest | 43.74, 46.32 | 42.62 | 68.99 |
+| meadow | 13.36, 13.45 | 25.91 | 37.07 |
+
+The machine was busy, and in the branch's second round every set ran about 1.5 times slower, the forest too, which the blades barely touch, so round 1 is the fair one: **meadow ×1.9, spawn ring ×1.25, forest unchanged**.
+
+### The scene's memory (the hard floor)
+
+*Estimate, not a 4090 figure.* The render probe `print_the_scenes_size_with_and_without_plants` (squeezed bands), here with and without the blades, at 4 m over the ground:
+
+| | without | with | change |
+|---|---|---|---|
+| Meadow, level 0, bricks / words | 3,622 / 81,732 | 3,999 / 115,125 | +10% / +41% |
+| Meadow, level 1, bricks / words | 4,056 / 90,991 | 4,212 / 119,446 | +4% / +31% |
+| Meadow, level 2, bricks / words | 6,441 / 134,855 | 6,441 / 147,831 | 0 / +10% |
+| Meadow, level 3 and up | | | none |
+| Meadow, the scene | 4,710 KiB | 5,004 KiB | **+294 KiB, +6.2%** |
+| Temperate forest, the scene | 6,106 KiB | 6,357 KiB | +251 KiB, +4.1% |
+
+At 50 m over the ground the scene is the same with and without. +6.2% of the recorded 491 MiB full-size scene would be about +30 MiB; the worst case, a whole scene of Meadow reckoned with the word changes above on the older 646 MiB scene's levels 0 to 2 (86, 93 and 79 MiB), is +72 MiB. Both are far under 4 GiB, and under 512 MiB on the low-end profile (279 MiB recorded, and it thins the blades by the cover's density, down to 0.35).
+
+### Not cheap, on the follow-up list (we decide)
+
+- What is left of the blades' cost at level 0 is mostly the walk over the columns. Keeping each column's way up in the tile too would take more of the cache's bytes (not measured). One ground evaluation for 2 × 2 columns would save about 8 µs and move the blades' feet; blades at level 0 only as far as half of its reach would be a second transition to hide.
+- `air_below` now answers "not air" for bricks within 8 Voxels (40 cm) of grassy ground, so the loader makes a few more bricks in the band over the ground. It is in the scene figures above; its wall time is the stream bench's.
 
 ## What the 4090 run has to report
 
@@ -1080,6 +1138,173 @@ treats it as a blocking hard floor (graceful low end / no out-of-memory) and rec
 - **Refit the model on the 4090's bias-1.95 low-end run**: the current fit is between two
   confounded runs; the third point (plus the default's 10 757 MiB at bias 1.0) will separate
   the hardware/profile terms from `1/bias²`.
+
+## Specular (#404)
+
+- **Every tier:** `shade_pass` shades the lobe for pixels whose Material shines (a dielectric under roughness 0.6, or a metal): the sun's highlight by formula and, with bounce light on, a split-sum term over the sky table and the radiance cache (four cache reads a shining pixel, blended between the cells nearest it, so a metal face is not drawn in 40 cm blocks). Every other pixel returns before any of it. A radiance cache slot grows from 12 words to 18 (word 11, which was padding: the share of bounce rays that escaped; words 12 to 17: the light from surfaces and emitters and its running sum), so the buffer is **36 MiB instead of 24** on every machine. It is a fixed size, as the cache already was: sizing it from the machine is a follow-up. No new ray.
+- **Ceiling tier only** (`SpecularTier`: ray queries and at least 6 GiB of video memory, unknown counting as enough): the `specular` pass traces one mirror ray for each pixel at roughness under 0.2 that shines. It has its own timer. On the floor tier the pass is begun and dispatches nothing, so the pass list is the same everywhere. No memory budget of its own beyond one internal-size texture. The diffuse part's share (`diffuse_kept`) is one polynomial per shining pixel and per Reference hit.
+- **Not measured:** the cost on the 4090 and the low-end profile; both are owed to the showcase run. Follow-ups: read video memory from the adapter (done in #646; before it, `machine::Profile::video_memory` is unset on the machines that do not report it, so a small card with ray queries gets the ceiling), and the water tier judges the machine by CPU class.
+
+## Where the first fill's time goes near the player (#544)
+
+Measured with temporary counters and timers (not committed) over the first 73 s of a CPU-only cold
+fill (until the drawn ground within 800 m was at its band's level), standing still,
+`BHAYANAK_MEMORY_MIB=3000` (which starts the LOD
+bias at 3.0, its most: the bands are a third as far out as at the default, and the near bubble ends
+at about 69 m, not 206 m), 14 logical processors shared with other work (load average 23 to 33).
+**The times are wall times of nice-19 workers on an overloaded box, so they are inflated by
+preemption**; the shares are what to read.
+
+- **Jobs.** 303 858 ground jobs, 635 worker-s (2.1 ms a job of eight children); 8 402 Plant jobs,
+  88 worker-s (10.5 ms a job, levels 6 and 7). 192 257 of the ground jobs (63%) gave no brick at
+  all.
+- **Inside the jobs.** Making bricks 334 worker-s (1.79 million, 186 µs each); **`air_below`
+  197 worker-s** (2.40 million calls, 82 µs each); `solid_below` 78 (30 µs); `has_plants` 35
+  (2.2 ms); the water entries 2. At level 0 `air_below` costs 71 µs a call, about a level 0 brick
+  (61 µs), and it is true for only about 13% of them.
+- **Inside the generator** (with the spawn ring and the Guard): terrain 306 worker-s, of which the
+  Voxels are 166 and finding the exposed ones 56; trees 185 (levels 7 and 8 take 4.0 ms and 17 ms
+  a brick: the far Plant passes); rivers 57; undergrowth 7; carvers 2; crystals 1.
+- **Order.** Held-back time was small (26 worker-s; 45 of 3 749 frames at `MAX_AHEAD`), so in this
+  stage the workers, not the scene thread, bound the fill.
+
+### The split at the default budget, and what the first cut took (#544)
+
+Temporary counters again, after the coarse-first load order (#548): standing still,
+`BHAYANAK_MEMORY_MIB=10000`, 14 logical processors shared with other work (load 23 to 43).
+
+- **Bricks.** 1 733 889 jobs to "near 200 m complete" generated 11.85 million bricks and kept
+  2.02 million (17%): 9.86 million were air (83%), 0.33 million uniform, 1.72 million mixed. 76% of
+  the jobs kept nothing. Level 0 alone was 1.12 million jobs and 8.03 million bricks, 7.0 million
+  of them air. The two-pass levels had 156 Plant jobs, so skipping proved-empty ground there is
+  worth next to nothing.
+- **Time** (inclusive worker wall seconds inside the job's ground half, 3 464 in all): `air_below`
+  1 251, `solid_below` 537, making bricks 1 368 (terrain 711, trees 635, cover 38, crystals 4), the
+  children's answers 40, water 3.
+- **The cut.** `solid_below` and `air_below` now say "not solid" or "not air" from the ground height
+  at the box's middle, before any bound over the whole box. The answers are the same as the bounds
+  alone give (tested over every Biome, water and tree line, levels 0 to 9). A replay of 200 000
+  recorded jobs on 12 threads gave the same output hash and went from about 200 to about 155 CPU
+  seconds (about 860 µs to 660 µs a level 1 job).
+- **What is left**, on a 60 000 job replay with timers (inclusive, so they overlap): making bricks
+  about 55% and `air_below` about 37%. Inside them: `Detail::bounds` (36% of its calls ask for a
+  lattice box already asked for, so a per-thread memo is bit-identical), the exact warped box (2
+  square roots and 6 divides a lattice point: a structure-of-arrays loop), the river `Near::build`,
+  and the trees' query, placing and reach. Columns cannot be shared between sibling bricks
+  bit-identically: a brick's points are on radial columns, not on the job's axis-aligned footprint.
+
+### The empty-air check, level by level (#544)
+
+`Planet::air_below` over 408 000 bricks (one piece in four of the jobs a replay recorded about the
+Spawn), each asked and then built, thread CPU time, unmemoised. The brick is built straight after
+the ask, so its own time (the last column) is flattered by a warm cache.
+
+| level | calls | yes | yes % | µs a call | all asks, ms | brick builds the yes ones saved, ms |
+|---|---|---|---|---|---|---|
+| 0 | 26 624 | 1 299 | 4.9 | 31.4 | 836 | 23 |
+| 1 | 30 720 | 2 362 | 7.7 | 34.7 | 1 067 | 45 |
+| 2 | 23 376 | 2 055 | 8.8 | 28.2 | 658 | 47 |
+| 3 | 23 728 | 2 833 | 11.9 | 41.3 | 980 | 61 |
+| 4 | 18 432 | 2 780 | 15.1 | 51.0 | 941 | 71 |
+| 5 | 16 384 | 2 276 | 13.9 | 49.0 | 803 | 66 |
+| 6 | 18 216 | 887 | 4.9 | 59.9 | 1 091 | 62 |
+| 7 | 26 840 | 2 847 | 10.6 | 79.5 | 2 134 | 290 |
+| 8 | 23 976 | 2 681 | 11.2 | 68.1 | 1 632 | 529 |
+| 9 | 31 320 | 6 120 | 19.5 | 62.8 | 1 968 | 288 |
+| 10 | 20 480 | 3 503 | 17.1 | 67.5 | 1 383 | 242 |
+| 11 | 30 720 | 5 232 | 17.0 | 55.3 | 1 698 | 286 |
+| 12 | 30 720 | 5 701 | 18.6 | 61.7 | 1 894 | 365 |
+| 13 | 20 480 | 4 125 | 20.1 | 98.5 | 2 017 | 112 |
+| 14 | 4 096 | 912 | 22.3 | 145.4 | 596 | 15 |
+| 15 | 1 536 | 169 | 11.0 | 12.4 | 19 | 0 |
+| 16 | 512 | 80 | 15.6 | 5.9 | 3 | 0 |
+
+- **Which test refuses.** At levels 0 to 3 it is mostly the trees' reach over a brick that then
+  turns out to be air (level 0: 18 713 of 26 624 calls, 37 µs an ask against 43 µs a build), then
+  the ground at the middle (cheap, 3 to 5 µs; 4 348 calls at level 0). Higher levels add "below the
+  sea" (about 1 µs) and, at levels 6 to 13, the crystals and Formations.
+- **The ask against the build.** At every level the asks cost more than the builds they save. Only
+  at level 0 can the ask be dropped and not just moved: nothing reads the air answer kept for a
+  level 0 brick, while the store reads it for the coarser ones, and a coarse brick built all air
+  does not prove that all the level 0 ground under it is air.
+- **The change.** `PlanetSource::builds_to_find_air`: the loader builds a level 0 brick without
+  asking first. Kept bricks, child answers above level 0 and the output hash are the same; the
+  `generated` count rises by the all-air bricks now built (0.5% of this replay's).
+- **Replay** (21 760 jobs, three runs each, alternating, CPU time, load 45 to 75): a level 1 job
+  went from 735 / 715 / 703 µs to 477 / 510 / 480 µs (**33% less**), and the other levels stayed
+  within the noise. The replay as a whole did not move (74.6 to 74.5 CPU s), because it holds far
+  more coarse jobs than a real fill: there level 1 jobs were 1.12 million of 1.73 million.
+- **Goldens.** Four tests of the stepped run now fail, by design and not re-recorded: the counts
+  hash goes from `4e3bfb3629b3e57f` to `67e21325a16d688a` (the same at 1 and 4 threads), and with
+  the speed scale off from `028fb89b27176c56` to `39fbe2894d85b7ba`. With the frames' `generated`
+  left out of the hash, both are the same with and without this change.
+- **Left.** The trees' test is still the dearest ask at levels 1 and up.
+
+### What is looked at loads first (#544)
+
+The loader's queue puts the jobs in a view cone (70° either side of the way looked, wider than the
+55° to the corner of a 16:9 frame) before the others of their class and coarse rank. The near
+bubble comes first whatever the direction, ground more than two levels too coarse still comes
+before fine ground far off, and the whole circle is still loaded (ADR 0004). A turn of more than
+15° puts the queue in order again. The stepped loader takes no direction, so its order and counts
+are as before.
+
+A simulated cold fill (one job at a time on a bare sphere, a job's children queued when it is done;
+the real `Job` order and `reordered`; 739 436 jobs at the default d0; the camera still). The numbers
+are **jobs done** until everything within the reach is done, so less is sooner:
+
+| within | before | cone first: ahead | cone first: behind |
+|---|---|---|---|
+| 100 m | 110 000 | 74 700 | 348 000 |
+| 400 m | 208 000 | 113 000 | 408 000 |
+| all | 730 000 | 313 000 | 739 000 |
+
+A turn of 180° early on (after 74 000 jobs): the new view's 100 m is done at job 97 000 (before:
+110 000), its 400 m at 135 000 (208 000) and all of it at 335 000 (730 000). Half way through
+(370 000 jobs): 100 m was done already, 400 m at 394 000 (before it was done by 208 000), all at
+595 000 (730 000).
+
+The price is behind the player: the ground there within 100 m finishes 3 times later. Ground more
+than two levels too coarse, behind as well, still comes before any finer ground far off, so a turn
+shows coarser ground and not a hole, and the turn puts it at the front. A softer rule, in which a brick out of view counts as 4 times farther, gives 100 m ahead at 74 700, behind
+at 148 000, but all of the view ahead only at 633 000.
+
+### Release build settings and PGO (#544)
+
+The same replay (21 760 jobs), four runs each, alternating, CPU time, load 38 to 68, Linux,
+rustc 1.99.1. The output hash is the same for every build.
+
+| `[profile.release]` | CPU s (mean) | against now | replay tree build, wall | client clean build: wall, CPU, binary (8 jobs, load 25 to 62) |
+|---|---|---|---|---|
+| as now (16 codegen units, no LTO) | 76.3 | | 42 s | 156 s, 771 CPU s, 27.6 MB |
+| `lto = "thin"` | 77.5 | +1.5% | 42 s | 129 s, 711 CPU s, 27.3 MB |
+| `lto = "fat"` | 75.1 | -1.6% | 59 s | 219 s, 553 CPU s, 21.3 MB |
+| `codegen-units = 1` | 76.7 | +0.5% | 57 s | 159 s, 596 CPU s, 22.2 MB |
+| thin, 1 unit | 78.0 | +2.2% | 63 s | 135 s, 536 CPU s, 22.3 MB |
+| fat, 1 unit | 77.9 | +2.1% | 63 s | 199 s, 497 CPU s, 20.2 MB |
+
+**None is kept**: fat LTO's 1.6% is within the runs' spread, and the rest are slower. One unit and fat
+LTO make the binary a quarter smaller; that alone was not reason enough.
+
+**Profile-guided optimisation** does win: trained on one job in 31 pieces and timed on one in 8, the
+replay took 65.6 CPU s against 75.9, **13.5% less** (5 to 8% at levels 1 to 6, 12 to 21% from
+level 8 up). The output hash is the same, and the `planet-gen` and `sim` golden hashes pass in the
+PGO build (27 tests). It is not built here. For the Windows client job in CI it would be:
+
+1. `rustup component add llvm-tools` (`llvm-profdata` of the pinned toolchain).
+2. A training program to run: the GitHub Windows runners have no GPU and `client bench` needs a
+   Vulkan device. A small headless example that loads the jobs about the Spawn through
+   `planet-gen` and `brick-store`, as this replay does, has to be committed for it.
+3. `RUSTFLAGS="-Cprofile-generate=<dir>"`, build and run the example in `--release`.
+4. `llvm-profdata merge -o pgo.profdata <dir>`.
+5. `RUSTFLAGS="-Cprofile-use=<pgo.profdata>" cargo build --release -p client`.
+6. A determinism job that runs the golden hashes with the same flags, since what ships is then not
+   what the release leg tests (ADR 0003).
+
+The profile has to be made on Windows, with the same toolchain and features; it covers the
+functions the training ran (the generator and the brick code, where the loader's time goes) and
+leaves the rest as now. The cost is two release builds and the training run for each push to main,
+and the dependencies of the two builds cannot share the build cache with the plain ones.
 
 ## Rules this file keeps
 
@@ -1277,7 +1502,7 @@ What the spires, sea stacks, arches (with their windows) and leaning cliffs cost
   | steep | 53.4 | 53.3 | noise |
 
   None of these places has an arch. That cost came from `Windows` being a carving kind with `Allowed::none` and a band 150 m above the Relief: every brick in that band ran `carvers_near` for both carving lattices, and the result was unused for a brick wholly above the ground. Now `Kind::allowed_as` has the windows share the arches' bits (`Allowed`), `carvers_near`, `may_carve` and `may_carve_box` gate on them, and a brick wholly above the ground with no added shape near it skips the carving search. Recorded, not gating (visuals first).
-- **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The cliffs and the arch fins are asked through level 10 by the volume of the biggest slab or fin (`size³` against its bounding box), keeping the normal 1.5× rule.
+- **Coarse levels:** `Kind::seen_at(size)` leaves the standing kinds out of every brick above level 10: a level-15 brick's box is millions of the cliffs' 200 m cubes, and asking was minutes a golden test (`golden_coarse_brick_hashes`); now 0.2 s, the same hashes. The arch fins are asked through level 10 by the volume of the biggest fin (`size³` against its bounding box), keeping the normal 1.5× rule. The leaning cliffs are asked through level 9 only (2026-12-23; they were asked through level 10, by the biggest slab's volume), since a slab is under one Voxel thick from level 10. The land sweep (release, dev box at load 32 to 37, old and new alternated, 3 rounds): level 10 was 240 to 288 µs a brick and is 191 to 257 (means 267 and 218, −18%); 4 of 6750 land bricks changed (18 Voxels of 1.71 M solid, 13 of them air to solid or back); levels 9 and 11 are bit-identical.
 - **Not cheap, on the follow-up list (we decide):** the arches' cost per brick (16 boxes a band, each a `Shape::value`; a bound per piece before the pieces would cut it); the cliffs' 27 cubes of 200 m a level-0 brick (a lattice of 200 m with an overhang of 200 m: a cube of 400 m would take 8); the Allowed scans are 0.38 to 0.39 s of the Planet's build that could be cut by reading the map's texels in rows once for all four kinds instead of once for each.
 
 ## Weather on the CPU (#340, clouds slice 3a)
@@ -1407,7 +1632,7 @@ bytes); the 4090's pass times, streaming peaks and the past-2-GiB run are the or
     a new fixed page without copying, and a ring rebuild reuses its pages). On the test Planet the
     short run's `scene_gpu_peak_growth_mib` was 8.4 MiB; the 4090's `scene_gpu_peak_growth_mib`
     measures it at full size.
-  - **The adapter's VRAM is still not read**, so the 4 GB card cap only applies when a flag or the
+  - **The adapter's VRAM is still not read** (done in #646), so the 4 GB card cap only applies when a flag or the
     environment gives `video_memory`; the default profile's budget stays the 4 GiB ceiling until
     follow-up 4 of the hardware research.
   - **The 4090's pass times, streaming peaks and the run past 2 GiB** are not measured here
@@ -1446,7 +1671,6 @@ What it costs, and what is not cheap. The ghosting fix measured on the dev box's
   - **Cut the 25 depth loads** if `passes[upscale]` moves: a 3×3 range plus the 4×4 colour footprint's plane taps, or an R16 packed texture, are the candidates; the 5×5 footprint is what brackets the subpixel jitter on a grazing slope.
   - **The motion score's settled references are 32 frames per moving frame per path** (768 settled frames at 1440p for both paths): a shared settle or a coarser settle could cut it, at the cost of matching the still-view settling definition.
   - **The upscaler still has no per-object motion vectors** (spec/TAAU): camera reprojection only; the fix rejects changed surfaces and speeds the history down, not animated Voxels (the Plant sway, #152/#51, would need motion vectors).
-
 ## Rivers at the junctions and the cliff test (#389, #334 items 1 and 2)
 
 What the river junction cap and the slope-limited skirts cost. The final code holds a channel `r`'s floor cap against each other channel `q`'s higher water across `q`'s true half-width (`raw_half`; `near` eases outside it over `max(0.4 * drop, 2) m` at a slope under 5), keeps the cap held across that half-width while the level gap exceeds the junction-wall limit and eases it out over 30% of the drop beyond it, and eases the remaining cap inside `r`'s own half-width over only the inner 36% (`smoothstep(0, 0.36 hw, s)`), so a lower bed keeps its depth away from a fall; away from a fall channels within the 0.5 m junction-wall limit are not capped. It takes the higher channel's water surface at overlaps (no blend), keeps the near-sea levee fade at `smoothstep(0.3, 0.5, w)` so mouth junctions stay within the wall cap, and splits `rise` (cut and fade only above water) from `levee_rise` (the levee's lift). A shared-node fall compares `level_at(t)` at each edge's nearest point (`meet_fall_strength`), and the fall strength ramps to zero over `0.5 * fall_span` of the distance to the `3 hw + 10 m` range edge, so the cap cannot step at the range boundary. At a junction step of 2 m or less a dry lip gets a thin wet film (ground lowered 0.03 or 0.25 m by dry depth, surface 0.12 m over it), so the river continues and only a real >2 m fall leaves a dry ledge. A point in a channel's half-width where two channels within that range differ by more than the 0.5 m wall limit is treated as a fall (`edges_overlap_in_fall`), since the cap may let the junction go dry; those fall flags stay on the side table (wet points 1.65 M against main's 0.80 M), intended for #370's curtain. The cut's core also widens with `r.rise + lift.max(0)`, the material lifted here by any levee, so a lower channel cutting through a perched levee stays under the slope limit (the `face 1, texel 140, 243` secondary cliff). The fall and deep checks no longer excuse `by_fall`; at a fall the tests require the water to step down with the ground rather than stand up over the lower channel. The Biome-border continuity test no longer skips water walks (`steepest 7.62 over 1126 borders, 7.21 inside Biomes`). The river cliff test passes **12 295 profiles: 0 cliffs, 0 steps, 0 walls, 0 deep** (274 lake profiles: 0, 0, 0); the centreline test passes **615 edges / 321 801 samples, 330 dry (all at real >2 m falls), 0 dry away from a fall, 0 shallow away from a fall**, and the dry-lip test has **0 dry under 2 m and 0 dry across the full width** (round 4: 496 dry, 155 under-2 m runs, 39 full-width); the continuity test passes **312 690 pairs, 314 seams, 0 small downward ledges**; the junction-wall test passes with **238** away-from-fall junction walls of `[53, 70, 115, 0]` against main's **1 983** `[1 483, 377, 123, 0]` (old head `42cb2d0f`: **5 806**, `[3 198, 2 271, 337, 0]`, 4 246 new walls at 749 nodes), and the exposed-face gate (away from real >2 m falls) passes with **391** `[207, 70, 114, 0]` against the previous head's 395 and main's 1 688. On the grid's 0.5 m ground steps, >2.25 m falls from main's 9 960 to 475, and the worst step is 4.10 m against main's 4.42 m (old head 7.55 m). The secondary `(140, 243)` climb is 1 136.8 → 1 152.0 m over 5.5 m (slope 2.8; main's probe 5.5), not the old 1 136 → 1 157 m over 1.5 m. The water side table's sampled river bricks are **20 621 entries of 540 230** on this head, the same as main's 20 621 (`55810370` had 14 491; `42cb2d0f` had 20 829); the pinned side-table hash changed from `0xcfd28b1f41d13302` to `0x7937fb8049d2ae11` (main `0xa681391b8a7a34ae`).
@@ -1565,3 +1789,566 @@ What it costs, and what is not cheap. Nothing here is measured on a GPU that is 
   - Measure `passes[normals]` and the Reference's `reference` on the 4090. If the pass is dear, a 3 x 3 x 3 window at coarse levels (27 samples against 125) is the first thing to give up, then re-check the slope angle in the look-dev sheets.
   - If the per-brick level classification shows in the profile, cache the drawn level for every hit-level brick the 5 x 5 x 5 window touches (the current `SampleBrick` keeps the last brick's answer, so revisiting a brick across a window row classifies it again), or store per-level outer radii so the coarser scan is skipped by distance; not measured on a GPU here.
   - The border rule reads the neighbour's own level; falling back to the face normal near a border would save the lookups but leaves a flat-shaded ring at every LOD boundary.
+
+## Peak memory of `prefetch-sim::suite` and the sun-cache test (#476)
+
+Measured on the 14-CPU, 23.6 GB Linux dev box, each test alone in a process of its own (peak RSS from `getrusage`, so the process and its threads; nothing else of the same size running), 2026-12-21.
+
+| Test | Before | After |
+| --- | --- | --- |
+| `prefetch-sim::suite` (one test, nine paths on nine threads) | **6.27 GB**, 75 s wall, 367 s CPU | nine tests, one path each: 0.71 to **1.46 GB** a test (below), 9 to 53 s each, 262 s CPU in all |
+| `the_cache_keeps_up_with_a_drifting_sun_...` | **0.81 GB** (808 MB again with CI's `render` opt-level 2), 82 s wall | **0.38 GB**, 61 s wall |
+
+- **The suite:** the memory was the nine paths at once, not any one. A path alone holds, at its peak: Flight at 2 m 0.97 GB, Flight at 50 m 0.94, Take-off 0.85, Teleport 0.91, Turn 180 0.71, Turn 360 0.81, Zoom in from 20 R 1.20, Zoom in from 50 R 1.24, Zoom out to 50 R **1.46**. Of that, for Zoom out: the demand's changes are 19.6 million of 32 bytes (**0.60 GB**: `Change` is a `u128` key, 16-byte aligned, and two bytes of masks), the rest is the cache's hash maps over the 2.5 million bricks of the shell (`mask`, `resident`, `under`, `evictable`, `kids`, `queued`, ...: about 0.45 to 0.6 GB) and the demand build's own maps before them (peak 0.45 to 1.06 GB, freed on return). The tests run the same paths at the same model and rates, with the same two assertions (no hole on any path; no soft miss at all on a turn), so no assertion is weaker; `every_path_has_a_test` holds the count of paths to the nine tests (it fails when a path is added without one) and each test checks the path it runs is the one it is named for.
+- **The same crate through nextest** (`cargo nextest run -p prefetch-sim`, 4 test threads, CI's opt-levels): all 49 pass in 146 s; the nine path tests run two at once (the `heavy-bench` group), and the peak of the suite binary's processes together was **2.4 GB** (two path tests), against 6.3 GB for the one test. The paths are CPU-bound and single-threaded each, so the nine take 262 s of CPU and, two at a time, about 135 s of wall on an idle box (the one test was 75 s with 14 CPUs and 4 vCPUs' worth on CI): the price of the lower memory is wall time on a machine with more than two spare CPUs. The shard times in the PR say what it cost on CI.
+- **The sun-cache test:** the 4.7 GB of the issue did not reproduce (0.81 GB alone, in a process of its own, with or without `render` at opt-level 2, and 0.81 GB is also what a sample of the process's RSS every 0.5 s through nextest gave). `follow` kept three offscreen renderers alive until its end (the drifting one, the settled one and the stale one); it now lets each go once its image is taken, which halves the peak (0.81 to 0.38 GB) and the wall time with it. It is out of the `heavy-bench` group: at 0.4 GB it is not a "scene of a gigabyte or more", and its 2 slots are better left to the tests that are.
+- **Follow-ups, not cheap:**
+  - `Key` as a `u128` makes every `(Key, u8)` entry of a hash map 32 bytes and every `Change` 32 (16-byte alignment): a key of two `u64` halves, keeping the hash and the order (`Hash` through `write_u128`, `Ord` by high half then low) so that nothing's iteration order changes, would make them 24, about a quarter of the demand and of the cache's maps (Zoom out 1.46 to about 1.15 GB, estimated, not built).
+  - The demand is built whole, then replayed, because `Cache::budget_from_demand` needs its peak shell before the first frame; building and replaying frame by frame would drop the demand's 0.2 to 0.6 GB but needs the peak shell from a cheap pre-pass or a different budget rule (a change to what the cache tests assert on).
+  - A path is single-threaded in build (4 to 21 s) and replay (6 to 29 s). Making the two parallel inside a path (the changes of a frame are independent until applied) would bring the wall back to what the one test took with fewer paths in flight; not measured.
+
+## Table reservations (#494)
+
+On the 100 km Planet (generator 26) the store, the resident set, the selection, the loader and the water side tables grew in the middle of a frame during the fill, on the low-end and the default profile.
+
+**Why.** Low end did not ask for more than it can use: the bricks waiting are the fill's frontier, 2.3 per `d0²` at the low end and 2.6 at the full band. The reservations were measured on the 320 km Planet (#167) and were out of date on both profiles. The water side tables were never reserved. The scene's two word buffers were not too small for the walk either: the release rebuild (the scene made again at the finer depth) sized them to twice the words in use, past the size they were given.
+
+**What changed.** `room_for` takes, per table, the peak measured at the low-end band and at the full band (in proportion to `d0²` below the low one, on the line between them above it) with `HEADROOM`, and never less than the #167 figures (their flight and climb were not measured again). Water tables are reserved at levels 0 to 13. A scene made again keeps the size it was given until its words come within a quarter of it. `the_tables_are_made_roomy_for_the_full_size_planet_at_both_bands` and `a_scene_made_again_keeps_the_size_it_was_given_while_its_words_have_room_in_it` hold this without the full-size run.
+
+**Low end** (4 threads pinned, the ignored full-size test, release, a loaded 14-CPU dev box; growth times are from that box, under load):
+
+| Table | Reserved before | Grew to (needed) | Growth | Reserved after |
+| --- | --- | --- | --- | --- |
+| store level 7 bricks | 458,752 | 917,504 (550,503) | 2.0 s | 917,504 |
+| store resident | 917,504 | 1,835,008 (1,528,506) | 3,228 shard growths | 1,835,008 |
+| store water, levels 7 to 12 | 0 | (up to 1,353) | not timed | 14,336 each |
+| selection nodes | 3,670,016 | 7,340,032 (4,462,974) | 214 ms | 7,340,032 |
+| selection waiting | 458,752 | 917,501 (641,299) | 19 ms | 917,504 |
+| loader requested | 458,752 | 917,497 (641,299) | 27 ms | 917,504 |
+| loader queue | 290,344 | 1,161,376 (641,295) | 12 ms (the first) | 802,714 |
+| scene `brick_refs` words | 1,468,516 | 1,916,062 (970,899 used) | a rebuild's | 1,468,516 |
+| scene `bricks` words | 44,055,503 | 56,135,930 (28.2 M used) | a rebuild's | 44,055,503 |
+
+Peak memory: VmHWM 4,240 MiB before and 4,117 MiB after (mapped, `VmPeak`, which is what Windows commits: 5,151 before and 5,061 after). A table reserved at its size takes no more than one that grew to it, and the growth held the old and the new at once. Under the 4,608 MiB warning.
+
+**Default profile** (bias 1.0, unpinned, the same box):
+
+| Table | Reserved before | Grew to (needed) | Growth | Reserved after |
+| --- | --- | --- | --- | --- |
+| store level 6 bricks | 1,835,008 | 3,670,016 (2,194,752) | not timed | 3,670,016 |
+| store resident | 3,670,016 | 7,340,032 (6,511,608) | shard growths | 7,340,032 |
+| store water, levels 6 to 12 | 0 | (up to 3,626) | not timed | 14,336 each |
+| selection nodes | 14,680,064 | 29,360,128 (20,226,529) | 964 ms | 29,360,128 |
+| selection waiting | 1,835,008 | 3,670,016 (2,715,901) | 185 ms | 3,670,016 |
+| loader requested | 1,835,008 | 3,670,010 (2,715,901) | 183 ms | 3,670,016 |
+| loader queue | 1,101,166 | 4,404,664 (2,715,884) | not timed | 3,396,339 |
+| scene `brick_refs` words | 5,584,035 | 7,340,058 (3.69 M used) | a rebuild's | 5,584,035 |
+| scene `bricks` words | 167,521,059 | 205,581,938 (103 M used) | a rebuild's | 167,521,059 |
+
+Peak memory: VmHWM 12,215 MiB before and 11,827 MiB after (mapped 14,119 before and 13,866 after).
+
+**Checked.** After the change no table grew and the scene was not made again in any frame, on either profile. The fills' brick counts (generated, drawn per level, held) are what they were. The test itself still fails on this loaded box, on its timing limits and not on a table: the fill's worst frame was 10.3 ms (low end) and 30.2 ms (default) against 8, with the frame thread running 0.1 ms of it and waiting for a core the rest (27.4 ms worst before, default), and the fill took 943 s and 3,144 s against 300 s.
+
+**Not measured, and follow-ups:**
+
+- The climb to 5 km and the 5 km flight were not run again on the 100 km Planet; their #167 figures stay as floors for the levels they measured, so a level may be reserved larger than it needs.
+- Several tables are more than half full at their peak (nodes 61% and 69%, waiting 70% and 74%, the loader queue 80%, the resident set 83% and 89%, low end and default). They did not grow in the fill or the walk, but a hash table that takes entries out and puts them in again only cleans itself in place while at most half full, so a long flight could still double one; and a generator change that adds a tenth to the resident set's peak grows it. Reserving twice the peak instead would double the nodes table (the largest) for a case not seen. The full-size test is what says so, and `MEASURED_HELD` and the like are where to put new peaks.
+- The measured peaks are constants in `room_for`: the sizes follow the profile's band, not the Planet's radius. A save with another radius needs them as a function of the horizon, not measured here.
+
+## Crown limbs and holes (#403)
+
+Measured on the 14-CPU Linux dev box, 2026-12-23 and 24, `main` at 608fdef5 against this ticket's final crowns. CPU only: no GPU number and no 4090 number. The box was shared, so a µs figure is good to about 10%. The limbs, clusters and holes are in `docs/terrain.md` ("Crown gaps"). These figures are from the ground before generator 26 (the terrain wave), which moved the forest regions they were taken in, so the region rows do not compare with a run made after it; they were not measured again. The forest-floor test now takes its rays round nine places in each of three regions (8.0% reach the sky on generator 26's ground, and the same with the crowns as they were before the merge), so its figure is not the table's either.
+
+| | main | final |
+| --- | --- | --- |
+| Upward rays that reach the sky through one broadleaf crown | 3.2% | 33.5% |
+| Same, conifer / jungle / savanna | 0.0 / 0.0 / 0.0% | 14.9 / 23.4 / 33.0% |
+| Same, from the floor of a fixed forest region | 27.6% | 14.2% |
+| Leaf share, 32 m forest region | 15.9% | 4.4% |
+| Mixed bricks, level 0, 32 m region | 50 902 | 103 550 |
+| Mixed brick data, level 0 (MB) | 6.9 | about 14.1 |
+| `gen_cost`, spawn ring, µs a brick | 11.13 | 17.47 |
+| Plant bricks, Temperate forest L0 / L4 / L8, first pass, median µs | 65 / 284 / 709 | 114 / 360 / 939 |
+| Same, Jungle | 43 / 106 / 43 | 93 / 152 / 43 |
+
+**Plant bricks by level** (2026-12-24, `main` at cc240280): the 7³ bricks of `plant_level_cost` round one spot of each forest, one thread, one process a level, the same bricks made twice over (the second pass reads the site cache the first one left); the median of three runs of each binary, `main` and the final crowns in turn, on a shared box (load 2 to 50). Both columns of each pair are `main` / final. Default budget, 22 GiB:
+
+| | first, mean | first, median | first, worst | second, mean | second, median | second, worst |
+| --- | --- | --- | --- | --- | --- | --- |
+| Temperate L0 (µs) | 88 / 181 | 65 / 114 | 6 300 / 21 900 | 67 / 115 | 60 / 105 | 205 / 297 |
+| Temperate L4 (µs; worst first ms) | 356 / 473 | 284 / 360 | 11.7 / 23.1 ms | 297 / 349 | 269 / 333 | 1 070 / 1 100 |
+| Temperate L7 (ms) | 2.33 / 3.24 | 1.03 / 1.14 | 17.1 / 21.8 | 0.58 / 0.67 | 0.42 / 0.38 | 2.6 / 3.9 |
+| Temperate L8 (ms) | 7.84 / 11.55 | 0.71 / 0.94 | 66 / 92 | 1.82 / 5.07 | 0.50 / 0.52 | 11.7 / 40.4 |
+| Jungle L0 (µs) | 51 / 123 | 43 / 93 | 3 840 / 16 200 | 39 / 73 | 43 / 91 | 108 / 153 |
+| Jungle L4 (µs; worst first ms) | 159 / 239 | 106 / 152 | 2.2 / 8.6 ms | 143 / 194 | 97 / 145 | 826 / 894 |
+| Jungle L7 (ms) | 0.43 / 1.08 | 0.15 / 0.16 | 3.6 / 12.9 | 0.25 / 0.38 | 0.11 / 0.13 | 1.7 / 2.5 |
+| Jungle L8 (ms) | 0.95 / 2.98 | 0.04 / 0.04 | 11.6 / 40.8 | 0.39 / 0.76 | 0.04 / 0.04 | 2.3 / 5.9 |
+
+The low-end budget (`BHAYANAK_PROFILE=low-end`, the cache only: the box's own cores), mean ms a brick, `main` / final:
+
+| | Temperate L7 | Temperate L8 | Jungle L7 | Jungle L8 |
+| --- | --- | --- | --- | --- |
+| first pass | 2.44 / 3.47 | 8.47 / 14.44 | 0.45 / 1.09 | 1.05 / 4.04 |
+| second pass | 0.79 / 1.77 | 2.99 / 8.74 | 0.27 / 0.46 | 0.56 / 3.69 |
+
+The worst first brick of a run at L0 (and part of its mean) holds the one-time setup of the two caches' slot tables: about 5 ms at the low-end budget and 10 to 25 ms at this box's, once a process, on the thread that asks first.
+
+- **Accepted trade:** the level-0 mixed bricks are 2.03 times `main`'s (about 14.1 against 6.9 MB, 1.7% over twice) and the spawn ring is generated in 1.57 times `main`'s time (17.47 against 11.13 µs a brick, one run of the full set on a quiet machine). The cost is the limbs' and clusters' many surfaces, not the holes.
+- **Parallel:** the crowns and their holes are pure functions of the Voxel and the tree, inside bricks that are already generated in parallel. No new serial path, thread count or budget.
+- **The site cache.** `Prim` is packed to 48 bytes (`f32` local shapes; it was 120), and `Sites` counts each cube's real bytes against its byte budget (`CUBE_BYTES` is 12 KiB nominal a cube: about 35 MiB of the trees' Plants on the low end). There are eight slots for each nominal cube (23 552 for the trees there, a table of 0.9 MiB; 43 008 and 1.6 MiB for the cover), since with one the far levels, whose cubes are mostly small, ran out of slots and grew whole trees over and over. The caches can now fill their byte budgets; after the level runs above the trees' cache held at most 40 MiB at the low-end budget and 126 MiB at the default, slots and blocks included.
+- **Follow-ups (not done):**
+  - A cheaper broadleaf crown, if the memory or the generation time is not worth its look: a broadleaf fill of (0.10, 0.28) instead of (0.12, 0.33) gives 100 010 mixed bricks (1.96 times `main`'s) and 17.48 µs a brick, with more sky through the crown (35.4% against 33.5%) and more on the floor (15.7% against 14.2%).
+  - The constants sized from the test planet (`TEST_PLANET_BRICKS_PER_D0_SQUARED`, `TEST_PLANET_STREAMED_PER_D0_SQUARED`) and the full-size stream bench on the 4090; the client's full-size constants were last measured before the Plants.
+  - The scene's memory and the gated views on the 4090, against 4 GiB and, on the low-end profile, 512 MiB.
+  - The far levels' generation: at levels 7 and 8 a brick holds many trees, more than before, and each is a much costlier tree to grow. At the default budget the first pass's mean is 1.4 to 3.1 times `main`'s and the worst level-8 brick takes 92 ms of one loader thread (66 on `main`); at level 8 in the temperate forest the second pass is still about 2.8 times `main`'s (5.07 against 1.82 ms, and 8.74 against 2.99 at the low-end budget). The bricks are generated in parallel and off the frame thread; the stream bench, on the default and the low-end profile, says whether cold fill and settle still pass. Growing only what a far level draws cannot help, since the masses of levels 6 and 7 and the envelope of level 8 are sized from all of a tree's clusters, so the whole tree is grown for them. A far form of each cube (the masses and the envelope alone) cached apart from the fine one would keep many more cubes in the same bytes; not tried.
+
+## Fast fill: coarse Plants as a second pass, and a coarse cache (#431)
+
+Measured locally on the dev box (Ryzen 7 5800X, 16 logical CPUs, 32 GiB RAM), release. The 4090
+real-time run (`client bench --streaming --real-time` on the default and low-end profiles) and
+per-thread CPU samples of a full cold fill are not run here and are left for the user; this section
+records the generator and cache measurements that were run.
+
+- **Which levels take the second pass.** Warm `plant_level_cost --levels 5..8 --half 1 --runs 3
+  --biomes "Temperate forest"`, mean µs a brick with/without Plants: level 5 **645/569** (1.13×),
+  level 6 **560/405** (1.38×), level 7 **999/418** (2.39×), level 8 **3050/340** (8.97×). The
+  Plants dominate from level 7, so `PLANT_PASS_FROM = 7`: levels 7 and 8 are made in two passes
+  when the Planet has Plants at that level (`Planet::two_pass`), and the low-end profile
+  (`plant_levels = 2`) makes none of them. The ground pass (`Planet::terrain`) is held and drawn
+  as a valid ground-only brick, then the Plant pass (`Planet::plant_layer`) rewrites it and it is
+  uploaded again. The final brick is bit-identical to the one-pass brick: `GENERATOR_VERSION` (24)
+  and the generator goldens are unchanged; `PLANT_PASS_FROM` is above `CRYSTAL_MAX_LEVEL` and
+  `COVER_MAX_LEVEL`, and the Guard (level 13 and up) is above `PLANT_MAX_LEVEL`, so no Guard brick
+  takes two passes.
+- **Loader order and counts.** In #430's key (with #459's near bubble) a Plant job ranks after
+  ground jobs of the same class and levels too coarse, before distance. On the branch base
+  (generator 24) the stepped run re-recorded at `4e6891e451f0b12d` (speed scale off
+  `0bdf0a3c1c768d32`). Merged onto main's #403 crowns and generator 27, the stepped run's
+  `Arrival` and upload counts change (more ground arrivals and re-uploads, same final scene; the
+  air-ground bricks with Plants are queued for their Plant pass): the re-recorded stepped hash is
+  `4973d5f0b7bc7391` (`streaming-counts.golden`) and the speed-scale-off hash is
+  `c10634e46adadda5`; the final scene's words and brick counts are unchanged. The branch's
+  `gen_cost` figures above were taken at generator 24; after the merge the generator goldens
+  (`golden_generator_version` 27, all brick/plant/world-map hashes) pass unchanged, and
+  `the_coarse_plant_levels_are_made_in_two_passes_and_end_as_the_one_pass_brick` holds the two-pass
+  brick equal to the one-pass brick bit for bit.
+- **Coarse-level cache.** The cache in `crates/planet-gen/src/planet/trees.rs` holds, for each
+  `4×4×4`-cube block, the non-empty cubes' Plants in cube order, in 64 shards shared by every
+  brick and thread (a lossless cache; `the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_count`
+  checks the same boxes at 1, 4 and all threads with the cache off, at its floor and at its
+  ceiling). `CoarseBudget::of` is `profile.memory / 128` clamped to `COARSE_CACHE_MEMORY = (16 MiB,
+  256 MiB)`: **16 MiB floor, 40 MiB on the low-end reference (5 GiB), 256 MiB ceiling**. On the
+  test boxes the retained coarse bytes were **4 021 984 bytes (3 981 024 entry bytes) at the
+  low-end floor and 4 388 976 bytes (4 126 832 entry bytes) at the ceiling**; the entry bytes stay
+  within each budget, and `site_cache_bytes()` includes it (the bench's site breakdown reports it
+  under `sites_trees_mib` / `sites_cover_mib`). The cache saves work only; output is the same with
+  it off, at the floor and at the ceiling.
+- **Generator cost (`gen_cost --json`, seed 3030886828, generator 24, one thread, 5 runs, stride 1,
+  median µs a brick and run range):** spawn ring **9.884** (8.703–10.546, 2 262 598 bricks), range
+  **8.431** (7.990–10.190, 1 403 441), coast **7.994** (7.124–10.035, 4 519 226), river **25.324**
+  (25.245–25.584, 2 160 918, 83 237 water entries), border **8.219** (8.124–8.348, 2 172 684),
+  forest **38.995** (30.682–43.487, 2 665 742), meadow **14.045** (9.860–15.209, 2 213 113),
+  steep **51.371** (50.944–79.540, 25 014). Spawn coarse levels 11 to 17 (27 bricks each): 121.752,
+  109.611, 93.781, 124.226, 214.644, 416.133 and 1 119.452. Recorded, not gating; the forest set is
+  38.995 µs a brick (30.682 least).
+- **Not measured here / follow-ups for the 4090 run (not cheap, owner decides):** per-thread CPU
+  samples of a full cold fill split by level and ground vs Plants before/after, the re-check of
+  whether the single scene thread still bounds the fill (#269), the `fill_s` reached on the 4090
+  default and low end, `far_ring_within_*`, soft misses and upload MiB/s. The scene thread's serial
+  `follow` / `reband` remains the known candidate if those samples show it bound; the coarse cache
+  is one 64-shard lock per block and could be sharded or leaf-sized differently if profiling shows
+  its lock or eviction cost. Existing `streaming-counts` test covers the loader order and arrivals;
+  the timed shots and bench are the user's run.
+
+## The water mirror's sky table (#487)
+
+Clouds reflected in water are read from a table of their own on strong machines (`WaterTier::mirror_sky`, by `cloud_cache::MachineClass`): 64 × 32 at the floor (the views' own table: nothing made, nothing marched), 256 × 64 at mid and 512 × 128 at big. It is filled every frame that draws clouds, one march a texel, on the GPU.
+
+**Measured** on the 4090, a 256 × 144 view, the ceiling's cloud tier, cover 0.6, the compute tracer, the median of 60 frames of the whole `cloud_sky` pass (which also builds the sky's sampling distribution):
+
+| Regime | floor 64 × 32 | mid 256 × 64 | big 512 × 128 |
+| --- | --- | --- | --- |
+| Cumulus | 0.69 ms | 1.01 ms (+0.33) | 1.06 ms (+0.37) |
+| Deck | 0.39 ms | 0.63 ms (+0.24) | 0.76 ms (+0.36) |
+| Tower | 1.22 ms | 1.86 ms (+0.63) | 1.90 ms (+0.68) |
+
+Memory is 0.1 MiB at mid and 0.5 MiB at big.
+
+**Follow-up (not done):** the table is marched whole every frame. Filling it over several frames, as the shadow map is filled, or only in frames where water is on screen, would take most of the +0.2 to +0.7 ms back.
+
+## Many lamps: the emitter light tree (#405)
+
+The tree (`emitters.rs`, `emitters.wgsl`) replaces the list of 8 boxes a 3.2 m cell and its 26 neighbours. It holds every emitter box of level 0 up to the machine's budget, and both views sample it.
+
+- **Budget, by threads** (`EmitterBudget::for_machine`): 16 384 boxes at 4 threads or fewer (the low end) to 131 072 at 16 or more, linear between. Over it, boxes are ranked by emitted power over squared distance to the camera, and ranked again when the camera has moved 10 m.
+- **Memory:** 112 bytes a box (two nodes of 10 words less one, 8 words a box): 1.8 MiB at the floor, 14 MiB at the ceiling, in one storage buffer.
+- **Build** (release, dev box, 14 threads and shared with other work; best of 7 runs of `time_the_build`). The nodes of one depth are split in parallel, the words are packed in fixed pieces of 4 096, and the tree is the same at 1, 4 and all threads.
+
+  | boxes | 1 thread | 4 threads | 14 threads |
+  |---:|---:|---:|---:|
+  | 1 024 | 0.19 ms | 0.20 ms | 0.19 ms |
+  | 4 096 | 0.83 ms | 0.58 ms | 0.55 ms |
+  | 10 000 | 2.37 ms | 1.34 ms | 1.11 ms |
+  | 16 384 | 5.38 ms | 3.72 ms | 3.28 ms |
+  | 131 072 | 60.53 ms | 33.33 ms | 25.32 ms |
+
+  A second run, on a busier box, took 88.9 / 55.0 / 48.7 ms at 131 072. Up to 4 096 boxes the tree is built in line; above that it is built, and its GPU buffer filled, on its own thread and swapped in, so no frame waits for it.
+- **The frame thread when a lamp is added** (release, dev box, lavapipe, five updates each): 0.21–0.25 ms in the update and about 9 µs to swap the tree in at 10 200 boxes; 1.6–4.0 ms in the update and 9 µs to 1.3 ms to swap at 102 400 boxes. With the buffer filled on the frame thread the swap was 0.3–1.3 ms and 2.8–13.7 ms.
+- **Noise at equal work against the old lists** (measured by #448 on the base before #486's light, not measured again): a 4 m closed room, a bright lamp 4 m up beyond the old lists' reach and up to 10 000 dim emitters over 420 m, 32×24, 16-sample Reference with three seeds. Mean-luminance spread across seeds 0.00226 → 0.00016, floor-centre spread 0.01062 → 0.00076, per-pixel RMSE between seeds 0.0785 → 0.0112. Wall time 0.51–0.58 s → 0.53–0.66 s (about 1.0× at 100 and 1 000 boxes, 1.3× at 10 000).
+- **Owed to the 4090 run:** `passes[gi]` and the other passes, the night streaming run on both profiles (`update_times.emitters`, `scene_emitters`, box and node counts, frame-thread max) and the settled FLIP.
+- **Not cheap, on the follow-up list:**
+  - A sample reads a path of the tree, about log₂ N nodes of two children each, where it read one short list. `emitter_hit_pdf` visits every node whose box holds the hit and reads both its children, so overlapping boxes cost more; watch `passes[gi]`.
+  - What is left on the frame thread when lamps change: the index's update and a copy of its region map. A rebuilt scene (`SceneUpdate::Rebuilt`) still rescans all of level 0 there, as before #405.
+  - The tree is rebuilt whole after any change to an emitter. A tree kept per region, under a small top tree, would rebuild only what changed.
+
+## Fill throughput: the Plant rewrite on the scene thread (#483)
+
+- **What bounded the fill on main after #456.** Thread CPU timers in a CPU-only full cold fill
+  (no GPU) showed the one scene thread as the consumer, and `Selection::rewrite` (#431's Plant
+  pass) as its largest cost: 132 of 230 CPU-seconds. It widened the set it rechecked at every
+  level up to the top (13.9 million rechecks for 111 thousand rewritten bricks), and probing a
+  neighbour that the tree has no node for and the store does not hold generates that brick on the
+  scene thread (about 1.4 ms each at the coarse levels). It now rechecks the brick, its parent,
+  and the neighbours that have a node, and those only if the brick is now full.
+- **Measured** on the dev box (14 logical processors, 12 loader workers, shared and loaded, load
+  average 6 to 15), release, `a_full_size_cold_start` (CPU-only, default profile, memory forced
+  with `BHAYANAK_MEMORY_MIB` to shrink the fill), main `5a4ef8a2` and this change run in turn:
+
+  | Memory, run | `fill_s` | held back, worker-s | frames at `MAX_AHEAD` | pack, s | publish, s | far ring 2 / 1, s | peak MiB |
+  |---|---|---|---|---|---|---|---|
+  | 3000, main | 439, 445 | 1860, 1853 | 22% | 192, 193 | 18.7, 19.0 | 22/50, 24/53 | 2939, 2994 |
+  | 3000, after | 374, 377 | 985, 1008 | 0.3% | 67, 66 | 16.4, 16.5 | 22/46, 21/44 | 2975, 2938 |
+  | 5120, main | 1058 | 2909 | 26% | 543 | 48.6 | 59/114 | 4410 |
+  | 5120, after | 855 | 558 | 0.06% | 176 | 44.1 | 53/99 | 4390 |
+  | 5120, after, distance order without #430 | 849 | 532 | 0.05% | 227 | 43.5 | 172/172 | 4397 |
+
+  Bricks generated and arrived are the same to within 0.7%, and the committed streaming counts are
+  unchanged. At 5120 the workers' generating time (9 600 worker-s over 12 workers, 800 s) is now
+  most of the fill, so generation bounds it and not the scene thread.
+- **The ahead cap stays 512.** With the fix 0.3% of frames or fewer find the loader at the cap, and
+  a run with the cap at 4096 gave 370 s against 374 to 377 s and 955 held-back worker-s against
+  about 1 000: no gain that stands out of the noise. It is still a fixed number; size it from the
+  machine if the 4090 run shows frames at the cap.
+- **Not measured here (owed at the final 4090 run).** `fill_s`, held-back seconds, `Part::Publish`
+  and `far_ring_within_*` on the 4090. The issue's figures (#440: publish 857 → 1939 s) were taken
+  before #456 added the Plant rewrite, and publishing is a small cost in the CPU-only fill here, so
+  this change does not show that the 4090's publish cost is gone.
+- **Follow-ups, with their cost.** The scene thread's remaining work in the 3000 fill (CPU-s of
+  about 100): splitting arrived bricks (`Selection::arrived`, 36), packing what it shows (`show_diff`,
+  17), publishing (19), coarsen and relax (16). Workers still wait about 1 000 worker-s with jobs
+  queued although few frames are at the cap; by elimination this is mostly the queue's re-sort,
+  which the other workers wait out, and it was not timed.
+
+**Night precision (#490):** a radiance cache slot grows from 18 words to 24 (the parts of the frame's sums under the day's step of 1/1024 U, kept where the light is pre-exposed, so that moonlight is not rounded to nothing), so the buffer is **48 MiB instead of 36** on every machine. Fixed, as the cache already is (the same follow-up). GPU cost not yet measured (owed at the showcase run).
+
+**Lamp highlights (#490):** after dusk the metering also counts a 32-bin histogram: up to two atomic adds a metered pixel into workgroup memory and at most 64 a workgroup into a 256-byte buffer. It is off by day. It is in the metering dispatch, so it scales with the GPU as that does. GPU cost not yet measured (owed at the showcase run).
+
+## The client's ground (#544)
+
+The client used to make a ball of ground of its own around the character, 8 m in radius, on the frame thread, though its store already held nearly all of those bricks from the loader. Every time the ball was moved, one tick made up to 1 345 bricks. Now a tick makes only the bricks that it touches and neither the store nor its ground holds, and is run again from where it began (`sim::ground`, "The client makes only what a tick touches"). The server keeps its ball: its Leash is what it has made.
+
+`cargo run --release -p sim --example ground_fill_cost`, 60 s of steady walk on the dev box (14 threads, busy with other builds), with **no** loader store at all, which is the worst case:
+
+| | Before | After |
+|---|---|---|
+| Most bricks in one tick | 1 345 | 67 (74 at a run) |
+| Slowest fill in one tick | 200 to 230 ms | 4.3 ms (5.6 ms at a run) |
+| Ticks over 4 ms, of 3 600 | 737 | 2 (11 at a run) |
+
+## The loader's queue is put in order by every worker (#544)
+
+Since #548 a walk's queue is up to about 2.3 million jobs, and it is put in order again every 3.2 m. One thread did that: the others waited, and giving up jobs went through the whole queue on the frame thread with the lock held. The queue is now max-heaps of at most 32 768 jobs (`SHARD`, a fixed piece size). The next job is the greatest of their tops, so jobs are taken in the order that one heap would give. Each worker puts a shard in order and then takes a job; a worker with no job to take goes on sorting. Jobs given up on are taken out the same way. After a sort the next one rests three times as long as the sort took the workers at it side by side (`REST_AFTER_SORT`), so that at most a quarter of the time goes into sorting; a queue of one shard is all out while it is sorted. A stepped loader sorts all of it before a job, so it makes the same bricks as before.
+
+`cargo test --release -p client -- --ignored --nocapture --test-threads=1 the_cost_of_a_long_queue` runs both measurements on 2 300 000 jobs of 80 bytes. Dev box, 14 logical processors, shared and loaded (load average 9 to 54).
+
+**A minute's walk** at 5 m/s: workers that sleep 1 ms for each job, and a frame thread that syncs every 16 ms. Main and this change run back to back, twice (load 25 to 54):
+
+| Threads, workers | Jobs, main | Jobs, after | Longest wait, main | Longest wait, after | Waiting, main | Waiting, after |
+|---|---|---|---|---|---|---|
+| 1, 1 | 38 856, 38 540 | 41 951, 41 908 | 330, 290 ms | 21, 36 ms | 30.3, 28.8 % | 22.3, 22.1 % |
+| 4, 2 | 77 458, 78 184 | 90 430, 90 066 | 322, 245 ms | 84, 126 ms | 29.3, 28.3 % | 16.1, 16.0 % |
+| 14, 12 | 471 724, 469 255 | 589 778, 589 218 | 263, 398 ms | 92, 95 ms | 27.3, 28.1 % | 7.0, 6.8 % |
+
+Time sorting counts as waiting. The longest wait includes being preempted on a loaded machine. Sorts in a minute: 92, but 77 and 83 after on one worker, where the rest is longer than the walk takes to move 3.2 m.
+
+**One sort** (main at load 9 to 24, after at load 21 to 50):
+
+| | Main | After |
+|---|---|---|
+| All of the queue, 1 / 4 / 14 threads, best run | 135 / 122 / 116 ms | 108 / 54 / 35 ms |
+| Longest that one worker is at it | the whole sort | 2 to 6 ms at 1 thread, 2 to 11 ms at 4, 20 to 42 ms at 14 (preempted) |
+| Popping 14 336 jobs, lock held | 28 ms | 19 to 20 ms |
+| Giving up a quarter of the jobs, frame thread, lock held | 215 ms | none: the workers do it |
+
+Keeping back the 1 024 nearest jobs for each worker while one thread sorted the rest (tried first) left waits of 280 to 320 ms.
+
+**Follow-ups, with their cost.**
+
+- On one or two workers sorting is still a large share of the time: 110 to 170 ms of one thread a sort, 1.5 sorts a second at a walk, so up to about a quarter of one worker and an eighth of two. Far jobs change order little in 3.2 m; sorting them less often would cut most of it.
+- On the 4090 a walk leaves the workers idle about half the time, and this harness found 18 to 30 % on main, more on a busier machine. The sort does not explain all of it: the final 4090 run should read the idle time again.
+- One worker is below the low-end reference (4 threads, 2 workers).
+
+## Bricks on a Glacier (#418 slice 3a)
+
+`gen_cost`, 2048 map, one thread, median CPU per brick: a ring on a Glacier 75.7 µs, against 53.1 on a river and 14.1 at the Spawn. Measured on a loaded box, about ±30%.
+
+**Follow-up.** The bounds decide 72.5% of the bricks on a Glacier against about 96% elsewhere. Deciding solid ice bricks from the ice's height would close most of that gap; not tried.
+
+## Tree bark, moss and leaf shading (#525)
+
+Measured on the 4090 at 1280×720 over 34 shots, each a corridor of bricks cut from a forest or an open stand, so not a whole loaded scene.
+
+- **Scene memory** is 14.9 % more than on main in total (339.7 MB to 390.1 MB), from 0.1 % (larch) to 26 % (oak and pine stands). The solid Voxel counts are the same, so it is more Materials in a brick. With one part switched off, on the oak crown and pine trunk shots, the bark patterns were 12 to 16 % of the increase and the crown shading 18 to 22 %; the rest was not split further.
+- **GPU time** is 2.0 % more than on main over the same shots (139.9 ms to 142.7 ms, summed).
+- **The bark relief alone** (level 0) costs nothing measurable: 10 close shots, on and off, are within 0.15 % of memory and within the run-to-run noise in time.
+
+**Follow-up.** A tighter brick palette, or fewer tones per bark and crown, would win the memory back. Check the 512 MiB low-end floor with an oak and pine forest at the showcase run.
+
+## The loader's threads waited for the Windows heap (#587)
+
+On the 4090 PC the game used about 4 of 16 threads after the first minute, and ground 25 to 100 m away came after 160 to 310 s. Measured with a temporary instrumented build (per second: jobs, queue, what each worker and the scene thread were doing, CPU of each thread from the OS; publishes over 4 ms), seed `0xc83e69ec39b590db`, 50 km, standing at the spawn, Windows. Frames were about 13 a second in every run (also on main), all of it in "surface acquire".
+
+**The cause.** All 14 workers were inside a job, most of the time, yet used only 2.6 to 4.2 cores between them: they were waiting for the Windows process heap, which is behind one lock. A Plant pass makes about 11 000 allocations (18 MB). Outside the game, the same jobs run on their own, the process heap against mimalloc:
+
+| Jobs a second (cores busy) | Heap, 1 thread | mimalloc, 1 thread | Heap, 14 threads | mimalloc, 14 threads |
+|---|---|---|---|---|
+| Plant passes, level 8 | 97 | 106 | 236, 161 (5.3, 3.8) | 805, 788 (13) |
+| Children, level 9 | | | 473, 431 (10.2 to 10.7) | 620, 626 (13.1 to 13.3) |
+| Children, level 2 | | | about 8000 | about 8000 (13) |
+
+At 14 threads 71 to 81 % of the threads' time was in the heap (4.5 % with mimalloc). Mutex waits in the loader and its caches were small. They were not short of work: the queue held 150 000 to 900 000 jobs, so no queue limit, in-flight limit or gate on parents held them back. The scene thread used at most 0.15 of a core before and 0.8 after, the frame thread under 0.3. So the client now uses mimalloc on Windows. The server, the tools and the Linux build are as before.
+
+**In the game**, old (main, `bb43eb08`), new, new, old, about 340 s each, one straight after the other:
+
+| | Old | New | New | Old |
+|---|---|---|---|---|
+| Jobs finished | 485 000 | 4 519 000 | 5 404 000 | 472 000 |
+| Cores used, mean | 4.31 | 11.34 | 13.26 | 4.14 |
+| Last brick within 25 m | 6.4 s | 6.5 s | 4.8 s | 5.0 s |
+| Within 50 m | 308 s | 187 s | 153 s | 320 s |
+| Within 100 m | 311 s | 224 s | 179 s | 322 s |
+| Whole view | not in | not in | not in | not in |
+| Publishes over 4 ms (longest) | 1 (4.8 ms) | 0 (3.3 ms) | 0 (2.4 ms) | 2 (5.1 ms) |
+| Peak working set | 6917 MB | 9033 MB | 9082 MB | 6955 MB |
+
+The peak is higher by about 2.1 GB, with about ten times as many jobs finished; how much of it is the allocator and how much is more of the world loaded was not separated.
+
+**Why near ground still waits.** The queue's order (strict view first, chosen on 2026-12-26) puts all ground that is more than two levels too coarse, anywhere on the Planet and in view or not, ahead of near ground that is less coarse than that; only the bubble within about 25 m is exempt. That is millions of jobs. The order is unchanged here. What other orders would give, measured only (not in the code; one run each, on a busier machine):
+
+Seconds until no job within that distance is waiting (ground is the children jobs, trees the Plant passes; ">270": not by the end of the run):
+
+| Order | Ground in view, 25 / 50 / 100 m | Ground all round, 50 / 100 m | Trees within 100 m, in view |
+|---|---|---|---|
+| As now (three runs with mimalloc) | 5 to 10 / 150 to 190 / 180 to 225 | >270 / >270 | 10 |
+| A. All within 100 m counts as the bubble | 10 / 15 / 50 | 70 / 155 | 50 |
+| B. What is in view within 100 m counts as the bubble | 10 / 15 / 50 | >270 / >270 | 50 |
+| A, with trees waiting for ground only in the 25 m bubble | 5 / 15 / 70 | 85 / 160 | 70 |
+| C. Three steps: the 25 m bubble as now, then all within 100 m, then the rest | 10 / 15 / 55 | 70 / 170 | 15 |
+
+In every one of them nothing beyond 100 m is refined until that near ground is in. In A and B the trees next to the player also come late: they queue behind all the ground of the wider bubble. C avoids that and is the one to take if near ground should come first; its middle step could also take only what is in view, as B does (not measured).
+
+The targets of the issue (100 m in 5 s, everything in 30 s) are not met by any of them.
+
+**Follow-ups, with their cost.**
+
+- ~~Choose the order (table above).~~ Chosen and built: "100 m in view first", next section.
+- The allocations themselves: `join_clusters` (`trees/crown.rs`) makes about 70 % of a Plant pass's calls, `Near::scan` (`rivers.rs`) 13 to 51 %, and the tree builder's vectors most of the bytes. With mimalloc the heap is 3 to 5 % of the threads' time, so reuse of these would gain about that.
+- The dedicated server and the Linux client use glibc's allocator, which was not measured.
+- A low-end run has to check the peak memory with the new allocator (owed with the showcase run).
+
+## 100 m in view comes second (#587)
+
+The order is now: the bubble within about 25 m (ground and its trees), then what is in view within 100 m (ground and its trees), then the rest, view first as before. The same PC, seed and spawn; old (main, `acde0e50`), new, new, old, 260 to 365 s each, one straight after the other. Seconds until no job within that distance is waiting, from a census every 5 s:
+
+| | Old | New | New | Old |
+|---|---|---|---|---|
+| Ground in view, 25 / 50 / 100 m | 5 / 145 / 170 | 5 / 10 / 40 | 5 / 15 / 70 | 5 / 140 / 200 |
+| Trees in view, 25 / 50 / 100 m | 10 / 10 / 10 | 5 / 10 / 10 | 10 / 10 / 10 | 5 / 5 / 5 |
+| All round 50 m, 100 m, whole view | not in | not in | not in | not in |
+| Jobs finished | 4 550 000 | 5 370 000 | 5 360 000 | 5 340 000 |
+| Publishes over 4 ms | 0 | 0 | 0 | 0 |
+| Peak working set | 9064 MB | 9159 MB | 7797 MB | 8734 MB |
+
+(The first old run was shorter in loading time: the World map was built in its first 120 s.)
+
+- **Turning round.** After a 180° turn at 20 s the middle step follows the view: nothing within 25 m was waiting, ground within 50 m was in 5 s after the turn and within 100 m 25 s after it, while ground behind (25 m and out) stayed queued.
+- **Behind you** nothing past the 25 m bubble comes in until the whole view has: that is the chosen order. A fourth step (100 m all round, after 100 m in view) would change it; not built.
+- **Walking.** 100 m at 6 m/s from 20 s (with the noclip camera: a walker stops at the trunks): at every census nothing within 25 m was waiting, and nothing in view within 50 m. In view within 100 m a few thousand jobs trailed while moving and were in about 8 s after stopping. That camera ends up inside the ground uphill, so no picture of it was judged; a shorter run on foot showed no holes.
+- **The far view** at 5 s is a rough cover (a few pale patches in the canopy, on main too); from 15 s it shows no holes. The spawn is in a forest, so trees hide most of it; it was not judged from open ground, and no run reached its final level.
+- **The 13 frames a second** of these runs is the present wait, not the game. With Fifo the GPU is 0 to 25 % busy and each frame waits about 65 ms for the surface; with vsync off (instrumented build) the same scene ran at 80 to 170 frames a second with the GPU at 99 %. `nvidia-smi` reported no active display on the card during the runs, so the likeliest cause is a monitor that is off or on another input; that was not checked at the desk. Workers held back (512 jobs not yet taken in) were 0.6 to 0.7 of 14 in the first 29 s with Fifo and 1.1 with vsync off.
+- **The scene thread** used 0.47 to 0.50 of a core on average, over 0.7 of one in about a third of the seconds (mostly taking finished bricks in), and held the workers back by 0.1 to 0.2 of 14 on average: not what limits loading here.
+- **Memory with mimalloc.** At the same number of finished jobs (480 000) the peak working set so far was 6.9 GB with the process heap and 7.2 to 7.5 GB with mimalloc, so about 0.2 to 0.6 GB of the 2.1 GB above is the allocator and the rest is more of the world loaded (4 million further jobs). The heap also gave memory back late in its runs (down to 4.4 to 5.5 GB), mimalloc did not.
+
+## The middle storey (#435)
+
+A third layer of Plants: young trees and bushes, at most 2 candidates a 6.4 m cube, in levels 0 to 4.
+
+- **Memory.** Its own cache of sites: a 128th of the memory to use, from 16 MiB to 192 MiB (`MIDDLE_SITE_MEMORY`), 64 KiB nominal a slot with the real bytes counted (largest measured cube: 36 KiB), plus the coarse-level cache of blocks that every layer has, which this one rarely asks (boxes of more than 64 blocks).
+- **Threads.** It adds no serial path: it is made with the brick, on the thread that makes the brick.
+- **Scene memory** was not measured (owed with the showcase run). Young trees add leaves above the ground bricks of a forest, up to about 5 m.
+- **Generation cost** (`gen_cost --runs 1 --sets forest,meadow`, CPU µs a brick, `main` then this branch, one straight after the other, on a shared machine): forest 32.65 then 30.83, and 30.40 then 30.52; meadow 16.67 then 15.31, and 15.21 then 15.34. No difference beyond the spread between runs. An earlier five-run set, on an older base and before the young trees' last shape fixes, read forest about 8% dearer (30.5 to 33.0). No memory beyond the cache above was measured.
+
+## Curtains on trees (#529)
+
+Vines, beards and woody ropes are more shapes on the trees that have them (`planet/trees/curtains.rs`). Nothing new runs on its own thread and nothing is kept outside the caches there were.
+
+- **Generation**, `gen_cost --sets forest,meadow`, CPU µs a brick, without and with curtains from one binary, one straight after the other: forest 33.90 → 35.35 (+4.3 %); meadow, which has no curtains, 15.82 → 18.41 (+16 %), which is the noise of the shared dev box in that pair. A pair before the cords were given their clumps: forest 31.20 → 33.50 (+7.4 %), meadow 15.78 → 15.81.
+- **Where curtains hang** (25.6 m cubes of level-0 and level-2 bricks in the Jungle, the Wetlands and the Temperate forest): two pairs of runs disagreed in sign (+26 % to −8 %), so the load of the shared dev box hid the difference in time. Owed on an idle machine.
+- **Brick heap bytes** in those cubes: Jungle +3.5 % (level 0) and +3.0 % (level 2), about 0.7 MB a spot; Wetlands +0.8 % and +0.2 %; Temperate forest +0.2 % and none.
+- **Plant cache**, the forest cubes of `a_cube_with_plants...`: mean 22 827 → 23 693 bytes a cube (+3.8 %), the fullest 63 440 → 65 324. No budget was raised. **Follow-up:** the test limits a cube to 65 536 bytes, so about 200 bytes are left for the other tree tickets.
+- **The low end** keeps 35 % of the curtains (`Planet::with_curtain_density`, sized from `machine::profile()`), a stable subset.
+- **Longer, ragged swamp cypress beards** (about 19 a tree and to 3 m, from 14 and to 2 m, each one narrower), over 1340 wetland cubes of the test Planet: a cypress with beards holds 23 143 → 23 789 bytes of shapes (+2.8 %); a cube 46 586 → 46 891 bytes on average (+0.7 %). No shape holds anything new, and the forest cubes that the 65 536-byte test measures do not change (65 324). **Follow-up:** the test does not measure wetland cubes, and 279 of the 1340 were already over 65 536 bytes before this (279 after; the fullest 286 832 both times, a cube of willows).
+
+## Tree levers on weak and strong machines (#534)
+
+One function, `Levers::for_profile` (`planet/levers.rs`), sizes the five levers of `docs/plants.md` §9 from the machine. A machine of 12 threads, 6 GiB of video memory and 11 GiB of free memory or more has every lever at its ceiling (12 GiB of video memory, and the free memory only where that was unknown, until #646). A strong one (from 12 threads and 12 GiB, all of it at 16 and 16) also starts at a finer LOD bias, down to 0.8, where the memory holds it. That needs the video memory to be known, which it is for a discrete card since #646.
+
+**Scene memory, calculated, not measured** (brick records and `brick_refs` of a full ring at all nine levels in one Biome, sampled from the generator's own bricks, the same columns before and after; water, buffer slack and the reserve are not counted):
+
+| MiB | low end before | low end after | high end before (bias 1.0) | high end after (bias 0.8) |
+|---|---|---|---|---|
+| Temperate forest | 191 | 191 | 798 | 1 241 |
+| Jungle | 250 | 252 | 1 107 | 1 687 |
+| Meadow | 185 | 185 | 735 | 1 121 |
+
+The change between the columns is good to a few percent. The absolute figures are not: take them as ±50 % (the recorded measurements of earlier generators are higher than this sum for the low end and lower for the high end). The limits are 512 MiB and 4 GiB.
+
+**Generation** (`gen_cost --stride 8 --runs 1`, level 0, one thread, CPU µs a brick, `8da4f3a9` then this branch, a shared and busy box):
+
+| set | high end | low end | low end again (`--runs 3`, medians) |
+|---|---|---|---|
+| spawn ring | 15.4 → 14.9 | 17.8 → 18.4 | |
+| forest | 44.3 → 45.7 | 49.5 → 49.0 | |
+| meadow | 30.7 → 29.6 | 28.0 → 30.9 | 46.3 → 26.9 (a slow spell in the first) |
+| grove | 32.3 → 30.9 | 29.6 → 28.5 | |
+| jungle | 43.5 → 46.7 | 34.5 → 38.2 | 33.3 → 41.9 |
+| forest edge | 36.0 → 37.2 | 29.2 → 34.3 | 28.2 → 30.4 |
+
+Follow-ups, not cheap:
+
+1. **The low end's Jungle and forest edge cost more to generate at level 0** (Jungle +11 % and +25 % in two pairs, forest edge +17 % and +8 %). A weak machine now keeps every bush and shrub, and a ground-cover candidate that it leaves out is rejected only after its spot and kind are worked out (before, at once). A cheaper early rejection needs the kind to be known from the pick without the spot.
+2. **The strong machine's finer bias is 55 % more scene** (table above) and about as many more bricks to make at the load; load times on the 4090 are not measured.
+3. **Video memory is never read.** (Done in #646, see below.) `machine::detect` leaves it unknown, so the strong machine's reach (and every other budget that asks for it) sits at the unknown case on every real machine, the 4090 included.
+4. **Cliff curtains (#530) are not thinned on a weak machine.** No lever covers them; their cost on the low end is not measured.
+
+## The card's memory is read (#646)
+
+`render::read_card`, called at the client's start, reads the adapter that the renderers ask for on a thread of its own and hands it to `machine` (`machine::Card`), which does not depend on wgpu. The figure is the biggest device-local Vulkan heap of a discrete card, rounded up to 512 MiB (the total, not what is free). Integrated and software GPUs stay not known, the server reads no card, and `--video-memory-mib`, the variable and `--profile low-end` still only lower it. `machine::profile()` waits for the read; `machine::threads()` and the pool do not.
+
+It reaches the levers of the Plants (#534), the scene's budget, the clouds' march images and the mirror ray. The levers' video memory range is now 4 to 6 GiB (4 to 12 before), so only a card under 6 GiB is thinned, a 4 GiB one to the floor. The levers follow the weakest of the threads, the video memory and the free memory (the free memory counted only where the card was unknown before), so a good card does not thicken the Plants of a PC short of memory. With full Plants the calculated scene (the #534 table, ±50%) is 735 to 1107 MiB at bias 1.0, against a budget of 1610 MiB at 6 GiB.
+
+**Cost**, on lavapipe in a release build: a second adapter request from the same instance takes 0.16 to 0.18 ms and reading the heaps 1 to 20 µs. The instance (21 ms) and the first request (8 ms) were made at every start before; they are now made on the read's thread, and the window's renderer shares the instance. The main thread waits for them before it opens the window. On a real driver the start-up line `card: …; read in X` gives the instance and first request; the second request is not measured there.
+
+## Falls: curtains and streaks (#370)
+
+The generator's part is the curtain in `Near::shape` and its Voxels for a junction drop at or
+over `LEDGE` 2 m, a steep stretch over `STEEP` 0.3, and the face that the lower channel's
+ground-step shows; the render's part is `water_fall_streak` in the shared pure
+`water_waves.wgsl`, called by both views through `water_surface` (`water.wgsl`), with no new
+pass, texture or buffer.
+
+- **`gen_cost`**, one thread, release, the client seed's 2048² map, `--sets "spawn ring,river"
+  --runs 5 --stride 4`, back to back on the dev box (14 threads, load average 2.2, both map
+  builds 19.0 s), median µs a brick with the range of the five runs:
+
+  | set | base (`e735348`, generator 24) | head (generator 25) |
+  |---|---|---|
+  | spawn ring (level 0, gated) | 10.31 (10.19–10.52) | 10.29 (10.22–10.40) |
+  | river | 23.86 (23.78–24.29) | 24.19 (23.89–24.34) |
+
+  The spawn ring is unchanged within the run noise and stays well inside #247's 25–35 µs. The
+  river set adds **0.33 µs a brick (+1.4%)** for the curtain's column pass at a fall; the side
+  table's sample is the same 20,829 entries of 540,230 bricks on both sides (entry cost 0.038 µs
+  a brick), since the curtain changes the bricks' Voxels, not the number of water entries.
+  Recorded, not gating.
+- **Client-seed counts** (2048² map): 42,869 junction drops of 2 m or more (43,498 at any level),
+  64,797 steep edges (slope over 0.3) and 449,464 river edges/texels in all. `GENERATOR_VERSION`
+  is 25; the pinned brick, region, coarse and side-table hashes did not move because their golden
+  boxes hold no junction drop. The curtain and fall entries are equal at 1, 4 and all threads
+  (`planet/water.rs::fall_bricks_and_their_entries_are_the_same_at_1_4_and_all_threads`).
+- **Not measured here:** the 4090 tour sheet with the `fall` shot, the GPU cost of the streak and
+  foot foam, and `gen_cost` on the 4090; the `needs-benchmark` run covers them. The streak is a
+  branch and a few noise evaluations on a fall-flagged water face, fading out past 100 m, and flat
+  water is bit-for-bit unchanged; no GPU timing gate is added.
+
+### Brought onto main (generator 37, 100 km Planet)
+
+The numbers above are from the old 320 km Planet. Today, client seed, 4096² map:
+
+- **Counts**: 859 junction drops of 2 m or more, 19,788 steep edges (slope over 0.3), 146,800 river
+  edges; 117 places where a river drops over 4 m into the sea (up to 56 m). The tallest junction
+  drop is 25 m and the tallest steep edge falls 75 m.
+- **`gen_cost`**, one thread, release, `--sets "spawn ring,river" --runs 5 --stride 4`, main
+  `9904ae84` then this change, back to back on a shared Windows box (16 threads, other jobs and a
+  game open), median µs a brick with the range of the five runs:
+
+  | set | main `9904ae84` | with falls (`fbc801b6`) |
+  |---|---|---|
+  | spawn ring (level 0, gated) | 35.14 (29.27–37.67) | 32.76 (31.45–40.57) |
+  | river | 127.46 (110.73–200.95) | 83.48 (76.91–91.81) |
+
+  No regression shows, and nothing finer can be read from it: main's run took the load (and built
+  the map first), so the lower river number is not a speed-up. The river set's bounds scan reads
+  1.75 µs a brick on main and 2.64 µs with falls, though on the quieter run. Recorded, not gating.
+
+Follow-ups (none blocks the merge):
+
+- **Breaks in the sheet.** The tall falls are covered from lip to foot: a test walks each column of
+  61 tall reaches. The walk round four falls that found breaks, the worst a step of about 5.5 m
+  (16.63° S, 177.10° W), was made before the tall-fall round and has not been walked again.
+
+### The tall-fall round (generator 41)
+
+`gen_cost` on its 2048² map, one thread, release, `--sets "spawn ring,river" --stride 8 --runs 1`,
+main `cfbfd90d` and the branch back to back on the dev box (14 threads, load average 8 to 14 from
+other jobs), two rounds in opposite orders, µs a brick:
+
+| set | round 1: main, branch | round 2: main, branch |
+|---|---|---|
+| spawn ring (level 0, gated) | 15.08, 14.98 | 13.47, 18.35 |
+| river | 47.04, 38.89 | 31.93, 33.34 |
+
+The load makes one run swing by a third (the spawn ring, which has no fall, reads 13.47 to 18.35),
+so no difference between the sides shows. The river set is 17% lower on the branch in one round and
+4% higher in the other. Recorded, not gating.
+
+## Mist at the foot of falls (#371)
+
+The list is the generator's (`WorldMap::mist_falls`), made once on the loading thread in all
+threads; each frame `brick_store::nearest_fall_feet` filters it by distance, sorts and truncates it
+to `FALLS_FLOOR` 8 on the low-end profile or `FALLS_CEILING` 24 otherwise. The cloud uniform carries
+24 feet (384 bytes) and `cfg.w` is the count. The cloud pass runs the mist as its own march
+(`march_mist`, 0.5 m target steps, at most 128, spans merged from up to 24 bounding ellipsoids, one
+per foot, sized from its mist) beside the clouds, or as a mist-only pass under a clear sky
+(`Weather::Clear` with a fall near: no cloud layers, no shadow map, no density cache; no fall near
+runs no pass and holds no cloud bytes). `ext_lit` adds the mist to the light march, while the
+density cache's fill remains cloud-only.
+
+- **Dev box tests** (lavapipe, release): the clear-sky mist test at 256×144 on the floor tier
+  changes 20,199 of 36,864 pixels, max channel difference 12, counters 2,304 rays, 17,051 steps,
+  max 12 steps a ray, 0 bad, with the `clouds` pass recorded; the low-end and big profiles both
+  record the pass with 0 bad (`tests/clouds.rs`). A clear sky with no fall has no pass, no timing
+  entry and `cloud_bytes() == 0`, and after the fall is removed the frame is bit-for-bit the clear
+  sky. The same held water time gives the same image; water time 0 vs 5 s and wind `None` vs
+  `Some([-17, 0, 11])` both change pixels. `cargo fmt` and the shader lighting check pass.
+- **The list's CPU cost.** The list holds 802 feet on the client's 4096² map (497 at the ends of
+  steep runs, 305 at junction drops), made once on the loading thread. On the dev box (8 threads,
+  load average 8 to 13 from other work, so these are upper figures; release), the map read from the
+  cache: 50 to 72 ms at 4 to 8 threads and 108 ms at 1. The first call in a process that had just
+  built the map was 1.38 s for the runs' part, which includes routing the rivers. The list of the
+  497 runs alone took 23 ms on the 4090 PC.
+- **The per-frame filter** was 1.4 µs median and 2.7 µs p99 on the 4090 PC with 497 feet. It now
+  walks 802 and sorts twice (for the fade); not measured again.
+- **Pixels.** The mist is up to 18 m across and 22 m of spread (10 and 12 before), and a great
+  fall's is listed out to 1920 m (1536 before), so more rays march it and march it further. The GPU
+  cost on the 4090 is not measured (`needs-benchmark`).
+- **Follow-ups:** the per-frame filter walks the whole list; a grid over it would cut that if a
+  timing shows it.
+- **The sun at the mist** (`mist_sun`, the land's shadow on it): 18 shadow rays a fall in the list, 432
+  a frame at most and none with no fall near, through the surfaces' own traversal. Its GPU time is
+  not measured; it is for the `needs-benchmark` run.
+- **Open for the 4090** (`needs-benchmark`): real-time costs with a fall near and away on both
+  cloud tiers, `passes[clouds]` recorded on both profiles in the real-time timing, and the mist while
+  Reference accumulates in a tour sheet. The mist-only clear-sky pass adds a cloud pass where there
+  was none; its wall cost on the 4090 is unmeasured from this environment. Stream bench not expected
+  to move (the loader and culling are unchanged): the `needs-stream-bench` run records it.

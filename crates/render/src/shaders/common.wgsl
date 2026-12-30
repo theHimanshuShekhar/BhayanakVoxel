@@ -59,8 +59,8 @@ struct Frame {
     moon: vec4<f32>,
     // The colour of its disc (sky radiance), then 1 if there is a moon.
     moon_disc: vec4<f32>,
-    // How visible the stars are, then how visible the moon's disc and halo are (0 to 1), then two
-    // unused.
+    // How visible the stars are, then how visible the moon's disc and halo are (0 to 1), then the
+    // night's violet, then how far the sky's light on land is calmed toward grey (#651).
     night: vec4<f32>,
     // The rows of the matrix from a world direction to the stars' own, which the sky turns with the
     // time of day.
@@ -80,8 +80,19 @@ struct Frame {
     // bits of an f32, and one unused.
     water_tier: vec4<u32>,
     // How far Primary's bounce rays look, in Voxels (`gi.wgsl`, `shade.wgsl`: the machine's
-    // `GiReach`), then three unused.
+    // `GiReach`); 1 while a pixel's own bounce light of an earlier frame is from before a jump of
+    // the light (#509, `gi_reconstruct`); how many pixels of a 2 x 2 block trace a bounce ray where
+    // the camera is near (`GiRays`, #489), 1 to 4; one unused.
     gi_reach: vec4<f32>,
+    // The specular tier (`SpecularTier`): 1 if the `specular` pass traces the mirror ray of polished
+    // surfaces (0: the floor, none), then three unused.
+    specular: vec4<f32>,
+    // Pre-exposure (#488): what light is multiplied by when it is stored in a half-float image, what
+    // a read of one is multiplied by to be light again, and the latter for `shade`'s read of the
+    // denoiser's result (1 where that plane holds 32-bit floats). The fourth is 1 where the light asks more precision than day (#490),
+    // and the radiance cache keeps the part of a sample under its day's step. All shader maths is
+    // in light, never in stored values.
+    pre_exposure: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> camera: Camera;
@@ -91,12 +102,23 @@ struct Frame {
 @group(1) @binding(1) var output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(2) var<uniform> frame: Frame;
 
+// Light as a half-float image holds it (#488, `camera_exposure::pre_exposure_stops`), and the light
+// that a read of one stands for.
+fn to_stored(light: vec3<f32>) -> vec3<f32> {
+    return min(light * frame.pre_exposure.x, vec3<f32>(65504.0));
+}
+
+fn from_stored(stored: vec3<f32>) -> vec3<f32> {
+    return stored * frame.pre_exposure.y;
+}
+
 // The Material table (materials.toml), one record per id. Four vec4s each; keep this in step
 // with gpu_materials.rs, which documents them:
 //   0: base colour, roughness
 //   1: noise scale (Voxels), hue jitter (radians), value jitter, metalness
 //   2: emitted light (colour times intensity), transmission (#402)
-//   3: transparency, IOR, 1 if the table defines the id, 1 if hits are shaded with smooth normals
+//   3: transparency, IOR, 1 if the table defines the id (2 if it is waterlogged, #531), 1 if hits
+//      are shaded with smooth normals
 // The binding and `RECORD_VEC4S` are declared in trace.wgsl (joined before this file), because the
 // walk's shadow transmittance reads the table too.
 const UNKNOWN = vec3<f32>(1.0, 0.0, 1.0);
@@ -121,6 +143,22 @@ fn emission(material: u32) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     return materials[material * RECORD_VEC4S + 2u].xyz;
+}
+
+// The Material's roughness: 0 mirror-smooth to 1 fully diffuse. An unknown Material is matte.
+fn roughness(material: u32) -> f32 {
+    if !is_known(material) {
+        return 1.0;
+    }
+    return clamp(materials[material * RECORD_VEC4S].w, 0.0, 1.0);
+}
+
+// The Material's metalness: 0 dielectric to 1 metal. An unknown Material is a dielectric.
+fn metalness(material: u32) -> f32 {
+    if !is_known(material) {
+        return 0.0;
+    }
+    return clamp(materials[material * RECORD_VEC4S + 1u].w, 0.0, 1.0);
 }
 
 fn hash_voxel(cell: vec3<i32>) -> u32 {
@@ -248,6 +286,11 @@ fn leave(ray: Ray, hit: Hit, dir: vec3<f32>) -> Ray {
     return next;
 }
 
+// The angle between the rays of two neighbouring pixels of an image `height` pixels high.
+fn pixel_angle(height: u32) -> f32 {
+    return 2.0 * camera.params.x / f32(height);
+}
+
 // The ray from the camera through `pixel` of an image `size` pixels across. `offset` says where
 // in the pixel, from (0, 0) at its top left to (1, 1); (0.5, 0.5) is the centre.
 fn camera_ray(pixel: vec2<u32>, size: vec2<u32>, offset: vec2<f32>) -> Ray {
@@ -306,4 +349,14 @@ fn debug_colour(view: u32, hit: Hit, sample_index: u32) -> vec3<f32> {
         case VIEW_DEPTH: { return vec3<f32>(DEPTH_HALF / (DEPTH_HALF + hit.t)); }
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }
+}
+
+// How much of the Moon's tint (post.wgsl) a surface under the light `arriving` takes: all of it
+// where that light is about as cool as the key light (the Moon at night) or the sky, none where it
+// is far warmer, as in a warm lamp's pool, which keeps its colour.
+fn moon_tinted(arriving: vec3<f32>) -> f32 {
+    // lighting: sun and shadows
+    let key = frame.sun_radiance.xyz;
+    let warmth = arriving.r * key.b / max(arriving.b * key.r, 1e-30);
+    return 1.0 - smoothstep(1.3, 2.0, warmth);
 }

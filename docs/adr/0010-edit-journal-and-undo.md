@@ -1,6 +1,6 @@
 # An Edit journal for durability, and undo by restored bricks
 
-Status: accepted, 2026-11-10 (the plan review, #165).
+Status: accepted, 2026-11-10 (the plan review, #165). Amended 2026-12-27 and 2026-12-30, below; the later one puts off Kept ground and migrations until 1.0.
 
 Decided in the plan review of 2026-11-10. Both parts amend ADR 0003, which stands otherwise: clients generate terrain and the server replicates Edit operations.
 
@@ -27,3 +27,59 @@ This replaces #138's transport, which made undo a new kind of Edit operation tha
 - Undo history costs server memory: bricks overwritten by up to 32 Edits a player. Its bound is set when M1b-1 is ticketed, and the bot soak reports memory per player.
 - An undo is bigger on the wire than an Edit (compressed bricks, not 24 bytes). It is rare, and rate-limited like an Edit.
 - Undo is in M1b-1; the spec no longer lists it as out of scope.
+
+## Amended 2026-12-27: Kept ground, and a Save that stops when nobody plays
+
+Decided in a grilling session on 2026-12-27. Nothing here is built before the visual showcase.
+
+**Kept ground.** The Save also stores the generated land within about 16 m of every Edit, dug or placed. A game update that changes the generator then leaves the ground round a build or a mine as it was, with a seam where the new land begins. Without it, "regenerate unedited terrain, keep my Edits" (#184) would leave a house in the air or fill the hill over a mine.
+
+- It is written **while the version that generated it is running**, at the checkpoint that covers the Edit. Old generators are not kept (#17), so an updated game cannot make it any more.
+- After such an update Kept ground differs from what the generator makes, so it is **Diverged**: clients cannot generate it, and the server sends it as it sends edited bricks.
+- Digging counts as much as building, so a long tunnel keeps a tube of ground about 32 m across. We accept the larger Save. **Its size is not measured**; #62 measures it, on a build and on a long tunnel, before the schema is fixed.
+
+**Places with no player are paused, then catch up.** Nothing is simulated where nobody is. When a player returns, a furnace and the like work out what they would have finished, limited by their fuel and contents. Creatures and Fluids carry on from where they stopped.
+
+**The World clock stops while nobody is playing in the Save**, on a dedicated server as in single-player. Catching up therefore only counts time in which somebody was playing, and the Planets stand still in between.
+
+**Flights between Planets.** A Rocket whose whole crew is offline waits at its place on the route, stored relative to the two Planets it flies between, since they move on while others play. A player who logs off while others fly stays aboard and wakes up wherever the Rocket is; if it was destroyed they wake at their Home, or at the Spawn without one. A Rocket, its crew and its cargo change Planets in one transaction.
+
+**Backups** are about an hour, a day and a week old in real time, plus one before every update that changes the generator. This replaces "3 backups, rotated" (#17, #184).
+
+**World maps are not in the Save** or its backups; the seed makes them again. The home Planet's is made first, then the others in the background on spare processor time, nearest first. A disk limit removes the maps of the Saves not played for longest.
+
+Options we did not take:
+
+- **Keep only the edited bricks** through an update: the smallest Save, but builds float or are buried.
+- **Kept ground round builds only:** much smaller for miners, but an update could fill or cut open a mine.
+- **Keep every old generator:** no seam and nothing stored, but every version's code, with its dependencies, has to be carried and kept exact for good.
+- **Simulate every place that has a machine or a creature:** the cost grows with everything ever built.
+- **Let the World clock run on an empty server:** players come back to a different season, and a week away finishes every furnace.
+
+## Amended 2026-12-30: Saves are disposable until 1.0
+
+Decided in a grilling session on 2026-12-30. Built after the visual showcase. It puts off parts of the amendment above; it does not undo them.
+
+**No Save outlives a change of land or file format before 1.0.** Many land changes are still to come (gullies, canyons, volcanoes, caves, the ocean floor, Ores, and what faster loading needs), and a Save carried through all of them would collect a seam from each. So until 1.0:
+
+- An update that changes `GENERATOR_VERSION` or the save schema **moves the Saves made before it to "Deleted worlds" for 30 days**, marked with the version that made them. The new version does not open them; the version that made them still does. Other updates leave Saves alone.
+- Backups and imported files follow the same rule.
+- **A dedicated server never throws a Save away by itself.** It stops with a message until its admin starts a new one.
+- **Kept ground, migrations and "regenerate unedited terrain, keep my Edits" are not built until just before 1.0.** Kept ground must be written by the version that generated the land, so all three have to be in 1.0 itself.
+- **The user says when 1.0 is.** No date or feature decides it.
+
+**The core Save does not wait for the design spike (#398) or the Piece prototype (#183).** It holds the seed, the Edits (Journal and checkpoints) and the players, all keyed by body id (#613). What comes later adds tables, and since Saves are disposable, a wrong guess costs a schema bump and not a migration.
+
+**Backups** are kept about an hour, a day and a week old from the start, since a bug or a damaged file can happen in any version. The one before a generator change comes with 1.0; until then the old Save itself is kept for 30 days. Going back to a Backup makes a new Save beside the current one.
+
+**A damaged `world.db`** is never overwritten: the game offers the newest good Backup, says how old it is, and keeps the damaged file.
+
+**A full disk.** The game first deletes what the seed makes again: the Ground cache, and the World maps of Saves not played lately. If that is not enough it pauses until there is space or the player quits. With other players in the Save it runs on and refuses Edits, so that none is accepted that the Journal cannot hold.
+
+**Deleting a Save** keeps it for 30 days as well. Its World maps and its Ground cache go at once. Saves live in the game's data folder, apart from the caches, so that clearing a cache never touches one.
+
+Options we did not take:
+
+- **Saves that last from the first version:** builds stay whole, but every land change leaves a seam, and Kept ground and migrations have to be built and tested before the land is settled.
+- **Opening an old Save on the new land, after a copy:** cheap, since edited bricks are stored whole, but builds hang in the air or are buried.
+- **Waiting for the spike before saving anything:** the format is designed once, but nothing is kept for weeks.

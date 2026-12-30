@@ -92,7 +92,7 @@ fn clear_view(w: &World, tree: &PlantSite, others: &[PlantSite], metres: f64, al
     let clearance = |eye: V3| {
         others
             .iter()
-            .filter(|o| o.anchor != tree.anchor && o.kind != PlantKind::Log)
+            .filter(|o| o.anchor != tree.anchor && o.height >= 3.0 * M)
             .map(|o| from_segment(o.anchor, eye, tree.anchor) - o.width)
             .fold(f64::INFINITY, f64::min)
     };
@@ -147,7 +147,16 @@ pub(super) fn forest_floor(t: &Tour) -> Result<Found, String> {
     let w = t.world;
     let forests = ids(&["Temperate forest", "Lush valley", "Boreal valley"]);
     let nodes = candidates(t, &forests, (5.0, 700.0), 64);
-    let trees = [PlantKind::Broadleaf, PlantKind::Conifer];
+    let trees = [
+        PlantKind::Oak,
+        PlantKind::Maple,
+        PlantKind::Birch,
+        PlantKind::Beech,
+        PlantKind::Pine,
+        PlantKind::Spruce,
+        PlantKind::Fir,
+        PlantKind::Larch,
+    ];
     let best = t.survey.best_in(1, nodes.len(), |n| {
         let d = t.survey.dirs[nodes[n]];
         let sites = plants_near(w, d, 40.0);
@@ -173,10 +182,16 @@ pub(super) fn forest_floor(t: &Tour) -> Result<Found, String> {
         target: Spot::At(add(tree.anchor, mul(tree.up, 4.0 * M))),
         site: Spot::At(tree.anchor),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.02),
         cave: false,
     })
 }
+
+const CONIFERS: [PlantKind; 4] = [
+    PlantKind::Pine,
+    PlantKind::Spruce,
+    PlantKind::Fir,
+    PlantKind::Larch,
+];
 
 /// Snowy conifers from 50 m: the node of the cold Biomes with the most conifers wearing snow
 /// within 80 m, and the highest of them, seen from 50 m away and 6 m up.
@@ -195,7 +210,7 @@ pub(super) fn snowy_conifers(t: &Tour) -> Result<Found, String> {
         let sites = plants_near(w, d, 80.0);
         let snowy: Vec<&PlantSite> = sites
             .iter()
-            .filter(|s| s.kind == PlantKind::Conifer && s.snowy)
+            .filter(|s| CONIFERS.contains(&s.kind) && s.snowy)
             .collect();
         let tallest = snowy
             .iter()
@@ -215,7 +230,6 @@ pub(super) fn snowy_conifers(t: &Tour) -> Result<Found, String> {
         target: Spot::At(add(tree.anchor, mul(tree.up, tree.height * 0.5))),
         site: Spot::At(tree.anchor),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -230,7 +244,7 @@ pub(super) fn jungle_canopy(t: &Tour) -> Result<Found, String> {
         let d = t.survey.dirs[nodes[n]];
         let count = plants_near(w, d, 150.0)
             .iter()
-            .filter(|s| s.kind == PlantKind::Jungle)
+            .filter(|s| matches!(s.kind, PlantKind::JungleTree | PlantKind::SmallJungleTree))
             .count();
         (count > 0).then_some((count as f64, (d, count)))
     });
@@ -245,7 +259,6 @@ pub(super) fn jungle_canopy(t: &Tour) -> Result<Found, String> {
         target: Spot::Eye(d, 0.0),
         site: Spot::Eye(d, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -314,7 +327,38 @@ pub(super) fn forest_edge(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(d, 0.0),
         site: Spot::Eye(camera, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.002),
+        cave: false,
+    })
+}
+
+/// A mangrove coast from the water (#533): the node of the Mangrove coast with the most
+/// mangroves within 40 m that has the sea 40 and 80 m out along one of 16 bearings.
+pub(super) fn mangrove_coast(t: &Tour) -> Result<Found, String> {
+    let w = t.world;
+    let nodes = candidates(t, &ids(&["Mangrove coast"]), (-5.0, 5.0), 48);
+    let best = t.survey.best_in(1, nodes.len(), |n| {
+        let d = t.survey.dirs[nodes[n]];
+        let out = World::headings(16).find(|&b| {
+            [0.04, 0.08]
+                .iter()
+                .all(|&km| w.height(w.walk(d, b, km)) < 0.0)
+        })?;
+        let count = plants_near(w, d, 40.0)
+            .iter()
+            .filter(|s| s.kind == PlantKind::Mangrove)
+            .count();
+        (count > 0).then_some((count as f64, (d, out, count)))
+    });
+    let (_, _, (d, out, count)) = best.ok_or("no Mangrove coast has a mangrove by open sea")?;
+    Ok(Found {
+        note: format!(
+            "{count} mangroves within 40 m at {}, from 60 m out to sea",
+            degrees(d)
+        ),
+        camera: Spot::Sea(w.walk(d, out, 0.06), 2.0),
+        target: Spot::Eye(d, 3.0),
+        site: Spot::Eye(d, 0.0),
+        sun: Sun::Elevation(NOON),
         cave: false,
     })
 }

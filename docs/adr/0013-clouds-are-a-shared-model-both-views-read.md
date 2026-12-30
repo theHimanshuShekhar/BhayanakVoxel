@@ -1,6 +1,6 @@
 # Clouds are a shared model that both views read
 
-Status: accepted, 2026-12-02 (#322, on the clouds and Weather wayfinder map #316). Amended 2026-12-03 (the cost spike's measurements, #323), and 2026-12-04 (the scaling, #324, and the owner's decision on #326 that Clouds are "primary only" in ADR 0005 until the Reference's clouds land).
+Status: accepted, 2026-12-02 (#322, on the clouds and Weather wayfinder map #316). Amended 2026-12-03 (the cost spike's measurements, #323), and 2026-12-04 (the scaling, #324, and the owner's decision on #326 that Clouds are "primary only" in ADR 0005 until the Reference's clouds land). Amended 2026-12-22 ([ADR 0017](0017-real-light-and-a-grade-for-the-mood.md)): the clouds are lit by real light, with no sun boost or shade tint of their own; their gold and violet come from the low sun and the Grade. The shared model stands.
 
 A **Cloud** (`CONTEXT.md`) is a soft volume in the sky, part of the **Weather**. Its density is procedural, on the GPU, and shaped by the Weather fields. The Primary view marches it in a pass of its own. The Reference view integrates the same model without bias, and a cloud shadow map and the sky tables carry its light to the ground. The spec is `docs/clouds.md`.
 

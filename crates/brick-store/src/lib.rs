@@ -7,12 +7,19 @@ mod memo;
 mod store;
 mod water;
 
-pub use brick::{BRICK_VOXELS, Brick, BrickView, Material, VoxelMask};
+pub use brick::{BRICK_VOXELS, Brick, BrickView, Material, VoxelMask, is_small_plant};
 pub use coord::{BRICK_SIZE, BrickCoord, LocalCoord, VOXELS_PER_METRE, VoxelCoord};
 pub use lod::{
-    BrickSource, Interior, children_from, children_generated, children_to_generate, children_water,
-    children_with_solid, guard_water,
+    BrickSource, ChildAnswers, Interior, SEA_PLANT_SHAPE_LEVELS, children_from, children_generated,
+    children_generated_plants, children_to_generate, children_water, children_with_solid,
+    guard_water,
 };
 pub use memo::{Memoized, slots_for};
 pub use store::{BrickStore, Budget, Candidate, LodRefresh, LodWork, StoreMemory, TableSize};
-pub use water::{FLOW_MAX, FLOW_STEP, SEA_BAND_M, WATER_MATERIAL, WaterEntry, water_hash};
+pub use water::{
+    FALLS_CEILING, FALLS_FLOOR, FALLS_NEAR_M, FLOW_MAX, FLOW_STEP, FallFoot, GREAT_FALL_DROP_M,
+    KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, MANGROVE_ROOT_MATERIAL, MAX_FALLS,
+    MIST_FALL_DROP_M, MIST_SIZE, SEA_BAND_M, SEAGRASS_MATERIAL, WATER_MATERIAL, WaterEntry,
+    falls_limit, great_fall_foot, great_falls_near_m, is_sea_plant_shape, is_waterlogged, is_wet,
+    nearest_fall_feet, water_hash,
+};

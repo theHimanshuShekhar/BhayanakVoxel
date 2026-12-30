@@ -4,10 +4,10 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::camera::Camera;
 
-/// About 6.9 degrees, 25 times the real sun's 0.27: wide penumbrae that read at Voxel scale. The
-/// owner's pick of #148 (0.12 rad, over 0.01 and the 0.04 this was), judged without GI or a
-/// denoiser: it is to be checked again once #54 and #55 exist.
-pub const DEFAULT_ANGULAR_RADIUS: f32 = 0.12;
+/// The sun's angular radius, in radians: about 1.7 degrees, over six times the real sun's 0.27, so
+/// penumbrae still read at Voxel scale. One constant for both views (#486, `docs/look.md`; it was
+/// 0.12).
+pub const DEFAULT_ANGULAR_RADIUS: f32 = 0.03;
 
 /// The default sun's elevation: 8 degrees above the horizon (hero light B, #148).
 pub const DEFAULT_ELEVATION: f32 = 8.0 * std::f32::consts::PI / 180.0;
@@ -105,7 +105,7 @@ impl Sun {
 }
 
 impl Default for Sun {
-    /// Hero light B's sun: low in the sky ([`DEFAULT_ELEVATION`]) and wide ([`DEFAULT_ANGULAR_RADIUS`]).
+    /// The default sun: low in the sky ([`DEFAULT_ELEVATION`]), [`DEFAULT_ANGULAR_RADIUS`] wide.
     fn default() -> Self {
         Self::from_angles(DEFAULT_AZIMUTH, DEFAULT_ELEVATION, DEFAULT_ANGULAR_RADIUS)
     }
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn the_default_sun_is_the_owners_pick_low_and_wide() {
         let sun = Sun::default();
-        assert_eq!(sun.angular_radius(), 0.12);
+        assert_eq!(sun.angular_radius(), 0.03);
         let (_, elevation) = sun.angles();
         assert!((elevation.to_degrees() - 8.0).abs() < 1e-4, "{elevation}");
     }

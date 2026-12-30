@@ -148,13 +148,20 @@ fn shot_of(view: &View, lat: f64, lon: f64, bearing: f64, elevation: f64) -> Sho
             from: view.altitude.then(|| "sea".to_string()),
             ..Spot::default()
         },
+        time: None,
+        moon: None,
+        moon_bearing: None,
+        lamps: Vec::new(),
+        night: at::Night::default(),
         look: Spot {
             bearing: Some(bearing),
             pitch: Some(view.case.pitch_deg),
             ..Spot::default()
         },
         sun: Some(elevation),
-        haze: None,
+        cubes: Vec::new(),
+        tunnel: false,
+        spawn: false,
     }
 }
 
@@ -203,8 +210,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         water_time: 0.0,
         water_wind: None,
         water_tier: None,
-        untinted: options.untinted,
+        specular_tier: None,
         d0_shift: options.d0_shift,
+        date: options.date,
+        short: options.short,
     };
     let t = Instant::now();
     let mut gpu = tour::place(&planet, &world, &first, guard_first, &settings)?.gpu;
@@ -235,7 +244,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                 target: found.target.resolve(&world),
             };
             let camera = CameraPath::new(vec![key, key]).radial().camera_at(0, 1);
-            gpu.set_look(tour::look(&found, options.untinted));
+            gpu.set_look(tour::look(&found));
             match kind {
                 Light::Sun(elevation) => {
                     gpu.set_sky_frame(None);
@@ -243,7 +252,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                 }
                 Light::Night => {
                     let sky = DaySky::on(&fit, NIGHT_TIME, PINNED_DATE, lat);
-                    gpu.set_sky_frame(Some(sky_frame(&camera, &sky, true)));
+                    gpu.set_sky_frame(Some(sky_frame(&camera, &sky, Some(25.0))));
                     gpu.set_day_sky(sky, true);
                 }
             }
@@ -251,10 +260,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             // One frame with nothing carried over sets the exposure at once; then the view settles
             // as a window's does over a camera that has stopped.
             gpu.render(&camera);
-            let mut image = gpu.render_upscaled(&camera);
-            for _ in 1..super::run::settle_frames(options) {
-                image = gpu.render_upscaled(&camera);
-            }
+            let image = super::run::still_settled(&mut gpu, &camera, options);
             let file = format!("{}-{light}.png", view.name);
             write_png(&options.out.join(&file), &image)?;
             eprintln!(

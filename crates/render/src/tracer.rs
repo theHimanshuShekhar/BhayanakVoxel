@@ -13,28 +13,33 @@ use crate::accumulation::Accumulator;
 use crate::atmosphere::{AtmosphereTables, AtmosphereView};
 use crate::batch::max_samples;
 use crate::camera::{Camera, CameraUniform};
+use crate::camera_exposure::{self, Outdoors};
 use crate::cloud_control::{self, CloudControl, CloudQuality};
 use crate::clouds::{CloudTier, CloudView, Clouds, Counters, Weather, WeatherOverride};
-use crate::daylight::{MOON_DISC, Night};
+use crate::daylight::Night;
 use crate::debug_view::DebugView;
 use crate::denoise::{self, Denoise, SAMPLES_FORMAT};
-use crate::emitters::{Applied, EmitterIndex, Emitters, emissive_materials};
-use crate::gi::GiReach;
+use crate::emitters::{
+    Applied, EmitterIndex, Emitters, INLINE_BOXES, emissive_materials, rank_again,
+};
+use crate::gi::{GiRays, GiReach};
 use crate::gpu_materials;
+use crate::light_watch::{Light, LightWatch};
 use crate::look::{Look, LookUniform};
-use crate::paging::ScenePaging;
-use crate::post::{self, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
+use crate::paging::{ScenePaging, ShaderPages};
+use crate::post::{self, CameraLight, Exposed, HDR_FORMAT, Metering, Post, Scratch, Stages};
 use crate::profiler::Profiler;
 use crate::reference::{Hit, Ray};
 use crate::scene::{MAX_LEVELS, Part, REGION_WORDS, Scene, SceneUpdate, UploadCost, spare_words};
+use crate::specular::SpecularTier;
 use crate::still::{Cuts, Plan, Still};
 use crate::sun::{Sun, SunUniform};
-use crate::upscale::{History, Resolution, UpscalePass};
+use crate::upscale::{History, Resolution, SHARPENING, UpscalePass};
 use crate::water::WaterTier;
 use crate::{Result, shaders};
 
 /// Format of the traced image that the upscaler and the copy to the window read: display-encoded
-/// values (AgX-like by default; the true sRGB curve for Neutral and with the transform off), in a
+/// values (Lottes and the Grade, or the plain sRGB curve with the transform off), in a
 /// plain unorm texture. The kernels draw linear light in [`HDR_FORMAT`]
 /// images, and the display transform (`post.wgsl`) turns those into this.
 pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -64,15 +69,18 @@ pub const SUN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The slots of Primary's radiance cache, a power of two, and the words of a slot (`cache.wgsl`
-/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 24 MiB of storage
+/// holds the layout; keep `CACHE_SLOTS` and `SLOT_WORDS` there in step): 48 MiB of storage
 /// buffer for a table that a frame fills a tenth of at most.
 pub const GI_CACHE_SLOTS: u64 = 1 << 19;
-const GI_SLOT_WORDS: u64 = 12;
+pub const GI_SLOT_WORDS: u64 = 24;
 
 /// The frames after an Edit (or a change of the sun) in which the cache forgets faster, in the cells
 /// of the boost's box (`frame.gi.y`, `frame.boost_min` and `boost_max`): half a second at 60 Hz,
 /// which is the time that the lit result has to settle in after a dig.
 const GI_BOOST_FRAMES: u32 = 30;
+/// The frames after a jump of the light (#509) in which a pixel's own bounce light of an earlier
+/// frame may be from before it: the lattice comes round every pixel in four.
+const STALE_OWN_LIGHT_FRAMES: u32 = 3;
 /// How far round the regions an Edit wrote the boost reaches, in Voxels: the light that an Edit lets
 /// in or shuts out changes the cells about it most (two regions, 6.4 m).
 const GI_BOOST_MARGIN: i32 = 128;
@@ -103,6 +111,9 @@ const WATER_ALBEDO_BINDING: u32 = 24;
 const WATER_MIRROR_BINDING: u32 = 25;
 const WATER_ALBEDO_OUT_BINDING: u32 = 26;
 const WATER_MIRROR_OUT_BINDING: u32 = 27;
+/// The traced glossy reflection (the `specular` pass writes it, `shade_pass` reads it, #404).
+const GLOSSY_OUT_BINDING: u32 = 32;
+const GLOSSY_BINDING: u32 = 31;
 
 /// How `shadows` weighs the light of each of a pixel's shadow rays (ADR 0005, "Sun and shadows").
 /// The two agree in expectation where the surface faces the sun squarely, and differ by the change of
@@ -233,18 +244,18 @@ pub struct ReferenceOptions {
 /// How the Reference estimates the light of emissive Voxels on a surface. The player's view is
 /// [`EmitterEstimator::Both`]; the other two are for the test that shows that the weights of the two
 /// estimators add up to 1, which is that all three have the same expected value (where every
-/// emitter is in the list of every surface that sees it).
+/// emitter is in the tree).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmitterEstimator {
-    /// One emitter chosen from the cell's list and a direction over the solid angle it covers, and
-    /// the bounce ray that finds an emitter, weighed against each other (multiple importance
-    /// sampling).
+    /// One emitter chosen by importance-sampling the light tree and a direction over the solid
+    /// angle it covers, and the bounce ray that finds an emitter, weighed against each other
+    /// (multiple importance sampling).
     #[default]
     Both,
     /// The bounce rays alone.
     BounceOnly,
-    /// The emitters' own samples alone (an emitter that is not in the list of a surface is still
-    /// found by the bounce ray that hits it).
+    /// The emitters' own samples alone (an emitter that the tree does not hold is still found by
+    /// the bounce ray that hits it).
     SamplesOnly,
 }
 
@@ -372,6 +383,14 @@ struct FrameUniform {
     water_tier: [u32; 4],
     /// How far Primary's bounce rays look, in Voxels (see [`GiReach`]), then three unused.
     gi_reach: [f32; 4],
+    /// The specular tier: 1 if Primary traces the mirror ray of very smooth surfaces, then three
+    /// unused.
+    specular: [f32; 4],
+    /// Pre-exposure ([`camera_exposure::pre_exposure_stops`]): what light is multiplied by when
+    /// it is stored in a half-float image, what a read is multiplied by to be light again, the
+    /// same for `shade`'s read of the denoiser's result (1 where that plane holds 32-bit floats),
+    /// then one unused.
+    pre_exposure: [f32; 4],
 }
 
 /// The WGSL field names `Frame` has, flattened to one entry each in declaration order, with the
@@ -405,6 +424,8 @@ pub(crate) fn frame_wgsl_layout() -> (Vec<(&'static str, usize)>, usize) {
         ("water_wind", offset_of!(FrameUniform, water_wind)),
         ("water_tier", offset_of!(FrameUniform, water_tier)),
         ("gi_reach", offset_of!(FrameUniform, gi_reach)),
+        ("specular", offset_of!(FrameUniform, specular)),
+        ("pre_exposure", offset_of!(FrameUniform, pre_exposure)),
     ];
     (fields, size_of::<FrameUniform>())
 }
@@ -581,6 +602,9 @@ pub struct Target {
     /// the lit image's pass at the pixels that are water.
     water_albedo: Plane,
     water_mirror: Plane,
+    /// The traced glossy reflection of polished surfaces (the `specular` pass, #404), read by the lit
+    /// image's pass.
+    glossy: Plane,
     /// The denoiser's samples, history and results (`denoise.rs`).
     denoise: denoise::Buffers,
     reference_size: (u32, u32),
@@ -627,6 +651,7 @@ impl Target {
             gi_light: Plane::new(device, "gi light", internal, GI_FORMAT),
             water_albedo: Plane::new(device, "water albedo", internal, GI_FORMAT),
             water_mirror: Plane::new(device, "water mirror", internal, GI_FORMAT),
+            glossy: Plane::new(device, "glossy reflection", internal, GI_FORMAT),
             denoise: denoise::Buffers::new(device, internal),
             reference_size,
             reference_hdr: Plane::new(
@@ -728,17 +753,27 @@ pub struct View {
     /// The moon, the night sky's floor and the stars (#203): what the sky is besides the sun. A
     /// running clock moves them as it moves the sun, so a view is not Still while it does.
     night: Night,
+    /// How many times thicker the air's Mie layer is than a clear day's ([`Tracer::haze`]).
+    haze: f32,
     /// The size the reference image is traced at.
     size: (u32, u32),
 }
 
 impl View {
-    /// The view of `camera` and `sun` (with the `night`'s sky) into the reference image of `target`.
-    pub(crate) fn new(camera: &Camera, sun: &Sun, night: &Night, target: &Target) -> Self {
+    /// The view of `camera` and `sun` (with the `night`'s sky, through air whose Mie layer is
+    /// `haze` times as thick) into the reference image of `target`.
+    pub(crate) fn new(
+        camera: &Camera,
+        sun: &Sun,
+        night: &Night,
+        haze: f32,
+        target: &Target,
+    ) -> Self {
         Self {
             camera: *camera,
             sun: *sun,
             night: *night,
+            haze,
             size: target.reference_size,
         }
     }
@@ -766,11 +801,22 @@ pub struct KeyLight {
     pub is_moon: bool,
 }
 
-/// How far ahead of the other light (in luminance; the moon's on the ground is 0.006 to 0.01 and a
-/// low sun's a few hundredths at 0.8 degrees) a key light must be to be at its full radiance: the
-/// twilight window of the swap. It is not limited to the swap: a low moon with the sun still down
-/// is dimmed by it too (the moon under about 4.7 degrees, before dawn), as a low sun is.
-pub const KEY_FADE: f32 = 0.006;
+/// How far ahead of the other light (in luminance; a full moon's on the ground is some 2.8e-5 at
+/// most and a low sun's a few hundredths at 0.8 degrees) a key light must be to be at its full
+/// radiance: the twilight window of the swap. Divided by the night's precision (1024 at the night
+/// limit) it is about 5e-7, so a risen moon is at its full light. It is not limited to the swap: a
+/// moon low enough to be under that with the sun still down is dimmed by it too, as a low sun is.
+///
+/// It is set in the day's light: at night it is divided by the light's precision
+/// ([`camera_exposure::light_precision`], #490), as everything that is in U and not relative to the
+/// light is.
+pub const KEY_FADE: f32 = 0.0005;
+
+/// What the key's radiance is multiplied by where it is `ahead` of the other light (in luminance),
+/// in the light of `ev100`: [`KEY_FADE`] following the pre-exposure scale.
+fn key_fade(ahead: f32, ev100: Option<f32>) -> f32 {
+    smoothstep(ahead * camera_exposure::light_precision(ev100) / KEY_FADE)
+}
 
 fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
@@ -821,13 +867,24 @@ pub struct Tracer {
     scene_layout: wgpu::BindGroupLayout,
     /// The device's brick page layout and scene budget (#438).
     paging: ScenePaging,
+    /// How many brick pages the tracing shaders declare and branch over: the pages the scene has
+    /// made, never fewer than 1 and never more than `paging.pages` (the bind group layout always
+    /// has every page's binding). A scene in one page reads the brick buffer directly. The
+    /// pipelines are made again when the scene grows into a new page ([`Tracer::follow_pages`]).
+    shader_pages: u32,
+    /// The Reference's pipeline constants, kept for the pipelines to be made again.
+    reference_options: ReferenceOptions,
+    /// The stops of pre-exposure that the last batch wrote the Reference's image at.
+    reference_pre_exposure: u32,
+    /// The pre-exposure that a test holds the frames to ([`Tracer::pin_pre_exposure`]).
+    pre_exposure_pin: Option<u32>,
     camera_buffer: wgpu::Buffer,
     frame_buffer: wgpu::Buffer,
     /// The Material table (see [`gpu_materials`]), which nothing changes after the upload.
     materials: wgpu::Buffer,
-    /// The emissive Voxels of the scene as lights (see [`crate::emitters`]): which Materials give
-    /// off light, the emitters of the scene as they were last found, and their buffer.
-    emissive: Vec<bool>,
+    /// The emissive Voxels of the scene as lights (see [`crate::emitters`]): each Material's
+    /// emission weight, the emitters of the scene as they were last found, and their buffer.
+    emissive: Vec<f32>,
     emitters: Emitters,
     emitter_buffer: wgpu::Buffer,
     camera_layout: wgpu::BindGroupLayout,
@@ -839,6 +896,11 @@ pub struct Tracer {
     normals: wgpu::ComputePipeline,
     shadows_layout: wgpu::BindGroupLayout,
     shadows: wgpu::ComputePipeline,
+    mist_sun_layout: wgpu::BindGroupLayout,
+    mist_sun: wgpu::ComputePipeline,
+    /// What `mist_sun` reads (the falls' feet and mist sizes) and what it writes.
+    mist_feet: wgpu::Buffer,
+    mist_sun_shares: wgpu::Texture,
     gi_layout: wgpu::BindGroupLayout,
     gi: wgpu::ComputePipeline,
     gi_resolve_layout: wgpu::BindGroupLayout,
@@ -859,6 +921,18 @@ pub struct Tracer {
     camera_position: [f64; 3],
     /// The emitters of level 0 by region, which an update of the scene takes in region by region.
     emitter_index: EmitterIndex,
+    /// The light tree being built on its own thread, from the index as it was (see
+    /// [`Tracer::refresh_emitters`]), and whether the index has changed since.
+    emitter_job: Option<std::thread::JoinHandle<(Emitters, wgpu::Buffer)>>,
+    emitters_stale: bool,
+    /// Whether a big tree is built beside the frame thread (the game) or on it (renders that
+    /// must be a function of the scene alone).
+    emitters_in_background: bool,
+    /// Whether the scene has more emitters than the budget, and the camera that the tree last
+    /// built ranked them from (`None`: none had drawn yet), and the camera last drawn from.
+    emitters_over_budget: bool,
+    emitters_ranked_from: Option<[f64; 3]>,
+    emitters_drawn_from: Option<[f64; 3]>,
     /// Whether Primary's light has the flat ambient of before #54 in place of its GI (see
     /// [`Tracer::set_flat_ambient`]).
     flat_ambient: bool,
@@ -875,8 +949,14 @@ pub struct Tracer {
     shade: wgpu::ComputePipeline,
     water_layout: wgpu::BindGroupLayout,
     water: wgpu::ComputePipeline,
+    specular_layout: wgpu::BindGroupLayout,
+    specular: wgpu::ComputePipeline,
     /// The display transform and the exposure it keeps from frame to frame.
     post: Post,
+    /// The pass that measures how much of the sky reaches the camera (#486), and its view.
+    sky_probe_layout: wgpu::BindGroupLayout,
+    sky_probe: wgpu::ComputePipeline,
+    sky_probe_view: wgpu::Buffer,
     /// Counts the sun's changes that were asked for ([`Tracer::sun_changed`]), and the count the
     /// upscaler's history has seen: a frame after a new one starts the history over, so that no
     /// shadow of the old sun is carried into the new (#52). A signal and not a comparison of the
@@ -884,11 +964,28 @@ pub struct Tracer {
     /// moves a little in f32 on every frame the camera moves, and a comparison would reset the
     /// history of every frame of a walk.
     sun_epoch: u64,
+    /// The last frame's light and the drops of what a jump of it made stale (#509).
+    light_watch: LightWatch,
+    light_drops: u64,
+    /// Frames from here in which a pixel's own light of an earlier frame is from before a jump of
+    /// the light (#509): `gi.wgsl` shows none of it.
+    own_light_stale: u32,
+    /// The world clock said it jumped since the last upscaled frame ([`Tracer::clock_jumped`]).
+    clock_jumped: bool,
+    /// Off only for a test's control of what stale light looks like ([`Tracer::set_jump_drop`]).
+    jump_drop: bool,
     history_sun_epoch: u64,
+    /// The night look's variants ([`crate::night::NightLook`]).
+    night_look: crate::night::NightLook,
     /// The sky besides the sun (#203): the moon, the night floor and the stars; and whether the
     /// last frame's key light was the moon (see [`KeyLight`]).
     night: Night,
     key_is_moon: bool,
+    /// How many times thicker the air's Mie layer is: the dawn haze of the sky that was set
+    /// ([`Tracer::set_dawn_haze`]) and the Weather's humidity ([`Tracer::set_humid_haze`]). 1 is
+    /// clear.
+    dawn_haze: f32,
+    humid_haze: f32,
     /// The water time in seconds, in the frame uniform (see [`Tracer::set_water_time`]).
     water_time: f32,
     /// A tier that a caller pinned ([`Tracer::set_water_tier`]: goldens and tests); none draws at
@@ -897,9 +994,19 @@ pub struct Tracer {
     /// A bounce reach that a caller pinned ([`Tracer::set_gi_reach`]: goldens and tests); none draws
     /// at the machine's ([`Tracer::gi_reach`]).
     gi_reach_pin: Option<GiReach>,
+    /// Bounce rays that a caller pinned ([`Tracer::pin_gi_rays`]: goldens, tests and tools); none
+    /// draws what the controller says (`step_gi_rays`).
+    gi_rays_pin: Option<GiRays>,
+    /// The rays of the frame being encoded: what its uniforms say and its `gi` pass dispatches.
+    gi_rays: GiRays,
+    gi_rays_control: Option<cloud_control::Controller<GiRays>>,
+    gi_rays_clock: Option<std::time::Instant>,
     /// A wind the look-dev set, in metres a second ([`Tracer::set_water_wind`]); none reads the
     /// Weather's.
     water_wind: Option<[f32; 3]>,
+    /// A tier that a caller pinned ([`Tracer::set_specular_tier`]: goldens and tests); none draws
+    /// at the machine's ([`Tracer::specular_tier`]).
+    specular_pin: Option<SpecularTier>,
     /// Whether the view has neither GI nor emitters (see [`Tracer::set_sun_and_sky_only`]).
     sun_and_sky_only: bool,
     /// The shadow rays a pixel casts (see [`Tracer::set_shadow_rays`]).
@@ -916,6 +1023,10 @@ pub struct Tracer {
     air_radius_m: Option<f64>,
     /// The Weather the clouds draw (#335): clear until something sets it, and then no pass runs.
     weather: Weather,
+    /// The feet of the falls near the camera (#371), in metres from the Planet's centre, nearest
+    /// first: the mist the cloud pass draws at each foot, which also runs the pass under a clear
+    /// sky. Empty when no fall is near.
+    falls: Vec<([f32; 3], [f32; 3])>,
     /// A foliage shadow-ray depth a caller pinned ([`Tracer::set_leaf_transmission_depth`]: tests);
     /// none reads the machine's ([`leaf_transmission_depth`]).
     leaf_transmission_depth_pin: Option<u32>,
@@ -948,6 +1059,8 @@ pub struct Tracer {
     /// The time of the last frame of [`Tracer::encode_frame`], for how far the exposure adapts.
     last_frame_at: Option<std::time::Duration>,
     upscale: UpscalePass,
+    /// How strongly the upscaled image is sharpened ([`Tracer::set_sharpening`]).
+    sharpening: f32,
     /// Decides what each frame of [`Tracer::encode_frame`] draws.
     still: Still<(View, u64)>,
     /// Counts what changes the Planet or the images, which the key of `still` cannot see.
@@ -1140,6 +1253,123 @@ pub(crate) const STORAGE_READ: wgpu::BufferBindingType =
 const STORAGE_WRITE: wgpu::BufferBindingType =
     wgpu::BufferBindingType::Storage { read_only: false };
 
+/// What differs between the two passes that trace reflection rays ([`Tracer::dispatch_water`],
+/// [`Tracer::dispatch_specular`]): the name it is timed by, its layout and pipeline, the images it
+/// writes, and whether it traces at all.
+struct ReflectionPass<'a> {
+    name: &'static str,
+    layout: &'a wgpu::BindGroupLayout,
+    pipeline: &'a wgpu::ComputePipeline,
+    outputs: &'a [wgpu::BindGroupEntry<'a>],
+    traces: bool,
+}
+
+/// The bind group layouts of the passes that trace the Planet.
+struct PassLayouts<'a> {
+    camera: &'a wgpu::BindGroupLayout,
+    scene: &'a wgpu::BindGroupLayout,
+    normals: &'a wgpu::BindGroupLayout,
+    shadows: &'a wgpu::BindGroupLayout,
+    mist_sun: &'a wgpu::BindGroupLayout,
+    gi: &'a wgpu::BindGroupLayout,
+    gi_resolve: &'a wgpu::BindGroupLayout,
+    samples: &'a wgpu::BindGroupLayout,
+    shade: &'a wgpu::BindGroupLayout,
+    water: &'a wgpu::BindGroupLayout,
+    specular: &'a wgpu::BindGroupLayout,
+    sky_probe: &'a wgpu::BindGroupLayout,
+}
+
+/// The pipelines that read the Planet's bricks, made for `pages` of brick pages in the shaders.
+struct PassPipelines {
+    primary: wgpu::ComputePipeline,
+    reference: wgpu::ComputePipeline,
+    normals: wgpu::ComputePipeline,
+    shadows: wgpu::ComputePipeline,
+    mist_sun: wgpu::ComputePipeline,
+    gi: wgpu::ComputePipeline,
+    gi_resolve: wgpu::ComputePipeline,
+    samples: wgpu::ComputePipeline,
+    shade: wgpu::ComputePipeline,
+    water: wgpu::ComputePipeline,
+    specular: wgpu::ComputePipeline,
+    sky_probe: wgpu::ComputePipeline,
+}
+
+impl PassPipelines {
+    fn build(
+        device: &wgpu::Device,
+        layouts: &PassLayouts,
+        hw: Option<&HwLayout>,
+        reference: ReferenceOptions,
+        pages: &ShaderPages,
+    ) -> Self {
+        let make = |label, source, entry, group_1, constants: &[(&str, f64)]| {
+            compute_pipeline(
+                device,
+                label,
+                source,
+                entry,
+                group_1,
+                layouts.scene,
+                hw,
+                constants,
+                pages,
+            )
+        };
+        Self {
+            primary: make("primary", shaders::PRIMARY, "primary", layouts.camera, &[]),
+            reference: make(
+                "reference",
+                shaders::PATHTRACE,
+                "reference",
+                layouts.camera,
+                &reference.constants(),
+            ),
+            normals: make("normals", shaders::SHADE, "normals", layouts.normals, &[]),
+            shadows: make("shadows", shaders::SHADE, "shadows", layouts.shadows, &[]),
+            mist_sun: make(
+                "mist sun",
+                shaders::SHADE,
+                "mist_sun",
+                layouts.mist_sun,
+                &[],
+            ),
+            gi: make("gi", shaders::SHADE, "gi_trace", layouts.gi, &[]),
+            gi_resolve: make(
+                "gi resolve",
+                shaders::SHADE,
+                "gi_resolve",
+                layouts.gi_resolve,
+                &[],
+            ),
+            samples: make(
+                "denoise samples",
+                shaders::SHADE,
+                "gi_samples",
+                layouts.samples,
+                &[],
+            ),
+            shade: make("shade", shaders::SHADE, "shade_pass", layouts.shade, &[]),
+            water: make("water", shaders::SHADE, "water_pass", layouts.water, &[]),
+            specular: make(
+                "specular",
+                shaders::SHADE,
+                "specular",
+                layouts.specular,
+                &[],
+            ),
+            sky_probe: make(
+                "sky probe",
+                shaders::SKY_PROBE,
+                "sky_probe",
+                layouts.sky_probe,
+                &[],
+            ),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_pipeline(
     device: &wgpu::Device,
@@ -1150,9 +1380,9 @@ fn compute_pipeline(
     group_0: &wgpu::BindGroupLayout,
     hw: Option<&HwLayout>,
     constants: &[(&str, f64)],
-    paging: &ScenePaging,
+    pages: &ShaderPages,
 ) -> wgpu::ComputePipeline {
-    let source = shaders::paged(source, paging.page_shift, paging.pages);
+    let source = shaders::paged(source, pages.page_shift, pages.pages);
     // The hardware backend replaces the module's walk of the Planet with ray queries (group 2).
     let source = match hw {
         Some(hw) => shaders::hardware(&source, hw.any_hit_shadows),
@@ -1602,6 +1832,15 @@ impl SceneBuffers {
         );
     }
 
+    /// How many pages from the first the scene has made (1 at least): the pages the shaders must
+    /// choose between. Pages are made in order, so this is one past the last one made.
+    fn pages_made(&self) -> u32 {
+        self.pages
+            .iter()
+            .rposition(|page| page.is_some())
+            .map_or(1, |last| last as u32 + 1)
+    }
+
     fn measure(&self) -> u64 {
         [&self.header, &self.table, &self.regions, &self.brick_refs]
             .iter()
@@ -1928,11 +2167,13 @@ impl Tracer {
         next.ground_level = self.ground_level;
         next.air_radius_m = self.air_radius_m;
         next.weather = self.weather;
+        next.falls = self.falls.clone();
         // The tier is not copied: it is the machine's again, read from the adapter's answer that
         // the new tracer is told, unless a caller pinned one.
         next.leaf_transmission_depth_pin = self.leaf_transmission_depth_pin;
         next.cloud_pin = self.cloud_pin;
         next.gi_reach_pin = self.gi_reach_pin;
+        next.gi_rays_pin = self.gi_rays_pin;
         // The player's cap and the machine's rate are kept; the controller starts again from the
         // top of the new tracer's ladder.
         next.cloud_state = std::sync::Mutex::new(CloudState {
@@ -1948,6 +2189,8 @@ impl Tracer {
         next.shadow_rays = self.shadow_rays;
         next.seed = self.seed;
         next.set_night(self.night);
+        next.dawn_haze = self.dawn_haze;
+        next.humid_haze = self.humid_haze;
         next.key_is_moon = self.key_is_moon;
         // Never back to a count the old tracer's readers have seen.
         next.sun_epoch = self.sun_epoch;
@@ -2148,6 +2391,35 @@ impl Tracer {
                 layout_entry(9, storage_texture(SUN_FORMAT)),
             ],
         });
+        let mist_sun_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mist sun"),
+            entries: &[
+                layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(4, buffer_binding(STORAGE_READ)),
+                layout_entry(40, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(41, storage_texture(wgpu::TextureFormat::Rgba32Float)),
+            ],
+        });
+        let mist_feet = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mist feet"),
+            size: size_of::<[[[f32; 4]; brick_store::MAX_FALLS]; 2]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mist_sun_shares = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mist sun"),
+            size: wgpu::Extent3d {
+                width: brick_store::MAX_FALLS as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
         let gi_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gi"),
             entries: &[
@@ -2184,36 +2456,65 @@ impl Tracer {
                 texture(5, uint),
                 texture(6, uint),
                 texture(8, loaded),
+                layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
                 layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
                 texture(DENOISED_BINDING, loaded),
                 texture(WATER_ALBEDO_BINDING, loaded),
                 texture(WATER_MIRROR_BINDING, loaded),
+                texture(GLOSSY_BINDING, loaded),
             ]
             .into_iter()
             .chain(AtmosphereTables::layout_entries())
             .chain(crate::clouds::shadow_layout_entries())
             .collect::<Vec<_>>(),
         });
-        // The water's pass (#369): the camera's rays through the G-buffer, the radiance cache and the
-        // emitters (the mirror's landing is lit as a bounce's is), the air and the clouds' shadows, and
-        // the two images it writes.
-        let water_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("water"),
+        // The two passes that trace reflection rays, `water` (#369) and `specular` (#404): the
+        // camera's rays through the G-buffer, the radiance cache and the emitters (a ray's landing is
+        // lit as a bounce's is), the air and the clouds' shadows, and the images each writes.
+        let reflection_layout = |label, outputs: &[u32]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[
+                    layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                    layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                    layout_entry(4, buffer_binding(STORAGE_READ)),
+                    texture(5, uint),
+                    texture(6, uint),
+                    texture(8, loaded),
+                    layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
+                    layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
+                ]
+                .into_iter()
+                .chain(
+                    outputs
+                        .iter()
+                        .map(|&binding| layout_entry(binding, storage_texture(GI_FORMAT))),
+                )
+                .chain(AtmosphereTables::layout_entries())
+                .chain(crate::clouds::shadow_layout_entries())
+                .collect::<Vec<_>>(),
+            })
+        };
+        let water_layout = reflection_layout(
+            "water",
+            &[WATER_ALBEDO_OUT_BINDING, WATER_MIRROR_OUT_BINDING],
+        );
+        let specular_layout = reflection_layout("specular", &[GLOSSY_OUT_BINDING]);
+        // The camera's sky share (#486): the camera, its up, the Materials and the share it writes.
+        let sky_probe_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky probe"),
             entries: &[
                 layout_entry(0, buffer_binding(wgpu::BufferBindingType::Uniform)),
-                layout_entry(2, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(1, buffer_binding(wgpu::BufferBindingType::Uniform)),
+                layout_entry(2, buffer_binding(STORAGE_WRITE)),
                 layout_entry(4, buffer_binding(STORAGE_READ)),
-                texture(5, uint),
-                texture(6, uint),
-                layout_entry(EMITTERS_BINDING, buffer_binding(STORAGE_READ)),
-                layout_entry(GI_CACHE_BINDING, buffer_binding(STORAGE_WRITE)),
-                layout_entry(WATER_ALBEDO_OUT_BINDING, storage_texture(GI_FORMAT)),
-                layout_entry(WATER_MIRROR_OUT_BINDING, storage_texture(GI_FORMAT)),
-            ]
-            .into_iter()
-            .chain(AtmosphereTables::layout_entries())
-            .chain(crate::clouds::shadow_layout_entries())
-            .collect::<Vec<_>>(),
+            ],
+        });
+        let sky_probe_view = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky probe view"),
+            size: size_of::<[f32; 4]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let samples_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("denoise samples"),
@@ -2245,72 +2546,6 @@ impl Tracer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let primary = compute_pipeline(
-            device,
-            "primary",
-            shaders::PRIMARY,
-            "primary",
-            &camera_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let reference = compute_pipeline(
-            device,
-            "reference",
-            shaders::PATHTRACE,
-            "reference",
-            &camera_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &ReferenceOptions::default().constants(),
-            &paging,
-        );
-        let normals = compute_pipeline(
-            device,
-            "normals",
-            shaders::SHADE,
-            "normals",
-            &normals_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let shadows = compute_pipeline(
-            device,
-            "shadows",
-            shaders::SHADE,
-            "shadows",
-            &shadows_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let gi = compute_pipeline(
-            device,
-            "gi",
-            shaders::SHADE,
-            "gi_trace",
-            &gi_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let gi_resolve = compute_pipeline(
-            device,
-            "gi resolve",
-            shaders::SHADE,
-            "gi_resolve",
-            &gi_resolve_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
         let gi_cache = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("radiance cache"),
             size: GI_CACHE_SLOTS * GI_SLOT_WORDS * 4,
@@ -2319,43 +2554,37 @@ impl Tracer {
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let samples = compute_pipeline(
+        // The camera's table of the sky's light (#486), built here and not in the first frame.
+        camera_exposure::sky_light(0.0, 1.0);
+        let shader_pages = scene_buffers.pages_made();
+        let pipelines = PassPipelines::build(
             device,
-            "denoise samples",
-            shaders::SHADE,
-            "gi_samples",
-            &samples_layout,
-            &scene_layout,
+            &PassLayouts {
+                camera: &camera_layout,
+                scene: &scene_layout,
+                normals: &normals_layout,
+                shadows: &shadows_layout,
+                mist_sun: &mist_sun_layout,
+                gi: &gi_layout,
+                gi_resolve: &gi_resolve_layout,
+                samples: &samples_layout,
+                shade: &shade_layout,
+                water: &water_layout,
+                specular: &specular_layout,
+                sky_probe: &sky_probe_layout,
+            },
             hw_layout.as_ref(),
-            &[],
-            &paging,
+            ReferenceOptions::default(),
+            &paging.shader_pages(shader_pages),
         );
-        let shade = compute_pipeline(
-            device,
-            "shade",
-            shaders::SHADE,
-            "shade_pass",
-            &shade_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
-        let water = compute_pipeline(
-            device,
-            "water",
-            shaders::SHADE,
-            "water_pass",
-            &water_layout,
-            &scene_layout,
-            hw_layout.as_ref(),
-            &[],
-            &paging,
-        );
+
         let emissive = emissive_materials(table);
+        let emitting = std::time::Instant::now();
         let emitter_index = EmitterIndex::scan(scene, &emissive);
         let emitters = emitter_index.emitters();
+        let last_emitters = emitting.elapsed();
         let emitter_buffer = emitter_buffer(device, &emitters);
+        let emitters_over_budget = emitter_index.boxes() > emitter_index.budget().boxes;
         Ok(Self {
             scene: scene_buffers,
             scene_layout,
@@ -2366,17 +2595,25 @@ impl Tracer {
             emissive,
             emitters,
             emitter_buffer,
+            shader_pages,
+            reference_options: ReferenceOptions::default(),
+            reference_pre_exposure: 0,
+            pre_exposure_pin: None,
             camera_layout,
-            primary,
-            reference,
+            primary: pipelines.primary,
+            reference: pipelines.reference,
             normals_layout,
-            normals,
+            normals: pipelines.normals,
             shadows_layout,
-            shadows,
+            shadows: pipelines.shadows,
+            mist_sun_layout,
+            mist_sun: pipelines.mist_sun,
+            mist_feet,
+            mist_sun_shares,
             gi_layout,
-            gi,
+            gi: pipelines.gi,
             gi_resolve_layout,
-            gi_resolve,
+            gi_resolve: pipelines.gi_resolve,
             gi_cache,
             gi_frame: 0,
             gi_boost: 0,
@@ -2384,25 +2621,48 @@ impl Tracer {
             gi_boost_box: EVERYWHERE,
             camera_position: [0.0; 3],
             emitter_index,
+            emitter_job: None,
+            emitters_stale: false,
+            emitters_in_background: true,
+            emitters_over_budget,
+            emitters_ranked_from: None,
+            emitters_drawn_from: None,
             flat_ambient: false,
             samples_layout,
-            samples,
+            samples: pipelines.samples,
             denoise_pass: denoise::Pass::new(device),
             denoise: Denoise::default(),
             denoise_written: None,
             shade_layout,
-            shade,
+            shade: pipelines.shade,
             water_layout,
-            water,
+            water: pipelines.water,
+            specular_layout,
+            specular: pipelines.specular,
             post: Post::new(device),
+            sky_probe_layout,
+            sky_probe: pipelines.sky_probe,
+            sky_probe_view,
             sun_epoch: 0,
+            light_watch: LightWatch::default(),
+            light_drops: 0,
+            own_light_stale: 0,
+            clock_jumped: false,
+            jump_drop: true,
             history_sun_epoch: 0,
             night: Night::NONE,
             key_is_moon: false,
+            dawn_haze: 1.0,
+            humid_haze: 1.0,
             water_time: 0.0,
             water_pin: None,
             gi_reach_pin: None,
+            gi_rays_pin: None,
+            gi_rays: GiRays::FLOOR,
+            gi_rays_control: None,
+            gi_rays_clock: None,
             water_wind: None,
+            specular_pin: None,
             sun_and_sky_only: false,
             shadow_rays: DEFAULT_SHADOW_RAYS,
             shadow_weight: ShadowWeight::default(),
@@ -2410,6 +2670,7 @@ impl Tracer {
             ground_level: 0.0,
             air_radius_m: None,
             weather: Weather::Clear,
+            falls: Vec::new(),
             leaf_transmission_depth_pin: None,
             cloud_pin: None,
             cloud_state: std::sync::Mutex::new(CloudState::default()),
@@ -2421,9 +2682,11 @@ impl Tracer {
             clouds_reset: std::sync::atomic::AtomicBool::new(false),
             unshadowed: crate::clouds::unshadowed(device),
             look: Look::default(),
+            night_look: crate::night::NightLook::default(),
             stages: Stages::default(),
             last_frame_at: None,
             upscale: UpscalePass::new(device),
+            sharpening: SHARPENING,
             still: Still::new(),
             scene_epoch: 0,
             cuts: Cuts::default(),
@@ -2438,7 +2701,7 @@ impl Tracer {
             last_grow_time: std::time::Duration::ZERO,
             last_upload_submit: std::time::Duration::ZERO,
             last_queue_submit: std::time::Duration::ZERO,
-            last_emitters: std::time::Duration::ZERO,
+            last_emitters,
             peak_growth_bytes: 0,
             peak_rebuild_bytes: 0,
             belt,
@@ -2446,28 +2709,86 @@ impl Tracer {
         })
     }
 
-    /// Finds the emitters of `scene` again, and makes a new buffer of them if they are not what the
-    /// last buffer held. The scan reads the packed level 0 (a few thousand words in most scenes) and
-    /// is made on every update of the scene, so a dig that opens an emitter to the room is seen by
-    /// the next frame.
+    /// Takes in the emitters of the regions that `update` changed, and builds their light tree
+    /// again if they are not what they were (see [`Tracer::refresh_emitters`]). This is made on
+    /// every update of the scene, so a dig that opens an emitter to the room is seen by the next
+    /// frame's samples.
     fn update_emitters(&mut self, device: &wgpu::Device, scene: &Scene, update: &SceneUpdate) {
         let Applied {
             emitters_changed, ..
         } = self.emitter_index.apply(scene, &self.emissive, update);
-        if emitters_changed {
-            let emitters = self.emitter_index.emitters();
+        self.emitters_stale |= emitters_changed;
+        self.refresh_emitters(device);
+        // What an update takes in is what a scan of all of level 0 would find, and the tree is that
+        // of the index unless one is still being built (a scan is the cost that this avoids; it is
+        // checked where it is cheap, which is everywhere but a scene of thousands of boxes).
+        debug_assert!(
+            self.emitter_index.boxes() > 2048
+                || (self.emitter_index == EmitterIndex::scan(scene, &self.emissive)
+                    && (self.emitter_job.is_some()
+                        || self.emitters_over_budget
+                        || self.emitters == self.emitter_index.emitters())),
+            "the emitters of an update are not those of the scene"
+        );
+    }
+
+    /// Takes the light tree that was being built if it is done, and builds one if the emitters have
+    /// changed: here if it is small (or background builds are off), on its own thread if not, which
+    /// fills the GPU buffer too, so that a frame never waits for either. One build runs at a time, and the tree in use until it is
+    /// done is unbiased (see [`crate::emitters`]).
+    fn refresh_emitters(&mut self, device: &wgpu::Device) {
+        if let Some(job) = self.emitter_job.take() {
+            if self.emitters_in_background && !job.is_finished() {
+                self.emitter_job = Some(job);
+                return;
+            }
+            (self.emitters, self.emitter_buffer) =
+                job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        }
+        if !std::mem::take(&mut self.emitters_stale) {
+            return;
+        }
+        let snapshot = self.emitter_index.snapshot();
+        let boxes = snapshot.boxes();
+        let camera = self.emitters_drawn_from;
+        self.emitters_over_budget = boxes > self.emitter_index.budget().boxes;
+        self.emitters_ranked_from = camera;
+        if self.emitters_in_background && boxes > INLINE_BOXES {
+            let device = device.clone();
+            self.emitter_job = Some(std::thread::spawn(move || {
+                let emitters = snapshot.build(camera);
+                let buffer = emitter_buffer(&device, &emitters);
+                (emitters, buffer)
+            }));
+        } else {
+            let emitters = snapshot.build(camera);
             if emitters != self.emitters {
                 self.emitter_buffer = emitter_buffer(device, &emitters);
                 self.emitters = emitters;
             }
         }
-        // What an update takes in is what a scan of all of level 0 would find (a scan is the cost
-        // that it avoids; this is checked where it is cheap, which is everywhere but a scene
-        // of thousands of boxes).
-        debug_assert!(
-            self.emitters.boxes > 2048 || self.emitters == Emitters::of(scene, &self.emissive),
-            "the emitters of an update are not those of the scene"
-        );
+    }
+
+    /// For a frame drawn from `camera` (in Voxels): takes in a tree that has been built, and ranks
+    /// a scene over its budget again if the camera has moved on.
+    fn follow_emitters(&mut self, device: &wgpu::Device, camera: [f64; 3]) {
+        self.emitters_drawn_from = Some(camera);
+        if self.emitters_over_budget && rank_again(self.emitters_ranked_from, camera) {
+            self.emitters_stale = true;
+        }
+        self.refresh_emitters(device);
+    }
+
+    /// Whether a big light tree is built beside the thread that draws (on by default), or on it.
+    pub fn set_background_emitters(&mut self, background: bool) {
+        self.emitters_in_background = background;
+    }
+
+    /// Waits until the tree is that of the emitters as they are now.
+    pub fn wait_for_emitters(&mut self, device: &wgpu::Device) {
+        let background = std::mem::replace(&mut self.emitters_in_background, false);
+        self.refresh_emitters(device);
+        self.emitters_in_background = background;
     }
 
     /// The emitters of the scene as the shaders have them, for tests.
@@ -2491,6 +2812,7 @@ impl Tracer {
     ) {
         self.gi_frame += 1;
         self.camera_position = camera.position;
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
@@ -2499,6 +2821,11 @@ impl Tracer {
         );
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
+        self.light_camera(camera, sun, &key);
+        self.drop_stale_light(encoder, sun);
+        self.gi_rays = self.step_gi_rays(profiler);
+        // This path runs no denoiser: the frame's uniforms say so (see `write_uniforms`).
+        self.denoise_written = None;
         self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0);
         self.encode_atmosphere(
             device,
@@ -2511,9 +2838,9 @@ impl Tracer {
         );
         // Nothing carries over from one call to the next, the exposure included: it settles at
         // once, on this image. (The radiance cache does: it is the world's, not the image's.)
-        self.denoise_written = None;
         self.dispatch_primary(device, queue, profiler, encoder, target, 1.0, None);
         self.gi_boost = self.gi_boost.saturating_sub(1);
+        self.own_light_stale = self.own_light_stale.saturating_sub(1);
     }
 
     /// Records a frame of primary visibility from `camera`, lit by `sun`: the primary pass, one ray
@@ -2576,9 +2903,16 @@ impl Tracer {
         // The key light is settled first: a change of its hands is a new sun (see `KeyLight`).
         let key = self.settle_key(camera, sun);
         self.note_clouds(camera, &key, target.resolution.internal);
+        self.light_camera(camera, sun, &key);
+        // A jump of the light drops everything of the old one (#509). If it is the clock that
+        // jumped, the eye does not adapt from the old time either: the exposure is set at once, as
+        // for a first frame.
+        let clock_set = self.clock_jumped;
+        let dropped = self.drop_stale_light(encoder, sun);
+        let rate = if clock_set && dropped { 1.0 } else { rate };
         // A new sun starts the history over, whatever else is the same: the lit image's shadows
         // are the sun's, and nothing of the old sun's is to be carried into the new one.
-        if self.history_sun_epoch != self.sun_epoch {
+        if dropped || self.history_sun_epoch != self.sun_epoch {
             self.history.reset();
             self.history_sun_epoch = self.sun_epoch;
         }
@@ -2588,12 +2922,15 @@ impl Tracer {
         frame.light_settling(self.edit_settling > 0);
         self.gi_frame += 1;
         self.camera_position = camera.position;
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
             Some(profiler.frames_begun()),
             camera.position,
         );
+        self.denoise_written = Some(frame.write());
+        self.gi_rays = self.step_gi_rays(profiler);
         self.write_uniforms(
             queue,
             camera,
@@ -2615,8 +2952,9 @@ impl Tracer {
             &frame,
             self.stages.smooth_normals,
             (self.gi_boost > 0).then_some(self.gi_boost_box),
+            self.post.light().pre_exposure,
+            self.post.light().precision,
         );
-        self.denoise_written = Some(denoise.written());
         self.dispatch_primary(
             device,
             queue,
@@ -2627,9 +2965,17 @@ impl Tracer {
             Some(&denoise),
         );
         self.gi_boost = self.gi_boost.saturating_sub(1);
+        self.own_light_stale = self.own_light_stale.saturating_sub(1);
         self.edit_settling = self.edit_settling.saturating_sub(1);
-        self.upscale
-            .encode(device, queue, profiler, encoder, &frame, target);
+        self.upscale.encode(
+            device,
+            queue,
+            profiler,
+            encoder,
+            &frame,
+            target,
+            self.sharpening,
+        );
     }
 
     /// Records one more sample of the reference path tracer for every pixel of the reference image
@@ -2672,8 +3018,9 @@ impl Tracer {
         samples: u32,
     ) -> u32 {
         let samples = batch_of(samples, target.reference_size);
-        let view = View::new(camera, sun, &self.night, target);
+        let view = View::new(camera, sun, &self.night, self.haze(), target);
         let first = self.accumulator.begin_batch(&view, samples);
+        self.follow_emitters(device, camera.position);
         self.follow_hw(
             device,
             queue,
@@ -2681,6 +3028,8 @@ impl Tracer {
             camera.position,
         );
         let key = self.settle_key(camera, sun);
+        self.light_camera(camera, sun, &key);
+        self.reference_pre_exposure = self.post.light().pre_exposure;
         self.write_uniforms(queue, camera, &key, (first, CENTRE, samples), 0);
         self.encode_atmosphere(
             device,
@@ -2740,6 +3089,7 @@ impl Tracer {
             !matches!(self.debug_view, DebugView::Lit | DebugView::CacheCells),
             Exposed::Reference,
             metering,
+            self.reference_pre_exposure,
         );
     }
 
@@ -2780,7 +3130,7 @@ impl Tracer {
         });
         self.last_frame_at = Some(now);
         let key = (
-            View::new(camera, sun, &self.night, target),
+            View::new(camera, sun, &self.night, self.haze(), target),
             self.scene_epoch,
         );
         let was_showing = matches!(self.still.last_plan(), Plan::Reference { .. });
@@ -2822,6 +3172,56 @@ impl Tracer {
         plan
     }
 
+    /// Makes the pipelines again when the scene has grown into a page the shaders do not declare:
+    /// a scene in the first page is read with no page branch (`brick_word` of one page is a plain
+    /// index), and each page the scene reaches into adds a branch. It never goes back down, so a
+    /// scene that shrinks and grows does not make them again and again. Called after every change
+    /// of the scene's buffers and before any pass is recorded.
+    fn follow_pages(&mut self, device: &wgpu::Device) {
+        let made = self.scene.pages_made();
+        if made <= self.shader_pages {
+            return;
+        }
+        self.shader_pages = made;
+        let pipelines = PassPipelines::build(
+            device,
+            &PassLayouts {
+                camera: &self.camera_layout,
+                scene: &self.scene_layout,
+                normals: &self.normals_layout,
+                shadows: &self.shadows_layout,
+                mist_sun: &self.mist_sun_layout,
+                gi: &self.gi_layout,
+                gi_resolve: &self.gi_resolve_layout,
+                samples: &self.samples_layout,
+                shade: &self.shade_layout,
+                water: &self.water_layout,
+                specular: &self.specular_layout,
+                sky_probe: &self.sky_probe_layout,
+            },
+            self.hw.as_ref().map(|h| &h.layout),
+            self.reference_options,
+            &self.paging.shader_pages(made),
+        );
+        self.primary = pipelines.primary;
+        self.reference = pipelines.reference;
+        self.normals = pipelines.normals;
+        self.shadows = pipelines.shadows;
+        self.mist_sun = pipelines.mist_sun;
+        self.gi = pipelines.gi;
+        self.gi_resolve = pipelines.gi_resolve;
+        self.samples = pipelines.samples;
+        self.shade = pipelines.shade;
+        self.water = pipelines.water;
+        self.specular = pipelines.specular;
+        self.sky_probe = pipelines.sky_probe;
+    }
+
+    /// How many brick pages the tracing shaders declare (see [`Tracer::follow_pages`]).
+    pub fn shader_pages(&self) -> u32 {
+        self.shader_pages
+    }
+
     /// Brings the GPU copy of the Planet up to date with `scene`, which `update` describes the
     /// change to, and starts the reference image over. Only what changed is written, unless it
     /// no longer fits in the buffers, when all of `scene` is uploaded again.
@@ -2833,6 +3233,7 @@ impl Tracer {
         update: &SceneUpdate,
     ) -> Result<()> {
         self.update_scene_buffers(device, queue, scene, update)?;
+        self.follow_pages(device);
         if let Some(hw) = &mut self.hw {
             hw.scene
                 .update(device, queue, &self.scene.group, scene, update);
@@ -3264,7 +3665,8 @@ impl Tracer {
         self.last_grow_time
     }
 
-    /// The host's time in the emitter index of the last [`Tracer::update_scene`].
+    /// The host's time in the emitter index and light tree of [`Tracer::build`] or the last
+    /// [`Tracer::update_scene`].
     pub fn last_emitters(&self) -> std::time::Duration {
         self.last_emitters
     }
@@ -3385,13 +3787,49 @@ impl Tracer {
         }
     }
 
-    /// The air the look has, scaled to the Planet's radius if one was set.
+    /// Sets how much the dawn haze thickens the air's Mie layer, 1 (clear) and up: what the
+    /// day's sky says ([`crate::DaySky::dawn_haze`]). A sun that was set without a time of day
+    /// has no morning, and its air is clear.
+    pub(crate) fn set_dawn_haze(&mut self, thickening: f32) {
+        self.dawn_haze = thickening;
+    }
+
+    /// Sets how much the Weather's humidity (rain, fog) thickens the air's Mie layer, on top of
+    /// the dawn haze: 1 is dry, the default, and anything under it or not finite is 1. There is
+    /// one haze model, and this is the Weather's input to it (#344).
+    pub fn set_humid_haze(&mut self, thickening: f32) {
+        self.humid_haze = if thickening.is_finite() {
+            thickening.max(1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The Weather's share of the haze ([`Tracer::set_humid_haze`]).
+    pub(crate) fn humid_haze(&self) -> f32 {
+        self.humid_haze
+    }
+
+    /// How many times thicker the air's Mie layer is than a clear day's: the dawn haze times the
+    /// humidity's.
+    pub fn haze(&self) -> f32 {
+        self.dawn_haze * self.humid_haze
+    }
+
+    /// The air the look has, scaled to the Planet's radius if one was set, with the haze of the
+    /// hour and the Weather.
     fn air(&self) -> Option<crate::atmosphere::Atmosphere> {
-        let air = self.look.atmosphere?;
-        Some(match self.air_radius_m {
+        let mut air = self.look.atmosphere?;
+        let glow = self.night_look.glow;
+        for c in 0..3 {
+            air.night_floor.horizon[c] *= glow;
+            air.night_floor.zenith[c] *= glow;
+        }
+        let air = match self.air_radius_m {
             Some(radius) => air.at_radius(radius as f32),
             None => air,
-        })
+        };
+        Some(air.with_haze(self.haze()))
     }
 
     /// The atmosphere's view of `camera` and `sun` on an image of `size` pixels.
@@ -3403,13 +3841,98 @@ impl Tracer {
     ) -> AtmosphereView {
         let up = camera.horizon_up;
         let above: f64 = (0..3).map(|a| camera.position[a] * up[a]).sum();
-        AtmosphereView {
+        let mut view = AtmosphereView {
             camera_height: (above - self.ground_level) / brick_store::VOXELS_PER_METRE,
             up: up.map(|c| c as f32),
             sun_direction: sun.direction(),
             aspect: width as f32 / height.max(1) as f32,
             night_level: self.night.level,
+            twilight: 1.0,
+            // The frame's, once [`Tracer::light_camera`] has set it.
+            pre_exposure: self.post.light().pre_exposure,
+        };
+        if let Some(air) = self.look.atmosphere {
+            let air = self.air_radius_m.map_or(air, |r| air.at_radius(r as f32));
+            view.twilight = crate::night::twilight(
+                view.mu_s().asin().to_degrees(),
+                post::lift_in_the_air(view.camera_height as f32, air.top_height),
+            );
         }
+        view
+    }
+
+    /// Sets the light that the next frame of `camera` and `sun` is exposed for, and with it the
+    /// frame's pre-exposure: before the frame's uniforms are written.
+    fn light_camera(&mut self, camera: &Camera, sun: &Sun, key: &KeyLight) {
+        let mut light = self.camera_light(camera, sun);
+        // A debug view's colours are not light and are drawn as they are, so its frames are not
+        // pre-exposed: what reads them back reads the colours. (The history length is drawn over
+        // the lit image.)
+        let lit = matches!(self.debug_view, DebugView::Lit | DebugView::HistoryLength);
+        light.pre_exposure = if lit {
+            self.pre_exposure_pin.unwrap_or_else(|| {
+                camera_exposure::pre_exposure_stops(
+                    light.ev100,
+                    key.radiance,
+                    key.light.angular_radius(),
+                )
+            })
+        } else {
+            0
+        };
+        self.post.set_light(light);
+    }
+
+    /// Drops the light gathered under the last frame's sun if the light of this one, set by
+    /// [`Tracer::light_camera`], jumped from it (#509, [`crate::light_watch`]): records the clearing
+    /// of the radiance cache, ahead of every pass that reads it, and has the clouds start over what
+    /// they keep of the light. Says whether it did; the caller drops its own histories.
+    fn drop_stale_light(&mut self, encoder: &mut wgpu::CommandEncoder, sun: &Sun) -> bool {
+        let now = self.post.light();
+        let light = Light {
+            sun: sun.direction(),
+            ev100: now.ev100,
+            unfaded_ev100: now.unfaded_ev100,
+        };
+        let clock_set = std::mem::take(&mut self.clock_jumped);
+        let jumped = self.light_watch.step(light, clock_set) && self.jump_drop;
+        if jumped {
+            self.light_drops += 1;
+            self.own_light_stale = STALE_OWN_LIGHT_FRAMES;
+            encoder.clear_buffer(&self.gi_cache, 0, None);
+            if let Some(clouds) = self.clouds.get_mut().unwrap().as_mut() {
+                clouds.light_jumped();
+            }
+        }
+        jumped
+    }
+
+    /// The world clock was set, or stepped far ([`crate::daylight::Daylight::step`]'s `jumped`).
+    pub(crate) fn clock_jumped(&mut self) {
+        self.clock_jumped = true;
+    }
+
+    /// Whether a jump of the light drops what was gathered under the old one (on, but for a test
+    /// that needs the old light kept to compare with).
+    pub fn set_jump_drop(&mut self, on: bool) {
+        self.jump_drop = on;
+    }
+
+    /// How many times a jump of the light has dropped what was gathered under the old one (#509).
+    /// A running clock never moves it.
+    pub fn light_drops(&self) -> u64 {
+        self.light_drops
+    }
+
+    /// Holds the pre-exposure at `stops` whatever the light is (`None` puts it back), for tests:
+    /// no other value of it may change what is seen.
+    pub fn pin_pre_exposure(&mut self, stops: Option<u32>) {
+        self.pre_exposure_pin = stops.map(|s| s.min(camera_exposure::PRE_EXPOSURE_MAX_STOPS));
+    }
+
+    /// The stops of pre-exposure of the last frame.
+    pub fn pre_exposure_stops(&self) -> u32 {
+        self.post.light().pre_exposure
     }
 
     /// Records the atmosphere's pass for the view of `camera` and `sun` on an image of `size`
@@ -3425,6 +3948,11 @@ impl Tracer {
         sun: &Sun,
         size: (u32, u32),
     ) {
+        // The water's mirror table is the water tier's size (#487).
+        let mirror = self.water_tier().mirror_sky;
+        self.atmosphere.set_mirror_size(device, mirror);
+        // Before the air: the aerial perspective reads how much sky the camera sees.
+        self.encode_sky_probe(device, queue, profiler, encoder, camera);
         if let Some(air) = self.air() {
             let view = self.atmosphere_view(camera, sun, size);
             self.atmosphere.encode(
@@ -3433,10 +3961,134 @@ impl Tracer {
                 profiler,
                 encoder,
                 &self.camera_buffer,
+                self.post.sky_share(),
                 &air,
                 &view,
             );
         }
+    }
+
+    /// The light the camera of `camera` and `sun` is exposed for (#486): of the open air at its
+    /// place, which the display pass then narrows by how much sky reaches it.
+    fn camera_light(&self, camera: &Camera, sun: &Sun) -> CameraLight {
+        let view = self.atmosphere_view(camera, sun, (1, 1));
+        let mu_s = view.mu_s();
+        let air = self
+            .air()
+            .unwrap_or(crate::atmosphere::Atmosphere::PHYSICAL);
+        let (moon_light, moon_mu) = match self.night.moon {
+            Some(moon) => {
+                let mu: f32 = (0..3)
+                    .map(|a| view.up[a] * moon.direction[a])
+                    .sum::<f32>()
+                    .clamp(-1.0, 1.0);
+                let through = air.sun_transmittance(air.observer_height, mu);
+                let up = air.disc_up(mu, moon.angular_radius);
+                (std::array::from_fn(|c| moon.light[c] * through[c] * up), mu)
+            }
+            None => ([0.0; 3], 0.0),
+        };
+        // A look with no atmosphere is lit in no physical unit: the pixels alone meter it.
+        let physical = self.air().is_some();
+        let elevation = mu_s.clamp(-1.0, 1.0).asin().to_degrees();
+        let outdoors = |twilight: f32| Outdoors {
+            air: &air,
+            mu_s,
+            haze: self.haze(),
+            night_level: self.night.level,
+            moon_light,
+            moon_mu,
+            night_limit: self.night_look.limit_ev100,
+            twilight,
+        };
+        let metered =
+            |twilight: f32| physical.then(|| camera_exposure::outdoor_ev100(&outdoors(twilight)));
+        let ev100 = metered(view.twilight);
+        let lift = if physical {
+            post::lift_in_the_air(view.camera_height as f32, air.top_height)
+        } else {
+            1.0
+        };
+        let night = if physical {
+            crate::night::grade_weight(elevation)
+        } else {
+            0.0
+        };
+        CameraLight {
+            ev100,
+            unfaded_ev100: metered(1.0),
+            precision: camera_exposure::light_precision(ev100),
+            night,
+            look: self.night_look,
+            // Only as night comes, and only near the ground: from space the Planet's day side is in
+            // the picture.
+            moonlit: camera_exposure::moon_share(&air, moon_light, moon_mu)
+                * self.night_look.moon_tint
+                * night
+                * lift,
+            // From space there is no evening.
+            dusk: if physical {
+                crate::night::dusk(elevation) * lift
+            } else {
+                0.0
+            },
+            above_night: if physical {
+                camera_exposure::stops_above_night(&outdoors(view.twilight))
+            } else {
+                0.0
+            },
+            golden: if physical {
+                crate::post::golden_hour(elevation)
+            } else {
+                0.0
+            },
+            calm_sky: if physical {
+                crate::post::calm_sky(elevation)
+            } else {
+                0.0
+            },
+            trim_up: camera_exposure::trim_up_stops(elevation),
+            trim_down: ev100.map_or(camera_exposure::TRIM_DOWN_STOPS, |ev100| {
+                camera_exposure::trim_down_stops(ev100, lift)
+            }),
+            lift,
+            // [`Tracer::light_camera`] sets it: it depends on the key light too.
+            pre_exposure: 0,
+        }
+    }
+
+    /// The buffer the sky share's pass writes, the share in its first word.
+    pub(crate) fn sky_share(&self) -> &wgpu::Buffer {
+        self.post.sky_share()
+    }
+
+    /// Records the sky share's pass (`sky_probe.wgsl`): the camera's uniform must have been written.
+    fn encode_sky_probe(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        camera: &Camera,
+    ) {
+        let [x, y, z] = camera.horizon_up.map(|c| c as f32);
+        queue.write_buffer(&self.sky_probe_view, 0, bytemuck::bytes_of(&[x, y, z, 0.0]));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky probe"),
+            layout: &self.sky_probe_layout,
+            entries: &[
+                buffer_entry(0, &self.camera_buffer),
+                buffer_entry(1, &self.sky_probe_view),
+                buffer_entry(2, self.post.sky_share()),
+                buffer_entry(4, &self.materials),
+            ],
+        });
+        let mut pass = profiler.compute_pass(encoder, "sky_probe");
+        pass.set_pipeline(&self.sky_probe);
+        pass.set_bind_group(0, &self.scene.group, &[]);
+        self.bind_hw(&mut pass);
+        pass.set_bind_group(1, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
     }
 
     /// Says that the sun was changed (turned, or another one set), not that it moves with the
@@ -3467,7 +4119,6 @@ impl Tracer {
     /// going; a caller that puts the sky somewhere else says so with [`Tracer::sun_changed`].
     pub fn set_night(&mut self, night: Night) {
         self.night = night;
-        self.post.set_night_level(night.level);
     }
 
     pub fn night(&self) -> Night {
@@ -3506,6 +4157,24 @@ impl Tracer {
         })
     }
 
+    /// Sets what the specular lobe traces ([`SpecularTier`]): goldens and tests pin it; the game
+    /// draws at the machine's ([`Tracer::specular_tier`]).
+    pub fn set_specular_tier(&mut self, tier: SpecularTier) {
+        self.specular_pin = Some(tier);
+    }
+
+    /// Lifts the pin of [`Tracer::set_specular_tier`] with `None`, or sets one.
+    pub fn pin_specular_tier(&mut self, tier: Option<SpecularTier>) {
+        self.specular_pin = tier;
+    }
+
+    /// The tier the specular lobe draws at: the pinned one, or else the machine's.
+    pub fn specular_tier(&self) -> SpecularTier {
+        self.specular_pin.unwrap_or_else(|| {
+            SpecularTier::for_machine(&machine::profile(), self.backend().is_hardware())
+        })
+    }
+
     /// Sets how far Primary's bounce rays look (#406). The default is the machine's
     /// ([`GiReach::for_machine`]); goldens and tests pin [`GiReach::FLOOR`].
     pub fn set_gi_reach(&mut self, reach: GiReach) {
@@ -3525,6 +4194,51 @@ impl Tracer {
             .unwrap_or_else(|| {
                 GiReach::for_machine(&machine::profile(), self.backend().is_hardware())
             })
+    }
+
+    /// Pins how many bounce rays a 2 x 2 block traces near the camera (#489), or lets the measured
+    /// time choose again with `None`.
+    pub fn pin_gi_rays(&mut self, rays: Option<GiRays>) {
+        self.gi_rays_pin = rays;
+    }
+
+    /// Pins the rays at the machine's most, or at `--gi-rays`: for the tools, whose pictures and
+    /// timings must not follow this run's clock.
+    pub fn pin_gi_rays_to_machine(&mut self) {
+        let ceiling = GiRays::for_machine(&machine::profile(), self.backend().is_hardware());
+        self.gi_rays_pin = Some(crate::gi::process_gi_rays().unwrap_or(ceiling));
+    }
+
+    /// The rays the last Primary frame was drawn with.
+    pub fn gi_rays(&self) -> GiRays {
+        self.gi_rays
+    }
+
+    /// The rays of a Primary frame: the pinned ones, else the controller's, told the `gi` pass's
+    /// time of the frames before. A device that does not time its passes holds the floor.
+    fn step_gi_rays(&mut self, profiler: &Profiler) -> GiRays {
+        if let Some(rays) = self.gi_rays_pin.or_else(crate::gi::process_gi_rays) {
+            return rays;
+        }
+        let ceiling = GiRays::for_machine(&machine::profile(), self.backend().is_hardware());
+        if ceiling == GiRays::FLOOR || !profiler.supported() {
+            return GiRays::FLOOR;
+        }
+        let now = std::time::Instant::now();
+        let dt = self
+            .gi_rays_clock
+            .replace(now)
+            .map_or(0.0, |at| now.duration_since(at).as_secs_f64());
+        let hz = self.cloud_state.get_mut().unwrap().settings.target_hz;
+        let control = self
+            .gi_rays_control
+            .get_or_insert_with(|| crate::gi::rays_controller(ceiling, hz));
+        control.set_target_hz(hz);
+        let pass = profiler.timings().pass("gi").filter(|pass| pass.active);
+        if let Some(ms) = pass.and_then(|pass| pass.times.last()) {
+            control.observe(ms, dt);
+        }
+        control.tier()
     }
 
     /// Sets the wind the water's waves are weighted by, in metres a second in the Planet's frame
@@ -3550,7 +4264,10 @@ impl Tracer {
     pub fn key_light(&self, camera: &Camera, sun: &Sun) -> KeyLight {
         let view = self.atmosphere_view(camera, sun, (1, 1));
         let sun_radiance = match self.air() {
-            Some(air) => air.sun_light_on_ground(view.mu_s()),
+            Some(air) => {
+                let up = air.disc_up(view.mu_s(), sun.angular_radius());
+                air.sun_light_on_ground(view.mu_s()).map(|c| c * up)
+            }
             None => self.look.sun,
         };
         let by_the_sun = KeyLight {
@@ -3568,7 +4285,8 @@ impl Tracer {
         let moon_radiance = match self.air() {
             Some(air) => {
                 let through = air.sun_transmittance(air.observer_height, mu_moon);
-                std::array::from_fn(|c| moon.light[c] * through[c])
+                let up = air.disc_up(mu_moon, moon.angular_radius);
+                std::array::from_fn(|c| moon.light[c] * through[c] * up)
             }
             None if mu_moon > 0.0 => moon.light,
             None => [0.0; 3],
@@ -3582,7 +4300,10 @@ impl Tracer {
             },
             _ => by_the_sun,
         };
-        let fade = smoothstep((sun_light - moon_light).abs() / KEY_FADE);
+        let fade = key_fade(
+            (sun_light - moon_light).abs(),
+            self.camera_light(camera, sun).ev100,
+        );
         key.radiance = key.radiance.map(|c| c * fade);
         key
     }
@@ -3635,6 +4356,16 @@ impl Tracer {
     pub fn set_look(&mut self, look: Look) {
         if look != self.look {
             self.look = look;
+            self.restart_reference();
+            self.history.reset();
+        }
+    }
+
+    /// Sets the night look's variants ([`crate::night::NightLook`]), as [`Tracer::set_look`] does
+    /// the palette.
+    pub fn set_night_look(&mut self, night_look: crate::night::NightLook) {
+        if night_look != self.night_look {
+            self.night_look = night_look;
             self.restart_reference();
             self.history.reset();
         }
@@ -3695,6 +4426,13 @@ impl Tracer {
         }
     }
 
+    /// Sets how strongly the upscaled image is sharpened (#489), from 0 (none) to 1; what is
+    /// outside is cut to it. A `Tracer` has [`SHARPENING`]. It changes the presented image only,
+    /// never the history, so nothing starts over.
+    pub fn set_sharpening(&mut self, strength: f32) {
+        self.sharpening = strength.clamp(0.0, 1.0);
+    }
+
     /// Chooses how `shadows` weighs the light of each of its rays ([`ShadowWeight`]). The
     /// upscaler's history and the denoiser's start over: they hold the other weight's light.
     pub fn set_shadow_weight(&mut self, weight: ShadowWeight) {
@@ -3748,6 +4486,7 @@ impl Tracer {
     /// Builds the reference pipeline with `options` (see [`ReferenceOptions`]) and starts its
     /// image over. For tests.
     pub fn set_reference_options(&mut self, device: &wgpu::Device, options: ReferenceOptions) {
+        self.reference_options = options;
         self.reference = compute_pipeline(
             device,
             "reference",
@@ -3757,7 +4496,7 @@ impl Tracer {
             &self.scene_layout,
             self.hw.as_ref().map(|h| &h.layout),
             &options.constants(),
-            &self.paging,
+            &self.paging.shader_pages(self.shader_pages),
         );
         self.restart_reference();
     }
@@ -3860,14 +4599,18 @@ impl Tracer {
                 None => [0.0, 1.0, 0.0, 2.0],
             },
             moon_disc: match &self.night.moon {
-                Some(_) => [MOON_DISC[0], MOON_DISC[1], MOON_DISC[2], 1.0],
+                Some(moon) => {
+                    let [r, g, b] = crate::night::disc_radiance(moon.light, moon.angular_radius);
+                    [r, g, b, 1.0]
+                }
                 None => [0.0; 4],
             },
             night: [
                 self.night.stars,
                 self.night.moon.map_or(0.0, |moon| moon.visible),
-                0.0,
-                0.0,
+                // How violet the sky, the far haze and the water's mirror are (#490).
+                self.night_look.violet * self.post.light().night,
+                self.post.light().calm_sky,
             ],
             star_rows: self.night.star_rows.map(|[x, y, z]| [x, y, z, 0.0]),
             water: [self.water_time, 0.0, 0.0, 0.0],
@@ -3884,7 +4627,29 @@ impl Tracer {
                     0,
                 ]
             },
-            gi_reach: [self.gi_reach().reach(), 0.0, 0.0, 0.0],
+            gi_reach: [
+                self.gi_reach().reach(),
+                f32::from(u8::from(self.own_light_stale > 0)),
+                self.gi_rays.per_block as f32,
+                0.0,
+            ],
+            specular: [
+                f32::from(u8::from(self.specular_tier().mirror_rays)),
+                0.0,
+                0.0,
+                0.0,
+            ],
+            pre_exposure: {
+                let scale = camera_exposure::pre_exposure_scale(self.post.light().pre_exposure);
+                let unscale = scale.recip();
+                // Only the à-trous filter's image is half float, so only it is stored scaled.
+                let denoised = if self.denoise == Denoise::Full && self.denoise_written.is_some() {
+                    unscale
+                } else {
+                    1.0
+                };
+                [scale, unscale, denoised, 0.0]
+            },
         };
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
     }
@@ -3933,6 +4698,7 @@ impl Tracer {
             self.dispatch_shadows(device, profiler, encoder, target);
             self.dispatch_gi(device, profiler, encoder, target, clouds);
             self.dispatch_water(device, profiler, encoder, target, clouds);
+            self.dispatch_specular(device, profiler, encoder, target, clouds);
             let written = self.dispatch_denoise(device, queue, profiler, encoder, target, denoise);
             self.dispatch_shade(device, profiler, encoder, target, written, clouds);
             // The clouds go over the lit image, after `shade` and before `post`.
@@ -3952,6 +4718,7 @@ impl Tracer {
             debug,
             Exposed::Primary,
             Metering::Adapt(rate),
+            self.post.light().pre_exposure,
         );
     }
 
@@ -3963,16 +4730,43 @@ impl Tracer {
     /// A clear sky holds no memory of the pass: going back to clear frees it (the kernels stay, so
     /// that turning the clouds on again builds no pipeline).
     pub fn set_weather(&mut self, weather: Weather) {
-        if weather.is_clear()
-            && let Some(clouds) = self.clouds.get_mut().unwrap().as_mut()
-        {
-            clouds.release();
-        }
         self.weather = weather;
+        self.release_clouds_if_clear();
     }
 
     pub fn weather(&self) -> Weather {
         self.weather
+    }
+
+    /// Sets the feet of the falls near the camera (#371), picked by the client from the
+    /// generator's list ([`brick_store::nearest_fall_feet`]): at most [`brick_store::MAX_FALLS`],
+    /// nearest first, in Voxels in the Planet's frame. The cloud pass draws a light mist at each
+    /// foot and runs for them even under a clear sky; an empty list under a clear sky lets the
+    /// pass release its memory.
+    pub fn set_falls(&mut self, feet: &[brick_store::FallFoot]) {
+        self.falls.clear();
+        self.falls
+            .extend(feet.iter().take(brick_store::MAX_FALLS).map(|f| {
+                let at = f.at.map(|v| (v / brick_store::VOXELS_PER_METRE) as f32);
+                (at, [f.size[0], f.size[1], f.strength()])
+            }));
+        self.release_clouds_if_clear();
+    }
+
+    /// The falls' feet and mist sizes the cloud pass has, in metres from the Planet's centre (tests).
+    pub fn falls(&self) -> &[([f32; 3], [f32; 3])] {
+        &self.falls
+    }
+
+    /// Releases the cloud pass's memory when neither clouds nor mist are drawn: a clear sky with no
+    /// fall near.
+    fn release_clouds_if_clear(&mut self) {
+        if self.weather.is_clear()
+            && self.falls.is_empty()
+            && let Some(clouds) = self.clouds.get_mut().unwrap().as_mut()
+        {
+            clouds.release();
+        }
     }
 
     /// Pins the foliage shadow-ray depth (#402), or lets the machine choose it with `None` (tests).
@@ -4200,7 +4994,7 @@ impl Tracer {
     /// Notes the view of a frame for the cloud pass: it draws only under a Weather, over a Planet.
     fn note_clouds(&mut self, camera: &Camera, key: &KeyLight, internal: (u32, u32)) {
         self.set_cloud_internal(internal);
-        let on = !self.weather.is_clear() && self.ground_level > 0.0;
+        let on = (!self.weather.is_clear() || !self.falls.is_empty()) && self.ground_level > 0.0;
         self.cloud_view = on.then(|| CloudView {
             camera: *camera,
             key_dir: key.light.direction(),
@@ -4222,9 +5016,13 @@ impl Tracer {
         encoder: &mut wgpu::CommandEncoder,
         target: &Target,
     ) -> bool {
-        let (Some(view), Weather::Override(weather)) = (&self.cloud_view, &self.weather) else {
+        let Some(view) = &self.cloud_view else {
             self.restore_clear_sky(device, queue, profiler, encoder);
             return false;
+        };
+        let weather = match &self.weather {
+            Weather::Override(weather) => Some(weather),
+            Weather::Clear => None,
         };
         let mut guard = self.clouds.lock().unwrap();
         let made = guard.is_none();
@@ -4265,6 +5063,8 @@ impl Tracer {
             encoder,
             view,
             weather,
+            &self.falls,
+            self.water_time,
             &tier,
             self.cloud_counters,
             self.cloud_pin.is_none(),
@@ -4273,8 +5073,73 @@ impl Tracer {
             &self.frame_buffer,
             &target.gbuffer,
             &target.lit_hdr,
+            self.post.light().pre_exposure,
         );
+        self.dispatch_mist_sun(device, queue, encoder, clouds);
         true
+    }
+
+    /// The sun at each fall's mist past the land (`mist_sun` in `shade.wgsl`), copied to where the
+    /// cloud pass reads it. Nothing with no fall near.
+    fn dispatch_mist_sun(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        clouds: &Clouds,
+    ) {
+        let count = self.falls.len().min(brick_store::MAX_FALLS);
+        if count == 0 {
+            return;
+        }
+        let mut feet = [[[0.0f32; 4]; brick_store::MAX_FALLS]; 2];
+        for (i, (at, size)) in self.falls.iter().take(count).enumerate() {
+            feet[0][i] = [at[0], at[1], at[2], 0.0];
+            feet[1][i] = [size[0], size[1], 0.0, 0.0];
+        }
+        queue.write_buffer(&self.mist_feet, 0, bytemuck::bytes_of(&feet));
+        let shares = self.mist_sun_shares.create_view(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mist sun"),
+            layout: &self.mist_sun_layout,
+            entries: &[
+                buffer_entry(2, &self.frame_buffer),
+                buffer_entry(4, &self.materials),
+                buffer_entry(40, &self.mist_feet),
+                wgpu::BindGroupEntry {
+                    binding: 41,
+                    resource: wgpu::BindingResource::TextureView(&shares),
+                },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mist sun"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.mist_sun);
+            pass.set_bind_group(0, &self.scene.group, &[]);
+            self.bind_hw(&mut pass);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(count as u32, 1, 1);
+        }
+        let (target, at) = clouds.mist_sun_target();
+        encoder.copy_texture_to_buffer(
+            self.mist_sun_shares.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: target,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: at,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: count as u32,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// The cloud pass over the lit image, after [`Tracer::prepare_clouds`] of the frame.
@@ -4292,6 +5157,8 @@ impl Tracer {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        // No clouds in this frame: the water reads `ground_sky` itself (#487).
+        self.atmosphere.set_mirror_live(false);
         if let Some(clouds) = self.clouds.lock().unwrap().as_mut() {
             clouds.restore_sky(
                 device,
@@ -4433,11 +5300,12 @@ impl Tracer {
         pass.set_bind_group(0, &self.scene.group, &[]);
         self.bind_hw(&mut pass);
         pass.set_bind_group(1, &group, &[]);
-        // One pixel of each 2 x 2 block (`gi_lattice_offset`): a quarter of the threads.
+        // One pixel of each 2 x 2 block (`gi_lattice_offset`), a quarter of the threads, and a layer
+        // more for each further ray near the camera (`gi_traced`).
         pass.dispatch_workgroups(
             width.div_ceil(2).div_ceil(8),
             height.div_ceil(2).div_ceil(8),
-            1,
+            self.gi_rays.per_block,
         );
         pass.set_pipeline(&self.gi_resolve);
         pass.set_bind_group(0, &self.scene.group, &[]);
@@ -4447,9 +5315,8 @@ impl Tracer {
     }
 
     /// The water's pass (`water_pass` in `shade.wgsl`, #369), timed as `water`: the albedo of every
-    /// water pixel seen straight on, and on a tier that traces the reflection one mirror ray's lit hit.
-    /// After `gi`, which folds the frame's samples into the radiance cache the mirror's hit is lit
-    /// from; the lit image's pass reads what it writes.
+    /// water pixel seen straight on, and its mirror ray's lit hit on a tier that traces the
+    /// reflection.
     fn dispatch_water(
         &self,
         device: &wgpu::Device,
@@ -4458,36 +5325,95 @@ impl Tracer {
         target: &Target,
         clouds: bool,
     ) {
+        self.dispatch_reflection(
+            device,
+            profiler,
+            encoder,
+            target,
+            clouds,
+            ReflectionPass {
+                name: "water",
+                layout: &self.water_layout,
+                pipeline: &self.water,
+                outputs: &[
+                    plane_entry(WATER_ALBEDO_OUT_BINDING, &target.water_albedo),
+                    plane_entry(WATER_MIRROR_OUT_BINDING, &target.water_mirror),
+                ],
+                traces: true,
+            },
+        );
+    }
+
+    /// The mirror ray of polished surfaces (`specular` in `shade.wgsl`, #404), timed as
+    /// `specular`. On a tier that traces none the pass is there and empty, so that the frame's
+    /// passes are the same on every machine; `shade_pass` then reads nothing of its image.
+    fn dispatch_specular(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        clouds: bool,
+    ) {
+        self.dispatch_reflection(
+            device,
+            profiler,
+            encoder,
+            target,
+            clouds,
+            ReflectionPass {
+                name: "specular",
+                layout: &self.specular_layout,
+                pipeline: &self.specular,
+                outputs: &[plane_entry(GLOSSY_OUT_BINDING, &target.glossy)],
+                traces: self.specular_tier().mirror_rays,
+            },
+        );
+    }
+
+    /// A pass that traces reflection rays, after `gi`, which folds the frame's samples into the
+    /// radiance cache that a ray's landing is lit from; the lit image's pass reads what it writes.
+    fn dispatch_reflection(
+        &self,
+        device: &wgpu::Device,
+        profiler: &mut Profiler,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        clouds: bool,
+        reflection: ReflectionPass<'_>,
+    ) {
         let view = plane_entry;
         let guard = self.clouds.lock().unwrap();
         let (shadow_uniform, shadow_map) = self.cloud_shadow_bindings(guard.as_deref(), clouds);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("water"),
-            layout: &self.water_layout,
+            label: Some(reflection.name),
+            layout: reflection.layout,
             entries: &[
                 buffer_entry(0, &self.camera_buffer),
                 buffer_entry(2, &self.frame_buffer),
                 buffer_entry(4, &self.materials),
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
+                view(8, &target.normals),
                 buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
-                view(WATER_ALBEDO_OUT_BINDING, &target.water_albedo),
-                view(WATER_MIRROR_OUT_BINDING, &target.water_mirror),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
             .into_iter()
+            .chain(reflection.outputs.iter().cloned())
             .chain(self.atmosphere.entries())
             .collect::<Vec<_>>(),
         });
         let (width, height) = target.resolution.internal;
-        let mut pass = profiler.compute_pass(encoder, "water");
-        pass.set_pipeline(&self.water);
+        let mut pass = profiler.compute_pass(encoder, reflection.name);
+        pass.set_pipeline(reflection.pipeline);
         pass.set_bind_group(0, &self.scene.group, &[]);
         self.bind_hw(&mut pass);
         pass.set_bind_group(1, &group, &[]);
-        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        if reflection.traces {
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
     }
 
     /// The denoiser (`denoise.rs`, #55), in one timed pass called `denoise`: the frame's samples of
@@ -4578,6 +5504,7 @@ impl Tracer {
                 view(5, &target.gbuffer),
                 view(6, &target.surface),
                 view(8, &target.normals),
+                buffer_entry(EMITTERS_BINDING, &self.emitter_buffer),
                 buffer_entry(GI_CACHE_BINDING, &self.gi_cache),
                 view(
                     DENOISED_BINDING,
@@ -4585,6 +5512,7 @@ impl Tracer {
                 ),
                 view(WATER_ALBEDO_BINDING, &target.water_albedo),
                 view(WATER_MIRROR_BINDING, &target.water_mirror),
+                view(GLOSSY_BINDING, &target.glossy),
                 buffer_entry(28, shadow_uniform),
                 view_entry(29, shadow_map),
             ]
@@ -4762,7 +5690,7 @@ impl Tracer {
             &self.scene_layout,
             self.hw.as_ref().map(|h| &h.layout),
             &[],
-            &self.paging,
+            &self.paging.shader_pages(self.shader_pages),
         );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
@@ -4877,6 +5805,20 @@ fn merged_boost_box(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_key_fade_is_the_same_at_two_scales_of_light() {
+        use super::{KEY_FADE, key_fade};
+        use crate::camera_exposure::{NIGHT_LIMIT_EV100, SUNLIT_FACE_EV100, light_precision};
+        let night = light_precision(Some(NIGHT_LIMIT_EV100));
+        for part in [0.0, 0.1, 0.5, 0.9, 1.0, 2.0] {
+            let day = key_fade(part * KEY_FADE, Some(SUNLIT_FACE_EV100));
+            let dark = key_fade(part * KEY_FADE / night, Some(NIGHT_LIMIT_EV100));
+            assert_eq!(day, dark, "at {part} of the window");
+        }
+        // By day it is what it was.
+        assert_eq!(key_fade(KEY_FADE / 2.0, Some(SUNLIT_FACE_EV100)), 0.5);
+    }
+
     #[test]
     fn the_leaf_depth_override_takes_a_whole_number_up_to_the_ceiling() {
         use super::{LEAF_TRANSMISSION_DEPTH_CEILING, parse_leaf_depth};
@@ -5057,7 +5999,7 @@ mod tests {
         );
         let at = |size: (u32, u32), scale: f32| {
             let target = Target::with_full_reference(&device, Resolution::scaled(size, scale));
-            View::new(&camera, &sun, &Night::NONE, &target)
+            View::new(&camera, &sun, &Night::NONE, 1.0, &target)
         };
         assert_eq!(at((64, 36), 0.5), at((64, 36), 0.5));
         assert_ne!(at((64, 36), 0.5), at((96, 54), 0.5), "the window's size");
@@ -5066,8 +6008,8 @@ mod tests {
         let moved = Camera::looking_at([1.0, 5.0, 0.0], [0.0; 3]);
         let target = Target::with_full_reference(&device, Resolution::native(64, 36));
         assert_ne!(
-            View::new(&camera, &sun, &Night::NONE, &target),
-            View::new(&moved, &sun, &Night::NONE, &target)
+            View::new(&camera, &sun, &Night::NONE, 1.0, &target),
+            View::new(&moved, &sun, &Night::NONE, 1.0, &target)
         );
     }
 }

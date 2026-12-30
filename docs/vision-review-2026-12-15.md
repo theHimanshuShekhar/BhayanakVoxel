@@ -1,5 +1,7 @@
 # Vision review, 2026-12-15
 
+> **Note, 2026-12-22:** the violet, hazy-orange look described here was replaced from 2026-12-21 by [`look.md`](look.md). This review stays as it was written.
+
 How the project stands against the vision, and what we decided about it on the same day. **The vision:** PlanetSmith's scale and scope, with the look and feel of John Lin's voxel game, path traced and performant. John Lin's game is an inspiration for the feel, not a 1:1 copy. PlanetSmith's scope is the target, and the art and the implementation are our own (`docs/spec.md`, the experience target).
 
 Three read-only research agents did the analysis (scope, look, perf), working from `main`, the issue tracker and the 4090's run records. The main perf numbers were checked against the run logs.

@@ -84,6 +84,16 @@ pub enum Sun {
     /// From this direction, which is where the camera sees the Planet from space: an elevation
     /// from the horizon means nothing there, and the exposure is fixed.
     From(V3),
+    /// The sky of the World clock at `time` of day, at the camera's latitude on the run's date:
+    /// sun, Moon (its lit fraction `moon`, turned `moon_bearing` degrees right of the camera's
+    /// forward), night and stars.
+    Day {
+        time: f64,
+        moon: f64,
+        moon_bearing: f64,
+        /// The night look's variant the shot is drawn with.
+        look: render::night::NightLook,
+    },
 }
 
 /// What a search found for a shot.
@@ -96,9 +106,6 @@ pub struct Found {
     /// The place the level 0 ring is built round.
     pub site: Spot,
     pub sun: Sun,
-    /// How much of the game's haze the look keeps (see `shoot::look`): `None` is all of it, as
-    /// the caves have it; `Some(0.0)` is none, as from orbit.
-    pub haze: Option<f32>,
     /// A cave: lit by its crystals alone, so the Reference takes more samples.
     pub cave: bool,
 }
@@ -119,9 +126,9 @@ struct Shot {
     search: fn(&Tour) -> Result<Found, String>,
 }
 
-/// The shots of #239 in order (the range twice: at noon and at dusk), with #206's lake shot and
-/// the four of the Plants (#205).
-const SHOTS: [Shot; 18] = [
+/// The shots of #239 in order (the range twice: at noon and at dusk), with #206's lake shot,
+/// ticket 4's fall (#370) and the four of the Plants (#205).
+const SHOTS: [Shot; 20] = [
     Shot {
         name: "orbit",
         subject: "the whole Planet from 2.3 radii, the biggest continent facing the camera",
@@ -193,6 +200,11 @@ const SHOTS: [Shot; 18] = [
         search: lake,
     },
     Shot {
+        name: "fall",
+        subject: "a waterfall with its curtain and streaks, from 50 m north and 15 m up, its mist at the foot (#370, #371)",
+        search: fall,
+    },
+    Shot {
         name: "forest floor",
         subject: "the floor of a temperate forest at eye height, looking at a trunk 12 m away (#205)",
         search: forests::forest_floor,
@@ -211,6 +223,11 @@ const SHOTS: [Shot; 18] = [
         name: "forest edge",
         subject: "a forest's edge, with open land beside it, from 20 km and 1.5 km up (#205)",
         search: forests::forest_edge,
+    },
+    Shot {
+        name: "mangrove coast",
+        subject: "a mangrove coast from the water, 2 m up, 60 m out (#533)",
+        search: forests::mangrove_coast,
     },
 ];
 
@@ -405,7 +422,6 @@ fn orbit(t: &Tour) -> Result<Found, String> {
         target: Spot::At([0.0; 3]),
         site: Spot::Eye(over, 0.0),
         sun: Sun::From(norm(add(mul(over, 0.85), mul(frame(over).0, 0.5)))),
-        haze: Some(0.0),
         cave: false,
     })
 }
@@ -428,7 +444,6 @@ fn continent(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(w.walk(c.nearest, 0.0, 40.0), 0.0),
         site: Spot::Eye(camera, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.005),
         cave: false,
     })
 }
@@ -462,26 +477,7 @@ fn range(t: &Tour, sun: f64) -> Result<Found, String> {
         target: Spot::Sea(peak.dir, peak.metres),
         site: Spot::Eye(camera, 0.0),
         sun: Sun::Elevation(sun),
-        haze: Some(0.0075),
         cave: false,
-    })
-}
-
-/// The range shot at `elevation` with the camera `height` metres over the map's ground at its
-/// place (#422's haze board): the range that `range` finds, from a lower or higher camera.
-pub(crate) fn haze_range(world: &World, elevation: f64, height: f64) -> Result<Found, String> {
-    let tour = Tour::new(world);
-    let base = range(&tour, elevation)?;
-    let dir = match base.camera {
-        Spot::Sea(d, _) | Spot::Map(d, _) | Spot::Eye(d, _) => d,
-        Spot::At(_) => return Err("the range camera is not above a place".into()),
-    };
-    Ok(Found {
-        camera: Spot::Map(dir, height),
-        target: base.target,
-        site: Spot::Eye(dir, 0.0),
-        haze: None,
-        ..base
     })
 }
 
@@ -546,7 +542,6 @@ fn valley_floor(t: &Tour) -> Result<Found, String> {
         target: Spot::Sea(s.dirs[top], s.height[top]),
         site: Spot::Eye(d, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.015),
         cave: false,
     })
 }
@@ -609,7 +604,6 @@ fn river_mouth(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(d, 0.0),
         site: Spot::Sea(w.walk(d, out, 1.2), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -687,7 +681,6 @@ fn canyon_rim(t: &Tour) -> Result<Found, String> {
         target,
         site: Spot::Eye(norm(rim.view.camera), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.015),
         cave: false,
     })
 }
@@ -725,7 +718,6 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
         target,
         site: Spot::Sea(norm(off.view.camera), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -850,7 +842,6 @@ fn plateau_edge(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(w.walk(d, bearing, 0.5), 0.0),
         site: Spot::Eye(w.walk(d, bearing, 12.0), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -967,7 +958,6 @@ fn lake(t: &Tour) -> Result<Found, String> {
         target: Spot::Sea(m, level),
         site: Spot::Eye(s, 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.015),
         cave: false,
     })
 }
@@ -1007,7 +997,6 @@ fn sea_shore(t: &Tour) -> Result<Found, String> {
         target: Spot::Map(top, 0.0),
         site: Spot::Sea(w.walk(top, way, 1.2), 0.0),
         sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
         cave: false,
     })
 }
@@ -1023,8 +1012,8 @@ const FALL_HEIGHTS_M: [f64; 4] = [0.0, 1.0, 2.0, 4.0];
 
 /// A fall: a river's texel whose water has the entry's fall flag (a stretch steeper than 0.3, or
 /// a ledge, as `water.rs` of `planet-gen` makes it), the biggest river first (the lowest texel
-/// breaks a tie), from 50 m north of it and 15 m up. Not a fall of ticket 4's curtain (none exists
-/// yet): the drops that the generator has today.
+/// breaks a tie), from 50 m north of it and 15 m up. Its curtain is the generator's (#370), and
+/// the mist at its foot is drawn by the cloud pass when one is near (#371).
 fn fall(t: &Tour) -> Result<Found, String> {
     let (w, map) = (t.world, t.world.map);
     let size = map.size() as usize;
@@ -1058,20 +1047,19 @@ fn fall(t: &Tour) -> Result<Found, String> {
         if let Some((drainage, d)) = found.into_iter().flatten().next() {
             return Ok(Found {
                 note: format!(
-                    "a river of drainage {drainage} at {} with the fall flag in its water's entry; from 50 m north, 15 m up",
+                    "a river of drainage {drainage} at {} with the fall flag and curtain in its water's entry; from 50 m north, 15 m up",
                     degrees(d)
                 ),
                 camera: Spot::Eye(w.walk(d, 0.0, 0.05), 15.0),
                 target: Spot::Eye(d, 0.0),
                 site: Spot::Eye(d, 0.0),
                 sun: Sun::Elevation(NOON),
-                haze: Some(0.015),
                 cave: false,
             });
         }
     }
     Err(format!(
-        "no fall among the {looked} biggest river texels (drainage of {RIVER:.0} or more): the generator has no drop there until ticket 4"
+        "no fall among the {looked} biggest river texels (drainage of {RIVER:.0} or more): the generator has no drop there"
     ))
 }
 
@@ -1139,7 +1127,6 @@ fn crystal_cave(t: &Tour) -> Result<Found, String> {
         target: Spot::At(view.target),
         site: Spot::At(view.target),
         sun: Sun::Elevation(NOON),
-        haze: None,
         cave: true,
     })
 }
@@ -1242,7 +1229,7 @@ pub use sheet::{Row, Tone, contact_sheet};
 #[cfg(test)]
 pub use shoot::build;
 /// The place of a shot, built and ready to draw: see [`shoot::place`].
-pub use shoot::{Settings, draw, look, place};
+pub use shoot::{Builds, Settings, Stamps, camera_of, draw, look, place};
 
 /// Runs `client lookdev --tour`.
 pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {

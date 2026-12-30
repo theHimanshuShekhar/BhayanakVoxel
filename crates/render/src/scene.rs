@@ -657,8 +657,9 @@ impl Scene {
     }
 
     /// Appends `view`'s data, with the word of its water entry if it has one, and returns its
-    /// entry for `brick_refs`. A mixed record that would cross a page boundary is moved to the
-    /// next page, leaving zeros in the rest of the old page.
+    /// entry for `brick_refs`. A mixed
+    /// record that would cross a page boundary is moved to the next page, leaving zeros in the
+    /// rest of the old page.
     fn pack_brick(&mut self, view: BrickView<'_>, water: Option<WaterEntry>) -> u32 {
         let start = self.bricks.len();
         if let Some(entry) = encode_view(&mut self.bricks, view, water) {
@@ -1042,6 +1043,14 @@ mod tests {
         let scene = Scene::new(&BrickStore::new(), None);
         assert!(scene.levels.is_empty());
         assert_eq!(scene.find_region(0, [0, 0, 0]), None);
+        // A scene that is not rings has no rings to pack again (#431).
+        let mut store = BrickStore::new();
+        store.insert(BrickCoord([0, 0, 0]), Brick::solid(ROCK));
+        let mut scene = Scene::new(&store, None);
+        assert!(matches!(
+            scene.rewrite(&store, &[(0, BrickCoord([0, 0, 0]))]),
+            Ok(None)
+        ));
     }
 
     #[test]

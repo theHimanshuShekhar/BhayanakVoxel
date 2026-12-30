@@ -19,6 +19,8 @@
 //! * `--json PATH`: also write the figures to a file, for a PR to paste.
 //! * `--cover-density D`: the share of the ground cover's candidates that the Planet keeps (default 1,
 //!   all of them; 0 is the Planet as it was before #273, which is the baseline of a ticket's figure).
+//! * `--low-end`: the trees of the low-end reference (`Levers::for_profile(Profile::LOW_END)`,
+//!   #534) in place of `--cover-density`.
 //! * `--no-cache`: build the world map instead of reading it from the cache folder
 //!   (`BHAYANAK_CACHE_DIR`; `BHAYANAK_NO_MAP_CACHE=1` turns it off).
 //!
@@ -50,9 +52,18 @@
 //!    no river or lake: the ring of ground cover, which only a generator with it has in it. A
 //!    meadow has the densest cover (grass, flowers and bushes) and few trees.
 //!
-//! 9. **the Spawn's coarse levels 11 to 17** (#334 item 3): the 27 bricks in the 3 by 3 by 3 block
-//!    round the brick holding the Spawn, at each level (`Planet::coarse_brick`), which is the
-//!    coarse work the client does at start-up around the Spawn.
+//! 9. **a glacier** (#418), on the middle one of the thick ice on dry land, where the map has any:
+//!    the ring of a Glacier's surface.
+//!
+//! 10. **the Spawn's coarse levels 11 to 17** (#334 item 3): the 27 bricks in the 3 by 3 by 3 block
+//!     round the brick holding the Spawn, at each level (`Planet::coarse_brick`), which is the
+//!     coarse work the client does at start-up around the Spawn.
+//!
+//! 10. **the shallows** (#531), 2.5 m under the sea on the sand of the middle of the warm sandy
+//!     coasts (in the map's order): the sea floor that seagrass grows on.
+//!
+//! 11. **the kelp beds** (#532), the water of a 12.8 m square from the bed to the surface, 5 m
+//!     deep on the rock or gravel of the middle of the cool rocky coasts: what kelp grows in.
 //!
 //! The others are fixed by the map and not gated (spec, "Decided with the owner"
 //! 8). A build ticket that makes a cost depend on where the ring is reads them all.
@@ -62,10 +73,12 @@
 //! on one thread either way).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use brick_store::{BRICK_SIZE, BrickCoord, VOXELS_PER_METRE, VoxelCoord};
 use planet_gen::planet::Planet;
+use planet_gen::planet::levers::Levers;
 use planet_gen::world_map::cache;
 use planet_gen::world_map::{NO_LAKE, Relief, SEA_LEVEL, WorldMap, scaling};
 
@@ -91,6 +104,19 @@ struct Options {
     sets: Option<Vec<String>>,
     cache: bool,
     cover_density: f64,
+    low_end: bool,
+    ab: bool,
+}
+
+/// The Planet with the plants that the options ask for.
+fn fitted(planet: Planet, options: &Options) -> Planet {
+    if options.low_end {
+        planet.with_levers(Levers::for_profile(&machine::Profile::LOW_END))
+    } else {
+        planet
+            .with_cover_density(options.cover_density)
+            .with_curtain_density(options.cover_density)
+    }
 }
 
 fn parse() -> Options {
@@ -107,6 +133,8 @@ fn parse() -> Options {
         cache: true,
         sets: None,
         cover_density: 1.0,
+        low_end: false,
+        ab: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -139,6 +167,8 @@ fn parse() -> Options {
                 )
             }
             "--no-cache" => options.cache = false,
+            "--ab" => options.ab = true,
+            "--low-end" => options.low_end = true,
             "--cover-density" => {
                 options.cover_density = value("--cover-density")
                     .parse()
@@ -347,6 +377,139 @@ fn measure(
     }
 }
 
+/// The middle of the first redwood grove, a Jungle ring with a giant in it and a Temperate
+/// forest's edge (#528), those that the map has.
+fn giant_places(planet: &Planet, reach: i32) -> Vec<(&'static str, [f64; 3])> {
+    let map = planet.map();
+    let size = map.size();
+    let table = planet_gen::biomes::table();
+    let (forest, jungle) = (table.find("Temperate forest"), table.find("Jungle"));
+    let land = |face, i, j| {
+        let t = map.texel(face, i, j);
+        (t.elevation >= SEA_LEVEL && t.drainage < 100 && t.lake == NO_LAKE).then_some(t.biome)
+    };
+    let (mut jungles, mut edges) = (Vec::new(), Vec::new());
+    for face in 0..6 {
+        for j in 1..size - 1 {
+            for i in 1..size - 2 {
+                let here = land(face, i, j);
+                if here.is_some() && here == jungle {
+                    jungles.push((face, i, j));
+                }
+                let beside = land(face, i + 1, j);
+                if here == forest && beside.is_some_and(|b| Some(b) != forest && Some(b) != jungle)
+                {
+                    edges.push((face, i, j));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(grove) = planet.groves().first() {
+        let radius =
+            planet.sea_radius() + planet.ground_height(grove.up.map(|c| c * planet.sea_radius()));
+        out.push(("grove", grove.up.map(|c| c * radius)));
+    }
+    let has_giant = |at: [f64; 3]| {
+        let half = f64::from(reach) / 2.0;
+        !planet
+            .giant_sites(at.map(|c| c - half), at.map(|c| c + half))
+            .is_empty()
+    };
+    let found = jungles[jungles.len() / 2..]
+        .iter()
+        .map(|&(f, i, j)| ground_of(planet, f, i, j))
+        .find(|&at| has_giant(at));
+    if let Some(at) = found {
+        out.push(("jungle", at));
+    }
+    if let Some(&(f, i, j)) = edges.get(edges.len() / 2) {
+        out.push(("forest edge", between(planet, f, i, j)));
+    }
+    out
+}
+
+/// A set made with the giants and without (`--ab`): the runs interleaved, each on a new Planet, so
+/// that each starts with empty caches of sites.
+fn compare(
+    map: &Arc<WorldMap>,
+    options: &Options,
+    name: &str,
+    coords: &[BrickCoord],
+    level: usize,
+) {
+    let step = if level == 0 { options.stride } else { 1 };
+    let coords: Vec<_> = coords.iter().copied().step_by(step).collect();
+    // [with, without] of [cold, warm] µs a brick, a figure a run.
+    let mut times = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+    // Bricks not all air, mixed ones, worked out Voxel by Voxel, and a hash of them all.
+    let mut counts = [(0, 0, 0, 0u64); 2];
+    for run in 0..options.runs {
+        for (side, giants) in [true, false].into_iter().enumerate() {
+            let mut planet = fitted(Planet::from_shared_map(map.clone()), options);
+            if giants {
+                planet.groves();
+            } else {
+                planet = planet.without_giants();
+            }
+            let make = |coord: BrickCoord| {
+                if level == 0 {
+                    planet.brick(coord)
+                } else {
+                    planet.coarse_brick(level, coord)
+                }
+            };
+            let before = planet_gen::planet::bricks_worked_out();
+            for cold_warm in &mut times[side] {
+                let started = Instant::now();
+                for &coord in &coords {
+                    std::hint::black_box(make(coord));
+                }
+                cold_warm.push(started.elapsed().as_secs_f64() * 1e6 / coords.len() as f64);
+            }
+            if run == 0 {
+                let worked = (planet_gen::planet::bricks_worked_out() - before) / 2;
+                let mut c = (0, 0, worked, 0u64);
+                for &coord in &coords {
+                    let brick = make(coord);
+                    c.0 += usize::from(!brick.is_air());
+                    c.1 += usize::from(!brick.is_uniform());
+                    c.3 = c.3.rotate_left(5) ^ brick.content_hash();
+                }
+                counts[side] = c;
+            }
+        }
+    }
+    let median = |v: &[f64]| {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0
+    };
+    let [with, without] = &times;
+    let (cold, warm) = (
+        [median(&with[0]), median(&without[0])],
+        [median(&with[1]), median(&without[1])],
+    );
+    println!(
+        "{name:<12} {:>7}  cold {:>9.2} / {:>9.2} ({:.2}x)  warm {:>8.2} / {:>8.2} ({:.2}x)  not air {:>6} / {:<6}  mixed {:>6} / {:<6}  by voxel {:>6} / {:<6}  hash {:016x} / {:016x}",
+        coords.len(),
+        cold[0],
+        cold[1],
+        cold[0] / cold[1],
+        warm[0],
+        warm[1],
+        warm[0] / warm[1],
+        counts[0].0,
+        counts[1].0,
+        counts[0].1,
+        counts[1].1,
+        counts[0].2,
+        counts[1].2,
+        counts[0].3,
+        counts[1].3,
+    );
+}
+
 /// The ground above the texel `(face, i, j)`: on the ray from the centre, at the height that the
 /// Planet says.
 fn ground_of(planet: &Planet, face: usize, i: u32, j: u32) -> [f64; 3] {
@@ -446,6 +609,139 @@ fn fixed_places(map: &WorldMap) -> [(usize, u32, u32); 6] {
     let forest = forests.get(forests.len() / 2).copied().unwrap_or(highest);
     let meadow = meadows.get(meadows.len() / 2).copied().unwrap_or(highest);
     [highest, coast, river, border, forest, meadow]
+}
+
+/// The shallows set (#531): sand 2.5 m under the sea beside a warm coast.
+fn shallows(planet: &Planet) -> [f64; 3] {
+    let map = planet.map();
+    let sea = planet.sea_radius();
+    let unit = |d: [f64; 3]| {
+        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        d.map(|c| c / length)
+    };
+    let height = |d: [f64; 3]| planet.ground_height(d.map(|c| c * sea));
+    let mut found = Vec::new();
+    for face in 0..6 {
+        for j in 1..map.size() - 1 {
+            for i in 1..map.size() - 1 {
+                let here = map.texel(face, i, j).elevation < SEA_LEVEL;
+                if here == (map.texel(face, i + 1, j).elevation < SEA_LEVEL) {
+                    continue;
+                }
+                let mut a = unit(map.texel_direction(face, i, j));
+                let mut b = unit(map.texel_direction(face, i + 1, j));
+                if here {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                if map.fields_and_blend_at(a).1.temperature >= 18.0 {
+                    found.push((a, b));
+                }
+            }
+        }
+    }
+    let sand = planet_gen::planet::SAND;
+    // From the middle of them on: the first that has sand under that depth.
+    let middle = found.len() / 2;
+    found.rotate_left(middle);
+    let on_sand = found.into_iter().find_map(|(mut a, mut b)| {
+        for _ in 0..30 {
+            let middle = unit([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+            if height(middle) > -2.5 * VOXELS_PER_METRE {
+                a = middle;
+            } else {
+                b = middle;
+            }
+        }
+        let at = b.map(|c| c * (sea + height(b) - 1.0));
+        let voxel = VoxelCoord(at.map(|c| c.floor() as i32));
+        // A texel of the sea may have its ground over it, and then there is no such depth.
+        (height(b) < -2.0 * VOXELS_PER_METRE
+            && planet.brick(voxel.brick()).get(voxel.local()) == Some(sand))
+        .then(|| b.map(|c| c * (sea + height(b))))
+    });
+    on_sand.expect("a warm sandy coast")
+}
+
+/// The kelp set (#532): rock or gravel 5 m under the sea beside a cool coast.
+fn kelp_bed(planet: &Planet) -> [f64; 3] {
+    let map = planet.map();
+    let sea = planet.sea_radius();
+    let unit = |d: [f64; 3]| {
+        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        d.map(|c| c / length)
+    };
+    let height = |d: [f64; 3]| planet.ground_height(d.map(|c| c * sea));
+    let mut found = Vec::new();
+    for face in 0..6 {
+        for j in 1..map.size() - 1 {
+            for i in 1..map.size() - 1 {
+                let here = map.texel(face, i, j).elevation < SEA_LEVEL;
+                if here == (map.texel(face, i + 1, j).elevation < SEA_LEVEL) {
+                    continue;
+                }
+                let mut a = unit(map.texel_direction(face, i, j));
+                let mut b = unit(map.texel_direction(face, i + 1, j));
+                if here {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                if (4.0..14.0).contains(&map.fields_and_blend_at(a).1.temperature) {
+                    found.push((a, b));
+                }
+            }
+        }
+    }
+    // Rock (1), and gravel to basalt (5 to 11) but for the sand (6).
+    let hard = [1, 5, 7, 8, 9, 10, 11];
+    // From the middle of them on: the first that has hard ground under that depth.
+    let middle = found.len() / 2;
+    found.rotate_left(middle);
+    let on_rock = found.into_iter().find_map(|(mut a, mut b)| {
+        for _ in 0..30 {
+            let middle = unit([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+            if height(middle) > -5.0 * VOXELS_PER_METRE {
+                a = middle;
+            } else {
+                b = middle;
+            }
+        }
+        let at = b.map(|c| c * (sea + height(b) - 1.0));
+        let voxel = VoxelCoord(at.map(|c| c.floor() as i32));
+        // A texel of the sea may have its ground over it, and then there is no such depth.
+        (height(b) < -4.0 * VOXELS_PER_METRE
+            && planet
+                .brick(voxel.brick())
+                .get(voxel.local())
+                .is_some_and(|material| hard.contains(&material.0)))
+        .then(|| b.map(|c| c * (sea + height(b))))
+    });
+    on_rock.expect("a cool rocky coast")
+}
+
+/// The bricks of the box `half` Voxels either way of the middle of the water over `at`, from the
+/// ground there to the sea.
+fn water_over(planet: &Planet, at: [f64; 3], half: f64) -> Vec<BrickCoord> {
+    let sea = planet.sea_radius();
+    let ground = at.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let middle = at.map(|c| c * (ground + sea) / 2.0 / ground);
+    let low = middle.map(|c| ((c - half) / f64::from(BRICK_SIZE)).floor() as i32);
+    let high = middle.map(|c| ((c + half) / f64::from(BRICK_SIZE)).floor() as i32);
+    let mut out = Vec::new();
+    for z in low[2]..=high[2] {
+        for y in low[1]..=high[1] {
+            for x in low[0]..=high[0] {
+                let coord = BrickCoord([x, y, z]);
+                let centre = coord
+                    .0
+                    .map(|c| (f64::from(c) + 0.5) * f64::from(BRICK_SIZE));
+                let radius = centre.iter().map(|c| c * c).sum::<f64>().sqrt();
+                if radius >= ground - f64::from(BRICK_SIZE) && radius <= sea + f64::from(BRICK_SIZE)
+                {
+                    out.push(coord);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The steep set (#295): the balls of bricks round the ground of the steepest sites, and the first
@@ -564,7 +860,8 @@ fn main() {
         }
     );
     let [highest, coast, river, border, forest, meadow] = fixed_places(&map);
-    let planet = Planet::new(map).with_cover_density(options.cover_density);
+    let map = Arc::new(map);
+    let planet = fitted(Planet::from_shared_map(map.clone()), &options);
     let spawn = planet.spawn();
     {
         // Where the Spawn is, so that a change of its rule shows in the figures (#293, #397).
@@ -615,7 +912,52 @@ fn main() {
             ("meadow", at, ring(at), 0)
         },
         ("steep", steep_at, steep_bricks, 0),
+        {
+            let at = shallows(&planet);
+            ("shallows", at, ring(at), 0)
+        },
+        {
+            let at = kelp_bed(&planet);
+            ("kelp", at, water_over(&planet, at, 128.0), 0)
+        },
     ];
+    // On a Glacier (#418), at the middle one of the thick ice on dry land, where there is any.
+    let iced: Vec<[f64; 3]> = {
+        let map = planet.map();
+        map.glaciers()
+            .texels()
+            .filter(|&(f, i, j, top)| {
+                let texel = map.texel(f, i, j);
+                let thick = i32::from(top) - i32::from(texel.elevation);
+                texel.lake == NO_LAKE && texel.elevation > 0 && thick > 30 * 4
+            })
+            .map(|(f, i, j, _)| map.texel_direction(f, i, j))
+            .collect()
+    };
+    // Where the warped ground (#417) still has ice there.
+    let middle = iced[iced.len() / 2..]
+        .iter()
+        .find(|&&d| planet.map().fields_at(d).ice.is_finite());
+    if let Some(&d) = middle {
+        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let radius = planet.sea_radius() + planet.map().fields_at(d).ice;
+        let at = d.map(|c| c / length * radius);
+        places.push(("glacier", at, ring(at), 0));
+    }
+    let giant = giant_places(&planet, options.reach);
+    for &(name, at) in &giant {
+        println!("{name}: at {:?}", at.map(|c| c.round()));
+        places.push((name, at, ring(at), 0));
+    }
+    if let Some(&(_, at)) = giant.iter().find(|p| p.0 == "grove") {
+        let names = [
+            "grove 5", "grove 6", "grove 7", "grove 8", "grove 9", "grove 10", "grove 11",
+            "grove 12",
+        ];
+        for (level, name) in (5..=12).zip(names) {
+            places.push((name, at, spawn_coarse(at, level), level));
+        }
+    }
     let spawn_names = [
         "spawn 11", "spawn 12", "spawn 13", "spawn 14", "spawn 15", "spawn 16", "spawn 17",
     ];
@@ -641,6 +983,16 @@ fn main() {
             String::new()
         }
     );
+    if options.ab {
+        println!(
+            "us a brick with the giants / without, medians of {} runs",
+            options.runs
+        );
+        for (name, _, coords, level) in places {
+            compare(&map, &options, name, &coords, level);
+        }
+        return;
+    }
     let measured: Vec<Measured> = places
         .into_iter()
         .map(|(name, at, coords, level)| {

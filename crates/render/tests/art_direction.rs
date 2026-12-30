@@ -176,31 +176,43 @@ fn auto_exposure_puts_a_uniform_scene_at_middle_grey() {
 }
 
 #[test]
-fn the_tone_curve_is_khronos_pbr_neutral_then_the_srgb_curve() {
+fn the_display_chain_is_lottes_the_grade_and_one_srgb_encode_as_its_cpu_twin_says() {
+    // Bit 0 of the display transform: Lottes, then the Grade (noon here: no golden hour), then one
+    // sRGB encode. The twin's curve takes the pixel's place for the vignette.
     let curved = lit_floor(Stages { tone: true, ..OFF });
     let plain = lit_floor(OFF);
-    let want = render::post::neutral(linear(&plain, 16, 16).map(|c| c as f32));
-    let got = linear(&curved, 16, 16);
-    for c in 0..3 {
-        assert!(
-            (got[c] - f64::from(want[c])).abs() < 0.004,
-            "channel {c}: {} is not {}",
-            got[c],
-            want[c]
+    let at = |x: u32, y: u32| {
+        let uv = (
+            (x as f32 + 0.5) / SIZE as f32,
+            (y as f32 + 0.5) / SIZE as f32,
         );
+        let light = linear(&plain, x, y).map(|c| c as f32);
+        render::post::display(light, 0.0, 1.0, uv)
+    };
+    for (x, y) in [(16, 16), (2, 2), (29, 5)] {
+        let want = at(x, y);
+        let shown = ((y * curved.width + x) * 4) as usize;
+        for (c, &want) in want.iter().enumerate() {
+            let got = f32::from(curved.rgba[shown + c]) / 255.0;
+            assert!(
+                (got - want).abs() < 0.012,
+                "{x},{y} channel {c}: {got} is not {want}"
+            );
+        }
     }
 }
 
 #[test]
-fn bloom_adds_five_per_cent_of_the_blur_and_spreads_light_past_an_edge() {
-    // A uniform scene blurs to itself: bloom adds 0.05 of it everywhere.
+fn bloom_mixes_three_per_cent_of_the_blur_in_and_spreads_light_past_an_edge() {
+    // A uniform scene blurs to itself, and the mix of a thing with itself is the thing: bloom adds
+    // no light (#486: `mix(scene, bloom, 0.03)`, where it added 0.05 of the blur before).
     let bloomed = lit_floor(Stages { bloom: true, ..OFF });
     let plain = lit_floor(OFF);
     for (x, y) in [(2, 2), (16, 16), (29, 5)] {
         let (b, p) = (linear(&bloomed, x, y), linear(&plain, x, y));
         for c in 0..3 {
             assert!(
-                (b[c] / p[c] - 1.05).abs() < 0.02,
+                (b[c] / p[c] - 1.0).abs() < 0.02,
                 "{x},{y}: {} against {}",
                 b[c],
                 p[c]
@@ -221,10 +233,10 @@ fn bloom_adds_five_per_cent_of_the_blur_and_spreads_light_past_an_edge() {
     // The horizon is at the middle row. Just under it, and near the bottom.
     let (near, far) = (gain(40), gain(70));
     assert!(
-        near > far + 0.03,
+        near > far + 0.01,
         "near the edge x{near:.3}, far from it x{far:.3}"
     );
-    assert!((far - 1.05).abs() < 0.02, "far from the edge x{far:.3}");
+    assert!((far - 1.0).abs() < 0.02, "far from the edge x{far:.3}");
 }
 
 #[test]
@@ -610,8 +622,8 @@ fn courtyard() -> Scene {
 fn the_reference_view_looks_as_bright_at_four_samples_as_at_sixty_four() {
     // Looking into the courtyard: four samples' mean is mostly dark pixels, and a meter that
     // read each of them would push the exposure up. The Reference view meters the mean's 4 x 4 boxes
-    // and holds the exposure from 16 samples, so the brightness the view converges at is the
-    // one it starts at, to within the noise.
+    // and holds the exposure from REFERENCE_METERED_UP_TO samples, so the brightness the view
+    // converges at is the one it starts at, to within the noise.
     let scene = courtyard();
     let camera = Camera::looking_at([0.5, 12.0, 0.5], [0.5, -14.0, 0.5]);
     let mut gpu = Offscreen::new(SIZE * 2, SIZE * 2, &scene).unwrap();
@@ -626,16 +638,80 @@ fn the_reference_view_looks_as_bright_at_four_samples_as_at_sixty_four() {
     };
     let one = stops(&mut gpu, 4);
     let sixty_four = stops(&mut gpu, 60);
+    take(&mut gpu, &camera, render::post::REFERENCE_METERED_UP_TO);
+    let held = stops(&mut gpu, 0);
     let later = stops(&mut gpu, 192);
-    eprintln!("exposure at 4: {one}, 64: {sixty_four}, 256: {later} stops");
+    eprintln!("exposure at 4: {one}, 64: {sixty_four}, held: {held}, later: {later} stops");
     // Within 0.04 stops (3 % in brightness). Metered on pixels, not boxes, the same views differ by
     // 0.065 on lavapipe: the bound is between the two.
     assert!(
         (one - sixty_four).abs() < 0.04,
         "{one} stops at 4 samples, {sixty_four} at 64"
     );
-    // Held from 16 samples: more of them make the noise fall and do not move the brightness.
-    assert_eq!(later, sixty_four, "the exposure is held");
+    // Held: more samples make the noise fall and do not move the brightness.
+    assert_eq!(later, held, "the exposure is held");
+    assert!(
+        (held - sixty_four).abs() < 0.04,
+        "{sixty_four} stops at 64 samples, held at {held}"
+    );
+}
+
+/// Takes samples of the Reference view of `camera` until it has `samples`, in as many dispatches
+/// as that is.
+fn take(gpu: &mut Offscreen, camera: &Camera, samples: u32) {
+    while gpu.reference_samples() < samples {
+        gpu.reference_batch(camera, samples - gpu.reference_samples());
+    }
+}
+
+#[test]
+fn the_reference_view_meters_a_dim_view_on_enough_samples_to_see_it() {
+    // A closed rock room that one window lights: at 16 samples most of its pixels have not yet
+    // found the window and read as black, so a meter that held there opened far too wide (#490).
+    let rock = material("rock");
+    let mut store = BrickStore::new();
+    for x in -16..176 {
+        for y in -16..76 {
+            for z in -16..176 {
+                let inside = (0..160).contains(&x) && (0..60).contains(&y) && (0..160).contains(&z);
+                let window =
+                    (-16..0).contains(&x) && (30..46).contains(&y) && (100..116).contains(&z);
+                if !inside && !window {
+                    store.set(VoxelCoord([x, y, z]), Some(rock));
+                }
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let camera = Camera::looking_at([20.0, 32.0, 20.0], [110.0, 20.0, 110.0]);
+    let room = || {
+        let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
+        gpu.set_stages(Stages {
+            exposure: true,
+            ..OFF
+        });
+        gpu.set_sun(Sun::new([0.5, 0.866, 0.0], 0.03).unwrap());
+        gpu
+    };
+    let mut gpu = room();
+    take(&mut gpu, &camera, 16);
+    let early = gpu.exposure_stops(true).unwrap();
+    take(&mut gpu, &camera, render::post::REFERENCE_METERED_UP_TO);
+    let held = gpu.exposure_stops(true).unwrap();
+    // What a much longer mean meters: a debug view takes its samples without metering them, and
+    // the lit image is then metered afresh.
+    let mut long = room();
+    long.set_debug_view(DebugView::Normals);
+    take(&mut long, &camera, 8192);
+    long.set_debug_view(DebugView::Lit);
+    long.reference_batch(&camera, 1);
+    assert!(long.reference_samples() > 8192);
+    let truth = long.exposure_stops(true).unwrap();
+    eprintln!("the dim room: {early} stops at 16 samples, held at {held}, a long mean {truth}");
+    assert!(
+        (held - truth).abs() < 0.1,
+        "held at {held} stops, and a long mean of the room meters {truth}"
+    );
 }
 
 #[test]
@@ -971,11 +1047,12 @@ fn bloom_at(
 #[test]
 fn the_bloom_of_a_bright_pixel_is_the_prototypes_blur_at_its_sigmas_within_the_quarter_size_error()
 {
-    // One lamp in a black sky, seen from 91 Voxels away, so that it is about a pixel: the image is
-    // black everywhere but there, and what the GPU's bloom is, is the blur of that pixel.
+    // One Voxel of the molten core in a black sky, seen from 91 Voxels away, so that it is about a
+    // pixel: the image is black everywhere but there, and what the GPU's bloom is, is the blur of
+    // that pixel. (A lamp gives 0.17 U since #490, under the 1 U this needs.)
     let (width, height) = (640usize, 360usize);
     let mut store = BrickStore::new();
-    store.set(VoxelCoord([0, 0, 0]), Some(material("white light")));
+    store.set(VoxelCoord([0, 0, 0]), Some(material("molten core")));
     let scene = Scene::new(&store, None);
     let mut gpu = Offscreen::new(width as u32, height as u32, &scene).unwrap();
     gpu.set_stages(Stages { bloom: true, ..OFF });
@@ -1040,8 +1117,9 @@ fn the_bloom_of_a_bright_pixel_is_the_prototypes_blur_at_its_sigmas_within_the_q
 #[test]
 fn the_reference_view_meters_afresh_after_a_debug_view_instead_of_holding_a_stale_exposure() {
     // A bright view is metered; a debug view is shown (the exposure passes are skipped); the view
-    // changes, and 20 samples pass (more than the 16 after which the exposure is held); back on the
-    // lit image the Reference view must have metered the new view, not hold the old one.
+    // changes, and more samples pass than the REFERENCE_METERED_UP_TO after which the exposure is
+    // held; back on the lit image the Reference view must have metered the new view, not hold the
+    // old one.
     let scene = floor_of(material("clear glass"));
     let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
     gpu.set_stages(Stages {
@@ -1054,9 +1132,13 @@ fn the_reference_view_meters_afresh_after_a_debug_view_instead_of_holding_a_stal
     let bright = gpu.exposure_stops(true).unwrap();
     gpu.set_debug_view(DebugView::Normals);
     gpu.reference_batch(&overhead(), 1);
-    // The view changes (the sun goes down) and takes 20 samples under the debug view.
+    // The view changes (the sun goes down) and takes its samples under the debug view.
     gpu.set_sun(Sun::new(NO_SUN, 0.02).unwrap());
-    gpu.reference_batch(&overhead(), 20);
+    take(
+        &mut gpu,
+        &overhead(),
+        render::post::REFERENCE_METERED_UP_TO + 4,
+    );
     gpu.set_debug_view(DebugView::Lit);
     gpu.reference_batch(&overhead(), 1);
     let metered = gpu.exposure_stops(true).unwrap();
@@ -1080,10 +1162,10 @@ fn the_reference_view_meters_afresh_after_a_debug_view_instead_of_holding_a_stal
     );
 }
 
-/// The floor under hero light B with its sun's radiance as `sun`, shown under each tone curve with
-/// the exposure off: for each curve, the pixel at the middle of the image, and the linear light
-/// that the pixel was shown from (read from the lit image before the transform).
-fn floor_under_each_curve(sun: [f32; 3]) -> Vec<(render::ToneCurve, [f32; 3], [f32; 3])> {
+/// The floor under hero light B with its sun's radiance as `sun`, shown through the display
+/// transform with the exposure off: the pixel at the middle of the image, and the linear light that
+/// it was shown from (read from the lit image before the transform).
+fn floor_through_the_display(sun: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let mut gpu = Offscreen::new(SIZE, SIZE, &floor_of(material("grassy soil"))).unwrap();
     // Hero light B's gradient with this sun (the atmosphere would make the sun's light itself).
     gpu.set_look(Look {
@@ -1091,55 +1173,32 @@ fn floor_under_each_curve(sun: [f32; 3]) -> Vec<(render::ToneCurve, [f32; 3], [f
         ..Look::HERO_B_GRADIENT
     });
     gpu.set_sun(Sun::new([0.3, 0.8, 0.5], 0.12).unwrap());
-    render::ToneCurve::ALL
-        .into_iter()
-        .map(|curve| {
-            gpu.set_stages(Stages {
-                tone: true,
-                curve,
-                ..OFF
-            });
-            let image = gpu.render(&overhead());
-            let at = ((16 * image.width + 16) * 4) as usize;
-            let shown = [0, 1, 2].map(|c| f32::from(image.rgba[at + c]) / 255.0);
-            let ((width, _, light), _) = gpu.read_hdr_and_bloom();
-            (curve, shown, light[(16 * width + 16) as usize])
-        })
-        .collect()
+    gpu.set_stages(Stages { tone: true, ..OFF });
+    let image = gpu.render(&overhead());
+    let at = ((16 * image.width + 16) * 4) as usize;
+    let shown = [0, 1, 2].map(|c| f32::from(image.rgba[at + c]) / 255.0);
+    let ((width, _, light), _) = gpu.read_hdr_and_bloom();
+    (shown, light[(16 * width + 16) as usize])
 }
 
 #[test]
-fn each_tone_curve_shows_the_light_the_way_its_cpu_twin_says_from_the_toe_to_the_shoulder() {
-    // A dim sun, and one so bright that the floor's light is far past 1, where the curves roll off.
+fn the_tone_curve_shows_the_light_the_way_its_cpu_twin_says_from_the_toe_to_the_shoulder() {
+    // A dim sun, and one so bright that the floor's light is far past 1, where the curve rolls off.
     let mut brightest = 0.0f32;
-    for sun in [[0.5, 0.3, 0.1], [60.0, 20.0, 8.0]] {
-        let shown = floor_under_each_curve(sun);
-        for &(curve, got, light) in &shown {
-            brightest = brightest.max(light[0]);
-            let want = curve.apply(light);
-            for c in 0..3 {
-                assert!(
-                    (got[c] - want[c]).abs() < 0.012,
-                    "{curve:?} channel {c}: {} is not {} (light {light:?})",
-                    got[c],
-                    want[c]
-                );
-            }
+    let at = (16.5 / SIZE as f32, 16.5 / SIZE as f32);
+    // The bright sun allows for grassy soil's halfway albedo (#486): 0.13 red, so it takes 100.
+    for sun in [[0.5, 0.3, 0.1], [100.0, 33.0, 13.0]] {
+        let (got, light) = floor_through_the_display(sun);
+        brightest = brightest.max(light[0]);
+        let want = render::post::display(light, 0.0, 1.0, at);
+        for c in 0..3 {
+            assert!(
+                (got[c] - want[c]).abs() < 0.012,
+                "channel {c}: {} is not {} (light {light:?})",
+                got[c],
+                want[c]
+            );
         }
-        // The three are three different pictures: AgX is not Neutral, and the desaturated one is
-        // less colourful than Neutral.
-        let spread = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
-        let by = |curve| shown.iter().find(|s| s.0 == curve).unwrap().1;
-        let (neutral, agx, desat) = (
-            by(render::ToneCurve::Neutral),
-            by(render::ToneCurve::Agx),
-            by(render::ToneCurve::NeutralDesat),
-        );
-        let apart = (0..3)
-            .map(|c| (neutral[c] - agx[c]).abs())
-            .fold(0.0, f32::max);
-        assert!(apart > 0.02, "{shown:?}");
-        assert!(spread(desat) < spread(neutral), "{shown:?}");
     }
     assert!(
         brightest > 8.0,
@@ -1183,13 +1242,13 @@ fn without_the_face_bias_the_smooth_normal_is_the_smooth_one_alone_and_the_image
     assert!(a[0] < b[0] - 0.05, "{a:?} against {b:?}");
 
     // The bias is part of what is lit: the Reference image starts over when it changes (and does
-    // not when only the tone curve does).
+    // not when only the display transform does).
     let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
     let camera = over_the_stairs(60.0);
     gpu.reference_batch(&camera, 4);
     assert_eq!(gpu.reference_samples(), 4);
     gpu.set_stages(Stages {
-        curve: render::ToneCurve::Neutral,
+        tone: false,
         ..Stages::default()
     });
     assert_eq!(gpu.reference_samples(), 4);
@@ -1198,17 +1257,17 @@ fn without_the_face_bias_the_smooth_normal_is_the_smooth_one_alone_and_the_image
 }
 
 #[test]
-fn the_reference_mean_can_be_shown_again_under_another_curve_without_taking_a_sample() {
+fn the_reference_mean_can_be_shown_again_without_the_tone_curve_without_taking_a_sample() {
     let mut gpu = Offscreen::new(SIZE, SIZE, &floor_of(material("grassy soil"))).unwrap();
     let camera = overhead();
     let first = gpu.render_reference(&camera, 4);
     gpu.set_stages(Stages {
-        curve: render::ToneCurve::Neutral,
+        tone: false,
         ..Stages::default()
     });
-    let neutral = gpu.reshow_reference().unwrap();
+    let plain = gpu.reshow_reference().unwrap();
     assert_eq!(gpu.reference_samples(), 4);
-    assert_ne!(first.rgba, neutral.rgba);
+    assert_ne!(first.rgba, plain.rgba);
     gpu.set_stages(Stages::default());
     let again = gpu.reshow_reference().unwrap();
     assert_eq!(

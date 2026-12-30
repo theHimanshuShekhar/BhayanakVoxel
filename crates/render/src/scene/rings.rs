@@ -725,11 +725,10 @@ const EXTEND_PIECE: usize = 1 << 18;
 fn extended(old: &[u32], len: usize) -> Vec<u32> {
     debug_assert!(old.len() <= len);
     let mut words = vec![0u32; len];
-    machine::par_chunks_with(
+    machine::par_chunks(
         &mut words,
         EXTEND_PIECE,
         machine::bulk_threads(),
-        machine::worker_start(),
         |from, chunk| {
             let used = old.len().saturating_sub(from).min(chunk.len());
             if used > 0 {
@@ -759,6 +758,10 @@ fn grow_by(len: usize, needed: usize, limit: usize) -> Option<usize> {
     let room = limit.saturating_sub(len);
     (needed <= room).then(|| needed.max(len / 4).max(GROW_LEAST).min(room))
 }
+
+/// The least room over the words in use that a buffer with an expected size is made with (see
+/// [`Scene::make_room`]).
+const RESERVED_SPARE: f64 = 1.25;
 
 /// Regions of bricks read on the threads before they are packed.
 const PREFETCH_REGIONS: usize = 256;
@@ -1062,11 +1065,20 @@ impl Scene {
     }
 
     /// Makes the buffers of a scene that was packed into growing ones the size they will stay:
-    /// what is used, and `headroom` times as much, but not less than `at_least`.
+    /// what is used, and `headroom` times as much, but not less than `at_least`. A part that was
+    /// given its expected size (`at_least` over zero) is made that size, and larger only when its
+    /// words come within [`RESERVED_SPARE`] of it: a scene made again while it is full (a change
+    /// of the speed's depth, a jump) must not take twice its words for it (#494).
     fn make_room(&mut self, headroom: f64, at_least: (usize, usize)) {
         let rings = self.rings.as_mut().expect("a scene of rings");
-        let room =
-            |used: usize, least: usize| ((used as f64 * headroom) as usize + 4096).max(least);
+        let room = |used: usize, least: usize| {
+            let times = if least > 0 {
+                headroom.min(RESERVED_SPARE)
+            } else {
+                headroom
+            };
+            ((used as f64 * times) as usize + 4096).max(least)
+        };
         let (refs, words) = (
             room(self.brick_refs.len(), at_least.0)
                 .min(rings.limit_words)
@@ -1489,6 +1501,14 @@ impl Scene {
             .is_none_or(|rings| rings.selection.far_ring_within(near, far, tolerance))
     }
 
+    /// How coarse the ground drawn within each of `radii` Voxels of the camera is (see
+    /// [`Selection::coarse_within`]; #544). Zeros for a scene that is not rings.
+    pub fn coarse_within<const N: usize>(&self, radii: [f64; N]) -> [(u8, u32); N] {
+        self.rings
+            .as_ref()
+            .map_or([(0, 0); N], |rings| rings.selection.coarse_within(radii))
+    }
+
     /// The level of the brick that is drawn where the Voxel of level 0 at `voxel` is, if one is.
     /// A copy of a scene of rings ([`Scene::mirror`]) finds it in the regions it lists.
     pub fn level_at(&self, voxel: [i32; 3]) -> Option<usize> {
@@ -1506,6 +1526,18 @@ impl Scene {
                     })
             }),
         }
+    }
+
+    /// The level of the brick that stands for the Voxel of level 0 at `voxel`, drawn or air: where
+    /// [`Scene::level_at`] is `None`, the level of an air brick that is there in place of the
+    /// bricks under it (a stand-in that is empty, as the Plants' levels end at the 8th).
+    pub fn whole_level_at(&self, voxel: [i32; 3]) -> Option<usize> {
+        let rings = self.rings.as_ref()?;
+        (0..self.levels.len()).find(|&level| {
+            rings
+                .selection
+                .is_whole(level, BrickCoord(voxel.map(|v| v >> (level + 3))))
+        })
     }
 
     /// Whether a scene of rings splits the brick at `coord` of `level` into the eight bricks
@@ -1799,6 +1831,21 @@ impl Scene {
             return Ok(None);
         };
         let diff = rings.selection.arrived(store, parents.iter().copied());
+        self.show_diff(store, &diff)
+    }
+
+    /// Packs again the bricks drawn at `keys`, coarse bricks whose Plant pass rewrote them in
+    /// place (#431), and the ones whose come or go the tree saw (see [`Selection::rewrite`]).
+    /// Returns what changed, or `None` if nothing did.
+    pub fn rewrite(
+        &mut self,
+        store: &BrickStore,
+        keys: &[(usize, BrickCoord)],
+    ) -> Result<Option<SceneUpdate>, RingsFull> {
+        let Some(rings) = &mut self.rings else {
+            return Ok(None);
+        };
+        let diff = rings.selection.rewrite(store, keys);
         self.show_diff(store, &diff)
     }
 
@@ -2765,6 +2812,20 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_made_again_keeps_the_size_it_was_given_while_its_words_have_room_in_it() {
+        let words = rings_at(ABOVE).filled_words().1;
+        assert!(words > 32_768, "{words}");
+        // Half as much again as the words: less than the two times a scene that was given no size
+        // is made with.
+        let mut scene =
+            Scene::rings_reserving(ground(), ABOVE, bands(), bound(), 0, words * 3 / 2).unwrap();
+        let given = scene.bricks.len();
+        assert_eq!(given, words * 3 / 2);
+        scene.rebuild_after_limit(ground(), ABOVE, bands()).unwrap();
+        assert_eq!(scene.bricks.len(), given);
+    }
+
+    #[test]
     fn a_copys_filled_words_are_the_pools_and_a_paste_past_them_moves_them() {
         let scene = rings_at(ABOVE);
         let (refs, words) = scene.filled_words();
@@ -3059,8 +3120,8 @@ mod tests {
         // lists words of `bricks` and nothing else, and the region's record and list of entries are
         // not written (`rewritten` names the region).
         use crate::emitters::{EmitterIndex, Touched};
-        let mut emissive = vec![false; 8];
-        emissive[7] = true;
+        let mut emissive = vec![0.0f32; 8];
+        emissive[7] = 1.0;
         let lamp = Material(7);
         let mut store = ground().clone();
         // The ground's surface at one column, and a place above it in the same brick.
@@ -3682,6 +3743,165 @@ mod tests {
             scene.recentre(ground(), [410.0, 1600.0, 0.0]),
             Ok(None | Some(SceneUpdate::Rings(_)))
         ));
+    }
+
+    /// A source whose level 1 brick at the origin is solid ground, whose child A has a Plant
+    /// pass (#431), and whose other children are air. `ground_a` is whether A's ground alone is
+    /// solid or air down to the ground (so its Plant pass gives a drawn brick the first time).
+    #[derive(Debug)]
+    struct TwoPassParent {
+        ground_a: bool,
+    }
+
+    const PARENT: BrickCoord = BrickCoord([0, 0, 0]);
+    const CHILD: BrickCoord = BrickCoord([0, 0, 0]);
+    const ROCK: Material = Material(1);
+    const LEAF: Material = Material(2);
+
+    impl brick_store::BrickSource for TwoPassParent {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            match (level, coord) {
+                (1, PARENT) => Brick::solid(ROCK),
+                (0, CHILD) => Brick::solid(LEAF),
+                _ => Brick::AIR,
+            }
+        }
+        fn two_pass(&self, level: usize) -> bool {
+            level == 0
+        }
+        fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            if level == 0 && coord == CHILD && self.ground_a {
+                Brick::solid(ROCK)
+            } else {
+                Brick::AIR
+            }
+        }
+        fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            self.brick(level, coord)
+        }
+        fn has_plants(&self, level: usize, coord: BrickCoord, _: &Brick) -> bool {
+            level == 0 && coord == CHILD
+        }
+        fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+            !(level == 1 && coord == PARENT)
+        }
+    }
+
+    fn plant_ground_pass(store: &mut BrickStore) -> Vec<BrickCoord> {
+        let source = store.source().expect("a source");
+        let (ground, plants, _) =
+            brick_store::children_generated_plants(&*source, 1, PARENT, |_| false);
+        store.hold_ground_children_with_water(1, PARENT, ground, &[], &plants)
+    }
+
+    #[test]
+    fn rewrite_repacks_a_ground_only_brick_when_its_plant_pass_rewrites_it() {
+        let mut store = BrickStore::new();
+        store.set_source(TwoPassParent { ground_a: true });
+        store.build_lod(1);
+        store.hold(1, PARENT, Brick::solid(ROCK), true);
+        store.stream_from(1);
+        let (camera, bands) = ([24.0, 8.0, 8.0], Bands::with_d0(64.0));
+        let bound = Bound {
+            centre: [8; 3],
+            radius: 64,
+        };
+        let mut scene = Scene::rings(&store, camera, bands, bound).unwrap();
+        assert!(scene.rings.as_ref().unwrap().selection.draws(1, PARENT));
+        assert_eq!(plant_ground_pass(&mut store), [CHILD]);
+        assert!(store.plant_pending(0, CHILD));
+        scene.arrive(&store, &[(1, PARENT)]).unwrap();
+        // The ground-only brick is drawn, pending its Plant pass: not a hole.
+        let selection = &scene.rings.as_ref().unwrap().selection;
+        assert!(selection.draws(0, CHILD));
+        assert!(!selection.draws(1, PARENT));
+        let before = shown(&scene);
+        assert!(
+            before
+                .values()
+                .any(|(_, bricks)| bricks.iter().any(|(_, words)| words.len() == 1)),
+            "the ground brick is in the scene"
+        );
+        // Its Plant pass rewrites it in place: the scene repacks it.
+        assert!(store.apply_plant(0, CHILD, Brick::solid(LEAF), false));
+        let patch = patch_of(scene.rewrite(&store, &[(0, CHILD)]).unwrap());
+        assert!(patch.words() > 0, "the rewritten brick was packed again");
+        let selection = &scene.rings.as_ref().unwrap().selection;
+        assert!(selection.draws(0, CHILD));
+        assert!(!selection.draws(1, PARENT));
+        assert_eq!(
+            shown(&scene),
+            shown(&Scene::rings(&store, camera, bands, bound).unwrap()),
+            "the scene after the Plant pass is what a fresh one packs"
+        );
+        assert_ne!(shown(&scene), before, "the brick reads as its Plant brick");
+    }
+
+    #[test]
+    fn rewrite_splits_a_whole_parent_when_a_plant_pass_gives_an_air_ground_child_its_voxels() {
+        let mut store = BrickStore::new();
+        store.set_source(TwoPassParent { ground_a: false });
+        store.build_lod(1);
+        store.hold(1, PARENT, Brick::solid(ROCK), true);
+        store.stream_from(1);
+        let (camera, bands) = ([24.0, 8.0, 8.0], Bands::with_d0(64.0));
+        let bound = Bound {
+            centre: [8; 3],
+            radius: 64,
+        };
+        let mut scene = Scene::rings(&store, camera, bands, bound).unwrap();
+        assert_eq!(plant_ground_pass(&mut store), [CHILD]);
+        assert!(!store.holds(0, CHILD));
+        scene.arrive(&store, &[(1, PARENT)]).unwrap();
+        // All its children are still absent: the parent is whole, a coarser frame and no hole.
+        let selection = &scene.rings.as_ref().unwrap().selection;
+        assert!(selection.draws(1, PARENT));
+        assert!(!selection.draws(0, CHILD));
+        // The Plant pass turns the air-ground child into a brick: the parent splits and it is drawn.
+        assert!(store.apply_plant(0, CHILD, Brick::solid(LEAF), false));
+        let patch = patch_of(scene.rewrite(&store, &[(0, CHILD)]).unwrap());
+        assert!(patch.levels || patch.words() > 0, "the split was patched");
+        let selection = &scene.rings.as_ref().unwrap().selection;
+        assert!(!selection.draws(1, PARENT));
+        assert!(selection.draws(0, CHILD));
+        assert_eq!(
+            shown(&scene),
+            shown(&Scene::rings(&store, camera, bands, bound).unwrap()),
+            "the scene after the Plant pass is what a fresh one packs"
+        );
+    }
+
+    #[test]
+    fn rewrite_rechecks_the_neighbour_that_a_rewritten_brick_buries() {
+        // Full bricks all round a gap at CHILD: the brick beside it is drawn through the gap.
+        let beside = BrickCoord([1, 0, 0]);
+        let mut store = BrickStore::new();
+        for x in -1..=2 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    let coord = BrickCoord([x, y, z]);
+                    if coord != CHILD {
+                        store.hold(0, coord, Brick::solid(ROCK), true);
+                    }
+                }
+            }
+        }
+        store.build_lod(1);
+        let (camera, bands) = ([24.0, 40.0, 8.0], Bands::with_d0(64.0));
+        let bound = Bound {
+            centre: [8; 3],
+            radius: 64,
+        };
+        let mut scene = Scene::rings(&store, camera, bands, bound).unwrap();
+        assert!(scene.rings.as_ref().unwrap().selection.draws(0, beside));
+        store.hold(0, CHILD, Brick::solid(LEAF), true);
+        scene.rewrite(&store, &[(0, CHILD)]).unwrap();
+        assert!(!scene.rings.as_ref().unwrap().selection.draws(0, beside));
+        assert_eq!(
+            shown(&scene),
+            shown(&Scene::rings(&store, camera, bands, bound).unwrap()),
+            "the scene after the rewrite is what a fresh one packs"
+        );
     }
 
     #[test]

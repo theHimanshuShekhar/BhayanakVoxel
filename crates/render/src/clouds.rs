@@ -28,7 +28,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::atmosphere::AtmosphereTables;
+use crate::atmosphere::{AtmosphereTables, MIRROR_SKY_BINDING};
 use crate::camera::Camera;
 use crate::cloud_cache::{self, CachePlan, MachineClass};
 use crate::cloud_shadow::{FillSchedule, Geometry, MAX_CASCADES, ShadowPlan};
@@ -311,7 +311,7 @@ impl CloudTier {
     /// Above the floor, the shadow map's cascades ([`ShadowPlan::for_machine`]) and the density
     /// cache's levels ([`crate::cloud_cache::MachineClass`]) are the machine's own, two or three on
     /// a big one; the resolution, the octaves and the extras are the controller's, by the measured
-    /// time of the pass. (There is no video memory's figure yet to size from.)
+    /// time of the pass.
     pub fn for_machine(profile: &machine::Profile, adapter_ray_queries: bool) -> CloudTier {
         let class = MachineClass::of(profile, adapter_ray_queries);
         if class == MachineClass::Floor {
@@ -361,8 +361,8 @@ pub fn march_image_bytes(block: u32, internal: (u32, u32)) -> u64 {
 }
 
 /// What the machine gives the march's images, in bytes: a thirty-second of its video memory where the
-/// profile has it (`--video-memory-mib`, the environment, the low end's 4 GiB), between a floor of
-/// 64 MiB and a ceiling of 1 GiB; where it does not (no adapter's figure is read yet) 256 MiB, the
+/// profile has it (a discrete card's own, #646; or less: `--video-memory-mib`, the environment, the
+/// low end's 4 GiB), between a floor of 64 MiB and a ceiling of 1 GiB; where it does not 256 MiB, the
 /// share of 8 GiB. So the low end's 4 GiB gives 128 MiB (full resolution to 1080p), 8 GiB or unknown
 /// 256 MiB (to 2560 x 1440), 16 GiB 512 MiB (4K) and a 24 GiB card 768 MiB.
 pub fn march_image_budget(profile: &machine::Profile) -> u64 {
@@ -451,6 +451,15 @@ pub(crate) struct CloudUniform {
     cb_fill: [u32; 4],
     /// Where the clouds of the generation that is read have drifted to since it was filled, in metres.
     cl_shift: [f32; 4],
+    /// The feet of the falls near the camera (#371), in metres from the Planet's centre: the mist
+    /// at each, up to `MAX_FALLS` of them (`cfg.w` says how many hold a foot).
+    falls: [[f32; 4]; brick_store::MAX_FALLS],
+    /// The mist at each foot: its spread across and its height in metres in x and y, and how thick
+    /// it is against a great fall in z.
+    fall_sizes: [[f32; 4]; brick_store::MAX_FALLS],
+    /// The share of the key light that gets past the land to each foot's mist. Written as 1 and
+    /// then, in the same frame, copied over from the tracer's `mist_sun` kernel.
+    fall_sun: [[f32; 4]; brick_store::MAX_FALLS],
 }
 
 /// What the lit image's kernels read of the shadow map (`cloud_shadow.wgsl`'s `CloudShadowU`).
@@ -771,6 +780,8 @@ pub struct Clouds {
     copy_kernel: Kernel,
     shadow_kernel: Kernel,
     sky_kernel: Kernel,
+    /// The water's mirror table (#487), with the sky kernel's bindings.
+    mirror_kernel: Kernel,
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     counters: wgpu::Buffer,
@@ -781,13 +792,16 @@ pub struct Clouds {
     groups: Option<Groups>,
     /// The history image that the last frame wrote.
     which: usize,
+    /// The stops of pre-exposure the last frame's history was stored at.
+    history_stops: u32,
     frame: u32,
     /// The next frame fills whole generations (see [`Clouds::reset`]).
     whole_generations: bool,
     prev: Option<Basis>,
-    /// What the clouds in the caches and the history are of (see [`WeatherKey`]), and the Weather's
-    /// time of the frame before.
-    last: Option<WeatherKey>,
+    /// What the clouds in the caches and the history are of (see [`WeatherKey`]): `Some(None)` is
+    /// the mist-only pass of a clear sky with falls near, `None` is no frame yet. And the time of
+    /// the frame before.
+    last: Option<Option<WeatherKey>>,
     last_time: Option<f64>,
     /// The Weather's time of each cache generation's first and last slab, by slot: the clouds it
     /// holds are the density function at about the mean of the two.
@@ -1037,6 +1051,7 @@ impl Clouds {
             &module,
             "shadow_fill",
             &[
+                uni(2),
                 uni(24),
                 tex3(21),
                 sampler_entry,
@@ -1049,30 +1064,27 @@ impl Clouds {
                 ),
             ],
         );
-        let sky_kernel = Kernel::new(
-            device,
-            &module,
-            "sky_clouds_pass",
-            &[
-                // The frame: `hazed` (which the march names for its per-step transmittance, an
-                // extra the sky pass never turns on) reads whether there is an atmosphere.
-                uni(2),
-                uni(24),
-                tex3(21),
-                sampler_entry,
-                counters_entry,
-                tex2f(31),
-                store2(32, rgba16),
-                tex3(34),
-            ]
-            .into_iter()
-            .chain(
-                AtmosphereTables::layout_entries()
-                    .into_iter()
-                    .filter(|e| e.binding != 15),
-            )
-            .collect::<Vec<_>>(),
-        );
+        let sky_entries: Vec<wgpu::BindGroupLayoutEntry> = [
+            // The frame: `hazed` (which the march names for its per-step transmittance, an
+            // extra the sky pass never turns on) reads whether there is an atmosphere.
+            uni(2),
+            uni(24),
+            tex3(21),
+            sampler_entry,
+            counters_entry,
+            tex2f(31),
+            store2(32, rgba16),
+            tex3(34),
+        ]
+        .into_iter()
+        .chain(
+            AtmosphereTables::layout_entries()
+                .into_iter()
+                .filter(|e| e.binding != 15 && e.binding != MIRROR_SKY_BINDING),
+        )
+        .collect();
+        let sky_kernel = Kernel::new(device, &module, "sky_clouds_pass", &sky_entries);
+        let mirror_kernel = Kernel::new(device, &module, "sky_mirror_pass", &sky_entries);
         // The density cache's fill (#337): the density function at the cells of the generation being
         // built. It reads the noise and the uniform, and writes the grid.
         let cache_kernel = Kernel::new(
@@ -1173,6 +1185,7 @@ impl Clouds {
             copy_kernel,
             shadow_kernel,
             sky_kernel,
+            mirror_kernel,
             uniform,
             sampler,
             counters,
@@ -1203,6 +1216,7 @@ impl Clouds {
             sized: None,
             groups: None,
             which: 0,
+            history_stops: 0,
             frame: 0,
             whole_generations: false,
             prev: None,
@@ -1215,6 +1229,14 @@ impl Clouds {
     /// Starts the cloud's own history over (a new regime, a jump of the camera).
     pub fn reset_history(&mut self) {
         self.prev = None;
+    }
+
+    /// The light jumped (#509): the history and the shadow map are of the old light. The next
+    /// frame fills the map whole, and reads it, rather than shading by the old light's shadows
+    /// until a generation of the new one is filled. (The density cache holds no light.)
+    pub fn light_jumped(&mut self) {
+        self.reset_history();
+        self.schedule.reset_whole();
     }
 
     /// Starts every frame-to-frame state of the pass over, so that the next frame depends on its own
@@ -1317,8 +1339,19 @@ impl Clouds {
         self.noise.as_ref().expect("made above")
     }
 
+    /// Where in which buffer the march reads the sun at the falls' mist from: after
+    /// [`Clouds::prepare`] of the frame, what is copied there is what it reads.
+    pub(crate) fn mist_sun_target(&self) -> (&wgpu::Buffer, u64) {
+        let at = std::mem::offset_of!(CloudUniform, fall_sun);
+        (&self.uniform, at as u64)
+    }
+
     /// The frame's work that comes **before** the lit image is drawn, for a frame of `view` under
-    /// `weather` at `tier`: the uniform, the noise, the images, then two timed passes. `cloud_shadow`
+    /// `weather` at `tier`, with `falls` the feet of the falls near the camera (in metres from the
+    /// Planet's centre) that the mist sits at. `weather` none is the mist-only pass of a clear sky
+    /// with a fall near (#371): no cloud layers, no shadow map and no density cache, only the
+    /// mist in the cloud march and the clear sky table. The uniform, the noise, the images, then
+    /// two timed passes. `cloud_shadow`
     /// fills the next rows of the shadow map's generation being filled (see [`FillSchedule`]), and
     /// `cloud_sky` composites the clouds over black into the sun-free sky table that the views read
     /// and makes its sampling distribution again. After this, [`Clouds::shadow_binding`] says what
@@ -1336,7 +1369,9 @@ impl Clouds {
         profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         view: &CloudView,
-        weather: &WeatherOverride,
+        weather: Option<&WeatherOverride>,
+        falls: &[([f32; 3], [f32; 3])],
+        water_time: f32,
         tier: &CloudTier,
         count: bool,
         adapt: bool,
@@ -1345,6 +1380,8 @@ impl Clouds {
         frame_buffer: &wgpu::Buffer,
         gbuffer: &Plane,
         lit_hdr: &Plane,
+        // The stops of pre-exposure of this frame's half-float images (#488).
+        pre_exposure: u32,
     ) {
         let full = view.internal;
         let block = tier.march_block();
@@ -1377,13 +1414,29 @@ impl Clouds {
         // until then). (A size of the march that changes
         // makes the images again, which starts the history over; the octaves, the extras and the
         // cache's levels are the same clouds lit differently, and the history goes on.)
-        let key = WeatherKey::of(weather);
+        // Under a clear sky with a fall near (`weather` none, #371) the pass draws only the mist:
+        // no layers, no shadow map and no density cache, and the time that moves it is the water
+        // time, so a scrub of that starts its history over too.
+        let none_layer = ([0.0f32; 4], [0.0f32; 4]);
+        let (lay, count_layers, wind, time_s, weather_key) = match weather {
+            Some(w) => {
+                let (lay, count) = layers(w.regime, w.cover);
+                (lay, count, w.wind, w.time_s, Some(WeatherKey::of(w)))
+            }
+            None => (
+                [none_layer, none_layer],
+                0,
+                [0.0; 3],
+                f64::from(water_time),
+                None,
+            ),
+        };
         let jumped = self
             .last_time
-            .is_some_and(|t| (weather.time_s - t).abs() > TIME_JUMP_S);
-        self.last_time = Some(weather.time_s);
-        if self.last != Some(key) || jumped {
-            self.last = Some(key);
+            .is_some_and(|t| (time_s - t).abs() > TIME_JUMP_S);
+        self.last_time = Some(time_s);
+        if self.last != Some(weather_key) || jumped {
+            self.last = Some(weather_key);
             self.prev = None;
             self.schedule.reset();
             self.live = None;
@@ -1394,7 +1447,7 @@ impl Clouds {
             self.schedule.reset_whole();
             self.cache_schedule.reset_whole();
         }
-        let (lay, count_layers) = layers(weather.regime, weather.cover);
+        let mist_only = weather.is_none();
         let had_prev = self.prev.is_some();
         let now = basis(&view.camera);
         let prev = self.prev.unwrap_or(now);
@@ -1402,7 +1455,11 @@ impl Clouds {
 
         // The shadow map: the plan (the tier's, with the frames a generation takes following the
         // measured fill), the rows of this frame and the generation that is read.
-        let plan = tier.shadow.map(|plan| self.adapted(plan, adapt));
+        let plan = if mist_only {
+            None
+        } else {
+            tier.shadow.map(|plan| self.adapted(plan, adapt))
+        };
         let camera_m = view
             .camera
             .position
@@ -1454,8 +1511,11 @@ impl Clouds {
         // The density cache: the plan (the tier's levels, with the frames a generation takes
         // following the measured fill), the slabs of this frame and the generation that is read.
         let radius_m = view.planet_radius_m;
-        let cache_plan =
-            CachePlan::of(tier.cache_levels).map(|plan| self.cache_adapted(plan, adapt));
+        let cache_plan = if mist_only {
+            None
+        } else {
+            CachePlan::of(tier.cache_levels).map(|plan| self.cache_adapted(plan, adapt))
+        };
         let heights = layer_heights(&lay, count_layers);
         let cache_step =
             cache_plan.map(|plan| self.cache_schedule.step(plan, camera_m, radius_m, heights));
@@ -1477,9 +1537,9 @@ impl Clouds {
         if let Some(s) = cache_step.as_ref().filter(|s| !s.slabs.is_empty()) {
             let times = &mut self.cache_times[s.build_slot];
             if s.slabs.start == 0 {
-                times.0 = weather.time_s;
+                times.0 = time_s;
             }
-            times.1 = weather.time_s;
+            times.1 = time_s;
         }
         let cache_live = cache_step.as_ref().and_then(|s| s.live);
         self.cache_live = cache_live.map(|(_, slot)| slot);
@@ -1487,7 +1547,7 @@ impl Clouds {
         // generation holds at `p` moved by the drift since (`ext_at` reads the field at `p + wind *
         // time`), at the mean time of its fill. The shift is zero in a still sky and on the floor.
         let cache_shift = cache_live.map_or([0.0; 4], |(_, slot)| {
-            drift_since(weather.wind, weather.time_s, self.cache_times[slot])
+            drift_since(wind, time_s, self.cache_times[slot])
         });
         let (cb, cb_slabs) = match (&cache_step, &cache_plan) {
             (Some(s), Some(_)) => (s.building, s.slabs.clone()),
@@ -1505,12 +1565,25 @@ impl Clouds {
         let (cl_up, cl_east, cl_north, cl_floor) = cl.as_ref().map_or_else(Default::default, pack);
         let (cb_up, cb_east, cb_north, cb_floor) = pack(&cb);
 
+        let mut fall_array = [[0.0f32; 4]; brick_store::MAX_FALLS];
+        let fall_count = falls.len().min(brick_store::MAX_FALLS);
+        let mut size_array = [[0.0f32; 4]; brick_store::MAX_FALLS];
+        let slots = fall_array.iter_mut().zip(&mut size_array);
+        for ((slot, size), (at, spread)) in slots.zip(falls.iter().take(fall_count)) {
+            *slot = [at[0], at[1], at[2], 1.0];
+            *size = [spread[0], spread[1], spread[2], 0.0];
+        }
         let uniform = CloudUniform {
-            cam: [now.cam[0], now.cam[1], now.cam[2], weather.time_s as f32],
+            cam: [now.cam[0], now.cam[1], now.cam[2], time_s as f32],
             key_dir: f4(view.key_dir, view.planet_radius_m as f32),
             key_rad: f4(view.key_radiance, f32::from(view.key_is_moon)),
             sizes: [low.0, low.1, full.0, full.1],
-            cfg: [tier.octaves.clamp(1, 4), count_layers, flags, 0],
+            cfg: [
+                tier.octaves.clamp(1, 4),
+                count_layers,
+                flags,
+                fall_count as u32,
+            ],
             run: [
                 self.frame,
                 block,
@@ -1521,13 +1594,19 @@ impl Clouds {
                 0.016,
                 5000.0,
                 crate::cloud_control::light_reuse_for(tier),
-                0.0,
+                // What the history, stored at the last frame's pre-exposure, is multiplied by to
+                // be at this one's.
+                crate::camera_exposure::pre_exposure_scale(pre_exposure)
+                    / crate::camera_exposure::pre_exposure_scale(self.history_stops),
             ],
             layer0: lay[0].0,
             layer0b: lay[0].1,
             layer1: lay[1].0,
             layer1b: lay[1].1,
-            wind: f4(weather.wind, 0.0),
+            wind: f4(
+                wind,
+                crate::camera_exposure::pre_exposure_scale(pre_exposure).recip(),
+            ),
             prev_cam: prev.cam,
             prev_right: prev.right,
             prev_up: prev.up,
@@ -1547,7 +1626,7 @@ impl Clouds {
                 rows.start,
                 rows.end - rows.start,
                 building.size,
-                building.cascades | edge_flag,
+                building.cascades | edge_flag | u32::from(count_layers == 0) << 17,
             ],
             cache: [
                 cl.map_or(0, |g| g.levels),
@@ -1565,9 +1644,13 @@ impl Clouds {
             cb_floor,
             cb_fill: [cb_slabs.start, cb_slabs.end - cb_slabs.start, cb.levels, 0],
             cl_shift: cache_shift,
+            falls: fall_array,
+            fall_sizes: size_array,
+            fall_sun: [[1.0; 4]; brick_store::MAX_FALLS],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.prev = Some(now);
+        self.history_stops = pre_exposure;
         if count {
             encoder.clear_buffer(&self.counters, 0, None);
         }
@@ -1643,6 +1726,7 @@ impl Clouds {
                 label: Some("cloud shadow fill"),
                 layout: &self.shadow_kernel.layout,
                 entries: &[
+                    buffer_entry(2, frame_buffer),
                     buffer_entry(24, &self.uniform),
                     view_entry(21, noise),
                     sampler.clone(),
@@ -1670,8 +1754,11 @@ impl Clouds {
             clear,
             cache_view,
             frame_buffer,
+            true,
         );
-        self.sky_clouded = true;
+        // The sky table has clouds in it only when there were layers; the mist-only pass wrote the
+        // clear table as it is (the flag in `sm_fill`).
+        self.sky_clouded = count_layers > 0;
 
         if let Some(plan) = plan {
             self.last_fill = Some(ShadowStats {
@@ -1814,7 +1901,8 @@ impl Clouds {
     }
 
     /// The sky pass: the table the views read, from the clear one (as it is when the uniform's flag
-    /// says there are no clouds). Then the sky's sampling distribution of the result.
+    /// says there are no clouds). Then the sky's sampling distribution of the result. With clouds in
+    /// it (`clouded`), the water's mirror table too, if the tier has one (#487).
     #[allow(clippy::too_many_arguments)]
     fn sky_pass(
         &self,
@@ -1826,6 +1914,7 @@ impl Clouds {
         clear: &wgpu::TextureView,
         cache: &wgpu::TextureView,
         frame_buffer: &wgpu::Buffer,
+        clouded: bool,
     ) {
         let (_, live_table) = atmosphere.sky_tables();
         let entries: Vec<wgpu::BindGroupEntry<'_>> = [
@@ -1842,7 +1931,12 @@ impl Clouds {
             view_entry(34, cache),
         ]
         .into_iter()
-        .chain(atmosphere.entries().into_iter().filter(|e| e.binding != 15))
+        .chain(
+            atmosphere
+                .entries()
+                .into_iter()
+                .filter(|e| e.binding != 15 && e.binding != MIRROR_SKY_BINDING),
+        )
         .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud sky"),
@@ -1857,6 +1951,28 @@ impl Clouds {
             crate::atmosphere::GROUND_SKY_SIZE.1.div_ceil(8),
             1,
         );
+        if clouded && let Some((mirror, size)) = atmosphere.mirror_table() {
+            // The same bindings, with the mirror table where the views' table is written.
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = entries
+                .into_iter()
+                .map(|e| {
+                    if e.binding == 32 {
+                        view_entry(32, mirror)
+                    } else {
+                        e
+                    }
+                })
+                .collect();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud sky mirror"),
+                layout: &self.mirror_kernel.layout,
+                entries: &entries,
+            });
+            pass.set_pipeline(&self.mirror_kernel.pipeline);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            atmosphere.set_mirror_live(true);
+        }
         atmosphere.encode_cdf(device, &mut pass);
     }
 
@@ -1879,7 +1995,8 @@ impl Clouds {
         let mut uniform = CloudUniform::zeroed();
         uniform.sm_fill[3] = 1 << 17;
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        // The pass reads no noise, but its layout has one: a texel to bind.
+        // The pass reads no noise, but its layout has one: a texel to bind. (It writes the clear
+        // table as it is, pre-exposed already.)
         let noise = self.blank_noise(device);
         let (clear, _) = atmosphere.sky_tables();
         self.sky_pass(
@@ -1891,6 +2008,7 @@ impl Clouds {
             clear,
             &self.no_cache,
             frame_buffer,
+            false,
         );
     }
 

@@ -22,6 +22,14 @@ fn planet() -> &'static Planet {
     PLANET.get_or_init(|| Planet::new(WorldMap::generate(SEED, MAP_SIZE)))
 }
 
+/// [`planet`] without Plants: a tree standing on the ground at a place would be the first solid
+/// Voxel down from above (#417: the Provinces moved the forests, and a tree now stands at one of
+/// the places).
+fn bare() -> &'static Planet {
+    static BARE: OnceLock<Planet> = OnceLock::new();
+    BARE.get_or_init(|| Planet::from_shared_map(planet().shared_map()).without_plants())
+}
+
 /// Fixed places on the Planet as (latitude, longitude) in degrees, spread over the biomes, the
 /// sea and the poles.
 const PLACES: [(f64, f64); 12] = [
@@ -73,7 +81,7 @@ fn the_home_planet_is_100_km_and_a_seed_draws_a_radius_of_50_to_200_km() {
 
 #[test]
 fn the_radius_scales_are_clamped_gentle_curves_and_unit_at_the_home_planet() {
-    use planet_gen::world_map::Scaling;
+    use planet_gen::world_map::scaling::radius_voxels;
     let home = Scaling::for_radius_km(100.0);
     assert_eq!((home.horizontal, home.climate), (1.0, 1.0));
     assert!((home.height - (100.0f64 / 320.0).sqrt()).abs() < 1e-12);
@@ -82,28 +90,26 @@ fn the_radius_scales_are_clamped_gentle_curves_and_unit_at_the_home_planet() {
     assert!((a.height - 0.60 * (50.0f64 / 320.0).sqrt()).abs() < 1e-9);
     assert!((b.height - 1.15 * (200.0f64 / 320.0).sqrt()).abs() < 1e-9);
     assert!((a.climate - 0.90).abs() < 1e-9 && (b.climate - 1.10).abs() < 1e-9);
-    // Below 50 km the curves are the identity so the 40 km test fixture is main's ground; above
-    // 200 km horizontal and climate stay at their upper clamps while height keeps its square root.
-    let identity = Scaling {
-        horizontal: 1.0,
-        height: 1.0,
-        climate: 1.0,
-    };
-    for (km, want) in [
-        (40.0, identity),
-        (1.0, identity),
-        (
-            1000.0,
-            Scaling {
-                horizontal: 1.35,
-                height: 1.15 * (1000.0f64 / 320.0).sqrt(),
-                climate: 1.10,
-            },
-        ),
-    ] {
+    // Below 50 km the curves go on (#543): horizontal and climate stay on their lower clamps and
+    // height keeps its square root, so nothing jumps at 50 km. Above 200 km horizontal and
+    // climate stay at their upper clamps while height keeps its square root.
+    for km in [25.0, 40.0, 49.999] {
         let s = Scaling::for_radius_km(km);
-        assert_eq!(s, want, "{km} km");
+        assert!((s.horizontal - 0.75).abs() < 1e-9 && (s.climate - 0.90).abs() < 1e-9);
+        assert!(
+            (s.height - 0.60 * (km / 320.0f64).sqrt()).abs() < 1e-9,
+            "{km} km"
+        );
     }
+    assert!((Scaling::for_radius_km(49.999).height - a.height).abs() < 1e-5);
+    let far = Scaling::for_radius_km(1000.0);
+    assert_eq!((far.horizontal, far.climate), (1.35, 1.10));
+    assert_eq!(far.height, 1.15 * (1000.0f64 / 320.0).sqrt());
+    // The test fixture alone is unscaled: a Planet given as 40 km is one Voxel bigger.
+    assert_eq!(Scaling::of(TEST_RADIUS), Scaling::FIXTURE);
+    assert_eq!(radius_voxels(40), TEST_RADIUS + 1);
+    assert!(!Scaling::of(radius_voxels(40)).fixture);
+    assert_eq!(radius_voxels(25), 25_000 * VOXELS_PER_METRE as i32);
 }
 
 #[test]
@@ -142,17 +148,17 @@ fn the_sea_is_at_sea_level_and_the_ground_is_where_the_height_says() {
 /// taken in Voxels where metres are meant), and not a change of the landscape.
 #[test]
 fn the_ground_is_at_the_same_height_in_metres_as_the_generator_says_to_a_voxel() {
-    let sea = planet().sea_radius();
+    let sea = bare().sea_radius();
     let (mut checked, mut worst) = (0, 0.0_f64);
     for place in PLACES {
         let d = direction(place);
-        let height = planet().ground_height(d);
+        let height = bare().ground_height(d);
         // Down from 10 m over the ground, a Voxel at a time, to the first that is solid and
         // neither water nor sea ice: the ground itself.
         let mut found = None;
         let mut at = height + 10.0 * VOXELS_PER_METRE;
         while at > height - 10.0 * VOXELS_PER_METRE {
-            if planet()
+            if bare()
                 .voxel(along(d, sea + at))
                 .is_some_and(|m| m != WATER && m != ICE)
             {
@@ -873,7 +879,16 @@ fn measure_river_width(
     let geometry = planet.river_width_at(found_dir)?;
     let (tf, ti, tj) = map.locate(found_dir);
     let located = map.texel(tf, ti, tj);
-    (voxel_width > 0.0).then_some((voxel_width, geometry, located.drainage, tf, ti, tj))
+    // The water found is a river's: a probe under the sea, at a river's mouth, finds the sea
+    // (or a lake) first, in a texel that is no river.
+    (voxel_width > 0.0 && located.drainage >= map.river_threshold()).then_some((
+        voxel_width,
+        geometry,
+        located.drainage,
+        tf,
+        ti,
+        tj,
+    ))
 }
 
 /// Finds a land spire on `planet` and measures its real height along its axis and its width across
@@ -1112,5 +1127,72 @@ fn small_features_stay_metric_at_50_and_200_km() {
             (2.0..=14.0).contains(&(height / width)),
             "{km} km: Formation {height} m tall and {width} m wide"
         );
+    }
+}
+
+/// Radii a player can set below what a seed draws (#543), and the seeds tried at each: the pinned
+/// client seed (3 030 886 828, the seed of the tests above) and two more.
+const SMALL_KM: [u32; 4] = [25, 30, 40, 49];
+const SMALL_SEEDS: [u64; 3] = [0xB4A7_A9AC, 7, 123_456_789];
+
+#[test]
+fn a_planet_set_under_50_km_has_land_sea_land_masses_peaks_and_a_spawn() {
+    let mut failures = Vec::new();
+    for km in SMALL_KM {
+        for seed in SMALL_SEEDS {
+            let map = map_of_km(seed, 512, km);
+            let areas = land_masses(&map);
+            let land: f64 = areas.iter().sum();
+            let radius_km = f64::from(map.radius()) / VOXELS_PER_METRE / 1000.0;
+            let area = 4.0 * std::f64::consts::PI * radius_km * radius_km;
+            // Land masses of at least 0.5% of the Planet's area: not specks.
+            let masses = areas.iter().filter(|&&a| a >= 0.005 * area).count();
+            let (mut highest, mut lowest) = (f64::MIN, f64::MAX);
+            for face in 0..6 {
+                for j in 0..map.size() {
+                    for i in 0..map.size() {
+                        let m = f64::from(map.texel(face, i, j).elevation)
+                            / f64::from(ELEVATION_UNITS_PER_METRE);
+                        highest = highest.max(m);
+                        lowest = lowest.min(m);
+                    }
+                }
+            }
+            let spawn = map.spawn();
+            let share = land / area;
+            let line = format!(
+                "{km} km seed {seed:x}: land {:.1}%, {masses} masses, largest {:.1}% of the land, \
+                 peak {highest:.0} m, trench {lowest:.0} m, spawn {}",
+                100.0 * share,
+                100.0 * areas.first().copied().unwrap_or(0.0) / land,
+                spawn.step
+            );
+            eprintln!("{line}");
+            let metres = radius_km * 1000.0;
+            let sane = (0.25..=0.65).contains(&share)
+                && masses >= 2
+                && highest > 0.01 * metres
+                && highest < 0.1 * metres
+                && lowest < 0.0
+                && lowest > -0.1 * metres
+                && spawn.step.number() < 4;
+            if !sane {
+                failures.push(line);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_planet_set_under_50_km_is_the_same_map_at_1_4_and_all_threads() {
+    for km in SMALL_KM {
+        let radius = planet_gen::world_map::scaling::radius_voxels(km);
+        let mut first = None;
+        for threads in [1, 4, 3 * machine::threads()] {
+            let map = WorldMap::with_threads(SMALL_SEEDS[0], 128, radius, threads).0;
+            let got = (map.content_hash(), *map.spawn());
+            assert_eq!(*first.get_or_insert(got), got, "{km} km, {threads} threads");
+        }
     }
 }

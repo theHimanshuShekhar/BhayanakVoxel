@@ -33,6 +33,8 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/sampling.wgsl"),
     "\n",
+    include_str!("shaders/specular.wgsl"),
+    "\n",
     include_str!("shaders/atmosphere_model.wgsl"),
     "\n",
     include_str!("shaders/sky.wgsl"),
@@ -63,6 +65,8 @@ pub const PATHTRACE: &str = concat!(
     include_str!("shaders/common.wgsl"),
     "\n",
     include_str!("shaders/sampling.wgsl"),
+    "\n",
+    include_str!("shaders/specular.wgsl"),
     "\n",
     include_str!("shaders/atmosphere_model.wgsl"),
     "\n",
@@ -116,6 +120,9 @@ pub const DENOISE: &str = include_str!("shaders/denoise.wgsl");
 /// The temporal upscaler: the compute kernel that builds the output image from the traced one.
 pub const UPSCALE: &str = include_str!("shaders/upscale.wgsl");
 
+/// Sharpens the upscaled image (#489), after the upscaler.
+pub const SHARPEN: &str = include_str!("shaders/sharpen.wgsl");
+
 /// Copies the traced image to the window.
 pub const BLIT: &str = include_str!("shaders/blit.wgsl");
 
@@ -124,6 +131,13 @@ pub const PROBE: &str = concat!(
     include_str!("shaders/trace.wgsl"),
     "\n",
     include_str!("shaders/probe.wgsl")
+);
+
+/// How much of the sky reaches the camera, for its exposure (#486).
+pub const SKY_PROBE: &str = concat!(
+    include_str!("shaders/trace.wgsl"),
+    "\n",
+    include_str!("shaders/sky_probe.wgsl")
 );
 
 /// The hardware backend of `trace()` (#50): ray queries over the bricks' boxes (`hw.rs`). Joined to
@@ -245,6 +259,7 @@ mod tests {
                 "copy_pass",
                 "shadow_fill",
                 "sky_clouds_pass",
+                "sky_mirror_pass",
                 "cache_fill"
             ]
         );
@@ -296,8 +311,10 @@ mod tests {
                 "gi_resolve",
                 "normals",
                 "shadows",
+                "mist_sun",
                 "shade_pass",
                 "water_pass",
+                "specular",
                 "gi_samples",
                 "gi_trace"
             ]
@@ -430,6 +447,12 @@ mod tests {
     }
 
     #[test]
+    fn the_sharpening_kernel_is_valid_wgsl_and_does_not_touch_the_planet() {
+        assert_eq!(entry_points(SHARPEN), ["sharpen_pass"]);
+        assert!(!SHARPEN.contains("trace("));
+    }
+
+    #[test]
     fn the_blit_shader_is_valid_wgsl() {
         assert_eq!(entry_points(BLIT), ["vertex", "fragment"]);
     }
@@ -491,7 +514,7 @@ mod tests {
     }
 
     /// What reads a source of light, and the feature it is: an identifier of the shaders.
-    const READS: [(&str, &str); 21] = [
+    const READS: [(&str, &str); 22] = [
         ("frame.sun", "sun and shadows"),
         // The sun's light at the hit, which `shadows` wrote: the lit image's read of it.
         ("textureLoad(sun_weights", "sun and shadows"),
@@ -507,6 +530,7 @@ mod tests {
         // The sun-free table that a ray that has bounced reads, and the air between the camera and
         // its first hit.
         ("escaped_sky(", "sky and atmosphere"),
+        ("reflected_sky(", "sky and atmosphere"),
         ("hazed(", "sky and atmosphere"),
         // The Primary's cloud pass (#335): a Cloud's light is one function, `cloud_light`, which the
         // march calls, and the sun-free sky's light at the cloud's height is read from the
@@ -535,7 +559,7 @@ mod tests {
 
     /// The bindings the shaders have, none of which is a source of light that has no row. A new
     /// one fails the check until it is added here with a decision.
-    const BINDINGS: [&str; 61] = [
+    const BINDINGS: [&str; 66] = [
         "scene",
         "table",
         "regions",
@@ -558,6 +582,10 @@ mod tests {
         // "Sun and shadows", whose row it is covered by.
         "sun_weights_out",
         "sun_weights",
+        // The falls' feet (`mist_sun` reads them) and the sun's share at each one's mist, which it
+        // writes and the cloud pass lights the mist by: "Sun and shadows", marked at its rays.
+        "mist_feet",
+        "mist_sun_out",
         "probe_rays",
         // The atmosphere's tables (sky.wgsl reads them; atmosphere.wgsl fills them): the sky and the
         // air, covered by the "Sky and atmosphere" row, whose reads (`sky(`, `escaped_sky(`,
@@ -567,11 +595,12 @@ mod tests {
         "aerial_scatter",
         "aerial_transmittance",
         "ground_sky",
+        "mirror_sky",
         "sky_cdf",
         "sky_sampler",
-        // The emissive Voxels' boxes and the lists of them for each region (#54): the data of the
-        // lights, covered by the "Emissive Voxels" row. The light itself is read through
-        // `emission(`, which is marked wherever it is.
+        // The emissive Voxels' boxes and their light tree (#54, #405): the data of the lights,
+        // covered by the "Emissive Voxels" row. The light itself is read through `emission(`,
+        // which is marked wherever it is.
         "emitters",
         // Primary's radiance cache (#54: `gi_cache`, the light on the world's faces, which `gi_trace`
         // fills and reads and `gi_resolve` folds the frame's samples into), and the incident light
@@ -593,6 +622,8 @@ mod tests {
         "water_mirror",
         "water_albedo_out",
         "water_mirror_out",
+        "glossy_out",
+        "glossy",
         // The Primary's cloud pass (#335): its uniform (the key light's direction and radiance are
         // read from it by `cloud_light`'s caller, marked there), the lit image it composites over,
         // its history and the noise that erodes the density. They carry the "Clouds" row's light,
@@ -633,7 +664,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 23] = [
+    const FILES: [&str; 26] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -641,12 +672,17 @@ mod tests {
         "trace_hw.wgsl",
         "common.wgsl",
         "sampling.wgsl",
+        "specular.wgsl",
         "primary.wgsl",
         "shade.wgsl",
         "post.wgsl",
         "pathtrace.wgsl",
         "probe.wgsl",
+        // The camera's sky share (#486): lights nothing.
+        "sky_probe.wgsl",
         "upscale.wgsl",
+        // RCAS over the upscaled image (#489): lights nothing.
+        "sharpen.wgsl",
         "blit.wgsl",
         // The atmosphere's tables: sky.wgsl is read by both views and checked with each; the
         // model and its kernels carry no view's light of their own.
@@ -693,10 +729,11 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 12] = [
+    const SHADE_FILES: [(&str, &str); 13] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
+        ("specular.wgsl", include_str!("shaders/specular.wgsl")),
         (
             "atmosphere_model.wgsl",
             include_str!("shaders/atmosphere_model.wgsl"),
@@ -723,10 +760,11 @@ mod tests {
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     ];
-    const PATHTRACE_FILES: [(&str, &str); 9] = [
+    const PATHTRACE_FILES: [(&str, &str); 10] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
+        ("specular.wgsl", include_str!("shaders/specular.wgsl")),
         (
             "atmosphere_model.wgsl",
             include_str!("shaders/atmosphere_model.wgsl"),
@@ -1036,6 +1074,7 @@ mod tests {
             "fn water_transparency(",
             "fn water_look(",
             "fn water_tint(",
+            "fn water_fall_streak(",
         ] {
             assert_eq!(waves.matches(definition).count(), 1, "{definition}");
         }
@@ -1056,11 +1095,13 @@ mod tests {
             if name == "shade.wgsl" {
                 assert!(source.contains("trace_past_stairs(start, hit, frame.gi_reach.x)"));
                 assert!(source.contains(
-                    "occluded_past_stairs(leave(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
+                    "occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
                 ));
             } else {
                 assert!(source.contains("trace_past_stairs(ray, mirror_origin, 3.4e38)"));
-                assert!(source.contains("occluded_past_stairs(shadow, hit, 3.4e38, frame.gi.w)"));
+                assert!(source.contains(
+                    "occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w)"
+                ));
             }
             // The water's colour is the straight-on ray's, from the one function, in both: Primary's
             // `water_pass` and the Reference's first hit.
@@ -1091,14 +1132,14 @@ mod tests {
 
     #[test]
     fn the_water_mirror_sees_the_surfaces_sky_with_the_moon_counted_once() {
-        // `water_sky` reads the sky as the water's own surface sees it (`escaped_sky`: the camera's
+        // `water_sky` reads the sky as the water's own surface sees it (`reflected_sky`, the finer table of `escaped_sky`'s sky: the camera's
         // `sky` is the sky from the camera's height and up, and has the moon's disc, which the mirror
         // also gets from the key light's disc), the stars alone from the night's marks, and the one disc.
-        let water = include_str!("shaders/water.wgsl");
+        let water = include_str!("shaders/water.wgsl").replace("\r\n", "\n");
         let from = water.find("fn water_sky(").expect("water_sky");
         let body = &water[from..];
         let body = &body[..body.find("\n}\n").expect("its end")];
-        assert!(body.contains("escaped_sky("), "{body}");
+        assert!(body.contains("reflected_sky("), "{body}");
         assert!(body.contains("water_night_stars("), "{body}");
         assert!(body.contains("water_sun_disc("), "{body}");
         for not in [" sky(", "night_marks(", "moon_light("] {
@@ -1106,7 +1147,8 @@ mod tests {
         }
         // The Reference's mirror takes the direction the one function gave it, with no fold of its own.
         let pathtrace = include_str!("shaders/pathtrace.wgsl");
-        assert!(pathtrace.contains("leave(ray, hit, water.reflected)"));
+        assert!(pathtrace.contains("water_leave(ray, hit, water)"));
+        assert!(water.contains("leave(ray, left, surface.reflected)"));
         assert!(!pathtrace.contains("var away"));
     }
 
@@ -1189,6 +1231,7 @@ mod tests {
             include_str!("shaders/post.wgsl"),
             include_str!("shaders/probe.wgsl"),
             UPSCALE,
+            SHARPEN,
             BLIT,
         ] {
             assert_eq!(other.matches("fn trace(").count(), 0);
@@ -1267,6 +1310,30 @@ mod tests {
         assert!(one.contains("return bricks_0[at];"));
         assert!(!one.contains("let page = at"));
         assert!(!one.contains("let index = at"));
+    }
+
+    /// A shader for one page has no page branch at all (#460): no shift, mask, compare or
+    /// fallback in `brick_word`, and one binding. Several pages have a branch for each.
+    #[test]
+    fn a_one_page_shader_has_no_page_branch() {
+        for source in [PRIMARY, PATHTRACE, SHADE, PROBE] {
+            let one = paged(source, 28, 1);
+            let start = one.find("// BEGIN BRICK PAGES").unwrap();
+            let stop = one.find("// END BRICK PAGES").unwrap();
+            let block = &one[start..stop];
+            assert!(!block.contains("page"), "{block}");
+            assert!(!block.contains(" if "), "{block}");
+            assert!(!block.contains(">>"), "{block}");
+            assert!(!block.contains("return 0u"), "{block}");
+            assert_eq!(block.matches("var<storage, read> bricks_").count(), 1);
+            assert!(block.contains("bricks_0[at]"));
+            // The same module is the hardware one's too.
+            assert!(!hardware(&one, false).contains("let page = at"));
+            // Two pages have a branch each.
+            let two = paged(source, 28, 2);
+            assert_eq!(two.matches("if page == ").count(), 2);
+            assert_eq!(two.matches("var<storage, read> bricks_").count(), 2);
+        }
     }
 
     #[test]

@@ -114,7 +114,9 @@ actions! {
     /// Step the water's tier: the machine's own, the floor, the ceiling.
     CycleWaterTier = "cycle_water_tier",
     // The editor.
-    /// Capture the mouse; captured, make the Edit (hold, for a Dig).
+    /// Turn Editing on or off; it starts off each time the game opens.
+    ToggleEditing = "toggle_editing",
+    /// Capture the mouse; captured, make the Edit (hold, for a Dig), while Editing is on.
     UseTool = "use_tool",
     Palette = "palette",
     BrushSmaller = "brush_smaller",
@@ -698,6 +700,7 @@ mod tests {
             (CycleCloudQuality, vec![key(KeyO)]),
             (CycleWaterWind, vec![key(KeyU)]),
             (CycleWaterTier, vec![key(KeyI)]),
+            (ToggleEditing, vec![key(KeyB)]),
             (UseTool, vec![Input::Mouse(MouseButton::Left)]),
             (Palette, vec![key(Tab)]),
             (BrushSmaller, vec![key(BracketLeft)]),
@@ -1041,6 +1044,7 @@ mod tests {
         assert_eq!(shown(Action::MaterialNext).as_deref(), Some("="));
         assert_eq!(shown(Action::Hotbar7).as_deref(), Some("7"));
         assert_eq!(shown(Action::TimeBack).as_deref(), Some("Left"));
+        assert_eq!(shown(Action::ToggleEditing).as_deref(), Some("B"));
         assert_eq!(shown(Action::UseTool).as_deref(), Some("Left Click"));
         assert_eq!(shown(Action::HotbarScroll).as_deref(), Some("Mouse Wheel"));
         assert_eq!(

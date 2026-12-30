@@ -26,7 +26,7 @@
 use std::sync::Arc;
 
 use super::stand::{self, cross, dot, minus, plus};
-use super::{ARCHES, Context, Effect, Ground, Kind, Lattice, Shape, cached};
+use super::{ARCHES, AllowedBy, Context, Effect, Ground, Kind, Lattice, Shape, cached};
 use crate::caves::Dice;
 use crate::planet::tangents;
 use crate::world_map::{Family, Texel, WorldMap};
@@ -473,18 +473,22 @@ impl Sites {
 /// The kind that adds the arches' bands and the windows' fins.
 pub struct Arches {
     sites: Sites,
+    /// What the rule reads of the Biome rows ([`Kind::allowed_by`]).
+    allowed_by: AllowedBy,
 }
 
 impl Arches {
     pub fn new() -> Arches {
         Arches {
             sites: Sites { rule: arch_rule },
+            allowed_by: AllowedBy::OwnRow,
         }
     }
 
     /// This kind with its own allowance, which the tests put it where they want it with.
     pub fn with_rule(mut self, rule: Rule) -> Arches {
         self.sites.rule = rule;
+        self.allowed_by = AllowedBy::Anywhere;
         self
     }
 
@@ -556,6 +560,10 @@ impl Kind for Arches {
 
     fn may_allow(&self, texel: &Texel) -> bool {
         texel.elevation >= -120
+    }
+
+    fn allowed_by(&self) -> AllowedBy {
+        self.allowed_by
     }
 
     fn near(

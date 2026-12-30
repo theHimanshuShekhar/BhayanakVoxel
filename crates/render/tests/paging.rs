@@ -229,6 +229,8 @@ fn a_streamed_ring_scene_adds_a_page_and_draws_as_the_default_layout_does() {
     let mut plain_gpu = Offscreen::with_backend(resolution, &plain, RtBackend::Compute).unwrap();
     let start_bytes = paged_gpu.scene_bytes();
     assert_eq!(paged_gpu.buffer_generations(), [0; 4]);
+    // The device has two pages and the scene is in one: the shaders have no page branch yet.
+    assert_eq!(paged_gpu.shader_pages(), 1);
     assert_eq!(paged_gpu.render(&camera), plain_gpu.render(&camera));
 
     let mut pages = 1;
@@ -284,6 +286,11 @@ fn a_streamed_ring_scene_adds_a_page_and_draws_as_the_default_layout_does() {
                     paged_gpu.render(&camera),
                     plain_gpu.render(&camera),
                     "after the page was added"
+                );
+                assert_eq!(
+                    paged_gpu.shader_pages(),
+                    2,
+                    "the shaders were made again for the added page"
                 );
                 page_added = true;
                 pages = now;

@@ -269,20 +269,12 @@ pub fn run_suite(model: &Model, params: &Params) -> Vec<PathResult> {
     })
 }
 
-/// Runs every path once at `params`, each on its own thread: the demand of the path, replayed.
-pub fn run_nominal(model: &Model, params: &Params) -> Vec<(Path, Summary)> {
-    let paths = paths(model);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = paths
-            .iter()
-            .map(|path| scope.spawn(|| run(model, &build(model, path), params)))
-            .collect();
-        handles
-            .into_iter()
-            .zip(paths.iter())
-            .map(|(h, path)| (path.clone(), h.join().expect("a path panicked")))
-            .collect()
-    })
+/// Runs `path` once at `params`: the demand of the path, replayed. One path holds 0.7 to 1.5 GB
+/// at its peak (#476: the demand's changes, 8 to 20 million of them at 32 bytes, and the cache's
+/// maps over the 2.3 to 2.5 million bricks of the shell), so the tests run one path to a process
+/// and not all of them at once on threads, which took 6.3 GB.
+pub fn run_path(model: &Model, path: &Path, params: &Params) -> Summary {
+    run(model, &build(model, path), params)
 }
 
 /// The least radial margin (from 1.0 in steps of 0.25) at which `path` has no holes and no

@@ -12,6 +12,7 @@ use crate::formation::testing::{Ball, Balls};
 use crate::formation::{
     Context, Effect, Ground, Kind, MAX_BOX_TEXELS, Shape, TEXEL_EDGE, allowed_near,
 };
+use std::sync::atomic::{AtomicI16, Ordering};
 
 /// The greatest radius of a ball, in Voxels: 15 m.
 const RADIUS: f64 = 300.0;
@@ -79,12 +80,13 @@ fn sea_level() -> f64 {
     f64::from(SEA_LEVEL)
 }
 
-/// The balls of `kind`, number `index` of `planet`'s kinds, over the texels that `wanted` says,
-/// each once, in the order of the map: at most `limit`.
+/// The balls of `kind`, number `index` of `planet`'s kinds, over the ground whose elevation
+/// (in Voxels above sea level, after the shared warp) `wanted` says, each once, in the order of
+/// the map: at most `limit`.
 fn balls_over(
     planet: &Planet,
     (index, kind): (usize, &Balls),
-    wanted: impl Fn(&Texel) -> bool,
+    wanted: fn(f64) -> bool,
     limit: usize,
 ) -> Vec<Ball> {
     let map = planet.map();
@@ -93,11 +95,12 @@ fn balls_over(
     for face in 0..6 {
         for j in 0..map.size() {
             for i in 0..map.size() {
-                if !wanted(&map.texel(face, i, j)) {
+                let d = map.texel_direction(face, i, j);
+                let elevation = map.elevation_at(d);
+                if !wanted(elevation) {
                     continue;
                 }
-                let d = map.texel_direction(face, i, j);
-                let on = d.map(|c| c * (planet.sea_radius() + map.elevation_at(d)));
+                let on = d.map(|c| c * (planet.sea_radius() + elevation));
                 let (low, high) = (on.map(|c| c - 2500.0), on.map(|c| c + 2500.0));
                 for ball in kind.balls_near(at, low, high, 0.0) {
                     if !found.contains(&ball) && found.len() < limit {
@@ -138,7 +141,7 @@ fn scenes() -> &'static (Pairs, Pairs) {
         let planet = with(&[&add, &carve]);
         // The pairs: an added ball and the carved one of the same site, which is its centre
         // lowered by three quarters of the radius along the same line.
-        let pairs = |wanted: fn(&Texel) -> bool, limit: usize| -> Vec<(Ball, Ball)> {
+        let pairs = |wanted: fn(f64) -> bool, limit: usize| -> Vec<(Ball, Ball)> {
             let added = balls_over(&planet, (1, add.as_ref()), wanted, limit);
             let carved = balls_over(&planet, (2, carve.as_ref()), wanted, limit);
             added
@@ -153,8 +156,9 @@ fn scenes() -> &'static (Pairs, Pairs) {
                 })
                 .collect()
         };
-        let land = pairs(|t| t.elevation >= 40, 14);
-        let shallow = pairs(|t| (-24..=-2).contains(&t.elevation), 14);
+        // Elevation in Voxels: the thresholds of `Texel::elevation` (units of 25 cm, 5 Voxels each).
+        let land = pairs(|e| e >= 40.0 * 5.0, 14);
+        let shallow = pairs(|e| (-24.0 * 5.0..=-2.0 * 5.0).contains(&e), 14);
         assert!(land.len() >= 6, "{} balls over land", land.len());
         assert!(
             shallow.len() >= 4,
@@ -423,6 +427,22 @@ fn the_highest_ground_and_the_sky_shortcuts_take_the_reach_of_a_kind_where_it_is
                     );
                 }
                 widened += usize::from(by_base && !claimed);
+            }
+        }
+    }
+    // And the sky above every reach is still claimed: a grid of bricks just under the Planet's
+    // highest ground, away from the face edges the warp's box reaches across.
+    let map = planet.map();
+    let size = map.size();
+    let margin = (map.warp().most(1.0) * f64::from(size)).ceil() as u32 + 4;
+    for face in 0..6 {
+        for j in (margin..size - margin).step_by(16) {
+            for i in (margin..size - margin).step_by(16) {
+                let d = map.texel_direction(face, i, j);
+                let at = d.map(|c| c * (f64::from(planet.max_radius()) - 1000.0));
+                let coord = VoxelCoord(at.map(|c| c.round() as i32)).brick();
+                let claimed = planet.air_below(0, coord);
+                assert!(is_air_below(&planet, 0, coord));
                 kept += usize::from(claimed);
             }
         }
@@ -456,14 +476,19 @@ fn the_reach_is_widened_only_where_the_kind_is_allowed() {
     let patch = adder(in_patches);
     let planet = with(&[&patch]);
     let map = planet.map();
+    // The shared map warp widens `Allowed::near`'s box by its reach in texels; the
+    // neighbourhood here is wider still, and the margin includes the rounding at the texel's
+    // edge (#417, #362).
+    let reach = (map.warp().most(1.0) * f64::from(map.size())).ceil() as i32 + 3;
     let (mut same, mut near_allowed_differs) = (0, 0);
     for face in 0..6 {
-        for j in (4..map.size() - 4).step_by(9) {
-            for i in (4..map.size() - 4).step_by(9) {
-                let d = map.texel_direction(face, i, j);
-                let neighbourhood = (-3i32..=3).flat_map(|dj| (-3i32..=3).map(move |di| (di, dj)));
+        for j in (reach..map.size() as i32 - reach).step_by(9) {
+            for i in (reach..map.size() as i32 - reach).step_by(9) {
+                let d = map.texel_direction(face, i as u32, j as u32);
+                let neighbourhood =
+                    (-reach..=reach).flat_map(|dj| (-reach..=reach).map(move |di| (di, dj)));
                 let all_not = neighbourhood.clone().all(|(di, dj)| {
-                    !in_patches(&map.texel(face, (i as i32 + di) as u32, (j as i32 + dj) as u32))
+                    !in_patches(&map.texel(face, (i + di) as u32, (j + dj) as u32))
                 });
                 let on = d.map(|c| c * (planet.sea_radius() + map.elevation_at(d)));
                 for height in [0.0, 100.0, 300.0, 500.0] {
@@ -534,9 +559,17 @@ fn the_spawn_is_not_under_an_allowed_formation() {
     // clear of it, the search falls through to a fallback, and the Spawn is still on land.
     let everywhere = with(&[&adder(anywhere)]);
     assert!(!everywhere.clear_of_formations(spawn, SPAWN_REACH));
+    // Only the Formation rule is given up for that: the other safety rules still hold (#550).
     let fallback = crate::planet::spawn::find(&everywhere, machine::threads());
-    assert_eq!(fallback.step, SpawnStep::LeastRelief, "{}", fallback.step);
+    assert_eq!(
+        fallback.step,
+        SpawnStep::Dropped(SafetyRule::Formation),
+        "{}",
+        fallback.step
+    );
     assert!(everywhere.ground_height(fallback.point) >= 0.0);
+    assert!(!everywhere.water_in_reach(fallback.point, SPAWN_REACH));
+    assert!(everywhere.clear_of_caves(fallback.point, SPAWN_REACH));
     // The game's Planet allows none, so its Spawn has no Formation overhead.
     assert!(base().clear_of_formations(spawn, SPAWN_REACH));
 }
@@ -678,6 +711,49 @@ fn a_box_wider_than_the_limit_is_taken_to_be_allowed_and_a_narrower_one_is_read(
             0.0
         ));
     }
+}
+
+#[test]
+fn the_spawns_formation_question_reads_a_box_wider_than_the_limit() {
+    // A small Planet's texels are small, so the ring's box grown by the warp and a kind's reach
+    // is well over `MAX_BOX_TEXELS` across (at 25 km on the full map about 200 texels), and it
+    // was taken to be allowed for that alone (#550). The same width on the test map takes a
+    // reach of some km: here a kind that only the highest texel allows, asked about a box three
+    // times the limit wide on another face.
+    static PEAK: AtomicI16 = AtomicI16::new(0);
+    fn on_the_peak(texel: &Texel) -> bool {
+        texel.elevation >= PEAK.load(Ordering::Relaxed)
+    }
+    let base = planet();
+    let map = base.map();
+    let size = map.size();
+    let (mut highest, mut peak_face) = (i16::MIN, 0);
+    for face in 0..6 {
+        for j in 0..size {
+            for i in 0..size {
+                let elevation = map.texel(face, i, j).elevation;
+                if elevation > highest {
+                    (highest, peak_face) = (elevation, face);
+                }
+            }
+        }
+    }
+    PEAK.store(highest, Ordering::Relaxed);
+    let kind = adder(on_the_peak);
+    let planet = with(&[&kind]);
+    let map = planet.map();
+    let up = map.texel_direction((peak_face + 1) % 6, size / 2, size / 2);
+    let texel = TEXEL_EDGE * f64::from(map.radius()) / f64::from(size);
+    let reach = 1.5 * f64::from(MAX_BOX_TEXELS) * texel;
+    assert!(allowed_near(kind.as_ref(), map, &[up], reach), "the limit");
+    assert!(planet.formations.none_allowed_over(map, &[up], reach));
+    // Where a texel of the box does allow the kind, it is found.
+    let everywhere = with(&[&adder(anywhere)]);
+    assert!(
+        !everywhere
+            .formations
+            .none_allowed_over(everywhere.map(), &[up], reach)
+    );
 }
 
 #[test]

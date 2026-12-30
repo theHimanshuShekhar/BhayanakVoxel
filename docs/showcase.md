@@ -8,7 +8,7 @@ How to film the Planet (#364): a scripted fly-through that records itself, and l
 
 ## Record a showcase video
 
-On the 4090 (Windows), from the PR head's `client-windows` artifact, with the 320 km world map made or read from the cache first (`client.exe map-build`, see `docs/agents/benchmarking.md`):
+On the 4090 (Windows), from the PR head's `client-windows` artifact, with the 100 km world map made or read from the cache first (`client.exe map-build`, see `docs/agents/benchmarking.md`):
 
 ```
 client.exe flythrough showcase.toml --offline --out flythrough-out --warm

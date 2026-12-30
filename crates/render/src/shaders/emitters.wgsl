@@ -1,26 +1,33 @@
-// The emissive Voxels as lights that are sampled directly (#54, ADR 0005, "Emissive Voxels"): the
-// buffer that crates/render/src/emitters.rs builds (keep the layout in step with it), and the
+// The emissive Voxels as lights that are sampled directly (#54, #405, ADR 0005, "Emissive Voxels"):
+// the buffer that crates/render/src/emitters.rs builds (keep the layout in step with it), and the
 // functions the views take light from emitters with. Used after trace.wgsl, common.wgsl and
 // sampling.wgsl.
 //
-// An emitter is a box of Voxels of one emissive Material (`EmitterBox`). A shaded point takes the
-// list of the cell it is in (64 Voxels across, at most EMITTER_LIST_MAX boxes), picks one box in
-// proportion to `box_importance`, and a direction over the solid angle that the box's faces cover as
-// seen from the point: `sample_emitter`. That direction has the same density wherever in the
-// solid angle it points, so an emitter that is close cannot make a speckle. `emitter_hit_pdf` is the
-// density with which the sampling would have chosen the direction of a ray that hit a box, which the
-// Reference weighs the bounce ray against (the balance heuristic, as for the sky) and Primary uses to
-// leave out of its bounce rays the light that its own emitter sample counts.
+// An emitter is a box of Voxels of one emissive Material (`EmitterBox`). The boxes are in a balanced
+// binary light tree (`EmitterNode`): from the root, a sample chooses a child in proportion to the
+// child's emitted power over its squared distance to the shaded point (and its own area, so a
+// close or enclosing node is finite), until it reaches a leaf's box. Then it picks a point over the
+// solid angle the box's faces cover as seen from the point (`sample_emitter`). That direction has
+// the same density wherever in the solid angle it points, so an emitter that is close cannot make a
+// speckle. `emitter_hit_pdf` is the density with which the sampling would have chosen the direction
+// of a ray that hit a box: the product of the path's choices down the tree, times the box's solid
+// angle. The Reference weighs the bounce ray against it (the balance heuristic, as for the sky) and
+// Primary uses it to leave out of its bounce rays the light that its own emitter sample counts.
 //
-// Every one of them works in the box's own frame, relative to its first Voxel, so the numbers stay
-// small wherever the box is: a point is `vec3<f32>(start.cell - box.lo) + start.origin`.
+// Every one of them works in a box's own frame, relative to its first Voxel, so the numbers stay
+// small wherever the box is: a point is `vec3<f32>(start.cell - box.lo) + start.origin`. A node's
+// power and area are stored in its words as f32 bits.
 
 @group(1) @binding(18) var<storage, read> emitters: array<u32>;
 
-// Keep in step with MAX_PER_CELL in emitters.rs.
-const EMITTER_LIST_MAX = 8u;
-const EMITTER_CELL_SHIFT = 6u;
+// Keep in step with NODE_WORDS, BOX_WORDS and LEAF_FLAG in emitters.rs.
+const EMITTER_NODE_WORDS = 10u;
 const EMITTER_BOX_WORDS = 8u;
+const EMITTER_LEAF = 0xffffffffu;
+// The tree is balanced by the builder, so its depth is at most the ceiling's log2 (17 for 131072
+// boxes) plus the root; 32 leaves room for a stack entry at every level in a depth-first walk.
+const EMITTER_MAX_DEPTH = 32u;
+const EMITTER_STACK = 32u;
 // How far outside its box a hit still counts as on it, in Voxels: the rounding of a hit's position.
 const EMITTER_HIT_SLACK = 2e-3;
 
@@ -30,8 +37,17 @@ struct EmitterBox {
     material: u32,
 }
 
+struct EmitterNode {
+    lo: vec3<i32>,
+    hi: vec3<i32>,
+    left: u32,
+    right: u32,
+    power: f32,
+    area: f32,
+}
+
 fn emitter_box(index: u32) -> EmitterBox {
-    let at = emitters[3] + index * EMITTER_BOX_WORDS;
+    let at = emitters[2] + index * EMITTER_BOX_WORDS;
     var b: EmitterBox;
     b.lo = bitcast<vec3<i32>>(vec3<u32>(emitters[at], emitters[at + 1u], emitters[at + 2u]));
     b.material = emitters[at + 3u];
@@ -39,28 +55,16 @@ fn emitter_box(index: u32) -> EmitterBox {
     return b;
 }
 
-// The list of the cell that `voxel` is in: x is where it starts in the lists, y how many boxes it has.
-fn emitter_list(voxel: vec3<i32>) -> vec2<u32> {
-    let cell = voxel >> vec3<u32>(EMITTER_CELL_SHIFT);
-    let key = bitcast<vec3<u32>>(cell);
-    let mask = emitters[0];
-    var slot = hash_region(cell) & mask;
-    for (var i = 0u; i <= mask; i++) {
-        let at = 4u + slot * 4u;
-        let packed = emitters[at + 3u];
-        if packed == 0u {
-            return vec2<u32>(0u);
-        }
-        if emitters[at] == key.x && emitters[at + 1u] == key.y && emitters[at + 2u] == key.z {
-            return vec2<u32>(packed & 0xffffffu, packed >> 24u);
-        }
-        slot = (slot + 1u) & mask;
-    }
-    return vec2<u32>(0u);
-}
-
-fn list_box(first: u32, i: u32) -> u32 {
-    return emitters[emitters[2] + first + i];
+fn emitter_node(index: u32) -> EmitterNode {
+    let at = 4u + index * EMITTER_NODE_WORDS;
+    var n: EmitterNode;
+    n.lo = bitcast<vec3<i32>>(vec3<u32>(emitters[at], emitters[at + 1u], emitters[at + 2u]));
+    n.hi = bitcast<vec3<i32>>(vec3<u32>(emitters[at + 3u], emitters[at + 4u], emitters[at + 5u]));
+    n.left = emitters[at + 6u];
+    n.right = emitters[at + 7u];
+    n.power = bitcast<f32>(emitters[at + 8u]);
+    n.area = bitcast<f32>(emitters[at + 9u]);
+    return n;
 }
 
 fn component(v: vec3<f32>, axis: u32) -> f32 {
@@ -78,18 +82,22 @@ fn contains_voxel(b: EmitterBox, voxel: vec3<i32>) -> bool {
 }
 
 // Whether a hit found by a ray that started in `ray.cell` is on the box (closed, to the rounding of
-// the hit's position).
+// the hit's position) and of its Material. A tree still being built again may hold a box whose
+// Voxels are gone: what stands there now is not that light.
 fn hit_in_box(ray: Ray, hit: Hit, b: EmitterBox) -> bool {
+    if hit.material != b.material {
+        return false;
+    }
     let p = vec3<f32>(ray.cell - b.lo) + hit.position;
     let size = vec3<f32>(b.hi - b.lo);
-    return all(p >= vec3<f32>(-EMITTER_HIT_SLACK)) && all(p <= size + EMITTER_HIT_SLACK);
+    return all(p >= vec3<f32>(-EMITTER_HIT_SLACK)) && all(p <= size + vec3<f32>(EMITTER_HIT_SLACK));
 }
 
-// How much a box counts in choosing one from the list, for a point `o` in the box's frame: its light
-// times a stand-in for the solid angle it covers (its faces' area that `o` is outside of, over the
-// squared distance to it and that area, so that it never passes the light itself). 0 for a point
-// inside the box, and for a box that holds `voxel`, the Voxel the shaded point is on: its light
-// leaves above its faces and never reaches itself.
+// How much a box counts in choosing it, for a point `o` in the box's frame: its light times a
+// stand-in for the solid angle it covers (its faces' area that `o` is outside of, over the squared
+// distance to it and that area, so that it never passes the light itself). 0 for a point inside the
+// box, and for a box that holds `voxel`, the Voxel the shaded point is on: its light leaves above
+// its faces and never reaches itself.
 fn box_importance(o: vec3<f32>, b: EmitterBox, voxel: vec3<i32>) -> f32 {
     if contains_voxel(b, voxel) {
         return 0.0;
@@ -114,6 +122,25 @@ fn box_importance(o: vec3<f32>, b: EmitterBox, voxel: vec3<i32>) -> f32 {
     let light = max(e.x, max(e.y, e.z));
     return light * area / (dot(outside, outside) + area);
 }
+
+// How much a tree node counts for a point in `start`: a leaf is its box's importance; an internal
+// node is its total emitted power over the squared distance to its bounding box and its boxes'
+// total area (both stored on it). The same function is used to choose the children in
+// `sample_emitter` and to walk the path in `emitter_hit_pdf`, so the two densities are equal.
+fn node_importance(start: Ray, node: EmitterNode, voxel: vec3<i32>) -> f32 {
+    if node.right == EMITTER_LEAF {
+        let b = emitter_box(node.left);
+        let o = vec3<f32>(start.cell - b.lo) + start.origin;
+        return box_importance(o, b, voxel);
+    }
+    let size = vec3<f32>(node.hi - node.lo);
+    let o = vec3<f32>(start.cell - node.lo) + start.origin;
+    let outside = max(max(-o, o - size), vec3<f32>(0.0));
+    return node.power / (dot(outside, outside) + max(node.area, 1.0));
+}
+
+// The largest f32 below 1.
+const EMITTER_ONE_BELOW = 0.99999994;
 
 // The face of the box on `axis` that `o` is outside of, as seen from `o`: its rectangle for
 // `sph_quad`, which has no solid angle where `o` is between the box's two faces along that axis.
@@ -147,7 +174,7 @@ fn box_solid_angles(o: vec3<f32>, b: EmitterBox) -> vec3<f32> {
 
 struct EmitterSample {
     // The direction from the point to the sampled point of the box, and the density over solid
-    // angle with which it was chosen (0 where nothing was: no list, no light, or no solid angle).
+    // angle with which it was chosen (0 where nothing was: no tree, no light, or no solid angle).
     dir: vec3<f32>,
     pdf: f32,
     // The box that was chosen and its Material.
@@ -155,46 +182,58 @@ struct EmitterSample {
     material: u32,
 }
 
-// One emitter chosen from the list of the cell that `voxel` is in, as seen from `start` (a ray's
-// cell and origin: the point that leaves the surface of `voxel`). `u` are four numbers in 0..1: the
-// box, the face, and the point of the face.
+// One emitter chosen by descending the light tree from `start` (a ray's cell and origin: the point
+// that leaves the surface of `voxel`). `u` are four numbers in 0..1: the tree's descent, the face,
+// and the point of the face.
 fn sample_emitter(start: Ray, voxel: vec3<i32>, u: vec4<f32>) -> EmitterSample {
     var s: EmitterSample;
     s.dir = vec3<f32>(0.0, 0.0, 1.0);
     s.pdf = 0.0;
     s.box = 0u;
     s.material = 0u;
-    let list = emitter_list(voxel);
-    if list.y == 0u {
+    if emitters[1] == 0u {
         return s;
     }
-    var weights = array<f32, EMITTER_LIST_MAX>();
-    var total = 0.0;
-    for (var i = 0u; i < min(list.y, EMITTER_LIST_MAX); i++) {
-        let b = emitter_box(list_box(list.x, i));
-        let o = vec3<f32>(start.cell - b.lo) + start.origin;
-        weights[i] = box_importance(o, b, voxel);
-        total += weights[i];
-    }
-    if total <= 0.0 {
-        return s;
-    }
-    // The box: the first whose share of the total is above `u.x`, else the last that has any.
-    var chosen = 0u;
-    var found = false;
-    var cumulative = 0.0;
-    for (var i = 0u; i < min(list.y, EMITTER_LIST_MAX); i++) {
-        if weights[i] > 0.0 {
-            chosen = i;
-            cumulative += weights[i];
-            if u.x * total < cumulative {
-                found = true;
-                break;
-            }
+    var node_index = emitters[0];
+    var prob = 1.0;
+    // What is left of the sample's first number: it chooses a child, and where in the child's share
+    // it fell is uniform again and chooses the next, so each level's choice is independent of the
+    // last and a leaf's share of the numbers is its probability.
+    var rest = u.x;
+    var box_index = 0u;
+    var leaf = false;
+    for (var step = 0u; step < EMITTER_MAX_DEPTH; step++) {
+        let node = emitter_node(node_index);
+        if node.right == EMITTER_LEAF {
+            box_index = node.left;
+            leaf = true;
+            break;
         }
+        let wl = node_importance(start, emitter_node(node.left), voxel);
+        let wr = node_importance(start, emitter_node(node.right), voxel);
+        let total = wl + wr;
+        if total <= 0.0 {
+            return s;
+        }
+        let left = wl / total;
+        if rest < left {
+            prob *= left;
+            rest = rest / left;
+            node_index = node.left;
+        } else {
+            prob *= wr / total;
+            rest = (rest - left) / (wr / total);
+            node_index = node.right;
+        }
+        rest = clamp(rest, 0.0, EMITTER_ONE_BELOW);
     }
-    let index = list_box(list.x, chosen);
-    let b = emitter_box(index);
+    if !leaf || prob <= 0.0 {
+        return s;
+    }
+    let b = emitter_box(box_index);
+    if contains_voxel(b, voxel) {
+        return s;
+    }
     let o = vec3<f32>(start.cell - b.lo) + start.origin;
     let size = vec3<f32>(b.hi - b.lo);
     let angles = box_solid_angles(o, b);
@@ -225,43 +264,75 @@ fn sample_emitter(start: Ray, voxel: vec3<i32>, u: vec4<f32>) -> EmitterSample {
     point[b_axis] = component(o, b_axis) + xy.x;
     point[c_axis] = component(o, c_axis) + xy.y;
     s.dir = normalize(point - o);
-    s.pdf = weights[chosen] / total / omega;
-    s.box = index;
+    s.pdf = prob / omega;
+    s.box = box_index;
     s.material = b.material;
     return s;
 }
 
 // The density over solid angle with which `sample_emitter` would have chosen the direction of a ray
 // that went from `ray` (a bounce ray: its cell and origin are where it left the surface of `voxel`)
-// to the emissive `hit`; 0 if the list of `voxel`'s cell has no box that `hit` is on, so that the
-// sampling could not have found it and the bounce ray counts it in full.
+// to the emissive `hit`; 0 if the tree has no box that `hit` is on. The probability of the leaf is
+// the product of the same child choices `sample_emitter` makes, down the path to it; the tree's
+// bounding boxes prune the walk to the boxes that can contain the hit.
 fn emitter_hit_pdf(ray: Ray, hit: Hit, voxel: vec3<i32>) -> f32 {
-    let list = emitter_list(voxel);
-    if list.y == 0u {
+    if emitters[1] == 0u {
         return 0.0;
     }
-    var total = 0.0;
-    var mine = 0.0;
-    var on = EMITTER_LIST_MAX;
-    for (var i = 0u; i < min(list.y, EMITTER_LIST_MAX); i++) {
-        let b = emitter_box(list_box(list.x, i));
-        let o = vec3<f32>(ray.cell - b.lo) + ray.origin;
-        let w = box_importance(o, b, voxel);
-        total += w;
-        if w > 0.0 && on == EMITTER_LIST_MAX && hit_in_box(ray, hit, b) {
-            on = i;
-            mine = w;
+    var stack_node: array<u32, EMITTER_STACK>;
+    var stack_prob: array<f32, EMITTER_STACK>;
+    stack_node[0] = emitters[0];
+    stack_prob[0] = 1.0;
+    var top = 1u;
+    var found = false;
+    var found_box = 0u;
+    var found_prob = 0.0;
+    while top > 0u {
+        top -= 1u;
+        let ni = stack_node[top];
+        let p = stack_prob[top];
+        let node = emitter_node(ni);
+        let hp = vec3<f32>(ray.cell - node.lo) + hit.position;
+        let nsize = vec3<f32>(node.hi - node.lo);
+        if any(hp < vec3<f32>(-EMITTER_HIT_SLACK)) || any(hp > nsize + vec3<f32>(EMITTER_HIT_SLACK)) {
+            continue;
+        }
+        if node.right == EMITTER_LEAF {
+            let b = emitter_box(node.left);
+            if !contains_voxel(b, voxel) && hit_in_box(ray, hit, b) {
+                found = true;
+                found_box = node.left;
+                found_prob = p;
+                break;
+            }
+            continue;
+        }
+        let wl = node_importance(ray, emitter_node(node.left), voxel);
+        let wr = node_importance(ray, emitter_node(node.right), voxel);
+        let total = wl + wr;
+        if total <= 0.0 {
+            continue;
+        }
+        if wr > 0.0 && top < EMITTER_STACK {
+            stack_node[top] = node.right;
+            stack_prob[top] = p * wr / total;
+            top += 1u;
+        }
+        if wl > 0.0 && top < EMITTER_STACK {
+            stack_node[top] = node.left;
+            stack_prob[top] = p * wl / total;
+            top += 1u;
         }
     }
-    if on == EMITTER_LIST_MAX || total <= 0.0 {
+    if !found || found_prob <= 0.0 {
         return 0.0;
     }
-    let b = emitter_box(list_box(list.x, on));
+    let b = emitter_box(found_box);
     let o = vec3<f32>(ray.cell - b.lo) + ray.origin;
     let angles = box_solid_angles(o, b);
     let omega = angles.x + angles.y + angles.z;
     if omega <= 0.0 {
         return 0.0;
     }
-    return mine / total / omega;
+    return found_prob / omega;
 }

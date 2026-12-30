@@ -22,8 +22,12 @@
 //! 1. drop the view (a range in sight), keeping the Biome, the height band and safety;
 //! 2. drop the Biome and Landform family, keeping the height band and safety;
 //! 3. drop the height band, keeping safety on any land;
-//! 4. drop safety to the last fallback, today's "land that varies least" over the world map's
-//!    lattice (and, if there is no land at all, the highest ground).
+//! 4. to 8. drop the safety rules one at a time over the same tries on land, the least important
+//!    first ([`SafetyRule`]): Formations overhead, then the volcano's clearance, the gentle ring,
+//!    the Caves and last the water. Once the gentle ring is given up, the try whose ring varies
+//!    least is taken;
+//! 9. if no try is on land at all, the "land that varies least" over the world map's lattice, and
+//!    10, if there is no land at all, the highest ground.
 //!
 //! The search runs in the world map's build, on its threads, and is kept in the world map and its
 //! cache file. It is a pure function of the seed and the world map (ADR 0003): the tries run in try
@@ -34,7 +38,7 @@ use std::fmt;
 use brick_store::VOXELS_PER_METRE;
 
 use crate::biomes::BiomeId;
-use crate::world_map::{Family, NO_LAKE, SEA_LEVEL, WorldMap, voxels};
+use crate::world_map::{Family, NO_LAKE, SEA_LEVEL, WarpCache, WorldMap, voxels};
 use crate::{distance, hash};
 
 use super::Planet;
@@ -60,6 +64,11 @@ const SPAWN_ELEVATIONS: std::ops::RangeInclusive<i16> =
 
 /// Most the ground may rise or fall across the spawn ring, in Voxels: 40 m.
 const GENTLE: f64 = voxels(40.0) as f64;
+
+/// The revision of the search's rules, raised when they change with no constant changing, so a
+/// cached map searches again. 2: the Formation rule reads its whole box, and the safety rules
+/// are dropped one at a time (#550).
+const SPAWN_RULES: u64 = 2;
 
 /// Salt of the Spawn's tries, so that they are not the world map's own randomness.
 const SPAWN_SALT: u64 = 0x510e_527f_ade6_82d1;
@@ -100,22 +109,57 @@ pub enum SpawnStep {
     NoBiome,
     /// Step 3: the height band dropped, safety kept on any land.
     NoHeight,
-    /// Step 4: today's fallback, the land that varies least (safety dropped).
+    /// Steps 4 to 8: the safety rules up to and including this one dropped, on any land.
+    Dropped(SafetyRule),
+    /// Step 9: no try was on land; the land that varies least over the map's lattice.
     LeastRelief,
-    /// No land at all: the highest ground.
+    /// Step 10: no land at all, the highest ground.
     Highest,
 }
 
+/// A safety rule of the spawn ring, least important first: the order the Spawn gives them up in
+/// when no try keeps them all (#550).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SafetyRule {
+    /// No added Formation is allowed overhead (#297).
+    Formation,
+    /// At least 30 km from an active volcano (#299).
+    Volcano,
+    /// The ground across the ring varies by at most 40 m.
+    Gentle,
+    /// No Cave is within the ring or just below it.
+    Cave,
+    /// No river, lake, sea or Glacier's ice is in the ring.
+    Water,
+}
+
+impl SafetyRule {
+    /// Every rule, in the order they are given up.
+    const ALL: [SafetyRule; 5] = [
+        SafetyRule::Formation,
+        SafetyRule::Volcano,
+        SafetyRule::Gentle,
+        SafetyRule::Cave,
+        SafetyRule::Water,
+    ];
+
+    /// The rule's bit in a set of rules.
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
 impl SpawnStep {
-    /// The fallback step's number: 0 for every rule, then 1 to 4, and 5 for the highest ground.
+    /// The fallback step's number: 0 for every rule, then 1 to 9, and 10 for the highest ground.
     pub fn number(self) -> u8 {
         match self {
             SpawnStep::Full => 0,
             SpawnStep::NoView => 1,
             SpawnStep::NoBiome => 2,
             SpawnStep::NoHeight => 3,
-            SpawnStep::LeastRelief => 4,
-            SpawnStep::Highest => 5,
+            SpawnStep::Dropped(rule) => 4 + rule as u8,
+            SpawnStep::LeastRelief => 9,
+            SpawnStep::Highest => 10,
         }
     }
 
@@ -126,6 +170,13 @@ impl SpawnStep {
             SpawnStep::NoView => "no view",
             SpawnStep::NoBiome => "no Biome",
             SpawnStep::NoHeight => "no height band",
+            SpawnStep::Dropped(SafetyRule::Formation) => "Formations overhead allowed",
+            SpawnStep::Dropped(SafetyRule::Volcano) => "Formations and volcanoes allowed",
+            SpawnStep::Dropped(SafetyRule::Gentle) => "Formations, volcanoes and cliffs allowed",
+            SpawnStep::Dropped(SafetyRule::Cave) => {
+                "Formations, volcanoes, cliffs and Caves allowed"
+            }
+            SpawnStep::Dropped(SafetyRule::Water) => "no safety rule",
             SpawnStep::LeastRelief => "least varying land",
             SpawnStep::Highest => "highest ground",
         }
@@ -274,8 +325,9 @@ impl Spawn {
             1 => SpawnStep::NoView,
             2 => SpawnStep::NoBiome,
             3 => SpawnStep::NoHeight,
-            4 => SpawnStep::LeastRelief,
-            5 => SpawnStep::Highest,
+            n @ 4..=8 => SpawnStep::Dropped(SafetyRule::ALL[usize::from(n) - 4]),
+            9 => SpawnStep::LeastRelief,
+            10 => SpawnStep::Highest,
             _ => return None,
         };
         at += 1;
@@ -334,7 +386,8 @@ impl Spawn {
                 .expect("the Biome table has the Spawn's Biomes")
                 .0
         });
-        let words: [u64; 16] = [
+        let words: [u64; 17] = [
+            SPAWN_RULES,
             SPAWN_TRIES,
             SPAWN_SALT,
             SPAWN_REACH as u64,
@@ -459,9 +512,49 @@ pub(crate) fn find(planet: &Planet, threads: usize) -> Spawn {
         let best = best(&scored, false).expect("a known-spawn candidate");
         return best.into_spawn(SpawnStep::NoHeight);
     }
-    // Step 4: today's fallback, the land that varies least over the map's lattice, safety dropped;
-    // and the highest ground if there is no land at all.
+    // Steps 4 to 8: the safety rules, one at a time, over the same tries on land.
+    if let Some(spawn) = drop_safety(planet, &land_evals, threads) {
+        return spawn;
+    }
+    // Steps 9 and 10: no try is on land.
     least_relief(planet, threads)
+}
+
+/// Gives up the safety rules one at a time, least important first, until a try on land keeps the
+/// rest: `None` only if no try is on land. Once the gentle ring is given up the flattest of
+/// those tries is taken (the earliest on a tie), else the best by score.
+fn drop_safety(planet: &Planet, evals: &[Evaluated], threads: usize) -> Option<Spawn> {
+    let land = indices(evals, &|e| e.land);
+    // Every rule of every try on land, with the ring's relief.
+    let found = machine::par_map(&land, TRY_PIECE, threads, |&k| {
+        let e = &evals[k];
+        let ring = planet.heights_near(e.point, SPAWN_REACH);
+        let broken = SafetyRule::ALL
+            .into_iter()
+            .filter(|&rule| !keeps(planet, rule, &e.direction, &e.point, ring))
+            .fold(0, |bits, rule| bits | rule.bit());
+        (broken, ring.1 - ring.0)
+    });
+    let mut dropped = 0;
+    for rule in SafetyRule::ALL {
+        dropped |= rule.bit();
+        let pass = (0..land.len()).filter(|&n| found[n].0 & !dropped == 0);
+        let chosen: Vec<usize> = if dropped & SafetyRule::Gentle.bit() == 0 {
+            pass.map(|n| land[n]).collect()
+        } else {
+            // `min_by` keeps the first of equals: the earliest try.
+            pass.min_by(|&a, &b| found[a].1.total_cmp(&found[b].1))
+                .map(|n| land[n])
+                .into_iter()
+                .collect()
+        };
+        if !chosen.is_empty() {
+            let scored = score(planet, evals, &chosen, threads);
+            let best = best(&scored, false).expect("a known-spawn candidate");
+            return Some(best.into_spawn(SpawnStep::Dropped(rule)));
+        }
+    }
+    None
 }
 
 /// A few hundred seeded tries whose texel passes `accept`, in hash order. The hash is drawn from
@@ -496,7 +589,13 @@ fn seeded_tries(
             (rest % u64::from(size)) as u32,
             (rest / u64::from(size)) as u32,
         );
-        if !accept(&map.texel(face, i, j)) {
+        // The map is read at the shared warp's place (#417): a candidate is accepted by the
+        // texel the map reads at its direction, not the raw one.
+        let direction = map.texel_direction(face, i, j);
+        let mut cache = WarpCache::default();
+        let moved = map.warped_direction(direction, 1.0, &mut cache);
+        let (wf, wi, wj) = map.locate(moved);
+        if !accept(&map.texel(wf, wi, wj)) {
             continue;
         }
         tries.push(Try { order, face, i, j });
@@ -518,12 +617,17 @@ fn indices(evals: &[Evaluated], want: &dyn Fn(&Evaluated) -> bool) -> Vec<usize>
 fn evaluate(planet: &Planet, t: &Try) -> Evaluated {
     let map = planet.map();
     let direction = map.texel_direction(t.face, t.i, t.j);
-    let texel = map.texel(t.face, t.i, t.j);
+    let mut cache = WarpCache::default();
+    let moved = map.warped_direction(direction, 1.0, &mut cache);
+    let (wf, wi, wj) = map.locate(moved);
+    let texel = map.texel(wf, wi, wj);
     let (mut land, mut point, mut biome) = (false, [0.0; 3], None);
     if texel.elevation >= SEA_LEVEL {
         let p = planet.ground_point(direction);
         let height = distance(p) - planet.shape.sea;
-        if height >= 0.0 {
+        // Not on a Glacier (#418), at any step: the steps that drop the water rule would
+        // otherwise take its ice for land.
+        if height >= 0.0 && map.fields_at(direction).ice <= height {
             land = true;
             point = p;
             biome = Some(planet.biome_at(point, 1.0));
@@ -542,29 +646,45 @@ fn evaluate(planet: &Planet, t: &Try) -> Evaluated {
 
 /// The safety rules of the spawn ring, all of them.
 fn safe(planet: &Planet, direction: &[f64; 3], point: &[f64; 3]) -> bool {
+    let ring = planet.heights_near(*point, SPAWN_REACH);
+    // The cheap rules first: the first one broken ends it.
+    [
+        SafetyRule::Gentle,
+        SafetyRule::Water,
+        SafetyRule::Cave,
+        SafetyRule::Formation,
+        SafetyRule::Volcano,
+    ]
+    .into_iter()
+    .all(|rule| keeps(planet, rule, direction, point, ring))
+}
+
+/// Whether the ring round `point`, whose heights are within `(low, high)`, keeps `rule`.
+fn keeps(
+    planet: &Planet,
+    rule: SafetyRule,
+    direction: &[f64; 3],
+    point: &[f64; 3],
+    (low, high): (f64, f64),
+) -> bool {
     let map = planet.map();
-    let (low, high) = planet.heights_near(*point, SPAWN_REACH);
-    // The land across the ring varies by at most 40 m.
-    if high - low > GENTLE {
-        return false;
+    match rule {
+        // The land across the ring varies by at most 40 m.
+        SafetyRule::Gentle => high - low <= GENTLE,
+        // No water, river channel, lake or Glacier's ice (#418) in the ring: a thin Glacier on
+        // gentle ground passes the rule above.
+        SafetyRule::Water => {
+            !planet.water_in_reach(*point, SPAWN_REACH)
+                && map
+                    .field_range(&Planet::ring_corners(*point, SPAWN_REACH))
+                    .ice
+                    <= low
+        }
+        // No Cave, cave mouth or ravine within the ring, or a brick or two below it.
+        SafetyRule::Cave => planet.clear_of_caves_with_bounds(*point, SPAWN_REACH, low, high),
+        SafetyRule::Formation => planet.clear_of_formations(*point, SPAWN_REACH),
+        SafetyRule::Volcano => far_from_volcanoes(map, *direction, map.active_volcanoes()),
     }
-    // No water, river channel or lake in the ring.
-    if planet.water_in_reach(*point, SPAWN_REACH) {
-        return false;
-    }
-    // No Cave, cave mouth or ravine within the ring, or a brick or two below it.
-    if !planet.clear_of_caves_with_bounds(*point, SPAWN_REACH, low, high) {
-        return false;
-    }
-    // No added Formation may be allowed overhead (#297).
-    if !planet.clear_of_formations(*point, SPAWN_REACH) {
-        return false;
-    }
-    // At least 30 km from an active volcano (#299).
-    if !far_from_volcanoes(map, *direction, map.active_volcanoes()) {
-        return false;
-    }
-    true
 }
 
 /// Whether `direction` is at least 30 km from every active volcano in `volcanoes`, given as unit
@@ -652,17 +772,20 @@ fn range_targets(map: &WorldMap, threads: usize) -> Vec<Target> {
     let rows = 6 * size as usize;
     let rows = machine::par_pieces(rows, threads, |row| {
         let (face, j) = (row / size as usize, (row % size as usize) as u32);
+        let mut cache = WarpCache::for_brick(1.0);
         (0..size)
             .filter_map(|i| {
-                let texel = map.texel(face, i, j);
+                let direction = map.texel_direction(face, i, j);
+                let moved = map.warped_direction(direction, 1.0, &mut cache);
+                let (wf, wi, wj) = map.locate(moved);
+                let texel = map.texel(wf, wi, wj);
                 if texel.family != Family::Range || map.elevation_of(&texel) < min {
                     return None;
                 }
-                let direction = map.texel_direction(face, i, j);
                 let order = ((face as u64 * u64::from(size) + u64::from(j)) * u64::from(size)
                     + u64::from(i)) as u32;
                 Some(Target {
-                    height: map.elevation_of(&texel),
+                    height: map.fields_at_map(moved).elevation,
                     direction,
                     order,
                 })
@@ -743,11 +866,17 @@ fn visible(map: &WorldMap, up: [f64; 3], eye_height: f64, target: &Target) -> bo
 
 /// Whether a river or a lake is within a few km of `up`.
 fn water_within(map: &WorldMap, up: [f64; 3]) -> bool {
-    let reach = f64::from(voxels(WATER_M));
-    let reach2 = reach * reach;
     let radius = f64::from(map.radius());
-    let texels = (reach / map.chord() * 2.0).ceil() as i32 + 2;
-    let (face, i, j) = map.locate(up);
+    // The map is read at the shared warp's place (#417). A water texel's physical place can be a
+    // warp's reach away from its own direction, so allow for the warp's most in the reach.
+    let warp = map.warp();
+    let slack = 2.0 * warp.most(1.0) * radius;
+    let reach = f64::from(voxels(WATER_M)) + slack;
+    let reach2 = reach * reach;
+    let texels = ((reach / map.chord()) * 2.0).ceil() as i32 + 2;
+    let mut cache = WarpCache::default();
+    let moved = map.warped_direction(up, 1.0, &mut cache);
+    let (face, i, j) = map.locate(moved);
     for dj in -texels..=texels {
         for di in -texels..=texels {
             let (f, a, b) = map.resolve(face, i as i32 + di, j as i32 + dj);
@@ -756,7 +885,7 @@ fn water_within(map: &WorldMap, up: [f64; 3]) -> bool {
                 continue;
             }
             let direction = map.texel_direction(f, a, b);
-            let dot = dot3(up, direction);
+            let dot = dot3(moved, direction);
             let chord2 = 2.0 * radius * radius * (1.0 - dot).max(0.0);
             if chord2 <= reach2 {
                 return true;
@@ -766,8 +895,8 @@ fn water_within(map: &WorldMap, up: [f64; 3]) -> bool {
     false
 }
 
-/// Today's fallback: the land that varies least over the map's lattice, safety and all other
-/// rules dropped; the highest ground if the map has no land.
+/// The last fallback, for a map none of whose tries is on land: the land that varies least over
+/// the map's lattice, safety and all other rules dropped; the highest ground if the map has no land.
 fn least_relief(planet: &Planet, threads: usize) -> Spawn {
     let map = planet.map();
     let size = map.size();
@@ -784,7 +913,9 @@ fn least_relief(planet: &Planet, threads: usize) -> Spawn {
         let direction = map.texel_direction(face, i, j);
         let texel = map.texel(face, i, j);
         let height = planet.ground_height(direction);
-        let land = texel.elevation >= SEA_LEVEL && height >= 0.0;
+        // Not on a Glacier (#418).
+        let iced = map.fields_at(direction).ice > height;
+        let land = texel.elevation >= SEA_LEVEL && height >= 0.0 && !iced;
         let point = direction.map(|c| c * (planet.shape.sea + height));
         let relief = if land {
             let (low, high) = planet.heights_near(point, SPAWN_REACH);
@@ -847,7 +978,7 @@ mod tests {
     fn assert_every_rule(planet: &Planet, spawn: &Spawn) {
         assert_eq!(spawn.step, SpawnStep::Full, "{}", spawn.step);
         let map = planet.map();
-        let texel = map.sample(spawn.point);
+        let texel = map.warped_texel(spawn.point);
         assert!(
             matches!(texel.family, Family::Valley | Family::Plains),
             "family {:?}",
@@ -873,6 +1004,11 @@ mod tests {
         assert!(!planet.water_in_reach(spawn.point, SPAWN_REACH));
         assert!(planet.clear_of_caves_with_bounds(spawn.point, SPAWN_REACH, low, high));
         assert!(planet.clear_of_formations(spawn.point, SPAWN_REACH));
+        let ring = Planet::ring_corners(spawn.point, SPAWN_REACH);
+        assert!(
+            planet.map().field_range(&ring).ice <= low,
+            "a Glacier at the Spawn"
+        );
         assert!(far_from_volcanoes(
             map,
             spawn.direction,
@@ -889,7 +1025,7 @@ mod tests {
             "{}",
             view.elevation_m
         );
-        let target = map.sample(view.toward);
+        let target = map.warped_texel(view.toward);
         assert_eq!(target.family, Family::Range);
         assert!(map.elevation_of(&target) >= f64::from(voxels(RANGE_MIN_M)) - 0.5);
         let target = Target {
@@ -924,6 +1060,27 @@ mod tests {
         let planet = planet(0xB4A7_A9AC, TEST_MAP_SIZE, TEST_RADIUS);
         let spawn = *planet.spawn_info();
         assert_every_rule(&planet, &spawn);
+    }
+
+    #[test]
+    fn a_try_on_a_glacier_is_not_land() {
+        let planet = planet(0x417, TEST_MAP_SIZE, TEST_RADIUS);
+        let map = planet.map();
+        let mut iced = 0;
+        for (f, i, j, _) in map.glaciers().texels().step_by(7) {
+            let try_ = Try {
+                order: 0,
+                face: f,
+                i,
+                j,
+            };
+            let eval = evaluate(&planet, &try_);
+            if map.fields_at(eval.direction).ice > planet.ground_height(eval.direction) {
+                iced += 1;
+                assert!(!eval.land, "land on a Glacier at {:?}", eval.direction);
+            }
+        }
+        assert!(iced > 0, "the test Planet has no Glacier");
     }
 
     #[test]
@@ -963,6 +1120,59 @@ mod tests {
             up,
             &[offset(31_000.0), offset(20_000.0)]
         ));
+    }
+
+    #[test]
+    fn every_fallback_step_survives_the_cache_encoding() {
+        let steps = [
+            SpawnStep::Full,
+            SpawnStep::NoView,
+            SpawnStep::NoBiome,
+            SpawnStep::NoHeight,
+        ]
+        .into_iter()
+        .chain(SafetyRule::ALL.map(SpawnStep::Dropped))
+        .chain([SpawnStep::LeastRelief, SpawnStep::Highest]);
+        for (number, step) in steps.enumerate() {
+            assert_eq!(usize::from(step.number()), number, "{step}");
+            let spawn = Spawn {
+                step,
+                ..Spawn::placeholder()
+            };
+            assert_eq!(Spawn::decode(&spawn.encode()), Some(spawn), "{step}");
+        }
+    }
+
+    /// The small radii a player can set (#543), on the map the game builds for them: every rule
+    /// is met. The Formation rule used to refuse every try there, since the ring's box is more
+    /// than `MAX_BOX_TEXELS` of the small texels across (#550).
+    #[test]
+    #[ignore = "slow: builds the full-size world map once for each radius and seed, minutes each"]
+    fn small_planets_meet_every_rule_on_the_full_size_map() {
+        use crate::world_map::{WORLD_MAP_SIZE, WorldMap, scaling};
+        for km in [25, 30, 40, 50, 75] {
+            for seed in [0xB4A7_A9AC, 7, 123_456_789] {
+                let radius = scaling::radius_voxels(km);
+                let threads = machine::threads();
+                let (map, stages) = WorldMap::with_threads(seed, WORLD_MAP_SIZE, radius, threads);
+                let planet = Planet::new(map);
+                let spawn = *planet.spawn_info();
+                eprintln!(
+                    "{km} km, seed {seed:#x}: {}, searched in {:.2?}, at {:?}, score {}",
+                    spawn.step, stages.spawn, spawn.point, spawn.score
+                );
+                assert!(
+                    spawn.step.number() <= 1,
+                    "{km} km, {seed:#x}: {}",
+                    spawn.step
+                );
+                assert!(!planet.water_in_reach(spawn.point, SPAWN_REACH));
+                assert!(planet.clear_of_formations(spawn.point, SPAWN_REACH));
+                let (low, high) = planet.heights_near(spawn.point, SPAWN_REACH);
+                assert!(high - low <= GENTLE);
+                assert!(planet.clear_of_caves_with_bounds(spawn.point, SPAWN_REACH, low, high));
+            }
+        }
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! How the Planet's big features follow its radius (ADR 0015, #397).
 //!
-//! The home Planet is [`HOME_RADIUS_KM`] in radius. A save draws a radius between [`MIN_RADIUS_KM`]
-//! and [`MAX_RADIUS_KM`], and three of the world map's features scale gently with it, each with a
-//! clamp, so a 50 km Planet is not one range and a 200 km one is not flat:
+//! The home Planet is [`HOME_RADIUS_KM`] in radius. A player can set a radius between
+//! [`MIN_RADIUS_KM`] and [`MAX_RADIUS_KM`]; a seed alone draws one between
+//! [`MIN_DRAWN_RADIUS_KM`] and [`MAX_RADIUS_KM`] (#543). Three of the world map's features scale gently with the radius, each with
+//! a clamp, so a 50 km Planet is not one range and a 200 km one is not flat:
 //!
 //! * **`horizontal`** scales the landform model's sizes in km (the plates, the noises, the coasts
 //!   and the giants). It is `sqrt(r / 100 km)` clamped to `[0.75, 1.35]`, so a 50 km Planet's
@@ -33,6 +34,19 @@
 //! sphere 0.667 times as large (the same layout on 0.667 the area, fewer continents) and a 200 km
 //! one on 1.48 times (more continents).
 //!
+//! **Under 50 km** (down to [`MIN_RADIUS_KM`], set by the player, never drawn) the same curves run
+//! on: `horizontal` and `climate` are already on their lower clamps at 50 km and stay there, and
+//! `height` goes on falling with `sqrt(r)`, so peaks are lower on a smaller Planet (a 25 km one's
+//! highest is about a quarter of a 100 km one's). The feature sphere of a 25 km one is about
+//! 107 km across its radius: few plates, but the noise and the coasts still make several land
+//! masses.
+//!
+//! **The test fixture** is the one exception: the Planet of exactly [`super::TEST_RADIUS`] Voxels
+//! has all its scales at 1 and runs the model on its own sphere ([`Scaling::FIXTURE`]), so that the
+//! test Planet's ground stays what it was before ADR 0015. That radius is reserved: a Planet
+//! given in km is never the fixture, because [`radius_voxels`] makes a 40 km Planet one Voxel
+//! (5 cm) bigger than it.
+//!
 //! The curves use only `sqrt` and arithmetic (`+ - * /`), so they are bit-identical everywhere
 //! (ADR 0003). Every number is generator input: a change needs a `GENERATOR_VERSION` bump.
 
@@ -43,10 +57,14 @@ pub const HOME_RADIUS_KM: f64 = 100.0;
 /// 320 km Planet, ADR 0008).
 pub const MODEL_RADIUS_KM: f64 = 320.0;
 
-/// The smallest radius a save can draw, in kilometres.
-pub const MIN_RADIUS_KM: u32 = 50;
+/// The smallest radius a player can set, in kilometres (#543).
+pub const MIN_RADIUS_KM: u32 = 25;
 
-/// The largest radius a save can draw, in kilometres.
+/// The smallest radius a seed draws, in kilometres: what a launch with no radius, or a save,
+/// gets ([`super::radius_km_from_seed`]).
+pub const MIN_DRAWN_RADIUS_KM: u32 = 50;
+
+/// The largest radius a Planet can be, in kilometres: set or drawn.
 pub const MAX_RADIUS_KM: u32 = 200;
 
 /// The clamp on [`Scaling::horizontal`].
@@ -67,26 +85,30 @@ pub struct Scaling {
     pub height: f64,
     /// Scale of the sine of latitude that the Climate's bands read.
     pub climate: f64,
+    /// The test fixture: every scale is 1 and the model runs on the Planet's own sphere.
+    pub fixture: bool,
 }
 
 impl Scaling {
+    /// The scales of the test fixture, the Planet of exactly [`super::TEST_RADIUS`] Voxels.
+    pub const FIXTURE: Scaling = Scaling {
+        horizontal: 1.0,
+        height: 1.0,
+        climate: 1.0,
+        fixture: true,
+    };
+
     /// The scales of a Planet of `radius_voxels` Voxels from its centre to sea level.
     pub fn of(radius_voxels: i32) -> Scaling {
-        let radius_km = f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE / 1000.0;
-        Scaling::for_radius_km(radius_km)
+        if radius_voxels == super::TEST_RADIUS {
+            return Scaling::FIXTURE;
+        }
+        Scaling::for_radius_km(radius_km(radius_voxels))
     }
 
-    /// [`Scaling::of`] for a radius in kilometres. Below [`MIN_RADIUS_KM`] the scales are all
-    /// exactly 1: that is the test Planet's 40 km fixture, which must stay the ground main had
-    /// before ADR 0015's curves (#397 review).
+    /// The curves for a Planet of `radius_km` kilometres: never the fixture's ([`Scaling::of`]
+    /// knows it by its Voxels).
     pub fn for_radius_km(radius_km: f64) -> Scaling {
-        if radius_km < f64::from(MIN_RADIUS_KM) {
-            return Scaling {
-                horizontal: 1.0,
-                height: 1.0,
-                climate: 1.0,
-            };
-        }
         let ratio = radius_km / HOME_RADIUS_KM;
         let root2 = ratio.max(0.0).sqrt();
         let root4 = root2.sqrt();
@@ -96,16 +118,17 @@ impl Scaling {
             horizontal: root2.clamp(HORIZONTAL_CLAMP.0, HORIZONTAL_CLAMP.1),
             height,
             climate: root4.clamp(CLIMATE_CLAMP.0, CLIMATE_CLAMP.1),
+            fixture: false,
         }
     }
 
     /// The radius in km the landform model should work in: the tuned sphere scaled by the radius
     /// ratio and divided by the horizontal scale, so every km in the model becomes
     /// `(100 km / 320 km) * horizontal` km on the real sphere. At 100 km it is 320 km and the
-    /// home Planet is the tuned layout. Below [`MIN_RADIUS_KM`] it is the radius itself, so the
-    /// 40 km test fixture runs the model on its own sphere as main did.
+    /// home Planet is the tuned layout. For the test fixture it is the radius itself, so it runs
+    /// the model on its own sphere as main did.
     pub fn feature_radius_km(&self, radius_km: f64) -> f64 {
-        if radius_km < f64::from(MIN_RADIUS_KM) {
+        if self.fixture {
             return radius_km;
         }
         MODEL_RADIUS_KM * (radius_km / HOME_RADIUS_KM) / self.horizontal
@@ -117,7 +140,13 @@ pub fn radius_km(radius_voxels: i32) -> f64 {
     f64::from(radius_voxels) / brick_store::VOXELS_PER_METRE / 1000.0
 }
 
-/// The radius in Voxels of `km` kilometres.
+/// The radius in Voxels of `km` kilometres, for a Planet a player or a seed asks for: a 40 km one
+/// is one Voxel bigger than [`super::TEST_RADIUS`], which is the test fixture's alone (#543).
 pub const fn radius_voxels(km: u32) -> i32 {
-    (km as f64 * 1000.0 * brick_store::VOXELS_PER_METRE + 0.5) as i32
+    let voxels = (km as f64 * 1000.0 * brick_store::VOXELS_PER_METRE + 0.5) as i32;
+    if voxels == super::TEST_RADIUS {
+        voxels + 1
+    } else {
+        voxels
+    }
 }

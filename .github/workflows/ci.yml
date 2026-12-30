@@ -6,10 +6,18 @@ name: CI
 # `windows-2025-vs2026` is what `windows-latest` resolved to on 2026-11-11. Rust is pinned in
 # rust-toolchain.toml and installed by .github/actions/setup-rust.
 
+# A change to docs only starts no run (docs/agents/ci.md). The last pattern that matches a file wins, so
+# ADR 0005 comes after the exclusions: a test in crates/render/src/shaders.rs reads it.
 on:
   pull_request:
+    paths: &code
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "docs/adr/0005-reference-view-contract.md"
   push:
     branches: [main]
+    paths: *code
 
 env:
   CARGO_TERM_COLOR: always

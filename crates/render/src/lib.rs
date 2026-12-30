@@ -21,6 +21,8 @@ pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
 pub mod camera;
+pub mod camera_exposure;
+mod card;
 pub mod cloud_cache;
 pub mod cloud_control;
 pub mod cloud_shadow;
@@ -35,8 +37,10 @@ mod fallback;
 mod gi;
 mod gpu_materials;
 pub mod hw;
+pub mod light_watch;
 pub mod lod;
 pub mod look;
+pub mod night;
 mod offscreen;
 pub mod overlay;
 pub mod paging;
@@ -47,6 +51,7 @@ pub mod reference;
 mod sampling_tests;
 pub mod scene;
 mod shaders;
+pub mod specular;
 pub mod still;
 pub mod sun;
 pub mod timing;
@@ -60,31 +65,33 @@ mod window;
 use std::error::Error;
 
 pub use camera::Camera;
+pub use card::read_card;
 pub use cloud_control::CloudQuality;
-pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride};
-pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, Night};
+pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride, march_image_budget};
+pub use daylight::{DaySky, Daylight, Drive, LocalFrame, Moon, MoonBody, Night};
 pub use debug_view::DebugView;
 pub use denoise::Denoise;
-pub use gi::{GiReach, set_process_gi_reach};
+pub use gi::{GiRays, GiReach, set_process_gi_rays, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
     BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
 };
 pub use paging::ScenePaging;
-pub use post::{NormalBias, Stages, ToneCurve};
+pub use post::{NormalBias, Stages};
 pub use profiler::Profiler;
 pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,
     UploadCost,
 };
+pub use specular::SpecularTier;
 pub use sun::Sun;
 pub use timing::Timings;
 pub use tracer::{
     DEFAULT_SHADOW_RAYS, EmitterEstimator, Fault, MAX_SHADOW_RAYS, ReferenceOptions, ShadowWeight,
     SkyEstimator, WATER_PERIOD,
 };
-pub use upscale::Resolution;
+pub use upscale::{Resolution, SHARPENING};
 pub use water::{Reflection, WaterTier};
 pub use window::{Mode, Renderer};
 
@@ -97,7 +104,8 @@ fn create_instance() -> wgpu::Instance {
     wgpu::Instance::new(desc)
 }
 
-/// The one Vulkan instance of a process's headless renderers (`Offscreen`), made on first use.
+/// The one Vulkan instance of a process, made on first use: the headless renderers' (`Offscreen`),
+/// the window's and the one the card is read through ([`read_card`]), so that it is made once.
 ///
 /// An instance per renderer is a `vkCreateInstance` per renderer, and with VK_EXT_debug_utils on
 /// (wgpu's debug builds name every object) the Vulkan loader, up to SDK 1.4.341 (1.4.309 here; fixed
@@ -460,11 +468,7 @@ fn request_gpu_for(
     backend: RtBackend,
     hide_ray_queries: bool,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue, RtChoice, RtDevice)> {
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: surface,
-        ..Default::default()
-    }))?;
+    let adapter = pollster::block_on(instance.request_adapter(&card::adapter_options(surface)))?;
     let mut features = adapter.features();
     // The constrained profile (`--profile low-end`, `--no-ray-queries`, #264) is a machine without
     // ray queries, so the compute tracer: the low-end run on any adapter.

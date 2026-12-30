@@ -55,7 +55,7 @@ pub struct MaterialDef {
     pub value_jitter: f32,
     /// 0 mirror-smooth to 1 fully diffuse.
     pub roughness: f32,
-    /// 0 dielectric to 1 metal. Stored now; only M1b shades it.
+    /// 0 dielectric to 1 metal. Read by both views' GGX specular lobe (#404).
     pub metalness: f32,
     /// Colour of the light given off, each channel 0..=1.
     pub emissive: [f32; 3],
@@ -78,6 +78,22 @@ pub struct MaterialDef {
     /// drawn, diggable and casts shadows like any Material; only collision reads this, on the
     /// client and on the server.
     pub walk_through: bool,
+    /// Whether a Voxel of it stands in water (#531): a sea Plant. It is drawn as its own Material
+    /// and read as water by swimming, the water's surface, Dig and the burial rule.
+    pub waterlogged: bool,
+}
+
+impl MaterialDef {
+    /// The roughness that the renderer shades with. A transparent building Material (glass) is
+    /// drawn opaque until M1b-2, and an opaque pane with a mirror's shine reads as polished paint,
+    /// so it is matte until then; every other Material is shaded with its own `roughness`.
+    pub fn shaded_roughness(&self) -> f32 {
+        if self.category == Category::Building && self.transparency > 0.0 {
+            1.0
+        } else {
+            self.roughness
+        }
+    }
 }
 
 /// The shape of the data file.
@@ -262,9 +278,26 @@ impl MaterialTable {
     /// A Material the table does not define is solid.
     pub fn walk_through(material: Material) -> bool {
         static WORDS: OnceLock<Vec<u64>> = OnceLock::new();
-        let words = WORDS.get_or_init(|| {
+        Self::flagged(&WORDS, |d| d.walk_through, material)
+    }
+
+    /// Whether a Voxel of `material` stands in water: its [`MaterialDef::waterlogged`], asked per
+    /// Voxel as [`Self::walk_through`] is. A Material the table does not define does not.
+    pub fn waterlogged(material: Material) -> bool {
+        static WORDS: OnceLock<Vec<u64>> = OnceLock::new();
+        Self::flagged(&WORDS, |d| d.waterlogged, material)
+    }
+
+    /// Whether `material` is one of the built-in Materials with `flag`, from a bit per id that is
+    /// made once, in `words`.
+    fn flagged(
+        words: &OnceLock<Vec<u64>>,
+        flag: fn(&MaterialDef) -> bool,
+        material: Material,
+    ) -> bool {
+        let words = words.get_or_init(|| {
             let mut words = vec![0u64; 1 << 10];
-            for def in Self::built_in().defs().iter().filter(|d| d.walk_through) {
+            for def in Self::built_in().defs().iter().filter(|d| flag(d)) {
                 words[usize::from(def.id) >> 6] |= 1 << (def.id & 63);
             }
             words
@@ -279,13 +312,14 @@ impl MaterialTable {
 
     /// The Materials whose name contains `query`, ignoring case and any space round the query: the
     /// ones whose name starts with it first, then the rest, each group ascending by id. An empty
-    /// query finds them all. This is the palette's search.
+    /// query finds them all. This is the palette's search, so it leaves out the Materials that
+    /// stand in water (`waterlogged`, #531): those only grow.
     pub fn search(&self, query: &str) -> Vec<&MaterialDef> {
         let query = query.trim().to_lowercase();
         let (mut found, rest): (Vec<_>, Vec<_>) = self
             .defs
             .iter()
-            .filter(|d| d.name.to_lowercase().contains(&query))
+            .filter(|d| !d.waterlogged && d.name.to_lowercase().contains(&query))
             .partition(|d| d.name.to_lowercase().starts_with(&query));
         found.extend(rest);
         found
@@ -311,6 +345,11 @@ mod tests {
         assert!(sand.iter().position(|&n| n == "red sand") > Some(1));
         assert_eq!(names("bsid"), ["obsidian"]);
         assert!(names("zzz").is_empty());
+        // What stands in water is not a Material to build with (#531).
+        let all = names("");
+        assert!(!all.contains(&"seagrass"));
+        assert!(all.contains(&"seagrass bed"));
+        assert!(!all.contains(&"kelp"));
     }
 
     /// A `[[material]]` table with every property, `extra` lines after them (to test overrides
@@ -336,6 +375,7 @@ hardness = 6.0
 density = 2700.0
 fluid = "none"
 walk_through = false
+waterlogged = false
 {extra}
 "#
         )
@@ -362,7 +402,7 @@ walk_through = false
 
     /// Every id and name of the shipped table. Saved Planets and Edits store ids, so an id keeps
     /// its meaning for good: this list only ever grows. Materials added to the file need no entry.
-    const IDS: [(u16, &str); 79] = [
+    const IDS: [(u16, &str); 203] = [
         (1, "rock"),
         (2, "soil"),
         (3, "grassy soil"),
@@ -442,6 +482,130 @@ walk_through = false
         (77, "mushroom stem"),
         (78, "red cap"),
         (79, "brown cap"),
+        (80, "bright leaves"),
+        (81, "deep leaves"),
+        (82, "blue needles"),
+        (83, "seagrass"),
+        (84, "bright grass blade"),
+        (85, "deep grass blade"),
+        (86, "grass tip"),
+        (87, "straw blade"),
+        (88, "straw tip"),
+        (89, "pale leaves"),
+        (90, "fir needles"),
+        (91, "birch bark"),
+        (92, "pine bark"),
+        (93, "larch bark"),
+        (94, "fir bark"),
+        (95, "beech bark"),
+        (96, "willow leaves"),
+        (97, "poplar leaves"),
+        (98, "cherry blossom"),
+        (99, "swamp cypress needles"),
+        (100, "palm fronds"),
+        (101, "cypress needles"),
+        (102, "baobab leaves"),
+        (103, "willow bark"),
+        (104, "poplar bark"),
+        (105, "cherry bark"),
+        (106, "acacia bark"),
+        (107, "baobab bark"),
+        (108, "jungle bark"),
+        (109, "palm bark"),
+        (110, "cypress bark"),
+        (120, "birch white"),
+        (121, "birch black"),
+        (122, "beech dark"),
+        (123, "lichen"),
+        (124, "oak ridge bark"),
+        (125, "oak furrow bark"),
+        (126, "pine foot bark"),
+        (127, "pine plate bark"),
+        (128, "pine groove bark"),
+        (129, "spruce bark"),
+        (130, "spruce scale bark"),
+        (131, "redwood bark"),
+        (132, "redwood light bark"),
+        (133, "redwood dark bark"),
+        (135, "cherry band bark"),
+        (136, "cherry curl bark"),
+        (138, "palm scar bark"),
+        (139, "palm fibre bark"),
+        (141, "jungle dark bark"),
+        (142, "vined bark"),
+        (143, "vine"),
+        (144, "dark moss"),
+        (145, "light moss"),
+        (149, "date palm bark"),
+        (150, "olive leaves"),
+        (151, "gold leaves"),
+        (152, "light needles"),
+        (153, "deep needles"),
+        (154, "pale wood"),
+        (155, "red wood"),
+        (156, "dark wood"),
+        (157, "grey wood"),
+        (158, "white wood"),
+        (159, "amber wood"),
+        (160, "rose wood"),
+        (161, "ebony wood"),
+        (162, "olive wood"),
+        (163, "silver wood"),
+        (164, "trunk moss"),
+        (165, "pine orange bark"),
+        (166, "pine grey bark"),
+        (167, "redwood red bark"),
+        (168, "cherry red bark"),
+        (169, "birch cream bark"),
+        (170, "oak plain bark"),
+        (171, "poplar plain bark"),
+        (172, "acacia plain bark"),
+        (173, "beech plain bark"),
+        (174, "fir plain bark"),
+        (175, "baobab plain bark"),
+        (176, "larch plain bark"),
+        (177, "spruce plain bark"),
+        (178, "palm plain bark"),
+        (179, "date palm plain bark"),
+        (180, "jungle plain bark"),
+        (181, "birch foot bark"),
+        (182, "oak leaves"),
+        (183, "light oak leaves"),
+        (184, "maple leaves"),
+        (185, "light maple leaves"),
+        (186, "deep maple leaves"),
+        (187, "beech leaves"),
+        (188, "light beech leaves"),
+        (189, "deep beech leaves"),
+        (190, "light leaves"),
+        (191, "light deep leaves"),
+        (192, "light pale leaves"),
+        (193, "light bright leaves"),
+        (194, "light jungle leaves"),
+        (195, "light savanna leaves"),
+        (196, "light blue needles"),
+        (197, "light fir needles"),
+        (198, "willow plain bark"),
+        (199, "cypress plain bark"),
+        (202, "light willow leaves"),
+        (203, "light poplar leaves"),
+        (205, "light swamp cypress needles"),
+        (206, "light palm fronds"),
+        (207, "light cypress needles"),
+        (208, "light baobab leaves"),
+        (209, "seagrass bed"),
+        (210, "kelp"),
+        (211, "kelp blade"),
+        (212, "kelp water"),
+        (213, "moraine rubble"),
+        (214, "blue ice"),
+        (215, "beard moss"),
+        (216, "liana"),
+        (217, "vine leaves"),
+        (235, "charred wood"),
+        (241, "mangrove root"),
+        (247, "cliff vine"),
+        (248, "cliff vine leaves"),
     ];
 
     #[test]
@@ -454,6 +618,53 @@ walk_through = false
             "jungle leaves",
             "savanna leaves",
             "dry leaves",
+            "bright leaves",
+            "deep leaves",
+            "blue needles",
+            "bright grass blade",
+            "deep grass blade",
+            "grass tip",
+            "straw blade",
+            "straw tip",
+            "pale leaves",
+            "fir needles",
+            "olive leaves",
+            "gold leaves",
+            "light needles",
+            "deep needles",
+            "oak leaves",
+            "light oak leaves",
+            "maple leaves",
+            "light maple leaves",
+            "deep maple leaves",
+            "beech leaves",
+            "light beech leaves",
+            "deep beech leaves",
+            "light leaves",
+            "light deep leaves",
+            "light pale leaves",
+            "light bright leaves",
+            "light jungle leaves",
+            "light savanna leaves",
+            "light blue needles",
+            "light fir needles",
+            "willow leaves",
+            "beard moss",
+            "liana",
+            "vine leaves",
+            "cliff vine leaves",
+            "poplar leaves",
+            "cherry blossom",
+            "swamp cypress needles",
+            "palm fronds",
+            "cypress needles",
+            "baobab leaves",
+            "light willow leaves",
+            "light poplar leaves",
+            "light swamp cypress needles",
+            "light palm fronds",
+            "light cypress needles",
+            "light baobab leaves",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -464,12 +675,22 @@ walk_through = false
             "mushroom stem",
             "red cap",
             "brown cap",
+            "seagrass",
+            "kelp",
+            "kelp blade",
+            "kelp water",
+            "mangrove root",
         ] {
             assert!(walk(name), "{name}");
         }
         // Wood, logs and cactus stay solid, and so does every Material that a Biome's ground is.
         for name in [
             "bark",
+            "birch bark",
+            "pine bark",
+            "larch bark",
+            "fir bark",
+            "beech bark",
             "wood",
             "cactus",
             "rock",
@@ -502,6 +723,38 @@ walk_through = false
     }
 
     #[test]
+    fn the_sea_plants_are_waterlogged_and_brick_store_names_the_same_materials() {
+        let table = MaterialTable::built_in();
+        let logged: Vec<&str> = table
+            .defs()
+            .iter()
+            .filter(|d| d.waterlogged)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                "seagrass",
+                "kelp",
+                "kelp blade",
+                "kelp water",
+                "mangrove root"
+            ]
+        );
+        for id in 0..=u16::MAX {
+            let want = table.get(Material(id)).is_some_and(|d| d.waterlogged);
+            assert_eq!(MaterialTable::waterlogged(Material(id)), want, "id {id}");
+            assert_eq!(brick_store::is_waterlogged(Material(id)), want, "id {id}");
+        }
+    }
+
+    #[test]
+    fn a_material_without_waterlogged_is_a_malformed_error() {
+        let text = entry(1, "rock", "").replace("waterlogged = false\n", "");
+        assert!(load_error(&text).contains("waterlogged"));
+    }
+
+    #[test]
     fn foliage_transmits_and_every_other_material_is_opaque() {
         let table = MaterialTable::built_in();
         // Every foliage and ground-cover Material of `trees.rs`'s LEAF_MATERIALS and
@@ -512,6 +765,53 @@ walk_through = false
             "jungle leaves",
             "savanna leaves",
             "dry leaves",
+            "bright leaves",
+            "deep leaves",
+            "blue needles",
+            "bright grass blade",
+            "deep grass blade",
+            "grass tip",
+            "straw blade",
+            "straw tip",
+            "pale leaves",
+            "fir needles",
+            "olive leaves",
+            "gold leaves",
+            "light needles",
+            "deep needles",
+            "oak leaves",
+            "light oak leaves",
+            "maple leaves",
+            "light maple leaves",
+            "deep maple leaves",
+            "beech leaves",
+            "light beech leaves",
+            "deep beech leaves",
+            "light leaves",
+            "light deep leaves",
+            "light pale leaves",
+            "light bright leaves",
+            "light jungle leaves",
+            "light savanna leaves",
+            "light blue needles",
+            "light fir needles",
+            "willow leaves",
+            "beard moss",
+            "liana",
+            "vine leaves",
+            "cliff vine leaves",
+            "poplar leaves",
+            "cherry blossom",
+            "swamp cypress needles",
+            "palm fronds",
+            "cypress needles",
+            "baobab leaves",
+            "light willow leaves",
+            "light poplar leaves",
+            "light swamp cypress needles",
+            "light palm fronds",
+            "light cypress needles",
+            "light baobab leaves",
             "flowers",
             "grass tuft",
             "dry grass tuft",
@@ -606,8 +906,15 @@ walk_through = false
         };
         // 32 of the decided mix, the eight crystal hues of #204 and the Materials that the terrain's
         // Biomes add (#294: podzol, packed ice and reef; "a Material as a Biome needs it"), the leaves of
-        // the trees (#205) and the nine of the ground cover (#273).
-        assert!((28..=60).contains(&count(Category::Natural)));
+        // the trees (#205), the nine of the ground cover (#273), the sea Plants (#531), the five
+        // of the grass blades (#434), the two leaves and five barks of the species (#522), the bed
+        // of a far seagrass meadow (#531), kelp's stipe, blade and far water (#532), the bark
+        // tones, moss, leaf shades (a lighter top a kind) and wood tones of the trees (#525),
+        // the leaves, barks and sunlit leaves of the kinds of #524, the two of the Glaciers
+        // (#418: moraine rubble and blue ice), the mangrove's root (#533), the beard moss,
+        // liana and vine leaves of the curtains (#529), and the charred wood of a fire's
+        // scar (#527), and the two of the vines of cliffs (#530).
+        assert_eq!(count(Category::Natural), 180);
         assert!((14..=18).contains(&count(Category::Building)));
         assert!((5..=7).contains(&count(Category::Light)));
     }

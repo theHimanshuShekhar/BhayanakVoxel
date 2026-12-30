@@ -170,7 +170,8 @@ pub(crate) struct DenoiseUniform {
     camera: CameraUniform,
     /// The camera of the frame before: the one the history is of.
     previous: CameraUniform,
-    /// How far this camera is from that one, in Voxels; the fourth lane is unused.
+    /// How far this camera is from that one, in Voxels; in w the scale that the à-trous filter's
+    /// half-float images are stored at (`camera_exposure::pre_exposure_scale`).
     shift: [f32; 4],
     /// 1 if there is a history; 1 if the smooth normals pass ran; the most samples a history has
     /// and the most it has in the cells that are settling, both as `f32`'s bits.
@@ -179,6 +180,9 @@ pub(crate) struct DenoiseUniform {
     /// first, with 1 in w if the box is on, and one past the last.
     boost_min: [i32; 4],
     boost_max: [i32; 4],
+    /// In x, what the kernels' floors in U are multiplied by: one over the light's precision
+    /// (`camera_exposure::light_precision`, #490), so 1 by day.
+    floor_scale: [f32; 4],
 }
 
 /// One frame's share of the denoiser's inputs.
@@ -197,13 +201,17 @@ impl Frame {
         frame: &upscale::Frame,
         smooth_normals: bool,
         boost: Option<([i32; 3], [i32; 3])>,
+        pre_exposure: u32,
+        precision: f32,
     ) -> Self {
         let ([lx, ly, lz], [hx, hy, hz]) = boost.unwrap_or(([0; 3], [0; 3]));
+        let [sx, sy, sz, _] = frame.shift();
+        let scale = crate::camera_exposure::pre_exposure_scale(pre_exposure);
         Self {
             uniform: DenoiseUniform {
                 camera: frame.camera(),
                 previous: frame.previous(),
-                shift: frame.shift(),
+                shift: [sx, sy, sz, scale],
                 params: [
                     u32::from(frame.has_history()),
                     u32::from(smooth_normals),
@@ -212,6 +220,7 @@ impl Frame {
                 ],
                 boost_min: [lx, ly, lz, i32::from(boost.is_some())],
                 boost_max: [hx, hy, hz, 0],
+                floor_scale: [precision.recip(), 0.0, 0.0, 0.0],
             },
             read: frame.read(),
             write: frame.write(),

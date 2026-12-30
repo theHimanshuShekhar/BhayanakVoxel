@@ -241,8 +241,9 @@ use super::water::WaterReport;
 /// the profile the run was held to (`threads`, `memory_mib`, `video_memory_mib`, `ray_queries`,
 /// `constrained`), what pinning the process to its processors did (`pinning`, `pinned_cpus`), and
 /// the LOD bias the client started at (`starting_bias`, with the default's in `default_bias`). A
-/// full-size real-time run of the default profile that started at another bias (a machine with under
-/// 9 GiB free starts coarser) has `starting_bias` in `streaming_real_time.gates.over`. Nothing else is
+/// full-size real-time run of the default profile that started coarser (a machine with under
+/// 9 GiB free) has `starting_bias` in `streaming_real_time.gates.over`; a strong machine starts
+/// finer (#534) and is not over by name. Nothing else is
 /// changed.
 ///
 /// 39 (#309) adds `streaming_real_time.runs[].ground`: the Spawn's direction, face, texel, height,
@@ -321,7 +322,11 @@ use super::water::WaterReport;
 /// loader whose box intersects the 1–5 km ring around the camera is drawn within 1 (and 2) levels
 /// of its band's level (null if it never fires). Recorded, not gated. Each scene thread block has
 /// `far_ring_ms`, the scene thread's time measuring it.
-pub const SCHEMA_VERSION: u32 = 49;
+///
+/// 50 (#544) adds to the real-time report's cold start `near_complete_s`: the seconds from the
+/// start of the load until every drawn brick within 25, 50, 100, 200, 400 and 800 m of the camera
+/// is at its band's level (null if it never fires). Recorded, not gated.
+pub const SCHEMA_VERSION: u32 = 50;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -885,7 +890,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 49);
+        assert_eq!(json["schema_version"], 50);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);

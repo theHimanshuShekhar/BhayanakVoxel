@@ -11,7 +11,7 @@
 
 mod common;
 
-use brick_store::{BrickStore, Material, VoxelCoord};
+use brick_store::{BrickCoord, BrickStore, FallFoot, Material, VoxelCoord};
 use common::{PRIMARY, check_golden, hardware_runs};
 use render::cloud_shadow::ShadowPlan;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
@@ -69,6 +69,7 @@ fn gpu_on(backend: RtBackend, width: u32, height: u32) -> Offscreen {
     // The sun 40 degrees up.
     gpu.set_local_sun(0.0, 40f32.to_radians(), DEFAULT_ANGULAR_RADIUS);
     gpu.set_cloud_tier(CloudTier::FLOOR);
+    gpu.set_specular_tier(render::SpecularTier::FLOOR);
     gpu
 }
 
@@ -1550,43 +1551,133 @@ fn a_scrub_of_time_a_cycled_wind_or_a_nudged_cover_does_not_read_the_old_clouds_
     }
 }
 
-#[test]
-fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
-    // 10 m of drift a frame, so a generation read 8 to 16 frames after it was filled is 80 to 160 m
-    // behind: several cells of the coarse levels, were the lookup not moved by the drift
-    // (`drift_since`, unit-tested in `clouds.rs`). The cache moves the picture by well under a level
-    // either way (the 8-bit picture shows a cache only to a thousandth of a level on this small
-    // view), so this holds that the shifted lookup reads the right cells and no wrong ones.
+/// How far a run with the density cache is from the density function's, under a Weather that has
+/// drifted all along: see [`cache_off_in`].
+#[derive(Debug)]
+struct CacheOff {
+    /// The sum of the picture's differences (linear light), as a share of the function's sum.
+    picture: f64,
+    /// The same of the optical depths of the shadow map's finest cascade.
+    shadow_map: f64,
+    /// How much lighter (above 0) or darker the cached picture is than the function's, as a whole.
+    picture_bias: f64,
+}
+
+/// An overcast deck under `wind`, seen from above it, with three levels of cache and with none.
+fn cache_off_in(wind: [f32; 3]) -> CacheOff {
     let n = cache_frames(3) + 2 * 8 + 4;
     let view = view_at(1500.0, 3.0);
+    // The picture in linear light, and the optical depths of the shadow map's finest cascade.
     let run = |tier: CloudTier| {
         let mut gpu = gpu(WIDTH, HEIGHT);
         gpu.set_cloud_tier(tier);
-        let mut image = None;
         for i in 0..n {
             gpu.set_weather(Weather::Override(
                 WeatherOverride::new(Regime::Deck)
                     .with_cover(0.9)
-                    .with_wind([25.0, 0.0, 12.0])
+                    .with_wind(wind)
                     .at_time(i as f64 * 0.4),
             ));
-            image = Some(gpu.render(&view));
+            gpu.render(&view);
         }
-        image.expect("frames")
+        let light: Vec<f64> = (gpu.read_hdr_and_bloom().0.2.iter())
+            .map(|c| f64::from(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]))
+            .collect();
+        let depths: Vec<f64> = gpu.read_cloud_shadow_map().expect("live")[0]
+            .iter()
+            .map(|t| f64::from(t[2]))
+            .collect();
+        (light, depths)
     };
-    let served = run(cached(3));
-    let plain = run(CloudTier::FLOOR);
-    let mean: f64 = served
-        .rgba
-        .iter()
-        .zip(&plain.rgba)
-        .map(|(a, b)| f64::from(a.abs_diff(*b)))
-        .sum::<f64>()
-        / served.rgba.len() as f64;
-    eprintln!("a gale: the cache moves the picture by {mean:.4} levels");
-    // A quarter of an 8-bit level: the #422 haze look moves the 8-bit quantisation floor of this
-    // tiny mean to 0.20 levels, still well under a level either way.
-    assert!(mean < 0.25, "the cache lags the drift: {mean} levels");
+    let (served, plain) = (run(cached(3)), run(CloudTier::FLOOR));
+    let sum = |plain: &[f64]| {
+        let total: f64 = plain.iter().sum();
+        assert!(total > 100.0, "nothing to compare: {total}");
+        total
+    };
+    // How far the cached run is from the function's, as a share of the function's sum.
+    let off = |served: &[f64], plain: &[f64]| {
+        served
+            .iter()
+            .zip(plain)
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f64>()
+            / sum(plain)
+    };
+    CacheOff {
+        picture: off(&served.0, &plain.0),
+        shadow_map: off(&served.1, &plain.1),
+        picture_bias: served.0.iter().sum::<f64>() / sum(&plain.0) - 1.0,
+    }
+}
+
+#[test]
+fn a_cache_that_is_read_in_a_gale_is_still_the_functions_picture() {
+    // 10 m of drift a frame or more, so a generation read 8 to 16 frames after it was filled is
+    // well over 80 m behind: several cells of the coarse levels, were the lookup not moved by the
+    // drift (`drift_since`, unit-tested in `clouds.rs`). The cache is an approximation of its own,
+    // which clear air shows (some 4% of the picture's linear light here, in still air too), so a
+    // gale is held to what the same cache does in still air, and not to a count of display levels.
+    let still = cache_off_in([0.0; 3]);
+    // The camera's up is +x: this gale's x lifts the clouds through their layer as it blows.
+    let gale = cache_off_in([25.0, 0.0, 12.0]);
+    // Level at the camera, and hard: the shadow map, which reads the cache all along the light's
+    // way, shows a lookup that was not moved by the drift (at five times its still-air distance).
+    let level = cache_off_in([0.0, 100.0, 48.0]);
+    eprintln!("the cache off the function: still {still:?}, gale {gale:?}, level gale {level:?}");
+    assert!(
+        still.picture > 0.0 && still.shadow_map > 0.0,
+        "the cache was not read"
+    );
+    // By the sign and not the size of the difference: the cache darkens this picture in still air,
+    // and a cache read at the wrong height reads thinner cloud, which cancels that and comes out
+    // closer in size while it is further off (#492).
+    assert!(
+        (gale.picture_bias - still.picture_bias).abs() < 0.25 * still.picture_bias.abs(),
+        "a gale makes the cached picture {} lighter than the function's, still air {}",
+        gale.picture_bias,
+        still.picture_bias
+    );
+    assert!(
+        level.shadow_map < 3.0 * still.shadow_map,
+        "in a gale the cache moves the optical depths by {} of their sum, in still air by {}",
+        level.shadow_map,
+        still.shadow_map
+    );
+}
+
+#[test]
+fn a_cache_that_is_read_in_a_wind_that_blows_up_or_down_reads_each_places_own_height() {
+    // The drift moves the clouds' noise and not their layers (`layer_ext` takes a place's height
+    // from the place itself), so the cache is read at the place's own height, toward where its
+    // noise was. Read at the height of where the noise was, a wind that is vertical at the camera
+    // reads the cloud above or below (#492). The noise itself moves up or down with such a wind,
+    // which a read at the same height cannot follow, so the shadow map is held near a level wind's
+    // of the same speed, not at it.
+    let still = cache_off_in([0.0; 3]);
+    let level = cache_off_in([0.0, 100.0, 48.0]);
+    // The camera's up is +x; 111 m/s, as fast as the level wind.
+    let up = cache_off_in([111.0, 0.0, 0.0]);
+    let down = cache_off_in([-111.0, 0.0, 0.0]);
+    eprintln!(
+        "the cache off the function: still {still:?}, level {level:?}, up {up:?}, down {down:?}"
+    );
+    for (name, wind) in [("up", up), ("down", down)] {
+        assert!(
+            wind.shadow_map < 4.0 * level.shadow_map,
+            "a wind {name} moves the optical depths by {} of their sum, a level one by {}",
+            wind.shadow_map,
+            level.shadow_map
+        );
+        // (By the sign as well as the size: a cache read at the wrong height makes the picture
+        // lighter in one wind and much darker in the other.)
+        assert!(
+            (wind.picture_bias - still.picture_bias).abs() < 0.5 * still.picture_bias.abs(),
+            "a wind {name} makes the cached picture {} lighter than the function's, still air {}",
+            wind.picture_bias,
+            still.picture_bias
+        );
+    }
 }
 
 /// The optical depths of the shadow map's finest cascade under `tier`, with the cache live well before
@@ -1689,8 +1780,8 @@ fn octaves_the_extras_and_the_resolution_each_change_the_picture_and_stay_finite
     }
 }
 
-/// A look whose air is thick all the way up (Mie haze over 3 km, not the physical air's 35 m layer
-/// at the ground): the only air in which the cloud's samples are at different transmittances.
+/// A look whose air is thick all the way up (a dense Mie haze over 3 km, far past the game's
+/// clear air): the only air in which the cloud's samples are at different transmittances.
 fn murky_look() -> render::look::Look {
     let mut air = render::atmosphere::Atmosphere::PHYSICAL;
     air.mie_scattering = [3.0e-4; 3];
@@ -1698,16 +1789,14 @@ fn murky_look() -> render::look::Look {
     air.mie_height = 3000.0;
     render::look::Look {
         atmosphere: Some(air),
-        ..render::look::Look::HERO_B_UNTINTED
+        ..render::look::Look::PHYSICAL
     }
 }
 
 #[test]
 fn the_per_step_transmittance_changes_the_picture_where_the_air_is_thick() {
-    // Under the hero look the air is a haze 35 m deep at the ground and thin Rayleigh above it, so
-    // every sample of a cloud kilometres away is at the same transmittance as the cloud's front: the
-    // extra changes the radiance by 1e-5 and the 8-bit picture not at all (measured: not one byte of
-    // the floor's). In air that is thick up to the clouds it does.
+    // In clear air every sample of a cloud kilometres away is at nearly the same transmittance as
+    // the cloud's front, so the extra hardly shows. In air that is thick up to the clouds it does.
     let draw = |step_transmittance: bool| {
         let mut gpu = gpu(WIDTH, HEIGHT);
         gpu.set_look(murky_look());
@@ -1942,5 +2031,198 @@ fn a_reset_makes_the_next_frame_of_its_own_time_whole_generations_and_all() {
     assert!(
         off(&after, &want) <= 1e-6,
         "the reset frame's cache is not the fresh run's"
+    );
+}
+
+// ---- The falls' mist (#371, docs/water.md "Falls").
+
+/// A great fall's foot on the floor ahead of `look_at_the_floor`, as the client gathers it: in
+/// Voxels in the Planet's frame (the floor's top face is at x = GROUND_LEVEL).
+fn foot_ahead() -> FallFoot {
+    FallFoot {
+        at: [GROUND_LEVEL, 40.0, 0.0],
+        coord: BrickCoord([0, 0, 0]),
+        size: brick_store::MIST_SIZE,
+        drop_m: brick_store::GREAT_FALL_DROP_M as f32,
+        fade: 1.0,
+    }
+}
+
+/// Looking down at the floor from 2 m up, at the place `foot_ahead` is.
+fn floor_view() -> Camera {
+    view_at(0.0, -45.0)
+}
+
+#[test]
+fn a_clear_sky_with_no_fall_near_runs_no_pass_and_a_fall_adds_mist() {
+    let camera = floor_view();
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    let clear = frames(&mut gpu, &camera, 4);
+    assert_eq!(gpu.weather(), Weather::Clear);
+    assert_eq!(
+        gpu.cloud_bytes(),
+        0,
+        "a clear sky with no fall holds no pass"
+    );
+    assert!(
+        gpu.timings().pass("clouds").is_none(),
+        "the cloud pass ran with no fall near and a clear sky"
+    );
+    // A fall at the foot: the pass runs under the clear sky with only the mist in it.
+    gpu.set_falls(&[foot_ahead()]);
+    gpu.set_cloud_counters(true);
+    let mist = frames(&mut gpu, &camera, FRAMES);
+    let changed = differing(&mist, &clear);
+    let counters = gpu.read_cloud_counters().expect("counters");
+    let maxd = mist
+        .rgba
+        .iter()
+        .zip(&clear.rgba)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    eprintln!(
+        "mist under a clear sky: {changed} of {} pixels differ, max {maxd}; counters {:?}",
+        WIDTH * HEIGHT,
+        counters.raw
+    );
+    assert!(
+        changed > (WIDTH * HEIGHT) as usize / 100,
+        "the mist moved only {changed} pixels"
+    );
+    assert!(counters.raw[render::clouds::Counters::PIXELS] > 0);
+    assert_eq!(counters.raw[render::clouds::Counters::BAD], 0);
+    assert!(
+        gpu.timings().pass("clouds").is_some(),
+        "no clouds pass recorded"
+    );
+    assert!(gpu.cloud_bytes() > 0, "the mist pass holds its images");
+    // Away again: the pass does not run and the frame is the clear sky's, bit for bit.
+    gpu.set_falls(&[]);
+    let after = frames(&mut gpu, &camera, 4);
+    assert_eq!(
+        after.rgba, clear.rgba,
+        "no fall near is the clear sky again"
+    );
+    assert_eq!(gpu.cloud_bytes(), 0);
+}
+
+/// The floor with a roof 12 m over it, wide enough that no sun ray from the mist of a fall 10 m
+/// ahead gets past.
+fn floor_under_a_roof() -> Scene {
+    let mut store = BrickStore::new();
+    let g = GROUND_LEVEL as i32;
+    for (x, y, z) in [
+        (g - 3..g, -96..96, -96..96),
+        (g + 240..g + 242, -500..200, -300..300),
+    ] {
+        for x in x {
+            for y in y.clone() {
+                for z in z.clone() {
+                    store.set(VoxelCoord([x, y, z]), Some(Material(1)));
+                }
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+#[test]
+fn the_mist_takes_the_lands_shadow() {
+    // A fall 10 m ahead, seen against the sky. The roof in view moves the exposure a few levels, so
+    // what is compared is what the mist adds to the sky behind it in each scene: in the sun it
+    // brightens the sky, in the land's shadow it can only dim it.
+    let camera = view_at(0.0, 0.0);
+    let foot = FallFoot {
+        at: [GROUND_LEVEL, -200.0, 0.0],
+        ..foot_ahead()
+    };
+    let draw = |scene: &Scene| {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_scene(scene).unwrap();
+        let clear = frames(&mut gpu, &camera, 4);
+        gpu.set_falls(&[foot]);
+        (clear, frames(&mut gpu, &camera, FRAMES))
+    };
+    let (open_clear, open) = draw(&side_floor());
+    let (roofed_clear, roofed) = draw(&floor_under_a_roof());
+    let light = |p: &[u8]| p[..3].iter().map(|&v| f64::from(v)).sum::<f64>() / 3.0;
+    let (mut pixels, mut in_sun, mut in_shade) = (0u32, 0.0, 0.0);
+    for i in (0..open.rgba.len()).step_by(4) {
+        let p = i..i + 4;
+        let behind = light(&open_clear.rgba[p.clone()]);
+        let behind_roofed = light(&roofed_clear.rgba[p.clone()]);
+        let added = light(&open.rgba[p.clone()]) - behind;
+        if (behind - behind_roofed).abs() <= 12.0 && added > 2.0 {
+            pixels += 1;
+            in_sun += added;
+            in_shade += light(&roofed.rgba[p]) - behind_roofed;
+        }
+    }
+    let darker = (in_sun - in_shade) / f64::from(pixels.max(1));
+    eprintln!("the mist in the land's shadow: {pixels} pixels, {darker:.1} levels darker");
+    assert!(
+        pixels > 200,
+        "too little mist against the sky: {pixels} pixels"
+    );
+    assert!(
+        darker > 3.0,
+        "the mist ignores the land's shadow: {darker:.1} levels"
+    );
+}
+
+#[test]
+fn the_mist_only_pass_is_recorded_on_both_profiles() {
+    for (name, profile, tier) in [
+        ("low-end", machine::Profile::LOW_END, CloudTier::FLOOR),
+        ("big", big_machine(), CloudTier::CEILING),
+    ] {
+        let mut gpu = gpu(64, 36);
+        gpu.set_cloud_profile(Some(profile));
+        gpu.set_cloud_tier(tier);
+        gpu.set_falls(&[foot_ahead()]);
+        gpu.set_cloud_counters(true);
+        frames(&mut gpu, &floor_view(), 4);
+        let counters = gpu.read_cloud_counters().expect("counters");
+        let pass = gpu
+            .timings()
+            .pass("clouds")
+            .unwrap_or_else(|| panic!("{name}: no clouds pass recorded"));
+        eprintln!("{name}: clouds pass recorded; counters {:?}", counters.raw);
+        assert!(!pass.name.is_empty(), "{name}: an empty pass name");
+        assert!(counters.raw[render::clouds::Counters::PIXELS] > 0, "{name}");
+        assert_eq!(counters.raw[render::clouds::Counters::BAD], 0, "{name}");
+    }
+}
+
+#[test]
+fn the_mist_is_the_same_at_a_held_water_time_and_moves_with_the_time_and_wind() {
+    let camera = floor_view();
+    let draw = |water_time: f64, wind: Option<[f32; 3]>| {
+        let mut gpu = gpu(96, 54);
+        gpu.set_water_time(water_time);
+        gpu.set_water_wind(wind);
+        gpu.set_falls(&[foot_ahead()]);
+        frames(&mut gpu, &camera, 4)
+    };
+    let a = draw(0.0, None);
+    let b = draw(0.0, None);
+    assert_eq!(a.rgba, b.rgba, "the same held water time is the same mist");
+    let later = draw(5.0, None);
+    let windy = draw(5.0, Some([-17.0, 0.0, 11.0]));
+    let raw = |x: &Image, y: &Image| {
+        x.rgba
+            .chunks(4)
+            .zip(y.rgba.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    assert!(
+        raw(&a, &later) > 0,
+        "the mist does not move with the water time"
+    );
+    assert!(
+        raw(&later, &windy) > 0,
+        "the mist does not move with the wind"
     );
 }

@@ -4,7 +4,7 @@
 //!
 //! `cargo run --release -p planet-gen --example world_map -- [SIZE] [OUT_DIR] [SEED]`
 //!
-//! SIZE is the texels along a face (default 2048, the real Planet); OUT_DIR defaults to
+//! SIZE is the texels along a face (default 4096, the real Planet); OUT_DIR defaults to
 //! `world-map`. Each layer (elevation, the Landform family, the plates, erosion, biomes, allowances)
 //! is drawn as the unfolded cube, with +y (north) on top, in the cross of faces below, at no more
 //! than 512 pixels a face. Neighbouring faces meet without a seam, which is how to see that the
@@ -185,6 +185,7 @@ fn biome_rgb(name: &str) -> Rgb {
         "Cold steppe" => [170, 170, 120],
         "Snowy plains" => [250, 252, 255],
         "Sandy beach" => [250, 235, 170],
+        "Mangrove coast" => [20, 110, 90],
         "Rocky cliff coast" => [110, 100, 100],
         "Frozen coast" => [200, 225, 235],
         "Warm shelf" => [60, 190, 200],
@@ -1043,7 +1044,7 @@ fn erosion_mode(v: &str) -> ErosionMode {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let size: u32 = args.next().map_or(2048, |s| s.parse().expect("SIZE"));
+    let size: u32 = args.next().map_or(4096, |s| s.parse().expect("SIZE"));
     let out = args.next().unwrap_or_else(|| "world-map".into());
     let seed: u64 = args
         .next()

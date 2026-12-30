@@ -6,7 +6,19 @@ use super::convergence::CHECKPOINTS;
 use super::daycycle::SHORTEST_DAY_SECONDS;
 use super::rt::RtMode;
 
-pub const USAGE: &str = "\
+/// The help of `client bench`, with the radius limits from the generator's constants.
+pub fn usage() -> String {
+    USAGE.replace(
+        "{RADII}",
+        &format!(
+            "{} to {}",
+            planet_gen::world_map::MIN_RADIUS_KM,
+            planet_gen::world_map::MAX_RADIUS_KM
+        ),
+    )
+}
+
+const USAGE: &str = "\
 Usage: client bench [OPTIONS]
 
 Flies a fixed camera path over the Planet in primary and then reference mode, offscreen on the
@@ -14,8 +26,9 @@ GPU, and writes report.json and screenshots to the output folder. Exits with sta
 is over its budget.
 
 Global options (before or after `bench`, #397):
-  --seed N         The Planet's seed (decimal or 0x hex) [default: the pinned 0xB4A7A9AC]
-  --radius-km R    The Planet's radius, 50 to 200 km [default: the pinned 100 km; a seed alone
+  --seed SEED      The Planet's seed: a number, 0x hex, or any text (case does not matter)
+                   [default: the pinned 0xB4A7A9AC]
+  --radius-km R    The Planet's radius, {RADII} km [default: the pinned 100 km; a seed alone
                    draws its radius from the seed]
 
 Options:

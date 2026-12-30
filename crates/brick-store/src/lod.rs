@@ -8,7 +8,7 @@ use std::fmt::Debug;
 
 use crate::brick::{BRICK_VOXELS, Brick, BrickView, Material};
 use crate::coord::BrickCoord;
-use crate::water::WaterEntry;
+use crate::water::{WATER_MATERIAL, WaterEntry, is_sea_plant_shape};
 
 /// What a brick reads as where the store holds none, at any mip level. Without one, that is
 /// air. The store asks it for the level 0 bricks that it does not hold, and for the children
@@ -27,6 +27,34 @@ use crate::water::WaterEntry;
 pub trait BrickSource: Debug + Send + Sync {
     /// The brick at `coord` of mip `level`, where none is held.
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick;
+
+    /// Whether the bricks at `level` are made in two passes (#431): their ground first
+    /// ([`Self::ground_brick`]), which the loader holds and draws, and then their Plants
+    /// ([`Self::plant_brick`]) as a second job which rewrites the brick. Must be a pure function
+    /// of the level, and false where the brick has no Plants. The final brick must be what
+    /// [`Self::brick`] gives, bit for bit.
+    fn two_pass(&self, _level: usize) -> bool {
+        false
+    }
+
+    /// The brick at `coord` of mip `level` without its Plants, for a level where [`Self::two_pass`]
+    /// is true. The default is the whole brick.
+    fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.brick(level, coord)
+    }
+
+    /// The brick at `coord` of mip `level` with its Plants, for the second pass of a level where
+    /// [`Self::two_pass`] is true: what [`Self::brick`] gives, bit for bit.
+    fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.brick(level, coord)
+    }
+
+    /// Whether the brick at `coord` of mip `level`, whose ground is `ground`, has Plants to add
+    /// in a second pass: false for a source without [`Self::two_pass`], or a level that is not
+    /// two-pass. The default is false.
+    fn has_plants(&self, _level: usize, _coord: BrickCoord, _ground: &Brick) -> bool {
+        false
+    }
 
     /// Whether every Voxel of level 0 under the brick at `coord` of `level` is solid, which the
     /// source knows without reading them: an answer of `true` must be exact, and `false` means
@@ -61,6 +89,25 @@ pub trait BrickSource: Debug + Send + Sync {
         false
     }
 
+    /// Whether every Voxel of level 0 under the brick at `coord` of `level` can be seen through:
+    /// it is water or stands in water (a sea Plant, [`crate::is_wet`]). The burial rule asks it of
+    /// a neighbour, and [`Self::clear_water`] ("is it only water") of the brick itself (#531): a
+    /// brick of water with a Plant in it is drawn, and does not bury the bed beside it. An answer
+    /// of `true` must be exact, as `clear_water`'s is. A pure function of the brick. A source with
+    /// no sea Plants has the one answer for both, which is the default.
+    fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        self.clear_water(level, coord)
+    }
+
+    /// Whether the loader builds a brick of level 0 to find that it is air, and does not ask
+    /// [`Self::air_below`] of it first: for a source whose question costs more than the building it
+    /// saves (#544). The bricks are the same either way, since a brick of level 0 that is all air is
+    /// not kept, and nothing reads the air answer kept for one ([`ChildAnswers`]). The coarser
+    /// levels are asked whatever this says.
+    fn builds_to_find_air(&self) -> bool {
+        false
+    }
+
     /// Whether some part of the brick at `coord` of `level` is within the reach D (the tier's: 2 m
     /// on the floor, 8 m at the ceiling) under the surface of the water above it: the sea's, a
     /// lake's or a river's. Geometry alone: it says nothing of what is in the brick, so a caller
@@ -80,6 +127,13 @@ pub trait BrickSource: Debug + Send + Sync {
     fn water(&self, _level: usize, _coord: BrickCoord, _brick: &Brick) -> Option<WaterEntry> {
         None
     }
+
+    /// Gives back to the operating system what the source holds only to read again, such as the
+    /// pages of a mapped file, where it holds more of it than the machine's budget for it: what the
+    /// source answers is unchanged. The loader calls it between its jobs, so that a small machine
+    /// does not keep a whole world map resident (#417). The default holds none; a source that wraps
+    /// another passes the call on.
+    fn trim_pages(&self) {}
 
     /// The part of the Guard that lies under `cell`, a brick of level `top`, for a source that
     /// makes it a cell at a time (#220): `(level, coordinate, brick, solid_below)` of each brick
@@ -103,10 +157,11 @@ pub trait BrickSource: Debug + Send + Sync {
 /// - buried: [`BrickSource::solid_below`] says that of it and of the six bricks that touch its
 ///   faces that every Voxel is solid, so that it is full with full bricks all round, which no ray
 ///   from outside reaches (the bricks that the renderer takes out of its tree for good: see
-///   `render::scene::select`). **A brick of clear water within reach of the surface does not bury
-///   a brick beside it that is not clear water itself** ([`BrickSource::clear_water`] and
-///   [`BrickSource::water_in_reach`]): the bed is drawn to the reach (ADR 0014). Water still buries
-///   water, and what is made stays what `solid_below` proves.
+///   `render::scene::select`). **A brick of water within reach of the surface does not bury a
+///   brick beside it that is not clear water itself** ([`BrickSource::see_through`] of the
+///   neighbour, [`BrickSource::clear_water`] of the brick, and [`BrickSource::water_in_reach`]):
+///   the bed is drawn to the reach (ADR 0014), and so is water with a sea Plant in it (#531).
+///   Water still buries water, and what is made stays what `solid_below` proves.
 ///
 /// A child left out reads as the source gives it, all the same: [`crate::BrickStore`] reads air
 /// for what is not held under a brick whose children are resident and is not proven solid, and
@@ -149,7 +204,7 @@ pub fn children_to_generate(
                 };
                 solid
                     && (!(source.water_in_reach(below, neighbour)
-                        && source.clear_water(below, neighbour))
+                        && source.see_through(below, neighbour))
                         || *itself.get_or_insert_with(|| source.clear_water(below, child)))
             })
         };
@@ -212,6 +267,133 @@ pub fn children_generated(
     (bricks, generated)
 }
 
+/// What a source says of each of the eight bricks under a brick, held or not: whether it is solid
+/// all the way down ([`BrickSource::solid_below`]) and whether it is air all the way down
+/// ([`BrickSource::air_below`]), a bit a child in [`BrickCoord::children`] order. The thread that
+/// generates the children works it out and the store keeps it beside the mark that they are
+/// resident ([`crate::BrickStore::set_children_answers`]), so that a reader of the store does not
+/// ask the source again: the renderer's tree asks these of the same bricks every time the camera
+/// moves (#544). They are the source's alone, so an Edit does not change them. Of a brick of level
+/// 0 that the source [builds to find air](BrickSource::builds_to_find_air), the air bit is not
+/// asked and reads as not proven: only the levels above are asked whether they may have ground
+/// under them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChildAnswers {
+    solid: u8,
+    air: u8,
+}
+
+impl ChildAnswers {
+    /// Asks `source` of each brick under the brick at `coord` of `level` (at least 1).
+    pub fn of(source: &dyn BrickSource, level: usize, coord: BrickCoord) -> Self {
+        let below = level - 1;
+        let mut answers = Self::default();
+        for (i, child) in coord.children().into_iter().enumerate() {
+            answers.solid |= u8::from(source.solid_below(below, child)) << i;
+            answers.air |= u8::from(asked_air(source, below, child)) << i;
+        }
+        answers
+    }
+
+    /// The bit of `coord` in these answers, the answers being its parent's.
+    fn bit(coord: BrickCoord) -> u8 {
+        let [x, y, z] = coord.0.map(|c| c & 1);
+        1 << (x | y << 1 | z << 2)
+    }
+
+    pub(crate) fn solid_below(self, coord: BrickCoord) -> bool {
+        self.solid & Self::bit(coord) != 0
+    }
+
+    pub(crate) fn air_below(self, coord: BrickCoord) -> bool {
+        self.air & Self::bit(coord) != 0
+    }
+}
+
+/// Whether the loader is to leave out the brick at `coord` of `level` as air, without building it:
+/// [`BrickSource::air_below`], but at level 0 of a source that
+/// [builds to find air](BrickSource::builds_to_find_air), which is not asked.
+fn asked_air(source: &dyn BrickSource, level: usize, coord: BrickCoord) -> bool {
+    (level > 0 || !source.builds_to_find_air()) && source.air_below(level, coord)
+}
+
+/// [`children_generated`] for the source's two-pass levels (#431): the ground bricks of the
+/// children that are not air, the children that have a Plant pass to come (which may include
+/// ones whose ground is air), and how many ground bricks were generated for it. The children
+/// that need a Plant pass are in [`BrickCoord::children`] order, like the bricks.
+pub fn children_generated_plants(
+    source: &dyn BrickSource,
+    level: usize,
+    coord: BrickCoord,
+    skip: impl Fn(BrickCoord) -> bool,
+) -> (Vec<(BrickCoord, Brick, bool)>, Vec<BrickCoord>, usize) {
+    let below = level - 1;
+    let children = coord.children();
+    let two_pass = source.two_pass(below);
+    // Whether each of the eight is solid below, asked at most once (as `children_to_generate`).
+    let mut solid: [Option<bool>; 8] = [None; 8];
+    let mut solid_at =
+        |i: usize| *solid[i].get_or_insert_with(|| source.solid_below(below, children[i]));
+    let mut bricks = Vec::with_capacity(8);
+    let mut plants = Vec::new();
+    let mut generated = 0;
+    for (i, &child) in children.iter().enumerate() {
+        if skip(child) {
+            continue;
+        }
+        let air = asked_air(source, below, child);
+        // The air shortcut is only for one-pass: at a two-pass level an air-ground brick can
+        // still have Plants in it, so it must be asked (`has_plants`) and queued for its Plant
+        // pass.
+        if air && !two_pass {
+            continue;
+        }
+        let buried = !air && solid_at(i) && {
+            let mut itself: Option<bool> = None;
+            (0..6).all(|face| {
+                let mut at = [i & 1, i >> 1 & 1, i >> 2].map(|bit| bit as i32);
+                at[face / 2] += if face % 2 == 0 { -1 } else { 1 };
+                let (neighbour, solid) = if at.iter().all(|a| (0..2).contains(a)) {
+                    let j = (at[0] | at[1] << 1 | at[2] << 2) as usize;
+                    (children[j], solid_at(j))
+                } else {
+                    let mut next = child.0;
+                    next[face / 2] += if face % 2 == 0 { -1 } else { 1 };
+                    (
+                        BrickCoord(next),
+                        source.solid_below(below, BrickCoord(next)),
+                    )
+                };
+                solid
+                    && (!(source.water_in_reach(below, neighbour)
+                        && source.see_through(below, neighbour))
+                        || *itself.get_or_insert_with(|| source.clear_water(below, child)))
+            })
+        };
+        if buried {
+            continue;
+        }
+        generated += 1;
+        if two_pass {
+            let ground = source.ground_brick(below, child);
+            if source.has_plants(below, child, &ground) {
+                plants.push(child);
+            }
+            if !ground.is_air() {
+                let solid = below > 0 && source.solid_below(below, child);
+                bricks.push((child, ground, solid));
+            }
+        } else {
+            let brick = source.brick(below, child);
+            if !brick.is_air() {
+                let solid = below > 0 && source.solid_below(below, child);
+                bricks.push((child, brick, solid));
+            }
+        }
+    }
+    (bricks, plants, generated)
+}
+
 /// The water entries of `bricks`, the children of the brick of level `level` + 1 as
 /// [`children_with_solid`] gave them: what [`crate::BrickStore::hold_water`] takes, worked out on
 /// the thread that generated them, which the one that holds them does not need to.
@@ -270,6 +452,32 @@ impl BrickSource for Interior {
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
         coord.beyond_ball_at(level, self.radius)
+    }
+}
+
+/// The coarsest level at which a sea Plant (#531) is still a shape (docs/plants.md, section 8):
+/// there its Voxels fold into their parents as any solid ones do, and beyond it they are water.
+pub const SEA_PLANT_SHAPE_LEVELS: usize = 2;
+
+/// What a brick of `level` made by [`downsample`] keeps of the sea Plants under it: the shape up
+/// to [`SEA_PLANT_SHAPE_LEVELS`], and water beyond.
+pub(crate) fn fold_sea_plants(level: usize, brick: &mut Brick) {
+    if level <= SEA_PLANT_SHAPE_LEVELS {
+        return;
+    }
+    match brick.view() {
+        BrickView::Solid(material) if is_sea_plant_shape(material) => {
+            *brick = Brick::solid(WATER_MATERIAL);
+        }
+        BrickView::Mixed { palette, .. } if palette.iter().any(|&m| is_sea_plant_shape(m)) => {
+            for i in 0..BRICK_VOXELS {
+                let at = [i & 7, i >> 3 & 7, i >> 6].map(|a| a as u8);
+                if brick.get(at).is_some_and(is_sea_plant_shape) {
+                    brick.set(at, Some(WATER_MATERIAL));
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -691,6 +899,73 @@ mod tests {
         assert!(!made_rows(&near, -2).contains(&-3));
     }
 
+    /// [`Sea`] with sea Plants in row -3 (#531): still seen through, no longer only water.
+    #[derive(Debug)]
+    struct Weeds(Sea);
+
+    impl BrickSource for Weeds {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            let mut brick = self.0.brick(level, coord);
+            if coord.0[1] == -3 {
+                brick.set([0, 0, 0], Some(crate::water::SEAGRASS_MATERIAL));
+            }
+            brick
+        }
+        fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.solid_below(level, coord)
+        }
+        fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.air_below(level, coord)
+        }
+        fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+            coord.0[1] != -3 && self.0.clear_water(level, coord)
+        }
+        fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.clear_water(level, coord)
+        }
+        fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+            self.0.water_in_reach(level, coord)
+        }
+    }
+
+    #[test]
+    fn burial_asks_whether_a_neighbour_is_seen_through_and_whether_a_brick_is_only_water() {
+        // The bed under the Plants is made, as they are seen through; and the Plants' own brick is
+        // made beside water, as it is not only water.
+        let source = Weeds(Sea { reach: -3 });
+        let mut made: Vec<i32> =
+            children_to_generate(&source, 2, BrickCoord([0, -2, 0]), |_| false)
+                .iter()
+                .map(|c| c.0[1])
+                .collect();
+        made.sort_unstable();
+        made.dedup();
+        assert_eq!(made, [-4, -3]);
+
+        // The same of a memo, and of a store, for a brick that is held and one that is not.
+        let memo = crate::Memoized::new(Weeds(Sea { reach: -3 }));
+        let weeds = BrickCoord([0, -3, 0]);
+        for _ in 0..2 {
+            assert!(memo.see_through(0, weeds) && !memo.clear_water(0, weeds));
+        }
+        let mut store = crate::BrickStore::new();
+        store.set_source(Weeds(Sea { reach: -3 }));
+        store.stream_from(3);
+        for held in [false, true] {
+            if held {
+                store.hold(0, weeds, source.brick(0, weeds), true);
+            }
+            assert!(store.is_see_through(0, weeds), "held {held}");
+            assert!(store.is_see_through_water_in_reach(0, weeds), "held {held}");
+            assert!(!store.is_clear_water(0, weeds), "held {held}");
+        }
+        // A brick with rock in it is neither.
+        let mut rocky = source.brick(0, weeds);
+        rocky.set([1, 0, 0], Some(ROCK));
+        store.hold(0, weeds, rocky, true);
+        assert!(!store.is_see_through(0, weeds) && !store.is_clear_water(0, weeds));
+    }
+
     #[test]
     fn a_source_with_no_reach_buries_the_bed_as_before() {
         // The default of a source that says nothing of water in reach: nothing changes.
@@ -709,6 +984,40 @@ mod tests {
         }
         let plain = Plain(Sea { reach: -3 });
         assert!(children_to_generate(&plain, 2, BrickCoord([0, -2, 0]), |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_sea_plant_is_a_shape_to_level_2_and_water_beyond() {
+        // A bed of seagrass or kelp half a block thick, under water, and a solid brick of it.
+        use crate::water::{
+            KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, SEAGRASS_MATERIAL,
+        };
+        for plant in [SEAGRASS_MATERIAL, KELP_MATERIAL, KELP_BLADE_MATERIAL] {
+            let mut bed = Brick::solid(WATER_MATERIAL);
+            for i in 0..BRICK_VOXELS {
+                let at = [i & 7, i >> 3 & 7, i >> 6].map(|a| a as u8);
+                if at[0] < 4 || at[1] == 0 {
+                    bed.set(at, Some(plant));
+                }
+            }
+            for level in [1, 2, 3, 5] {
+                let mut folded = bed.clone();
+                fold_sea_plants(level, &mut folded);
+                let kept = if level <= 2 { plant } else { WATER_MATERIAL };
+                assert_eq!(folded.get([0, 0, 0]), Some(kept), "level {level}");
+                assert_eq!(folded.get([7, 7, 7]), Some(WATER_MATERIAL), "level {level}");
+                let mut solid = Brick::solid(plant);
+                fold_sea_plants(level, &mut solid);
+                assert!(
+                    matches!(solid.view(), BrickView::Solid(m) if m == kept),
+                    "level {level}"
+                );
+            }
+        }
+        // The far kelp's water is not a shape: it stays.
+        let mut far = Brick::solid(KELP_WATER_MATERIAL);
+        fold_sea_plants(5, &mut far);
+        assert!(matches!(far.view(), BrickView::Solid(m) if m == KELP_WATER_MATERIAL));
     }
 
     #[test]

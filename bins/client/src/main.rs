@@ -12,6 +12,7 @@ mod loader;
 mod mapbuild;
 mod priority;
 mod scene_worker;
+mod seed;
 mod settings;
 mod showcase;
 #[cfg(test)]
@@ -20,10 +21,17 @@ mod tool;
 mod weather;
 mod world;
 
+/// The Windows process heap is behind one lock. A Plant pass makes about 11,000 allocations, and
+/// 14 threads of them spent 70 to 80% of their time in that heap, so the loader's threads mostly
+/// waited for each other (#587). mimalloc keeps a heap per thread.
+#[cfg(windows)]
+#[global_allocator]
+static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bindings::{Action, Bindings, Mods};
@@ -36,6 +44,7 @@ use growth::GrowthWatch;
 use loader::{GUARD_FIRST, Loader};
 use net::{EditMode, Leash};
 use planet_gen::planet::Planet;
+use planet_gen::planet::levers::Levers;
 use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 use render::cpu::{CpuBreakdown, Row};
 use render::daylight::{SkyFit, latitude_degrees};
@@ -44,6 +53,7 @@ use render::overlay::{self, Controls, DayControls, Hud, HudEvent, LodInfo, Scene
 use render::scene::Bound;
 use render::tracer::View;
 use render::{Camera, Mode, Renderer, RingsFull, RtBackend, Scene, SceneUpdate};
+use seed::seed_from_text;
 use settings::{RayTracing, Settings};
 use sim::{
     DEFAULT_DAY_LENGTH_SECONDS, FixedTimestep, Predictor, ServerHandle, TICK_RATE_HZ, WorldClock,
@@ -58,7 +68,9 @@ const SEED: u64 = 0xB4A7_A9AC;
 
 /// The pinned seed's radius and the home Planet's: 100 km (ADR 0015). Tools, benches, look-dev,
 /// the showcase and tests use this pinned seed and radius unless a flag says otherwise; the game
-/// with no flags draws a random seed and the radius the seed draws (50 to 200 km).
+/// with no flags draws a random seed and the radius the seed draws
+/// ([`planet_gen::world_map::MIN_DRAWN_RADIUS_KM`] to
+/// [`planet_gen::world_map::MAX_RADIUS_KM`] km).
 const HOME_RADIUS_KM: u32 = 100;
 
 /// The `--seed` and `--radius-km` flags (#397), before they are resolved against a default. Each
@@ -96,8 +108,19 @@ impl PlanetFlags {
             };
             match name.as_str() {
                 "--seed" => {
+                    // A seed is any text, but the next flag is not one: `--seed --radius-km 40`
+                    // is a seed that was left out.
+                    let next_is_a_flag =
+                        inline.is_none() && args.get(i + 1).is_some_and(|a| a.starts_with("--"));
+                    if next_is_a_flag {
+                        return Err(format!("{name} needs a value"));
+                    }
                     let v = value(&mut i)?;
-                    flags.seed = Some(parse_seed(&v)?);
+                    flags.seed =
+                        Some(seed_from_text(&v).ok_or("--seed needs a number or some text")?);
+                    if let Some(note) = seed::hashed_note(&v) {
+                        eprintln!("{note}");
+                    }
                 }
                 "--radius-km" => {
                     let v = value(&mut i)?;
@@ -110,7 +133,7 @@ impl PlanetFlags {
                     );
                     if !(lo..=hi).contains(&km) {
                         return Err(format!(
-                            "--radius-km {km} is outside the 50 to 200 km a Planet can be"
+                            "--radius-km {km} is outside the {lo} to {hi} km a Planet can be"
                         ));
                     }
                     flags.radius_km = Some(km);
@@ -147,19 +170,6 @@ impl PlanetFlags {
             .unwrap_or_else(|| planet_gen::world_map::radius_km_from_seed(seed));
         PlanetConfig::from_km(seed, radius_km)
     }
-}
-
-fn parse_seed(text: &str) -> Result<u64, String> {
-    let trimmed = text.trim();
-    let parsed = if let Some(hex) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    {
-        u64::from_str_radix(hex, 16)
-    } else {
-        trimmed.parse()
-    };
-    parsed.map_err(|_| format!("--seed {text:?} is not a number (decimal or 0x hex)"))
 }
 
 /// A fresh random seed for a launch with neither seed nor radius (#397): the clock's nanoseconds
@@ -243,8 +253,8 @@ const SPAWN_HEIGHT: f64 = 4.0 * VOXELS_PER_METRE;
 /// cores and 7.7 s on the first measure, at 5 cm; a ring of half the radius is a quarter of the
 /// bricks). The player has control when this ring is there (ADR 0009); the loader generates the
 /// rest of what the LOD bands draw, nearest first, to 40 m and then the shell (#86). The character
-/// does not walk on the ring: it walks on the ground that the predictor makes around it (see
-/// [`sim::Ground`]), which the Leash confines it to.
+/// does not walk on the ring: it walks on the loader's bricks, and on those that its ticks find
+/// lacking and make (see [`sim::Ground`]), inside the server's Leash.
 const SPAWN_REACH: i32 = (20.0 * VOXELS_PER_METRE) as i32;
 /// How far from the Spawn a camera may go before the Guard is complete, in Voxels (#220): 2 km. The
 /// part of the Guard that the window waits for is every cell that a camera anywhere within this
@@ -325,9 +335,23 @@ fn bias_for(memory: u64) -> f32 {
     bias.clamp(DEFAULT_BIAS, MOST_BIAS)
 }
 
-/// The LOD bias the client starts with on this machine ([`bias_for`] its profile's memory).
+/// The LOD bias the client starts with on this machine: [`bias_for`] its profile's memory, and
+/// finer on a strong one ([`fine_bias`], #534).
 fn default_bias() -> f32 {
-    bias_for(machine::profile().memory)
+    let profile = machine::profile();
+    fine_bias(profile.memory, Levers::for_profile(&profile).detail_reach)
+}
+
+/// [`bias_for`] the memory, with the bands `reach` times farther ([`Levers::detail_reach`]) where
+/// the default bias is kept and the fit's peak at the finer bias is still within the memory.
+fn fine_bias(memory: u64, reach: f64) -> f32 {
+    let bias = bias_for(memory);
+    let peak = MEMORY_FIXED as f64 + MEMORY_SCALED as f64 * reach * reach;
+    if bias == DEFAULT_BIAS && peak <= memory as f64 * MEMORY_USED_AT_MOST {
+        DEFAULT_BIAS / reach as f32
+    } else {
+        bias
+    }
 }
 
 /// A Planet's bricks, packed for the GPU as the bricks the LOD `bands` select from `camera`. The
@@ -403,7 +427,7 @@ const HEADROOM: f64 = 1.25;
 ///
 /// #296's Spawn moves the test Planet into a rougher valley and it measures 4.613 there, over
 /// the limit of 4.06. The test Planet is rougher than the 320 km Planet, so its check uses its
-/// own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`, 4.0); this one stays 3.25
+/// own constant (`bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`); this one stays 3.25
 /// for the client until the full-size run measures it (`needs-stream-bench`, low-end run).
 const BRICKS_PER_D0_SQUARED: f64 = 3.25;
 /// Words of `brick_refs` and of `bricks` per brick drawn when the resident set was complete: 3.44
@@ -449,23 +473,23 @@ const REFS_PER_BRICK: f64 = 1.0;
 /// shrink by 23% for the same bands, so a 4 GB card gains the memory.
 const WORDS_PER_BRICK: f64 = 30.0;
 
-/// What the tables that hold the Planet are made roomy for at the start, for the full bands at a
-/// bias of 1: the most each held in the measurement of [`BRICKS_PER_D0_SQUARED`], with
-/// [`HEADROOM`], and scaled with `d0` squared like the bricks drawn. A table that grows in the
-/// middle of a frame moves every entry: 45 to 190 ms for the store's and the resident set, 0.4 and
-/// 0.9 s for the selection's nodes, and the fill before this grew 16 of them.
+/// What the tables that hold the Planet are made roomy for at the start. A table that grows in the
+/// middle of a frame moves every entry (2 s for a store table and 1 s for the selection's nodes on
+/// a loaded box, #494).
+///
+/// Sized from [`measured`]: the most each held over the fill and the walk at the low end's band
+/// and at the full one, with [`HEADROOM`], and never under the climb's figures of #167
+/// ([`CLIMB_HELD`] and the like), which the #494 runs did not measure again.
 ///
 /// Reserving is not free: allocating a table commits only its control bytes on Linux, but hashing
 /// spreads the entries over every page, so a table is in memory in full once a few percent of it
 /// is used; and on Windows the allocation commits all of it at startup. The startup log gives the
 /// total.
-///
-/// The measurement had the coarse bricks that read as air and are not proven to be in the tree
-/// (see `BrickStore::may_have_ground_below`): they are split and read like any other, and make
-/// the tree, the resident set and the bricks waiting 11 to 26% larger than without them.
 struct Room {
     /// Bricks held at each level, from level 0.
     held: Vec<usize>,
+    /// Water entries held at each level, from level 0.
+    water: Vec<usize>,
     /// Bricks whose children are resident.
     resident: usize,
     /// Nodes of the selection, and bricks waiting, stuck, and asked of the loader at once.
@@ -474,63 +498,104 @@ struct Room {
     stuck: usize,
 }
 
+/// `(d0 / 1028.2)²` of the low-end profile's band (`d0` of 527.3 Voxels): where the lower of the
+/// two figures of each [`measured`] pair was taken. The upper is at 1.
+const LOW_END_SCALE: f64 = 0.263;
+
+/// The most each table held over the fill and the 150 m walk of the full-size test (#494,
+/// generator 26, the 100 km Planet), as (low-end band, full band). The levels from 10 up and the
+/// Guard hold the same at both: the horizon bounds them, not `d0`.
+const MEASURED_HELD: [(f64, f64); RING_LEVELS] = [
+    (1_534_816.0, 2_583_583.0),
+    (318_481.0, 1_057_287.0),
+    (269_776.0, 1_111_782.0),
+    (233_631.0, 1_117_263.0),
+    (233_647.0, 1_115_746.0),
+    (239_096.0, 1_099_058.0),
+    (271_922.0, 2_194_752.0),
+    (550_503.0, 1_567_708.0),
+    (380_151.0, 816_761.0),
+    (210_945.0, 317_400.0),
+    (85_646.0, 85_646.0),
+    (25_377.0, 25_377.0),
+    (8_339.0, 8_564.0),
+    (30_768.0, 30_768.0),
+    (5_809.0, 5_809.0),
+    (1_236.0, 1_236.0),
+    (279.0, 279.0),
+    (56.0, 56.0),
+];
+const MEASURED_RESIDENT: (f64, f64) = (1_528_506.0, 6_511_608.0);
+const MEASURED_NODES: (f64, f64) = (4_462_974.0, 20_226_529.0);
+/// Waiting, and asked of the loader (its set and its queue): the same bricks, the frontier of the
+/// fill. 2.3 per `d0²` at the low end and 2.6 at the full band, so it is the reservation of #167
+/// (1.0 per `d0²`) that was out of date, not the low end asking for more than it can use.
+const MEASURED_WAITING: (f64, f64) = (641_299.0, 2_715_901.0);
+
+/// The most bricks a level held in the fill, the walk, the 5 km flight and the climb to 5 km over
+/// the spawn at the full band, from level 1, with [`HEADROOM`] (#167, 320 km): the climb, not the
+/// fill, is the peak from level 7 up, as a camera that rises sees the horizon's levels move out.
+const CLIMB_HELD: [f64; 12] = [
+    1_110_000.0,
+    1_010_000.0,
+    1_040_000.0,
+    1_030_000.0,
+    1_140_000.0,
+    1_120_000.0,
+    1_150_000.0,
+    1_450_000.0,
+    1_250_000.0,
+    955_000.0,
+    290_000.0,
+    86_000.0,
+];
+
+/// Water entries each level below and at the Guard is made roomy for. They depend on the rivers
+/// and lakes round the camera more than on `d0`; the most a level held was 3 626 (#494), and a
+/// table of this size is 0.3 MB.
+const WATER_HELD: usize = 8_192;
+
+/// The figure of a [`MEASURED_HELD`]-like pair at `s`, which is `(d0 / 1028.2)²`: the line
+/// between the two measurements, and in proportion to `s` below the lower and above the upper.
+fn measured((low, full): (f64, f64), s: f64) -> f64 {
+    if s <= LOW_END_SCALE {
+        low * s / LOW_END_SCALE
+    } else if s <= 1.0 {
+        low + (full - low) * (s - LOW_END_SCALE) / (1.0 - LOW_END_SCALE)
+    } else {
+        full * s
+    }
+}
+
 fn room_for(bands: Bands) -> Room {
     let s = (bands.d0() / 1028.2).powi(2);
     let scaled = |n: f64| (n * s) as usize + 1024;
-    // The most each level held in the fill, the walk, the 5 km flight and the climb to 5 km over
-    // the spawn (#167, 320 km, 18 levels, the Guard from level 13, the horizon cap), from level 1,
-    // with `HEADROOM` (the table of which are solid below is reserved the same). The peaks, in
-    // millions of bricks, at levels 1 to 12: 0.89, 0.81, 0.83, 0.82, 0.91, 0.90, 0.92, 1.16, 1.00,
-    // 0.76, 0.23 and 0.069 (the climb, not the fill, is the peak from level 7 up: a camera that
-    // rises sees the horizon's levels move out, and their bricks are held on the way); with the
-    // headroom, 1.11, 1.01, 1.04, 1.03, 1.14, 1.12, 1.15, 1.45, 1.25, 0.95, 0.29 and 0.086. The
-    // cap leaves the bricks beyond the horizon whole, so the levels from 9 up hold far fewer than
-    // the 720 000, 110 000 and 20 000 that main reserved for levels 9, 10 and 11 and 12 held at
-    // 14 levels. A table is a power of two less an eighth, so the figures between 0.92 and 1.84
-    // million reserve the same.
-    const HELD_AT_LEVELS_1_TO_12: [f64; 12] = [
-        1_110_000.0,
-        1_010_000.0,
-        1_040_000.0,
-        1_030_000.0,
-        1_140_000.0,
-        1_120_000.0,
-        1_150_000.0,
-        1_450_000.0,
-        1_250_000.0,
-        955_000.0,
-        290_000.0,
-        86_000.0,
-    ];
-    let mut held = vec![1_500_000 + scaled(1_700_000.0)];
-    held.extend((1..RING_LEVELS).map(|level| match level {
-        1..GUARD_FIRST => scaled(HELD_AT_LEVELS_1_TO_12[level - 1]),
-        // 212 000 at level 13 (the Guard's 197 000 and the few the walk and the flight split),
-        // 47 600 at level 14, 11 300 at level 15 and fewer above: each with `HEADROOM`.
-        GUARD_FIRST => 270_000,
-        14 => 60_000,
-        _ => 20_000,
-    }));
+    let roomy = |pair| (measured(pair, s) * HEADROOM) as usize + 1024;
+    let held = (0..RING_LEVELS)
+        .map(|level| {
+            let climb = match level {
+                0 => 1_500_000 + scaled(1_700_000.0),
+                1..GUARD_FIRST => scaled(CLIMB_HELD[level - 1]),
+                // 212 000 at level 13 (the Guard's 197 000 and the few the walk and the flight
+                // split), 47 600 at level 14, 11 300 at level 15 and fewer above (#167).
+                GUARD_FIRST => 270_000,
+                14 => 60_000,
+                _ => 20_000,
+            };
+            climb.max(roomy(MEASURED_HELD[level]))
+        })
+        .collect();
+    let water = (0..RING_LEVELS)
+        .map(|level| if level <= GUARD_FIRST { WATER_HELD } else { 0 })
+        .collect();
     Room {
         held,
-        // 2.44 million bricks had their children resident at the most, in the climb to 5 km (#167;
-        // 3.70 million in #143's walk, before the cap left the bricks beyond the horizon whole).
-        resident: scaled(3_050_000.0),
-        // The tree held 4.99 million nodes after a fill and 5.05 million at the most (the scene
-        // thread's sample, every 250 ms), and the table has to be twice that for the entries that
-        // are taken out and put in again (a hash table cleans its deleted entries out in place only
-        // while it is at most half full, else it doubles): the 11.8 million, which is room for
-        // 14.68 million, that it was reserved for before the cap. The selection's reserve is for
-        // that many **in all** (see `Selection::reserve`): it asked for that many more, on the 5
-        // million of a scene just rebuilt, and doubled the table in a climb.
-        nodes: scaled(11_800_000.0),
-        // Waiting, and asked of the loader, were 442 000 at the most (the loader's queue 564 000,
-        // the margins' children included), and stuck 250 000. The same rule: twice the peak with
-        // `HEADROOM` (1.1 million, 640 000), so that neither table is over half full where it
-        // would double rather than clean in place; the 700 000 and 320 000 of the first sizing
-        // had 458 000 and 229 000 in place (3% and -9% over the peaks). 1.1 million is main's
-        // figure for waiting.
-        waiting: scaled(1_100_000.0),
+        water,
+        // No [`HEADROOM`]: the store's resident set adds a tenth to each of its shards itself, and
+        // the next size of a shard's table is twice this one.
+        resident: scaled(3_050_000.0).max(measured(MEASURED_RESIDENT, s) as usize + 1024),
+        nodes: scaled(11_800_000.0).max(roomy(MEASURED_NODES)),
+        waiting: scaled(1_100_000.0).max(roomy(MEASURED_WAITING)),
         stuck: scaled(640_000.0),
     }
 }
@@ -576,7 +641,13 @@ fn room_for(bands: Bands) -> Room {
 /// climb or flight goes on from there). Reserving for the whole budget would be tables for a
 /// store that no path of the benches fills, so they are left to grow beyond what was measured; a
 /// lower budget would make eviction start where the paths go and is for a run that measures it.
-const STREAMED_PER_D0_SQUARED: f64 = 19.8;
+///
+/// The terrain wave (#417, generator 26) raised it to 20.5: its ground has more bricks with ground in
+/// them (the canyon country's cliffs, the ridged Provinces), and the test Planet's measure is
+/// 16.55 against a limit of 16.49 at 19.8 (13.09 before the wave); at 20.5 the limit is
+/// (20.5 - 5.33 - 1.29) x 1.25 = 17.35. The full-size Planet's count (12.73 at 2 m, 14.11 after
+/// the 5 km flight) is the 4090's to re-measure; the budget is 3.5% more bricks.
+const STREAMED_PER_D0_SQUARED: f64 = 20.5;
 /// The spawn ring's share of what the store counted at full size: 5.63 million of the 20.90 million
 /// (level 0's bricks round the spawn, held before the fill starts), at the `d0` of 1028.2 Voxels
 /// that the constant was measured at. It does not scale with `d0`.
@@ -775,8 +846,7 @@ pub(crate) fn bench_tier() -> Option<render::WaterTier> {
 pub(crate) fn planet_of(map: WorldMap) -> Planet {
     Planet::new(map)
         .with_water_reach(reach_metres(bench_tier()))
-        .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
-        .with_cover_density(Planet::cover_density_for(&machine::profile()))
+        .with_levers(Levers::for_profile(&machine::profile()))
 }
 
 /// Whether the window's adapter has ray queries, which the renderer finds out when it is made (on
@@ -841,16 +911,23 @@ fn generate_ground(
     // above them takes the canopy's tint): the Voxels of the levels below are the same on every
     // machine. The ground cover's share of candidates is the machine's too (#273): a small one has
     // a thinner cover, a subset of the full one's clumps.
+    let making = Instant::now();
     let mut planet = Planet::new(map)
         .with_water_reach(reach_metres(water))
-        .with_plant_levels(Planet::plant_levels_for(&machine::profile()))
-        .with_cover_density(Planet::cover_density_for(&machine::profile()));
+        .with_levers(Levers::for_profile(&machine::profile()));
     if let Some(extra) = extra {
         planet = planet.with_extra_cost(extra);
     }
+    // The Spawn is the world map's: it was searched for when the map was built.
     let ground = planet.spawn();
     let facing = planet.spawn_facing();
+    eprintln!(
+        "Planet made (Formations' allowance, Spawn) in {:.2?}",
+        making.elapsed()
+    );
     let started = Instant::now();
+    // Listed here, on the loading thread, and only read on the frame thread.
+    planet.map().mist_falls();
     let store = planet.crust_around(ground, reach, levels - 1);
     eprintln!(
         "spawn ring ({} m): {} bricks in {:.2?}",
@@ -863,8 +940,10 @@ fn generate_ground(
     // give; copying it is quicker. The server draws nothing, so it has no pyramid (an Edit there
     // would remake its coarse bricks for nothing, on the simulation thread), and it reads the
     // Planet itself beyond the ring, which the character cannot leave.
+    let copying = Instant::now();
     let mut server_store = store.clone();
     server_store.build_lod(0);
+    eprintln!("server store copied in {:.2?}", copying.elapsed());
     Ground {
         planet,
         store,
@@ -958,11 +1037,14 @@ fn load(
         ground,
         took: ring_took,
     } = generate_ground(map, reach, RING_LEVELS, extra, water);
+    let reserving = Instant::now();
     let bands = Bands::standard(f64::from(default_bias()));
     let room = room_for(bands);
     store.reserve(&room.held);
+    store.reserve_water(&room.water);
     store.reserve_resident(room.resident);
     store.set_budget(budget_for(bands));
+    eprintln!("store's tables reserved in {:.2?}", reserving.elapsed());
     let guarded = Instant::now();
     // The Guard is made in two parts (#220): the cells that a camera within `GUARD_REACH` of the
     // Spawn could see, which the window waits for, and the rest, which the loader makes while
@@ -985,13 +1067,17 @@ fn load(
     );
     let guard_cells = (visible.len(), later.len());
     let selected = Instant::now();
+    // The player waits for this one: at the ordinary priority, as the ring and the Guard are made.
+    let loading = machine::loading();
     let mut scene = planet_scene(&store, camera.position, bands, planet.max_radius())?;
+    let scene_took = selected.elapsed();
     let cores = machine::threads();
     scene.reserve(room.nodes, room.waiting, room.stuck);
     // The horizon cap and the margins of ADR 0004, on from the start: the selection is only the
     // Guard and the spawn ring now, so looking at its bricks again is cheap.
     scene.set_horizon(&store, horizon(&planet))?;
     scene.set_margins(&store, margins());
+    drop(loading);
     let mut loader = Loader::new(
         store.source().expect("the ring's store has a source"),
         camera.position,
@@ -1033,11 +1119,17 @@ fn load(
     );
     let bricks: Vec<usize> = (0..RING_LEVELS).map(|l| scene.level_bricks(l)).collect();
     eprintln!(
-        "selected and packed {} bricks in {:.1?} (per level {bricks:?}, {:.1} MiB)",
+        "selected and packed {} bricks in {:.1?}, {scene_took:.1?} of it the scene (per level {bricks:?}, {:.1} MiB)",
         bricks.iter().sum::<usize>(),
         selected.elapsed(),
         scene.used_bytes() as f64 / (1024.0 * 1024.0)
     );
+    // The Guard and the selection read the world map all over the Planet; from here the game reads it
+    // near the player, and the rest of the Guard's cells in the background (#417). Not between the
+    // two: the selection would fault all of it in again.
+    planet
+        .map()
+        .trim_pages(machine::profile().map_pages_budget());
     eprintln!("planet ready after {:.1?}", started.elapsed());
     Ok(Loaded {
         store,
@@ -1055,29 +1147,86 @@ fn load(
     })
 }
 
+/// The progress of the loading thread's work for the progress screen (#417): the stage it is at,
+/// the fraction of the world map build done (0 to 1, then the packing of the Planet's bricks),
+/// and when this load started.
+#[derive(Clone, Debug)]
+struct LoadProgress {
+    label: String,
+    fraction: f64,
+    started: Instant,
+}
+
+impl LoadProgress {
+    fn new() -> Self {
+        Self {
+            label: "Preparing the planet".to_string(),
+            fraction: 0.0,
+            started: Instant::now(),
+        }
+    }
+}
+
+type ProgressHandle = Arc<Mutex<LoadProgress>>;
+
+/// Publishes a loading stage to the progress screen.
+fn publish_progress(progress: Option<&ProgressHandle>, label: &str, fraction: f64) {
+    if let Some(progress) = progress
+        && let Ok(mut p) = progress.lock()
+    {
+        p.label = label.to_string();
+        p.fraction = fraction.clamp(0.0, 1.0);
+    }
+}
+
 /// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
 /// cores in a release build (several times that in debug), so this runs on its own threads while
 /// the window is already up.
 #[cfg(test)]
 fn load_planet() -> Loaded {
-    load_planet_for(None, PlanetConfig::pinned())
+    load_planet_for(None, PlanetConfig::pinned(), None)
 }
 
-/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364).
-fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> Loaded {
+/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364), and an
+/// optional progress handle for the loading screen (#417).
+fn load_planet_for(
+    script: Option<std::path::PathBuf>,
+    planet: PlanetConfig,
+    progress: Option<ProgressHandle>,
+) -> Loaded {
     eprintln!(
         "planet: seed {:#x}, radius {} km",
         planet.seed,
         planet.radius_km()
     );
-    let (map, _) = world_map_for(planet.seed, planet.radius);
+    // The player waits for all of this: the pool's workers run at the ordinary priority until the
+    // world is ready (#417).
+    let _loading = machine::loading();
+    publish_progress(progress.as_ref(), "Starting the planet", 0.0);
+    let map_reporter = |bp: planet_gen::world_map::BuildProgress| {
+        publish_progress(progress.as_ref(), bp.stage, bp.fraction * 0.85);
+    };
+    let reported: Option<&(dyn Fn(planet_gen::world_map::BuildProgress) + Send + Sync)> =
+        if progress.is_some() {
+            Some(&map_reporter)
+        } else {
+            None
+        };
+    let (map, _) = world_map_for_reported(planet.seed, planet.radius, reported);
+    publish_progress(
+        progress.as_ref(),
+        "Packing the Planet's ring of bricks",
+        0.86,
+    );
     let water = game_tier();
     eprintln!("water tier: {water:?}");
     let mut loaded = load(map, SPAWN_REACH, None, water)
         .expect("the ground around the spawn fits the rings' buffers");
     // The flight's places are found here, on the loading thread, once the map is made: the tour's
     // searches take a few seconds and the window is not waiting on them.
+    publish_progress(progress.as_ref(), "Finding the flight's places", 0.96);
     loaded.flight = script.map(|path| showcase::window::flight_of(&path, loaded.map.clone()));
+    publish_progress(progress.as_ref(), "Ready", 1.0);
     loaded
 }
 
@@ -1086,15 +1235,35 @@ fn load_planet_for(script: Option<std::path::PathBuf>, planet: PlanetConfig) -> 
 /// `planet_gen::world_map::cache`). Says which, and how long it took, on stderr. The cache is
 /// the client's: a server builds its own map.
 pub(crate) fn world_map_for(seed: u64, radius: i32) -> (WorldMap, Duration) {
+    world_map_for_reported(seed, radius, None)
+}
+
+/// [`world_map_for`], calling `progress` with each build stage for the loading screen (#417).
+fn world_map_for_reported(
+    seed: u64,
+    radius: i32,
+    progress: Option<&(dyn Fn(planet_gen::world_map::BuildProgress) + Send + Sync)>,
+) -> (WorldMap, Duration) {
     use planet_gen::world_map::cache;
     let dir = cache::default_dir();
-    let made = cache::load_or_build(
-        dir.as_deref(),
-        seed,
-        WORLD_MAP_SIZE,
-        radius,
-        machine::threads(),
-    );
+    let made = match progress {
+        Some(progress) => cache::load_or_build_progress(
+            dir.as_deref(),
+            seed,
+            WORLD_MAP_SIZE,
+            radius,
+            // The frame thread draws the progress while the map builds: it keeps a core.
+            machine::bulk_threads(),
+            progress,
+        ),
+        None => cache::load_or_build(
+            dir.as_deref(),
+            seed,
+            WORLD_MAP_SIZE,
+            radius,
+            machine::threads(),
+        ),
+    };
     match (&made.outcome, &made.stages) {
         (cache::Outcome::Hit, _) => eprintln!("world map read from the cache in {:.2?}", made.took),
         (cache::Outcome::Built(why), stages) => {
@@ -1109,6 +1278,8 @@ pub(crate) fn world_map_for(seed: u64, radius: i32) -> (WorldMap, Duration) {
             }
         }
     }
+    // Which fallback step chose the Spawn, so a dropped safety rule is seen (#550).
+    eprintln!("Spawn: {}", made.map.spawn().step);
     let took = made.took;
     (made.map, took)
 }
@@ -1134,7 +1305,10 @@ struct Gui {
 /// fields hold its text, and `requested` asks the frame loop to make it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PlanetPanel {
+    /// What was typed: any text ([`seed_from_text`]), kept as it was typed.
     seed: String,
+    /// The seed drawn when an empty field was applied, shown beside it.
+    drawn: Option<u64>,
     radius_km: String,
     error: Option<String>,
     requested: bool,
@@ -1144,14 +1318,25 @@ impl PlanetPanel {
     fn of(planet: PlanetConfig) -> Self {
         Self {
             seed: format!("{:#x}", planet.seed),
+            drawn: None,
             radius_km: planet.radius_km().to_string(),
             error: None,
             requested: false,
         }
     }
 
+    /// The seed the field means, as it is shown beside it: hex, or "random" for an empty field
+    /// that has not been applied.
+    fn seed_hex(&self) -> String {
+        seed_from_text(&self.seed)
+            .or(self.drawn)
+            .map_or_else(|| "random".to_string(), |s| format!("{s:#x}"))
+    }
+
+    /// The Planet the fields ask for. An empty seed draws a random one, as a launch without a
+    /// seed does.
     fn parse(&self) -> Result<PlanetConfig, String> {
-        let seed = parse_seed(&self.seed)?;
+        let seed = seed_from_text(&self.seed).unwrap_or_else(random_seed);
         let km: u32 = self
             .radius_km
             .trim()
@@ -1166,6 +1351,50 @@ impl PlanetPanel {
         }
         Ok(PlanetConfig::from_km(seed, km))
     }
+}
+
+/// Draws the loading screen while a new save's world map is built and its bricks are packed
+/// (#417): a dimmed window, the seed and radius, the current stage, a progress bar and the time
+/// since the load began. It is painted over the sky rather than blocking the frame loop, so the
+/// window keeps redrawing and stays responsive while the map builds on the loading thread.
+fn loading_screen(ctx: &egui::Context, progress: &LoadProgress, planet: PlanetConfig) {
+    let screen = ctx.content_rect();
+    ctx.layer_painter(egui::LayerId::background()).rect_filled(
+        screen,
+        0.0,
+        egui::Color32::from_black_alpha(185),
+    );
+    egui::Area::new(egui::Id::unique("loading-screen"))
+        .order(egui::Order::Middle)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(430.0);
+                ui.heading("Generating the Planet");
+                ui.add_space(6.0);
+                ui.label(format!(
+                    "seed {:#x}, {} km radius",
+                    planet.seed,
+                    planet.radius_km()
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(&progress.label);
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(progress.fraction as f32)
+                        .desired_width(410.0)
+                        .show_percentage(),
+                );
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "{:.0} s elapsed. The window stays responsive while the world map builds on the loading thread.",
+                    progress.started.elapsed().as_secs_f64()
+                ));
+            });
+        });
 }
 
 struct App {
@@ -1184,6 +1413,8 @@ struct App {
     planet_panel: PlanetPanel,
     /// The Planet, while it is still being generated.
     loading: Option<Receiver<Loaded>>,
+    /// What the loading thread is doing, for the progress screen (#417).
+    loading_progress: ProgressHandle,
     /// The Planet and the link to the server, once loaded.
     world: Option<World>,
     /// The in-process server, which runs the same simulation as the dedicated one.
@@ -1215,6 +1446,8 @@ struct App {
     clock: FixedTimestep,
     /// Where the character was set down, once the Planet is loaded.
     spawn: Option<[f64; 3]>,
+    /// The feet of the falls of the Planet that is loaded, for their mist (#370).
+    mist_falls: Vec<brick_store::FallFoot>,
     /// The eyes after the previous and the latest character tick, which the camera is drawn
     /// between so that it moves smoothly at any frame rate.
     eyes: Option<([f64; 3], [f64; 3])>,
@@ -1356,9 +1589,11 @@ impl App {
             planet.seed,
             planet.radius_km()
         );
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
         std::thread::spawn(move || {
             // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet_for(script, planet));
+            let _ = sender.send(load_planet_for(script, planet, Some(progress)));
         });
         let settings_path = settings::path();
         let settings = settings_path
@@ -1383,6 +1618,7 @@ impl App {
             planet,
             planet_panel: PlanetPanel::of(planet),
             loading: Some(receiver),
+            loading_progress,
             world: None,
             server: None,
             filling_since: None,
@@ -1401,6 +1637,7 @@ impl App {
             walking: true,
             clock: FixedTimestep::new(Duration::from_secs(1) / TICK_RATE_HZ, MAX_TICKS_PER_FRAME),
             spawn: None,
+            mist_falls: Vec::new(),
             eyes: None,
             editor: Editor::default(),
             digging: false,
@@ -1531,6 +1768,7 @@ impl App {
                     self.day.clock_mut().set_time_of_day(fit.start_time());
                 }
                 self.spawn = Some(loaded.ground);
+                self.mist_falls = loaded.map.mist_falls().to_vec();
                 if let (Some(flight), Some(run)) = (loaded.flight, &self.flight_run) {
                     let (flight, render) = flight?;
                     let planet = Planet::from_shared_map(loaded.map.clone());
@@ -1576,9 +1814,12 @@ impl App {
         self.eyes = None;
         self.filling_since = None;
         let (sender, receiver) = mpsc::channel();
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(load_planet_for(None, planet));
+            let _ = sender.send(load_planet_for(None, planet, Some(progress)));
         });
+        self.loading_progress = loading_progress;
         self.loading = Some(receiver);
     }
 
@@ -1587,10 +1828,8 @@ impl App {
         let Some(world) = &mut self.world else {
             return Ok(());
         };
-        let (span, fills) = (self.cpu.start(), world.full_fills());
+        let span = self.cpu.start();
         let update = world.poll()?;
-        self.cpu
-            .add(Row::FullFills, (world.full_fills() - fills) as f64);
         let resim = world.take_resim().as_secs_f64() * 1e3;
         self.cpu.add(Row::Resim, resim);
         let shown = self.show(update);
@@ -1631,7 +1870,11 @@ impl App {
     /// Holds a Dig for `dt` seconds, while the button is down on one: it is made, as an ordinary
     /// Edit, once the Material aimed at has been held on for as long as its hardness says.
     fn dig_step(&mut self, dt: f64) -> Result<(), Box<dyn Error>> {
-        let holding = self.digging && self.walking && self.grabbed && !self.editor.palette_open;
+        let holding = self.digging
+            && self.walking
+            && self.grabbed
+            && !self.editor.palette_open
+            && self.editor.editing;
         let aim = self
             .world
             .as_ref()
@@ -1653,12 +1896,24 @@ impl App {
         }
     }
 
+    /// Feeds `input` to the editor. Switching Editing off lets go of a held Dig, so a button
+    /// held through off and on again does not start it again.
+    fn editor_input(&mut self, input: Input) -> Option<Grab> {
+        apply_editor_input(
+            &mut self.editor,
+            input,
+            self.grabbed,
+            &mut self.digging,
+            &mut self.dig,
+        )
+    }
+
     /// Shows what a click would change, while the character has the mouse. It is the Edit's own
     /// list of Voxels, so it is what the click does once it is up to date; while the bricks it
     /// reads are being made, or the aim moves faster than they are, it shows the last Edit made
     /// the ghost of, a little way off (see `World::show_ghost`).
     fn aim(&mut self) {
-        let aimed = self.walking && self.grabbed;
+        let aimed = self.walking && self.grabbed && self.editor.editing;
         match &mut self.world {
             Some(world) if aimed => world.show_ghost(&self.camera, &self.editor.tool),
             Some(world) => world.hide_ghost(),
@@ -1738,6 +1993,7 @@ impl App {
         let Some(world) = &mut self.world else {
             return Ok(());
         };
+        world.look(self.camera.forward());
         // A flight tells the loader where the camera is going, which it knows and need not measure.
         let update = match &self.flying {
             Some(flying) => world.recentre_moving(self.camera.position, flying.velocity())?,
@@ -1804,6 +2060,9 @@ impl App {
             renderer.set_day_sky(drive.sky, drive.jumped);
             renderer.set_water_time(t);
             renderer.set_weather(weather);
+            let falls =
+                brick_store::nearest_fall_feet(position, &self.mist_falls, &machine::profile());
+            renderer.set_falls(&falls);
         }
         if flying.advance(dt, streaming) {
             eprintln!("flythrough: finished");
@@ -1987,8 +2246,8 @@ impl App {
         gui.state.on_window_event(window, event).consumed
     }
 
-    /// Lays out the overlay for this frame (the hotbar always, the debug panel if it is shown) and
-    /// applies what the user changed in it.
+    /// Lays out the overlay for this frame (the hotbar while Editing is on, the debug panel if it
+    /// is shown) and applies what the user changed in it.
     fn run_overlay(&mut self) -> Option<egui::FullOutput> {
         let (Some(window), Some(renderer), Some(gui)) =
             (&self.window, &mut self.renderer, &mut self.gui)
@@ -2040,6 +2299,7 @@ impl App {
         let slots = tool::slot_labels();
         let status = self.editor.tool.describe();
         let (selected, material) = (self.editor.tool.slot(), self.editor.tool.material.0);
+        let editing = self.editor.editing;
         let dig = self.dig.progress(self.dig_seconds);
         // The stamina bar is there only while the character is climbing.
         let stamina = self
@@ -2052,57 +2312,70 @@ impl App {
         let mut panel = self.planet_panel.clone();
         let current_planet = self.planet;
         let loading = self.loading.is_some();
+        let progress = loading.then(|| {
+            self.loading_progress
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_else(|e| e.into_inner().clone())
+        });
         let mut output = gui.ctx.run_pass(input, |ctx| {
-            if gui.visible {
-                overlay::show(ctx, &info, &mut controls);
-                egui::Window::new("Planet")
-                    .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
-                    .collapsible(true)
-                    .show(ctx, |ui| {
-                        ui.label(format!(
-                            "now: seed {:#x}, {} km",
-                            current_planet.seed,
-                            current_planet.radius_km()
-                        ));
-                        ui.horizontal(|ui| {
-                            ui.label("seed");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut panel.seed).desired_width(110.0),
-                            );
+            if let Some(progress) = &progress {
+                loading_screen(ctx, progress, current_planet);
+            } else {
+                if gui.visible {
+                    overlay::show(ctx, &info, &mut controls);
+                    egui::Window::new("Planet")
+                        .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
+                        .collapsible(true)
+                        .show(ctx, |ui| {
+                            ui.label(format!(
+                                "now: seed {:#x}, {} km",
+                                current_planet.seed,
+                                current_planet.radius_km()
+                            ));
+                            ui.horizontal(|ui| {
+                                ui.label("seed");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut panel.seed)
+                                        .desired_width(110.0),
+                                );
+                                ui.label(panel.seed_hex());
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("radius km");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut panel.radius_km)
+                                        .desired_width(60.0),
+                                );
+                            });
+                            if let Some(error) = &panel.error {
+                                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                            }
+                            if ui
+                                .add_enabled(!loading, egui::Button::new("Make this Planet"))
+                                .clicked()
+                            {
+                                panel.requested = true;
+                            }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("radius km");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut panel.radius_km)
-                                    .desired_width(60.0),
-                            );
-                        });
-                        if let Some(error) = &panel.error {
-                            ui.colored_label(egui::Color32::LIGHT_RED, error);
-                        }
-                        if ui
-                            .add_enabled(!loading, egui::Button::new("Make this Planet"))
-                            .clicked()
-                        {
-                            panel.requested = true;
-                        }
-                    });
+                }
+                if let Some(ghost) = ghost {
+                    ghost.paint(ctx, camera);
+                }
+                events = overlay::hud(
+                    ctx,
+                    Hud {
+                        editing,
+                        slots: &slots,
+                        selected,
+                        status: &status,
+                        material,
+                        dig,
+                        stamina,
+                        palette: palette.as_deref_mut(),
+                    },
+                );
             }
-            if let Some(ghost) = ghost {
-                ghost.paint(ctx, camera);
-            }
-            events = overlay::hud(
-                ctx,
-                Hud {
-                    slots: &slots,
-                    selected,
-                    status: &status,
-                    material,
-                    dig,
-                    stamina,
-                    palette: palette.as_deref_mut(),
-                },
-            );
         });
         gui.state
             .handle_platform_output(window, std::mem::take(&mut output.platform_output));
@@ -2148,13 +2421,22 @@ impl App {
         if panel.requested {
             panel.requested = false;
             match panel.parse() {
-                Ok(planet) => self.start_planet(planet),
+                Ok(planet) => {
+                    panel.drawn = seed_from_text(&panel.seed).is_none().then_some(planet.seed);
+                    if let Some(note) = seed::hashed_note(&panel.seed) {
+                        eprintln!("{note}");
+                    }
+                    self.start_planet(planet);
+                }
                 Err(error) => panel.error = Some(error),
             }
         } else if panel.seed != self.planet_panel.seed
             || panel.radius_km != self.planet_panel.radius_km
         {
             panel.error = None;
+            if panel.seed != self.planet_panel.seed {
+                panel.drawn = None;
+            }
         }
         self.planet_panel = panel;
         Some(output)
@@ -2196,6 +2478,30 @@ fn lod_info(world: &World) -> Option<LodInfo> {
     })
 }
 
+/// Feeds `input` to `editor`. When it switches Editing off, a Dig being held is let go of, so
+/// holding the button through off and on again does not restart it.
+fn apply_editor_input(
+    editor: &mut Editor,
+    input: Input,
+    captured: bool,
+    digging: &mut bool,
+    dig: &mut Dig,
+) -> Option<Grab> {
+    let was_editing = editor.editing;
+    let grab = editor.input(input, captured);
+    if was_editing && !editor.editing {
+        *digging = false;
+        dig.release();
+    }
+    grab
+}
+
+/// Whether an editor action applies to a key event: the keys that size and pick repeat while
+/// held, and the rest act once.
+fn editor_action_applies(action: Action, repeat: bool) -> bool {
+    !repeat || editor::repeats(action)
+}
+
 impl App {
     /// Does `action`, which its key has just `pressed` or released (`repeat`: held down and sent
     /// again), unless the overlay has the key. The order is what the keys did when they were
@@ -2223,7 +2529,7 @@ impl App {
                 || (action == Action::FreeMouse && self.editor.palette_open))
         {
             // The palette's own keys, which its search box would otherwise take.
-            let grab = self.editor.input(Input::Action(action), self.grabbed);
+            let grab = self.editor_input(Input::Action(action));
             self.apply_grab(grab);
         } else if action.is_held() {
             // A key the overlay is typing with does not move the camera, but its
@@ -2310,8 +2616,8 @@ impl App {
                     eprintln!("{}", self.water.describe());
                 }
                 // The editor's actions; the ones that size and pick may repeat.
-                action if !repeat || editor::repeats(action) => {
-                    self.editor.input(Input::Action(action), self.grabbed);
+                action if editor_action_applies(action, repeat) => {
+                    self.editor_input(Input::Action(action));
                 }
                 _ => {}
             }
@@ -2361,15 +2667,17 @@ impl ApplicationHandler for App {
                         // A click on the overlay is not for the camera. The click that captures
                         // the mouse does not dig, and with the palette open there is nothing to
                         // capture it for. A Dig is made when its hold has lasted, and the other
-                        // tools at once.
+                        // tools at once, while Editing is on; off, a captured click does nothing.
                         if !used_by_overlay && !self.editor.palette_open {
                             if !self.grabbed {
                                 self.grab(true);
-                            } else if self.editor.tool.mode == EditMode::Dig {
-                                self.digging = true;
-                            } else if let Err(err) = self.edit() {
-                                self.error = Some(err);
-                                event_loop.exit();
+                            } else if self.editor.editing {
+                                if self.editor.tool.mode == EditMode::Dig {
+                                    self.digging = true;
+                                } else if let Err(err) = self.edit() {
+                                    self.error = Some(err);
+                                    event_loop.exit();
+                                }
                             }
                         }
                     } else {
@@ -2387,9 +2695,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / PIXELS_PER_LINE,
                 };
                 if let Some(action) = self.bindings.scroll(self.modifiers) {
-                    let grab = self
-                        .editor
-                        .input(Input::Scroll { action, lines }, self.grabbed);
+                    let grab = self.editor_input(Input::Scroll { action, lines });
                     self.apply_grab(grab);
                 }
             }
@@ -2484,6 +2790,17 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(renderer) = &mut self.renderer {
+                    // The falls' feet near the camera: the mist at each foot, which runs the cloud
+                    // pass under a clear sky when one is near (#371).
+                    let falls = match &self.world {
+                        Some(_) => brick_store::nearest_fall_feet(
+                            self.camera.position,
+                            &self.mist_falls,
+                            &machine::profile(),
+                        ),
+                        None => Vec::new(),
+                    };
+                    renderer.set_falls(&falls);
                     renderer.render(&self.camera, overlay.zip(ctx.as_ref()).map(|(o, c)| (c, o)));
                     let drawn = renderer.last_cpu();
                     self.cpu.add(Row::Acquire, drawn.acquire_ms);
@@ -2536,8 +2853,7 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    // The threads that read and pack bricks for a scene made again run below the frame thread.
-    machine::set_worker_start(priority::lower_current_thread);
+    // The pool's workers run below the frame thread but not below the loader's (#359).
     // `--profile low-end`, `--threads N` and the rest of the machine's overrides (#264), before
     // anything reads the machine.
     let mut args = machine::take_flags(std::env::args().skip(1).collect())?;
@@ -2556,25 +2872,36 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     // A constrained profile holds the whole process to its threads' processors, so that the frame
     // thread, the scene thread, the simulation and the driver's threads share them too.
     let pinning = machine::pin_to_profile();
-    eprintln!(
-        "machine: {}; {}; starting LOD bias {}",
-        machine::profile().describe(),
-        pinning.describe(),
-        default_bias()
-    );
+    // The card the renderers will draw with, for the profile (#646): read on a thread of its own,
+    // and waited for where the first budget needs it.
+    render::read_card();
+    // The start-up line: it waits for the card, so the window's run says it once its loading
+    // thread is under way.
+    let say_machine = || {
+        eprintln!(
+            "machine: {}; card: {}; {}; starting LOD bias {}",
+            machine::profile().describe(),
+            machine::card().map_or("none read".to_string(), machine::Card::describe),
+            pinning.describe(),
+            default_bias()
+        );
+    };
     let mut args = args.into_iter();
     let mut flight_run = None;
     let mut flying_planet = None;
     match args.next().as_deref() {
         Some("bench") => {
+            say_machine();
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(bench::main(args));
         }
         Some("lookdev") => {
+            say_machine();
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(bench::lookdev::main(args));
         }
         Some("map-build") => {
+            say_machine();
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(mapbuild::main(args));
         }
@@ -2582,7 +2909,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             let config = planet_flags.resolve_pinned();
             set_tool_planet(config);
             match showcase::parse(args) {
-                Ok(showcase::Command::Offline(run)) => return Ok(showcase::main_offline(&run)),
+                Ok(showcase::Command::Offline(run)) => {
+                    say_machine();
+                    return Ok(showcase::main_offline(&run));
+                }
                 Ok(showcase::Command::Window(run)) => {
                     flying_planet = Some(config);
                     flight_run = Some(run);
@@ -2599,6 +2929,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(flight_run, planet);
+    say_machine();
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(ExitCode::SUCCESS), Err)
 }
@@ -2608,6 +2939,41 @@ mod tests {
     use brick_store::VoxelCoord;
 
     use super::*;
+
+    /// A load-only driver for time to control (#480): the client's [`load`] on the pinned seed's
+    /// full-size map, with the machine's profile (`BHAYANAK_PROFILE`), printing each step and
+    /// hashes of what was made, so that two builds can be compared step for step and seen to make
+    /// the same. `BHAYANAK_PROFILE=low-end cargo test --release -p client --bin client --
+    /// --ignored --nocapture a_full_size_load_reports`
+    #[test]
+    #[ignore = "reads the full-size world map: a profile, not a test"]
+    fn a_full_size_load_reports_its_steps_and_hashes() {
+        machine::pin_to_profile();
+        let (map, _) = world_map();
+        let began = Instant::now();
+        let loaded = load(map, SPAWN_REACH, None, bench_tier()).expect("the Planet loads");
+        let took = began.elapsed();
+        let bits = |p: [f64; 3]| p.map(f64::to_bits);
+        eprintln!(
+            "LOAD {:.2} s (ring {:.2}, Guard {:.2}) on {} threads",
+            took.as_secs_f64(),
+            loaded.ring_took.as_secs_f64(),
+            loaded.guard_took.as_secs_f64(),
+            machine::threads()
+        );
+        eprintln!(
+            "HASHES spawn {:x?} camera {:x?} store {:016x} water {:016x} server {:016x} scene {:?} guard {:?}",
+            bits(loaded.ground),
+            bits(loaded.camera.position),
+            loaded.store.content_hash(),
+            loaded.store.water_hash(),
+            loaded.server_store.content_hash(),
+            (0..RING_LEVELS)
+                .map(|l| loaded.scene.level_bricks(l))
+                .collect::<Vec<_>>(),
+            loaded.guard_cells
+        );
+    }
 
     #[test]
     fn the_seed_and_radius_flags_parse_and_resolve_and_the_launch_draws_both_randomly() {
@@ -2676,15 +3042,67 @@ mod tests {
         );
         // Bad values are errors.
         for bad in [
-            vec!["--radius-km", "49"],
+            vec!["--radius-km", "24"],
             vec!["--radius-km", "201"],
             vec!["--radius-km", "abc"],
-            vec!["--seed", "nope"],
             vec!["--seed"],
+            vec!["--seed", ""],
+            vec!["--seed="],
+            vec!["--seed", "  "],
+            vec!["--seed", "--radius-km", "40"],
         ] {
             let mut args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
             assert!(PlanetFlags::take(&mut args).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_radius_can_be_set_down_to_25_km_and_a_40_km_planet_is_not_the_test_fixture() {
+        use planet_gen::world_map::{Scaling, TEST_RADIUS};
+        for km in [25, 30, 40, 49, 50] {
+            let mut args = vec!["--radius-km".to_string(), km.to_string()];
+            let flags = PlanetFlags::take(&mut args).unwrap();
+            let planet = flags.resolve_pinned();
+            assert_eq!(planet.radius_km(), km);
+            assert_ne!(planet.radius, TEST_RADIUS, "{km} km");
+            assert!(!Scaling::of(planet.radius).fixture, "{km} km");
+            let mut panel = PlanetPanel::of(PlanetConfig::pinned());
+            panel.radius_km = km.to_string();
+            assert_eq!(panel.parse().unwrap().radius, planet.radius);
+        }
+        let mut panel = PlanetPanel::of(PlanetConfig::pinned());
+        panel.radius_km = "24".to_string();
+        assert_eq!(
+            panel.parse().unwrap_err(),
+            "the radius must be 25 to 200 km"
+        );
+    }
+
+    #[test]
+    fn the_panel_and_the_seed_flag_read_any_text_the_same() {
+        for text in [
+            "7",
+            "0xB4A7A9AC",
+            "Dragon",
+            "éclair au café",
+            "-5",
+            "99999999999999999999",
+            "0xzz",
+        ] {
+            let mut args = vec![format!("--seed={text}")];
+            let flag = PlanetFlags::take(&mut args).unwrap().seed.unwrap();
+            let mut panel = PlanetPanel::of(PlanetConfig::pinned());
+            panel.seed = text.to_string();
+            assert_eq!(panel.parse().unwrap().seed, flag, "{text:?}");
+            // The panel keeps the text as typed and shows the hex beside it.
+            assert_eq!(panel.seed, text);
+            assert_eq!(panel.seed_hex(), format!("{flag:#x}"));
+        }
+        // An empty field draws a random seed, as a launch without one does.
+        let mut panel = PlanetPanel::of(PlanetConfig::pinned());
+        panel.seed = "  ".to_string();
+        assert_eq!(panel.seed_hex(), "random");
+        assert_ne!(panel.parse().unwrap().seed, panel.parse().unwrap().seed);
     }
 
     #[test]
@@ -2800,9 +3218,61 @@ mod tests {
         assert_eq!(bias_for(0), bias_for(gib));
     }
 
+    /// #494: what the full-size Planet's fill and walk held, at the low end's band and at the full
+    /// one, has its room from the start. The figures are the full-size test's peaks; the
+    /// reservation of #167 was as little as a third of them, which only that test (a quarter of an
+    /// hour and more) showed.
+    #[test]
+    fn the_tables_are_made_roomy_for_the_full_size_planet_at_both_bands() {
+        let low = f64::from(bias_for(machine::Profile::LOW_END.memory));
+        for (bias, levels, resident, nodes, waiting) in [
+            (
+                low,
+                [271_922, 550_503, 380_151],
+                1_528_506,
+                4_462_974,
+                641_299,
+            ),
+            (
+                f64::from(DEFAULT_BIAS),
+                [2_194_752, 1_567_708, 816_761],
+                6_511_608,
+                20_226_529,
+                2_715_901,
+            ),
+        ] {
+            let room = room_for(Bands::standard(bias));
+            for (level, held) in (6..).zip(levels) {
+                assert!(room.held[level] >= held, "bias {bias}, level {level}");
+            }
+            assert!(room.resident >= resident, "bias {bias}: {}", room.resident);
+            assert!(room.nodes >= nodes, "bias {bias}: {}", room.nodes);
+            assert!(room.waiting >= waiting, "bias {bias}: {}", room.waiting);
+            assert!(room.water[..=GUARD_FIRST].iter().all(|&n| n >= 3_626));
+        }
+    }
+
+    #[test]
+    fn only_a_strong_machine_with_the_memory_draws_farther() {
+        let gib = machine::GIB;
+        let strong = machine::Profile {
+            threads: 32,
+            memory: 24 * gib,
+            video_memory: Some(24 * gib),
+            ray_queries: true,
+        };
+        let reach = Levers::for_profile(&strong).detail_reach;
+        assert_eq!(fine_bias(strong.memory, reach), 0.8);
+        // Without the memory for the finer bands, the default; a small machine, as before.
+        assert_eq!(fine_bias(11 * gib, reach), DEFAULT_BIAS);
+        let low = machine::Profile::LOW_END;
+        let none = Levers::for_profile(&low).detail_reach;
+        assert_eq!(fine_bias(low.memory, none), bias_for(low.memory));
+    }
+
     #[test]
     fn the_store_budget_holds_the_low_end_store_at_its_bias() {
-        // The low end keeps 19.8 per d0² (no floor cut): its #395 measurement was 8.53 M bricks
+        // The low end keeps 20.5 per d0² (19.8 before #417) (no floor cut): its #395 measurement was 8.53 M bricks
         // at bias 1.5, which scales by d0² to about 5.05 M at the starting bias 1.95; the limit
         // (budget × 1.1) is ~6.06 M, so the bias alone is what brings the low end under the floor.
         let low = f64::from(bias_for(machine::Profile::LOW_END.memory));
@@ -2819,7 +3289,7 @@ mod tests {
             budget.bricks,
             (STREAMED_PER_D0_SQUARED * bands.d0() * bands.d0()) as usize
         );
-        // The default profile's budget is unchanged: the same 19.8 per d0².
+        // The default profile's budget is unchanged: the same 20.5 per d0² (19.8 before #417).
         let default = Bands::standard(f64::from(DEFAULT_BIAS));
         assert_eq!(
             budget_for(default).bricks,
@@ -2892,6 +3362,60 @@ mod tests {
         for mode in [Walk, Swim, Fly] {
             assert_eq!(stamina_bar(mode, 0.25), None, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn switching_editing_off_cancels_a_held_dig_and_holding_the_button_does_not_restart_it() {
+        let mut editor = Editor::default();
+        let (mut digging, mut dig) = (false, Dig::default());
+        let b = Input::Action(Action::ToggleEditing);
+        let op = net::EditOp::dig_sphere(VoxelCoord([0, 0, 0]), 10);
+        let aim = Some((op, 1.0));
+        // B turns Editing on, and a held button starts a Dig.
+        assert_eq!(
+            apply_editor_input(&mut editor, b, false, &mut digging, &mut dig),
+            None
+        );
+        assert!(editor.editing);
+        digging = true;
+        assert!(!dig.hold(0.5, aim));
+        assert_eq!(dig.progress(1.0), Some(0.5));
+        // B off while the button is held lets go of the hold and of the Dig's progress.
+        apply_editor_input(&mut editor, b, false, &mut digging, &mut dig);
+        assert!(!editor.editing);
+        assert!(!digging);
+        assert_eq!(dig.progress(1.0), None);
+        // B on with the button still held does not restart the Dig: the frame sees no hold, and
+        // a full second aimed at the same Edit does not make it.
+        apply_editor_input(&mut editor, b, false, &mut digging, &mut dig);
+        assert!(editor.editing);
+        assert!(!digging);
+        let frame_aim = if digging { aim } else { None };
+        assert!(!dig.hold(1.0, frame_aim));
+        // A new press starts it again.
+        digging = true;
+        let frame_aim = if digging { aim } else { None };
+        assert!(!dig.hold(0.5, frame_aim));
+        assert_eq!(dig.progress(1.0), Some(0.5));
+    }
+
+    #[test]
+    fn a_held_b_toggles_editing_once() {
+        let mut editor = Editor::default();
+        let (mut digging, mut dig) = (false, Dig::default());
+        // The press, then the repeats while B stays held.
+        for repeat in [false, true, true] {
+            if editor_action_applies(Action::ToggleEditing, repeat) {
+                apply_editor_input(
+                    &mut editor,
+                    Input::Action(Action::ToggleEditing),
+                    false,
+                    &mut digging,
+                    &mut dig,
+                );
+            }
+        }
+        assert!(editor.editing, "only the press toggles");
     }
 
     #[test]
@@ -2991,5 +3515,91 @@ mod tests {
         assert!(is_rebuild(8192, 4096));
         assert!(!is_rebuild(4095, 4096));
         assert!(!is_rebuild(0, 0));
+    }
+
+    /// What each size of card gets of every budget that takes the video memory, and what it got
+    /// while the memory was not known (#646). `cargo test -p client --bin client --
+    /// --nocapture what_each_card_gets` prints it.
+    #[test]
+    fn what_each_card_gets_now_and_before() {
+        // A high-end PC but for the card, which reports a little under its size.
+        let pc = machine::Profile {
+            threads: 16,
+            memory: 24 * machine::GIB,
+            video_memory: None,
+            ray_queries: true,
+        };
+        let card = |mib: u64| machine::Card {
+            name: "a card".to_string(),
+            kind: machine::CardKind::Discrete,
+            heaps: vec![machine::Heap {
+                bytes: mib * machine::MIB,
+                device_local: true,
+            }],
+        };
+        let row = |name: &str, profile: machine::Profile| {
+            let levers = Levers::for_profile(&profile);
+            let clouds = [(1920, 1080), (2560, 1440), (3840, 2160)].map(|size| {
+                match render::CloudTier::for_machine_at(&profile, true, size).march_block() {
+                    1 => "full",
+                    2 => "half",
+                    _ => "quarter",
+                }
+            });
+            println!(
+                "| {name} | {} | {} | {} | {} | {} | {} | {} | {:.2} | {:.2} | {:.3} | {} | {:.2} |",
+                profile.scene_budget() / machine::MIB,
+                render::march_image_budget(&profile) / machine::MIB,
+                clouds.join(" / "),
+                if render::SpecularTier::for_machine(&profile, true).mirror_rays {
+                    "yes"
+                } else {
+                    "no"
+                },
+                levers.mass_from,
+                levers.carve_up_to * 5.0,
+                levers.plant_levels,
+                levers.cover_density,
+                levers.kelp_share,
+                levers.far_forest,
+                levers.detail_reach,
+                fine_bias(profile.memory, levers.detail_reach),
+            );
+            levers
+        };
+        println!(
+            "| card | scene MiB | cloud MiB | clouds 1080p / 1440p / 4K | mirror rays | crowns one mass \
+             from level | leaf holes to cm | tree levels | small plants | kelp | far forest | reach | \
+             start bias |"
+        );
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        assert_eq!(row("before (not known)", pc), Levers::FULL);
+        for (gib, mib) in [
+            (4, 4044),
+            (6, 6009),
+            (8, 8188),
+            (12, 12_282),
+            (16, 16_311),
+            (24, 24_564),
+        ] {
+            let card = card(mib);
+            assert_eq!(card.video_memory(), Some(gib * machine::GIB));
+            let profile = pc.limited_to(machine::Profile {
+                video_memory: card.video_memory(),
+                ..pc
+            });
+            let levers = row(&format!("{gib} GiB"), profile);
+            // Both ends of the levers, as the table in the pull request says.
+            match gib {
+                4 => assert_eq!(levers.plant_levels, planet_gen::planet::PLANT_LEVELS_FLOOR),
+                16 | 24 => assert!(levers.detail_reach > 1.0),
+                _ => assert_eq!(levers, Levers::FULL),
+            }
+            // The low end's own run is as it was, whatever card the PC has.
+            assert_eq!(
+                machine::Profile::LOW_END.limited_to(profile),
+                machine::Profile::LOW_END
+            );
+        }
     }
 }
