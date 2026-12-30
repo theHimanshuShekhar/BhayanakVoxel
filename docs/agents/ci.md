@@ -57,8 +57,8 @@ shards that run in parallel (#263).
 | `windows-client` | Builds the release client and uploads it as the `client-windows` artifact, which the benchmark uses. |
 | `determinism` | The golden hash tests of `planet-gen` and `sim`, in debug and release, on Linux and Windows. (These run with `cargo test`, not nextest.) |
 
-The shards are `cargo nextest run --partition hash:N/M`: a test's shard is a hash of its binary and
-name, so it is the same on every run, and the shards together run every test once. There are ten for
+The shards are `cargo nextest run --partition hash:N/M`: a test's shard is a hash of its
+name only, so it is the same on every run, and the shards together run every test once. There are ten for
 `linux-tests` since 2026-12-30 (five before). GitHub runs 20 of our jobs at a time, and a pull
 request uses 17 of them, so a second one waits for the first one's short jobs. A test that is
 slow is a floor under a shard's wall time, so a new very long test is better split in two than added.
