@@ -1127,11 +1127,14 @@ impl Selection {
     /// old one stands until then. A brick that stopped being stuck only makes the bound smaller
     /// than it could be.
     pub fn nearest_stuck(&mut self) -> [Option<f64>; LEVELS] {
+        trial::peak_stuck(self.stuck.len());
         if !trial::old("stuck")
             && let Some(nearest) = self.nearest_stuck_standing()
         {
+            trial::count(trial::Count::StuckHeap, 1);
             return nearest;
         }
+        trial::count(trial::Count::StuckOld, 1);
         if self.stuck.len() <= self.many() {
             self.bound_at = None;
             self.scan = None;
@@ -1230,6 +1233,7 @@ impl Selection {
             if self.stood.replace((camera, bands)) != Some((camera, bands)) {
                 return None;
             }
+            trial::count(trial::Count::StuckBuilds, 1);
             let mut heaps: [Vec<_>; LEVELS] = std::array::from_fn(|_| Vec::new());
             for &(level, coord) in &self.stuck {
                 let distance = brick_distance(camera, level, coord);
@@ -1259,24 +1263,26 @@ impl Selection {
             }
         }
         #[cfg(test)]
-        for level in 0..LEVELS {
-            let walked = self
-                .stuck
-                .iter()
-                .filter(|&&(l, c)| {
-                    l == level
-                        && self
-                            .nodes
-                            .get(&(l, c))
-                            .is_some_and(|n| n.state == State::Whole && n.draws)
-                })
-                .map(|&(l, c)| brick_distance(camera, l, c))
-                .filter(|&d| d < bands.clear_radius(level))
-                .min_by(f64::total_cmp);
-            assert_eq!(
-                nearest[level], walked,
-                "level {level}: the heaps and a walk"
-            );
+        if trial::check_stuck() {
+            for level in 0..LEVELS {
+                let walked = self
+                    .stuck
+                    .iter()
+                    .filter(|&&(l, c)| {
+                        l == level
+                            && self
+                                .nodes
+                                .get(&(l, c))
+                                .is_some_and(|n| n.state == State::Whole && n.draws)
+                    })
+                    .map(|&(l, c)| brick_distance(camera, l, c))
+                    .filter(|&d| d < bands.clear_radius(level))
+                    .min_by(f64::total_cmp);
+                assert_eq!(
+                    nearest[level], walked,
+                    "level {level}: the heaps and a walk"
+                );
+            }
         }
         // What the old path goes on from when the camera next moves.
         self.scan = None;

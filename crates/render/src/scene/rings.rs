@@ -4034,4 +4034,46 @@ mod tests {
         }
         assert!(records > 0);
     }
+
+    /// TRIAL (#577): feeds the scene the same arrivals on one thread, with no generation in the
+    /// timed part. Run with `TRIAL_PROF=1`; `BVX_SCENE_OLD=all` compares the old path.
+    #[test]
+    #[ignore = "trial: CPU-only scene arrivals"]
+    fn trial_scene_arrivals_without_generation() {
+        let mut store = generate_region(
+            0xB4A7_A9AC,
+            BrickCoord([-110, 170, -90]),
+            BrickCoord([110, 196, 90]),
+        );
+        store.build_lod(4);
+        store.stream_from(4);
+        let mut scene = Scene::rings(&store, ABOVE, Bands::with_d0(1_000_000.0), bound()).unwrap();
+        trial::take_report();
+        trial::take_counts();
+        let began = std::time::Instant::now();
+        let mut pending: Vec<(usize, BrickCoord)> = Vec::new();
+        let mut arrives = 0usize;
+        let mut parents = 0usize;
+        for _ in 0..100_000 {
+            pending.extend(scene.take_wanted());
+            if pending.is_empty() {
+                break;
+            }
+            let n = pending.len().min(4);
+            let batch: Vec<_> = pending.drain(..n).collect();
+            for &(level, coord) in &batch {
+                store.set_children_resident(level, coord);
+            }
+            let _ = scene.arrive(&store, &batch).unwrap();
+            arrives += 1;
+            parents += batch.len();
+        }
+        let elapsed = began.elapsed().as_secs_f64();
+        eprintln!(
+            "TRIAL arrivals: {arrives} calls, {parents} parents, {:.2} s",
+            elapsed
+        );
+        eprintln!("TRIAL prof: {}", trial::take_report());
+        eprintln!("TRIAL counts: {}", trial::take_counts());
+    }
 }

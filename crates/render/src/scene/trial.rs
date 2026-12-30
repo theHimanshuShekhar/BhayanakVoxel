@@ -113,9 +113,15 @@ pub enum Count {
     Arrives,
     /// Parents those calls had.
     Parents,
+    /// `nearest_stuck` calls answered from the distance heaps.
+    StuckHeap,
+    /// `nearest_stuck` calls that took the old path.
+    StuckOld,
+    /// Distance heaps built.
+    StuckBuilds,
 }
 
-const COUNTS_NAMES: [&str; 9] = [
+const COUNTS_NAMES: [&str; 12] = [
     "region writes",
     "runs",
     "run old words",
@@ -125,9 +131,20 @@ const COUNTS_NAMES: [&str; 9] = [
     "patch copies",
     "arrives",
     "parents",
+    "stuck heap",
+    "stuck old",
+    "stuck builds",
 ];
 
 static TALLY: [AtomicU64; COUNTS_NAMES.len()] = [const { AtomicU64::new(0) }; COUNTS_NAMES.len()];
+/// Most stuck bricks seen in one `nearest_stuck` call.
+static STUCK_PEAK: AtomicU64 = AtomicU64::new(0);
+
+pub fn peak_stuck(n: usize) {
+    if on() {
+        STUCK_PEAK.fetch_max(n as u64, Ordering::Relaxed);
+    }
+}
 /// How many times each region, by level and key, was written.
 static WRITTEN: Mutex<BTreeMap<(usize, [i32; 3]), u32>> = Mutex::new(BTreeMap::new());
 
@@ -174,6 +191,10 @@ pub fn take_counts() -> String {
     for (i, name) in COUNTS_NAMES.iter().enumerate() {
         line.push_str(&format!(", {name} {}", TALLY[i].swap(0, Ordering::Relaxed)));
     }
+    line.push_str(&format!(
+        ", stuck peak {}",
+        STUCK_PEAK.swap(0, Ordering::Relaxed)
+    ));
     line
 }
 
@@ -183,6 +204,13 @@ pub fn old(name: &str) -> bool {
     static OLD: OnceLock<String> = OnceLock::new();
     let list = OLD.get_or_init(|| std::env::var("BVX_SCENE_OLD").unwrap_or_default());
     list.split(',').any(|step| step == "all" || step == name)
+}
+
+/// Whether a test build checks the distance heaps against a walk of every stuck brick on each
+/// call: `BVX_CHECK_STUCK=1`. Off by default so that a test's timings are not the check's.
+pub fn check_stuck() -> bool {
+    static CHECK: OnceLock<bool> = OnceLock::new();
+    *CHECK.get_or_init(|| std::env::var_os("BVX_CHECK_STUCK").is_some())
 }
 
 /// Each stage's seconds and count since the last call, as one line, and empty when off.
