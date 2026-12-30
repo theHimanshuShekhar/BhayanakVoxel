@@ -194,6 +194,10 @@ pub(crate) struct Cache {
     pub(crate) strata: crate::strata::Cache,
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
+    /// The sum of the first [`COARSE`] octaves at a lattice point, made by
+    /// [`Detail::height_bounds_near`] and reused by [`Detail::height`] for the same point, seed
+    /// and Voxel size 1.
+    near_sum: Option<(u64, [i32; 3], f64)>,
     ridged: ridged::Cache,
     /// The rivers and lakes near the points asked for (#292): for one brick, those that can reach
     /// it (`Some(None)` when none can), made once with its bounds; else those near the last point,
@@ -369,15 +373,23 @@ impl Detail {
             kept => {
                 let total = kept.map_or_else(
                     || {
-                        let mut total = 0.0;
-                        for (k, (o, cached)) in
-                            OCTAVES.into_iter().zip(&mut cache.corners).enumerate()
-                        {
+                        // The coarse octaves that the candidate's bounds already worked out at
+                        // this point are the same terms in the same order, so start from them.
+                        let (mut total, mut k) = match cache.near_sum {
+                            Some((seed, at_kept, sum))
+                                if size == 1.0 && seed == self.seed && at_kept == at =>
+                            {
+                                (sum, COARSE)
+                            }
+                            _ => (0.0, 0),
+                        };
+                        for (o, cached) in OCTAVES.into_iter().zip(&mut cache.corners).skip(k) {
                             if has(o, size) {
                                 let n =
                                     lattice_gradient(salt(self.seed, k), at, o.cell, cached) * UNIT;
                                 total += amplitude(o) * shape(o, n);
                             }
+                            k += 1;
                         }
                         total
                     },
@@ -443,6 +455,7 @@ impl Detail {
                 above += amplitude(o) * up;
             }
         }
+        cache.near_sum = Some((self.seed, at, total));
         let kept = scale(fields.elevation, fields.rough);
         let share = ridged_share(fields.elevation) * ridge_scale(fields.rough);
         let ridge = if share > 0.0 {

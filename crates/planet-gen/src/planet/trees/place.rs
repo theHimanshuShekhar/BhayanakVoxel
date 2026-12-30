@@ -95,6 +95,7 @@ pub(super) enum Stand {
 }
 
 /// What the map and the column say of the ground at a place that a Plant could grow on.
+#[derive(Clone)]
 pub(super) struct Spot {
     pub(super) up: [f64; 3],
     pub(super) anchor: [f64; 3],
@@ -114,6 +115,7 @@ pub(super) struct Spot {
 
 /// A candidate that is a Plant, before it is grown: where it stands, what it is and the draws it
 /// has left. All that a neighbour reads of a tree (#526).
+#[derive(Clone)]
 pub(super) struct Site {
     pub(super) spot: Spot,
     pub(super) kind: Kind,
@@ -155,16 +157,22 @@ impl Site {
         form.about_height(age, size, spire)
     }
 
-    /// About how wide the crown of a crowned tree is, as a radius in metres: the forest's.
-    pub(super) fn about_crown(&self) -> f64 {
+    /// About how high and how wide its crown the tree stands: its height in metres, and its
+    /// crown's radius as the forest's.
+    pub(super) fn about(&self) -> (f64, f64) {
         let Some(form) = self.kind.form() else {
-            return 0.0;
+            return (9.0, 0.0);
         };
+        // What [`Planet::grow`] and the tree draw before the age: the yellowing, the shade of the
+        // leaves and the shell.
         let skip = 2 + u64::from(!form.shades.is_empty());
         let spire = self.stand == Stand::Spire;
         let old = self.stand == Stand::Old;
         let (age, size, _) = age_and_size(&mut self.dice_after(skip), spire, old);
-        form.about_radius(age, size)
+        (
+            form.about_height(age, size, spire),
+            form.about_radius(age, size),
+        )
     }
 }
 
@@ -900,22 +908,57 @@ impl Planet {
         if distance(low) < cell * 2.0 {
             return Vec::new();
         }
+        // A cube's sites are the same whatever this thread made before it (below), and the
+        // crowding of a cube's trees asks for the sites of the cubes round it before those cubes
+        // are built themselves: keep the last few of the trees' layer.
+        const KEPT: usize = 2048;
+        type Entry = (u64, [i32; 3], Vec<Site>);
+        thread_local! {
+            static SITES: RefCell<Vec<Option<Entry>>> = const { RefCell::new(Vec::new()) };
+        }
+        let key = (layer == Layer::Trees).then(|| self.sites_id(layer));
+        if let Some(id) = key {
+            let slot = crate::hash(id, cube) as usize % KEPT;
+            let found = SITES.with(|kept| {
+                kept.borrow()
+                    .get(slot)?
+                    .as_ref()
+                    .filter(|(planet, at, _)| *planet == id && *at == cube)
+                    .map(|(_, _, sites)| sites.clone())
+            });
+            if let Some(sites) = found {
+                return sites;
+            }
+        }
         // The Plants of a cube are the same whatever this thread made before it.
         cache.forget_near();
-        let sites = (0..layer.slots()).filter_map(|slot| match layer {
-            Layer::Giants => self.giant_candidate(cube, slot, cache),
-            _ => self.plant_candidate(layer, cube, low, slot, cache),
-        });
-        if layer != Layer::Middle {
-            return sites.collect();
-        }
+        let sites: Vec<Site> = (0..layer.slots())
+            .filter_map(|slot| match layer {
+                Layer::Giants => self.giant_candidate(cube, slot, cache),
+                _ => self.plant_candidate(layer, cube, low, slot, cache),
+            })
+            .collect();
         // The neighbours are read once every candidate's height is worked out: reading them uses
         // the detail's cache, which decides the last digits of a height.
-        let sites: Vec<Site> = sites.collect();
+        let sites = if layer == Layer::Middle {
+            sites
+                .into_iter()
+                .filter_map(|site| self.middle_site(site, cache))
+                .collect()
+        } else {
+            sites
+        };
+        if let Some(id) = key {
+            let slot = crate::hash(id, cube) as usize % KEPT;
+            SITES.with(|kept| {
+                let kept = &mut *kept.borrow_mut();
+                if kept.is_empty() {
+                    kept.resize_with(KEPT, || None);
+                }
+                kept[slot] = Some((id, cube, sites.clone()));
+            });
+        }
         sites
-            .into_iter()
-            .filter_map(|site| self.middle_site(site, cache))
-            .collect()
     }
 
     /// The Plant of the candidate `slot` of the cube `cube` of sites of the `layer` (`low` its

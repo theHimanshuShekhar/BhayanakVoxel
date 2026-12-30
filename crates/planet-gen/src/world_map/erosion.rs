@@ -9,13 +9,13 @@
 //! cut below it) and a lake's surface is its basin's base level.
 //!
 //! **Each step** fills the basins (`routing::fill`, the basin graph), makes the receivers on the
-//! filled surface, orders the texels by their distance from the sea along the receivers (breadth
-//! first, Barnes 2019), sums the drainage area from the leaves down and solves from the sea up.
-//! Every one of those is a pass over *levels*: the texels of a level do not depend on each other,
-//! so a level is cut into pieces of a fixed size and run on all the threads, and a result is the
-//! same on any of them. It is never one walk of a stack. The heights are integers (sixteenths of a
-//! storage unit), the area is an integer, and the one float formula per texel uses `+ - * /` and
-//! `sqrt` of values that are the same on every machine.
+//! filled surface, and walks each river tree once: its texels are listed in preorder from the root
+//! (the texel that drains to the sea or a sink), the drainage area is summed in reverse over that
+//! list, and the implicit solve goes forward over it. A tree is independent of every other tree,
+//! so the roots are cut into pieces of a fixed size and their trees walked on all the threads; a
+//! result is the same on any of them. The heights are integers (sixteenths of a storage unit), the
+//! area is an integer, and the one float formula per texel uses `+ - * /` and `sqrt` of values
+//! that are the same on every machine.
 //!
 //! **Uplift** is the plates' collision belts (`docs/terrain.md`, "Decided with the owner" 5): the
 //! landform model's `uplift` field, so the ranges stay where the plates put them.
@@ -27,15 +27,19 @@
 //! the two modes are compared at the same total erosion time (17 + 3 steps against 20): the
 //! coarse steps cost a sixteenth of a fine one. `docs/terrain.md` has the measurements.
 
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use machine::{par_chunks, par_fill, par_pieces};
 
 use super::grid::{Grid, NONE};
-use super::routing::{self, Scratch, Share, rounds, rounds_back};
+use super::routing::{self, Scratch, Share};
 use super::{PIECE, join, step};
+
+/// Roots of the river trees in a piece of the tree walk: a fixed number, never a share of the
+/// threads, so the walk is cut the same way at any thread count. Each tree is walked once along
+/// its receiver links; trees are disjoint, so their areas and solved heights do not touch.
+const ROOTS_PER_PIECE: usize = 64;
 
 /// Heights in the solver are whole numbers of this many to a storage unit.
 const FINE: i32 = 16;
@@ -48,14 +52,13 @@ pub struct StreamParts {
     pub fill: Duration,
     /// The receivers.
     pub receivers: Duration,
-    /// Resetting the area and the heights the solve starts from, counting each texel's donors and
-    /// finding the first round (one parallel pass; it was the levels' breadth first walk, which
-    /// the rounds of `area` now make).
+    /// Resetting the area and the heights the solve starts from, and collecting each river tree's
+    /// root (one parallel pass).
     pub levels: Duration,
-    /// The rounds from the leaves down the river trees, which add the drainage area of each texel
-    /// to its receiver's and leave the order that the solve goes back through.
+    /// The river trees walked once each: the drainage area from the leaves down, and the implicit
+    /// solve from the roots back up.
     pub area: Duration,
-    /// The implicit solve (the rounds backwards) and the write back.
+    /// The implicit hillslope diffusion and the write back of the solved heights.
     pub solve: Duration,
     /// The mean change of a land texel's height in each step, in metres, step by step in the order
     /// they ran (the coarse steps first), each as `(mean, greatest)`: it goes toward 0 as the land
@@ -198,16 +201,13 @@ pub(super) fn key_of(mode: ErosionMode) -> u64 {
 /// constant, so that the map is the same whatever the seed's other hashes.
 const RECEIVER_SALT: u64 = 0x0E20_51D0_7E0A_CE1E;
 
-/// The arrays of a step, allocated once for the run: the receivers, the surface, the donors a
-/// texel waits for, the order of the texels, and the fill's two arrays, which the step uses again
-/// as the drainage area (`scratch.roots`) and the heights it is solving for (`scratch.levels`)
-/// once the fill is done with them.
+/// The arrays of a step, allocated once for the run: the receivers, the surface, and the fill's
+/// two arrays, which the step uses again as the drainage area (`scratch.roots`) and the heights it
+/// is solving for (`scratch.levels`) once the fill is done with them.
 struct Work {
     surface: Vec<i32>,
     receiver: Vec<u32>,
     scratch: Scratch,
-    waiting: Vec<AtomicU8>,
-    order: RwLock<Vec<u32>>,
     /// The second buffer of the implicit hillslope diffusion (the solved heights are the first
     /// when it starts, then `surface`, which the step is done with, is reused for it).
     diffused: Vec<i32>,
@@ -219,8 +219,6 @@ impl Work {
             surface: vec![0; count],
             receiver: vec![0; count],
             scratch: Scratch::new(count),
-            waiting: (0..count).map(|_| AtomicU8::new(0)).collect(),
-            order: RwLock::new(Vec::new()),
             diffused: vec![0; count],
         }
     }
@@ -274,8 +272,8 @@ pub(super) fn run_with_progress(
     )
 }
 
-/// [`run`] with the rounds of the river trees shared as `share` says (the tests make it small, so
-/// that a small map takes the shared path).
+/// [`run`] with `share` kept for the tests that ran the old round-by-round walk with every round
+/// shared; the river trees are now walked once each, so any `share` gives the same map.
 #[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)] // the stages and what they read, one flat list
 pub(super) fn run_with(
@@ -304,7 +302,7 @@ fn run_inner(
     weights: &[u32],
     threads: usize,
     mode: ErosionMode,
-    share: Share,
+    _share: Share,
     progress: Option<&(dyn Fn(f64) + Send + Sync)>,
 ) -> (Vec<i16>, StreamParts) {
     let mut parts = StreamParts::default();
@@ -344,7 +342,6 @@ fn run_inner(
             let setup = Setup {
                 grid: grid_c,
                 threads,
-                share,
                 kdt,
                 floor,
                 diffusion: diffusion_lambda(radius, size_c),
@@ -370,7 +367,6 @@ fn run_inner(
             let setup = Setup {
                 grid: fine,
                 threads,
-                share,
                 kdt,
                 floor,
                 diffusion: diffusion_lambda(radius, size),
@@ -393,12 +389,11 @@ fn run_inner(
     (out, parts)
 }
 
-/// What a step runs on: the grid of the map it steps, the threads, and how its rounds are shared.
+/// What a step runs on: the grid of the map it steps, the threads, and its constants.
 #[derive(Clone, Copy)]
 struct Setup {
     grid: Grid,
     threads: usize,
-    share: Share,
     /// The step's `K dt`, and the floor of uplift on all land in metres ([`ErosionMode::Tuned`]).
     kdt: f64,
     floor: f64,
@@ -418,9 +413,9 @@ fn diffusion_lambda(radius: i32, size: u32) -> (i64, i64) {
 }
 
 /// One step: the basins filled, the receivers, the area that drains through each texel, and the
-/// implicit solve. The area is summed in rounds from the leaves of the river trees (a texel is in
-/// the round after the last of its donors), and the solve goes back through the same rounds, so a
-/// texel's receiver is always done before it.
+/// implicit solve. The river trees are walked once each: the drainage area is summed from the
+/// leaves up the receiver links, and the solve goes back from the root down, so a texel's receiver
+/// is always done before it. Trees are disjoint, so they are pieces on all the threads.
 fn step_once(
     h: &mut [i32],
     uplift: &[u8],
@@ -433,7 +428,6 @@ fn step_once(
     let Setup {
         grid,
         threads,
-        share,
         kdt,
         floor,
         diffusion: (lambda_soft, lambda_hard),
@@ -460,16 +454,15 @@ fn step_once(
     );
     parts.receivers += lap();
     let (surface, receiver) = (&work.surface[..], &work.receiver[..]);
-    let (area, new, waiting) = (&work.scratch.roots, &work.scratch.levels, &work.waiting);
+    let (area, new) = (&work.scratch.roots, &work.scratch.levels);
     let old: &[i32] = h;
-    // Each texel's area and the height the solve starts from (the old one and the uplift), the
-    // donors it waits for (the neighbours whose receiver it is), and the first round: the land
-    // texels that nothing drains into.
+    // Each texel's area and the height the solve starts from (the old one and the uplift), and the
+    // roots of the river trees: the land texels that drain straight to the sea or to a sink.
     let rise =
         ((UPLIFT_METRES * f64::from(super::ELEVATION_UNITS_PER_METRE)) * f64::from(FINE)) as i32;
     let least = ((floor * f64::from(super::ELEVATION_UNITS_PER_METRE)) * f64::from(FINE)) as i32;
-    let firsts: Vec<Vec<u32>> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
-        let mut leaves = Vec::new();
+    let roots: Vec<u32> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
+        let mut roots = Vec::new();
         for t in piece * PIECE..((piece + 1) * PIECE).min(count) {
             let here = old[t];
             let start = if here < 0 {
@@ -482,69 +475,81 @@ fn step_once(
             if surface[t] < 0 {
                 continue;
             }
-            let donors = grid
-                .neighbours(t)
-                .iter()
-                .filter(|&&n| n != NONE && receiver[n as usize] == t as u32)
-                .count() as u8;
-            waiting[t].store(donors, Ordering::Relaxed);
-            if donors == 0 {
-                leaves.push(t as u32);
+            let r = receiver[t];
+            if r == NONE || surface[r as usize] < 0 {
+                roots.push(t as u32);
             }
         }
-        leaves
-    });
-    {
-        let mut order = work.order.write().unwrap_or_else(|e| e.into_inner());
-        order.clear();
-        for leaves in &firsts {
-            order.extend_from_slice(leaves);
-        }
-    }
-    drop(firsts);
+        roots
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     parts.levels += lap();
-    // The rounds: each texel adds the area that drains through it to its receiver's, and the
-    // texel whose last donor it was is in the next round. The areas are integers, so the sums are
-    // the same in any order.
-    let bounds = rounds(&work.order, true, count, threads, share, |t, next| {
-        let t = t as usize;
-        let r = receiver[t];
-        if r == NONE || surface[r as usize] < 0 {
-            return;
-        }
-        let mine = area[t].load(Ordering::Relaxed);
-        area[r as usize].fetch_add(mine, Ordering::Relaxed);
-        if waiting[r as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
-            next.push(r);
+    // The river trees, one walk each: a tree is a texel and every texel that drains into it,
+    // along the receivers. A piece walks each tree in preorder: the area is summed in reverse
+    // over the same list (each texel adds what drains through it to its receiver's), and the
+    // solve goes forward (the receiver is always before the texel that drains into it). Trees are
+    // disjoint, so a piece writes only its own texels; the integer sums do not depend on the
+    // order, and each texel's solve uses the same formula as before.
+    let c = kdt / 4.0;
+    par_pieces(roots.len().div_ceil(ROOTS_PER_PIECE), threads, |piece| {
+        let from = piece * ROOTS_PER_PIECE;
+        let to = (from + ROOTS_PER_PIECE).min(roots.len());
+        let mut seq: Vec<u32> = Vec::new();
+        let mut stack: Vec<u32> = Vec::new();
+        for &root in &roots[from..to] {
+            seq.clear();
+            stack.clear();
+            stack.push(root);
+            while let Some(t) = stack.pop() {
+                let t = t as usize;
+                seq.push(t as u32);
+                for &n in &grid.neighbours(t) {
+                    if n != NONE && receiver[n as usize] == t as u32 {
+                        stack.push(n);
+                    }
+                }
+            }
+            for &t in seq.iter().rev() {
+                let t = t as usize;
+                let r = receiver[t];
+                if r == NONE || surface[r as usize] < 0 {
+                    continue;
+                }
+                let r = r as usize;
+                let mine = area[t].load(Ordering::Relaxed);
+                let sum = area[r].load(Ordering::Relaxed).wrapping_add(mine);
+                area[r].store(sum, Ordering::Relaxed);
+            }
+            for &t in &seq {
+                let t = t as usize;
+                let r = receiver[t];
+                if r == NONE {
+                    continue;
+                }
+                let r = r as usize;
+                let up = new[t].load(Ordering::Relaxed);
+                let lower = if surface[r] < 0 {
+                    0
+                } else if surface[r] > old[r] {
+                    // The receiver is under a lake: the water is the base level.
+                    surface[r]
+                } else {
+                    new[r].load(Ordering::Relaxed)
+                };
+                if up <= lower {
+                    continue;
+                }
+                let hard = f64::from(hardness[t]) / 255.0;
+                let erodibility = ERODIBILITY_SOFT + (ERODIBILITY_HARD - ERODIBILITY_SOFT) * hard;
+                let f = c * erodibility * f64::from(area[t].load(Ordering::Relaxed)).sqrt();
+                let solved = (f64::from(up) + f * f64::from(lower)) / (1.0 + f);
+                new[t].store((solved + 0.5) as i32, Ordering::Relaxed);
+            }
         }
     });
     parts.area += lap();
-    let c = kdt / 4.0;
-    rounds_back(&work.order, &bounds, threads, share, |t| {
-        let t = t as usize;
-        let r = receiver[t];
-        if r == NONE {
-            return;
-        }
-        let r = r as usize;
-        let up = new[t].load(Ordering::Relaxed);
-        let lower = if surface[r] < 0 {
-            0
-        } else if surface[r] > old[r] {
-            // The receiver is under a lake: the water is the base level.
-            surface[r]
-        } else {
-            new[r].load(Ordering::Relaxed)
-        };
-        if up <= lower {
-            return;
-        }
-        let hard = f64::from(hardness[t]) / 255.0;
-        let erodibility = ERODIBILITY_SOFT + (ERODIBILITY_HARD - ERODIBILITY_SOFT) * hard;
-        let f = c * erodibility * f64::from(area[t].load(Ordering::Relaxed)).sqrt();
-        let solved = (f64::from(up) + f * f64::from(lower)) / (1.0 + f);
-        new[t].store((solved + 0.5) as i32, Ordering::Relaxed);
-    });
     // Implicit hillslope diffusion joins the stream-power pass: `(I + lambda L) x = b` solved
     // by a fixed number of Jacobi rounds (integer arithmetic, so the same on every thread), the
     // softest ground rounding most and the hard ground staying steep (#417). Sea texels are the
