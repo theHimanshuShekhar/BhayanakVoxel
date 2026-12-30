@@ -136,7 +136,7 @@ Two consequences:
 
 Three layers, in order:
 
-1. **Placement** — a deterministic per-cell decision: which species, where, at what rotation. Same rules as `planet-gen`: integer hashing of the cell, no transcendentals, no order dependence ([deterministic-generation](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/research/deterministic-generation/docs/research/deterministic-generation.md)). The `Biome` and fantasy `Regions` masks already exist in the world map ([`world_map.rs`](../../crates/planet-gen/src/world_map.rs)), so placement has the inputs it needs.
+1. **Placement** — a deterministic per-cell decision: which species, where, at what rotation. Same rules as `planet-gen`: integer hashing of the cell, no transcendentals, no order dependence ([deterministic-generation](deterministic-generation.md)). The `Biome` and fantasy `Regions` masks already exist in the world map ([`world_map.rs`](../../crates/planet-gen/src/world_map.rs)), so placement has the inputs it needs.
 2. **Species** — a small set of voxel templates generated once ("prefab"), then stamped at placements. This is memoisation of *generation*, not instancing of *rendering*: the store still receives ordinary bricks, byte for byte what a from-scratch generator would produce. It exists because vegetation is the heaviest `planet-gen` workload the spec already flags as a risk, and because stamping costs a memcpy instead of 5,000 noise evaluations.
 3. **Coarse rule** — at level `L`, a coarse Voxel is foliage-solid when the *coarse-scale coverage* of the species at that Voxel exceeds one half. This is a different rule from majority downsampling: it is the rule that keeps the silhouette. It has to be conservative to within half a coarse Voxel, because that is the LOD's own error budget (§5).
 
@@ -495,7 +495,7 @@ The map allows #48–#51 to be reshaped. Four changes fall out of this note, eac
 - [Vertical-slice spec](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/21) — M1b, M3, M4 scope, budgets, known risks.
 - [#18 resolution](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/18) — Debris detection, physics, limits, merge.
 - [#19 resolution](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/19) — Fluid model, sleeping, deltas, rendering.
-- [`docs/research/voxel-path-tracing.md`](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/research/voxel-path-tracing/docs/research/voxel-path-tracing.md) — hardware RT vs compute, Debris as the case for hardware RT.
+- [`docs/research/voxel-path-tracing.md`](voxel-path-tracing.md) — hardware RT vs compute, Debris as the case for hardware RT.
 
 **External**
 
