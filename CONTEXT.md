@@ -267,8 +267,12 @@ The generated land within about 16 m of an Edit, stored in the Save as it was wh
 _Avoid_: Saved chunks, protected area (a Claim is another thing), Ground cache (that one can be deleted)
 
 **Ground cache**:
-Generated ground that a player's computer keeps only so that it loads faster: places they have been, and places built ahead for them. It is not part of the Save, never holds an Edit or Kept ground, and can be deleted at any time, because the seed makes the same ground again.
+Generated ground that a player's computer keeps only so that it loads faster: places they have been, and places built ahead for them. It is not part of the Save, never holds an Edit or Kept ground, and can be deleted at any time, because the seed makes the same ground again. A server has one too, and in multiplayer the two fill each other with Shared ground.
 _Avoid_: Stored ground, prebuilt ground, disk store, Kept ground
+
+**Shared ground**:
+Generated ground that a server and its players' computers send each other, so that not everyone has to make it. It is a help and never needed: a computer can always make the same ground from the seed. It never holds an Edit or Kept ground.
+_Avoid_: Streamed terrain, server terrain, chunk sharing, Kept ground
 
 ### The solar system
 
@@ -283,6 +287,10 @@ _Avoid_: Satellite
 **Save**:
 One Solar system: its seed, every Planet's Edits and their Kept ground, kept by one server (the one inside the game, or a dedicated one) and shared by every player on it. **On screen the game calls it a World** ("Create World", "Deleted worlds"); in the docs, the tickets and the code it is a Save.
 _Avoid_: World (in the docs: the Planet is what the game takes place on), map
+
+**Host**:
+The player whose game runs the server of a Save. A player alone is the Host of their own Save: single-player is a multiplayer game with one player in it. The Host is an admin.
+_Avoid_: Owner, single-player client, local player
 
 **Backup**:
 An earlier state of a Save that the game kept by itself, from about an hour, a day or a week ago. Going back to one makes a new Save beside the current one, and never overwrites it.

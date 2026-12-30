@@ -527,6 +527,34 @@ impl Strata {
         self.most
     }
 
+    /// A hash of the beds and their strengths, for the test Planet cache (`crate::test_cache`).
+    /// The map's `uid` is a process-local identity and is not in it.
+    pub(crate) fn cache_key(&self) -> u64 {
+        let mut hash = crate::test_cache::FNV_OFFSET;
+        hash = crate::test_cache::mix_bytes(hash, b"strata-v1");
+        for word in [
+            self.lattice.to_bits(),
+            self.cell.to_bits(),
+            self.none_from.to_bits(),
+            self.bands_none_from.to_bits(),
+            self.most.to_bits(),
+            self.steepest.to_bits(),
+        ] {
+            hash = crate::test_cache::mix(hash, word);
+        }
+        hash = crate::test_cache::mix(hash, self.beds.len() as u64);
+        for bed in &self.beds {
+            hash = crate::test_cache::mix(hash, bed.thickness.to_bits());
+            hash = crate::test_cache::mix(hash, bed.strength.to_bits());
+            hash = crate::test_cache::mix(hash, u64::from(bed.bands));
+            for axis in bed.tilt {
+                hash = crate::test_cache::mix(hash, axis.to_bits());
+            }
+            hash = crate::test_cache::mix(hash, bed.key);
+        }
+        hash
+    }
+
     /// The most times as steep the step can make the ground for Voxels `size` wide where the map's
     /// `rough` is at most `rough`: a bound on [`Steps::shift_and_steepening`].
     pub fn most_steepening(&self, rough: f64, size: f64) -> f64 {
