@@ -2426,6 +2426,7 @@ budget, and the far copy test checks the shapes and claims at levels 6 to 8. Sti
 the candidate's height work (`relief_and_steepening`, `Detail::height`, `ridged`, about half of a
 cold far pass), `Tree::new`, and the `dead.rs` piece-pair box test.
 
+
 **Far-tree generation, later on 2026-12-31.** Four more bit-identical changes, all in how a result
 is reached and never what it is:
 
@@ -2457,3 +2458,33 @@ coarse-cache determinism at 1, 4 and all threads, forest, dead-wood and detail t
 `fmt`/`clippy` pass. Remaining in #482: `Tree::new` (`Builder` and harmony, the largest piece of the
 level-8 profile after the sites reuse) and the rest of the candidate's field blending and
 `relief_and_steepening`.
+
+
+### The ground cell's Biome order and warp reuse (#482)
+
+2026-12-30, generator 41, every brick and hash as before. The 4-thread Spawn-ring profile put the
+ground cell path (`GroundBounds::ground_at`, 207,081 worked-out bricks, 106,025,472 calls) at
+about 12 s of 75-80 CPU s: each point of a brick whose corners lie in one map cell (`ElevationCell`)
+sorted the four corners by Biome row (a table lookup in every comparison), computed their bilinear
+weights twice, and on a miss of the cell warped the point again in the fallback.
+`ElevationCell` now keeps the Biome order of its four corners; `Blend` takes that order and
+computes the bilinear weights once; the cell returns the direction it already warped for the
+fallback, and `GroundBounds::ground_at` passes the radius it already has.
+
+`proof_482` (local harness, cached client-seed 4096 map; ring coords 2,193,940, kept 1,218,393),
+old and new alternating three times on the dev box (8 cores, 16 threads; shared load, CPU seconds
+more stable than wall):
+
+| ring | old 4 threads | new 4 threads | old 16 threads | new 16 threads |
+| --- | --- | --- | --- | --- |
+| CPU s, median (three runs) | 69.36 (68.92, 71.59, 69.36) | 65.61 (65.05, 69.83, 65.61) | 77.39 (77.22, 78.28, 77.39) | 75.70 (75.00, 75.70, 75.77) |
+| wall s, median (three runs) | 17.57 (17.37, 23.29, 17.57) | 16.94 (16.37, 18.22, 16.94) | 6.02 (5.64, 8.56, 6.02) | 6.69 (5.64, 6.69, 13.07) |
+| CPU s, one full run | 68.03; 76.61 at one thread | 66.92; 65.03 at one thread | 77.48 | 74.41 |
+
+The 4-thread CPU median is 5.4% lower; ring wall at 16 threads is too noisy under the shared load
+to read (one full pair 5.54 vs 5.56 s). Every hash is equal: ring `0113adfef54bbcf6` at 1, 4 and
+all threads, far whole `f32ce11ff58e58de` and all 18 levels, Guard `40b76f241a2b4c83` (38,472
+bricks). `cargo test -p planet-gen --release` passed 633 and failed the 8 already failing on main
+(the #630/#673 terrain and pin tests, and two `rivers::tests` cases whose paths (`fields_at_map`,
+`Near::build_map`) this change does not touch); `cargo clippy -p planet-gen --all-targets -- -D
+warnings` and `cargo fmt --all --check` clean.
