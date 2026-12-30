@@ -21,7 +21,7 @@
 //! The stages' times are summed over the threads that did the work (wall time inside each, so a
 //! busy machine inflates them alike); their shares are the figure.
 
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -737,11 +737,13 @@ fn unit(a: V) -> V {
     a.map(|c| c / length)
 }
 
+type BrickMap = HashMap<(usize, BrickCoord), Arc<Brick>>;
+
 /// The bricks of one world, today's or the tiles', made as the rays ask.
 struct World<'a> {
     planet: &'a Planet,
     tiles: Option<&'a TileCache>,
-    bricks: Vec<Mutex<HashMap<(usize, BrickCoord), Arc<Brick>>>>,
+    bricks: Vec<Mutex<BrickMap>>,
 }
 
 impl<'a> World<'a> {
@@ -920,9 +922,11 @@ fn pictures(planet: &Planet, options: &Options) {
             .and_then(|mut writer| writer.write_image_data(&both))
             .expect("the picture");
         let changed = old
-            .chunks_exact(3)
-            .zip(new.chunks_exact(3))
-            .filter(|(a, b)| a.iter().zip(*b).any(|(&a, &b)| a.abs_diff(b) > 8))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(new.as_chunks::<3>().0.iter())
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(&a, &b)| a.abs_diff(b) > 8))
             .count();
         let (worst, mean) = height_change(planet, at, options.reach_m, &tiles);
         println!(

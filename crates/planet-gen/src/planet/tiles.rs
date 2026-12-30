@@ -9,7 +9,9 @@
 //! The samples themselves are today's `f64` functions, rounded: IEEE `f64` is the same on every
 //! CPU (ADR 0003). A GPU would need them in fixed point, which this trial does not write.
 
-use std::collections::HashMap;
+// Trial only: `atan` and `tan` place a tile's points; a real version uses libm or fixed point.
+#![allow(clippy::disallowed_methods)]
+
 use std::sync::Arc;
 
 use super::surface::{REEF_SHARE, SNOW_EDGE, at_depth, subsoil_end, surface_end};
@@ -85,7 +87,9 @@ impl Tile {
     }
 }
 
-pub type Tiles = HashMap<TileKey, Arc<Tile>>;
+// Trial only: looked up by key, and hashed in sorted key order.
+#[allow(clippy::disallowed_types)]
+pub type Tiles = std::collections::HashMap<TileKey, Arc<Tile>>;
 
 /// Where a brick's eight corner points are among the tile points: the nodes that whole numbers
 /// are blended between.
@@ -225,7 +229,11 @@ impl Planet {
         let size = f64::from(1_u32 << key.level);
         let sea = self.shape.sea;
         let major = usize::from(key.face / 2);
-        let sign = if key.face % 2 == 0 { 1.0 } else { -1.0 };
+        let sign = if key.face.is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
         // A cache of this tile's own: what it holds must not depend on what was made before.
         let mut cache = detail::Cache::for_brick(size);
         let mut nodes = Vec::with_capacity((TILE * TILE) as usize);
@@ -327,8 +335,8 @@ impl Planet {
             },
             plane,
             site,
-            biome: biome.0 as u8,
-            own: own.0 as u8,
+            biome: biome.0,
+            own: own.0,
             flags,
         }
     }
@@ -346,7 +354,7 @@ impl Planet {
         } else {
             node.own
         };
-        let row = biomes::table().get(BiomeId(id.into()));
+        let row = biomes::table().get(BiomeId(id));
         if node.flags & BANK != 0 && d < rivers::BANK_DEPTH {
             return row.bank;
         }
@@ -545,7 +553,7 @@ impl Planet {
         {
             return None;
         }
-        let row = biomes::table().get(BiomeId(first.own.into()));
+        let row = biomes::table().get(BiomeId(first.own));
         let (from, to) = (shallow as f64 / UNIT as f64, deep as f64 / UNIT as f64);
         let rules = subsoil_end(row)
             .max(surface::frayed_depth(size))
