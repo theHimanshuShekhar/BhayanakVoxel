@@ -364,7 +364,53 @@ fn a_claim_that_skips_the_shapes_far_from_a_point_says_what_all_of_them_say() {
     assert!(held > 1000, "{held}");
 }
 
+/// The light checks that read [`scan`], in one test. nextest runs each test in a process of its
+/// own, and the scan takes longer to make than most of these checks take to run: as tests of their
+/// own, each of them made it again. **Do not split them again**: a new check of the scan that does
+/// not care what the Planet's caches hold goes in this list (one that is about a cold or a warm
+/// cache, or the order in which things are made, needs a process of its own). Each check runs even
+/// if one before it fails.
 #[test]
+fn the_checks_of_the_shared_scan() {
+    // Outside `catch_unwind`: if the scan itself panics, the test stops here.
+    scan();
+    macro_rules! checks {
+        ($($check:ident),* $(,)?) => {
+            [$((stringify!($check), $check as fn())),*]
+        };
+    }
+    let checks = checks![
+        every_kind_of_plant_grows_in_the_biomes_that_list_it,
+        a_plant_only_fills_air,
+        a_voxel_is_what_its_brick_says_in_the_bricks_with_plants,
+        snow_stays_off_a_leaf_that_a_neighbours_crown_is_over,
+        snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers,
+        the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes,
+        a_brick_with_a_plant_in_it_has_the_reach_and_one_far_above_every_plant_has_none,
+        no_ancestor_of_a_brick_with_a_trees_voxel_is_called_air_at_any_level_with_any_plant_levels,
+        every_tree_kind_has_gaps_in_its_crown_at_every_level,
+        a_conifers_leader_is_covered_to_its_tip,
+        a_trunk_has_no_colour_step_between_levels,
+        moss_grows_on_trunks_in_wet_places_at_every_level,
+        a_broadleaf_trees_roots_flare_past_its_trunk,
+        jungle_trees_have_buttresses,
+        a_crowns_top_is_lighter_than_its_foot,
+        a_birchs_bricks_of_level_0_have_its_white_bark,
+    ];
+    let mut failed = Vec::new();
+    for (name, check) in checks {
+        if std::panic::catch_unwind(check).is_err() {
+            eprintln!("FAILED: {name}");
+            failed.push(name);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "failed checks of the shared scan: {}",
+        failed.join(", ")
+    );
+}
+
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
     let others = [Kind::Cactus];
     for kind in SPECIES.into_iter().chain(others) {
@@ -492,7 +538,6 @@ fn a_brick_has_the_plants_it_has_when_its_country_is_asked_first() {
     );
 }
 
-#[test]
 fn a_plant_only_fills_air() {
     // Without the blades of grass (#434): at level 2 they are a colour on the ground, which
     // their own tests are of.
@@ -622,7 +667,6 @@ fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
     assert!(plant > 2000 && checked > plant, "{plant} of {checked}");
 }
 
-#[test]
 fn a_voxel_is_what_its_brick_says_in_the_bricks_with_plants() {
     let planet = planet();
     let mut plant = 0;
@@ -1412,7 +1456,6 @@ fn the_band_by_water_of_a_dry_biome_has_trees_at_the_density_of_a_forest() {
     }
 }
 
-#[test]
 fn snow_stays_off_a_leaf_that_a_neighbours_crown_is_over() {
     let all = trees();
     let snowy: Vec<&Tree> = all
@@ -1511,7 +1554,6 @@ fn trees_in_box_of(low: [f64; 3], high: [f64; 3]) -> Vec<Tree> {
         .collect()
 }
 
-#[test]
 fn snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers() {
     let all = trees();
     let snowy = all
@@ -1559,7 +1601,6 @@ fn snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers() {
     assert_ne!(clear.material_at(top, 2.0), Some(SNOW));
 }
 
-#[test]
 fn the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes() {
     for tree in trees().iter().filter(|t| t.kind != Kind::Cactus).step_by(5) {
         for level in 0..=MAX_LEVEL {
@@ -1634,7 +1675,6 @@ fn a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes() {
     }
 }
 
-#[test]
 fn a_brick_with_a_plant_in_it_has_the_reach_and_one_far_above_every_plant_has_none() {
     let planet = planet();
     for site in scan().sites.iter().step_by(97) {
@@ -1663,7 +1703,6 @@ fn a_brick_with_a_plant_in_it_has_the_reach_and_one_far_above_every_plant_has_no
 /// the smallest machine (`PLANT_LEVELS_FLOOR`, 2) the crowns near the camera were never
 /// generated because a level 3 ancestor was called air (181 of 295 sampled Voxels, 2 to 20 m
 /// up).
-#[test]
 fn no_ancestor_of_a_brick_with_a_trees_voxel_is_called_air_at_any_level_with_any_plant_levels() {
     for levels in [PLANT_LEVELS_FLOOR, MAX_LEVEL] {
         let trees = planet()
@@ -1928,7 +1967,6 @@ fn print_a_forest_regions_leaves_and_bricks() {
 /// part counts 300 random Voxel centres of each of the twelve largest trees' boxes of leaf
 /// prims, all twelve together; the air may be at the box's corners, so it does not show that
 /// the gaps are inside the crown. The cluster part does, for the points inside the cluster.
-#[test]
 fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
     let all = trees();
     for kind in SPECIES {
@@ -2233,7 +2271,6 @@ fn sides_with_leaf(tree: &Tree, from: [f64; 3]) -> usize {
 /// A conifer's trunk ends in needles (#403): from nine tenths of its height to the tip there
 /// are needles within 80 cm of the trunk every 10 cm, on at least four of eight sides on the
 /// average (the holes leave some open), and there are needles above the tip.
-#[test]
 fn a_conifers_leader_is_covered_to_its_tip() {
     let conifers = trees().iter().filter(|t| is_conifer(t.kind));
     let mut checked = 0;
@@ -2725,7 +2762,6 @@ fn on_the_bark(tree: &Tree) -> Vec<(&Prim, [f64; 3])> {
 
 /// The coarse levels paint a trunk in the mean colour of what the fine ones paint: a tree's
 /// trunk has no colour step between levels (#525).
-#[test]
 fn a_trunk_has_no_colour_step_between_levels() {
     let mut checked: Vec<Kind> = Vec::new();
     // A fire's scar and a hollow's dark lining are of the fine levels alone.
@@ -2767,7 +2803,6 @@ fn a_trunk_has_no_colour_step_between_levels() {
 }
 
 /// Moss grows on woody trees in wet places at every level, and none grows in dry ones.
-#[test]
 fn moss_grows_on_trunks_in_wet_places_at_every_level() {
     let woody = |t: &&Tree| {
         is_broadleaf(t.kind) || matches!(t.kind, Kind::JungleTree | Kind::SmallJungleTree)
@@ -2797,7 +2832,6 @@ fn moss_grows_on_trunks_in_wet_places_at_every_level() {
 }
 
 /// Every broad-leaved tree stands on roots that are wider than its trunk (#525).
-#[test]
 fn a_broadleaf_trees_roots_flare_past_its_trunk() {
     let mut checked = 0;
     for tree in trees().iter().filter(|t| is_broadleaf(t.kind)) {
@@ -2828,7 +2862,6 @@ fn a_broadleaf_trees_roots_flare_past_its_trunk() {
 /// A jungle tree has buttresses, walls of wood from the foot, and no other kind has (#525): all
 /// but the young ones (#524), which are under 15 m, where a grown one is at least 20. A young one
 /// has the root flare of every young tree instead.
-#[test]
 fn jungle_trees_have_buttresses() {
     let (mut jungle, mut young) = (0, 0);
     for tree in trees() {
@@ -2882,7 +2915,6 @@ fn jungle_trees_have_buttresses() {
 }
 
 /// A crown is lighter at the top than low down (#525).
-#[test]
 fn a_crowns_top_is_lighter_than_its_foot() {
     let (mut top, mut foot) = ((0.0, 0), (0.0, 0));
     for tree in trees().iter().filter(|t| is_broadleaf(t.kind)) {
@@ -2911,7 +2943,6 @@ fn a_crowns_top_is_lighter_than_its_foot() {
 }
 
 /// The pattern of the bark is in the bricks of level 0, not only on a tree asked by itself.
-#[test]
 fn a_birchs_bricks_of_level_0_have_its_white_bark() {
     let planet = planet();
     let births = scan().sites.iter().filter(|s| s.kind == Kind::Birch);
