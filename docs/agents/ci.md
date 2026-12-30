@@ -1,7 +1,14 @@
 # CI
 
 The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on every push to
-`main`.
+`main`, except when only docs changed.
+
+**Docs only means no run:** every changed file is under `docs/` or is a `.md` file. Such a pull
+request has no checks to wait for and no `client-windows` artifact. A pull request that also changes
+anything else runs everything, also after a push that touches only its docs.
+`docs/adr/0005-reference-view-contract.md` still starts a run, because a test in
+`crates/render/src/shaders.rs` reads it. When a test or the code starts to read another file there,
+add that file to the `paths` list in the workflow.
 
 ## Which jobs gate
 
