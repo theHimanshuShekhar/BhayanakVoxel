@@ -1,0 +1,962 @@
+//! The Save writer thread (#62): SQLite lives here, off the server tick and the frame thread.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use brick_store::{BrickCoord, SNAPSHOT_VERSION};
+use net::BodyId;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use sim::persist::{Checkpoint, PlayerRecord, SaveCommand};
+
+use crate::load::LoadedSave;
+use crate::paths::{database_path, save_dir, saves_root};
+use crate::schema::{
+    BodyRecord, ClockRecord, DDL, DivergedBrick, JournalRecord, Meta, SCHEMA_VERSION,
+    compress_brick, decompress_brick, player_columns, player_from_columns,
+};
+
+/// How often the Journal is flushed, about once a second (ADR 0010, #62).
+pub const JOURNAL_FLUSH: Duration = Duration::from_secs(1);
+
+/// Why a Save could not be opened, created or written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    Missing(PathBuf),
+    Exists(PathBuf),
+    Io(String),
+    Database(String),
+    SchemaVersion { found: u32, expected: u32 },
+    GeneratorVersion { found: u32, expected: u32 },
+    ProtocolVersion { found: u16, expected: u16 },
+    Corrupt(String),
+    Write(String),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(path) => write!(f, "no Save database at {}", path.display()),
+            Self::Exists(path) => write!(f, "a Save already exists at {}", path.display()),
+            Self::Io(why) => write!(f, "Save I/O: {why}"),
+            Self::Database(why) => write!(f, "Save database: {why}"),
+            Self::SchemaVersion { found, expected } => write!(
+                f,
+                "Save schema version {found} is not supported by this build (expected {expected})"
+            ),
+            Self::GeneratorVersion { found, expected } => write!(
+                f,
+                "Save was made by generator version {found}, this build is {expected}"
+            ),
+            Self::ProtocolVersion { found, expected } => write!(
+                f,
+                "Save Journal protocol version {found} is not supported by this build (expected {expected})"
+            ),
+            Self::Corrupt(why) => write!(f, "damaged Save: {why}"),
+            Self::Write(why) => write!(f, "Save write failed: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+fn io_error(what: &str, error: impl std::fmt::Display) -> SaveError {
+    SaveError::Io(format!("{what}: {error}"))
+}
+
+fn db_error(error: rusqlite::Error) -> SaveError {
+    SaveError::Database(error.to_string())
+}
+
+fn db_string(error: rusqlite::Error) -> String {
+    error.to_string()
+}
+
+/// What a read-only connection found in `meta`, before the versions are checked.
+struct RawMeta {
+    schema_version: u32,
+    journal_seq: u64,
+    meta: Meta,
+}
+
+fn read_meta_raw(path: &Path) -> Result<RawMeta, SaveError> {
+    // Opened read-write (without CREATE) so a database left with a hot WAL by a crash can still
+    // be read; reading `meta` writes nothing, so a Save of another version is never changed.
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(db_error)?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(db_error)?;
+    let row = conn.query_row(
+        "SELECT schema_version, save_id, name, seed, generator_version, protocol_version, settings, \
+         journal_seq FROM meta WHERE id = 1",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        },
+    );
+    let (
+        schema_version,
+        save_id,
+        name,
+        seed,
+        generator_version,
+        protocol_version,
+        settings,
+        journal_seq,
+    ) = match row {
+        Ok(row) => row,
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            return Err(SaveError::Corrupt("`meta` has no row".into()));
+        }
+        Err(error) => {
+            return Err(SaveError::Corrupt(format!("cannot read `meta`: {error}")));
+        }
+    };
+    let schema_version = u32::try_from(schema_version)
+        .map_err(|_| SaveError::Corrupt(format!("bad schema version {schema_version}")))?;
+    let generator_version = u32::try_from(generator_version)
+        .map_err(|_| SaveError::Corrupt(format!("bad generator version {generator_version}")))?;
+    let protocol_version = u16::try_from(protocol_version)
+        .map_err(|_| SaveError::Corrupt(format!("bad protocol version {protocol_version}")))?;
+    let journal_seq = u64::try_from(journal_seq)
+        .map_err(|_| SaveError::Corrupt(format!("bad journal sequence {journal_seq}")))?;
+    let seed: [u8; 8] = seed
+        .try_into()
+        .map_err(|_| SaveError::Corrupt("`meta.seed` is not eight bytes".into()))?;
+    Ok(RawMeta {
+        schema_version,
+        journal_seq,
+        meta: Meta {
+            save_id,
+            name,
+            seed: u64::from_le_bytes(seed),
+            generator_version,
+            protocol_version,
+            settings,
+        },
+    })
+}
+
+fn check_versions(raw: &RawMeta) -> Result<(), SaveError> {
+    if raw.schema_version != SCHEMA_VERSION {
+        return Err(SaveError::SchemaVersion {
+            found: raw.schema_version,
+            expected: SCHEMA_VERSION,
+        });
+    }
+    if raw.meta.generator_version != planet_gen::GENERATOR_VERSION {
+        return Err(SaveError::GeneratorVersion {
+            found: raw.meta.generator_version,
+            expected: planet_gen::GENERATOR_VERSION,
+        });
+    }
+    if raw.meta.protocol_version != net::PROTOCOL_VERSION {
+        return Err(SaveError::ProtocolVersion {
+            found: raw.meta.protocol_version,
+            expected: net::PROTOCOL_VERSION,
+        });
+    }
+    Ok(())
+}
+
+fn open_writable(path: &Path) -> Result<Connection, SaveError> {
+    let conn = Connection::open(path).map_err(db_error)?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(db_error)?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
+        .map_err(db_error)?;
+    Ok(conn)
+}
+
+fn seed_blob(seed: u64) -> Vec<u8> {
+    seed.to_le_bytes().to_vec()
+}
+
+fn body_radius_ro(path: &Path, body: BodyId) -> Result<Option<i32>, SaveError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(db_error)?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(db_error)?;
+    match conn.query_row(
+        "SELECT radius FROM bodies WHERE body = ?1",
+        params![i64::from(body.0)],
+        |row| row.get::<_, i32>(0),
+    ) {
+        Ok(radius) => Ok(Some(radius)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(SaveError::Corrupt(format!("cannot read `bodies`: {error}"))),
+    }
+}
+
+fn read_players(conn: &Connection) -> Result<Vec<(u8, PlayerRecord)>, SaveError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT player, body, position, orientation, fly, tool, brush, alignment, material, \
+             camera_mode FROM players ORDER BY player",
+        )
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Vec<u8>>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })
+        .map_err(db_error)?;
+    let mut players = Vec::new();
+    for row in rows {
+        let (player, body, position, orientation, fly, tool, brush, alignment, material, mode) =
+            row.map_err(db_error)?;
+        let player = u8::try_from(player)
+            .map_err(|_| SaveError::Corrupt(format!("bad player number {player}")))?;
+        let record = player_from_columns(
+            body,
+            &position,
+            &orientation,
+            fly,
+            &tool,
+            &brush,
+            &alignment,
+            material,
+            &mode,
+        )
+        .map_err(SaveError::Corrupt)?;
+        players.push((player, record));
+    }
+    Ok(players)
+}
+
+fn read_clocks(conn: &Connection) -> Result<Vec<ClockRecord>, SaveError> {
+    let mut stmt = conn
+        .prepare("SELECT body, seconds, day_length FROM clock ORDER BY body")
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, f64>(1)?,
+                row.get::<_, f64>(2)?,
+            ))
+        })
+        .map_err(db_error)?;
+    let mut clocks = Vec::new();
+    for row in rows {
+        let (body, seconds, day_length) = row.map_err(db_error)?;
+        let body =
+            u16::try_from(body).map_err(|_| SaveError::Corrupt(format!("bad body id {body}")))?;
+        clocks.push(ClockRecord {
+            body: BodyId(body),
+            seconds,
+            day_length,
+        });
+    }
+    Ok(clocks)
+}
+
+fn read_bricks(conn: &Connection) -> Result<Vec<DivergedBrick>, SaveError> {
+    let mut stmt = conn
+        .prepare("SELECT body, x, y, z, brick_version, data FROM bricks ORDER BY body, x, y, z")
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i32>(1)?,
+                row.get::<_, i32>(2)?,
+                row.get::<_, i32>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Vec<u8>>(5)?,
+            ))
+        })
+        .map_err(db_error)?;
+    let mut bricks = Vec::new();
+    for row in rows {
+        let (body, x, y, z, version, data) = row.map_err(db_error)?;
+        let body =
+            u16::try_from(body).map_err(|_| SaveError::Corrupt(format!("bad body id {body}")))?;
+        let version = u32::try_from(version)
+            .map_err(|_| SaveError::Corrupt(format!("bad brick snapshot version {version}")))?;
+        if version != SNAPSHOT_VERSION {
+            return Err(SaveError::Corrupt(format!(
+                "brick at ({x}, {y}, {z}) has snapshot version {version}, expected {SNAPSHOT_VERSION}"
+            )));
+        }
+        let brick = decompress_brick(&data).map_err(SaveError::Corrupt)?;
+        bricks.push(DivergedBrick {
+            body: BodyId(body),
+            coord: BrickCoord([x, y, z]),
+            brick,
+        });
+    }
+    Ok(bricks)
+}
+
+fn read_journal(conn: &mut Connection) -> Result<(Vec<JournalRecord>, usize), SaveError> {
+    let mut stmt = conn
+        .prepare("SELECT seq, body, bytes FROM journal ORDER BY seq")
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })
+        .map_err(db_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)?;
+    drop(stmt);
+    let mut valid = Vec::with_capacity(rows.len());
+    let mut damaged_at = None;
+    for (index, (raw_seq, raw_body, bytes)) in rows.iter().enumerate() {
+        let decoded = match (
+            u64::try_from(*raw_seq),
+            u16::try_from(*raw_body),
+            net::decode_journal_entry(bytes),
+        ) {
+            (Ok(seq), Ok(raw_body), Ok((decoded_seq, op)))
+                if decoded_seq == seq && op.body == BodyId(raw_body) =>
+            {
+                Some((seq, BodyId(raw_body)))
+            }
+            _ => None,
+        };
+        let Some((seq, body)) = decoded else {
+            damaged_at = Some(index);
+            break;
+        };
+        valid.push(JournalRecord {
+            seq,
+            body,
+            bytes: bytes.clone(),
+        });
+    }
+    let dropped = match damaged_at {
+        None => 0,
+        Some(index) => {
+            let damaged_seq = rows[index].0;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db_error)?;
+            tx.execute("DELETE FROM journal WHERE seq >= ?1", params![damaged_seq])
+                .map_err(db_error)?;
+            tx.commit().map_err(db_error)?;
+            rows.len() - index
+        }
+    };
+    Ok((valid, dropped))
+}
+
+/// A Save's writer thread handle: send it commands (or give a clone to the server), and query the
+/// last write error. All disk work happens on the writer thread.
+pub struct Save {
+    commands: Sender<SaveCommand>,
+    errors: Arc<Mutex<Option<String>>>,
+    thread: Option<JoinHandle<()>>,
+    path: PathBuf,
+}
+
+impl Save {
+    fn start(
+        conn: Connection,
+        path: PathBuf,
+        players: BTreeMap<u8, PlayerRecord>,
+        clocks: BTreeMap<BodyId, (f64, f64)>,
+    ) -> Self {
+        let (commands, receiver) = mpsc::channel();
+        let errors = Arc::new(Mutex::new(None));
+        let thread_errors = Arc::clone(&errors);
+        let thread = thread::Builder::new()
+            .name("save-writer".into())
+            .spawn(move || writer_loop(conn, receiver, thread_errors, players, clocks))
+            .expect("cannot start the Save writer thread");
+        Self {
+            commands,
+            errors,
+            thread: Some(thread),
+            path,
+        }
+    }
+
+    /// A clone of the command sender, for the server to append Journal entries and checkpoints.
+    pub fn sender(&self) -> Sender<SaveCommand> {
+        self.commands.clone()
+    }
+
+    /// The database file this Save writes.
+    pub fn database(&self) -> &Path {
+        &self.path
+    }
+
+    fn send(&self, command: SaveCommand) -> Result<(), SaveError> {
+        self.commands
+            .send(command)
+            .map_err(|_| SaveError::Write("the Save writer stopped".into()))
+    }
+
+    /// Replaces the persisted record of `player`, written at the next checkpoint.
+    pub fn set_player(&self, player: u8, record: PlayerRecord) -> Result<(), SaveError> {
+        self.send(SaveCommand::Player { player, record })
+    }
+
+    /// Replaces the persisted World clock, written at the next checkpoint.
+    pub fn set_clock(&self, body: BodyId, seconds: f64, day_length: f64) -> Result<(), SaveError> {
+        self.send(SaveCommand::Clock {
+            body,
+            seconds,
+            day_length,
+        })
+    }
+
+    /// Flushes pending Journal entries now.
+    pub fn flush(&self) -> Result<(), SaveError> {
+        let (reply, answer) = mpsc::channel();
+        self.send(SaveCommand::Flush(reply))?;
+        match answer.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(SaveError::Write(error)),
+            Err(_) => Err(SaveError::Write(
+                "the Save writer did not answer flush".into(),
+            )),
+        }
+    }
+
+    /// Checkpoints the writer thread's metadata and closes it: called once, on shutdown.
+    pub fn finish(&mut self) -> Result<(), SaveError> {
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
+        let (reply, answer) = mpsc::channel();
+        let sent = self.send(SaveCommand::Shutdown(reply));
+        let result = match sent {
+            Err(error) => Err(error),
+            Ok(()) => match answer.recv_timeout(Duration::from_secs(30)) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(SaveError::Write(error)),
+                Err(_) => Err(SaveError::Write(
+                    "the Save writer did not answer shutdown".into(),
+                )),
+            },
+        };
+        let joined = thread
+            .join()
+            .map_err(|_| SaveError::Write("the Save writer panicked".into()));
+        result.and(joined)
+    }
+
+    /// Takes the latest write error reported by the writer thread, if one happened since the
+    /// last call.
+    pub fn take_error(&self) -> Option<String> {
+        self.errors.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    /// The latest write error reported, without clearing it.
+    pub fn last_error(&self) -> Option<String> {
+        self.errors.lock().ok().and_then(|slot| slot.clone())
+    }
+}
+
+impl Drop for Save {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+/// A Save opened by [`open`], with everything that was in it.
+pub struct OpenedSave {
+    pub save: Save,
+    pub loaded: LoadedSave,
+}
+
+fn create_database(
+    path: &Path,
+    meta: &Meta,
+    bodies: &[BodyRecord],
+) -> Result<Connection, SaveError> {
+    let mut conn = Connection::open(path).map_err(db_error)?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(db_error)?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
+        .map_err(db_error)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    tx.execute_batch(DDL).map_err(db_error)?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+        .map_err(db_error)?;
+    tx.execute(
+        "INSERT INTO meta(id, schema_version, save_id, name, seed, generator_version, \
+         protocol_version, settings, journal_seq) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+        params![
+            i64::from(SCHEMA_VERSION),
+            meta.save_id,
+            meta.name,
+            seed_blob(meta.seed),
+            i64::from(meta.generator_version),
+            i64::from(meta.protocol_version),
+            meta.settings,
+        ],
+    )
+    .map_err(db_error)?;
+    for body in bodies {
+        tx.execute(
+            "INSERT INTO bodies(body, kind, numbers, radius, map_size) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                i64::from(body.body.0),
+                body.kind,
+                body.numbers,
+                body.radius,
+                i64::from(body.map_size),
+            ],
+        )
+        .map_err(db_error)?;
+    }
+    tx.commit().map_err(db_error)?;
+    Ok(conn)
+}
+
+/// Creates a new Save in `dir` with `meta` and `bodies`; refuses to overwrite an existing one.
+pub fn create(dir: &Path, meta: &Meta, bodies: &[BodyRecord]) -> Result<Save, SaveError> {
+    let path = database_path(dir);
+    if path.exists() {
+        return Err(SaveError::Exists(path));
+    }
+    fs::create_dir_all(dir).map_err(|e| io_error("cannot make the Save folder", e))?;
+    match create_database(&path, meta, bodies) {
+        Ok(conn) => Ok(Save::start(conn, path, BTreeMap::new(), BTreeMap::new())),
+        Err(error) => {
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(path.with_extension("db-wal"));
+            let _ = fs::remove_file(path.with_extension("db-shm"));
+            Err(error)
+        }
+    }
+}
+
+/// Opens the Save in `dir` and reads its checkpoint and Journal. Checks the schema, generator and
+/// protocol versions first, before opening it for writing, so a Save of another version is never
+/// touched. A damaged Journal tail is dropped (and deleted from the table).
+pub fn open(dir: &Path) -> Result<OpenedSave, SaveError> {
+    let path = database_path(dir);
+    if !path.exists() {
+        return Err(SaveError::Missing(path));
+    }
+    let raw = read_meta_raw(&path)?;
+    check_versions(&raw)?;
+    let mut conn = open_writable(&path)?;
+    let bodies = {
+        let mut stmt = conn
+            .prepare("SELECT body, kind, numbers, radius, map_size FROM bodies ORDER BY body")
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i32>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(db_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_error)?;
+        let mut bodies = Vec::with_capacity(rows.len());
+        for (body, kind, numbers, radius, map_size) in rows {
+            let body = u16::try_from(body)
+                .map_err(|_| SaveError::Corrupt(format!("bad body id {body}")))?;
+            let map_size = u32::try_from(map_size)
+                .map_err(|_| SaveError::Corrupt(format!("bad map size {map_size}")))?;
+            bodies.push(BodyRecord {
+                body: BodyId(body),
+                kind,
+                numbers,
+                radius,
+                map_size,
+            });
+        }
+        bodies
+    };
+    let players = read_players(&conn)?;
+    let clocks = read_clocks(&conn)?;
+    let bricks = read_bricks(&conn)?;
+    let (journal, dropped_journal) = read_journal(&mut conn)?;
+    let last_seq = raw
+        .journal_seq
+        .max(journal.last().map_or(0, |entry| entry.seq));
+    let clock = clocks
+        .iter()
+        .find(|clock| clock.body == BodyId::HOME)
+        .or_else(|| clocks.first())
+        .cloned();
+    let loaded = LoadedSave {
+        meta: raw.meta,
+        bodies,
+        players: players.clone(),
+        clock,
+        bricks,
+        journal,
+        dropped_journal,
+        last_seq,
+    };
+    let player_map: BTreeMap<u8, PlayerRecord> = players.into_iter().collect();
+    let clock_map: BTreeMap<BodyId, (f64, f64)> = clocks
+        .into_iter()
+        .map(|clock| (clock.body, (clock.seconds, clock.day_length)))
+        .collect();
+    let save = Save::start(conn, path, player_map, clock_map);
+    Ok(OpenedSave { save, loaded })
+}
+
+/// What [`find_or_create`] found or made.
+pub struct SaveOpen {
+    pub save: Save,
+    /// `None` when a new Save was created.
+    pub loaded: Option<LoadedSave>,
+}
+
+/// Finds the Save for `seed` and the home body `radius` under `data_root/saves`, or creates a new
+/// one with a fresh fixed Save id and `make_meta`. A Save already there is never overwritten:
+/// version and corruption errors are returned as they are.
+pub fn find_or_create(
+    data_root: &Path,
+    seed: u64,
+    radius: i32,
+    make_meta: impl FnOnce(&str) -> Meta,
+    bodies: &[BodyRecord],
+) -> Result<SaveOpen, SaveError> {
+    let root = saves_root(data_root);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    match fs::read_dir(&root) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| io_error("cannot read a Save folder entry", e))?;
+                let dir = entry.path();
+                if database_path(&dir).is_file() {
+                    dirs.push(dir);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("cannot read the Saves folder", error)),
+    }
+    dirs.sort();
+    for dir in dirs {
+        let path = database_path(&dir);
+        let raw = read_meta_raw(&path)?;
+        if raw.meta.seed != seed {
+            continue;
+        }
+        if body_radius_ro(&path, BodyId::HOME)? != Some(radius) {
+            continue;
+        }
+        let opened = open(&dir)?;
+        return Ok(SaveOpen {
+            save: opened.save,
+            loaded: Some(opened.loaded),
+        });
+    }
+    let id = loop {
+        let id = new_save_id();
+        if !save_dir(data_root, &id).exists() {
+            break id;
+        }
+    };
+    let meta = make_meta(&id);
+    let dir = save_dir(data_root, &id);
+    let save = create(&dir, &meta, bodies)?;
+    Ok(SaveOpen { save, loaded: None })
+}
+
+fn new_save_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let counter = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let bytes = nanos
+        .to_le_bytes()
+        .into_iter()
+        .chain(std::process::id().to_le_bytes())
+        .chain(counter.to_le_bytes());
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn report(errors: &Arc<Mutex<Option<String>>>, message: String) {
+    if let Ok(mut slot) = errors.lock() {
+        *slot = Some(message);
+    }
+}
+
+fn insert_journal(conn: &Connection, seq: u64, body: BodyId, bytes: &[u8]) -> Result<(), String> {
+    let seq = i64::try_from(seq).map_err(|_| format!("journal sequence {seq} is too large"))?;
+    conn.execute(
+        "INSERT INTO journal(seq, body, bytes) VALUES (?1, ?2, ?3)",
+        params![seq, i64::from(body.0), bytes],
+    )
+    .map_err(db_string)?;
+    Ok(())
+}
+
+fn advance_journal_seq(conn: &Connection, seq: u64) -> Result<(), String> {
+    let seq = i64::try_from(seq).map_err(|_| format!("journal sequence {seq} is too large"))?;
+    conn.execute(
+        "UPDATE meta SET journal_seq = CASE WHEN journal_seq < ?1 THEN ?1 ELSE journal_seq END \
+         WHERE id = 1",
+        params![seq],
+    )
+    .map_err(db_string)?;
+    Ok(())
+}
+
+fn flush_journal(
+    conn: &mut Connection,
+    journal: &mut Vec<(u64, BodyId, Vec<u8>)>,
+) -> Result<(), String> {
+    if journal.is_empty() {
+        return Ok(());
+    }
+    let last = journal.iter().map(|(seq, _, _)| *seq).max().unwrap_or(0);
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_string)?;
+    for (seq, body, bytes) in journal.iter() {
+        insert_journal(&tx, *seq, *body, bytes)?;
+    }
+    advance_journal_seq(&tx, last)?;
+    tx.commit().map_err(db_string)?;
+    journal.clear();
+    Ok(())
+}
+
+fn write_players(
+    tx: &rusqlite::Transaction<'_>,
+    players: &BTreeMap<u8, PlayerRecord>,
+) -> Result<(), String> {
+    tx.execute("DELETE FROM players", []).map_err(db_string)?;
+    for (player, record) in players {
+        let columns = player_columns(record);
+        tx.execute(
+            "INSERT INTO players(player, body, position, orientation, fly, tool, brush, alignment, \
+             material, camera_mode) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                i64::from(*player),
+                columns.body,
+                columns.position,
+                columns.orientation,
+                columns.fly,
+                columns.tool,
+                columns.brush,
+                columns.alignment,
+                columns.material,
+                columns.camera_mode,
+            ],
+        )
+        .map_err(db_string)?;
+    }
+    Ok(())
+}
+
+fn write_clocks(
+    tx: &rusqlite::Transaction<'_>,
+    clocks: &BTreeMap<BodyId, (f64, f64)>,
+) -> Result<(), String> {
+    tx.execute("DELETE FROM clock", []).map_err(db_string)?;
+    for (body, (seconds, day_length)) in clocks {
+        tx.execute(
+            "INSERT INTO clock(body, seconds, day_length) VALUES (?1, ?2, ?3)",
+            params![i64::from(body.0), seconds, day_length],
+        )
+        .map_err(db_string)?;
+    }
+    Ok(())
+}
+
+fn write_checkpoint(
+    conn: &mut Connection,
+    checkpoint: &Checkpoint,
+    players: &BTreeMap<u8, PlayerRecord>,
+    clocks: &BTreeMap<BodyId, (f64, f64)>,
+) -> Result<(), String> {
+    let mut prepared: Vec<(BrickCoord, Vec<u8>)> = Vec::with_capacity(checkpoint.bricks.len());
+    for (coord, brick) in &checkpoint.bricks {
+        prepared.push((*coord, compress_brick(brick)?));
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_string)?;
+    tx.execute("DELETE FROM bricks", []).map_err(db_string)?;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO bricks(body, x, y, z, brick_version, data) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(db_string)?;
+        for (coord, data) in &prepared {
+            insert
+                .execute(params![
+                    i64::from(BodyId::HOME.0),
+                    i64::from(coord.0[0]),
+                    i64::from(coord.0[1]),
+                    i64::from(coord.0[2]),
+                    i64::from(SNAPSHOT_VERSION),
+                    data,
+                ])
+                .map_err(db_string)?;
+        }
+    }
+    write_players(&tx, players)?;
+    write_clocks(&tx, clocks)?;
+    let through = i64::try_from(checkpoint.through_seq)
+        .map_err(|_| format!("journal sequence {} is too large", checkpoint.through_seq))?;
+    tx.execute("DELETE FROM journal WHERE seq <= ?1", params![through])
+        .map_err(db_string)?;
+    advance_journal_seq(&tx, checkpoint.through_seq)?;
+    tx.commit().map_err(db_string)?;
+    Ok(())
+}
+
+fn finish_writer(
+    conn: &mut Connection,
+    journal: &mut Vec<(u64, BodyId, Vec<u8>)>,
+    players: &BTreeMap<u8, PlayerRecord>,
+    clocks: &BTreeMap<BodyId, (f64, f64)>,
+) -> Result<(), String> {
+    let last = journal.iter().map(|(seq, _, _)| *seq).max();
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_string)?;
+    for (seq, body, bytes) in journal.iter() {
+        insert_journal(&tx, *seq, *body, bytes)?;
+    }
+    if let Some(last) = last {
+        advance_journal_seq(&tx, last)?;
+    }
+    write_players(&tx, players)?;
+    write_clocks(&tx, clocks)?;
+    tx.commit().map_err(db_string)?;
+    journal.clear();
+    Ok(())
+}
+
+fn writer_loop(
+    mut conn: Connection,
+    receiver: Receiver<SaveCommand>,
+    errors: Arc<Mutex<Option<String>>>,
+    mut players: BTreeMap<u8, PlayerRecord>,
+    mut clocks: BTreeMap<BodyId, (f64, f64)>,
+) {
+    let mut journal: Vec<(u64, BodyId, Vec<u8>)> = Vec::new();
+    let mut flush_deadline: Option<Instant> = None;
+    let idle = Duration::from_secs(3600);
+    loop {
+        let timeout = flush_deadline.map_or(idle, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        match receiver.recv_timeout(timeout) {
+            Ok(command) => match command {
+                SaveCommand::Append {
+                    body,
+                    global_seq,
+                    bytes,
+                } => {
+                    journal.push((global_seq, body, bytes));
+                    if flush_deadline.is_none() {
+                        flush_deadline = Some(Instant::now() + JOURNAL_FLUSH);
+                    }
+                }
+                SaveCommand::Checkpoint(checkpoint) => {
+                    match write_checkpoint(&mut conn, &checkpoint, &players, &clocks) {
+                        Ok(()) => {
+                            journal.retain(|(seq, _, _)| *seq > checkpoint.through_seq);
+                        }
+                        Err(error) => report(&errors, format!("checkpoint failed: {error}")),
+                    }
+                }
+                SaveCommand::Player { player, record } => {
+                    players.insert(player, record);
+                }
+                SaveCommand::Clock {
+                    body,
+                    seconds,
+                    day_length,
+                } => {
+                    clocks.insert(body, (seconds, day_length));
+                }
+                SaveCommand::Flush(reply) => {
+                    let result = flush_journal(&mut conn, &mut journal);
+                    if let Err(error) = &result {
+                        report(&errors, format!("journal flush failed: {error}"));
+                    }
+                    let _ = reply.send(result);
+                    flush_deadline = if journal.is_empty() {
+                        None
+                    } else {
+                        Some(Instant::now() + JOURNAL_FLUSH)
+                    };
+                }
+                SaveCommand::Shutdown(reply) => {
+                    let result = finish_writer(&mut conn, &mut journal, &players, &clocks);
+                    if let Err(error) = &result {
+                        report(&errors, format!("shutdown checkpoint failed: {error}"));
+                    }
+                    let _ = reply.send(result);
+                    break;
+                }
+            },
+            Err(RecvTimeoutError::Timeout) => {
+                if flush_deadline.is_some() {
+                    if let Err(error) = flush_journal(&mut conn, &mut journal) {
+                        report(&errors, format!("journal flush failed: {error}"));
+                    }
+                    flush_deadline = if journal.is_empty() {
+                        None
+                    } else {
+                        Some(Instant::now() + JOURNAL_FLUSH)
+                    };
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                if let Err(error) = finish_writer(&mut conn, &mut journal, &players, &clocks) {
+                    report(&errors, format!("shutdown checkpoint failed: {error}"));
+                }
+                break;
+            }
+        }
+    }
+}

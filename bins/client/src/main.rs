@@ -58,6 +58,7 @@ use settings::{RayTracing, Settings};
 use sim::{
     DEFAULT_DAY_LENGTH_SECONDS, FixedTimestep, Predictor, ServerHandle, TICK_RATE_HZ, WorldClock,
 };
+use tool::Tool;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -742,6 +743,14 @@ struct Loaded {
     /// The flight of `client flythrough`, with its places found on this Planet, or why it cannot be flown
     /// (#364). None in the game.
     flight: Option<Result<(showcase::flight::Flight, showcase::script::Render), String>>,
+    /// The Save writer opened for this Planet (#62); none for tools and flythroughs.
+    save: Option<save::Save>,
+    /// What the game restores from its Save (the player's record and the World clock).
+    restored: Option<save::Restored>,
+    /// The bricks a loaded Save had already diverged and the latest Edit sequence, for the
+    /// server to checkpoint them later and number new Edits after them (#62).
+    restored_diverged: Vec<brick_store::BrickCoord>,
+    restored_seq: u64,
 }
 
 /// The Planet's spawn ring as the client and the in-process server each hold it, before the
@@ -1028,11 +1037,23 @@ fn load(
     extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
     water: Option<render::WaterTier>,
 ) -> Result<Loaded, RingsFull> {
+    load_with_save(map, reach, extra, water, None)
+}
+
+/// [`load`] with the Save's diverged bricks and Journal replayed into both stores, before the
+/// scene is packed (#62).
+fn load_with_save(
+    map: WorldMap,
+    reach: i32,
+    extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
+    water: Option<render::WaterTier>,
+    saved: Option<&save::LoadedSave>,
+) -> Result<Loaded, RingsFull> {
     let started = Instant::now();
     let Ground {
         planet,
         mut store,
-        server_store,
+        mut server_store,
         camera,
         ground,
         took: ring_took,
@@ -1066,6 +1087,10 @@ fn load(
         guarded.elapsed()
     );
     let guard_cells = (visible.len(), later.len());
+    let (restored_diverged, restored_seq) = match saved {
+        Some(saved) => apply_saved_to_stores(&mut store, &mut server_store, saved),
+        None => (Vec::new(), 0),
+    };
     let selected = Instant::now();
     // The player waits for this one: at the ordinary priority, as the ring and the Guard are made.
     let loading = machine::loading();
@@ -1144,7 +1169,69 @@ fn load(
         sea: planet.sea_radius(),
         map: planet.shared_map(),
         flight: None,
+        save: None,
+        restored: None,
+        restored_diverged,
+        restored_seq,
     })
+}
+
+/// Applies a loaded Save to the client's and the server's stores before both are packed or
+/// served (#62): its diverged bricks, then its Journal replayed through `sim::apply`. Returns the
+/// bricks that became diverged (for the server to checkpoint later) and the latest Edit sequence.
+fn apply_saved_to_stores(
+    store: &mut BrickStore,
+    server_store: &mut BrickStore,
+    saved: &save::LoadedSave,
+) -> (Vec<brick_store::BrickCoord>, u64) {
+    let mut diverged = Vec::new();
+    for brick in &saved.bricks {
+        if brick.body == net::BodyId::HOME {
+            store.insert(brick.coord, brick.brick.clone());
+            server_store.insert(brick.coord, brick.brick.clone());
+            diverged.push(brick.coord);
+        }
+    }
+    for entry in &saved.journal {
+        if let Ok((seq, op)) = net::decode_journal_entry(&entry.bytes)
+            && seq == entry.seq
+            && op.body == net::BodyId::HOME
+        {
+            let plan = sim::plan_bricks(store, &op);
+            let undo = sim::write_plan_from(store, &plan, None, None);
+            diverged.extend(undo.bricks());
+            let plan = sim::plan_bricks(server_store, &op);
+            let undo = sim::write_plan_from(server_store, &plan, None, None);
+            diverged.extend(undo.bricks());
+        }
+    }
+    if !diverged.is_empty() {
+        store.refresh_lod(diverged.iter().copied());
+    }
+    (diverged, saved.last_seq)
+}
+
+/// Puts the camera where a restored player record left it and returns where the character is set
+/// down. Walking, the record holds the feet and the camera sits at the eyes; in noclip it holds
+/// the camera itself.
+fn restore_player_record(record: &sim::persist::PlayerRecord, camera: &mut Camera) -> [f64; 3] {
+    if record.camera_mode == sim::persist::CameraMode::Walking {
+        let length = record.position.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let eye_height = sim::Movement::default().eye_height;
+        let up = if length > 1e-6 {
+            record.position.map(|c| c / length)
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        camera.position = std::array::from_fn(|a| record.position[a] + up[a] * eye_height);
+    } else {
+        camera.position = record.position;
+    }
+    camera.carry_up(camera.position);
+    camera.yaw = record.yaw;
+    camera.pitch = record.pitch;
+    camera.roll = record.roll;
+    record.position
 }
 
 /// The progress of the loading thread's work for the progress screen (#417): the stage it is at,
@@ -1179,21 +1266,44 @@ fn publish_progress(progress: Option<&ProgressHandle>, label: &str, fraction: f6
     }
 }
 
-/// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
-/// cores in a release build (several times that in debug), so this runs on its own threads while
-/// the window is already up.
-#[cfg(test)]
-fn load_planet() -> Loaded {
-    load_planet_for(None, PlanetConfig::pinned(), None)
+/// Where a game launch opens or creates its Save (#62).
+struct SaveLaunch {
+    data_root: Option<std::path::PathBuf>,
+    settings: String,
 }
 
-/// [`load_planet`] for `planet`, with a flythrough script's places to find on it (#364), and an
-/// optional progress handle for the loading screen (#417).
+/// The Save a launch opens: the game gets one in its data folder; a flythrough never touches a
+/// player's Save, and tools and tests never reach here (#62).
+fn save_launch_for(
+    flight: bool,
+    data_root: Option<std::path::PathBuf>,
+    settings: &str,
+) -> Option<SaveLaunch> {
+    if flight {
+        return None;
+    }
+    data_root.map(|root| SaveLaunch {
+        data_root: Some(root),
+        settings: settings.to_string(),
+    })
+}
+
+#[cfg(test)]
+fn load_planet() -> Loaded {
+    load_planet_for(None, PlanetConfig::pinned(), None, None).expect("the Planet loads")
+}
+
+/// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
+/// cores in a release build (several times that in debug), so this runs on its own threads while
+/// the window is already up. For `planet`, with a flythrough script's places to find on it
+/// (#364), an optional progress handle for the loading screen (#417), and the Save a game launch
+/// opens or creates (none for tools, tests and flythroughs, so they never touch a player's Save).
 fn load_planet_for(
     script: Option<std::path::PathBuf>,
     planet: PlanetConfig,
     progress: Option<ProgressHandle>,
-) -> Loaded {
+    save_launch: Option<SaveLaunch>,
+) -> Result<Loaded, String> {
     eprintln!(
         "planet: seed {:#x}, radius {} km",
         planet.seed,
@@ -1220,14 +1330,55 @@ fn load_planet_for(
     );
     let water = game_tier();
     eprintln!("water tier: {water:?}");
-    let mut loaded = load(map, SPAWN_REACH, None, water)
+    // The Save is opened or created here, on the loading thread (except for a flythrough, which
+    // must never touch a player's Save).
+    let (save, restored, saved) = match save_launch {
+        Some(launch) => {
+            let (save, loaded) = open_save_launch(&launch, planet, map.size())?;
+            let restored = loaded.as_ref().map(save::LoadedSave::restored);
+            (Some(save), restored, loaded)
+        }
+        None => (None, None, None),
+    };
+    let mut loaded = load_with_save(map, SPAWN_REACH, None, water, saved.as_ref())
         .expect("the ground around the spawn fits the rings' buffers");
+    loaded.save = save;
+    loaded.restored = restored;
     // The flight's places are found here, on the loading thread, once the map is made: the tour's
     // searches take a few seconds and the window is not waiting on them.
     publish_progress(progress.as_ref(), "Finding the flight's places", 0.96);
     loaded.flight = script.map(|path| showcase::window::flight_of(&path, loaded.map.clone()));
     publish_progress(progress.as_ref(), "Ready", 1.0);
-    loaded
+    Ok(loaded)
+}
+
+/// Opens or creates the Save a game launch uses for `planet`, with `map_size` recorded on its
+/// home body (#62). A wrong schema or generator version, or a damaged Save, is a clear error and
+/// never overwrites the file.
+fn open_save_launch(
+    launch: &SaveLaunch,
+    planet: PlanetConfig,
+    map_size: u32,
+) -> Result<(save::Save, Option<save::LoadedSave>), String> {
+    let Some(data_root) = launch.data_root.as_deref() else {
+        return Err("cannot find a data folder for the Save".into());
+    };
+    let bodies = vec![save::BodyRecord {
+        body: net::BodyId::HOME,
+        kind: "planet".to_string(),
+        numbers: String::new(),
+        radius: planet.radius,
+        map_size,
+    }];
+    let opened = save::find_or_create(
+        data_root,
+        planet.seed,
+        planet.radius,
+        |id| save::Meta::new(id, "Home", planet.seed, launch.settings.clone()),
+        &bodies,
+    )
+    .map_err(|error| format!("cannot open Save: {error}"))?;
+    Ok((opened.save, opened.loaded))
 }
 
 /// The full-size world map of `seed` and `radius` (Voxels): read from the cache folder if it was
@@ -1412,13 +1563,17 @@ struct App {
     planet: PlanetConfig,
     planet_panel: PlanetPanel,
     /// The Planet, while it is still being generated.
-    loading: Option<Receiver<Loaded>>,
+    loading: Option<Receiver<Result<Loaded, String>>>,
     /// What the loading thread is doing, for the progress screen (#417).
     loading_progress: ProgressHandle,
     /// The Planet and the link to the server, once loaded.
     world: Option<World>,
     /// The in-process server, which runs the same simulation as the dedicated one.
     server: Option<ServerHandle>,
+    /// The Save writer for this Planet (#62), and the frame thread's saving costs.
+    save: Option<save::Save>,
+    last_save_sync: Instant,
+    save_costs: SaveFrameCosts,
     /// When the Planet was handed over, until the bands are first complete.
     filling_since: Option<Instant>,
     /// The frame thread's time on the scene, frame by frame.
@@ -1481,6 +1636,18 @@ struct App {
     cloud_rung: Option<usize>,
     /// Set when startup fails inside the event loop, which cannot return errors itself.
     error: Option<Box<dyn Error>>,
+}
+
+/// The frame thread's measured saving costs (#62): syncing the player and clock records to the
+/// writer, and asking the server for a checkpoint.
+#[derive(Clone, Debug, Default)]
+struct SaveFrameCosts {
+    sync_calls: u64,
+    sync_nanos: u64,
+    sync_max_nanos: u64,
+    checkpoint_requests: u64,
+    checkpoint_request_nanos: u64,
+    checkpoint_request_max_nanos: u64,
 }
 
 /// The latitude, in degrees, of `planet`'s Spawn as the client finds it ([`SPAWN_REACH`]): the one
@@ -1580,21 +1747,6 @@ impl App {
     }
 
     fn new(flight_run: Option<showcase::WindowRun>, planet: PlanetConfig) -> Self {
-        let (sender, receiver) = mpsc::channel();
-        let script = flight_run.as_ref().map(|run| run.script.clone());
-        eprintln!(
-            "planet: seed {:#x}, radius {} km (repeat with --seed {:#x} --radius-km {})",
-            planet.seed,
-            planet.radius_km(),
-            planet.seed,
-            planet.radius_km()
-        );
-        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
-        let progress = loading_progress.clone();
-        std::thread::spawn(move || {
-            // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet_for(script, planet, Some(progress)));
-        });
         let settings_path = settings::path();
         let settings = settings_path
             .as_deref()
@@ -1609,6 +1761,23 @@ impl App {
         if let Some(warning) = warning {
             eprintln!("warning: {warning}; the default bindings are used");
         }
+        let (sender, receiver) = mpsc::channel();
+        let script = flight_run.as_ref().map(|run| run.script.clone());
+        eprintln!(
+            "planet: seed {:#x}, radius {} km (repeat with --seed {:#x} --radius-km {})",
+            planet.seed,
+            planet.radius_km(),
+            planet.seed,
+            planet.radius_km()
+        );
+        let save_launch =
+            save_launch_for(flight_run.is_some(), save::data_dir(), &settings.to_text());
+        let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
+        let progress = loading_progress.clone();
+        std::thread::spawn(move || {
+            // The window may be gone before the Planet is ready; that is fine.
+            let _ = sender.send(load_planet_for(script, planet, Some(progress), save_launch));
+        });
         Self {
             window: None,
             renderer: None,
@@ -1621,6 +1790,9 @@ impl App {
             loading_progress,
             world: None,
             server: None,
+            save: None,
+            last_save_sync: Instant::now(),
+            save_costs: SaveFrameCosts::default(),
             filling_since: None,
             scene_work: SceneWork::default(),
             growth: GrowthWatch::default(),
@@ -1731,7 +1903,7 @@ impl App {
             return Ok(());
         };
         match receiver.try_recv() {
-            Ok(loaded) => {
+            Ok(Ok(mut loaded)) => {
                 self.loading = None;
                 self.camera = loaded.camera;
                 if let Some(renderer) = &mut self.renderer {
@@ -1747,9 +1919,43 @@ impl App {
                 let server_store = loaded.server_store;
                 // The single-player client may land its character anywhere (noclip), so it has
                 // debug rights.
-                let spawn_point = drop_point(loaded.ground);
+                let mut spawn_point = drop_point(loaded.ground);
+                let mut restored_clock = false;
+                if let Some(restored) = loaded.restored.take() {
+                    if let Some(record) = restored.player
+                        && record.body == net::BodyId::HOME
+                    {
+                        self.walking = record.camera_mode == sim::persist::CameraMode::Walking;
+                        spawn_point = restore_player_record(&record, &mut self.camera);
+                        self.fly.set_flight(record.fly);
+                        self.editor.tool = Tool {
+                            mode: record.tool,
+                            shape: record.shape,
+                            radius: record.radius,
+                            material: record.material,
+                            alignment: record.alignment,
+                        };
+                    }
+                    if let Some(clock) = restored.clock {
+                        *self.day.clock_mut() =
+                            sim::WorldClock::from_absolute_seconds(clock.seconds, clock.day_length);
+                        restored_clock = true;
+                    }
+                }
+                let save_sender = loaded.save.as_ref().map(save::Save::sender);
+                let restored_seq = loaded.restored_seq;
+                let restored_diverged = loaded.restored_diverged.clone();
                 self.server = Some(sim::spawn(
-                    move || sim::Server::new(server_store, spawn_point).with_debug_client(0),
+                    move || {
+                        let mut server = sim::Server::new(server_store, spawn_point)
+                            .with_debug_client(0)
+                            .with_global_seq(restored_seq)
+                            .with_diverged(restored_diverged);
+                        if let Some(sender) = save_sender {
+                            server = server.with_save(sender);
+                        }
+                        server
+                    },
                     vec![server_end],
                 ));
                 let mut world = World::new(loaded.scene, Predictor::new(loaded.store), client_end)
@@ -1761,10 +1967,11 @@ impl App {
                 world.spawn(spawn_point)?;
                 // The sky is fitted to the Spawn (#339): its hemisphere's calendar and its golden
                 // hour and bearing, so that the hero look holds there. A clock that nobody has
-                // set yet starts at the Spawn's morning golden hour.
+                // set yet starts at the Spawn's morning golden hour; a Save's clock is restored
+                // as it was left (#62).
                 let fit = sky_fit(Some(loaded.ground));
                 self.day.set_fit(fit);
-                if self.day.clock().epoch() == 0 {
+                if !restored_clock && self.day.clock().epoch() == 0 {
                     self.day.clock_mut().set_time_of_day(fit.start_time());
                 }
                 self.spawn = Some(loaded.ground);
@@ -1783,9 +1990,15 @@ impl App {
                     ));
                 }
                 self.world = Some(world);
+                self.save = loaded.save.take();
+                self.last_save_sync = Instant::now();
                 self.filling_since = Some(Instant::now());
                 self.clock =
                     FixedTimestep::new(Duration::from_secs(1) / TICK_RATE_HZ, MAX_TICKS_PER_FRAME);
+            }
+            Ok(Err(message)) => {
+                self.loading = None;
+                return Err(message.into());
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return Err("the Planet failed to generate".into()),
@@ -1793,8 +2006,151 @@ impl App {
         Ok(())
     }
 
+    /// The player's record for the Save (#62): the place, orientation, flight, tool, brush,
+    /// material and camera mode. Walking, the place is the character's feet; in noclip it is the
+    /// camera. `None` while the walking character has not spawned yet, so an earlier place is not
+    /// overwritten with the camera.
+    fn save_player(&self) -> Option<sim::persist::PlayerRecord> {
+        let tool = &self.editor.tool;
+        let position = if self.walking {
+            self.world.as_ref()?.feet()?
+        } else {
+            self.camera.position
+        };
+        Some(sim::persist::PlayerRecord {
+            body: net::BodyId::HOME,
+            position,
+            yaw: self.camera.yaw,
+            pitch: self.camera.pitch,
+            roll: self.camera.roll,
+            fly: self.fly.flight(),
+            tool: tool.mode,
+            shape: tool.shape,
+            radius: tool.radius,
+            alignment: tool.alignment,
+            material: tool.material,
+            camera_mode: if self.walking {
+                sim::persist::CameraMode::Walking
+            } else {
+                sim::persist::CameraMode::Noclip
+            },
+        })
+    }
+
+    /// Hands the player and World clock records to the Save writer, at most once a second unless
+    /// `force` (Esc and shutdown).
+    fn sync_save(&mut self, force: bool) {
+        let now = Instant::now();
+        if !force && now.duration_since(self.last_save_sync) < Duration::from_secs(1) {
+            return;
+        }
+        self.last_save_sync = now;
+        let (nanos, error) = {
+            let Some(save) = self.save.as_ref() else {
+                return;
+            };
+            let started = Instant::now();
+            if let Some(record) = self.save_player() {
+                let _ = save.set_player(0, record);
+            }
+            let clock = *self.day.clock();
+            let _ = save.set_clock(
+                net::BodyId::HOME,
+                clock.absolute_seconds(),
+                clock.day_length_seconds(),
+            );
+            let nanos = started.elapsed().as_nanos() as u64;
+            (nanos, save.take_error())
+        };
+        self.save_costs.sync_calls += 1;
+        self.save_costs.sync_nanos += nanos;
+        self.save_costs.sync_max_nanos = self.save_costs.sync_max_nanos.max(nanos);
+        if let Some(error) = error {
+            eprintln!("Save: {error}");
+        }
+    }
+
+    /// Asks the in-process server for a checkpoint (Esc in single-player, and shutdown).
+    fn request_save_checkpoint(&mut self) {
+        self.sync_save(true);
+        let (nanos, checkpoint) = {
+            let Some(server) = self.server.as_ref() else {
+                return;
+            };
+            let staged = self.save.is_some();
+            let started = Instant::now();
+            if staged {
+                server.request_checkpoint();
+            }
+            (started.elapsed().as_nanos() as u64, staged)
+        };
+        if checkpoint {
+            self.save_costs.checkpoint_requests += 1;
+            self.save_costs.checkpoint_request_nanos += nanos;
+            self.save_costs.checkpoint_request_max_nanos =
+                self.save_costs.checkpoint_request_max_nanos.max(nanos);
+        }
+    }
+
+    /// Stops the server, checkpoints the Save and closes its writer, reporting the measured costs
+    /// (#62).
+    fn close_save(&mut self) {
+        self.sync_save(true);
+        if let Some(handle) = self.server.take() {
+            let mut server = handle.stop();
+            let costs = server.save_costs().clone();
+            server.checkpoint_now();
+            let avg = |total: u64, count: u64| {
+                if count == 0 {
+                    0.0
+                } else {
+                    total as f64 / count as f64 / 1000.0
+                }
+            };
+            eprintln!(
+                "Save server tick: journal append {} calls, avg {:.2} us, max {:.1} us; checkpoint {} ticks, avg {:.2} us, max {:.1} us (tick budget {:.2} ms); handoff max {:.1} us",
+                costs.journal_appends,
+                avg(costs.journal_append_nanos, costs.journal_appends),
+                costs.journal_append_max_nanos as f64 / 1000.0,
+                costs.checkpoint_ticks,
+                avg(costs.checkpoint_tick_nanos, costs.checkpoint_ticks),
+                costs.checkpoint_tick_max_nanos as f64 / 1000.0,
+                1000.0 / f64::from(sim::TICK_RATE_HZ),
+                costs.checkpoint_handoff_max_nanos as f64 / 1000.0,
+            );
+        }
+        if let Some(mut save) = self.save.take() {
+            if let Err(error) = save.finish() {
+                eprintln!("Save: {error}");
+            }
+            if let Some(error) = save.take_error() {
+                eprintln!("Save: {error}");
+            }
+        }
+        let costs = &self.save_costs;
+        let avg = |total: u64, count: u64| {
+            if count == 0 {
+                0.0
+            } else {
+                total as f64 / count as f64 / 1000.0
+            }
+        };
+        if costs.sync_calls > 0 {
+            eprintln!(
+                "Save frame thread: metadata sync {} calls, avg {:.2} us, max {:.1} us; checkpoint requests {} calls, avg {:.2} us, max {:.1} us",
+                costs.sync_calls,
+                avg(costs.sync_nanos, costs.sync_calls),
+                costs.sync_max_nanos as f64 / 1000.0,
+                costs.checkpoint_requests,
+                avg(costs.checkpoint_request_nanos, costs.checkpoint_requests),
+                costs.checkpoint_request_max_nanos as f64 / 1000.0,
+            );
+        }
+    }
+
     /// Drops the Planet that is loaded and starts making another of `planet`, chosen by the
-    /// in-game control (#397): nothing is kept between launches until saves exist (#62).
+    /// in-game control (#397): the old Save is checkpointed and closed, and the new Planet opens
+    /// its own Save (#62).
     fn start_planet(&mut self, planet: PlanetConfig) {
         eprintln!(
             "planet: making seed {:#x}, radius {} km (repeat with --seed {:#x} --radius-km {})",
@@ -1803,21 +2159,22 @@ impl App {
             planet.seed,
             planet.radius_km()
         );
+        self.close_save();
         self.planet = planet;
         self.planet_panel = PlanetPanel::of(planet);
         self.world = None;
-        self.server = None;
         self.flying = None;
         self.flight_run = None;
         self.finished = false;
         self.spawn = None;
         self.eyes = None;
         self.filling_since = None;
+        let save_launch = save_launch_for(false, save::data_dir(), &self.settings.to_text());
         let (sender, receiver) = mpsc::channel();
         let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
         let progress = loading_progress.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(load_planet_for(None, planet, Some(progress)));
+            let _ = sender.send(load_planet_for(None, planet, Some(progress), save_launch));
         });
         self.loading_progress = loading_progress;
         self.loading = Some(receiver);
@@ -2539,7 +2896,11 @@ impl App {
             }
         } else if pressed && !used_by_overlay && !self.editor.palette_open {
             match action {
-                Action::FreeMouse if !repeat => self.grab(false),
+                Action::FreeMouse if !repeat => {
+                    self.grab(false);
+                    // Playing alone, Esc checkpoints the Save (#62).
+                    self.request_save_checkpoint();
+                }
                 // Switches between walking and the debug noclip camera.
                 Action::ToggleNoclip if !repeat => {
                     if let Err(err) = self.toggle_noclip() {
@@ -2832,19 +3193,20 @@ impl ApplicationHandler for App {
             self.error = Some(err);
             event_loop.exit();
         }
+        self.sync_save(false);
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        // Dropping the handle tells the server thread to stop; it is not waited for, since it
-        // may still be starting up. Its end of the loopback goes when the thread does.
         if let Some(summary) = self.scene_work.summary() {
             eprintln!("{summary}");
         }
+        // The server is stopped and checkpointed, and the Save writer flushed, on the way out
+        // (#62). The World is still here so the walking player's feet are what is saved.
+        self.close_save();
         self.world = None;
-        self.server = None;
         // Drop the renderer (and its surface) before the window it draws to.
         self.gui = None;
         self.renderer = None;
@@ -3601,5 +3963,190 @@ mod tests {
                 machine::Profile::LOW_END
             );
         }
+    }
+
+    fn save_test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bhayanak-client-save-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn save_test_player() -> sim::persist::PlayerRecord {
+        sim::persist::PlayerRecord {
+            body: net::BodyId::HOME,
+            position: [1000.0, 0.0, 0.0],
+            yaw: 0.5,
+            pitch: -0.25,
+            roll: 0.125,
+            fly: true,
+            tool: net::EditMode::Place,
+            shape: net::Shape::Cylinder,
+            radius: 7,
+            alignment: net::Alignment::World,
+            material: brick_store::Material(7),
+            camera_mode: sim::persist::CameraMode::Walking,
+        }
+    }
+
+    fn save_test_bodies() -> Vec<save::BodyRecord> {
+        vec![save::BodyRecord {
+            body: net::BodyId::HOME,
+            kind: "planet".to_string(),
+            numbers: String::new(),
+            radius: 1000,
+            map_size: 4096,
+        }]
+    }
+
+    fn save_test_stone() -> BrickStore {
+        let mut store = BrickStore::new();
+        for x in -3..=2 {
+            for y in -3..=2 {
+                for z in -3..=2 {
+                    store.insert(
+                        brick_store::BrickCoord([x, y, z]),
+                        brick_store::Brick::solid(brick_store::Material(7)),
+                    );
+                }
+            }
+        }
+        store
+    }
+
+    #[test]
+    fn the_game_opens_the_same_save_and_restores_the_place_clock_and_tool() {
+        let root = save_test_dir("launch");
+        let launch = SaveLaunch {
+            data_root: Some(root.clone()),
+            settings: "settings".to_string(),
+        };
+        let planet = PlanetConfig::from_km(SEED, 25);
+        let (save, loaded) = open_save_launch(&launch, planet, 256).unwrap();
+        assert!(loaded.is_none(), "the first launch creates a Save");
+        let player = save_test_player();
+        save.set_player(0, player).unwrap();
+        let clock = WorldClock::new(0.25, 1800.0).on_day(4);
+        save.set_clock(
+            net::BodyId::HOME,
+            clock.absolute_seconds(),
+            clock.day_length_seconds(),
+        )
+        .unwrap();
+        let db = save.database().to_path_buf();
+        let mut save = save;
+        save.finish().unwrap();
+
+        // A second launch finds the same Save by seed and radius, in the folder named by its
+        // fixed Save id, and restores the place, clock and tool.
+        let (mut reopened, loaded) = open_save_launch(&launch, planet, 256).unwrap();
+        let loaded = loaded.expect("the second launch opens the existing Save");
+        assert_eq!(
+            loaded.meta.save_id,
+            db.parent().unwrap().file_name().unwrap().to_string_lossy(),
+            "the Save folder is named by its fixed Save id"
+        );
+        assert_eq!(
+            db.parent().unwrap().parent().unwrap(),
+            save::saves_root(&root).as_path()
+        );
+        assert_eq!(loaded.players, vec![(0u8, player)]);
+        let restored = loaded.restored();
+        let record = restored.player.unwrap();
+        let mut camera = spawn_camera([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let feet = restore_player_record(&record, &mut camera);
+        assert_eq!(feet, player.position, "the player's place is restored");
+        let eye_height = sim::Movement::default().eye_height;
+        assert!((camera.position[0] - (player.position[0] + eye_height)).abs() < 1e-9);
+        assert_eq!(
+            (camera.yaw, camera.pitch, camera.roll),
+            (player.yaw, player.pitch, player.roll)
+        );
+        let stored_clock = restored.clock.unwrap();
+        let back = WorldClock::from_absolute_seconds(stored_clock.seconds, stored_clock.day_length);
+        assert_eq!(back.day(), clock.day());
+        assert!((back.time_of_day() - clock.time_of_day()).abs() < 1e-12);
+        reopened.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_client_applies_a_saves_bricks_and_journal_to_both_stores() {
+        let root = save_test_dir("apply");
+        let dir = root.join("save");
+        let meta = save::Meta::new("test", "Test Save", SEED, "settings");
+        let save = save::create(&dir, &meta, &save_test_bodies()).unwrap();
+        let mut server = sim::Server::new(save_test_stone(), [0.0; 3])
+            .without_dig_timing()
+            .with_save(save.sender());
+        let (client, end) = net::loopback();
+        client
+            .send(net::ClientMessage::Spawn {
+                spawn: 1,
+                position: [0.0; 3],
+            })
+            .unwrap();
+        server.tick(std::slice::from_ref(&end));
+        client
+            .send(net::ClientMessage::Edit {
+                client_seq: 0,
+                op: net::EditOp::dig_sphere(brick_store::VoxelCoord([3, 3, 3]), 2),
+            })
+            .unwrap();
+        server.tick(std::slice::from_ref(&end));
+        server.request_checkpoint();
+        while server.checkpoint_pending() {
+            server.tick(std::slice::from_ref(&end));
+        }
+        client
+            .send(net::ClientMessage::Edit {
+                client_seq: 1,
+                op: net::EditOp::dig_sphere(brick_store::VoxelCoord([1, 1, 1]), 1),
+            })
+            .unwrap();
+        server.tick(std::slice::from_ref(&end));
+        let expected = server.store().content_hash();
+        let mut save = save;
+        save.flush().unwrap();
+        save.finish().unwrap();
+        drop(server);
+
+        let opened = save::open(&dir).unwrap();
+        assert!(
+            !opened.loaded.bricks.is_empty(),
+            "the checkpoint is in the Save"
+        );
+        assert_eq!(
+            opened.loaded.journal.len(),
+            1,
+            "the later Edit is only in the Journal"
+        );
+        let mut client_store = save_test_stone();
+        let mut server_store = save_test_stone();
+        let (diverged, seq) =
+            apply_saved_to_stores(&mut client_store, &mut server_store, &opened.loaded);
+        assert_eq!(
+            seq, 2,
+            "the server continues numbering Edits after the Save"
+        );
+        assert!(!diverged.is_empty());
+        assert_eq!(client_store.content_hash(), expected);
+        assert_eq!(server_store.content_hash(), expected);
+        drop(opened.save);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flythroughs_and_missing_data_folders_get_no_save_launch() {
+        let root = save_test_dir("launch-wiring");
+        assert!(save_launch_for(true, Some(root.clone()), "s").is_none());
+        assert!(save_launch_for(false, None, "s").is_none());
+        let launch = save_launch_for(false, Some(root.clone()), "s").expect("the game gets a Save");
+        assert_eq!(launch.data_root, Some(root.clone()));
+        assert_eq!(launch.settings, "s");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

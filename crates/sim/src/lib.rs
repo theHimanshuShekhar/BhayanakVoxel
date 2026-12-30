@@ -5,6 +5,7 @@ mod character;
 mod edit;
 mod ground;
 mod movement;
+pub mod persist;
 mod prediction;
 mod server;
 mod world_clock;
@@ -25,7 +26,7 @@ pub use edit::{
 pub use ground::{Footing, Ground};
 pub use movement::{ConfigError, Movement, MovementConfig};
 pub use prediction::{Predictor, SharedStore, same_tool};
-pub use server::{Outcome, Server, ServerHandle, TICK_RATE_HZ, spawn};
+pub use server::{Outcome, SaveCosts, Server, ServerHandle, TICK_RATE_HZ, spawn};
 pub use world_clock::{
     DAYS_PER_SEASON, DEFAULT_DAY_LENGTH_SECONDS, NEW_PLANET_DAY, WorldClock, YEAR_DAYS,
 };
