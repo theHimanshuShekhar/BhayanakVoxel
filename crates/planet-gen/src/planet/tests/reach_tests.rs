@@ -195,7 +195,7 @@ fn what_is_within_reach_is_the_same_at_1_4_and_all_threads_at_each_tier() {
         let alone = hashes(1, metres);
         assert!(alone.iter().any(|&(reach, _)| reach));
         assert!(alone.iter().any(|&(reach, _)| !reach));
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert_eq!(
                 hashes(threads, metres),
                 alone,
@@ -220,7 +220,7 @@ fn air_below_is_the_same_at_1_4_and_all_threads_near_water() {
     let alone = answers(1);
     assert!(alone.iter().any(|&air| air));
     assert!(alone.iter().any(|&air| !air));
-    for threads in [4, machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads()]) {
         assert_eq!(answers(threads), alone, "{threads} threads");
     }
 }

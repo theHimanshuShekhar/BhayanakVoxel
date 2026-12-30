@@ -6485,7 +6485,7 @@ fn the_drawn_set_at(place: Place) {
     let mut mismatches = Vec::new();
     for metres in [2.0, 8.0] {
         let mut first = None;
-        for cores in [1, 4, machine::threads()] {
+        for cores in machine::thread_counts([1, 4, machine::threads()]) {
             let run = machine::with_cores(cores, || beside_water(place, metres, Run::Stepped));
             let first = first.get_or_insert_with(|| run.clone());
             assert_eq!(&run, first, "{place:?} {metres} m, {cores} threads");
@@ -6545,7 +6545,7 @@ fn beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each
     for metres in [2.0, 8.0] {
         let stepped = beside_water(Place::Lake, metres, Run::Stepped);
         assert_eq!(stepped.0, pinned_drawn_hash(Place::Lake, metres));
-        for workers in [1, 4, machine::threads()] {
+        for workers in machine::thread_counts([1, 4, machine::threads()]) {
             assert_eq!(
                 beside_water(Place::Lake, metres, Run::Threads(workers)),
                 stepped,

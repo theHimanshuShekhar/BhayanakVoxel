@@ -1,0 +1,16 @@
+[package]
+name = "save"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+brick-store.workspace = true
+net.workspace = true
+planet-gen.workspace = true
+sim.workspace = true
+# One SQLite `world.db` per Save (ADR 0010, #62), with SQLite built from the bundled source so the
+# game needs no system SQLite.
+rusqlite = { version = "0.41.0", features = ["bundled"] }
+# Diverged bricks are stored as zstd snapshots.
+zstd = "0.14.6"

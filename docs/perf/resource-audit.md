@@ -2399,3 +2399,61 @@ non-empty blocks stay; then the candidate's height work (`relief_and_steepening`
 `ridged`, about half of a cold far pass) and `Tree::new`. Leaving empty entries out of the coarse table
 alone was tried and gave no clear gain (63.5 to 67.1 CPU s for levels 7 and 8, one pair), so it is not
 in.
+
+**Far-tree coarse cache, later on 2026-12-30.** The coarse cache now keeps compact far copies
+(`Tree::far`): only the shapes that show at levels 6 to 8 (the leaf masses, the envelope and wood at
+least 8 Voxels wide) and the fields a far brick and `reaches` read; `coarse_entry` makes them once
+per block, while the cube cache keeps the whole trees for the tools, hashes, sites, hollow rooms and
+point queries (`plants_in_box` reads the cube cache directly). `keep_coarse` keeps an empty block
+only in a free slot or one holding another empty block, so air does not push out a block with
+Plants, and the slot table is sized at 2 KiB a slot (was 8 KiB), with its own bytes taken out of
+each shard's budget, so the budget rather than direct-mapped collisions limits a full cache and the
+whole cache stays within `CoarseBudget`. `CoarseBudget::of` is unchanged: 16 MiB floor, 40 MiB on
+the low-end reference, 256 MiB ceiling; the low-end budget does not grow. On the test boxes the
+coarse cache's entries fell from 3 981 024 to 3 285 780 bytes at the low-end budget and from
+4 126 832 to 3 286 284 at the ceiling; with the slot tables (0.16 and 1.05 MB) the caches held
+3 449 620 and 4 334 860 bytes, both within their budgets (down from 4 021 984 and 4 388 976 bytes).
+
+Far bricks, one old/new pair on the dev box (same harness, `BHAYANAK_MEMORY_MIB=2048`, cache hit,
+load about 14, forest, 217 level-7 and 207 level-8 bricks): levels 6 to 8 took **44.2 to 34.9 CPU
+s**; level 7 cold/warm 5.21/1.07 to 4.82/0.95 ms a brick; level 8 cold/warm 31.46/22.54 to
+23.30/6.47 ms a brick. A memory probe with the same budget (coarse 16 MiB, site floor) at level 8
+held 7 MiB of coarse trees against 6 MiB (more non-empty blocks kept, within the budget), 39 MiB of
+site trees either way, RSS 1 736 160 to 1 735 808 KiB and peak RSS 1 806 788 to 1 806 676 KiB.
+`check.sh` (ring, walk replay, 39 level hashes, Guard), the golden tests and the pinned brick tests
+are equal; the coarse cache test holds the same boxes at 1, 4 and all threads at both ends of the
+budget, and the far copy test checks the shapes and claims at levels 6 to 8. Still to do in #482:
+the candidate's height work (`relief_and_steepening`, `Detail::height`, `ridged`, about half of a
+cold far pass), `Tree::new`, and the `dead.rs` piece-pair box test.
+
+**Far-tree generation, later on 2026-12-31.** Four more bit-identical changes, all in how a result
+is reached and never what it is:
+
+- `Detail::height_bounds_near` keeps the sum of the first four octaves (and `Ridged::bounds_near`
+  the first two of the ridged layer) in the cache, and `Detail::height` / `Ridged::height` at
+  Voxel size 1 start from that sum and add the remaining octaves in the same order.
+- `dead.rs`: `hold` skips a pair of pieces whose boxes do not overlap before the exact ends-in-box
+  test; `carried` tests reach boxes and axis boxes before exact distances, uses one point for a
+  blob or a cone and three for a limb, exits `within` on any squared axis term over 1 (all terms
+  are not negative), and finds the nearest axis by the least squared distance with box-gap pruning
+  (the square root keeps the order).
+- Tree cube sites: `plant_sites_in` keeps up to 2048 cubes of the trees' layer in a thread-local
+  table keyed by the planet's `sites_id` and the cube. Crowding asks for the sites of the cubes
+  round a tree before those cubes are built, which used to recompute every candidate of about
+  13 500 neighbour cubes at level 8; the later `make_plants` pass reads them back instead. Layer
+  `Trees` only; the 2048 entries take a few MiB at most per thread and are keyed per planet.
+- `Site::about` returns the height and the crown radius from the same draw stream rather than
+  running it twice for each neighbour.
+
+Far forest bricks, one old/new pair of saved baseline and new release binaries
+(`bench_482`, `BHAYANAK_MEMORY_MIB=2048`, `--half 2`, 125 bricks a level, cold pass, Temperate
+forest and Jungle, medians of four alternating runs, other apps on the box so times moved by up
+to 10% between rounds): level 8 cold Temperate forest **2.992 to 2.477 CPU s** (23.9 to 19.8 ms a
+brick, -17%), Jungle **1.993 to 1.625 s** (15.9 to 13.0 ms, -18%); levels 6 to 8 together **6.97
+to 5.84 CPU s** (-16%). Every level hash matches the baseline at 125 bricks a level (Temperate
+forest 6/7/8 `ddb99708b5647bd9` / `473d30036d3ec7b8` / `f6c41915ff89068c`, Jungle
+`c92f85d270ecad44` / `3549590e94509c33` / `1fc812cf53befbf5`). The golden tests, pinned bricks,
+coarse-cache determinism at 1, 4 and all threads, forest, dead-wood and detail tests and
+`fmt`/`clippy` pass. Remaining in #482: `Tree::new` (`Builder` and harmony, the largest piece of the
+level-8 profile after the sites reuse) and the rest of the candidate's field blending and
+`relief_and_steepening`.

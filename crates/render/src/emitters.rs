@@ -1159,7 +1159,8 @@ mod tests {
         let camera = Some([5000.0, 100.0, 400.0]);
         let build = || Emitters::pack_with_weights(&boxes, &weights, budget, camera);
         let all = build();
-        for cores in [1, 4] {
+        // `all` above is the machine's own count: not done again.
+        for cores in [1, 4].into_iter().filter(|&c| c != machine::threads()) {
             assert_eq!(machine::with_cores(cores, build), all, "{cores} threads");
         }
     }
@@ -1363,7 +1364,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     fn time_the_build() {
         for n in [1_024, 4_096, 10_000, 16_384, 131_072] {
             let (boxes, weights) = lamp_field(n);
-            for cores in [1, 4, machine::threads()] {
+            for cores in machine::thread_counts([1, 4, machine::threads()]) {
                 let mut best = f64::MAX;
                 for _ in 0..7 {
                     let started = std::time::Instant::now();

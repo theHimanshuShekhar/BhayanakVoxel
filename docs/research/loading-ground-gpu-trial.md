@@ -2,10 +2,11 @@
 
 A trial on `proto/ground-gpu-trial-562`, not for main. It asks how fast and how exact a small part
 of the ground is when a compute shader builds it, against the compute-shader pass marks set in
-#560. The trial code is [ground_gpu_trial.rs](../../crates/render/examples/ground_gpu_trial.rs),
-[ground_gpu_trial_tile.wgsl](../../crates/render/examples/ground_gpu_trial_tile.wgsl) and
-[ground_gpu_trial_fill.wgsl](../../crates/render/examples/ground_gpu_trial_fill.wgsl). It changes
-nothing in the game or the generator.
+#560. The trial code is on the `proto/ground-gpu-trial-562` branch:
+[ground_gpu_trial.rs](https://github.com/theHimanshuShekhar/BhayanakVoxel/blob/proto/ground-gpu-trial-562/crates/render/examples/ground_gpu_trial.rs),
+[ground_gpu_trial_tile.wgsl](https://github.com/theHimanshuShekhar/BhayanakVoxel/blob/proto/ground-gpu-trial-562/crates/render/examples/ground_gpu_trial_tile.wgsl) and
+[ground_gpu_trial_fill.wgsl](https://github.com/theHimanshuShekhar/BhayanakVoxel/blob/proto/ground-gpu-trial-562/crates/render/examples/ground_gpu_trial_fill.wgsl).
+It changes nothing in the game or the generator.
 
 The CPU tiles trial (#561) has not been compiled or measured; this trial takes its tile and patch
 definitions from that branch (`3be792bd`). Everything labelled **measured** below comes from one

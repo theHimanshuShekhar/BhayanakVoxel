@@ -426,6 +426,23 @@ impl Glaciers {
         most
     }
 
+    /// The least top, in units of the map's elevation, over the texels `i0..=i1` by `j0..=j1` of
+    /// `face` (which may reach beyond its edges): `None` if any of them has none. A
+    /// [`Glaciers::sample`] in the cells between them is at least this, as each [`curve`] stays
+    /// between the two texels it is between.
+    pub(super) fn lowest(&self, face: usize, i: (i32, i32), j: (i32, i32)) -> Option<i16> {
+        if self.index.is_empty() {
+            return None;
+        }
+        let mut least = i16::MAX;
+        for y in j.0..=j.1 {
+            for x in i.0..=i.1 {
+                least = least.min(self.beyond(face, x, y)?);
+            }
+        }
+        Some(least)
+    }
+
     /// The bytes of the cache file's section: the radius, the count of tiles, their numbers,
     /// their tops, their snow lines, and the marks.
     pub(super) fn encode(&self) -> Vec<u8> {

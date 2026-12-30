@@ -179,7 +179,7 @@ fn the_bricks_by_rivers_and_lakes_are_the_same_at_1_4_and_all_threads() {
     };
     let alone = hashes(1);
     assert!(alone.iter().any(|&h| h != alone[0]));
-    for threads in [4, machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads()]) {
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }
@@ -498,6 +498,7 @@ fn the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out() {
         evaluated += EVALUATED.with(|made| made.get()) - before;
     }
     let share = evaluated as f64 / made as f64;
+    println!("{evaluated} of {made} bricks worked out: {share:.3}");
     assert!(made > 20_000, "{made}");
     assert!(
         share < 0.2,
