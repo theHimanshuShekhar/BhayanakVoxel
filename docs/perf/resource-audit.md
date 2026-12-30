@@ -2352,3 +2352,18 @@ density cache's fill remains cloud-only.
   Reference accumulates in a tour sheet. The mist-only clear-sky pass adds a cloud pass where there
   was none; its wall cost on the 4090 is unmeasured from this environment. Stream bench not expected
   to move (the loader and culling are unchanged): the `needs-stream-bench` run records it.
+
+## Cheaper bricks after terrain wave 2 (#482, #671)
+
+2026-12-30, generator 41, every brick and hash as before. Three hot paths, found with a sampled
+profile of the Spawn ring and of 300 000 level-0 bricks replayed from the kilometre walk. The shares
+are of those profiles; the box was shared (5 cores, load 10 to 22), so shares are firmer than times.
+
+| Path | Before | After |
+| --- | --- | --- |
+| Bare ground check (`Planet::may_be_bare`): asks the box's middle and a loose range first, the exact field range only when they cannot tell | `brick_layers` 12.4%, `warped_box` 12.5% of the ring | 2.2%, 3.3% |
+| Glacier block read (`Glaciers::block`): a row in one or two pieces, not sixteen texels one at a time | lookup 12.5% of the replay | 0.8% |
+| Bed step (`Strata::step`): the bed's pair of layers read once per point, not twice | 22.6% of the replay | 14.8% |
+
+Open: the coarse cache (#431) never evicts, so a full shard turns away new blocks. That and the Plant
+rewrite at levels 6 to 8 are the next pieces of #482.

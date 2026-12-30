@@ -3011,13 +3011,16 @@ mod tests {
         let planet = terrain_planet();
         let from = planet.mixer.rock().0;
         let (mut boxes, mut sets, mut stepping) = (0, 0, 0);
+        // The golden angle as a turn (its cosine and sine), stepped once a box.
+        let (cos, sin) = (-0.737_368_878_078_320_4, 0.675_490_294_261_523_8);
+        let mut turn: (f64, f64) = (1.0, 0.0);
         for n in 0..6000 {
             // A golden spiral over the sphere, so that every face and its edges are taken.
             let z = 1.0 - 2.0 * (f64::from(n) + 0.5) / 6000.0;
-            let turn = f64::from(n) * 2.399963229728653;
+            turn = (turn.0 * cos - turn.1 * sin, turn.0 * sin + turn.1 * cos);
             let across = (1.0 - z * z).sqrt();
             let radius = planet.shape.sea;
-            let centre = [across * turn.cos(), across * turn.sin(), z].map(|d| d * radius);
+            let centre = [across * turn.0, across * turn.1, z].map(|d| d * radius);
             let size = f64::from(1u32 << (n % 10));
             let corners: [[f64; 3]; 8] = std::array::from_fn(|c| {
                 std::array::from_fn(|k| centre[k] + if c >> k & 1 == 0 { -4.0 } else { 4.0 } * size)
