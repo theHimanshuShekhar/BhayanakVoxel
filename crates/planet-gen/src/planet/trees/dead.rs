@@ -763,6 +763,21 @@ impl Piece {
         let (d, r) = self.off(p);
         d <= 0.5 || (self.trunk && d <= 0.6 * r)
     }
+
+    /// A box in the tree's frame that holds every point within [`hold`]'s reach of this piece:
+    /// the segment's box widened by the greatest radius and half a Voxel, with room for rounding.
+    fn reach_box(&self) -> ([f64; 3], [f64; 3]) {
+        let reach = self.ra.max(self.rb) + 0.5 + 1e-4;
+        (
+            std::array::from_fn(|a| self.a[a].min(self.b[a]) - reach),
+            std::array::from_fn(|a| self.a[a].max(self.b[a]) + reach),
+        )
+    }
+}
+
+/// Whether `p` is in the box `(low, high)`.
+fn in_box(p: [f64; 3], (low, high): ([f64; 3], [f64; 3])) -> bool {
+    (0..3).all(|a| low[a] <= p[a] && p[a] <= high[a])
 }
 
 /// How far `p` is from the nearest axis of `pieces`.
@@ -906,6 +921,8 @@ fn hold(wood: &mut Vec<Prim>, gone: &mut Vec<Piece>) {
     let Some(foot) = wood.iter().position(|p| p.trunk && Piece::of(p).is_some()) else {
         return;
     };
+    let boxes: Vec<Option<([f64; 3], [f64; 3])>> =
+        pieces.iter().map(|p| p.map(|p| p.reach_box())).collect();
     // A piece that is no limb, as a buttress, stays.
     let mut held: Vec<bool> = pieces.iter().map(Option::is_none).collect();
     held[foot] = true;
@@ -915,14 +932,28 @@ fn hold(wood: &mut Vec<Prim>, gone: &mut Vec<Piece>) {
     };
     let mut next = vec![foot];
     while let Some(i) = next.pop() {
-        let Some(from) = pieces[i] else { continue };
+        let (Some(from), Some(from_box)) = (pieces[i], boxes[i]) else {
+            continue;
+        };
         for (j, to) in pieces.iter().enumerate() {
-            let Some(to) = to else { continue };
-            if !held[j]
-                && (inside(&from, to.a)
-                    || inside(&from, to.b)
-                    || inside(to, from.a)
-                    || inside(to, from.b))
+            let (Some(to), Some(to_box)) = (to, boxes[j]) else {
+                continue;
+            };
+            if held[j] {
+                continue;
+            }
+            // The four ends are each inside the other piece only if they are in its box first.
+            if !(in_box(to.a, from_box)
+                || in_box(to.b, from_box)
+                || in_box(from.a, to_box)
+                || in_box(from.b, to_box))
+            {
+                continue;
+            }
+            if inside(&from, to.a)
+                || inside(&from, to.b)
+                || inside(to, from.a)
+                || inside(to, from.b)
             {
                 held[j] = true;
                 next.push(j);
