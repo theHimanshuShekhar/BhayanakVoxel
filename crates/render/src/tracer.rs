@@ -1392,6 +1392,12 @@ fn compute_pipeline(
         Some(hw) => shaders::hardware(&source, hw.any_hit_shadows),
         None => source,
     };
+    // lavapipe alone (#712).
+    let source = if device.adapter_info().driver == "llvmpipe" {
+        shaders::llvmpipe(&source, entry_point).into_owned()
+    } else {
+        source
+    };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
