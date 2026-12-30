@@ -105,15 +105,22 @@ pub struct Settings {
     pub shadows: shadows::Settings,
     /// Primary's GI against the Reference's truth in each view, and the dig (#54).
     pub gi: gi::Settings,
-    /// Whether to run the three full-planet views of #399 and the pinned motion score. Off for
-    /// `--short`, whose smoke test is the patch views and does not build the 320 km map.
+    /// Whether to run the three full-planet views of #399 and the pinned motion score. Off unless
+    /// `--world-views` asks for them: they gate nothing and take most of the phase's time. Always
+    /// off for `--short`, which does not build the 320 km map.
     pub world_views: bool,
 }
 
 impl Settings {
     /// The measurement: 1440p for the default `--size` (twice the traced size, the size that the
-    /// player sees), the ladder of ADR 0005, FLIP.
-    pub fn full(traced: (u32, u32), truth_spp: Option<u32>, flip_gamma22: bool) -> Self {
+    /// player sees), the ladder of ADR 0005, FLIP. `world_views` adds the full-planet views and
+    /// the motion score.
+    pub fn full(
+        traced: (u32, u32),
+        truth_spp: Option<u32>,
+        flip_gamma22: bool,
+        world_views: bool,
+    ) -> Self {
         Self {
             size: (traced.0 * 2, traced.1 * 2),
             checkpoints: CHECKPOINTS.to_vec(),
@@ -126,7 +133,7 @@ impl Settings {
                 truth_spp.unwrap_or(DEFAULT_TRUTH_SPP),
             ),
             gi: gi::Settings::full((traced.0 * 2, traced.1 * 2)),
-            world_views: true,
+            world_views,
         }
     }
 
@@ -197,8 +204,8 @@ pub struct ConvergenceReport {
     pub shadows: shadows::ShadowsReport,
     /// Primary's GI against truth in each of `views` (their `gi`), the dig, and the gates of #54.
     pub gi: gi::GiReport,
-    /// The pinned moving path's temporal-stability (ghosting) score (#399): null without FLIP's
-    /// full phase (`--short`), or when the full-planet views did not run.
+    /// The pinned moving path's temporal-stability (ghosting) score (#399): null unless
+    /// `--world-views` asked for it (never with `--short`).
     pub motion: Option<motion::MotionReport>,
 }
 
@@ -1253,7 +1260,7 @@ mod tests {
         let short = Settings::short((160, 90), None);
         assert!(!short.flip);
         assert_eq!(short.size, (80, 45));
-        let full = Settings::full((1280, 720), None, false);
+        let full = Settings::full((1280, 720), None, false, false);
         assert!(full.flip);
         assert_eq!(full.size, (2560, 1440));
         assert_eq!(full.checkpoints, CHECKPOINTS);
@@ -1262,14 +1269,18 @@ mod tests {
             !short.world_views,
             "--short leaves the full-planet views out"
         );
-        assert!(full.world_views, "the full phase runs them");
+        assert!(!full.world_views, "off by default");
+        assert!(
+            Settings::full((1280, 720), None, false, true).world_views,
+            "--world-views runs them"
+        );
         assert_eq!(
-            Settings::full((1280, 720), Some(8192), false).truth_spp,
+            Settings::full((1280, 720), Some(8192), false, false).truth_spp,
             8192
         );
         // Two truths and the run: 2 * 8192 + 1024 samples a view.
         assert_eq!(
-            Settings::full((1280, 720), Some(8192), false).samples_per_view(),
+            Settings::full((1280, 720), Some(8192), false, false).samples_per_view(),
             17_408
         );
     }
