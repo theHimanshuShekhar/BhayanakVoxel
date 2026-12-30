@@ -2179,6 +2179,21 @@ The order is now: the bubble within about 25 m (ground and its trees), then what
 - **The scene thread** used 0.47 to 0.50 of a core on average, over 0.7 of one in about a third of the seconds (mostly taking finished bricks in), and held the workers back by 0.1 to 0.2 of 14 on average: not what limits loading here.
 - **Memory with mimalloc.** At the same number of finished jobs (480 000) the peak working set so far was 6.9 GB with the process heap and 7.2 to 7.5 GB with mimalloc, so about 0.2 to 0.6 GB of the 2.1 GB above is the allocator and the rest is more of the world loaded (4 million further jobs). The heap also gave memory back late in its runs (down to 4.4 to 5.5 GB), mimalloc did not.
 
+## The middle step reaches 200 m (#551)
+
+On the 4090 PC ground within 100 m was complete after 63 s and within 200 m after 695 s (200 to 400 m took 122 s). Between 100 and 200 m the ground is at most two levels too coarse, so it waited for every brick anywhere more than that. `NEAR_VIEW` is now 200 m (ADR 0004).
+
+Measured headless on the dev box (the no-GPU cold start, 4090's Spawn and tree settings, 2 loader workers, temporary job counters; bias 0.8 does not fit that box, so two coarser biases):
+
+| Seconds to "near N m complete" | 100 m | 200 m | 800 m |
+|---|---|---|---|
+| Bias 3, 100 m then 200 m step | 222, 154 | 577, 191 | 675, 445 |
+| Bias 1.5, 100 m then 200 m step | 272, 207 | 1699, 335 | 1927, 1228 |
+
+The box's load fell between the runs, so the times are not compared one to one. The counts do not depend on it: between "100 m" and "200 m" the old order spent six to seven times as much CPU on far jobs as on the ring (bias 1.5: 1 744 CPU s of far jobs, 249 of ring jobs); the new one does under 200 far jobs. The total work is the same.
+
+**Follow-up.** Far tree passes are the largest part of the far work: beyond 800 m at bias 1.5, 25 800 passes took 1 027 CPU s (40 ms each), against 5.7 ms for a ground brick at the same distance. Making them cheaper shortens the far view and the whole fill, which no order does (the 4090 run's fill: 95 580 worker-seconds, 6 970 s).
+
 ## The middle storey (#435)
 
 A third layer of Plants: young trees and bushes, at most 2 candidates a 6.4 m cube, in levels 0 to 4.
@@ -2352,3 +2367,18 @@ density cache's fill remains cloud-only.
   Reference accumulates in a tour sheet. The mist-only clear-sky pass adds a cloud pass where there
   was none; its wall cost on the 4090 is unmeasured from this environment. Stream bench not expected
   to move (the loader and culling are unchanged): the `needs-stream-bench` run records it.
+
+## Cheaper bricks after terrain wave 2 (#482, #671)
+
+2026-12-30, generator 41, every brick and hash as before. Three hot paths, found with a sampled
+profile of the Spawn ring and of 300 000 level-0 bricks replayed from the kilometre walk. The shares
+are of those profiles; the box was shared (5 cores, load 10 to 22), so shares are firmer than times.
+
+| Path | Before | After |
+| --- | --- | --- |
+| Bare ground check (`Planet::may_be_bare`): asks the box's middle and a loose range first, the exact field range only when they cannot tell | `brick_layers` 12.4%, `warped_box` 12.5% of the ring | 2.2%, 3.3% |
+| Glacier block read (`Glaciers::block`): a row in one or two pieces, not sixteen texels one at a time | lookup 12.5% of the replay | 0.8% |
+| Bed step (`Strata::step`): the bed's pair of layers read once per point, not twice | 22.6% of the replay | 14.8% |
+
+Open: the coarse cache (#431) never evicts, so a full shard turns away new blocks. That and the Plant
+rewrite at levels 6 to 8 are the next pieces of #482.

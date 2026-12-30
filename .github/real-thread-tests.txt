@@ -51,6 +51,8 @@ bench::realtime::tests::the_real_time_run_with_both_hooks_on_the_test_planet_com
 bench::realtime::tests::the_catch_up_between_paths_ends_with_the_scene_at_the_camera
 # A run that cannot finish (a cold start with no time) says at which step: on the same threads.
 bench::realtime::tests::a_run_that_stops_names_the_step_it_was_at
+bench::realtime::tests::the_quick_run_on_the_test_planet_starts_its_paths_before_the_set_is_complete
+bench::realtime::tests::a_wait_of_the_quick_run_that_reaches_its_limit_is_reported_and_is_not_an_error
 
 # A loader worker that panics.
 loader::tests::a_worker_that_panics_panics_the_frame_thread_instead_of_loading_stopping_silently

@@ -205,20 +205,23 @@ impl Bed {
 
     /// How far the step of strength 1 moves the layer coordinate `w` (Voxels), in Voxels.
     pub fn shift(&self, w: f64) -> f64 {
+        self.shift_and_face(w).0
+    }
+
+    /// [`Bed::shift`], and whether the ground that the step finds at the layer coordinate `w`
+    /// becomes a hard layer's face (`w` is between the knots of its pair's remap), from one
+    /// reading of the pair.
+    #[inline]
+    fn shift_and_face(&self, w: f64) -> (f64, bool) {
         let t = w / self.thickness;
         let pair = self.pair(t);
         let length = pair.to - pair.from;
         let u = (t - pair.from) / length;
-        (pair.remap(u) - u) * length * self.thickness
-    }
-
-    /// Whether the ground that the step finds at the layer coordinate `w` becomes a hard layer's
-    /// face: `w` is between the knots of its pair's remap.
-    fn on_face(&self, w: f64) -> bool {
-        let t = w / self.thickness;
-        let pair = self.pair(t);
         let (p1, p2) = pair.knots();
-        (p1..=p2).contains(&((t - pair.from) / (pair.to - pair.from)))
+        (
+            (pair.remap(u) - u) * length * self.thickness,
+            (p1..=p2).contains(&u),
+        )
     }
 
     /// The least and the most of [`Bed::shift`] over `from..=to`.
@@ -399,17 +402,22 @@ impl Steps<'_> {
         (self.strength * self.bed.shift(height - self.plane)).clamp(-margin, margin)
     }
 
-    /// How many times as steep the step makes the ground that is `height` Voxels above the sea
-    /// before it, where that is steeper: more than 1 on a hard layer's face, 1 on a bench and
-    /// where the sea's guard holds the step back.
-    pub fn steepening(&self, height: f64) -> f64 {
-        let w = height - self.plane;
-        let held = (self.strength * self.bed.shift(w)).abs() >= margin(height);
-        if held || !self.bed.on_face(w) {
+    /// [`Steps::shift`], and how many times as steep the step makes the ground that is `height`
+    /// Voxels above the sea before it, where that is steeper: more than 1 on a hard layer's
+    /// face, 1 on a bench and where the sea's guard holds the step back.
+    pub fn shift_and_steepening(&self, height: f64) -> (f64, f64) {
+        let margin = margin(height);
+        if margin == 0.0 {
+            return (0.0, 1.0);
+        }
+        let (shift, on_face) = self.bed.shift_and_face(height - self.plane);
+        let moved = self.strength * shift;
+        let steepening = if moved.abs() >= margin || !on_face {
             1.0
         } else {
             riser(self.strength)
-        }
+        };
+        (moved.clamp(-margin, margin), steepening)
     }
 }
 
@@ -520,7 +528,7 @@ impl Strata {
     }
 
     /// The most times as steep the step can make the ground for Voxels `size` wide where the map's
-    /// `rough` is at most `rough`: a bound on [`Steps::steepening`].
+    /// `rough` is at most `rough`: a bound on [`Steps::shift_and_steepening`].
     pub fn most_steepening(&self, rough: f64, size: f64) -> f64 {
         if gentle(rough) == 0.0 || size >= self.none_from {
             1.0
@@ -704,7 +712,7 @@ impl Strata {
 
     /// How far the step moves the ground ([`Steps::shift`]) at the unit direction `up`, where it is `height` Voxels
     /// above the sea and the map's `rough` is as given, for Voxels `size` wide, and how many times
-    /// as steep it makes it ([`Steps::steepening`]).
+    /// as steep it makes it ([`Steps::shift_and_steepening`]).
     pub fn step(
         &self,
         map: &WorldMap,
@@ -718,9 +726,7 @@ impl Strata {
             return (0.0, 1.0);
         }
         self.at(map, up, rough, size, cache)
-            .map_or((0.0, 1.0), |steps| {
-                (steps.shift(height), steps.steepening(height))
-            })
+            .map_or((0.0, 1.0), |steps| steps.shift_and_steepening(height))
     }
 
     /// What [`Strata::step`] moves the ground by.
@@ -1379,6 +1385,50 @@ mod tests {
             }
         }
         assert!(moved > 10_000, "the step moved only {moved} points");
+    }
+
+    /// [`Steps::shift_and_steepening`] reads the pair of layers once: it must give what reading
+    /// it for the shift, for the guard and for the face each does.
+    #[test]
+    fn one_reading_of_the_pair_gives_the_shift_and_the_face() {
+        let mut rng = Rng(11);
+        let (mut steep, mut held) = (0, 0);
+        for _ in 0..400 {
+            let bed = Bed {
+                thickness: rng.range(2.0, 70.0) * VOXELS_PER_METRE,
+                strength: MOST_STRENGTH,
+                bands: false,
+                tilt: [0.0; 3],
+                key: (rng.next() * 1e15) as u64,
+            };
+            let steps = Steps {
+                bed: &bed,
+                strength: rng.range(0.01, MOST_STRENGTH),
+                plane: rng.range(-30.0, 30.0) * bed.thickness,
+            };
+            for i in 0..2000 {
+                let h = f64::from(i) * bed.thickness / 317.0;
+                let w = h - steps.plane;
+                let pair = bed.pair(w / bed.thickness);
+                let (p1, p2) = pair.knots();
+                let on_face =
+                    (p1..=p2).contains(&((w / bed.thickness - pair.from) / (pair.to - pair.from)));
+                let moved = steps.strength * bed.shift(w);
+                let steepening = if moved.abs() >= margin(h) || !on_face {
+                    1.0
+                } else {
+                    riser(steps.strength)
+                };
+                assert_eq!(
+                    steps.shift_and_steepening(h),
+                    (steps.shift(h), steepening),
+                    "at {h}"
+                );
+                steep += u32::from(steepening > 1.0);
+                held += u32::from(margin(h) > 0.0 && moved.abs() >= margin(h));
+            }
+        }
+        assert!(steep > 10_000 && held > 100, "{steep} {held}");
     }
 
     /// Where the nearest Province changes, the step is nothing: no jump across a border.

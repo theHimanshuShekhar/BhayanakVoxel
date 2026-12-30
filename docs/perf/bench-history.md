@@ -532,6 +532,13 @@ From the entries above, the commits of `bins/client/bench-budgets.toml` and `str
 | 2026-11-21 | The day cycle's frame gate (no frame and no p99 over 16.7 ms) | #203 |
 | 2026-11-28 | `starting_bias` in `gates.over` for a full-size default-profile run that did not start at LOD bias 1.0 | #264 |
 
+## Quick runs (`--quick`, #708)
+
+The 4090's quick real-time runs (the paths flown with the resident set part-loaded; [what it judges](bench-report-reference.md#the-quick-run-708)). Kept apart from the full runs above: their frame-time, soft-miss and scene-lag figures are taken with the loader working, and they have no memory, fill or settle figures.
+
+| Date | PR, head | Profile | Run length (min) | `gates.over` | Holes | Worst frame p99 (ms) | Soft-miss frames | Scene lag (`d0`) | Time to control (s) | Waits ended at the limit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## Notes of the 2026-11-28 docs review
 
 Statements in the text above that no longer match `main`, found when `benchmarking.md` was split. The text above is left as it was written.

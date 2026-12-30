@@ -19,7 +19,7 @@
 //!
 //! **Three steps in a class** (#587). First the near bubble (a share of the bands' first levels,
 //! about 25 m at rest: the ground at the camera's feet), nearest first (#459, #544). Then what is
-//! in the view cone within [`NEAR_VIEW`] (100 m), ground and trees, nearest first. Then all the
+//! in the view cone within [`NEAR_VIEW`] (200 m), ground and trees, nearest first. Then all the
 //! rest: bricks drawn more than [`COARSE_FIRST_OVER`] whole levels too coarse against the bands at
 //! their distance come coarsest first (#430), and all others nearest first (#544), so that the
 //! whole world is roughly there before it is finished outward from the player. A steady walk or
@@ -301,10 +301,13 @@ impl PartialOrd for Job {
 pub const COARSE_FIRST_OVER: u8 = 2;
 
 /// How far out what the player looks at is made sharp before all else but the near bubble (#587):
-/// 100 m in view, the user's goal for what comes first. A distance of the game, not a budget of the
+/// 200 m in view. The step is nearest first, so the 100 m the user wants first still comes first.
+/// It reaches 200 m (#551) because the ground just past it is at most [`COARSE_FIRST_OVER`] levels
+/// too coarse, so it waited for every brick anywhere that was more than that: on the 4090 PC 100 m
+/// was complete after 63 s and 200 m after 695 s. A distance of the game, not a budget of the
 /// machine: a small machine takes the jobs in the same order, only later, and the order holds no
 /// memory (the queue is as long either way, and the workers run [`MAX_AHEAD`] jobs ahead).
-const NEAR_VIEW: f64 = 100.0 * VOXELS_PER_METRE;
+const NEAR_VIEW: f64 = 200.0 * VOXELS_PER_METRE;
 
 /// Whether `job` is of the middle step: outside the near bubble, in the view cone and within
 /// [`NEAR_VIEW`]. Without a view (a stepped loader) all the circle counts as in view, as
@@ -1946,9 +1949,9 @@ mod tests {
             too_coarse,
             ..job(distance, x)
         };
-        // 7 levels too coarse, 3 km out, against 1 level too coarse at 160 m (past NEAR_VIEW):
+        // 7 levels too coarse, 3 km out, against 1 level too coarse at 260 m (past NEAR_VIEW):
         // 0.05 m a Voxel.
-        let mut queue = BinaryHeap::from([with(1, 160.0 * 20.0, 1), with(7, 3_000.0 * 20.0, 2)]);
+        let mut queue = BinaryHeap::from([with(1, 260.0 * 20.0, 1), with(7, 3_000.0 * 20.0, 2)]);
         assert_eq!(queue.pop().unwrap().key.1.0[0], 2);
         assert_eq!(queue.pop().unwrap().key.1.0[0], 1);
     }
@@ -2002,12 +2005,12 @@ mod tests {
     #[test]
     fn a_far_brick_more_than_two_levels_too_coarse_does_not_wait_behind_the_level_two_band() {
         // The low end's bands (bias 1.95): `floor(2)` is 105 m, `floor(3)` 211 m. A level-3 brick
-        // at 150 m is 1 level too coarse, in the level-2 band; a level-9 brick of the far ring at
-        // 2 km is 3 levels too coarse, and comes before it. Ground in the near bubble (10 m)
-        // comes before both (#459).
+        // at 205 m (past NEAR_VIEW) is 1 level too coarse, in the level-2 band; a level-9 brick of
+        // the far ring at 2 km is 3 levels too coarse, and comes before it. Ground in the near
+        // bubble (10 m) comes before both (#459).
         let bands = Bands::standard(1.95);
         let ground = job_for(bands, Class::Drawn, 1, 10.0 * 20.0, 1);
-        let middle = job_for(bands, Class::Drawn, 3, 150.0 * 20.0, 2);
+        let middle = job_for(bands, Class::Drawn, 3, 205.0 * 20.0, 2);
         let far = job_for(bands, Class::Drawn, 9, 2_000.0 * 20.0, 3);
         assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 0);
         assert_eq!(bands.level_at(middle.distance, LEVELS - 1), 2);
@@ -2085,16 +2088,39 @@ mod tests {
 
     #[test]
     fn the_far_view_does_not_wait_for_the_ground_just_past_the_near_bubble() {
-        // #544: at 100 m a level-1 brick is 1 level too coarse, and a level-12 brick at 3 km is 7.
+        // #544: at 210 m, just past NEAR_VIEW, a level-3 brick is 1 level too coarse, and a
+        // level-12 brick at 3 km is 7.
         let bands = Bands::standard(1.0);
         let feet = job_for(bands, Class::Drawn, 1, 10.0 * 20.0, 1);
-        let ground = job_for(bands, Class::Drawn, 1, 100.0 * 20.0, 2);
+        let ground = job_for(bands, Class::Drawn, 3, 210.0 * 20.0, 2);
+        assert_eq!(ground.too_coarse, 1);
         let far = job_for(bands, Class::Drawn, 12, 3_000.0 * 20.0, 3);
         let mut queue = BinaryHeap::from([ground, far, feet]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
             .collect();
         assert_eq!(order, [1, 3, 2]);
+    }
+
+    #[test]
+    fn ground_between_100_and_200_m_does_not_wait_for_the_far_field() {
+        // #551: a brick 150 m out is at most two levels too coarse, so it came after every brick
+        // and tree pass anywhere that was more than that.
+        let bands = Bands::standard(1.0);
+        let near = job_for(bands, Class::Drawn, 1, 90.0 * 20.0, 1);
+        let ring = job_for(bands, Class::Drawn, 3, 150.0 * 20.0, 2);
+        let far = job_for(bands, Class::Drawn, 12, 3_000.0 * 20.0, 3);
+        let trees = Job {
+            plant: true,
+            ..job_for(bands, Class::Drawn, 9, 1_000.0 * 20.0, 4)
+        };
+        assert_eq!(ring.too_coarse, COARSE_FIRST_OVER);
+        assert!(far.too_coarse > trees.too_coarse && trees.too_coarse > COARSE_FIRST_OVER);
+        let mut queue = BinaryHeap::from([trees, far, ring, near]);
+        let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.key.1.0[0])
+            .collect();
+        assert_eq!(order, [1, 2, 3, 4]);
     }
 
     #[test]
@@ -2866,10 +2892,10 @@ mod tests {
             (1, BrickCoord([-2, 0, 0])),
             // Behind, far too coarse: level 9 is drawn 200 m out, where about level 6 is wanted.
             (9, BrickCoord([-2, 0, 0])),
-            // Behind, at about its level, 130 m out (past NEAR_VIEW).
-            (6, BrickCoord([-6, 0, 0])),
+            // Behind, at about its level, 220 m out (past NEAR_VIEW).
+            (6, BrickCoord([-9, 0, 0])),
             // Ahead and farther, at about its level.
-            (6, BrickCoord([8, 0, 0])),
+            (6, BrickCoord([12, 0, 0])),
         ];
         let order = |view| {
             let jobs = jobs
@@ -2898,8 +2924,8 @@ mod tests {
     }
 
     #[test]
-    fn what_is_in_view_within_100_m_comes_after_the_bubble_and_follows_the_view() {
-        // #587. Ground and a Plant pass, at rest on the default bands: the bubble ends 26 m out.
+    fn what_is_in_view_within_200_m_comes_after_the_bubble_and_follows_the_view() {
+        // #587, #551. Ground and a Plant pass, at rest on the default bands: the bubble ends 26 m out.
         let bands = Bands::standard(1.0);
         let jobs = [
             // 0: behind, at the camera's feet.
@@ -2914,6 +2940,8 @@ mod tests {
             (false, (1, BrickCoord([190, 0, 0]))),
             // 5: ahead, 3 km and far too coarse.
             (false, (12, BrickCoord([2, 0, 0]))),
+            // 6: ahead, 250 m, at about its level.
+            (false, (2, BrickCoord([156, 0, 0]))),
         ];
         let order = |view| {
             let jobs = jobs
@@ -2937,11 +2965,11 @@ mod tests {
                 .map(|job| job.ticket)
                 .collect::<Vec<_>>()
         };
-        // The bubble, though behind; then the ground and trees in view within 100 m, nearest
+        // The bubble, though behind; then the ground and trees in view within 200 m, nearest
         // first; then the rest, the far too coarse first.
-        assert_eq!(order(looking(0.0)), [0, 3, 2, 5, 4, 1]);
+        assert_eq!(order(looking(0.0)), [0, 3, 2, 4, 5, 6, 1]);
         // Turned round, the middle step is behind, and the rest is as it was, view first.
-        assert_eq!(order(looking(180.0)), [0, 1, 5, 3, 2, 4]);
+        assert_eq!(order(looking(180.0)), [0, 1, 5, 3, 2, 4, 6]);
     }
 
     #[test]
@@ -3312,10 +3340,11 @@ mod tests {
             too_coarse: 4,
             ..job(10_000.0, 0)
         };
+        // 250 m against 500 m: both past NEAR_VIEW.
         let plant = Job {
             too_coarse: 4,
             plant: true,
-            distance: 3_000.0,
+            distance: 5_000.0,
             key: (2, BrickCoord([1, 0, 0])),
             ..job(10_000.0, 0)
         };

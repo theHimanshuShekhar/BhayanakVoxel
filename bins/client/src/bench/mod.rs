@@ -454,6 +454,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
             args.flat_ambient,
             &budgets,
             stream_slice,
+            args.quick,
             realtime::Asked {
                 backend: args.rt.main_backend(),
                 may_fall_back: args.rt.may_fall_back(),
@@ -472,6 +473,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
             args.flat_ambient,
             &budgets,
             stream_slice,
+            args.quick,
             realtime::Asked {
                 backend: RtBackend::Hardware,
                 may_fall_back: false,
@@ -1422,10 +1424,19 @@ fn print_real_time(r: &realtime::RealTimeReport) {
         r.d0,
         r.runs.len()
     );
+    if r.quick {
+        eprintln!(
+            "  QUICK RUN: the paths started when the player had control, with the resident set part-loaded; not measured: {}",
+            r.gates.not_measured.join(", ")
+        );
+    }
+    // What a quick run did not reach is not measured, not `never`.
+    let missing = if r.quick { "not measured" } else { "never" };
     for (n, run) in r.runs.iter().enumerate() {
         let c = &run.cold_start;
+        let seconds = |v: Option<f64>| v.map_or(missing.to_string(), |s| format!("{s:.1} s"));
         eprintln!(
-            "  run {}: control {:.2} s after the world map (load {:.1} s: spawn ring {:.2} s, {} of {} cells of the Guard {:.1} s), level 0 under the camera {:.1} s after the load began, Guard complete after {:.1} s, resident set complete after {:.1} s",
+            "  run {}: control {:.2} s after the world map (load {:.1} s: spawn ring {:.2} s, {} of {} cells of the Guard {:.1} s), level 0 under the camera {:.1} s after the load began, Guard complete after {}, resident set complete after {}",
             n + 1,
             c.time_to_control_s,
             c.load_s,
@@ -1434,10 +1445,9 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             c.guard_cells,
             c.guard_s,
             c.time_to_level_0_under_camera_s,
-            c.guard_complete_s,
-            c.fill_s
+            seconds(c.guard_complete_s),
+            seconds(c.fill_s)
         );
-        let seconds = |v: Option<f64>| v.map_or("never".to_string(), |s| format!("{s:.1} s"));
         eprintln!(
             "    far ring (1–5 km): within 1 level {}, within 2 levels {} after control",
             seconds(c.far_ring_within_1_s),
@@ -1452,6 +1462,28 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+        if let Some(quick) = &run.quick {
+            eprintln!(
+                "    {} bricks still to make when the first path began; waits for the near ground ({} m, at most {:.0} s): {}",
+                quick.loader_pending_at_first_path,
+                quick.near_radius_m,
+                quick.wait_limit_s,
+                quick
+                    .waits
+                    .iter()
+                    .map(|w| format!(
+                        "after {} {:.1} s ({})",
+                        w.after,
+                        w.seconds,
+                        match w.ended {
+                            realtime::WaitEnded::NearGroundIn => "near ground in",
+                            realtime::WaitEnded::Limit => "limit",
+                        }
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         for p in run.paths.iter().chain([&run.unpaced_control]) {
             eprintln!(
                 "    {:<20} {:>5} frames: frame p99 {:>6.2} worst {:>7.2} ms, cpu p99 {:>6.2} worst {:>7.2} ms, soft misses {:.2} a frame, holes {} at {} publishes ({} with a hole, {:.4} a publish), {} frames over the limit{}",
@@ -1477,6 +1509,9 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                     }
                 ))
             );
+            if let Some(held) = p.held_to_guard_frames {
+                eprintln!("      camera held to the Guard in {held} frames");
+            }
             if p.publishes == 0 {
                 eprintln!(
                     "      WARNING: {} published 0 times: if its camera moved, the scene thread is wedged",
@@ -1570,8 +1605,25 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             }
         }
         let t = &run.scene_thread;
+        let memory = &run.memory;
+        let mib = |m: Option<f64>| m.map_or("n/a".to_string(), |m| format!("{m:.0}"));
+        // A quick run's peaks are of a part-loaded set, and are not said as if they were measured.
+        let memory = if r.quick {
+            "memory peaks not measured".to_string()
+        } else {
+            format!(
+                "scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB, commit peak {} MiB)",
+                memory.scene_used_peak_mib,
+                memory.scene_reserved_mib,
+                memory.store_peak_bricks,
+                memory.store_limit_bricks,
+                mib(memory.resident_peak_mib),
+                mib(memory.whole_process_peak_mib),
+                mib(memory.whole_process_commit_peak_mib),
+            )
+        };
         eprintln!(
-            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, far ring {:.2} ms; scene used peak {:.0} MiB (reserved {:.0} MiB), store peak {} of {} bricks, resident peak {} MiB (whole process {} MiB, commit peak {} MiB); {} publishes ({} with a hole), {} holes in the run, end cross-check incremental {} / full {} ({:.0} ms); {}",
+            "    scene thread: follow {:.0}, reband {:.0}, pack {:.0}, upload {:.0}, eviction {:.0}, coarse {:.0}, far ring {:.2} ms; {memory}; {} publishes ({} with a hole), {} holes in the run, end cross-check incremental {} / full {} ({:.0} ms); {}",
             t.follow_ms,
             t.reband_ms,
             t.pack_ms,
@@ -1579,19 +1631,6 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             t.evict_ms,
             t.coarse_ms,
             t.far_ring_ms,
-            run.memory.scene_used_peak_mib,
-            run.memory.scene_reserved_mib,
-            run.memory.store_peak_bricks,
-            run.memory.store_limit_bricks,
-            run.memory
-                .resident_peak_mib
-                .map_or("n/a".to_string(), |m| format!("{m:.0}")),
-            run.memory
-                .whole_process_peak_mib
-                .map_or("n/a".to_string(), |m| format!("{m:.0}")),
-            run.memory
-                .whole_process_commit_peak_mib
-                .map_or("n/a".to_string(), |m| format!("{m:.0}")),
             run.publishes,
             run.hole_publishes,
             run.holes,
@@ -1606,7 +1645,10 @@ fn print_real_time(r: &realtime::RealTimeReport) {
                 )
             )
         );
-        for c in &run.sizing.checks {
+        if run.sizing.is_none() {
+            eprintln!("    sizing: not measured");
+        }
+        for c in run.sizing.iter().flat_map(|sizing| &sizing.checks) {
             eprintln!(
                 "    {:<24} constant {:>7.2} (limit {:>7.2}), measured {:>7.2}{}",
                 c.constant,
@@ -1619,20 +1661,24 @@ fn print_real_time(r: &realtime::RealTimeReport) {
     }
     let g = &r.gates;
     for (name, limit) in [
-        ("frame time p99 (ms)", g.frame_time_p99_ms),
-        ("frame cpu p99 (ms)", g.frame_cpu_p99_ms),
-        ("holes", g.holes),
+        ("frame time p99 (ms)", Some(g.frame_time_p99_ms)),
+        ("frame cpu p99 (ms)", Some(g.frame_cpu_p99_ms)),
+        ("holes", Some(g.holes)),
         ("scene (MiB)", g.scene_mib),
         ("store (bricks)", g.store_bricks),
         ("process RAM, low end (MiB)", g.process_ram_mib),
-        ("soft-miss frames, flights", g.camera_soft_miss_frames),
-        ("scene lag, flights (d0)", g.scene_lag_d0_max),
-        ("spawn ring (s)", g.spawn_ring_s),
-        ("time to control (s)", g.time_to_control_s),
+        ("soft-miss frames, flights", Some(g.camera_soft_miss_frames)),
+        ("scene lag, flights (d0)", Some(g.scene_lag_d0_max)),
+        ("spawn ring (s)", Some(g.spawn_ring_s)),
+        ("time to control (s)", Some(g.time_to_control_s)),
         ("settle (s)", g.settle_s),
-        ("gi pass mean (ms)", g.gi_mean_ms),
-        ("gi pass p99 (ms)", g.gi_p99_ms),
+        ("gi pass mean (ms)", Some(g.gi_mean_ms)),
+        ("gi pass p99 (ms)", Some(g.gi_p99_ms)),
     ] {
+        let Some(limit) = limit else {
+            eprintln!("  gate {name:<20} not measured");
+            continue;
+        };
         eprintln!(
             "  gate {name:<20} worst {:>12.2} limit {:>12.2}{}",
             limit.worst,
@@ -1644,10 +1690,12 @@ fn print_real_time(r: &realtime::RealTimeReport) {
             }
         );
     }
-    if g.process_ram_target_mib.over() {
+    if let (Some(target), Some(gate)) = (g.process_ram_target_mib, g.process_ram_mib)
+        && target.over()
+    {
         eprintln!(
             "  warning: low-end process RAM peak {:.0} MiB is over the {:.0} MiB target (the gate is {:.0} MiB)",
-            g.process_ram_target_mib.worst, g.process_ram_target_mib.limit, g.process_ram_mib.limit
+            target.worst, target.limit, gate.limit
         );
     }
     eprintln!(
