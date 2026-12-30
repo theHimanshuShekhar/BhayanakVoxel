@@ -5,7 +5,7 @@
 <h1 align="center">BhayanakVoxel</h1>
 
 <p align="center">
-  A voxel sandbox on one spherical Planet, 320 km in radius, where every 5 cm Voxel is editable
+  A voxel sandbox on one spherical Planet, 100 km in radius, where every 5 cm Voxel is editable
   and the camera can zoom continuously from the character out to orbit.
 </p>
 

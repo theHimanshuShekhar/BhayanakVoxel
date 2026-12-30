@@ -19,7 +19,7 @@ The Planet gets a sky that changes: soft, lit Clouds you can fly through, rain, 
 - **The cost** (#324). About 8% of the frame, adaptive, between a floor (quarter resolution, one octave, no cache) and a ceiling (up to full resolution, three octaves, the full cache, cascades). The cloud passes took 0.15–0.29 ms at quarter resolution on the 4090 in the spike.
 - **The sun** (#329). One time of day for the whole Planet, but the sun's path is tilted by the latitude of the point under the camera, at every height, and the date (owner, 2026-12-04, on #326).
 - **The ground** (#325). Streaks and flakes near the camera, shafts in the cloud pass far away, lightning, a deterministic wetness field, snow cover and autumn colour as shading, and one Weather wind for the clouds and the Plants.
-- **The build** (#331). Right after #271 and before the rest of M1b-1: six slices, visible clouds first. The Sound of Weather (#330) waits for the M1b audio stack.
+- **The build** (#331). Slices 1, 2 and 3a are built. The rest (#341 to #347) starts when the first of the three lanes after the showcase is free ([`spec.md`](spec.md), "Order after the showcase"). The Sound of Weather (#348) comes with sound, after #674, #675 and #676.
 
 ## What a Cloud and Weather are
 
@@ -166,7 +166,7 @@ The sea's Weather follows the Climate, like the land:
 
 ### Biome columns in `biomes.toml`
 
-`biomes.toml` is planned in `docs/terrain.md` ("Data files") and is made by the terrain build (#293); it does not exist on main yet. The Weather's columns are biases and mist, with no overrides.
+`biomes.toml` is planned in `docs/terrain.md` ("Data files") and was made by the terrain build (#293). The Weather's columns are not in it yet: slice 3b (#341) adds them. They are biases and mist, with no overrides.
 
 - **A row can set:**
   - regime biases (multipliers on the Climate's regime weights);
@@ -474,7 +474,7 @@ This wayfinder map writes what Weather sounds like. The engine has no audio stac
 | a new cloud pass in `crates/render` | none | the Primary's pass between `shade` and `post`, its history, the Beer shadow map and the density cache; the same pass draws rain and snow shafts and ground fog (#325) |
 | the Reference estimator | no medium | delta and ratio tracking, the majorant grid, bounce rays by ratio tracking, and the look-dev truth mode |
 | `world_map` build | Climate: temperature and moisture, 8 bits each per texel | also bakes the Climate grid (at most 2 km), with the arriving moisture and the uplift |
-| `crates/planet-gen/biomes.toml` (planned in `docs/terrain.md`, #293) | not on main yet | the terrain build's table gains regime biases, a rain scale and ground mist, as data |
+| `crates/planet-gen/biomes.toml` (#293) | every Biome, with no Weather columns | the table gains regime biases, a rain scale and ground mist, as data |
 | a new Weather module on the CPU | none | the weather map around the camera, the coarse Planet map, the systems, and the Landform and Biome effects |
 | vegetation wind (`docs/research/vegetation-wind.md`) | a client-only wind clock; no sway is built yet (M1b-2, #152) | the Weather's wind field, on the shown World clock time, provided by slice 6d for M1b-2's sway ticket to read |
 | `bins/client/bench-budgets.toml`, `bench/` | no cloud pass | a `clouds` pass budget, the cloud cases, the floor's work limit, FLIP with clouds |
@@ -489,7 +489,7 @@ This wayfinder map writes what Weather sounds like. The engine has no audio stac
 
 ## The build slices (#331)
 
-The build comes right after #271 and before the rest of M1b-1 (#207 and the rest), per #41's order. The order becomes: the show-friends cut → #271 → **the cloud and Weather build** → the rest of M1b-1 → gameplay → saves and networking → #63 → #64 → #230.
+Slices 1, 2 and 3a are built. The rest starts when the first of the three lanes after the showcase (loading, saves, the first optimisation pass) is free: [`spec.md`](spec.md), "Order after the showcase" (2026-12-30). It replaces the order that #331 gave.
 
 Visible clouds come first. #331 gave six slices. The review of this record (2026-12-04) split the big ones into tickets of a reviewable size, which keep the slice's number. Each merges on green CI and its own checks; the labelled ones also take their own 4090 run, and besides those the usual group run happens once per 3–4 merged tickets (`docs/agents/benchmarking.md`; the run at the end was dropped by the owner on 2026-12-11).
 
@@ -500,7 +500,7 @@ Visible clouds come first. #331 gave six slices. The review of this record (2026
    - **1d** (#338, built; its GPU timings are the orchestrator's 4090 run): look tuning against the board (#319) and the look pictures, judged by the owner by eye. See "As built (slice 1d, #338)" under "Scaling".
 2. **The World clock's day count and date, and the Seasons sun** (#320, #329). The sun's path is tilted by the date and the latitude of the point under the camera. CPU and render state only. It merges on green CI with its tests and the goldens' pinned date. Merged (#339, in #356).
 3. **The Weather fields on the CPU** (#320, #321), after the terrain build's Biome table (#293) and Landform families.
-   - **3a:** the Climate grid, the base weather map, Weather systems, the determinism test at 1, 4 and all threads with a hash of its own, and statistical tests.
+   - **3a:** the Climate grid, the base weather map, Weather systems, the determinism test at 1, 4 and all threads with a hash of its own, and statistical tests. Built (#340); see "As built (slice 3a, #340)".
    - **3b:** Landform modifiers, the sea, Biome columns, 5 km blends, Seasons, and the cap-cloud shot.
 4. **The Reference's clouds** (#322, #323): delta and ratio tracking with the coarse majorant grid, bounce rays by ratio tracking, the one shared cloud-light function, the row switch to "approximate, shared model", and the cloud cases as `primary-flip:VIEW` gates. `needs-benchmark`, plus convergence curves (`--truth-spp 8192`). **4b (optional):** the look-dev truth mode and the ledger row's test.
 5. **The orbit stand-in,** fading in at 16 km down to 8 km, with haze at its own front depth (#322, #323, #324), after 3a and 1c. `needs-benchmark`.
@@ -509,7 +509,7 @@ Visible clouds come first. #331 gave six slices. The review of this record (2026
    - **6b:** near rain and snow with the top-down height map, with particle count and map size floors and ceilings from `machine::profile()`.
    - **6c:** wetness, puddles, snow cover and autumn colour, as shared shading in both views.
    - **6d:** lightning, with its own lighting row, and the Weather wind field with the records it amends.
-7. **Sound of Weather** (#330) waits for the M1b audio stack and goes into its build.
+7. **Sound of Weather** (#330; ticket #348) comes with sound, after #674, #675 and #676.
 
 The tickets are drafted, ready to file, in the body of the PR that records this spec (#326). Every one carries `AGENTS.md`'s "Use the whole machine" check.
 
@@ -536,7 +536,7 @@ Nothing here blocks the build. Each is for the slice named, or the owner, to set
 - **Slice 1c's costs are not measured in the PR** (#337). The tests hold the controller's logic, the cache's agreement with the function and the floor and ceiling at both ends, on the dev PC's GPU and lavapipe; the GPU timings are the 4090's run: the ceiling's `passes[clouds]` against 2.0 ms at full resolution with three octaves and the extras (the spike measured 0.26 to 0.48 ms at half resolution with the grid), the cache's gain per case (`scaling.cache_gain`; the spike's 23% under broken cumulus, 30 to 41% inside, about 0 in the gap and overcast; the fill's own cost is `cache_fill`), half against quarter (`scaling.half_over_quarter`; the spike's 1.7 to 2.1) and where the controller settles at the machine's target rate (`scaling.auto`). The controller's constants (a one second window, 1.05 and 0.65 of the budget, the holds) and the ladder's order are the spec's and mine, to be tuned on those numbers. The fine cache level (8 m, 512 m across) serves only a camera inside a cloud; whether it earns its fill is for the 4090's `no_cache` against `cache` runs per level.
 - **The TAAU refilters the clouds** (still open after slice 1d; the owner's follow-up). The composite writes the clouds into `lit_hdr`, which the TAAU upscaler then reprojects at the surface's depth, so the clouds go through the surface's history. The spec says they never do. Not fixed in 1a: the fix is to composite after the upscale, or to give the upscaler the cloud's own history, and it belongs with the look in 1d, which judges the result by eye.
 - **The Biome mist and bias numbers** (slice 3b). #321 gives the first Biomes and says look-dev tunes them.
-- **The Sound of Weather's build** (parked). It waits on the M1b audio stack, and its tickets are written then.
+- **The Sound of Weather's build** (#348). It comes after the sound tickets #674, #675 and #676; its acceptance is written then.
 
 ## Decided with the owner (2026-12-04, on #326)
 
