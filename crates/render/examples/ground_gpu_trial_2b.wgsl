@@ -22,6 +22,8 @@ struct Params {
     limits: vec4<i32>,
     // mix(salt) of hash h of octave k at [k * 3 + h], (low, high).
     ridge_salts: array<vec4<u32>, 15>,
+    // x: ice tiles along a face's side.
+    ice: vec4<u32>,
 }
 
 @group(0) @binding(0) var<uniform> salts: Salts;
@@ -633,6 +635,171 @@ fn ridge_corners(@builtin(global_invocation_id) id: vec3<u32>) {
     corners[index] = corner_vector(k, corner);
 }
 
+// ---- The Glaciers' ice ------------------------------------------------------------------------
+
+// A place (or 0xffffffff) for every tile of 32 by 32 texels, then the tiles with ice, two i16
+// tops a word.
+@group(0) @binding(7) var<storage, read> glacier: array<u32>;
+
+const BARE: i32 = -32768;
+
+fn no_ice() -> i32 {
+    return bitcast<i32>(0x80000000u);
+}
+
+// The top at texel (i, j) of `face`, or BARE.
+fn ice_inside(face: u32, i: i32, j: i32) -> i32 {
+    let n = params.ice.x;
+    let x = u32(i);
+    let y = u32(j);
+    let at = glacier[face * n * n + (y / 32u) * n + x / 32u];
+    if (at == 0xffffffffu) {
+        return BARE;
+    }
+    let local = (y % 32u) * 32u + x % 32u;
+    let word = glacier[6u * n * n + at * 512u + local / 2u];
+    return bitcast<i32>((word >> (16u * (local & 1u))) << 16u) >> 16u;
+}
+
+// The top at texel (i, j), which may be up to two beyond the face's edge: straight on across
+// it; beyond two edges, the texel of the face's corner.
+fn ice_beyond(face: u32, i: i32, j: i32) -> i32 {
+    let size = 1i << params.head.x;
+    let ci = clamp(i, 0, size - 1);
+    let cj = clamp(j, 0, size - 1);
+    if ((i != ci) == (j != cj)) {
+        return ice_inside(face, ci, cj);
+    }
+    // Over the edge along `over`, d texels; `kept` of `along` stays.
+    var over = FACE_U[face] * sign(i - ci);
+    var d = abs(i - ci);
+    var along = FACE_V[face];
+    var kept = cj;
+    if (i == ci) {
+        over = FACE_V[face] * sign(j - cj);
+        d = abs(j - cj);
+        along = FACE_U[face];
+        kept = ci;
+    }
+    // The texel's centre in half texels from the next face's middle.
+    let w = face_normal(face) * (size - 2 * d + 1) + along * (2 * kept + 1 - size);
+    var axis = 2u;
+    if (over.x != 0) {
+        axis = 0u;
+    } else if (over.y != 0) {
+        axis = 1u;
+    }
+    var next = 2u * axis;
+    if (over[axis] < 0) {
+        next = next + 1u;
+    }
+    let u = FACE_U[next];
+    let v = FACE_V[next];
+    return ice_inside(
+        next,
+        (w.x * u.x + w.y * u.y + w.z * u.z + size - 1) >> 1u,
+        (w.x * v.x + w.y * v.y + w.z * v.z + size - 1) >> 1u,
+    );
+}
+
+// The weights of the uniform cubic B-spline at t (Q16) in Q15.
+fn spline_q15(t: u32) -> vec4<u32> {
+    let s = 65536u - t;
+    let t2 = mul_shift(t, t, 4u);
+    let s2 = mul_shift(s, s, 4u);
+    let t3 = mul_shift(t2, t, 16u);
+    let s3 = mul_shift(s2, s, 16u);
+    return vec4<u32>(
+        s3 / 6u,
+        ((1u << 30u) + 3u * t3 - 6u * t2) / 6u,
+        ((1u << 30u) + 3u * s3 - 6u * s2) / 6u,
+        t3 / 6u,
+    ) >> vec4<u32>(13u);
+}
+
+// The harmonic mean 2 u v / (u + v), where both have one sign.
+fn curve_slope(u: i32, v: i32) -> i32 {
+    if (!((u > 0 && v > 0) || (u < 0 && v < 0))) {
+        return 0;
+    }
+    let a = u32(abs(u));
+    let b = u32(abs(v));
+    let size = i32(mul_shift(min(a, b), ratio_q30(max(a, b), a + b), 29u));
+    return select(size, -size, u < 0);
+}
+
+// The monotone cubic (Fritsch and Butland) from p.y to p.z at t (Q16).
+fn curve(p: vec4<i32>, t: i32) -> i32 {
+    let before = p.y - p.x;
+    let rise = p.z - p.y;
+    let after = p.w - p.z;
+    let start = curve_slope(before, rise);
+    let end = curve_slope(rise, after);
+    let third = start + end - 2 * rise;
+    let second = 3 * rise - 2 * start - end + signed_mul(third, t, 16u);
+    let first = start + signed_mul(second, t, 16u);
+    return p.y + signed_mul(first, t, 16u);
+}
+
+// The top of the ice at the place p in 1/256 Voxel, or no_ice().
+fn ice_sample(p: Place) -> i32 {
+    let x = p.x - 0x8000;
+    let y = p.y - 0x8000;
+    let i = (x >> 16u) - 1;
+    let j = (y >> 16u) - 1;
+    var block: array<i32, 16>;
+    var bare = 0u;
+    for (var n = 0u; n < 16u; n = n + 1u) {
+        block[n] = ice_beyond(p.face, i + i32(n % 4u), j + i32(n / 4u));
+        bare = bare + u32(block[n] == BARE);
+    }
+    let fx = x & 0xffff;
+    let fy = y & 0xffff;
+    var fill = 0;
+    if (bare > 0u) {
+        if (bare == 16u) {
+            return no_ice();
+        }
+        let across_x = spline_q15(u32(fx));
+        let across_y = spline_q15(u32(fy));
+        var weight = 0u;
+        for (var n = 0u; n < 16u; n = n + 1u) {
+            if (block[n] != BARE) {
+                weight = weight + across_x[n % 4u] * across_y[n / 4u];
+            }
+        }
+        if (weight <= (1u << 29u)) {
+            return no_ice();
+        }
+        // The mean in Q12 units.
+        for (var n = 0u; n < 16u; n = n + 1u) {
+            let w = across_x[n % 4u] * across_y[n / 4u];
+            if (block[n] != BARE && w != 0u) {
+                let part = i32(mul_shift(u32(abs(block[n])), ratio_q30(w, weight), 18u));
+                fill = fill + select(part, -part, block[n] < 0);
+            }
+        }
+    }
+    var rows: vec4<i32>;
+    for (var r = 0u; r < 4u; r = r + 1u) {
+        var row: vec4<i32>;
+        for (var c = 0u; c < 4u; c = c + 1u) {
+            let top = block[r * 4u + c];
+            row[c] = select(top << 12u, fill, top == BARE);
+        }
+        rows[r] = curve(row, fx);
+    }
+    // Q12 units of 5 Voxels to 1/256 Voxel.
+    let top = curve(rows, fy);
+    let size = i32(mul_shift(u32(abs(top)), 5u, 4u));
+    return select(size, -size, top < 0);
+}
+
+// The ice top or the ground: what is seen, with no water.
+fn surface(ice: i32, height: i32) -> i32 {
+    return select(height, ice, ice > height && (height >= 0 || ice > 0));
+}
+
 // ---- The chain --------------------------------------------------------------------------------
 
 // Part 1's seven detail octaves, in 1/256 Voxel.
@@ -663,9 +830,9 @@ fn detail_height(at: vec3<i32>, level: u32) -> i32 {
     return (sum - 5) / 10;
 }
 
-const WORDS: u32 = 18u;
+const WORDS: u32 = 20u;
 
-fn chain(p: Point, index: u32) -> array<i32, 12> {
+fn chain(p: Point, index: u32) -> array<i32, 14> {
     let moved = warp_offset(p.at, p.level);
     let here = lookup(p.fine + moved);
     let s = shares(here.x, here.y);
@@ -676,7 +843,8 @@ fn chain(p: Point, index: u32) -> array<i32, 12> {
     let detail = detail_height(p.at, p.level);
     let height = here.x + scale_q16(detail, s.detail)
         + scale_q16(scale_q16(ridged, s.ridged), s.rough);
-    return array<i32, 12>(
+    let ice = ice_sample(place(p.fine + moved));
+    return array<i32, 14>(
         0,
         0,
         moved.x,
@@ -689,6 +857,8 @@ fn chain(p: Point, index: u32) -> array<i32, 12> {
         ridged,
         detail,
         height,
+        ice,
+        surface(ice, height),
     );
 }
 
@@ -711,6 +881,8 @@ fn stages(@builtin(global_invocation_id) id: vec3<u32>) {
         out[index * WORDS + 12u + k] = p.at[k];
         out[index * WORDS + 15u + k] = p.fine[k];
     }
+    out[index * WORDS + 18u] = words[12];
+    out[index * WORDS + 19u] = words[13];
 }
 
 // The full height tile: one word a point, for the timings. `out` holds only heights here.
@@ -721,5 +893,5 @@ fn height(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let words = chain(point_of(index), index);
-    out[index] = words[11];
+    out[index] = words[13];
 }

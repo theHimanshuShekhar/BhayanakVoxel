@@ -62,3 +62,9 @@ pub fn ridged_limits(map: &WorldMap) -> [(f64, f64); 2] {
     let look = map.drama().look();
     [look.ridged_slope, look.ridged_height_m]
 }
+
+/// The top of the Glacier's ice at `point`, in Voxels over the sea (negative infinity where
+/// there is none), as the game reads it.
+pub fn ice_today(map: &WorldMap, point: [f64; 3], cache: &mut Caches) -> f64 {
+    map.fields_at_sized(point, 1.0, &mut cache.0.warp).ice
+}

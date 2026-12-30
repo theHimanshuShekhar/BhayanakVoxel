@@ -28,8 +28,8 @@ const SEED: u64 = 0xB4A7_A9AC;
 const TILE: i64 = 64;
 const POINTS: usize = (TILE * TILE) as usize;
 /// Words the `stages` entry point writes for each point.
-const WORDS: usize = 18;
-const STAGE_NAMES: [(&str, usize, usize); 8] = [
+const WORDS: usize = 20;
+const STAGE_NAMES: [(&str, usize, usize); 10] = [
     ("point positions", 12, 18),
     ("lookup, no warp", 0, 2),
     ("warp", 2, 5),
@@ -38,6 +38,8 @@ const STAGE_NAMES: [(&str, usize, usize); 8] = [
     ("ridged layer", 9, 10),
     ("part 1 detail", 10, 11),
     ("full height", 11, 12),
+    ("Glacier ice top", 18, 19),
+    ("surface with ice", 19, 20),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -548,6 +550,8 @@ struct Params {
     limits: [i32; 4],
     /// mix(salt) of hash `h` of octave `k` at `k * 3 + h`, (low, high).
     ridge_salts: [[u32; 4]; 15],
+    /// Ice tiles along a face's side.
+    ice: [u32; 4],
 }
 
 const WARP_CELLS: [i32; 5] = [65536, 16384, 8192, 4096, 1024];
@@ -602,6 +606,7 @@ fn params(map: &WorldMap, log2: u32, sea: f64) -> Params {
             q8(height_m.0),
             q8(height_m.1) - q8(height_m.0),
         ],
+        ice: [(1 << log2) / ICE_TILE, 0, 0, 0],
         ridge_salts: std::array::from_fn(|n| {
             let (k, h) = (n / 3, n % 3);
             let seed = trial::ridged_seed(map, k);
@@ -884,6 +889,7 @@ struct Twin<'a> {
     params: &'a Params,
     salts: [u64; 7],
     corners: Vec<[u32; 2]>,
+    ice: &'a Ice,
 }
 
 impl Twin<'_> {
@@ -913,6 +919,11 @@ impl Twin<'_> {
         let height = elevation
             + scale_q16(detail, detail_share)
             + scale_q16(scale_q16(ridged, ridge_share), rs);
+        let (face, x, y) = self
+            .texels
+            .place(std::array::from_fn(|a| fine[a] + moved[a]));
+        let ice = self.ice.sample(face, x, y);
+        let surface = if covers(ice, height) { ice } else { height };
         [
             plain[0],
             plain[1],
@@ -932,6 +943,8 @@ impl Twin<'_> {
             fine[0],
             fine[1],
             fine[2],
+            ice,
+            surface,
         ]
     }
 
@@ -1086,6 +1099,322 @@ fn corners_against_today(map: &WorldMap, ridges: &Ridges, corners: &[[u32; 2]], 
 }
 
 // ---------------------------------------------------------------------------------------------
+// The Glaciers' ice: sparse tiles of 32 by 32 texels, each texel a top in the map's elevation
+// units (25 cm) as an i16. One buffer: a place (or u32::MAX) for every tile of the map, then the
+// tiles that have ice, two texels a word.
+
+const ICE_TILE: u32 = 32;
+const BARE: i32 = i16::MIN as i32;
+const NO_ICE: i32 = i32::MIN;
+
+struct Ice {
+    words: Vec<u32>,
+    log2: u32,
+}
+
+impl Ice {
+    fn new(map: &WorldMap, log2: u32) -> Ice {
+        let n = (1_u32 << log2) / ICE_TILE;
+        let tiles = (6 * n * n) as usize;
+        let mut words = vec![u32::MAX; tiles];
+        let area = (ICE_TILE * ICE_TILE / 2) as usize;
+        for (face, i, j, top) in map.glaciers().texels() {
+            let tile = face * (n * n) as usize + (j / ICE_TILE * n + i / ICE_TILE) as usize;
+            if words[tile] == u32::MAX {
+                words[tile] = ((words.len() - tiles) / area) as u32;
+                // Two BARE texels.
+                words.resize(words.len() + area, 0x8000_8000);
+            }
+            let local = (j % ICE_TILE) * ICE_TILE + i % ICE_TILE;
+            let at = tiles + words[tile] as usize * area + local as usize / 2;
+            let word = &mut words[at];
+            let shift = 16 * (local & 1);
+            *word = (*word & !(0xffff << shift)) | (u32::from(top as u16) << shift);
+        }
+        Ice { words, log2 }
+    }
+
+    /// Made-up ice along every face's edges, for this trial only: no Glacier of this map need
+    /// reach one. Every texel within 3 of an edge has a top from a mix of its place, or (one in
+    /// four) none.
+    fn on_the_seams(log2: u32) -> Ice {
+        let size = 1_u32 << log2;
+        let n = size / ICE_TILE;
+        let tiles = (6 * n * n) as usize;
+        let area = (ICE_TILE * ICE_TILE / 2) as usize;
+        let mut words = vec![u32::MAX; tiles];
+        for tile in 0..tiles {
+            let number = tile as u32 % (n * n);
+            let (tj, ti) = (number / n, number % n);
+            if [ti, tj].into_iter().all(|t| t != 0 && t != n - 1) {
+                continue;
+            }
+            words[tile] = ((words.len() - tiles) / area) as u32;
+            for k in 0..area {
+                let texel = |half: u32| {
+                    let h = mix_hash((tile * area * 2 + k * 2) as u64 + u64::from(half) + 1);
+                    let local = k as u32 * 2 + half;
+                    let at = [
+                        ti * ICE_TILE + local % ICE_TILE,
+                        tj * ICE_TILE + local / ICE_TILE,
+                    ];
+                    let near = at.into_iter().any(|c| c < 3 || c >= size - 3);
+                    if near && h & 3 != 0 {
+                        u32::from((h >> 32) as u16 % 4000)
+                    } else {
+                        0x8000
+                    }
+                };
+                words.push(texel(0) | (texel(1) << 16));
+            }
+        }
+        Ice { words, log2 }
+    }
+
+    /// The top at texel `(i, j)` of `face`, or BARE.
+    fn inside(&self, face: usize, i: i32, j: i32) -> i32 {
+        let n = (1_u32 << self.log2) / ICE_TILE;
+        let (i, j) = (i as u32, j as u32);
+        let tile = face * (n * n) as usize + (j / ICE_TILE * n + i / ICE_TILE) as usize;
+        let at = self.words[tile];
+        if at == u32::MAX {
+            return BARE;
+        }
+        let local = (j % ICE_TILE) * ICE_TILE + i % ICE_TILE;
+        let area = ICE_TILE * ICE_TILE / 2;
+        let word = self.words[(6 * n * n + at * area + local / 2) as usize];
+        i32::from((word >> (16 * (local & 1))) as u16 as i16)
+    }
+
+    /// The top at texel `(i, j)`, which may be up to two beyond the face's edge: straight on
+    /// across it; beyond two edges, the texel of the face's corner.
+    fn beyond(&self, face: usize, i: i32, j: i32) -> i32 {
+        let size = 1_i32 << self.log2;
+        let (ci, cj) = (i.clamp(0, size - 1), j.clamp(0, size - 1));
+        if (i != ci) == (j != cj) {
+            return self.inside(face, ci, cj);
+        }
+        let [normal, u, v] = trial::FACE_AXES[face].map(|a| a.map(i32::from));
+        // Over the edge along `over`, `d` texels; `kept` of `along` stays.
+        let (over, d, along, kept) = if i != ci {
+            (u.map(|c| c * (i - ci).signum()), (i - ci).abs(), v, cj)
+        } else {
+            (v.map(|c| c * (j - cj).signum()), (j - cj).abs(), u, ci)
+        };
+        // The texel's centre in half texels from the next face's middle.
+        let w: [i32; 3] = std::array::from_fn(|a| {
+            normal[a] * (size - 2 * d + 1) + along[a] * (2 * kept + 1 - size)
+        });
+        let axis = (0..3).find(|&a| over[a] != 0).unwrap_or(0);
+        let next = 2 * axis + usize::from(over[axis] < 0);
+        let [_, u, v] = trial::FACE_AXES[next];
+        let index = |axis: [i8; 3]| {
+            ((0..3).map(|a| w[a] * i32::from(axis[a])).sum::<i32>() + size - 1) >> 1
+        };
+        self.inside(next, index(u), index(v))
+    }
+
+    /// The 4 by 4 texels about the place `(x, y)` (Q16 texels) of `face`, and the position in
+    /// the middle cell.
+    fn block(&self, face: usize, x: i32, y: i32) -> ([i32; 16], u32, u32) {
+        let (x, y) = (x - 0x8000, y - 0x8000);
+        let (i, j) = ((x >> 16) - 1, (y >> 16) - 1);
+        let block = std::array::from_fn(|n| self.beyond(face, i + n as i32 % 4, j + n as i32 / 4));
+        (block, (x & 0xffff) as u32, (y & 0xffff) as u32)
+    }
+
+    /// The top of the ice at the place `(x, y)` of `face` in 1/256 Voxel, or NO_ICE: the
+    /// formulas of `Glaciers::sample`.
+    fn sample(&self, face: usize, x: i32, y: i32) -> i32 {
+        let (block, fx, fy) = self.block(face, x, y);
+        let mut fill = 0;
+        if block.contains(&BARE) {
+            if block == [BARE; 16] {
+                return NO_ICE;
+            }
+            let (across_x, across_y) = (spline_q15(fx), spline_q15(fy));
+            let weights: [u32; 16] = std::array::from_fn(|n| {
+                if block[n] == BARE {
+                    0
+                } else {
+                    across_x[n % 4] * across_y[n / 4]
+                }
+            });
+            let weight: u32 = weights.iter().sum();
+            if weight <= 1 << 29 {
+                return NO_ICE;
+            }
+            // The mean in Q12 units.
+            for (&top, w) in block.iter().zip(weights) {
+                if w != 0 {
+                    let part = mul_shift(top.unsigned_abs(), ratio_q30(w, weight), 18) as i32;
+                    fill += if top < 0 { -part } else { part };
+                }
+            }
+        }
+        let height = |top: i32| if top == BARE { fill } else { top << 12 };
+        let rows =
+            std::array::from_fn(|y| curve(std::array::from_fn(|x| height(block[y * 4 + x])), fx));
+        // Q12 units of 5 Voxels to 1/256 Voxel.
+        let top = curve(rows, fy);
+        let size = mul_shift(top.unsigned_abs(), 5, 4) as i32;
+        if top < 0 { -size } else { size }
+    }
+}
+
+/// The weights of the uniform cubic B-spline at `t` (Q16) in Q15.
+fn spline_q15(t: u32) -> [u32; 4] {
+    let s = 65536 - t;
+    let square = |t| mul_shift(t, t, 4);
+    let (t2, s2) = (square(t), square(s));
+    let (t3, s3) = (mul_shift(t2, t, 16), mul_shift(s2, s, 16));
+    let middle = |t3: u32, t2: u32| ((1 << 30) + 3 * t3 - 6 * t2) / 6;
+    [s3 / 6, middle(t3, t2), middle(s3, s2), t3 / 6].map(|w| w >> 13)
+}
+
+/// The monotone cubic (Fritsch and Butland) from `p[1]` to `p[2]` at `t` (Q16).
+fn curve(p: [i32; 4], t: u32) -> i32 {
+    let [before, rise, after] = [p[1] - p[0], p[2] - p[1], p[3] - p[2]];
+    // The harmonic mean 2 u v / (u + v), where both have one sign.
+    let slope = |u: i32, v: i32| {
+        if !((u > 0 && v > 0) || (u < 0 && v < 0)) {
+            return 0;
+        }
+        let (a, b) = (u.unsigned_abs(), v.unsigned_abs());
+        let size = mul_shift(a.min(b), ratio_q30(a.max(b), a + b), 29) as i32;
+        if u < 0 { -size } else { size }
+    };
+    let (from, to) = (slope(before, rise), slope(rise, after));
+    let t = t as i32;
+    let third = from + to - 2 * rise;
+    let second = 3 * rise - 2 * from - to + signed_mul(third, t, 16);
+    let first = from + signed_mul(second, t, 16);
+    p[1] + signed_mul(first, t, 16)
+}
+
+/// Whether the ice top `ice` covers ground `height` (both 1/256 Voxel), with no water.
+fn covers(ice: i32, height: i32) -> bool {
+    ice > height && (height >= 0 || ice > 0)
+}
+
+/// Tiles for the ice: spread over the ice, over its edges and over ice within 2 texels of a
+/// face's edge, at levels 4 and 6 (102 m and 410 m).
+fn ice_tiles(map: &WorldMap, ice: &Ice, sea: f64, each: usize) -> Vec<part1::TileKey> {
+    let size = map.size() as i32;
+    let texels: Vec<(usize, u32, u32, i16)> = map.glaciers().texels().collect();
+    let edge: Vec<_> = texels
+        .iter()
+        .copied()
+        .filter(|&(f, i, j, _)| {
+            [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .into_iter()
+                .any(|(di, dj)| ice.beyond(f, i as i32 + di, j as i32 + dj) == BARE)
+        })
+        .collect();
+    let seam: Vec<_> = texels
+        .iter()
+        .copied()
+        .filter(|&(_, i, j, _)| [i, j].into_iter().any(|c| c < 2 || c as i32 >= size - 2))
+        .collect();
+    println!(
+        "Ice on this map: {} texels, {} of them at the ice's edge, {} within 2 of a face's edge",
+        texels.len(),
+        edge.len(),
+        seam.len()
+    );
+    let mut keys = Vec::new();
+    for set in [&texels, &edge, &seam] {
+        for n in 0..each.min(set.len()) {
+            let (f, i, j, _) = set[n * set.len() / each.min(set.len())];
+            let level = if n % 2 == 0 { 4 } else { 6 };
+            keys.push(part1::tile_key_for_direction(
+                map.texel_direction(f, i, j),
+                level,
+                sea,
+            ));
+        }
+    }
+    keys
+}
+
+/// Points with ice, covered by it, using the B-spline's weights, and reading across a face.
+fn ice_counts(texels: &Texels, ice: &Ice, words: &[[i32; WORDS]]) -> [usize; 4] {
+    let size = 1 << texels.log2;
+    let mut counts = [0; 4];
+    for w in words {
+        let fine: [i32; 3] = std::array::from_fn(|a| w[15 + a] + w[2 + a]);
+        let (face, x, y) = texels.place(fine);
+        let (block, _, _) = ice.block(face, x, y);
+        let has = w[18] != NO_ICE;
+        counts[0] += usize::from(has);
+        counts[1] += usize::from(covers(w[18], w[11]));
+        counts[2] += usize::from(has && block.contains(&BARE));
+        let [i, j] = [x, y].map(|c| (c - 0x8000) >> 16);
+        counts[3] += usize::from(has && [i, j].into_iter().any(|c| c < 1 || c + 2 >= size));
+    }
+    counts
+}
+
+/// The ice and the surface with it, against today's (without rivers).
+fn ice_against_today(
+    map: &WorldMap,
+    sea: f64,
+    keys: &[part1::TileKey],
+    twin: &[[i32; WORDS]],
+    threads: usize,
+) {
+    let directions: Vec<[f64; 3]> =
+        machine::par_map(keys, 1, threads, |&key| tile_directions(key, sea))
+            .into_iter()
+            .flatten()
+            .collect();
+    // Level 0 heights are compared only, as `height_today` samples at 1 Voxel.
+    let indices: Vec<usize> = (0..directions.len()).collect();
+    let rows = machine::par_map(&indices, POINTS, threads, |&i| {
+        let point = directions[i].map(|c| c * sea);
+        let mut cache = trial::Caches::default();
+        let theirs = trial::ice_today(map, point, &mut cache);
+        let height = trial::height_today(map, point, &mut cache);
+        let ours = twin[i][18];
+        let top = f64::from(ours) / 256.0;
+        let both = ours != NO_ICE && theirs.is_finite();
+        let covered = theirs > height && (height >= 0.0 || theirs > 0.0);
+        let surface = if covered { theirs } else { height };
+        (
+            both.then(|| (top - theirs).abs() * MM),
+            covered.then(|| (f64::from(twin[i][19]) / 256.0 - surface).abs() * MM),
+            (ours != NO_ICE) != theirs.is_finite(),
+        )
+    });
+    println!("\n| against today, where (mm) | points | mean | p99 | worst |");
+    println!("|---|--:|--:|--:|--:|");
+    for (name, values) in [
+        (
+            "ice top, both have ice",
+            rows.iter().filter_map(|r| r.0).collect::<Vec<f64>>(),
+        ),
+        (
+            "surface, today's is ice and both have ice",
+            rows.iter().filter(|r| !r.2).filter_map(|r| r.1).collect(),
+        ),
+        (
+            "surface, where only one has ice",
+            rows.iter().filter(|r| r.2).filter_map(|r| r.1).collect(),
+        ),
+    ] {
+        let points = values.len();
+        if points > 0 {
+            let (mean, p99, worst) = mean_p99_worst(values);
+            println!("| {name} | {points} | {mean:.2} | {p99:.2} | {worst:.2} |");
+        }
+    }
+    println!(
+        "Points where only one of the two has ice: {}",
+        rows.iter().filter(|r| r.2).count()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // GPU.
 
 /// The buffers that stay for a run of the trial, and the two entry points.
@@ -1094,6 +1423,7 @@ struct Trial {
     salts: wgpu::Buffer,
     params: wgpu::Buffer,
     map: wgpu::Buffer,
+    ice: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     corners: wgpu::ComputePipeline,
     stages: wgpu::ComputePipeline,
@@ -1137,7 +1467,7 @@ struct Batch {
 }
 
 impl Trial {
-    fn new(adapter: usize, texels: &Texels, params: &Params) -> Trial {
+    fn new(adapter: usize, texels: &Texels, ice: &Ice, params: &Params) -> Trial {
         let gpu = part1::make_gpu(adapter, false);
         println!(
             "Using adapter: {} ({:?}, {:?}, driver {} / {})",
@@ -1166,6 +1496,7 @@ impl Trial {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let map = storage(device, bytemuck::cast_slice(&texels.words));
+        let ice = storage(device, bytemuck::cast_slice(&ice.words));
         let entries = [
             part1::uniform_entry(0),
             part1::uniform_entry(1),
@@ -1174,6 +1505,7 @@ impl Trial {
             part1::storage_entry(4, false),
             part1::storage_entry(5, true),
             part1::storage_entry(6, false),
+            part1::storage_entry(7, true),
         ];
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("2b"),
@@ -1205,6 +1537,7 @@ impl Trial {
             salts,
             params,
             map,
+            ice,
             layout,
             corners,
             stages,
@@ -1236,6 +1569,7 @@ impl Trial {
             &out,
             &boxes,
             &corners,
+            &self.ice,
         ];
         let entries: Vec<wgpu::BindGroupEntry<'_>> = (0..)
             .zip(buffers)
@@ -1534,7 +1868,9 @@ fn main() {
     let texels = Texels::new(map, threads);
     println!("Map buffer: {} MiB", (texels.words.len() * 4) >> 20);
     let params = params(map, texels.log2, sea);
-    let trial_gpu = Trial::new(adapter, &texels, &params);
+    let ice = Ice::new(map, texels.log2);
+    println!("Ice buffer: {} KiB", (ice.words.len() * 4) >> 10);
+    let mut trial_gpu = Trial::new(adapter, &texels, &ice, &params);
     let places = places(&planet, threads);
     let keys = tiles_around(&places, sea, if exact { 40 } else { 591 });
     let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
@@ -1547,6 +1883,7 @@ fn main() {
         params: &params,
         salts: part1::detail_salts(SEED),
         corners: twin_corners(&texels, &params, &ridged, threads),
+        ice: &ice,
     };
     let twin_words = twin.all(&ridged, &records, threads);
     println!(
@@ -1566,6 +1903,78 @@ fn main() {
         ridged.corners
     );
     differences += differ + gpu_corners.len().abs_diff(twin.corners.len());
+    let [has, covered, ..] = ice_counts(&texels, &ice, &twin_words);
+    println!("Points with ice: {has}; covered by it: {covered}");
+    // Tiles on the Glaciers themselves: the set above has few.
+    let ice_keys = ice_tiles(map, &ice, sea, if exact { 32 } else { 64 });
+    if !ice_keys.is_empty() {
+        let records: Vec<Tile> = ice_keys.iter().map(|&k| Tile::new(k)).collect();
+        let ridged = ridges(&params, &records, threads);
+        let (gpu, _) = trial_gpu.run(&trial_gpu.stages, WORDS, &records, &ridged);
+        let twin = Twin {
+            texels: &texels,
+            params: &params,
+            salts: part1::detail_salts(SEED),
+            corners: twin_corners(&texels, &params, &ridged, threads),
+            ice: &ice,
+        };
+        let words = twin.all(&ridged, &records, threads);
+        println!(
+            "\n## Glacier tiles, GPU against CPU twin ({} tiles, {} points)",
+            ice_keys.len(),
+            ice_keys.len() * POINTS
+        );
+        differences += count_differences(&gpu, &words);
+        println!("Output hash of the GPU words: {:016x}", fnv(&gpu));
+        let [has, covered, mixed, seam] = ice_counts(&texels, &ice, &words);
+        println!(
+            "Points with ice: {has}; covered by it: {covered}; with ice and bare texels about \
+             them: {mixed}; with ice and texels across a face's edge: {seam}"
+        );
+        ice_against_today(map, sea, &ice_keys, &words, threads);
+    }
+
+    // Made-up ice along the faces' edges: tiles on the cube's corners and edges' middles.
+    let seams = Ice::on_the_seams(texels.log2);
+    let keys_on_seams: Vec<part1::TileKey> = (0..27)
+        .filter_map(|n| {
+            let dir = [n % 3 - 1, n / 3 % 3 - 1, n / 9 - 1];
+            let off = dir.iter().filter(|&&d| d != 0).count();
+            (off >= 2).then(|| {
+                let dir = dir.map(|d| f64::from(d) / (off as f64).sqrt());
+                [6, 8].map(|level| part1::tile_key_for_direction(dir, level, sea))
+            })
+        })
+        .flatten()
+        .collect();
+    let seam_records: Vec<Tile> = keys_on_seams.iter().map(|&k| Tile::new(k)).collect();
+    let ridged_seams = ridges(&params, &seam_records, threads);
+    let real = std::mem::replace(
+        &mut trial_gpu.ice,
+        storage(&trial_gpu.gpu.device, bytemuck::cast_slice(&seams.words)),
+    );
+    let (seam_gpu, _) = trial_gpu.run(&trial_gpu.stages, WORDS, &seam_records, &ridged_seams);
+    trial_gpu.ice = real;
+    let seam_twin = Twin {
+        texels: &texels,
+        params: &params,
+        salts: part1::detail_salts(SEED),
+        corners: twin_corners(&texels, &params, &ridged_seams, threads),
+        ice: &seams,
+    };
+    let seam_words = seam_twin.all(&ridged_seams, &seam_records, threads);
+    println!(
+        "\n## Made-up ice on the faces' edges, GPU against CPU twin ({} tiles, {} points)",
+        keys_on_seams.len(),
+        keys_on_seams.len() * POINTS
+    );
+    differences += count_differences(&seam_gpu, &seam_words);
+    let [has, _, mixed, seam] = ice_counts(&texels, &seams, &seam_words);
+    println!(
+        "Points with ice: {has}; with ice and bare texels about them: {mixed}; with ice and \
+         texels across a face's edge: {seam}"
+    );
+
     // The cube's edges and corners, with every corner at full strength so no slope is hidden.
     let edges = edge_boxes(&params);
     let open = Params {
@@ -1600,7 +2009,7 @@ fn main() {
     let differ = heights
         .iter()
         .zip(&twin_words)
-        .filter(|(g, t)| **g != t[11])
+        .filter(|(g, t)| **g != t[19])
         .count();
     println!("| full height, the timed pass | {differ} |");
     differences += differ;
