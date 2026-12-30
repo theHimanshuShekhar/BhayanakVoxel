@@ -557,11 +557,17 @@ impl Planet {
             .map(|&b| self.block_state(layer, sites, id, b))
             .collect();
         let mut cubes = Vec::new();
+        // The blocks of one row are a run of `blocks`, the same for the four rows of cubes (in y)
+        // that a block holds: found once for them.
+        let (mut found_row, mut from) = (None, 0);
         for z in first[2]..=last[2] {
             for y in first[1]..=last[1] {
                 // The blocks of this row of cubes, along x.
                 let row = (block_of(z), block_of(y));
-                let from = blocks.partition_point(|s| (s.block.at[2], s.block.at[1]) < row);
+                if found_row != Some(row) {
+                    from = blocks.partition_point(|s| (s.block.at[2], s.block.at[1]) < row);
+                    found_row = Some(row);
+                }
                 for state in blocks[from..].iter_mut() {
                     let at = state.block.at;
                     if (at[2], at[1]) != row {
@@ -569,12 +575,16 @@ impl Planet {
                     }
                     let xs = first[0].max(at[0] * BLOCK);
                     let xe = last[0].min(at[0] * BLOCK + BLOCK - 1);
-                    for x in xs..=xe {
+                    // The cubes of this row in this block that may hold a Plant: most of those
+                    // of a box are known to hold none, and are passed over together.
+                    let base = bit_of([at[0] * BLOCK, y, z]);
+                    let asked = (xs..=xe).fold(0u64, |mask, x| mask | 1 << (x - at[0] * BLOCK));
+                    let mut open = asked & !(state.block.empty >> base);
+                    while open != 0 {
+                        let x = at[0] * BLOCK + open.trailing_zeros() as i32;
+                        open &= open - 1;
                         let cube = [x, y, z];
                         let bit = 1u64 << bit_of(cube);
-                        if state.block.empty & bit != 0 {
-                            continue;
-                        }
                         let kept = if state.block.known & bit != 0 {
                             sites.cube(id, cube)
                         } else {
