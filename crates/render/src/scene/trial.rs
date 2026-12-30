@@ -177,6 +177,14 @@ pub fn take_counts() -> String {
     line
 }
 
+/// Whether the step `name` of the trial's new scene path is off, so that the old code runs:
+/// `BVX_SCENE_OLD` is `all`, or a list of steps with commas (`stuck`, `append`).
+pub fn old(name: &str) -> bool {
+    static OLD: OnceLock<String> = OnceLock::new();
+    let list = OLD.get_or_init(|| std::env::var("BVX_SCENE_OLD").unwrap_or_default());
+    list.split(',').any(|step| step == "all" || step == name)
+}
+
 /// Each stage's seconds and count since the last call, as one line, and empty when off.
 pub fn take_report() -> String {
     if !on() {

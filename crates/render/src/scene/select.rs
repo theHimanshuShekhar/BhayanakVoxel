@@ -41,7 +41,8 @@
 //! are due: the work in a frame is the bricks that may change level, not all of them.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::hash::{BuildHasherDefault, Hasher};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -290,6 +291,15 @@ struct Scan {
     added: Vec<Key>,
     /// Bricks that were looked at and are not stuck any more.
     dead: Vec<Key>,
+}
+
+/// TRIAL (#577): the stuck bricks of each level, nearest on top, for one camera and bands. A brick
+/// that is not stuck any more is dropped when it comes to the top.
+#[derive(Clone, Debug)]
+struct ByDistance {
+    camera: [f64; 3],
+    bands: Bands,
+    heaps: [BinaryHeap<Reverse<(u64, BrickCoord)>>; LEVELS],
 }
 
 /// Stuck bricks looked at in one call of [`Selection::nearest_stuck`] when there are many.
@@ -793,6 +803,11 @@ pub struct Selection {
     bound: [Option<f64>; LEVELS],
     bound_at: Option<[f64; 3]>,
     since: Vec<Key>,
+    /// TRIAL (#577): the stuck bricks by distance, while the camera and bands stand, so that
+    /// [`Selection::nearest_stuck`] does not look at all of them for every batch of arrivals.
+    by_distance: Option<Box<ByDistance>>,
+    /// TRIAL (#577): the camera and bands of the last call of [`Selection::nearest_stuck`].
+    stood: Option<([f64; 3], Bands)>,
     /// The bound being found again, a few bricks of `stuck` at a time.
     scan: Option<Scan>,
     /// How many stuck bricks make `stuck` large: [`MANY_STUCK`], or fewer for a test.
@@ -901,6 +916,8 @@ impl Selection {
             drawn: [0; LEVELS],
             holes_count: 0,
             stuck: HashSet::default(),
+            by_distance: None,
+            stood: None,
             bound: [None; LEVELS],
             bound_at: None,
             since: Vec::new(),
@@ -1110,6 +1127,11 @@ impl Selection {
     /// old one stands until then. A brick that stopped being stuck only makes the bound smaller
     /// than it could be.
     pub fn nearest_stuck(&mut self) -> [Option<f64>; LEVELS] {
+        if !trial::old("stuck")
+            && let Some(nearest) = self.nearest_stuck_standing()
+        {
+            return nearest;
+        }
         if self.stuck.len() <= self.many() {
             self.bound_at = None;
             self.scan = None;
@@ -1195,6 +1217,76 @@ impl Selection {
         self.since = scan.added;
     }
 
+    /// TRIAL (#577): the exact answer from the heaps, if the camera and bands are those of the
+    /// last call. A moving camera takes the old path: every distance changes with it.
+    fn nearest_stuck_standing(&mut self) -> Option<[Option<f64>; LEVELS]> {
+        let (camera, bands) = (self.camera, self.bands);
+        if self
+            .by_distance
+            .as_ref()
+            .is_none_or(|b| b.camera != camera || b.bands != bands)
+        {
+            self.by_distance = None;
+            if self.stood.replace((camera, bands)) != Some((camera, bands)) {
+                return None;
+            }
+            let mut heaps: [Vec<_>; LEVELS] = std::array::from_fn(|_| Vec::new());
+            for &(level, coord) in &self.stuck {
+                let distance = brick_distance(camera, level, coord);
+                heaps[level].push(Reverse((distance.to_bits(), coord)));
+            }
+            self.by_distance = Some(Box::new(ByDistance {
+                camera,
+                bands,
+                heaps: heaps.map(BinaryHeap::from),
+            }));
+        }
+        let mut nearest = [None::<f64>; LEVELS];
+        let by_distance = self.by_distance.as_mut().expect("made above");
+        for (level, heap) in by_distance.heaps.iter_mut().enumerate() {
+            while let Some(&Reverse((distance, coord))) = heap.peek() {
+                let stuck = self
+                    .nodes
+                    .get(&(level, coord))
+                    .is_some_and(|n| n.state == State::Whole && n.draws);
+                if stuck {
+                    let distance = f64::from_bits(distance);
+                    nearest[level] = (distance < bands.clear_radius(level)).then_some(distance);
+                    break;
+                }
+                heap.pop();
+                self.stuck.remove(&(level, coord));
+            }
+        }
+        #[cfg(test)]
+        for level in 0..LEVELS {
+            let walked = self
+                .stuck
+                .iter()
+                .filter(|&&(l, c)| {
+                    l == level
+                        && self
+                            .nodes
+                            .get(&(l, c))
+                            .is_some_and(|n| n.state == State::Whole && n.draws)
+                })
+                .map(|&(l, c)| brick_distance(camera, l, c))
+                .filter(|&d| d < bands.clear_radius(level))
+                .min_by(f64::total_cmp);
+            assert_eq!(nearest[level], walked, "level {level}: the heaps and a walk");
+        }
+        // What the old path goes on from when the camera next moves.
+        self.scan = None;
+        self.since.clear();
+        if self.stuck.len() > self.many() {
+            self.bound = nearest;
+            self.bound_at = Some(camera);
+        } else {
+            self.bound_at = None;
+        }
+        Some(nearest)
+    }
+
     fn nearest_stuck_in_full(&mut self) -> [Option<f64>; LEVELS] {
         let (bands, camera) = (self.bands, self.camera);
         let nodes = &self.nodes;
@@ -1225,6 +1317,11 @@ impl Selection {
     }
 
     fn add_stuck(&mut self, key: Key) {
+        // A key that is in the set already is pushed again: it may have left the heap.
+        if let Some(by_distance) = &mut self.by_distance {
+            let distance = brick_distance(by_distance.camera, key.0, key.1);
+            by_distance.heaps[key.0].push(Reverse((distance.to_bits(), key.1)));
+        }
         if self.stuck.insert(key) && self.bound_at.is_some() {
             self.since.push(key);
             if let Some(scan) = &mut self.scan {
