@@ -8,8 +8,12 @@ struct Salts {
 }
 
 struct Params {
-    // x: log2 of the World map size, y: unused.
+    // x: log2 of the World map size.
     head: vec4<u32>,
+    // The warp: mix(salt) of octave k of part p at [p * 5 + k], (low, high).
+    warp_salts: array<vec4<u32>, 15>,
+    // The warp octaves' amplitudes in lattice points, and the ridged octaves' in 1/256 Voxel.
+    amplitudes: array<vec4<i32>, 5>,
 }
 
 @group(0) @binding(0) var<uniform> salts: Salts;
@@ -20,6 +24,10 @@ struct Params {
 // 6 faces of (size + 2)^2 texels: elevation in 1/16 Voxel (high 24 bits), roughness (low 8).
 @group(0) @binding(3) var<storage, read> map: array<i32>;
 @group(0) @binding(4) var<storage, read_write> out: array<i32>;
+// Ridged corner boxes: per tile and octave (x, y, z of the first cell, offset) and (dims, 0).
+@group(0) @binding(5) var<storage, read> boxes: array<vec4<i32>>;
+// A corner vector: x and y in the first word, z in the second, i16 in Q14.
+@group(0) @binding(6) var<storage, read> corners: array<vec2<u32>>;
 
 // ---- 32-bit helpers -------------------------------------------------------------------------
 
@@ -141,9 +149,190 @@ fn lookup(w: vec3<i32>) -> vec2<i32> {
 
 // STAGES
 
+// ---- Warp -------------------------------------------------------------------------------------
+
+const WARP_CELLS: array<i32, 5> = array<i32, 5>(65536, 16384, 8192, 4096, 1024);
+const WARP_SHIFTS: array<u32, 5> = array<u32, 5>(16u, 14u, 13u, 12u, 10u);
+const MIX1: vec2<u32> = vec2<u32>(0x1ce4e5b9u, 0xbf58476du);
+const MIX2: vec2<u32> = vec2<u32>(0x133111ebu, 0x94d049bbu);
+
+fn xor_shift(z: vec2<u32>, s: u32) -> vec2<u32> {
+    return vec2<u32>(z.x ^ ((z.x >> s) | (z.y << (32u - s))), z.y ^ (z.y >> s));
+}
+
+// The splitmix64 finalizer of `planet_gen`'s `hash`, on two 32-bit words.
+fn mix_hash(value: vec2<u32>) -> vec2<u32> {
+    var z = xor_shift(value, 30u);
+    z = mul64(z.x, z.y, MIX1.x, MIX1.y);
+    z = xor_shift(z, 27u);
+    z = mul64(z.x, z.y, MIX2.x, MIX2.y);
+    return xor_shift(z, 31u);
+}
+
+fn mix_in(h: vec2<u32>, c: i32) -> vec2<u32> {
+    return mix_hash(vec2<u32>(h.x ^ bitcast<u32>(c), h.y));
+}
+
+// t * t * (3 - 2t) in Q16, for t <= 65536.
+fn smooth_q16(t: u32) -> u32 {
+    if (t >= 65536u) {
+        return 65536u;
+    }
+    let t2 = (t * t + 0x8000u) >> 16u;
+    let p = mul_wide(t2, 196608u - 2u * t);
+    let r = add64(p.x, p.y, 0x8000u, 0u);
+    return (r.x >> 16u) | (r.y << 16u);
+}
+
+// The displacement at lattice point `at` in 1/256 lattice point.
+fn warp_offset(at: vec3<i32>, level: u32) -> vec3<i32> {
+    var total = vec3<i32>(0);
+    for (var k = 0u; k < 5u; k = k + 1u) {
+        let cell = WARP_CELLS[k];
+        if (cell < (2i << level)) {
+            continue;
+        }
+        let shift = WARP_SHIFTS[k];
+        let lattice = at >> vec3<u32>(shift);
+        let frac = vec3<u32>(at & vec3<i32>(cell - 1)) << vec3<u32>(16u - shift);
+        let fx = smooth_q16(frac.x);
+        let fy = smooth_q16(frac.y);
+        let fz = smooth_q16(frac.z);
+        for (var part = 0u; part < 3u; part = part + 1u) {
+            let salt = params.warp_salts[part * 5u + k].xy;
+            var v: array<i32, 8>;
+            for (var x = 0u; x < 2u; x = x + 1u) {
+                let hx = mix_in(salt, lattice.x + i32(x));
+                for (var y = 0u; y < 2u; y = y + 1u) {
+                    let hy = mix_in(hx, lattice.y + i32(y));
+                    for (var z = 0u; z < 2u; z = z + 1u) {
+                        // The top 24 bits: a corner value in [0, 1) in Q24.
+                        v[x + 2u * y + 4u * z] = i32(mix_in(hy, lattice.z + i32(z)).y >> 8u);
+                    }
+                }
+            }
+            let near = blend(blend(v[0], v[1], fx), blend(v[2], v[3], fx), fy);
+            let far = blend(blend(v[4], v[5], fx), blend(v[6], v[7], fx), fy);
+            let noise = 2 * blend(near, far, fz) - (1 << 24u);
+            total[part] = total[part] + params.amplitudes[k].x * ((noise + 32) >> 6u);
+        }
+    }
+    return (total + vec3<i32>(512)) >> vec3<u32>(10u);
+}
+
+// ---- Roughness --------------------------------------------------------------------------------
+
+// The octaves' share (Q16) from the elevation (1/256 Voxel) and roughness (1/(255 * 256)), and
+// the ridged layer's two shares.
+struct Shares {
+    detail: u32,
+    ridged: u32,
+    rough: u32,
+}
+
+fn shares(elevation: i32, rough: i32) -> Shares {
+    // 0.35 at sea level to 1 at 600 m (12 000 Voxels).
+    let calm = u32(clamp(elevation, 0, 3072000)) * 8u / 375u;
+    let factor = 22938u + ((42598u * calm) >> 16u);
+    let rs = 22938u + ((u32(rough) * 42765u + 0x8000u) >> 16u);
+    let detail = (factor * ((rs + 1u) >> 1u) + 0x4000u) >> 15u;
+    // None below 150 m, all from 400 m.
+    let high = u32(clamp(elevation - 768000, 0, 1280000)) * 32u / 625u;
+    return Shares(detail, smooth_q16(high), rs);
+}
+
+// ---- Ridged layer -----------------------------------------------------------------------------
+
+const RIDGE_CELLS: array<i32, 5> = array<i32, 5>(4096, 1024, 256, 64, 16);
+const RIDGE_SHIFTS: array<u32, 5> = array<u32, 5>(12u, 10u, 8u, 6u, 4u);
+
+fn unpack_vector(w: vec2<u32>) -> vec3<i32> {
+    return vec3<i32>(
+        bitcast<i32>(w.x << 16u) >> 16u,
+        bitcast<i32>(w.x) >> 16u,
+        bitcast<i32>(w.y << 16u) >> 16u,
+    );
+}
+
+// The layer's height in 1/256 Voxel.
+fn ridge(at: vec3<i32>, level: u32, tile: u32) -> i32 {
+    var total = 0;
+    for (var k = 0u; k < 5u; k = k + 1u) {
+        let cell = RIDGE_CELLS[k];
+        let amplitude = params.amplitudes[k].y;
+        if (amplitude == 0 || cell < (2i << level)) {
+            continue;
+        }
+        let shift = RIDGE_SHIFTS[k];
+        let first = boxes[(tile * 5u + k) * 2u];
+        let dims = boxes[(tile * 5u + k) * 2u + 1u];
+        let local = (at >> vec3<u32>(shift)) - first.xyz;
+        let base = first.w + local.x + dims.x * (local.y + dims.y * local.z);
+        // Q14 fractions.
+        let t = (at & vec3<i32>(cell - 1)) << vec3<u32>(14u - shift);
+        var a: array<i32, 8>;
+        for (var i = 0u; i < 8u; i = i + 1u) {
+            let bit = vec3<i32>(vec3<u32>(i & 1u, (i >> 1u) & 1u, i >> 2u));
+            let v = unpack_vector(corners[base + bit.x + dims.x * (bit.y + dims.y * bit.z)]);
+            let d = t - bit * 16384;
+            // Q28 to Q15.
+            a[i] = (v.x * d.x + v.y * d.y + v.z * d.z + 4096) >> 13u;
+        }
+        let u = vec3<i32>(
+            i32(fade_fixed(u32(t.x))),
+            i32(fade_fixed(u32(t.y))),
+            i32(fade_fixed(u32(t.z))),
+        );
+        let near = lerp_fixed(u.y, lerp_fixed(u.x, a[0], a[1]), lerp_fixed(u.x, a[2], a[3]));
+        let far = lerp_fixed(u.y, lerp_fixed(u.x, a[4], a[5]), lerp_fixed(u.x, a[6], a[7]));
+        let n = lerp_fixed(u.z, near, far);
+        // 1 - 1.5 * | 1.5 |n| - 2/3 |: 1.5 |n| in Q16 is 3 |n| in Q15.
+        let fold = abs(3 * abs(n) - 43691);
+        let shape = max(0, (131072 - 3 * fold + 1) >> 1u);
+        total = total + scale_q16(amplitude, u32(shape));
+    }
+    return total;
+}
+
+// ---- The chain --------------------------------------------------------------------------------
+
+// Part 1's seven detail octaves, in 1/256 Voxel.
+fn detail_height(at: vec3<i32>, level: u32) -> i32 {
+    let min_cell = 2i << level;
+    var sum: i32 = 0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let cell = CELLS[k];
+        if (cell < min_cell) {
+            continue;
+        }
+        let seed = salts.rows[k];
+        let n = noise_fixed(seed.x, seed.y, at, k);
+        let mag = (abs(n) * FACTORS[k] + 512) >> 10;
+        var contrib: i32;
+        if (k < 3u) {
+            contrib = 2 * mag - cell * 256;
+        } else if (n < 0) {
+            contrib = -mag;
+        } else {
+            contrib = mag;
+        }
+        sum = sum + contrib;
+    }
+    if (sum >= 0) {
+        return (sum + 5) / 10;
+    }
+    return (sum - 5) / 10;
+}
+
 const WORDS: u32 = 12u;
 
-fn point_of(index: u32) -> array<vec3<i32>, 2> {
+struct Point {
+    at: vec3<i32>,
+    fine: vec3<i32>,
+    level: u32,
+}
+
+fn point_of(index: u32) -> Point {
     let p = points[index];
     let at = p.xyz;
     let packed = bitcast<u32>(p.w);
@@ -152,7 +341,35 @@ fn point_of(index: u32) -> array<vec3<i32>, 2> {
         i32((packed >> 9u) & 511u) - 256,
         i32((packed >> 18u) & 511u) - 256,
     );
-    return array<vec3<i32>, 2>(at, (at << vec3<u32>(8u)) + off);
+    return Point(at, (at << vec3<u32>(8u)) + off, packed >> 27u);
+}
+
+fn chain(index: u32) -> array<i32, 12> {
+    let p = point_of(index);
+    let moved = warp_offset(p.at, p.level);
+    let here = lookup(p.fine + moved);
+    let s = shares(here.x, here.y);
+    var ridged = 0;
+    if (s.ridged > 0u) {
+        ridged = ridge(p.at, p.level, index / 4096u);
+    }
+    let detail = detail_height(p.at, p.level);
+    let height = here.x + scale_q16(detail, s.detail)
+        + scale_q16(scale_q16(ridged, s.ridged), s.rough);
+    return array<i32, 12>(
+        0,
+        0,
+        moved.x,
+        moved.y,
+        moved.z,
+        here.x,
+        here.y,
+        i32(s.detail),
+        i32(s.ridged),
+        ridged,
+        detail,
+        height,
+    );
 }
 
 // Every stage's words, for the difference counts.
@@ -162,8 +379,22 @@ fn stages(@builtin(global_invocation_id) id: vec3<u32>) {
     if (index >= arrayLength(&points)) {
         return;
     }
-    let p = point_of(index);
-    let plain = lookup(p[1]);
-    out[index * WORDS] = plain.x;
-    out[index * WORDS + 1u] = plain.y;
+    var words = chain(index);
+    let plain = lookup(point_of(index).fine);
+    words[0] = plain.x;
+    words[1] = plain.y;
+    for (var w = 0u; w < WORDS; w = w + 1u) {
+        out[index * WORDS + w] = words[w];
+    }
+}
+
+// The full height tile: one word a point, for the timings. `out` holds only heights here.
+@compute @workgroup_size(64)
+fn height(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = id.x;
+    if (index >= arrayLength(&points)) {
+        return;
+    }
+    let words = chain(index);
+    out[index] = words[11];
 }
