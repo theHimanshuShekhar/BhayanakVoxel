@@ -120,7 +120,7 @@ impl Script {
             flight_before_stop: Duration::from_secs(5),
             still_hold: Duration::from_secs(3),
             settle_cap: Duration::from_secs(120),
-            fill_cap: Duration::from_secs(5400),
+            fill_cap: Duration::from_secs(3 * 3600),
             between_cap: Duration::from_secs(1200),
             stream_slice: crate::scene_worker::BACKED_UP_SLICE,
         }
