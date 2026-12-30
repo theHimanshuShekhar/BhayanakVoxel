@@ -2426,7 +2426,6 @@ budget, and the far copy test checks the shapes and claims at levels 6 to 8. Sti
 the candidate's height work (`relief_and_steepening`, `Detail::height`, `ridged`, about half of a
 cold far pass), `Tree::new`, and the `dead.rs` piece-pair box test.
 
-
 **Far-tree generation, later on 2026-12-31.** Four more bit-identical changes, all in how a result
 is reached and never what it is:
 
@@ -2488,3 +2487,46 @@ bricks). `cargo test -p planet-gen --release` passed 633 and failed the 8 alread
 (the #630/#673 terrain and pin tests, and two `rivers::tests` cases whose paths (`fields_at_map`,
 `Near::build_map`) this change does not touch); `cargo clippy -p planet-gen --all-targets -- -D
 warnings` and `cargo fmt --all --check` clean.
+
+### Cheaper detail and warp bounds (#482)
+
+2026-12-31, generator 41, every brick and hash as before. A profile of the Spawn ring put the
+bounds work of a brick at about a fifth of its CPU time: `Detail::bounds` was 12.1 s of 79.7 CPU s
+at four threads (of which `ridged.bounds` 4.2 s), `field_range_loose` 4.1 s, and the warp's
+`octave_range` 22.4 million calls. All of the range and linear-form arithmetic is kept bit for bit;
+only repeated work is removed.
+
+- `Warp::octave_range` shares the x and y lerps of the eight corners of an octave's cell (24 lerps
+  where each corner did its own 7, 56), the same operations on the same operands.
+- `noise::blend_cell_range` hoists the per-axis weight and offset intervals out of the eight-corner
+  loop (same products in the same order); `fade_range` reads the peak derivative at 1/2 as the
+  constant 1.875 instead of evaluating `fade`; `blend_cell_gradient_range` hoists the offset
+  intervals.
+- `lattice_linear` reuses its cell's corner vectors and evaluates the centre with `blend_cell`
+  instead of a second `lattice_gradient_d` cell lookup and `cell_value_d`.
+  `lattice_range_linear` gives the range, Taylor bound and linear form of a ridged octave in one
+  cell from one read of the cell and one evaluation of its centre, with the same bits as
+  `noise_range` + `lattice_taylor` + `lattice_linear`.
+- `Detail::octaves_bounds` borrows all the octave caches once per bounds pass (`with_kept_all`) and
+  no longer retries `lattice_linear` on a box known to cross cells or already tried;
+  `Ridged::bounds` borrows the cell table once per pass (`with_cell_in`), not once per piece.
+
+`proof_482` (local harness, cached client-seed 4096 map; ring coords 2,193,940, kept 1,218,393),
+old (`origin/main` 77c2dac0) and new alternating three times on the dev box (8 cores, 16 threads;
+shared load 70-100% from other builds, so CPU seconds are firmer than wall):
+
+| ring | old 4 threads | new 4 threads | old 16 threads | new 16 threads |
+| --- | --- | --- | --- | --- |
+| CPU s, median (three runs) | 70.08 (67.06, 70.30, 70.08) | 67.16 (66.77, 67.81, 67.16) | 76.70 (76.70, 76.70, 77.05) | 75.30 (76.03, 75.30, 75.16) |
+| wall s, median (three runs) | 17.67 (16.85, 17.67, 18.74) | 17.39 (16.96, 17.39, 17.71) | 6.14 (7.23, 6.14, 5.98) | 6.18 (6.56, 6.18, 5.14) |
+
+The new build was faster in CPU in all three pairs at four threads (-0.29, -2.49, -2.92 s; median
+-4.2%) and all three at 16 threads (-0.67, -1.40, -1.89 s; median -1.8%); ring wall was too noisy
+under the shared load to read. The full proof run gave 1 thread 68.92 CPU / 73.58 wall s, 4 threads
+65.22 / 17.79 and 16 threads 75.77 / 14.92. Every hash is equal: ring `0113adfef54bbcf6` at 1, 4
+and all threads, far whole `f32ce11ff58e58de` and all 18 levels, Guard `40b76f241a2b4c83` (38,472
+bricks). `cargo test -p planet-gen --release --lib` filtered to `noise::tests` (43 passed),
+`detail::tests` (13), `detail::ridged::tests` (6) and the warp-box and air-below tests passed;
+`cargo test -p planet-gen --release --test golden --test pinned_bricks` passed 19 + 4 (3 ignored
+printers); `cargo clippy -p planet-gen --all-targets -- -D warnings` and `cargo fmt --all --check`
+are clean.
