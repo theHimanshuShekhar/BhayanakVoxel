@@ -555,7 +555,7 @@ pub(in crate::planet) mod tests {
             machine::par_map(&coords, 4, threads, |&(level, coord)| make(level, coord))
         };
         let one = made(1);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert!(made(threads) == one, "{threads} threads");
         }
     }

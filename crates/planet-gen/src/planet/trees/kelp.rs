@@ -909,7 +909,7 @@ mod tests {
             };
             let one = machine::par_map(&coords, 4, 1, brick);
             assert!(one.iter().any(|m| !m.is_empty()), "level {level}");
-            for threads in [4, machine::threads()] {
+            for threads in machine::thread_counts([4, machine::threads()]) {
                 assert_eq!(one, machine::par_map(&coords, 4, threads, brick));
             }
         }

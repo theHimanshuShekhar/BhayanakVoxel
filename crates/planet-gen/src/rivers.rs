@@ -3842,7 +3842,7 @@ mod tests {
     fn tall_falls_are_routed_the_same_at_any_thread_count() {
         let m = map();
         let routes = crate::rivers::FallRoutes::build(m, 1);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert!(
                 routes == crate::rivers::FallRoutes::build(m, threads),
                 "{threads}"
@@ -3852,7 +3852,7 @@ mod tests {
         // mist at least as big as a small fall's, no two in one place and none under a
         // Glacier's ice.
         let great = crate::rivers::mist_falls(m, 1);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert!(great == crate::rivers::mist_falls(m, threads), "{threads}");
         }
         assert!(!great.is_empty(), "no great fall");
@@ -3967,7 +3967,7 @@ mod tests {
                 .collect()
         };
         let lines = machine::par_map(&tall, 1, 1, columns);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             let again = machine::par_map(&tall, 1, threads, columns);
             let bits = |l: &[Vec<Vec<(f64, f64)>>]| {
                 l.iter()

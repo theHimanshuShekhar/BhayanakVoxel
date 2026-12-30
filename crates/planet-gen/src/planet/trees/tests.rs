@@ -1061,7 +1061,7 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
     };
     let mut measured = Vec::new();
     for (name, coarse, sites) in [("floor", low, floor), ("ceiling", high, ceiling)] {
-        for threads in [1, 4, machine::threads().max(4)] {
+        for threads in machine::thread_counts([1, 4, machine::threads().max(4)]) {
             let got = machine::par_map(&boxes, 1, threads, |&(low, high)| {
                 fingerprint(&planet.trees_in_box_pruned(&sites, low, high, true))
             });
@@ -1124,7 +1124,7 @@ fn the_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads() {
     };
     let alone = hashes(1);
     assert_eq!(alone.len(), 7 * 7 * 7);
-    for threads in [4, machine::threads(), 3 * machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }
@@ -1149,7 +1149,7 @@ fn the_coarse_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads_up_to_the_l
         })
     };
     let alone = hashes(1);
-    for threads in [4, machine::threads(), 3 * machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }

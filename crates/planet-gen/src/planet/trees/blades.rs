@@ -1067,7 +1067,7 @@ mod tests {
             })
         };
         let one = made(1);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert!(made(threads) == one, "{threads} threads");
         }
     }
@@ -1142,7 +1142,7 @@ mod tests {
         // A cache of a tile a shard, which pushes columns out all the time, and one that keeps
         // them all; each cold at first and warm after, and shared by both Planets.
         for bytes in [0, 64 * machine::MIB] {
-            for threads in [1, 4, machine::threads()] {
+            for threads in machine::thread_counts([1, 4, machine::threads()]) {
                 let columns = Columns::new(bytes);
                 for pass in ["cold", "warm"] {
                     let made = machine::par_map(&coords, 1, threads, |&(level, coord)| {

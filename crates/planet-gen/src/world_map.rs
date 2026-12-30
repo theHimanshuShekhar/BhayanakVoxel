@@ -3766,7 +3766,7 @@ mod tests {
     fn the_wet_bits_are_the_same_at_1_4_and_all_threads_and_are_where_the_water_is() {
         let m = map();
         let (river, alone) = derived_water(m.size, m.radius, &|i| m.texel_at(i), 1);
-        for threads in [4, machine::threads(), 3 * machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
             assert_eq!(
                 derived_water(m.size, m.radius, &|i| m.texel_at(i), threads),
                 (river.clone(), alone.clone()),

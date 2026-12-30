@@ -451,7 +451,7 @@ fn the_allowed_bits_are_what_each_texels_allowance_says() {
                     .collect()
             })
             .collect();
-        for threads in [1, 4, machine::threads()] {
+        for threads in machine::thread_counts([1, 4, machine::threads()]) {
             let made = Allowed::of_each(&kinds, &map, threads);
             assert_eq!(made.len(), kinds.len());
             for ((allowed, want), count) in made.iter().zip(&want).zip(&mut counts) {
