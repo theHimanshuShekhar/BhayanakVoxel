@@ -1264,7 +1264,7 @@ impl Selection {
         }
         #[cfg(test)]
         if trial::check_stuck() {
-            for level in 0..LEVELS {
+            for (level, &found) in nearest.iter().enumerate() {
                 let walked = self
                     .stuck
                     .iter()
@@ -1278,10 +1278,7 @@ impl Selection {
                     .map(|&(l, c)| brick_distance(camera, l, c))
                     .filter(|&d| d < bands.clear_radius(level))
                     .min_by(f64::total_cmp);
-                assert_eq!(
-                    nearest[level], walked,
-                    "level {level}: the heaps and a walk"
-                );
+                assert_eq!(found, walked, "level {level}: the heaps and a walk");
             }
         }
         // What the old path goes on from when the camera next moves.
