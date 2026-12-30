@@ -14,7 +14,7 @@ as long as everything else stays as it is now.
 | 100 m around the player in 5 s | **Fail** | The floor is 38.6 s at spawn and 107 s at the coast (measured). |
 | Whole view in 30 s | **Fail** | The floor is at least 38.6 s, because the view contains the 100 m (measured). We estimate at least 26 minutes. |
 | At most 4 ms of GPU time a frame | **Pass**, part of the generator only | 3.6 ms a frame at the budget, 3.1 million bricks a second (measured). |
-| No wrong Voxel on a second card or driver | Partly shown | An AMD card passes (part 1). DX12 and WARP are not run yet. |
+| No wrong Voxel on a second card or driver | **Pass** for the parts ported so far | 0 differences on an AMD card, DX12 and WARP. |
 
 The rule for the decision changed on 2026-12-31: we move to the GPU if it is clearly faster than
 today, even if it misses 5 s. So the next table is the important one.
@@ -44,7 +44,8 @@ Times count from the start of the load. Spawn has two runs of "today"; the coast
 - CPU s ("CPU seconds") is the time all threads worked, added up.
 - The whole view figure is from a separate run on a partly busy PC. We stopped it after more than
   70 minutes, before the view was complete. In that run, 800 m was complete at 689 s.
-- A later run on the quiet PC had 100 m at 51.6 s and 800 m at 424 s. With that run, the mean for
+- A later run on the quiet PC had 100 m at 51.6 s and 800 m at 424 s. The 800 m time is
+  **disturbed** (another agent's log scan ran then). With that run, the mean for
   100 m is 55.1 s and "times faster" is 1.43.
 - How we got the whole view floor (**estimate**): the stopped run had used about 30,000 CPU
   seconds and was not finished. The quiet PC gives about 13 CPU seconds each second, so today is at
@@ -265,9 +266,38 @@ cargo run --release -p render --example ground_gpu_trial_2b -- --exact
 cargo run --release -p render --example ground_gpu_trial_2b
 ```
 
-## A second graphics card (from part 1)
+## A second driver: DX12 and WARP
 
-The part 1 check (commit 12b230aa) passed on the AMD GPU of a Linux box (RADV RENOIR, Mesa 25.0.7,
-Vulkan): 0 height differences in 2,420,736 points and 0 Voxel differences in 4,224 bricks. The
-fill hash, `c80b1b111ec986c0`, is the same as on the 4090. **Measured** by the agent running this
-trial's plan; the numbers are in a comment on #562.
+**Exactness only.** All runs passed on 2026-12-31. They use part 1's example on the trial branch.
+
+| Where it ran | Shader compiler route | Height differences (2,420,736 points) | Voxel differences (2,162,688 Voxels) |
+| --- | --- | --- | --- |
+| 4090, Vulkan (NVIDIA 621.47) | NVIDIA's Vulkan compiler | 0 | 0 |
+| 4090, DX12 (driver 32.0.16.2147) | Microsoft FXC, then NVIDIA | 0 | 0 |
+| WARP, DX12 (Microsoft software adapter) | Microsoft FXC, then CPU | 0 | 0 |
+| AMD RENOIR, Vulkan (Mesa 25.0.7), from part 1 | Mesa RADV | 0 | 0 |
+
+All four give the same hashes: heights `f423061c4998d93d` (CPU twin), fill `c80b1b111ec986c0`.
+
+- WARP is software that acts as a graphics card. It proves that another compiler gets the same
+  answer. It says **nothing about speed**.
+- DXC, Microsoft's newer compiler, is not on this PC, so we did not test it.
+- The packing shader from the frame-time test ran only on Vulkan on the 4090.
+
+```sh
+cargo run --release -p render --example ground_gpu_trial -- --exact
+cargo run --release -p render --example ground_gpu_trial -- --backend dx12 --exact
+cargo run --release -p render --example ground_gpu_trial -- --backend dx12 --fallback --exact
+# another machine (Linux, for example lavapipe): pick the adapter from the printed list
+cargo run --release -p render --example ground_gpu_trial -- --adapter N --exact [--small]
+```
+
+## Not measured
+
+- The GPU writing Ground bricks straight into the scene, with no CPU packing.
+- The rest of the generator on the GPU in the frame-time test (heights with warp, roughness, ridged
+  layer, strata, rivers).
+- Frame time in a real window with two or three frames in flight.
+- A complete whole-view load on a quiet PC. Its floor is an estimate.
+- The coast's "today" figures have one run only.
+- Speed on any card other than the 4090.
