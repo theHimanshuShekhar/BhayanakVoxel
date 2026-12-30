@@ -375,9 +375,13 @@ The 4090 reverses the dev box's reading: on the 4090's low-end run **depth 3 is 
 **Done in #351:** `Selection::set_bands` now lists the relook's nodes nearest the camera first and
 then along its heading, for a coarser change as well as a finer one (the split nodes were
 coarsest first), so a change of depth no longer parks the nodes under the camera behind the coarse
-work elsewhere. The stepped counts hash is re-recorded from `ce660095718dc493` to
-`bab22be9b3483101` for the order of the steps only; the 4090's low-end run is the acceptance. The
-line between 4 and 16 threads remains #230's.
+work elsewhere. Each distance bucket is sorted lazily when the budgeted relook reaches it, with
+the heading projection worked out once per node and a coarser bucket ordered coarser level first
+(parent before child); the listing is charged to the reband timing (or the release when a rebuild
+discards it). Nearest first also merges the stale level-0 splits from before a flight sooner,
+which may lower the flights' scene memory peak and change whether a stop rebuilds or relooks; the
+4090's run records it. The stepped counts hash is re-recorded from `ce660095718dc493` to `85bd824946e4a0cb` for the order of the steps only; the
+4090's low-end run is the acceptance. The line between 4 and 16 threads remains #230's.
 
 **What the 4090 has to report** (the low-end run, the full-size real-time run): see the PR's list of
 commands, and `streaming_real_time.gates.over`, `camera_soft_miss_frames` per flight, `settle_s`

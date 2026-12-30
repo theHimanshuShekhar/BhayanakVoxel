@@ -81,12 +81,28 @@ A deeper ramp did not reduce the 4090's low-end soft misses: 3 is the best measu
 
 ## Amendment, 2026-12-16 (#351): the relook's order
 
-`Selection::set_bands` now lists both directions' nodes nearest the camera first and, at the same
-distance, along its heading, rather than a coarser change's split nodes coarsest first. The
-nodes go into 1 024 distance buckets (32 a doubling over 32 doublings, a 2.2% step); within a
-bucket, the projection of the brick's centre onto the camera's heading (`Reach::ahead`'s two
-look-ahead places, which are on the velocity's line, clear of the scene's lag) descending, then
-the key, gives a deterministic order at any number of threads. A take-off's ground under the
-camera is no longer parked behind the coarse work elsewhere. The stepped run's counts hash
-changes from `ce660095718dc493` to `bab22be9b3483101` because the order changes which nodes each
-stepped round looks at and packs; the generator output and every golden image are unchanged.
+`Selection::set_bands` now lists both directions' nodes nearest the camera first, and at the same
+distance along its heading, rather than a coarser change's split nodes coarsest first. The
+nodes go into 1 024 distance buckets: 32 a doubling over 32 doublings, a 2.2% step, taken from
+the `f64`'s exponent and top mantissa bits with no `log2`. Each bucket is sorted only when
+`Selection::relook_some` first reaches it, inside the budgeted relook: a list that a re-list or a
+rebuild discards is never sorted, and the listing is charged to `Part::Reband` (or
+`Part::Release` when a rebuild throws the list away), so the report shows its cost. The
+projection of the brick's centre onto the camera's heading (`Reach::ahead`'s two look-ahead
+places, which are on the velocity's line, clear of the scene's lag; ADR 0004's "the view
+direction orders nothing" still holds, as the heading is not the view) is worked out once per
+node when its bucket is sorted. Finer bands order a bucket by the projection and then the key;
+coarser bands order it by level first (coarser first, so a parent is looked at before its child
+and a child's merge is not uploaded and then undone by its parent's), then the projection, then
+the key. Either way the order is total and deterministic at any number of threads. A take-off's
+ground under the camera is no longer parked behind the coarse work elsewhere.
+
+Because the nearest nodes now go first, the stale level-0 splits from before a flight, which the
+coarser relook's coarsest-first order used to leave to last (about 450 thousand at full size,
+`docs/measurements.md`), are merged first in the flight. That may lower the flights'
+`scene_used_peak_mib` and change the number of nodes a stop's release lists, and so whether the
+stop rebuilds at `RELEASE_REBUILD_OVER` or relooks in place; the 4090's runs record it.
+
+The stepped run's counts hash changes from `ce660095718dc493` to `85bd824946e4a0cb` because the
+order changes which nodes each stepped round looks at and packs; the generator output and every
+golden image are unchanged.

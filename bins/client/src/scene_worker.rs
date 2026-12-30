@@ -477,8 +477,10 @@ enum Part {
     Coarse,
     /// Looking at every split brick for a hole (see [`HOLES_EVERY`]).
     HoleScan,
-    /// Looking again at the nodes that a change of the speed scale listed, and packing what that
-    /// changed (see [`Engine::reband_more`]): charged to no follow step.
+    /// Listing the nodes that a change of the speed scale asks to look at again (the walk over
+    /// the scene in [`Engine::rescale`]), looking at them the budgeted steps of
+    /// [`Engine::reband_more`] (with the lazy sort of the distance bucket it reaches), and packing
+    /// what that changed: charged to no follow step.
     Reband,
     /// Making the scene again at the depth that a finer step asked for ([`Engine::rescale`]): the
     /// listing that was not looked at, and the selection and packing from nothing. The copy that
@@ -2344,7 +2346,8 @@ impl Engine {
         // Only the listing is done here: what changes is looked at by [`Engine::reband_more`], a
         // few at a time and inside the budget, as the follow steps are. (A scene that is made
         // again at once, for a camera that was put, is selected by these bands, and has nothing
-        // listed.)
+        // listed.) The listing is charged to Part::Reband (or Part::Release if it is thrown away
+        // for a rebuild), so that the report shows its cost.
         let bands = self.bands_at(self.coarsening);
         let began = self.began();
         let before = self.scene.bands().map_or(0.0, |b| b.scaled_d0());
@@ -2367,6 +2370,8 @@ impl Engine {
             self.work.release_rebuilds += 1;
             self.spend(Part::Release, began);
             self.note(Cause::Reband, update?);
+        } else {
+            self.spend(Part::Reband, began);
         }
         Ok(true)
     }

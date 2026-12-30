@@ -302,13 +302,15 @@ const HOT: f64 = 8.0;
 pub const RELOOK: usize = 16 * 1024;
 
 /// The distance buckets that [`Selection::set_bands`] lists the relook's nodes in: 32 a doubling,
-/// over 32 doublings, so that the nearest to the camera are at the end of `relook` (the next it
+/// over 32 doublings, so that the nearest to the camera are at the front of `relook` (the next it
 /// looks at) and the buckets put a 2.2% step in distance between two nodes.
 const RELOOK_BUCKETS: usize = 1024;
-const RELOOK_PER_DOUBLING: f64 = 32.0;
 
+/// The bucket of the 32-a-doubling distance buckets that `distance` is in, from the bits of the
+/// `f64` (its exponent and top five mantissa bits), with no `log2`: 0 for 1 Voxel, 32 for 2.
 fn relook_bucket(distance: f64) -> usize {
-    ((RELOOK_PER_DOUBLING * distance.max(1.0).log2()) as usize).min(RELOOK_BUCKETS - 1)
+    let bits = distance.max(1.0).to_bits() >> 47;
+    ((bits as usize).saturating_sub(1023 << 5)).min(RELOOK_BUCKETS - 1)
 }
 
 /// How far the centre of the brick `key` is from `camera` along `heading` (a unit vector), in
@@ -321,6 +323,154 @@ fn along_heading(camera: [f64; 3], heading: [f64; 3], key: Key) -> f64 {
             (centre - camera[a]) * heading[a]
         })
         .sum()
+}
+
+/// One node of the relook that [`Selection::set_bands`] listed: its key, and its projection along
+/// the camera's heading, worked out once when its bucket is first sorted.
+#[derive(Clone, Copy, Debug)]
+struct RelookItem {
+    key: Key,
+    along: f64,
+}
+
+/// One distance bucket of the relook. It is sorted only when [`Selection::relook_some`] first
+/// pops from it, so the sort is inside the budgeted, timed relook and a list that a re-list or a
+/// rebuild discards is never sorted.
+#[derive(Clone, Debug)]
+struct RelookBucket {
+    items: Vec<RelookItem>,
+    sorted: bool,
+}
+
+/// The nodes that [`Selection::set_bands`] listed for the relook, nearest the camera in bucket 0:
+/// [`Selection::relook_some`] takes them from the front bucket's end, so the nearest, along the
+/// heading first, are looked at first.
+#[derive(Clone, Debug)]
+struct Relook {
+    buckets: Vec<RelookBucket>,
+    /// The first bucket that may still hold a node.
+    cursor: usize,
+    /// The nodes left in all the buckets.
+    left: usize,
+    /// Whether the bands went coarser, so a bucket sorts coarser levels first.
+    coarser: bool,
+    camera: [f64; 3],
+    heading: Option<[f64; 3]>,
+}
+
+impl Relook {
+    /// An empty list with no buckets, for a selection that has none yet.
+    fn empty() -> Self {
+        Self {
+            buckets: Vec::new(),
+            cursor: 0,
+            left: 0,
+            coarser: false,
+            camera: [0.0; 3],
+            heading: None,
+        }
+    }
+
+    fn new(coarser: bool, camera: [f64; 3], heading: Option<[f64; 3]>) -> Self {
+        Self {
+            buckets: (0..RELOOK_BUCKETS)
+                .map(|_| RelookBucket {
+                    items: Vec::new(),
+                    sorted: false,
+                })
+                .collect(),
+            cursor: 0,
+            left: 0,
+            coarser,
+            camera,
+            heading,
+        }
+    }
+
+    fn push(&mut self, bucket: usize, key: Key) {
+        self.buckets[bucket]
+            .items
+            .push(RelookItem { key, along: 0.0 });
+        self.left += 1;
+    }
+
+    fn len(&self) -> usize {
+        self.left
+    }
+
+    fn is_empty(&self) -> bool {
+        self.left == 0
+    }
+
+    fn clear(&mut self) {
+        self.buckets.clear();
+        self.left = 0;
+        self.cursor = 0;
+    }
+
+    fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.buckets
+            .iter()
+            .flat_map(|bucket| bucket.items.iter().map(|item| item.key))
+    }
+
+    fn into_keys(self) -> impl Iterator<Item = Key> {
+        self.buckets
+            .into_iter()
+            .flat_map(|bucket| bucket.items.into_iter().map(|item| item.key))
+    }
+
+    /// Sorts bucket `index` if it is not sorted yet: the heading projection is worked out once
+    /// per node, then the bucket is ordered so that its end is the next node to look at. For
+    /// finer bands, along the heading first, then the key. For coarser bands, the coarsest level
+    /// first (a parent before its child, so a merge is not undone by its parent's), then along
+    /// the heading, then the key.
+    fn sort_bucket(&mut self, index: usize) {
+        let bucket = &mut self.buckets[index];
+        if bucket.sorted {
+            return;
+        }
+        if let Some(heading) = self.heading {
+            let camera = self.camera;
+            for item in &mut bucket.items {
+                item.along = along_heading(camera, heading, item.key);
+            }
+        }
+        if self.coarser {
+            bucket.items.sort_unstable_by(|a, b| {
+                a.key
+                    .0
+                    .cmp(&b.key.0)
+                    .then_with(|| a.along.total_cmp(&b.along))
+                    .then_with(|| b.key.cmp(&a.key))
+            });
+        } else {
+            bucket.items.sort_unstable_by(|a, b| {
+                a.along.total_cmp(&b.along).then_with(|| b.key.cmp(&a.key))
+            });
+        }
+        bucket.sorted = true;
+    }
+
+    /// Takes the next node to look at, sorting its bucket the first time that bucket is reached.
+    fn pop(&mut self) -> Option<Key> {
+        if self.left == 0 {
+            return None;
+        }
+        while self.cursor < self.buckets.len() && self.buckets[self.cursor].items.is_empty() {
+            self.cursor += 1;
+        }
+        if self.cursor >= self.buckets.len() {
+            return None;
+        }
+        self.sort_bucket(self.cursor);
+        let item = self.buckets[self.cursor]
+            .items
+            .pop()
+            .expect("the bucket is not empty");
+        self.left -= 1;
+        Some(item.key)
+    }
 }
 
 /// What changed in what is drawn: the bricks that are drawn now and were not, and the bricks
@@ -780,9 +930,9 @@ pub struct Selection {
     queued_entries: usize,
     /// The nodes that could change within [`HOT`] travel of the camera.
     hot: Vec<Hot>,
-    /// The nodes still to be looked at again for other bands ([`Selection::set_bands`]), the next
-    /// at the end: [`Selection::relook_some`] takes them a few at a time.
-    relook: Vec<Key>,
+    /// The nodes still to be looked at again for other bands ([`Selection::set_bands`]), nearest
+    /// the camera first: [`Selection::relook_some`] takes them a few at a time.
+    relook: Relook,
     /// The bands that the entries of the parked nodes in `relook` were made for, if they are all of
     /// the same: a change back to them restores those nodes' stamps instead of looking at them.
     parked_for: Option<Bands>,
@@ -904,7 +1054,7 @@ impl Selection {
             queue: BTreeMap::new(),
             queued_entries: 0,
             hot: Vec::new(),
-            relook: Vec::new(),
+            relook: Relook::empty(),
             parked_for: None,
             park_mark: 0,
             stamps: 0,
@@ -1472,7 +1622,9 @@ impl Selection {
         // this), so it is looked at for these bands too, whatever they are: a flight's first
         // second changes the bands three times, and a node dropped from the list would be watched
         // by nothing.
-        let pending = std::mem::take(&mut self.relook);
+        let pending: Vec<Key> = std::mem::replace(&mut self.relook, Relook::empty())
+            .into_keys()
+            .collect();
         // A change back to the bands that the parked nodes' entries were made for (a depth given
         // back before the nodes it listed were looked at) is a change of nothing for them: their
         // stamps are restored, and the entries are live again, instead of each being looked at and
@@ -1505,12 +1657,12 @@ impl Selection {
         self.park_mark = self.stamps;
         // Nearest the camera first, and at the same distance along its heading: the ground under
         // the camera must not wait behind coarse work elsewhere (#351). The buckets are a 2.2%
-        // step in distance (32 a doubling, over 32 doublings); within one, ahead along the
-        // heading goes first and the key breaks a remaining tie, so the order is deterministic.
-        // The next node to look at is at the end of `relook`.
+        // step in distance (32 a doubling, over 32 doublings); each is sorted only when the
+        // relook reaches it, in `relook_some`, so the sort is inside its budget and a list that
+        // is discarded (by a rebuild, or a change a moment later) is never sorted.
         let heading = self.heading();
         let camera = self.camera;
-        let mut by_distance: Vec<Vec<Key>> = vec![Vec::new(); RELOOK_BUCKETS];
+        let mut relook = Relook::new(coarser, camera, heading);
         for (&key, node) in &self.nodes {
             let listed = if coarser {
                 node.state == State::Split
@@ -1519,20 +1671,10 @@ impl Selection {
             } || pending.contains(&key);
             if listed && !valid(node) {
                 let d = brick_distance(camera, key.0, key.1);
-                by_distance[relook_bucket(d)].push(key);
+                relook.push(relook_bucket(d), key);
             }
         }
-        for bucket in &mut by_distance {
-            match heading {
-                Some(h) => bucket.sort_unstable_by(|&a, &b| {
-                    along_heading(camera, h, a)
-                        .total_cmp(&along_heading(camera, h, b))
-                        .then_with(|| b.cmp(&a))
-                }),
-                None => bucket.sort_unstable_by(|a, b| b.cmp(a)),
-            }
-        }
-        self.relook = by_distance.into_iter().rev().flatten().collect();
+        self.relook = relook;
         self.park_relook();
     }
 
@@ -1555,8 +1697,8 @@ impl Selection {
     /// box's flights went to a lag of 9 `d0` and 467 frames of camera soft misses (from about 30)
     /// with it, and the test of an update's size below holds it.
     fn park_relook(&mut self) {
-        for key in &self.relook {
-            if let Some(node) = self.nodes.get_mut(key)
+        for key in self.relook.keys() {
+            if let Some(node) = self.nodes.get_mut(&key)
                 && node.stamp != 0
             {
                 node.stamp |= PARKED;
@@ -3739,15 +3881,25 @@ mod tests {
             brick_distance(camera, behind.0, behind.1)
         );
         // Equal distances: the node along the heading is looked at before the one behind.
+        let mut order = Vec::new();
+        for i in 0..selection.relook.buckets.len() {
+            selection.relook.sort_bucket(i);
+            order.extend(
+                selection.relook.buckets[i]
+                    .items
+                    .iter()
+                    .rev()
+                    .map(|item| item.key),
+            );
+        }
         let position = |key: Key| {
-            selection
-                .relook
+            order
                 .iter()
                 .position(|&k| k == key)
                 .unwrap_or_else(|| panic!("{key:?} is not listed"))
         };
         assert!(
-            position(ahead) > position(behind),
+            position(ahead) < position(behind),
             "the node along the heading is looked at after the one behind"
         );
         // A little of the relook: the ground under the camera has been looked at, not left
@@ -3761,6 +3913,73 @@ mod tests {
             watched(node.stamp),
             "the ground under the camera is still parked after a look at the nearest nodes"
         );
+    }
+
+    /// Each distance bucket of the relook is sorted only when [`Selection::relook_some`] first
+    /// reaches it, so a bucket that a re-list or a rebuild discards is never sorted, and the sort
+    /// is inside the budgeted relook instead of the listing.
+    #[test]
+    fn a_relook_bucket_is_sorted_only_when_the_relook_reaches_it() {
+        let store = flat(64, 4);
+        let camera = [16.0, 20.0, 16.0];
+        let mut selection = select(&store, camera, D0);
+        let ahead_at = |metres: f64| Some([camera[0] + metres, camera[1], camera[2]]);
+        selection.set_ahead([ahead_at(100.0), ahead_at(200.0)]);
+        selection.set_bands(at_speed(1.5));
+        let listed = selection.relooking();
+        assert!(listed > 50, "{listed}");
+        let occupied: Vec<usize> = selection
+            .relook
+            .buckets
+            .iter()
+            .enumerate()
+            .filter(|(_, bucket)| !bucket.items.is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        assert!(occupied.len() > 1, "{occupied:?}");
+        assert!(
+            selection.relook.buckets.iter().all(|bucket| !bucket.sorted),
+            "a bucket was sorted while listing"
+        );
+        selection.relook_some(&store, 1, usize::MAX);
+        let first = occupied[0];
+        assert!(
+            selection.relook.buckets[first].sorted,
+            "the bucket the relook reached was not sorted"
+        );
+        assert!(
+            occupied[1..]
+                .iter()
+                .all(|&i| !selection.relook.buckets[i].sorted),
+            "a later bucket was sorted before the relook reached it"
+        );
+    }
+
+    /// For coarser bands, a bucket sorts by level (coarser first) before the heading, so a parent
+    /// in the same bucket as its child is looked at first: the child's merge is not uploaded and
+    /// then undone by its parent's.
+    #[test]
+    fn a_coarser_bucket_looks_at_a_parent_before_its_child_even_with_the_child_ahead() {
+        let camera = [100.0, 10.0, 10.0];
+        // Both bricks contain the camera (distance 0, the same bucket); the child's centre is
+        // further along the +x heading than its parent's.
+        let child: Key = (3, BrickCoord([1, 0, 0]));
+        let parent: Key = (4, BrickCoord([0, 0, 0]));
+        assert_eq!(child.1.parent(), parent.1);
+        for coarser in [true, false] {
+            let mut relook = Relook::new(coarser, camera, Some([1.0, 0.0, 0.0]));
+            relook.push(0, child);
+            relook.push(0, parent);
+            let first = relook.pop().expect("a node");
+            let second = relook.pop().expect("a node");
+            if coarser {
+                assert_eq!(first, parent, "the child was looked at before its parent");
+                assert_eq!(second, child);
+            } else {
+                assert_eq!(first, child, "the finer relook is along the heading first");
+                assert_eq!(second, parent);
+            }
+        }
     }
 
     /// Bands that go to and fro, a flight's every change, do not make the hot list and the queue
