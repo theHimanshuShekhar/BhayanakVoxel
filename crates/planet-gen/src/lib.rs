@@ -663,7 +663,3 @@ mod tests {
         }
     }
 }
-
-pub fn spawn_work() -> String {
-    planet::spawn::work::report()
-} // MEASURE

@@ -5,18 +5,54 @@
 //!
 //! `DIR` holds the maps (about 1.6 GB each), `KM` is the Planet's radius and each `SEED` is a
 //! number, `0x` for hex. `THREADS=n` searches on `n` threads (default all). Each line gives the
-//! load of the machine, the search's time and the Spawn's bits.
+//! search's wall time, the CPU time of all its threads and the Spawn's bits.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use planet_gen::world_map::{WORLD_MAP_SIZE, cache, scaling, search_spawn};
 
-fn load_average() -> String {
-    std::fs::read_to_string("/proc/loadavg")
-        .ok()
-        .and_then(|s| s.split_whitespace().next().map(str::to_owned))
-        .unwrap_or_default()
+/// The CPU time of all the process's threads so far.
+#[cfg(unix)]
+fn cpu_now() -> Duration {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a plain out-parameter.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) };
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+/// The CPU time of all the process's threads so far.
+#[cfg(windows)]
+fn cpu_now() -> Duration {
+    use std::ffi::c_void;
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            created: *mut u64,
+            exited: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
+    }
+    let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
+    // SAFETY: four plain out-parameters, each the eight bytes of a FILETIME.
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    assert_ne!(ok, 0, "GetProcessTimes");
+    // In units of 100 ns.
+    Duration::from_nanos((kernel + user) * 100)
 }
 
 fn main() {
@@ -35,13 +71,15 @@ fn main() {
             .expect("SEED");
         let loaded = cache::load_or_build(Some(&dir), seed, WORLD_MAP_SIZE, radius, threads);
         let map = Arc::new(loaded.map);
-        let load = load_average();
+        let cpu = cpu_now();
         let (spawn, made, searched) = search_spawn(&map, threads);
+        let cpu = cpu_now() - cpu;
         println!(
-            "{km} km seed {seed:#x} load {load} threads {threads}: planet {:.2} s, search {:.2} s, \
+            "{km} km seed {seed:#x} threads {threads}: planet {:.3} s, search {:.3} s, cpu {:.3} s, \
              {}, score {}, bits {:?}, {} ({:?}, map {:.1} s)",
             made.as_secs_f64(),
             searched.as_secs_f64(),
+            cpu.as_secs_f64(),
             spawn.step,
             spawn.score,
             spawn.point.map(f64::to_bits),
@@ -53,6 +91,5 @@ fn main() {
             loaded.outcome,
             loaded.took.as_secs_f64(),
         );
-        println!("    {}", planet_gen::spawn_work()); // MEASURE
     }
 }
