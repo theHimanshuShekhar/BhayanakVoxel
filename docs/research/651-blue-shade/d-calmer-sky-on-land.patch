@@ -1,0 +1,226 @@
+diff --git a/crates/render/src/post.rs b/crates/render/src/post.rs
+index 77e8bf10..681d3738 100644
+--- a/crates/render/src/post.rs
++++ b/crates/render/src/post.rs
+@@ -188,6 +188,21 @@ pub fn golden_hour(elevation_degrees: f32) -> f32 {
+         * (1.0 - smoothstep(to, GOLDEN_NONE_ABOVE_DEGREES, elevation_degrees))
+ }
+ 
++/// How far the sky's light on land is mixed toward its own luminance by day (#651): a surface lit
++/// by the blue sky alone, shaded rock above all, then reads as rock and not as water. None up to
++/// the Golden hour's full elevation, all of it from where the Golden hour has gone, so dusk and
++/// night keep their colours.
++pub const CALM_SKY: f32 = 0.65;
++
++pub fn calm_sky(elevation_degrees: f32) -> f32 {
++    CALM_SKY
++        * smoothstep(
++            GOLDEN_FULL_DEGREES[1],
++            GOLDEN_NONE_ABOVE_DEGREES,
++            elevation_degrees,
++        )
++}
++
+ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+     t * t * (3.0 - 2.0 * t)
+@@ -389,6 +404,8 @@ pub(crate) struct CameraLight {
+     pub above_night: f32,
+     /// How much of the Golden hour there is ([`golden_hour`]).
+     pub golden: f32,
++    /// How far the sky's light on land is mixed toward its own luminance ([`calm_sky`]).
++    pub calm_sky: f32,
+     /// How far the pixels may open the camera past the setting, in stops
+     /// ([`camera_exposure::trim_up_stops`]).
+     pub trim_up: f32,
+@@ -415,6 +432,7 @@ impl Default for CameraLight {
+             dusk: 0.0,
+             above_night: 0.0,
+             golden: 0.0,
++            calm_sky: 0.0,
+             trim_up: camera_exposure::TRIM_UP_STOPS,
+             trim_down: camera_exposure::TRIM_DOWN_STOPS,
+             lift: 1.0,
+@@ -1194,6 +1212,16 @@ mod tests {
+         assert!((1..200).all(|k| at(k as f32 * 0.05) > at((k - 1) as f32 * 0.05) || k > 159));
+     }
+ 
++    #[test]
++    fn the_skys_light_on_land_is_calmed_by_day_and_left_alone_at_dusk_and_night() {
++        assert_eq!(calm_sky(60.0), CALM_SKY);
++        assert_eq!(calm_sky(GOLDEN_NONE_ABOVE_DEGREES), CALM_SKY);
++        for low in [-20.0, -6.0, 0.0, 6.0, GOLDEN_FULL_DEGREES[1]] {
++            assert_eq!(calm_sky(low), 0.0);
++        }
++        assert!(calm_sky(15.0) < calm_sky(25.0));
++    }
++
+     #[test]
+     fn the_grade_is_neutral_at_noon_and_warm_at_golden_hour_and_gone_at_night() {
+         assert_eq!(golden_hour(60.0), 0.0);
+diff --git a/crates/render/src/shaders/common.wgsl b/crates/render/src/shaders/common.wgsl
+index 6df71924..53f032e0 100644
+--- a/crates/render/src/shaders/common.wgsl
++++ b/crates/render/src/shaders/common.wgsl
+@@ -59,8 +59,8 @@ struct Frame {
+     moon: vec4<f32>,
+     // The colour of its disc (sky radiance), then 1 if there is a moon.
+     moon_disc: vec4<f32>,
+-    // How visible the stars are, then how visible the moon's disc and halo are (0 to 1), then two
+-    // unused.
++    // How visible the stars are, then how visible the moon's disc and halo are (0 to 1), then the
++    // night's violet, then how far the sky's light on land is calmed toward grey (#651).
+     night: vec4<f32>,
+     // The rows of the matrix from a world direction to the stars' own, which the sky turns with the
+     // time of day.
+diff --git a/crates/render/src/shaders/gi.wgsl b/crates/render/src/shaders/gi.wgsl
+index b12fb04f..cb2ec114 100644
+--- a/crates/render/src/shaders/gi.wgsl
++++ b/crates/render/src/shaders/gi.wgsl
+@@ -222,7 +222,7 @@ fn gi_walk(came: Ray, start: Hit, pixel_seed: u32) -> vec3<f32> {
+             // lighting: Clouds
+             let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
+             // lighting: Sky and atmosphere
+-            total += through * escaped_sky(next.dir) * dim;
++            total += through * surface_sky(next.dir, select(frame.night.w, 0.0, is_water(hit.material))) * dim;
+             break;
+         }
+         total += through * gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
+@@ -267,7 +267,8 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> CacheSample {
+         // lighting: Clouds
+         let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
+         // lighting: Sky and atmosphere
+-        return CacheSample(sun + light + escaped_sky(next.dir) * dim, light, true);
++        let calm = select(frame.night.w, 0.0, is_water(hit.material));
++        return CacheSample(sun + light + surface_sky(next.dir, calm) * dim, light, true);
+     }
+     light += gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
+     // lighting: Bounce light
+@@ -294,7 +295,8 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> CacheSam
+         // lighting: Clouds
+         let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_place(ray, hit)).y);
+         // lighting: Sky and atmosphere
+-        return CacheSample(light + escaped_sky(next.dir) * dim, light, true);
++        let calm = select(frame.night.w, 0.0, is_water(hit.material));
++        return CacheSample(light + surface_sky(next.dir, calm) * dim, light, true);
+     }
+     light += gi_emitted(next, landed, hit.voxel, normal, hit.normal);
+     // lighting: Bounce light
+diff --git a/crates/render/src/shaders/pathtrace.wgsl b/crates/render/src/shaders/pathtrace.wgsl
+index dfe86a79..ec39e1d4 100644
+--- a/crates/render/src/shaders/pathtrace.wgsl
++++ b/crates/render/src/shaders/pathtrace.wgsl
+@@ -207,6 +207,8 @@ fn radiance(
+     var bounce_alpha = 1.0;
+     var bounce_p_spec = 0.0;
+     var bounce_has_spec = false;
++    // How much of the calmer sky light the last surface takes along the bounce ray (#651).
++    var bounce_calm = vec3<f32>(0.0);
+     // Whether the ray that is going now is a water mirror's: it found no sky sample to be weighed
+     // against (the sun's and the sky's next-event samples of the water leave the mirror lobe out), so
+     // what it finds counts in full, the sky with the sun's disc. The distance and the direction of the
+@@ -259,7 +261,10 @@ fn radiance(
+             } else {
+                 let bounce_density = surface_pdf(bounce_normal, bounce_face, bounce_v, bounce_alpha, bounce_p_spec, ray.dir);
+                 // lighting: Sky and atmosphere
+-                light += throughput * escaped_sky(ray.dir) * escape_weight(bounce_density, ray.dir);
++                let raw = escaped_sky(ray.dir);
++                let seen = mix(raw, vec3<f32>(dot(raw, vec3<f32>(0.2126, 0.7152, 0.0722))), bounce_calm);
++                // lighting: Sky and atmosphere
++                light += throughput * seen * escape_weight(bounce_density, ray.dir);
+                 if bounce_has_spec {
+                     // A BSDF sample that reaches the sun's disc counts it, weighed against the
+                     // sun's own next-event sample by the balance heuristic. The disc's radiance
+@@ -445,12 +450,19 @@ fn radiance(
+             // lighting: Sky and atmosphere
+             if chosen.pdf > 0.0 && toward > 0.0 && !trace(leave(ray, hit, chosen.dir)).hit {
+                 let over = select(toward + chosen.pdf, chosen.pdf, SKY_MODE == 2u || FAULT == FAULT_SKY_DOUBLE_COUNT);
++                let calm = select(frame.night.w, 0.0, on_water);
+                 if has_spec {
++                    // The diffuse part of the response takes the calmer light, and so does the gloss
++                    // as far as the lobe is as wide as the bounce light (Primary's `rough_env`,
++                    // `shade.wgsl`); a narrower gloss takes the sky as it is (#651).
++                    // lighting: Sky and atmosphere
++                    let raw = escaped_sky(chosen.dir);
++                    let matte = diffuse_colour * bounce_pdf(normal, hit.normal, chosen.dir);
+                     // lighting: Sky and atmosphere
+-                    light += throughput * response * escaped_sky(chosen.dir) * (1.0 / over);
++                    light += throughput * (response * raw + mix(matte, response, smoothstep(0.5, 1.0, rough)) * (surface_sky(chosen.dir, calm) - raw)) * (1.0 / over);
+                 } else {
+                     // lighting: Sky and atmosphere
+-                    light += throughput * colour * escaped_sky(chosen.dir) * (toward / over);
++                    light += throughput * colour * surface_sky(chosen.dir, calm) * (toward / over);
+                 }
+             }
+         }
+@@ -510,6 +522,7 @@ fn radiance(
+         }
+ 
+         var next_bounce = vec3<f32>(0.0, 0.0, 1.0);
++        var next_calm = vec3<f32>(select(frame.night.w, 0.0, on_water));
+         if has_spec {
+             // The mixture BSDF sample: the lobe coin, then the direction from that lobe. A path
+             // whose GGX half-vector is behind the view takes no light from the sample and stops.
+@@ -526,6 +539,9 @@ fn radiance(
+                 break;
+             }
+             throughput *= response / p_bsdf;
++            let matte = diffuse_colour * bounce_pdf(normal, hit.normal, next_bounce);
++            let taken = mix(matte, response, smoothstep(0.5, 1.0, rough));
++            next_calm *= clamp(taken / max(response, vec3<f32>(1e-9)), vec3<f32>(0.0), vec3<f32>(1.0));
+         } else {
+             throughput *= colour;
+         }
+@@ -554,6 +570,7 @@ fn radiance(
+         bounce_alpha = spec_alpha;
+         bounce_p_spec = p_spec;
+         bounce_has_spec = has_spec;
++        bounce_calm = next_calm;
+         mirrored = false;
+         if has_spec {
+             ray = leave(ray, hit, next_bounce);
+diff --git a/crates/render/src/shaders/sky.wgsl b/crates/render/src/shaders/sky.wgsl
+index 1b4c76da..e2ee01ae 100644
+--- a/crates/render/src/shaders/sky.wgsl
++++ b/crates/render/src/shaders/sky.wgsl
+@@ -188,6 +188,15 @@ fn escaped_sky(dir: vec3<f32>) -> vec3<f32> {
+     return from_stored(textureSampleLevel(ground_sky, sky_sampler, uv, 0.0).xyz);
+ }
+ 
++// The light a surface gets from that sky (#651): by day it is mixed toward its own luminance by
++// `calm` (0 to 1), so that shaded rock reads as rock and not as water. Its brightness is the same.
++// Not for the sky the camera sees, the haze, mirrors, or water itself (`calm` 0 there).
++fn surface_sky(dir: vec3<f32>, calm: f32) -> vec3<f32> {
++    // lighting: Sky and atmosphere
++    let seen = escaped_sky(dir);
++    return mix(seen, vec3<f32>(dot(seen, vec3<f32>(0.2126, 0.7152, 0.0722))), calm);
++}
++
+ // What a mirror reflection sees of that sky (#487): in a frame with clouds, on a machine that has
+ // one, the mirror table (`sky_mirror_pass` in clouds.wgsl), bigger and all the way round in azimuth;
+ // else `ground_sky` itself is bound here too, and this is `escaped_sky`. The two are told apart by
+diff --git a/crates/render/src/tracer.rs b/crates/render/src/tracer.rs
+index 94820f47..ad85b586 100644
+--- a/crates/render/src/tracer.rs
++++ b/crates/render/src/tracer.rs
+@@ -3986,6 +3986,11 @@ impl Tracer {
+             } else {
+                 0.0
+             },
++            calm_sky: if physical {
++                crate::post::calm_sky(elevation)
++            } else {
++                0.0
++            },
+             trim_up: camera_exposure::trim_up_stops(elevation),
+             trim_down: ev100.map_or(camera_exposure::TRIM_DOWN_STOPS, |ev100| {
+                 camera_exposure::trim_down_stops(ev100, lift)
+@@ -4549,7 +4554,7 @@ impl Tracer {
+                 self.night.moon.map_or(0.0, |moon| moon.visible),
+                 // How violet the sky, the far haze and the water's mirror are (#490).
+                 self.night_look.violet * self.post.light().night,
+-                0.0,
++                self.post.light().calm_sky,
+             ],
+             star_rows: self.night.star_rows.map(|[x, y, z]| [x, y, z, 0.0]),
+             water: [self.water_time, 0.0, 0.0, 0.0],
