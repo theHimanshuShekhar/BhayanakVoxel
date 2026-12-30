@@ -565,8 +565,14 @@ fn a_brick_across_the_edge_of_a_polar_seas_ice_is_solid_and_in_reach_and_not_cle
                 "{coord:?}"
             );
         } else if is_clear_water(&brick) {
-            clear += 1;
-            assert!(planet().clear_water(0, coord), "{coord:?}");
+            // The proof is of the brick's box, not of its Voxel centres: an all-water brick
+            // whose box reaches into the ice's layer is not proved.
+            let width = f64::from(BRICK_SIZE);
+            let low = coord.0.map(|c| f64::from(c) * width);
+            let (_, far) = radii_of_box(low, low.map(|l| l + width));
+            let below_ice = far < sea - ICE_THICKNESS;
+            clear += i32::from(below_ice);
+            assert_eq!(planet().clear_water(0, coord), below_ice, "{coord:?}");
         }
     }
     assert!(edge > 0, "no brick of ice and water on the sea");

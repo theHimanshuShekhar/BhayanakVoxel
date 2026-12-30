@@ -4678,7 +4678,21 @@ mod tests {
 
     #[test]
     fn a_polar_sea_is_ice_on_water_on_the_sea_floor() {
-        let d = find(|t| t.biome == named("Frozen sea") && t.elevation < -120);
+        // Where the floor is too flat to be bared: a steep one is its bedrock under the sea too,
+        // as on land, and the fjords of #418 cut such walls into polar sea floors.
+        let flat = |d: [f64; 3]| {
+            let map = planet().map();
+            let point = d.map(|c| c * planet().sea_radius());
+            let (_, own) = map.fields_and_blend_sized(point, 1.0, &mut Default::default());
+            own.slope
+                <= Mixer::new(map.seed(), map.radius(), map.drama().look().rock)
+                    .rock()
+                    .0
+        };
+        let d = find_where(
+            |t| t.biome == named("Frozen sea") && t.elevation < -120,
+            flat,
+        );
         let surface = planet().ground_height(d);
         let runs = column(d, surface - 6.0, 60.0);
         let found: Vec<_> = runs.iter().map(|r| r.1).collect();
