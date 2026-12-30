@@ -288,6 +288,10 @@ _Avoid_: Satellite
 One Solar system: its seed, every Planet's Edits and their Kept ground, kept by one server (the one inside the game, or a dedicated one) and shared by every player on it. **On screen the game calls it a World** ("Create World", "Deleted worlds"); in the docs, the tickets and the code it is a Save.
 _Avoid_: World (in the docs: the Planet is what the game takes place on), map
 
+**Host**:
+The player whose game runs the server of a Save. A player alone is the Host of their own Save: single-player is a multiplayer game with one player in it. The Host is an admin.
+_Avoid_: Owner, single-player client, local player
+
 **Backup**:
 An earlier state of a Save that the game kept by itself, from about an hour, a day or a week ago. Going back to one makes a new Save beside the current one, and never overwrites it.
 _Avoid_: Snapshot, restore point, checkpoint (that one is part of the Save)
