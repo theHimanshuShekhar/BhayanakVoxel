@@ -694,6 +694,115 @@ impl Brick {
         }
     }
 
+    /// Writes this brick's stored representation into `out`: its tag, and for a mixed brick its
+    /// occupancy, palette, index width and packed indices. For the test Planet cache only
+    /// (`planet_gen::test_cache`); the exact storage is kept so a loaded brick is the one the
+    /// generator made, layout and all.
+    #[doc(hidden)]
+    pub fn encode_cache(&self, out: &mut Vec<u8>) {
+        match &self.0 {
+            Repr::Air => out.push(0),
+            Repr::Solid(material) => {
+                out.push(1);
+                out.extend_from_slice(&material.0.to_le_bytes());
+            }
+            Repr::Mixed(mixed) => {
+                out.push(2);
+                for word in mixed.occupancy {
+                    out.extend_from_slice(&word.to_le_bytes());
+                }
+                out.extend_from_slice(&(mixed.palette.len() as u32).to_le_bytes());
+                for material in &mixed.palette {
+                    out.extend_from_slice(&material.0.to_le_bytes());
+                }
+                out.push(mixed.bits as u8);
+                out.extend_from_slice(&(mixed.indices.len() as u32).to_le_bytes());
+                out.extend_from_slice(&mixed.indices);
+            }
+        }
+    }
+
+    /// Reads a brick written by [`Brick::encode_cache`] from the start of `bytes` and returns it
+    /// with the bytes it took. Returns `None` for a tag that is not one, a short buffer, or a
+    /// stored representation that cannot be a brick, so a corrupt cache file cannot make a brick
+    /// that panics when read.
+    #[doc(hidden)]
+    pub fn decode_cache(bytes: &[u8]) -> Option<(Brick, usize)> {
+        let tag = *bytes.first()?;
+        match tag {
+            0 => Some((Brick::AIR, 1)),
+            1 => {
+                let material = Material(u16::from_le_bytes(*bytes.get(1..3)?.first_chunk()?));
+                Some((Brick::solid(material), 3))
+            }
+            2 => {
+                let mut at = 1;
+                let mut occupancy = [0u64; 8];
+                for word in &mut occupancy {
+                    *word = u64::from_le_bytes(*bytes.get(at..at + 8)?.first_chunk()?);
+                    at += 8;
+                }
+                if occupancy == [0; 8] {
+                    return None;
+                }
+                let palette_len =
+                    u32::from_le_bytes(*bytes.get(at..at + 4)?.first_chunk()?) as usize;
+                at += 4;
+                if palette_len == 0 || palette_len > usize::from(u16::MAX) + 1 {
+                    return None;
+                }
+                let palette_bytes = palette_len.checked_mul(2)?;
+                let palette_end = at.checked_add(palette_bytes)?;
+                let palette_raw = bytes.get(at..palette_end)?;
+                let palette: Vec<Material> = palette_raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| Material(u16::from_le_bytes(*pair)))
+                    .collect();
+                at = palette_end;
+                let bits = u32::from(*bytes.get(at)?);
+                at += 1;
+                if bits != bits_for(palette_len) {
+                    return None;
+                }
+                let indices_len =
+                    u32::from_le_bytes(*bytes.get(at..at + 4)?.first_chunk()?) as usize;
+                at += 4;
+                let count: usize = occupancy
+                    .iter()
+                    .map(|word| word.count_ones() as usize)
+                    .sum();
+                let want = if palette_len <= 1 {
+                    0
+                } else {
+                    packed_len(count, bits)
+                };
+                if indices_len != want {
+                    return None;
+                }
+                let indices_end = at.checked_add(indices_len)?;
+                let indices = bytes.get(at..indices_end)?.to_vec();
+                at = indices_end;
+                if palette_len > 1 {
+                    for rank in 0..count {
+                        if read_packed(&indices, bits, rank) >= palette_len {
+                            return None;
+                        }
+                    }
+                }
+                let mixed = Mixed {
+                    occupancy,
+                    palette,
+                    bits,
+                    indices,
+                };
+                Some((Brick(Repr::Mixed(Box::new(mixed))), at))
+            }
+            _ => None,
+        }
+    }
+
     /// True when every Voxel of the brick is solid.
     pub fn is_full(&self) -> bool {
         match &self.0 {
@@ -1240,5 +1349,113 @@ mod tests {
                 assert_eq!(brick.get(local(i)), want, "step {step}, voxel {i}");
             }
         }
+    }
+
+    /// Raw bytes of a mixed brick's cache encoding, for building malformed files in the tests.
+    fn raw_mixed(occupancy: [u64; 8], palette: &[Material], bits: u8, indices: &[u8]) -> Vec<u8> {
+        let mut out = vec![2u8];
+        for word in occupancy {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(&(palette.len() as u32).to_le_bytes());
+        for material in palette {
+            out.extend_from_slice(&material.0.to_le_bytes());
+        }
+        out.push(bits);
+        out.extend_from_slice(&(indices.len() as u32).to_le_bytes());
+        out.extend_from_slice(indices);
+        out
+    }
+
+    #[test]
+    fn the_cache_encoding_round_trips_every_kind_of_brick_and_its_exact_storage() {
+        let mut bricks = vec![Brick::AIR, Brick::solid(Material(u16::MAX)), patchy()];
+        // A sparse brick with one Material (no index bytes), then palettes across every width.
+        let mut sparse = Brick::AIR;
+        sparse.set([4, 5, 6], Some(ROCK));
+        bricks.push(sparse);
+        for n in [2usize, 3, 5, 17, 257, 512] {
+            let mut brick = Brick::AIR;
+            for i in 0..n {
+                brick.set(local(i), Some(Material(i as u16 + 1)));
+            }
+            bricks.push(brick);
+        }
+        let mut seen_bits = std::collections::BTreeSet::new();
+        for brick in bricks {
+            if let BrickView::Mixed { bits, .. } = brick.view() {
+                seen_bits.insert(bits);
+            }
+            let mut encoded = Vec::new();
+            brick.encode_cache(&mut encoded);
+            let (decoded, used) =
+                Brick::decode_cache(&encoded).expect("a written brick must decode");
+            assert_eq!(used, encoded.len());
+            assert_eq!(decoded, brick, "every Voxel");
+            let mut again = Vec::new();
+            decoded.encode_cache(&mut again);
+            assert_eq!(again, encoded, "the exact stored representation");
+        }
+        assert_eq!(
+            seen_bits.into_iter().collect::<Vec<_>>(),
+            vec![1, 2, 4, 8, 16],
+            "the test covered every palette index width"
+        );
+    }
+
+    #[test]
+    fn the_cache_decoding_rejects_bytes_that_cannot_be_a_brick() {
+        assert!(Brick::decode_cache(&[]).is_none());
+        assert!(Brick::decode_cache(&[3, 0]).is_none(), "an unknown tag");
+        assert!(
+            Brick::decode_cache(&[1, 7]).is_none(),
+            "a short solid brick"
+        );
+        assert!(Brick::decode_cache(&[2]).is_none(), "a short mixed brick");
+        assert_eq!(
+            Brick::decode_cache(&[0, 99]),
+            Some((Brick::AIR, 1)),
+            "air takes one byte and leaves the rest to the caller"
+        );
+
+        let one = [1u64, 0, 0, 0, 0, 0, 0, 0];
+        let rock = Material(7);
+        assert!(
+            Brick::decode_cache(&raw_mixed([0; 8], &[rock], 1, &[])).is_none(),
+            "empty occupancy is not a mixed brick"
+        );
+        assert!(
+            Brick::decode_cache(&raw_mixed(one, &[], 1, &[])).is_none(),
+            "an empty palette"
+        );
+        assert!(
+            Brick::decode_cache(&raw_mixed(one, &[rock], 2, &[])).is_none(),
+            "index width does not match the palette"
+        );
+        assert!(
+            Brick::decode_cache(&raw_mixed(one, &[rock, Material(9)], 1, &[])).is_none(),
+            "one bit for one set Voxel is one byte, not none"
+        );
+        assert!(
+            Brick::decode_cache(&raw_mixed(one, &[rock, Material(9)], 1, &[0, 0])).is_none(),
+            "too many index bytes"
+        );
+        assert!(
+            Brick::decode_cache(&raw_mixed(one, &[rock, Material(9), Material(11)], 2, &[3]))
+                .is_none(),
+            "an index outside the palette"
+        );
+        let valid = raw_mixed(one, &[rock, Material(9), Material(11)], 2, &[2]);
+        let (brick, used) = Brick::decode_cache(&valid).expect("a valid hand-made brick");
+        assert_eq!(used, valid.len());
+        assert_eq!(brick.get([0, 0, 0]), Some(Material(11)));
+
+        let mut huge_palette = vec![2u8];
+        huge_palette.extend_from_slice(&[1u8; 64]);
+        huge_palette.extend_from_slice(&65537u32.to_le_bytes());
+        assert!(
+            Brick::decode_cache(&huge_palette).is_none(),
+            "a palette larger than every Material"
+        );
     }
 }

@@ -293,6 +293,10 @@ impl Kind for Caves {
         Effect::Carve
     }
 
+    fn cache_key(&self) -> Option<u64> {
+        Some(0x6361_7665_7300_0001)
+    }
+
     /// From the ground down to [`MAX_DEPTH`] below it.
     fn band(&self) -> (f64, f64) {
         (0.0, MAX_DEPTH)

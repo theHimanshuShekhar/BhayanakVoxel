@@ -759,6 +759,52 @@ impl Planet {
         self.strata = self.strata.scaled(scale);
         self
     }
+
+    /// A hash of everything this Planet's Guard bricks and `solid_below` flags depend on, for
+    /// the test Planet cache (`crate::test_cache`); `None` when the Planet must be built fresh
+    /// (an artificial cost, or a Formation kind whose configuration the cache cannot key).
+    /// `water_reach` is left out: no Guard brick reads it, and water entries are worked out
+    /// fresh from the loaded bricks each time.
+    pub(crate) fn test_cache_recipe(
+        &self,
+        levels: &std::ops::RangeInclusive<usize>,
+    ) -> Option<u64> {
+        if self.extra_cost.is_some() {
+            return None;
+        }
+        let formations = self.formations.cache_key()?;
+        let mut hash = crate::test_cache::FNV_OFFSET;
+        hash = crate::test_cache::mix_bytes(hash, b"planet-guard-recipe-v1");
+        hash = crate::test_cache::mix(hash, u64::from(crate::GENERATOR_VERSION));
+        hash = crate::test_cache::mix(hash, self.map.cache_key());
+        hash = crate::test_cache::mix(hash, formations);
+        hash = crate::test_cache::mix(hash, self.strata.cache_key());
+        for word in [
+            self.shape.sea.to_bits(),
+            self.shape.molten as i64 as u64,
+            self.shape.interior as i64 as u64,
+            self.shape.max as i64 as u64,
+        ] {
+            hash = crate::test_cache::mix(hash, word);
+        }
+        for word in [
+            u64::from(self.plants),
+            u64::from(self.giants),
+            u64::from(self.blades),
+            self.plant_levels as u64,
+            self.cover_density.to_bits(),
+            self.curtain_density.to_bits(),
+            self.kelp_share.to_bits(),
+            u64::from(self.mass_from),
+            self.carve_up_to.to_bits(),
+            self.far_forest.to_bits(),
+        ] {
+            hash = crate::test_cache::mix(hash, word);
+        }
+        hash = crate::test_cache::mix(hash, *levels.start() as u64);
+        hash = crate::test_cache::mix(hash, *levels.end() as u64);
+        Some(hash)
+    }
     /// FNV-1a hash of the tubes of the caves of the cubes in the box from `low` to `high`, bit for
     /// bit, in the order of the cubes: what the golden test holds the walk that grows them to,
     /// on every platform.

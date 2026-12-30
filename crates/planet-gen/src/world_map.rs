@@ -3005,6 +3005,27 @@ impl WorldMap {
             }
     }
 
+    /// A hash of the map and the settings that the Planet's bricks depend on, for the test
+    /// Planet cache (`crate::test_cache`). The map's `uid` is a process-local identity and is not
+    /// in it.
+    pub(crate) fn cache_key(&self) -> u64 {
+        let mut hash = crate::test_cache::FNV_OFFSET;
+        hash = crate::test_cache::mix_bytes(hash, b"world-map-v1");
+        hash = crate::test_cache::mix(hash, self.seed);
+        hash = crate::test_cache::mix(hash, u64::from(self.size));
+        hash = crate::test_cache::mix(hash, self.radius as i64 as u64);
+        hash = crate::test_cache::mix(hash, u64::from(self.relief.peak as u32));
+        hash = crate::test_cache::mix(hash, u64::from(self.relief.trench as u32));
+        hash = crate::test_cache::mix(hash, self.stretch.0.to_bits());
+        hash = crate::test_cache::mix(hash, self.stretch.1.to_bits());
+        hash = crate::test_cache::mix(hash, self.band.0.to_bits());
+        hash = crate::test_cache::mix(hash, self.band.1.to_bits());
+        hash = crate::test_cache::mix(hash, self.drama as u64);
+        hash = crate::test_cache::mix(hash, drama::key_of(self.drama));
+        hash = crate::test_cache::mix(hash, self.content_hash());
+        hash
+    }
+
     /// FNV-1a hash of the size and every texel, face by face, row by row. The Spawn is not in it
     /// (the cache file keeps it beside the texels, and `golden_spawn` holds it).
     pub fn content_hash(&self) -> u64 {

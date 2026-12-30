@@ -109,6 +109,9 @@ pub fn hold_guard(
     first: usize,
 ) -> usize {
     let top = store.level_count() - 1;
+    #[cfg(test)]
+    let guard = planet_gen::test_cache::guard(planet, first..=top);
+    #[cfg(not(test))]
     let guard = planet.guard(first..=top);
     let held = guard.len();
     let water = guard_entries(planet, &guard);

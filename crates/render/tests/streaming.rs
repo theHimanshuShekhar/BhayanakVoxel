@@ -184,7 +184,10 @@ fn oracle_store() -> BrickStore {
 fn spawned_store() -> BrickStore {
     let w = world();
     let mut store = oracle_store();
-    for (level, coord, brick, solid) in w.guard.get_or_init(|| w.planet.guard(GUARD)) {
+    for (level, coord, brick, solid) in w
+        .guard
+        .get_or_init(|| planet_gen::test_cache::guard(&w.planet, GUARD))
+    {
         store.hold(*level, *coord, brick.clone(), *solid);
     }
     store.stream_from(FLOOR);

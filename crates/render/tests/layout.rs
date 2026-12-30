@@ -45,7 +45,7 @@ fn world() -> &'static World {
 fn spawned_store() -> BrickStore {
     let w = world();
     let mut store = w.planet.crust_around(w.ground, RING, PYRAMID);
-    for (level, coord, brick, solid) in w.planet.guard(GUARD) {
+    for (level, coord, brick, solid) in planet_gen::test_cache::guard(&w.planet, GUARD) {
         store.hold(level, coord, brick, solid);
     }
     store.stream_from(FLOOR);
