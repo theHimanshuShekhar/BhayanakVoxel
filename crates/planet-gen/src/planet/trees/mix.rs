@@ -102,7 +102,7 @@ fn climate_factor(plant: &Plant, (cool, dry): (f64, f64)) -> f64 {
 /// The `row`'s entries of a `mode`, in the order of its list.
 fn of_mode(row: &Biome, mode: Mode) -> impl Iterator<Item = (Kind, &Plant)> {
     row.plants.iter().filter_map(move |p| {
-        Kind::parse(&p.kind)
+        p.kind_and_mode()
             .filter(|(_, m)| *m == mode)
             .map(|(kind, _)| (kind, p))
     })
