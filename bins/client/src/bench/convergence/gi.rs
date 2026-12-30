@@ -284,7 +284,7 @@ fn draw(
     lighting: Lighting,
 ) -> Result<(Image, Image), Box<dyn Error>> {
     let resolution = Resolution::scaled(settings.size, render::upscale::DEFAULT_SCALE);
-    let mut gpu = Offscreen::with_resolution(resolution, &view.scene)?;
+    let mut gpu = view.offscreen(resolution)?;
     view.light(&mut gpu);
     gpu.set_flat_ambient(lighting.flat);
     gpu.set_denoise(lighting.denoise);
@@ -320,7 +320,7 @@ fn converged_image(
         view.name, settings.converged_frames
     );
     let resolution = Resolution::scaled(settings.size, render::upscale::DEFAULT_SCALE);
-    let mut gpu = Offscreen::with_resolution(resolution, &view.scene)?;
+    let mut gpu = view.offscreen(resolution)?;
     view.light(&mut gpu);
     gpu.set_flat_ambient(false);
     gpu.set_denoise(denoise);
@@ -586,7 +586,7 @@ fn dig_flat(settings: &Settings, out: &Path) -> Result<EditSettle, Box<dyn Error
     let (mut store, camera) = views::walled_room();
     let mut scene = Scene::new(&store, None);
     let resolution = Resolution::scaled(settings.size, render::upscale::DEFAULT_SCALE);
-    let mut gpu = Offscreen::with_resolution(resolution, &scene)?;
+    let mut gpu = Offscreen::with_materials(resolution, &scene, &views::room_materials())?;
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
     gpu.set_denoise(Denoise::Full);
@@ -708,7 +708,7 @@ fn dig_in_the_game(settings: &Settings, out: &Path) -> Result<EditSettle, Box<dy
         2,
     ));
     let resolution = Resolution::scaled(settings.size, render::upscale::DEFAULT_SCALE);
-    let mut gpu = Offscreen::with_resolution(resolution, world.scene())?;
+    let mut gpu = Offscreen::with_materials(resolution, world.scene(), &views::room_materials())?;
     gpu.use_legacy_light();
     gpu.set_flat_ambient(false);
     gpu.set_denoise(Denoise::Full);
