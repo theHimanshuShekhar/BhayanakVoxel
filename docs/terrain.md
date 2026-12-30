@@ -2,13 +2,13 @@
 
 This is where the wayfinder map "Terrain: a Tectonic- and Terralith-like Planet" ([#238](https://github.com/theHimanshuShekhar/BhayanakVoxel/issues/238)) ends. It gathers the owner's decisions from #238's children into one buildable spec. The ordered build tickets are in [`terrain-tickets.md`](terrain-tickets.md). It changes only by PR.
 
-- **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md). Relief, Formation, Landmark, Landform, Climate, Biome, Cave Biome, Plant, Ore and Vein are defined there (#248, merged 2026-11-28). "World" and "map" are on its Avoid list: this spec says Planet, and "world map" only for the 245 m texel map.
-- **Architecture decisions:** ADR 0002 (the LOD pyramid), ADR 0003 (determinism), ADR 0007 (5 cm Voxels), ADR 0008 (the 320 km Planet and its world map), ADR 0009 (LOD bands) and ADR 0012 (a Relief plus Formations).
+- **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md). Relief, Formation, Landmark, Landform, Climate, Biome, Cave Biome, Plant, Ore and Vein are defined there (#248, merged 2026-11-28). "World" and "map" are on its Avoid list: this spec says Planet, and "world map" only for the coarse texel map.
+- **Architecture decisions:** ADR 0002 (the LOD pyramid), ADR 0003 (determinism), ADR 0007 (5 cm Voxels), ADR 0008 (the 320 km Planet and its world map), ADR 0009 (LOD bands), ADR 0012 (a Relief plus Formations), ADR 0015 (the 100 km home Planet) and ADR 0016 (the 4096² world map, Provinces and the gully pass).
 - **Whole-machine rules:** `AGENTS.md`, "Use the whole machine" (#264), and [`perf/resource-audit.md`](perf/resource-audit.md).
 
 ## Summary
 
-The Planet keeps its 320 km radius, its 5 cm Voxels and its 6 × 2048² world map of about 245 m a texel. What changes is everything that the world map holds and everything a brick makes from it.
+This spec was written for a Planet of 320 km radius with a 6 × 2048² world map of about 245 m a texel, and the sizes below are from then. Since #397 (ADR 0015) the home Planet is **100 km** in radius, and since #417 (ADR 0016) the world map is **4096² a face**, about 38 m a texel; the later sections say how the sizes scale. Voxels stay 5 cm. What changes is everything that the world map holds and everything a brick makes from it.
 
 - **Scale** (#243). There are 4–8 continents of 200–600 km, with island arcs and archipelagos between them. About 55% of the Planet is ocean. Typical ranges reach 2–5 km, with valleys 1–3 km below their ridgelines. Only the greatest range or two reach 6–8 km. Open ocean is 1.5–3 km deep, and trenches reach 4 km. The ground column is about 12 km tall, 4× the 3 km it was before #287.
 - **Shape model** (#246, C2). Plates set the continents and the lines of the big ranges. Splines and ridge noise shape the land within the plates. Coasts are warped by noise. Stream-power erosion carves the valleys.

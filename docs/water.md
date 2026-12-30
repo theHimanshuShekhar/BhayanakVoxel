@@ -390,11 +390,11 @@ The owner judges the look by eye against a board. The style targets (owner, 2026
 Six tickets, in this order: 1, 3a, 2, 3b, 4, 5 (3a moves before 2 because it creates `WaterTier`). The owner approved five; the review split the third in two (orchestrator, 2026-12-10), and the orchestrator notes the split when filing. The drafts are in the PR that records this spec. Each carries `AGENTS.md`'s whole-machine check and a cost note, and merges on green CI. Each changes shaders, GPU uploads or what is drawn, so each is `needs-benchmark` (recorded, not gated). Tickets 1 and 3a are also `needs-stream-bench`: ticket 1 for the scene's memory, and ticket 3a because what the loader makes and the scene draws changes.
 
 - **1, water data:** the per-brick flow, the fall marker and the water time. Merged (#366, in #373, 2026-12-11).
-- **3a, beds within reach are drawn:** the reach query in the generator, the loader and the selection, with no shading change, and `WaterTier` with D. It follows ticket 1. In review (#367, PR #377).
+- **3a, beds within reach are drawn:** the reach query in the generator, the loader and the selection, with no shading change, and `WaterTier` with D. It follows ticket 1. Merged (#367, PR #377).
 - **2, the moving surface:** river flow, sea and lake waves, shore foam. The motion shows through the Fresnel reflection of the sky from the sky tables and the sun's glints, on every machine: the floor's reflection, so that the animated normals are seen before ticket 3b. It follows 1 and 3a, whose `WaterTier` it extends.
-- **3b, see-through, depth tint and reflections,** with the tiers: the straight-on ray, the tint, and the traced mirror ray at the ceiling, in the `water` pass. In review (#369).
-- **4, falls:** curtains and streaks.
-- **5, mist** at the foot of falls.
+- **3b, see-through, depth tint and reflections,** with the tiers: the straight-on ray, the tint, and the traced mirror ray at the ceiling, in the `water` pass. Merged (#369).
+- **4, falls:** curtains and streaks. Merged (#370, PR #455).
+- **5, mist** at the foot of falls. Merged (#371, PR #455).
 
 **The curtains are in ticket 4, not ticket 1** (decided in this spec, 2026-12-10). A curtain changes brick content, so it bumps `GENERATOR_VERSION` and remakes the terrain goldens. In ticket 4:
 
@@ -422,7 +422,7 @@ None of these blocks the build. Each is for the ticket named, or the owner.
 - ~~**Mist**~~ (ticket 5, built: spread 3.5 to 18 m across and 3.5 to 22 m high by width and drop, optical depth 1.4 for a great fall; the falls' list floor 8 and ceiling 24; see "As built in ticket 5"). **Still open:** the 4090's costs and sheet.
 - **Per-tier costs** of the straight-on ray, the mirror ray, the wave layers and the mist, at the floor and the ceiling (tickets 2 to 5).
 - **Middle tiers** between the floor and the ceiling, and a player's cap (orchestrator, 2026-12-10: room is left, none built).
-- **The look board's picks** (owner, #374), and the look pass after 3b that tunes to them.
+- ~~**The look board's picks**~~ (#374: variant D, picked 2026-12-12; see "The look" above, and #487 for the later retune).
 
 ## Decided with the owner (2026-12-10, on #363)
 
