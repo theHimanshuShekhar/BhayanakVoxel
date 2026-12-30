@@ -3,7 +3,7 @@
 //!
 //! [`Server`] is the logic, driven by messages and with no clock, so tests call it directly.
 //! [`spawn`] runs it on its own thread at a fixed tick rate behind a set of [`ServerEnd`]s: the
-//! in-process single-player server today, and the dedicated server once renet carries the
+//! in-process single-player server today, and the dedicated server once a transport carries the
 //! messages instead of the loopback.
 
 use std::collections::{BTreeSet, VecDeque};
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use brick_store::{BrickStore, VOXELS_PER_METRE, VoxelCoord};
 use net::{
     ClientMessage, EditMode, EditOp, Leash, MoveInput, RejectReason, ServerEnd, ServerMessage,
+    TryRecvError,
 };
 
 use crate::{
@@ -485,7 +486,15 @@ impl Server {
             let asker = (first + step) % count;
             let client = &clients[asker];
             let mut moved = false;
-            while let Ok(message) = client.try_recv() {
+            loop {
+                let message = match client.try_recv() {
+                    Ok(message) => message,
+                    Err(TryRecvError::Refused(why)) => {
+                        eprintln!("client {asker} is refused: {why}");
+                        break;
+                    }
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                };
                 match message {
                     ClientMessage::Edit { client_seq, op } => {
                         match self.handle_edit(asker, client_seq, op) {
@@ -627,7 +636,7 @@ mod tests {
     use super::*;
     use brick_store::{Brick, BrickCoord, Material, VoxelCoord};
     use materials::MaterialTable;
-    use net::{ClientEnd, TryRecvError, loopback};
+    use net::{BodyId, ClientEnd, loopback};
 
     const STONE: Material = Material(7);
 
@@ -884,6 +893,7 @@ mod tests {
 
     fn place(centre: [i32; 3], shape: net::Shape, radius: u16) -> EditOp {
         EditOp {
+            body: BodyId::HOME,
             mode: net::EditMode::Place,
             brush: net::Brush { shape, radius },
             centre: VoxelCoord(centre),

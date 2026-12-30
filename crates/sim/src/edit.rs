@@ -7,7 +7,7 @@ use brick_store::{
     Brick, BrickCoord, BrickStore, LodRefresh, Material, VOXELS_PER_METRE, VoxelCoord,
 };
 use materials::MaterialTable;
-use net::{EditMode, EditOp, RejectReason};
+use net::{BodyId, EditMode, EditOp, RejectReason};
 
 use crate::Ground;
 use crate::TICK_RATE_HZ;
@@ -122,10 +122,13 @@ pub fn dig_ticks(hardness: f32) -> u64 {
 
 /// What the server checks of an Edit before it applies it, apart from the limits that depend on
 /// who asked and when (reach, rates and volume: see [`within_reach`], [`EditBudget`] and the
-/// server): that the Brush is no bigger than a player may use (a Smooth or a Flatten no bigger
+/// server): that it is of the home Planet, the one body there is, that the Brush is no bigger than a player may use (a Smooth or a Flatten no bigger
 /// than [`MAX_SMOOTH_RADIUS`]), that its centre is within [`MAX_COORD`] of the Planet's, that its
 /// rotation is one of the 8, and that the Material it fills with is one that the table defines.
 pub fn validate(op: &EditOp) -> Result<(), RejectReason> {
+    if op.body != BodyId::HOME {
+        return Err(RejectReason::UnknownBody);
+    }
     let shaping = matches!(op.mode, EditMode::Smooth | EditMode::Flatten);
     let largest = if shaping {
         MAX_SMOOTH_RADIUS
@@ -801,6 +804,7 @@ mod tests {
                             MAX_BRUSH_RADIUS
                         };
                         let op = EditOp {
+                            body: BodyId::HOME,
                             mode,
                             brush: Brush { shape, radius },
                             centre: VoxelCoord(centre),
@@ -899,6 +903,7 @@ mod tests {
                 for alignment in [Alignment::Local, Alignment::World] {
                     for centre in [[1, 2, 3], [-9, 4, -5], [300, 280, 3], [-7, -7, -7]] {
                         ops.push(EditOp {
+                            body: BodyId::HOME,
                             mode,
                             brush: Brush { shape, radius: 6 },
                             centre: VoxelCoord(centre),

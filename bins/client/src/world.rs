@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use brick_store::{Material, TableSize, VoxelCoord};
-use net::{ClientEnd, Disconnected, EditMode, EditOp, MoveInput, TryRecvError};
+use net::{ClientEnd, DecodeError, Disconnected, EditMode, EditOp, MoveInput, TryRecvError};
 use render::reference::{Hit, Ray, trace, trace_through};
 use render::{Camera, Mode, RingsFull, Scene, SceneUpdate, camera};
 use sim::{Predictor, dig_seconds, target_hardness};
@@ -272,6 +272,8 @@ pub(crate) const AIM_REACH: f64 = sim::EDIT_REACH - 0.5 * brick_store::VOXELS_PE
 pub enum Stopped {
     /// The server is gone.
     Disconnected,
+    /// The server sent what this client cannot read (another protocol version).
+    Refused(DecodeError),
     /// The Planet no longer fits the rings' buffers (a scene that was given its room, or a buffer
     /// that would be longer than the device allows); the scene is not to be used again.
     RingsFull(RingsFull),
@@ -281,6 +283,7 @@ impl std::fmt::Display for Stopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Disconnected => write!(f, "the server stopped"),
+            Self::Refused(why) => write!(f, "the server cannot be read: {why}"),
             Self::RingsFull(full) => write!(f, "{full}"),
         }
     }
@@ -1481,6 +1484,7 @@ impl World {
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Err(Disconnected.into()),
+                Err(TryRecvError::Refused(why)) => return Err(Stopped::Refused(why)),
             }
         }
         Ok(self.refresh(&changed)?)

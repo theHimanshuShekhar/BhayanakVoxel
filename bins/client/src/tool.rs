@@ -2,7 +2,7 @@
 
 use brick_store::{Material, VOXELS_PER_METRE, VoxelCoord};
 use materials::MaterialTable;
-use net::{Alignment, Brush, EditMode, EditOp, Shape};
+use net::{Alignment, BodyId, Brush, EditMode, EditOp, Shape};
 use sim::{MAX_BRUSH_RADIUS, MAX_SMOOTH_RADIUS};
 
 /// The tools of the hotbar, which the number keys `1` to `9` pick: a mode and a shape each.
@@ -50,6 +50,7 @@ impl Tool {
     pub fn op(&self, centre: VoxelCoord, rotation: u8) -> EditOp {
         let fills = matches!(self.mode, EditMode::Place | EditMode::Flatten);
         EditOp {
+            body: BodyId::HOME,
             mode: self.mode,
             brush: Brush {
                 shape: self.shape,

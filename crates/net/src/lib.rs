@@ -1,14 +1,35 @@
 //! Message protocol between client and server (ADR 0003).
 //!
-//! The messages are plain data, with no reference to how they travel. In M1 they cross an
-//! in-memory [`loopback`]; in M2 renet carries the same types on its reliable-ordered channel,
-//! so everything here must keep arriving in the order it was sent.
+//! The messages are plain data, with no reference to how they travel. Their bytes are the wire
+//! format of [`codec`], which is versioned. In M1 the bytes cross an in-memory [`loopback`]; in
+//! M2 a transport carries the same bytes, and everything here must keep arriving in the order it
+//! was sent (what the protocol does not survive is what [`faulty_loopback`] shows).
 
-use std::sync::mpsc::{self, Receiver, Sender};
+pub mod codec;
+mod link;
 
 use brick_store::{Material, VoxelCoord};
 
-pub use std::sync::mpsc::TryRecvError;
+pub use codec::{
+    DecodeError, Encoded, MAX_MESSAGE_BYTES, PROTOCOL_VERSION, Wire, decode_hello,
+    decode_journal_entry, encode_hello, encode_journal_entry,
+};
+pub use link::{
+    ClientEnd, Disconnected, Endpoint, Faults, Link, ServerEnd, TryRecvError, faulty_loopback,
+    loopback,
+};
+
+/// Which body of the Solar system (#613) something is in: a Planet, a Moon, a rock, or the space
+/// between them. Only the home Planet exists today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BodyId(pub u16);
+
+impl BodyId {
+    /// The home Planet.
+    pub const HOME: Self = Self(0);
+    /// No body: the space between them, which has no Voxels, so no Edit is in it.
+    pub const SPACE: Self = Self(u16::MAX);
+}
 
 /// What an Edit does to the Voxels its Brush covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,12 +76,14 @@ pub struct Brush {
     pub radius: u16,
 }
 
-/// One Edit, small enough to broadcast Planet-wide: 24 bytes. The Voxels it changes follow from
+/// One Edit, small enough to broadcast Planet-wide: 24 bytes in memory and 22 on the wire. The Voxels it changes follow from
 /// it and the Planet's bricks by integer maths alone (see `sim::plan`), so the op carries no
 /// Voxel list: the up axis follows from `alignment` and `centre`, and `rotation` turns the Brush
 /// about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditOp {
+    /// The body whose Voxels change.
+    pub body: BodyId,
     pub mode: EditMode,
     pub brush: Brush,
     /// The Voxel the Brush is centred on.
@@ -74,9 +97,10 @@ pub struct EditOp {
 }
 
 impl EditOp {
-    /// Digs a sphere of `radius` Voxels around `centre`.
+    /// Digs a sphere of `radius` Voxels around `centre`, on the home Planet.
     pub fn dig_sphere(centre: VoxelCoord, radius: u16) -> Self {
         Self {
+            body: BodyId::HOME,
             mode: EditMode::Dig,
             brush: Brush {
                 shape: Shape::Sphere,
@@ -113,6 +137,8 @@ pub enum RejectReason {
     /// hard the Material at the target is (see `sim::dig_seconds`). The client times its own
     /// Digs the same way, so an honest client is not turned down for this, bar network jitter.
     TooSoon,
+    /// An Edit of a body that the server does not hold.
+    UnknownBody,
 }
 
 /// What a player asks of their character for one tick (the sim's fixed step): plain data, so
@@ -276,59 +302,9 @@ pub enum ServerMessage {
     Leash { spawn: u64, from: u64, leash: Leash },
 }
 
-/// The other end is gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Disconnected;
-
-/// One end of a connection: sends `S` and receives `R`, in order.
-#[derive(Debug)]
-pub struct Endpoint<S, R> {
-    sender: Sender<S>,
-    receiver: Receiver<R>,
-}
-
-/// The client's end of a [`loopback`].
-pub type ClientEnd = Endpoint<ClientMessage, ServerMessage>;
-/// The server's end of a [`loopback`].
-pub type ServerEnd = Endpoint<ServerMessage, ClientMessage>;
-
-impl<S, R> Endpoint<S, R> {
-    pub fn send(&self, message: S) -> Result<(), Disconnected> {
-        self.sender.send(message).map_err(|_| Disconnected)
-    }
-
-    /// The next message, if one has arrived.
-    pub fn try_recv(&self) -> Result<R, TryRecvError> {
-        self.receiver.try_recv()
-    }
-}
-
-/// A connected pair of endpoints in one process, over channels.
-pub fn loopback() -> (ClientEnd, ServerEnd) {
-    let (to_server, from_client) = mpsc::channel();
-    let (to_client, from_server) = mpsc::channel();
-    (
-        Endpoint {
-            sender: to_server,
-            receiver: from_server,
-        },
-        Endpoint {
-            sender: to_client,
-            receiver: from_client,
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn edit(client_seq: u64) -> ClientMessage {
-        ClientMessage::Edit {
-            client_seq,
-            op: EditOp::dig_sphere(VoxelCoord([client_seq as i32, -1, 0]), 10),
-        }
-    }
 
     #[test]
     fn an_edit_op_is_a_small_fixed_size_message() {
@@ -340,33 +316,5 @@ mod tests {
         assert_eq!(plain::<EditOp>(), 24);
         // The request that carries it is not much bigger.
         assert!(plain::<ClientMessage>() <= 64);
-    }
-
-    #[test]
-    fn messages_arrive_in_the_order_they_were_sent_in_each_direction() {
-        let (client, server) = loopback();
-        for seq in 0..5 {
-            client.send(edit(seq)).unwrap();
-        }
-        for seq in 0..5 {
-            assert_eq!(server.try_recv(), Ok(edit(seq)));
-        }
-        assert_eq!(server.try_recv(), Err(TryRecvError::Empty));
-
-        let rejected = ServerMessage::Rejected {
-            client_seq: 3,
-            reason: RejectReason::BrushTooLarge,
-        };
-        server.send(rejected).unwrap();
-        assert_eq!(client.try_recv(), Ok(rejected));
-        assert_eq!(client.try_recv(), Err(TryRecvError::Empty));
-    }
-
-    #[test]
-    fn a_dropped_end_is_seen_by_the_other() {
-        let (client, server) = loopback();
-        drop(server);
-        assert_eq!(client.send(edit(0)), Err(Disconnected));
-        assert_eq!(client.try_recv(), Err(TryRecvError::Disconnected));
     }
 }
