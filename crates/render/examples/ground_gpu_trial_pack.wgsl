@@ -31,9 +31,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var indices: array<u32, 64>;
     var used = 0u;
     var over = 0u;
-    let from = brick * 512u;
+    let base = brick * 512u;
     for (var v = 0u; v < 512u; v = v + 1u) {
-        let material = voxels[from + v];
+        let material = voxels[base + v];
         if (material < 0) {
             continue;
         }

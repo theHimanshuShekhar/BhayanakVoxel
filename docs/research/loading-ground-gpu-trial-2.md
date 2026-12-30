@@ -13,7 +13,7 @@ as long as everything else stays as it is now.
 | --- | --- | --- |
 | 100 m around the player in 5 s | **Fail** | The floor is 38.6 s at spawn and 107 s at the coast (measured). |
 | Whole view in 30 s | **Fail** | The floor is at least 38.6 s, because the view contains the 100 m (measured). We estimate at least 26 minutes. |
-| At most 4 ms of GPU time a frame | Not shown yet | See "Frame time". |
+| At most 4 ms of GPU time a frame | **Pass**, part of the generator only | 3.6 ms a frame at the budget, 3.1 million bricks a second (measured). |
 | No wrong Voxel on a second card or driver | Partly shown | An AMD card passes (part 1). DX12 and WARP are not run yet. |
 
 The rule for the decision changed on 2026-12-31: we move to the GPU if it is clearly faster than
@@ -139,7 +139,9 @@ Trees differ a lot between the two runs (114 and 162 thread-seconds).
 ### Whole view, first 610 s, about 8,100 CPU seconds (one run)
 
 The view was **not complete** when we stopped the run. 800 m was complete at 424 s. So these
-shares are for the first part of the load only.
+shares are for the first part of the load only. Another agent's log scan ran on the PC
+from about 370 s of the load to the end (**disturbed**). The work done each second did not change
+visibly (11 to 14 CPU seconds), so we keep the figures. The 100 m and 200 m times are from before it.
 
 | Stage | Thread-s | Share |
 | --- | --- | --- |
@@ -186,6 +188,51 @@ NEAR_ONLY=1 TRIAL_NEARS=3 ORACLE_PASSES=base <test exe> --ignored --exact \
 # floor (the "ground" pass), add TRIAL_PLACE=coast for the coast
 NEAR_ONLY=1 TRIAL_NEARS=3 ORACLE_PASSES=record,free,ground <test exe> --ignored --exact \
   bench::realtime::tests::trial_load_floor --nocapture
+```
+
+## Frame time while the game draws
+
+**Measured** on the 4090, 2026-12-31, Vulkan, one run of 900 frames for each row. **Pass** for the
+4 ms mark, with a limit: only part of the generator runs on the GPU here.
+
+**What we drew:** the real game world, loaded to 100 m at spawn. Picture at 1440p from a 720p
+render, hardware ray tracing, full denoising, camera turning. No window: each frame starts when the
+one before it ends.
+
+**What ran beside it:** on the same device and queue, brick fill and packing for 4,096 real spawn
+bricks, a "unit". The GPU packs each brick into 340 bytes (masks and a 16-Material palette) and
+copies it back. The CPU asks for the next batch without waiting, with up to four batches in flight.
+A batch is copied back through a ring of four buffers.
+
+| Units a frame | Frame median | p95 | p99 | Worst | Generation GPU ms a frame | Ask to usable | Bricks a second |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 7.28 | 7.87 | 8.07 | 9.73 | 0 | | 0 |
+| 1 | 7.57 | 8.14 | 8.30 | 9.47 | 0.46 | 7.4 ms | 0.54 million |
+| 4 | 8.47 | 9.27 | 9.44 | 10.07 | 1.80 | 8.3 ms | 1.92 million |
+| **8 (the 4 ms budget)** | **10.59** | **11.07** | **11.24** | **11.85** | **3.58** (p95 3.60) | **10.4 ms** | **3.09 million** |
+| 16 | 14.77 | 15.28 | 15.57 | 17.52 | 7.15 | 14.5 ms | 4.45 million |
+| 48 | 31.29 | 32.42 | 32.88 | 41.22 | 21.34 | 31.0 ms | 6.27 million |
+| 0 (again) | 7.28 | 7.81 | 8.03 | 8.46 | 0 | | 0 |
+
+All frame figures are in ms. "p95" means 95 frames in 100 were at least this fast.
+
+- The renderer's own GPU time stayed at 5.9 ms in every row.
+- At the 4 ms budget a frame takes 3.3 ms longer. No frame had to wait for a free buffer.
+- "Ask to usable" is about one frame. In a game window, with two or three frames in flight, expect
+  two or three frames (**estimate**).
+- 8 units give 32,768 bricks for 3.58 ms of GPU time. At 60 frames a second and the same budget
+  that is about 2 million bricks a second (**estimate**).
+- No brick differed from the CPU twin. The check covers the first unit of each batch.
+
+**Limits.** The shader does only what part 1 ported. Surface heights are not computed in this run,
+and warp, roughness, ridged layer, strata and rivers are not ported. The full generator will cost
+more GPU time for each brick, so it will give fewer bricks a second in the same 4 ms. Sending
+inputs to the GPU each batch is not included.
+
+```sh
+# from bins/client
+NEAR_ONLY=1 TRIAL_NEARS=3 <test exe> --ignored --exact \
+  bench::realtime::tests::trial_frame_time --nocapture
 ```
 
 ## A second graphics card (from part 1)
