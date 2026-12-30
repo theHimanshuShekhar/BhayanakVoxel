@@ -45,6 +45,7 @@ pub mod levers;
 pub(crate) mod spawn;
 mod surface;
 mod trees;
+pub mod trial;
 mod water;
 pub use crystals::{
     ACCENT_SHARE, CAVE_CHANCE, CAVE_SPACING, CrystalSite, GROUND_CHANCE, HUE_NAMES, HUES,

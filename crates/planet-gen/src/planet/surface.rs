@@ -90,10 +90,10 @@ pub const SNOWLINE: f64 = SNOWLINE_METRES * VOXELS_PER_METRE;
 
 /// How far the noise moves the snowline's temperature, in degrees Celsius either way: 3 °C is
 /// 460 m of height.
-const SNOW_EDGE: f64 = 3.0;
+pub(super) const SNOW_EDGE: f64 = 3.0;
 
 /// The share of the sea floor in which a reef grows, where its Biome has one.
-const REEF_SHARE: f64 = 0.6;
+pub(super) const REEF_SHARE: f64 = 0.6;
 
 /// The share of the ground that shows its bedrock where the map's slope is `slope` (#383): 0 up
 /// to the preset's `rock.0`, 1 from its `rock.1`, and between them the share of the patches that
@@ -113,17 +113,17 @@ pub(super) fn strata(biome: BiomeId) -> &'static Strata {
 }
 
 /// Where the surface layer of a row ends, in Voxels below the ground.
-fn surface_end(row: &biomes::Biome) -> f64 {
+pub(super) fn surface_end(row: &biomes::Biome) -> f64 {
     f64::from(row.strata[0].0)
 }
 
 /// Where the subsoil of a row ends.
-fn subsoil_end(row: &biomes::Biome) -> f64 {
+pub(super) fn subsoil_end(row: &biomes::Biome) -> f64 {
     f64::from(row.strata[1].0)
 }
 
 /// The Material at `depth` Voxels below the ground in `strata`: deep rock below them.
-fn at_depth(strata: &Strata, depth: f64) -> Material {
+pub(super) fn at_depth(strata: &Strata, depth: f64) -> Material {
     let layer = strata.iter().find(|&&(end, _)| depth < f64::from(end));
     layer.map_or(DEEP_ROCK, |&(_, material)| material)
 }
@@ -485,7 +485,7 @@ impl<'a> Column<'a> {
         }
     }
 
-    fn mixing(&mut self) -> f64 {
+    pub(super) fn mixing(&mut self) -> f64 {
         if let Some(m) = self.mixing {
             return m;
         }
@@ -500,7 +500,7 @@ impl<'a> Column<'a> {
         *self.mixing.insert(m)
     }
 
-    fn patches(&mut self) -> f64 {
+    pub(super) fn patches(&mut self) -> f64 {
         if let Some(p) = self.patches {
             return p;
         }
@@ -516,7 +516,7 @@ impl<'a> Column<'a> {
     }
 
     /// Whether the column's ground is high enough over the sea for the turf of its row.
-    fn turfed(&mut self, turf: biomes::Turf) -> bool {
+    pub(super) fn turfed(&mut self, turf: biomes::Turf) -> bool {
         let over = self.height - turf.from;
         // The noise moves the edge by `ragged` at most: it is asked only between the two.
         if over.abs() >= turf.ragged {
@@ -612,7 +612,7 @@ impl<'a> Column<'a> {
     /// Whether this column's ground is steep enough to show rock: by the map's slope, or by that of
     /// the face of a beds' step (#418), so a small cliff on gentle land is bare and the ground
     /// above and below it is not.
-    fn rocky(&mut self) -> bool {
+    pub(super) fn rocky(&mut self) -> bool {
         let share = rock_share(self.blend.slope * self.steepening, self.mixer.rock());
         share > 0.0 && (share >= 1.0 || self.patches() < share)
     }
