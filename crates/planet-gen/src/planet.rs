@@ -90,7 +90,6 @@ use crate::world_map::{
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
-pub(crate) use trees::is_plant_kind;
 pub use trees::{
     BAND as RIPARIAN_BAND, BARK, BARK_MATERIALS, BLADE_REACH, BLUE_FLOWERS, BRIGHT_GRASS,
     BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,
@@ -104,6 +103,7 @@ pub use trees::{
     UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
     site_cache_bytes,
 };
+pub(crate) use trees::{Mode, is_plant_kind};
 
 /// The last level with the Plants' shapes on the smallest machine (see
 /// [`levers::Levers`]): levels 0 to 2, Voxels up to 4 times the finest. Measured on the

@@ -16,6 +16,8 @@
 use std::fmt;
 use std::sync::OnceLock;
 
+use crate::planet::{Mode, PlantKind};
+
 use brick_store::{Material, VOXELS_PER_METRE};
 use materials::MaterialTable;
 use serde::Deserialize;
@@ -44,6 +46,19 @@ pub struct BiomeId(pub u8);
 pub struct Allowance {
     pub kind: String,
     pub density: f64,
+    /// What a `cover` row's name means, read once ([`Allowance::cover_kind`]).
+    #[serde(skip)]
+    cover_read: OnceLock<Option<(PlantKind, Mode)>>,
+}
+
+impl Allowance {
+    /// The ground cover that a `cover` row names and where it grows: read from the name once,
+    /// not at each candidate that asks.
+    pub(crate) fn cover_kind(&self) -> Option<(PlantKind, Mode)> {
+        *self
+            .cover_read
+            .get_or_init(|| PlantKind::parse_cover(&self.kind))
+    }
 }
 
 /// A kind of tree that a Biome's `plants` name, and how much of it (see the header of
@@ -65,6 +80,17 @@ pub struct Plant {
     /// The kind of `docs/plants.md` that this one stands in for until it grows (#524).
     #[serde(default)]
     pub wants: Option<String>,
+    /// What the name means, read once ([`Plant::kind_and_mode`]).
+    #[serde(skip)]
+    read: OnceLock<Option<(PlantKind, Mode)>>,
+}
+
+impl Plant {
+    /// The kind that the row names and where it grows: read from the name once, not at each
+    /// candidate that asks.
+    pub(crate) fn kind_and_mode(&self) -> Option<(PlantKind, Mode)> {
+        *self.read.get_or_init(|| PlantKind::parse(&self.kind))
+    }
 }
 
 /// The blades of grass on a Biome's ground (#434, `planet::trees::blades`).
