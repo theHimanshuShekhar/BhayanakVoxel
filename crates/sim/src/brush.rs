@@ -198,6 +198,7 @@ impl<'a> Reads<'a> {
             .copied()
             .filter(|&c| {
                 self.store.brick(c).is_none()
+                    && !self.store.plant_pending(0, c)
                     && !self.ground.is_some_and(|g| g.get(c).is_some())
                     && !cache.has(c)
                     && self.store.unheld_is_made(0, c)
@@ -227,6 +228,9 @@ impl<'a> Reads<'a> {
     }
 
     fn brick(&mut self, coord: BrickCoord) -> BrickRef<'a> {
+        if let Some(whole) = self.store.awaiting_plants(coord) {
+            return BrickRef::Owned(whole);
+        }
         if let Some(brick) = self.store.brick(coord) {
             return BrickRef::Held(brick);
         }

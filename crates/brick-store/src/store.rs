@@ -603,6 +603,16 @@ impl BrickStore {
         Some(brick)
     }
 
+    /// The level-0 brick at `coord` as the source has it, plants and all, while its Plant pass is
+    /// still to come (#431), and `None` otherwise. What the store holds then is the ground alone,
+    /// or nothing, so an Edit is made to this brick.
+    pub fn awaiting_plants(&self, coord: BrickCoord) -> Option<Brick> {
+        if !self.plant_pending(0, coord) {
+            return None;
+        }
+        self.source.as_ref().map(|source| source.brick(0, coord))
+    }
+
     /// Changes the held brick at `coord` with `f` and keeps `mixed_heap_bytes` in step with what
     /// the brick became (a flag and a mixed brick take different memory), returning `f`'s answer.
     /// `None` if no brick is held there, or if it was removed from `bricks` by another call (none
@@ -612,6 +622,11 @@ impl BrickStore {
         coord: BrickCoord,
         f: impl FnOnce(&mut Brick) -> R,
     ) -> Option<R> {
+        if self.bricks.contains_key(&coord)
+            && let Some(whole) = self.awaiting_plants(coord)
+        {
+            self.put_brick(coord, whole);
+        }
         let old = self.bricks.get(&coord)?.heap_bytes();
         let brick = self.bricks.get_mut(&coord)?;
         let answer = f(brick);
@@ -1071,13 +1086,18 @@ impl BrickStore {
 
     /// Holds `bricks`, the Guard under `cell` as [`crate::BrickSource::guard_cell`] makes them, and
     /// ends the cell's being pending, in one call: a reader never finds a cell that is half held.
+    ///
+    /// A brick that is held already keeps what it has: while the cell was pending only an Edit
+    /// (another client's, or a Save's) puts bricks under it, and the cell was made without it.
     pub fn hold_guard_cell(
         &mut self,
         cell: BrickCoord,
         bricks: impl IntoIterator<Item = (usize, BrickCoord, Brick, bool)>,
     ) {
         for (level, coord, brick, solid) in bricks {
-            self.hold(level, coord, brick, solid);
+            if !self.holds(level, coord) {
+                self.hold(level, coord, brick, solid);
+            }
         }
         self.guard_pending.remove(&cell);
     }

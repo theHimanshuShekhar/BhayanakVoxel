@@ -6083,6 +6083,12 @@ const GUARD_MARGIN: f64 = (1u64 << GUARD_FIRST) as f64;
 /// the cells `later` are asked of a stepped loader, as the game's `load` does them, and the world
 /// holds a flying camera to the ball of `GUARD_REACH` around the Spawn until they are in.
 fn guard_in_part(now: &[BrickCoord], later: &[BrickCoord]) -> (World, Camera) {
+    let (world, camera, _) = guard_in_part_served(now, later);
+    (world, camera)
+}
+
+/// [`guard_in_part`], with the server's end.
+fn guard_in_part_served(now: &[BrickCoord], later: &[BrickCoord]) -> (World, Camera, ServerEnd) {
     let mut store = planet().crust_around(ground(), RING, GUARD_LEVELS - 1);
     crate::loader::hold_guard_cells(&mut store, planet(), GUARD_FIRST, now, later);
     let camera = crate::spawn_camera(ground(), spawn_facing());
@@ -6090,12 +6096,12 @@ fn guard_in_part(now: &[BrickCoord], later: &[BrickCoord]) -> (World, Camera) {
     let source = store.source().unwrap();
     let mut loader = Loader::stepped(source, camera.position, bands());
     loader.request_guard(GUARD_FIRST, GUARD_LEVELS - 1, later.iter().copied());
-    let (client, _server) = loopback();
+    let (client, server) = loopback();
     let world = World::new(scene, Predictor::new(store), client)
         .with_stepped_loader(loader)
         .with_guard_hold(camera.position, GUARD_REACH);
     world.worker().speed_scale(false);
-    (world, camera)
+    (world, camera, server)
 }
 
 /// Where a camera held to the Guard's ball may be, above the ground, to the edge of it: the Spawn,
@@ -6515,4 +6521,192 @@ fn beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each
             );
         }
     }
+}
+
+/// A dig by another client, as the server tells of it: in the Journal's order (#62). Returns the
+/// bricks it changed.
+fn remote_edit(world: &mut World, server: &ServerEnd, op: EditOp) -> Vec<BrickCoord> {
+    world.take_edited();
+    server
+        .send(ServerMessage::Applied {
+            global_seq: 1,
+            op,
+            ack: None,
+        })
+        .unwrap();
+    world.poll().unwrap();
+    world.sync().unwrap();
+    world.take_edited()
+}
+
+/// Every brick over `changed`, at every level of the pyramid, as `store` reads it.
+fn over(
+    store: &BrickStore,
+    changed: &[BrickCoord],
+) -> Vec<(usize, BrickCoord, brick_store::Brick)> {
+    let mut out = Vec::new();
+    let mut coords: Vec<BrickCoord> = changed.to_vec();
+    for level in 0..store.level_count() {
+        coords.sort_unstable();
+        coords.dedup();
+        for &coord in &coords {
+            out.push((level, coord, store.brick_at(level, coord).into_owned()));
+        }
+        coords = coords.iter().map(|c| c.parent()).collect();
+    }
+    out
+}
+
+type Over = Vec<(usize, BrickCoord, brick_store::Brick)>;
+
+/// With loading paused and arrivals waiting: makes `op`, lets the scene thread remake the coarse
+/// levels over it, and then lets the arrivals land. Returns the bricks over the Edit at every
+/// level before and after they landed.
+fn edit_then_land(
+    world: &mut World,
+    server: &ServerEnd,
+    camera: [f64; 3],
+    op: EditOp,
+) -> (Over, Over) {
+    let changed = remote_edit(world, server, op);
+    assert!(!changed.is_empty(), "there is ground to dig");
+    for _ in 0..50 {
+        assert!(stream(world, camera).is_empty() || world.loading_paused());
+    }
+    let before = over(&world.store(), &changed);
+    world.pause_loading(false);
+    fill(world, camera);
+    (before, over(&world.store(), &changed))
+}
+
+/// The first level (and brick) at which `got` is not `want`.
+fn first_difference(
+    got: &[(usize, BrickCoord, brick_store::Brick)],
+    want: &[(usize, BrickCoord, brick_store::Brick)],
+) -> Option<(usize, BrickCoord)> {
+    assert_eq!(got.len(), want.len());
+    got.iter()
+        .zip(want)
+        .find(|(a, b)| a != b)
+        .map(|(a, _)| (a.0, a.1))
+}
+
+#[test]
+fn an_arrival_generated_before_an_edit_and_landing_after_it_loses_to_it_at_every_level() {
+    let (mut world, server, camera) = spawned_world(Run::Stepped);
+    fill(&mut world, camera.position);
+    // Ground 100 m from the Spawn, where only the arrivals bring level 0.
+    let (ahead, _) = tangents(camera.horizon_up);
+    let away: [f64; 3] =
+        std::array::from_fn(|a| camera.position[a] + 100.0 * VOXELS_PER_METRE * ahead[a]);
+    let moved = surface_towards(away, 30.0);
+    let centre = VoxelCoord(surface_towards(away, -10.0).map(|c| c.floor() as i32));
+    let unit = centre.brick().parent();
+    world.recentre(moved).unwrap();
+    world.pause_loading(true);
+    let_the_workers_run_ahead(&mut world, moved);
+    assert!(
+        !world.store().children_resident(1, unit),
+        "not yet taken in"
+    );
+    // A dig of 1 m, which turns whole bricks to air.
+    let (before, after) =
+        edit_then_land(&mut world, &server, moved, EditOp::dig_sphere(centre, 20));
+    assert!(
+        world.store().children_resident(1, unit),
+        "the arrivals landed"
+    );
+    assert!(
+        before.iter().any(|(level, _, b)| *level == 0 && b.is_air()),
+        "the dig turns a whole brick to air"
+    );
+    assert_eq!(first_difference(&after, &before), None);
+}
+
+/// The point of the ground, `up` Voxels over it, on the Planet's radius through `towards`.
+fn surface_towards(towards: [f64; 3], up: f64) -> [f64; 3] {
+    let length = towards.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let direction = towards.map(|c| c / length);
+    let radius = planet().sea_radius() + planet().ground_height(towards) + up;
+    direction.map(|d| d * radius)
+}
+
+/// A cell of the Guard that is made after the first frame (#220), generated before an Edit in it
+/// (another client's, or one that a Save holds) and landing after it.
+#[test]
+fn a_guard_cell_generated_before_an_edit_and_landing_after_it_loses_to_it_at_every_level() {
+    let top = GUARD_LEVELS - 1;
+    let spawn = crate::spawn_camera(ground(), spawn_facing()).position;
+    let (now, later) =
+        crate::loader::plan_guard(planet(), GUARD_LEVELS, spawn, GUARD_REACH, GUARD_MARGIN);
+    let edge = f64::from(8u32 << top);
+    // The nearest of the cells made later that the ground passes through.
+    let (cell, surface) = later
+        .iter()
+        .find_map(|&cell| {
+            let surface = surface_towards(cell.0.map(|c| (f64::from(c) + 0.5) * edge), -20.0);
+            let holds = VoxelCoord(surface.map(|c| c.floor() as i32)).brick().0;
+            (BrickCoord(holds.map(|c| c >> top)) == cell).then_some((cell, surface))
+        })
+        .expect("a later cell with ground in it");
+    let centre = VoxelCoord(surface.map(|c| c.floor() as i32));
+
+    let (mut world, camera, server) = guard_in_part_served(&now, &later);
+    world.pause_loading(true);
+    for _ in 0..4 {
+        stream(&mut world, camera.position);
+    }
+    assert!(
+        world.loader().unwrap().ahead > 0,
+        "cells wait to be taken in"
+    );
+    assert!(world.store().is_guard_cell_pending(cell));
+    let (before, after) = edit_then_land(
+        &mut world,
+        &server,
+        camera.position,
+        EditOp::dig_sphere(centre, 20),
+    );
+    assert!(world.guard_complete());
+    assert_eq!(first_difference(&after, &before), None);
+}
+
+/// Edits that are waiting together for their coarse levels get them in one pass (#144), and the
+/// levels read as they do when each Edit has its own.
+#[test]
+fn the_edits_of_one_frame_remake_the_coarse_levels_once() {
+    let run = |together: bool| {
+        let (mut world, _server, camera) = spawned_world(Run::Stepped);
+        fill(&mut world, camera.position);
+        let aim = up_close(&mut world, &camera);
+        let (_, right) = tangents(aim.horizon_up);
+        let passes = world.stats().work.coarse_passes;
+        world.take_edited();
+        // Long enough for the clicks below to wait together.
+        if together {
+            world.worker().stall(Duration::from_millis(500));
+        }
+        // Four clicks 3 m apart, so that none of them changes where another one lands.
+        for click in 0..4 {
+            let at = Camera {
+                position: std::array::from_fn(|a| {
+                    aim.position[a] + f64::from(click) * 3.0 * VOXELS_PER_METRE * right[a]
+                }),
+                ..aim
+            };
+            world.edit(&at, &crate::tool::Tool::default()).unwrap();
+            if !together {
+                world.sync().unwrap();
+            }
+        }
+        world.sync().unwrap();
+        assert_eq!(world.edits_made(), 4);
+        let changed = world.take_edited();
+        let passes = world.stats().work.coarse_passes - passes;
+        (passes, over(&world.store(), &changed))
+    };
+    let (one, together) = run(true);
+    let (four, apart) = run(false);
+    assert_eq!((one, four), (1, 4));
+    assert_eq!(first_difference(&together, &apart), None);
 }

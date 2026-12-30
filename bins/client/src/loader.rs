@@ -635,6 +635,10 @@ struct Shared {
     guarding: AtomicUsize,
     /// When the source was last asked to trim its pages (see [`PAGES_TRIMMED_EVERY`]).
     trimmed: Mutex<Option<Instant>>,
+    /// The Edit epoch (#144): how many times the loader has been told of Edits
+    /// ([`Loader::edited`]). A job carries the epoch it was generated under, the one read before
+    /// its generator ran.
+    epoch: AtomicU64,
     /// Nanoseconds the workers have spent generating (summed over them), and waiting with jobs
     /// queued because they were [`MAX_AHEAD`] ahead: how much of their time the frame thread's
     /// taking in is what limits (see [`Loader::busy`]).
@@ -795,6 +799,9 @@ pub enum Arrival {
     Plant { key: Key, brick: Brick, solid: bool },
     /// The camera went before the children of `key` were generated: they were not.
     Dropped(Key),
+    /// The children of the brick were generated before an Edit under it (#144): they are thrown
+    /// away, and to be asked for again ([`Loader::request`]).
+    Stale(Key),
     /// The Guard under `cell`, a brick of the top level, as
     /// [`brick_store::BrickSource::guard_cell`] makes it, which
     /// [`brick_store::BrickStore::hold_guard_cell`] takes (#220).
@@ -810,9 +817,19 @@ pub enum Arrival {
 /// channel their arrivals go through.
 type Parts = (Arc<Shared>, Sender<Sent>, Receiver<Sent>);
 
-/// What a worker sends: the job's ticket, what it made, and when the job was asked for, taken
-/// from the queue and done, if it was one of the queue's (a cell of the Guard is not timed).
-type Sent = (u64, Arrival, Option<Stamps>);
+/// What a worker sends: the job's ticket, the Edit epoch it was generated under, what it made, and
+/// when the job was asked for, taken from the queue and done, if it was one of the queue's (a cell
+/// of the Guard is not timed).
+type Sent = (u64, u64, Arrival, Option<Stamps>);
+
+/// A request for the children of a brick.
+#[derive(Clone, Copy)]
+struct Request {
+    ticket: u64,
+    /// The Edit epoch of the last Edit that changed a brick under this one since it was asked for,
+    /// 0 for none: an arrival generated under an older one is not taken in.
+    edited: u64,
+}
 
 /// The workers, and the work they have been asked for. Lives on the frame thread, which is the
 /// only one that talks to it.
@@ -827,7 +844,7 @@ pub struct Loader {
     /// Tickets given up on that the workers have not been told of yet.
     cancels: Vec<u64>,
     /// Bricks asked for whose children have not been received, and the request.
-    requested: HashMap<Key, u64>,
+    requested: HashMap<Key, Request>,
     /// Coarse bricks asked for whose Plant pass (#431) has not been received: the ground pass
     /// came, the Plants are still to come. A Plant pass is never given up on.
     plant_requested: HashMap<Key, u64>,
@@ -913,6 +930,7 @@ impl Loader {
             match poll(&self.shared, self.shared.lock()) {
                 Next::Job(job, camera, bands, reach) => {
                     let started = Instant::now();
+                    let epoch = self.shared.epoch.load(Atomic::Acquire);
                     let arrival = generate(&self.shared, &job, camera, bands, reach);
                     let stamps = Stamps {
                         class: job.class,
@@ -921,14 +939,22 @@ impl Loader {
                         started,
                         finished: Instant::now(),
                     };
-                    complete(&self.shared, arrivals, job.ticket, arrival, Some(stamps));
+                    complete(
+                        &self.shared,
+                        arrivals,
+                        job.ticket,
+                        epoch,
+                        arrival,
+                        Some(stamps),
+                    );
                 }
                 // Nothing is made beside it here: the Guard's cells come before the queue's jobs,
                 // which a loader with threads does only while less than [`GUARD_WORKERS`] are on
                 // them.
                 Next::Guard(job) => {
+                    let epoch = self.shared.epoch.load(Atomic::Acquire);
                     let arrival = guard_cell(&self.shared, job);
-                    complete(&self.shared, arrivals, job.ticket, arrival, None);
+                    complete(&self.shared, arrivals, job.ticket, epoch, arrival, None);
                 }
                 Next::Idle(_) | Next::Shutdown => break,
             }
@@ -969,6 +995,7 @@ impl Loader {
             source,
             generated: AtomicU64::new(0),
             ahead: AtomicUsize::new(0),
+            epoch: AtomicU64::new(0),
             generating_ns: AtomicU64::new(0),
             held_back_ns: AtomicU64::new(0),
             working: AtomicUsize::new(0),
@@ -1034,7 +1061,7 @@ impl Loader {
     pub fn table_sizes(&self) -> Vec<TableSize> {
         let state = self.shared.lock();
         vec![
-            TableSize::hash::<(Key, u64)>(
+            TableSize::hash::<(Key, Request)>(
                 "loader requested",
                 self.requested.len(),
                 self.requested.capacity(),
@@ -1055,7 +1082,7 @@ impl Loader {
         let guard_job_bytes = std::mem::size_of::<GuardJob>() as u64;
         let queue_bytes = state.queue.capacity() as u64 * job_bytes;
         let outbox_bytes = self.outbox.capacity() as u64 * job_bytes;
-        let requested_bytes = TableSize::hash::<(Key, u64)>(
+        let requested_bytes = TableSize::hash::<(Key, Request)>(
             "loader requested",
             self.requested.len(),
             self.requested.capacity(),
@@ -1121,7 +1148,7 @@ impl Loader {
             }
             let ticket = self.next_ticket;
             self.next_ticket += 1;
-            self.requested.insert(key, ticket);
+            self.requested.insert(key, Request { ticket, edited: 0 });
             let (level, coord) = key;
             let held = coord
                 .children()
@@ -1221,7 +1248,7 @@ impl Loader {
     /// not generated if they have not been started. They may be asked for again.
     pub fn cancel(&mut self, keys: impl IntoIterator<Item = Key>) {
         for key in keys {
-            let Some(ticket) = self.requested.remove(&key) else {
+            let Some(Request { ticket, .. }) = self.requested.remove(&key) else {
                 continue;
             };
             match self.outbox.iter().position(|job| job.ticket == ticket) {
@@ -1229,6 +1256,31 @@ impl Loader {
                     self.outbox.swap_remove(at);
                 }
                 None => self.cancels.push(ticket),
+            }
+        }
+    }
+
+    /// Says that an Edit changed the level-0 `bricks` of a store of `levels` levels (#144): the
+    /// next Edit epoch begins, and the children asked for over one of those bricks that were
+    /// generated before now come back as [`Arrival::Stale`], to be asked for again. A Plant
+    /// pass and a cell of the Guard need nothing here: the store does not take either over a
+    /// brick an Edit changed ([`BrickStore::apply_plant`], [`BrickStore::hold_guard_cell`]).
+    ///
+    /// The epochs take no memory of their own: they are kept with the requests in flight.
+    pub fn edited(&mut self, bricks: &[BrickCoord], levels: usize) {
+        let epoch = self.shared.epoch.fetch_add(1, Atomic::AcqRel) + 1;
+        if self.requested.is_empty() {
+            return;
+        }
+        let mut units = bricks.to_vec();
+        for level in 1..levels {
+            units.iter_mut().for_each(|c| *c = c.parent());
+            units.sort_unstable();
+            units.dedup();
+            for &coord in &units {
+                if let Some(request) = self.requested.get_mut(&(level, coord)) {
+                    request.edited = epoch;
+                }
             }
         }
     }
@@ -1315,7 +1367,7 @@ impl Loader {
         let mut taken = 0;
         while counted < most {
             match self.arrivals.try_recv() {
-                Ok((ticket, arrival, stamps)) => {
+                Ok((ticket, epoch, arrival, stamps)) => {
                     taken += 1;
                     // A job that was dropped is not made: its near-zero `made` would pull the
                     // means down, so only what was generated is in the latency (#251).
@@ -1331,11 +1383,23 @@ impl Loader {
                             plants,
                             answers,
                         } => {
-                            counted += 1;
-                            if self.requested.get(&key) == Some(&ticket) {
-                                self.requested.remove(&key);
+                            match self.requested.get(&key) {
+                                Some(request) if request.ticket == ticket => {
+                                    let stale = epoch < request.edited;
+                                    self.requested.remove(&key);
+                                    if stale {
+                                        // Older than an Edit under it: asked for again.
+                                        out.push(Arrival::Stale(key));
+                                        continue;
+                                    }
+                                }
+                                // Given up on, or asked for again since: held all the same, the
+                                // children being what the generator makes, unless an Edit came
+                                // while they were on their way.
+                                _ if epoch < self.shared.epoch.load(Atomic::Acquire) => continue,
+                                _ => {}
                             }
-                            // Held either way: the children are what the generator makes.
+                            counted += 1;
                             out.push(Arrival::Children {
                                 key,
                                 bricks,
@@ -1354,11 +1418,12 @@ impl Loader {
                         Arrival::Dropped(key) => {
                             // A brick asked for again since is not given up on by the old
                             // request's end.
-                            if self.requested.get(&key) == Some(&ticket) {
+                            if self.requested.get(&key).is_some_and(|r| r.ticket == ticket) {
                                 self.requested.remove(&key);
                                 out.push(Arrival::Dropped(key));
                             }
                         }
+                        Arrival::Stale(_) => unreachable!("made here, not by a worker"),
                         Arrival::Guard {
                             cell,
                             bricks,
@@ -1740,11 +1805,12 @@ fn complete(
     shared: &Shared,
     arrivals: &Sender<Sent>,
     ticket: u64,
+    epoch: u64,
     arrival: Arrival,
     stamps: Option<Stamps>,
 ) -> bool {
     let guard = matches!(arrival, Arrival::Guard { .. });
-    let sent = arrivals.send((ticket, arrival, stamps));
+    let sent = arrivals.send((ticket, epoch, arrival, stamps));
     trim_pages(shared);
     if guard {
         shared.guarding.fetch_sub(1, Atomic::Release);
@@ -1799,11 +1865,12 @@ fn work(shared: &Shared, arrivals: &Sender<Sent>) {
                     Next::Job(job, camera, bands, reach) => break (job, camera, bands, reach),
                     Next::Guard(job) => {
                         let began = Instant::now();
+                        let epoch = shared.epoch.load(Atomic::Acquire);
                         let arrival = guard_cell(shared, job);
                         shared
                             .generating_ns
                             .fetch_add(nanos(began), Atomic::Relaxed);
-                        if !complete(shared, arrivals, job.ticket, arrival, None) {
+                        if !complete(shared, arrivals, job.ticket, epoch, arrival, None) {
                             return;
                         }
                         state = shared.lock();
@@ -1827,6 +1894,7 @@ fn work(shared: &Shared, arrivals: &Sender<Sent>) {
             }
         };
         let began = Instant::now();
+        let epoch = shared.epoch.load(Atomic::Acquire);
         let arrival = generate(shared, &job, camera, bands, reach);
         shared
             .generating_ns
@@ -1838,7 +1906,7 @@ fn work(shared: &Shared, arrivals: &Sender<Sent>) {
             started: began,
             finished: Instant::now(),
         };
-        if !complete(shared, arrivals, job.ticket, arrival, Some(stamps)) {
+        if !complete(shared, arrivals, job.ticket, epoch, arrival, Some(stamps)) {
             return;
         }
     }
@@ -2194,6 +2262,7 @@ mod tests {
             let drain = |loader: &mut Loader, digest: &mut Vec<u64>| {
                 for arrival in loader.receive(usize::MAX) {
                     match arrival {
+                        Arrival::Stale(_) => unreachable!("no Edit was made"),
                         Arrival::Children {
                             key,
                             bricks,
@@ -2561,6 +2630,7 @@ mod tests {
             .map(|arrival| match arrival {
                 Arrival::Children { key, .. } => key,
                 Arrival::Dropped(key) => panic!("{key:?} was dropped"),
+                Arrival::Stale(_) => unreachable!("no Edit was made"),
                 Arrival::Guard { .. } => panic!("no Guard was asked for"),
                 Arrival::Plant { .. } => panic!("no Plant was asked for"),
             })
@@ -2835,6 +2905,7 @@ mod tests {
                 }
                 Arrival::Guard { cell, water, .. } => cells.push((cell, water.len())),
                 Arrival::Dropped(key) => panic!("{key:?} was dropped"),
+                Arrival::Stale(_) => unreachable!("no Edit was made"),
                 Arrival::Plant { .. } => panic!("no Plant was asked for"),
             }
         }
@@ -3044,6 +3115,57 @@ mod tests {
 
     /// The most steps a test takes before it says that something never came.
     const MOST_STEPS: usize = 10_000;
+
+    /// Children generated before an Edit under them are not taken in (#144): they are asked for
+    /// again. Those generated after it, though asked for before, are.
+    #[test]
+    fn children_made_before_an_edit_under_them_are_asked_for_again() {
+        let mut loader = new_loader(Arc::new(Counting::default()));
+        let store = BrickStore::new();
+        let keys = near_the_origin();
+        let under = keys[0];
+        // A brick of level 0 under it, and a request that is not over that brick.
+        let edited = BrickCoord(under.1.0.map(|c| c << under.0));
+        let beside = *keys
+            .iter()
+            .find(|&&(level, coord)| BrickCoord(edited.0.map(|c| c >> level)) != coord)
+            .unwrap();
+        let ask = |loader: &mut Loader, keys: &[Key]| {
+            loader.request(&store, keys.iter().copied(), [0.0; 3]);
+            loader.sync([0.0; 3], bands());
+        };
+        let came = |loader: &mut Loader| -> Vec<(Key, bool)> {
+            let arrivals = loader.receive(usize::MAX);
+            let mut came: Vec<_> = arrivals
+                .into_iter()
+                .map(|arrival| match arrival {
+                    Arrival::Children { key, .. } => (key, true),
+                    Arrival::Stale(key) => (key, false),
+                    _ => unreachable!("only children were asked for"),
+                })
+                .collect();
+            came.sort_unstable();
+            came
+        };
+
+        ask(&mut loader, &[under, beside]);
+        loader.step(usize::MAX);
+        loader.edited(&[edited], 14);
+        let mut want = [(under, false), (beside, true)];
+        want.sort_unstable();
+        assert_eq!(came(&mut loader), want);
+        assert_eq!(loader.pending(), 0);
+
+        ask(&mut loader, &[under]);
+        loader.step(usize::MAX);
+        assert_eq!(came(&mut loader), [(under, true)]);
+
+        // Queued when the Edit comes, and generated after it: it is not thrown away.
+        ask(&mut loader, &[under]);
+        loader.edited(&[edited], 14);
+        loader.step(usize::MAX);
+        assert_eq!(came(&mut loader), [(under, true)]);
+    }
 
     #[test]
     fn the_workers_go_no_further_ahead_than_what_the_frame_thread_has_taken_in() {
@@ -3297,6 +3419,7 @@ mod tests {
             for arrival in loader.receive(8) {
                 match arrival {
                     Arrival::Dropped(_) => dropped += 1,
+                    Arrival::Stale(_) => unreachable!("no Edit was made"),
                     Arrival::Children { .. } => children += 1,
                     Arrival::Guard { .. } => panic!("no Guard was asked for"),
                     Arrival::Plant { .. } => panic!("no Plant was asked for"),

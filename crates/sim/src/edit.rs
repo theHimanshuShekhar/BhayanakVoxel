@@ -400,6 +400,105 @@ mod tests {
     use net::{Alignment, Brush, EditMode, Shape};
     use planet_gen::{CORE, ROCK, SOIL};
 
+    /// Two bricks with a Plant pass: one with rock ground and a plant over it, one that is all
+    /// plant.
+    #[derive(Debug)]
+    struct Planted;
+
+    impl Planted {
+        const ON_GROUND: BrickCoord = BrickCoord([0, 0, 0]);
+        const IN_AIR: BrickCoord = BrickCoord([1, 0, 0]);
+    }
+
+    impl brick_store::BrickSource for Planted {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            let mut brick = self.ground_brick(level, coord);
+            if level == 0 && self.has_plants(level, coord, &brick) {
+                // The upper half of the brick (64 Voxels to a word, x fastest, then y).
+                let mut upper = [0u64; 8];
+                upper
+                    .iter_mut()
+                    .for_each(|word| *word = 0xffff_ffff_0000_0000);
+                brick.fill(&upper, SOIL);
+            }
+            brick
+        }
+        fn two_pass(&self, _level: usize) -> bool {
+            true
+        }
+        fn ground_brick(&self, _level: usize, coord: BrickCoord) -> Brick {
+            if coord == Self::ON_GROUND {
+                Brick::solid(ROCK)
+            } else {
+                Brick::AIR
+            }
+        }
+        fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            self.brick(level, coord)
+        }
+        fn has_plants(&self, level: usize, coord: BrickCoord, _ground: &Brick) -> bool {
+            level == 0 && (coord == Self::ON_GROUND || coord == Self::IN_AIR)
+        }
+    }
+
+    /// An Edit that lands between the ground pass and the Plant pass of a brick (#431, #144)
+    /// is made to the brick with its plants, as on the server, which has no passes.
+    #[test]
+    fn an_edit_of_a_brick_that_waits_for_its_plants_keeps_them() {
+        let parent = BrickCoord([0, 0, 0]);
+        let streaming = |two_pass: bool| {
+            let mut store = BrickStore::new();
+            store.set_source(Planted);
+            store.build_lod(1);
+            store.stream_from(1);
+            let source = store.source().unwrap();
+            if two_pass {
+                let (ground, plants, _) =
+                    brick_store::children_generated_plants(&*source, 1, parent, |_| false);
+                assert_eq!(plants, [Planted::ON_GROUND, Planted::IN_AIR]);
+                store.hold_ground_children_with_water(1, parent, ground, &[], &plants);
+            } else {
+                let (bricks, _) = brick_store::children_generated(&*source, 1, parent, |_| false);
+                store.hold_children_with_water(1, parent, bricks, &[]);
+            }
+            store
+        };
+        // A dig across the two bricks, and a fill of the air under the plant of one.
+        let ops = [
+            EditOp::dig_sphere(VoxelCoord([8, 4, 4]), 3),
+            EditOp {
+                mode: EditMode::Place,
+                material: ROCK,
+                ..EditOp::dig_sphere(VoxelCoord([12, 4, 4]), 3)
+            },
+        ];
+        for op in ops {
+            let (mut whole, mut passes) = (streaming(false), streaming(true));
+            let want = apply(&mut whole, &op);
+            let got = apply(&mut passes, &op);
+            // The Plant passes come late: only the brick that the Edit left alone takes one.
+            for coord in [Planted::ON_GROUND, Planted::IN_AIR] {
+                let whole = brick_store::BrickSource::brick(&Planted, 0, coord);
+                let touched = got.bricks().any(|b| b == coord);
+                assert_eq!(passes.apply_plant(0, coord, whole, false), !touched);
+            }
+            assert_eq!(passes.content_hash(), whole.content_hash(), "{op:?}");
+            // Taken back, both read as the source gives them.
+            want.revert(&mut whole);
+            got.revert(&mut passes);
+            for coord in [Planted::ON_GROUND, Planted::IN_AIR] {
+                assert_eq!(
+                    *passes.brick_at(0, coord),
+                    brick_store::BrickSource::brick(&Planted, 0, coord)
+                );
+                assert_eq!(
+                    *whole.brick_at(0, coord),
+                    brick_store::BrickSource::brick(&Planted, 0, coord)
+                );
+            }
+        }
+    }
+
     /// The brick `level` levels coarser that covers `coord`.
     fn ancestor(coord: BrickCoord, level: usize) -> BrickCoord {
         (0..level).fold(coord, |c, _| c.parent())
