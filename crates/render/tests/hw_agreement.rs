@@ -11,6 +11,7 @@ use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
 use common::{Lcg, ray};
 use planet_gen::generate_region;
 use render::lod::Bands;
+use render::reference::Hit;
 use render::scene::{Bound, Core, Scene};
 use render::{Camera, Offscreen, Resolution, RtBackend, choose_backend};
 
@@ -761,67 +762,81 @@ fn the_gpu_makes_the_cpus_boxes_box_for_box() {
     assert_the_gpu_makes_the_cpus_boxes("rings after a walk", &rings);
 }
 
-/// How many of `rays` the hardware backend and a fresh compute backend disagree on, and how many
-/// hit (rounding at a box's edge may flip a handful).
+/// Rays, and what a compute backend made for the scene they are traced in hits with them. Each
+/// comparison traces the hardware anew against the same hits.
+struct Traced {
+    rays: Vec<render::reference::Ray>,
+    compute: Vec<Option<Hit>>,
+}
+
+impl Traced {
+    fn new(compute: &mut Offscreen, rays: Vec<render::reference::Ray>) -> Traced {
+        let compute = compute.trace_rays(&rays);
+        Traced { rays, compute }
+    }
+
+    /// How many of the rays the hardware backend and compute disagree on, and how many hit
+    /// (rounding at a box's edge may flip a handful).
+    fn disagreement(&self, hw: &mut Offscreen) -> (usize, usize) {
+        let hits = self.compute.iter().flatten().count();
+        let differing = hw
+            .trace_rays(&self.rays)
+            .iter()
+            .zip(&self.compute)
+            .filter(|(h, c)| match (h, c) {
+                (None, None) => false,
+                (Some(h), Some(c)) => {
+                    (h.voxel, h.material) != (c.voxel, c.material)
+                        || (h.t - c.t).abs() > 1e-2 * (1.0 + c.t.abs())
+                }
+                _ => true,
+            })
+            .count();
+        (hits, differing)
+    }
+
+    /// How the hardware backend's hits differ from compute's.
+    fn kinds(&self, hw: &mut Offscreen) -> Kinds {
+        let mut kinds = Kinds {
+            hits: self.compute.iter().flatten().count(),
+            ..Kinds::default()
+        };
+        for (h, c) in hw.trace_rays(&self.rays).iter().zip(&self.compute) {
+            match (h, c) {
+                (None, None) => {}
+                (None, Some(_)) => kinds.holes += 1,
+                (Some(h), Some(c)) if (h.voxel, h.material) == (c.voxel, c.material) => {
+                    if (h.t - c.t).abs() > 1e-2 * (1.0 + c.t.abs()) {
+                        kinds.other += 1;
+                    }
+                }
+                (Some(h), Some(c)) if h.t > c.t => kinds.farther += 1,
+                _ => kinds.other += 1,
+            }
+        }
+        kinds
+    }
+}
+
+/// [`Traced::disagreement`] on `rays`, with a fresh compute backend for `scene`.
 fn disagreement(
     hw: &mut Offscreen,
     scene: &Scene,
     rays: &[render::reference::Ray],
 ) -> (usize, usize) {
     let mut compute = Offscreen::new(8, 8, scene).unwrap();
-    let (a, b) = (hw.trace_rays(rays), compute.trace_rays(rays));
-    let hits = b.iter().flatten().count();
-    let differing = a
-        .iter()
-        .zip(&b)
-        .filter(|(h, c)| match (h, c) {
-            (None, None) => false,
-            (Some(h), Some(c)) => {
-                (h.voxel, h.material) != (c.voxel, c.material)
-                    || (h.t - c.t).abs() > 1e-2 * (1.0 + c.t.abs())
-            }
-            _ => true,
-        })
-        .count();
-    (hits, differing)
+    Traced::new(&mut compute, rays.to_vec()).disagreement(hw)
 }
 
-/// How the hardware backend's hits differ from a fresh compute backend's on `rays`: what the
-/// hardware does not hit that compute does (a hole), hits farther than compute (a hole that
-/// something behind fills), and any other difference (a different Voxel or Material, a nearer hit
-/// or a hit where compute has none).
+/// How the hardware backend's hits differ from compute's: what the hardware does not hit that
+/// compute does (a hole), hits farther than compute (a hole that something behind fills), and any
+/// other difference (a different Voxel or Material, a nearer hit or a hit where compute has none).
 #[derive(Debug, Default, PartialEq)]
 struct Kinds {
     hits: usize,
     holes: usize,
     farther: usize,
     other: usize,
-}
-
-fn kinds_of_disagreement(
-    hw: &mut Offscreen,
-    compute: &mut Offscreen,
-    rays: &[render::reference::Ray],
-) -> Kinds {
-    let (a, b) = (hw.trace_rays(rays), compute.trace_rays(rays));
-    let mut kinds = Kinds {
-        hits: b.iter().flatten().count(),
-        ..Kinds::default()
-    };
-    for (h, c) in a.iter().zip(&b) {
-        match (h, c) {
-            (None, None) => {}
-            (None, Some(_)) => kinds.holes += 1,
-            (Some(h), Some(c)) if (h.voxel, h.material) == (c.voxel, c.material) => {
-                if (h.t - c.t).abs() > 1e-2 * (1.0 + c.t.abs()) {
-                    kinds.other += 1;
-                }
-            }
-            (Some(h), Some(c)) if h.t > c.t => kinds.farther += 1,
-            _ => kinds.other += 1,
-        }
-    }
-    kinds
 }
 
 /// Rays down at the ground of the test Planet's patch from `height` Voxels up, at a camera at `at`
@@ -870,6 +885,36 @@ fn assert_not_stale(label: &str, hw: &Offscreen, scene: &Scene) {
     }
 }
 
+/// Where the rays of a step of the ring moves go beside those down at where the camera is, from the
+/// camera: at it, ahead of it (where the rings gain bricks) and behind it (where they lose them).
+const ROUND_THE_CAMERA: [[f64; 2]; 4] = [[0.0, 0.0], [90.0, 60.0], [-90.0, -60.0], [0.0, 120.0]];
+
+/// What compute hits at a step of the ring moves. The walk and its scene are the same whatever the
+/// hardware's budget and grouping are (the hardware only reads the scene), so compute is made and
+/// traces once for a step, and every run is compared with those hits.
+struct Step {
+    /// Down at where the camera is.
+    under: Traced,
+    /// At each of [`ROUND_THE_CAMERA`].
+    round: [Traced; 4],
+}
+
+impl Step {
+    fn new(scene: &Scene, camera: [f64; 3], step: u32) -> Step {
+        let mut compute = Offscreen::new(8, 8, scene).unwrap();
+        let under = Traced::new(
+            &mut compute,
+            rays_down_from([camera[0], camera[2]], 65.0, step),
+        );
+        let round = std::array::from_fn(|n| {
+            let at = ROUND_THE_CAMERA[n];
+            let rays = rays_down_from([camera[0] + at[0], camera[2] + at[1]], 65.0, 7 + n as u32);
+            Traced::new(&mut compute, rays)
+        });
+        Step { under, round }
+    }
+}
+
 /// Ring moves (groups gained, changed and emptied), at the full budget and at one so small that
 /// the updates queue: hits agree with compute's once the queue is built, no group is stale then,
 /// and while a group waits its old BLAS stays in the TLAS (no group of the scene that was built
@@ -877,6 +922,8 @@ fn assert_not_stale(label: &str, hw: &Offscreen, scene: &Scene) {
 #[test]
 fn the_hardware_follows_the_rings_as_they_move_with_no_group_stale_and_no_hole() {
     let budgets = [render::hw::BUILD_BUDGET, 1];
+    let mut walk = std::collections::BTreeMap::new();
+    let mut end = None;
     for (budget, grouping) in budgets
         .into_iter()
         .flat_map(|b| groupings().into_iter().map(move |g| (b, g)))
@@ -920,31 +967,22 @@ fn the_hardware_follows_the_rings_as_they_move_with_no_group_stale_and_no_hole()
             }
             // Whatever is built traces as the compute path does where nothing changed: rays
             // down at where the camera is.
-            let (hits, differing) = disagreement(
-                &mut hw,
-                &scene,
-                &rays_down_from([camera[0], camera[2]], 65.0, step as u32),
-            );
+            let compute = walk
+                .entry(step)
+                .or_insert_with(|| Step::new(&scene, camera, step));
+            let (hits, differing) = compute.under.disagreement(&mut hw);
             if budget == render::hw::BUILD_BUDGET {
                 assert_eq!(hw.hardware_pending(), 0);
                 assert!(hits > 300, "step {step}: {hits} hits");
                 assert!(differing <= 1024 / 100, "step {step}: {differing} differ");
             } else {
                 // No stale tracing while groups wait (#236): the hits are compute's where the
-                // camera is, ahead of it (where the rings gain bricks) and behind it (where they
-                // lose them), with nothing missed and nothing found farther. A ray that
-                // goes through the trace builds what is next in the queue first, as a draw does.
+                // camera is, ahead of it and behind it, with nothing missed and nothing found
+                // farther. A ray that goes through the trace builds what is next in the queue
+                // first, as a draw does.
                 waiting_at_a_trace |= hw.hardware_pending() > 0;
-                let mut compute = Offscreen::new(8, 8, &scene).unwrap();
-                for (n, at) in [[0.0, 0.0], [90.0, 60.0], [-90.0, -60.0], [0.0, 120.0]]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let kinds = kinds_of_disagreement(
-                        &mut hw,
-                        &mut compute,
-                        &rays_down_from([camera[0] + at[0], camera[2] + at[1]], 65.0, 7 + n as u32),
-                    );
+                for (at, traced) in ROUND_THE_CAMERA.iter().zip(&compute.round) {
+                    let kinds = traced.kinds(&mut hw);
                     assert_eq!(
                         (kinds.holes, kinds.farther),
                         (0, 0),
@@ -970,11 +1008,13 @@ fn the_hardware_follows_the_rings_as_they_move_with_no_group_stale_and_no_hole()
             &hw,
             &scene,
         );
-        let (hits, differing) = disagreement(
-            &mut hw,
-            &scene,
-            &rays_down_from([-60.0 + 140.0, -60.0 + 90.0], 65.0, 99),
-        );
+        // Where the walk ended is the same for every run too.
+        let end = end.get_or_insert_with(|| {
+            let mut compute = Offscreen::new(8, 8, &scene).unwrap();
+            let rays = rays_down_from([-60.0 + 140.0, -60.0 + 90.0], 65.0, 99);
+            Traced::new(&mut compute, rays)
+        });
+        let (hits, differing) = end.disagreement(&mut hw);
         assert!(
             hits > 300 && differing <= 1024 / 100,
             "{hits} hits, {differing} differ"
