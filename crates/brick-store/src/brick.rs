@@ -585,7 +585,7 @@ impl Brick {
                 for (&occupancy, &wanted) in mixed.occupancy.iter().zip(&wanted) {
                     let mut left = wanted;
                     while left != 0 {
-                        let below = (left & left.wrapping_neg()) - 1;
+                        let below = left.isolate_lowest_one() - 1;
                         let rank = before + (occupancy & below).count_ones() as usize;
                         by_entry[read_packed(&mixed.indices, mixed.bits, rank)] += 1;
                         left &= left - 1;
