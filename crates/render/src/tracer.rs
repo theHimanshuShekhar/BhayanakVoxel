@@ -1104,6 +1104,10 @@ pub struct Tracer {
     /// The hardware ray-tracing backend (#50), if the device runs it: its acceleration structures
     /// and the layout of its bind group. `None` is the compute backend, the default.
     hw: Option<Hardware>,
+    /// The probe's layout and pipeline, made at the first [`Tracer::trace_rays`] and kept for the
+    /// next: a test traces hundreds of sets of rays. [`Tracer::follow_pages`] drops them with the
+    /// rest of the pipelines.
+    probe_pipeline: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
 }
 
 /// The hardware backend's state: see [`crate::hw`].
@@ -2596,6 +2600,7 @@ impl Tracer {
             emitters,
             emitter_buffer,
             shader_pages,
+            probe_pipeline: None,
             reference_options: ReferenceOptions::default(),
             reference_pre_exposure: 0,
             pre_exposure_pin: None,
@@ -3215,6 +3220,7 @@ impl Tracer {
         self.water = pipelines.water;
         self.specular = pipelines.specular;
         self.sky_probe = pipelines.sky_probe;
+        self.probe_pipeline = None;
     }
 
     /// How many brick pages the tracing shaders declare (see [`Tracer::follow_pages`]).
@@ -5655,19 +5661,34 @@ impl Tracer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let probe_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("probe"),
-            entries: &[
-                layout_entry(0, buffer_binding(STORAGE_READ)),
-                layout_entry(
-                    1,
-                    buffer_binding(wgpu::BufferBindingType::Storage { read_only: false }),
-                ),
-            ],
-        });
+        if self.probe_pipeline.is_none() {
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("probe"),
+                entries: &[
+                    layout_entry(0, buffer_binding(STORAGE_READ)),
+                    layout_entry(
+                        1,
+                        buffer_binding(wgpu::BufferBindingType::Storage { read_only: false }),
+                    ),
+                ],
+            });
+            let pipeline = compute_pipeline(
+                device,
+                "probe",
+                shaders::PROBE,
+                "probe",
+                &layout,
+                &self.scene_layout,
+                self.hw.as_ref().map(|h| &h.layout),
+                &[],
+                &self.paging.shader_pages(self.shader_pages),
+            );
+            self.probe_pipeline = Some((layout, pipeline));
+        }
+        let (probe_layout, pipeline) = self.probe_pipeline.as_ref().expect("just made");
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("probe"),
-            layout: &probe_layout,
+            layout: probe_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -5679,22 +5700,11 @@ impl Tracer {
                 },
             ],
         });
-        let pipeline = compute_pipeline(
-            device,
-            "probe",
-            shaders::PROBE,
-            "probe",
-            &probe_layout,
-            &self.scene_layout,
-            self.hw.as_ref().map(|h| &h.layout),
-            &[],
-            &self.paging.shader_pages(self.shader_pages),
-        );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             // A one-shot probe with its own submit, so not timed.
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default()); // untimed
-            pass.set_pipeline(&pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.scene.group, &[]);
             self.bind_hw(&mut pass);
             pass.set_bind_group(1, &group, &[]);
