@@ -3,6 +3,8 @@
 //! neither. Every module is
 //! validated by naga in the tests below, with no GPU needed.
 
+use std::borrow::Cow;
+
 /// `trace(ray) -> Hit`, the one entry point the rest of the renderer calls.
 #[cfg(test)]
 const TRACE: &str = include_str!("shaders/trace.wgsl");
@@ -160,6 +162,28 @@ pub fn boxes_paged(page_shift: u32, pages: u32) -> String {
     )
 }
 
+/// The way round a crash in lavapipe's driver, llvmpipe (#712), for its kernels only: no other
+/// driver is given a changed source. In Mesa 25.2.8 (LLVM 20.1.2, as CI has it) a kernel whose
+/// first use of a storage buffer is inside its branches and loops can reach that use through a
+/// null descriptor, and the process ends with a segmentation fault. A use of the buffer at the
+/// kernel's start, where every lane runs, makes the address before any branch. It changes nothing
+/// that the kernel computes.
+pub fn llvmpipe<'a>(source: &'a str, entry_point: &str) -> Cow<'a, str> {
+    if !CACHE_KERNELS.contains(&entry_point) {
+        return Cow::Borrowed(source);
+    }
+    let name = format!("fn {entry_point}(");
+    assert_eq!(source.matches(&name).count(), 1, "{entry_point}");
+    let at = source.find(&name).expect("the kernel");
+    let body = at + source[at..].find("{\n").expect("the kernel's body") + 2;
+    // Never true: the cache has `CACHE_SLOTS` slots. The read of its length is what counts.
+    const TOUCH: &str = "    if arrayLength(&gi_cache) == 0u { return; }\n";
+    Cow::Owned(format!("{}{TOUCH}{}", &source[..body], &source[body..]))
+}
+
+/// The kernels of [`SHADE`] that look the radiance cache up from inside branches and loops.
+const CACHE_KERNELS: [&str; 4] = ["gi_trace", "shade_pass", "water_pass", "specular"];
+
 /// `source` with its brick bindings replaced by `pages` separate storage buffers selected by
 /// `page_shift` (#438) that the high bits of a brick's word offset pick. Every source that has
 /// `trace.wgsl` in it has the block `// BEGIN BRICK PAGES` to `// END BRICK PAGES`.
@@ -245,6 +269,16 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
         module.entry_points.iter().map(|e| e.name.clone()).collect()
+    }
+
+    #[test]
+    fn llvmpipes_kernels_that_read_the_cache_touch_it_first_and_stay_valid() {
+        for entry in entry_points(SHADE) {
+            let patched = llvmpipe(SHADE, &entry);
+            let touched = CACHE_KERNELS.contains(&entry.as_str());
+            assert_eq!(matches!(patched, Cow::Owned(_)), touched, "{entry}");
+            entry_points(&patched);
+        }
     }
 
     #[test]
