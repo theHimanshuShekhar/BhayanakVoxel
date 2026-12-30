@@ -98,6 +98,12 @@ pub(super) struct Unrolled {
     lies: bool,
 }
 
+/// How far outside its sphere a shape can have a Voxel `size` wide: a part is at least half a
+/// Voxel wide, and a trunk's base goes down a Voxel, with room to spare.
+fn slack(size: f64) -> f64 {
+    3.0 * size
+}
+
 /// How many shapes one of [`Tree::runs`] is round: the builder adds a branch's shapes together,
 /// so a run is small.
 const RUN: usize = 8;
@@ -567,7 +573,17 @@ impl Tree {
         if dot(d, d) > reach * reach {
             return None;
         }
-        self.parts(p, size)
+        // Only the runs of shapes near the point: a voxel query asks every tree in reach, and
+        // most of a tree's shapes are metres from any one point of it.
+        let local = self.local_of(p);
+        let near = slack(size) + 0.01;
+        if !self.whole.within(local, near) {
+            return None;
+        }
+        let which = (self.runs.iter().enumerate())
+            .filter(|(_, bounds)| bounds.within(local, near))
+            .flat_map(|(run, _)| run * RUN..self.prims.len().min((run + 1) * RUN));
+        self.parts_of(which, p, size)
     }
 
     /// [`Tree::claim`] without the early answer that the point is beyond the tree's bound: what
@@ -756,7 +772,7 @@ impl Tree {
     ) {
         live.clear();
         let level = level_of(size);
-        let slack = 3.0 * size;
+        let slack = slack(size);
         // A sphere in the tree's frame that holds the box: a run of shapes farther from it than
         // the slack has no shape near the box.
         let middle = self.local_of(plus(low, minus(high, low), 0.5));
