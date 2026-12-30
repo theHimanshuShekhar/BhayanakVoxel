@@ -2399,3 +2399,29 @@ non-empty blocks stay; then the candidate's height work (`relief_and_steepening`
 `ridged`, about half of a cold far pass) and `Tree::new`. Leaving empty entries out of the coarse table
 alone was tried and gave no clear gain (63.5 to 67.1 CPU s for levels 7 and 8, one pair), so it is not
 in.
+
+**Far-tree coarse cache, later on 2026-12-30.** The coarse cache now keeps compact far copies
+(`Tree::far`): only the shapes that show at levels 6 to 8 (the leaf masses, the envelope and wood at
+least 8 Voxels wide) and the fields a far brick and `reaches` read; `coarse_entry` makes them once
+per block, while the cube cache keeps the whole trees for the tools, hashes, sites, hollow rooms and
+point queries (`plants_in_box` reads the cube cache directly). `keep_coarse` keeps an empty block
+only in a free slot or one holding another empty block, so air does not push out a block with
+Plants, and the slot table is sized at 2 KiB a slot (was 8 KiB), with its own bytes taken out of
+each shard's budget, so the budget rather than direct-mapped collisions limits a full cache and the
+whole cache stays within `CoarseBudget`. `CoarseBudget::of` is unchanged: 16 MiB floor, 40 MiB on
+the low-end reference, 256 MiB ceiling; the low-end budget does not grow. On the test boxes the
+coarse cache's entries fell from 3 981 024 to 3 285 780 bytes at the low-end budget and from
+4 126 832 to 3 286 284 at the ceiling; with the slot tables (0.16 and 1.05 MB) the caches held
+3 449 620 and 4 334 860 bytes, both within their budgets (down from 4 021 984 and 4 388 976 bytes).
+
+Far bricks, one old/new pair on the dev box (same harness, `BHAYANAK_MEMORY_MIB=2048`, cache hit,
+load about 14, forest, 217 level-7 and 207 level-8 bricks): levels 6 to 8 took **44.2 to 34.9 CPU
+s**; level 7 cold/warm 5.21/1.07 to 4.82/0.95 ms a brick; level 8 cold/warm 31.46/22.54 to
+23.30/6.47 ms a brick. A memory probe with the same budget (coarse 16 MiB, site floor) at level 8
+held 7 MiB of coarse trees against 6 MiB (more non-empty blocks kept, within the budget), 39 MiB of
+site trees either way, RSS 1 736 160 to 1 735 808 KiB and peak RSS 1 806 788 to 1 806 676 KiB.
+`check.sh` (ring, walk replay, 39 level hashes, Guard), the golden tests and the pinned brick tests
+are equal; the coarse cache test holds the same boxes at 1, 4 and all threads at both ends of the
+budget, and the far copy test checks the shapes and claims at levels 6 to 8. Still to do in #482:
+the candidate's height work (`relief_and_steepening`, `Detail::height`, `ridged`, about half of a
+cold far pass), `Tree::new`, and the `dead.rs` piece-pair box test.

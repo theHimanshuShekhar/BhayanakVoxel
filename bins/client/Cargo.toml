@@ -13,6 +13,7 @@ egui-winit.workspace = true
 net.workspace = true
 planet-gen.workspace = true
 render.workspace = true
+save.workspace = true
 sim.workspace = true
 winit.workspace = true
 # The bench harness reads TOML budgets and writes a JSON report and PNG screenshots.

@@ -393,6 +393,10 @@ _Avoid_: LOD miss, pop
 **Levels too coarse**:
 How many levels coarser a drawn brick is than the level its band wants at its distance; 0 if it is not coarser.
 
+**Stand-in**:
+A brick drawn at a coarser level than its LOD band asks while its finer brick is not resident: the Guard when no finer brick is held, or a ring brick still catching up during loading. A soft miss is how a stand-in shows; it is a hole only where it shows sky where the Planet is solid.
+_Avoid_: Fallback LOD, placeholder (the store's own record for a brick it does not hold)
+
 **Diverged brick**:
 A brick whose content differs from what the generator would produce for its coordinate — an Edit, settled Fluid, or merged Debris. The only bricks that must be persisted, besides Kept ground, and the only ones eviction never drops (with the units over them and beside them).
 _Avoid_: Dirty brick, edited brick

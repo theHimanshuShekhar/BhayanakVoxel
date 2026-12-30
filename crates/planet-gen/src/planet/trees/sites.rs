@@ -68,10 +68,12 @@ pub const GIANT_CUBE_BYTES: u64 = 16 * 1024;
 /// do not each make the same cubes again.
 pub const COARSE_CACHE_MEMORY: (u64, u64) = (16 * machine::MIB, 256 * machine::MIB);
 
-/// What one block of the coarse cache is charged when its table is sized from the budget: a cube
-/// with Plants holds at most [`CUBE_BYTES`], and a block that is mostly empty (one or two cubes
-/// with a tree each) holds far less; a block charged more than the shard's room is not kept.
-pub const COARSE_BLOCK_BYTES: u64 = 8 * 1024;
+/// What one slot of the coarse cache is charged when its table is sized from the budget: the
+/// table has a slot for each this many bytes of the budget. A block of compact far entries
+/// ([`Tree::far`]) averages about 4.5 KiB on the test boxes, so the slot table has more slots
+/// than the shard's byte room holds blocks and the budget, not collisions, limits a full cache.
+/// A block whose entry holds more than the shard's room is not kept.
+pub const COARSE_BLOCK_BYTES: u64 = 2 * 1024;
 
 /// How many bytes the coarse cache of a layer may hold on a machine with `profile`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +99,9 @@ impl CoarseBudget {
 
 /// One block of the coarse cache: the non-empty cubes of the block of [`BLOCK`] cubed cubes,
 /// with their Plants, in ascending [`bit_of`] order (which is the order of the cubes of a box
-/// within a block: x fastest, then y, then z).
+/// within a block: x fastest, then y, then z). Each cube's Plants are compact far copies
+/// ([`Tree::far`]), which hold only the shapes that show at the far levels the coarse cache is
+/// read for; their other fields are the whole tree's.
 pub(super) struct CoarseEntry {
     pub(super) planet: u64,
     pub(super) at: [i32; 3],
@@ -282,7 +286,11 @@ impl Sites {
         } else {
             ((coarse.bytes / COARSE_BLOCK_BYTES) as usize / SHARDS).max(1)
         };
-        let coarse_shard_bytes = coarse.bytes / SHARDS as u64;
+        // The slots themselves are part of the cache's bytes, so the entries' room is what the
+        // budget leaves after the table: the whole cache stays within the budget at both ends.
+        let table =
+            (coarse_slots * SHARDS * std::mem::size_of::<Option<Arc<CoarseEntry>>>()) as u64;
+        let coarse_shard_bytes = coarse.bytes.saturating_sub(table) / SHARDS as u64;
         Sites {
             cubes: (0..SHARDS)
                 .map(|_| Mutex::new(vec![None; cube_slots]))
@@ -375,7 +383,9 @@ impl Sites {
     }
 
     /// Keeps the block's entry if its shard has room for it, replacing the entry of the slot it
-    /// hashes to; a block over the room is not kept (the caller still uses what it made).
+    /// hashes to; a block over the room is not kept (the caller still uses what it made). An
+    /// empty block does not push out a block with Plants: it is kept only in a free slot or one
+    /// that holds another empty block, so the cache does not lose a far block's work to air.
     pub(super) fn keep_coarse(&self, entry: Arc<CoarseEntry>) {
         if self.coarse_slots == 0 {
             return;
@@ -388,7 +398,11 @@ impl Sites {
         let hash = crate::hash(id ^ COARSE_SALT, at);
         let (shard, slot) = slot_of(hash, self.coarse.len(), self.coarse_slots);
         let mut shard = locked(&self.coarse[shard]);
-        let held = shard.slots[slot].as_ref().map_or(0, |e| e.bytes());
+        let old = shard.slots[slot].as_ref();
+        if entry.mask == 0 && old.is_some_and(|e| e.mask != 0) {
+            return;
+        }
+        let held = old.map_or(0, |e| e.bytes());
         if shard.bytes - held + bytes > self.coarse_shard_bytes {
             return;
         }

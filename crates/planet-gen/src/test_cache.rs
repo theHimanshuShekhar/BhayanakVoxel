@@ -19,7 +19,7 @@
 //! host, Rust flags, features and rustc version, from `build.rs`), [`GENERATOR_VERSION`] and
 //! this module's format. The second, the recipe, is everything the Guard is a function of: the
 //! world map's seed, size, radius, relief, drama, biome band and content hash; the Planet's
-//! formations, strata, flags, levers and reach (except `water_reach`, which no Guard brick reads:
+//! formations, strata, shape, flags and levers (except `water_reach`, which no Guard brick reads:
 //! water entries are worked out fresh from the loaded bricks); and the Guard's level range. A file
 //! with any other key is never read, and a successful write removes files of other builds, so a
 //! file is never kept between commits.
