@@ -103,7 +103,7 @@ pub(super) struct Cell {
 }
 
 /// The vector of the corner at the lattice point `corner`: see the module documentation.
-fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) -> [f64; 3] {
+pub(crate) fn corner_vector(seed: u64, corner: [i32; 3], map: &WorldMap, size: f64) -> [f64; 3] {
     let look = map.drama().look();
     let direction = corner.map(f64::from);
     let length = distance(direction);

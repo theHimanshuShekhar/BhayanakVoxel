@@ -28,7 +28,7 @@
 
 use std::rc::Rc;
 
-mod ridged;
+pub(crate) mod ridged;
 
 use brick_store::VOXELS_PER_METRE;
 
