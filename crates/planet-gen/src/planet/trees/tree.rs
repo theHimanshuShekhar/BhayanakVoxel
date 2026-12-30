@@ -588,6 +588,7 @@ impl Tree {
 
     /// [`Tree::claim`] without the early answer that the point is beyond the tree's bound: what
     /// the shapes say, which the tests hold the bound to.
+    #[cfg(test)]
     pub(super) fn parts(&self, p: [f64; 3], size: f64) -> Option<(Material, bool)> {
         self.parts_of(0..self.prims.len(), p, size)
     }
