@@ -1,3 +1,7 @@
+## Responses
+
+Always respond in ISO 24495-1:2023 plain language: write for the reader, keep sentences short, use common words and active voice, and explain or avoid jargon.
+
 ## Agent skills
 
 ### Issue tracker
