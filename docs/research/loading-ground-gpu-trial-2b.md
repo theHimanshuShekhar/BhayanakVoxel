@@ -38,7 +38,7 @@ are. Do not use this file for the go or no-go decision until the port is done.
 #561 measured the spawn load (`docs/research/loading-ground-tiles-trial.md` on
 `proto/ground-tiles-561`, **measured** there on a loaded PC): terrain 75% of CPU for the streaming
 jobs and 86% for the spawn ring; proofs 9% and 0%; trees 5%; the rest 11% and 10%. #561 did not
-split "terrain" by stage. The height-tile costs per stage are measured below.
+split "terrain" by stage. We did not measure it either: the share of each stage is **unknown**.
 
 In the table, "Ported?" is **no** for every row. Differences and speed are **not measured**.
 
