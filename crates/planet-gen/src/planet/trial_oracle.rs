@@ -5,6 +5,9 @@
 //! CPU what a Ground-only move leaves there: the Formations and Caves. `Verify` works each brick
 //! out again, replays it too, and counts the bricks that differ.
 
+// The map is only looked up, never walked.
+#![allow(clippy::disallowed_types)]
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -114,10 +117,10 @@ impl Planet {
             Mode::Record => self.record(level, coord, open),
             Mode::Verify => {
                 let fresh = self.terrain_fresh(level, coord, open);
-                if let Some(replayed) = self.replay(level, coord, &mut None, Mode::GroundOnly) {
-                    if replayed != fresh {
-                        count(DIFFER);
-                    }
+                if let Some(replayed) = self.replay(level, coord, &mut None, Mode::GroundOnly)
+                    && replayed != fresh
+                {
+                    count(DIFFER);
                 }
                 fresh
             }
@@ -185,7 +188,6 @@ impl Planet {
         Some(entry.brick.clone())
     }
 }
-
 
 /// Where the generator's time goes, each stage's own time only (a stage inside another is taken
 /// out of the outer one), summed over the threads.

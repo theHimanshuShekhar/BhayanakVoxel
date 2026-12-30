@@ -35,3 +35,9 @@ libc = "0.2"
 # The client's heap on Windows (#587, src/main.rs): the process heap serialises the loader.
 mimalloc = "0.1.52"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+# THROWAWAY (#562): the frame-time trial includes render's trial example.
+[dev-dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "1.0.1"
+wgpu.workspace = true

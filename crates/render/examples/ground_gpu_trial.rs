@@ -1018,6 +1018,506 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Part 2a, item 2: generation on the renderer's own device and queue while it draws. The client
+// test `trial_frame_time` includes this file and drives it.
+
+#[allow(dead_code)]
+pub mod beside {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    const PACK_WGSL: &str = include_str!("ground_gpu_trial_pack.wgsl");
+    /// Words of one packed brick: count, 16 mask words, 4 palette words, 64 index words.
+    pub const WORDS: usize = 85;
+    /// Bricks of one fill and pack dispatch.
+    pub const UNIT_BRICKS: usize = 4096;
+    /// Batches that may be in flight at once.
+    const RING: usize = 4;
+
+    /// The CPU twin of the pack shader.
+    pub fn pack_cpu(voxels: &[i32]) -> [u32; WORDS] {
+        let mut out = [0_u32; WORDS];
+        let mut palette = [0_i32; 16];
+        let (mut used, mut over) = (0_usize, 0_u32);
+        for (v, &material) in voxels.iter().enumerate() {
+            if material < 0 {
+                continue;
+            }
+            out[1 + (v >> 5)] |= 1 << (v & 31);
+            let at = match palette[..used].iter().position(|&m| m == material) {
+                Some(at) => at,
+                None if used < 16 => {
+                    palette[used] = material;
+                    used += 1;
+                    used - 1
+                }
+                None => {
+                    over = 1;
+                    continue;
+                }
+            };
+            out[21 + (v >> 3)] |= (at as u32) << ((v & 7) * 4);
+        }
+        out[0] = used as u32 | (over << 31);
+        for k in 0..4 {
+            for b in 0..4 {
+                out[17 + k] |= (palette[k * 4 + b] as u32 & 255) << (b * 8);
+            }
+        }
+        out
+    }
+
+    struct Slot {
+        output: wgpu::Buffer,
+        query: wgpu::QuerySet,
+        resolve: wgpu::Buffer,
+        stamps: wgpu::Buffer,
+        /// Maps that have arrived, of 2.
+        arrived: Arc<AtomicU32>,
+        flight: Option<(Instant, usize)>,
+    }
+
+    /// What one batch cost, known once its readback has arrived.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Done {
+        pub units: usize,
+        pub compute_ms: f64,
+        /// The copy to the readback buffer, to the start of an empty pass after it.
+        pub copy_ms: f64,
+        /// From the submit to the bytes in the CPU's hands.
+        pub delay_ms: f64,
+        /// Bricks of the first unit that differ from the CPU twin.
+        pub differ: usize,
+    }
+
+    pub struct Beside {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        period_ns: f32,
+        fill: wgpu::ComputePipeline,
+        fill_bind: wgpu::BindGroup,
+        pack: wgpu::ComputePipeline,
+        pack_bind: wgpu::BindGroup,
+        packed: wgpu::Buffer,
+        slots: Vec<Slot>,
+        expected: Vec<u32>,
+        pub max_units: usize,
+        /// Bricks with more than 16 Materials in one unit.
+        pub over_palette: usize,
+        /// Bytes of usable data taken in, kept so that the copy is not optimised away.
+        taken: Vec<u8>,
+    }
+
+    impl Beside {
+        pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, planet: &Planet) -> Beside {
+            let threads = machine::threads();
+            // Real level-0 bricks of a 16^3 cube around the Spawn, resident on the GPU.
+            let spawn = planet.spawn();
+            let base = VoxelCoord(spawn.map(|c| c.floor() as i32)).brick().0;
+            let mut bricks = Vec::with_capacity(UNIT_BRICKS);
+            let mut nodes = Vec::with_capacity(UNIT_BRICKS * PATCH_NODES);
+            let mut node_cache = HashMap::new();
+            let mut picture = PictureGround::default();
+            for n in 0..UNIT_BRICKS as i32 {
+                let coord = BrickCoord([
+                    base[0] + (n & 15) - 8,
+                    base[1] + ((n >> 4) & 15) - 8,
+                    base[2] + ((n >> 8) & 15) - 8,
+                ]);
+                let (brick, patch) = make_fill_brick(planet, coord, &mut node_cache, &mut picture);
+                bricks.push(brick);
+                nodes.extend_from_slice(&patch);
+            }
+            let rows = biome_rows();
+            let mut voxels = vec![0_i32; UNIT_BRICKS * BRICK_VOXELS];
+            machine::par_chunks(&mut voxels, BRICK_VOXELS, threads, |from, chunk| {
+                let b = from / BRICK_VOXELS;
+                let patch = &nodes[b * PATCH_NODES..][..PATCH_NODES];
+                for (k, slot) in chunk.iter_mut().enumerate() {
+                    *slot = fill_voxel_cpu(&bricks[b], patch, &rows, k);
+                }
+            });
+            let expected: Vec<u32> = voxels.chunks(BRICK_VOXELS).flat_map(pack_cpu).collect();
+            let over_palette = expected.chunks(WORDS).filter(|b| b[0] >> 31 == 1).count();
+
+            let limits = device.limits();
+            let unit_bytes = (UNIT_BRICKS * WORDS * 4) as u64;
+            let fit = (limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+            let max_units = ((fit / unit_bytes) as usize).min(96);
+            let storage = |label, contents: &[u8]| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+            };
+            let bricks_buf = storage("beside bricks", bytemuck::cast_slice(&bricks));
+            let nodes_buf = storage("beside nodes", bytemuck::cast_slice(&nodes));
+            let biomes_buf = storage("beside biomes", bytemuck::cast_slice(&rows));
+            let buffer = |label, size, usage| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            let voxels_buf = buffer(
+                "beside voxels",
+                (UNIT_BRICKS * BRICK_VOXELS * 4) as u64,
+                wgpu::BufferUsages::STORAGE,
+            );
+            let packed = buffer(
+                "beside packed",
+                unit_bytes * max_units as u64,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            );
+            // One `Unit` for each dispatch, at the offsets a uniform may be bound at.
+            let stride = limits.min_uniform_buffer_offset_alignment.max(16) as usize;
+            let mut units = vec![0_u8; stride * max_units];
+            for k in 0..max_units {
+                let unit = [(k * UNIT_BRICKS) as u32, UNIT_BRICKS as u32, 0, 0];
+                units[k * stride..][..16].copy_from_slice(bytemuck::cast_slice(&unit));
+            }
+            let units_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("beside units"),
+                contents: &units,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let (fill, fill_layout) = create_compute(
+                device,
+                "beside fill",
+                FILL_WGSL,
+                &[
+                    storage_entry(0, true),
+                    storage_entry(1, true),
+                    storage_entry(2, true),
+                    storage_entry(3, false),
+                ],
+            );
+            let mut unit_entry = uniform_entry(2);
+            if let wgpu::BindingType::Buffer {
+                has_dynamic_offset, ..
+            } = &mut unit_entry.ty
+            {
+                *has_dynamic_offset = true;
+            }
+            let (pack, pack_layout) = create_compute(
+                device,
+                "beside pack",
+                PACK_WGSL,
+                &[storage_entry(0, true), storage_entry(1, false), unit_entry],
+            );
+            let bind = |layout, resources: Vec<wgpu::BindingResource<'_>>| {
+                let entries: Vec<_> = resources
+                    .into_iter()
+                    .enumerate()
+                    .map(|(binding, resource)| wgpu::BindGroupEntry {
+                        binding: binding as u32,
+                        resource,
+                    })
+                    .collect();
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("beside"),
+                    layout,
+                    entries: &entries,
+                })
+            };
+            let fill_bind = bind(
+                &fill_layout,
+                vec![
+                    bricks_buf.as_entire_binding(),
+                    nodes_buf.as_entire_binding(),
+                    biomes_buf.as_entire_binding(),
+                    voxels_buf.as_entire_binding(),
+                ],
+            );
+            let pack_bind = bind(
+                &pack_layout,
+                vec![
+                    voxels_buf.as_entire_binding(),
+                    packed.as_entire_binding(),
+                    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &units_buf,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(16),
+                    }),
+                ],
+            );
+            let slots = (0..RING)
+                .map(|_| Slot {
+                    output: buffer(
+                        "beside readback",
+                        unit_bytes * max_units as u64,
+                        wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    ),
+                    query: device.create_query_set(&wgpu::QuerySetDescriptor {
+                        label: Some("beside stamps"),
+                        ty: wgpu::QueryType::Timestamp,
+                        count: 4,
+                    }),
+                    resolve: buffer(
+                        "beside resolve",
+                        32,
+                        wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    ),
+                    stamps: buffer(
+                        "beside stamps readback",
+                        32,
+                        wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    ),
+                    arrived: Arc::new(AtomicU32::new(0)),
+                    flight: None,
+                })
+                .collect();
+            Beside {
+                device: device.clone(),
+                queue: queue.clone(),
+                period_ns: queue.get_timestamp_period(),
+                fill,
+                fill_bind,
+                pack,
+                pack_bind,
+                packed,
+                slots,
+                expected,
+                max_units,
+                over_palette,
+                taken: Vec::new(),
+            }
+        }
+
+        /// Submits `units` units, if a slot of the ring is free. Does not wait.
+        pub fn ask(&mut self, units: usize) -> bool {
+            let units = units.min(self.max_units);
+            let Some(slot) = self.slots.iter_mut().find(|s| s.flight.is_none()) else {
+                return false;
+            };
+            let stride = self
+                .device
+                .limits()
+                .min_uniform_buffer_offset_alignment
+                .max(16);
+            let bytes = (units * UNIT_BRICKS * WORDS * 4) as u64;
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("beside"),
+                });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("beside generate"),
+                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        query_set: &slot.query,
+                        beginning_of_pass_write_index: Some(0),
+                        end_of_pass_write_index: Some(1),
+                    }),
+                });
+                for k in 0..units {
+                    pass.set_pipeline(&self.fill);
+                    pass.set_bind_group(0, &self.fill_bind, &[]);
+                    pass.dispatch_workgroups((UNIT_BRICKS * BRICK_VOXELS / 64) as u32, 1, 1);
+                    pass.set_pipeline(&self.pack);
+                    pass.set_bind_group(0, &self.pack_bind, &[k as u32 * stride]);
+                    pass.dispatch_workgroups((UNIT_BRICKS / 64) as u32, 1, 1);
+                }
+            }
+            encoder.copy_buffer_to_buffer(&self.packed, 0, &slot.output, 0, bytes);
+            {
+                let _after_the_copy = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("beside after copy"),
+                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        query_set: &slot.query,
+                        beginning_of_pass_write_index: Some(2),
+                        end_of_pass_write_index: Some(3),
+                    }),
+                });
+            }
+            encoder.resolve_query_set(&slot.query, 0..4, &slot.resolve, 0);
+            encoder.copy_buffer_to_buffer(&slot.resolve, 0, &slot.stamps, 0, 32);
+            self.queue.submit(Some(encoder.finish()));
+            slot.flight = Some((Instant::now(), units));
+            slot.arrived.store(0, Ordering::SeqCst);
+            for (buffer, size) in [(&slot.output, bytes), (&slot.stamps, 32)] {
+                let arrived = slot.arrived.clone();
+                buffer
+                    .slice(..size)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        result.expect("the readback maps");
+                        arrived.fetch_add(1, Ordering::SeqCst);
+                    });
+            }
+            true
+        }
+
+        /// Takes in every batch whose readback has arrived. Does not wait.
+        pub fn take(&mut self) -> Vec<Done> {
+            self.device
+                .poll(wgpu::PollType::Poll)
+                .expect("device poll failed");
+            let mut done = Vec::new();
+            for slot in &mut self.slots {
+                let Some((asked, units)) = slot.flight else {
+                    continue;
+                };
+                if slot.arrived.load(Ordering::SeqCst) < 2 {
+                    continue;
+                }
+                let bytes = (units * UNIT_BRICKS * WORDS * 4) as u64;
+                {
+                    let view = slot
+                        .output
+                        .slice(..bytes)
+                        .get_mapped_range()
+                        .expect("mapped range");
+                    self.taken.clear();
+                    self.taken.extend_from_slice(&view);
+                }
+                let delay_ms = asked.elapsed().as_secs_f64() * 1e3;
+                let differ =
+                    bytemuck::cast_slice::<u8, u32>(&self.taken[..UNIT_BRICKS * WORDS * 4])
+                        .chunks(WORDS)
+                        .zip(self.expected.chunks(WORDS))
+                        .filter(|(a, b)| a != b)
+                        .count();
+                let stamps: Vec<u64> = {
+                    let view = slot
+                        .stamps
+                        .slice(..32)
+                        .get_mapped_range()
+                        .expect("mapped range");
+                    view.chunks(8)
+                        .map(|c| u64::from_le_bytes(c.try_into().expect("8 bytes")))
+                        .collect()
+                };
+                slot.output.unmap();
+                slot.stamps.unmap();
+                slot.flight = None;
+                let ms = |from: usize, to: usize| {
+                    stamps[to].saturating_sub(stamps[from]) as f64 * f64::from(self.period_ns) / 1e6
+                };
+                done.push(Done {
+                    units,
+                    compute_ms: ms(0, 1),
+                    copy_ms: ms(1, 2),
+                    delay_ms,
+                    differ,
+                });
+            }
+            done
+        }
+    }
+
+    fn at_share(sorted: &[f64], share: f64) -> f64 {
+        let n = sorted.len();
+        if n == 0 {
+            return 0.0;
+        }
+        sorted[((n as f64 * share).ceil() as usize).clamp(1, n) - 1]
+    }
+
+    /// Draws `frames` frames for each load and prints one row for each. `draw` draws the frame at
+    /// this index, waits for it and gives the renderer's own GPU ms of it.
+    pub fn run(beside: &mut Beside, frames: usize, mut draw: impl FnMut(usize) -> f64) {
+        eprintln!(
+            "TRIAL beside: unit {UNIT_BRICKS} bricks, {} bytes a packed brick, at most {} units, \
+             {} of the {UNIT_BRICKS} bricks have more than 16 Materials",
+            WORDS * 4,
+            beside.max_units,
+            beside.over_palette
+        );
+        eprintln!(
+            "TRIAL | load | frame ms median | p95 | p99 | worst | renderer GPU ms median | gen GPU \
+             ms a frame median (compute + copy) | p95 | delay ms median | p95 | bricks/s | MiB/s \
+             read back | frames with no free slot | bricks that differ |"
+        );
+        for _ in 0..120 {
+            draw(0);
+        }
+        // A number of units a frame, or `None`: as many as 4 ms holds.
+        let loads = [Some(0), Some(1), Some(4), Some(16), Some(48), None, Some(0)];
+        for load in loads {
+            let mut wall = Vec::with_capacity(frames);
+            let mut renderer = Vec::with_capacity(frames);
+            let (mut gen_ms, mut compute, mut copy, mut delay) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut bricks, mut skipped, mut differ) = (0_usize, 0_usize, 0_usize);
+            let mut per_unit_ms: Option<f64> = None;
+            let mut budgeted = Vec::new();
+            let began = Instant::now();
+            for frame in 0..frames {
+                let at = Instant::now();
+                for done in beside.take() {
+                    let total = done.compute_ms + done.copy_ms;
+                    gen_ms.push(total);
+                    compute.push(done.compute_ms);
+                    copy.push(done.copy_ms);
+                    delay.push(done.delay_ms);
+                    bricks += done.units * UNIT_BRICKS;
+                    differ += done.differ;
+                    let each = total / done.units as f64;
+                    per_unit_ms = Some(per_unit_ms.map_or(each, |m| m * 0.8 + each * 0.2));
+                }
+                let units = load.unwrap_or_else(|| {
+                    per_unit_ms.map_or(1, |each| ((3.8 / each) as usize).max(1))
+                });
+                if units > 0 {
+                    if load.is_none() {
+                        budgeted.push(units.min(beside.max_units) as f64);
+                    }
+                    if !beside.ask(units) {
+                        skipped += 1;
+                    }
+                }
+                renderer.push(draw(frame));
+                wall.push(at.elapsed().as_secs_f64() * 1e3);
+            }
+            let seconds = began.elapsed().as_secs_f64();
+            // What is still in flight belongs to no row.
+            beside
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("device poll failed");
+            beside.take();
+            for list in [
+                &mut wall,
+                &mut renderer,
+                &mut gen_ms,
+                &mut compute,
+                &mut copy,
+                &mut delay,
+                &mut budgeted,
+            ] {
+                list.sort_by(f64::total_cmp);
+            }
+            let name = load.map_or_else(
+                || format!("4 ms budget ({:.0} units median)", at_share(&budgeted, 0.5)),
+                |u| format!("{u} units"),
+            );
+            eprintln!(
+                "TRIAL | {name} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} ({:.2} + {:.2}) | \
+                 {:.2} | {:.2} | {:.2} | {:.2} M | {:.0} | {skipped} | {differ} |",
+                at_share(&wall, 0.5),
+                at_share(&wall, 0.95),
+                at_share(&wall, 0.99),
+                at_share(&wall, 1.0),
+                at_share(&renderer, 0.5),
+                at_share(&gen_ms, 0.5),
+                at_share(&compute, 0.5),
+                at_share(&copy, 0.5),
+                at_share(&gen_ms, 0.95),
+                at_share(&delay, 0.5),
+                at_share(&delay, 0.95),
+                bricks as f64 / seconds / 1e6,
+                bricks as f64 * (WORDS * 4) as f64 / seconds / 1048576.0,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // CPU seconds of the process, for the CPU-side timings.
 
 #[cfg(windows)]
@@ -1261,10 +1761,7 @@ fn main() {
         .zip(&cpu_tiles)
         .filter(|(a, b)| a != b)
         .count();
-    println!(
-        "CPU tile heights hash: {:016x}",
-        hash_values(&cpu_tiles)
-    );
+    println!("CPU tile heights hash: {:016x}", hash_values(&cpu_tiles));
     println!("DIFFERENCES tile heights: {mismatches} of {count} values");
 
     let mut f64_values = vec![0.0_f64; count];
@@ -1314,112 +1811,111 @@ fn main() {
     let runs = 15;
     let cpu_runs = 5;
     if !exact {
-    let timer = Timer::new(&gpu.device);
-    println!("\n## Tile heights: timings");
-    let tile_job = Job {
-        pipeline: &tile_pipeline,
-        bind: &tile_bind,
-        output: &output_buf,
-        staging: &staging_buf,
-    };
-    for _ in 0..3 {
-        let _ = timed_dispatch(&gpu, &timer, &tile_job, tile_groups, output_bytes);
-    }
-    let mut gpu_ms = Vec::with_capacity(runs);
-    let mut wall_ms = Vec::with_capacity(runs);
-    for _ in 0..runs {
-        let (g, w) = timed_dispatch(&gpu, &timer, &tile_job, tile_groups, output_bytes);
-        gpu_ms.push(g);
-        wall_ms.push(w);
-    }
-    let gpu_median = median(&mut gpu_ms);
-    let gpu_min = min(&gpu_ms);
-    let wall_median = median(&mut wall_ms);
-    let mut cpu_out = vec![0_i32; count];
-    let (cpu_median, cpu_cpu, _) = bench_cpu(cpu_runs, || {
-        machine::par_fill(&mut cpu_out, 4096, threads, |i| {
-            let p = points[i];
-            fixed_height(&salts64, p.at, p.level)
-        });
-    });
-    let tiles_per_s = tiles as f64 / (gpu_median / 1e3);
-    let points_per_s = count as f64 / (gpu_median / 1e3);
-    let tiles_4ms = tiles_per_s * 4e-3;
-    let tiles_4ms_cpu = tiles as f64 * 4.0 / cpu_median;
-    println!(
-        "| GPU compute (timestamps), median | {:.3} ms (min {:.3} ms) |",
-        gpu_median, gpu_min
-    );
-    println!("| GPU tiles/s | {:.0} |", tiles_per_s);
-    println!("| GPU points/s | {:.0} |", points_per_s);
-    println!("| GPU tiles in 4 ms (compute only) | {:.0} |", tiles_4ms);
-    println!("| CPU all-threads tiles in 4 ms | {:.0} |", tiles_4ms_cpu);
-    println!(
-        "| Ask-to-usable wall (submit + copy + readback), median | {:.3} ms |",
-        wall_median
-    );
-    println!(
-        "| Upload `write_buffer` of {:.1} MiB | {:.3} ms |",
-        input_bytes as f64 / 1048576.0,
-        upload_ms
-    );
-    println!(
-        "| CPU all threads ({threads}) fixed-point, median | {:.3} ms (CPU {:.1} s over {cpu_runs} runs) |",
-        cpu_median,
-        cpu_cpu / 1e3
-    );
-    let mut f64_out = vec![0.0_f64; count];
-    let (f64_median, f64_cpu, ()) = bench_cpu(cpu_runs, || {
-        machine::par_fill(&mut f64_out, 4096, threads, |i| {
-            let p = points[i];
-            f64_height(&salts64, p.at, p.level)
-        });
-    });
-    println!(
-        "| CPU all threads ({threads}) today's f64 detail, median | {:.3} ms (CPU {:.1} s over {cpu_runs} runs) |",
-        f64_median,
-        f64_cpu / 1e3
-    );
-    println!(
-        "| GPU / CPU all-threads fixed-point speed-up | {:.1}x |",
-        cpu_median / gpu_median
-    );
-    println!(
-        "| Fixed-point / f64 CPU all-threads | {:.2}x |",
-        f64_median / cpu_median
-    );
-
-    println!("\n### Tile heights: batch size vs delay");
-    println!("| tiles | points | GPU compute ms | ask-to-usable wall ms | compute tiles/s |");
-    println!("|--:|--:|--:|--:|--:|");
-    let mut tile_sizes: Vec<usize> = [1, 8, 32, 64, 128, 256, 512, tiles]
-        .into_iter()
-        .filter(|&n| n <= tiles)
-        .collect();
-    tile_sizes.sort_unstable();
-    tile_sizes.dedup();
-    for n in tile_sizes {
-        let points_in_batch = n * 4096;
-        let groups = (points_in_batch as u32).div_ceil(64);
-        let bytes = (points_in_batch * 4) as u64;
-        for _ in 0..2 {
-            let _ = timed_dispatch(&gpu, &timer, &tile_job, groups, bytes);
+        let timer = Timer::new(&gpu.device);
+        println!("\n## Tile heights: timings");
+        let tile_job = Job {
+            pipeline: &tile_pipeline,
+            bind: &tile_bind,
+            output: &output_buf,
+            staging: &staging_buf,
+        };
+        for _ in 0..3 {
+            let _ = timed_dispatch(&gpu, &timer, &tile_job, tile_groups, output_bytes);
         }
-        let mut g = Vec::with_capacity(7);
-        let mut w = Vec::with_capacity(7);
-        for _ in 0..7 {
-            let (a, b) = timed_dispatch(&gpu, &timer, &tile_job, groups, bytes);
-            g.push(a);
-            w.push(b);
+        let mut gpu_ms = Vec::with_capacity(runs);
+        let mut wall_ms = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let (g, w) = timed_dispatch(&gpu, &timer, &tile_job, tile_groups, output_bytes);
+            gpu_ms.push(g);
+            wall_ms.push(w);
         }
-        let gm = median(&mut g);
-        let wm = median(&mut w);
+        let gpu_median = median(&mut gpu_ms);
+        let gpu_min = min(&gpu_ms);
+        let wall_median = median(&mut wall_ms);
+        let mut cpu_out = vec![0_i32; count];
+        let (cpu_median, cpu_cpu, _) = bench_cpu(cpu_runs, || {
+            machine::par_fill(&mut cpu_out, 4096, threads, |i| {
+                let p = points[i];
+                fixed_height(&salts64, p.at, p.level)
+            });
+        });
+        let tiles_per_s = tiles as f64 / (gpu_median / 1e3);
+        let points_per_s = count as f64 / (gpu_median / 1e3);
+        let tiles_4ms = tiles_per_s * 4e-3;
+        let tiles_4ms_cpu = tiles as f64 * 4.0 / cpu_median;
         println!(
-            "| {n} | {points_in_batch} | {gm:.3} | {wm:.3} | {:.0} |",
-            n as f64 / (gm / 1e3)
+            "| GPU compute (timestamps), median | {:.3} ms (min {:.3} ms) |",
+            gpu_median, gpu_min
         );
-    }
+        println!("| GPU tiles/s | {:.0} |", tiles_per_s);
+        println!("| GPU points/s | {:.0} |", points_per_s);
+        println!("| GPU tiles in 4 ms (compute only) | {:.0} |", tiles_4ms);
+        println!("| CPU all-threads tiles in 4 ms | {:.0} |", tiles_4ms_cpu);
+        println!(
+            "| Ask-to-usable wall (submit + copy + readback), median | {:.3} ms |",
+            wall_median
+        );
+        println!(
+            "| Upload `write_buffer` of {:.1} MiB | {:.3} ms |",
+            input_bytes as f64 / 1048576.0,
+            upload_ms
+        );
+        println!(
+            "| CPU all threads ({threads}) fixed-point, median | {:.3} ms (CPU {:.1} s over {cpu_runs} runs) |",
+            cpu_median,
+            cpu_cpu / 1e3
+        );
+        let mut f64_out = vec![0.0_f64; count];
+        let (f64_median, f64_cpu, ()) = bench_cpu(cpu_runs, || {
+            machine::par_fill(&mut f64_out, 4096, threads, |i| {
+                let p = points[i];
+                f64_height(&salts64, p.at, p.level)
+            });
+        });
+        println!(
+            "| CPU all threads ({threads}) today's f64 detail, median | {:.3} ms (CPU {:.1} s over {cpu_runs} runs) |",
+            f64_median,
+            f64_cpu / 1e3
+        );
+        println!(
+            "| GPU / CPU all-threads fixed-point speed-up | {:.1}x |",
+            cpu_median / gpu_median
+        );
+        println!(
+            "| Fixed-point / f64 CPU all-threads | {:.2}x |",
+            f64_median / cpu_median
+        );
 
+        println!("\n### Tile heights: batch size vs delay");
+        println!("| tiles | points | GPU compute ms | ask-to-usable wall ms | compute tiles/s |");
+        println!("|--:|--:|--:|--:|--:|");
+        let mut tile_sizes: Vec<usize> = [1, 8, 32, 64, 128, 256, 512, tiles]
+            .into_iter()
+            .filter(|&n| n <= tiles)
+            .collect();
+        tile_sizes.sort_unstable();
+        tile_sizes.dedup();
+        for n in tile_sizes {
+            let points_in_batch = n * 4096;
+            let groups = (points_in_batch as u32).div_ceil(64);
+            let bytes = (points_in_batch * 4) as u64;
+            for _ in 0..2 {
+                let _ = timed_dispatch(&gpu, &timer, &tile_job, groups, bytes);
+            }
+            let mut g = Vec::with_capacity(7);
+            let mut w = Vec::with_capacity(7);
+            for _ in 0..7 {
+                let (a, b) = timed_dispatch(&gpu, &timer, &tile_job, groups, bytes);
+                g.push(a);
+                w.push(b);
+            }
+            let gm = median(&mut g);
+            let wm = median(&mut w);
+            println!(
+                "| {n} | {points_in_batch} | {gm:.3} | {wm:.3} | {:.0} |",
+                n as f64 / (gm / 1e3)
+            );
+        }
     }
 
     // ------------------------------------------------------------------ brick fill: differential
@@ -1591,10 +2087,16 @@ fn main() {
         synthetic_count * BRICK_VOXELS
     );
     if mismatches + real_mismatch + syn_mismatch > 0 {
-        println!("EXACTNESS: FAIL on {} ({:?})", gpu.info.name, gpu.info.backend);
+        println!(
+            "EXACTNESS: FAIL on {} ({:?})",
+            gpu.info.name, gpu.info.backend
+        );
         std::process::exit(1);
     }
-    println!("EXACTNESS: PASS on {} ({:?})", gpu.info.name, gpu.info.backend);
+    println!(
+        "EXACTNESS: PASS on {} ({:?})",
+        gpu.info.name, gpu.info.backend
+    );
     if exact {
         return;
     }

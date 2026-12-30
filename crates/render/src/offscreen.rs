@@ -267,6 +267,12 @@ impl Offscreen {
         Self::build_with(resolution, scene, true, None, false, backend, true)
     }
 
+    /// THROWAWAY (#562): the device and queue, for work that runs beside the renderer.
+    #[doc(hidden)]
+    pub fn device_queue(&self) -> (wgpu::Device, wgpu::Queue) {
+        (self.device.clone(), self.queue.clone())
+    }
+
     /// Which ray backend runs, and why not the one asked for if it is not.
     pub fn rt(&self) -> &RtChoice {
         &self.rt

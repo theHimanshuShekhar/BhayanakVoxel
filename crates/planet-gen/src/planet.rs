@@ -1478,28 +1478,28 @@ impl Planet {
             self.terrain_over(level, coord, &mut open)
         });
         trial_oracle::timed(trial_oracle::TREES, || {
-        if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            self.plant_crystals(level, coord, &mut brick);
-        }
-        if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            // The giants (#528) first, so that they have the air that the other trees' crowns
-            // would take.
-            self.plant_layer(trees::Layer::Giants, level, coord, &mut brick);
-            self.plant_trees(level, coord, &mut brick);
-        }
+            if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+                self.plant_crystals(level, coord, &mut brick);
+            }
+            if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+                // The giants (#528) first, so that they have the air that the other trees' crowns
+                // would take.
+                self.plant_layer(trees::Layer::Giants, level, coord, &mut brick);
+                self.plant_trees(level, coord, &mut brick);
+            }
         });
         trial_oracle::timed(trial_oracle::PLANTS, || {
-        if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            self.plant_layer(trees::Layer::Middle, level, coord, &mut brick);
-        }
-        if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
-        }
-        self.grow_curtains(level, coord, &mut brick);
-        self.grow_mangroves(level, coord, &mut brick);
-        self.grow_blades(level, coord, open.as_ref(), &mut brick);
-        self.grow_seagrass(level, coord, &mut brick);
-        self.grow_kelp(level, coord, &mut brick);
+            if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+                self.plant_layer(trees::Layer::Middle, level, coord, &mut brick);
+            }
+            if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+                self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
+            }
+            self.grow_curtains(level, coord, &mut brick);
+            self.grow_mangroves(level, coord, &mut brick);
+            self.grow_blades(level, coord, open.as_ref(), &mut brick);
+            self.grow_seagrass(level, coord, &mut brick);
+            self.grow_kelp(level, coord, &mut brick);
         });
         brick
     }
@@ -2859,11 +2859,15 @@ impl BrickSource for PlanetSource {
     }
 
     fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
-        trial_oracle::timed(trial_oracle::SOLID_PROOF, || self.planet.solid_below(level, coord))
+        trial_oracle::timed(trial_oracle::SOLID_PROOF, || {
+            self.planet.solid_below(level, coord)
+        })
     }
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
-        trial_oracle::timed(trial_oracle::AIR_PROOF, || self.planet.air_below(level, coord))
+        trial_oracle::timed(trial_oracle::AIR_PROOF, || {
+            self.planet.air_below(level, coord)
+        })
     }
 
     fn two_pass(&self, level: usize) -> bool {
@@ -2871,31 +2875,45 @@ impl BrickSource for PlanetSource {
     }
 
     fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
-        trial_oracle::timed(trial_oracle::TERRAIN, || self.planet.ground_brick(level, coord))
+        trial_oracle::timed(trial_oracle::TERRAIN, || {
+            self.planet.ground_brick(level, coord)
+        })
     }
 
     fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
-        trial_oracle::timed(trial_oracle::TREES, || self.planet.plant_brick(level, coord))
+        trial_oracle::timed(trial_oracle::TREES, || {
+            self.planet.plant_brick(level, coord)
+        })
     }
 
     fn has_plants(&self, level: usize, coord: BrickCoord, ground: &Brick) -> bool {
-        trial_oracle::timed(trial_oracle::HAS_PLANTS, || self.planet.has_plants(level, coord, ground))
+        trial_oracle::timed(trial_oracle::HAS_PLANTS, || {
+            self.planet.has_plants(level, coord, ground)
+        })
     }
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
-        trial_oracle::timed(trial_oracle::WATER_PROOF, || self.planet.clear_water(level, coord))
+        trial_oracle::timed(trial_oracle::WATER_PROOF, || {
+            self.planet.clear_water(level, coord)
+        })
     }
 
     fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
-        trial_oracle::timed(trial_oracle::WATER_PROOF, || self.planet.see_through(level, coord))
+        trial_oracle::timed(trial_oracle::WATER_PROOF, || {
+            self.planet.see_through(level, coord)
+        })
     }
 
     fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
-        trial_oracle::timed(trial_oracle::WATER_PROOF, || self.planet.water_surface_in_reach(level, coord))
+        trial_oracle::timed(trial_oracle::WATER_PROOF, || {
+            self.planet.water_surface_in_reach(level, coord)
+        })
     }
 
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
-        trial_oracle::timed(trial_oracle::WATER_ENTRY, || self.planet.water_entry(level, coord, brick))
+        trial_oracle::timed(trial_oracle::WATER_ENTRY, || {
+            self.planet.water_entry(level, coord, brick)
+        })
     }
 
     fn guard_cell(
@@ -2904,7 +2922,9 @@ impl BrickSource for PlanetSource {
         top: usize,
         cell: BrickCoord,
     ) -> Vec<(usize, BrickCoord, Brick, bool)> {
-        trial_oracle::timed(trial_oracle::GUARD, || self.planet.guard_cell(first..=top, top, cell))
+        trial_oracle::timed(trial_oracle::GUARD, || {
+            self.planet.guard_cell(first..=top, top, cell)
+        })
     }
 }
 

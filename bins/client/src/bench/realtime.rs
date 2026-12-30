@@ -3432,6 +3432,7 @@ impl<'a> Session<'a> {
         let mut near = [None; NEAR_RADII_M.len()];
         let mut near_next = 0;
         let mut series_next = 0;
+        let mut trial_next = 30_u64;
         let course = Course::of(&setup.spawn);
         // When the near radii are timed from: the load's start, or the end of the wandering.
         let mut near_from = self.wander.is_none().then_some(Duration::ZERO);
@@ -3505,8 +3506,13 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            let stop_after = std::env::var("TRIAL_NEARS").ok().and_then(|v| v.parse().ok());
-            if self.near_only && control.is_some() && near_next >= stop_after.unwrap_or(NEAR_RADII_M.len()) {
+            let stop_after = std::env::var("TRIAL_NEARS")
+                .ok()
+                .and_then(|v| v.parse().ok());
+            if self.near_only
+                && control.is_some()
+                && near_next >= stop_after.unwrap_or(NEAR_RADII_M.len())
+            {
                 break;
             }
             if control.is_none() && level_0_under(self.world.scene(), &setup.spawn) {
@@ -3549,6 +3555,25 @@ impl<'a> Session<'a> {
                 self.last_ended = None;
                 self.step = "cold start".to_string();
             }
+            // THROWAWAY (#562): progress every 30 s, and a stop after `TRIAL_STOP_S` seconds.
+            if began.elapsed().as_secs() >= trial_next {
+                trial_next += 30;
+                eprintln!(
+                    "TRIAL progress {:.0} s: loader pending {}, waiting {}, {:.0} CPU s",
+                    (setup.load + began.elapsed()).as_secs_f64(),
+                    self.world.loader().map_or(0, |l| l.pending),
+                    self.world.waiting(),
+                    process_cpu_s() - cpu_from
+                );
+            }
+            if let Some(stop) = std::env::var("TRIAL_STOP_S")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                && control.is_some()
+                && began.elapsed().as_secs_f64() >= stop
+            {
+                break;
+            }
             if began.elapsed() > script.fill_cap {
                 return Err(format!(
                     "the resident set is not complete after {:.0?}",
@@ -3561,7 +3586,7 @@ impl<'a> Session<'a> {
         self.world.measure_near(None);
         let control = control.expect("the loop ends with control");
         // A quick run stops at control, with the set part-loaded unless it was quick to make.
-        let fill = (self.quick.is_none() || self.idle()).then(|| setup.load + began.elapsed());
+        let fill = self.idle().then(|| setup.load + began.elapsed());
         let cold = ColdStart {
             world_map_s: setup.world_map_s,
             load_s: setup.load.as_secs_f64(),
@@ -4654,6 +4679,12 @@ fn misses_by_second(miss_seconds: &[u32], last: Option<Instant>, began: Instant)
     }
     seconds
 }
+
+// THROWAWAY (#562): generation beside the renderer, from render's trial example.
+#[cfg(test)]
+#[path = "../../../../crates/render/examples/ground_gpu_trial.rs"]
+#[allow(dead_code, clippy::all)]
+mod ground_trial;
 
 #[cfg(test)]
 mod tests {
@@ -6930,6 +6961,60 @@ mod tests {
         std::collections::HashMap::new()
     }
 
+    /// THROWAWAY (#562 part 2a): frames of the real renderer at the Spawn, with and without GPU
+    /// generation on the same device and queue. `TRIAL_NEARS=3`, `TRIAL_FRAMES=900`.
+    #[test]
+    #[ignore = "a trial: loads to 100 m, then measures frames with generation beside"]
+    fn trial_frame_time() {
+        let _ = crate::world_map();
+        eprintln!("TRIAL machine {}", machine::profile().describe());
+        let hooks = GenHooks {
+            extra_us: None,
+            relief_m: None,
+        };
+        let built = build_full(&hooks).expect("the full-size Planet builds");
+        let mut script = Script::full();
+        script.stream_slice = crate::scene_worker::BACKED_UP_SLICE;
+        let resolution = Resolution {
+            internal: (1280, 720),
+            output: (2560, 1440),
+        };
+        let Built { world, setup, .. } = built;
+        let mut offscreen =
+            Offscreen::with_backend(resolution, world.scene(), RtBackend::default())
+                .expect("a GPU");
+        offscreen.set_denoise(render::Denoise::Full);
+        offscreen.set_sharpening(render::SHARPENING);
+        offscreen.pin_gi_rays_to_machine();
+        offscreen.set_planet_radius(f64::from(crate::tool_planet().radius));
+        world.set_scene_paging(offscreen.scene_paging());
+        world.set_backed_up_slice(script.stream_slice);
+        {
+            let mut gpu = OffscreenGpu::new(&mut offscreen);
+            let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
+            session.near_only = true;
+            let (cold, _) = session
+                .cold_start(&setup, &script)
+                .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
+            eprintln!("TRIAL scene loaded: near {:?} s", cold.near_complete_s);
+        }
+        let planet =
+            planet_gen::planet::Planet::from_shared_map(std::sync::Arc::new(crate::world_map().0));
+        let (device, queue) = offscreen.device_queue();
+        let mut beside = super::ground_trial::beside::Beside::new(&device, &queue, &planet);
+        let frames = std::env::var("TRIAL_FRAMES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(900);
+        let spawn = setup.spawn;
+        super::ground_trial::beside::run(&mut beside, frames, |frame| {
+            let mut camera = spawn;
+            camera.turn(frame as f64 * 0.007, 0.0);
+            offscreen.draw_upscaled_timed(&camera);
+            offscreen.last_draw_pass_times().iter().map(|p| p.1).sum()
+        });
+    }
+
     /// THROWAWAY (#562 part 2a): the client's real load and fill, with a GPU, and with the terrain
     /// replayed for nothing. `ORACLE_PASSES=record,base,free,ground` (see
     /// `planet_gen::trial_oracle`), `NEAR_ONLY=1`, `TRIAL_PLACE=coast|border`, `NO_GPU=1`.
@@ -7027,7 +7112,10 @@ mod tests {
                 path.generated_bricks,
                 path.arrived_bricks,
             );
-            for (part, times) in [("load", load_times), ("after load", trial_oracle::take_times())] {
+            for (part, times) in [
+                ("load", load_times),
+                ("after load", trial_oracle::take_times()),
+            ] {
                 let text: Vec<String> = trial_oracle::STAGES
                     .iter()
                     .zip(times)
