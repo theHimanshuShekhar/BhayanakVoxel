@@ -383,6 +383,43 @@ impl Planet {
         self.plants_in_box_pruned(layer, Sites::of(layer), low, high, true)
     }
 
+    /// [`Planet::plants_in_box`] for one point's query ([`Planet::plant_in`]), with the last few
+    /// boxes of this thread kept: the Voxels beside and above a point ask the same cubes (what a
+    /// walker or a ray goes through), and each ask takes a lock of the cache for every cube.
+    /// Only the cubes that have Plants are returned.
+    fn plants_at_point(&self, layer: Layer, low: [f64; 3], high: [f64; 3]) -> Rc<[Arc<Vec<Tree>>]> {
+        /// The boxes kept a thread: two for each layer that a point asks.
+        const KEPT: usize = 8;
+        type Kept = (u64, [i32; 3], [i32; 3], Rc<[Arc<Vec<Tree>>]>);
+        thread_local! {
+            static MEMO: RefCell<(Vec<Kept>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+        }
+        let cube = |c| cube_of(c, layer.cell());
+        let (first, last) = (low.map(cube), high.map(cube));
+        let id = self.sites_id(layer);
+        let found = MEMO.with_borrow(|(kept, _)| {
+            kept.iter()
+                .find(|k| (k.0, k.1, k.2) == (id, first, last))
+                .map(|k| k.3.clone())
+        });
+        if let Some(found) = found {
+            return found;
+        }
+        let mut cubes = self.plants_in_box(layer, low, high);
+        cubes.retain(|c| !c.is_empty());
+        let cubes: Rc<[Arc<Vec<Tree>>]> = cubes.into();
+        MEMO.with_borrow_mut(|(kept, next)| {
+            let entry = (id, first, last, cubes.clone());
+            if kept.len() < KEPT {
+                kept.push(entry);
+            } else {
+                kept[*next] = entry;
+                *next = (*next + 1) % KEPT;
+            }
+        });
+        cubes
+    }
+
     /// [`Planet::plants_in_box`] for the giants (#528), with the last boxes of this thread kept:
     /// neighbouring bricks ask the same cubes (a cube is 25.6 m), and where no giant grows, which is
     /// most of the Planet, the answer is empty and costs one look here rather than one at the
@@ -1688,7 +1725,7 @@ impl Planet {
             return None;
         }
         let (box_low, box_high) = Self::plant_box(layer, point, point, size);
-        let cubes = self.plants_in_box(layer, box_low, box_high);
+        let cubes = self.plants_at_point(layer, box_low, box_high);
         let level = usize::from(super::shape::level_of(size));
         let trees: Vec<&Tree> = cubes
             .iter()
