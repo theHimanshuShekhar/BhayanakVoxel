@@ -38,7 +38,7 @@ fn brick_at(point: [f64; 3], level: usize) -> BrickCoord {
 fn a_world_has_a_few_groves_far_apart_and_the_same_at_any_thread_count() {
     let planet = planet();
     let alone = planet.find_groves(1);
-    for threads in [4, machine::threads(), 3 * machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
         assert_eq!(planet.find_groves(threads), alone, "{threads} threads");
     }
     assert_eq!(planet.groves(), alone);
@@ -141,7 +141,7 @@ fn a_brick_with_giants_is_the_same_at_1_4_and_all_threads_at_every_level() {
         })
     };
     let alone = hashes(1);
-    for threads in [4, machine::threads(), 3 * machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }

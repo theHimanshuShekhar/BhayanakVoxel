@@ -658,7 +658,7 @@ mod tests {
             alone.windows(2).all(|w| w[0].0 < w[1].0),
             "in the order of x, then y, then z"
         );
-        for threads in [4, machine::threads(), 3 * machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
             assert_eq!(box_hashes(threads), alone, "{threads} threads");
         }
     }

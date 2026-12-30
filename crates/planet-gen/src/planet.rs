@@ -4861,7 +4861,7 @@ mod tests {
             })
         };
         let alone = hashes(1);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert_eq!(hashes(threads), alone, "{threads} threads");
         }
     }

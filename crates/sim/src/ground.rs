@@ -1055,7 +1055,7 @@ mod tests {
         let one = flown_on(1);
         // It made a good deal, and went through a good many centres.
         assert!(one.last().unwrap().1 > 20_000, "{}", one.last().unwrap().1);
-        for threads in [4, machine::threads().max(2)] {
+        for threads in machine::thread_counts([4, machine::threads().max(2)]) {
             assert_eq!(flown_on(threads), one, "{threads} threads");
         }
     }
@@ -1072,7 +1072,7 @@ mod tests {
             .chain([BrickCoord([0; 3])])
             .collect();
         let mut reference = None;
-        for threads in [1, 4, machine::threads().max(2)] {
+        for threads in machine::thread_counts([1, 4, machine::threads().max(2)]) {
             let mut ground = Ground::new(Some(Arc::new(Rolling))).with_threads(threads);
             ground.make(&store, asked.clone());
             ground.make(&store, asked.clone());

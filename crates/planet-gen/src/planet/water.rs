@@ -557,7 +557,7 @@ mod tests {
             water_hash(all)
         };
         let alone = hash(1);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert_eq!(hash(threads), alone, "{threads} threads");
         }
         assert_eq!(
@@ -602,7 +602,7 @@ mod tests {
             hash
         };
         let alone = hash(1);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert_eq!(hash(threads), alone, "{threads} threads");
         }
     }
