@@ -2238,3 +2238,117 @@ Follow-ups, not cheap:
 It reaches the levers of the Plants (#534), the scene's budget, the clouds' march images and the mirror ray. The levers' video memory range is now 4 to 6 GiB (4 to 12 before), so only a card under 6 GiB is thinned, a 4 GiB one to the floor. The levers follow the weakest of the threads, the video memory and the free memory (the free memory counted only where the card was unknown before), so a good card does not thicken the Plants of a PC short of memory. With full Plants the calculated scene (the #534 table, ±50%) is 735 to 1107 MiB at bias 1.0, against a budget of 1610 MiB at 6 GiB.
 
 **Cost**, on lavapipe in a release build: a second adapter request from the same instance takes 0.16 to 0.18 ms and reading the heaps 1 to 20 µs. The instance (21 ms) and the first request (8 ms) were made at every start before; they are now made on the read's thread, and the window's renderer shares the instance. The main thread waits for them before it opens the window. On a real driver the start-up line `card: …; read in X` gives the instance and first request; the second request is not measured there.
+
+## Falls: curtains and streaks (#370)
+
+The generator's part is the curtain in `Near::shape` and its Voxels for a junction drop at or
+over `LEDGE` 2 m, a steep stretch over `STEEP` 0.3, and the face that the lower channel's
+ground-step shows; the render's part is `water_fall_streak` in the shared pure
+`water_waves.wgsl`, called by both views through `water_surface` (`water.wgsl`), with no new
+pass, texture or buffer.
+
+- **`gen_cost`**, one thread, release, the client seed's 2048² map, `--sets "spawn ring,river"
+  --runs 5 --stride 4`, back to back on the dev box (14 threads, load average 2.2, both map
+  builds 19.0 s), median µs a brick with the range of the five runs:
+
+  | set | base (`e735348`, generator 24) | head (generator 25) |
+  |---|---|---|
+  | spawn ring (level 0, gated) | 10.31 (10.19–10.52) | 10.29 (10.22–10.40) |
+  | river | 23.86 (23.78–24.29) | 24.19 (23.89–24.34) |
+
+  The spawn ring is unchanged within the run noise and stays well inside #247's 25–35 µs. The
+  river set adds **0.33 µs a brick (+1.4%)** for the curtain's column pass at a fall; the side
+  table's sample is the same 20,829 entries of 540,230 bricks on both sides (entry cost 0.038 µs
+  a brick), since the curtain changes the bricks' Voxels, not the number of water entries.
+  Recorded, not gating.
+- **Client-seed counts** (2048² map): 42,869 junction drops of 2 m or more (43,498 at any level),
+  64,797 steep edges (slope over 0.3) and 449,464 river edges/texels in all. `GENERATOR_VERSION`
+  is 25; the pinned brick, region, coarse and side-table hashes did not move because their golden
+  boxes hold no junction drop. The curtain and fall entries are equal at 1, 4 and all threads
+  (`planet/water.rs::fall_bricks_and_their_entries_are_the_same_at_1_4_and_all_threads`).
+- **Not measured here:** the 4090 tour sheet with the `fall` shot, the GPU cost of the streak and
+  foot foam, and `gen_cost` on the 4090; the `needs-benchmark` run covers them. The streak is a
+  branch and a few noise evaluations on a fall-flagged water face, fading out past 100 m, and flat
+  water is bit-for-bit unchanged; no GPU timing gate is added.
+
+### Brought onto main (generator 37, 100 km Planet)
+
+The numbers above are from the old 320 km Planet. Today, client seed, 4096² map:
+
+- **Counts**: 859 junction drops of 2 m or more, 19,788 steep edges (slope over 0.3), 146,800 river
+  edges; 117 places where a river drops over 4 m into the sea (up to 56 m). The tallest junction
+  drop is 25 m and the tallest steep edge falls 75 m.
+- **`gen_cost`**, one thread, release, `--sets "spawn ring,river" --runs 5 --stride 4`, main
+  `9904ae84` then this change, back to back on a shared Windows box (16 threads, other jobs and a
+  game open), median µs a brick with the range of the five runs:
+
+  | set | main `9904ae84` | with falls (`fbc801b6`) |
+  |---|---|---|
+  | spawn ring (level 0, gated) | 35.14 (29.27–37.67) | 32.76 (31.45–40.57) |
+  | river | 127.46 (110.73–200.95) | 83.48 (76.91–91.81) |
+
+  No regression shows, and nothing finer can be read from it: main's run took the load (and built
+  the map first), so the lower river number is not a speed-up. The river set's bounds scan reads
+  1.75 µs a brick on main and 2.64 µs with falls, though on the quieter run. Recorded, not gating.
+
+Follow-ups (none blocks the merge):
+
+- **Breaks in the sheet.** The tall falls are covered from lip to foot: a test walks each column of
+  61 tall reaches. The walk round four falls that found breaks, the worst a step of about 5.5 m
+  (16.63° S, 177.10° W), was made before the tall-fall round and has not been walked again.
+
+### The tall-fall round (generator 41)
+
+`gen_cost` on its 2048² map, one thread, release, `--sets "spawn ring,river" --stride 8 --runs 1`,
+main `cfbfd90d` and the branch back to back on the dev box (14 threads, load average 8 to 14 from
+other jobs), two rounds in opposite orders, µs a brick:
+
+| set | round 1: main, branch | round 2: main, branch |
+|---|---|---|
+| spawn ring (level 0, gated) | 15.08, 14.98 | 13.47, 18.35 |
+| river | 47.04, 38.89 | 31.93, 33.34 |
+
+The load makes one run swing by a third (the spawn ring, which has no fall, reads 13.47 to 18.35),
+so no difference between the sides shows. The river set is 17% lower on the branch in one round and
+4% higher in the other. Recorded, not gating.
+
+## Mist at the foot of falls (#371)
+
+The list is the generator's (`WorldMap::mist_falls`), made once on the loading thread in all
+threads; each frame `brick_store::nearest_fall_feet` filters it by distance, sorts and truncates it
+to `FALLS_FLOOR` 8 on the low-end profile or `FALLS_CEILING` 24 otherwise. The cloud uniform carries
+24 feet (384 bytes) and `cfg.w` is the count. The cloud pass runs the mist as its own march
+(`march_mist`, 0.5 m target steps, at most 128, spans merged from up to 24 bounding ellipsoids, one
+per foot, sized from its mist) beside the clouds, or as a mist-only pass under a clear sky
+(`Weather::Clear` with a fall near: no cloud layers, no shadow map, no density cache; no fall near
+runs no pass and holds no cloud bytes). `ext_lit` adds the mist to the light march, while the
+density cache's fill remains cloud-only.
+
+- **Dev box tests** (lavapipe, release): the clear-sky mist test at 256×144 on the floor tier
+  changes 20,199 of 36,864 pixels, max channel difference 12, counters 2,304 rays, 17,051 steps,
+  max 12 steps a ray, 0 bad, with the `clouds` pass recorded; the low-end and big profiles both
+  record the pass with 0 bad (`tests/clouds.rs`). A clear sky with no fall has no pass, no timing
+  entry and `cloud_bytes() == 0`, and after the fall is removed the frame is bit-for-bit the clear
+  sky. The same held water time gives the same image; water time 0 vs 5 s and wind `None` vs
+  `Some([-17, 0, 11])` both change pixels. `cargo fmt` and the shader lighting check pass.
+- **The list's CPU cost.** The list holds 802 feet on the client's 4096² map (497 at the ends of
+  steep runs, 305 at junction drops), made once on the loading thread. On the dev box (8 threads,
+  load average 8 to 13 from other work, so these are upper figures; release), the map read from the
+  cache: 50 to 72 ms at 4 to 8 threads and 108 ms at 1. The first call in a process that had just
+  built the map was 1.38 s for the runs' part, which includes routing the rivers. The list of the
+  497 runs alone took 23 ms on the 4090 PC.
+- **The per-frame filter** was 1.4 µs median and 2.7 µs p99 on the 4090 PC with 497 feet. It now
+  walks 802 and sorts twice (for the fade); not measured again.
+- **Pixels.** The mist is up to 18 m across and 22 m of spread (10 and 12 before), and a great
+  fall's is listed out to 1920 m (1536 before), so more rays march it and march it further. The GPU
+  cost on the 4090 is not measured (`needs-benchmark`).
+- **Follow-ups:** the per-frame filter walks the whole list; a grid over it would cut that if a
+  timing shows it.
+- **The sun at the mist** (`mist_sun`, the land's shadow on it): 18 shadow rays a fall in the list, 432
+  a frame at most and none with no fall near, through the surfaces' own traversal. Its GPU time is
+  not measured; it is for the `needs-benchmark` run.
+- **Open for the 4090** (`needs-benchmark`): real-time costs with a fall near and away on both
+  cloud tiers, `passes[clouds]` recorded on both profiles in the real-time timing, and the mist while
+  Reference accumulates in a tour sheet. The mist-only clear-sky pass adds a cloud pass where there
+  was none; its wall cost on the 4090 is unmeasured from this environment. Stream bench not expected
+  to move (the loader and culling are unchanged): the `needs-stream-bench` run records it.

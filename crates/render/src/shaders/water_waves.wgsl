@@ -312,6 +312,128 @@ fn water_foam_noise(p: vec2<f32>, time: f32) -> f32 {
     return 0.5 + 0.125 * sum;
 }
 
+// The falls' look (#370, docs/water.md "Falls"), pure: steep water in a fall brick carries the
+// falling water's streaks. Its detail is stretched along the fall (many cycles across it, few along
+// its height) and scrolls downward with the water time (whole cycles in the period, and in the tile,
+// so the wrap and the tile's edge show no seam). The streak is whiter and brighter than flat water.
+// Flat water in a fall brick is the fall's foot: it carries foam broken up by noise drifting with the
+// water time. Steep and flat are the *surface's* (the smooth normal against the Planet's up), not the
+// Voxel face's: on a sphere the grid's faces lie at any angle to the up. Water that is not in a fall
+// brick is unchanged.
+// The least the streak whitens a falling face: the dark bands between the streaks are still white
+// water, not the dark river under it.
+const WATER_FALL_BASE = 0.65;
+// Falling water is steep water: all of the streak from a surface this far from level (the cosine
+// against the up, about 26 degrees), none above the second (about 14). A chute is white, not only a
+// sheer curtain.
+const WATER_FALL_STEEP = 0.90;
+const WATER_FALL_LEVEL = 0.97;
+const WATER_FALL_WHITE = 0.72;
+const WATER_FALL_TILT = 0.004;
+const WATER_FALL_FOOT = 0.55;
+const WATER_FALL_FOOT_END_M = 30.0;
+const WATER_FALL_FOOT_FADE_M = 6.0;
+// How far the foot foam's noise is warped, in metres.
+const WATER_FALL_FOOT_WARP_M = 1.2;
+
+struct WaterFall {
+    // 1 on the steep water of a fall brick (its curtain), 0 on flat water or an underside.
+    face: f32,
+    // The streak's strength, 0 to 1 (0 where there is no falling face).
+    streak: f32,
+    // Foam at the foot of a fall, 0 to 1.
+    foam: f32,
+    // The scrolling, stretched detail's tilt of the face's normal, in the Planet's frame.
+    tilt: vec3<f32>,
+}
+
+// The fall's look at the level-0 Voxel `voxel`, `offset` into it, with the surface's `up` (unit), the
+// surface's smooth `normal` (unit), the entry `word`, the water `time` and the distance `dist_m` from
+// the camera. Both views take their streaks from this one function through `water_surface`.
+fn water_fall_streak(
+    voxel: vec3<i32>, offset: vec3<f32>, up: vec3<f32>, normal: vec3<f32>, word: u32,
+    time: f32, dist_m: f32,
+) -> WaterFall {
+    var out: WaterFall;
+    out.face = 0.0;
+    out.streak = 0.0;
+    out.foam = 0.0;
+    out.tilt = vec3<f32>(0.0);
+    let flags = (word >> 24u) & 255u;
+    if (flags & WATER_ENTRY_FALL) == 0u {
+        return out;
+    }
+    let a = water_axis(up);
+    let vox = voxel & vec3<i32>(WATER_TILE_VOXELS - 1);
+    let local = (vec3<f32>(vox) + offset) / WATER_VOXELS_PER_M;
+    let tiles = local / WATER_TILE_M;
+    let vertical = dot(normal, up);
+    // The falling water: steep water, a chute's as well as a sheer curtain's. Not an underside.
+    let side = (1.0 - smoothstep(0.08, 0.35, -vertical))
+        * (1.0 - smoothstep(WATER_FALL_STEEP, WATER_FALL_LEVEL, vertical));
+    // The water's top at the foot of a fall: the flatter surface.
+    let top = smoothstep(0.8, 0.95, vertical);
+    let height_sign = select(1.0, -1.0, up[a] < 0.0);
+    let height = tiles[a] * height_sign;
+    // Across the fall: the level line along the surface, taken on the grid axis nearest to it that
+    // is not the up's, so that the pattern wraps with the tile.
+    let level_line = cross(up, normal);
+    let b = (a + 1u) % 3u;
+    let c = (a + 2u) % 3u;
+    let across_axis = select(c, b, abs(level_line[b]) > abs(level_line[c]));
+    let across_sign = select(1.0, -1.0, level_line[across_axis] < 0.0);
+    let across = tiles[across_axis] * across_sign;
+    let t = time / WATER_PERIOD;
+    // Three stretched bands; every band's vertical cycles over the tile divided by its cycles over
+    // the period gives the same downward speed (6.4 m/s, 512 tiles in the period at 2 cycles a
+    // tile), so the whole pattern scrolls downward without shearing.
+    let p1 = fract(height * 2.0 + across * 19.0 + t * 1024.0);
+    let p2 = fract(height * 3.0 - across * 31.0 + t * 1536.0 + 0.37);
+    let p3 = fract(height * 5.0 + across * 47.0 + t * 2560.0 + 0.71);
+    let s1 = sin(WATER_TAU * p1);
+    let s2 = sin(WATER_TAU * p2);
+    let s3 = sin(WATER_TAU * p3);
+    // The bands fade to their mean where they would be finer than a pixel: a far fall is evenly
+    // white, not hatched.
+    let fade = 1.0 - smoothstep(100.0, 250.0, dist_m);
+    let band = clamp(0.5 + 0.5 * (0.55 * s1 + 0.30 * s2 + 0.15 * s3) * fade, 0.0, 1.0);
+    out.face = side;
+    out.streak = side * (WATER_FALL_BASE + (1.0 - WATER_FALL_BASE) * band);
+    if side > 0.0 {
+        // The detail's slope: steep across the face (19, 31 and 47 cycles a tile) and gentle along
+        // the fall (2, 3 and 5), the face stretched along the fall; faded out where the detail would
+        // be finer than a pixel.
+        let c1 = cos(WATER_TAU * p1);
+        let c2 = cos(WATER_TAU * p2);
+        let c3 = cos(WATER_TAU * p3);
+        let slope_across = WATER_TAU * (0.55 * 19.0 * c1 - 0.30 * 31.0 * c2 + 0.15 * 47.0 * c3);
+        let slope_along = WATER_TAU * (0.55 * 2.0 * c1 + 0.30 * 3.0 * c2 + 0.15 * 5.0 * c3);
+        var across_dir = vec3<f32>(0.0);
+        across_dir[across_axis] = across_sign;
+        across_dir = across_dir - normal * dot(across_dir, normal);
+        let along_dir = up - normal * dot(up, normal);
+        out.tilt = (across_dir * (-slope_across * WATER_FALL_TILT) + along_dir * (-slope_along * WATER_FALL_TILT))
+            * (side * fade);
+    }
+    if top > 0.0 {
+        let at = fract(vec2<f32>(tiles[b], tiles[c])) * WATER_TILE_M;
+        // The foot is a broad patch of water, not a line: the shore's noise over it reads as a
+        // regular lattice, so it is warped by itself and mixed with a finer copy (whole multiples,
+        // so the tile still wraps) into broken, churned patches.
+        let warp = vec2<f32>(
+            water_foam_noise(2.0 * at.yx + vec2<f32>(3.1, 9.7), time),
+            water_foam_noise(2.0 * at + vec2<f32>(31.9, 1.3), time),
+        );
+        let bent = at + (warp - 0.5) * WATER_FALL_FOOT_WARP_M;
+        let noise = 0.45 * water_foam_noise(bent, time)
+            + 0.55 * water_foam_noise(3.0 * bent.yx + vec2<f32>(17.3, 5.1), time);
+        let line = smoothstep(0.45, 0.80, noise);
+        let near = 1.0 - smoothstep(WATER_FALL_FOOT_END_M - WATER_FALL_FOOT_FADE_M, WATER_FALL_FOOT_END_M, dist_m);
+        out.foam = top * WATER_FALL_FOOT * line * near;
+    }
+    return out;
+}
+
 // The kinds of water body whose look leans from the base (variant D) toward the chosen
 // secondaries (#386, docs/water.md "The look reference board"): still water is the base D; the
 // sea and rivers lean toward A, lakes and falls toward C. Both views call `water_look` from the

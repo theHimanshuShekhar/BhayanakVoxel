@@ -44,6 +44,9 @@
 //!
 //! The floats are `+ - * /` and `sqrt` only (ADR 0003), so the same on every machine.
 
+mod falls;
+pub(crate) use falls::{FallRoutes, mist_falls};
+
 use brick_store::VOXELS_PER_METRE as VPM;
 use std::rc::Rc;
 
@@ -98,7 +101,21 @@ const LEDGE: f64 = 2.0;
 const BED_UNDER: f64 = 1.0;
 /// The most a junction's water surface may stand above the ground beside it, in metres (#334).
 const JUNCTION_WALL: f64 = 0.5;
+/// How thick a fall's curtain is above its face, in Voxels: one or two (`docs/water.md`,
+/// "Falls"). The sheet is Material water filled from the face ground up to this many Voxels
+/// (capped at the upper water's surface), as wide as the river at the lip and as long as the
+/// face from the upper water to the lower water or the ground.
+pub(crate) const CURTAIN: f64 = 6.0;
 
+/// The least slope of the walls of a straight stretch: a fall runs in a narrow rock channel.
+const CHUTE_WALL: f64 = 1.5;
+
+/// How much deeper than a river of its width a tall fall's chute is cut, in metres.
+const CHUTE_DEEPER: f64 = 0.4;
+
+/// Past the node where a tall fall's reach starts, how far along its chord, in metres, the reach
+/// above has given up what is left of its own fall and stands at the lower one's level.
+const CHUTE_JOIN: f64 = 6.0;
 /// `2^(k/32)` for `k` in 0 to 31, by repeated multiplication (no `powf`).
 const ROOT: [f64; 32] = {
     let step = 1.021_897_148_654_116_7; // 2^(1/32)
@@ -300,6 +317,16 @@ struct Edge {
     hw: [f64; 2],
     /// The water's surface in Voxels above sea level at the two ends.
     level: [f64; 2],
+    /// Whether the reach is a tall fall's: the surface then falls evenly, not eased (see
+    /// [`Edge::level_at`]).
+    straight: bool,
+    /// Where a straight stretch starts at this one's end, how fast it falls there (a level a
+    /// distance, both in Voxels), else 0: the round end of this one goes on falling so, and does
+    /// not hang at the end's level over what falls away from there.
+    past: f64,
+    /// The direction [`Edge::past`] is measured along: the next reach's chord, so that the two
+    /// reaches have one level past the node however the river bends there.
+    past_along: [f64; 3],
     /// A cap of the unit sphere that holds the polyline: centre and radius (a chord).
     centre: [f64; 3],
     radius: f64,
@@ -386,7 +413,7 @@ pub(crate) struct Bounds {
     pub high: f64,
     /// The highest the water can be there (negative infinity if there is none), the channels' and
     /// lakes' surfaces and the wet film of a junction step under [`LEDGE`] (0.12 m over the lip's
-    /// ground).
+    /// ground, [`CURTAIN`] Voxels on a tall fall's chute).
     pub water: f64,
     /// The lowest the water can be there (positive infinity if there is none): a brick over a fall
     /// has the upper pool's surface and the lower one's, and the bed under the lower one is within
@@ -410,6 +437,27 @@ pub(crate) struct Shaped {
     /// The share of the detail (and of the beds' step in it) that the rivers and lakes leave: 1
     /// away from them, 0 in a channel.
     pub kept: f64,
+    /// Where a fall's curtain raised the water (#370), what stood there without it.
+    pub beneath_curtain: Option<f64>,
+}
+
+impl Shaped {
+    /// With no curtain where a Glacier's ice, its top `ice` Voxels above the sea, lies on the
+    /// ground of the map's `elevation` (#418): a fall is not drawn under a Glacier or through its
+    /// thin edge.
+    pub(crate) fn under_ice(mut self, ice: f64, elevation: f64) -> Self {
+        let ground = elevation + self.offset;
+        if let Some(beneath) = self.beneath_curtain
+            && ice > ground
+        {
+            self.water = if beneath > ground {
+                beneath
+            } else {
+                f64::NEG_INFINITY
+            };
+        }
+        self
+    }
 }
 
 /// Texels as (face, i, j).
@@ -541,6 +589,10 @@ impl Scanned {
             if map.is_river(f, ti, tj) && texel.receiver != NO_RECEIVER {
                 starts.push((f, ti, tj));
             }
+            // A river that goes sideways on a fall passes here, and may start beyond the pad.
+            for &start in map.falls().through(map, (f, ti, tj)) {
+                starts.push(map.texel_of(start));
+            }
         };
         let pad = (wet_reach(radius, size) - 1).max(0);
         for &(face, i0, i1, j0, j1) in boxes {
@@ -586,6 +638,9 @@ impl Scanned {
                     }
                     if map.is_river(f, ti, tj) && texel.receiver != NO_RECEIVER {
                         starts.push((f, ti, tj));
+                    }
+                    for &start in map.falls().through(map, (f, ti, tj)) {
+                        starts.push(map.texel_of(start));
                     }
                 }
             }
@@ -810,9 +865,15 @@ impl Near {
         let mut reaching: Vec<(f64, f64, f64, f64)> = Vec::new();
         let (mut mask_lo, mut mask_hi) = (0.0_f64, 0.0_f64);
         let (mut core_floor, mut cap) = (f64::INFINITY, f64::INFINITY);
+        let mut cap_water = f64::NEG_INFINITY;
+        let mut wholly_in_channel = false;
         // The level ranges of the channels that can be in the fall range over some point of the
         // hull: where two are within `LEDGE` of each other, a dry lip can get the wet film.
         let mut fall_levels: Vec<(f64, f64)> = Vec::new();
+        // The channels that reach the hull, for the curtain of a junction drop (#370):
+        // (least distance from the hull, lowest level, highest level, widest half-width), in
+        // metres.
+        let mut falling: Vec<(f64, f64, f64, f64)> = Vec::new();
         for e in &self.edges {
             if chord(centre, e.centre) > e.radius + rho + REACH / metres {
                 continue;
@@ -826,7 +887,7 @@ impl Near {
                 e.hw[0] + (e.hw[1] - e.hw[0]) * t_hi,
             );
             let (hw_min, hw_max) = (hw_a.min(hw_b), hw_a.max(hw_b));
-            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.level_at(t_hi) / VPM);
+            let (w_hi, w_lo) = (e.level_at(t_lo) / VPM, e.lowest(t_hi) / VPM);
             if s_lo < 3.0 * hw_max + 10.0 {
                 fall_levels.push((w_lo, w_hi));
             }
@@ -843,11 +904,13 @@ impl Near {
                 continue;
             }
             reached = true;
+            falling.push((s_lo, w_lo, w_hi, hw_max));
+            cap_water = cap_water.max(w_hi);
             let in_channel = s_lo < hw_e;
             // The floor beside the channel rises from the water at the wall's slope, which is
             // least where the channel is widest, and most where it is narrowest.
-            let wall_lo = (4.0 / hw_max).clamp(0.35, 2.5);
-            let wall_hi = (4.0 / hw_min.max(1e-9)).clamp(0.35, 2.5);
+            let wall_lo = e.wall((4.0 / hw_max).clamp(0.35, 2.5));
+            let wall_hi = e.wall((4.0 / hw_min.max(1e-9)).clamp(0.35, 2.5));
             // In the channel the floor is the bed's parabola below the water: `hd` deep at the
             // centreline and none at the bank, `w - hd * (1 - q * q)` at `q` of the way to it.
             let q_lo = s_lo / hw_e;
@@ -878,10 +941,12 @@ impl Near {
             if s_lo < core_end(hw_e, rise_hi) {
                 core_floor = core_floor.min(floor_lo);
             }
-            // Wholly in the core of this channel, at full strength: whatever the banks and
-            // levees do, the ground there is its floor or lower, which is under the water.
+            // Wholly in the core of a channel, at full strength: whatever the banks and levees
+            // do, the ground there is the channel's floor or lower. A higher channel's cap can
+            // raise that floor to its own water surface, so the floor is no higher than the
+            // highest drawn channel water here.
             if s_hi <= hw_min && hw_min <= 60.0 && 2.0 * hw_min >= size_m * CUTOFF {
-                cap = cap.min(w_hi);
+                wholly_in_channel = true;
             }
             // A levee is at most its channel's own floor there.
             lip = lip.max(floor_hi.min(w_hi + 0.15 - 0.5 * (s_lo - hw_e).max(0.0)));
@@ -896,6 +961,9 @@ impl Near {
                     whole_low = whole_low.max(low);
                 }
             }
+        }
+        if wholly_in_channel {
+            cap = cap.min(cap_water);
         }
         for &(c, level) in &self.lakes {
             let d_lo = (chord(centre, c) - rho).max(0.0) * metres;
@@ -912,7 +980,7 @@ impl Near {
                 }
             }
         }
-        let water_low = if whole_low.is_finite() {
+        let mut water_low = if whole_low.is_finite() {
             whole_low
         } else {
             any_low
@@ -945,7 +1013,7 @@ impl Near {
         }
         let high = carved.max(lip).min(cap);
         // At a junction step of two channels within `LEDGE` of each other, `shape` wets a dry lip
-        // with a film 0.12 m over the ground (0.09 m over the lip's original ground), which is
+        // with a film 0.12 m over the ground (on a tall fall's chute `CURTAIN` Voxels), which is
         // above every channel's own level: the water bound covers it wherever such a pair of
         // channels can be in fall range over the hull.
         let film = fall_levels.iter().enumerate().any(|(i, &(lo, hi))| {
@@ -954,7 +1022,39 @@ impl Near {
             })
         });
         if water.is_finite() && film {
-            water = water.max((lip + 0.12) * VPM);
+            water = water.max(lip * VPM + CURTAIN);
+        }
+        // The curtain of a junction drop: where a higher channel's cap holds up a lower
+        // channel's ground over the hull, and the point is within the higher river's width at
+        // the lip, the water rises to the lower of the higher water and the ground plus
+        // `CURTAIN` Voxels. The bound takes the higher channel's surface as the most it can be
+        // and the lower channel's bed as the least, so it holds every Voxel of the curtain
+        // whatever the elevation there.
+        let mut curtain_high = f64::NEG_INFINITY;
+        let mut curtain_low = f64::INFINITY;
+        for (i, &(s_q, _, w_hi, hw_q)) in falling.iter().enumerate() {
+            for (j, &(s_r, w_lo_r, _, hw_r)) in falling.iter().enumerate() {
+                if i == j || w_hi <= w_lo_r + LEDGE {
+                    continue;
+                }
+                // The face lies within the lower channel's core and the higher channel's cap
+                // ease: at most its thickened half-width and `0.4` of its height over the lower
+                // channel's bed (or 2 m), and as wide as the higher river's true half-width
+                // around the lower channel.
+                let bed_r = w_lo_r - depth(hw_r);
+                let reach_q = hw_q.max(0.5 * size_m) + (0.4 * (w_hi - bed_r)).max(2.0);
+                if s_q <= reach_q && s_r <= hw_q {
+                    curtain_high = curtain_high.max(w_hi);
+                    // The face's water is above the lower river's level wherever the curtain
+                    // runs (`shape`), so the lowest it can be is the least lower level here.
+                    curtain_low = curtain_low.min(w_lo_r);
+                }
+            }
+        }
+        if curtain_high.is_finite() {
+            let top = (curtain_high * VPM).min(high * VPM + CURTAIN);
+            water = water.max(top);
+            water_low = water_low.min(curtain_low * VPM);
         }
         Bounds {
             reached,
@@ -1106,22 +1206,22 @@ impl Near {
             }
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
-            let length = chord(e.pts[0], e.pts[PARTS]) * self.planet;
-            let grad = 2.0 * (e.level[0] - e.level[1]).abs() * (1.0 - t) / length.max(1.0);
+            let grad = e.slope_at(t, self.planet);
             if s < 3.0 * hw + 10.0 {
-                let w = e.level_at(t) / VPM;
+                let w = e.level_near(dir, t, self.planet) / VPM;
                 fall_range = fall_range.min(3.0 * hw + 10.0 - s);
                 fall_low = fall_low.min(w);
                 fall_high = fall_high.max(w);
-                let slope = 2.0 * (e.level[0] - e.level[1]).max(0.0) * (1.0 - t) / length.max(1.0);
-                fall_slope = fall_slope.max(slope);
+                fall_slope = fall_slope.max(e.slope_at(t, self.planet));
             }
             // Narrower than the cutoff of this level: it fills in.
             if 2.0 * hw < size_m * CUTOFF {
                 continue;
             }
-            let w = e.level_at(t) / VPM;
-            let hd = depth(hw);
+            let w = e.level_near(dir, t, self.planet) / VPM;
+            // A tall fall is cut deeper, a narrow rock channel: on its steepest steps the water
+            // of the next Voxel column then still reaches this one's ground (#370).
+            let hd = depth(hw) + if e.straight { CHUTE_DEEPER } else { 0.0 };
             // A gorge: the Relief here above the bed, more than the width. It is carved at least a
             // Voxel wide (a half-width of half a Voxel), more as it is deeper.
             let cut = elev_m - (w - hd);
@@ -1137,7 +1237,7 @@ impl Near {
             let lift_fade = fade_at(hw_e, levee_rise, s);
             mask = mask.max(fade);
             // The narrow rivers have steep banks: a gorge's walls.
-            let wall = (8.0 / (2.0 * hw)).clamp(0.35, 2.5);
+            let wall = e.wall((8.0 / (2.0 * hw)).clamp(0.35, 2.5));
             let floor = if s < hw_e {
                 let q = s / hw_e;
                 water = water.max(w);
@@ -1235,6 +1335,9 @@ impl Near {
         }
         let lifted = cut_ground + lift;
         let mut ground = lifted;
+        // The highest upper surface of a junction drop whose cap keeps this point's ground from
+        // being cut down: the face of a fall, where the curtain runs (#370).
+        let (mut curtain_high, mut curtain_r) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for r in all() {
             // A channel's floor or skirt must not lower the ground below another channel's water
             // surface within that channel's half-width (#389), nor under a lake's rim. Outside the
@@ -1257,12 +1360,23 @@ impl Near {
             // (under the cliff tests' 5) and a quarter-metre step at most 0.35 m. At a fall the
             // cap may stand above the lower water (a dry ledge, #370).
             let mut floor = r.floor;
+            let mut cap_high = f64::NEG_INFINITY;
             for q in all() {
                 if std::ptr::eq(r, q) || q.water <= r.floor {
                     continue;
                 }
+                // A tall fall's chute and the reaches before and after it hold each other's beds
+                // up to the other's bed, not to its water: up to the water left a film too thin
+                // to cover the face, and not held at all the lower reach's round end dug a pit
+                // under the chute, with walls of water at its sides (#370).
+                let chute = (self.edges[q.edge].straight || self.edges[r.edge].straight)
+                    && (flows(q, r) || flows(r, q));
+                let top = if chute { q.floor.min(q.water) } else { q.water };
+                if top <= r.floor {
+                    continue;
+                }
                 let gap = q.water - r.water;
-                let diff = q.water - r.floor;
+                let diff = top - r.floor;
                 let width = (0.35 * diff).max(1.0);
                 let band = (r.grad + q.grad) * width;
                 let gate = if gap >= JUNCTION_WALL {
@@ -1287,14 +1401,6 @@ impl Near {
                 if near <= 0.0 {
                     continue;
                 }
-                let bank = if r.s < r.half {
-                    let eased = smoothstep(0.0, 0.36 * r.half, r.s).max(fall_strength);
-                    let end = (q.raw_half + 0.3 * diff).min(3.0 * q.raw_half + 10.0);
-                    let cover = 1.0 - smoothstep(q.raw_half, end, q.s);
-                    eased.max(cover)
-                } else {
-                    1.0
-                };
                 // A river's own fall: its ledge drops from the lip at a fixed slope. The eased
                 // ledge alone grows as the bed below falls away, and dammed it for tens of
                 // metres.
@@ -1303,7 +1409,35 @@ impl Near {
                 } else {
                     diff * near
                 };
-                floor = floor.max(r.floor + rise * bank * gate);
+                let eased = smoothstep(0.0, 0.36 * r.half, r.s);
+                let end = (q.raw_half + 0.3 * diff).min(3.0 * q.raw_half + 10.0);
+                let cover = 1.0 - smoothstep(q.raw_half, end, q.s);
+                let lift = |share: f64| r.floor + rise * share.max(fall_strength).max(cover) * gate;
+                let mut raised = lift(eased);
+                // A tall fall's reach falls evenly, so it does not come down to the height of
+                // another channel as they meet, and can stand tens of metres over it: eased in
+                // across the half-width alone, its cap made a narrow slot of that channel. So
+                // where its own water does not reach (`cover`), the raised floor climbs from
+                // the bed no steeper than a ledge falls (#370).
+                if self.edges[q.edge].straight && !chute {
+                    let hd = depth(r.raw_half)
+                        + if self.edges[r.edge].straight {
+                            CHUTE_DEEPER
+                        } else {
+                            0.0
+                        };
+                    let climb = r.water - hd + LEDGE_SLOPE * r.s;
+                    raised = raised.min(climb.max(lift(0.0)));
+                }
+                if raised > floor {
+                    floor = raised;
+                    // A junction ledge at or over the fall threshold, as wide as the higher
+                    // river at its lip: the curtain's face is the lower channel's ground here,
+                    // held up by this higher channel's cap (#370).
+                    if gap > LEDGE && r.s <= q.raw_half {
+                        cap_high = cap_high.max(q.water);
+                    }
+                }
             }
             if let Some((_, _, _, rim)) = lake
                 && rim > floor
@@ -1317,6 +1451,12 @@ impl Near {
             // cliff test's slope of 5 (#389).
             let cut_rise = r.rise + lift.max(0.0);
             let core = r.fade * (1.0 - smoothstep(r.half, core_end(r.half, cut_rise), r.s));
+            // Where this lower channel would cut the ground and the higher channel's cap has
+            // raised its floor, the ground is the fall's face: the curtain runs down it (#370).
+            if cap_high.is_finite() && core > 0.0 && r.floor < lifted && cap_high > curtain_high {
+                curtain_high = cap_high;
+                curtain_r = r.water;
+            }
             ground = ground.min(lifted + core * (floor - lifted).min(0.0));
         }
         let mut surface = if water.is_finite() {
@@ -1332,14 +1472,40 @@ impl Near {
                 bank = true;
             }
         }
+        // The curtain of a fall: a sheet `CURTAIN` Voxels thick over its face, from the ground
+        // up to the upper water's surface at most, and as wide as the river at the lip (the cap
+        // above only sets `curtain_high` there). It is Material water, filled from its surface
+        // to the ground as the channels' water is.
+        // The face runs from the upper water down to the lower water. Just under the lower
+        // river's level the sheet stands out of it by what is left of its thickness, so the foot
+        // has no step and shows no rock beside it.
+        let mut beneath_curtain = None;
+        if curtain_high.is_finite() && ground + CURTAIN / VPM > curtain_r {
+            let top = curtain_high.min(ground + CURTAIN / VPM) * VPM;
+            if top > surface {
+                beneath_curtain = Some(surface);
+                surface = top;
+            }
+        }
         // At a junction step of 2 m or less a dry lip keeps a thin film of water on its
         // ground, so the river continues instead of breaking into dry strips; a real fall
         // (over 2 m) may still leave its dry ledge (#370, #389).
-        if fall_span > 0.0 && fall_span <= LEDGE && water.is_finite() && surface <= ground * VPM {
+        // On a tall fall's chute the film is as thick as a curtain, and water thinner than a
+        // film is one: the next Voxel column down is several Voxels lower, and a thinner sheet
+        // shows the rock between them.
+        let chute = fall_span > 0.0 && all().any(|r| self.edges[r.edge].straight && r.s < r.half);
+        let thin = if chute { 0.12 * VPM } else { 0.0 };
+        if fall_span > 0.0
+            && fall_span <= LEDGE
+            && water.is_finite()
+            && surface <= ground * VPM + thin
+        {
             let natural = surface / VPM;
             let drop = if ground - natural > 0.6 { 0.25 } else { 0.03 };
-            ground -= drop;
-            surface = (ground + 0.12) * VPM;
+            if surface <= ground * VPM {
+                ground -= drop;
+            }
+            surface = (ground + if chute { CURTAIN / VPM } else { 0.12 }) * VPM;
         }
         // Water only where the ground is under its surface: a dry ledge or fall has none.
         if surface <= ground * VPM {
@@ -1352,6 +1518,7 @@ impl Near {
             water: surface,
             bank,
             kept: 1.0 - mask,
+            beneath_curtain,
         }
     }
 
@@ -1395,7 +1562,7 @@ impl Near {
             }
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
-            let level = e.level_at(t);
+            let level = e.level_near(dir, t, self.planet);
             2.0 * hw >= size_m * CUTOFF
                 && s <= 0.5 * size_m + hw
                 && (height - level).abs() <= 1.5 * size + 2.0 * VPM
@@ -1462,10 +1629,8 @@ impl Near {
             && gap <= around_m
         {
             let flow = e.tangent_at(dir);
-            // How fast the surface falls along the edge: the derivative of `level_at` over the
-            // chord's length, both in Voxels.
-            let length = chord(e.pts[0], e.pts[PARTS]) * self.planet;
-            let slope = 2.0 * (e.level[0] - e.level[1]).max(0.0) * (1.0 - t) / length.max(1.0);
+            // How fast the surface falls along the edge.
+            let slope = e.slope_at(t, self.planet);
             let base = SPEED_SMALL + (SPEED_WIDE - SPEED_SMALL) * (hw / HALF_WIDE).min(1.0);
             let speed = (base + SLOPE_SPEED * slope).clamp(SPEED.0, SPEED.1);
             let fall = slope > STEEP || self.ledge_near(dir, around_m);
@@ -1496,24 +1661,70 @@ impl Edge {
     /// falls fast from the upstream node and flattens as it nears the downstream one, so that the
     /// edges that meet at a node, which run side by side for the last of their length, are at
     /// nearly one height there, however far each fell (a tributary joins at grade).
+    /// On a tall fall (see [`FallRoutes`]) it falls evenly instead, one chute from node to node.
     fn level_at(&self, t: f64) -> f64 {
         let u = 1.0 - t;
-        self.level[1] + (self.level[0] - self.level[1]) * u * u
+        let share = if self.straight { u } else { u * u };
+        self.level[1] + (self.level[0] - self.level[1]) * share
     }
 
-    /// The edge from the texel `(f, i, j)` to its receiver, if it is wide enough for a level whose
-    /// cutoff is `cutoff` metres and can reach within `reach` (a chord) of `centre`.
-    fn make(
+    /// The surface in Voxels at the point `dir`, a share `t` of the way along: [`Edge::level_at`],
+    /// falling on past the end where a straight stretch starts there ([`Edge::past`]), for as far
+    /// as the river is wide there. Past the node is measured along the next reach's chord
+    /// ([`Edge::past_along`]), as that reach measures its own level: the two agree however the
+    /// river bends at the node, so neither stands over the other as a shelf or a wall of water.
+    fn level_near(&self, dir: [f64; 3], t: f64, planet: f64) -> f64 {
+        let level = self.level_at(t);
+        if self.past == 0.0 || t <= 0.5 {
+            return level;
+        }
+        let beyond = (dot(sub(dir, self.pts[PARTS]), self.past_along) * planet)
+            .clamp(0.0, 2.0 * self.hw[1] * VPM);
+        // Past the node along that chord the level is the next reach's: what is left of this
+        // one's own fall, where the point is short of the node on its own chord, is given up.
+        let own = (level - self.level[1]) * smoothstep(0.0, CHUTE_JOIN * VPM, beyond);
+        level - (self.past * beyond + own) * smoothstep(0.5, 0.75, t)
+    }
+
+    /// The least the surface is from `t` down the edge to the end and past it.
+    fn lowest(&self, t: f64) -> f64 {
+        let level = self.level_at(t);
+        if self.past == 0.0 || t <= 0.5 {
+            level
+        } else {
+            self.level[1] - self.past * 2.0 * self.hw[1] * VPM
+        }
+    }
+
+    /// How fast the surface falls a share `t` of the way along the chord, in metres a metre, on a
+    /// Planet `planet` Voxels in radius: the derivative of [`Edge::level_at`].
+    fn slope_at(&self, t: f64, planet: f64) -> f64 {
+        let length = chord(self.pts[0], self.pts[PARTS]) * planet;
+        let u = 1.0 - t;
+        let share = if self.straight { 1.0 } else { 2.0 * u };
+        (self.level[0] - self.level[1]).max(0.0) * share / length.max(1.0)
+    }
+
+    /// The slope of the channel's walls where it is `base`: at least [`CHUTE_WALL`] on a
+    /// straight stretch.
+    fn wall(&self, base: f64) -> f64 {
+        if self.straight {
+            base.max(CHUTE_WALL)
+        } else {
+            base
+        }
+    }
+
+    /// The half-widths in metres and the water's levels in Voxels above sea level at the two ends
+    /// of the river from the texel `(f, i, j)` to the texel `(rf, ri, rj)`, and whether it ends in
+    /// the sea; `None` from a lake to a lake, as rivers run through lakes as water, not channels.
+    fn ends(
         map: &WorldMap,
         (f, i, j): (usize, u32, u32),
-        cutoff: f64,
-        centre: [f64; 3],
-        reach: f64,
-    ) -> Option<Edge> {
+        (rf, ri, rj): (usize, u32, u32),
+    ) -> Option<([f64; 2], [f64; 2], bool)> {
         let a = map.texel(f, i, j);
-        let (rf, ri, rj) = map.neighbour8(f, i, j, usize::from(a.receiver))?;
         let b = map.texel(rf, ri, rj);
-        // Rivers run through lakes as water, not as channels.
         if b.lake != NO_LAKE && a.lake != NO_LAKE {
             return None;
         }
@@ -1532,24 +1743,6 @@ impl Edge {
                 false,
             )
         };
-        if 2.0 * hw_a.max(hw_b) < cutoff {
-            return None;
-        }
-        let seed = map.seed();
-        let node = |face: usize, i: u32, j: u32| {
-            let (jx, jy) = jitter_of(seed, face, i, j, 0);
-            map.node_of(face, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER)
-        };
-        let (pa, pb) = (node(f, i, j), node(rf, ri, rj));
-        // Can it reach the brick at all? The spline bulges off the chord by up to a third of its
-        // length and the meander moves it up to 80 m more: a generous cap, to skip most edges
-        // before they are made; the edge's own cap is made from its points.
-        let planet = f64::from(map.radius());
-        let radius = chord(pa, pb) * 0.85 + 80.0 * VPM / planet;
-        let mid = norm(add(pa, pb));
-        if chord(mid, centre) > radius + reach {
-            return None;
-        }
         // The water's surface: its texel's elevation less a drop (not the Relief at the node, which
         // rides up the valley's side where the node is moved across it: the channel is cut
         // deeper there, a gorge, and the water stays level with the texel's own floor); at the sea
@@ -1569,6 +1762,56 @@ impl Edge {
             map.elevation_of(&b) - drop(hw_b) * VPM
         }
         .min(level_a);
+        Some(([hw_a, hw_b], [level_a, level_b], ocean))
+    }
+
+    /// The edge from the texel `(f, i, j)` to its receiver, or to the lower river it joins on a
+    /// fall ([`FallRoutes`]), if it is wide enough for a level whose cutoff is `cutoff` metres and
+    /// can reach within `reach` (a chord) of `centre`.
+    fn make(
+        map: &WorldMap,
+        (f, i, j): (usize, u32, u32),
+        cutoff: f64,
+        centre: [f64; 3],
+        reach: f64,
+    ) -> Option<Edge> {
+        let a = map.texel(f, i, j);
+        let (rf, ri, rj) = map.falls().receiver(map, (f, i, j))?;
+        let b = map.texel(rf, ri, rj);
+        let ([hw_a, hw_b], [level_a, level_b], ocean) = Edge::ends(map, (f, i, j), (rf, ri, rj))?;
+        if 2.0 * hw_a.max(hw_b) < cutoff {
+            return None;
+        }
+        let seed = map.seed();
+        let node = |face: usize, i: u32, j: u32| {
+            let (jx, jy) = jitter_of(seed, face, i, j, 0);
+            map.node_of(face, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER)
+        };
+        let (pa, pb) = (node(f, i, j), node(rf, ri, rj));
+        // Can it reach the brick at all? The spline bulges off the chord by up to a third of its
+        // length and the meander moves it up to 80 m more: a generous cap, to skip most edges
+        // before they are made; the edge's own cap is made from its points.
+        let planet = f64::from(map.radius());
+        let radius = chord(pa, pb) * 0.85 + 80.0 * VPM / planet;
+        let mid = norm(add(pa, pb));
+        if chord(mid, centre) > radius + reach {
+            return None;
+        }
+        let metres = planet / VPM;
+        let straight = map.falls().tall(map, (f, i, j));
+        // How fast a tall fall after this one falls where it starts.
+        let (past, past_along) = map
+            .falls()
+            .receiver(map, (rf, ri, rj))
+            .filter(|_| !ocean && map.falls().tall(map, (rf, ri, rj)))
+            .and_then(|(nf, ni, nj)| {
+                let (_, level, _) = Edge::ends(map, (rf, ri, rj), (nf, ni, nj))?;
+                let next = node(nf, ni, nj);
+                let far = chord(pb, next) * planet;
+                let slope = (level[0] - level[1]).max(0.0) / far.max(1.0);
+                Some((slope, norm(sub(next, pb))))
+            })
+            .unwrap_or((0.0, [0.0; 3]));
         let tangent = |face: usize, i: u32, j: u32, code: u8, toward: [f64; 3]| {
             let (di, dj) = flow_direction(code);
             if di == 0.0 && dj == 0.0 {
@@ -1595,8 +1838,9 @@ impl Edge {
         );
         // The meander's size and shape, from the edge's own hash.
         let (h1, h2) = jitter_of(seed, f, i, j, 1);
-        let metres = planet / VPM;
-        let amp = (0.2 * len * metres).min(6.0 * hw_a + 3.0) / metres;
+        // A fall comes down straighter.
+        let straighter = if straight { 0.3 } else { 1.0 };
+        let amp = (0.2 * len * metres).min(6.0 * hw_a + 3.0) * straighter / metres;
         let side = norm(cross(mid, chord_dir));
         let mut pts = [[0.0; 3]; PARTS + 1];
         for (k, p) in pts.iter_mut().enumerate() {
@@ -1630,6 +1874,9 @@ impl Edge {
             pts,
             hw: [hw_a, hw_b],
             level: [level_a, level_b],
+            straight,
+            past,
+            past_along,
             centre: c,
             radius: r,
         })
@@ -1709,12 +1956,10 @@ impl Near {
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
             if s < 3.0 * hw + 10.0 + margin {
-                let w = e.level_at(t) / VPM;
+                let w = e.level_near(dir, t, self.planet) / VPM;
                 low = low.min(w);
                 high = high.max(w);
-                let length = chord(e.pts[0], e.pts[PARTS]) * self.planet;
-                let slope = 2.0 * (e.level[0] - e.level[1]).max(0.0) * (1.0 - t) / length.max(1.0);
-                steep |= slope > STEEP;
+                steep |= e.slope_at(t, self.planet) > STEEP;
             }
         }
         (high - low > LEDGE && (steep || self.edges_meet_in_fall(dir, margin)))
@@ -1730,7 +1975,7 @@ impl Near {
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
             if s < 3.0 * hw + 10.0 + margin {
-                near.push((e.level_at(t) / VPM, s, hw));
+                near.push((e.level_near(dir, t, self.planet) / VPM, s, hw));
             }
         }
         for i in 0..near.len() {
@@ -1756,7 +2001,7 @@ impl Near {
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
             let range = 3.0 * hw + 10.0 + margin - s;
-            (range > 0.0).then_some((range, e.level_at(t) / VPM))
+            (range > 0.0).then_some((range, e.level_near(dir, t, self.planet) / VPM))
         };
         let mut best = 0.0_f64;
         for (i, a) in self.edges.iter().enumerate() {
@@ -2038,11 +2283,14 @@ mod tests {
     }
 
     /// A river that leaves a lake starts at the lake's level, from the lake's outlet texel, and
-    /// a river whose dominant receiver drains less goes on, to the sea.
+    /// a river whose dominant receiver drains less goes on, to the sea. The falls' routes send
+    /// some rivers on a steep face into the one beside them (#370), and leave nothing to draw
+    /// below: such a stretch is skipped, but never a lake's outlet, which is always drawn.
     #[test]
     fn a_river_leaves_a_lake_at_its_level_and_goes_on_past_a_receiver_that_drains_less() {
         let m = map();
         let (mut outlets, mut resumed) = (0, 0);
+        let (mut checked, mut skipped) = (0, 0);
         for f in 0..6 {
             for j in 0..m.size() {
                 for i in 0..m.size() {
@@ -2056,14 +2304,22 @@ mod tests {
                     let b = m.texel(rf, ri, rj);
                     let lake_outlet = a.lake != NO_LAKE && b.lake == NO_LAKE && !b.is_ocean();
                     let resumed_here = a.lake == NO_LAKE && a.drainage < threshold_code(area());
+                    let drawn = m.falls().receiver(m, (f, i, j)).is_some();
+                    assert!(drawn || !lake_outlet, "the outlet {f} {i} {j} is not drawn");
                     if !(lake_outlet || resumed_here) || (outlets + resumed) % 7 != 0 {
                         outlets += usize::from(lake_outlet);
+                        resumed += usize::from(resumed_here);
+                        continue;
+                    }
+                    if !drawn && !lake_outlet {
+                        skipped += 1;
                         resumed += usize::from(resumed_here);
                         continue;
                     }
                     let Some(near) = near_at(m.texel_direction(f, i, j), 1.0) else {
                         continue;
                     };
+                    checked += 1;
                     let start = m.node_of(f, f64::from(i), f64::from(j));
                     // The edge that begins at this texel's node (within its jitter of a texel).
                     let edge = near
@@ -2084,9 +2340,16 @@ mod tests {
                 }
             }
         }
+        eprintln!(
+            "lake outlets and resumed rivers: {outlets} outlets, {resumed} resumed; of every seventh, {checked} checked, {skipped} skipped as not drawn"
+        );
         assert!(
             outlets > 3 && resumed > 3,
             "{outlets} outlets, {resumed} resumed"
+        );
+        assert!(
+            skipped <= 4 && checked > 40,
+            "{checked} checked, {skipped} skipped as not drawn"
         );
     }
 
@@ -2845,6 +3108,15 @@ mod tests {
         high - low > LEDGE
     }
 
+    /// Whether `dir` is in a tall fall's channel: within the half-width, there, of a reach that
+    /// falls evenly, the same bound inside which that reach puts its water.
+    fn in_tall_channel(near: &Near, dir: [f64; 3]) -> bool {
+        near.edges.iter().any(|e| {
+            let (s, t) = e.nearest(dir, near.planet);
+            e.straight && s < e.hw[0] + (e.hw[1] - e.hw[0]) * t
+        })
+    }
+
     /// A 0.5 m grid around the downstream node of every fourth river texel: away from a real
     /// (>2 m) fall, an exposed water face at a junction (`wp - max(gp, gq, wq)` over 0.5 m;
     /// water standing above its own ground and the neighbour's top) may not exceed the head
@@ -2854,6 +3126,9 @@ mod tests {
     /// ([211, 70, 114, 0]) and this one 391 ([207, 70, 114, 0]). On the wave 1 map (#417) it
     /// holds 18 ([18, 0, 0, 0]): the drowned valleys' mouths, whose river surface is under the
     /// sea (the grid has no sea), had 1 263 faces that were never drawn, and are not counted.
+    /// Nor is a face with water on both sides inside a tall fall's channel (#370): the water
+    /// there comes down the face, a real fall that the 2 m rule over the channels' levels does
+    /// not see. A face beside a dry column is counted wherever it is.
     #[test]
     fn the_junction_exposed_faces_are_no_more_than_the_main_generator() {
         let m = map();
@@ -2912,10 +3187,10 @@ mod tests {
                 ],
                 1.0,
             ) else {
-                return ([0usize; 4], 0usize, 0usize, false);
+                return ([0usize; 4], 0usize, 0usize, 0usize, false);
             };
             if near.has_lakes() {
-                return ([0usize; 4], 0usize, 0usize, false);
+                return ([0usize; 4], 0usize, 0usize, 0usize, false);
             }
             let mut hwmax: f64 = 0.0;
             for e in &near.edges {
@@ -2947,7 +3222,7 @@ mod tests {
                 grid[idx] = (g, w);
             }
             let mut bins = [0usize; 4];
-            let mut wet = 0usize;
+            let (mut wet, mut in_tall) = (0usize, 0usize);
             for y in 0..n {
                 for x in 0..n {
                     let a = y * n + x;
@@ -2981,6 +3256,13 @@ mod tests {
                             if fall || !junc {
                                 continue;
                             }
+                            if !wq.is_nan()
+                                && in_tall_channel(&near, dirs[p])
+                                && in_tall_channel(&near, dirs[q])
+                            {
+                                in_tall += 1;
+                                continue;
+                            }
                             let bin = if face < 1.0 {
                                 0
                             } else if face < 2.0 {
@@ -2998,13 +3280,15 @@ mod tests {
                     }
                 }
             }
-            (bins, wet, n * n, true)
+            (bins, wet, in_tall, n * n, true)
         });
         let (mut bins, mut wet, mut points, mut evaluated) = ([0usize; 4], 0usize, 0usize, 0usize);
-        for (b, w, p, ok) in parts {
+        let mut in_tall = 0usize;
+        for (b, w, t, p, ok) in parts {
             for k in 0..4 {
                 bins[k] += b[k];
             }
+            in_tall += t;
             wet += w;
             points += p;
             evaluated += usize::from(ok);
@@ -3013,7 +3297,7 @@ mod tests {
         let previous = [211usize, 70, 114, 0];
         let total: usize = bins.iter().sum();
         eprintln!(
-            "junction exposed faces: {evaluated} nodes, {points} grid points, {wet} wet; away from real (>2 m) falls [0.5-1,1-2,2-4,4+] {bins:?} ({total}), previous head {previous:?} (395), main {main:?} (1688)"
+            "junction exposed faces: {evaluated} nodes, {points} grid points, {wet} wet; away from real (>2 m) falls [0.5-1,1-2,2-4,4+] {bins:?} ({total}), {in_tall} more inside tall falls' channels, previous head {previous:?} (395), main {main:?} (1688)"
         );
         assert!(evaluated > 1200, "{evaluated}");
         assert!(wet > 1_000_000, "{wet}");
@@ -3035,11 +3319,11 @@ mod tests {
         assert!(total <= 395, "{total} > 395");
     }
 
-    /// No river is dry across its full width at a junction step under 2 m: walking every 11th
-    /// river texel's centreline 0.5 m apart, dry runs with water on both sides are classified by
-    /// the main fall rule, and a run that is not a >2 m fall is wet across its channel at the
-    /// run's middle (#389, #370). On the test Planet the 90 dry runs are all real falls; before
-    /// the wet lip film 155 under-2 m runs were dry, 39 across the full width.
+    /// No river is dry across its full width at a junction step: with the curtain of #370 a real
+    /// fall over 2 m is wet too, down its face, and a step under 2 m keeps its lip film (#389). On
+    /// the test Planet the walk's dry runs are all 0. Before the wet lip film there were 155
+    /// under-2 m dry runs, 39 across the full width; before the curtain there were dry runs on
+    /// real falls.
     #[test]
     fn no_channel_is_dry_across_its_full_width_at_a_step_under_two_metres() {
         let m = map();
@@ -3053,7 +3337,7 @@ mod tests {
                 .find(|e| chord(e.pts[0], node) < 1e-9)
                 .cloned()
         };
-        let (mut samples, mut dry, mut dry_under_two, mut dry_real_fall) = (0, 0, 0, 0);
+        let (mut samples, mut dry, mut on_real_fall) = (0, 0, 0);
         let (mut under_two_runs, mut full_dry_under_two) = (0, 0);
         for (f, i, j) in river_texels(threshold_code(area())).into_iter().step_by(11) {
             let Some(edge) = edge_of(f, i, j) else {
@@ -3081,13 +3365,9 @@ mod tests {
                     let wet = sh.water > elev + sh.offset;
                     let fall = real_fall(&near, dir);
                     samples += 1;
+                    on_real_fall += usize::from(fall);
                     if !wet {
                         dry += 1;
-                        if fall {
-                            dry_real_fall += 1;
-                        } else {
-                            dry_under_two += 1;
-                        }
                     }
                     seq.push((dir, wet, fall, ground));
                 }
@@ -3134,15 +3414,12 @@ mod tests {
             }
         }
         eprintln!(
-            "dry lip walk: {samples} samples, {dry} dry ({dry_real_fall} at real >2 m falls, {dry_under_two} under 2 m); {under_two_runs} under-2 m gaps with water both sides, {full_dry_under_two} dry across the full width"
+            "dry lip walk: {samples} samples ({on_real_fall} at real >2 m falls), {dry} dry; {under_two_runs} under-2 m gaps with water both sides, {full_dry_under_two} dry across the full width"
         );
         assert!(samples > 250_000, "{samples}");
-        assert_eq!(
-            (dry_under_two, under_two_runs, full_dry_under_two),
-            (0, 0, 0),
-            "dry at a junction step under 2 m"
-        );
-        assert!(dry_real_fall > 100, "{dry_real_fall}");
+        assert_eq!((dry, under_two_runs, full_dry_under_two), (0, 0, 0));
+        // The walk covers real falls, so the curtain is what keeps them wet.
+        assert!(on_real_fall > 100, "{on_real_fall}");
     }
 
     /// At a junction step under [`LEDGE`] a dry lip gets a wet film 0.12 m over the lowered ground
@@ -3257,5 +3534,990 @@ mod tests {
             film > 0,
             "no junction lip film in the walk ({steps} wet points)"
         );
+    }
+
+    /// A junction ledge at or over [`LEDGE`] among the rivers, with the `Near` built at its
+    /// shared node, the higher and lower edge indices in it, their levels there in metres and
+    /// the two half-widths there.
+    struct Drop {
+        near: Near,
+        hi: usize,
+        lo: usize,
+        hi_m: f64,
+        lo_m: f64,
+        node: [f64; 3],
+        hi_hw: f64,
+        lo_hw: f64,
+    }
+
+    fn junction_drops(limit: usize) -> Vec<Drop> {
+        let m = map();
+        let mut seen: Vec<(usize, i32, i32)> = Vec::new();
+        let mut out = Vec::new();
+        for (f, i, j) in river_texels(threshold_code(area())).into_iter().step_by(5) {
+            if out.len() >= limit {
+                break;
+            }
+            let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
+            let start = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
+            let Some(n0) = Near::build_map(m, &[start], 1.0) else {
+                continue;
+            };
+            let Some(e) = n0.edges.iter().find(|e| chord(e.pts[0], start) < 1e-9) else {
+                continue;
+            };
+            let end = e.pts[PARTS];
+            let Some(near) = Near::build_map(m, &[end], 1.0) else {
+                continue;
+            };
+            'pairs: for a in 0..near.edges.len() {
+                for b in a + 1..near.edges.len() {
+                    let ea = &near.edges[a];
+                    let eb = &near.edges[b];
+                    let mut shared: Option<(usize, usize, [f64; 3])> = None;
+                    for (ia, pa) in [(0usize, ea.pts[0]), (PARTS, ea.pts[PARTS])] {
+                        for (ib, pb) in [(0usize, eb.pts[0]), (PARTS, eb.pts[PARTS])] {
+                            if chord(pa, pb) < 1e-9 {
+                                shared = Some((ia, ib, pa));
+                            }
+                        }
+                    }
+                    let Some((ia, ib, node)) = shared else {
+                        continue;
+                    };
+                    let ta = if ia == 0 { 0.0 } else { 1.0 };
+                    let tb = if ib == 0 { 0.0 } else { 1.0 };
+                    let la = ea.level_at(ta) / VPM;
+                    let lb = eb.level_at(tb) / VPM;
+                    if (la - lb).abs() <= LEDGE || la.min(lb) < 2.0 {
+                        continue;
+                    }
+                    let (hf, hx, hy) = m.position_of(node);
+                    let key = (hf, hx.round() as i32, hy.round() as i32);
+                    if seen.contains(&key) {
+                        continue 'pairs;
+                    }
+                    seen.push(key);
+                    let ha = if ia == 0 { ea.hw[0] } else { ea.hw[1] };
+                    let hb = if ib == 0 { eb.hw[0] } else { eb.hw[1] };
+                    let (hi, lo, hi_m, lo_m, hi_hw, lo_hw) = if la > lb {
+                        (a, b, la, lb, ha, hb)
+                    } else {
+                        (b, a, lb, la, hb, ha)
+                    };
+                    out.push(Drop {
+                        near: near.clone(),
+                        hi,
+                        lo,
+                        hi_m,
+                        lo_m,
+                        node,
+                        hi_hw,
+                        lo_hw,
+                    });
+                    break 'pairs;
+                }
+            }
+        }
+        out
+    }
+
+    /// Walk the lower channel of a drop from the shared node along its spline to `limit`
+    /// metres, calling `f` with each direction and the distance walked.
+    fn walk_lower(drop: &Drop, limit: f64, f: impl FnMut([f64; 3], f64)) {
+        walk_lower_by(drop, limit, 0.25, f);
+    }
+
+    /// [`walk_lower`] in steps of `step` metres at most.
+    fn walk_lower_by(drop: &Drop, limit: f64, step: f64, mut f: impl FnMut([f64; 3], f64)) {
+        let m = map();
+        let metres = f64::from(m.radius()) / VPM;
+        let l = &drop.near.edges[drop.lo];
+        let mut pts = l.pts.to_vec();
+        if chord(pts[0], drop.node) > 1e-9 {
+            pts.reverse();
+        }
+        let mut walked = 0.0;
+        let mut dir = pts[0];
+        f(dir, 0.0);
+        'segs: for seg in pts.windows(2) {
+            let seg_m = chord(seg[0], seg[1]) * metres;
+            let n = (seg_m / step).ceil().max(1.0) as usize;
+            for k in 1..=n {
+                walked += seg_m / n as f64;
+                if walked > limit {
+                    break 'segs;
+                }
+                let t = k as f64 / n as f64;
+                dir = norm(add(seg[0], mul(sub(seg[1], seg[0]), t)));
+                f(dir, walked);
+            }
+        }
+    }
+
+    /// The distance from `dir` to the higher river of a drop and its half-width there, in metres:
+    /// to whichever of its segments near the lip has its bank closest, not only the one the drop
+    /// was found on.
+    fn from_the_higher(drop: &Drop, dir: [f64; 3]) -> (f64, f64) {
+        let h = &drop.near.edges[drop.hi];
+        let (_, t_q) = h.nearest(dir, drop.near.planet);
+        let level = h.level_at(t_q);
+        let mut best = (f64::INFINITY, 0.0);
+        for e in &drop.near.edges {
+            let (s, t) = e.nearest(dir, drop.near.planet);
+            let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+            if (e.level_at(t) - level).abs() < 1.0 && s - hw < best.0 - best.1 {
+                best = (s, hw);
+            }
+        }
+        best
+    }
+
+    /// The highest normal channel water at `dir`, in Voxels above sea level: only channels
+    /// whose true half-width holds the point, as the channels' own surfaces are filled.
+    fn normal_water(near: &Near, dir: [f64; 3]) -> f64 {
+        let mut w = f64::NEG_INFINITY;
+        for e in &near.edges {
+            let (s, t) = e.nearest(dir, near.planet);
+            let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+            if s < hw {
+                w = w.max(e.level_at(t));
+            }
+        }
+        for &(c, level) in &near.lakes {
+            if chord(dir, c) < LAKE_REACH * near.texel_chord {
+                w = w.max(level);
+            }
+        }
+        w
+    }
+
+    /// The curtain has no holes seen from in front (#370): of two Voxel columns next to each other
+    /// down a fall's face, the one with the lower ground has water up to the other's ground, so no
+    /// rock shows between them.
+    #[test]
+    fn the_curtain_of_a_junction_drop_shows_no_rock_between_neighbouring_columns() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let (mut pairs, mut open, mut worst) = (0, 0, 0.0f64);
+        for drop in junction_drops(6).iter().filter(|d| d.near.lakes.is_empty()) {
+            let h = &drop.near.edges[drop.hi];
+            let l = &drop.near.edges[drop.lo];
+            // The column before: its ground, its water and whether it is on the face.
+            let mut last: Option<(f64, f64, bool)> = None;
+            walk_lower_by(drop, REACH.min(60.0), 1.0 / VPM, |dir, _| {
+                let (_, t_q) = h.nearest(dir, planet);
+                let (s_q, hw_q) = from_the_higher(drop, dir);
+                let (s_r, t_r) = l.nearest(dir, planet);
+                let hw_r = l.hw[0] + (l.hw[1] - l.hw[0]) * t_r;
+                let q_w = h.level_at(t_q);
+                let r_w = l.level_at(t_r);
+                let ease = (0.4 * (q_w / VPM - (r_w / VPM - depth(hw_r)))).max(2.0);
+                if q_w - r_w <= LEDGE * VPM || s_q > hw_q + ease || s_r > hw_q {
+                    last = None;
+                    return;
+                }
+                let near = Near::build_map(m, &[dir], 1.0).expect("a near at a drop walk point");
+                let elev = m.fields_at_map(dir).elevation;
+                let sh = near.shape(dir, elev, 0.0, 1.0);
+                let ground = elev + sh.offset;
+                let face = ground > r_w + 1.0 && ground < q_w - 0.02 * VPM;
+                if let Some((g, w, was)) = last {
+                    let (top, low_water, on_face) = if g > ground {
+                        (g, sh.water, was)
+                    } else {
+                        (ground, w, face)
+                    };
+                    if on_face {
+                        pairs += 1;
+                        let gap = top - low_water;
+                        if gap > 1e-3 {
+                            open += 1;
+                            worst = worst.max(gap);
+                        }
+                    }
+                }
+                last = Some((ground, sh.water, face));
+            });
+        }
+        assert!(pairs > 100, "{pairs} column pairs on a face");
+        assert_eq!(
+            open, 0,
+            "{open} of {pairs} column pairs show rock, up to {worst:.2} Voxels"
+        );
+    }
+
+    /// A drop where two rivers meet throws spray as a steep reach does (#371): each junction
+    /// drop of [`MIST_FALL_DROP_M`] or more on the test Planet has a foot by it, but where the
+    /// walk finds no face, ice covers it or a lake holds it. A junction's foot is at the surface
+    /// of open water (not in rock, not under water), and no two feet are one fall's.
+    #[test]
+    fn a_drop_where_two_rivers_meet_has_a_mist_foot() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let feet = crate::rivers::mist_falls(m, machine::threads());
+        let apart = |a: [f64; 3], b: [f64; 3]| {
+            (0..3)
+                .map(|k| (a[k] - b[k]) * (a[k] - b[k]))
+                .sum::<f64>()
+                .sqrt()
+                / VPM
+        };
+        let (mut drops, mut listed) = (0, 0);
+        for drop in junction_drops(usize::MAX) {
+            if drop.hi_m - drop.lo_m < brick_store::MIST_FALL_DROP_M + 1.0
+                || !drop.near.lakes.is_empty()
+            {
+                continue;
+            }
+            let up = m.warp().inverse_direction(drop.node, 1.0);
+            if m.fields_at(up).ice > drop.lo_m * VPM {
+                continue;
+            }
+            drops += 1;
+            let at = up.map(|c| c * (planet + drop.lo_m * VPM));
+            if feet.iter().any(|foot| apart(foot.at, at) < 60.0) {
+                listed += 1;
+            }
+        }
+        assert!(drops > 0, "no junction drop on the test Planet");
+        assert!(
+            listed * 10 >= drops * 9,
+            "{listed} of {drops} junction drops have a foot"
+        );
+        // The junctions' own feet, those that the runs do not have.
+        let runs = crate::rivers::falls::run_feet(m, machine::threads());
+        let others = &feet[runs.len()..];
+        assert!(!others.is_empty(), "no foot from a junction drop");
+        for foot in others {
+            let out = foot.at.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let up = foot.at.map(|x| x / out);
+            let mut cache = WarpCache::default();
+            let dir = m.warped_direction(up, 1.0, &mut cache);
+            let near = Near::build_map(m, &[dir], 1.0).expect("a river at a foot");
+            let elevation = m.fields_at_map(dir).elevation;
+            let shaped = near.shape_cached(dir, elevation, 0.0, 1.0, &mut cache);
+            let level = out - planet;
+            assert!(
+                (shaped.water - level).abs() < 0.5 * VPM && elevation + shaped.offset < level,
+                "water {} and ground {} at a foot at {level}",
+                shaped.water,
+                elevation + shaped.offset
+            );
+            assert!(
+                feet.iter()
+                    .filter(|other| apart(other.at, foot.at) < 20.0)
+                    .count()
+                    == 1,
+                "two feet for one fall"
+            );
+        }
+    }
+
+    /// The fall close by at 20.813 N 51.153 E on the home Planet drops 25 m where two rivers meet,
+    /// with no steep reach: its foot is listed, in the pool (#371).
+    #[test]
+    #[ignore = "slow without a cached map: builds the full-size world map, minutes"]
+    // The platform's trig is fine to name a place to look at: nothing is made from it.
+    #[allow(clippy::disallowed_methods)]
+    fn the_junction_drop_by_the_home_planets_near_fall_has_a_mist_foot() {
+        use crate::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, cache};
+        let dir = cache::default_dir();
+        let m = cache::load_or_build(
+            dir.as_deref(),
+            0xB4A7_A9AC,
+            WORLD_MAP_SIZE,
+            WORLD_RADIUS,
+            machine::threads(),
+        )
+        .map;
+        let started = std::time::Instant::now();
+        let runs = crate::rivers::falls::run_feet(&m, machine::threads());
+        let runs_took = started.elapsed();
+        let feet = crate::rivers::mist_falls(&m, machine::threads());
+        eprintln!(
+            "{} feet of runs in {runs_took:.2?}, {} of junctions, {:.2?} for the list on {} threads",
+            runs.len(),
+            feet.len() - runs.len(),
+            started.elapsed() - runs_took,
+            machine::threads()
+        );
+        let (lat, lon) = (20.813_337_f64.to_radians(), 51.153_423_f64.to_radians());
+        let place = [lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()]
+            .map(|c| c * (f64::from(m.radius()) + 1394.0 * VPM));
+        let near: Vec<_> = feet[runs.len()..]
+            .iter()
+            .filter(|foot| {
+                (0..3)
+                    .map(|k| (foot.at[k] - place[k]) * (foot.at[k] - place[k]))
+                    .sum::<f64>()
+                    .sqrt()
+                    < 60.0 * VPM
+            })
+            .collect();
+        eprintln!("by the near fall: {near:?}");
+        assert_eq!(near.len(), 1, "one junction foot by the near fall");
+        assert!(near[0].drop_m > 20.0, "{}", near[0].drop_m);
+    }
+
+    /// The reaches of tall falls are routed the same at 1, 4 and all threads, and every river
+    /// there comes to an end going down: no river is routed round in a ring (#370).
+    #[test]
+    fn tall_falls_are_routed_the_same_at_any_thread_count() {
+        let m = map();
+        let routes = crate::rivers::FallRoutes::build(m, 1);
+        for threads in [4, machine::threads()] {
+            assert!(
+                routes == crate::rivers::FallRoutes::build(m, threads),
+                "{threads}"
+            );
+        }
+        // The falls listed for their spray: some, the same at any thread count, each with a
+        // mist at least as big as a small fall's, no two in one place and none under a
+        // Glacier's ice.
+        let great = crate::rivers::mist_falls(m, 1);
+        for threads in [4, machine::threads()] {
+            assert!(great == crate::rivers::mist_falls(m, threads), "{threads}");
+        }
+        assert!(!great.is_empty(), "no great fall");
+        assert!(
+            great.iter().all(|g| g.size[0] >= brick_store::MIST_SIZE[0]
+                && g.size[1] >= brick_store::MIST_SIZE[1])
+        );
+        let mut places = std::collections::BTreeSet::new();
+        let planet = f64::from(m.radius());
+        for fall in &great {
+            let at = fall.at.map(f64::from);
+            let out = at.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let height = out - planet;
+            assert!(
+                places.insert(at.map(|x| x.round() as i64)),
+                "two feet at {at:?}"
+            );
+            let ice = m.fields_at(at.map(|x| x / out)).ice;
+            assert!(ice <= height + 1.0, "a foot under {ice} of ice at {height}");
+        }
+        let (rerouted, undrawn) = routes.counts();
+        assert!(rerouted > 0 && undrawn > 0, "{rerouted} {undrawn}");
+        // No strip of water from nothing on a hillside: a river that nothing runs into and that
+        // is one reach long is on nearly flat ground.
+        let bits = m.river_bits();
+        let is_river = |(f, i, j): (usize, u32, u32)| {
+            let at = m.index_of(f, i, j);
+            bits[at as usize / 64] >> (at % 64) & 1 != 0
+        };
+        let drawn: Vec<_> = (0..(bits.len() * 64) as u32)
+            .filter(|&at| bits[at as usize / 64] >> (at % 64) & 1 != 0)
+            .filter_map(|at| {
+                let from = m.texel_of(at);
+                routes.receiver(m, from).map(|to| (from, to))
+            })
+            .collect();
+        let fed: std::collections::BTreeSet<_> = drawn.iter().map(|&(_, to)| to).collect();
+        for &(at, to) in &drawn {
+            if fed.contains(&at) || is_river(to) {
+                continue;
+            }
+            let steep = crate::rivers::falls::slope(m, m.index_of(at.0, at.1, at.2));
+            assert!(
+                steep.is_none_or(|s| s <= crate::rivers::falls::LONE_SLOPE),
+                "a lone reach from {at:?} on a slope of {steep:?}"
+            );
+        }
+        for mut at in river_texels(threshold_code(area())) {
+            let mut steps = 0;
+            while let Some(next) = routes.receiver(m, at) {
+                at = next;
+                steps += 1;
+                assert!(steps < 10_000, "a ring at {at:?}");
+            }
+        }
+    }
+
+    /// Every column of a tall fall from its lip to its foot is covered (#370): walking each
+    /// reach's centreline, and lines beside it, a Voxel at a time, the column has water over its
+    /// ground and of two neighbours the one with the lower ground has water up to the other's, so
+    /// no rock shows between them; the columns are the same at 1, 4 and all threads.
+    #[test]
+    fn each_column_of_a_tall_fall_is_covered_from_lip_to_foot() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let tall: Vec<(usize, u32, u32)> = river_texels(threshold_code(area()))
+            .into_iter()
+            .filter(|&at| m.falls().tall(m, at) && m.falls().receiver(m, at).is_some())
+            .collect();
+        assert!(tall.len() >= 20, "{} tall reaches", tall.len());
+        // The columns of each reach: along lines a third of the channel apart.
+        let columns = |&(f, i, j): &(usize, u32, u32)| -> Vec<Vec<(f64, f64)>> {
+            let (jx, jy) = jitter_of(m.seed(), f, i, j, 0);
+            let start = m.node_of(f, f64::from(i) + jx * JITTER, f64::from(j) + jy * JITTER);
+            let near = near_at(start, 1.0).expect("a river at its own node");
+            let Some(edge) = near.edges.iter().find(|e| chord(e.pts[0], start) < 1e-9) else {
+                return Vec::new();
+            };
+            let near = Near::build_map(m, &edge.pts, 1.0).expect("a river along its own reach");
+            let hw = edge.hw[0].min(edge.hw[1]);
+            [-0.6, -0.3, 0.0, 0.3, 0.6]
+                .iter()
+                .map(|across| {
+                    let off = across * hw * VPM / planet;
+                    let mut dirs: Vec<[f64; 3]> = Vec::new();
+                    for seg in edge.pts.windows(2) {
+                        let side = norm(cross(seg[0], sub(seg[1], seg[0])));
+                        let n = (chord(seg[0], seg[1]) * planet).ceil().max(1.0) as usize;
+                        for k in 0..n {
+                            let t = k as f64 / n as f64;
+                            let on = norm(add(seg[0], mul(sub(seg[1], seg[0]), t)));
+                            let dir = norm(add(on, mul(side, off)));
+                            // Beside a bend the line jumps at the joint between two stretches:
+                            // the columns it jumps over are walked too.
+                            if let Some(&last) = dirs.last() {
+                                let gap = (chord(last, dir) * planet).ceil() as usize;
+                                for g in 1..gap {
+                                    let share = g as f64 / gap as f64;
+                                    dirs.push(norm(add(last, mul(sub(dir, last), share))));
+                                }
+                            }
+                            dirs.push(dir);
+                        }
+                    }
+                    dirs.into_iter()
+                        .map(|dir| {
+                            let (elev, shape) = shaped(&near, dir, 1.0);
+                            (elev + shape.offset, shape.water)
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let lines = machine::par_map(&tall, 1, 1, columns);
+        for threads in [4, machine::threads()] {
+            let again = machine::par_map(&tall, 1, threads, columns);
+            let bits = |l: &[Vec<Vec<(f64, f64)>>]| {
+                l.iter()
+                    .flatten()
+                    .flatten()
+                    .map(|&(g, w)| (g.to_bits(), w.to_bits()))
+                    .collect::<Vec<_>>()
+            };
+            assert!(bits(&lines) == bits(&again), "{threads} threads differ");
+        }
+        let (mut pairs, mut dry, mut open, mut worst) = (0, 0, 0, 0.0f64);
+        let mut first = String::new();
+        for (reach, at) in lines.iter().zip(&tall) {
+            for line in reach {
+                for two in line.windows(2) {
+                    let ((g0, w0), (g1, w1)) = (two[0], two[1]);
+                    // Under the sea the sea covers it.
+                    if g0 <= 0.0 || g1 <= 0.0 {
+                        continue;
+                    }
+                    pairs += 1;
+                    if w0 <= g0 {
+                        dry += 1;
+                        if first.is_empty() {
+                            first = format!("dry {at:?}: ground {g0:.1}, water {w0:.1}");
+                        }
+                        continue;
+                    }
+                    let (top, low) = if g0 > g1 { (g0, w1) } else { (g1, w0) };
+                    if top - low > 1e-3 {
+                        open += 1;
+                        worst = worst.max(top - low);
+                    }
+                }
+            }
+        }
+        eprintln!("{} reaches, {pairs} pairs", tall.len());
+        assert!(pairs > 100_000, "{pairs} column pairs");
+        assert_eq!(
+            (dry, open),
+            (0, 0),
+            "of {pairs} column pairs {dry} are dry and {open} show rock, up to {worst:.1} Voxels; {first}"
+        );
+    }
+
+    /// Every junction ledge at or over [`LEDGE`] has a continuous curtain of water down its
+    /// face, from the upper water to the lower water: walking the lower channel from the shared
+    /// node over the higher channel's cap reach, every point is wet (its channel or the
+    /// curtain), the face above the lower water where no channel covers carries a sheet of
+    /// `min(upper water, ground + CURTAIN)` no thicker than [`CURTAIN`] Voxels, and the sheet
+    /// is as wide as the higher river's half-width across the face.
+    #[test]
+    fn each_junction_drop_has_a_continuous_curtain_from_the_lip_to_the_foot() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let drops = junction_drops(6);
+        assert!(drops.len() >= 4, "{} drops found", drops.len());
+        let (mut drops_checked, mut face_points, mut full) = (0, 0, 0);
+        let (mut width_checked, mut outside_checked) = (0, 0);
+        for (di, drop) in drops.iter().enumerate() {
+            let h = &drop.near.edges[drop.hi];
+            let l = &drop.near.edges[drop.lo];
+            let mut here_face = 0;
+            let mut here_full = 0;
+            let mut width_pts: Vec<[f64; 3]> = Vec::new();
+            let mut in_reach = 0;
+            walk_lower(drop, REACH.min(60.0), |dir, walked| {
+                // Distances from the two channels of the drop, and the cap's reach at the point.
+                let (_, t_q) = h.nearest(dir, planet);
+                let (s_q, hw_q) = from_the_higher(drop, dir);
+                let (s_r, t_r) = l.nearest(dir, planet);
+                let hw_r = l.hw[0] + (l.hw[1] - l.hw[0]) * t_r;
+                let q_w = h.level_at(t_q) / VPM;
+                let r_w = l.level_at(t_r) / VPM;
+                let bed_r = r_w - depth(hw_r);
+                let ease = (0.4 * (q_w - bed_r)).max(2.0);
+                let reach = hw_q + ease;
+                if q_w - r_w <= LEDGE || s_q > reach || s_r > hw_q {
+                    return;
+                }
+                in_reach += 1;
+                let Some(near) = Near::build_map(m, &[dir], 1.0) else {
+                    panic!("no near at a drop walk point");
+                };
+                let elev = m.fields_at_map(dir).elevation;
+                let sh = near.shape(dir, elev, 0.0, 1.0);
+                let ground = elev + sh.offset;
+                let normal = normal_water(&near, dir);
+                // Every point over the drop's face reach is wet: the upper channel, the
+                // curtain, another channel, or the lower water at its foot.
+                assert!(
+                    sh.water >= ground - 1e-6,
+                    "dry centreline at drop {di} at {walked:.2} m (ground {ground:.2}, water {:.2}, normal {normal:.2}, low {:.2}, high {:.2}, s_q {s_q:.2} reach {reach:.2})",
+                    sh.water,
+                    r_w * VPM,
+                    q_w * VPM
+                );
+                let on_face = sh.water > ground + 1e-6
+                    && normal <= ground + 1e-6
+                    && ground > r_w * VPM + 0.05 * VPM
+                    && ground < q_w * VPM - 0.02 * VPM;
+                if on_face {
+                    let thick = sh.water - ground;
+                    // The higher river's own segments near the lip may stand a fraction of a Voxel
+                    // over the one followed here, and the sheet is capped at the highest.
+                    let upper = near
+                        .edges
+                        .iter()
+                        .map(|e| e.level_at(e.nearest(dir, planet).1))
+                        .filter(|w| (w - q_w * VPM).abs() < 1.0)
+                        .fold(q_w * VPM, f64::max);
+                    let expected = upper.min(ground + CURTAIN);
+                    // A Glacier's ice lying on the face, however thin, leaves no curtain over it.
+                    let iced = sh.under_ice(ground + 1.0, elev);
+                    assert!(
+                        iced.water <= ground + 1.0,
+                        "curtain through a Glacier at drop {di} at {walked:.2} m: water {:.2} over ice {:.2}",
+                        iced.water,
+                        ground + 1.0
+                    );
+                    assert!(
+                        (sh.water - expected).abs() <= 1e-4 * VPM,
+                        "curtain at drop {di} at {walked:.2} m: water {:.3} not min(high {:.1}, ground {ground:.2} + {CURTAIN}) = {expected:.3}",
+                        sh.water,
+                        q_w * VPM
+                    );
+                    assert!(
+                        thick > 0.0 && thick <= CURTAIN + 1e-3,
+                        "curtain {thick:.3} Voxels thick over the face (ground {ground:.2}, water {:.2})",
+                        sh.water
+                    );
+                    here_face += 1;
+                    face_points += 1;
+                    if thick > 0.8 * CURTAIN {
+                        here_full += 1;
+                        full += 1;
+                        if width_pts.len() < 2 && ground > r_w * VPM + 0.5 * VPM {
+                            width_pts.push(dir);
+                        }
+                    }
+                }
+            });
+            assert!(
+                in_reach > 4,
+                "drop {di}: only {in_reach} points over its face reach"
+            );
+            // A drop from a lake's outlet lies under the lake's own water over its face, so
+            // there is no dry face to curtain; every other drop has one.
+            if drop.near.lakes.is_empty() {
+                assert!(
+                    here_face > 0,
+                    "drop {di} with no face above its lower water (high {:.2} m, low {:.2} m, widths {:.2}/{:.2} m)",
+                    drop.hi_m,
+                    drop.lo_m,
+                    drop.hi_hw,
+                    drop.lo_hw
+                );
+                assert!(
+                    here_full > 0,
+                    "drop {di}: no full-thickness curtain point ({here_face} face points)"
+                );
+            }
+            drop_checked_assert(drop);
+            drops_checked += 1;
+            let metres = planet / VPM;
+            for dir in width_pts {
+                let tan = l.tangent_at(dir);
+                let side = norm(cross(dir, tan));
+                let (sq0, tq0) = h.nearest(dir, planet);
+                let hw_q = h.hw[0] + (h.hw[1] - h.hw[0]) * tq0;
+                let _ = sq0;
+                // Across the face within the higher river's width: the curtain is there.
+                for k in -4..=4 {
+                    let off = f64::from(k) / 4.0 * 0.8 * hw_q;
+                    let q = norm(add(dir, mul(side, off / metres)));
+                    let Some(near) = Near::build_map(m, &[q], 1.0) else {
+                        continue;
+                    };
+                    let elev = m.fields_at_map(q).elevation;
+                    let sh = near.shape(q, elev, 0.0, 1.0);
+                    let ground = elev + sh.offset;
+                    let normal = normal_water(&near, q);
+                    let (_, t_l) = l.nearest(q, planet);
+                    let r_w = l.level_at(t_l);
+                    let (_, t_h) = h.nearest(q, planet);
+                    let q_w = h.level_at(t_h);
+                    let (s_h, hw_h) = from_the_higher(drop, q);
+                    // Across a face that runs at a slant to the lower channel a point may leave
+                    // the higher river's width and its ledge's ramp, where no curtain is due.
+                    let under_the_lip = s_h <= hw_h + (q_w - r_w) / VPM / LEDGE_SLOPE;
+                    if under_the_lip
+                        && normal <= ground + 1e-6
+                        && ground > r_w + 0.05 * VPM
+                        && ground < q_w - 0.02 * VPM
+                    {
+                        let thick = sh.water - ground;
+                        assert!(
+                            thick > 0.0 && thick <= CURTAIN + 1e-3,
+                            "width curtain at drop {di}, {off:.1} m across (half-width {:.1} m): thick {thick:.3}, ground {ground:.2}, water {:.2}",
+                            drop.hi_hw,
+                            sh.water
+                        );
+                        width_checked += 1;
+                    }
+                }
+                // Just beyond the river's width at the lip there is no curtain.
+                for sign in [-1.0, 1.0] {
+                    let off = sign * (hw_q + 1.5);
+                    let q = norm(add(dir, mul(side, off / metres)));
+                    let Some(near) = Near::build_map(m, &[q], 1.0) else {
+                        continue;
+                    };
+                    let elev = m.fields_at_map(q).elevation;
+                    let sh = near.shape(q, elev, 0.0, 1.0);
+                    let ground = elev + sh.offset;
+                    let normal = normal_water(&near, q);
+                    let (_, t_l) = l.nearest(q, planet);
+                    let r_w = l.level_at(t_l);
+                    let (_, t_h) = h.nearest(q, planet);
+                    let q_w = h.level_at(t_h);
+                    if normal <= ground + 1e-6
+                        && ground > r_w + 0.1 * VPM
+                        && ground < q_w - 0.1 * VPM
+                    {
+                        assert!(
+                            sh.water <= ground + 1e-6,
+                            "curtain beyond the river's width at drop {di} ({off:.1} m, half-width {:.1} m): water {:.2} over ground {ground:.2}",
+                            drop.hi_hw,
+                            sh.water
+                        );
+                        outside_checked += 1;
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "{drops_checked} drops, {face_points} face points ({full} full curtain), {width_checked} width samples, {outside_checked} outside"
+        );
+        assert!(drops_checked >= 4, "{drops_checked}");
+        assert!(full > 10, "{full} full-thickness face points");
+        assert!(width_checked > 0, "no width checked");
+        assert!(outside_checked > 0, "no outside checked");
+    }
+
+    /// The bounds hold over boxes near falls at levels 0 to 8: for every point of a box on a
+    /// drop's face, the ground is within the bounds' lowest and highest, the water no higher
+    /// than the bound's, and a wet point's water no lower than `water_low` (the reach's safe
+    /// end). The face is sampled at Voxel sizes from level 0 to 8.
+    #[test]
+    fn the_bounds_hold_over_the_boxes_near_falls_at_levels_0_to_8() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let metres = planet / VPM;
+        let drops = junction_drops(6);
+        assert!(drops.len() >= 4, "{} drops", drops.len());
+        // One full-curtain face point of each drop (the drop's node if none is found).
+        let mut centres: Vec<[f64; 3]> = Vec::new();
+        for drop in &drops {
+            let h = &drop.near.edges[drop.hi];
+            let l = &drop.near.edges[drop.lo];
+            let mut found = None;
+            walk_lower(drop, REACH.min(60.0), |dir, _| {
+                if found.is_some() {
+                    return;
+                }
+                let (s_q, t_q) = h.nearest(dir, planet);
+                let (_, t_r) = l.nearest(dir, planet);
+                let hw_q = h.hw[0] + (h.hw[1] - h.hw[0]) * t_q;
+                let hw_r = l.hw[0] + (l.hw[1] - l.hw[0]) * t_r;
+                let q_w = h.level_at(t_q) / VPM;
+                let r_w = l.level_at(t_r) / VPM;
+                let ease = (0.4 * (q_w - (r_w - depth(hw_r)))).max(2.0);
+                if q_w - r_w <= LEDGE || s_q > hw_q + ease {
+                    return;
+                }
+                let Some(near) = Near::build_map(m, &[dir], 1.0) else {
+                    return;
+                };
+                let elev = m.fields_at_map(dir).elevation;
+                let sh = near.shape(dir, elev, 0.0, 1.0);
+                let ground = elev + sh.offset;
+                if sh.water - ground > 0.9 * CURTAIN
+                    && normal_water(&near, dir) <= ground + 1e-6
+                    && ground > r_w * VPM + 0.2 * VPM
+                    && ground < q_w * VPM - 0.2 * VPM
+                {
+                    found = Some(dir);
+                }
+            });
+            centres.push(found.unwrap_or(drop.node));
+        }
+        let (mut checked, mut wet, mut curtain) = (0, 0, 0);
+        for dir in centres {
+            let (t1, t2) = crate::planet::tangents(dir);
+            for level in 0..=8usize {
+                let size = f64::from(1u32 << level);
+                // A box two bricks wide at this level about the face point.
+                let width = 2.0 * 8.0 * size / VPM;
+                let corners: Vec<[f64; 3]> = (0..8)
+                    .map(|k| {
+                        let (a, b) = ((k & 1) as f64 - 0.5, ((k >> 1) & 1) as f64 - 0.5);
+                        norm(add(
+                            dir,
+                            add(mul(t1, a * width / metres), mul(t2, b * width / metres)),
+                        ))
+                    })
+                    .collect();
+                let Some(near) = Near::build_map(m, &corners, size) else {
+                    continue;
+                };
+                let fields = m.field_range_map(&corners);
+                let bounds = near.bounds(&corners, fields.elevation, (0.0, 0.0));
+                if !bounds.reached {
+                    continue;
+                }
+                for k in 0..=10 {
+                    for l in 0..=10 {
+                        let (a, b) = (f64::from(k) / 10.0 - 0.5, f64::from(l) / 10.0 - 0.5);
+                        let p = norm(add(
+                            dir,
+                            add(mul(t1, a * width / metres), mul(t2, b * width / metres)),
+                        ));
+                        let elevation = m.fields_at_map(p).elevation;
+                        let sh = near.shape(p, elevation, 0.0, size);
+                        let ground = elevation + sh.offset;
+                        assert!(
+                            ground >= elevation.min(bounds.low) - 1e-5
+                                && ground <= elevation.max(bounds.high) + 1e-5,
+                            "level {level}: ground {ground} not in {} {} of {elevation}",
+                            bounds.low,
+                            bounds.high
+                        );
+                        if sh.water.is_finite() {
+                            wet += 1;
+                            assert!(
+                                sh.water <= bounds.water + 1e-5,
+                                "level {level}: water {} over bound {}",
+                                sh.water,
+                                bounds.water
+                            );
+                            assert!(
+                                sh.water >= bounds.water_low - 1e-5,
+                                "level {level}: water {} under water_low {}",
+                                sh.water,
+                                bounds.water_low
+                            );
+                            if sh.water - ground > 0.5 && sh.water - ground <= CURTAIN + 1e-3 {
+                                let normal = normal_water(&near, p);
+                                if normal <= ground + 1e-5 {
+                                    curtain += 1;
+                                }
+                            }
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("fall bounds: {checked} points, {wet} wet, {curtain} curtain");
+        assert!(checked > 2000, "{checked}");
+        assert!(wet > 100, "{wet} wet");
+        assert!(curtain > 0, "no curtain point in the fall bounds boxes");
+    }
+
+    /// A brick that holds the curtain's water is a river with the fall flag: the face's middle
+    /// (where `water_entry` asks `WaterAt`) is a fall's river at each drop.
+    #[test]
+    fn curtain_bricks_have_a_fall_entry() {
+        let m = map();
+        let radius = f64::from(m.radius());
+        let planet = radius;
+        let drops = junction_drops(6);
+        let mut found = 0;
+        for drop in &drops {
+            let h = &drop.near.edges[drop.hi];
+            let l = &drop.near.edges[drop.lo];
+            let mut face = None;
+            walk_lower(drop, 60.0, |dir, _| {
+                if face.is_some() {
+                    return;
+                }
+                let (s_q, t_q) = h.nearest(dir, planet);
+                let hw_q = h.hw[0] + (h.hw[1] - h.hw[0]) * t_q;
+                let (_, t_r) = l.nearest(dir, planet);
+                let hw_r = l.hw[0] + (l.hw[1] - l.hw[0]) * t_r;
+                let q_w = h.level_at(t_q) / VPM;
+                let r_w = l.level_at(t_r) / VPM;
+                let ease = (0.4 * (q_w - (r_w - depth(hw_r)))).max(2.0);
+                if q_w - r_w <= LEDGE || s_q > hw_q + ease {
+                    return;
+                }
+                let Some(near) = Near::build_map(m, &[dir], 1.0) else {
+                    return;
+                };
+                let elev = m.fields_at_map(dir).elevation;
+                let sh = near.shape(dir, elev, 0.0, 1.0);
+                let ground = elev + sh.offset;
+                if sh.water - ground > 0.9 * CURTAIN
+                    && normal_water(&near, dir) <= ground + 1e-6
+                    && ground > r_w * VPM + 0.2 * VPM
+                    && ground < q_w * VPM - 0.2 * VPM
+                {
+                    face = Some(dir);
+                }
+            });
+            let Some(dir) = face else { continue };
+            let near = Near::build_map(m, &[dir], 1.0).unwrap();
+            let Some(WaterAt::River { fall, .. }) = near.water_at(dir, 1.0) else {
+                panic!("no river at a curtain face point");
+            };
+            assert!(fall, "curtain brick entry has no fall flag");
+            found += 1;
+        }
+        assert!(found >= 2, "{found} curtain face bricks with a fall flag");
+    }
+
+    fn drop_checked_assert(drop: &Drop) {
+        let l = &drop.near.edges[drop.lo];
+        let h = &drop.near.edges[drop.hi];
+        assert!(l.hw[0] > 0.0 && l.hw[1] > 0.0 && h.hw[0] > 0.0 && h.hw[1] > 0.0);
+        assert!(drop.hi_m > drop.lo_m + LEDGE);
+    }
+
+    /// A curtain follows the river's cutoff at coarse levels: it is drawn at a size exactly
+    /// while both channels of the drop are drawn (each at least [`CUTOFF`] of a Voxel wide).
+    #[test]
+    fn a_coarse_curtain_is_drawn_exactly_while_the_river_is() {
+        let m = map();
+        let planet = f64::from(m.radius());
+        let drops = junction_drops(4);
+        assert!(drops.len() >= 3, "{} drops", drops.len());
+        let (mut checked, mut drawn, mut clear) = (0, 0, 0);
+        for (di, drop) in drops.iter().enumerate() {
+            let h = &drop.near.edges[drop.hi];
+            let l = &drop.near.edges[drop.lo];
+            // Find a face point with the full curtain thickness and no normal water.
+            let mut face = None;
+            walk_lower(drop, 60.0, |dir, _| {
+                if face.is_some() {
+                    return;
+                }
+                let (s_q, t_q) = h.nearest(dir, planet);
+                let (_, t_r) = l.nearest(dir, planet);
+                let hw_q = h.hw[0] + (h.hw[1] - h.hw[0]) * t_q;
+                let hw_r = l.hw[0] + (l.hw[1] - l.hw[0]) * t_r;
+                let q_w = h.level_at(t_q) / VPM;
+                let r_w = l.level_at(t_r) / VPM;
+                let ease = (0.4 * (q_w - (r_w - depth(hw_r)))).max(2.0);
+                if q_w - r_w <= LEDGE || s_q > hw_q + ease {
+                    return;
+                }
+                let Some(near) = Near::build_map(m, &[dir], 1.0) else {
+                    return;
+                };
+                let elev = m.fields_at_map(dir).elevation;
+                let sh = near.shape(dir, elev, 0.0, 1.0);
+                let ground = elev + sh.offset;
+                if sh.water - ground > 0.9 * CURTAIN
+                    && normal_water(&near, dir) <= ground + 1e-6
+                    && ground > r_w * VPM + 0.5 * VPM
+                    && ground < q_w * VPM - 0.5 * VPM
+                {
+                    face = Some(dir);
+                }
+            });
+            let Some(dir) = face else {
+                panic!("drop {di}: no full-curtain face point");
+            };
+            let elev = m.fields_at_map(dir).elevation;
+            let (_, t_h) = h.nearest(dir, planet);
+            let (_, t_l) = l.nearest(dir, planet);
+            let hwh = h.hw[0] + (h.hw[1] - h.hw[0]) * t_h;
+            let hwl = l.hw[0] + (l.hw[1] - l.hw[0]) * t_l;
+            for level in [0usize, 1, 3, 5, 7, 8, 9, 10, 11, 13] {
+                let size = f64::from(1u32 << level);
+                let size_m = size / VPM;
+                let drawn_h = 2.0 * hwh >= size_m * CUTOFF - 1e-9;
+                let drawn_l = 2.0 * hwl >= size_m * CUTOFF - 1e-9;
+                let want = drawn_h && drawn_l;
+                let Some(near) = Near::build_map(m, &[dir], size) else {
+                    assert!(
+                        !want,
+                        "drop {di} level {level} (size {size_m:.2} m): no near, but drawn {drawn_h}/{drawn_l}"
+                    );
+                    checked += 1;
+                    clear += 1;
+                    continue;
+                };
+                let sh = near.shape(dir, elev, 0.0, size);
+                let ground = elev + sh.offset;
+                let normal = normal_water_coarse(&near, dir, size_m);
+                let thick = sh.water - ground;
+                // The curtain is the water above any channel's own surface.
+                let curtain = sh.water > normal + 1e-6 && thick > 0.05 && thick <= CURTAIN + 1e-3;
+                assert_eq!(
+                    curtain, want,
+                    "drop {di} level {level} (size {size_m:.2} m), hw {hwh:.2}/{hwl:.2} m: curtain {curtain}, drawn {drawn_h}/{drawn_l}, thick {thick:.3} Voxels, ground {ground:.2}, water {:.2}, normal {normal:.2}",
+                    sh.water
+                );
+                checked += 1;
+                if curtain {
+                    drawn += 1;
+                } else {
+                    clear += 1;
+                }
+            }
+        }
+        eprintln!("coarse curtain: {checked} checks, {drawn} drawn, {clear} clear");
+        assert!(checked > 20, "{checked}");
+        assert!(drawn > 0 && clear > 0, "{drawn} drawn, {clear} clear");
+    }
+
+    /// Normal channel water at `dir` for a coarse level of Voxels `size_m` wide: channels at
+    /// least [`CUTOFF`] wide, inside their half-width (thickened as the shape carves them).
+    fn normal_water_coarse(near: &Near, dir: [f64; 3], size_m: f64) -> f64 {
+        let mut w = f64::NEG_INFINITY;
+        for e in &near.edges {
+            let (s, t) = e.nearest(dir, near.planet);
+            let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
+            if 2.0 * hw < size_m * CUTOFF {
+                continue;
+            }
+            if s < hw {
+                w = w.max(e.level_at(t));
+            }
+        }
+        w
     }
 }

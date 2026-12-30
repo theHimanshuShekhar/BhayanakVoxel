@@ -23,6 +23,9 @@
 // and of the sky's tables has a `// lighting:` comment, which the check of shaders.rs reads: ADR
 // 0005's row for Clouds is "primary only" until then.
 
+// The most feet of falls the uniform holds: the ceiling of the falls' list (brick-store `MAX_FALLS`).
+const MAX_FALLS = 24u;
+
 struct CloudU {
     // The camera, planet-centred, in metres; the Weather's held time in seconds.
     cam: vec4<f32>,
@@ -85,6 +88,14 @@ struct CloudU {
     // How far the clouds of the generation that is read have drifted since it was filled (metres): its
     // cells are read at the place moved by it.
     cl_shift: vec4<f32>,
+    // The feet of the falls near the camera (#371), in metres from the Planet's centre; `cfg.w` says
+    // how many hold a foot.
+    falls: array<vec4<f32>, MAX_FALLS>,
+    // The mist at each foot: its spread across and its height in metres in x and y.
+    fall_sizes: array<vec4<f32>, MAX_FALLS>,
+    // The share of the key light that gets past the land to each foot's mist, low in the ball in x
+    // and high in it in y (`mist_sun` in shade.wgsl).
+    fall_sun: array<vec4<f32>, MAX_FALLS>,
 }
 
 // The camera, the frame and `output` (the composite's image) are common.wgsl's.
@@ -477,6 +488,91 @@ fn ext_soft(p: vec3<f32>) -> f32 {
 }
 
 // ------------------------------------------------------------------------------------------
+// The falls' mist (#371, docs/water.md "Falls"): a light, low density at the foot of each fall
+// near the camera, in the same march and lit and shadowed like the clouds. `cfg.w` says how many
+// feet are in `cu.falls` (0: none, and the mist code does nothing). It drifts with the water time
+// and the wind the water reads (`frame.water` and `frame.water_wind`).
+// The mist at a fall's foot is a soft haze of spray: its density falls off as a Gaussian from a
+// middle just above the foot, `size.x` metres across, `size.y` down and `MIST_RISE` times that up,
+// and reaches nothing smoothly on every side, so it has no dome and no flat bottom. Its thickness is given as
+// the optical depth through its middle: a great fall's mist takes about three quarters of what is
+// behind it there and little at its sides, a small one's less (`size.z`).
+const MIST_DEPTH = 1.4;
+// The most the mist of feet that overlap takes a metre.
+const MIST_MAX_EXTINCTION = 0.12;
+// The exponent at which the mist ends, how many heights above the foot its middle stands, and how
+// many times its spread above the middle is that below it: the spray drifts up.
+const MIST_CUT = 3.4;
+const MIST_LIFT = 0.6;
+const MIST_RISE = 1.6;
+
+// Near and far distance of the ray in the ellipsoid about a foot that holds its mist; far < near if
+// it misses. The ellipsoid is the upper half's, which holds the lower one too.
+fn mist_span(ro: vec3<f32>, rd: vec3<f32>, foot: vec3<f32>, size: vec2<f32>) -> vec2<f32> {
+    let up = normalize(foot);
+    let out = ro - foot - up * (MIST_LIFT * size.y);
+    let across = sqrt(2.0 * MIST_CUT) * size.x;
+    let high = sqrt(2.0 * MIST_CUT) * size.y * MIST_RISE;
+    // Squeezed so that the ellipsoid is the unit ball.
+    let o = (out - up * dot(out, up)) / across + up * (dot(out, up) / high);
+    let d = (rd - up * dot(rd, up)) / across + up * (dot(rd, up) / high);
+    let a = dot(d, d);
+    let b = dot(o, d);
+    let h = b * b - a * (dot(o, o) - 1.0);
+    if h < 0.0 {
+        return vec2<f32>(0.0, -1.0);
+    }
+    let s = sqrt(h);
+    return vec2<f32>(-b - s, -b + s) / a;
+}
+
+fn fall_count() -> u32 {
+    return cu.cfg.w;
+}
+
+// The extinction per metre of the mist at `p`, summed over the feet near the camera, or 0 with none,
+// in x, and in y the share of the key light that the land lets through to it.
+fn mist_at(p: vec3<f32>) -> vec2<f32> {
+    let n = min(fall_count(), MAX_FALLS);
+    if n == 0u {
+        return vec2<f32>(0.0, 1.0);
+    }
+    let drift = frame.water_wind.xyz * frame.water.x;
+    let end = exp(-MIST_CUT);
+    var d = 0.0;
+    var lit = 0.0;
+    for (var i = 0u; i < n; i++) {
+        let foot = cu.falls[i].xyz;
+        let r = length(foot);
+        let up = select(vec3<f32>(0.0, 1.0, 0.0), foot / max(r, 1.0e-6), r > 1.0);
+        let rel = p - foot;
+        let size = cu.fall_sizes[i].xyz;
+        let along = dot(rel, up);
+        let flat = rel - up * along;
+        let h = along - MIST_LIFT * size.y;
+        let tall = size.y * select(1.0, MIST_RISE, h > 0.0);
+        let q = dot(flat, flat) / (2.0 * size.x * size.x) + h * h / (2.0 * tall * tall);
+        if q >= MIST_CUT {
+            continue;
+        }
+        let puff = (exp(-q) - end) / (1.0 - end);
+        // The wisps churn with the wind and the water time.
+        let w = nz((p - drift) / 8.0 + vec3<f32>(0.13, 0.29, 0.41)).g;
+        // Through the middle the ball's integral is sqrt(2 pi) of its spread.
+        let peak = MIST_DEPTH * size.z / (2.5066 * size.x);
+        let e = peak * puff * (0.6 + 0.6 * smoothstep(0.2, 0.85, w));
+        let sun = cu.fall_sun[i];
+        d += e;
+        lit += e * mix(sun.x, sun.y, smoothstep(0.35 * size.y, 1.6 * size.y, along));
+    }
+    return vec2<f32>(min(d, MIST_MAX_EXTINCTION), select(1.0, lit / d, d > 0.0));
+}
+
+fn mist_ext(p: vec3<f32>) -> f32 {
+    return mist_at(p).x;
+}
+
+// ------------------------------------------------------------------------------------------
 // The density cache (#337): `ext_at(p, false)` on a grid about the camera, in clipmap levels, coarse
 // first (the cell of each, in metres). A level is `cu.cache.y` cells on a side and `cu.cache.z` deep,
 // about the direction `cl_up`: a place's horizontal coordinates are the gnomonic ones in metres at
@@ -528,16 +624,24 @@ var<private> count_cache_samples = false;
 // holds the place, and the density function's elsewhere (and on the floor, which has no cache).
 fn ext_lit(p: vec3<f32>) -> f32 {
     let cached = cache_ext(p);
+    let mist = mist_ext(p);
     if cached >= 0.0 {
         if count_cache_samples {
             atomicAdd(&counters[C_CACHE_HIT], 1u);
+        }
+        if mist > 0.0 {
+            return cached + mist;
         }
         return cached;
     }
     if count_cache_samples {
         atomicAdd(&counters[C_CACHE_MISS], 1u);
     }
-    return ext_soft(p);
+    let clouds = ext_soft(p);
+    if mist > 0.0 {
+        return clouds + mist;
+    }
+    return clouds;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -712,9 +816,88 @@ struct Marched {
     entered: bool,
 }
 
+// The mist along one ray over `[t0, t1]`, the span inside the bounding spheres of the feet, lit
+// through the one `cloud_light` as the clouds are.
+fn march_mist(
+    ro: vec3<f32>,
+    rd: vec3<f32>,
+    t0: f32,
+    t1: f32,
+    jit: f32,
+    cos_t: f32,
+    amb_top: vec3<f32>,
+    amb_hor: vec3<f32>,
+) -> Marched {
+    var out: Marched;
+    out.l = vec3<f32>(0.0);
+    out.t = 1.0;
+    out.front = -1.0;
+    out.steps = 0u;
+    out.entered = false;
+    let len = t1 - t0;
+    if len <= 0.0 {
+        return out;
+    }
+    let n = clamp(u32(ceil(len / 0.5)), 4u, 128u);
+    let step = len / f32(n);
+    var t = t0 + jit * step;
+    var wsum = 0.0;
+    var dsum = 0.0;
+    var od_last = 0.0;
+    var t_od = -1.0e9;
+    for (var i = 0u; i < 128u && t < t1; i++) {
+        let p = ro + rd * t;
+        out.steps += 1u;
+        let at = mist_at(p);
+        let d = at.x;
+        if d > 1.0e-5 {
+            out.entered = true;
+            let a = 1.0 - exp(-d * step);
+            if a > 1.0e-5 {
+                var od_l = od_last;
+                if t - t_od >= cu.march.z {
+                    od_l = light_od(p);
+                    od_last = od_l;
+                    t_od = t;
+                }
+                // The mist is thin spray open to the whole sky, not the shaded base of a cloud: so
+                // `cloud_light` sees it where a layer has no base darkening. In the land's shadow the
+                // sky is all the light it has, and as a base it could not be seen there.
+                let hf = 0.6;
+                // lighting: Clouds
+                let s_light = cloud_light(
+                    od_l,
+                    cos_t,
+                    hf,
+                    // The Planet's shadow, and the land's (`mist_sun`).
+                    key_visible(p) * at.y,
+                    amb_top,
+                    amb_hor,
+                    ground_bounce(p, hf, amb_hor),
+                    0.45,
+                );
+                let w = out.t * a;
+                out.l += s_light * w;
+                wsum += w;
+                dsum += w * t;
+                out.t *= 1.0 - a;
+                if out.t < 0.01 {
+                    out.t = 0.0;
+                    break;
+                }
+            }
+        }
+        t += step;
+    }
+    if wsum > 0.0 {
+        out.front = dsum / wsum;
+    }
+    return out;
+}
+
 // `uv` is the pixel's place in the image, for the air's per-step transmittance (the extra EXTRA_AIR),
 // which `air` says to apply: the sky pass marches in no pixel's frame and has none.
-fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>, air: bool) -> Marched {
+fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>, air: bool, mist: bool) -> Marched {
     var out: Marched;
     out.l = vec3<f32>(0.0);
     out.t = 1.0;
@@ -906,13 +1089,89 @@ fn march_core(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>,
         out.front = dsum / wsum;
     }
     out.steps = steps;
+    if mist && fall_count() > 0u {
+        // The mist's spans on the ray: each foot's bounding ellipsoid clipped to the surface's
+        // distance, sorted along the ray and merged where they overlap, so a ray through two
+        // falls' mist marches each stretch of air once.
+        let nf = min(fall_count(), MAX_FALLS);
+        var segs: array<vec2<f32>, MAX_FALLS>;
+        var nsegs = 0u;
+        for (var i = 0u; i < nf; i++) {
+            let s = mist_span(ro, rd, cu.falls[i].xyz, cu.fall_sizes[i].xy);
+            let a = max(s.x, 0.0);
+            let b = min(s.y, t_max);
+            if b > a {
+                segs[nsegs] = vec2<f32>(a, b);
+                nsegs += 1u;
+            }
+        }
+        // Insertion sort by the start along the ray (at most 24 spans).
+        for (var i = 1u; i < nsegs; i++) {
+            let v = segs[i];
+            var j = i;
+            while (j > 0u && segs[j - 1u].x > v.x) {
+                segs[j] = segs[j - 1u];
+                j -= 1u;
+            }
+            segs[j] = v;
+        }
+        // Merge the overlapping spans, in place at the front of the array.
+        var merged = 0u;
+        for (var i = 0u; i < nsegs; i++) {
+            if merged > 0u && segs[i].x <= segs[merged - 1u].y {
+                segs[merged - 1u].y = max(segs[merged - 1u].y, segs[i].y);
+            } else {
+                segs[merged] = segs[i];
+                merged += 1u;
+            }
+        }
+        let cloud_start = select(1.0e30, seg_a.x, seg_a.y > seg_a.x);
+        let first_start = select(1.0e30, segs[0].x, merged > 0u);
+        var mo: Marched;
+        mo.l = vec3<f32>(0.0);
+        mo.t = 1.0;
+        mo.front = -1.0;
+        mo.steps = 0u;
+        mo.entered = false;
+        for (var i = 0u; i < merged; i++) {
+            let m = march_mist(ro, rd, segs[i].x, segs[i].y, jit, cos_t, amb_top, amb_hor);
+            mo.steps += m.steps;
+            mo.entered = mo.entered || m.entered;
+            if m.entered || m.t < 1.0 {
+                // Near to far: each span is seen through the ones before it.
+                mo.l += mo.t * m.l;
+                mo.t *= m.t;
+                if mo.front < 0.0 {
+                    mo.front = m.front;
+                }
+            }
+        }
+        out.steps += mo.steps;
+        out.entered = out.entered || mo.entered;
+        if mo.entered || mo.t < 1.0 {
+            if first_start < cloud_start {
+                let behind = out.l;
+                let behind_t = out.t;
+                let behind_front = out.front;
+                out.l = mo.l + mo.t * behind;
+                out.t = mo.t * behind_t;
+                out.front = select(behind_front, mo.front, mo.front >= 0.0);
+            } else {
+                out.l = out.l + out.t * mo.l;
+                out.t *= mo.t;
+                if out.front < 0.0 {
+                    out.front = mo.front;
+                }
+            }
+        }
+    }
     return out;
 }
 
 // The march seen from the camera: the air between it and the cloud's front is applied.
 fn march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, jit: f32, uv: vec2<f32>) -> Marched {
     let per_step = (cu.cache.w & EXTRA_AIR) != 0u;
-    var out = march_core(ro, rd, t_max, jit, uv, per_step);
+    var out = march_core(ro, rd, t_max, jit, uv, per_step, true);
     if out.front >= 0.0 {
         // The air between the camera and the cloud's front, applied once, with the `hazed` the
         // lit image's surfaces are hazed with: the cloud's light goes through it, and the air's own
@@ -1286,8 +1545,8 @@ fn sky_clouds_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let flat_b = cos(dphi) * towards - sin(dphi) * across;
     let da = normalize(cos_el * flat_a + sin_el * up);
     let db = normalize(cos_el * flat_b + sin_el * up);
-    let ma = march_core(cu.cam.xyz, da, 1.0e9, 0.5, vec2<f32>(0.5), false);
-    let mb = march_core(cu.cam.xyz, db, 1.0e9, 0.5, vec2<f32>(0.5), false);
+    let ma = march_core(cu.cam.xyz, da, 1.0e9, 0.5, vec2<f32>(0.5), false, false);
+    let mb = march_core(cu.cam.xyz, db, 1.0e9, 0.5, vec2<f32>(0.5), false, false);
     let l = 0.5 * (ma.l + mb.l);
     let t = 0.5 * (ma.t + mb.t);
     // lighting: Clouds
@@ -1315,7 +1574,7 @@ fn sky_mirror_pass(@builtin(global_invocation_id) id: vec3<u32>) {
     let half = 0.5 / vec2<f32>(f32(GROUND_SKY_W), f32(GROUND_SKY_H));
     let uv = clamp(vec2<f32>(abs(phi) / ATMO_PI, sin_el), half, 1.0 - half);
     let clear = textureSampleLevel(ground_sky_clear, nsamp, uv, 0.0);
-    let m = march_core(cu.cam.xyz, d, 1.0e9, 0.5, vec2<f32>(0.5), false);
+    let m = march_core(cu.cam.xyz, d, 1.0e9, 0.5, vec2<f32>(0.5), false, false);
     // lighting: Clouds
     textureStore(ground_sky_w, id.xy, vec4<f32>(to_stored(m.l) + m.t * clear.xyz, clear.w));
 }

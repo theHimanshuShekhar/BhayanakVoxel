@@ -57,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 40);
+    assert_eq!(GENERATOR_VERSION, 41);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -1001,6 +1001,7 @@ const LUSH_BOX: ([f64; 3], [f64; 3]) = (
 /// not the counts.
 /// The Glaciers (#418, generator 37) moved them all; the meadow and lush valley boxes were found
 /// again, and so were the bricks.
+/// The falls (#370, generator 41) moved the eighth hash, not its count.
 const COVER_GOLDEN: [(usize, u64); 8] = [
     (2037, 0x6d6ce288268c2ddd),
     (1495, 0x60ed2747fe7bfe54),
@@ -1009,7 +1010,7 @@ const COVER_GOLDEN: [(usize, u64); 8] = [
     (2149, 0x67de5e594b528162),
     (1986, 0xc57676543209998c),
     (2245, 0x01525b2e87f09618),
-    (1427, 0x817ce018d392e404),
+    (1427, 0x8d8115d8fc99a8df),
 ];
 
 #[test]

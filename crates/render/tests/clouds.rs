@@ -11,7 +11,7 @@
 
 mod common;
 
-use brick_store::{BrickStore, Material, VoxelCoord};
+use brick_store::{BrickCoord, BrickStore, FallFoot, Material, VoxelCoord};
 use common::{PRIMARY, check_golden, hardware_runs};
 use render::cloud_shadow::ShadowPlan;
 use render::sun::DEFAULT_ANGULAR_RADIUS;
@@ -2031,5 +2031,198 @@ fn a_reset_makes_the_next_frame_of_its_own_time_whole_generations_and_all() {
     assert!(
         off(&after, &want) <= 1e-6,
         "the reset frame's cache is not the fresh run's"
+    );
+}
+
+// ---- The falls' mist (#371, docs/water.md "Falls").
+
+/// A great fall's foot on the floor ahead of `look_at_the_floor`, as the client gathers it: in
+/// Voxels in the Planet's frame (the floor's top face is at x = GROUND_LEVEL).
+fn foot_ahead() -> FallFoot {
+    FallFoot {
+        at: [GROUND_LEVEL, 40.0, 0.0],
+        coord: BrickCoord([0, 0, 0]),
+        size: brick_store::MIST_SIZE,
+        drop_m: brick_store::GREAT_FALL_DROP_M as f32,
+        fade: 1.0,
+    }
+}
+
+/// Looking down at the floor from 2 m up, at the place `foot_ahead` is.
+fn floor_view() -> Camera {
+    view_at(0.0, -45.0)
+}
+
+#[test]
+fn a_clear_sky_with_no_fall_near_runs_no_pass_and_a_fall_adds_mist() {
+    let camera = floor_view();
+    let mut gpu = gpu(WIDTH, HEIGHT);
+    let clear = frames(&mut gpu, &camera, 4);
+    assert_eq!(gpu.weather(), Weather::Clear);
+    assert_eq!(
+        gpu.cloud_bytes(),
+        0,
+        "a clear sky with no fall holds no pass"
+    );
+    assert!(
+        gpu.timings().pass("clouds").is_none(),
+        "the cloud pass ran with no fall near and a clear sky"
+    );
+    // A fall at the foot: the pass runs under the clear sky with only the mist in it.
+    gpu.set_falls(&[foot_ahead()]);
+    gpu.set_cloud_counters(true);
+    let mist = frames(&mut gpu, &camera, FRAMES);
+    let changed = differing(&mist, &clear);
+    let counters = gpu.read_cloud_counters().expect("counters");
+    let maxd = mist
+        .rgba
+        .iter()
+        .zip(&clear.rgba)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    eprintln!(
+        "mist under a clear sky: {changed} of {} pixels differ, max {maxd}; counters {:?}",
+        WIDTH * HEIGHT,
+        counters.raw
+    );
+    assert!(
+        changed > (WIDTH * HEIGHT) as usize / 100,
+        "the mist moved only {changed} pixels"
+    );
+    assert!(counters.raw[render::clouds::Counters::PIXELS] > 0);
+    assert_eq!(counters.raw[render::clouds::Counters::BAD], 0);
+    assert!(
+        gpu.timings().pass("clouds").is_some(),
+        "no clouds pass recorded"
+    );
+    assert!(gpu.cloud_bytes() > 0, "the mist pass holds its images");
+    // Away again: the pass does not run and the frame is the clear sky's, bit for bit.
+    gpu.set_falls(&[]);
+    let after = frames(&mut gpu, &camera, 4);
+    assert_eq!(
+        after.rgba, clear.rgba,
+        "no fall near is the clear sky again"
+    );
+    assert_eq!(gpu.cloud_bytes(), 0);
+}
+
+/// The floor with a roof 12 m over it, wide enough that no sun ray from the mist of a fall 10 m
+/// ahead gets past.
+fn floor_under_a_roof() -> Scene {
+    let mut store = BrickStore::new();
+    let g = GROUND_LEVEL as i32;
+    for (x, y, z) in [
+        (g - 3..g, -96..96, -96..96),
+        (g + 240..g + 242, -500..200, -300..300),
+    ] {
+        for x in x {
+            for y in y.clone() {
+                for z in z.clone() {
+                    store.set(VoxelCoord([x, y, z]), Some(Material(1)));
+                }
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+#[test]
+fn the_mist_takes_the_lands_shadow() {
+    // A fall 10 m ahead, seen against the sky. The roof in view moves the exposure a few levels, so
+    // what is compared is what the mist adds to the sky behind it in each scene: in the sun it
+    // brightens the sky, in the land's shadow it can only dim it.
+    let camera = view_at(0.0, 0.0);
+    let foot = FallFoot {
+        at: [GROUND_LEVEL, -200.0, 0.0],
+        ..foot_ahead()
+    };
+    let draw = |scene: &Scene| {
+        let mut gpu = gpu(WIDTH, HEIGHT);
+        gpu.set_scene(scene).unwrap();
+        let clear = frames(&mut gpu, &camera, 4);
+        gpu.set_falls(&[foot]);
+        (clear, frames(&mut gpu, &camera, FRAMES))
+    };
+    let (open_clear, open) = draw(&side_floor());
+    let (roofed_clear, roofed) = draw(&floor_under_a_roof());
+    let light = |p: &[u8]| p[..3].iter().map(|&v| f64::from(v)).sum::<f64>() / 3.0;
+    let (mut pixels, mut in_sun, mut in_shade) = (0u32, 0.0, 0.0);
+    for i in (0..open.rgba.len()).step_by(4) {
+        let p = i..i + 4;
+        let behind = light(&open_clear.rgba[p.clone()]);
+        let behind_roofed = light(&roofed_clear.rgba[p.clone()]);
+        let added = light(&open.rgba[p.clone()]) - behind;
+        if (behind - behind_roofed).abs() <= 12.0 && added > 2.0 {
+            pixels += 1;
+            in_sun += added;
+            in_shade += light(&roofed.rgba[p]) - behind_roofed;
+        }
+    }
+    let darker = (in_sun - in_shade) / f64::from(pixels.max(1));
+    eprintln!("the mist in the land's shadow: {pixels} pixels, {darker:.1} levels darker");
+    assert!(
+        pixels > 200,
+        "too little mist against the sky: {pixels} pixels"
+    );
+    assert!(
+        darker > 3.0,
+        "the mist ignores the land's shadow: {darker:.1} levels"
+    );
+}
+
+#[test]
+fn the_mist_only_pass_is_recorded_on_both_profiles() {
+    for (name, profile, tier) in [
+        ("low-end", machine::Profile::LOW_END, CloudTier::FLOOR),
+        ("big", big_machine(), CloudTier::CEILING),
+    ] {
+        let mut gpu = gpu(64, 36);
+        gpu.set_cloud_profile(Some(profile));
+        gpu.set_cloud_tier(tier);
+        gpu.set_falls(&[foot_ahead()]);
+        gpu.set_cloud_counters(true);
+        frames(&mut gpu, &floor_view(), 4);
+        let counters = gpu.read_cloud_counters().expect("counters");
+        let pass = gpu
+            .timings()
+            .pass("clouds")
+            .unwrap_or_else(|| panic!("{name}: no clouds pass recorded"));
+        eprintln!("{name}: clouds pass recorded; counters {:?}", counters.raw);
+        assert!(!pass.name.is_empty(), "{name}: an empty pass name");
+        assert!(counters.raw[render::clouds::Counters::PIXELS] > 0, "{name}");
+        assert_eq!(counters.raw[render::clouds::Counters::BAD], 0, "{name}");
+    }
+}
+
+#[test]
+fn the_mist_is_the_same_at_a_held_water_time_and_moves_with_the_time_and_wind() {
+    let camera = floor_view();
+    let draw = |water_time: f64, wind: Option<[f32; 3]>| {
+        let mut gpu = gpu(96, 54);
+        gpu.set_water_time(water_time);
+        gpu.set_water_wind(wind);
+        gpu.set_falls(&[foot_ahead()]);
+        frames(&mut gpu, &camera, 4)
+    };
+    let a = draw(0.0, None);
+    let b = draw(0.0, None);
+    assert_eq!(a.rgba, b.rgba, "the same held water time is the same mist");
+    let later = draw(5.0, None);
+    let windy = draw(5.0, Some([-17.0, 0.0, 11.0]));
+    let raw = |x: &Image, y: &Image| {
+        x.rgba
+            .chunks(4)
+            .zip(y.rgba.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    assert!(
+        raw(&a, &later) > 0,
+        "the mist does not move with the water time"
+    );
+    assert!(
+        raw(&later, &windy) > 0,
+        "the mist does not move with the wind"
     );
 }

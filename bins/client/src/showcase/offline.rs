@@ -421,6 +421,12 @@ fn fly(
                 -over
             ));
         }
+        let falls = brick_store::nearest_fall_feet(
+            camera.position,
+            planet.map().mist_falls(),
+            &machine::profile(),
+        );
+        gpu.set_falls(&falls);
         let image = draw(&mut gpu, &camera, &pose, &render, &fit, date, t);
         write_png(&run.out.join(frame_name(frame)), &image)?;
         drawn += 1;

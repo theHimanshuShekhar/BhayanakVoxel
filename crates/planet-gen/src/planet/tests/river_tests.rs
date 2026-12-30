@@ -245,7 +245,7 @@ fn walk(
     let mut cache = detail::Cache::default();
     // The ground a quarter of a metre apart, for the 2 m window.
     let mut past = [0.0_f64; 8];
-    let mut last: Option<(f64, f64, bool, bool)> = None;
+    let mut last: Option<(f64, f64, bool, bool, bool)> = None;
     walk.profiles += 1;
     for (seen, m) in (-reach * 4..=reach * 4).enumerate() {
         // One cache for the whole walk: what a cache that is not a brick's holds is made for the
@@ -271,7 +271,7 @@ fn walk(
         }
         past[slot] = g;
         let by_fall = cache.current_near().is_some_and(|near| near.by_a_fall(d));
-        if let Some((lg, lw, llake, ljunction)) = last {
+        if let Some((lg, lw, llake, ljunction, lfall)) = last {
             // The old check in a quarter of a metre: a step over 2 m (a slope of 8) is a cliff.
             let jump = (g - lg).abs() / VPM;
             if jump > 2.0 {
@@ -314,9 +314,13 @@ fn walk(
             // the ground rises more than that) the dry sample is lower by the bank's own drop,
             // which the cliff checks above bound (a slope of at most 5), and not water.
             let bank = g.max(lg);
-            for (a, b, ground) in [(lw, w, bank), (w, lw, bank)] {
-                let wall = (a - ground.max(0.0)) / VPM;
-                if a > 0.0 && b == f64::NEG_INFINITY && wall > ledge {
+            for (a, b, own_ground, fall) in [(lw, w, lg, lfall), (w, lw, g, by_fall)] {
+                let wall = (a - bank.max(0.0)) / VPM;
+                // A fall's curtain is a sheet `CURTAIN` Voxels deep that follows the face down
+                // to the lower water; its side over a steep face is the sheet's edge, not a
+                // wall of water standing over the ground below.
+                let sheet = fall && a - own_ground <= rivers::CURTAIN + 1e-6;
+                if a > 0.0 && b == f64::NEG_INFINITY && wall > ledge && !sheet {
                     walk.walls += 1;
                     if wall > walk.worst.0 {
                         walk.worst = (
@@ -331,7 +335,7 @@ fn walk(
         if !lakes && !lake_now && w > f64::NEG_INFINITY && (w - g) / VPM > 13.0 {
             walk.deep += 1;
         }
-        last = Some((g, w, lake_now, junction));
+        last = Some((g, w, lake_now, junction, by_fall));
     }
 }
 

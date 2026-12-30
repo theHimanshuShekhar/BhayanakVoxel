@@ -823,6 +823,21 @@ impl Planet {
                 .offset
     }
 
+    /// Picture-only: the ground's height and the river's or lake's water above the sea at `point`
+    /// (negative infinity where there is none), in Voxels, as the Voxels of a level 0 brick have
+    /// them (but for caves, Formations and Plants).
+    #[doc(hidden)]
+    pub fn ground_and_water_cached(
+        &self,
+        point: [f64; 3],
+        cache: &mut PictureGround,
+    ) -> (f64, f64) {
+        let cache = &mut cache.0;
+        let fields = self.map.fields_at_sized(point, 1.0, &mut cache.warp);
+        let shaped = self.relief_at(point, distance(point), fields, 1.0, cache);
+        (fields.elevation + shaped.offset, shaped.water)
+    }
+
     /// What the ground is at `point`, `radius` from the centre, where the map's fields are
     /// `fields`, in a brick sampled `size` Voxels apart: the detail, and the channels of the
     /// rivers and lakes near it cut through that (#292). The ground's height is the map's
@@ -870,8 +885,10 @@ impl Planet {
                 water: f64::NEG_INFINITY,
                 bank: false,
                 kept: 1.0,
+                beneath_curtain: None,
             },
-        };
+        }
+        .under_ice(fields.ice, fields.elevation);
         (shaped, 1.0 + (steepening - 1.0) * shaped.kept)
     }
 
