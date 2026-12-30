@@ -69,6 +69,8 @@ client tests (`flying_away_and_back_...`, about 10 minutes on a Windows runner, 
 `client` and `render` crates at opt-level 2 (`--config profile.dev.package.<crate>.opt-level=2`),
 not the workspace's unoptimised build, for the same reason; the tests run as written, with debug
 assertions and overflow checks on.
+The build cache (`.github/actions/setup-rust`) is saved from failed jobs too: it holds compiled
+dependencies only, and a job that kept failing used to go on restoring its last green cache.
 cargo-nextest is pinned in `.github/actions/setup-nextest` (the version and the `taiki-e/install-action`
 commit), and the job installs the release binary, not a build.
 
