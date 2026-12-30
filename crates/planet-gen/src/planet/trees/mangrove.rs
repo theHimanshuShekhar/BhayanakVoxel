@@ -503,7 +503,7 @@ pub(in crate::planet) mod tests {
                 let coord = BrickCoord([coord.0[0], coord.0[1], coord.0[2] + lift]);
                 let mut with = planet.terrain(0, coord);
                 let was = with.clone();
-                full.grow_blades(0, coord, &mut with);
+                full.grow_blades(0, coord, None, &mut with);
                 blades += usize::from(with != was);
             }
         }
