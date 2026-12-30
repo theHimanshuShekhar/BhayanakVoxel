@@ -3,6 +3,8 @@
 //!
 //! The controls, which the overlay's help and the README list too, as the default bindings
 //! (`bindings.toml`) have them; the editor sees [`Action`]s and never a key (#150):
+//! - `B` turns Editing on and off; it starts off, and while it is off the tool keys, the wheel
+//!   and the palette do nothing;
 //! - `1` to `9` pick the hotbar slot, and the wheel steps along it;
 //! - `Alt` and the wheel make the Brush bigger or smaller, as `[` and `]` do;
 //! - `-` and `=` step the Material, and `G` switches between local up and the grid;
@@ -48,6 +50,9 @@ fn slot_of(action: Action) -> Option<usize> {
 
 #[derive(Debug, Default)]
 pub struct Editor {
+    /// Whether Editing is on: the hotbar, the Ghost and the tool inputs work. It starts off each
+    /// time the game opens.
+    pub editing: bool,
     /// The tool and Material picked. They are kept for the session, palette open or not.
     pub tool: Tool,
     /// The palette is open, and every key is for its search box.
@@ -64,10 +69,17 @@ impl Editor {
     /// Handles `input` while the mouse is `captured` (or not). Returns what to do with the mouse.
     pub fn input(&mut self, input: Input, captured: bool) -> Option<Grab> {
         match input {
-            Input::Action(Action::Palette) => self.toggle_palette(captured),
+            Input::Action(Action::Palette) if self.palette_open => self.toggle_palette(captured),
             Input::Action(Action::FreeMouse) if self.palette_open => self.toggle_palette(captured),
             // Typing in the search box is not for the game.
             _ if self.palette_open => None,
+            Input::Action(Action::ToggleEditing) => {
+                self.editing = !self.editing;
+                None
+            }
+            // Off, the tool keys and the wheel do nothing, and the palette stays closed.
+            _ if !self.editing => None,
+            Input::Action(Action::Palette) => self.toggle_palette(captured),
             Input::Action(action) => {
                 self.act(action);
                 None
@@ -155,10 +167,83 @@ mod tests {
         }
     }
 
+    /// An editor with Editing turned on, which the tool tests need.
+    fn editing() -> Editor {
+        let mut editor = Editor::default();
+        assert_eq!(editor.input(act(Action::ToggleEditing), false), None);
+        assert!(editor.editing);
+        editor
+    }
+
+    #[test]
+    fn editing_is_off_at_start_and_the_tool_inputs_do_nothing_until_b_turns_it_on() {
+        let mut editor = Editor::default();
+        assert!(!editor.editing);
+        let before = editor.tool;
+        for action in [
+            Action::Palette,
+            Action::Hotbar1,
+            Action::Hotbar5,
+            Action::Hotbar9,
+            Action::BrushSmaller,
+            Action::BrushBigger,
+            Action::MaterialPrevious,
+            Action::MaterialNext,
+            Action::ToggleAlignment,
+        ] {
+            for captured in [true, false] {
+                assert_eq!(editor.input(act(action), captured), None, "{action:?}");
+            }
+        }
+        for captured in [true, false] {
+            for lines in [-2.0, -1.0, 1.0, 2.0] {
+                assert_eq!(editor.input(wheel(lines), captured), None);
+                assert_eq!(editor.input(alt_wheel(lines), captured), None);
+            }
+        }
+        assert_eq!(editor.tool, before);
+        assert!(!editor.palette_open, "Tab leaves the palette closed");
+        assert!(!editor.editing, "none of those turns Editing on");
+        assert_eq!(editor.input(act(Action::ToggleEditing), true), None);
+        assert!(editor.editing);
+        assert_eq!(editor.input(act(Action::ToggleEditing), false), None);
+        assert!(!editor.editing);
+    }
+
+    #[test]
+    fn editing_on_again_keeps_the_tool_size_material_and_alignment_last_used() {
+        let mut editor = editing();
+        editor.input(act(Action::Hotbar5), true);
+        editor.input(act(Action::BrushBigger), true);
+        editor.input(act(Action::MaterialNext), true);
+        editor.input(act(Action::ToggleAlignment), true);
+        let used = editor.tool;
+        assert_ne!(used, Tool::default());
+        editor.input(act(Action::ToggleEditing), true);
+        assert!(!editor.editing);
+        editor.input(act(Action::ToggleEditing), true);
+        assert!(editor.editing);
+        assert_eq!(editor.tool, used);
+        editor.input(act(Action::BrushBigger), true);
+        assert_eq!(editor.tool.radius, used.radius + 1);
+    }
+
+    #[test]
+    fn b_in_the_palette_search_box_does_not_toggle_editing() {
+        let mut editor = editing();
+        editor.input(TAB, true);
+        assert!(editor.palette_open);
+        for captured in [true, false] {
+            assert_eq!(editor.input(act(Action::ToggleEditing), captured), None);
+        }
+        assert!(editor.editing);
+        assert!(editor.palette_open);
+    }
+
     #[test]
     fn number_keys_pick_the_tool_with_the_mouse_captured_or_released() {
         for captured in [true, false] {
-            let mut editor = Editor::default();
+            let mut editor = editing();
             for (key, slot) in [
                 (Action::Hotbar4, 3),
                 (Action::Hotbar1, 0),
@@ -176,7 +261,7 @@ mod tests {
 
     #[test]
     fn the_wheel_steps_along_the_hotbar_with_the_mouse_captured() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         editor.input(wheel(-1.0), true);
         assert_eq!(editor.tool.slot(), 1, "down is the next slot");
         editor.input(wheel(-2.0), true);
@@ -189,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_wheel_with_alt_sizes_the_brush_and_leaves_the_slot() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         let radius = editor.tool.radius;
         editor.input(alt_wheel(1.0), true);
         editor.input(alt_wheel(2.0), true);
@@ -205,7 +290,7 @@ mod tests {
 
     #[test]
     fn small_pieces_of_wheel_add_up_to_a_step() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         for _ in 0..3 {
             editor.input(wheel(-0.4), true);
         }
@@ -220,7 +305,7 @@ mod tests {
 
     #[test]
     fn the_wheel_released_is_left_to_the_panel_under_it() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         editor.input(wheel(-1.0), false);
         editor.input(alt_wheel(1.0), false);
         assert_eq!(editor.tool, Tool::default());
@@ -229,7 +314,7 @@ mod tests {
     #[test]
     fn the_brackets_and_the_material_keys_still_work_in_both_states() {
         for captured in [true, false] {
-            let mut editor = Editor::default();
+            let mut editor = editing();
             let radius = editor.tool.radius;
             editor.input(act(Action::BrushBigger), captured);
             assert_eq!(editor.tool.radius, radius + 1);
@@ -247,7 +332,7 @@ mod tests {
 
     #[test]
     fn actions_that_are_not_the_editors_are_not_taken() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         for action in [
             Action::Forward,
             Action::Up,
@@ -262,7 +347,7 @@ mod tests {
 
     #[test]
     fn tab_opens_the_palette_and_releases_the_mouse_and_closing_captures_it_again() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         assert_eq!(editor.input(TAB, true), Some(Grab::Release));
         assert!(editor.palette_open);
         // The mouse is now released.
@@ -272,7 +357,7 @@ mod tests {
 
     #[test]
     fn closing_the_palette_leaves_the_mouse_free_if_it_was_free_when_it_opened() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         assert_eq!(editor.input(TAB, false), None);
         assert!(editor.palette_open);
         assert_eq!(editor.input(TAB, false), None);
@@ -285,7 +370,7 @@ mod tests {
 
     #[test]
     fn escape_closes_the_palette_and_only_then() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         // Closed, Escape is the window's (it frees the mouse).
         assert_eq!(editor.input(ESCAPE, true), None);
         assert!(!editor.palette_open);
@@ -296,7 +381,7 @@ mod tests {
 
     #[test]
     fn typing_in_the_search_box_changes_neither_the_tool_nor_the_size_nor_the_material() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         editor.input(TAB, true);
         let before = editor.tool;
         for key in [
@@ -308,6 +393,7 @@ mod tests {
             Action::MaterialPrevious,
             Action::MaterialNext,
             Action::ToggleAlignment,
+            Action::ToggleEditing,
             Action::ToggleOverlay,
         ] {
             assert_eq!(editor.input(act(key), false), None);
@@ -318,12 +404,13 @@ mod tests {
         editor.input(act(Action::Hotbar3), true);
         editor.input(wheel(-3.0), true);
         assert_eq!(editor.tool, before);
+        assert!(editor.editing, "B is a letter in the search box");
         assert!(editor.palette_open);
     }
 
     #[test]
     fn the_keys_work_again_once_the_palette_is_closed() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         editor.input(TAB, true);
         editor.input(act(Action::Hotbar5), false);
         editor.input(TAB, false);
@@ -334,7 +421,7 @@ mod tests {
     #[test]
     fn the_picked_material_and_tool_persist_across_openings_of_the_palette() {
         let obsidian = MaterialTable::built_in().by_name("obsidian").unwrap().id;
-        let mut editor = Editor::default();
+        let mut editor = editing();
         editor.input(act(Action::Hotbar6), true);
         editor.input(TAB, true);
         editor.pick_material(obsidian);
@@ -347,7 +434,7 @@ mod tests {
 
     #[test]
     fn the_search_starts_empty_each_time_the_palette_opens() {
-        let mut editor = Editor::default();
+        let mut editor = editing();
         editor.input(TAB, true);
         editor.query = "OBSID".into();
         editor.input(TAB, false);
@@ -362,6 +449,8 @@ mod tests {
             !repeats(Action::Palette)
                 && !repeats(Action::Hotbar1)
                 && !repeats(Action::ToggleAlignment)
+                && !repeats(Action::ToggleEditing),
+            "a held B toggles once"
         );
     }
 }

@@ -148,6 +148,7 @@ fn coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones() {
 /// Pinned from a958c805.
 /// The Glaciers (#418, generator 37) moved them.
 /// Generator 38's train (#435) moved the spawn's level 13.
+/// The falls (#370, generator 41) moved levels 9 and 10 of the sea and the river.
 const PINNED: [(&str, [u64; 7]); 3] = [
     (
         "spawn",
@@ -166,8 +167,8 @@ const PINNED: [(&str, [u64; 7]); 3] = [
         [
             17135638252553173664,
             6181860144374484905,
-            6806520057950238402,
-            12168601644152108913,
+            10243071321890415340,
+            4614780311768052569,
             1675886914803870855,
             16176248026665548996,
             7699271287578594159,
@@ -178,8 +179,8 @@ const PINNED: [(&str, [u64; 7]); 3] = [
         [
             16150365819000403118,
             249136180478232747,
-            9354481293325811007,
-            12168601644152108913,
+            5404183862360531379,
+            4614780311768052569,
             1675886914803870855,
             16176248026665548996,
             7699271287578594159,
@@ -229,6 +230,7 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// Generator 38's train (#435: trees, the Mangrove coast) moved levels 6 and 8 of the ridged and
 /// river sites, and the plain's Plants, number and levels 6 and 8.
 /// A bed at least a Voxel under its water (#621, generator 40) moved level 0 of the river.
+/// The falls (#370, generator 41) moved the river site's Plants, not their number or its bricks.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
@@ -244,7 +246,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         "river",
         72,
         [
-            5662246060194568070,
+            6803127547718712029,
             9415406876088227926,
             7427679499950234076,
             6683370570275225717,
@@ -294,11 +296,12 @@ fn the_coarsest_bricks_are_the_pinned_ones() {
 /// Pinned from e4599baf, before the blocks, but for the river's level 10: bricks of level 10 and up
 /// have no leaning cliffs since (8 of its bricks changed, 18 Voxels).
 /// The Glaciers (#418, generator 37) moved them.
+/// The falls (#370, generator 41) moved the ridged site's level 10.
 const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
     (
         "ridged",
         [
-            5463606997426312939,
+            6078708031416270409,
             4925800902622914112,
             18201861206507711583,
             17777551459797785399,

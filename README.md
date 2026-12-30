@@ -111,7 +111,8 @@ prints the CPU prefetch simulator's report.
 
 | Input | Action |
 | --- | --- |
-| Click | Capture the mouse; click again to apply the tool. A Dig is made by holding the button |
+| `B` | Turn Editing on or off (off each time the game opens: no hotbar, no Ghost, and clicks and tool inputs change nothing) |
+| Click | Capture the mouse; with Editing on, click again to apply the tool. A Dig is made by holding the button |
 | `Esc` | Release the mouse |
 | `W` `A` `S` `D` | Walk |
 | `Shift` | Run |
@@ -119,17 +120,17 @@ prints the CPU prefetch simulator's report.
 | `Ctrl` or `C` | Crouch |
 | `F` | Turn the character's flight on or off: it flies where the view points (`Space` up, `Ctrl` or `C` down, `Shift` for the 50 m/s boost) and still collides; it stays on, landed or not, until `F` again |
 | `N` | Switch between walking and the debug noclip camera |
-| `1`-`9` | Pick a hotbar tool: dig sphere, cube or cylinder; place sphere, cube or cylinder; smooth sphere; flatten cube or cylinder |
-| Wheel | Step along the hotbar (mouse captured) |
-| `Alt` + wheel, or `[` `]` | Smaller or bigger Brush, from 1 Voxel up to 4 m across |
-| `Tab` | Open or close the Material palette: type to search, click a Material or press `Enter` for the first match |
-| `-` `=` | Previous or next Material (placed by place and flatten) |
-| `G` | Brush axes on the local up (snapped to 45 degrees) or on the world grid |
+| `1`-`9` | Pick a hotbar tool (Editing on): dig sphere, cube or cylinder; place sphere, cube or cylinder; smooth sphere; flatten cube or cylinder |
+| Wheel | Step along the hotbar (Editing on, mouse captured) |
+| `Alt` + wheel, or `[` `]` | Smaller or bigger Brush, from 1 Voxel up to 4 m across (Editing on) |
+| `Tab` | Open or close the Material palette (Editing on): type to search, click a Material or press `Enter` for the first match |
+| `-` `=` | Previous or next Material (Editing on; placed by place and flatten) |
+| `G` | Brush axes on the local up (snapped to 45 degrees) or on the world grid (Editing on) |
 | `R` | Switch between the Primary view and the Reference path tracer |
 | `V` | Cycle the debug views |
 | Arrow keys | Set the time of day, half an hour a press |
 | `P` | Stop or start the world clock |
-| `F1` | Show or hide the debug panel (the hotbar stays) |
+| `F1` | Show or hide the debug panel (the hotbar stays while Editing is on) |
 
 These are the defaults of `bins/client/bindings.toml`, which lists every action and says how an
 input is written. To rebind, make a `bindings.toml` of your own in the per-user config folder, beside

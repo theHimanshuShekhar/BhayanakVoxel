@@ -240,11 +240,15 @@ fn lod_rows(ui: &mut egui::Ui, lod: Option<&LodInfo>, controls: &mut Controls) {
 }
 
 /// The editing controls, as the help line says them (the README's table has the same).
-pub const TOOL_HELP: &str = "Click: apply the Brush (hold to dig), 1-9 or wheel: tool, \
-     Alt+wheel or [ ]: size, Tab: Material palette, - =: step the Material, G: local up / grid";
+pub const TOOL_HELP: &str = "B: Editing on / off, Click: apply the Brush (hold to dig), \
+     1-9 or wheel: tool, Alt+wheel or [ ]: size, Tab: Material palette, - =: step the Material, \
+     G: local up / grid";
 
 /// What the editing HUD shows: the hotbar, the dig in progress, and the Material palette.
 pub struct Hud<'a> {
+    /// Whether Editing is on: the hotbar, the Dig bar and the palette are drawn only then.
+    /// The stamina bar does not depend on it.
+    pub editing: bool,
     /// The label of each hotbar slot.
     pub slots: &'a [String],
     pub selected: usize,
@@ -278,35 +282,38 @@ pub fn swatch(linear: [f32; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Lays out the editing HUD on `ctx`, which is shown whether the debug panel is or not: the
-/// hotbar along the bottom, a bar for the Dig being held, and the palette when it is open. The
-/// search box of the palette edits `hud.palette`. Returns what the mouse did.
+/// Lays out the HUD on `ctx`, which is shown whether the debug panel is or not: while Editing
+/// is on, the hotbar along the bottom, a bar for the Dig being held, and the palette when it is
+/// open; the stamina bar whenever there is one. The search box of the palette edits
+/// `hud.palette`. Returns what the mouse did.
 pub fn hud(ctx: &Context, hud: Hud) -> Vec<HudEvent> {
     let mut events = Vec::new();
-    egui::Area::new(egui::Id::unique("hotbar"))
-        .anchor(Align2::CENTER_BOTTOM, [0.0, -12.0])
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.vertical_centered(|ui| ui.label(hud.status));
-                ui.horizontal(|ui| {
-                    for (slot, label) in hud.slots.iter().enumerate() {
-                        let button = Button::new(label.as_str())
-                            .selected(slot == hud.selected)
-                            .min_size(vec2(60.0, 44.0));
-                        if ui.add(button).clicked() {
-                            events.push(HudEvent::Slot(slot));
+    if hud.editing {
+        egui::Area::new(egui::Id::unique("hotbar"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -12.0])
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.vertical_centered(|ui| ui.label(hud.status));
+                    ui.horizontal(|ui| {
+                        for (slot, label) in hud.slots.iter().enumerate() {
+                            let button = Button::new(label.as_str())
+                                .selected(slot == hud.selected)
+                                .min_size(vec2(60.0, 44.0));
+                            if ui.add(button).clicked() {
+                                events.push(HudEvent::Slot(slot));
+                            }
                         }
-                    }
+                    });
                 });
             });
-        });
-    if let Some(progress) = hud.dig {
-        egui::Area::new(egui::Id::unique("dig progress"))
-            .anchor(Align2::CENTER_CENTER, [0.0, 56.0])
-            .interactable(false)
-            .show(ctx, |ui| {
-                ui.add(egui::ProgressBar::new(progress).desired_width(120.0));
-            });
+        if let Some(progress) = hud.dig {
+            egui::Area::new(egui::Id::unique("dig progress"))
+                .anchor(Align2::CENTER_CENTER, [0.0, 56.0])
+                .interactable(false)
+                .show(ctx, |ui| {
+                    ui.add(egui::ProgressBar::new(progress).desired_width(120.0));
+                });
+        }
     }
     if let Some(stamina) = hud.stamina {
         egui::Area::new(egui::Id::unique("stamina"))
@@ -320,7 +327,9 @@ pub fn hud(ctx: &Context, hud: Hud) -> Vec<HudEvent> {
                 );
             });
     }
-    if let Some(query) = hud.palette {
+    if hud.editing
+        && let Some(query) = hud.palette
+    {
         palette(ctx, query, hud.material, hud.status, &mut events);
     }
     events
@@ -679,6 +688,7 @@ mod tests {
         };
         let text = draw(&info, &mut controls());
         for key in [
+            "B: Editing on / off",
             "hold to dig",
             "1-9 or wheel: tool",
             "Alt+wheel or [ ]: size",
@@ -870,7 +880,12 @@ mod tests {
         assert!(seconds < crate::daylight::SHORTEST_DAY_SECONDS + 0.01);
     }
 
-    fn hud_text(slots: &[String], dig: Option<f32>, query: Option<&mut String>) -> String {
+    fn hud_text(
+        editing: bool,
+        slots: &[String],
+        dig: Option<f32>,
+        query: Option<&mut String>,
+    ) -> String {
         let ctx = Context::default();
         let mut query = query;
         let mut run = |ctx: &Context| {
@@ -878,6 +893,7 @@ mod tests {
             hud(
                 ctx,
                 Hud {
+                    editing,
                     slots,
                     selected: 1,
                     status: "dig cube 210 cm",
@@ -898,13 +914,14 @@ mod tests {
         text
     }
 
-    /// How many shapes the HUD draws with this stamina.
-    fn hud_shapes(stamina: Option<f32>) -> usize {
+    /// How many shapes the HUD draws with this Editing and stamina.
+    fn hud_shapes(editing: bool, stamina: Option<f32>) -> usize {
         let ctx = Context::default();
         let mut run = |ctx: &Context| {
             hud(
                 ctx,
                 Hud {
+                    editing,
                     slots: &[],
                     selected: 0,
                     status: "",
@@ -927,10 +944,22 @@ mod tests {
 
     #[test]
     fn the_stamina_bar_is_drawn_only_when_there_is_stamina_to_show() {
-        let none = hud_shapes(None);
-        assert!(hud_shapes(Some(0.5)) > none);
-        assert!(hud_shapes(Some(0.0)) > none);
-        assert_eq!(hud_shapes(None), none);
+        for editing in [true, false] {
+            let none = hud_shapes(editing, None);
+            assert!(hud_shapes(editing, Some(0.5)) > none);
+            assert!(hud_shapes(editing, Some(0.0)) > none);
+            assert_eq!(hud_shapes(editing, None), none);
+        }
+    }
+
+    #[test]
+    fn the_hotbar_is_laid_out_only_while_editing_and_the_stamina_bar_even_when_off() {
+        // Off, no hotbar is laid out and there is nothing else to draw.
+        assert_eq!(hud_shapes(false, None), 0);
+        // The stamina bar is not Editing's: it is drawn while off too.
+        assert!(hud_shapes(false, Some(0.5)) > hud_shapes(false, None));
+        // On, the hotbar is laid out even without stamina.
+        assert!(hud_shapes(true, None) > hud_shapes(false, None));
     }
 
     fn slots() -> Vec<String> {
@@ -938,28 +967,34 @@ mod tests {
     }
 
     #[test]
-    fn the_hotbar_and_the_selected_tool_are_always_drawn_and_the_palette_only_when_open() {
-        let text = hud_text(&slots(), None, None);
+    fn the_hotbar_is_drawn_only_while_editing_and_the_palette_only_when_open() {
+        let text = hud_text(true, &slots(), None, None);
         assert!(text.contains("dig cube 210 cm"), "{text}");
         assert!(
             text.contains("1\ndig\nsphere") && text.contains("2\ndig\ncube"),
             "{text}"
         );
         assert!(!text.contains("Materials"), "{text}");
+        // Off, neither the hotbar nor the palette is drawn, even with a palette query.
+        let mut query = String::new();
+        let text = hud_text(false, &slots(), None, Some(&mut query));
+        assert!(!text.contains("dig cube 210 cm"), "{text}");
+        assert!(!text.contains("1\ndig\nsphere"), "{text}");
+        assert!(!text.contains("Materials"), "{text}");
     }
 
     #[test]
     fn the_palette_lists_the_materials_that_match_the_search() {
         let mut all = String::new();
-        let text = hud_text(&slots(), None, Some(&mut all));
+        let text = hud_text(true, &slots(), None, Some(&mut all));
         assert!(text.contains("Materials (Tab to close)"), "{text}");
         assert!(text.contains("rock (hardness 6)"), "{text}");
         let mut query = "OBSID".to_string();
-        let text = hud_text(&slots(), None, Some(&mut query));
+        let text = hud_text(true, &slots(), None, Some(&mut query));
         assert!(text.contains("obsidian (hardness 8)"), "{text}");
         assert!(!text.contains("rock (hardness"), "{text}");
         let mut query = "zzz".to_string();
-        let text = hud_text(&slots(), None, Some(&mut query));
+        let text = hud_text(true, &slots(), None, Some(&mut query));
         assert!(text.contains("no Material matches"), "{text}");
     }
 
@@ -973,6 +1008,7 @@ mod tests {
                 events = hud(
                     ctx,
                     Hud {
+                        editing: true,
                         slots: &[],
                         selected: 0,
                         status: "",
