@@ -105,7 +105,7 @@ PR that changes the load or the loader runs both, the default and `--profile low
   reading), each `graphics_mhz` and `memory_mhz`. The client never changes clocks.
 - `gates.over`: names `gpu_memory` when `memory_reserved_peak_mib` went over `memory_cap_mib`; exit
   status 2 unless `--no-fail`. The cloud march's images (128 MiB under low-end) and the streaming
-  scene's 704 MiB gate are checked against the cap in the client's tests (`bench::budget`).
+  scene's 512 MiB low-end gate are checked against the cap in the client's tests (`bench::budget`).
 
 The 320 km world map takes 11 s to build on 8 threads of the dev box (it was 24 s before #264) and
 is kept in a file after the first build: `%LOCALAPPDATA%\bhayanakvoxel` on Windows,
