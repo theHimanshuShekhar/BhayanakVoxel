@@ -498,6 +498,7 @@ fn the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out() {
         evaluated += EVALUATED.with(|made| made.get()) - before;
     }
     let share = evaluated as f64 / made as f64;
+    println!("{evaluated} of {made} bricks worked out: {share:.3}");
     assert!(made > 20_000, "{made}");
     assert!(
         share < 0.2,

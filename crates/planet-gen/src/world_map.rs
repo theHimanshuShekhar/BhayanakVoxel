@@ -2744,6 +2744,28 @@ impl WorldMap {
         self.field_range_with(directions, size, true)
     }
 
+    /// The least that [`Fields::ice`] can be over the box of `directions` for Voxels `size` wide:
+    /// `None` where some of it may have no ice, or where the box is over more than a few texels.
+    pub(crate) fn ice_floor(&self, directions: &[[f64; 3]], size: f64) -> Option<f64> {
+        /// The most cells of the map along a side that are read, so that a coarse brick's box
+        /// costs no scan.
+        const CELLS: i32 = 4;
+        if self.glaciers.is_empty() {
+            return None;
+        }
+        let (low, high) = warp::direction_box(directions)?;
+        let warped = self.warp().warped_box_quick(low, high, size);
+        let FaceBox { face, x, y } = self.hull_of_box(warped)?;
+        // The hull is in cells' coordinates: a cell is read between its texel and the next.
+        let span = |(lo, hi): (f64, f64)| (crate::floor_i32(lo), crate::floor_i32(hi) + 1);
+        let (i, j) = (span(x), span(y));
+        if i.1 - i.0 > CELLS || j.1 - j.0 > CELLS {
+            return None;
+        }
+        let least = self.glaciers.lowest(face, i, j)?;
+        Some(self.ice_height(f64::from(least)))
+    }
+
     /// [`WorldMap::field_range_sized`] with the warp's range over the box not worked out lattice
     /// point by lattice point: looser by a few Voxels, and a good deal cheaper.
     pub(crate) fn field_range_loose(&self, directions: &[[f64; 3]], size: f64) -> FieldRange {
