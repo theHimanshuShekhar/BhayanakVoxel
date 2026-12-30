@@ -127,7 +127,7 @@ impl std::error::Error for RingsFull {}
 /// its longest range. A buffer that has had bricks written and freed for a long time is in tens of
 /// thousands of pieces, and looking along them for one that fits is what a frame cannot afford:
 /// this looks along the blocks, then along one.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Pool {
     /// Never empty blocks; in address order, and so are the ranges in them. Ranges never touch:
     /// ones that touch are one range.
@@ -140,7 +140,7 @@ struct Pool {
 /// Most ranges a block of a [`Pool`] holds before it is split in two.
 const BLOCK: usize = 512;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Block {
     ranges: Vec<Range<usize>>,
     /// The length of the longest of `ranges`.
@@ -363,7 +363,7 @@ enum Sizing {
 }
 
 /// What a scene of rings keeps besides the buffers.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Rings {
     sizing: Sizing,
     /// The records of `regions` that no region uses. There is one for every region that the
@@ -423,7 +423,7 @@ pub enum Rebuild {
 }
 
 /// A [`RingPatch`] in the making.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Patch {
     /// Regions unlisted since the last patch, by level and key: a level whose box one of them
     /// was on the edge of may have a smaller one now.
