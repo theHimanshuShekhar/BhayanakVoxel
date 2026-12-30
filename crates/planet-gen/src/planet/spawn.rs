@@ -462,6 +462,38 @@ struct Target {
     order: u32,
 }
 
+// MEASURE-BEGIN (temporary, not committed)
+pub mod work {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub static VIEWS: AtomicU64 = AtomicU64::new(0);
+    pub static LOS_TESTS: AtomicU64 = AtomicU64::new(0);
+    pub static LOS_SAMPLES: AtomicU64 = AtomicU64::new(0);
+    pub static EVALS: AtomicU64 = AtomicU64::new(0);
+    pub static TARGETS: AtomicU64 = AtomicU64::new(0);
+    pub static T_TRIES: AtomicU64 = AtomicU64::new(0);
+    pub static T_EVAL: AtomicU64 = AtomicU64::new(0);
+    pub static T_TARGETS: AtomicU64 = AtomicU64::new(0);
+    pub static T_SCORE: AtomicU64 = AtomicU64::new(0);
+    pub fn add(c: &AtomicU64, n: u64) {
+        c.fetch_add(n, Ordering::Relaxed);
+    }
+    pub fn report() -> String {
+        let g = |c: &AtomicU64| c.swap(0, Ordering::Relaxed);
+        format!(
+            "evals {} views {} los_tests {} los_samples {} targets {} | ms tries {} eval {} targets {} score {}",
+            g(&EVALS), g(&VIEWS), g(&LOS_TESTS), g(&LOS_SAMPLES), g(&TARGETS),
+            g(&T_TRIES) / 1000, g(&T_EVAL) / 1000, g(&T_TARGETS) / 1000, g(&T_SCORE) / 1000,
+        )
+    }
+    pub fn timed<R>(c: &AtomicU64, f: impl FnOnce() -> R) -> R {
+        let s = std::time::Instant::now();
+        let r = f();
+        add(c, s.elapsed().as_micros() as u64);
+        r
+    }
+}
+// MEASURE-END
+
 /// Finds the Spawn of `planet` on `threads` threads (the world map's build's threads, or all of
 /// the machine's when a map is stretched).
 pub(crate) fn find(planet: &Planet, threads: usize) -> Spawn {
@@ -475,12 +507,12 @@ pub(crate) fn find(planet: &Planet, threads: usize) -> Spawn {
     // Step 0 and 1: valley or plains land, in a temperate Biome, in the height band, safe. The
     // Biome is the column's (`Planet::biome_at`), not the texel's, so a Spawn on a border stays in
     // its Biome when the Biome borders are warped (#362).
-    let full_tries = seeded_tries(map, seed, |texel| {
+    let full_tries = work::timed(&work::T_TRIES, || seeded_tries(map, seed, |texel| {
         texel.elevation >= SEA_LEVEL
             && matches!(texel.family, Family::Valley | Family::Plains)
             && SPAWN_ELEVATIONS.contains(&texel.elevation)
-    });
-    let full_evals = evaluate_tries(planet, &full_tries, threads);
+    }));
+    let full_evals = work::timed(&work::T_EVAL, || evaluate_tries(planet, &full_tries, threads));
     let full = indices(&full_evals, &|e| {
         e.safe && e.biome.is_some_and(|biome| spawn_biomes.contains(&biome))
     });
@@ -615,6 +647,7 @@ fn indices(evals: &[Evaluated], want: &dyn Fn(&Evaluated) -> bool) -> Vec<usize>
 
 /// Evaluates one try: where it is, the cheap rules, and safety if it is land.
 fn evaluate(planet: &Planet, t: &Try) -> Evaluated {
+    work::add(&work::EVALS, 1);
     let map = planet.map();
     let direction = map.texel_direction(t.face, t.i, t.j);
     let mut cache = WarpCache::default();
@@ -708,8 +741,10 @@ pub(crate) fn far_from_volcanoes(
 /// Scores the candidate tries `indices` (indices into `evals`, in try order).
 fn score(planet: &Planet, evals: &[Evaluated], indices: &[usize], threads: usize) -> Vec<Scored> {
     let map = planet.map();
-    let targets = range_targets(map, threads);
-    machine::par_map(indices, TRY_PIECE, threads, |&k| {
+    let targets = work::timed(&work::T_TARGETS, || range_targets(map, threads));
+    work::add(&work::TARGETS, targets.len() as u64);
+    let _t = std::time::Instant::now();
+    let out = machine::par_map(indices, TRY_PIECE, threads, |&k| {
         let e = &evals[k];
         let view = best_view(map, e.direction, &targets);
         let water = water_within(map, e.direction);
@@ -735,7 +770,9 @@ fn score(planet: &Planet, evals: &[Evaluated], indices: &[usize], threads: usize
             view,
             score,
         }
-    })
+    });
+    work::add(&work::T_SCORE, _t.elapsed().as_micros() as u64);
+    out
 }
 
 /// The best of `scored` by score, the earliest try on a tie; with `need_view`, only those with a
@@ -804,6 +841,7 @@ fn range_targets(map: &WorldMap, threads: usize) -> Vec<Target> {
 /// The best view from `up`: the highest range target within 30 km in sight, from an eye 1.6 m over
 /// the map's height at the Spawn.
 fn best_view(map: &WorldMap, up: [f64; 3], targets: &[Target]) -> Option<View> {
+    work::add(&work::VIEWS, 1);
     let radius = f64::from(map.radius());
     let reach = f64::from(voxels(VIEW_M));
     let reach2 = reach * reach;
@@ -851,7 +889,9 @@ fn visible(map: &WorldMap, up: [f64; 3], eye_height: f64, target: &Target) -> bo
     let chord = distance(std::array::from_fn(|k| top[k] - eye[k]));
     let step = (map.chord() * 0.5).max(1.0);
     let samples = (chord / step).ceil().max(1.0) as usize;
+    work::add(&work::LOS_TESTS, 1);
     for k in 1..samples {
+        work::add(&work::LOS_SAMPLES, 1);
         let t = k as f64 / samples as f64;
         let p: [f64; 3] = std::array::from_fn(|i| eye[i] + (top[i] - eye[i]) * t);
         let r = distance(p);
