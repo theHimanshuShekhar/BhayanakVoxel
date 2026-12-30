@@ -28,8 +28,9 @@ const SEED: u64 = 0xB4A7_A9AC;
 const TILE: i64 = 64;
 const POINTS: usize = (TILE * TILE) as usize;
 /// Words the `stages` entry point writes for each point.
-const WORDS: usize = 12;
-const STAGE_NAMES: [(&str, usize, usize); 7] = [
+const WORDS: usize = 18;
+const STAGE_NAMES: [(&str, usize, usize); 8] = [
+    ("point positions", 12, 18),
     ("lookup, no warp", 0, 2),
     ("warp", 2, 5),
     ("lookup, warped", 5, 7),
@@ -42,20 +43,104 @@ const STAGE_NAMES: [(&str, usize, usize); 7] = [
 // ---------------------------------------------------------------------------------------------
 // Tile points.
 
+/// All the CPU sends for a tile: the place of its first point, in points of the tile's level
+/// along the two face axes, then the face and the level.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct Point {
-    at: [i32; 3],
-    /// 9 bits each of the x, y, z offset from `at` in 1/256 lattice point plus 256, then the
-    /// tile level in 4 bits.
-    packed: u32,
+struct Tile {
+    origin: [i32; 2],
+    face: u32,
+    level: u32,
 }
 
-impl Point {
-    /// The direction in 1/256 lattice point.
-    fn fine(&self) -> [i32; 3] {
-        std::array::from_fn(|a| (self.at[a] << 8) + ((self.packed >> (9 * a)) & 511) as i32 - 256)
+impl Tile {
+    fn new(key: part1::TileKey) -> Tile {
+        Tile {
+            origin: key.at.map(|a| a * TILE as i32),
+            face: u32::from(key.face),
+            level: u32::from(key.level),
+        }
     }
+}
+
+/// A point of a tile, in whole numbers.
+#[derive(Clone, Copy)]
+struct Point {
+    /// The direction in 1/256 lattice point, at sea level.
+    fine: [i32; 3],
+    /// The nearest lattice point (2 Voxels).
+    at: [i32; 3],
+    level: u32,
+}
+
+/// (a * b) >> s, rounded.
+fn mul_shift(a: u32, b: u32, s: u32) -> u32 {
+    ((u64::from(a) * u64::from(b) + (1 << (s - 1))) >> s) as u32
+}
+
+/// (sine, cosine) in Q31 of the angle `x` in Q31 radians, `x` at most 1: Taylor series.
+fn sin_cos(x: u32) -> (u32, u32) {
+    let x2 = mul_shift(x, x, 31);
+    let step = |c: u32, rest: u32| c - mul_shift(x2, rest, 31);
+    let sine = step(
+        357_913_941,
+        step(17_895_697, step(426_088, step(5_918, 54))),
+    );
+    let cosine = step(
+        1_073_741_824,
+        step(89_478_485, step(2_982_616, step(53_261, 592))),
+    );
+    (mul_shift(x, step(1 << 31, sine), 31), step(1 << 31, cosine))
+}
+
+/// 1 / sqrt(s) in Q30 for `s` in Q31 within [0.75, 1]: three Newton steps.
+fn inverse_sqrt(s: u32) -> u32 {
+    let mut r = (3_u32 << 29) - (s >> 2);
+    for _ in 0..3 {
+        let sr2 = mul_shift(s, mul_shift(r, r, 30), 31);
+        r = mul_shift(r, (3_u32 << 30) - sr2, 31);
+    }
+    r
+}
+
+/// Point `(i, j)` of `tile`: the cube face projection of `tile_directions`, in whole numbers.
+fn point_of(params: &Params, tile: &Tile, i: i32, j: i32) -> Point {
+    let angle = |a: usize, step: i32| {
+        let n = (tile.origin[a] + step) << tile.level;
+        // Voxels along the arc times 2^51 / radius, to Q31 radians.
+        let x = mul_shift(n.unsigned_abs(), params.head[1], 20);
+        let (sine, cosine) = sin_cos(x);
+        (n < 0, sine, cosine)
+    };
+    let (neg1, s1, c1) = angle(0, i);
+    let (neg2, s2, c2) = angle(1, j);
+    // (1, tan a, tan b) times cos a * cos b.
+    let v = [
+        mul_shift(c1, c2, 31),
+        mul_shift(s1, c2, 31),
+        mul_shift(c1, s2, 31),
+    ];
+    let square = v.iter().map(|&c| u64::from(c) * u64::from(c)).sum::<u64>();
+    let r = inverse_sqrt(((square + (1 << 30)) >> 31) as u32);
+    let major = (tile.face / 2) as usize;
+    let mut fine = [0; 3];
+    for (k, negative) in [!tile.face.is_multiple_of(2), neg1, neg2]
+        .into_iter()
+        .enumerate()
+    {
+        let size = mul_shift(mul_shift(v[k], r, 30), params.head[2], 31) as i32;
+        fine[(major + k) % 3] = if negative { -size } else { size };
+    }
+    Point {
+        fine,
+        at: fine.map(|c| (c + 128) >> 8),
+        level: tile.level,
+    }
+}
+
+fn twin_point(params: &Params, tiles: &[Tile], index: usize) -> Point {
+    let (i, j) = (index % TILE as usize, index / TILE as usize % TILE as usize);
+    point_of(params, &tiles[index / POINTS], i as i32, j as i32)
 }
 
 fn normalize(v: [f64; 3]) -> [f64; 3] {
@@ -87,22 +172,6 @@ fn tile_directions(key: part1::TileKey, sea: f64) -> Vec<[f64; 3]> {
         }
     }
     out
-}
-
-fn tile_points(key: part1::TileKey, sea: f64) -> Vec<Point> {
-    let sea_lattice = sea / 2.0;
-    tile_directions(key, sea)
-        .into_iter()
-        .map(|up| {
-            let at = up.map(|c| (c * sea_lattice).round() as i32);
-            let mut packed = u32::from(key.level) << 27;
-            for a in 0..3 {
-                let fine = (up[a] * sea_lattice * 256.0).round() as i32;
-                packed |= ((fine - (at[a] << 8) + 256) as u32) << (9 * a);
-            }
-            Point { at, packed }
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -294,11 +363,18 @@ fn mix_hash(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-fn params(map: &WorldMap, log2: u32) -> Params {
+fn params(map: &WorldMap, log2: u32, sea: f64) -> Params {
+    // The only floats: these constants of the Planet, made once.
+    assert!(sea.fract() == 0.0 && sea >= 600_000.0, "sea radius {sea}");
     let seed = trial::warp_seed(map);
     let share = trial::ridged_share(map);
     Params {
-        head: [log2, 0, 0, 0],
+        head: [
+            log2,
+            ((1_u64 << 51) as f64 / sea).round() as u32,
+            (sea * 128.0) as u32,
+            0,
+        ],
         warp_salts: std::array::from_fn(|n| {
             let (part, k) = (n / 5, n % 5);
             let salt = seed
@@ -390,42 +466,43 @@ fn pack_vector(v: [f64; 3]) -> [u32; 2] {
     [x | (y << 16), z]
 }
 
-fn ridge_tile(map: &WorldMap, params: &Params, points: &[Point]) -> Ridges {
+/// The boxes of one tile's cells, from its four corner points, and their corner vectors.
+fn ridge_tile(map: &WorldMap, params: &Params, tile: &Tile) -> Ridges {
     let mut out = Ridges {
         boxes: Vec::with_capacity(10),
         corners: Vec::new(),
         made: 0,
     };
-    let level = points[0].packed >> 27;
+    let level = tile.level;
+    let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let end = TILE as i32 - 1;
+        let at = point_of(params, tile, i * end, j * end).at;
+        for a in 0..3 {
+            low[a] = low[a].min(at[a]);
+            high[a] = high[a].max(at[a]);
+        }
+    }
+    // The tile bulges beyond its corners: by less than (its diagonal)^2 / (4 radius), in lattice
+    // points; 2 more for the roundings.
+    let diagonal = 45_i64 << level;
+    let margin = 2 + (diagonal * diagonal / i64::from(params.head[2] >> 6)) as i32;
     for (k, cell) in RIDGE_CELLS.into_iter().enumerate() {
         if params.amplitudes[k][1] == 0 || cell < (2 << level) {
-            out.boxes.extend([[0; 4]; 2]);
+            out.boxes
+                .extend([[0, 0, 0, out.corners.len() as i32], [0; 4]]);
             continue;
         }
         let shift = cell.trailing_zeros();
-        let (mut first, mut last) = ([i32::MAX; 3], [i32::MIN; 3]);
-        for p in points {
-            for a in 0..3 {
-                first[a] = first[a].min(p.at[a] >> shift);
-                last[a] = last[a].max(p.at[a] >> shift);
-            }
-        }
-        let dims: [usize; 3] = std::array::from_fn(|a| (last[a] - first[a] + 2) as usize);
+        let first: [i32; 3] = std::array::from_fn(|a| (low[a] - margin) >> shift);
+        let dims: [usize; 3] =
+            std::array::from_fn(|a| (((high[a] + margin) >> shift) - first[a] + 2) as usize);
         let base = out.corners.len();
-        let mut used = vec![false; dims[0] * dims[1] * dims[2]];
-        let slot = |c: [usize; 3]| c[0] + dims[0] * (c[1] + dims[1] * c[2]);
-        for p in points {
-            let local: [usize; 3] =
-                std::array::from_fn(|a| ((p.at[a] >> shift) - first[a]) as usize);
-            for i in 0..8 {
-                used[slot(std::array::from_fn(|a| local[a] + ((i >> a) & 1)))] = true;
-            }
-        }
-        out.corners.resize(base + used.len(), [0; 2]);
-        for (n, _) in used.iter().enumerate().filter(|(_, u)| **u) {
+        for n in 0..dims[0] * dims[1] * dims[2] {
             let local = [n % dims[0], n / dims[0] % dims[1], n / (dims[0] * dims[1])];
             let corner = std::array::from_fn(|a| (first[a] + local[a] as i32).wrapping_mul(cell));
-            out.corners[base + n] = pack_vector(trial::ridged_corner(map, k, corner));
+            out.corners
+                .push(pack_vector(trial::ridged_corner(map, k, corner)));
             out.made += 1;
         }
         out.boxes.push([first[0], first[1], first[2], base as i32]);
@@ -435,9 +512,8 @@ fn ridge_tile(map: &WorldMap, params: &Params, points: &[Point]) -> Ridges {
     out
 }
 
-fn ridges(map: &WorldMap, params: &Params, points: &[Point], threads: usize) -> Ridges {
-    let tiles: Vec<&[Point]> = points.chunks(POINTS).collect();
-    let parts = machine::par_map(&tiles, 1, threads, |tile| ridge_tile(map, params, tile));
+fn ridges(map: &WorldMap, params: &Params, tiles: &[Tile], threads: usize) -> Ridges {
+    let parts = machine::par_map(tiles, 1, threads, |tile| ridge_tile(map, params, tile));
     let mut out = Ridges {
         boxes: Vec::new(),
         corners: Vec::new(),
@@ -473,6 +549,10 @@ fn ridge(params: &Params, ridges: &Ridges, at: [i32; 3], level: u32, tile: usize
         let first = ridges.boxes[(tile * 5 + k) * 2];
         let dims = ridges.boxes[(tile * 5 + k) * 2 + 1];
         let local: [i32; 3] = std::array::from_fn(|a| (at[a] >> shift) - first[a]);
+        assert!(
+            (0..3).all(|a| local[a] >= 0 && local[a] + 1 < dims[a]),
+            "a point outside its tile's box"
+        );
         let base = first[3] + local[0] + dims[0] * (local[1] + dims[1] * local[2]);
         let t = at.map(|p| (p & (cell - 1)) << (14 - shift));
         let a: [i32; 8] = std::array::from_fn(|i| {
@@ -505,9 +585,9 @@ struct Twin<'a> {
 
 impl Twin<'_> {
     /// Every stage's words of point `index`, as the `stages` entry point writes them.
-    fn stages(&self, ridges: &Ridges, index: usize, p: &Point) -> [i32; WORDS] {
-        let level = p.packed >> 27;
-        let fine = p.fine();
+    fn stages(&self, ridges: &Ridges, index: usize, tiles: &[Tile]) -> [i32; WORDS] {
+        let p = twin_point(self.params, tiles, index);
+        let (level, fine) = (p.level, p.fine);
         let plain = self.texels.lookup(fine);
         let moved = warp_offset(self.params, p.at, level);
         let [elevation, rough] = self
@@ -536,13 +616,19 @@ impl Twin<'_> {
             ridged,
             detail,
             height,
+            p.at[0],
+            p.at[1],
+            p.at[2],
+            fine[0],
+            fine[1],
+            fine[2],
         ]
     }
 
-    fn all(&self, ridges: &Ridges, points: &[Point], threads: usize) -> Vec<[i32; WORDS]> {
-        let indices: Vec<usize> = (0..points.len()).collect();
+    fn all(&self, ridges: &Ridges, tiles: &[Tile], threads: usize) -> Vec<[i32; WORDS]> {
+        let indices: Vec<usize> = (0..tiles.len() * POINTS).collect();
         machine::par_map(&indices, POINTS, threads, |&i| {
-            self.stages(ridges, i, &points[i])
+            self.stages(ridges, i, tiles)
         })
     }
 }
@@ -583,16 +669,22 @@ fn against_today(
     map: &WorldMap,
     sea: f64,
     directions: &[[f64; 3]],
-    points: &[Point],
     twin: &[[i32; WORDS]],
     threads: usize,
 ) {
-    let indices: Vec<usize> = (0..points.len()).collect();
-    let rows: Vec<[f64; 4]> = machine::par_map(&indices, POINTS, threads, |&i| {
+    let indices: Vec<usize> = (0..directions.len()).collect();
+    let rows: Vec<[f64; 6]> = machine::par_map(&indices, POINTS, threads, |&i| {
         let up = directions[i];
         let point = up.map(|c| c * sea);
         let w = &twin[i];
-        let fine = points[i].fine();
+        let at: [i32; 3] = std::array::from_fn(|a| w[12 + a]);
+        let fine: [i32; 3] = std::array::from_fn(|a| w[15 + a]);
+        let exact: [f64; 3] = std::array::from_fn(|a| up[a] * sea / 2.0);
+        let off = (0..3)
+            .map(|a| (f64::from(fine[a]) / 256.0 - exact[a]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let other = (0..3).any(|a| at[a] != exact[a].round() as i32);
         let plain = trial::fields_unwarped_today(map, up)[0];
         let ours = normalize(std::array::from_fn(|a| f64::from(fine[a] + w[2 + a])));
         let theirs = trial::warped_today(map, point);
@@ -608,6 +700,9 @@ fn against_today(
             warp * MM,
             (f64::from(w[5]) / 256.0 - warped).abs() * MM,
             (f64::from(w[11]) / 256.0 - height).abs() * MM,
+            // A lattice point is 100 mm.
+            off * 100.0,
+            f64::from(u8::from(other)),
         ]
     });
     println!("\n## Twin against today (mm)");
@@ -618,11 +713,34 @@ fn against_today(
         "warp: place on the ground",
         "lookup after warp: elevation",
         "full height",
+        "point position (against f64, not rounded)",
     ];
     for (k, name) in names.into_iter().enumerate() {
         let (mean, p99, worst) = mean_p99_worst(rows.iter().map(|r| r[k]).collect());
         println!("| {name} | {mean:.2} | {p99:.2} | {worst:.2} |");
     }
+    // The same, for the points that round to today's lattice point and for the others.
+    for (label, other) in [
+        ("today's lattice point", 0.0),
+        ("another lattice point", 1.0),
+    ] {
+        for (name, k) in [("warp", 1), ("full height", 3)] {
+            let values: Vec<f64> = rows
+                .iter()
+                .filter(|r| r[5] == other)
+                .map(|r| r[k])
+                .collect();
+            if !values.is_empty() {
+                let (mean, p99, worst) = mean_p99_worst(values);
+                println!("| {name}, {label} | {mean:.2} | {p99:.2} | {worst:.2} |");
+            }
+        }
+    }
+    let other = rows.iter().filter(|r| r[5] != 0.0).count();
+    println!(
+        "Points whose lattice point is not today's: {other} of {}",
+        rows.len()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -665,7 +783,7 @@ fn empty(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::B
 
 /// One batch's buffers.
 struct Batch {
-    points: wgpu::Buffer,
+    tiles: wgpu::Buffer,
     boxes: wgpu::Buffer,
     corners: wgpu::Buffer,
     out: wgpu::Buffer,
@@ -751,7 +869,7 @@ impl Trial {
         let device = &self.gpu.device;
         let bytes = (points * words * 4) as u64;
         let input = |size: u64| empty(device, size, Use::STORAGE | Use::COPY_DST);
-        let points = input((points * size_of::<Point>()) as u64);
+        let tiles = input((points / POINTS * size_of::<Tile>()) as u64);
         let boxes = input((ridges.boxes.len() * 16) as u64);
         let corners = input((ridges.corners.len() * 8) as u64);
         let out = empty(device, bytes, Use::STORAGE | Use::COPY_SRC);
@@ -759,7 +877,7 @@ impl Trial {
         let buffers = [
             &self.salts,
             &self.params,
-            &points,
+            &tiles,
             &self.map,
             &out,
             &boxes,
@@ -778,7 +896,7 @@ impl Trial {
             entries: &entries,
         });
         Batch {
-            points,
+            tiles,
             boxes,
             corners,
             out,
@@ -788,9 +906,9 @@ impl Trial {
         }
     }
 
-    fn upload(&self, batch: &Batch, points: &[Point], ridges: &Ridges) {
+    fn upload(&self, batch: &Batch, tiles: &[Tile], ridges: &Ridges) {
         let queue = &self.gpu.queue;
-        queue.write_buffer(&batch.points, 0, bytemuck::cast_slice(points));
+        queue.write_buffer(&batch.tiles, 0, bytemuck::cast_slice(tiles));
         queue.write_buffer(&batch.boxes, 0, bytemuck::cast_slice(&ridges.boxes));
         queue.write_buffer(&batch.corners, 0, bytemuck::cast_slice(&ridges.corners));
     }
@@ -800,18 +918,19 @@ impl Trial {
         &self,
         pipeline: &wgpu::ComputePipeline,
         words: usize,
-        points: &[Point],
+        tiles: &[Tile],
         ridges: &Ridges,
     ) -> Vec<i32> {
-        let batch = self.batch(points.len(), ridges, words);
-        self.upload(&batch, points, ridges);
+        let points = tiles.len() * POINTS;
+        let batch = self.batch(points, ridges, words);
+        self.upload(&batch, tiles, ridges);
         let device = &self.gpu.device;
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &batch.bind, &[]);
-            pass.dispatch_workgroups((points.len() as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups((points as u32).div_ceil(64), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&batch.out, 0, &batch.staging, 0, batch.bytes);
         self.gpu.queue.submit(Some(encoder.finish()));
@@ -823,13 +942,6 @@ fn fnv(words: &[i32]) -> u64 {
     words.iter().fold(0xcbf2_9ce4_8422_2325, |h, &w| {
         (h ^ u64::from(w as u32)).wrapping_mul(0x0000_0100_0000_01b3)
     })
-}
-
-fn all_points(keys: &[part1::TileKey], sea: f64, threads: usize) -> Vec<Point> {
-    machine::par_map(keys, 1, threads, |&key| tile_points(key, sea))
-        .into_iter()
-        .flatten()
-        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -859,14 +971,15 @@ fn timings(
     let timer = part1::Timer::new(&trial_gpu.gpu.device);
     println!("\n## Times (measured; medians of 5 runs after one warm-up; ms)");
     println!(
-        "| tiles | CPU points | CPU corners | GPU pass | ask to usable | tiles/s, GPU pass | \
+        "| tiles | CPU tile records | CPU corners | GPU pass | ask to usable | tiles/s, GPU pass | \
          tiles/s, ask to usable | today, 1 thread | today, {threads} threads |"
     );
     println!("|--:|--:|--:|--:|--:|--:|--:|--:|--:|");
     let mut sizes = Vec::new();
     for count in [64, 256, 591] {
         let keys = &keys[..count];
-        let first = ridges(map, params, &all_points(keys, sea, threads), threads);
+        let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
+        let first = ridges(map, params, &records, threads);
         let batch = trial_gpu.batch(count * POINTS, &first, 1);
         let job = part1::Job {
             pipeline: &trial_gpu.height,
@@ -877,12 +990,12 @@ fn timings(
         let mut runs: [Vec<f64>; 4] = Default::default();
         for run in 0..6 {
             let asked = std::time::Instant::now();
-            let points = all_points(keys, sea, threads);
+            let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
             let made_points = ms(asked);
-            let ridged = ridges(map, params, &points, threads);
+            let ridged = ridges(map, params, &records, threads);
             let made_corners = ms(asked) - made_points;
-            trial_gpu.upload(&batch, &points, &ridged);
-            let groups = (points.len() as u32).div_ceil(64);
+            trial_gpu.upload(&batch, &records, &ridged);
+            let groups = ((count * POINTS) as u32).div_ceil(64);
             let (gpu_ms, _) =
                 part1::timed_dispatch(&trial_gpu.gpu, &timer, &job, groups, batch.bytes);
             if run > 0 {
@@ -921,15 +1034,14 @@ fn timings(
             count,
             first.made,
             first.corners.len() * 8 + first.boxes.len() * 16,
-            count * POINTS * size_of::<Point>(),
+            count * size_of::<Tile>(),
         ));
     }
-    for (count, made, corners, points) in sizes {
+    for (count, made, corners, records) in sizes {
         println!(
-            "{count} tiles: {made} corner vectors made, {} KiB of corners and boxes sent, {} KiB \
-             of points sent",
+            "{count} tiles: {made} corner vectors made, {} KiB of corners and boxes sent, \
+             {records} bytes of tile records sent",
             corners / 1024,
-            points / 1024
         );
     }
 }
@@ -977,7 +1089,7 @@ fn main() {
     let sea = planet.sea_radius();
     let texels = Texels::new(map, threads);
     println!("Map buffer: {} MiB", (texels.words.len() * 4) >> 20);
-    let params = params(map, texels.log2);
+    let params = params(map, texels.log2, sea);
     let trial_gpu = Trial::new(adapter, &texels, &params);
     let twin = Twin {
         texels: &texels,
@@ -987,20 +1099,20 @@ fn main() {
 
     let places = places(&planet, threads);
     let keys = tiles_around(&places, sea, if exact { 40 } else { 591 });
-    let points = all_points(&keys, sea, threads);
-    let ridged = ridges(map, &params, &points, threads);
+    let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
+    let ridged = ridges(map, &params, &records, threads);
 
     // ------------------------------------------------------------ GPU against the CPU twin
-    let gpu_words = trial_gpu.run(&trial_gpu.stages, WORDS, &points, &ridged);
-    let twin_words = twin.all(&ridged, &points, threads);
+    let gpu_words = trial_gpu.run(&trial_gpu.stages, WORDS, &records, &ridged);
+    let twin_words = twin.all(&ridged, &records, threads);
     println!(
         "\n## GPU against CPU twin ({} tiles, {} points)",
         keys.len(),
-        points.len()
+        keys.len() * POINTS
     );
     let mut differences = count_differences(&gpu_words, &twin_words);
     // The pass that is timed: its own entry point, one word for each point.
-    let heights = trial_gpu.run(&trial_gpu.height, 1, &points, &ridged);
+    let heights = trial_gpu.run(&trial_gpu.height, 1, &records, &ridged);
     let differ = heights
         .iter()
         .zip(&twin_words)
@@ -1028,7 +1140,7 @@ fn main() {
             .into_iter()
             .flatten()
             .collect();
-    against_today(map, sea, &directions, &points, &twin_words, threads);
+    against_today(map, sea, &directions, &twin_words, threads);
     for (name, place) in places.iter().zip(0..) {
         let first = place * POINTS;
         println!(

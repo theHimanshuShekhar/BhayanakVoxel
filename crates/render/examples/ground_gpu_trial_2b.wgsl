@@ -8,7 +8,8 @@ struct Salts {
 }
 
 struct Params {
-    // x: log2 of the World map size.
+    // x: log2 of the World map size. y: 2^51 / sea radius in Voxels. z: the sea radius in
+    // 1/256 lattice point.
     head: vec4<u32>,
     // The warp: mix(salt) of octave k of part p at [p * 5 + k], (low, high).
     warp_salts: array<vec4<u32>, 15>,
@@ -18,9 +19,9 @@ struct Params {
 
 @group(0) @binding(0) var<uniform> salts: Salts;
 @group(0) @binding(1) var<uniform> params: Params;
-// Each point: lattice point (2 Voxels), then 9 bits each of x, y, z offset in 1/256 point
-// (plus 256), then the tile level in 4 bits.
-@group(0) @binding(2) var<storage, read> points: array<vec4<i32>>;
+// Each tile: the place of its first point along the two face axes (in points of its level),
+// then the face and the level.
+@group(0) @binding(2) var<storage, read> tiles: array<vec4<i32>>;
 // 6 faces of (size + 2)^2 texels: elevation in 1/16 Voxel (high 24 bits), roughness (low 8).
 @group(0) @binding(3) var<storage, read> map: array<i32>;
 @group(0) @binding(4) var<storage, read_write> out: array<i32>;
@@ -148,6 +149,78 @@ fn lookup(w: vec3<i32>) -> vec2<i32> {
 }
 
 // STAGES
+
+// ---- Point positions --------------------------------------------------------------------------
+
+// (a * b) >> s, rounded, for 0 < s < 32.
+fn mul_shift(a: u32, b: u32, s: u32) -> u32 {
+    let p = mul_wide(a, b);
+    let r = add64(p.x, p.y, 1u << (s - 1u), 0u);
+    return (r.x >> s) | (r.y << (32u - s));
+}
+
+fn mul_q31(a: u32, b: u32) -> u32 {
+    return mul_shift(a, b, 31u);
+}
+
+// (sine, cosine) in Q31 of the angle x in Q31 radians, x at most 1: Taylor series.
+fn sin_cos(x: u32) -> vec2<u32> {
+    let x2 = mul_q31(x, x);
+    var s = 5918u - mul_q31(x2, 54u);
+    s = 426088u - mul_q31(x2, s);
+    s = 17895697u - mul_q31(x2, s);
+    s = 357913941u - mul_q31(x2, s);
+    s = 0x80000000u - mul_q31(x2, s);
+    var c = 53261u - mul_q31(x2, 592u);
+    c = 2982616u - mul_q31(x2, c);
+    c = 89478485u - mul_q31(x2, c);
+    c = 1073741824u - mul_q31(x2, c);
+    c = 0x80000000u - mul_q31(x2, c);
+    return vec2<u32>(mul_q31(x, s), c);
+}
+
+// 1 / sqrt(s) in Q30 for s in Q31 within [0.75, 1]: three Newton steps.
+fn inverse_sqrt(s: u32) -> u32 {
+    var r = (3u << 29u) - (s >> 2u);
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let sr2 = mul_q31(s, mul_shift(r, r, 30u));
+        r = mul_q31(r, (3u << 30u) - sr2);
+    }
+    return r;
+}
+
+struct Point {
+    at: vec3<i32>,
+    fine: vec3<i32>,
+    level: u32,
+}
+
+fn point_of(index: u32) -> Point {
+    let tile = tiles[index / 4096u];
+    let face = u32(tile.z);
+    let level = u32(tile.w);
+    let step = vec2<i32>(i32(index % 64u), i32((index / 64u) % 64u));
+    let n = (tile.xy + step) << vec2<u32>(level);
+    // Voxels along the arc times 2^51 / radius, to Q31 radians.
+    let a = sin_cos(mul_shift(u32(abs(n.x)), params.head.y, 20u));
+    let b = sin_cos(mul_shift(u32(abs(n.y)), params.head.y, 20u));
+    // (1, tan a, tan b) times cos a * cos b.
+    let v = vec3<u32>(mul_q31(a.y, b.y), mul_q31(a.x, b.y), mul_q31(a.y, b.x));
+    var square = vec2<u32>(0u);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        let p = mul_wide(v[k], v[k]);
+        square = add64(square.x, square.y, p.x, p.y);
+    }
+    let half = add64(square.x, square.y, 1u << 30u, 0u);
+    let r = inverse_sqrt((half.x >> 31u) | (half.y << 1u));
+    let negative = vec3<bool>((face & 1u) != 0u, n.x < 0, n.y < 0);
+    var fine = vec3<i32>(0);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        let size = i32(mul_q31(mul_shift(v[k], r, 30u), params.head.z));
+        fine[(face / 2u + k) % 3u] = select(size, -size, negative[k]);
+    }
+    return Point((fine + vec3<i32>(128)) >> vec3<u32>(8u), fine, level);
+}
 
 // ---- Warp -------------------------------------------------------------------------------------
 
@@ -324,28 +397,9 @@ fn detail_height(at: vec3<i32>, level: u32) -> i32 {
     return (sum - 5) / 10;
 }
 
-const WORDS: u32 = 12u;
+const WORDS: u32 = 18u;
 
-struct Point {
-    at: vec3<i32>,
-    fine: vec3<i32>,
-    level: u32,
-}
-
-fn point_of(index: u32) -> Point {
-    let p = points[index];
-    let at = p.xyz;
-    let packed = bitcast<u32>(p.w);
-    let off = vec3<i32>(
-        i32(packed & 511u) - 256,
-        i32((packed >> 9u) & 511u) - 256,
-        i32((packed >> 18u) & 511u) - 256,
-    );
-    return Point(at, (at << vec3<u32>(8u)) + off, packed >> 27u);
-}
-
-fn chain(index: u32) -> array<i32, 12> {
-    let p = point_of(index);
+fn chain(p: Point, index: u32) -> array<i32, 12> {
     let moved = warp_offset(p.at, p.level);
     let here = lookup(p.fine + moved);
     let s = shares(here.x, here.y);
@@ -376,15 +430,20 @@ fn chain(index: u32) -> array<i32, 12> {
 @compute @workgroup_size(64)
 fn stages(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
-    if (index >= arrayLength(&points)) {
+    if (index >= arrayLength(&tiles) * 4096u) {
         return;
     }
-    var words = chain(index);
-    let plain = lookup(point_of(index).fine);
+    let p = point_of(index);
+    var words = chain(p, index);
+    let plain = lookup(p.fine);
     words[0] = plain.x;
     words[1] = plain.y;
-    for (var w = 0u; w < WORDS; w = w + 1u) {
+    for (var w = 0u; w < 12u; w = w + 1u) {
         out[index * WORDS + w] = words[w];
+    }
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        out[index * WORDS + 12u + k] = p.at[k];
+        out[index * WORDS + 15u + k] = p.fine[k];
     }
 }
 
@@ -392,9 +451,9 @@ fn stages(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(64)
 fn height(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
-    if (index >= arrayLength(&points)) {
+    if (index >= arrayLength(&tiles) * 4096u) {
         return;
     }
-    let words = chain(index);
+    let words = chain(point_of(index), index);
     out[index] = words[11];
 }
