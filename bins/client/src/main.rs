@@ -945,6 +945,15 @@ fn generate_ground(
         ring_started.elapsed().as_secs_f64(),
         bench::realtime::process_cpu_s() - cpu_before
     );
+    {
+        use planet_gen::trial_oracle;
+        let text: Vec<String> = trial_oracle::STAGES
+            .iter()
+            .zip(trial_oracle::take_times())
+            .map(|(name, s)| format!("{name} {s:.1}"))
+            .collect();
+        eprintln!("TRIAL stages spawn ring (worker-s): {}", text.join(", "));
+    }
     eprintln!(
         "spawn ring ({} m): {} bricks in {:.2?}",
         f64::from(reach) / VOXELS_PER_METRE,

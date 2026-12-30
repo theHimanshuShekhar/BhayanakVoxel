@@ -7024,7 +7024,9 @@ mod tests {
         use planet_gen::trial_oracle::{self, Mode as Oracle};
         let passes = std::env::var("ORACLE_PASSES").unwrap_or_else(|_| "base".to_string());
         let place = std::env::var("TRIAL_PLACE").unwrap_or_else(|_| "spawn".to_string());
+        let map_cpu = process_cpu_s();
         let _ = crate::world_map();
+        eprintln!("TRIAL world map: {:.1} CPU s", process_cpu_s() - map_cpu);
         eprintln!("TRIAL machine {}", machine::profile().describe());
         for (n, pass) in passes.split(',').enumerate() {
             trial_oracle::set_mode(match pass {
