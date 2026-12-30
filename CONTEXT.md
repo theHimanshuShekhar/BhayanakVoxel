@@ -267,8 +267,12 @@ The generated land within about 16 m of an Edit, stored in the Save as it was wh
 _Avoid_: Saved chunks, protected area (a Claim is another thing), Ground cache (that one can be deleted)
 
 **Ground cache**:
-Generated ground that a player's computer keeps only so that it loads faster: places they have been, and places built ahead for them. It is not part of the Save, never holds an Edit or Kept ground, and can be deleted at any time, because the seed makes the same ground again.
+Generated ground that a player's computer keeps only so that it loads faster: places they have been, and places built ahead for them. It is not part of the Save, never holds an Edit or Kept ground, and can be deleted at any time, because the seed makes the same ground again. A server has one too, and in multiplayer the two fill each other with Shared ground.
 _Avoid_: Stored ground, prebuilt ground, disk store, Kept ground
+
+**Shared ground**:
+Generated ground that a server and its players' computers send each other, so that not everyone has to make it. It is a help and never needed: a computer can always make the same ground from the seed. It never holds an Edit or Kept ground.
+_Avoid_: Streamed terrain, server terrain, chunk sharing, Kept ground
 
 ### The solar system
 

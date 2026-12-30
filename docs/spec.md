@@ -215,6 +215,7 @@ During M1b a throwaway **Debris and Fluids prototype** at 5 cm (CPU only, on the
 - **The transport replaces the loopback.** Iroh, if its prototype passes: Edit operations on a reliable stream, state snapshots as datagrams, connections that pass home routers, joined by an id or ticket. Otherwise renet, joined by address and port. The prototype runs during M1b, before this Milestone is broken into tickets. It must deliver the codec's bytes once and in order: the protocol resends nothing and takes order for granted (`crates/sim/tests/faults.rs` shows what fails without it).
 - **Relays:** when two networks cannot connect directly, iroh's public relays carry the traffic by default. A server can name its own relay or turn relays off.
 - The join flow: version and probe hashes, then edited-brick snapshots.
+- **Shared ground** (2026-12-31): the server and the clients send each other generated ground that is ready, and each client uses whichever is faster, that or making its own. Rules in ADR 0003, amended 2026-12-31.
 - Prediction and reconciliation, and interpolation of other players.
 - Prioritised snapshots, Edit-op broadcast, and brick-hash checks near Edits.
 - Server config (one save per process: one Solar system, its seed and every Planet's Edits, shared by every player on it) and the ~2 GB client cache.
@@ -227,7 +228,7 @@ During M1b a throwaway **Debris and Fluids prototype** at 5 cm (CPU only, on the
 **Acceptance**
 - The server holds **60 Hz with 16 players**: 14 scripted bot clients (walking, flying and digging at the rate limits, spread over the Planet) plus 2 humans. A run with 32 bots is reported and does not gate. The protocol and the server's design allow 100 or more.
 - The same holds when a player hosts from the client, with the frame-time gates of M1a still met on the host.
-- ≤ ~1 Mbit/s per client.
+- ≤ ~1 Mbit/s per client, Shared ground not counted.
 - **Zero brick-hash mismatches over a 1-hour soak.**
 - Server memory per player stays within a budget set from the bot soak (#169). The earlier figure, ~0.25 GB for 30 players, was worked out at 10 cm.
 
