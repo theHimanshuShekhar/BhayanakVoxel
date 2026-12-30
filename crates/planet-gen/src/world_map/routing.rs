@@ -187,6 +187,7 @@ pub(super) fn rounds(
 
 /// `f(node)` for the nodes of the rounds of `order` that `bounds` cuts, the last round first: the
 /// rounds go back toward the first, and the nodes of a round are shared as in [`rounds`].
+#[cfg(test)]
 pub(super) fn rounds_back(
     order: &RwLock<Vec<u32>>,
     bounds: &[usize],

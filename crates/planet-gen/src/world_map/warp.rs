@@ -378,7 +378,18 @@ impl Warp {
         size: f64,
         cache: &mut Cache,
     ) -> [f64; 3] {
-        let length = distance(point);
+        self.warped_direction_with_radius(point, distance(point), size, cache)
+    }
+
+    /// [`Warp::warped_direction`] where the caller already has the point's distance from the
+    /// centre: the same result, with the one square root not taken again.
+    pub(crate) fn warped_direction_with_radius(
+        &self,
+        point: [f64; 3],
+        length: f64,
+        size: f64,
+        cache: &mut Cache,
+    ) -> [f64; 3] {
         let moved = cache.moved(self, point, length, size);
         let moved: [f64; 3] = std::array::from_fn(|a| point[a] / length + moved[a]);
         let length = distance(moved);
@@ -474,7 +485,7 @@ impl Warp {
         if let Some(hit) = LAST_QUICK.with(|last| last.get().filter(|l| l.key == key)) {
             return hit.result;
         }
-        let result = self.warped_box_with(unit_low, unit_high, size, BoxMode::Quick);
+        let result = { self.warped_box_with(unit_low, unit_high, size, BoxMode::Quick) };
         LAST_QUICK.with(|last| last.set(Some(BoxCache { key, result })));
         result
     }
@@ -724,18 +735,31 @@ impl Warp {
             let kept = cell_corners(part * OCTAVES.len() + k, salt, lattice);
             // x fastest here: corner `(x, y, z)` at `x + 2y + 4z`.
             let c: [f64; 8] = std::array::from_fn(|i| kept[(i & 1) << 2 | (i & 2) | (i >> 2 & 1)]);
+            let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+            // The eight corners' trilinear values, sharing the x and y lerps (the same
+            // operations on the same operands as doing them for each corner).
+            let x: [[f64; 4]; 2] = std::array::from_fn(|i| {
+                let t = f[0][i];
+                [
+                    lerp(c[0], c[1], t),
+                    lerp(c[2], c[3], t),
+                    lerp(c[4], c[5], t),
+                    lerp(c[6], c[7], t),
+                ]
+            });
             let mut low = f64::INFINITY;
             let mut high = f64::NEG_INFINITY;
-            for v in 0..8 {
-                let (tx, ty, tz) = (f[0][v & 1], f[1][v >> 1 & 1], f[2][v >> 2 & 1]);
-                let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-                let x00 = lerp(c[0], c[1], tx);
-                let x10 = lerp(c[2], c[3], tx);
-                let x01 = lerp(c[4], c[5], tx);
-                let x11 = lerp(c[6], c[7], tx);
-                let value = lerp(lerp(x00, x10, ty), lerp(x01, x11, ty), tz);
-                low = low.min(value);
-                high = high.max(value);
+            for ty in f[1] {
+                let y: [[f64; 2]; 2] = std::array::from_fn(|ix| {
+                    [lerp(x[ix][0], x[ix][1], ty), lerp(x[ix][2], x[ix][3], ty)]
+                });
+                for tz in f[2] {
+                    for yv in y {
+                        let value = lerp(yv[0], yv[1], tz);
+                        low = low.min(value);
+                        high = high.max(value);
+                    }
+                }
             }
             least[part] = amplitude * (low * 2.0 - 1.0);
             most[part] = amplitude * (high * 2.0 - 1.0);
