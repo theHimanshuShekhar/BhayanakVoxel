@@ -98,7 +98,7 @@ const VALUE_BOUND: f64 = 1.224_744_871_391_59;
 const LIFT: f64 = 1.68;
 const UNIT_F64: f64 = LIFT / VALUE_BOUND;
 
-fn detail_salts(planet_seed: u64) -> [u64; 7] {
+pub(crate) fn detail_salts(planet_seed: u64) -> [u64; 7] {
     let seed = planet_seed ^ 0x6a09_e667_f3bc_c908;
     std::array::from_fn(|k| seed ^ ((k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
 }
@@ -162,7 +162,7 @@ fn round_div10(x: i32) -> i32 {
 }
 
 /// The whole-number detail sum of one tile point, in 1/256 Voxel above sea level.
-fn fixed_height(salts: &[u64; 7], at: [i32; 3], level: u32) -> i32 {
+pub(crate) fn fixed_height(salts: &[u64; 7], at: [i32; 3], level: u32) -> i32 {
     let min_cell = 2_i32 << level;
     let mut sum = 0_i32;
     for (k, cell) in CELLS.into_iter().enumerate() {
@@ -253,10 +253,10 @@ fn f64_height(salts: &[u64; 7], at: [i32; 3], level: u32) -> f64 {
 // Tile definition from #561.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct TileKey {
-    level: u8,
-    face: u8,
-    at: [i32; 2],
+pub(crate) struct TileKey {
+    pub(crate) level: u8,
+    pub(crate) face: u8,
+    pub(crate) at: [i32; 2],
 }
 
 #[repr(C)]
@@ -268,8 +268,8 @@ struct PointIn {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct Salts {
-    rows: [[u32; 4]; 7],
+pub(crate) struct Salts {
+    pub(crate) rows: [[u32; 4]; 7],
 }
 
 fn round_i32(x: f64) -> i32 {
@@ -285,7 +285,7 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
     v.map(|c| c / len)
 }
 
-fn tile_key_of_place(face: u8, level: u8, pi: i64, pj: i64) -> TileKey {
+pub(crate) fn tile_key_of_place(face: u8, level: u8, pi: i64, pj: i64) -> TileKey {
     TileKey {
         level,
         face,
@@ -293,7 +293,7 @@ fn tile_key_of_place(face: u8, level: u8, pi: i64, pj: i64) -> TileKey {
     }
 }
 
-fn tile_key_for_direction(up: [f64; 3], level: u8, sea: f64) -> TileKey {
+pub(crate) fn tile_key_for_direction(up: [f64; 3], level: u8, sea: f64) -> TileKey {
     let major = (0..3)
         .max_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs()))
         .unwrap_or(0);
@@ -786,21 +786,21 @@ fn fill_voxel_cpu(
 // ---------------------------------------------------------------------------------------------
 // GPU plumbing and timings.
 
-struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    info: wgpu::AdapterInfo,
-    period_ns: f32,
+pub(crate) struct Gpu {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) info: wgpu::AdapterInfo,
+    pub(crate) period_ns: f32,
 }
 
-struct Timer {
-    query: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    readback: wgpu::Buffer,
+pub(crate) struct Timer {
+    pub(crate) query: wgpu::QuerySet,
+    pub(crate) resolve: wgpu::Buffer,
+    pub(crate) readback: wgpu::Buffer,
 }
 
 impl Timer {
-    fn new(device: &wgpu::Device) -> Timer {
+    pub(crate) fn new(device: &wgpu::Device) -> Timer {
         Timer {
             query: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("trial timestamps"),
@@ -823,7 +823,7 @@ impl Timer {
     }
 }
 
-fn make_gpu(adapter_index: usize, force_fallback: bool) -> Gpu {
+pub(crate) fn make_gpu(adapter_index: usize, force_fallback: bool) -> Gpu {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = wgpu::Backends::VULKAN;
     let instance = wgpu::Instance::new(desc);
@@ -878,7 +878,7 @@ fn make_gpu(adapter_index: usize, force_fallback: bool) -> Gpu {
     }
 }
 
-fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer, size: u64) -> Vec<u8> {
+pub(crate) fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer, size: u64) -> Vec<u8> {
     let (tx, rx) = mpsc::channel();
     buffer
         .slice(..size)
@@ -898,21 +898,21 @@ fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer, size: u64) -> Vec<u
     bytes
 }
 
-fn timestamp_ms(bytes: &[u8], period_ns: f32) -> f64 {
+pub(crate) fn timestamp_ms(bytes: &[u8], period_ns: f32) -> f64 {
     let t0 = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
     let t1 = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
     (t1.saturating_sub(t0)) as f64 * f64::from(period_ns) / 1e6
 }
 
-struct Job<'a> {
-    pipeline: &'a wgpu::ComputePipeline,
-    bind: &'a wgpu::BindGroup,
-    output: &'a wgpu::Buffer,
-    staging: &'a wgpu::Buffer,
+pub(crate) struct Job<'a> {
+    pub(crate) pipeline: &'a wgpu::ComputePipeline,
+    pub(crate) bind: &'a wgpu::BindGroup,
+    pub(crate) output: &'a wgpu::Buffer,
+    pub(crate) staging: &'a wgpu::Buffer,
 }
 
 /// Runs one timed compute dispatch and returns (GPU timestamp ms, ask-to-usable wall ms).
-fn timed_dispatch(
+pub(crate) fn timed_dispatch(
     gpu: &Gpu,
     timer: &Timer,
     job: &Job<'_>,
@@ -948,7 +948,7 @@ fn timed_dispatch(
     (timestamp_ms(&stamps, gpu.period_ns), wall_ms)
 }
 
-fn median(values: &mut [f64]) -> f64 {
+pub(crate) fn median(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     values[values.len() / 2]
 }
@@ -957,7 +957,7 @@ fn min(values: &[f64]) -> f64 {
     values.iter().copied().fold(f64::INFINITY, f64::min)
 }
 
-fn create_compute(
+pub(crate) fn create_compute(
     device: &wgpu::Device,
     label: &str,
     wgsl: &str,
@@ -987,7 +987,7 @@ fn create_compute(
     (pipeline, layout)
 }
 
-fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -1000,7 +1000,7 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
