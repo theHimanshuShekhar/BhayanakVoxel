@@ -207,6 +207,8 @@ fn radiance(
     var bounce_alpha = 1.0;
     var bounce_p_spec = 0.0;
     var bounce_has_spec = false;
+    // How much of the calmer sky light the last surface takes along the bounce ray (#651).
+    var bounce_calm = vec3<f32>(0.0);
     // Whether the ray that is going now is a water mirror's: it found no sky sample to be weighed
     // against (the sun's and the sky's next-event samples of the water leave the mirror lobe out), so
     // what it finds counts in full, the sky with the sun's disc. The distance and the direction of the
@@ -259,7 +261,10 @@ fn radiance(
             } else {
                 let bounce_density = surface_pdf(bounce_normal, bounce_face, bounce_v, bounce_alpha, bounce_p_spec, ray.dir);
                 // lighting: Sky and atmosphere
-                light += throughput * escaped_sky(ray.dir) * escape_weight(bounce_density, ray.dir);
+                let raw = escaped_sky(ray.dir);
+                let seen = mix(raw, vec3<f32>(dot(raw, vec3<f32>(0.2126, 0.7152, 0.0722))), bounce_calm);
+                // lighting: Sky and atmosphere
+                light += throughput * seen * escape_weight(bounce_density, ray.dir);
                 if bounce_has_spec {
                     // A BSDF sample that reaches the sun's disc counts it, weighed against the
                     // sun's own next-event sample by the balance heuristic. The disc's radiance
@@ -445,12 +450,19 @@ fn radiance(
             // lighting: Sky and atmosphere
             if chosen.pdf > 0.0 && toward > 0.0 && !trace(leave(ray, hit, chosen.dir)).hit {
                 let over = select(toward + chosen.pdf, chosen.pdf, SKY_MODE == 2u || FAULT == FAULT_SKY_DOUBLE_COUNT);
+                let calm = select(frame.night.w, 0.0, on_water);
                 if has_spec {
+                    // The diffuse part of the response takes the calmer light, and so does the gloss
+                    // as far as the lobe is as wide as the bounce light (Primary's `rough_env`,
+                    // `shade.wgsl`); a narrower gloss takes the sky as it is (#651).
                     // lighting: Sky and atmosphere
-                    light += throughput * response * escaped_sky(chosen.dir) * (1.0 / over);
+                    let raw = escaped_sky(chosen.dir);
+                    let matte = diffuse_colour * bounce_pdf(normal, hit.normal, chosen.dir);
+                    // lighting: Sky and atmosphere
+                    light += throughput * (response * raw + mix(matte, response, smoothstep(0.5, 1.0, rough)) * (surface_sky(chosen.dir, calm) - raw)) * (1.0 / over);
                 } else {
                     // lighting: Sky and atmosphere
-                    light += throughput * colour * escaped_sky(chosen.dir) * (toward / over);
+                    light += throughput * colour * surface_sky(chosen.dir, calm) * (toward / over);
                 }
             }
         }
@@ -510,6 +522,7 @@ fn radiance(
         }
 
         var next_bounce = vec3<f32>(0.0, 0.0, 1.0);
+        var next_calm = vec3<f32>(select(frame.night.w, 0.0, on_water));
         if has_spec {
             // The mixture BSDF sample: the lobe coin, then the direction from that lobe. A path
             // whose GGX half-vector is behind the view takes no light from the sample and stops.
@@ -526,6 +539,9 @@ fn radiance(
                 break;
             }
             throughput *= response / p_bsdf;
+            let matte = diffuse_colour * bounce_pdf(normal, hit.normal, next_bounce);
+            let taken = mix(matte, response, smoothstep(0.5, 1.0, rough));
+            next_calm *= clamp(taken / max(response, vec3<f32>(1e-9)), vec3<f32>(0.0), vec3<f32>(1.0));
         } else {
             throughput *= colour;
         }
@@ -554,6 +570,7 @@ fn radiance(
         bounce_alpha = spec_alpha;
         bounce_p_spec = p_spec;
         bounce_has_spec = has_spec;
+        bounce_calm = next_calm;
         mirrored = false;
         if has_spec {
             ray = leave(ray, hit, next_bounce);

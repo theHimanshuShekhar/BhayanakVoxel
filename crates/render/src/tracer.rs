@@ -4042,6 +4042,11 @@ impl Tracer {
             } else {
                 0.0
             },
+            calm_sky: if physical {
+                crate::post::calm_sky(elevation)
+            } else {
+                0.0
+            },
             trim_up: camera_exposure::trim_up_stops(elevation),
             trim_down: ev100.map_or(camera_exposure::TRIM_DOWN_STOPS, |ev100| {
                 camera_exposure::trim_down_stops(ev100, lift)
@@ -4605,7 +4610,7 @@ impl Tracer {
                 self.night.moon.map_or(0.0, |moon| moon.visible),
                 // How violet the sky, the far haze and the water's mirror are (#490).
                 self.night_look.violet * self.post.light().night,
-                0.0,
+                self.post.light().calm_sky,
             ],
             star_rows: self.night.star_rows.map(|[x, y, z]| [x, y, z, 0.0]),
             water: [self.water_time, 0.0, 0.0, 0.0],

@@ -188,6 +188,15 @@ fn escaped_sky(dir: vec3<f32>) -> vec3<f32> {
     return from_stored(textureSampleLevel(ground_sky, sky_sampler, uv, 0.0).xyz);
 }
 
+// The light a surface gets from that sky (#651): by day it is mixed toward its own luminance by
+// `calm` (0 to 1), so that shaded rock reads as rock and not as water. Its brightness is the same.
+// Not for the sky the camera sees, the haze, mirrors, or water itself (`calm` 0 there).
+fn surface_sky(dir: vec3<f32>, calm: f32) -> vec3<f32> {
+    // lighting: Sky and atmosphere
+    let seen = escaped_sky(dir);
+    return mix(seen, vec3<f32>(dot(seen, vec3<f32>(0.2126, 0.7152, 0.0722))), calm);
+}
+
 // What a mirror reflection sees of that sky (#487): in a frame with clouds, on a machine that has
 // one, the mirror table (`sky_mirror_pass` in clouds.wgsl), bigger and all the way round in azimuth;
 // else `ground_sky` itself is bound here too, and this is `escaped_sky`. The two are told apart by

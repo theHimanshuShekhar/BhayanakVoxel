@@ -35,6 +35,7 @@ The references are shaderpack scenes: [This mod combo is absolutely unreal!](htt
 - The sun, the sky, the Moon and the emitters have real strengths relative to each other. One light unit U is about 7,200 cd/m².
 - Mood comes from the time of day, the Weather and the Grade, never from a light multiplier or a painted haze colour.
 - **One exception:** the night sky keeps a small faint glow, because real starlight would be black at the night limit.
+- **Calmer sky light on land (#651):** by day the sky's light on everything but water is mixed 65% toward grey of the same brightness (`CALM_SKY`, `post.rs`), so that pale rock in shade reads as rock and not as water. None with the sun up to 10°, all of it from 30°. The sky itself, the haze, mirrors and water are not changed.
 - Both views share all of it, and the whole display chain (Camera exposure, bloom, tone curve, Grade) runs before FLIP compares them.
 
 ## The light
