@@ -181,8 +181,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace    # needs cargo-nextest; cargo test --workspace also works, more slowly
 ```
 
-CI runs these on Linux and Windows, with render tests on lavapipe (a software Vulkan driver, so no
-GPU is needed), the golden-hash determinism tests in debug and release on both, and builds the
+CI runs these on Linux and Windows (the Windows tests on `main`, not on pull requests), with render
+tests on lavapipe (a software Vulkan driver, so no GPU is needed), the golden-hash determinism tests in debug and release on both, and builds the
 Windows client. The jobs that gate merges, and how Rust and the runner images are pinned, are in
 [`docs/agents/ci.md`](docs/agents/ci.md).
 

@@ -1,0 +1,186 @@
+name: Tests
+
+# The long test jobs of CI, called by ci.yml's `tests` job (docs/agents/ci.md): they are a workflow
+# of their own so that one `concurrency` group can hold all of a commit's shards together. The
+# `github` context here is the caller's, so `github.event_name` is the event that started CI.
+on:
+  workflow_call:
+
+# A called workflow does not inherit the caller's `env`.
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Every test of the workspace but the real-thread ones, with cargo-nextest, in five shards that run
+  # in parallel (`--partition hash`: a test's shard is a hash of its binary and name, so it is the same on every
+  # run, and the five together run every test once). This includes the bench smoke test
+  # (bins/client/tests/bench.rs): `client bench --short` on lavapipe, with the report's schema checked.
+  # Its timings are not looked at. The client tests that are about real threads or real time are left
+  # out here; the real-thread-tests job runs them (.github/real-thread-tests.txt lists them). The
+  # streaming tests that are about behaviour run stepped (no threads, no sleeps) and are run here.
+  linux-tests:
+    name: linux-tests (${{ matrix.shard }}/${{ matrix.of }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+        of: [5]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-nextest
+      - name: Install lavapipe
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: cargo nextest run, without the real-thread tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          filterset=$(bash .github/scripts/real-thread-filterset.sh)
+          # One streaming test of the client (`flying_away_and_back_...`) is 10 to 15 minutes of CPU in
+          # an unoptimised build, and a shard cannot finish before its longest test does. The client and
+          # the render crate are built at opt-level 2 here, as Cargo.toml does for the crates that tests
+          # run through: that test is 1.7 times faster (403 s to 240 s, run alone), and it and every other test runs as written.
+          # Debug assertions and overflow checks stay on.
+          cargo nextest run --workspace --no-fail-fast \
+            --config profile.dev.package.client.opt-level=2 --config profile.dev.package.render.opt-level=2 \
+            --partition hash:${{ matrix.shard }}/${{ matrix.of }} -E "not ($filterset)"
+        env:
+          # Where the golden image test writes actual.png, expected.png and diff.png on a mismatch.
+          GOLDEN_FAILURE_DIR: ${{ github.workspace }}/golden-failures
+      - name: Upload golden image failures
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: golden-image-failures-${{ matrix.shard }}
+          path: golden-failures
+          if-no-files-found: ignore
+
+  # The client tests that are about real threads or real time (the frame thread's milliseconds, a thread that is busy or panics), and the
+  # sim's two wall-clock tests (an ignored test each: the kilometre walk's tick time and the server thread's 60 Hz), on both platforms. Some of
+  # them wait on wall-clock time and so fail now and then. `continue-on-error` keeps a failure here from failing the workflow. The
+  # streaming tests of behaviour run stepped, single-threaded, in the gating jobs. A pull request runs
+  # the Linux leg only.
+  real-thread-tests:
+    name: real-thread-tests (${{ matrix.os }})
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-2025-vs2026"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      # A line of the list that matches no test is a stale line: this job fails. The Linux leg
+      # checks, since the `priority::` test is Linux's only.
+      - name: Every line of the list matches a test
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/check-real-thread-list.sh unmatched
+      # These tests need no GPU. The client's unit tests are one binary, so `--bin client` leaves
+      # out tests/bench.rs, which does.
+      - name: Run the real-thread tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t filters < <(tr -d '\r' < .github/real-thread-tests.txt | grep -vE '^\s*(#|$)')
+          cargo test -p client --bin client -- "${filters[@]}"
+      # The hardware backend's GPU-timing diagnosis (#236) is a wall-clock test, `#[ignore]`d so
+      # that it does not gate: run it alone, on Linux only (Windows has no Vulkan driver), with
+      # lavapipe as the gating Linux jobs have.
+      - name: Install lavapipe for the hardware diagnosis
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: Run the hardware process diagnosis
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p render --test hw_process_diagnosis -- --ignored --nocapture 2>&1 | tee hardware-diagnosis.out
+          grep -q '^test result: ok\. 1 passed' hardware-diagnosis.out
+      # Wall-clock limits of tests of other crates, which are `#[ignore]`d so that they do not gate (#193): the sim's tick time over the
+      # kilometre walk and the server thread's 60 Hz, whose counted twins gate. It runs even when an earlier step failed (those are the
+      # flaky ones), since those are the runs it is for. A filter that matches no test passes with nothing run, so it checks that two ran.
+      - name: Run the wall-clock tests of the sim
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p sim --test walk -- --ignored --nocapture a_tick_of_the_kilometre_walk 2>&1 | tee walk.out
+          cargo test -p sim --lib -- --ignored on_its_own_thread_it_ticks_at_about_60_hz 2>&1 | tee -a walk.out
+          [ "$(grep -c '^test result: .* 1 passed' walk.out)" -eq 2 ] || { echo "::error::a wall-clock test of the sim did not run"; exit 1; }
+
+  # Windows is the game's target. The runners have no Vulkan driver, so nothing here may need a GPU:
+  # no `render` tests and no tests/bench.rs. The tests of the crates that need no GPU and the client's
+  # unit tests, minus the real-thread tests and the six that make an Offscreen renderer (a Vulkan
+  # device): the cave stills, the landscape golden, the crystals golden, the Edit stress of the bench,
+  # the look-dev smoke run and the log of the hardware backend's updates. Run with cargo-nextest in
+  # three jobs: `slow` runs the two client streaming tests that take 8 to 13 minutes of CPU each, and
+  # nothing else, so that they have the runner to themselves (a job cannot end before its longest test
+  # does, and next to other tests they took up to 13 minutes); `1/3` to `3/3` run every other test
+  # between them (`--partition hash`, as `linux-tests` does). The two tests are named in
+  # `.config/nextest.toml` too, which starts the slow tests of the other jobs first. Not run on pull
+  # requests: on pushes to main, and on a run started by hand.
+  windows-tests:
+    name: windows-tests (${{ matrix.label }})
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: slow
+            partition: ""
+          - label: 1/3
+            partition: hash:1/3
+          - label: 2/3
+            partition: hash:2/3
+          - label: 3/3
+            partition: hash:3/3
+    steps:
+      - uses: actions/checkout@v7
+      # The one `nextest -p ... -p client` run resolves the crates' features differently from the old two
+      # `cargo test` commands (it builds windows-sys, egui-winit and ctrlc again), so it has a cache of its
+      # own: rust-cache would otherwise match the old `windows-tests` key and never save this build.
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: nextest
+      - uses: ./.github/actions/setup-nextest
+      - name: Tests that need no GPU, without the real-thread tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          filterset=$(bash .github/scripts/real-thread-filterset.sh)
+          gpu='test(~bench::caves::tests::the_stills_are_timed_and_photographed)'
+          gpu+=' | test(~bench::landscape::the_landscape_from_the_ground_500_m_and_20_km_matches_the_approved_images)'
+          gpu+=' | test(~bench::crystals::a_cluster_on_a_sunlit_slope_and_a_crystal_cave_match_the_approved_images)'
+          gpu+=' | test(~bench::edits::tests::the_largest_brush_is_dug_and_placed_in_turn_at_no_more_than_the_metric_rate)'
+          gpu+=' | test(~bench::lookdev::run::tests::a_short_run_writes_a_folder_for_each_shot_and_a_sheet_that_names_every_image)'
+          gpu+=' | test(~bench::lookdev::tour::shoot::tests::a_short_tour_writes_the_sheet_the_report_and_an_image_for_each_shot_it_draws)'
+          gpu+=' | test(~bench::lookdev::at::tests::a_short_run_draws_the_place_asked_for)'
+          gpu+=' | test(~bench::lookdev::cloud_pairs::tests::a_short_run_writes_a_picture_for_each_light)'
+          gpu+=' | test(~showcase::offline::tests::a_short_flythrough_writes_numbered_frames_and_a_log)'
+          gpu+=' | test(~showcase::offline::tests::a_hole_in_a_frame_is_found_named_in_the_log)'
+          gpu+=' | test(~showcase::offline::tests::a_frame_drawn_before_the_streaming_caught_up)'
+          gpu+=' | test(~showcase::offline::tests::a_run_whose_streaming_is_stuck)'
+          gpu+=' | test(~showcase::offline::tests::a_frame_is_the_same_whole_from_the_middle)'
+          gpu+=' | test(~bench::tests::the_flights_updates_are_logged_by_where_in_the_run_they_were_made)'
+          gpu+=' | test(~bench::water::tests::a_short_run_reports_the_four_cases_found_or_missing)'
+          slow='test(~streaming_tests::flying_away_and_back_keeps_the_store_within_its_budget) | test(~streaming_tests::flying_with_margins_evicts_the_trail)'
+          base="not ($filterset) and not ($gpu) and not binary_id(client::bench)"
+          if [ -z "${{ matrix.partition }}" ]; then
+            selection="($slow) and $base"
+            partition=()
+          else
+            selection="not ($slow) and $base"
+            partition=(--partition "${{ matrix.partition }}")
+          fi
+          # As in linux-tests, the client and render crates are built at opt-level 2.
+          cargo nextest run --no-fail-fast "${partition[@]}" \
+            --config profile.dev.package.client.opt-level=2 --config profile.dev.package.render.opt-level=2 \
+            -p brick-store -p machine -p materials -p net -p planet-gen -p sim -p prefetch-sim -p server -p client \
+            -E "$selection"
+      # nextest does not run doctests.
+      - run: cargo test --doc -p brick-store -p machine -p materials -p net -p planet-gen -p sim -p prefetch-sim -p server
+        if: matrix.label == 'slow'
