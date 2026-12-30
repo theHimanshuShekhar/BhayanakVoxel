@@ -3,7 +3,7 @@
 //! the same Undo, over Brushes of every shape and mode, up to the largest, on mixed terrain.
 
 use brick_store::{Brick, BrickCoord, BrickStore, Interior, Material, VoxelCoord};
-use net::{Alignment, Brush, EditMode, EditOp, Shape};
+use net::{Alignment, BodyId, Brush, EditMode, EditOp, Shape};
 
 use super::*;
 use crate::brush::frozen;
@@ -78,6 +78,7 @@ fn assert_same(now: &BrickStore, then: &BrickStore, what: &str) {
 
 fn op(dice: &mut Dice, mode: EditMode, shape: Shape, radius: u16) -> EditOp {
     EditOp {
+        body: BodyId::HOME,
         mode,
         brush: Brush { shape, radius },
         centre: VoxelCoord([

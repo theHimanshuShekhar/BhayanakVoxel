@@ -1111,13 +1111,14 @@ pub(crate) mod frozen;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use net::{Brush, Shape};
+    use net::{BodyId, Brush, Shape};
 
     const STONE: Material = Material(7);
     const SAND: Material = Material(6);
 
     fn op(mode: EditMode, shape: Shape, radius: u16, centre: [i32; 3]) -> EditOp {
         EditOp {
+            body: BodyId::HOME,
             mode,
             brush: Brush { shape, radius },
             centre: VoxelCoord(centre),
@@ -1558,6 +1559,7 @@ mod tests {
             {
                 let step = (i * 3 + j) as i32;
                 ops.push(EditOp {
+                    body: BodyId::HOME,
                     mode,
                     brush: Brush { shape, radius: 9 },
                     centre: VoxelCoord([
@@ -1810,6 +1812,7 @@ mod tests {
                         (Alignment::World, 0),
                     ] {
                         let op = EditOp {
+                            body: BodyId::HOME,
                             mode,
                             brush: Brush { shape, radius: 13 },
                             centre: VoxelCoord(centre),

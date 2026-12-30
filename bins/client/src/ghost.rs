@@ -515,7 +515,7 @@ mod tests {
     #[test]
     fn the_outline_found_brick_by_brick_is_the_one_found_voxel_by_voxel_face_for_face() {
         use brick_store::{Brick, BrickCoord, BrickStore};
-        use net::{Alignment, Brush, Shape};
+        use net::{Alignment, BodyId, Brush, Shape};
 
         // Rock with holes in it, and soil on top, over a few bricks, so that a Brush meets whole
         // bricks, bricks with a surface, and air; and its edges are in the middle of bricks and on
@@ -552,6 +552,7 @@ mod tests {
                         continue;
                     }
                     let op = EditOp {
+                        body: BodyId::HOME,
                         mode,
                         brush: Brush { shape, radius },
                         centre: VoxelCoord(centre),
@@ -590,7 +591,7 @@ mod tests {
     #[ignore = "a measurement"]
     fn ghost_cost_of_the_biggest_brushes() {
         use brick_store::{Brick, BrickCoord, BrickStore};
-        use net::{Alignment, Brush, Shape};
+        use net::{Alignment, BodyId, Brush, Shape};
         use std::time::Instant;
 
         let mut store = BrickStore::new();
@@ -612,6 +613,7 @@ mod tests {
             ] {
                 for shape in [Shape::Sphere, Shape::Cube, Shape::Cylinder] {
                     let op = EditOp {
+                        body: BodyId::HOME,
                         mode,
                         brush: Brush { shape, radius: 20 },
                         centre: VoxelCoord(centre),
