@@ -269,11 +269,16 @@ fn movement_converges_after_the_input_stops_on_a_link_that_delays_loses_and_reor
             player.client.body_desyncs() > 0,
             "the faults made no difference"
         );
-        // It moved, and it ends where the server has it, to the bit.
-        let went: u64 = trace.windows(2).filter(|t| t[0][3..] != t[1][3..]).count() as u64;
+        // It ran a way (10 Voxels to the metre), and it ends where the server has it, to the bit.
+        let [from, to] =
+            [trace[0], trace[trace.len() - 1]].map(|at| [at[3], at[4], at[5]].map(f64::from_bits));
+        let went = (0..3)
+            .map(|a| (to[a] - from[a]) * (to[a] - from[a]))
+            .sum::<f64>()
+            .sqrt();
         assert!(
-            went > 100,
-            "seed {seed}: the character moved on {went} ticks"
+            went > 100.0,
+            "seed {seed}: the character went {went:.0} Voxels"
         );
         assert_identical(world.client_state(0), world.server_state(0));
     }

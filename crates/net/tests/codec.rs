@@ -529,15 +529,15 @@ fn a_message_of_the_other_direction_is_an_error() {
 #[test]
 fn another_version_is_refused_and_says_which() {
     let other = PROTOCOL_VERSION + 1;
-    let why = Err(DecodeError::UnsupportedVersion { got: other });
+    let why = DecodeError::UnsupportedVersion { got: other };
     let mut hello = encode_hello().to_vec();
     hello[4..6].copy_from_slice(&other.to_le_bytes());
-    assert_eq!(decode_hello(&hello), why.map(|()| ()));
+    assert_eq!(decode_hello(&hello), Err(why));
     let mut entry = encode_journal_entry(1, &golden_op()).to_vec();
     entry[..2].copy_from_slice(&other.to_le_bytes());
-    assert_eq!(decode_journal_entry(&entry), why.map(|()| (0, golden_op())));
+    assert_eq!(decode_journal_entry(&entry), Err(why));
     assert_eq!(
-        DecodeError::UnsupportedVersion { got: other }.to_string(),
+        why.to_string(),
         "protocol version 2 is not supported: this build speaks version 1"
     );
 }
