@@ -192,29 +192,44 @@ thread_local! {
     static CELLS: RefCell<Kept> = RefCell::new(std::array::from_fn(|_| vec![None; KEPT]));
 }
 
-/// The cell `idx` of octave `k`, from this thread's table or made, for Voxels `size` wide: the
-/// warp of the shared map (`WorldMap::grain_at_sized`) depends on the Voxels' size only by the
-/// octaves it keeps ([`Warp::kept`]), so their number is part of the table's key.
-fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> Cell {
+/// The cell `idx` of octave `k` of `cells`, from this thread's table or made, passed to `f` by
+/// reference, for Voxels `size` wide: the warp of the shared map (`WorldMap::grain_at_sized`)
+/// depends on the Voxels' size only by the octaves it keeps ([`Warp::kept`]), so their number is
+/// part of the table's key. The table is borrowed once for a bounds pass.
+fn with_cell_in<T>(
+    cells: &mut Kept,
+    seed: u64,
+    k: usize,
+    idx: [i32; 3],
+    map: &WorldMap,
+    size: f64,
+    f: impl FnOnce(&Cell) -> T,
+) -> T {
     let slot = (idx[0].wrapping_mul(73_856_093)
         ^ idx[1].wrapping_mul(19_349_663)
         ^ idx[2].wrapping_mul(83_492_791)) as u32 as usize
         % KEPT;
     let uid = map.uid();
     let bits = Warp::kept(size) as u64;
+    if let Some((u, sd, sz, i, cell)) = &cells[k][slot]
+        && *u == uid
+        && *sd == seed
+        && *sz == bits
+        && *i == idx
+    {
+        return f(cell);
+    }
+    let cell = make_cell(seed, k, idx, map, size);
+    cells[k][slot] = Some((uid, seed, bits, idx, cell));
+    f(&cells[k][slot].as_ref().expect("just stored").4)
+}
+
+/// The cell `idx` of octave `k`, from this thread's table or made, for Voxels `size` wide.
+fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> Cell {
     CELLS.with(|cells| {
-        let mut cells = cells.borrow_mut();
-        if let Some((u, sd, sz, i, cell)) = cells[k][slot]
-            && u == uid
-            && sd == seed
-            && sz == bits
-            && i == idx
-        {
-            return cell;
-        }
-        let cell = make_cell(seed, k, idx, map, size);
-        cells[k][slot] = Some((uid, seed, bits, idx, cell));
-        cell
+        with_cell_in(&mut cells.borrow_mut(), seed, k, idx, map, size, |cell| {
+            *cell
+        })
     })
 }
 
@@ -314,16 +329,19 @@ impl Ridged {
     /// Bounds `(lowest, highest)` on [`Ridged::height`] at every lattice point of the box from
     /// `low` to `high`, for a brick sampled `size` Voxels apart.
     pub fn bounds(&self, low: [i32; 3], high: [i32; 3], size: f64, map: &WorldMap) -> (f64, f64) {
-        let (mut lo, mut hi) = (0.0, 0.0);
-        for (k, o) in octaves(map.drama().look()).into_iter().enumerate() {
-            if !has(o, size) {
-                continue;
+        CELLS.with(|cells| {
+            let mut cells = cells.borrow_mut();
+            let (mut lo, mut hi) = (0.0, 0.0);
+            for (k, o) in octaves(map.drama().look()).into_iter().enumerate() {
+                if !has(o, size) {
+                    continue;
+                }
+                let (a, b) = self.octave_bounds(k, low, high, map, size, &mut cells);
+                lo += o.amp * a;
+                hi += o.amp * b;
             }
-            let (a, b) = self.octave_bounds(k, low, high, map, size);
-            lo += o.amp * a;
-            hi += o.amp * b;
-        }
-        (lo, hi)
+            (lo, hi)
+        })
     }
 
     /// Bounds on octave `k`'s [`shape`], in `[0, 1]`, over the box: a box across the face between
@@ -336,6 +354,7 @@ impl Ridged {
         high: [i32; 3],
         map: &WorldMap,
         size: f64,
+        cells: &mut Kept,
     ) -> (f64, f64) {
         let o = octaves(map.drama().look())[k];
         let shift = o.cell.trailing_zeros();
@@ -356,7 +375,8 @@ impl Ridged {
         for x in xs.into_iter().flatten() {
             for y in ys.into_iter().flatten() {
                 for z in zs.into_iter().flatten() {
-                    let (a, b) = self.piece_bounds(k, [x.0, y.0, z.0], [x.1, y.1, z.1], map, size);
+                    let (a, b) =
+                        self.piece_bounds(k, [x.0, y.0, z.0], [x.1, y.1, z.1], map, size, cells);
                     lo = lo.min(a);
                     hi = hi.max(b);
                 }
@@ -375,14 +395,11 @@ impl Ridged {
         high: [i32; 3],
         map: &WorldMap,
         size: f64,
+        cells: &mut Kept,
     ) -> (f64, f64) {
         let o = octaves(map.drama().look())[k];
         let shift = o.cell.trailing_zeros();
         let idx = low.map(|p| p >> shift);
-        let cell = kept_cell(self.seed, k, idx, map, size);
-        if cell.m == 0.0 {
-            return (0.0, 0.0);
-        }
         let inverse = 1.0 / f64::from(o.cell);
         let origin = idx.map(|c| f64::from(c) * f64::from(o.cell));
         let at = |p: [i32; 3]| -> [f64; 3] {
@@ -392,16 +409,21 @@ impl Ridged {
         // The box's centre and half-extents, in fractions of the cell.
         let f: [f64; 3] = std::array::from_fn(|a| (f_lo[a] + f_hi[a]) * 0.5);
         let r: [f64; 3] = std::array::from_fn(|a| (f_hi[a] - f_lo[a]) * 0.5);
-        let (n, grad) = blend_cell_d(&cell.v, f);
-        let half = distance(r);
-        let (l_lo, l_hi) = centre_plus_gradient(n, GRADIENT_BOUND * cell.m, half);
-        let t = taylor_margin(grad, r, cell.m);
-        let slack = 1e-9 * (1.0 + n.abs());
-        let (i_lo, i_hi) = blend_cell_range(&cell.v, f_lo, f_hi);
-        let reach = UNIT_VALUE_BOUND * cell.m * (1.0 + 1e-9);
-        let lo = l_lo.max(n - t - slack).max(i_lo).max(-reach);
-        let hi = l_hi.min(n + t + slack).min(i_hi).min(reach);
-        shape_range(lo, hi)
+        with_cell_in(cells, self.seed, k, idx, map, size, |cell| {
+            if cell.m == 0.0 {
+                return (0.0, 0.0);
+            }
+            let (n, grad) = blend_cell_d(&cell.v, f);
+            let half = distance(r);
+            let (l_lo, l_hi) = centre_plus_gradient(n, GRADIENT_BOUND * cell.m, half);
+            let t = taylor_margin(grad, r, cell.m);
+            let slack = 1e-9 * (1.0 + n.abs());
+            let (i_lo, i_hi) = blend_cell_range(&cell.v, f_lo, f_hi);
+            let reach = UNIT_VALUE_BOUND * cell.m * (1.0 + 1e-9);
+            let lo = l_lo.max(n - t - slack).max(i_lo).max(-reach);
+            let hi = l_hi.min(n + t + slack).min(i_hi).min(reach);
+            shape_range(lo, hi)
+        })
     }
 }
 

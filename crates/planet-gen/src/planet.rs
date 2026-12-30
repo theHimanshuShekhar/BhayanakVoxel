@@ -491,14 +491,24 @@ impl GroundBounds {
             return Some(material);
         }
         let (fields, blend) = match self.cell {
-            Some(cell) => cell.fields_and_blend_sized(&planet.map, point, size, &mut cache.warp),
-            None => None,
-        }
-        .unwrap_or_else(|| {
-            planet
-                .map
-                .fields_and_blend_sized(point, size, &mut cache.warp)
-        });
+            Some(cell) => match cell.fields_and_blend_or_moved(
+                &planet.map,
+                point,
+                radius,
+                size,
+                &mut cache.warp,
+            ) {
+                Ok(found) => found,
+                Err(moved) => planet.map.fields_and_blend_on_map(moved),
+            },
+            None => {
+                let moved =
+                    planet
+                        .map
+                        .warped_direction_with_radius(point, radius, size, &mut cache.warp);
+                planet.map.fields_and_blend_on_map(moved)
+            }
+        };
         // Where one Biome can weigh over the whole brick, every column of it is that one's.
         // (Not with an added Formation, whose Voxels are not as deep as the set was made for.)
         let only = self
