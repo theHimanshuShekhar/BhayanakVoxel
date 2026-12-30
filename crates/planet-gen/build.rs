@@ -1,12 +1,12 @@
-//! Build settings, the generator source fingerprint and the target folder for the test Planet
-//! cache (`test_cache`).
+//! Build settings and the generator source fingerprint for the test Planet cache (`test_cache`).
 //!
-//! The cache is keyed by the build's settings and by the sources the Guard is compiled from, as
-//! well as the commit, so a release and a debug build, or another target, optimisation level,
-//! toolchain or source edit, never read each other's files. The source fingerprint is hashed
-//! into the binary here, at build time, so a binary built from one source tree never writes a
-//! file under another tree's key. The cache folder stays inside Cargo's target folder, in the
-//! profile's folder, never in a user's cache folder.
+//! The cache is keyed by the build's settings and by the sources the Guard is compiled from, so a
+//! release and a debug build, or another target, optimisation level, toolchain or source edit,
+//! never read each other's files. The source fingerprint hashes paths relative to the workspace,
+//! so two worktrees with the same sources get the same key. The fingerprint is hashed into the
+//! binary here, at build time, so a binary built from one source tree never writes a file under
+//! another tree's key. The cache folder is found at run time from the running program, inside
+//! Cargo's target folder; no checkout path is compiled into the library for the cache.
 
 use std::env;
 use std::fs;
@@ -40,19 +40,6 @@ fn main() {
         println!("cargo:rerun-if-env-changed={name}");
     }
     println!("cargo:rerun-if-env-changed=RUSTC");
-
-    let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    // OUT_DIR is <target>/<profile>/build/<package>-<hash>/out (with the target triple after
-    // <target> when --target is used), so the profile's folder is three ancestors up.
-    let root = out
-        .ancestors()
-        .nth(3)
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    println!(
-        "cargo:rustc-env=BHAYANAK_TEST_CACHE_ROOT={}",
-        root.display()
-    );
 
     // The files the Guard is compiled from: the workspace manifest and lock file, the sources and
     // manifests of planet-gen and the workspace crates it depends on (brick-store, machine,

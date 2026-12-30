@@ -1,11 +1,10 @@
 //! Hashing shared by `build.rs` and `test_cache` (`#[path]` included in both).
 //!
 //! The build script hashes the generator's sources into the cache key. Tests call the same
-//! functions to check the commit lookup and the source hash.
+//! functions to check the source hash and its workspace-relative paths.
 
 use std::fs;
 use std::path::{Component, Path};
-use std::process::Command;
 
 /// The offset of the FNV-1a hash used for keys.
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -24,24 +23,6 @@ pub fn mix_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
         hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
-}
-
-/// The commit of the repository at `dir`, or `None` if `dir` is not a git repository or git
-/// cannot be run. It ignores untracked files and edits: only the commit name is returned.
-pub fn commit_of(dir: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .args(["--no-optional-locks", "-C"])
-        .arg(dir)
-        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let oid = String::from_utf8(output.stdout).ok()?;
-    let oid = oid.trim();
-    (!oid.is_empty()).then(|| oid.to_string())
 }
 
 /// The sorted relative paths (`/` separators) of every file under `entries`, which are relative

@@ -3,32 +3,34 @@
 //! Tests across the workspace make the same small Planet over and over: the test Planet of 40 km
 //! radius, whose Guard at levels 10 to 17 costs about 525 CPU seconds to build, and the 25 km
 //! planet of one streaming test. [`guard`] keeps the `Vec` that [`Planet::guard`] returns in a
-//! file under Cargo's target folder, so the tests of one checkout and build read it once and
-//! every later test reads it back instead of filling the whole Guard again. The Planet, its
+//! file under Cargo's target folder, so the tests of one build read it once and every later test
+//! reads it back instead of filling the whole Guard again. The folder is found at run time from
+//! the running program: `<target>/<profile>/test-planet-cache`, beside the `deps` or `examples`
+//! folder of a test or example, or beside a program in the profile folder. The Planet, its
 //! bricks and their hashes are unchanged: a loaded Guard is held to a fresh one by a test.
 //!
 //! **When it is used.** Only tests call this module (`loader::hold_guard` under `cfg(test)`, the
 //! render tests' `spawned_store`, and a bench test through `hold_guard`); the game and the
 //! production benches build the Guard as they always did. A Planet with an artificial cost
-//! ([`Planet::with_extra_cost`]) is built fresh, as are a Planet with a Formation kind whose
-//! cache key is not known (a custom rule or kind) and any checkout with no repository or no
-//! `git` (the commit part of the key cannot be made there). A dirty checkout may use the cache:
-//! an edit to a generator source changes the source fingerprint baked into the binary, and
-//! untracked files such as a test log do not turn the cache off.
+//! ([`Planet::with_extra_cost`]) is built fresh, as is a Planet with a Formation kind whose cache
+//! key is not known (a custom rule or kind). A checkout's git state does not matter: the source
+//! fingerprint baked into the binary identifies the generator's sources, so a dirty checkout may
+//! use the cache and untracked files such as a test log do not turn it off. If the cache folder
+//! cannot be found from the running program, the cache is off for that run.
 //!
 //! **The key.** The file is named and checked by two hashes. The first, the build, is the
-//! checkout's commit (asked of `git` when the test runs, with the cache off for no repository or
-//! no `git`), the fingerprint of the generator's sources compiled into this binary (`build.rs`
-//! hashes the contents and relative paths of `planet-gen`'s sources, manifest and TOML tables,
+//! fingerprint of the generator's sources compiled into this binary (`build.rs` hashes the
+//! contents and workspace-relative paths of `planet-gen`'s sources, manifest and TOML tables,
 //! those of the workspace crates it depends on, and the workspace `Cargo.toml` and `Cargo.lock`),
 //! the build's settings (profile, optimisation level, debug assertions, target, host, Rust flags,
 //! features and rustc version, from `build.rs`), [`GENERATOR_VERSION`] and this module's format.
-//! The second, the recipe, is everything the Guard is a function of: the world map's seed, size,
-//! radius, relief, drama, biome band and content hash; the Planet's formations, strata, shape,
-//! flags and levers (except `water_reach`, which no Guard brick reads: water entries are worked
-//! out fresh from the loaded bricks); and the Guard's level range. A file with any other key is
-//! never read, and a successful write removes files of other builds, so a file is never kept
-//! between commits or source versions.
+//! It does not include the checkout path or the git commit: two worktrees with the same generator
+//! sources and build settings get the same key. The second, the recipe, is everything the Guard
+//! is a function of: the world map's seed, size, radius, relief, drama, biome band and content
+//! hash; the Planet's formations, strata, shape, flags and levers (except `water_reach`, which no
+//! Guard brick reads: water entries are worked out fresh from the loaded bricks); and the Guard's
+//! level range. A file with any other key is never read, and a successful write removes files of
+//! other builds, so a file is never kept between source versions.
 //!
 //! **The file.** A header (magic, format, build, recipe, count), then each brick in the order
 //! `Planet::guard` returned it (level, coordinate, solid-below, [`Brick::encode_cache`]), then a
@@ -107,9 +109,9 @@ enum Outcome {
     Fresh,
 }
 
-/// The Guard of `planet` at `levels` for tests: from the per-machine file if this checkout and
-/// build have a valid one, else built by [`Planet::guard`] and written for the next test. The
-/// returned bricks are owned copies, so a test may edit its store or its bricks freely.
+/// The Guard of `planet` at `levels` for tests: from the per-machine file if this build has a
+/// valid one, else built by [`Planet::guard`] and written for the next test. The returned bricks
+/// are owned copies, so a test may edit its store or its bricks freely.
 pub fn guard(
     planet: &Planet,
     levels: std::ops::RangeInclusive<usize>,
@@ -138,22 +140,25 @@ pub fn guard(
     guard
 }
 
-/// The folder inside Cargo's target folder, or `None` if the cache is off.
+/// The folder inside Cargo's target folder, or `None` if the cache is off or the folder cannot be
+/// found from the running program.
 fn target_cache_dir() -> Option<PathBuf> {
     if std::env::var_os(ENV_OFF).is_some_and(|v| v == "1") {
         return None;
     }
-    let root = env!("BHAYANAK_TEST_CACHE_ROOT");
-    (!root.is_empty()).then(|| PathBuf::from(root).join(CACHE_FOLDER))
+    cache_dir_from_exe(&std::env::current_exe().ok()?)
 }
 
-/// This checkout's commit, asked of `git` once per process. `None` when there is no repository
-/// or `git` cannot be run.
-fn current_commit() -> Option<&'static str> {
-    static COMMIT: OnceLock<Option<String>> = OnceLock::new();
-    COMMIT
-        .get_or_init(|| sources::commit_of(Path::new(env!("CARGO_MANIFEST_DIR"))))
-        .as_deref()
+/// The cache folder for a program at `exe`: `<profile>/test-planet-cache`, where the profile
+/// folder is the parent of a test (`deps`) or example (`examples`), or the program's own folder.
+fn cache_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    let parent = exe.parent()?;
+    let profile = match parent.file_name().and_then(|name| name.to_str()) {
+        Some("deps" | "examples") => parent.parent()?,
+        Some(_) => parent,
+        None => return None,
+    };
+    Some(profile.join(CACHE_FOLDER))
 }
 
 /// The build settings hash from `build.rs`.
@@ -168,11 +173,10 @@ fn source_fingerprint() -> Option<u64> {
     *SOURCES.get_or_init(|| u64::from_str_radix(env!("BHAYANAK_TEST_SOURCE_KEY"), 16).ok())
 }
 
-/// The hash of the build that a file belongs to: the commit, the generator source fingerprint,
-/// the build settings, [`crate::GENERATOR_VERSION`] and the format.
-fn build_id(commit: &str, sources: u64, settings: u64) -> u64 {
-    let mut hash = mix_bytes(FNV_OFFSET, b"planet-gen-test-cache-v2");
-    hash = mix_bytes(hash, commit.as_bytes());
+/// The hash of the build that a file belongs to: the generator source fingerprint, the build
+/// settings, [`crate::GENERATOR_VERSION`] and the format.
+fn build_id(sources: u64, settings: u64) -> u64 {
+    let mut hash = mix_bytes(FNV_OFFSET, b"planet-gen-test-cache-v3");
     hash = mix(hash, sources);
     hash = mix(hash, settings);
     hash = mix(hash, u64::from(crate::GENERATOR_VERSION));
@@ -182,10 +186,9 @@ fn build_id(commit: &str, sources: u64, settings: u64) -> u64 {
 
 /// This build's id, or `None` when the cache must not be used.
 fn current_build_id() -> Option<u64> {
-    let commit = current_commit()?;
     let sources = source_fingerprint()?;
     let settings = build_settings()?;
-    Some(build_id(commit, sources, settings))
+    Some(build_id(sources, settings))
 }
 
 /// Where the Guard of `recipe` of this `build` is kept.
@@ -949,90 +952,66 @@ mod tests {
     }
 
     #[test]
-    fn the_key_follows_the_commit_the_sources_the_build_settings_and_the_planet() {
+    fn the_key_follows_the_sources_and_the_build_settings() {
         let settings = build_settings().expect("build.rs set a settings hash");
         let sources = source_fingerprint().expect("build.rs set a source fingerprint");
-        let a = build_id(
-            "1111111111111111111111111111111111111111",
-            sources,
-            settings,
+        assert_eq!(build_id(sources, settings), build_id(sources, settings));
+        assert_ne!(
+            build_id(sources, settings),
+            build_id(sources ^ 1, settings),
+            "another source fingerprint is another key"
         );
-        let b = build_id(
-            "2222222222222222222222222222222222222222",
-            sources,
-            settings,
+        assert_ne!(
+            build_id(sources, settings),
+            build_id(sources, settings ^ 1),
+            "other build settings are another key"
         );
-        let c = build_id(
-            "1111111111111111111111111111111111111111",
-            sources,
-            settings ^ 1,
-        );
-        let d = build_id(
-            "1111111111111111111111111111111111111111",
-            sources ^ 1,
-            settings,
-        );
-        assert_ne!(a, b, "another commit is another key");
-        assert_ne!(a, c, "other build settings are another key");
-        assert_ne!(a, d, "another source fingerprint is another key");
     }
 
     #[test]
-    fn the_commit_lookup_takes_a_folder_and_ignores_files_beside_the_sources() {
-        let repo = TempDir::new("git");
-        let init = Command::new("git")
-            .args(["init", "--quiet"])
-            .current_dir(&repo.0)
-            .status()
-            .expect("git runs");
-        assert!(init.success(), "git init");
-        let _ = Command::new("git")
-            .args(["config", "user.email", "test@example.com"])
-            .current_dir(&repo.0)
-            .status();
-        let _ = Command::new("git")
-            .args(["config", "user.name", "Test"])
-            .current_dir(&repo.0)
-            .status();
-        fs::write(repo.0.join("a.txt"), "one\n").unwrap();
-        assert!(
-            Command::new("git")
-                .args(["add", "a.txt"])
-                .current_dir(&repo.0)
-                .status()
-                .expect("git runs")
-                .success()
-        );
-        assert!(
-            Command::new("git")
-                .args(["commit", "--quiet", "-m", "one"])
-                .current_dir(&repo.0)
-                .status()
-                .expect("git runs")
-                .success()
-        );
-        let committed = sources::commit_of(&repo.0).expect("a git repository has a commit");
+    fn the_cache_folder_is_found_from_the_running_program() {
+        let profile = Path::new("target").join("debug");
+        let want = Some(profile.join(CACHE_FOLDER));
         assert_eq!(
-            current_commit(),
-            sources::commit_of(Path::new(env!("CARGO_MANIFEST_DIR"))).as_deref(),
-            "the cache asks the same lookup about this crate's folder"
+            cache_dir_from_exe(&profile.join("deps").join("planet_gen-1234.exe")),
+            want,
+            "a test program in deps"
         );
-        fs::write(repo.0.join("nextest.log"), "untracked\n").unwrap();
         assert_eq!(
-            sources::commit_of(&repo.0).as_deref(),
-            Some(committed.as_str()),
-            "an untracked file beside the sources leaves the commit"
+            cache_dir_from_exe(&profile.join("examples").join("shots.exe")),
+            want,
+            "an example program in examples"
         );
-        fs::write(repo.0.join("a.txt"), "two\n").unwrap();
         assert_eq!(
-            sources::commit_of(&repo.0).as_deref(),
-            Some(committed.as_str()),
-            "an edit beside the sources leaves the commit (the source fingerprint changes)"
+            cache_dir_from_exe(&profile.join("bhayanak.exe")),
+            want,
+            "a program directly in the profile folder"
         );
-        let no_repo = TempDir::new("no-git");
-        assert!(
-            sources::commit_of(&no_repo.0).is_none(),
-            "a folder without a repository has no commit"
+        assert_eq!(
+            cache_dir_from_exe(Path::new("program.exe")),
+            None,
+            "a path with no folder has no cache folder"
+        );
+    }
+
+    #[test]
+    fn the_source_hash_uses_paths_relative_to_the_workspace() {
+        let first = TempDir::new("worktree-a");
+        let second = TempDir::new("worktree-b");
+        for root in [&first.0, &second.0] {
+            fs::create_dir_all(root.join("crates/planet-gen/src")).unwrap();
+            fs::write(root.join("crates/planet-gen/Cargo.toml"), "[package]\n").unwrap();
+            fs::write(
+                root.join("crates/planet-gen/src/lib.rs"),
+                "pub fn guard() {}\n",
+            )
+            .unwrap();
+        }
+        let entries = ["crates/planet-gen/Cargo.toml", "crates/planet-gen/src"];
+        assert_eq!(
+            sources::hash_sources(&first.0, &entries).expect("first worktree"),
+            sources::hash_sources(&second.0, &entries).expect("second worktree"),
+            "two worktrees with the same relative files give the same hash"
         );
     }
 
@@ -1042,6 +1021,11 @@ mod tests {
         let src = root.0.join("src");
         fs::create_dir_all(&src).unwrap();
         fs::write(src.join("a.rs"), "one\n").unwrap();
+        assert_eq!(
+            sources::files_under(&root.0, &["src"]).unwrap(),
+            vec!["src/a.rs".to_string()],
+            "the file list holds workspace-relative paths with `/` separators"
+        );
         let base = sources::hash_sources(&root.0, &["src"]).expect("hash the sources");
         assert_eq!(
             base,
