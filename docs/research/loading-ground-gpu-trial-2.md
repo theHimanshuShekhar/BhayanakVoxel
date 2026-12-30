@@ -12,7 +12,7 @@ as long as everything else stays as it is now.
 | Pass mark | Result | Why |
 | --- | --- | --- |
 | 100 m around the player in 5 s | **Fail** | The floor is 38.6 s at spawn and 107 s at the coast (measured). |
-| Whole view in 30 s | **Fail** | The whole view contains the 100 m, so its floor is at least 38.6 s. |
+| Whole view in 30 s | **Fail** | The floor is at least 38.6 s, because the view contains the 100 m (measured). We estimate at least 26 minutes. |
 | At most 4 ms of GPU time a frame | Not shown yet | See "Frame time". |
 | No wrong Voxel on a second card or driver | Partly shown | An AMD card passes (part 1). DX12 and WARP are not run yet. |
 
@@ -38,12 +38,18 @@ Times count from the start of the load. Spawn has two runs of "today"; the coast
 | First ring (20 m) | 4.93 s | 1.33 s | 3.7 | 72 | 14 |
 | You can move | 8.48 s | 4.65 s | 1.8 | 100 | 39 |
 | 100 m complete | 56.8 s | 38.6 s | 1.47 | 758 | 381 |
-| Whole view | more than 70 min | at least 38.6 s | not shown | about 30,000 | not measured |
+| Whole view | more than 70 min | at least 26 min (estimate) | not shown | about 30,000 | about 20,000 (estimate) |
 
 - "Today" is the mean of two runs (100 m: 55.4 s and 58.2 s).
 - CPU s ("CPU seconds") is the time all threads worked, added up.
 - The whole view figure is from a separate run on a partly busy PC. We stopped it after more than
   70 minutes, before the view was complete. In that run, 800 m was complete at 689 s.
+- A later run on the quiet PC had 100 m at 51.6 s and 800 m at 424 s. With that run, the mean for
+  100 m is 55.1 s and "times faster" is 1.43.
+- How we got the whole view floor (**estimate**): the stopped run had used about 30,000 CPU
+  seconds and was not finished. The quiet PC gives about 13 CPU seconds each second, so today is at
+  least 38 minutes there. Heights and brick fill are 32 % of the work (see below). Take that away
+  and at least 26 minutes remain. This assumes the 32 % stays the same for the rest of the load.
 
 ### Coast
 
@@ -66,8 +72,8 @@ the coast, for 100 m.
 
 **What is left is mostly one thread.** One thread, the "scene thread", packs every brick into the
 form the GPU reads. In the floor run it spent 30.0 s packing and 3.7 s uploading (wall time,
-counted from the start of the load). That is most of the 38.6 s. The other 15 threads mostly wait
-for it. At the coast it spent 88.8 s packing and 10.4 s uploading, of 107 s.
+counted from the start of the load). That is most of the 38.6 s. While it packs, the other 15 threads are only partly busy.
+At the coast it spent 88.8 s packing and 10.4 s uploading, of 107 s.
 
 So this stage must shrink:
 
@@ -82,6 +88,82 @@ not do it. So read the floor as: "Ground on the GPU, with the results sent back 
 
 **CPU work the GPU cannot take in a Ground-only move:** packing and uploads, trees and Plants,
 proofs, Formations and Caves.
+
+## Where the CPU time goes today
+
+All **measured** on the same PC, 2026-12-31, "today" runs (no replay). Use this to choose what to
+try next.
+
+How to read it: the figures are "thread-seconds", the time each thread spent inside a stage, added
+up over all threads. This is close to CPU seconds, but a little high, because two threads share
+each core. Packing, uploading and drawing run on one thread each, so they are wall time.
+"Share" is the share of the listed total.
+
+**A small share can still set the load time.** Packing is only 4 % of the work, but it runs on one
+thread, so it is most of the floor's wall time.
+
+### First ring (20 m), 5.0 s, 72 CPU seconds
+
+| Stage | Thread-s | Share |
+| --- | --- | --- |
+| Brick fill, per-Voxel heights and Material | 39.0 | 53 % |
+| Heights: ground bounds and rivers | 17.5 | 24 % |
+| Trees and crystals | 5.2 | 7 % |
+| Other Plants | 4.1 | 6 % |
+| Formations (search) | 4.0 | 5 % |
+| Terrain: shortcuts and the rest | 3.5 | 5 % |
+| Caves | 0.7 | 1 % |
+
+No packing or upload happens inside the ring. One run.
+
+### 100 m, 57 s, 758 CPU seconds (mean of two runs)
+
+| Stage | Thread-s | Share |
+| --- | --- | --- |
+| Brick fill, per-Voxel heights and Material | 287 | 37 % |
+| Trees and crystals | 138 | 18 % |
+| Proofs (air 50, solid 51, water 1) | 102 | 13 % |
+| Other Plants | 89 | 11 % |
+| Heights: ground bounds and rivers | 72 | 9 % |
+| Packing (scene thread) | 34 | 4 % |
+| Formations (search) | 15 | 2 % |
+| Terrain: shortcuts and the rest | 13 | 2 % |
+| Guard cells (own work) | 12 | 2 % |
+| Drawing (frame thread) | 9 | 1 % |
+| Upload (scene thread) | 6 | 1 % |
+| Caves, has-plants check, water entries | 3 | 0.4 % |
+
+Heights and brick fill together are 46 %. Water work is inside brick fill; we did not split it.
+Trees differ a lot between the two runs (114 and 162 thread-seconds).
+
+### Whole view, first 610 s, about 8,100 CPU seconds (one run)
+
+The view was **not complete** when we stopped the run. 800 m was complete at 424 s. So these
+shares are for the first part of the load only.
+
+| Stage | Thread-s | Share |
+| --- | --- | --- |
+| Trees and crystals | 2,889 | 34 % |
+| Brick fill, per-Voxel heights and Material | 2,542 | 30 % |
+| Proofs (air 992, solid 224, water 13) | 1,229 | 14 % |
+| Has-plants check | 814 | 10 % |
+| Other Plants | 229 | 3 % |
+| Packing (scene thread) | 220 | 3 % |
+| Heights: ground bounds and rivers | 205 | 2 % |
+| Upload (scene thread) | 126 | 1 % |
+| Drawing (frame thread) | 110 | 1 % |
+| Formations (search) | 65 | 1 % |
+| Terrain: shortcuts and the rest | 61 | 1 % |
+| Caves, Guard cells, water entries | 28 | 0.3 % |
+
+Heights and brick fill together are 32 %. Trees, proofs and the has-plants check are 58 %. So for
+the whole view, a Ground-only move leaves the larger part of the work on the CPU.
+
+### World map (new world only)
+
+Building the World map takes **70 s of wall time and 1,005 CPU seconds** on 16 threads. It is
+built once for each new world, then read from a cache. The load times in this document do not
+include it. It is more CPU work than the whole 100 m load.
 
 ## How the floor was measured
 
