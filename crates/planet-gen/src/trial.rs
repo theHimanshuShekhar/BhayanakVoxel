@@ -46,6 +46,73 @@ pub fn take_times() -> [u64; TT_SLOTS] {
     TIMES.with(|times| std::mem::take(&mut *times.borrow_mut()))
 }
 
+/// Trial #562 part 3: one Plant shape in its tree's local frame, for the GPU shape trial.
+#[derive(Clone, Copy, Debug)]
+pub enum TrialPrimKind {
+    /// A capsule from `a` to `a + ab`, radius `ra` there to `rb` at its far end, and at least
+    /// `min_r` anywhere.
+    Capsule {
+        a: [f64; 3],
+        ab: [f64; 3],
+        ra: f64,
+        rb: f64,
+        min_r: f64,
+        leaf: bool,
+    },
+    /// An ellipsoid of leaves, along the tree's local axes.
+    Blob {
+        c: [f64; 3],
+        r: [f64; 3],
+        leaf: bool,
+    },
+    /// A cone of leaves, apex up along the local z.
+    Cone {
+        base: [f64; 3],
+        height: f64,
+        radius: f64,
+        leaf: bool,
+    },
+    /// A fin or a snag: the trial counts it and leaves it out.
+    Other,
+}
+
+/// Trial #562 part 3: one shape of a Plant, as the tree holds it.
+#[derive(Clone, Copy, Debug)]
+pub struct TrialPrim {
+    pub kind: TrialPrimKind,
+    /// `Material.0` of the shape.
+    pub material: u16,
+    pub leaf: bool,
+}
+
+/// Trial #562 part 3: one Plant that reaches a brick.
+#[derive(Clone, Debug)]
+pub struct TrialTree {
+    pub anchor: [f64; 3],
+    pub frame: [[f64; 3]; 3],
+    /// How far any shape of the tree is from its anchor, in Voxels (`Tree::bound`).
+    pub bound: f64,
+    pub prims: Vec<TrialPrim>,
+}
+
+/// Trial #562 part 3: the plants of the Giants and Trees layers that reach one brick, and the
+/// Voxels today's Plant pass claims in it (on an air brick).
+#[derive(Clone, Debug, Default)]
+pub struct TrialTreeBrick {
+    pub trees: Vec<TrialTree>,
+    /// Live shapes, in order (tree by tree, then shapes in order).
+    pub prims: Vec<TrialPrim>,
+    /// Per voxel, `0` air or `Material.0 + 1`: today's shape result for the Trees and Giants
+    /// layers alone, on an air brick.
+    pub claim: Vec<u32>,
+    /// Live shapes of each kind: limb, snapped, blob, cone, fin, snag.
+    pub kinds: [u32; 6],
+    /// Live shapes the trial leaves out: fin and snag.
+    pub skipped: u32,
+    /// Time today's shape pass (`put_plants`) took for this brick, on one thread, in ns.
+    pub today_raster_ns: u64,
+}
+
 pub const FACE_AXES: [[[i8; 3]; 3]; 6] = FACES;
 
 /// The fields `[elevation in Voxels above the sea, roughness, drainage]` of the texel that

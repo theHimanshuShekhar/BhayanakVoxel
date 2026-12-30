@@ -1757,6 +1757,172 @@ pub(super) fn claim_plants(
 }
 
 impl Planet {
+    /// Trial #562 part 3: the Plants of the Giants and Trees layers that can touch the brick at
+    /// `coord` of mip `level`, and the Voxels today's Plant pass claims in it on an air brick.
+    pub fn trial_tree_brick(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+    ) -> crate::trial::TrialTreeBrick {
+        use crate::trial::{TrialPrim, TrialPrimKind, TrialTree, TrialTreeBrick};
+        let mut out = TrialTreeBrick::default();
+        let samples = Samples::new(level, coord);
+        let size = samples.size;
+        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+        let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        let mut brick = Brick::AIR;
+        for layer in [Layer::Giants, Layer::Trees] {
+            if !self.plants
+                || level > self.layer_levels(layer)
+                || (layer == Layer::Giants && !self.giants)
+            {
+                continue;
+            }
+            let cubes = self.plants_reaching(layer, level, low, high);
+            let near: Vec<&Tree> = cubes
+                .iter()
+                .flat_map(|cube| cube.iter())
+                .filter(|t| t.reaches(reach_low, reach_high, size))
+                .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
+                .collect();
+            if near.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+                continue;
+            }
+            for &tree in &near {
+                let mut live = Vec::new();
+                tree.shapes_in(low, high, size, &mut live);
+                let mut prims = Vec::new();
+                for &k in &live {
+                    let prim = &tree.prims[k];
+                    if !prim.shows(level as u8) {
+                        continue;
+                    }
+                    let kind = match prim.shape {
+                        Shape::Limb {
+                            a,
+                            ab,
+                            ra,
+                            rb,
+                            rooted,
+                        } => {
+                            out.kinds[0] += 1;
+                            let (mut a, mut ab) = (a.map(f64::from), ab.map(f64::from));
+                            if rooted && size > 1.0 {
+                                a[2] -= size;
+                                ab[2] += size * 2.0;
+                            }
+                            let mut min_r = size * 0.5;
+                            if prim.trunk && size > 1.0 {
+                                min_r = min_r.max(size * SOLID);
+                            }
+                            TrialPrimKind::Capsule {
+                                a,
+                                ab,
+                                ra: f64::from(ra),
+                                rb: f64::from(rb),
+                                min_r,
+                                leaf: prim.leaf,
+                            }
+                        }
+                        Shape::Snapped { a, ab, ra, rb } => {
+                            out.kinds[1] += 1;
+                            TrialPrimKind::Capsule {
+                                a: a.map(f64::from),
+                                ab: ab.map(f64::from),
+                                ra: f64::from(ra),
+                                rb: f64::from(rb),
+                                min_r: size * 0.5,
+                                leaf: prim.leaf,
+                            }
+                        }
+                        Shape::Blob { c, r } => {
+                            out.kinds[2] += 1;
+                            let mut r = r.map(f64::from);
+                            if prim.leaf
+                                && prim.lo == CLUSTER_LEVELS.0
+                                && (CLUSTER_LEVELS.1 - 1..=CLUSTER_LEVELS.1).contains(&prim.hi)
+                                && size > self.carve_up_to
+                            {
+                                let shrink = if size < 32.0 {
+                                    holes::SHRINK
+                                } else {
+                                    FIFTH_SHRINK
+                                };
+                                r = r.map(|v| v * shrink);
+                            }
+                            if !prim.leaf {
+                                r = r.map(|v| v.max(size * 0.5));
+                            }
+                            TrialPrimKind::Blob {
+                                c: c.map(f64::from),
+                                r,
+                                leaf: prim.leaf,
+                            }
+                        }
+                        Shape::Cone {
+                            base,
+                            height,
+                            radius,
+                        } => {
+                            out.kinds[3] += 1;
+                            let radius = if prim.leaf {
+                                f64::from(radius)
+                            } else {
+                                f64::from(radius).max(size * 0.5)
+                            };
+                            TrialPrimKind::Cone {
+                                base: base.map(f64::from),
+                                height: f64::from(height),
+                                radius,
+                                leaf: prim.leaf,
+                            }
+                        }
+                        Shape::Fin { .. } => {
+                            out.kinds[4] += 1;
+                            out.skipped += 1;
+                            TrialPrimKind::Other
+                        }
+                        Shape::Snag(_) => {
+                            out.kinds[5] += 1;
+                            out.skipped += 1;
+                            TrialPrimKind::Other
+                        }
+                    };
+                    prims.push(TrialPrim {
+                        kind,
+                        material: prim.material.0,
+                        leaf: prim.leaf,
+                    });
+                }
+                if !prims.is_empty() {
+                    out.prims.extend(prims.iter().copied());
+                    out.trees.push(TrialTree {
+                        anchor: tree.anchor,
+                        frame: tree.frame,
+                        bound: tree.bound,
+                        prims,
+                    });
+                }
+            }
+            // Today's Plant pass, on the air brick: shapes, snow, holes, bark and all.
+            let started = std::time::Instant::now();
+            Self::put_plants(&near, &samples, &mut brick);
+            out.today_raster_ns += started.elapsed().as_nanos() as u64;
+        }
+        out.claim = vec![0; 512];
+        for z in 0..8usize {
+            for y in 0..8usize {
+                for x in 0..8usize {
+                    if let Some(material) = brick.get([x as u8, y as u8, z as u8]) {
+                        let at = x | y << 3 | z << 6;
+                        out.claim[at] = u32::from(material.0) + 1;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The Material of the Plant that `point` is in, a Voxel `size` Voxels wide (see
     /// [`Planet::terrain_sized`] for the terrain): `None` if it is in none. Level 0 is `size` 1.
     pub fn plant_at(&self, point: [f64; 3], size: f64) -> Option<Material> {

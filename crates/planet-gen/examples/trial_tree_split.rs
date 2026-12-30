@@ -62,6 +62,8 @@ fn main() {
     )
     .map;
     let planet = Planet::new(map);
+    // Picture-only lever: no step strength, so the beds' shift and steepening are off.
+    let no_step = planet.clone().with_strata_scale(0.0);
     let mut places: Vec<(&str, [f64; 3])> = vec![("spawn", planet.spawn())];
     for name in ["Temperate forest", "Jungle", "Meadow"] {
         if let Some((face, i, j)) = middle_of(planet.map(), name) {
@@ -77,9 +79,9 @@ fn main() {
         println!("\n{name}");
         for level in 0..=8usize {
             let width = 8.0 * f64::from(1u32 << level);
-            // Bricks at several heights above the ground, as a ring of a forest holds: near the
-            // ground, the trunk, the crown and the far top.
-            let heights = [0.0, 2.0, 5.0, 9.0, 14.0, 20.0, 28.0, 36.0, 42.0];
+            // Bricks at several heights above the ground, in Voxels: near the ground, the trunk,
+            // the crown and the far top (42 m is 840 Voxels).
+            let heights = [0.0, 20.0, 60.0, 120.0, 200.0, 320.0, 450.0, 600.0, 750.0];
             let mut set = BTreeSet::new();
             for h in heights {
                 let point: [f64; 3] = std::array::from_fn(|a| at[a] + up[a] * h);
@@ -139,8 +141,16 @@ fn main() {
                 wall / n,
             );
             let ter = ms(sum[trial::TT_TERRAIN]) * 1e3 / n;
+            // The same bricks without the beds' step (picture-only lever).
+            let _ = trial::take_times();
+            let mut no_step_ns = 0u64;
+            for &c in &coords {
+                make(&no_step, level, c);
+                no_step_ns += trial::take_times()[trial::TT_TERRAIN];
+            }
+            let no_step_us = no_step_ns as f64 / 1e3 / n;
             println!(
-                "          terrain us/brick: near {:>5.1} open {:>5.1} forms {:>4.1} carvers {:>4.1} fill {:>6.1} (of fill: voxels {:>6.1} expose {:>5.1} carve {:>4.1}) of {:.0}",
+                "          terrain us/brick: near {:>5.1} open {:>5.1} forms {:>4.1} carvers {:>4.1} fill {:>6.1} (of fill: voxels {:>6.1} expose {:>5.1} carve {:>4.1}) of {:.0}; strata step ~{:.1} (no-step terrain {:.0})",
                 ms(sum[trial::TT_NEAR]) * 1e3 / n,
                 ms(sum[trial::TT_OPEN]) * 1e3 / n,
                 ms(sum[trial::TT_FORMS]) * 1e3 / n,
@@ -150,6 +160,8 @@ fn main() {
                 ms(sum[trial::TT_EXPOSE]) * 1e3 / n,
                 ms(sum[trial::TT_CARVE]) * 1e3 / n,
                 ter,
+                (ter - no_step_us).max(0.0),
+                no_step_us,
             );
         }
     }
