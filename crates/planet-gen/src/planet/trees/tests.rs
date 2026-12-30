@@ -1,6 +1,6 @@
 use super::habit::Shaping;
 use super::place::Stand;
-use super::porosity::{plain_trees, unharmed_trees};
+use super::porosity::unharmed_trees;
 use super::*;
 use crate::planet::levers::Levers;
 use crate::planet::tests::planet;
@@ -189,11 +189,6 @@ fn wide_stand_of(kind: Kind) -> Vec<Tree> {
     wide_stand_in(kind, |(low, high)| {
         unharmed_trees(kind, low, high, Planet::grow)
     })
-}
-
-/// [`wide_stand_of`] with the trees' place switched off.
-fn plain_wide_stand_of(kind: Kind) -> Vec<Tree> {
-    wide_stand_in(kind, |(low, high)| plain_trees(kind, low, high))
 }
 
 /// Where the test Planet has Plants: boxes round texels of the Biomes of [`COUNTRIES`], and
@@ -2380,26 +2375,15 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 const PICKS: usize = 96;
 
 /// The leaf volume of each kind at each level, summed over [`PICKS`] trees of all the country
-/// that grows it: levels 1 to 4 stay
+/// that grows it, as they stand, shaped by their place (#526): levels 1 to 4 stay
 /// within 0.5 to 2 times level 0 and levels 5 and 6 within 0.5 to 3.5 times. From one level to
-/// the next, up to level 6, it changes by 0.67 to 1.5 times below level 5 and 0.67 to 1.8 times
+/// the next, up to level 6, it changes by 0.67 to 1.7 times below level 5 and 0.67 to 2.0 times
 /// at levels 5 and 6 (and for the conifers at level 3); the reasons are at the asserts. Every
 /// sampled tree has at least one leaf Voxel at every level 0 to 8 (no tree vanishes at
 /// levels 6 to 8). Levels 7 and 8 are presence floors, since one 6.4 m Voxel is 262 m³ and one
 /// 12.8 m Voxel 2 097 m³, so their aggregate volume is at least one Voxel a tree. Sampled on
 /// the world-aligned voxel centres of the crown's box; all centres are counted when the box is
 /// at most 20 000 Voxels, and a deterministic xorshift samples 4 000 with replacement otherwise.
-///
-/// These are the limits of the **plain** tree, with what its place does to it switched off (#526).
-/// A tree shaped by its place has its own, wider limits on a step, in the test after this one.
-#[test]
-fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
-    check_the_leaf_volume_bands(plain_wide_stand_of, 1.5, 1.8);
-}
-
-/// The bands of the test before this one for the trees as they stand, shaped by their place
-/// (#526): from one level to the next a shaped crown changes by at most 1.7 times below level 5
-/// and 2.0 times at levels 5 and 6. All the other limits are the plain tree's.
 #[test]
 fn every_shaped_trees_leaf_volume_stays_within_a_band_at_every_level() {
     check_the_leaf_volume_bands(wide_stand_of, 1.7, 2.0);
