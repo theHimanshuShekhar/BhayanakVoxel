@@ -1,6 +1,6 @@
 # An Edit journal for durability, and undo by restored bricks
 
-Status: accepted, 2026-11-10 (the plan review, #165). Amended 2026-12-27, below.
+Status: accepted, 2026-11-10 (the plan review, #165). Amended 2026-12-27 and 2026-12-30, below; the later one puts off Kept ground and migrations until 1.0.
 
 Decided in the plan review of 2026-11-10. Both parts amend ADR 0003, which stands otherwise: clients generate terrain and the server replicates Edit operations.
 
@@ -55,3 +55,31 @@ Options we did not take:
 - **Keep every old generator:** no seam and nothing stored, but every version's code, with its dependencies, has to be carried and kept exact for good.
 - **Simulate every place that has a machine or a creature:** the cost grows with everything ever built.
 - **Let the World clock run on an empty server:** players come back to a different season, and a week away finishes every furnace.
+
+## Amended 2026-12-30: Saves are disposable until 1.0
+
+Decided in a grilling session on 2026-12-30. Built after the visual showcase. It puts off parts of the amendment above; it does not undo them.
+
+**No Save outlives a change of land or file format before 1.0.** Many land changes are still to come (gullies, canyons, volcanoes, caves, the ocean floor, Ores, and what faster loading needs), and a Save carried through all of them would collect a seam from each. So until 1.0:
+
+- An update that changes `GENERATOR_VERSION` or the save schema **moves the Saves made before it to "Deleted worlds" for 30 days**, marked with the version that made them. The new version does not open them; the version that made them still does. Other updates leave Saves alone.
+- Backups and imported files follow the same rule.
+- **A dedicated server never throws a Save away by itself.** It stops with a message until its admin starts a new one.
+- **Kept ground, migrations and "regenerate unedited terrain, keep my Edits" are not built until just before 1.0.** Kept ground must be written by the version that generated the land, so all three have to be in 1.0 itself.
+- **The user says when 1.0 is.** No date or feature decides it.
+
+**The core Save does not wait for the design spike (#398) or the Piece prototype (#183).** It holds the seed, the Edits (Journal and checkpoints) and the players, all keyed by body id (#613). What comes later adds tables, and since Saves are disposable, a wrong guess costs a schema bump and not a migration.
+
+**Backups** are kept about an hour, a day and a week old from the start, since a bug or a damaged file can happen in any version. The one before a generator change comes with 1.0; until then the old Save itself is kept for 30 days. Going back to a Backup makes a new Save beside the current one.
+
+**A damaged `world.db`** is never overwritten: the game offers the newest good Backup, says how old it is, and keeps the damaged file.
+
+**A full disk.** The game first deletes what the seed makes again: the Ground cache, and the World maps of Saves not played lately. If that is not enough it pauses until there is space or the player quits. With other players in the Save it runs on and refuses Edits, so that none is accepted that the Journal cannot hold.
+
+**Deleting a Save** keeps it for 30 days as well. Its World maps and its Ground cache go at once. Saves live in the game's data folder, apart from the caches, so that clearing a cache never touches one.
+
+Options we did not take:
+
+- **Saves that last from the first version:** builds stay whole, but every land change leaves a seam, and Kept ground and migrations have to be built and tested before the land is settled.
+- **Opening an old Save on the new land, after a copy:** cheap, since edited bricks are stored whole, but builds hang in the air or are buried.
+- **Waiting for the spike before saving anything:** the format is designed once, but nothing is kept for weeks.
