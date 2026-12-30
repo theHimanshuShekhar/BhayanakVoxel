@@ -44,6 +44,7 @@ mod crystals;
 pub mod levers;
 pub(crate) mod spawn;
 mod surface;
+pub mod tiles;
 mod trees;
 pub mod trial;
 mod water;

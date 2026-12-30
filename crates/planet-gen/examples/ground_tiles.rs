@@ -554,18 +554,20 @@ fn fill(
     .fold((0, 0, 0), |a, b| (mix(a.0, b.0), a.1 + b.1, a.2 + b.2))
 }
 
-/// Today's terrain of `coords`, and how many of them today's shortcuts decided.
-fn today(planet: &Planet, level: usize, coords: &[BrickCoord], threads: usize) -> usize {
+/// Today's terrain of `coords`: the hash, and how many today's shortcuts decided.
+fn today(planet: &Planet, level: usize, coords: &[BrickCoord], threads: usize) -> (u64, usize) {
     machine::par_pieces(coords.len().div_ceil(256), threads, |p| {
         let before = bricks_worked_out();
+        let mut hash = 0;
         let slice = &coords[p * 256..coords.len().min(p * 256 + 256)];
         for &coord in slice {
-            std::hint::black_box(planet.terrain_only(level, coord));
+            let brick = planet.terrain_only(level, coord);
+            hash = mix(hash, brick_hash(coord, &brick));
         }
-        slice.len() - (bricks_worked_out() - before)
+        (hash, slice.len() - (bricks_worked_out() - before))
     })
     .into_iter()
-    .sum()
+    .fold((0, 0), |a, b| (mix(a.0, b.0), a.1 + b.1))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -619,9 +621,11 @@ fn differ(planet: &Planet, level: usize, coords: &[BrickCoord], tiles: &Tiles) -
 fn tiles_run(planet: &Planet, options: &Options) {
     let all = machine::threads();
     println!(
-        "| place | load | level | bricks | tiles | tile CPU ms | tiles MiB | tiles wall s | tiles CPU s | fill wall s | fill CPU s | today wall s | today CPU s | decided by tile | decided today | left to today | bricks differ | mixed today | shape Voxels | Material Voxels |"
+        "| place | load | level | bricks | tiles | tile CPU ms | tiles MiB | tiles hash | tiles wall s | tiles CPU s | fill wall s | fill CPU s | today wall s | today CPU s | decided by tile | decided today | left to today | bricks differ | mixed today | shape Voxels | Material Voxels | fill hash | today hash |"
     );
-    println!("|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|");
+    println!(
+        "|---|---|--:|--:|--:|--:|--:|---|---:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|---|"
+    );
     for (name, at) in places(planet) {
         if !options.wants(name) {
             continue;
@@ -644,6 +648,7 @@ fn tiles_run(planet: &Planet, options: &Options) {
             let (mut make, mut filled, mut old) = (Vec::new(), Vec::new(), Vec::new());
             let mut hashes = Vec::new();
             let (mut decided, mut back, mut old_decided) = (0, 0, 0);
+            let mut today_hash = 0;
             let mut tiles = Tiles::new();
             for _ in 0..options.runs {
                 let (made, cost) = clocked(|| make_tiles(planet, level, &coords, all));
@@ -653,8 +658,9 @@ fn tiles_run(planet: &Planet, options: &Options) {
                 filled.push(cost);
                 hashes.push(hash);
                 (decided, back) = (d, b);
-                let (d, cost) = clocked(|| today(planet, level, &coords, all));
+                let ((hash, d), cost) = clocked(|| today(planet, level, &coords, all));
                 old.push(cost);
+                today_hash = hash;
                 old_decided = d;
             }
             let hash_of = |tiles: &Tiles| {
@@ -663,10 +669,11 @@ fn tiles_run(planet: &Planet, options: &Options) {
                 keys.into_iter()
                     .fold(0, |hash, key| mix(hash, tiles[key].hash()))
             };
+            let tile_hash = hash_of(&tiles);
             for &threads in &options.check {
                 let again = make_tiles(planet, level, &coords, threads);
                 assert!(
-                    hash_of(&again) == hash_of(&tiles),
+                    hash_of(&again) == tile_hash,
                     "{name} {load} {level}: tiles differ at {threads} threads"
                 );
                 hashes.push(fill(planet, level, &coords, &again, threads).0);
@@ -679,11 +686,12 @@ fn tiles_run(planet: &Planet, options: &Options) {
             let (make, filled, old) = (median(&mut make), median(&mut filled), median(&mut old));
             let count = coords.len().max(1) as f64;
             println!(
-                "| {name} | {load} | {level} | {} | {} | {:.2} | {:.1} | {:.2} | {:.1} | {:.2} | {:.1} | {:.2} | {:.1} | {:.1}% | {:.1}% | {:.1}% | {} | {} | {} | {} |",
+                "| {name} | {load} | {level} | {} | {} | {:.2} | {:.1} | {:016x} | {:.2} | {:.1} | {:.2} | {:.1} | {:.2} | {:.1} | {:.1}% | {:.1}% | {:.1}% | {} | {} | {} | {} | {:016x} | {:016x} |",
                 coords.len(),
                 tiles.len(),
                 1e3 * make.cpu / tiles.len().max(1) as f64,
                 (tiles.len() * Tile::BYTES) as f64 / f64::from(1 << 20),
+                tile_hash,
                 make.wall,
                 make.cpu,
                 filled.wall,
@@ -697,6 +705,8 @@ fn tiles_run(planet: &Planet, options: &Options) {
                 d.mixed,
                 d.shape,
                 d.material,
+                hashes[0],
+                today_hash,
             );
         }
     }
@@ -995,7 +1005,13 @@ fn split(planet: &Planet, options: &Options) {
         }
         let reach = options.reach_m * f64::from(VOXELS_PER_METRE as f32);
         let mut hashes = [Vec::new(), Vec::new()];
-        for threads in [all, 1] {
+        // One thread is minutes a run and only its shares are read: the spawn's only.
+        let counts: Vec<usize> = if name == "spawn" {
+            vec![all, 1]
+        } else {
+            vec![all]
+        };
+        for threads in counts {
             // One thread is minutes a run and only its shares are read: once.
             let count = if threads == 1 { 1 } else { options.runs };
             let mut runs: Vec<Load> = (0..count)

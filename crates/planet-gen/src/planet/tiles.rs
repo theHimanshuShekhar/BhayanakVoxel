@@ -10,10 +10,10 @@
 //! CPU (ADR 0003). A GPU would need them in fixed point, which this trial does not write.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::surface::{REEF_SHARE, SNOW_EDGE, at_depth, subsoil_end, surface_end};
 use super::*;
-use crate::biomes::Biome;
 
 /// Whole numbers to a Voxel: heights, depths and radii are this fine.
 pub const UNIT: i64 = 256;
@@ -183,10 +183,24 @@ impl Planet {
     /// each side for the Voxels beside it.
     fn patch_range(corners: &Corners8) -> ([i64; 2], [i64; 2]) {
         let low = std::array::from_fn(|a| {
-            corners.at.iter().map(|c| c[a]).min().unwrap_or(0).div_euclid(CELL) - 1
+            corners
+                .at
+                .iter()
+                .map(|c| c[a])
+                .min()
+                .unwrap_or(0)
+                .div_euclid(CELL)
+                - 1
         });
         let high = std::array::from_fn(|a| {
-            corners.at.iter().map(|c| c[a]).max().unwrap_or(0).div_euclid(CELL) + 2
+            corners
+                .at
+                .iter()
+                .map(|c| c[a])
+                .max()
+                .unwrap_or(0)
+                .div_euclid(CELL)
+                + 2
         });
         (low, high)
     }
@@ -332,7 +346,7 @@ impl Planet {
         } else {
             node.own
         };
-        let row: &Biome = biomes::table().get(BiomeId(id.into()));
+        let row = biomes::table().get(BiomeId(id.into()));
         if node.flags & BANK != 0 && d < rivers::BANK_DEPTH {
             return row.bank;
         }
@@ -372,7 +386,12 @@ impl Planet {
     /// The terrain of the brick at `coord` of mip `level` from the tiles, or `None` where it stays
     /// on today's path: an added Formation, a Glacier, the interior. Caves are carved into it as
     /// today. Every tile of [`Planet::tile_keys`] is in `tiles`.
-    pub fn brick_from_tiles(&self, level: usize, coord: BrickCoord, tiles: &Tiles) -> Option<Filled> {
+    pub fn brick_from_tiles(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        tiles: &Tiles,
+    ) -> Option<Filled> {
         let decided = |brick| {
             Some(Filled {
                 brick,
@@ -481,9 +500,7 @@ impl Planet {
                     let from_centre = distance(point);
                     let river = cache
                         .near(&self.map, point, samples.size)
-                        .is_some_and(|near| {
-                            near.crosses(point, from_centre - sea, samples.size)
-                        });
+                        .is_some_and(|near| near.crosses(point, from_centre - sea, samples.size));
                     Some(if river {
                         WATER
                     } else {
