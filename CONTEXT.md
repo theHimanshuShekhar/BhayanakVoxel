@@ -7,7 +7,7 @@ A detailed voxel game set on a spherical planet, where players reshape a finely 
 ### World
 
 **Planet**:
-A spherical world the game takes place on; voxel all the way through and editable at every point. A Save has 4 to 7, each 50 to 200 km in radius as the seed draws it (a player can set 25 km and up), generated procedurally and randomised per save; the home Planet, where the Spawn is, is about 100 km on the showcase's pinned seed (ADR 0015). A Moon is a Planet too.
+A spherical world the game takes place on; voxel all the way through and editable at every point. A Save has 4 to 7 besides their Moons, each 25 to 200 km in radius and of a different kind, generated procedurally from the Save's seed; the home Planet, where the Spawn is, is 100 km unless a player sets it. A Moon is made as a Planet is, but is not counted among them.
 _Avoid_: World, map, level
 
 **World map**:
@@ -139,7 +139,7 @@ A test of a place that depends on the seed alone (the world map and the Caves' d
 ### Weather
 
 **Weather**:
-The sky's changing conditions at a place and moment: its Clouds, rain or snow, fog and wind. It is set by the seed, the Climate and the World clock, so every player sees the same sky at the same moment. It is look and feel only: it changes no Voxel and has no effect on play.
+The sky's changing conditions at a place and moment: its Clouds, rain or snow, fog and wind. It is set by the seed, the Climate and the World clock, so every player sees the same sky at the same moment. It never changes a Voxel. On the home Planet it is look and feel only; on other Planets a storm can harm a player in Survival.
 _Avoid_: Climate, which is the yearly average conditions that choose the Biome
 
 **Cloud**:
@@ -261,11 +261,11 @@ _Avoid_: Stored ground, prebuilt ground, disk store, Kept ground
 ### The solar system
 
 **Solar system**:
-The sun and the Planets of a Save, 4 to 7 of them with their Moons, each spinning and following a circular orbit on rails set by the World clock, so every client agrees where they are.
+What a Save's seed makes: its sun (rarely two), 4 to 7 Planets with their Moons, and the smaller bodies between them. Each turns and follows its orbit on rails set by the World clock, so every client agrees where they are.
 _Avoid_: Star system, galaxy, universe
 
 **Moon**:
-A Planet that orbits another Planet, made by the same generator and rules as any Planet and near 50 km in radius. The home Planet has one that a Rocket can reach. Seen from the ground it is the night's Moon light: a dim, cool directional light and a soft disc in the sky at night, opposite the sun. It is the one shadowed **key light** when it is stronger than the sun at the camera, and each light fades to nothing before the other takes over, so the shadows turn while there is no key light. Its light has real strength. Its disc is larger than life until its orbit sets the size, and the violet of the night comes from the Grade. A faint glow in the night sky is the one light that is not real (ADR 0017).
+A body that orbits a Planet, made by the same generator and rules as a Planet, 25 to 60 km in radius and at most half its Planet. It comes on top of a Save's 4 to 7 Planets. The home Planet has one that a Rocket can reach. Seen from the ground it is the night's Moon light: a dim, cool directional light and a soft disc in the sky at night, opposite the sun. It is the one shadowed **key light** when it is stronger than the sun at the camera, and each light fades to nothing before the other takes over, so the shadows turn while there is no key light. Its light has real strength. Its disc is larger than life until its orbit sets the size, and the violet of the night comes from the Grade. A faint glow in the night sky is the one light that is not real (ADR 0017).
 _Avoid_: Satellite
 
 **Save**:
@@ -283,7 +283,7 @@ _Avoid_: Release, launch
 ### Travel
 
 **Waystone**:
-A stone, found on a Planet or built, that a player activates for themselves by visiting it, and can mark shared. It teleports a player to another Waystone on the same Planet that they have activated or that is shared with them; Rockets go between Planets. In Survival a teleport has a cost; in Creative it is free. The only fast travel.
+A stone, found on a Planet or built, that a player activates for themselves by visiting it, and can mark shared. It teleports a player to another Waystone on the same Planet that they have activated or that is shared with them; Rockets go between Planets. In Survival a teleport has a cost; in Creative it is free. The only teleport.
 _Avoid_: Teleporter, warp, portal
 
 **Boat**:
@@ -291,7 +291,7 @@ A vehicle that floats on water and carries players.
 _Avoid_: Ship, raft
 
 **Rocket**:
-A vehicle that players build and fly from one Planet to another, in one seamless flight with no loading screen.
+A vehicle that players fly from one Planet to another, or between two places on one Planet, in one seamless flight with no loading screen. In Creative it is ready-made; in Survival players build it.
 _Avoid_: Spaceship, shuttle
 
 **Pin**:
@@ -335,7 +335,7 @@ The time when the sun is less than about 10° up and the Grade turns warm. There
 _Avoid_: Hero light, hero time
 
 **World clock**:
-The time of the Planet: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. There is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It stops while nobody is playing in the Save. Otherwise it runs whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
+The time of the Save: a day count and a fraction of the day, how long the day is (30 minutes by default) and whether it is paused. The day count gives the date in the Year, counted from the spring equinox of the Spawn's hemisphere. Until the Solar system is built (M8) there is one time of day for the whole Planet, while the sun's path is tilted by the date and the latitude of the point under the camera. From then on every Planet turns, and the time of day depends on the place. It moves the sun and the Moon and sets the Weather, and in M2 the server holds it and sends it. It stops while nobody is playing in the Save. Otherwise it runs whatever the camera does; what is shown is held only while the Reference view is accumulating a Still view, and catches up with the clock when the view moves again.
 _Avoid_: Game time, sun position
 
 **Still**:
@@ -408,5 +408,5 @@ The first playable build that proves the engine's hardest claims; specified as o
 _Avoid_: MVP, demo
 
 **Milestone**:
-One ordered stage of the plan in `docs/spec.md`: M0 to M5 make the Vertical slice (the skeleton; Planet + Edits + path-traced lighting + Zoom; multiplayer; Debris; Fluids; mid-range GPUs), and M6 to M8 follow it.
+One ordered stage of the plan in `docs/spec.md`: M0 to M5 make the Vertical slice (the skeleton; Planet + Edits + path-traced lighting + Zoom; multiplayer; Debris; Fluids; mid-range GPUs), and M6 to M8 go past it. The numbers are names, not the order of building, which the spec gives.
 _Avoid_: Phase, sprint

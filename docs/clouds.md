@@ -270,7 +270,7 @@ The cloud's light under the new clear sky (`cloud_light`, `shaders/clouds.wgsl`)
 
 The sky is drawn in each camera's own frame (`crates/render/src/daylight.rs`), so today the sun has no latitude: every place sees the same sun path from its own up.
 
-- **One time of day for the whole Planet stays,** so multiplayer stays simple and everyone shares dusk. The alternative, a spinning Planet with local time by longitude, was turned down: friends 500 km apart would see different times, and golden hour would hold at one longitude only.
+- **One time of day for the whole Planet stays** until M8, when every Planet turns and the time of day depends on the place (2026-12-28, #612, [`solar.md`](solar.md)), so multiplayer stays simple and everyone shares dusk. The alternative, a spinning Planet with local time by longitude, was turned down: friends 500 km apart would see different times, and golden hour would hold at one longitude only.
 - **The sun's path is tilted by the latitude and the date** (a 23° tilt and a 16-day Year). That gives a lower winter sun, polar day and night, and opposite seasons in the two hemispheres.
 - **The latitude is that of the point under the camera, at every height, from the ground to orbit and during Zoom** (owner, 2026-12-04, on #326). #329 said that from orbit the light stays as it is today; the owner's rule replaces that, so there is no blend to design. Because the sun is one time of day, the point under the camera sets only the tilt.
 - **The Moon** is the sun's antipode (the opposite declination, half a turn of the sky away, with today's 15° lead so it is up before sunset), and is always full. Polar nights are moonlit and the winter Moon is high.

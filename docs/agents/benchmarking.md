@@ -23,9 +23,12 @@ Where to look:
   - the look: Primary's settled FLIP at most 0.05 against the Reference's truth in every gating view (`primary-flip:VIEW` in `convergence.gi.gates.over`; owner, 2026-12-11): the five patch views (`golden`, `pit`, `room`, `water_shore`, `water_open`) and the sun-and-sky view `sun`. The three full-planet views and the motion score of #399 are recorded, not gating, until the optimisation pass after the showcase (with the clouds in Reference view, #342).
 - **Perf is recorded, not gating:** frame time, frame-thread CPU, pass times, soft misses, settle time, the time to control, the clouds' limits and the generation cost. So are the spec's Milestone rule "a benchmark within budget" and M1a's acceptance budgets (owner, 2026-12-11). The run is still exit status 2 when one of these is over, so read `gates.over` for which. The numbers go in the PR comment and in `docs/perf/bench-history.md`.
 - **The 4090's real-time run** happens once per group of 3 to 4 merged tickets, plus a labelled PR's own run for its memory and hard floors. The run at the end of a wave is dropped (owner, 2026-12-11).
-- **After the showcase:** one optimisation pass. Whether perf gates again is decided then (owner, 2026-12-11). It replaces the pass per group of 2026-11-28.
+- **After the showcase:** two optimisation passes (2026-12-30, replacing the single one of 2026-12-11). The first ([#661](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/661)) runs right after the showcase and ends when every limit we already have is met, with no freezes, on the default profile, on `--profile low-end` and on the slowed-down 4090 (#400). The loading times are the loading lane's (#551). The final pass is #230, at the end of development.
+- **From the end of the first pass on, perf gates again** (2026-12-30). A change that breaks a speed or memory limit does not merge, unless the user allows an exception; the exception and its reason go in the PR.
+  - It is checked **once per group of 3 to 4 merges** on the 4090, not for each PR. A group that breaks a limit is bisected and fixed before the next group starts.
+  - **Each land change also gets a quick check of its loading cost** on the dev box: `gen_cost`, against the last merged land.
 
-The budgets below stay as they are: they are what the numbers are recorded against, and what the optimisation pass works to.
+The budgets below stay as they are: they are what the numbers are recorded against, and what the first optimisation pass works to.
 
 ## Which PRs are benchmarked
 
@@ -36,13 +39,13 @@ The 4090 is slow (the real-time run takes tens of minutes). The cadence (owner, 
 | Shaders, passes, the tracer, the scene's GPU layout, GPU uploads | `needs-benchmark`: its own 4090 run of `client bench` before merge, for its hard floors; its timings are recorded. |
 | The loader, prefetch, eviction, the scene thread's streaming | `needs-stream-bench`: its own 4090 run of `client bench --streaming --real-time` before merge, for its memory and hard floors. |
 | Both kinds of change | Both labels. One real-time run answers both. |
-| A terrain or generator PR | Merges on green CI, plus the dev box's generation cost in µs per brick against the budget of #247: `cargo run --release -p planet-gen --example gen_cost -- --json out.json` (one thread, the spawn ring's level-0 bricks at the tall relief; median and spread, plus a range, a coast and a river set that are read and not gated). The PR posts its median against the baseline in `docs/terrain.md` ("Cost budget and the measure"). Until the showcase the cost is recorded, not gating (owner, 2026-12-10). |
+| A terrain or generator PR | Merges on green CI, plus the dev box's generation cost in µs per brick against the budget of #247: `cargo run --release -p planet-gen --example gen_cost -- --json out.json` (one thread, the spawn ring's level-0 bricks at the tall relief; median and spread, plus a range, a coast and a river set that are read and not gated). The PR posts its median against the baseline in `docs/terrain.md` ("Cost budget and the measure"). Until the end of the first optimisation pass (#661) the cost is recorded, not gating; after it, a cost over the budget blocks the merge (2026-12-30). |
 | Any other PR, including CPU-only work that is performance-sensitive (brick packing, the sim hot path) | Merges on green CI. The bench measures GPU passes and cannot see CPU-only work: CI targets and tests guard its throughput. |
 
 **A group run, in place of a run for each PR.** Once per group of 3 to 4 merged tickets, the orchestrator runs `client bench --streaming --real-time` on the 4090 against `main`. It is not run for each PR.
 
 - If a group run breaks a hard floor, the orchestrator bisects it with the merged commits' CI artifacts (`bench-pr.sh` with `SHA=<commit>`, a script on the orchestrator's machine and not in the repo) and fixes forward before the next group starts.
-- ~~One optimisation pass per group, at the group boundary.~~ Superseded (owner, 2026-12-10): after the showcase, one optimisation pass; whether perf gates again is decided then.
+- ~~One optimisation pass per group, at the group boundary.~~ Superseded (owner, 2026-12-10): the passes are now the two in "What blocks a merge until the showcase", above.
 
 **The PR body** says which label applies and why, which passes or gates it expects to change, and **what the 4090 must report** for it: the report fields and the limits they are held to (for example "`passes[shadows]` mean at most 0.4 ms; `streaming_real_time.gates.over` empty; `convergence.shadows.first_frame.flip.flip_mean`"). A ticket's acceptance names the fields in the same way. Until the showcase it says which of them are hard floors and which are recorded. A PR that deliberately changes a budget in `bench-budgets.toml` says so and why.
 
@@ -97,7 +100,7 @@ Other flags (`--size`, `--bias`, `--budgets`, `--truth-spp`, `--shadow-rays`, `-
 
 A pass is `within` when its **mean** over the run is at most its budget; `p95_ms` and `max_ms` are for stutter. The pass and total budgets (`[passes]`, `[gpu_total]`) are GPU milliseconds on the 4090 at 1440p output (1280x720 traced): `primary`, `reference` (one sample, catches a gross regression), `upscale`, `shadows`, `atmosphere`, `gi`, `denoise`, the totals, and, as CPU time, `edits` (the Edit stress's mean per frame, hardware acceleration-structure update included) and `edit_frame_thread` (its longest Edit). A pass with no budget is `no-budget`; a stage's budget is uncommented when its pass exists, named as the pass is.
 
-The `[streaming]` gates are held to the worst of the runs of `--streaming --real-time`, and `gates.over` names the ones that are over. Until the showcase only `holes`, `memory` and `process_ram` (low-end runs only, #439) among them block a merge; the rest are recorded (owner, 2026-12-10). In the convergence phase, `primary-flip:VIEW` is a hard floor and blocks a merge (owner, 2026-12-11) for the gated views (`views[].gated`); the full-planet views of #399 are recorded, not gating. All limits are in `bins/client/bench-budgets.toml`; do not copy them here.
+The `[streaming]` gates are held to the worst of the runs of `--streaming --real-time`, and `gates.over` names the ones that are over. Until the end of the first optimisation pass (#661) only `holes`, `memory` and `process_ram` (low-end runs only, #439) among them block a merge; the rest are recorded (owner, 2026-12-10). In the convergence phase, `primary-flip:VIEW` is a hard floor and blocks a merge (owner, 2026-12-11) for the gated views (`views[].gated`); the full-planet views of #399 are recorded, not gating. All limits are in `bins/client/bench-budgets.toml`; do not copy them here.
 
 | `gates.over` | Means |
 | --- | --- |
@@ -122,7 +125,7 @@ Reported and not gated: the time to level 0 under the camera, the scene thread's
 - `far_landscape`: the greatest range from 5 km above sea level (3.4 km above the terrain) and 20 km out, aimed at its highest peak, so the far LOD levels, the haze and the distant trees are scored, midday;
 - `night_emitters`: a valley floor after dark (midnight), lit by pinned emissive Voxels (crystal clusters, warm light blocks, glowing moss and mushrooms) with the Moon light.
 
-They are pinned coordinates on the home Planet: `build_world_view` checks each camera's height above `planet.ground_height` against its spec (eye height 1.7 m for the two ground views, 3.388 km for `far_landscape`), so a moved Planet fails loudly instead of drawing an empty view. They are **recorded and not gating**: their `views[].gated` is false, they are not in `convergence.gi.gates.over`, and the existing views' 0.05 floor is unchanged. **They gate from the optimisation pass after the showcase, together with the clouds in the Reference view (#342)**, and `convergence.motion` gates with them. The views' scenes are built at the landscape golden's cheaper 360p LOD bands (the Reference still traces at the output resolution) and only in the full phase: `--short` leaves the three views and the motion score out (CI stays the five small patch views).
+They are pinned coordinates on the home Planet: `build_world_view` checks each camera's height above `planet.ground_height` against its spec (eye height 1.7 m for the two ground views, 3.388 km for `far_landscape`), so a moved Planet fails loudly instead of drawing an empty view. They are **recorded and not gating**: their `views[].gated` is false, they are not in `convergence.gi.gates.over`, and the existing views' 0.05 floor is unchanged. **They gate from the first optimisation pass after the showcase, together with the clouds in the Reference view (#342)**, and `convergence.motion` gates with them. The views' scenes are built at the landscape golden's cheaper 360p LOD bands (the Reference still traces at the output resolution) and only in the full phase: `--short` leaves the three views and the motion score out (CI stays the five small patch views).
 
 **The motion (ghosting) score** is `convergence.motion`, reported for two pinned paths on a synthetic pinned close-object scene: grassy ground, bark trunks and leaf crowns, a low bush 1.8 m from the camera, and a textured rock-and-bark wall 54 m behind them against the sky. The paths share 12 frames after 16 warm-up frames at the start (legacy light, GI and denoiser full, upscaler on, history carried along the path):
 
@@ -153,7 +156,7 @@ client.exe bench --clouds --no-convergence --out bench-clouds
 client.exe --profile low-end bench --clouds --no-convergence --out bench-clouds-low
 ```
 
-Read `clouds` in each `report.json` (and `exit status 2` if over; no `--no-fail`). Until the showcase these limits are recorded and do not block a merge (owner, 2026-12-10):
+Read `clouds` in each `report.json` (and `exit status 2` if over; no `--no-fail`). Until the end of the first optimisation pass (#661) these limits are recorded and do not block a merge:
 
 | Field | Limit |
 | --- | --- |
