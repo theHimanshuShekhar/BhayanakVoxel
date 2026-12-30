@@ -97,7 +97,7 @@ pub enum Kind {
 
 /// Where a kind of a Biome's list is placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     Anywhere,
     /// A species' tree grown taller than its forest, singly and in small groups (#522): the
     /// spires over a broadleaf canopy.
@@ -120,7 +120,7 @@ pub(super) enum Mode {
 
 impl Kind {
     /// The kind and where of a name in a Biome's `plants`, if it is one of [`KIND_NAMES`].
-    pub(super) fn parse(name: &str) -> Option<(Kind, Mode)> {
+    pub(crate) fn parse(name: &str) -> Option<(Kind, Mode)> {
         if let Some((mode, tree)) = name.split_once(':') {
             let mode = match mode {
                 "copse" => Mode::Copse,
@@ -167,7 +167,7 @@ impl Kind {
     }
 
     /// The kind and where of a name in a Biome's `cover`, if it is one of [`COVER_KINDS`].
-    pub(super) fn parse_cover(name: &str) -> Option<(Kind, Mode)> {
+    pub(crate) fn parse_cover(name: &str) -> Option<(Kind, Mode)> {
         Some(match name {
             "grass" => (Kind::Grass, Mode::Anywhere),
             "dry_grass" => (Kind::DryGrass, Mode::Anywhere),
@@ -328,14 +328,9 @@ pub(super) fn layer_entries(
     layer: Layer,
     row: &crate::biomes::Biome,
 ) -> impl Iterator<Item = (Kind, Mode, f64)> + '_ {
-    let parse: fn(&str) -> Option<(Kind, Mode)> = match layer {
-        Layer::Trees | Layer::Giants => Kind::parse,
-        Layer::Undergrowth => Kind::parse_cover,
-        // Its row has two shares and no list (`middle`).
-        Layer::Middle => Kind::parse,
-    };
     let trees: &[crate::biomes::Plant] = match layer {
         Layer::Trees => &row.plants,
+        // The middle storey's row has two shares and no list (`middle`).
         Layer::Undergrowth | Layer::Middle => &[],
         Layer::Giants => &row.giants,
     };
@@ -343,11 +338,11 @@ pub(super) fn layer_entries(
         Layer::Trees | Layer::Middle | Layer::Giants => &[],
         Layer::Undergrowth => &row.cover,
     };
-    let trees = trees.iter().map(|p| (&p.kind, p.density));
-    let cover = cover.iter().map(|a| (&a.kind, a.density));
+    let trees = trees.iter().map(|p| (p.kind_and_mode(), p.density));
+    let cover = cover.iter().map(|a| (a.cover_kind(), a.density));
     trees
         .chain(cover)
-        .filter_map(move |(name, density)| parse(name).map(|(k, m)| (k, m, density)))
+        .filter_map(|(read, density)| read.map(|(k, m)| (k, m, density)))
 }
 
 /// What a Biome's row grows as trees, as [`Kind::parse`] reads it.
