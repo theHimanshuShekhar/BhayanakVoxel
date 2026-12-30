@@ -1309,6 +1309,32 @@ fn hull_of_box(map: &WorldMap, low: [f64; 3], high: [f64; 3]) -> Hull {
     hull
 }
 
+/// [`WorldMap::warp_box`], the last one kept on this thread: the kinds of Formations ask about
+/// the same box one after another, and this is the dear part of finding its texels. It only
+/// saves work, as the answer is a function of the key.
+fn warped_texels(
+    map: &WorldMap,
+    face: usize,
+    x: (f64, f64),
+    y: (f64, f64),
+) -> ((f64, f64), (f64, f64)) {
+    type Key = (u64, i32, u32, usize, [u64; 4]);
+    type Warped = ((f64, f64), (f64, f64));
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(Key, Warped)>> = const { std::cell::Cell::new(None) };
+    }
+    let bits = [x.0, x.1, y.0, y.1].map(f64::to_bits);
+    let key = (map.seed(), map.radius(), map.size(), face, bits);
+    if let Some((k, warped)) = LAST.with(|c| c.get())
+        && k == key
+    {
+        return warped;
+    }
+    let warped = map.warp_box(face, x, y);
+    LAST.with(|c| c.set(Some((key, warped))));
+    warped
+}
+
 /// The texels that a place within `grow` Voxels of a hull can be over ([`texels_near`]).
 fn texels_of(map: &WorldMap, hull: Hull, grow: f64) -> Near {
     texels_within(map, hull, grow, MAX_BOX_TEXELS)
@@ -1326,7 +1352,7 @@ fn texels_within(map: &WorldMap, hull: Hull, grow: f64, widest: i32) -> Near {
     // The shared map warp (#417) moves what a place reads; the box of texels that any point in
     // the hull can read is the warped box at that face position, not the widest texel's reach
     // everywhere.
-    let (x, y) = map.warp_box(face, x, y);
+    let (x, y) = warped_texels(map, face, x, y);
     let margin = (grow / edge).ceil() + 1.0;
     let (i0, i1) = ((x.0 - margin).floor() as i32, (x.1 + margin).floor() as i32);
     let (j0, j1) = ((y.0 - margin).floor() as i32, (y.1 + margin).floor() as i32);
