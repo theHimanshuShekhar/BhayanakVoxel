@@ -1,6 +1,6 @@
 # Clients generate terrain; the server replicates only Edit operations
 
-Status: accepted, 2026-10-28 (#11). Amended by ADR 0007, ADR 0010 the transport decision of 2026-11-11 and Shared ground (2026-12-31), below.
+Status: accepted, 2026-10-28 (#11). Amended by ADR 0007, ADR 0010 the transport decision of 2026-11-11, Shared ground and the Host rule (both 2026-12-31), below.
 
 Every client generates the Planet itself from `(seed, GENERATOR_VERSION)` with the same deterministic `planet-gen` crate the server uses. The authoritative dedicated server never streams terrain. It validates each Edit, gives it a global sequence number, and sends it to every client Planet-wide as a small operation of about 24 bytes ("dig sphere r at x,y,z"). Clients receive compressed snapshots of edited bricks only when they join or when a brick fingerprint doesn't match.
 
@@ -42,3 +42,21 @@ Decided with the user on 2026-12-31. It is built with multiplayer (#693), not be
 For the format of the Ground cache (#563) this means that a piece must be able to be sent, checked and deleted by itself, and that the cache records which player a piece came from.
 
 Rejected: **only the server makes ground** (a slow connection would leave holes); **the server checks every piece** (it would do all the work again); **share a piece only when two clients agree** (small groups would share little).
+
+## Amended 2026-12-31: single-player is multiplayer with one player
+
+Decided with the user on 2026-12-31. It makes the paragraph on single-player above a rule for every feature.
+
+**A player alone is the Host of a server with one player.** Whatever can change goes through messages: Edits, characters, the World clock, joining and saving. The client reads and writes none of it in any other way. The server owns the Save and is the only one that writes to it.
+
+**One thing may be shared in memory: generated ground that nothing has changed.** The server in the game and the client beside it may make it once and hold it once, because the seed always gives the same result. That includes ground made by the GPU of the same computer, if the GPU path is adopted (#562), after its self-test at start and with the CPU spot checks running; a mismatch turns the GPU path off for both. A dedicated server makes ground on the CPU only.
+
+**Differences that stay.** Esc pauses everything while the Host is alone. A Host is an admin without asking.
+
+**Flying through walls and landing anywhere** is a right that the server gives, to the Host and to admins, and that they can give to another player. It is not a property of single-player.
+
+**The proof is a test:** it opens a Save as the game does, lets a second client join, and checks that both have the same ground, Edits, World clock and characters.
+
+**What the code still does otherwise** (checked 2026-12-31 in `bins/client/src/main.rs`; a ticket before #184 removes it): the client keeps the World clock and writes it to the Save; it writes the player's record; the server gives its one client debug rights without a rule; a loaded Save's changed bricks are handed to the client in memory; and the client opens the Save and passes its writer to the server.
+
+Rejected: **no sharing at all** (the same ground made and held twice in one game); **keep the shortcuts until multiplayer** (each new feature could add more).

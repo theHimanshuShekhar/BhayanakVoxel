@@ -211,7 +211,7 @@ During M1b a throwaway **Debris and Fluids prototype** at 5 cm (CPU only, on the
 
 **Scope**
 - **Designed for 100 or more players on one shared save; shipped and gated at 16** (2026-12-15). Nothing in the server's design may block 100 or more. Interest management, shared region ground in place of each player's own Ground, and the snapshot size are set by the design spike (#398) before this Milestone is broken into tickets.
-- **Two ways to host**, on the same server code: a player opens their world to friends from the client (the in-process server starts listening, and the world stops when the host quits), or a dedicated headless server keeps a world always on.
+- **Two ways to host**, on the same server code: a player opens their world to friends from the client (the in-process server, which single-player already runs with that player as its Host, starts listening, and the world stops when the host quits), or a dedicated headless server keeps a world always on.
 - **The transport replaces the loopback.** Iroh, if its prototype passes: Edit operations on a reliable stream, state snapshots as datagrams, connections that pass home routers, joined by an id or ticket. Otherwise renet, joined by address and port. The prototype runs during M1b, before this Milestone is broken into tickets. It must deliver the codec's bytes once and in order: the protocol resends nothing and takes order for granted (`crates/sim/tests/faults.rs` shows what fails without it).
 - **Relays:** when two networks cannot connect directly, iroh's public relays carry the traffic by default. A server can name its own relay or turn relays off.
 - The join flow: version and probe hashes, then edited-brick snapshots.
