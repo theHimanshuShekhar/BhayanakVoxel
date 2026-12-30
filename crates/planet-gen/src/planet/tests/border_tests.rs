@@ -444,7 +444,7 @@ fn the_bricks_over_a_border_a_steep_face_and_a_summit_are_the_same_at_1_4_and_al
         })
     };
     let alone = hashes(1);
-    for threads in [4, machine::threads(), 3 * machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }

@@ -220,9 +220,13 @@ fn kept_cell(seed: u64, k: usize, idx: [i32; 3], map: &WorldMap, size: f64) -> C
 
 /// A brick's own last cell of each octave, so that its Voxels do not look in the table. A cache
 /// may outlive a Planet (the Plants' is a thread's), so each cell is kept with its map's
-/// [`WorldMap::uid`].
+/// [`WorldMap::uid`]. And the sum of the first two octaves at a point that [`Ridged::bounds_near`]
+/// worked out, which [`Ridged::height`] at the same point starts from.
 #[derive(Default)]
-pub(super) struct Cache([Option<(u64, [i32; 3], Cell)>; RIDGED_CELLS.len()]);
+pub(super) struct Cache {
+    cells: [Option<(u64, [i32; 3], Cell)>; RIDGED_CELLS.len()],
+    near: Option<(u64, u64, [i32; 3], f64)>,
+}
 
 /// The ridged layer of one Planet.
 #[derive(Clone, Copy, Debug)]
@@ -240,18 +244,27 @@ impl Ridged {
     /// The layer's height at the lattice point `at`, in Voxels, in `[0, REACH]`, for a brick
     /// sampled `size` Voxels apart.
     pub fn height(&self, at: [i32; 3], size: f64, map: &WorldMap, cache: &mut Cache) -> f64 {
-        let mut total = 0.0;
+        // The long octaves that the bounds at this point already summed are the same terms in
+        // the same order.
+        let (mut total, skip) = match cache.near {
+            Some((uid, seed, at_kept, sum))
+                if size == 1.0 && uid == map.uid() && seed == self.seed && at_kept == at =>
+            {
+                (sum, 2)
+            }
+            _ => (0.0, 0),
+        };
         for (k, o) in octaves(map.drama().look()).into_iter().enumerate() {
-            if !has(o, size) {
+            if k < skip || !has(o, size) {
                 continue;
             }
             let shift = o.cell.trailing_zeros();
             let idx = at.map(|p| p >> shift);
-            let cell = match &cache.0[k] {
+            let cell = match &cache.cells[k] {
                 Some((uid, kept, cell)) if *uid == map.uid() && *kept == idx => *cell,
                 _ => {
                     let cell = kept_cell(self.seed, k, idx, map, size);
-                    cache.0[k] = Some((map.uid(), idx, cell));
+                    cache.cells[k] = Some((map.uid(), idx, cell));
                     cell
                 }
             };
@@ -279,11 +292,11 @@ impl Ridged {
             }
             let shift = o.cell.trailing_zeros();
             let idx = at.map(|p| p >> shift);
-            let cell = match &cache.0[k] {
+            let cell = match &cache.cells[k] {
                 Some((uid, kept, cell)) if *uid == map.uid() && *kept == idx => *cell,
                 _ => {
                     let cell = kept_cell(self.seed, k, idx, map, 1.0);
-                    cache.0[k] = Some((map.uid(), idx, cell));
+                    cache.cells[k] = Some((map.uid(), idx, cell));
                     cell
                 }
             };
@@ -294,6 +307,7 @@ impl Ridged {
             let f = at.map(|p| f64::from(p & (o.cell - 1)) * inverse);
             total += o.amp * shape(blend_cell(&cell.v, f));
         }
+        cache.near = Some((map.uid(), self.seed, at, total));
         (total, total + fine)
     }
 

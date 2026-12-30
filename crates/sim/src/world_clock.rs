@@ -161,6 +161,43 @@ impl WorldClock {
     pub fn set_day_length_seconds(&mut self, seconds: f64) {
         self.day_length_seconds = valid_length(seconds);
     }
+
+    /// The clock's absolute time in seconds (#62): `(day + time_of_day) * day_length_seconds`.
+    /// It is what a Save stores, so that opening a Save later reads the same time and the clock
+    /// does not run while nobody plays.
+    pub fn absolute_seconds(&self) -> f64 {
+        (self.day as f64 + self.time_of_day) * self.day_length_seconds
+    }
+
+    /// The running clock at absolute `seconds`, with a day of `day_length_seconds`: the inverse
+    /// of [`WorldClock::absolute_seconds`]. A day length that cannot be a day is the default; a
+    /// negative or non-finite `seconds` is day 0, midnight.
+    pub fn from_absolute_seconds(seconds: f64, day_length_seconds: f64) -> Self {
+        let day_length = valid_length(day_length_seconds);
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return Self {
+                day: 0,
+                time_of_day: 0.0,
+                day_length_seconds: day_length,
+                paused: false,
+                epoch: 0,
+            };
+        }
+        let total = seconds / day_length;
+        let day = total.floor();
+        let day = if day >= u64::MAX as f64 {
+            u64::MAX
+        } else {
+            day as u64
+        };
+        Self {
+            day,
+            time_of_day: wrap(total - day as f64),
+            day_length_seconds: day_length,
+            paused: false,
+            epoch: 0,
+        }
+    }
 }
 
 impl Default for WorldClock {
@@ -292,6 +329,21 @@ mod tests {
         }
         clock.set_time_of_day(f64::NAN);
         assert_eq!(clock.time_of_day(), 0.0);
+    }
+
+    #[test]
+    fn absolute_seconds_round_trip_the_clock() {
+        for (day, time, length) in [(3u64, 0.25, 1800.0), (17, 0.999, 60.0), (0, 0.0, 3600.0)] {
+            let mut clock = WorldClock::new(time, length).on_day(day);
+            let seconds = clock.absolute_seconds();
+            let back = WorldClock::from_absolute_seconds(seconds, length);
+            assert_eq!(back.day(), clock.day());
+            assert!((back.time_of_day() - clock.time_of_day()).abs() < 1e-12);
+            assert_eq!(back.day_length_seconds(), clock.day_length_seconds());
+            clock.advance(10.0);
+            let moved = WorldClock::from_absolute_seconds(clock.absolute_seconds(), length);
+            assert!((moved.time_of_day() - clock.time_of_day()).abs() < 1e-12);
+        }
     }
 
     #[test]

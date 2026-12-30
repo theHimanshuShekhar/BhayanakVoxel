@@ -370,7 +370,7 @@ fn the_bricks_over_the_range_are_the_same_at_1_4_and_all_threads() {
     };
     let alone = hashes(1);
     assert!(alone.iter().any(|&h| h != alone[0]));
-    for threads in [4, machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads()]) {
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }

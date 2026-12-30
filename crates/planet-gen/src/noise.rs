@@ -137,12 +137,15 @@ const GRADIENTS: [[f64; 3]; 16] = [
 /// The eight corner gradients of the lattice cell at `lattice`, x fastest: a table index each.
 /// One wrapping multiply per corner (the hash of OpenSimplex2), the top four bits.
 fn corner_gradients(seed: u64, lattice: [i64; 3]) -> [u8; 8] {
+    corner_words(lattice).map(|word| gradient_index(seed, word))
+}
+
+/// The part of each corner's hash that does not depend on the seed, x fastest, so that noises of
+/// several seeds at one point work it out once.
+fn corner_words(lattice: [i64; 3]) -> [u64; 8] {
     let [x, y, z] = lattice.map(|c| c as u64);
     let corner = |x: u64, y: u64, z: u64| {
-        let h =
-            (seed ^ x.wrapping_mul(PRIME_X) ^ y.wrapping_mul(PRIME_Y) ^ z.wrapping_mul(PRIME_Z))
-                .wrapping_mul(HASH_MULTIPLIER);
-        (h >> 60) as u8
+        x.wrapping_mul(PRIME_X) ^ y.wrapping_mul(PRIME_Y) ^ z.wrapping_mul(PRIME_Z)
     };
     std::array::from_fn(|i| {
         corner(
@@ -150,6 +153,25 @@ fn corner_gradients(seed: u64, lattice: [i64; 3]) -> [u8; 8] {
             y.wrapping_add((i >> 1 & 1) as u64),
             z.wrapping_add((i >> 2) as u64),
         )
+    })
+}
+
+/// The table index of the gradient at the corner of `word`, under `seed`.
+fn gradient_index(seed: u64, word: u64) -> u8 {
+    ((seed ^ word).wrapping_mul(HASH_MULTIPLIER) >> 60) as u8
+}
+
+/// [`gradient`] under each of three seeds at one point: the same bits, with the cell, the fade and
+/// the corner offsets worked out once.
+fn gradient3(seeds: [u64; 3], p: [f64; 3]) -> [f64; 3] {
+    let (lattice, f) = split(p);
+    let words = corner_words(lattice);
+    let weights = f.map(|t| fade(t).0);
+    let d = corner_offsets(f);
+    seeds.map(|seed| {
+        let a: [f64; 8] =
+            std::array::from_fn(|i| dot3(gradient_of(gradient_index(seed, words[i])), d[i]));
+        trilerp(weights, a)
     })
 }
 
@@ -273,9 +295,23 @@ fn blend_d(g: &[[f64; 3]; 8], f: [f64; 3]) -> ValueGradient {
 /// subtraction for any finite point (past 2⁵² every point is a lattice point); the cast saturates,
 /// which is defined and deterministic. A point that is not finite is not supported.
 fn split(p: [f64; 3]) -> ([i64; 3], [f64; 3]) {
-    let floor = p.map(f64::floor);
+    let floor = p.map(floor);
     let lattice = floor.map(|c| c as i64);
-    (lattice, [p[0] - floor[0], p[1] - floor[1], p[2] - floor[2]])
+    // `+ 0.0` makes the fraction at a coordinate of `-0.0` a `0.0`.
+    let f = [0, 1, 2].map(|a| (p[a] - floor[a]) + 0.0);
+    (lattice, f)
+}
+
+/// `f64::floor` for every value (but that of `-0.0` is `0.0`), inline: the baseline x86-64 has no
+/// instruction for it, so `f64::floor` is a call, three times in every noise sample.
+fn floor(c: f64) -> f64 {
+    // From 2^52 on, every `f64` is an integer.
+    if c.abs() < 4_503_599_627_370_496.0 {
+        let t = c as i64 as f64;
+        if t > c { t - 1.0 } else { t }
+    } else {
+        c
+    }
 }
 
 /// Gradient noise at a float point, in `[-VALUE_BOUND, VALUE_BOUND]`. The cell is one unit.
@@ -1016,10 +1052,17 @@ impl Warp {
     }
 
     fn vector(level: &[Fbm; 3], p: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
-        tangent(
-            [level[0].value(p), level[1].value(p), level[2].value(p)],
-            normal,
-        )
+        // The three differ in their seeds only ([`Warp::new`]), so each octave is sampled once for
+        // all three: the same bits as each one's [`Fbm::value`].
+        let mut total = [0.0; 3];
+        for (k, o) in (0u64..).zip(&level[0].octaves) {
+            let seeds = [0, 1, 2].map(|c: usize| salt(level[c].seed, k));
+            let n = gradient3(seeds, Fbm::octave_input(o, p));
+            for c in 0..3 {
+                total[c] += o.amplitude * n[c];
+            }
+        }
+        tangent(total, normal)
     }
 
     /// The warped point. `normal` is the unit direction of `p` from the Planet's centre (for a

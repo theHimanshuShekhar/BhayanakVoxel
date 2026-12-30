@@ -15,6 +15,21 @@ pub struct Material(pub u16);
 /// the order of the brick's Voxels.
 pub type VoxelMask = [u64; 8];
 
+/// Version of the bytes [`Brick::encode`] writes, stored with each diverged brick in a Save (#62).
+pub const SNAPSHOT_VERSION: u32 = 1;
+
+/// Why [`Brick::decode`] could not read a brick snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrickDecodeError(&'static str);
+
+impl std::fmt::Display for BrickDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for BrickDecodeError {}
+
 /// Sparse 8×8×8 block of Voxels.
 ///
 /// A brick that is all air or all one Material is stored as a flag only. Anything else keeps an
@@ -680,6 +695,130 @@ impl Brick {
         self.0 = mixed.uniform().unwrap_or(Repr::Mixed(Box::new(mixed)));
     }
 
+    /// The brick's bytes for a Save's diverged-brick snapshot (#62), in version
+    /// [`SNAPSHOT_VERSION`]: a tag byte, then Air's nothing, Solid's Material, or Mixed's
+    /// occupancy, palette, index width and packed indices, all little-endian.
+    ///
+    /// The encoding is canonical enough for a round trip to the same Voxels, and [`Brick::decode`]
+    /// refuses anything malformed.
+    pub fn encode(&self) -> Vec<u8> {
+        match self.view() {
+            BrickView::Air => vec![0],
+            BrickView::Solid(Material(id)) => {
+                let mut out = Vec::with_capacity(3);
+                out.push(1);
+                out.extend_from_slice(&id.to_le_bytes());
+                out
+            }
+            BrickView::Mixed {
+                occupancy,
+                palette,
+                bits,
+                indices,
+            } => {
+                let mut out =
+                    Vec::with_capacity(1 + 64 + 2 + palette.len() * 2 + 1 + indices.len());
+                out.push(2);
+                for word in occupancy {
+                    out.extend_from_slice(&word.to_le_bytes());
+                }
+                out.extend_from_slice(&(palette.len() as u16).to_le_bytes());
+                for Material(id) in palette {
+                    out.extend_from_slice(&id.to_le_bytes());
+                }
+                out.push(bits as u8);
+                out.extend_from_slice(indices);
+                out
+            }
+        }
+    }
+
+    /// Reads the bytes [`Brick::encode`] wrote, refusing a malformed snapshot.
+    pub fn decode(bytes: &[u8]) -> Result<Brick, BrickDecodeError> {
+        let Some((&tag, rest)) = bytes.split_first() else {
+            return Err(BrickDecodeError("empty brick snapshot"));
+        };
+        match tag {
+            0 => {
+                if !rest.is_empty() {
+                    return Err(BrickDecodeError("trailing bytes after an air brick"));
+                }
+                Ok(Brick::AIR)
+            }
+            1 => {
+                if rest.len() != 2 {
+                    return Err(BrickDecodeError("a solid brick is three bytes"));
+                }
+                Ok(Brick::solid(Material(u16::from_le_bytes([
+                    rest[0], rest[1],
+                ]))))
+            }
+            2 => {
+                if rest.len() < 64 + 2 {
+                    return Err(BrickDecodeError("a mixed brick is cut short"));
+                }
+                let mut occupancy = [0u64; 8];
+                for (i, word) in occupancy.iter_mut().enumerate() {
+                    let at = i * 8;
+                    *word = u64::from_le_bytes(rest[at..at + 8].try_into().expect("eight bytes"));
+                }
+                let mut cursor = 64;
+                let palette_len = usize::from(u16::from_le_bytes([rest[cursor], rest[cursor + 1]]));
+                cursor += 2;
+                let palette_bytes = palette_len
+                    .checked_mul(2)
+                    .ok_or(BrickDecodeError("palette is too long"))?;
+                if rest.len() < cursor + palette_bytes + 1 {
+                    return Err(BrickDecodeError("a mixed brick is cut short"));
+                }
+                let mut palette = Vec::with_capacity(palette_len);
+                for _ in 0..palette_len {
+                    let id = u16::from_le_bytes([rest[cursor], rest[cursor + 1]]);
+                    palette.push(Material(id));
+                    cursor += 2;
+                }
+                let bits = u32::from(rest[cursor]);
+                cursor += 1;
+                if !matches!(bits, 1 | 2 | 4 | 8 | 16) {
+                    return Err(BrickDecodeError("unknown index width"));
+                }
+                let count: usize = occupancy.iter().map(|w| w.count_ones() as usize).sum();
+                if count == 0 {
+                    return Err(BrickDecodeError("a mixed brick has no solid voxels"));
+                }
+                if palette.is_empty() {
+                    return Err(BrickDecodeError("a mixed brick has no palette"));
+                }
+                let expected = if palette.len() <= 1 {
+                    0
+                } else {
+                    packed_len(count, bits)
+                };
+                if rest.len() - cursor != expected {
+                    return Err(BrickDecodeError("indices have the wrong length"));
+                }
+                let indices = rest[cursor..].to_vec();
+                if palette.len() > 1 {
+                    for rank in 0..count {
+                        if read_packed(&indices, bits, rank) >= palette.len() {
+                            return Err(BrickDecodeError("an index is past the palette"));
+                        }
+                    }
+                }
+                let mixed = Mixed {
+                    occupancy,
+                    palette,
+                    bits,
+                    indices,
+                };
+                Ok(Brick(
+                    mixed.uniform().unwrap_or(Repr::Mixed(Box::new(mixed))),
+                ))
+            }
+            _ => Err(BrickDecodeError("unknown brick snapshot tag")),
+        }
+    }
+
     /// The brick's stored representation.
     pub fn view(&self) -> BrickView<'_> {
         match &self.0 {
@@ -1240,5 +1379,50 @@ mod tests {
                 assert_eq!(brick.get(local(i)), want, "step {step}, voxel {i}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    fn mixed() -> Brick {
+        let mut a = [0u64; 8];
+        let mut b = [0u64; 8];
+        a[0] = 0b1011;
+        a[3] = 0xff00;
+        b[0] = 0b0100;
+        b[5] = 1 << 17;
+        Brick::from_masks(&[(Material(7), a), (Material(12), b)])
+    }
+
+    #[test]
+    fn a_brick_snapshot_round_trips_air_solid_and_mixed() {
+        let mut one_mask = [0u64; 8];
+        one_mask[0] = 0b1011;
+        one_mask[4] = 1 << 60;
+        let one_material = Brick::from_masks(&[(Material(7), one_mask)]);
+        for brick in [Brick::AIR, Brick::solid(Material(7)), mixed(), one_material] {
+            let bytes = brick.encode();
+            let back = Brick::decode(&bytes).unwrap();
+            assert_eq!(back, brick);
+            assert_eq!(back.content_hash(), brick.content_hash());
+            assert_eq!(back.encode(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_malformed_brick_snapshot_is_refused() {
+        assert!(Brick::decode(&[]).is_err());
+        assert!(Brick::decode(&[9]).is_err());
+        assert!(Brick::decode(&[1, 7]).is_err());
+        let good = mixed().encode();
+        assert!(Brick::decode(&good[..good.len() - 1]).is_err());
+        let mut trailing = good.clone();
+        trailing.push(0);
+        assert!(Brick::decode(&trailing).is_err());
+        let mut bad_bits = good.clone();
+        bad_bits[1 + 64 + 2 + 4] = 3;
+        assert!(Brick::decode(&bad_bits).is_err());
     }
 }

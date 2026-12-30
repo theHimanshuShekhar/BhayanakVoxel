@@ -291,14 +291,15 @@ fn a_weak_machine_makes_the_same_bricks_at_1_4_and_all_threads() {
         .with_plant_levels(Levers::FULL.plant_levels);
     for level in [0, 3, 5] {
         let coords = bricks("Temperate forest", level, f64::from(48u32 << level));
-        let hashes = [1, 4, machine::threads()].map(|threads| {
-            made(&weak, level, &coords, threads)
-                .iter()
-                .map(Brick::content_hash)
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(hashes[0], hashes[1], "level {level}");
-        assert_eq!(hashes[0], hashes[2], "level {level}");
+        let hashes: Vec<Vec<_>> = machine::thread_counts([1, 4, machine::threads()])
+            .map(|threads| {
+                made(&weak, level, &coords, threads)
+                    .iter()
+                    .map(Brick::content_hash)
+                    .collect()
+            })
+            .collect();
+        assert!(hashes.iter().all(|h| *h == hashes[0]), "level {level}");
     }
 }
 

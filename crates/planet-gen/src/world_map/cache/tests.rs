@@ -322,7 +322,7 @@ fn the_checksum_is_the_same_on_1_4_and_more_threads_than_the_machine_has_and_fol
         .map(|n| (n * 31 % 251) as u8)
         .collect();
     let alone = checksum_on(1, &bytes);
-    for threads in [2, 4, machine::threads(), 3 * machine::threads()] {
+    for threads in machine::thread_counts([2, 4, machine::threads(), 3 * machine::threads()]) {
         assert_eq!(checksum_on(threads, &bytes), alone, "{threads} threads");
     }
     assert_eq!(checksum(&bytes), alone);

@@ -282,7 +282,7 @@ fn a_vined_cliffs_skin_and_curtains_are_in_its_bricks_the_same_on_1_4_and_all_th
         .map(|&c| materials(&planet.brick(c)))
         .collect();
     // At 1, 4 and all threads, each with cold caches of its own.
-    for threads in [1, 4, machine::threads()] {
+    for threads in machine::thread_counts([1, 4, machine::threads()]) {
         let parallel = machine::par_map(&coords, 3, threads, |&c| materials(&planet.brick(c)));
         assert!(serial == parallel, "{threads} threads");
     }
