@@ -251,7 +251,7 @@ The durable, ordered record of the Edits the server has accepted since the last 
 _Avoid_: Edit log, write-ahead log, history (the undo history is another thing)
 
 **Kept ground**:
-The generated land within about 16 m of an Edit, stored in the Save as it was when the Edit was made. A game update that changes how land is generated leaves it alone, with a seam where the new land begins.
+The generated land within about 16 m of an Edit, stored in the Save as it was when the Edit was made. A game update that changes how land is generated leaves it alone, with a seam where the new land begins. Saves have it from 1.0 on.
 _Avoid_: Saved chunks, protected area (a Claim is another thing), Ground cache (that one can be deleted)
 
 **Ground cache**:
@@ -269,8 +269,16 @@ A Planet that orbits another Planet, made by the same generator and rules as any
 _Avoid_: Satellite
 
 **Save**:
-One Solar system: its seed, every Planet's Edits and their Kept ground, kept by one dedicated server and shared by every player on it.
-_Avoid_: World (the Planet is what the game takes place on), map
+One Solar system: its seed, every Planet's Edits and their Kept ground, kept by one server (the one inside the game, or a dedicated one) and shared by every player on it. **On screen the game calls it a World** ("Create World", "Deleted worlds"); in the docs, the tickets and the code it is a Save.
+_Avoid_: World (in the docs: the Planet is what the game takes place on), map
+
+**Backup**:
+An earlier state of a Save that the game kept by itself, from about an hour, a day or a week ago. Going back to one makes a new Save beside the current one, and never overwrites it.
+_Avoid_: Snapshot, restore point, checkpoint (that one is part of the Save)
+
+**1.0**:
+The version from which a Save lasts through every later update. Before it, an update that changes the land or the save file ends the Saves made before it. The user says when it is; no date or feature decides it.
+_Avoid_: Release, launch
 
 ### Travel
 
