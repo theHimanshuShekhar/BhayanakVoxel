@@ -1606,20 +1606,29 @@ impl Planet {
             return;
         }
         let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
-        let cubes = self.plants_reaching(layer, level, low, high);
-        let near: Vec<&Tree> = cubes
-            .iter()
-            .flat_map(|cube| cube.iter())
-            .filter(|t| t.reaches(reach_low, reach_high, size))
-            .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
-            .collect();
+        let cubes = crate::trial::timed_ns(crate::trial::TT_SELECT, || {
+            self.plants_reaching(layer, level, low, high)
+        });
+        let near: Vec<&Tree> = crate::trial::timed_ns(crate::trial::TT_FILTER, || {
+            cubes
+                .iter()
+                .flat_map(|cube| cube.iter())
+                .filter(|t| t.reaches(reach_low, reach_high, size))
+                .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
+                .collect()
+        });
         // The country after the Plants: it is a range of the warped map over a box tens of metres
         // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
         // use for it.
-        if near.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+        let may = crate::trial::timed_ns(crate::trial::TT_MAY, || {
+            !near.is_empty() && self.layer_may_reach(layer, low, high, size)
+        });
+        if !may {
             return;
         }
-        Self::put_plants(&near, &samples, brick);
+        crate::trial::timed_ns(crate::trial::TT_RASTER, || {
+            Self::put_plants(&near, &samples, brick);
+        });
     }
 
     /// Makes plant of the air Voxels of `brick`, sampled by `samples`, that one of `near` has.

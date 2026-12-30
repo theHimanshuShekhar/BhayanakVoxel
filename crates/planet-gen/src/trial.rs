@@ -1,6 +1,50 @@
 //! Trial #562 part 2b, not for main: what the GPU trial's CPU side and its "today" comparisons
 //! read from the generator. It only reads; it changes no output.
+use std::cell::RefCell;
+use std::time::Instant;
+
 use crate::world_map::{FACES, WorldMap};
+
+/// Trial #562 part 3: where the time inside the Plants passes went, for the split probe.
+pub const TT_SELECT: usize = 0;
+pub const TT_RASTER: usize = 1;
+pub const TT_CRYSTALS: usize = 2;
+pub const TT_OTHER: usize = 3;
+pub const TT_HAS_PLANTS: usize = 4;
+pub const TT_TERRAIN: usize = 5;
+pub const TT_FILTER: usize = 6;
+pub const TT_MAY: usize = 7;
+pub const TT_CURTAINS: usize = 8;
+pub const TT_MANGROVES: usize = 9;
+pub const TT_BLADES: usize = 10;
+pub const TT_SEAGRASS: usize = 11;
+pub const TT_KELP: usize = 12;
+pub const TT_NEAR: usize = 13;
+pub const TT_OPEN: usize = 14;
+pub const TT_FORMS: usize = 15;
+pub const TT_CARVERS: usize = 16;
+pub const TT_FILL: usize = 17;
+pub const TT_CARVE: usize = 18;
+pub const TT_EXPOSE: usize = 19;
+pub const TT_SLOTS: usize = 20;
+
+thread_local! {
+    static TIMES: RefCell<[u64; TT_SLOTS]> = const { RefCell::new([0; TT_SLOTS]) };
+}
+
+/// Runs `f` and adds its wall time to slot `slot` of this thread's trial timers.
+pub fn timed_ns<R>(slot: usize, f: impl FnOnce() -> R) -> R {
+    let started = Instant::now();
+    let out = f();
+    let took = started.elapsed().as_nanos() as u64;
+    TIMES.with(|times| times.borrow_mut()[slot] += took);
+    out
+}
+
+/// This thread's trial timers, in ns, reset to zero.
+pub fn take_times() -> [u64; TT_SLOTS] {
+    TIMES.with(|times| std::mem::take(&mut *times.borrow_mut()))
+}
 
 pub const FACE_AXES: [[[i8; 3]; 3]; 6] = FACES;
 

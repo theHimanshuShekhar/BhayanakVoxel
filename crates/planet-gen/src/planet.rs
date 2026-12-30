@@ -1449,17 +1449,19 @@ impl Planet {
     /// brick of air whose ground is air (so that it is queued for the Plant pass although its
     /// ground is not held).
     pub fn has_plants(&self, level: usize, coord: BrickCoord, _ground: &Brick) -> bool {
-        if !self.two_pass(level) {
-            return false;
-        }
-        let samples = Samples::new(level, coord);
-        let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
-        let (near, far) = samples.radii();
-        if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
-            return false;
-        }
-        self.tree_reach(level, low, high) > 0.0
-            || self.plant_reach(trees::Layer::Giants, level, low, high) > 0.0
+        crate::trial::timed_ns(crate::trial::TT_HAS_PLANTS, || {
+            if !self.two_pass(level) {
+                return false;
+            }
+            let samples = Samples::new(level, coord);
+            let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
+            let (near, far) = samples.radii();
+            if near >= f64::from(self.shape.max) || far < f64::from(self.shape.interior) {
+                return false;
+            }
+            self.tree_reach(level, low, high) > 0.0
+                || self.plant_reach(trees::Layer::Giants, level, low, high) > 0.0
+        })
     }
 
     /// The brick at `coord` of mip `level`: [`Planet::brick`] and [`Planet::coarse_brick`]. The
@@ -1472,9 +1474,13 @@ impl Planet {
             cost.burn();
         }
         let mut open = None;
-        let mut brick = self.terrain_over(level, coord, &mut open);
+        let mut brick = crate::trial::timed_ns(crate::trial::TT_TERRAIN, || {
+            self.terrain_over(level, coord, &mut open)
+        });
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            self.plant_crystals(level, coord, &mut brick);
+            crate::trial::timed_ns(crate::trial::TT_CRYSTALS, || {
+                self.plant_crystals(level, coord, &mut brick);
+            });
         }
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             // The giants (#528) first, so that they have the air that the other trees' crowns
@@ -1488,11 +1494,21 @@ impl Planet {
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
         }
-        self.grow_curtains(level, coord, &mut brick);
-        self.grow_mangroves(level, coord, &mut brick);
-        self.grow_blades(level, coord, open.as_ref(), &mut brick);
-        self.grow_seagrass(level, coord, &mut brick);
-        self.grow_kelp(level, coord, &mut brick);
+        crate::trial::timed_ns(crate::trial::TT_CURTAINS, || {
+            self.grow_curtains(level, coord, &mut brick);
+        });
+        crate::trial::timed_ns(crate::trial::TT_MANGROVES, || {
+            self.grow_mangroves(level, coord, &mut brick);
+        });
+        crate::trial::timed_ns(crate::trial::TT_BLADES, || {
+            self.grow_blades(level, coord, open.as_ref(), &mut brick);
+        });
+        crate::trial::timed_ns(crate::trial::TT_SEAGRASS, || {
+            self.grow_seagrass(level, coord, &mut brick);
+        });
+        crate::trial::timed_ns(crate::trial::TT_KELP, || {
+            self.grow_kelp(level, coord, &mut brick);
+        });
         brick
     }
 
@@ -1533,11 +1549,14 @@ impl Planet {
         let layers: OnceCell<Option<BrickLayers>> = OnceCell::new();
         // The rivers and lakes that can reach the brick's Voxels, and the ones beside them (#292),
         // found once: a brick with none near costs the scan of the texels.
-        let river =
-            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
+        let river = crate::trial::timed_ns(crate::trial::TT_NEAR, || {
+            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new)
+        });
         let sealed = || level == 0 || self.sealed(&samples, river.as_deref());
         // Every Voxel is in the hull of the corners, so the ground under it is within these.
-        let found = *open.insert(self.open_ground(&corners, samples.size, false));
+        let found = *open.insert(crate::trial::timed_ns(crate::trial::TT_OPEN, || {
+            self.open_ground(&corners, samples.size, false)
+        }));
         let ground = found.channelled(&corners, river.as_deref());
         let rivers::Bounds {
             low,
@@ -1552,15 +1571,16 @@ impl Planet {
         // The Formations are what the bounds on the ground know nothing of. Where a carving shape
         // is near (the caves' tubes, which are under the ground), or an added one, the brick is not
         // what they say, so the shortcuts below are not for it.
-        let adds = self.adds_near(&samples);
+        let adds = crate::trial::timed_ns(crate::trial::TT_FORMS, || self.adds_near(&samples));
         // A brick that is wholly above the ground has nothing to be carved but an added shape (a
         // window of an arch): the caves' tubes are under it, and the search is not made for it.
-        let carvers =
+        let carvers = crate::trial::timed_ns(crate::trial::TT_CARVERS, || {
             if deepest > -self.formations.carve_above() && (deepest > 0.0 || !adds.is_empty()) {
                 self.carvers_near(&samples, shallowest, high)
             } else {
                 Vec::new()
-            };
+            }
+        });
         if deepest <= 0.0 {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
             // or lake that is near; unless an added Formation is.
@@ -1613,7 +1633,9 @@ impl Planet {
                 }
             }
         }
-        self.evaluate_with(&samples, &carvers, adds, river, &layers, Some(ground))
+        crate::trial::timed_ns(crate::trial::TT_FILL, || {
+            self.evaluate_with(&samples, &carvers, adds, river, &layers, Some(ground))
+        })
     }
 
     /// Whether every Voxel of the brick sampled at `samples`, and every point beside them that
@@ -1791,10 +1813,14 @@ impl Planet {
                     .iter()
                     .any(|&id| biomes::table().get(id).sea_ice)
             });
-            self.expose(samples, floor, &mut brick, &mut cache, sea_ice);
+            crate::trial::timed_ns(crate::trial::TT_EXPOSE, || {
+                self.expose(samples, floor, &mut brick, &mut cache, sea_ice);
+            });
         }
         if !carvers.is_empty() {
-            self.carve(samples, carvers, &mut brick);
+            crate::trial::timed_ns(crate::trial::TT_CARVE, || {
+                self.carve(samples, carvers, &mut brick);
+            });
         }
         brick
     }
