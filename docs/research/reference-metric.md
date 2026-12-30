@@ -5,7 +5,7 @@ Research for [#98](https://github.com/theHimanshuShekhar/BhayanakVoxel/issues/98
 reference path-traced view"). Answers: how should "converged" be measured, implemented and
 enforced in **this** repo?
 
-Status: research only. No code changed, no PR. Branch `research/reference-metric`.
+Status: research only. No code changed, no PR.
 
 ---
 

@@ -410,7 +410,7 @@ Primary, external:
 - Strugar, [Continuous Distance-Dependent Level of Detail for Rendering Heightmaps (2009)](https://doi.org/10.1080/2151237X.2009.10129287), [paper PDF](https://github.com/fstrugar/CDLOD/blob/master/cdlod_paper_latest.pdf) — LOD as a function of true 3D distance to the observer, and a transition that avoids stitching; the source of "distance, not height", which §3.2 adopts.
 - Ulrich, [Chunked LOD (2002)](http://tulrich.com/geekstuff/chunklod.html) — per-chunk screen-space error and the 2:1 level ratio this scheme inherits.
 - Lengyel, [Transvoxel](https://transvoxel.org/) — why *meshed* LOD needs transition cells, and therefore why a closed-volume Voxel scheme does not.
-- Space Engineers `MyClipmap` ([source](https://github.com/KeenSoftwareHouse/SpaceEngineers/blob/master/Sources/VRage.Render/Voxels/MyClipmap.cs)) — the shipped voxel-planet clipmap this design resembles, including a dithering switch; already cited in [`spherical-planets.md`](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/research/spherical-planets/docs/research/spherical-planets.md).
+- Space Engineers `MyClipmap` ([source](https://github.com/KeenSoftwareHouse/SpaceEngineers/blob/master/Sources/VRage.Render/Voxels/MyClipmap.cs)) — the shipped voxel-planet clipmap this design resembles, including a dithering switch; already cited in [`spherical-planets.md`](spherical-planets.md).
 
 Primary, this repository:
 

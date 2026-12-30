@@ -96,7 +96,7 @@ The Grade changes how the image is shown, never the light.
 ## Material brightness
 
 - Each Material's albedo is the geometric mean of its real-world value and its value before this spec. Over the natural Materials that comes to **1.5 times real**, and over all the changed Materials to 1.46 times. Fully real albedos left the forest floor too dark (shade at 0.10 of sunlit).
-- The real values are in [the albedo research](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/research/material-albedo/docs/research/material-albedo.md).
+- The real values are in [the albedo research](research/material-albedo.md).
 - Water's colours are set in [`water.md`](water.md).
 
 ## Shine

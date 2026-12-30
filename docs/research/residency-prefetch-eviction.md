@@ -116,7 +116,7 @@ Plus 4 B in `brick_refs` and ~32 B per region amortised. Terrain is mostly 1–2
 
 ### 3.3 Working set versus altitude
 
-`R_res = 1.25 × horizon(h)` (the 25% margin is Section 4.1), clipped to the visible cap. Bricks are counted at one Voxel per output pixel (r0 = 118 m). "MB" uses 200 B/brick; k = 2 doubles it for rough terrain (slopes and overhangs have about twice the flat surface, as in the [voxel-structures note](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/research/voxel-data-structures/docs/research/voxel-data-structures.md), §3.1).
+`R_res = 1.25 × horizon(h)` (the 25% margin is Section 4.1), clipped to the visible cap. Bricks are counted at one Voxel per output pixel (r0 = 118 m). "MB" uses 200 B/brick; k = 2 doubles it for rough terrain (slopes and overhangs have about twice the flat surface, as in the [voxel-structures note](voxel-data-structures.md), §3.1).
 
 | Altitude h | Horizon | Resident radius | Levels | Bricks (k = 1) | MB (k = 1) | MB (k = 2) |
 |---|---|---|---|---|---|---|
