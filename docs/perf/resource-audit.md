@@ -2530,3 +2530,28 @@ bricks). `cargo test -p planet-gen --release --lib` filtered to `noise::tests` (
 `cargo test -p planet-gen --release --test golden --test pinned_bricks` passed 19 + 4 (3 ignored
 printers); `cargo clippy -p planet-gen --all-targets -- -D warnings` and `cargo fmt --all --check`
 are clean.
+
+## Edits: the coarse levels, and what an Edit reports (#144)
+
+The scene thread now remakes the coarse levels once for all the Edits that wait together, not once
+for each. Measured on the dev box (12 threads), release, round digs of 1 m radius half a metre
+apart, on the 40 km test Planet, at its Spawn and at its pole
+(`cargo test --release -p sim --test edit_cost -- --ignored --nocapture`):
+
+| Edits in a frame | Spawn, one pass each | Spawn, one pass | Pole, one pass each | Pole, one pass |
+| --- | --- | --- | --- | --- |
+| 1 | 195 ms | 194 ms | 1.19 ms | 1.16 ms |
+| 4 | 457 ms (114 a click) | 226 ms (57 a click) | 3.32 ms | 1.50 ms |
+| 8 | 854 ms (107 a click) | 303 ms (38 a click) | 6.01 ms | 2.30 ms |
+
+At the Spawn nothing is held, so the pass also generates the bricks beside the dig. That is the
+worst case. At the pole all the bricks are held.
+
+The count of removed and added Voxels by Material adds 0.1 to 0.3 ms to writing the largest Brush
+(267 761 to 511 911 Voxels, 0.6 to 0.9 ms without it). The client's frame thread pays it.
+
+Not cheap, and not changed here:
+
+1. **A coarse remake with nothing held costs 195 to 570 ms for one Edit.** The generator makes the
+   bricks beside the Edit, on the scene thread, one after another. A remake spread over the
+   machine's threads would take this off the one thread.
