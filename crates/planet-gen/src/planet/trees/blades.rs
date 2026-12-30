@@ -148,9 +148,10 @@ impl Planet {
         &self,
         level: usize,
         coord: BrickCoord,
+        open: Option<&OpenGround>,
         brick: &mut Brick,
     ) {
-        self.grow_blades_with(Columns::of_machine(), level, coord, brick);
+        self.grow_blades_with(Columns::of_machine(), level, coord, open, brick);
     }
 
     /// [`Planet::grow_blades`] through the cache of columns `columns`.
@@ -159,6 +160,7 @@ impl Planet {
         columns: &Columns,
         level: usize,
         coord: BrickCoord,
+        open: Option<&OpenGround>,
         brick: &mut Brick,
     ) {
         if !self.blades_on() || level > COVER_MAX_LEVEL {
@@ -177,8 +179,22 @@ impl Planet {
         }
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
-        // The loose bound: it only prunes (here and in the carvers), and is much cheaper.
-        let (low, high) = self.ground_range_loose(&corners, samples.size);
+        // The loose bound: it only prunes (here and in the carvers), and is much cheaper. The
+        // terrain has found it for this brick already, but for the channels, which are asked here
+        // of the box's own Voxels and not of the ones beside them too.
+        let (low, high) = match open {
+            Some(open) => {
+                let near = Near::build(&self.map, &corners, samples.size);
+                let found = open.channelled(&corners, near.as_ref());
+                (found.low, found.high)
+            }
+            None => self.ground_range_loose(&corners, samples.size),
+        };
+        debug_assert_eq!(
+            (low, high),
+            self.ground_range_loose(&corners, samples.size),
+            "the blades' ground over {coord:?} of level {level}"
+        );
         // Wholly over the blades' tips, or wholly under the ground they stand on.
         let slack = BLADE_REACH + 2.0 * samples.size + SLACK;
         if near > sea + high + slack || far < sea + low - slack {
@@ -919,7 +935,7 @@ mod tests {
     fn grown(planet: &Planet, level: usize, coord: BrickCoord) -> (Brick, Brick) {
         let (bare, _) = grown_bare(planet, level, coord);
         let mut with = bare.clone();
-        planet.grow_blades(level, coord, &mut with);
+        planet.grow_blades(level, coord, None, &mut with);
         (bare, with)
     }
 
@@ -1148,7 +1164,7 @@ mod tests {
                     let made = machine::par_map(&coords, 1, threads, |&(level, coord)| {
                         [&full, &thin].map(|planet| {
                             let (mut brick, _) = grown_bare(planet, level, coord);
-                            planet.grow_blades_with(&columns, level, coord, &mut brick);
+                            planet.grow_blades_with(&columns, level, coord, None, &mut brick);
                             brick
                         })
                     });
