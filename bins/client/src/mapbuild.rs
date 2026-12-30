@@ -55,7 +55,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     );
     let cold = cold.elapsed();
     println!(
-        "world map built cold on {threads} threads in {cold:.2?}: plates {:.2?}, shape {:.2?}, normalise {:.2?}, stream {:.2?}, erode {:.2?}, lakes {:.2?}, drainage {:.2?}, texels {:.2?}, climate grid {:.2?}, spawn {:.2?}",
+        "world map built cold on {threads} threads in {cold:.2?}: plates {:.2?}, shape {:.2?}, normalise {:.2?}, stream {:.2?}, erode {:.2?}, lakes {:.2?}, drainage {:.2?}, texels {:.2?}, climate grid {:.2?}, glaciers {:.2?}, water {:.2?}, blocks {:.2?}, spawn {:.2?}",
         stages.plates,
         stages.shape,
         stages.normalise,
@@ -65,6 +65,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         stages.drainage,
         stages.texels,
         stages.climate_grid,
+        stages.glaciers_laid,
+        stages.water,
+        stages.blocks,
         stages.spawn
     );
     let hash = map.content_hash();

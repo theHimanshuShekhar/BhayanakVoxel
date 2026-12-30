@@ -783,6 +783,12 @@ pub struct BuildTimes {
     pub texels: Duration,
     /// Baking the coarse Climate grid that the Weather is worked out from (#320, #321).
     pub climate_grid: Duration,
+    /// Laying the Glaciers (#418).
+    pub glaciers_laid: Duration,
+    /// The derived water: the river and wet bitmasks.
+    pub water: Duration,
+    /// The blocks of texels that the Planet reads its ground from, and their rivers.
+    pub blocks: Duration,
     /// The Spawn search (#262): the tries, their scoring and the line-of-sight tests.
     pub spawn: Duration,
     /// The whole build.
@@ -1499,10 +1505,13 @@ impl WorldMap {
             seed: noise::salt(seed, 0x676c_6163_6965),
         });
         drop(glaciated);
+        let glaciers_took = lap();
         let (river, wet) = derived_water(size, radius, &|i| texels[i], threads);
+        let water_took = lap();
         let mut blocks = blocks::Blocks::build(size, &|i| Some(texels[i]), threads)
             .expect("every texel of a fresh map is one");
         blocks.mark_rivers(&river, &|i| texels[i], threads);
+        let blocks_took = lap();
         let map = WorldMap {
             uid: next_uid(),
             seed,
@@ -1545,6 +1554,9 @@ impl WorldMap {
             climate: climate_took,
             texels: texels_took,
             climate_grid: climate_grid_took,
+            glaciers_laid: glaciers_took,
+            water: water_took,
+            blocks: blocks_took,
             spawn: spawn_took,
             total: started.elapsed(),
             threads,
