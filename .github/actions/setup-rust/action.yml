@@ -22,6 +22,9 @@ runs:
       run: |
         rustc --version
         cargo --version
+    # Saved from a failed job too: the cache holds compiled dependencies, which a failing test does not
+    # change. Without this a job that keeps failing keeps restoring its last green cache.
     - uses: Swatinem/rust-cache@v2
       with:
         key: ${{ inputs.cache-key }}
+        cache-on-failure: true
