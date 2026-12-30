@@ -55,3 +55,10 @@ pub fn ridged_corner(map: &WorldMap, k: usize, corner: [i32; 3]) -> [f64; 3] {
 pub fn ridged_share(map: &WorldMap) -> [f64; 5] {
     map.drama().look().ridged_share
 }
+
+/// Where the ridged layer's strength starts and is full, for this map's Relief: the steepness
+/// (rise over run), then the height in metres.
+pub fn ridged_limits(map: &WorldMap) -> [(f64, f64); 2] {
+    let look = map.drama().look();
+    [look.ridged_slope, look.ridged_height_m]
+}

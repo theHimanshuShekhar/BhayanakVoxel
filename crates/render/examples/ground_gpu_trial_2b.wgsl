@@ -15,6 +15,13 @@ struct Params {
     warp_salts: array<vec4<u32>, 15>,
     // The warp octaves' amplitudes in lattice points, and the ridged octaves' in 1/256 Voxel.
     amplitudes: array<vec4<i32>, 5>,
+    // x: 3 size 2^36 / (128 radius), the slope's factor. y: the radius in 1/256 lattice point of
+    // the warp. z: that radius in lattice points.
+    corner: vec4<u32>,
+    // The ridged strength: (steepness from, over) in Q22, (height from, over) in 1/256 Voxel.
+    limits: vec4<i32>,
+    // mix(salt) of hash h of octave k at [k * 3 + h], (low, high).
+    ridge_salts: array<vec4<u32>, 15>,
 }
 
 @group(0) @binding(0) var<uniform> salts: Salts;
@@ -28,7 +35,8 @@ struct Params {
 // Ridged corner boxes: per tile and octave (x, y, z of the first cell, offset) and (dims, 0).
 @group(0) @binding(5) var<storage, read> boxes: array<vec4<i32>>;
 // A corner vector: x and y in the first word, z in the second, i16 in Q14.
-@group(0) @binding(6) var<storage, read> corners: array<vec2<u32>>;
+// The first pass writes them, the second reads them.
+@group(0) @binding(6) var<storage, read_write> corners: array<vec2<u32>>;
 
 // ---- 32-bit helpers -------------------------------------------------------------------------
 
@@ -62,21 +70,24 @@ fn ratio_q30(num: u32, den: u32) -> u32 {
     return q;
 }
 
-// sqrt(1 + 3q) - 1 with q and the result in Q30: an integer square root of (2^30 + 3q) * 2^30.
-fn unwarp_q30(q: u32) -> u32 {
-    let three = mul_wide(q, 3u);
-    let n = add64(1u << 30u, 0u, three.x, three.y);
-    let want_hi = (n.y << 30u) | (n.x >> 2u);
-    let want_lo = n.x << 30u;
+// floor(sqrt(hi * 2^32 + lo)).
+fn isqrt64(n: vec2<u32>) -> u32 {
     var root = 0u;
     for (var bit = 0u; bit < 32u; bit = bit + 1u) {
         let candidate = root | (0x80000000u >> bit);
         let square = mul_wide(candidate, candidate);
-        if (square.y < want_hi || (square.y == want_hi && square.x <= want_lo)) {
+        if (square.y < n.y || (square.y == n.y && square.x <= n.x)) {
             root = candidate;
         }
     }
-    return root - (1u << 30u);
+    return root;
+}
+
+// sqrt(1 + 3q) - 1 with q and the result in Q30: an integer square root of (2^30 + 3q) * 2^30.
+fn unwarp_q30(q: u32) -> u32 {
+    let three = mul_wide(q, 3u);
+    let n = add64(1u << 30u, 0u, three.x, three.y);
+    return isqrt64(vec2<u32>(n.x << 30u, (n.y << 30u) | (n.x >> 2u))) - (1u << 30u);
 }
 
 // ---- World map lookup -----------------------------------------------------------------------
@@ -108,9 +119,14 @@ fn along(num: i32, depth: u32) -> i32 {
     return i32((bitcast<u32>(s) + (1u << 30u)) >> (15u - params.head.x));
 }
 
-// (elevation in 1/256 Voxel, roughness in 1/(255 * 256)) at the direction `w`, any length
-// below 2^31.
-fn lookup(w: vec3<i32>) -> vec2<i32> {
+// The face of the direction `w` (any length below 2^31) and the position on it in texels, Q16.
+struct Place {
+    face: u32,
+    x: i32,
+    y: i32,
+}
+
+fn place(w: vec3<i32>) -> Place {
     let a = abs(w);
     var axis = 2u;
     if (a.x >= a.y && a.x >= a.z) {
@@ -125,16 +141,32 @@ fn lookup(w: vec3<i32>) -> vec2<i32> {
     let u = FACE_U[face];
     let v = FACE_V[face];
     let depth = u32(a[axis]);
-    let x = along(w.x * u.x + w.y * u.y + w.z * u.z, depth) - 0x8000;
-    let y = along(w.x * v.x + w.y * v.y + w.z * v.z, depth) - 0x8000;
+    return Place(
+        face,
+        along(w.x * u.x + w.y * u.y + w.z * u.z, depth),
+        along(w.x * v.x + w.y * v.y + w.z * v.z, depth),
+    );
+}
+
+// The word of texel (i, j) of `face`, i and j from -1 to the size.
+fn texel(face: u32, i: i32, j: i32) -> i32 {
+    let side = (1u << params.head.x) + 2u;
+    return map[face * side * side + u32(j + 1) * side + u32(i + 1)];
+}
+
+// (elevation in 1/256 Voxel, roughness in 1/(255 * 256)) at the direction `w`.
+fn lookup(w: vec3<i32>) -> vec2<i32> {
+    let p = place(w);
+    let x = p.x - 0x8000;
+    let y = p.y - 0x8000;
     let tx = u32(x & 0xffff);
     let ty = u32(y & 0xffff);
-    let side = (1u << params.head.x) + 2u;
-    let index = face * side * side + u32((y >> 16u) + 1) * side + u32((x >> 16u) + 1);
-    let w00 = map[index];
-    let w10 = map[index + 1u];
-    let w01 = map[index + side];
-    let w11 = map[index + side + 1u];
+    let i = x >> 16u;
+    let j = y >> 16u;
+    let w00 = texel(p.face, i, j);
+    let w10 = texel(p.face, i + 1, j);
+    let w01 = texel(p.face, i, j + 1);
+    let w11 = texel(p.face, i + 1, j + 1);
     let elevation = blend(
         blend((w00 >> 8u) << 4u, (w10 >> 8u) << 4u, tx),
         blend((w01 >> 8u) << 4u, (w11 >> 8u) << 4u, tx),
@@ -365,6 +397,240 @@ fn ridge(at: vec3<i32>, level: u32, tile: u32) -> i32 {
         total = total + scale_q16(amplitude, u32(shape));
     }
     return total;
+}
+
+// ---- Ridged corner vectors --------------------------------------------------------------------
+//
+// The first pass. In a face's own frame (normal n, axes u and v) a texel centre is on the cube
+// at n + a u + b v, with (a, b) the map's quadratic warp of its coordinates. The slope as a
+// vector along the ground is then exactly (-(a p + b q), p, q), where p is the elevation's
+// change per unit of `a` along the ground: p = de/di * 3 |cube| size / (4 R (1 + |c_i|)).
+
+// (a * b) >> s, rounded on the size, with the sign of the product, 0 < s < 32.
+fn signed_mul(a: i32, b: i32, s: u32) -> i32 {
+    let size = i32(mul_shift(u32(abs(a)), u32(abs(b)), s));
+    return select(size, -size, (a < 0) != (b < 0));
+}
+
+fn signed_ratio(a: i32, den: u32) -> i32 {
+    let size = i32(ratio_q30(u32(abs(a)), den));
+    return select(size, -size, a < 0);
+}
+
+// floor(sqrt(v . v * 4^half)).
+fn length_of(v: vec3<i32>, half: u32) -> u32 {
+    var square = vec2<u32>(0u);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        let p = mul_wide(u32(abs(v[k])), u32(abs(v[k])));
+        square = add64(square.x, square.y, p.x, p.y);
+    }
+    if (half > 0u) {
+        let s = 2u * half;
+        square = vec2<u32>(square.x << s, (square.y << s) | (square.x >> (32u - s)));
+    }
+    return isqrt64(square);
+}
+
+// The cube coordinate of the centre of texel i in Q30 (beyond the face: past 1).
+fn coordinate_q30(i: i32) -> i32 {
+    return (2 * i + 1 - (1i << params.head.x)) << (30u - params.head.x);
+}
+
+// The map's quadratic warp t (2 + |t|) / 3 in Q30.
+fn warp_q30(c: i32) -> i32 {
+    let t = u32(abs(c));
+    let size = i32(mul_shift(t, 0x80000000u + t, 30u) / 3u);
+    return select(size, -size, c < 0);
+}
+
+// p or q in Q22 from the elevation difference d in 1/16 Voxel.
+fn along_slope(d: i32, c: i32, length: u32) -> i32 {
+    let ratio = ratio_q30(length, (1u << 30u) + u32(abs(c)));
+    let m = mul_shift(params.corner.x, ratio, 30u);
+    let size = i32(min(mul_shift(u32(abs(d)), m, 14u), 1u << 28u));
+    return select(size, -size, d < 0);
+}
+
+fn face_normal(face: u32) -> vec3<i32> {
+    var n = vec3<i32>(0);
+    n[face / 2u] = 1 - 2 * i32(face & 1u);
+    return n;
+}
+
+// The slope at the centre of texel (i, j) inside `face`: a world vector in Q22.
+fn slope(face: u32, i: i32, j: i32) -> vec3<i32> {
+    let ci = coordinate_q30(i);
+    let cj = coordinate_q30(j);
+    let a = warp_q30(ci);
+    let b = warp_q30(cj);
+    let aa = mul_shift(u32(abs(a)), u32(abs(a)), 30u);
+    let bb = mul_shift(u32(abs(b)), u32(abs(b)), 30u);
+    let l2 = (1u << 30u) + aa + bb;
+    let length = isqrt64(vec2<u32>(l2 << 30u, l2 >> 2u));
+    let p = along_slope((texel(face, i + 1, j) >> 8u) - (texel(face, i - 1, j) >> 8u), ci, length);
+    let q = along_slope((texel(face, i, j + 1) >> 8u) - (texel(face, i, j - 1) >> 8u), cj, length);
+    let normal = -(signed_mul(a, p, 30u) + signed_mul(b, q, 30u));
+    return face_normal(face) * normal + FACE_U[face] * p + FACE_V[face] * q;
+}
+
+// The slope at texel (i, j), which may be one beyond the face's edge: the texel across it, and
+// at a cube corner the mean of the three around it.
+fn slope_beyond(face: u32, i: i32, j: i32) -> vec3<i32> {
+    let last = (1i << params.head.x) - 1;
+    let ci = clamp(i, 0, last);
+    let cj = clamp(j, 0, last);
+    let out = vec2<bool>(i != ci, j != cj);
+    // Which texels to read: itself, those across one edge each, and the inner one at a corner.
+    var sum = vec3<i32>(0);
+    var count = 0;
+    for (var n = 0u; n < 3u; n = n + 1u) {
+        var f = face;
+        var at = vec2<i32>(ci, cj);
+        if (n < 2u) {
+            if (n == 1u && !(out.x && out.y)) {
+                continue;
+            }
+            if (out.x || out.y) {
+                var beyond = vec2<i32>(ci, j);
+                if (out.x && n == 0u) {
+                    beyond = vec2<i32>(i, cj);
+                }
+                // Where the centre of the texel beyond the edge falls on the cube.
+                let w = face_normal(face) * (1i << 30u)
+                    + FACE_U[face] * warp_q30(coordinate_q30(beyond.x))
+                    + FACE_V[face] * warp_q30(coordinate_q30(beyond.y));
+                let p = place(w);
+                f = p.face;
+                at = clamp(vec2<i32>(p.x >> 16u, p.y >> 16u), vec2<i32>(0), vec2<i32>(last));
+            }
+        } else if (!(out.x && out.y)) {
+            continue;
+        }
+        sum = sum + slope(f, at.x, at.y);
+        count = count + 1;
+    }
+    return sum / count;
+}
+
+struct Grain {
+    elevation: i32,
+    slope: vec3<i32>,
+}
+
+// The elevation (1/256 Voxel) and the slope (Q22) at the direction `w`, bilinear.
+fn grain(w: vec3<i32>) -> Grain {
+    let p = place(w);
+    let x = p.x - 0x8000;
+    let y = p.y - 0x8000;
+    let tx = u32(x & 0xffff);
+    let ty = u32(y & 0xffff);
+    var s: array<vec3<i32>, 4>;
+    for (var n = 0u; n < 4u; n = n + 1u) {
+        s[n] = slope_beyond(p.face, (x >> 16u) + i32(n & 1u), (y >> 16u) + i32(n >> 1u));
+    }
+    var g = vec3<i32>(0);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        g[k] = blend(blend(s[0][k], s[1][k], tx), blend(s[2][k], s[3][k], tx), ty);
+    }
+    return Grain(lookup(w).x, g);
+}
+
+fn smooth_span(x: i32, low: i32, span: i32) -> u32 {
+    return smooth_q16(ratio_q30(u32(clamp(x - low, 0, span)), u32(span)) >> 14u);
+}
+
+fn corner_hash(k: u32, h: u32, corner: vec3<i32>) -> u32 {
+    let salt = params.ridge_salts[k * 3u + h].xy;
+    return mix_in(mix_in(mix_in(salt, corner.x), corner.y), corner.z).y;
+}
+
+// The ridged corner vector of octave k at the lattice point `corner`, in Q14, packed.
+fn corner_vector(k: u32, corner: vec3<i32>) -> vec2<u32> {
+    if (all(corner == vec3<i32>(0))) {
+        return vec2<u32>(0u);
+    }
+    // Lengths in 1/1024 lattice point.
+    let length = length_of(corner, 10u);
+    var up = vec3<i32>(0);
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        let size = i32(ratio_q30(u32(abs(corner[a])) << 10u, length));
+        up[a] = select(size, -size, corner[a] < 0);
+    }
+    // Warped as a point at sea level.
+    var sea = vec3<i32>(0);
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        sea[a] = signed_mul(up[a], i32(params.corner.z), 30u);
+    }
+    let moved = warp_offset(sea, 0u);
+    var w = vec3<i32>(0);
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        w[a] = signed_mul(up[a], i32(params.corner.y), 30u) + moved[a];
+    }
+    let g = grain(w);
+    let steepness = length_of(g.slope, 0u);
+    let strength = mul_shift(
+        smooth_span(i32(steepness), params.limits.x, params.limits.y),
+        smooth_span(g.elevation, params.limits.z, params.limits.w),
+        16u,
+    );
+    if (strength == 0u) {
+        return vec2<u32>(0u);
+    }
+    var uphill = vec3<i32>(0);
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        uphill[a] = signed_ratio(g.slope[a], steepness);
+    }
+    // (2 h - 1) * 0.84 in Q30.
+    let turn = signed_mul(bitcast<i32>(corner_hash(k, 0u, corner) ^ 0x80000000u), 901943132, 31u);
+    var axis = vec3<i32>(0);
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        let b = (a + 1u) % 3u;
+        let c = (a + 2u) % 3u;
+        let side = signed_mul(up[b], uphill[c], 30u) - signed_mul(up[c], uphill[b], 30u);
+        axis[a] = uphill[a] + signed_mul(turn, side, 30u);
+    }
+    let long = length_of(axis, 0u);
+    // 0.4 + 0.6 h, in Q30, times the strength.
+    let factor = 429496730u + mul_wide(corner_hash(k, 1u, corner), 644245094u).y;
+    var size = i32(mul_shift(factor, strength, 16u));
+    if (corner_hash(k, 2u, corner) < 0x80000000u) {
+        size = -size;
+    }
+    var v = vec3<u32>(0u);
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        // Q30 times Q30 to Q14.
+        let unit = signed_ratio(axis[a], long);
+        let product = mul_wide(u32(abs(unit)), u32(abs(size)));
+        let q14 = i32((product.y + (1u << 13u)) >> 14u);
+        v[a] = bitcast<u32>(select(q14, -q14, (unit < 0) != (size < 0))) & 0xffffu;
+    }
+    return vec2<u32>(v.x | (v.y << 16u), v.z);
+}
+
+// One corner vector a thread: the box of `index` is the last one that starts at or before it.
+@compute @workgroup_size(64)
+fn ridge_corners(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = id.x;
+    var low = 0u;
+    var high = arrayLength(&boxes) / 2u - 1u;
+    while (low < high) {
+        let mid = (low + high + 1u) / 2u;
+        if (u32(boxes[mid * 2u].w) <= index) {
+            low = mid;
+        } else {
+            high = mid - 1u;
+        }
+    }
+    let first = boxes[low * 2u];
+    let dims = boxes[low * 2u + 1u].xyz;
+    let n = i32(index) - first.w;
+    if (n >= dims.x * dims.y * dims.z) {
+        return;
+    }
+    let local = vec3<i32>(n % dims.x, (n / dims.x) % dims.y, n / (dims.x * dims.y));
+    let k = low % 5u;
+    let corner = (first.xyz + local) << vec3<u32>(RIDGE_SHIFTS[k]);
+    corners[index] = corner_vector(k, corner);
 }
 
 // ---- The chain --------------------------------------------------------------------------------
