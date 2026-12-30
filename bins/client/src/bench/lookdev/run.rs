@@ -1031,7 +1031,7 @@ fn gi_versus(
 fn emissive_room(options: &Options) -> Result<Section, Box<dyn Error>> {
     let view = crate::bench::convergence::emissive_room();
     let (w, h) = options.size;
-    let mut gpu = Offscreen::with_resolution(Resolution::native(w, h), &view.scene)?;
+    let mut gpu = view.offscreen(Resolution::native(w, h))?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
     gpu.set_sharpening(render::SHARPENING);

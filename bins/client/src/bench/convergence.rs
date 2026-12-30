@@ -502,7 +502,7 @@ fn run_view(view: View, settings: &Settings, out: &Path) -> Result<ViewReport, B
     let name = view.name;
     eprintln!("convergence: {name}...");
     let resolution = Resolution::native(settings.size.0, settings.size.1);
-    let mut gpu = Offscreen::with_resolution(resolution, &view.scene)?;
+    let mut gpu = view.offscreen(resolution)?;
     // The patch views keep the light and display of before #202 (the old sun and sky, no
     // exposure, bloom or tone curve): the phase's numbers are compared from report to report, and
     // a change of look would move every one of them with no change in the estimator. The
