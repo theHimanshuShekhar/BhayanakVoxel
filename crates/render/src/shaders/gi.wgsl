@@ -222,7 +222,7 @@ fn gi_walk(came: Ray, start: Hit, pixel_seed: u32) -> vec3<f32> {
             // lighting: Clouds
             let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
             // lighting: Sky and atmosphere
-            total += through * escaped_sky(next.dir) * dim;
+            total += through * surface_sky(next.dir, select(frame.night.w, 0.0, is_water(hit.material))) * dim;
             break;
         }
         total += through * gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
@@ -267,7 +267,8 @@ fn gi_fill(ray: Ray, hit: Hit, pixel_seed: u32) -> CacheSample {
         // lighting: Clouds
         let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_landing(ray, hit)).y);
         // lighting: Sky and atmosphere
-        return CacheSample(sun + light + escaped_sky(next.dir) * dim, light, true);
+        let calm = select(frame.night.w, 0.0, is_water(hit.material));
+        return CacheSample(sun + light + surface_sky(next.dir, calm) * dim, light, true);
     }
     light += gi_emitted(next, landed, hit.voxel, hit.normal, hit.normal);
     // lighting: Bounce light
@@ -294,7 +295,8 @@ fn gi_gather(ray: Ray, hit: Hit, normal: vec3<f32>, pixel_seed: u32) -> CacheSam
         // lighting: Clouds
         let dim = cloud_sky_dim(cloud_shadow_at(cloud_shadow_place(ray, hit)).y);
         // lighting: Sky and atmosphere
-        return CacheSample(light + escaped_sky(next.dir) * dim, light, true);
+        let calm = select(frame.night.w, 0.0, is_water(hit.material));
+        return CacheSample(light + surface_sky(next.dir, calm) * dim, light, true);
     }
     light += gi_emitted(next, landed, hit.voxel, normal, hit.normal);
     // lighting: Bounce light

@@ -188,6 +188,21 @@ pub fn golden_hour(elevation_degrees: f32) -> f32 {
         * (1.0 - smoothstep(to, GOLDEN_NONE_ABOVE_DEGREES, elevation_degrees))
 }
 
+/// How far the sky's light on land is mixed toward its own luminance by day (#651): a surface lit
+/// by the blue sky alone, shaded rock above all, then reads as rock and not as water. None up to
+/// the Golden hour's full elevation, all of it from where the Golden hour has gone, so dusk and
+/// night keep their colours.
+pub const CALM_SKY: f32 = 0.65;
+
+pub fn calm_sky(elevation_degrees: f32) -> f32 {
+    CALM_SKY
+        * smoothstep(
+            GOLDEN_FULL_DEGREES[1],
+            GOLDEN_NONE_ABOVE_DEGREES,
+            elevation_degrees,
+        )
+}
+
 fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -389,6 +404,8 @@ pub(crate) struct CameraLight {
     pub above_night: f32,
     /// How much of the Golden hour there is ([`golden_hour`]).
     pub golden: f32,
+    /// How far the sky's light on land is mixed toward its own luminance ([`calm_sky`]).
+    pub calm_sky: f32,
     /// How far the pixels may open the camera past the setting, in stops
     /// ([`camera_exposure::trim_up_stops`]).
     pub trim_up: f32,
@@ -415,6 +432,7 @@ impl Default for CameraLight {
             dusk: 0.0,
             above_night: 0.0,
             golden: 0.0,
+            calm_sky: 0.0,
             trim_up: camera_exposure::TRIM_UP_STOPS,
             trim_down: camera_exposure::TRIM_DOWN_STOPS,
             lift: 1.0,
@@ -1192,6 +1210,16 @@ mod tests {
         assert!((at(LOTTES_HDR_MAX) - 1.0).abs() < 1e-4);
         assert!(at(0.0) < 1e-6 && at(100.0) == 1.0);
         assert!((1..200).all(|k| at(k as f32 * 0.05) > at((k - 1) as f32 * 0.05) || k > 159));
+    }
+
+    #[test]
+    fn the_skys_light_on_land_is_calmed_by_day_and_left_alone_at_dusk_and_night() {
+        assert_eq!(calm_sky(60.0), CALM_SKY);
+        assert_eq!(calm_sky(GOLDEN_NONE_ABOVE_DEGREES), CALM_SKY);
+        for low in [-20.0, -6.0, 0.0, 6.0, GOLDEN_FULL_DEGREES[1]] {
+            assert_eq!(calm_sky(low), 0.0);
+        }
+        assert!(calm_sky(15.0) < calm_sky(25.0));
     }
 
     #[test]

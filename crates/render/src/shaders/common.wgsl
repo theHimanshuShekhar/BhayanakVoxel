@@ -59,8 +59,8 @@ struct Frame {
     moon: vec4<f32>,
     // The colour of its disc (sky radiance), then 1 if there is a moon.
     moon_disc: vec4<f32>,
-    // How visible the stars are, then how visible the moon's disc and halo are (0 to 1), then two
-    // unused.
+    // How visible the stars are, then how visible the moon's disc and halo are (0 to 1), then the
+    // night's violet, then how far the sky's light on land is calmed toward grey (#651).
     night: vec4<f32>,
     // The rows of the matrix from a world direction to the stars' own, which the sky turns with the
     // time of day.
