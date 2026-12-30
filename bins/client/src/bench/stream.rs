@@ -1258,18 +1258,57 @@ mod tests {
     use super::*;
 
     /// The hash of the counts of the run, as committed. Both operating systems run these tests in
-    /// CI (the stepped run needs no GPU), so a count that differs between them fails one of the
-    /// two jobs. When a change to the streaming code moves the counts on purpose, the failing
-    /// test prints the new hash: put it in the file.
+    /// CI (the stepped run needs no GPU; Windows on `main` only), so a count that differs between
+    /// them fails one of the two jobs. When a change to the streaming code moves the counts on
+    /// purpose, the failing test prints the new hash: put it in the file.
     pub const GOLDEN: &str = include_str!("streaming-counts.golden");
 
-    /// One run, which the tests that read it share: a run takes seconds.
+    /// One run, which the checks of `the_checks_of_the_shared_run` share: a run takes many minutes
+    /// on CI.
     fn report() -> &'static StreamReport {
         static REPORT: OnceLock<StreamReport> = OnceLock::new();
         REPORT.get_or_init(counts)
     }
 
+    /// Every check that reads the one shared run, in one test. nextest runs each test in a process
+    /// of its own, so `report`'s `OnceLock` is shared within one test only: as tests of their own,
+    /// each of these did the same run again. **Do not split them again**: put a new check of the
+    /// shared run in this table. Each check runs even if one before it fails.
     #[test]
+    fn the_checks_of_the_shared_run() {
+        // Outside `catch_unwind`: if the run itself panics, the test stops here, and the checks do
+        // not do the run again, one each.
+        report();
+        macro_rules! checks {
+            ($($check:ident),* $(,)?) => {
+                [$((stringify!($check), $check as fn())),*]
+            };
+        }
+        let checks = checks![
+            two_stepped_runs_give_identical_residency_soft_miss_hole_and_upload_counts,
+            the_counts_are_the_committed_ones,
+            a_resident_set_with_no_holes_passes_and_a_frame_with_one_fails_with_status_2,
+            a_disagreement_in_the_hole_count_fails_the_streaming_gate_with_status_2,
+            the_sizes_measured_on_the_test_planet_are_within_the_constants_with_headroom,
+            a_constant_lowered_below_what_is_measured_fails_its_check_and_no_other,
+            every_integer_of_the_report_and_of_a_frame_is_in_the_hash,
+            the_hash_leaves_out_floats_and_the_timing_and_nothing_else,
+            the_words_are_of_the_scene_the_bricks_are_of_and_the_latencies_are_what_a_stepped_run_gives,
+        ];
+        let mut failed = Vec::new();
+        for (name, check) in checks {
+            if std::panic::catch_unwind(check).is_err() {
+                eprintln!("FAILED: {name}");
+                failed.push(name);
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "failed checks of the shared run: {}",
+            failed.join(", ")
+        );
+    }
+
     fn two_stepped_runs_give_identical_residency_soft_miss_hole_and_upload_counts() {
         let first = report();
         let second = counts();
@@ -1338,7 +1377,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn the_counts_are_the_committed_ones() {
         assert_eq!(
             report().counts_hash,
@@ -1348,7 +1386,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_resident_set_with_no_holes_passes_and_a_frame_with_one_fails_with_status_2() {
         let passing = report().clone();
         assert!(passing.gate_holds());
@@ -1389,7 +1426,6 @@ mod tests {
         assert_eq!(exit_code(&failing, true), 0);
     }
 
-    #[test]
     fn a_disagreement_in_the_hole_count_fails_the_streaming_gate_with_status_2() {
         let disagreeing = StreamReport {
             hole_count_disagreements: 1,
@@ -1405,7 +1441,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn the_sizes_measured_on_the_test_planet_are_within_the_constants_with_headroom() {
         let sizing = &report().sizing;
         for c in &sizing.checks {
@@ -1422,7 +1457,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_constant_lowered_below_what_is_measured_fails_its_check_and_no_other() {
         let measured = report().sizing.measured.clone();
         let real = Constants::of_the_test_planet();
@@ -1492,7 +1526,6 @@ mod tests {
         pointers.len()
     }
 
-    #[test]
     fn every_integer_of_the_report_and_of_a_frame_is_in_the_hash() {
         // The report is hashed as it is serialized: a field added to it is in the hash with no list
         // to keep. This is the test that would show the hash leaving something out.
@@ -1518,7 +1551,6 @@ mod tests {
         assert!(every_integer_is_hashed(&serde_json::to_value(frame).unwrap()) > LEVELS);
     }
 
-    #[test]
     fn the_hash_leaves_out_floats_and_the_timing_and_nothing_else() {
         let mut changed = report().clone();
         changed.d0 += 1.0;
@@ -1534,7 +1566,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn the_words_are_of_the_scene_the_bricks_are_of_and_the_latencies_are_what_a_stepped_run_gives()
     {
         let report = report();

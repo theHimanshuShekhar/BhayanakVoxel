@@ -315,7 +315,8 @@ use super::water::WaterReport;
 /// (`convergence.motion`: `backend`, `scene`, `width`, `height`, `method` and `paths[]`, each
 /// path with `name`, `what`, frames/warm/settle counts, `fov_y_deg`, start/end cameras,
 /// `flip_floor` from the still start, per-frame FLIP against the same camera's settled Primary,
-/// mean/worst/p99/worst frame and files; null with `--short`). Nothing else is changed.
+/// mean/worst/p99/worst frame and files; null with `--short`). Nothing else is changed. Since the
+/// flag `--world-views`, it is also null without it, and the three views are not in `views[]`.
 ///
 /// 49 (#430, #440) adds to the real-time report's cold start `far_ring_within_1_s` and
 /// `far_ring_within_2_s`: the seconds after control until every drawn brick still waiting for the

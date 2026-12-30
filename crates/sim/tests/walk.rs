@@ -538,8 +538,8 @@ fn a_character_runs_a_kilometre_from_the_spawn_without_stopping_while_the_ground
 //
 // This is a wall-clock limit, so it does not gate (#193): a busy runner crossed it (18.6 ms against
 // 16.7 on Windows CI, in a PR that did not touch `sim`). It is ignored here, and the
-// `real-thread-tests` job runs it (`--ignored`) on Linux and on Windows, where a failure is
-// visible and does not fail the workflow. Run it where the machine is quiet:
+// `real-thread-tests` job runs it (`--ignored`) on Linux and, on `main`, on Windows, where a
+// failure is visible and does not fail the workflow. Run it where the machine is quiet:
 // `cargo test -p sim --test walk -- --ignored --nocapture a_tick_of_the_kilometre_walk`
 #[test]
 #[ignore = "wall-clock limits: run by the real-thread-tests job (#193)"]
