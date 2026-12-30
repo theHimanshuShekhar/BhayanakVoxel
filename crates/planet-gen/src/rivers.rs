@@ -45,6 +45,7 @@
 //! The floats are `+ - * /` and `sqrt` only (ADR 0003), so the same on every machine.
 
 mod falls;
+mod pairs;
 pub(crate) use falls::{FallRoutes, mist_falls};
 
 use brick_store::VOXELS_PER_METRE as VPM;
@@ -1016,12 +1017,7 @@ impl Near {
         // with a film 0.12 m over the ground (on a tall fall's chute `CURTAIN` Voxels), which is
         // above every channel's own level: the water bound covers it wherever such a pair of
         // channels can be in fall range over the hull.
-        let film = fall_levels.iter().enumerate().any(|(i, &(lo, hi))| {
-            fall_levels[i + 1..].iter().any(|&(other_lo, other_hi)| {
-                (hi > other_lo || other_hi > lo) && lo <= other_hi + LEDGE && other_lo <= hi + LEDGE
-            })
-        });
-        if water.is_finite() && film {
+        if water.is_finite() && pairs::film(&fall_levels) {
             water = water.max(lip * VPM + CURTAIN);
         }
         // The curtain of a junction drop: where a higher channel's cap holds up a lower
@@ -1030,27 +1026,7 @@ impl Near {
         // `CURTAIN` Voxels. The bound takes the higher channel's surface as the most it can be
         // and the lower channel's bed as the least, so it holds every Voxel of the curtain
         // whatever the elevation there.
-        let mut curtain_high = f64::NEG_INFINITY;
-        let mut curtain_low = f64::INFINITY;
-        for (i, &(s_q, _, w_hi, hw_q)) in falling.iter().enumerate() {
-            for (j, &(s_r, w_lo_r, _, hw_r)) in falling.iter().enumerate() {
-                if i == j || w_hi <= w_lo_r + LEDGE {
-                    continue;
-                }
-                // The face lies within the lower channel's core and the higher channel's cap
-                // ease: at most its thickened half-width and `0.4` of its height over the lower
-                // channel's bed (or 2 m), and as wide as the higher river's true half-width
-                // around the lower channel.
-                let bed_r = w_lo_r - depth(hw_r);
-                let reach_q = hw_q.max(0.5 * size_m) + (0.4 * (w_hi - bed_r)).max(2.0);
-                if s_q <= reach_q && s_r <= hw_q {
-                    curtain_high = curtain_high.max(w_hi);
-                    // The face's water is above the lower river's level wherever the curtain
-                    // runs (`shape`), so the lowest it can be is the least lower level here.
-                    curtain_low = curtain_low.min(w_lo_r);
-                }
-            }
-        }
+        let (curtain_high, curtain_low) = pairs::curtain(&falling, size_m);
         if curtain_high.is_finite() {
             let top = (curtain_high * VPM).min(high * VPM + CURTAIN);
             water = water.max(top);
