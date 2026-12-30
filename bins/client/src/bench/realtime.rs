@@ -2730,7 +2730,32 @@ struct Course {
 
 /// The CPU time the process's threads have used, ended ones included, in seconds: from
 /// `/proc/self/stat` on Linux, whose ticks are a hundredth of a second; 0 elsewhere.
-fn process_cpu_s() -> f64 {
+pub(crate) fn process_cpu_s() -> f64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the current process's handle is always valid, and the four are ours to write.
+        unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut made,
+                &mut ended,
+                &mut kernel,
+                &mut user,
+            );
+        }
+        let s = |t: FILETIME| {
+            (u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) as f64 / 1e7
+        };
+        return s(kernel) + s(user);
+    }
+    #[allow(unreachable_code)]
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
     // The fields after the command's name, which may hold spaces: the 12th and 13th of them are
     // the user and system ticks.
@@ -3430,7 +3455,8 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            if self.near_only && control.is_some() && near_next == NEAR_RADII_M.len() {
+            let stop_after = std::env::var("TRIAL_NEARS").ok().and_then(|v| v.parse().ok());
+            if self.near_only && control.is_some() && near_next >= stop_after.unwrap_or(NEAR_RADII_M.len()) {
                 break;
             }
             if control.is_none() && level_0_under(self.world.scene(), &setup.spawn) {
@@ -6786,6 +6812,92 @@ mod tests {
     /// run with a GPU has to within the machine's speed; the frame times are not (#168 chose the
     /// speed-scaled curve from it, on a box with no GPU). `BENCH_RUNS` runs (default 1).
     /// `cargo test --release -p client --bin client -- --ignored --nocapture a_full_size_run_with_no_gpu`
+    /// THROWAWAY (#562 part 2a): the client's real load and fill, with a GPU, and with the terrain
+    /// replayed for nothing. `ORACLE_PASSES=record,base,free,ground` (see
+    /// `planet_gen::trial_oracle`), `NEAR_ONLY=1`, `TRIAL_PLACE=coast|border`, `NO_GPU=1`.
+    #[test]
+    #[ignore = "a trial: generates the full-size world map"]
+    fn trial_load_floor() {
+        use planet_gen::trial_oracle::{self, Mode as Oracle};
+        let passes = std::env::var("ORACLE_PASSES").unwrap_or_else(|_| "base".to_string());
+        let place = std::env::var("TRIAL_PLACE").unwrap_or_else(|_| "spawn".to_string());
+        let _ = crate::world_map();
+        eprintln!("TRIAL machine {}", machine::profile().describe());
+        for (n, pass) in passes.split(',').enumerate() {
+            trial_oracle::set_mode(match pass {
+                "base" => Oracle::Off,
+                "record" => Oracle::Record,
+                "free" => Oracle::Free,
+                "ground" => Oracle::GroundOnly,
+                "verify" => Oracle::Verify,
+                other => panic!("no pass {other}"),
+            });
+            trial_oracle::take_counts();
+            let cpu_start = process_cpu_s();
+            let hooks = GenHooks {
+                extra_us: None,
+                relief_m: None,
+            };
+            let built = build_full(&hooks).expect("the full-size Planet builds");
+            let load_cpu = process_cpu_s() - cpu_start;
+            let mut script = Script::full();
+            script.stream_slice = crate::scene_worker::BACKED_UP_SLICE;
+            let resolution = Resolution {
+                internal: (1280, 720),
+                output: (2560, 1440),
+            };
+            let Built { world, setup, .. } = built;
+            let mut offscreen = std::env::var_os("NO_GPU").is_none().then(|| {
+                let mut gpu =
+                    Offscreen::with_backend(resolution, world.scene(), RtBackend::default())
+                        .expect("a GPU");
+                gpu.set_denoise(render::Denoise::Full);
+                gpu.set_sharpening(render::SHARPENING);
+                gpu.pin_gi_rays_to_machine();
+                gpu.set_planet_radius(f64::from(crate::tool_planet().radius));
+                gpu
+            });
+            if let Some(gpu) = &offscreen {
+                world.set_scene_paging(gpu.scene_paging());
+            }
+            world.set_backed_up_slice(script.stream_slice);
+            world.count_soft_misses();
+            world.time_scene_thread();
+            let mut no_gpu = NoGpu;
+            let mut with_gpu = offscreen.as_mut().map(OffscreenGpu::new);
+            let gpu: &mut dyn Gpu = match with_gpu.as_mut() {
+                Some(gpu) => gpu,
+                None => &mut no_gpu,
+            };
+            let mut session = Session::new(world, gpu, BUDGETS.frame_time_p99_ms);
+            session.near_only = std::env::var_os("NEAR_ONLY").is_some();
+            let fill_cpu_start = process_cpu_s();
+            let (cold, path) = session
+                .cold_start(&setup, &script)
+                .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
+            let fill_cpu = process_cpu_s() - fill_cpu_start;
+            let [hit, miss, adds, carved, differ] = trial_oracle::take_counts();
+            eprintln!(
+                "TRIAL pass {n} {pass} at {place}: load {:.2} s ({load_cpu:.1} CPU s), ring {:.2} s, \
+                 Guard {:.2} s, level 0 under the camera {:.2} s, near {NEAR_RADII_M:?} m {:?} s, \
+                 fill {:?} s, frames' CPU {fill_cpu:.1} CPU s, loader generating {:.1} worker-s, \
+                 held back {:.1} worker-s, generated {} bricks, arrived {}; oracle: replayed {hit}, \
+                 not recorded {miss}, worked out for Formations {adds}, carved again {carved}, \
+                 different {differ}",
+                cold.load_s,
+                cold.spawn_ring_s,
+                cold.guard_s,
+                cold.time_to_level_0_under_camera_s,
+                cold.near_complete_s,
+                cold.fill_s,
+                path.loader_generating_s,
+                path.loader_held_back_s,
+                path.generated_bricks,
+                path.arrived_bricks,
+            );
+        }
+    }
+
     #[test]
     #[ignore = "generates the full-size world map and takes about 15 minutes a run"]
     fn a_full_size_run_with_no_gpu_reports_what_the_scene_thread_did() {

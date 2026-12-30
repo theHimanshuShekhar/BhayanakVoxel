@@ -379,6 +379,8 @@ struct GroundLayers {
     layered: surface::Layered,
 }
 
+pub mod trial_oracle;
+
 /// What [`Planet::open_ground`] finds over a box.
 #[derive(Clone, Copy)]
 pub(in crate::planet) struct OpenGround {
@@ -1493,7 +1495,7 @@ impl Planet {
 
     /// [`Planet::terrain`], which leaves in `open` the bounds on the ground over the brick if it
     /// had to find them.
-    fn terrain_over(
+    fn terrain_fresh(
         &self,
         level: usize,
         coord: BrickCoord,
@@ -1543,6 +1545,12 @@ impl Planet {
         // is near (the caves' tubes, which are under the ground), or an added one, the brick is not
         // what they say, so the shortcuts below are not for it.
         let adds = self.adds_near(&samples);
+        trial_oracle::note(|note| {
+            note.searched = true;
+            note.adds = !adds.is_empty();
+            note.shallowest = shallowest;
+            note.highest = high;
+        });
         // A brick that is wholly above the ground has nothing to be carved but an added shape (a
         // window of an arch): the caves' tubes are under it, and the search is not made for it.
         let carvers =
@@ -1784,6 +1792,7 @@ impl Planet {
             self.expose(samples, floor, &mut brick, &mut cache, sea_ice);
         }
         if !carvers.is_empty() {
+            trial_oracle::note(|note| note.before = Some(brick.clone()));
             self.carve(samples, carvers, &mut brick);
         }
         brick

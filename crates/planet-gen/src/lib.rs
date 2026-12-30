@@ -26,6 +26,7 @@ mod detail;
 pub mod formation;
 pub mod noise;
 pub mod planet;
+pub use planet::trial_oracle;
 pub mod provinces;
 mod rivers;
 mod strata;

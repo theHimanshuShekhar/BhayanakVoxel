@@ -1,6 +1,13 @@
 //! Trial #562, not for main: whole-number GPU ground tile heights and a level-0 brick fill.
 //!
-//! `cargo run --release -p render --example ground_gpu_trial [-- --adapter N] [--fallback]`
+//! `cargo run --release -p render --example ground_gpu_trial [-- OPTIONS]`
+//!
+//! Part 2a adds, for the second-driver check:
+//! - `--backend vulkan|dx12` (default vulkan)
+//! - `--adapter N`: the adapter at this place in the printed list
+//! - `--fallback`: the software adapter (WARP on DX12, lavapipe on Vulkan if installed)
+//! - `--exact`: only compare GPU and CPU values, then stop (exit code 1 if any differ)
+//! - `--small`: with `--exact`, a small set (every 8th tile, 512 real bricks)
 //!
 //! 1. Tile heights: the CPU makes each tile point's direction and lattice point in f64 (the
 //!    cube-sphere tile definition of #561), uploads `at` and `level`, and the compute shader
@@ -823,12 +830,12 @@ impl Timer {
     }
 }
 
-fn make_gpu(adapter_index: usize, force_fallback: bool) -> Gpu {
+fn make_gpu(backend: wgpu::Backends, adapter_index: usize, force_fallback: bool) -> Gpu {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = wgpu::Backends::VULKAN;
+    desc.backends = backend;
     let instance = wgpu::Instance::new(desc);
-    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
-    println!("Vulkan adapters found: {}", adapters.len());
+    let adapters = pollster::block_on(instance.enumerate_adapters(backend));
+    println!("{backend:?} adapters found: {}", adapters.len());
     for (i, adapter) in adapters.iter().enumerate() {
         let info = adapter.get_info();
         println!(
@@ -848,19 +855,16 @@ fn make_gpu(adapter_index: usize, force_fallback: bool) -> Gpu {
             compatible_surface: None,
             apply_limit_buckets: false,
         }))
-        .expect("a fallback Vulkan adapter")
+        .expect("a fallback (software) adapter")
     } else {
         adapters
             .into_iter()
             .nth(adapter_index)
-            .expect("a Vulkan adapter at --adapter")
+            .expect("an adapter at --adapter")
     };
     let info = adapter.get_info();
-    let features = wgpu::Features::TIMESTAMP_QUERY;
-    assert!(
-        adapter.features().contains(features),
-        "the adapter lacks TIMESTAMP_QUERY"
-    );
+    // Timings need it; the exactness check does not.
+    let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("ground gpu trial"),
         required_features: features,
@@ -1076,9 +1080,18 @@ fn bench_cpu<R>(runs: usize, mut run: impl FnMut() -> R) -> (f64, f64, R) {
 // ---------------------------------------------------------------------------------------------
 // Main.
 
+/// FNV-1a of the values, to compare the CPU twin across machines.
+fn hash_values(values: &[i32]) -> u64 {
+    values.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &v| {
+        (hash ^ u64::from(v as u32)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 fn main() {
     let mut adapter_index = 0_usize;
     let mut force_fallback = false;
+    let mut backend = wgpu::Backends::VULKAN;
+    let (mut exact, mut small) = (false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1090,6 +1103,15 @@ fn main() {
                     .expect("a whole adapter index");
             }
             "--fallback" => force_fallback = true,
+            "--backend" => {
+                backend = match args.next().expect("--backend vulkan|dx12").as_str() {
+                    "vulkan" => wgpu::Backends::VULKAN,
+                    "dx12" => wgpu::Backends::DX12,
+                    other => panic!("--backend is vulkan or dx12, not {other}"),
+                };
+            }
+            "--exact" => exact = true,
+            "--small" => small = true,
             other => panic!("`{other}` is not an option"),
         }
     }
@@ -1122,7 +1144,7 @@ fn main() {
         }),
     };
 
-    let gpu = make_gpu(adapter_index, force_fallback);
+    let gpu = make_gpu(backend, adapter_index, force_fallback);
     println!(
         "Using adapter: {} ({:?}, {:?}, driver {} / {})",
         gpu.info.name,
@@ -1132,10 +1154,12 @@ fn main() {
         gpu.info.driver_info
     );
     println!("Timestamp period: {} ns", gpu.period_ns);
-    let timer = Timer::new(&gpu.device);
 
     // ------------------------------------------------------------------ tile heights: differential
-    let keys = test_tiles(&planet);
+    let mut keys = test_tiles(&planet);
+    if small {
+        keys = keys.into_iter().step_by(8).collect();
+    }
     let sea = planet.sea_radius();
     let pieces = machine::par_map(&keys, 1, threads, |key| tile_points(*key, sea));
     let points: Vec<PointIn> = pieces.into_iter().flatten().collect();
@@ -1237,7 +1261,11 @@ fn main() {
         .zip(&cpu_tiles)
         .filter(|(a, b)| a != b)
         .count();
-    assert_eq!(mismatches, 0, "GPU and CPU fixed-point heights differ");
+    println!(
+        "CPU tile heights hash: {:016x}",
+        hash_values(&cpu_tiles)
+    );
+    println!("DIFFERENCES tile heights: {mismatches} of {count} values");
 
     let mut f64_values = vec![0.0_f64; count];
     machine::par_fill(&mut f64_values, 4096, threads, |i| {
@@ -1283,8 +1311,11 @@ fn main() {
     );
 
     // ------------------------------------------------------------------ tile heights: timings
-    println!("\n## Tile heights: timings");
     let runs = 15;
+    let cpu_runs = 5;
+    if !exact {
+    let timer = Timer::new(&gpu.device);
+    println!("\n## Tile heights: timings");
     let tile_job = Job {
         pipeline: &tile_pipeline,
         bind: &tile_bind,
@@ -1304,7 +1335,6 @@ fn main() {
     let gpu_median = median(&mut gpu_ms);
     let gpu_min = min(&gpu_ms);
     let wall_median = median(&mut wall_ms);
-    let cpu_runs = 5;
     let mut cpu_out = vec![0_i32; count];
     let (cpu_median, cpu_cpu, _) = bench_cpu(cpu_runs, || {
         machine::par_fill(&mut cpu_out, 4096, threads, |i| {
@@ -1390,13 +1420,15 @@ fn main() {
         );
     }
 
+    }
+
     // ------------------------------------------------------------------ brick fill: differential
     println!("\n## Brick fill: differential check");
     let biomes_gpu = biome_rows();
     let spawn = planet.spawn();
     let spawn_voxel = VoxelCoord(spawn.map(|c| c.floor() as i32));
     let base = spawn_voxel.brick().0;
-    let real_bricks = 4096_usize;
+    let real_bricks = if small { 512_usize } else { 4096 };
     let mut bricks = Vec::with_capacity(real_bricks + 128);
     let mut nodes_flat = Vec::with_capacity((real_bricks + 128) * PATCH_NODES);
     let mut node_cache: HashMap<(u8, i64, i64), NodeGpu> = HashMap::new();
@@ -1549,11 +1581,24 @@ fn main() {
         .zip(&fill_cpu[real_count * BRICK_VOXELS..])
         .filter(|(a, b)| a != b)
         .count();
-    assert_eq!(real_mismatch, 0, "GPU and CPU fill differ on real bricks");
-    assert_eq!(
-        syn_mismatch, 0,
-        "GPU and CPU fill differ on synthetic bricks"
+    println!("CPU brick fill hash: {:016x}", hash_values(&fill_cpu));
+    println!(
+        "DIFFERENCES real bricks: {real_mismatch} of {} Voxels",
+        real_count * BRICK_VOXELS
     );
+    println!(
+        "DIFFERENCES synthetic bricks: {syn_mismatch} of {} Voxels",
+        synthetic_count * BRICK_VOXELS
+    );
+    if mismatches + real_mismatch + syn_mismatch > 0 {
+        println!("EXACTNESS: FAIL on {} ({:?})", gpu.info.name, gpu.info.backend);
+        std::process::exit(1);
+    }
+    println!("EXACTNESS: PASS on {} ({:?})", gpu.info.name, gpu.info.backend);
+    if exact {
+        return;
+    }
+    let timer = Timer::new(&gpu.device);
     let air = fill_cpu.iter().filter(|&&m| m < 0).count();
     let water = fill_cpu
         .iter()

@@ -928,7 +928,7 @@ fn generate_ground(
         planet = planet.with_extra_cost(extra);
     }
     // The Spawn is the world map's: it was searched for when the map was built.
-    let ground = planet.spawn();
+    let ground = trial_place(&planet);
     let facing = planet.spawn_facing();
     eprintln!(
         "Planet made (Formations' allowance, Spawn) in {:.2?}",
@@ -937,7 +937,14 @@ fn generate_ground(
     let started = Instant::now();
     // Listed here, on the loading thread, and only read on the frame thread.
     planet.map().mist_falls();
+    let cpu_before = bench::realtime::process_cpu_s();
+    let ring_started = Instant::now();
     let store = planet.crust_around(ground, reach, levels - 1);
+    eprintln!(
+        "TRIAL spawn ring: wall {:.2} s, {:.1} CPU s",
+        ring_started.elapsed().as_secs_f64(),
+        bench::realtime::process_cpu_s() - cpu_before
+    );
     eprintln!(
         "spawn ring ({} m): {} bricks in {:.2?}",
         f64::from(reach) / VOXELS_PER_METRE,
@@ -961,6 +968,62 @@ fn generate_ground(
         ground,
         took,
     }
+}
+
+/// THROWAWAY (#562): the Spawn, or with `TRIAL_PLACE=coast|border` the ground of a middle
+/// coast or Biome border texel of the world map, picked as `gen_cost` picks them.
+fn trial_place(planet: &Planet) -> [f64; 3] {
+    use planet_gen::world_map::{NO_LAKE, SEA_LEVEL};
+    let Ok(place) = std::env::var("TRIAL_PLACE") else {
+        return planet.spawn();
+    };
+    let map = planet.map();
+    let size = map.size();
+    let (mut coast, mut border) = (Vec::new(), Vec::new());
+    for face in 0..6 {
+        for j in 1..size - 1 {
+            for i in 1..size - 1 {
+                let texel = map.texel(face, i, j);
+                if texel.elevation < SEA_LEVEL {
+                    continue;
+                }
+                if texel.drainage < 100 {
+                    let next = map.texel(face, i + 1, j);
+                    if next.biome != texel.biome
+                        && next.elevation >= SEA_LEVEL
+                        && next.drainage < 100
+                        && next.lake == NO_LAKE
+                        && texel.lake == NO_LAKE
+                    {
+                        border.push((face, i, j));
+                    }
+                }
+                if [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
+                    .into_iter()
+                    .any(|(a, b)| map.texel(face, a, b).elevation < SEA_LEVEL)
+                {
+                    coast.push((face, i, j));
+                }
+            }
+        }
+    }
+    let through = match place.as_str() {
+        "coast" => {
+            let (face, i, j) = coast[coast.len() / 2];
+            map.texel_direction(face, i, j)
+        }
+        "border" => {
+            let (face, i, j) = border[border.len() / 2];
+            let a = map.texel_direction(face, i, j);
+            let b = map.texel_direction(face, i, j + 1);
+            [0, 1, 2].map(|k| a[k] + b[k])
+        }
+        other => panic!("TRIAL_PLACE is coast or border, not {other}"),
+    };
+    let length = through.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let up = through.map(|d| d / length);
+    let radius = planet.sea_radius() + planet.ground_height(up);
+    up.map(|u| u * radius)
 }
 
 /// Where the character is set down: [`DROP_HEIGHT`] above `ground`, along the radial up.
