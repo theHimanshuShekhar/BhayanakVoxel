@@ -52,11 +52,17 @@ test-group = 'heavy-bench'
 [[profile.default.overrides]]
 # Over five minutes (a_spawn_is_never_clear_when_a_cave_is_carved_… was 209 s before #417 and
 # is over 10 minutes after: the ring's 100 tiles each bound the ground through the shared warp).
+# The five after it took 20 to 54 minutes each on 2026-12-30 (#709 makes them cheaper).
 filter = '''
 test(~streaming_tests::flying_away_and_back_keeps_the_store_within_its_budget)
 | test(~the_day_cycle_reports_a_sped_up_day_with_its_frames_exposure_and_cache)
 | test(~the_hardware_follows_the_rings_as_they_move_with_no_group_stale_and_no_hole)
 | test(~a_spawn_is_never_clear_when_a_cave_is_carved_within_the_reach_whatever_the_ground_does)
+| test(~showcase::offline::tests::a_frame_is_the_same_whole_from_the_middle)
+| test(~walking_on_a_glacier_while_the_loader_keeps_up_leaves_no_hole)
+| test(~sky_shows_through_a_crown_and_reaches_the_forest_floor)
+| test(~a_settled_scene_misses_only_thin_parts_of_the_plants)
+| test(~bench::convergence::views::tests::every_world_view_has_its_camera_in_air)
 '''
 priority = 100
 

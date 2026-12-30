@@ -11,9 +11,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Every test of the workspace but the real-thread ones, with cargo-nextest, in five shards that run
+  # Every test of the workspace but the real-thread ones, with cargo-nextest, in ten shards that run
   # in parallel (`--partition hash`: a test's shard is a hash of its binary and name, so it is the same on every
-  # run, and the five together run every test once). This includes the bench smoke test
+  # run, and the ten together run every test once). This includes the bench smoke test
   # (bins/client/tests/bench.rs): `client bench --short` on lavapipe, with the report's schema checked.
   # Its timings are not looked at. The client tests that are about real threads or real time are left
   # out here; the real-thread-tests job runs them (.github/real-thread-tests.txt lists them). The
@@ -24,8 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
-        of: [5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        of: [10]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust

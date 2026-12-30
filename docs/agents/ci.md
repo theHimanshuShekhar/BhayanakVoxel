@@ -52,13 +52,15 @@ shards that run in parallel (#263).
 | Job | What it runs |
 | --- | --- |
 | `linux` | `cargo fmt --check`, clippy with `-D warnings`, `cargo test --doc --workspace` (nextest does not run doctests), the checks of the real-thread list (below), and the check that `server` does not depend on wgpu or winit. It runs no other tests. |
-| `linux-tests (1/5)` to `(5/5)` | `cargo nextest run --workspace` on lavapipe (software Vulkan) without the real-thread tests, a fifth of the tests each (hardware ray queries are the game's default backend since #50 Part 2, and lavapipe has them where its Mesa does: the goldens are matched on both backends, and `hw_agreement` holds the backends to each other; on a runner whose lavapipe has no ray queries those tests skip, and the log says `SKIPPED ...: why`, which is the "CI falls back to compute and says so" of the ticket). All five must be green. |
+| `linux-tests (1/10)` to `(10/10)` | `cargo nextest run --workspace` on lavapipe (software Vulkan) without the real-thread tests, a tenth of the tests each (hardware ray queries are the game's default backend since #50 Part 2, and lavapipe has them where its Mesa does: the goldens are matched on both backends, and `hw_agreement` holds the backends to each other; on a runner whose lavapipe has no ray queries those tests skip, and the log says `SKIPPED ...: why`, which is the "CI falls back to compute and says so" of the ticket). All ten must be green. |
 | `windows-tests (slow)`, `(1/3)`, `(2/3)`, `(3/3)` | Tests of `brick-store`, `machine`, `materials`, `net`, `planet-gen`, `sim`, `prefetch-sim` and `server`, and the client's unit tests that need no GPU and are not in the real-thread list. `slow` runs the two client streaming tests that take 8 to 13 minutes each (`flying_away_and_back_...`, `flying_with_margins_...`) and nothing else, `1/3` to `3/3` run the rest between them. The stepped streaming tests are among them. `slow` also runs the doctests. |
 | `windows-client` | Builds the release client and uploads it as the `client-windows` artifact, which the benchmark uses. |
 | `determinism` | The golden hash tests of `planet-gen` and `sim`, in debug and release, on Linux and Windows. (These run with `cargo test`, not nextest.) |
 
 The shards are `cargo nextest run --partition hash:N/M`: a test's shard is a hash of its binary and
-name, so it is the same on every run, and the shards together run every test once. A test that is
+name, so it is the same on every run, and the shards together run every test once. There are ten for
+`linux-tests` since 2026-12-30 (five before). GitHub runs 20 of our jobs at a time, and a pull
+request uses 17 of them, so a second one waits for the first one's short jobs. A test that is
 slow is a floor under a shard's wall time, so a new very long test is better split in two than added.
 `.config/nextest.toml` gives the tests that take minutes a `priority`, so that a shard starts them
 first and does not reach one at the end; it changes the order and nothing else. The two longest
@@ -76,7 +78,7 @@ commit), and the job installs the release binary, not a build.
 cargo install cargo-nextest --version 0.9.152 --locked      # or a release binary from nexte.st
 filterset=$(bash .github/scripts/real-thread-filterset.sh)
 cargo nextest run --workspace --no-fail-fast -E "not ($filterset)"                       # all of linux-tests
-cargo nextest run --workspace --no-fail-fast --partition hash:1/5 -E "not ($filterset)"  # linux-tests (1/5)
+cargo nextest run --workspace --no-fail-fast --partition hash:1/10 -E "not ($filterset)"  # linux-tests (1/10)
 cargo test --doc --workspace
 bash .github/scripts/check-real-thread-list.sh all     # counts per side; needs cargo-nextest and jq
 ```
