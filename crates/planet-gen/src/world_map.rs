@@ -40,6 +40,7 @@
 //! must bump [`GENERATOR_VERSION`](crate::GENERATOR_VERSION), which also keys the map's cache on
 //! disk (with saves), and update the golden hash in `tests/golden.rs`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -3389,38 +3390,64 @@ fn erode(
     let moved = |from: i32, to: i32, talus: i32| (from - to - talus).max(0) / 8;
     let width = size as usize;
     let mut next = vec![0i16; heights.len()];
+    // Most of the land comes to rest within a few steps, and a texel's height after a step depends
+    // only on it and its four neighbours before it. So a tile whose texels, and those next to it,
+    // did not change in the last step is not worked out again: the buffer it would be written to
+    // still holds it, from two steps back, when it did not change either.
+    let tiles = ErodeTiles::new(size);
+    let changed: Vec<AtomicBool> = (0..tiles.count()).map(|_| AtomicBool::new(false)).collect();
+    let mut active = vec![true; tiles.count()];
     for _ in 0..size / 16 {
         let last: &[i16] = heights;
         // Pieces are runs of rows, so that a piece is a fixed number of whole rows of a face
         // (a face is `size` rows, and a piece never starts in the middle of one).
         par_chunks(&mut next, width * ERODE_ROWS, threads, |from, chunk| {
             let (mut face, mut i, mut j) = split(size, from);
-            for (k, slot) in chunk.iter_mut().enumerate() {
-                let index = from + k;
-                let here = i32::from(last[index]);
-                let talus_here = talus_of[usize::from(young[index])];
-                let around = if i > 0 && j > 0 && i + 1 < size && j + 1 < size {
-                    [index - 1, index + 1, index - width, index + width]
+            let mut k = 0;
+            while k < chunk.len() {
+                // The run of one row in one tile.
+                let tile = tiles.of(face, i, j);
+                let run = (ERODE_TILE - i % ERODE_TILE).min(size - i) as usize;
+                let run = run.min(chunk.len() - k);
+                if !active[tile] {
+                    k += run;
+                    i += run as u32;
                 } else {
-                    [0, 1, 2, 3].map(|side| {
-                        let (f, i, j) = step(size, face, i, j, side);
-                        join(size, f, i, j)
-                    })
-                };
-                let (mut shed, mut gained) = (0, 0);
-                for n in around {
-                    let mut talus = talus_here.max(talus_of[usize::from(young[n])]);
-                    let height = i32::from(last[n]);
-                    // The mask is read only where the ground would move without it (a wall's talus
-                    // is no smaller): most texels do not move, and the pass is over all of them.
-                    if (here - height).abs() > talus && (carved_at(index) || carved_at(n)) {
-                        talus = talus.max(wall);
+                    let mut moving = false;
+                    for slot in chunk[k..k + run].iter_mut() {
+                        let index = from + k;
+                        k += 1;
+                        let here = i32::from(last[index]);
+                        let talus_here = talus_of[usize::from(young[index])];
+                        let around = if i > 0 && j > 0 && i + 1 < size && j + 1 < size {
+                            [index - 1, index + 1, index - width, index + width]
+                        } else {
+                            [0, 1, 2, 3].map(|side| {
+                                let (f, i, j) = step(size, face, i, j, side);
+                                join(size, f, i, j)
+                            })
+                        };
+                        let (mut shed, mut gained) = (0, 0);
+                        for n in around {
+                            let mut talus = talus_here.max(talus_of[usize::from(young[n])]);
+                            let height = i32::from(last[n]);
+                            // The mask is read only where the ground would move without it (a wall's talus
+                            // is no smaller): most texels do not move, and the pass is over all of them.
+                            if (here - height).abs() > talus && (carved_at(index) || carved_at(n)) {
+                                talus = talus.max(wall);
+                            }
+                            shed += moved(here, height, talus);
+                            gained += moved(height, here, talus);
+                        }
+                        let after = (here - shed + gained) as i16;
+                        moving |= after != last[index];
+                        *slot = after;
+                        i += 1;
                     }
-                    shed += moved(here, height, talus);
-                    gained += moved(height, here, talus);
+                    if moving {
+                        changed[tile].store(true, Ordering::Relaxed);
+                    }
                 }
-                *slot = (here - shed + gained) as i16;
-                i += 1;
                 if i == size {
                     (i, j) = (0, j + 1);
                     if j == size {
@@ -3430,11 +3457,86 @@ fn erode(
             }
         });
         std::mem::swap(heights, &mut next);
+        par_fill(&mut active, PIECE, threads, |tile| {
+            std::iter::once(tile as u32)
+                .chain(tiles.around(tile))
+                .any(|t| changed[t as usize].load(Ordering::Relaxed))
+        });
+        if !active.contains(&true) {
+            break;
+        }
+        for flag in &changed {
+            flag.store(false, Ordering::Relaxed);
+        }
     }
 }
 
-/// Rows of texels in a piece of the erosion's step.
+/// Rows of texels in a piece of the erosion's step, and in a tile.
 const ERODE_ROWS: usize = 8;
+/// Texels of a tile of the erosion's step along a row.
+const ERODE_TILE: u32 = 32;
+
+/// The tiles of the thermal erosion, [`ERODE_TILE`] texels along a row by [`ERODE_ROWS`] rows, and
+/// which tiles each one reads the heights of: the ones next to it on its face and, on a face's
+/// edge, on the adjacent face.
+struct ErodeTiles {
+    across: u32,
+    down: u32,
+    /// The tiles each tile reads, `starts[t]..starts[t + 1]` of `next`.
+    starts: Vec<u32>,
+    next: Vec<u32>,
+}
+
+impl ErodeTiles {
+    fn new(size: u32) -> ErodeTiles {
+        let rows = ERODE_ROWS as u32;
+        let (across, down) = (size.div_ceil(ERODE_TILE), size.div_ceil(rows));
+        let mut tiles = ErodeTiles {
+            across,
+            down,
+            starts: vec![0],
+            next: Vec::new(),
+        };
+        let mut found = Vec::new();
+        for face in 0..6 {
+            for y in 0..down {
+                for x in 0..across {
+                    let (i0, i1) = (x * ERODE_TILE, ((x + 1) * ERODE_TILE).min(size));
+                    let (j0, j1) = (y * rows, ((y + 1) * rows).min(size));
+                    found.clear();
+                    // Across each of the tile's four sides: the texels on the other side of it.
+                    let sides = (j0..j1)
+                        .flat_map(|j| [(i0, j, 0), (i1 - 1, j, 1)])
+                        .chain((i0..i1).flat_map(|i| [(i, j0, 2), (i, j1 - 1, 3)]));
+                    for (i, j, side) in sides {
+                        let (f, i, j) = step(size, face, i, j, side);
+                        found.push(tiles.of(f, i, j) as u32);
+                    }
+                    found.sort_unstable();
+                    found.dedup();
+                    tiles.next.extend_from_slice(&found);
+                    tiles.starts.push(tiles.next.len() as u32);
+                }
+            }
+        }
+        tiles
+    }
+
+    fn count(&self) -> usize {
+        6 * (self.across * self.down) as usize
+    }
+
+    fn of(&self, face: usize, i: u32, j: u32) -> usize {
+        let tile = (j / ERODE_ROWS as u32) * self.across + i / ERODE_TILE;
+        face * (self.across * self.down) as usize + tile as usize
+    }
+
+    fn around(&self, tile: usize) -> impl Iterator<Item = u32> {
+        self.next[self.starts[tile] as usize..self.starts[tile + 1] as usize]
+            .iter()
+            .copied()
+    }
+}
 
 /// The steepest slope from texel `index` to one of its four neighbours: the rise over the run,
 /// where a texel is `radius_units * pi / 2 / size` elevation units wide (25 cm, as the heights').
