@@ -140,7 +140,7 @@ struct Pool {
 /// Most ranges a block of a [`Pool`] holds before it is split in two.
 const BLOCK: usize = 512;
 
-use super::trial::{self, Stage};
+use super::trial::{self, Count, Stage};
 
 #[derive(Clone, Debug)]
 struct Block {
@@ -1830,6 +1830,8 @@ impl Scene {
         let Some(rings) = &mut self.rings else {
             return Ok(None);
         };
+        trial::count(Count::Arrives, 1);
+        trial::count(Count::Parents, parents.len() as u64);
         let timed = trial::time(Stage::Select);
         let diff = rings.selection.arrived(store, parents.iter().copied());
         drop(timed);
@@ -1873,7 +1875,9 @@ impl Scene {
             self.repack_region(store, level, key, &bricks, None)?;
         }
         let _timed = trial::time(Stage::Patch);
+        let header = trial::time(Stage::Header);
         self.sync_header();
+        drop(header);
         Ok(self.take_patch())
     }
 
@@ -2058,6 +2062,16 @@ impl Scene {
         if run.is_empty() {
             return Ok(());
         }
+        let new_words: usize = changed
+            .iter()
+            .map(|(_, want)| match want {
+                Want::Mixed(range) => range.len(),
+                _ => 0,
+            })
+            .sum();
+        trial::count(Count::Runs, 1);
+        trial::count(Count::RunNewWords, new_words as u64);
+        trial::count(Count::RunOldWords, (run.len() - new_words) as u64);
         let at = self.take_words(Part::Bricks, run.len())?;
         self.patch().bricks.push(at..at + run.len());
         self.bricks[at..at + run.len()].copy_from_slice(&run);
@@ -2124,6 +2138,7 @@ impl Scene {
         if changed.is_empty() {
             return Ok(());
         }
+        trial::wrote_region(level, key);
         self.patch().touched.insert((level, key));
         if self.box_may_grow(found, old, changed, words) {
             self.patch().grown.insert((level, key));
@@ -2154,6 +2169,7 @@ impl Scene {
                         }
                         Want::Mixed(range) => {
                             let at = before as usize;
+                            trial::count(Count::InPlaceWords, range.len() as u64);
                             self.bricks[at..at + range.len()]
                                 .copy_from_slice(&words[range.clone()]);
                             self.patch().bricks.push(at..at + range.len());
@@ -2683,6 +2699,7 @@ impl Scene {
     /// Hands out what has been written since the last call.
     fn take_patch(&mut self) -> RingPatch {
         let mut patch = std::mem::take(self.patch());
+        let occupy = trial::time(Stage::Occupy);
         if !patch.table.is_empty() {
             // A level whose slots written are all regions listed, none unlisted, has only gained:
             // its box grows to hold them, and the table need not be searched for the new one.
@@ -2710,6 +2727,8 @@ impl Scene {
             }
             patch.levels |= self.occupy(&rescan);
         }
+        drop(occupy);
+        let _groups_timed = trial::time(Stage::Groups);
         // The groups of the hardware backend that those regions are in, counted in the scene as it
         // is now (the regions' keys fix them, and what they hold fixes the count).
         let touched: BTreeSet<crate::hw::GroupKey> = patch
@@ -2737,7 +2756,7 @@ impl Scene {
         let rings = self.rings.as_mut().expect("a scene of rings");
         let sizes = (now != rings.reported).then_some(now);
         rings.reported = now;
-        RingPatch {
+        let patch = RingPatch {
             regions: patch.regions.into_iter().collect(),
             table: patch.table.into_iter().collect(),
             brick_refs: merged(patch.brick_refs),
@@ -2747,7 +2766,11 @@ impl Scene {
             grown,
             levels: patch.levels,
             sizes,
-        }
+        };
+        let cost = patch.cost();
+        trial::count(Count::PatchBytes, cost.bytes as u64);
+        trial::count(Count::PatchCopies, cost.writes as u64);
+        patch
     }
 }
 

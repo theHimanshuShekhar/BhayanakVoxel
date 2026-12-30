@@ -3629,6 +3629,11 @@ impl<'a> Session<'a> {
             mib(resident.map_or(0, |r| r.commit_peak_since_start)),
         );
         eprintln!("TRIAL prof: {}", render::scene::trial::take_report());
+        let (ref_words, brick_words) = self.world.scene().filled_words();
+        eprintln!(
+            "TRIAL counts: {}; kept refs words {ref_words}, brick words {brick_words}",
+            render::scene::trial::take_counts()
+        );
         Ok((cold, self.end_path(capture, &setup.spawn, None, None)?))
     }
 
@@ -7093,6 +7098,9 @@ mod tests {
             let load_times = trial_oracle::take_times();
             let threads_before = thread_cpu_s();
             let fill_cpu_start = process_cpu_s();
+            // THROWAWAY (#577): the timers count the cold start only, not the setup.
+            render::scene::trial::take_report();
+            render::scene::trial::take_counts();
             let (cold, path) = session
                 .cold_start(&setup, &script)
                 .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));

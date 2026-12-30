@@ -4,8 +4,9 @@
 //! atomics. A stage inside another is counted in both, so the stages do not add up: see the table
 //! in `docs/research/loading-scene-regions-trial.md`.
 
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug)]
@@ -36,9 +37,17 @@ pub enum Stage {
     Build,
     /// Region path: linking built blocks into the scene.
     Link,
+    /// The header's hole boxes and coarsest level (part of `Patch`).
+    Header,
+    /// The levels' occupied boxes (part of `Patch`).
+    Occupy,
+    /// Counting the hardware boxes of the groups touched (part of `Patch`).
+    Groups,
+    /// Putting the arrivals in the store (not part of `Scene`'s work).
+    Hold,
 }
 
-const STAGES: [&str; 13] = [
+const STAGES: [&str; 17] = [
     "select",
     "select.probe",
     "select.beside",
@@ -52,6 +61,10 @@ const STAGES: [&str; 13] = [
     "patch",
     "build",
     "link",
+    "patch.header",
+    "patch.occupy",
+    "patch.groups",
+    "hold",
 ];
 
 static NANOS: [AtomicU64; STAGES.len()] = [const { AtomicU64::new(0) }; STAGES.len()];
@@ -77,6 +90,91 @@ impl Drop for Timer {
             COUNTS[stage as usize].fetch_add(1, Ordering::Relaxed);
         }
     }
+}
+
+/// What the scene thread did, counted beside the timers.
+#[derive(Clone, Copy, Debug)]
+pub enum Count {
+    /// Regions packed again with something to write.
+    RegionWrites,
+    /// Regions of those that moved their words to a new run.
+    Runs,
+    /// Words of bricks the region already had, copied to a new run.
+    RunOldWords,
+    /// Words of bricks new or changed, put in a new run.
+    RunNewWords,
+    /// Words written where they were.
+    InPlaceWords,
+    /// Bytes of the patches handed out.
+    PatchBytes,
+    /// Separate copies of those patches.
+    PatchCopies,
+    /// Calls of `Scene::arrive`.
+    Arrives,
+    /// Parents those calls had.
+    Parents,
+}
+
+const COUNTS_NAMES: [&str; 9] = [
+    "region writes",
+    "runs",
+    "run old words",
+    "run new words",
+    "in-place words",
+    "patch bytes",
+    "patch copies",
+    "arrives",
+    "parents",
+];
+
+static TALLY: [AtomicU64; COUNTS_NAMES.len()] = [const { AtomicU64::new(0) }; COUNTS_NAMES.len()];
+/// How many times each region, by level and key, was written.
+static WRITTEN: Mutex<BTreeMap<(usize, [i32; 3]), u32>> = Mutex::new(BTreeMap::new());
+
+pub fn count(what: Count, n: u64) {
+    if on() {
+        TALLY[what as usize].fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+pub fn wrote_region(level: usize, key: [i32; 3]) {
+    if on() {
+        count(Count::RegionWrites, 1);
+        *WRITTEN
+            .lock()
+            .expect("no one panicked")
+            .entry((level, key))
+            .or_default() += 1;
+    }
+}
+
+/// The counts since the last call, as one line, and empty when off.
+pub fn take_counts() -> String {
+    if !on() {
+        return String::new();
+    }
+    let written = std::mem::take(&mut *WRITTEN.lock().expect("no one panicked"));
+    let mut times: Vec<u32> = written.into_values().collect();
+    times.sort_unstable();
+    let at = |q: f64| {
+        times
+            .get(((times.len() as f64 - 1.0) * q).max(0.0) as usize)
+            .copied()
+            .unwrap_or(0)
+    };
+    let total: u64 = times.iter().map(|&t| u64::from(t)).sum();
+    let mut line = format!(
+        "regions {}, writes a region mean {:.1} median {} p90 {} max {}",
+        times.len(),
+        total as f64 / times.len().max(1) as f64,
+        at(0.5),
+        at(0.9),
+        at(1.0),
+    );
+    for (i, name) in COUNTS_NAMES.iter().enumerate() {
+        line.push_str(&format!(", {name} {}", TALLY[i].swap(0, Ordering::Relaxed)));
+    }
+    line
 }
 
 /// Each stage's seconds and count since the last call, as one line, and empty when off.

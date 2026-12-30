@@ -3128,6 +3128,7 @@ impl Engine {
                 }
             }
             let hold_began = self.began();
+            let hold_timed = render::scene::trial::time(render::scene::trial::Stage::Hold);
             {
                 let mut store = self
                     .store
@@ -3182,6 +3183,7 @@ impl Engine {
                     }
                 }
             }
+            drop(hold_timed);
             self.spend(Part::PackHold, hold_began);
             if !plant_jobs.is_empty() {
                 self.loader.request_plants(plant_jobs, camera);
