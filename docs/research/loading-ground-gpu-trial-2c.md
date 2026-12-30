@@ -7,7 +7,7 @@ Every number here is marked **measured** or **estimated**.
 
 - Three more parts of the height tile now run on the GPU: point positions, ridged corner
   vectors and Glacier ice height.
-- The GPU differs from its CPU twin at **0 points** in every stage (measured, AMD and llvmpipe).
+- The GPU differs from its CPU twin at **0 points** in every stage (measured: both modes on AMD, `--exact` also on llvmpipe).
 - The CPU work per tile is now almost gone: **0.15 ms for 591 tiles** (measured). In part 2b it
   was 30 ms for points and 9.2 ms for corners, on the 4090 machine.
 - On the AMD chip, ask-to-usable is now mostly GPU time: 62.9 ms, of which 60.7 ms is the two
@@ -64,7 +64,7 @@ Each new counter was shown to fail (measured in `--exact`), then the constant wa
 | across-face step for ice (step 3) | only the made-up ice differs: 96,396 |
 | B-spline cover threshold (step 3) | 716 ice tops differ in the Glacier tiles |
 
-Output hashes (measured; the same on AMD, and in `--exact` also on llvmpipe):
+Output hashes (measured on AMD). The final `--exact` hashes are the same on llvmpipe.
 
 | mode | after step | heights | main words |
 |---|---|---|---|
