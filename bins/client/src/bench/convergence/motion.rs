@@ -154,10 +154,10 @@ fn run_path(
         gpu.set_shadow_weight(settings.gi.shadow_weight);
         gpu.set_keep_history(true);
     };
-    let mut moving_gpu = Offscreen::with_resolution(resolution, &view.scene)?;
+    let mut moving_gpu = view.offscreen(resolution)?;
     set_gpu(&mut moving_gpu);
     let backend = moving_gpu.backend().name();
-    let mut settled_gpu = Offscreen::with_resolution(resolution, &view.scene)?;
+    let mut settled_gpu = view.offscreen(resolution)?;
     set_gpu(&mut settled_gpu);
 
     eprintln!(

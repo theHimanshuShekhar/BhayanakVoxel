@@ -13,7 +13,7 @@
 //! `actual` column printed by a failing run.
 
 use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
-use net::{Alignment, Brush, EditMode, EditOp, Shape};
+use net::{Alignment, BodyId, Brush, EditMode, EditOp, Shape};
 use planet_gen::generate_region;
 
 const SEED: u64 = 0x5EED_B41A_2024;
@@ -200,6 +200,7 @@ fn run_brushes(mut store: BrickStore, levels: usize, ops: &[Brushed]) -> (Vec<u6
         .map(
             |&(mode, shape, radius, centre, material, alignment, rotation)| {
                 let op = EditOp {
+                    body: BodyId::HOME,
                     mode,
                     brush: Brush { shape, radius },
                     centre: VoxelCoord(centre),

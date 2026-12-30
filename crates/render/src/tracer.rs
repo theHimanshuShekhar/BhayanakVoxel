@@ -5075,7 +5075,7 @@ impl Tracer {
             &target.lit_hdr,
             self.post.light().pre_exposure,
         );
-        self.dispatch_mist_sun(device, queue, encoder, clouds);
+        self.dispatch_mist_sun(device, queue, profiler, encoder, clouds);
         true
     }
 
@@ -5085,6 +5085,7 @@ impl Tracer {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        profiler: &mut Profiler,
         encoder: &mut wgpu::CommandEncoder,
         clouds: &Clouds,
     ) {
@@ -5113,10 +5114,7 @@ impl Tracer {
             ],
         });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("mist sun"),
-                timestamp_writes: None,
-            });
+            let mut pass = profiler.compute_pass(encoder, "mist_sun");
             pass.set_pipeline(&self.mist_sun);
             pass.set_bind_group(0, &self.scene.group, &[]);
             self.bind_hw(&mut pass);

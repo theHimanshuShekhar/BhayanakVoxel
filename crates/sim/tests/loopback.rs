@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use brick_store::Material;
 use brick_store::{BrickCoord, BrickStore, VoxelCoord};
-use net::{Alignment, Brush, ClientEnd, EditMode, EditOp, ServerMessage, Shape, loopback};
+use net::{Alignment, BodyId, Brush, ClientEnd, EditMode, EditOp, ServerMessage, Shape, loopback};
 use planet_gen::generate_region;
 use sim::{Character, Movement, Predictor, Server};
 
@@ -23,6 +23,7 @@ const STANDING: [f64; 3] = [1495.0, 0.0, 0.0];
 
 fn op(mode: EditMode, shape: Shape, radius: u16, centre: [i32; 3], alignment: Alignment) -> EditOp {
     EditOp {
+        body: BodyId::HOME,
         mode,
         brush: Brush { shape, radius },
         centre: VoxelCoord(centre),

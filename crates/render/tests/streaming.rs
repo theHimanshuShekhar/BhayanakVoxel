@@ -451,10 +451,13 @@ fn compare(
         counts.hits += 1;
         let oracle_level = oracle.level_at(want.voxel);
         // Ground cover (#273) has shapes to `COVER_MAX_LEVEL` only: a Voxel of the oracle's that is
-        // a clump's (`Planet::cover_at`, at the Voxel's own level) is counted apart from the trees',
-        // since a brick above that level has none of it, and that is thin tufts, not trees lost.
-        let cover =
-            is_plant(want.material) && oracle_level.is_some_and(|o| is_cover(want.voxel, o));
+        // a clump's (`Planet::cover_at`, at the Voxel's own level), or of a Material that only
+        // ground cover is made of (the blades of grass fur, #434, are made with the ground and are
+        // no clump's), is counted apart from the trees': a brick above that level has none of it,
+        // and that is thin tufts, not trees lost.
+        let cover = is_plant(want.material)
+            && (COVER_MATERIALS.iter().any(|m| m.0 == want.material)
+                || oracle_level.is_some_and(|o| is_cover(want.voxel, o)));
         counts.plant_hits += usize::from(is_plant(want.material) && !cover);
         counts.cover_hits += usize::from(cover);
         let formation_hit = oracle_level.is_some_and(|o| is_formation(want.voxel, o));

@@ -260,6 +260,21 @@ impl MaterialTable {
         TABLE.get_or_init(|| Self::parse(BUILT_IN).expect("materials.toml is valid"))
     }
 
+    /// This table with the Material `name` emitting `intensity` U and not what the data file says:
+    /// for a picture drawn with no camera exposure to open up for the shipped lamp.
+    ///
+    /// # Panics
+    ///
+    /// If no Material is called `name`.
+    #[must_use]
+    pub fn with_emissive_intensity(&self, name: &str, intensity: f32) -> Self {
+        let mut table = self.clone();
+        let def = table.defs.iter_mut().find(|d| d.name == name);
+        def.unwrap_or_else(|| panic!("no Material {name}"))
+            .emissive_intensity = intensity;
+        table
+    }
+
     /// The Material with this id, or `None` if the table does not define it.
     pub fn get(&self, material: Material) -> Option<&MaterialDef> {
         self.defs

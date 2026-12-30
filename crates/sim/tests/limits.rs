@@ -2,7 +2,9 @@
 //! with one that was turned down takes it back and ends with the bricks the server has.
 
 use brick_store::{BrickCoord, BrickStore, Material, VoxelCoord};
-use net::{Alignment, Brush, EditMode, EditOp, RejectReason, ServerMessage, Shape, loopback};
+use net::{
+    Alignment, BodyId, Brush, EditMode, EditOp, RejectReason, ServerMessage, Shape, loopback,
+};
 use planet_gen::generate_region;
 use sim::{MAX_BRUSH_RADIUS, Predictor, Server, TICK_RATE_HZ};
 
@@ -18,6 +20,7 @@ fn surface() -> BrickStore {
 
 fn place(shape: Shape, radius: u16, centre: [i32; 3]) -> EditOp {
     EditOp {
+        body: BodyId::HOME,
         mode: EditMode::Place,
         brush: Brush { shape, radius },
         centre: VoxelCoord(centre),
