@@ -27,8 +27,9 @@ release: a debug build's CPU side is slow enough to distort the frame times.
 | `--short` | A tiny run (160x90, a handful of frames, a patch of the Planet): the CI smoke test. |
 | `--streaming` | Also runs the streaming mode (below): the test Planet streamed in, stepped, on a fixed frame schedule, with counts that are the same on every run. The report's `streaming` is null without it. |
 | `--real-time` | With `--streaming`, also runs the real-time mode (below): the full-size Planet with the real loader workers and scene thread, on the machine's clock, along paths of 50 m/s flights, a take-off, a turn, a stop and a cold start. It takes tens of minutes and is not deterministic. With `--short` it runs on the test Planet, as a smoke test. The report's `streaming_real_time` is null without it. |
+| `--quick` | With `--real-time` (#708): the paths begin when the player has control and no wait is for the whole resident set ("The quick run", below). `--runs` then defaults to 1. An error without `--real-time`. |
 | `--stream-slice-ms N` | With `--real-time`, how long the scene thread takes in what the loader made for in a round while the loader's workers are as far ahead as they may be (`scene_worker::BACKED_UP_SLICE`, default 32). For measuring what another slice does to the flights' camera soft misses, the settle and the frame times (#168); the report's `config.stream_slice_ms` says what it was. |
-| `--runs N` | With `--real-time`, how many times to run the paths in this process. Default 3. The report keeps each run and the least and the most of every number over them; the gates use the worst. |
+| `--runs N` | With `--real-time`, how many times to run the paths in this process. Default 3 (1 with `--quick`). The report keeps each run and the least and the most of every number over them; the gates use the worst. |
 | `--flat-ambient` | With `--real-time`, runs it with the flat ambient light (the goldens' and tests' lighting, no radiance-cache GI) instead of the game's GI, to tell what the GI costs in the real-time frame: the same run, the same paths. The planet's label in the report says ", flat ambient". An error without `--real-time`. |
 | `--flip-gamma-2-2` | Also score each checkpoint with the old gamma-2.2 curve (#188), from the same samples, to tell the sRGB move from the estimator's effect. Not with `--no-convergence` or `--short`. |
 | `--no-convergence` | Leave out the convergence phase (below), which otherwise runs after the caves. |
@@ -419,7 +420,7 @@ does for it).
 ### The paths
 
 Each starts at the Spawn with the resident set complete and the camera still, and ends with the
-camera back there and the loader caught up. The camera's speed and shape are those of #143's
+camera back there and the loader caught up (not in a quick run: below). The camera's speed and shape are those of #143's
 `soft_misses_on_the_flight_take_off_and_standing_paths`, at full size.
 
 | Path | The camera |
@@ -452,6 +453,42 @@ scene patches** (the Planet has no Edit in this run). Then the view changes (loa
 `catch_up` is the time to the first frame with no soft misses, nothing waiting and the scene at the
 camera, and `holes_after_catch_up` the holes at the publishes from the catch-up on (the scene's
 incremental count, see below), which must be 0. Reported, not gated.
+
+### The quick run (#708)
+
+`--streaming --real-time --quick` runs the same paths, shapes and speeds as the full run, one time
+unless `--runs` says more, starting when a player could. The full run, its waits, gates and report
+are unchanged by it. About 25 minutes on the 4090 against about 100 is the estimate; the first
+quick run there gives the number.
+
+- **Start:** the cold start ends at the first frame with level 0 under the camera (control), not
+  with the resident set complete. `cold_start.fill_s` is null unless the set was complete then,
+  `guard_complete_s` is null unless the Guard completed by the end of the paths (it is watched
+  for during them), and the far ring and near radii are null where they had not happened.
+- **The Guard:** a flight is held to what the Guard made so far covers, as in the game
+  (`World::hold_to_guard`); each path's `held_to_guard_frames` says for how many frames. Every
+  path stays within the 2 km that the Guard's ball has, so 0 is what is expected.
+- **Between paths:** the camera waits at the Spawn until the scene is at it and the ground within
+  100 m is at its band's level (held for 250 ms), or 60 s. Reaching the limit is not an error.
+  `quick.waits[]` has for each its `after`, `seconds` and `ended` (`near ground in` or `limit`).
+- **The other waits for the whole set:** the hold under the sea ends at the near ground there too
+  (60 s at most); the stop after a flight and the catch-up after the still hold end at the near
+  ground or 60 s and report no time (`settle` and `still_after_flight.catch_up` are null). The sea-level
+  crossing's holds (the scene at the camera and the flip absorbed, 90 s at most) and the Edit
+  (600 frames at most) are as in the full run.
+- **Holes** are counted at every publish from the start of measuring, with the full look at the
+  end and its cross-check, and gated as in the full run.
+- **Not measured:** the scene and store peak, the process's memory, sizing (`sizing` is null), the
+  fill time and the settle time. The gates that read them are null, never 0, and
+  `gates.not_measured` lists them by name; the printed summary says "not measured".
+  `memory`'s raw numbers are still written, with `memory.note` saying that the set was not
+  complete.
+- **The report** says `"quick": true` beside `mode`, and each run has a `quick` block:
+  `near_radius_m`, `wait_limit_s`, `loader_pending_at_first_path` (how far from complete the set
+  was when the first path after the cold start began) and `waits`.
+
+The frame-time, soft-miss and scene-lag gates read paths flown with the loader still working, so
+their numbers are not set beside a full run's.
 
 ### The fields
 
@@ -1039,6 +1076,9 @@ warning, not in `over`). The limits are in the file; the table says what each is
 GPU, one after the other, with no presentation; in a window the CPU records the next frame while the
 GPU draws the last, so the two overlap. A run that meets 16.7 ms here meets it windowed, and one
 that does not may.
+
+In a quick run (#708) `memory`, `process_ram` and `settle` are not measured: their gates are null
+and `gates.not_measured` lists them ("The quick run", above).
 
 Reported and not gated: the time to level 0 under the camera, the scene thread's own soft misses, the
 guard's completion time and Edit latency. The pass budgets (`[passes]`, `[gpu_total]`) are the stages
