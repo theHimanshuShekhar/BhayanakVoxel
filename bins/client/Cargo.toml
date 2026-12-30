@@ -34,3 +34,7 @@ libc = "0.2"
 # The client's heap on Windows (#587, src/main.rs): the process heap serialises the loader.
 mimalloc = "0.1.52"
 windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[dev-dependencies]
+# The #576 disk-store trial packs finished ground with zstd 1 (#632).
+zstd = "0.14.0"
