@@ -482,12 +482,32 @@ struct Target {
     order: u32,
 }
 
+/// What the safety rules are read against besides the Planet: the active volcanoes, and the rules
+/// that a test forces to be broken everywhere (none in the game), since no seed makes a Planet on
+/// which every try breaks one.
+#[derive(Clone, Copy)]
+struct Hazards<'a> {
+    /// The active volcanoes, as unit directions from the Planet's centre.
+    volcanoes: &'a [[f64; 3]],
+    /// The bits ([`SafetyRule::bit`]) of the rules no try keeps.
+    forced: u8,
+}
+
 /// Finds the Spawn of `planet` on `threads` threads (the world map's build's threads, or all of
 /// the machine's when a map is stretched).
 ///
 /// The tries are looked at in try order, [`BATCH`] at a time, and the search stops at the first
 /// that no later try can beat (#573): a try with the best score there is.
 pub(crate) fn find(planet: &Planet, threads: usize) -> Spawn {
+    let hazards = Hazards {
+        volcanoes: planet.map().active_volcanoes(),
+        forced: 0,
+    };
+    find_with(planet, threads, hazards)
+}
+
+/// [`find`] against `hazards`.
+fn find_with(planet: &Planet, threads: usize, hazards: Hazards) -> Spawn {
     let map = planet.map();
     let seed = map.seed() ^ SPAWN_SALT;
     let spawn_biomes = SPAWN_BIOMES.map(|name| {
@@ -495,7 +515,7 @@ pub(crate) fn find(planet: &Planet, threads: usize) -> Spawn {
             .find(name)
             .expect("the Biome table has the Spawn's Biomes")
     });
-    let mut scorer = Scorer::new(planet, threads);
+    let mut scorer = Scorer::new(planet, threads, hazards);
     // Step 0 and 1: valley or plains land, in a temperate Biome, in the height band, safe. The
     // Biome is the column's (`Planet::biome_at`), not the texel's, so a Spawn on a border stays in
     // its Biome when the Biome borders are warped (#362).
@@ -535,7 +555,7 @@ pub(crate) fn find(planet: &Planet, threads: usize) -> Spawn {
 /// rest: `None` only if no try is on land. Once the gentle ring is given up the flattest of
 /// those tries is taken (the earliest on a tie), else the best by score.
 fn drop_safety(scorer: &mut Scorer, evals: &[Evaluated]) -> Option<Spawn> {
-    let planet = scorer.planet;
+    let (planet, hazards) = (scorer.planet, scorer.hazards);
     let land: Vec<usize> = (0..evals.len()).filter(|&k| evals[k].land).collect();
     // Every rule of every try on land, with the ring's relief.
     let found = machine::par_map(&land, TRY_PIECE, scorer.threads, |&k| {
@@ -543,7 +563,7 @@ fn drop_safety(scorer: &mut Scorer, evals: &[Evaluated]) -> Option<Spawn> {
         let ring = planet.heights_near(e.point, SPAWN_REACH);
         let broken = SafetyRule::ALL
             .into_iter()
-            .filter(|&rule| !keeps(planet, rule, &e.direction, &e.point, ring))
+            .filter(|&rule| !keeps(planet, hazards, rule, &e.direction, &e.point, ring))
             .fold(0, |bits, rule| bits | rule.bit());
         (broken, ring.1 - ring.0)
     });
@@ -621,7 +641,7 @@ fn seeded_tries(
 
 /// Evaluates one try: where it is, the cheap rules, and safety if it is land in one of `biomes`
 /// (in any, if `None`).
-fn evaluate(planet: &Planet, t: &Try, biomes: Option<&[BiomeId]>) -> Evaluated {
+fn evaluate(planet: &Planet, hazards: Hazards, t: &Try, biomes: Option<&[BiomeId]>) -> Evaluated {
     let map = planet.map();
     let direction = map.texel_direction(t.face, t.i, t.j);
     let mut cache = WarpCache::default();
@@ -640,7 +660,7 @@ fn evaluate(planet: &Planet, t: &Try, biomes: Option<&[BiomeId]>) -> Evaluated {
             wanted = biomes.is_none_or(|b| b.contains(&planet.biome_at(point, 1.0)));
         }
     }
-    let safe = wanted && safe(planet, &direction, &point);
+    let safe = wanted && safe(planet, hazards, &direction, &point);
     Evaluated {
         order: t.order,
         direction,
@@ -651,7 +671,7 @@ fn evaluate(planet: &Planet, t: &Try, biomes: Option<&[BiomeId]>) -> Evaluated {
 }
 
 /// The safety rules of the spawn ring, all of them.
-fn safe(planet: &Planet, direction: &[f64; 3], point: &[f64; 3]) -> bool {
+fn safe(planet: &Planet, hazards: Hazards, direction: &[f64; 3], point: &[f64; 3]) -> bool {
     let ring = planet.heights_near(*point, SPAWN_REACH);
     // The cheap rules first: the first one broken ends it.
     [
@@ -662,18 +682,22 @@ fn safe(planet: &Planet, direction: &[f64; 3], point: &[f64; 3]) -> bool {
         SafetyRule::Volcano,
     ]
     .into_iter()
-    .all(|rule| keeps(planet, rule, direction, point, ring))
+    .all(|rule| keeps(planet, hazards, rule, direction, point, ring))
 }
 
 /// Whether the ring round `point`, whose heights are within `(low, high)`, keeps `rule`.
 fn keeps(
     planet: &Planet,
+    hazards: Hazards,
     rule: SafetyRule,
     direction: &[f64; 3],
     point: &[f64; 3],
     (low, high): (f64, f64),
 ) -> bool {
     let map = planet.map();
+    if hazards.forced & rule.bit() != 0 {
+        return false;
+    }
     match rule {
         // The land across the ring varies by at most 40 m.
         SafetyRule::Gentle => high - low <= GENTLE,
@@ -689,7 +713,7 @@ fn keeps(
         // No Cave, cave mouth or ravine within the ring, or a brick or two below it.
         SafetyRule::Cave => planet.clear_of_caves_with_bounds(*point, SPAWN_REACH, low, high),
         SafetyRule::Formation => planet.clear_of_formations(*point, SPAWN_REACH),
-        SafetyRule::Volcano => far_from_volcanoes(map, *direction, map.active_volcanoes()),
+        SafetyRule::Volcano => far_from_volcanoes(map, *direction, hazards.volcanoes),
     }
 }
 
@@ -715,6 +739,7 @@ pub(crate) fn far_from_volcanoes(
 struct Scorer<'a> {
     planet: &'a Planet,
     threads: usize,
+    hazards: Hazards<'a>,
     /// The map's range targets, made when a candidate is first scored.
     ranges: Option<Ranges<'a>>,
     /// The best candidate with a range in sight.
@@ -724,10 +749,11 @@ struct Scorer<'a> {
 }
 
 impl<'a> Scorer<'a> {
-    fn new(planet: &'a Planet, threads: usize) -> Scorer<'a> {
+    fn new(planet: &'a Planet, threads: usize, hazards: Hazards<'a>) -> Scorer<'a> {
         Scorer {
             planet,
             threads,
+            hazards,
             ranges: None,
             seen: None,
             plain: None,
@@ -738,10 +764,12 @@ impl<'a> Scorer<'a> {
     /// `biomes`, if given) until no later one could be better. Returns what it evaluated, which is
     /// every try if none was safe.
     fn scan(&mut self, tries: &[Try], biomes: Option<&[BiomeId]>) -> Vec<Evaluated> {
-        let planet = self.planet;
+        let (planet, hazards) = (self.planet, self.hazards);
         let mut evals = Vec::with_capacity(tries.len());
         for batch in tries.chunks(BATCH) {
-            let found = machine::par_map(batch, 1, self.threads, |t| evaluate(planet, t, biomes));
+            let found = machine::par_map(batch, 1, self.threads, |t| {
+                evaluate(planet, hazards, t, biomes)
+            });
             let safe: Vec<&Evaluated> = found.iter().filter(|e| e.safe).collect();
             let done = self.take(&safe);
             evals.extend(found);
@@ -1338,13 +1366,294 @@ mod tests {
                 i,
                 j,
             };
-            let eval = evaluate(&planet, &try_, None);
+            let hazards = Hazards {
+                volcanoes: &[],
+                forced: 0,
+            };
+            let eval = evaluate(&planet, hazards, &try_, None);
             if map.fields_at(eval.direction).ice > planet.ground_height(eval.direction) {
                 iced += 1;
                 assert!(!eval.land, "land on a Glacier at {:?}", eval.direction);
             }
         }
         assert!(iced > 0, "the test Planet has no Glacier");
+    }
+
+    /// Nothing but the Planet's own ground.
+    const CLEAR: Hazards = Hazards {
+        volcanoes: &[],
+        forced: 0,
+    };
+
+    /// Every range target of the map, highest first and in map order on a tie.
+    fn every_target(map: &WorldMap) -> Vec<Target> {
+        let per_side = map.size().div_ceil(TARGET_BLOCK);
+        let mut targets: Vec<Target> = (0..6 * per_side * per_side)
+            .flat_map(|id| block_targets(map, id))
+            .collect();
+        targets.sort_by(|a, b| {
+            b.height
+                .total_cmp(&a.height)
+                .then_with(|| a.order.cmp(&b.order))
+        });
+        targets
+    }
+
+    /// The candidate `e`, scored against every range target of the map.
+    fn scored(map: &WorldMap, targets: &[Target], e: &Evaluated) -> Scored {
+        let radius = f64::from(map.radius());
+        let reach = f64::from(voxels(VIEW_M));
+        let eye = map.elevation_at(e.direction) + f64::from(voxels(EYE_M));
+        let view = targets.iter().find_map(|target| {
+            let chord2 =
+                2.0 * radius * radius * (1.0 - dot3(e.direction, target.direction)).max(0.0);
+            (chord2 <= reach * reach && visible(map, e.direction, eye, target, &mut None)).then(
+                || View {
+                    toward: target.direction,
+                    metres: chord2.sqrt() / VOXELS_PER_METRE,
+                    elevation_m: target.height / VOXELS_PER_METRE,
+                    range: true,
+                    landmark: false,
+                },
+            )
+        });
+        let mut score = 0;
+        if view.is_some() {
+            score |= SCORE_RANGE;
+        }
+        if water_within(map, e.direction) {
+            score |= SCORE_WATER;
+        }
+        Scored {
+            order: e.order,
+            point: e.point,
+            direction: e.direction,
+            facing: view.map_or_else(
+                || super::super::tangents(e.direction).0,
+                |v| tangent(e.direction, v.toward),
+            ),
+            view,
+            score,
+        }
+    }
+
+    /// Steps 0 to 3 as they were before the search stopped early (#573): every try is evaluated,
+    /// and every safe one scored against every range target. `None` past step 3, which
+    /// [`drop_safety`] takes with the same scorer.
+    fn exhaustive(planet: &Planet, hazards: Hazards) -> Option<Spawn> {
+        let map = planet.map();
+        let seed = map.seed() ^ SPAWN_SALT;
+        let biomes =
+            SPAWN_BIOMES.map(|name| crate::biomes::table().find(name).expect("a Spawn's Biome"));
+        let targets = every_target(map);
+        type Accept = fn(&crate::world_map::Texel) -> bool;
+        let sets: [(Accept, Option<&[BiomeId]>, SpawnStep); 3] = [
+            (
+                |t| {
+                    t.elevation >= SEA_LEVEL
+                        && matches!(t.family, Family::Valley | Family::Plains)
+                        && SPAWN_ELEVATIONS.contains(&t.elevation)
+                },
+                Some(&biomes),
+                SpawnStep::Full,
+            ),
+            (
+                |t| t.elevation >= SEA_LEVEL && SPAWN_ELEVATIONS.contains(&t.elevation),
+                None,
+                SpawnStep::NoBiome,
+            ),
+            (|t| t.elevation >= SEA_LEVEL, None, SpawnStep::NoHeight),
+        ];
+        for (accept, biomes, step) in sets {
+            let all: Vec<Scored> = seeded_tries(map, seed, accept)
+                .iter()
+                .map(|t| evaluate(planet, hazards, t, biomes))
+                .filter(|e| e.safe)
+                .map(|e| scored(map, &targets, &e))
+                .collect();
+            if all.is_empty() {
+                continue;
+            }
+            // Step 0 takes a try with a view over any without one.
+            let first = step == SpawnStep::Full && all.iter().any(|s| s.view.is_some());
+            let step = if step == SpawnStep::Full && !first {
+                SpawnStep::NoView
+            } else {
+                step
+            };
+            return all
+                .into_iter()
+                .filter(|s| !first || s.view.is_some())
+                .min_by_key(|s| (std::cmp::Reverse(s.score), s.order))
+                .map(|s| s.into_spawn(step));
+        }
+        None
+    }
+
+    #[test]
+    fn stopping_early_finds_the_same_spawn_as_scoring_every_try() {
+        let mut steps = Vec::new();
+        for (seed, size) in [
+            (1, 64),
+            (2, 64),
+            (3, 128),
+            (7, 128),
+            (0xB4A7_A9AC, 128),
+            (0x5EED_B41A_2024, 128),
+        ] {
+            let planet = planet(seed, size, TEST_RADIUS);
+            let want = exhaustive(&planet, CLEAR).expect("a safe try");
+            assert_eq!(find(&planet, machine::threads()), want, "seed {seed:#x}");
+            steps.push(want.step);
+        }
+        // Both ends of the view's rule were compared.
+        assert!(steps.contains(&SpawnStep::Full), "{steps:?}");
+        assert!(steps.contains(&SpawnStep::NoView), "{steps:?}");
+    }
+
+    #[test]
+    fn the_spawn_is_the_same_at_1_4_and_all_threads() {
+        for (seed, size) in [(1, 64), (0xB4A7_A9AC, TEST_MAP_SIZE)] {
+            let planet = planet(seed, size, TEST_RADIUS);
+            let one = find(&planet, 1);
+            assert_eq!(find(&planet, 4), one, "seed {seed:#x}");
+            assert_eq!(find(&planet, machine::threads()), one, "seed {seed:#x}");
+        }
+    }
+
+    /// The blocks left out before the warp is worked out hold no target, and the blocks near a
+    /// try hold every target within the view's reach of it.
+    #[test]
+    fn no_range_target_is_missed_by_looking_block_by_block() {
+        for (seed, radius) in [(0xB4A7_A9AC, TEST_RADIUS)] {
+            let map = WorldMap::with_radius(seed, TEST_MAP_SIZE, radius);
+            let ranges = Ranges::new(&map, machine::threads());
+            let per_side = map.size().div_ceil(TARGET_BLOCK);
+            let blocks: Vec<Vec<Target>> = (0..6 * per_side * per_side)
+                .map(|id| block_targets(&map, id))
+                .collect();
+            assert!(
+                blocks.iter().any(|b| !b.is_empty()),
+                "no range at {seed:#x}"
+            );
+            for (id, targets) in blocks.iter().enumerate() {
+                assert!(
+                    targets.is_empty() || ranges.may_hold.contains(&(id as u32)),
+                    "seed {seed:#x}: block {id} left out"
+                );
+            }
+            let reach = f64::from(voxels(VIEW_M)) / f64::from(map.radius());
+            for t in (0..map.size()).step_by(23) {
+                let up = map.texel_direction(t as usize % 6, t, (t * 7) % map.size());
+                let near = ranges.near(up);
+                for (id, targets) in blocks.iter().enumerate() {
+                    let seen = targets.iter().any(|target| {
+                        distance(std::array::from_fn(|k| up[k] - target.direction[k])) <= reach
+                    });
+                    assert!(!seen || near.contains(&(id as u32)), "block {id} not near");
+                }
+            }
+        }
+    }
+
+    /// The water test passes over texels not marked wet, so every river's and lake's must be.
+    #[test]
+    fn every_river_and_lake_texel_is_marked_wet() {
+        let map = WorldMap::with_radius(0xB4A7_A9AC, TEST_MAP_SIZE, TEST_RADIUS);
+        let mut wet = 0;
+        for face in 0..6 {
+            for j in 0..map.size() {
+                for i in 0..map.size() {
+                    if map.texel(face, i, j).lake != NO_LAKE || map.is_river(face, i, j) {
+                        assert!(map.wet_near(face, i, j), "{face} {i},{j}");
+                        wet += 1;
+                    }
+                }
+            }
+        }
+        assert!(wet > 0, "the test Planet has no water");
+    }
+
+    /// The step a search comes to when no try keeps `rule`: the rules up to and including it are
+    /// dropped, the ones after it are still kept, and the Spawn is the same on any thread count.
+    fn assert_falls_back(planet: &Planet, hazards: Hazards, rule: SafetyRule) {
+        let spawn = find_with(planet, machine::threads(), hazards);
+        assert_eq!(spawn.step, SpawnStep::Dropped(rule), "{}", spawn.step);
+        assert_eq!(find_with(planet, 1, hazards), spawn);
+        let ring = planet.heights_near(spawn.point, SPAWN_REACH);
+        for kept in SafetyRule::ALL
+            .into_iter()
+            .filter(|&r| r.bit() > rule.bit())
+        {
+            assert!(
+                keeps(planet, hazards, kept, &spawn.direction, &spawn.point, ring),
+                "{kept:?} broken at {}",
+                spawn.step
+            );
+        }
+        assert!(planet.ground_height(spawn.point) >= 0.0);
+        assert!(spawn.facing.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn a_planet_with_volcanoes_everywhere_drops_the_volcano_rule() {
+        let planet = planet(0xB4A7_A9AC, TEST_MAP_SIZE, TEST_RADIUS);
+        let map = planet.map();
+        // A volcano every 16 texels, about 4 km: every place is within 30 km of one.
+        let volcanoes: Vec<[f64; 3]> = (0..6)
+            .flat_map(|face| {
+                (8..TEST_MAP_SIZE).step_by(16).flat_map(move |j| {
+                    (8..TEST_MAP_SIZE)
+                        .step_by(16)
+                        .map(move |i| map.texel_direction(face, i, j))
+                })
+            })
+            .collect();
+        let hazards = Hazards {
+            volcanoes: &volcanoes,
+            forced: 0,
+        };
+        assert_falls_back(&planet, hazards, SafetyRule::Volcano);
+        let spawn = find_with(&planet, 4, hazards);
+        assert!(!far_from_volcanoes(map, spawn.direction, &volcanoes));
+    }
+
+    #[test]
+    fn a_planet_with_no_gentle_ground_drops_the_gentle_rule_for_the_flattest() {
+        // Every land texel 100 m or 3 km high by turns: no ring varies by 40 m or less.
+        let mut map = WorldMap::with_radius(0xB4A7_A9AC, 64, TEST_RADIUS);
+        for (n, texel) in map.owned_texels_mut().iter_mut().enumerate() {
+            if texel.elevation >= SEA_LEVEL {
+                let odd = (n % 64 + n / 64) % 2 == 1;
+                let metres = if odd { 3_000.0 } else { 100.0 };
+                texel.elevation = crate::world_map::units(metres) as i16;
+            }
+        }
+        let planet = Planet::new(map);
+        assert_falls_back(&planet, CLEAR, SafetyRule::Gentle);
+        let spawn = find(&planet, 4);
+        let (low, high) = planet.heights_near(spawn.point, SPAWN_REACH);
+        assert!(high - low > GENTLE, "gentle ground after all");
+    }
+
+    #[test]
+    fn a_planet_with_caves_everywhere_drops_the_cave_rule() {
+        let planet = planet(0xB4A7_A9AC, TEST_MAP_SIZE, TEST_RADIUS);
+        let hazards = Hazards {
+            volcanoes: &[],
+            forced: SafetyRule::Cave.bit(),
+        };
+        assert_falls_back(&planet, hazards, SafetyRule::Cave);
+    }
+
+    #[test]
+    fn a_planet_with_water_everywhere_drops_every_safety_rule() {
+        let planet = planet(0xB4A7_A9AC, TEST_MAP_SIZE, TEST_RADIUS);
+        let hazards = Hazards {
+            volcanoes: &[],
+            forced: SafetyRule::Water.bit(),
+        };
+        assert_falls_back(&planet, hazards, SafetyRule::Water);
     }
 
     #[test]
