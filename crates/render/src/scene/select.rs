@@ -493,7 +493,9 @@ fn decide(store: &BrickStore, level: usize, coord: BrickCoord, p: impl FnOnce() 
     if !store.children_resident(level, coord) {
         return Plan::Wait;
     }
+    let timed = trial::time(Stage::SelectProbe);
     let all = probe_children(store, level, coord);
+    drop(timed);
     let present: Vec<_> = all.iter().filter(|(_, c)| c.present).copied().collect();
     // Nothing under it is in the tree, but a brick under it is something that is not air: it
     // stays whole, which is a coarser frame than the rule asks for, rather than a hole.
@@ -508,6 +510,8 @@ fn decide(store: &BrickStore, level: usize, coord: BrickCoord, p: impl FnOnce() 
 /// How many nodes of a level [`Selection::new_reached`] plans at a time while it puts the chunk
 /// before into the tree.
 const PLAN_CHUNK: usize = 1 << 16;
+
+use super::trial::{self, Stage};
 
 /// `f` of each of `items`, in order, on the machine's threads but one (the frame thread's, see
 /// [`machine::bulk_threads`]), in pieces of 16 items that the threads take as they finish one.
@@ -2115,6 +2119,7 @@ impl Selection {
                 );
             }
         }
+        let _timed = trial::time(Stage::SelectBeside);
         beside.sort_unstable();
         beside.dedup();
         for key in beside {
@@ -2216,6 +2221,7 @@ impl Selection {
     /// Has `key` looked at when it may change, given its `distance` now: every frame if that
     /// could be soon, else when the camera has gone far enough that it could be.
     fn queue_node(&mut self, key: Key, distance: f64, split: bool) {
+        let _timed = trial::time(Stage::SelectQueue);
         let margin = self.nodes.get(&key).is_some_and(|node| node.margin);
         let slack = if split {
             node_slack(self.bands, self.placed, key, distance, true, margin)

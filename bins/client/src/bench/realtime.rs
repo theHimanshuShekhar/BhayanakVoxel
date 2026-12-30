@@ -3614,6 +3614,21 @@ impl<'a> Session<'a> {
             edit_during_fill,
             edit_during_fill_pending: edit_pending,
         };
+        // THROWAWAY (#577): frames whose own thread was busy over 4 ms, and the memory.
+        let over_4 = capture.cpu_ms.iter().filter(|&&ms| ms > 4.0).count();
+        let worst = capture.cpu_ms.iter().copied().fold(0.0, f64::max);
+        let mib = |bytes: u64| bytes as f64 / (1 << 20) as f64;
+        let resident = process::resident();
+        eprintln!(
+            "TRIAL frames {}: over 4 ms {over_4}, worst {worst:.1} ms; scene used peak {:.0} MiB, \
+             reserved {:.0} MiB; process peak working set {:.0} MiB, peak commit {:.0} MiB",
+            capture.cpu_ms.len(),
+            mib(self.scene_used_peak_bytes),
+            mib(self.scene_reserved_bytes),
+            mib(resident.map_or(0, |r| r.peak_since_start)),
+            mib(resident.map_or(0, |r| r.commit_peak_since_start)),
+        );
+        eprintln!("TRIAL prof: {}", render::scene::trial::take_report());
         Ok((cold, self.end_path(capture, &setup.spawn, None, None)?))
     }
 

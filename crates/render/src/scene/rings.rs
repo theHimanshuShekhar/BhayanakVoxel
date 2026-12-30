@@ -140,6 +140,8 @@ struct Pool {
 /// Most ranges a block of a [`Pool`] holds before it is split in two.
 const BLOCK: usize = 512;
 
+use super::trial::{self, Stage};
+
 #[derive(Clone, Debug)]
 struct Block {
     ranges: Vec<Range<usize>>,
@@ -1616,15 +1618,13 @@ impl Scene {
         diff: &select::Diff,
     ) -> Result<Option<SceneUpdate>, RingsFull> {
         self.changed += (diff.added.len() + diff.removed.len()) as u64;
-        let attempt = self
-            .apply(
-                store,
-                group(diff.added.iter().chain(&diff.removed).copied()),
-            )
-            .map(|patch| {
-                let nothing = patch.words() == 0 && !patch.levels;
-                (!nothing).then_some(patch)
-            });
+        let timed = trial::time(Stage::Group);
+        let by_region = group(diff.added.iter().chain(&diff.removed).copied());
+        drop(timed);
+        let attempt = self.apply(store, by_region).map(|patch| {
+            let nothing = patch.words() == 0 && !patch.levels;
+            (!nothing).then_some(patch)
+        });
         attempt.map(|patch| patch.map(SceneUpdate::Rings))
     }
 
@@ -1830,7 +1830,9 @@ impl Scene {
         let Some(rings) = &mut self.rings else {
             return Ok(None);
         };
+        let timed = trial::time(Stage::Select);
         let diff = rings.selection.arrived(store, parents.iter().copied());
+        drop(timed);
         self.show_diff(store, &diff)
     }
 
@@ -1870,6 +1872,7 @@ impl Scene {
         for ((level, key), bricks) in by_region {
             self.repack_region(store, level, key, &bricks, None)?;
         }
+        let _timed = trial::time(Stage::Patch);
         self.sync_header();
         Ok(self.take_patch())
     }
@@ -1954,6 +1957,7 @@ impl Scene {
         let mut wanted: Vec<(usize, Want)> = Vec::with_capacity(touch.len());
         for &coord in touch {
             let bit = bit_of(coord);
+            let read_timed = trial::time(Stage::Read);
             let drawn = self
                 .rings
                 .as_ref()
@@ -1964,6 +1968,8 @@ impl Scene {
                     None => store.brick_at(level, coord),
                 };
                 let water = store.water_at(level, coord);
+                drop(read_timed);
+                let _timed = trial::time(Stage::Encode);
                 match brick.view() {
                     BrickView::Air => Want::Absent,
                     view => {
@@ -1980,6 +1986,7 @@ impl Scene {
             wanted.push((bit, want));
         }
         // The bricks that are to be something else than they are.
+        let timed = trial::time(Stage::Compare);
         wanted.retain(|(bit, want)| {
             let old = old_at(*bit);
             match want {
@@ -1990,7 +1997,10 @@ impl Scene {
                 }
             }
         });
+        drop(timed);
+        let timed = trial::time(Stage::Write);
         let result = self.write_region(level, key, found, old_entries.as_deref(), &wanted, &words);
+        drop(timed);
         words.clear();
         self.rings.as_mut().expect("a scene of rings").scratch = words;
         result
@@ -2015,6 +2025,7 @@ impl Scene {
         words: &[u32],
         found: Option<usize>,
     ) -> Result<(), RingsFull> {
+        let _timed = trial::time(Stage::Run);
         let mut run: Vec<u32> = Vec::new();
         let mut starts: Vec<(usize, usize)> = Vec::new();
         let mut change_of = [usize::MAX; 512];
