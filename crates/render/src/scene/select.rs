@@ -41,7 +41,8 @@
 //! are due: the work in a frame is the bricks that may change level, not all of them.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::hash::{BuildHasherDefault, Hasher};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -290,6 +291,15 @@ struct Scan {
     added: Vec<Key>,
     /// Bricks that were looked at and are not stuck any more.
     dead: Vec<Key>,
+}
+
+/// The stuck bricks of each level, nearest on top, for one camera and bands. A brick that is not
+/// stuck any more is dropped when it comes to the top.
+#[derive(Clone, Debug)]
+struct ByDistance {
+    camera: [f64; 3],
+    bands: Bands,
+    heaps: [BinaryHeap<Reverse<(u64, BrickCoord)>>; LEVELS],
 }
 
 /// Stuck bricks looked at in one call of [`Selection::nearest_stuck`] when there are many.
@@ -789,6 +799,11 @@ pub struct Selection {
     bound: [Option<f64>; LEVELS],
     bound_at: Option<[f64; 3]>,
     since: Vec<Key>,
+    /// The stuck bricks by distance, while the camera and bands stand, so that
+    /// [`Selection::nearest_stuck`] does not look at all of them for every batch of arrivals.
+    by_distance: Option<Box<ByDistance>>,
+    /// The camera and bands of the last call of [`Selection::nearest_stuck`].
+    stood: Option<([f64; 3], Bands)>,
     /// The bound being found again, a few bricks of `stuck` at a time.
     scan: Option<Scan>,
     /// How many stuck bricks make `stuck` large: [`MANY_STUCK`], or fewer for a test.
@@ -897,6 +912,8 @@ impl Selection {
             drawn: [0; LEVELS],
             holes_count: 0,
             stuck: HashSet::default(),
+            by_distance: None,
+            stood: None,
             bound: [None; LEVELS],
             bound_at: None,
             since: Vec::new(),
@@ -1105,7 +1122,13 @@ impl Selection {
     /// bound is found again, [`SCAN_STEP`] bricks at a time over the frames that follow, and the
     /// old one stands until then. A brick that stopped being stuck only makes the bound smaller
     /// than it could be.
+    ///
+    /// While the camera and bands stand, the exact answer comes from the heap of stuck bricks by
+    /// distance of each level, so a call does not look at all of them.
     pub fn nearest_stuck(&mut self) -> [Option<f64>; LEVELS] {
+        if let Some(nearest) = self.nearest_stuck_standing() {
+            return nearest;
+        }
         if self.stuck.len() <= self.many() {
             self.bound_at = None;
             self.scan = None;
@@ -1191,6 +1214,59 @@ impl Selection {
         self.since = scan.added;
     }
 
+    /// The exact answer from the heaps, if the camera and bands are those of the last call. A
+    /// moving camera takes the old path: every distance changes with it.
+    fn nearest_stuck_standing(&mut self) -> Option<[Option<f64>; LEVELS]> {
+        let (camera, bands) = (self.camera, self.bands);
+        if self
+            .by_distance
+            .as_ref()
+            .is_none_or(|b| b.camera != camera || b.bands != bands)
+        {
+            self.by_distance = None;
+            if self.stood.replace((camera, bands)) != Some((camera, bands)) {
+                return None;
+            }
+            let mut heaps: [Vec<_>; LEVELS] = std::array::from_fn(|_| Vec::new());
+            for &(level, coord) in &self.stuck {
+                let distance = brick_distance(camera, level, coord);
+                heaps[level].push(Reverse((distance.to_bits(), coord)));
+            }
+            self.by_distance = Some(Box::new(ByDistance {
+                camera,
+                bands,
+                heaps: heaps.map(BinaryHeap::from),
+            }));
+        }
+        let mut nearest = [None::<f64>; LEVELS];
+        let by_distance = self.by_distance.as_mut().expect("made above");
+        for (level, heap) in by_distance.heaps.iter_mut().enumerate() {
+            while let Some(&Reverse((distance, coord))) = heap.peek() {
+                let stuck = self
+                    .nodes
+                    .get(&(level, coord))
+                    .is_some_and(|n| n.state == State::Whole && n.draws);
+                if stuck {
+                    let distance = f64::from_bits(distance);
+                    nearest[level] = (distance < bands.clear_radius(level)).then_some(distance);
+                    break;
+                }
+                heap.pop();
+                self.stuck.remove(&(level, coord));
+            }
+        }
+        // What the old path goes on from when the camera next moves.
+        self.scan = None;
+        self.since.clear();
+        if self.stuck.len() > self.many() {
+            self.bound = nearest;
+            self.bound_at = Some(camera);
+        } else {
+            self.bound_at = None;
+        }
+        Some(nearest)
+    }
+
     fn nearest_stuck_in_full(&mut self) -> [Option<f64>; LEVELS] {
         let (bands, camera) = (self.bands, self.camera);
         let nodes = &self.nodes;
@@ -1221,10 +1297,16 @@ impl Selection {
     }
 
     fn add_stuck(&mut self, key: Key) {
-        if self.stuck.insert(key) && self.bound_at.is_some() {
-            self.since.push(key);
-            if let Some(scan) = &mut self.scan {
-                scan.added.push(key);
+        if self.stuck.insert(key) {
+            if let Some(by_distance) = &mut self.by_distance {
+                let distance = brick_distance(by_distance.camera, key.0, key.1);
+                by_distance.heaps[key.0].push(Reverse((distance.to_bits(), key.1)));
+            }
+            if self.bound_at.is_some() {
+                self.since.push(key);
+                if let Some(scan) = &mut self.scan {
+                    scan.added.push(key);
+                }
             }
         }
     }
@@ -2115,6 +2197,7 @@ impl Selection {
                 );
             }
         }
+        beside.retain(|key| self.nodes.contains_key(key));
         beside.sort_unstable();
         beside.dedup();
         for key in beside {
@@ -5477,6 +5560,48 @@ mod tests {
             }
         }
         assert!(tight >= 1, "the bound is not just zero: {tight}");
+    }
+
+    #[test]
+    fn the_stuck_heaps_give_the_same_answer_as_a_full_walk_while_the_camera_stands() {
+        let mut store = streamed(64, 4, 2);
+        let mut selection = select(&store, [0.5, 20.0, 0.5], D0);
+        let mut pending: Vec<Key> = Vec::new();
+        selection.many = 0;
+        let mut camera = [0.5, 20.0, 0.5];
+        let mut non_empty = 0;
+        for step in 0..80 {
+            camera[0] += 2.5;
+            camera[2] -= 1.0;
+            selection.update(&store, camera);
+            arrive_nearest(&mut store, &mut selection, &mut pending, camera, 2);
+            // The first call at a new camera takes the old path; the next one builds the heaps,
+            // and the one after an arrival at the same camera uses them with a new stuck brick.
+            let bound = selection.nearest_stuck();
+            let exact = selection.nearest_stuck_in_full();
+            for level in 0..LEVELS {
+                match (bound[level], exact[level]) {
+                    (Some(b), Some(e)) => {
+                        assert!(b <= e + 1e-9, "step {step} level {level}: {b} past {e}");
+                    }
+                    (None, Some(e)) => {
+                        panic!("step {step} level {level}: no bound for {e}");
+                    }
+                    _ => {}
+                }
+            }
+            let heaps = selection.nearest_stuck();
+            assert_eq!(heaps, exact, "step {step}: heaps");
+            non_empty += usize::from(exact.iter().any(Option::is_some));
+            arrive_nearest(&mut store, &mut selection, &mut pending, camera, 2);
+            let heaps_after = selection.nearest_stuck();
+            let exact_after = selection.nearest_stuck_in_full();
+            assert_eq!(
+                heaps_after, exact_after,
+                "step {step}: heaps after an arrival"
+            );
+        }
+        assert!(non_empty > 0, "no stuck brick was found");
     }
 
     #[test]
