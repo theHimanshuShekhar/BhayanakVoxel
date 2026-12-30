@@ -25,7 +25,6 @@ pub(crate) struct Tree {
     pub(super) bark: Material,
     fallen: bool,
     /// Whether great age took a limb or the top of it (#527).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the tests alone ask"))]
     pub(super) broken: bool,
     /// The cavity in its trunk, and the scar a fire left on it (#527).
     pub(super) hollow: Option<Hollow>,
@@ -358,6 +357,47 @@ impl Tree {
     pub(super) fn heap_bytes(&self) -> usize {
         self.prims.capacity() * std::mem::size_of::<Prim>()
             + self.runs.capacity() * std::mem::size_of::<Bounds>()
+    }
+
+    /// A copy of the tree with only the shapes that show at the far levels ([`FAR_FROM`] to
+    /// [`MAX_LEVEL`]), for the compact coarse cache: a far brick draws no other shape, and the
+    /// copy holds far less on the heap. Its other fields are kept, so its site, reach and hollow
+    /// room are the whole tree's.
+    pub(super) fn far(&self) -> Tree {
+        let mut prims: Vec<Prim> = self
+            .prims
+            .iter()
+            .copied()
+            .filter(|prim| (FAR_FROM..=MAX_LEVEL).any(|level| prim.shows(level as u8)))
+            .collect();
+        prims.shrink_to_fit();
+        let mut runs: Vec<Bounds> = prims.chunks(RUN).map(Bounds::of).collect();
+        runs.shrink_to_fit();
+        let whole = runs.iter().fold(Bounds::NONE, Bounds::join);
+        Tree {
+            anchor: self.anchor,
+            frame: self.frame,
+            kind: self.kind,
+            snowy: self.snowy,
+            moss: self.moss,
+            old: self.old,
+            dead: self.dead,
+            bark: self.bark,
+            fallen: self.fallen,
+            broken: self.broken,
+            hollow: self.hollow,
+            scar: self.scar,
+            carve_up_to: self.carve_up_to,
+            girth: self.girth,
+            shell: self.shell,
+            seed: self.seed,
+            prims,
+            runs,
+            whole,
+            bound: self.bound,
+            height: self.height,
+            width: self.width,
+        }
     }
 
     pub(super) fn site(&self) -> PlantSite {

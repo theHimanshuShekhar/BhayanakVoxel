@@ -998,6 +998,13 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
         }
         h
     };
+    // The far copies of the cubes, what the compact coarse entries hold.
+    let far = |cubes: &[Arc<Vec<Tree>>]| -> Vec<Arc<Vec<Tree>>> {
+        cubes
+            .iter()
+            .map(|cube| Arc::new(cube.iter().map(Tree::far).collect()))
+            .collect()
+    };
     // Without the coarse cache, pruning and no pruning, on the one thread.
     let reference: Vec<u64> = {
         let sites = Sites::with_coarse(budget, CoarseBudget::off());
@@ -1011,7 +1018,7 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
                     fingerprint(&whole),
                     "prune changes nothing"
                 );
-                fingerprint(&pruned)
+                fingerprint(&far(&pruned))
             })
             .collect()
     };
@@ -1029,16 +1036,136 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
         );
         assert!(entry_bytes > 0, "{name}: the coarse cache kept nothing");
         assert!(
-            entry_bytes <= coarse.bytes,
-            "{name}: {entry_bytes} bytes over {}",
+            bytes <= coarse.bytes,
+            "{name}: {bytes} bytes over {}",
             coarse.bytes
         );
-        eprintln!("coarse cache at {name}: {bytes} bytes ({entry_bytes} in entries)");
         measured.push(bytes);
     }
     assert!(
         measured[0] < measured[1],
         "the ceiling holds more than the floor: {measured:?}"
+    );
+}
+
+#[test]
+fn an_empty_coarse_entry_does_not_push_out_a_block_with_plants() {
+    let budget = SiteBudget::of(&machine::profile());
+    let coarse = CoarseBudget::of(&machine::Profile {
+        memory: 64 * machine::GIB,
+        ..machine::Profile::LOW_END
+    });
+    let sites = Sites::with_coarse(budget, coarse);
+    assert!(sites.coarse_slots > 1);
+    let planet = 0x5eedu64;
+    let slot = |at: [i32; 3]| {
+        slot_of(
+            crate::hash(planet ^ COARSE_SALT, at),
+            SHARDS,
+            sites.coarse_slots,
+        )
+    };
+    let entry = |at: [i32; 3], mask: u64| {
+        Arc::new(CoarseEntry {
+            planet,
+            at,
+            mask,
+            lists: Vec::new(),
+        })
+    };
+    let first = [0, 0, 0];
+    let first_slot = slot(first);
+    let (mut collide, mut free) = (None, None);
+    for k in 1..1_000_000i32 {
+        let at = [k, 0, 0];
+        if slot(at) == first_slot {
+            collide.get_or_insert(at);
+        } else if free.is_none() {
+            free = Some(at);
+        }
+        if collide.is_some() && free.is_some() {
+            break;
+        }
+    }
+    let (collide, free) = (collide.expect("colliding block"), free.expect("free slot"));
+    sites.keep_coarse(entry(first, 1));
+    assert!(sites.coarse(planet, first).is_some());
+    sites.keep_coarse(entry(collide, 0));
+    assert!(
+        sites.coarse(planet, first).is_some(),
+        "an empty entry pushed out a block with plants"
+    );
+    assert!(
+        sites.coarse(planet, collide).is_none(),
+        "an empty entry took the slot of a block with plants"
+    );
+    sites.keep_coarse(entry(free, 0));
+    assert!(
+        sites.coarse(planet, free).is_some(),
+        "an empty entry was not kept in a free slot"
+    );
+    sites.keep_coarse(entry(collide, 1));
+    assert!(sites.coarse(planet, collide).is_some());
+    assert!(sites.coarse(planet, first).is_none());
+}
+
+#[test]
+fn a_far_copy_says_what_the_whole_tree_says_at_the_far_levels() {
+    let planet = planet();
+    let (low, high) = scan().boxes[0];
+    let cubes = planet.trees_in_box(low, high);
+    let trees: Vec<&Tree> = cubes
+        .iter()
+        .flat_map(|cube| cube.iter())
+        .filter(|t| (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a]))
+        .collect();
+    let mut checked = 0usize;
+    let (mut full_prims, mut far_prims) = (0usize, 0usize);
+    for tree in trees.iter().step_by((trees.len() / 6).max(1)) {
+        let far = tree.far();
+        assert_eq!(far.site(), tree.site());
+        full_prims += tree.prims.len();
+        far_prims += far.prims.len();
+        for level in 6..=8u8 {
+            let size = f64::from(1u32 << level);
+            let half = tree.bound + 4.0 * size;
+            let (lo, hi) = (tree.anchor.map(|c| c - half), tree.anchor.map(|c| c + half));
+            let mut live = Vec::new();
+            tree.shapes_in(lo, hi, size, &mut live);
+            let want: Vec<String> = live
+                .iter()
+                .map(|&k| format!("{:?}", tree.prims[k]))
+                .collect();
+            far.shapes_in(lo, hi, size, &mut live);
+            let got: Vec<String> = live
+                .iter()
+                .map(|&k| format!("{:?}", far.prims[k]))
+                .collect();
+            assert_eq!(got, want, "shapes_in at level {level}");
+            for prim in tree.prims.iter().step_by((tree.prims.len() / 8).max(1)) {
+                let (c, r) = prim.sphere();
+                for offset in [0.0, r, r + 0.5 * size, r + 2.0 * size] {
+                    for axis in 0..3 {
+                        for way in [-1.0, 1.0] {
+                            let mut local = c;
+                            local[axis] += way * offset;
+                            let p = tree.world_of_local(local);
+                            assert_eq!(
+                                far.claim(p, size),
+                                tree.claim(p, size),
+                                "claim at level {level}, {local:?}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "{checked} points checked");
+    assert!(
+        far_prims < full_prims,
+        "{far_prims} of {full_prims} prims kept"
     );
 }
 
