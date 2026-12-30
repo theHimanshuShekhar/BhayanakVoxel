@@ -2094,19 +2094,69 @@ pub(crate) fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
 
 /// The test Planet, with threads: what `--short` runs, as a smoke test of the mode.
 pub(crate) fn build_test(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
-    build_test_as(hooks, false)
-}
-
-/// [`build_test`] with the loader and the scene thread stepped (no threads, no sleeps, a clock that
-/// only the caller moves: see [`World::with_stepped_loader`]), for a test that gates.
-#[cfg(test)]
-pub(crate) fn build_test_stepped(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
-    build_test_as(hooks, true)
-}
-
-fn build_test_as(hooks: &GenHooks, stepped: bool) -> Result<Built, Box<dyn Error>> {
     let began = Instant::now();
     let extra = hooks.extra();
+    let planet = test_planet_with(hooks.asked_relief(), extra.clone());
+    build_on(planet, extra, began, false)
+}
+
+/// The test Planet as it is right after the spawn, made once for a test that runs several stepped
+/// worlds (#714): each [`Self::build_stepped`] is [`build_test`] on a copy of its own, with the
+/// loader and the scene thread stepped (no threads, no sleeps, a clock that only the caller moves:
+/// see [`World::with_stepped_loader`]). The copies share the store's source, which remembers
+/// nothing but its own pure answers.
+#[cfg(test)]
+pub(crate) struct UntouchedTestPlanet(TestPlanet);
+
+#[cfg(test)]
+impl UntouchedTestPlanet {
+    pub(crate) fn new() -> Self {
+        Self(test_planet_with(None, None))
+    }
+
+    pub(crate) fn build_stepped(&self) -> Result<Built, Box<dyn Error>> {
+        let began = Instant::now();
+        let planet = &self.0;
+        let copy = TestPlanet {
+            store: planet.store.clone(),
+            scene: planet.scene.clone(),
+            spawn: planet.spawn,
+            bands: planet.bands,
+            start: planet.start,
+            sea: planet.sea,
+            map: planet.map.clone(),
+        };
+        build_on(copy, None, began, true)
+    }
+
+    /// A hash of the bricks of every level and of the scene that a copy is made from, for a test
+    /// to see that no run changed them.
+    pub(crate) fn content_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let TestPlanet { store, scene, .. } = &self.0;
+        let mut hasher = std::hash::DefaultHasher::new();
+        for level in (0..store.level_count()).filter_map(|level| store.level(level)) {
+            (level.len(), level.content_hash()).hash(&mut hasher);
+        }
+        store.streamed_len().hash(&mut hasher);
+        (
+            &scene.table,
+            &scene.regions,
+            &scene.brick_refs,
+            &scene.bricks,
+        )
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// The world of the client on `planet`, whose building `began` then.
+fn build_on(
+    planet: TestPlanet,
+    extra: Option<Arc<ExtraCost>>,
+    began: Instant,
+    stepped: bool,
+) -> Result<Built, Box<dyn Error>> {
     let TestPlanet {
         mut store,
         scene,
@@ -2115,7 +2165,7 @@ fn build_test_as(hooks: &GenHooks, stepped: bool) -> Result<Built, Box<dyn Error
         start,
         sea,
         map,
-    } = test_planet_with(hooks.asked_relief(), extra.clone());
+    } = planet;
     // The budget of the client's constants, for this `d0`, over the spawn ring that is held as well
     // (it is not scaled with `d0`).
     let budget = Budget {
