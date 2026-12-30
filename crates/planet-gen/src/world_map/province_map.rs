@@ -325,14 +325,20 @@ impl Provinces {
         mut each: impl FnMut(f64, f64),
     ) -> ProvinceSample {
         let q = self.warped(up);
-        let mut d_min = f64::MAX;
-        for s in &self.sites {
+        // The nearest by the squared distance, so that one square root is taken and not one a
+        // site: the root is monotonic, so it is the same distance.
+        let squared = |s: &ProvinceSite| {
             let d = [q[0] - s.at[0], q[1] - s.at[1], q[2] - s.at[2]];
-            let d = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            if d < d_min {
-                d_min = d;
-            }
-        }
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+        };
+        let d_min = self
+            .sites
+            .iter()
+            .fold(f64::MAX, |least, s| least.min(squared(s)))
+            .sqrt();
+        // A site past this has no weight, and its root is not taken (the margin is far above the
+        // rounding of the two sides).
+        let beyond = (d_min + PROVINCE_BLEND_KM) * (d_min + PROVINCE_BLEND_KM) * (1.0 + 1e-9);
         let (mut total, mut hard, mut lo, mut hi) = (0.0, 0.0, 0.0, 0.0);
         let mut uplift = [0.0f64; 5];
         let mut valley = 0.0;
@@ -343,9 +349,11 @@ impl Provinces {
         let mut ice = 0.0;
         let mut best = (f64::MIN, 0usize);
         for (index, s) in self.sites.iter().enumerate() {
-            let d = [q[0] - s.at[0], q[1] - s.at[1], q[2] - s.at[2]];
-            let d = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            let w = 1.0 - smoothstep((d - d_min) / PROVINCE_BLEND_KM);
+            let d = squared(s);
+            if d > beyond {
+                continue;
+            }
+            let w = 1.0 - smoothstep((d.sqrt() - d_min) / PROVINCE_BLEND_KM);
             if w <= 0.0 {
                 continue;
             }

@@ -219,7 +219,7 @@ fn farthest_matter(store: &BrickStore, coord: BrickCoord, ball: Bound) -> i32 {
 
 /// Packed bricks and the index over them. Built by [`Scene::new`] or [`Scene::rings`], uploaded
 /// as-is.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Scene {
     /// The boxes of regions held, finest level first. Empty when there are no bricks.
     pub levels: Vec<Level>,

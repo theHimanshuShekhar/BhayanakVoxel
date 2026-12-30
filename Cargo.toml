@@ -16,6 +16,7 @@ memmap2 = "0.9"
 planet-gen = { path = "crates/planet-gen" }
 sim = { path = "crates/sim" }
 net = { path = "crates/net" }
+save = { path = "crates/save" }
 render = { path = "crates/render" }
 
 # wgpu is pinned to one exact version; each upgrade is a deliberate task (ADR 0001).
@@ -56,3 +57,10 @@ opt-level = 3
 # The simulator replays camera paths through every brick of a shell, thousands of times over.
 [profile.dev.package.prefetch-sim]
 opt-level = 3
+
+# Third-party dev dependencies at opt-level 2 (#713): outputs are bit-identical (ADR 0003).
+# Measured: a cold `cargo test --workspace --no-run` costs +45% CPU (988.5 -> 1436.2 s) once,
+# while `render::debug_views::albedo_comes_from_the_material_table` is 32% faster (109.3 -> 74.0 s);
+# the suite is much bigger than the one build, so the trade is a net win.
+[profile.dev.package."*"]
+opt-level = 2

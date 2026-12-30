@@ -33,6 +33,10 @@ pub mod vines;
 pub mod weather;
 pub mod world_map;
 
+/// A per-machine file for the test Planet's Guard; for tests only, see the module documentation.
+#[doc(hidden)]
+pub mod test_cache;
+
 pub use caves::Tube;
 #[doc(hidden)]
 pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
@@ -658,7 +662,7 @@ mod tests {
             alone.windows(2).all(|w| w[0].0 < w[1].0),
             "in the order of x, then y, then z"
         );
-        for threads in [4, machine::threads(), 3 * machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
             assert_eq!(box_hashes(threads), alone, "{threads} threads");
         }
     }

@@ -37,7 +37,7 @@ use crate::detail::ridged::Ridged;
 use crate::noise::{
     GRADIENT_BOUND, GradientCache, HESSIAN_BOUND, Linear, VALUE_BOUND, centre_gradient_hessian,
     centre_plus_gradient, gradient_d, lattice_gradient, lattice_linear, lattice_range,
-    lattice_taylor,
+    lattice_range_linear, lattice_taylor,
 };
 use crate::rivers::Near;
 use crate::world_map::{FieldRange, Fields, VOXELS_PER_POINT, WorldMap};
@@ -194,6 +194,10 @@ pub(crate) struct Cache {
     pub(crate) strata: crate::strata::Cache,
     /// The octaves' sum and, when it has been asked for, the ridged layer's, at a lattice point.
     sums: Vec<Option<Sum>>,
+    /// The sum of the first [`COARSE`] octaves at a lattice point, made by
+    /// [`Detail::height_bounds_near`] and reused by [`Detail::height`] for the same point, seed
+    /// and Voxel size 1.
+    near_sum: Option<(u64, [i32; 3], f64)>,
     ridged: ridged::Cache,
     /// The rivers and lakes near the points asked for (#292): for one brick, those that can reach
     /// it (`Some(None)` when none can), made once with its bounds; else those near the last point,
@@ -369,15 +373,23 @@ impl Detail {
             kept => {
                 let total = kept.map_or_else(
                     || {
-                        let mut total = 0.0;
-                        for (k, (o, cached)) in
-                            OCTAVES.into_iter().zip(&mut cache.corners).enumerate()
-                        {
+                        // The coarse octaves that the candidate's bounds already worked out at
+                        // this point are the same terms in the same order, so start from them.
+                        let (mut total, mut k) = match cache.near_sum {
+                            Some((seed, at_kept, sum))
+                                if size == 1.0 && seed == self.seed && at_kept == at =>
+                            {
+                                (sum, COARSE)
+                            }
+                            _ => (0.0, 0),
+                        };
+                        for (o, cached) in OCTAVES.into_iter().zip(&mut cache.corners).skip(k) {
                             if has(o, size) {
                                 let n =
                                     lattice_gradient(salt(self.seed, k), at, o.cell, cached) * UNIT;
                                 total += amplitude(o) * shape(o, n);
                             }
+                            k += 1;
                         }
                         total
                     },
@@ -443,6 +455,7 @@ impl Detail {
                 above += amplitude(o) * up;
             }
         }
+        cache.near_sum = Some((self.seed, at, total));
         let kept = scale(fields.elevation, fields.rough);
         let share = ridged_share(fields.elevation) * ridge_scale(fields.rough);
         let ridge = if share > 0.0 {
@@ -599,61 +612,74 @@ impl Detail {
         // hundreds of points) has the ranges, which are tighter there (the linear form's remainder
         // grows with the square of the box, the ranges' by less).
         let small = (0..3).all(|a| high[a] - low[a] <= SMALL_BOX);
-        for (k, o) in OCTAVES.into_iter().enumerate() {
-            if !has(o, size) {
-                continue;
-            }
-            let seed = salt(self.seed, k);
-            // A plain octave in one cell has its linear form for the joint, whose own bounds
-            // (the value at the centre and the gradient's greatest times the half-extents) are
-            // the octave's, so the range of its blend (a pass of interval arithmetic more) is
-            // not made: the joint is the bound that counts.
-            let mut linear = None;
-            let (n_lo, n_hi) = if !o.ridged && small {
-                linear = with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache));
-                match &linear {
-                    Some(linear) => {
-                        let (lo, hi) = linear.bounds();
-                        ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
-                    }
-                    None => noise_range(seed, k, low, high, o.cell),
+        with_kept_all(|caches| {
+            for (k, o) in OCTAVES.into_iter().enumerate() {
+                if !has(o, size) {
+                    continue;
                 }
-            } else {
-                noise_range(seed, k, low, high, o.cell)
-            };
-            let (s_lo, s_hi) = shape_bounds(o, n_lo, n_hi);
-            sum_lo += amplitude(o) * s_lo;
-            sum_hi += amplitude(o) * s_hi;
-            // The slope of the shape in the noise, where it is the same over the box.
-            let slope = if !o.ridged {
-                Some(1.0)
-            } else if n_lo >= 0.0 {
-                Some(2.0)
-            } else if n_hi <= 0.0 {
-                Some(-2.0)
-            } else {
-                None
-            };
-            let scale = amplitude(o) * UNIT;
-            match slope {
-                Some(slope) => {
-                    let linear = linear.or_else(|| {
-                        with_kept(k, |cache| lattice_linear(seed, low, high, o.cell, cache))
-                    });
-                    match linear {
+                let cache = &mut caches[k];
+                let seed = salt(self.seed, k);
+                let shift = o.cell.trailing_zeros();
+                let single = (0..3).all(|a| low[a] >> shift == high[a] >> shift);
+                // A plain octave in one cell has its linear form for the joint, whose own bounds
+                // (the value at the centre and the gradient's greatest times the half-extents) are
+                // the octave's, so the range of its blend (a pass of interval arithmetic more) is
+                // not made: the joint is the bound that counts. A ridged octave in one cell reads
+                // its cell once for the range, the taylor bound and the linear form.
+                let mut linear = None;
+                let mut tried = false;
+                let (n_lo, n_hi) = if !o.ridged && small {
+                    tried = true;
+                    linear = lattice_linear(seed, low, high, o.cell, cache);
+                    match &linear {
+                        Some(linear) => {
+                            let (lo, hi) = linear.bounds();
+                            ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
+                        }
+                        None => noise_range_in(seed, low, high, o.cell, cache),
+                    }
+                } else if o.ridged && single {
+                    let (range, lin) = lattice_range_linear(seed, low, high, o.cell, cache)
+                        .expect("a single-cell box is in one cell");
+                    linear = Some(lin);
+                    ((range.0 * UNIT).max(-LIFT), (range.1 * UNIT).min(LIFT))
+                } else {
+                    noise_range_in(seed, low, high, o.cell, cache)
+                };
+                // The slope of the shape in the noise, where it is the same over the box.
+                let slope = if !o.ridged {
+                    Some(1.0)
+                } else if n_lo >= 0.0 {
+                    Some(2.0)
+                } else if n_hi <= 0.0 {
+                    Some(-2.0)
+                } else {
+                    None
+                };
+                // A box across cells has no linear form, and a try that found none would find
+                // none again: only a box in one cell that has not been tried yet asks.
+                if slope.is_some() && linear.is_none() && single && !tried {
+                    linear = lattice_linear(seed, low, high, o.cell, cache);
+                }
+                let (s_lo, s_hi) = shape_bounds(o, n_lo, n_hi);
+                sum_lo += amplitude(o) * s_lo;
+                sum_hi += amplitude(o) * s_hi;
+                let scale = amplitude(o) * UNIT;
+                match slope {
+                    Some(slope) => match linear {
                         Some(linear) => joint.add(scale, slope, o.ridged, &linear),
                         None => {
                             joint.other.0 += amplitude(o) * s_lo;
                             joint.other.1 += amplitude(o) * s_hi;
                         }
+                    },
+                    None => {
+                        joint.other.0 += amplitude(o) * s_lo;
+                        joint.other.1 += amplitude(o) * s_hi;
                     }
                 }
-                None => {
-                    joint.other.0 += amplitude(o) * s_lo;
-                    joint.other.1 += amplitude(o) * s_hi;
-                }
             }
-        }
+        });
         let (joint_lo, joint_hi) = joint.bounds();
         (sum_lo.max(joint_lo), sum_hi.min(joint_hi))
     }
@@ -720,14 +746,23 @@ impl Joint {
     }
 }
 
+thread_local! {
+    /// The corner gradients of the last cell of each octave that this thread made bounds in,
+    /// which the bounds of the bricks one after another share. It only saves the hash.
+    static KEPT: std::cell::RefCell<[GradientCache; OCTAVES.len()]> =
+        std::cell::RefCell::new([GradientCache::default(); OCTAVES.len()]);
+}
+
 /// The corner gradients of the last cell of octave `k` that this thread made bounds in, which the
 /// bounds of the bricks one after another share. It only saves the hash.
+#[cfg(test)]
 fn with_kept<T>(k: usize, f: impl FnOnce(&mut GradientCache) -> T) -> T {
-    thread_local! {
-        static KEPT: std::cell::RefCell<[GradientCache; OCTAVES.len()]> =
-            std::cell::RefCell::new([GradientCache::default(); OCTAVES.len()]);
-    }
     KEPT.with(|kept| f(&mut kept.borrow_mut()[k]))
+}
+
+/// All the octaves' corner caches, borrowed once for one bounds pass.
+fn with_kept_all<T>(f: impl FnOnce(&mut [GradientCache; OCTAVES.len()]) -> T) -> T {
+    KEPT.with(|kept| f(&mut kept.borrow_mut()))
 }
 
 /// The widest box, in lattice points, that has the shortcut of a linear form:
@@ -750,7 +785,19 @@ const TAYLOR_FROM: i32 = 128;
 /// the greatest gradient anywhere times the half-diagonal, or the second-order bound from the
 /// gradient there and the greatest Hessian, the tighter of each end ([`noise`]'s "Proven
 /// bounds"), and never beyond the noise's own range.
+#[cfg(test)]
 fn noise_range(seed: u64, k: usize, low: [i32; 3], high: [i32; 3], cell: i32) -> (f64, f64) {
+    with_kept(k, |cache| noise_range_in(seed, low, high, cell, cache))
+}
+
+/// [`noise_range`] with the octave's corners taken from `cache`.
+fn noise_range_in(
+    seed: u64,
+    low: [i32; 3],
+    high: [i32; 3],
+    cell: i32,
+    cache: &mut GradientCache,
+) -> (f64, f64) {
     let shift = cell.trailing_zeros();
     let (first, last) = (low.map(|l| l >> shift), high.map(|h| h >> shift));
     if (0..3).any(|a| last[a] - first[a] > 1) {
@@ -767,25 +814,23 @@ fn noise_range(seed: u64, k: usize, low: [i32; 3], high: [i32; 3], cell: i32) ->
     };
     let (xs, ys, zs) = (pieces(0), pieces(1), pieces(2));
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    with_kept(k, |cache| {
-        for x in xs.into_iter().flatten() {
-            for y in ys.into_iter().flatten() {
-                for z in zs.into_iter().flatten() {
-                    let (from, to) = ([x.0, y.0, z.0], [x.1, y.1, z.1]);
-                    let (mut a, mut b) =
-                        lattice_range(seed, from, to, cell, cache).expect("a piece is in one cell");
-                    // A small share of a cell: the second-order bound, which is the tighter.
-                    if cell >= TAYLOR_FROM
-                        && let Some((c, d)) = lattice_taylor(seed, from, to, cell, cache)
-                    {
-                        (a, b) = (a.max(c), b.min(d));
-                    }
-                    lo = lo.min(a);
-                    hi = hi.max(b);
+    for x in xs.into_iter().flatten() {
+        for y in ys.into_iter().flatten() {
+            for z in zs.into_iter().flatten() {
+                let (from, to) = ([x.0, y.0, z.0], [x.1, y.1, z.1]);
+                let (mut a, mut b) =
+                    lattice_range(seed, from, to, cell, cache).expect("a piece is in one cell");
+                // A small share of a cell: the second-order bound, which is the tighter.
+                if cell >= TAYLOR_FROM
+                    && let Some((c, d)) = lattice_taylor(seed, from, to, cell, cache)
+                {
+                    (a, b) = (a.max(c), b.min(d));
                 }
+                lo = lo.min(a);
+                hi = hi.max(b);
             }
         }
-    });
+    }
     ((lo * UNIT).max(-LIFT), (hi * UNIT).min(LIFT))
 }
 

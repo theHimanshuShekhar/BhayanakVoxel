@@ -293,6 +293,10 @@ impl Kind for Caves {
         Effect::Carve
     }
 
+    fn cache_key(&self) -> Option<u64> {
+        Some(0x6361_7665_7300_0001)
+    }
+
     /// From the ground down to [`MAX_DEPTH`] below it.
     fn band(&self) -> (f64, f64) {
         (0.0, MAX_DEPTH)
@@ -345,6 +349,7 @@ fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 /// A stream of numbers in `[0, 1)`: each a hash of the seed, the cube and how many came before.
+#[derive(Clone)]
 pub(crate) struct Dice {
     pub(crate) seed: u64,
     pub(crate) cube: [i32; 3],

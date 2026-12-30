@@ -137,12 +137,15 @@ const GRADIENTS: [[f64; 3]; 16] = [
 /// The eight corner gradients of the lattice cell at `lattice`, x fastest: a table index each.
 /// One wrapping multiply per corner (the hash of OpenSimplex2), the top four bits.
 fn corner_gradients(seed: u64, lattice: [i64; 3]) -> [u8; 8] {
+    corner_words(lattice).map(|word| gradient_index(seed, word))
+}
+
+/// The part of each corner's hash that does not depend on the seed, x fastest, so that noises of
+/// several seeds at one point work it out once.
+fn corner_words(lattice: [i64; 3]) -> [u64; 8] {
     let [x, y, z] = lattice.map(|c| c as u64);
     let corner = |x: u64, y: u64, z: u64| {
-        let h =
-            (seed ^ x.wrapping_mul(PRIME_X) ^ y.wrapping_mul(PRIME_Y) ^ z.wrapping_mul(PRIME_Z))
-                .wrapping_mul(HASH_MULTIPLIER);
-        (h >> 60) as u8
+        x.wrapping_mul(PRIME_X) ^ y.wrapping_mul(PRIME_Y) ^ z.wrapping_mul(PRIME_Z)
     };
     std::array::from_fn(|i| {
         corner(
@@ -150,6 +153,25 @@ fn corner_gradients(seed: u64, lattice: [i64; 3]) -> [u8; 8] {
             y.wrapping_add((i >> 1 & 1) as u64),
             z.wrapping_add((i >> 2) as u64),
         )
+    })
+}
+
+/// The table index of the gradient at the corner of `word`, under `seed`.
+fn gradient_index(seed: u64, word: u64) -> u8 {
+    ((seed ^ word).wrapping_mul(HASH_MULTIPLIER) >> 60) as u8
+}
+
+/// [`gradient`] under each of three seeds at one point: the same bits, with the cell, the fade and
+/// the corner offsets worked out once.
+fn gradient3(seeds: [u64; 3], p: [f64; 3]) -> [f64; 3] {
+    let (lattice, f) = split(p);
+    let words = corner_words(lattice);
+    let weights = f.map(|t| fade(t).0);
+    let d = corner_offsets(f);
+    seeds.map(|seed| {
+        let a: [f64; 8] =
+            std::array::from_fn(|i| dot3(gradient_of(gradient_index(seed, words[i])), d[i]));
+        trilerp(weights, a)
     })
 }
 
@@ -273,9 +295,23 @@ fn blend_d(g: &[[f64; 3]; 8], f: [f64; 3]) -> ValueGradient {
 /// subtraction for any finite point (past 2⁵² every point is a lattice point); the cast saturates,
 /// which is defined and deterministic. A point that is not finite is not supported.
 fn split(p: [f64; 3]) -> ([i64; 3], [f64; 3]) {
-    let floor = p.map(f64::floor);
+    let floor = p.map(floor);
     let lattice = floor.map(|c| c as i64);
-    (lattice, [p[0] - floor[0], p[1] - floor[1], p[2] - floor[2]])
+    // `+ 0.0` makes the fraction at a coordinate of `-0.0` a `0.0`.
+    let f = [0, 1, 2].map(|a| (p[a] - floor[a]) + 0.0);
+    (lattice, f)
+}
+
+/// `f64::floor` for every value (but that of `-0.0` is `0.0`), inline: the baseline x86-64 has no
+/// instruction for it, so `f64::floor` is a call, three times in every noise sample.
+fn floor(c: f64) -> f64 {
+    // From 2^52 on, every `f64` is an integer.
+    if c.abs() < 4_503_599_627_370_496.0 {
+        let t = c as i64 as f64;
+        if t > c { t - 1.0 } else { t }
+    } else {
+        c
+    }
 }
 
 /// Gradient noise at a float point, in `[-VALUE_BOUND, VALUE_BOUND]`. The cell is one unit.
@@ -380,21 +416,30 @@ pub fn lattice_range(
 /// interval arithmetic as [`lattice_range`], for corner vectors that are not the table's.
 pub fn blend_cell_range(vectors: &[[f64; 3]; 8], f_lo: [f64; 3], f_hi: [f64; 3]) -> (f64, f64) {
     let fades: [(f64, f64); 3] = std::array::from_fn(|a| (fade(f_lo[a]).0, fade(f_hi[a]).0));
+    // Each axis's weight interval for a corner's bit 0 and 1, and the box's offset interval
+    // from the corner along it: the same values for all eight corners.
+    let sides: [[(f64, f64); 2]; 3] = std::array::from_fn(|k| {
+        let (lo, hi) = fades[k];
+        [(1.0 - hi, 1.0 - lo), (lo, hi)]
+    });
+    let offsets: [[(f64, f64); 2]; 3] =
+        std::array::from_fn(|k| [(f_lo[k], f_hi[k]), (f_lo[k] - 1.0, f_hi[k] - 1.0)]);
+    let xy: [[(f64, f64); 2]; 2] = std::array::from_fn(|bx| {
+        std::array::from_fn(|by| {
+            let (x, y) = (sides[0][bx], sides[1][by]);
+            (x.0 * y.0, x.1 * y.1)
+        })
+    });
     let (mut lo, mut hi) = (0.0, 0.0);
     for (i, &g) in vectors.iter().enumerate() {
-        let mut w = (1.0, 1.0);
+        let (bx, by, bz) = (i & 1, i >> 1 & 1, i >> 2 & 1);
+        let (p, z) = (xy[bx][by], sides[2][bz]);
+        let w = (p.0 * z.0, p.1 * z.1);
         let mut a = (0.0, 0.0);
         for k in 0..3 {
-            let bit = (i >> k) & 1;
-            let (u_lo, u_hi) = fades[k];
-            let side = if bit == 1 {
-                (u_lo, u_hi)
-            } else {
-                (1.0 - u_hi, 1.0 - u_lo)
-            };
-            w = (w.0 * side.0, w.1 * side.1);
+            let bit = i >> k & 1;
             // `d = f - c` along the axis, from the low end to the high.
-            let (d_lo, d_hi) = (f_lo[k] - bit as f64, f_hi[k] - bit as f64);
+            let (d_lo, d_hi) = offsets[k][bit];
             let (t_lo, t_hi) = if g[k] >= 0.0 {
                 (g[k] * d_lo, g[k] * d_hi)
             } else {
@@ -462,7 +507,13 @@ impl Iv {
 /// rises, and its derivative `30 t² (t − 1)²` rises to `t = ½` and falls after.
 fn fade_range(lo: f64, hi: f64) -> (Iv, Iv) {
     let (a, b) = (fade(lo), fade(hi));
-    let top = fade(0.5_f64.clamp(lo, hi)).1;
+    let top = if lo > 0.5 {
+        a.1
+    } else if hi < 0.5 {
+        b.1
+    } else {
+        1.875
+    };
     (Iv(a.0, b.0), Iv(a.1.min(b.1), top))
 }
 
@@ -478,10 +529,11 @@ pub fn blend_cell_gradient_range(
 ) -> [(f64, f64); 3] {
     let [(u, du), (v, dv), (w, dw)] = [0, 1, 2].map(|a| fade_range(f_lo[a], f_hi[a]));
     // The offsets `f - corner` along each axis, for a corner's bit 0 and 1.
-    let d = |a: usize, bit: usize| Iv(f_lo[a] - bit as f64, f_hi[a] - bit as f64);
+    let d: [[Iv; 2]; 3] =
+        std::array::from_fn(|a| [Iv(f_lo[a], f_hi[a]), Iv(f_lo[a] - 1.0, f_hi[a] - 1.0)]);
     let corner: [Iv; 8] = std::array::from_fn(|i| {
         (0..3).fold(Iv::point(0.0), |sum, a| {
-            sum.add(d(a, (i >> a) & 1).scale(vectors[i][a]))
+            sum.add(d[a][(i >> a) & 1].scale(vectors[i][a]))
         })
     });
     let lerp = Iv::lerp;
@@ -545,13 +597,58 @@ pub fn lattice_linear(
     let inverse = 1.0 / f64::from(cell);
     let f_hi: [f64; 3] = std::array::from_fn(|a| f_lo[a] + f64::from(high[a] - low[a]) * inverse);
     let vectors: [[f64; 3]; 8] = std::array::from_fn(|i| gradient_of(grads[i]));
-    let (value, _) = lattice_gradient_d(seed, centre, cell, cache);
+    // The centre is in the same cell, so the value is the cell blend at its fraction there.
+    let f_centre: [f64; 3] = std::array::from_fn(|a| f64::from(centre[a] & (cell - 1)) * inverse);
+    let value = blend_cell(&vectors, f_centre);
     let range = blend_cell_gradient_range(&vectors, f_lo, f_hi);
     Some(Linear {
         value,
         gradient: range.map(|(lo, hi)| (lo * inverse, hi * inverse)),
         half: std::array::from_fn(|a| f64::from((centre[a] - low[a]).max(high[a] - centre[a]))),
     })
+}
+
+/// [`lattice_range`], [`lattice_taylor`] and [`lattice_linear`] for a box in one cell, from one
+/// read of the cell's corners and one evaluation of the noise at its centre: the raw noise range
+/// the first two give (the taylor bound applied where it is made) and the linear form.
+pub fn lattice_range_linear(
+    seed: u64,
+    low: [i32; 3],
+    high: [i32; 3],
+    cell: i32,
+    cache: &mut GradientCache,
+) -> Option<((f64, f64), Linear)> {
+    let shift = cell.trailing_zeros();
+    if (0..3).any(|a| low[a] >> shift != high[a] >> shift) {
+        return None;
+    }
+    let centre: [i32; 3] = std::array::from_fn(|a| low[a] + (high[a] - low[a]) / 2);
+    let (grads, f_lo) = lattice_cell(seed, low, cell, cache);
+    let inverse = 1.0 / f64::from(cell);
+    let f_hi: [f64; 3] = std::array::from_fn(|a| f_lo[a] + f64::from(high[a] - low[a]) * inverse);
+    let vectors: [[f64; 3]; 8] = std::array::from_fn(|i| gradient_of(grads[i]));
+    let (mut a, mut b) = blend_cell_range(&vectors, f_lo, f_hi);
+    // The centre is in the same cell, so its value and gradient are the cell blend at its
+    // fraction there.
+    let f_centre: [f64; 3] = std::array::from_fn(|a| f64::from(centre[a] & (cell - 1)) * inverse);
+    let (value, gradient) = blend_d(&vectors, f_centre);
+    let gradient = gradient.map(|c| c * inverse);
+    let r: [f64; 3] =
+        std::array::from_fn(|a| f64::from((centre[a] - low[a]).max(high[a] - centre[a])));
+    if cell >= TAYLOR_FROM {
+        let linear: f64 = (0..3).map(|a| gradient[a].abs() * r[a]).sum();
+        let quadratic = 0.5 * inverse * inverse * hessian_form(r);
+        let margin = (linear + quadratic) * (1.0 + SLACK) + SLACK * (1.0 + value.abs());
+        a = a.max(value - margin);
+        b = b.min(value + margin);
+    }
+    let range = blend_cell_gradient_range(&vectors, f_lo, f_hi);
+    let linear = Linear {
+        value,
+        gradient: range.map(|(lo, hi)| (lo * inverse, hi * inverse)),
+        half: r,
+    };
+    Some(((a, b), linear))
 }
 
 impl Linear {
@@ -568,6 +665,10 @@ impl Linear {
         (self.value - margin, self.value + margin)
     }
 }
+
+/// The cells from which a box is bounded by [`lattice_taylor`] too (the same threshold as
+/// `detail::TAYLOR_FROM`).
+const TAYLOR_FROM: i32 = 128;
 
 /// The greatest `|∂ᵢ² n|` of the gradient noise, per unit of the in-cell fraction squared
 /// ("Proven bounds").
@@ -1016,10 +1117,17 @@ impl Warp {
     }
 
     fn vector(level: &[Fbm; 3], p: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
-        tangent(
-            [level[0].value(p), level[1].value(p), level[2].value(p)],
-            normal,
-        )
+        // The three differ in their seeds only ([`Warp::new`]), so each octave is sampled once for
+        // all three: the same bits as each one's [`Fbm::value`].
+        let mut total = [0.0; 3];
+        for (k, o) in (0u64..).zip(&level[0].octaves) {
+            let seeds = [0, 1, 2].map(|c: usize| salt(level[c].seed, k));
+            let n = gradient3(seeds, Fbm::octave_input(o, p));
+            for c in 0..3 {
+                total[c] += o.amplitude * n[c];
+            }
+        }
+        tangent(total, normal)
     }
 
     /// The warped point. `normal` is the unit direction of `p` from the Planet's centre (for a

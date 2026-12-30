@@ -182,9 +182,17 @@ fn oracle_store() -> BrickStore {
 
 /// The Planet as the client has it right after the spawn: the ring and the Guard, and nothing else.
 fn spawned_store() -> BrickStore {
+    spawned_from(oracle_store())
+}
+
+/// [`spawned_store`] made of `store`, an [`oracle_store`] that nothing has changed: a test that
+/// needs both gives it a copy of its oracle's, so that the ring is generated once.
+fn spawned_from(mut store: BrickStore) -> BrickStore {
     let w = world();
-    let mut store = oracle_store();
-    for (level, coord, brick, solid) in w.guard.get_or_init(|| w.planet.guard(GUARD)) {
+    for (level, coord, brick, solid) in w
+        .guard
+        .get_or_init(|| planet_gen::test_cache::guard(&w.planet, GUARD))
+    {
         store.hold(*level, *coord, brick.clone(), *solid);
     }
     store.stream_from(FLOOR);
@@ -705,8 +713,8 @@ fn a_hole_dug_in_a_stand_in_is_still_a_hole_when_judged_at_the_level_drawn() {
 /// The walk over the world's ground. `cover_missed_of_40` is the ground cover's own limit, in
 /// fortieths; `None` counts the cover with the trees, in the 1 in 16.
 fn walk_without_a_hole(expect_formations: bool, cover_missed_of_40: Option<usize>) {
-    let mut store = spawned_store();
     let oracle_store = oracle_store();
+    let mut store = spawned_from(oracle_store.clone());
     let mut camera = camera_at(0.0);
     let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let mut oracle = Scene::rings(&oracle_store, camera.position, bands(), bound()).unwrap();

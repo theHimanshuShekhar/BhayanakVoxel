@@ -1656,7 +1656,7 @@ bytes); the 4090's pass times, streaming peaks and the past-2-GiB run are the or
 
 The Spawn search runs in the world map's build, on the machine's threads (`planet::spawn::find`), after the texels and before the map is stored. Measured on the dev box, 14 threads, the client's seed on the 2048² map, release: the map build was **19.46 s**, of which the Spawn stage was **0.63 s** (the previous Spawn rule cost nothing in the build), within the 2-minute build (another loaded run: 27.2 s and 0.70 s). The stage searches 512 seeded tries per rule set in fixed pieces of 8 on `machine::par_map`; its temporary range-target list holds the Range texels 2 km or more above the sea (about 1.5 million on this map, a `Target` of 40 bytes each, about 60 MiB held during scoring), and the line-of-sight tests sample the map levelled at half a texel. It is the same Spawn at 1, 4 and all threads (`golden_spawn`). **World-map build peak RAM on `--profile low-end`** (`client map-build --profile low-end --no-write`, 4 pinned processors): **920 MiB** (`VmHWM`), in a build of 41.28 s with the Spawn stage 1.34 s, under the 5 GiB of the profile. **Per-thread CPU of the Spawn stage** (`/proc/PID/task/*/stat`, sampled every 20 ms in a 12-thread build): 4.25 core-seconds of CPU over the 0.70 s stage, about 5.9 cores on average in the sample window; the evaluation scope ran 12 threads for 0.27 s (each 0.24 to 0.27 s of CPU, 12 busy at the peak) and the scoring and range-target scopes used further 12-thread scopes. The stage is parallel, not serial. **What it adds to the process's peak:** an A/B on the same box and release of the 2048² map, `origin/main` (generator 23, no Spawn search) against this head (generator 24), measured peak `VmHWM`: **840 MiB** (build 18.91 s) to **936 MiB** (build 19.46 s, Spawn 0.63 s), **+96 MiB**; it is the 60 MiB target list plus the parallel row vectors and flat copy (about 120 MiB transient) freed before the map is returned, and the retained `Spawn` is 119 bytes. The 4090's `whole_process_peak_mib` is the OS high-water since process start, including the normal bench's full-size Planet generation, rendering and driver allocations before the real-time run, and is not gated; the gate's scene peaks (713.6 MiB default, 279 MiB low end) are unaffected by that high-water number; the `Ground::RATE` 1024→1345 change keeps the same 262,144 fixed slots (ground bytes at most 14,356,404 each side in the kilometre walk) and its fill scratch is at most 1,345 coordinates (16 KiB), so neither explains a GB.
 
-- **Not cheap, on the follow-up list (we decide):** `best_view` checks its ~1.5 million range targets for every candidate, and the target list is rebuilt by scanning every texel for each scoring stage and held as 1.5 million directions (about 60 MiB); a per-face spatial index would cut both the per-candidate checks and the list's memory, and a smaller rank+texel target (with the direction computed only for targets within 30 km) would shrink the build's memory and scan time too. The stage's 0.66 to 0.70 s is about 3% of the build and the memory is under the build's 943 MiB peak, so it does not block.
+- **Done (#573, PR #723):** the range-target list is no longer made for the whole map. Targets are found in blocks of 64 x 64 texels, only within 30 km of a try being scored, and the search stops at the first try with the best score. The same Spawn, old against new, on five 4096 maps (50, 100 and 200 km): 48 to 130 s of wall before, 0.9 to 6 s after, on 5 logical processors of a loaded dev box (load 10 to 38; the table is on the docs PR). The build's peak memory and per-thread CPU were not sampled again. The entry as it was: `best_view` checks its ~1.5 million range targets for every candidate, and the target list is rebuilt by scanning every texel for each scoring stage and held as 1.5 million directions (about 60 MiB); a per-face spatial index would cut both the per-candidate checks and the list's memory, and a smaller rank+texel target (with the direction computed only for targets within 30 km) would shrink the build's memory and scan time too. The stage's 0.66 to 0.70 s is about 3% of the build and the memory is under the build's 943 MiB peak, so it does not block.
 - **The test Planet's sizing check:** #296's Spawn moves the test Planet into a rougher valley and it measures 4.613 bricks per `d0` squared, over `BRICKS_PER_D0_SQUARED` 3.25 times `HEADROOM` (4.06). The production constant stays 3.25 for the 320 km Planet; the test Planet's check uses its own `TEST_PLANET_BRICKS_PER_D0_SQUARED` (4.0) until the full-size run measures it (`needs-stream-bench`, low-end run).
 - **The generator's cost** moved with the Spawn (`gen_cost --stride 8 --runs 3`, one thread, back to back with `origin/main` at the pre-Spawn base, load 4 to 5, medians): the old spawn ring (face 1 [1849, 61], 36.5 m, rough 59) **2 051 885 bricks, 6.29 µs a brick**; the new one (face 5 [1181, 2012], 229.2 m, rough 131) **2 262 598 bricks, 11.38 µs a brick** (+10.3% bricks, +5.09 µs a brick, the higher rougher ground of the new site). Against the version 8 baseline of 3.28 µs the new ring adds 8.1 µs, inside #247's 25–35 µs. Recorded, not gating (visuals first).
 ## Upscaler history and the ghosting measure (#399)
@@ -1714,8 +1714,8 @@ is added, so the bound stays conservative for the Plants, crystals and formation
   (+49, 0.37%) and 16 970 (+44, 0.26%). The stepped streaming run's counts are unchanged: its golden
   hash (`bins/client/src/bench/streaming-counts.golden`, `3f4c45e21b26a201`) and the
   speed-scale-off hash (`717c671a6bd17615`) both still pass. On the merged head (generator 23,
-  #416) the pinned drawn set beside a river moved with the edge bricks:
-  `streaming_tests::pinned_drawn_hash` River 2 m
+  #416) the pinned drawn set beside a river moved with the edge bricks
+  (`streaming_tests::pinned_drawn_hash`, dropped with #713): River 2 m
   17 529 770 235 660 245 081 -> 51 201 139 111 122 900 and 8 m
   7 749 559 925 358 149 788 -> 16 324 207 758 576 580 613; the lake and sea sets did not move. So
   the loader's extra bricks are a few water-edge bricks and no `needs-stream-bench` label is
@@ -2380,5 +2380,153 @@ are of those profiles; the box was shared (5 cores, load 10 to 22), so shares ar
 | Glacier block read (`Glaciers::block`): a row in one or two pieces, not sixteen texels one at a time | lookup 12.5% of the replay | 0.8% |
 | Bed step (`Strata::step`): the bed's pair of layers read once per point, not twice | 22.6% of the replay | 14.8% |
 
-Open: the coarse cache (#431) never evicts, so a full shard turns away new blocks. That and the Plant
-rewrite at levels 6 to 8 are the next pieces of #482.
+Then in the same #482 work, also 2026-12-30: the ground's range is found once a brick for the
+terrain and the grass blades (spawn ring, one brick in 16: 33.3 to 32.0 µs a brick); empty plant cubes
+are passed over together and a row's blocks found once; the warped texel box of the Formations is
+found once for all kinds; and a plant's kind and mode are read from the Biome table once, not parsed at
+each candidate. Far bricks, one old/new pair on the dev box (load about 20), forest, about 210 bricks
+a level: level 7 cold 6.0 to 5.6 ms a brick, level 8 37.6 to 28.6 ms, the whole run of
+levels 6 to 8 39.7 to 36.1 CPU s. The ring at one brick in 16 showed no difference in CPU time (its
+run is mostly Planet setup). Every brick and hash as before.
+
+The coarse cache (#431) does thrash at level 8. It has about 5,300 slots and 128 MiB a layer on a
+16 GB machine, about 95% of the blocks a far brick asks of are empty, and empty entries take slots.
+Measured with a temporary instrumented build at the forest, 444 level-8 bricks: 128 MiB gave 37.7 ms a
+brick cold and 28.2 ms warm; 2048 MiB gave 28.7 and 5.8, with 342 MiB held in about 1,800 non-empty
+blocks of 170 to 190 KB each. Level 7 was not limited by the cache in that test. Follow-ups, in order:
+a smaller far entry (or a larger budget, from the `machine` crate, floor and ceiling tested) so
+non-empty blocks stay; then the candidate's height work (`relief_and_steepening`, `Detail::height`,
+`ridged`, about half of a cold far pass) and `Tree::new`. Leaving empty entries out of the coarse table
+alone was tried and gave no clear gain (63.5 to 67.1 CPU s for levels 7 and 8, one pair), so it is not
+in.
+
+**Far-tree coarse cache, later on 2026-12-30.** The coarse cache now keeps compact far copies
+(`Tree::far`): only the shapes that show at levels 6 to 8 (the leaf masses, the envelope and wood at
+least 8 Voxels wide) and the fields a far brick and `reaches` read; `coarse_entry` makes them once
+per block, while the cube cache keeps the whole trees for the tools, hashes, sites, hollow rooms and
+point queries (`plants_in_box` reads the cube cache directly). `keep_coarse` keeps an empty block
+only in a free slot or one holding another empty block, so air does not push out a block with
+Plants, and the slot table is sized at 2 KiB a slot (was 8 KiB), with its own bytes taken out of
+each shard's budget, so the budget rather than direct-mapped collisions limits a full cache and the
+whole cache stays within `CoarseBudget`. `CoarseBudget::of` is unchanged: 16 MiB floor, 40 MiB on
+the low-end reference, 256 MiB ceiling; the low-end budget does not grow. On the test boxes the
+coarse cache's entries fell from 3 981 024 to 3 285 780 bytes at the low-end budget and from
+4 126 832 to 3 286 284 at the ceiling; with the slot tables (0.16 and 1.05 MB) the caches held
+3 449 620 and 4 334 860 bytes, both within their budgets (down from 4 021 984 and 4 388 976 bytes).
+
+Far bricks, one old/new pair on the dev box (same harness, `BHAYANAK_MEMORY_MIB=2048`, cache hit,
+load about 14, forest, 217 level-7 and 207 level-8 bricks): levels 6 to 8 took **44.2 to 34.9 CPU
+s**; level 7 cold/warm 5.21/1.07 to 4.82/0.95 ms a brick; level 8 cold/warm 31.46/22.54 to
+23.30/6.47 ms a brick. A memory probe with the same budget (coarse 16 MiB, site floor) at level 8
+held 7 MiB of coarse trees against 6 MiB (more non-empty blocks kept, within the budget), 39 MiB of
+site trees either way, RSS 1 736 160 to 1 735 808 KiB and peak RSS 1 806 788 to 1 806 676 KiB.
+`check.sh` (ring, walk replay, 39 level hashes, Guard), the golden tests and the pinned brick tests
+are equal; the coarse cache test holds the same boxes at 1, 4 and all threads at both ends of the
+budget, and the far copy test checks the shapes and claims at levels 6 to 8. Still to do in #482:
+the candidate's height work (`relief_and_steepening`, `Detail::height`, `ridged`, about half of a
+cold far pass), `Tree::new`, and the `dead.rs` piece-pair box test.
+
+**Far-tree generation, later on 2026-12-31.** Four more bit-identical changes, all in how a result
+is reached and never what it is:
+
+- `Detail::height_bounds_near` keeps the sum of the first four octaves (and `Ridged::bounds_near`
+  the first two of the ridged layer) in the cache, and `Detail::height` / `Ridged::height` at
+  Voxel size 1 start from that sum and add the remaining octaves in the same order.
+- `dead.rs`: `hold` skips a pair of pieces whose boxes do not overlap before the exact ends-in-box
+  test; `carried` tests reach boxes and axis boxes before exact distances, uses one point for a
+  blob or a cone and three for a limb, exits `within` on any squared axis term over 1 (all terms
+  are not negative), and finds the nearest axis by the least squared distance with box-gap pruning
+  (the square root keeps the order).
+- Tree cube sites: `plant_sites_in` keeps up to 2048 cubes of the trees' layer in a thread-local
+  table keyed by the planet's `sites_id` and the cube. Crowding asks for the sites of the cubes
+  round a tree before those cubes are built, which used to recompute every candidate of about
+  13 500 neighbour cubes at level 8; the later `make_plants` pass reads them back instead. Layer
+  `Trees` only; the 2048 entries take a few MiB at most per thread and are keyed per planet.
+- `Site::about` returns the height and the crown radius from the same draw stream rather than
+  running it twice for each neighbour.
+
+Far forest bricks, one old/new pair of saved baseline and new release binaries
+(`bench_482`, `BHAYANAK_MEMORY_MIB=2048`, `--half 2`, 125 bricks a level, cold pass, Temperate
+forest and Jungle, medians of four alternating runs, other apps on the box so times moved by up
+to 10% between rounds): level 8 cold Temperate forest **2.992 to 2.477 CPU s** (23.9 to 19.8 ms a
+brick, -17%), Jungle **1.993 to 1.625 s** (15.9 to 13.0 ms, -18%); levels 6 to 8 together **6.97
+to 5.84 CPU s** (-16%). Every level hash matches the baseline at 125 bricks a level (Temperate
+forest 6/7/8 `ddb99708b5647bd9` / `473d30036d3ec7b8` / `f6c41915ff89068c`, Jungle
+`c92f85d270ecad44` / `3549590e94509c33` / `1fc812cf53befbf5`). The golden tests, pinned bricks,
+coarse-cache determinism at 1, 4 and all threads, forest, dead-wood and detail tests and
+`fmt`/`clippy` pass. Remaining in #482: `Tree::new` (`Builder` and harmony, the largest piece of the
+level-8 profile after the sites reuse) and the rest of the candidate's field blending and
+`relief_and_steepening`.
+
+
+### The ground cell's Biome order and warp reuse (#482)
+
+2026-12-30, generator 41, every brick and hash as before. The 4-thread Spawn-ring profile put the
+ground cell path (`GroundBounds::ground_at`, 207,081 worked-out bricks, 106,025,472 calls) at
+about 12 s of 75-80 CPU s: each point of a brick whose corners lie in one map cell (`ElevationCell`)
+sorted the four corners by Biome row (a table lookup in every comparison), computed their bilinear
+weights twice, and on a miss of the cell warped the point again in the fallback.
+`ElevationCell` now keeps the Biome order of its four corners; `Blend` takes that order and
+computes the bilinear weights once; the cell returns the direction it already warped for the
+fallback, and `GroundBounds::ground_at` passes the radius it already has.
+
+`proof_482` (local harness, cached client-seed 4096 map; ring coords 2,193,940, kept 1,218,393),
+old and new alternating three times on the dev box (8 cores, 16 threads; shared load, CPU seconds
+more stable than wall):
+
+| ring | old 4 threads | new 4 threads | old 16 threads | new 16 threads |
+| --- | --- | --- | --- | --- |
+| CPU s, median (three runs) | 69.36 (68.92, 71.59, 69.36) | 65.61 (65.05, 69.83, 65.61) | 77.39 (77.22, 78.28, 77.39) | 75.70 (75.00, 75.70, 75.77) |
+| wall s, median (three runs) | 17.57 (17.37, 23.29, 17.57) | 16.94 (16.37, 18.22, 16.94) | 6.02 (5.64, 8.56, 6.02) | 6.69 (5.64, 6.69, 13.07) |
+| CPU s, one full run | 68.03; 76.61 at one thread | 66.92; 65.03 at one thread | 77.48 | 74.41 |
+
+The 4-thread CPU median is 5.4% lower; ring wall at 16 threads is too noisy under the shared load
+to read (one full pair 5.54 vs 5.56 s). Every hash is equal: ring `0113adfef54bbcf6` at 1, 4 and
+all threads, far whole `f32ce11ff58e58de` and all 18 levels, Guard `40b76f241a2b4c83` (38,472
+bricks). `cargo test -p planet-gen --release` passed 633 and failed the 8 already failing on main
+(the #630/#673 terrain and pin tests, and two `rivers::tests` cases whose paths (`fields_at_map`,
+`Near::build_map`) this change does not touch); `cargo clippy -p planet-gen --all-targets -- -D
+warnings` and `cargo fmt --all --check` clean.
+
+### Cheaper detail and warp bounds (#482)
+
+2026-12-31, generator 41, every brick and hash as before. A profile of the Spawn ring put the
+bounds work of a brick at about a fifth of its CPU time: `Detail::bounds` was 12.1 s of 79.7 CPU s
+at four threads (of which `ridged.bounds` 4.2 s), `field_range_loose` 4.1 s, and the warp's
+`octave_range` 22.4 million calls. All of the range and linear-form arithmetic is kept bit for bit;
+only repeated work is removed.
+
+- `Warp::octave_range` shares the x and y lerps of the eight corners of an octave's cell (24 lerps
+  where each corner did its own 7, 56), the same operations on the same operands.
+- `noise::blend_cell_range` hoists the per-axis weight and offset intervals out of the eight-corner
+  loop (same products in the same order); `fade_range` reads the peak derivative at 1/2 as the
+  constant 1.875 instead of evaluating `fade`; `blend_cell_gradient_range` hoists the offset
+  intervals.
+- `lattice_linear` reuses its cell's corner vectors and evaluates the centre with `blend_cell`
+  instead of a second `lattice_gradient_d` cell lookup and `cell_value_d`.
+  `lattice_range_linear` gives the range, Taylor bound and linear form of a ridged octave in one
+  cell from one read of the cell and one evaluation of its centre, with the same bits as
+  `noise_range` + `lattice_taylor` + `lattice_linear`.
+- `Detail::octaves_bounds` borrows all the octave caches once per bounds pass (`with_kept_all`) and
+  no longer retries `lattice_linear` on a box known to cross cells or already tried;
+  `Ridged::bounds` borrows the cell table once per pass (`with_cell_in`), not once per piece.
+
+`proof_482` (local harness, cached client-seed 4096 map; ring coords 2,193,940, kept 1,218,393),
+old (`origin/main` 77c2dac0) and new alternating three times on the dev box (8 cores, 16 threads;
+shared load 70-100% from other builds, so CPU seconds are firmer than wall):
+
+| ring | old 4 threads | new 4 threads | old 16 threads | new 16 threads |
+| --- | --- | --- | --- | --- |
+| CPU s, median (three runs) | 70.08 (67.06, 70.30, 70.08) | 67.16 (66.77, 67.81, 67.16) | 76.70 (76.70, 76.70, 77.05) | 75.30 (76.03, 75.30, 75.16) |
+| wall s, median (three runs) | 17.67 (16.85, 17.67, 18.74) | 17.39 (16.96, 17.39, 17.71) | 6.14 (7.23, 6.14, 5.98) | 6.18 (6.56, 6.18, 5.14) |
+
+The new build was faster in CPU in all three pairs at four threads (-0.29, -2.49, -2.92 s; median
+-4.2%) and all three at 16 threads (-0.67, -1.40, -1.89 s; median -1.8%); ring wall was too noisy
+under the shared load to read. The full proof run gave 1 thread 68.92 CPU / 73.58 wall s, 4 threads
+65.22 / 17.79 and 16 threads 75.77 / 14.92. Every hash is equal: ring `0113adfef54bbcf6` at 1, 4
+and all threads, far whole `f32ce11ff58e58de` and all 18 levels, Guard `40b76f241a2b4c83` (38,472
+bricks). `cargo test -p planet-gen --release --lib` filtered to `noise::tests` (43 passed),
+`detail::tests` (13), `detail::ridged::tests` (6) and the warp-box and air-below tests passed;
+`cargo test -p planet-gen --release --test golden --test pinned_bricks` passed 19 + 4 (3 ignored
+printers); `cargo clippy -p planet-gen --all-targets -- -D warnings` and `cargo fmt --all --check`
+are clean.

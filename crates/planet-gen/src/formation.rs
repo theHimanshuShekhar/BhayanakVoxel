@@ -361,6 +361,14 @@ pub trait Kind: Send + Sync {
 
     fn effect(&self) -> Effect;
 
+    /// A key for the test Planet cache if this kind is a built-in one in a configuration the
+    /// cache can identify, or `None` for a kind with its own rule or state (which is then built
+    /// fresh every time, never read from a cache file).
+    #[doc(hidden)]
+    fn cache_key(&self) -> Option<u64> {
+        None
+    }
+
     /// For an added kind, how far above the map's elevation a shape reaches, in Voxels, at the
     /// most. The brick's bound on the ground is widened by it where the kind is allowed. 0 for a
     /// carving kind.
@@ -1002,6 +1010,52 @@ impl Formations {
         self.entries.iter().map(|e| e.kind.name()).collect()
     }
 
+    /// A hash of the kinds and their configurations if all are built-in kinds in their default
+    /// configuration (see [`Kind::cache_key`]), else `None`.
+    pub(crate) fn cache_key(&self) -> Option<u64> {
+        let mix_string = |hash: u64, text: &str| {
+            let hash = crate::test_cache::mix(hash, text.len() as u64);
+            crate::test_cache::mix_bytes(hash, text.as_bytes())
+        };
+        let mut hash = crate::test_cache::FNV_OFFSET;
+        hash = crate::test_cache::mix_bytes(hash, b"formations-v1");
+        hash = crate::test_cache::mix(hash, self.entries.len() as u64);
+        for entry in &self.entries {
+            let kind = entry.kind.as_ref();
+            hash = mix_string(hash, kind.name());
+            hash = crate::test_cache::mix(hash, kind.cache_key()?);
+            let effect = match kind.effect() {
+                Effect::Add => 0,
+                Effect::Carve => 1,
+            };
+            hash = crate::test_cache::mix(hash, effect);
+            let allowed_by = match kind.allowed_by() {
+                AllowedBy::Anywhere => 0,
+                AllowedBy::OwnRow => 1,
+                AllowedBy::NeighbourRow => 2,
+                AllowedBy::OwnRowSteep => 3,
+            };
+            hash = crate::test_cache::mix(hash, allowed_by);
+            hash = crate::test_cache::mix(hash, kind.reach_above().to_bits());
+            hash = crate::test_cache::mix(hash, kind.reach_aside().to_bits());
+            let (above, below) = kind.band();
+            hash = crate::test_cache::mix(hash, above.to_bits());
+            hash = crate::test_cache::mix(hash, below.to_bits());
+            hash = crate::test_cache::mix(hash, kind.inradius().to_bits());
+            hash = crate::test_cache::mix(hash, u64::from(kind.hangs()));
+            match kind.allowed_as() {
+                Some(allowed_as) => {
+                    hash = crate::test_cache::mix(hash, 1);
+                    hash = mix_string(hash, allowed_as);
+                }
+                None => hash = crate::test_cache::mix(hash, 0),
+            }
+        }
+        hash = crate::test_cache::mix(hash, self.largest_reach.to_bits());
+        hash = crate::test_cache::mix(hash, self.carve_above.to_bits());
+        Some(hash)
+    }
+
     /// The added shapes that may cover a Voxel sampled in the box from `low` to `high` or within
     /// `margin` of it, of the kinds that are allowed within reach of the box.
     pub fn adds_near(
@@ -1309,6 +1363,32 @@ fn hull_of_box(map: &WorldMap, low: [f64; 3], high: [f64; 3]) -> Hull {
     hull
 }
 
+/// [`WorldMap::warp_box`], the last one kept on this thread: the kinds of Formations ask about
+/// the same box one after another, and this is the dear part of finding its texels. It only
+/// saves work, as the answer is a function of the key.
+fn warped_texels(
+    map: &WorldMap,
+    face: usize,
+    x: (f64, f64),
+    y: (f64, f64),
+) -> ((f64, f64), (f64, f64)) {
+    type Key = (u64, i32, u32, usize, [u64; 4]);
+    type Warped = ((f64, f64), (f64, f64));
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(Key, Warped)>> = const { std::cell::Cell::new(None) };
+    }
+    let bits = [x.0, x.1, y.0, y.1].map(f64::to_bits);
+    let key = (map.seed(), map.radius(), map.size(), face, bits);
+    if let Some((k, warped)) = LAST.with(|c| c.get())
+        && k == key
+    {
+        return warped;
+    }
+    let warped = map.warp_box(face, x, y);
+    LAST.with(|c| c.set(Some((key, warped))));
+    warped
+}
+
 /// The texels that a place within `grow` Voxels of a hull can be over ([`texels_near`]).
 fn texels_of(map: &WorldMap, hull: Hull, grow: f64) -> Near {
     texels_within(map, hull, grow, MAX_BOX_TEXELS)
@@ -1326,7 +1406,7 @@ fn texels_within(map: &WorldMap, hull: Hull, grow: f64, widest: i32) -> Near {
     // The shared map warp (#417) moves what a place reads; the box of texels that any point in
     // the hull can read is the warped box at that face position, not the widest texel's reach
     // everywhere.
-    let (x, y) = map.warp_box(face, x, y);
+    let (x, y) = warped_texels(map, face, x, y);
     let margin = (grow / edge).ceil() + 1.0;
     let (i0, i1) = ((x.0 - margin).floor() as i32, (x.1 + margin).floor() as i32);
     let (j0, j1) = ((y.0 - margin).floor() as i32, (y.1 + margin).floor() as i32);

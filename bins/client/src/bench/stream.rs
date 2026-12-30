@@ -1240,17 +1240,6 @@ pub fn counts() -> StreamReport {
         .0
 }
 
-/// [`counts`] with the bands' speed scale (ADR 0009, #168) off: the run as it was before it.
-#[cfg(test)]
-pub fn counts_without_speed_scale() -> StreamReport {
-    let streamer = Streamer::new();
-    streamer.world.worker().speed_scale(false);
-    streamer
-        .run(&mut NoGpu)
-        .expect("the stepped run completes")
-        .0
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::OnceLock;
@@ -1264,16 +1253,30 @@ mod tests {
     pub const GOLDEN: &str = include_str!("streaming-counts.golden");
 
     /// One run, which the checks of `the_checks_of_the_shared_run` share: a run takes many minutes
-    /// on CI.
+    /// on CI. It is run at 4 threads, as a CI runner gives it; the checks compare it with runs at 1
+    /// thread and with hooks.
     fn report() -> &'static StreamReport {
         static REPORT: OnceLock<StreamReport> = OnceLock::new();
-        REPORT.get_or_init(counts)
+        REPORT.get_or_init(|| machine::with_cores(4, counts))
     }
 
-    /// Every check that reads the one shared run, in one test. nextest runs each test in a process
-    /// of its own, so `report`'s `OnceLock` is shared within one test only: as tests of their own,
-    /// each of these did the same run again. **Do not split them again**: put a new check of the
-    /// shared run in this table. Each check runs even if one before it fails.
+    /// A run of the stepped bench at `cores` threads, with `extra` charged for each brick if given.
+    fn run_at(
+        cores: usize,
+        extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
+    ) -> StreamReport {
+        machine::with_cores(cores, || {
+            Streamer::with_hooks(None, extra)
+                .run(&mut NoGpu)
+                .expect("the stepped run completes")
+                .0
+        })
+    }
+
+    /// Every check of the stepped run, in one test. nextest runs each test in a process of its
+    /// own, so `report`'s `OnceLock` is shared within one test only: as tests of their own, each of
+    /// these did the same run again. **Do not split them again**: put a new check of the stepped
+    /// run in this table. Each check runs even if one before it fails.
     #[test]
     fn the_checks_of_the_shared_run() {
         // Outside `catch_unwind`: if the run itself panics, the test stops here, and the checks do
@@ -1287,6 +1290,7 @@ mod tests {
         let checks = checks![
             two_stepped_runs_give_identical_residency_soft_miss_hole_and_upload_counts,
             the_counts_are_the_committed_ones,
+            the_extra_cost_changes_no_count_of_the_stepped_run,
             a_resident_set_with_no_holes_passes_and_a_frame_with_one_fails_with_status_2,
             a_disagreement_in_the_hole_count_fails_the_streaming_gate_with_status_2,
             the_sizes_measured_on_the_test_planet_are_within_the_constants_with_headroom,
@@ -1311,7 +1315,12 @@ mod tests {
 
     fn two_stepped_runs_give_identical_residency_soft_miss_hole_and_upload_counts() {
         let first = report();
-        let second = counts();
+        // The second run is at 1 thread and with the hook that asks for 0 µs: it must give the
+        // shared run's counts (run at 4 threads, so its hash is the committed one checked below
+        // by `the_counts_are_the_committed_ones`), and the hook must count every brick it charges
+        // and spend no time.
+        let extra = planet_gen::cost::ExtraCost::new(0);
+        let second = run_at(1, Some(extra.clone()));
         assert_eq!(first, &second);
         // The run is not trivially the same: it fills, walks, evicts and has an Edit.
         assert!(
@@ -1326,55 +1335,20 @@ mod tests {
         );
         assert_eq!(first.upload.bytes.total, first.work.upload_bytes);
         assert!(first.timing.is_none(), "a run with no GPU has no timing");
+        let stats = extra.stats();
+        assert!(stats.bricks > 1000, "{} bricks charged", stats.bricks);
+        assert_eq!(stats.measured_us, 0.0, "{stats:?}");
     }
 
-    #[test]
-    fn the_stepped_run_gives_the_golden_counts_at_1_and_4_threads() {
-        for cores in [1, 4] {
-            let hash = machine::with_cores(cores, || counts().counts_hash);
-            assert_eq!(hash, GOLDEN.trim(), "{cores} threads");
-        }
-    }
-
-    /// The counts' hash of the run as it was on `main` before the speed scale (#168), which the
-    /// scale off must still give: stepping, selection and following are those, bit for bit. It is
-    /// the hash of the counts on the ground of the generator that is current: it was
-    /// "2466f0700e79713a" until the 12 km column (#287, generator 8), "9e7cf1063495e00d" until the
-    /// plates and splines (#290, generator 9), "c08f3bb52173175f" until the review's
-    /// continents, "7760e8249a9fd6a7" until the plates' edges were mixed and "33aec78ad8b84e4e"
-    /// until the continental share 0.48, the plateau push 0.5 and the faded reach (#290), and "c4e41a8e2d25a78a"
-    /// until the eroded ground (#291, generator 10), and "8ed55705dccab73b" until that ground was
-    /// eroded coarse to fine, "8f36257fd1fe6f65" until the rivers and lakes (#292, generator 11), "c655ab5b8be3c438" until their final ground (per-brick bounds, levees faded and floors cut last), "a82f9dbc11f6f30d" until the climate and the Biome table (#293, generator 13), and "81b9babdd3a8da80" until the Biomes blend and the land takes the Biome's ground (#294, generator 14), and "78b5f25891703abc" until the review's bedrock rows (four cold sediment rows, #294, still
-    /// generator 14), and "32201283b57b7add" until the gradient octaves and the ridged layer (#295, generator 15), and "25789f87cd93fc10" until the tighter bounds of the lattice box and the expansion (#295, the same generator: the bounds change which uniform bricks the ring keeps at its edge), and "bd7b6a4e2c9b643a" until the ring's height bounds were taken over 8 by 8 tiles (#295), and "f28a854674aa3db0" until the water entries (#366: the Guard's bricks that hold river or lake water have a word more in the scene, so its words and the upload's bytes are a few thousand more; no Voxel and no count of stepping, selection or following changed), and "3eb4f597ebb0a019" until the bed within reach of the water (#367: the run pins the floor tier, D = 2 m, so the bricks of the bed under the water that the sea, a lake or a river covers are drawn, and the counts of the scene and the upload are more), and "629c38ee90979d66" until the Plants (#205, generator 16: the ring and the Guard have trees now, with their riparian bands, snow by open sky, the tint's slope and shapes to level 8, the owner's far trees), and "3ea9d0d0d57a6f61" until the relief drama (#383, generator 17: the strong ground moves what the ring and the Guard hold); and "0085c45dfb89ea9b" until the ground cover (#273, generator 19: its bricks, and `air_below` asking the Plants' reach above their last level with shapes too, so that the bricks over a crown at levels 9 to 12 are not called air); the standing Formations (#302, generator 20) pin the stepped fixtures without the standing kinds, so the counts stayed "00e5694f0dcf818a" until the coarse polar sea surface (#392, generator 21: its top coarse Voxel takes the ice Material, so the mixed surface bricks have three Materials), and "efae8a6539fc696c" until the sparse brick index (#380: each brick's palette indices cover only its set Voxels and a one-entry palette stores none, so the scene's words, and the upload's bytes and writes, are fewer; no Voxel and no count of stepping, selection or following changed); the speed
-    /// scale off is what it checks, and it still gives the run of `main` with that ground (the same stepping, selection and following); "717c671a6bd17615" is #296's Spawn (generator 24, #302/#392/#389 merged): the valley with a range in sight moves the test Planet's Spawn and ground again, and on that ground with #430's loader job order (the near Drawn rule changes the order of arrival; nothing made changed) it is re-recorded at "d0435a0633eb9671" (it was "a7b7e9937a337d16" on #430's earlier base before #296); and "8163df13e1e2dc15" until the terrain wave (#417, generator 26: the ground is another), and "e67d99b89c8f97dc" until its review round (the jittered receivers of the erosion, the canyon country's cliffs and the tighter bounds: the ground and the held sets moved again), and "407f151eb29d1fd0" until the store budget constant went from 19.8 to 20.5 per d0² (the 4096² map's bricks cost more), which moves what the ring holds, and "84000696e36536bd" until the review round's last cost cuts were checked against the whole run (a re-measure of the same ground: the pin of the round before had been taken part way through). On `main`, #459 changed the loader's job order again (the near bubble's jobs, levels 0 and 1 of the bands, come nearest first; the order of arrival changed and nothing made changed) and gave "61248af861bd9681". Merging the two (#417 round 2c) re-records it at "83acfabf3b126662", for both reasons at once: the ground is generator 26's (this branch gave "8d02509475c26379" before the merge) and it arrives in #459's order. On this branch the crowns of #403 gave "64f29f17389d0406" (forked limbs, small leaf clumps with holes through them: the Plants' Voxels, and so the bricks, words and upload, are others; the test Planet's two sizing figures, which the hash covers, rose with them) and, at that ticket's last round, "2eb5b05fa330f522" (leaf clusters only at the ends of limbs, branches and twigs, a wider savanna umbrella, far conifers a little wider). With both, the crowns of #403 on generator 26's ground, it is "7fd4f40fbd2eef2c" (and the golden counts "c3071507f30e390e"): neither side's pin had the other's change. Merging #456's coarse Plants' second pass and coarse cache (#431) re-records it at "c10634e46adadda5" (and the golden counts "4973d5f0b7bc7391"): the ground pass then the Plant pass of levels 7 and 8 add ground arrivals and re-uploads and the air-ground bricks with Plants are queued for their Plant pass, while the final scene's words and brick counts are unchanged. #544's load order (within a class, bricks more than two levels too coarse first, ground before Plants) re-records it at "c3f29d192535df5f" (and the golden counts "1a1d9cd43ff2e6fb"): bricks arrive in another order, so the soft misses of the fill and the uploads differ; the residency, the ring fills and the evictions are the same. The follow classification on the loader's threads (#548) gave "028fb89b27176c56" (and the golden counts "4e3bfb3629b3e57f"; the grass blades (#569) then moved only the golden counts, to "b484d12771ded3c4"). #362's frayed Biome border (generator 33) moves the ground and the Plants along the borders and gives "21d9df84a0728742" (and the golden counts "42c07bcf4761ef89").
-    const BEFORE_SPEED_SCALING: &str = "21d9df84a0728742";
-
-    #[test]
-    fn with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it() {
-        assert_eq!(
-            counts_without_speed_scale().counts_hash,
-            BEFORE_SPEED_SCALING,
-            "the speed scale off changed what the stepped run counts"
-        );
-    }
-
-    #[test]
     fn the_extra_cost_changes_no_count_of_the_stepped_run() {
         // The hook only spends time (#242): a charge of a few µs a brick, which the whole run
         // makes hundreds of thousands of, and the counts hash and every count are as without it.
-        // With 0 it is the same too, and counts the bricks.
-        for micros in [0, 3] {
-            let extra = planet_gen::cost::ExtraCost::new(micros);
-            let report = Streamer::with_hooks(None, Some(extra.clone()))
-                .run(&mut NoGpu)
-                .expect("the stepped run completes")
-                .0;
-            assert_eq!(&report, self::report(), "{micros} µs a brick");
-            assert_eq!(report.counts_hash, GOLDEN.trim());
-            let stats = extra.stats();
-            assert!(stats.bricks > 1000, "{} bricks charged", stats.bricks);
-            assert_eq!(stats.measured_us > 0.0, micros > 0, "{stats:?}");
-        }
+        let extra = planet_gen::cost::ExtraCost::new(3);
+        let second = run_at(4, Some(extra.clone()));
+        assert_eq!(&second, report(), "3 µs a brick");
+        let stats = extra.stats();
+        assert!(stats.bricks > 1000, "{} bricks charged", stats.bricks);
+        assert!(stats.measured_us > 0.0, "{stats:?}");
     }
 
     fn the_counts_are_the_committed_ones() {

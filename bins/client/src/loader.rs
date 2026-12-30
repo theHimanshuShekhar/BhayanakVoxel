@@ -109,6 +109,9 @@ pub fn hold_guard(
     first: usize,
 ) -> usize {
     let top = store.level_count() - 1;
+    #[cfg(test)]
+    let guard = planet_gen::test_cache::guard(planet, first..=top);
+    #[cfg(not(test))]
     let guard = planet.guard(first..=top);
     let held = guard.len();
     let water = guard_entries(planet, &guard);
@@ -2240,7 +2243,7 @@ mod tests {
             (hash, source.made.load(Atomic::Relaxed), loader.generated())
         };
         let first = machine::with_cores(1, run);
-        for cores in [4, all] {
+        for cores in machine::thread_counts([4, all]) {
             assert_eq!(machine::with_cores(cores, run), first, "{cores} threads");
         }
         assert!(first.1 > 0, "the loader made bricks");
@@ -3546,7 +3549,7 @@ mod tests {
         let (shared, _sender, _arrivals) =
             Loader::parts(source, on_the_planet(0.0), bands, 1, false);
         shared.lock().queue.extend(jobs);
-        for cores in [1, 4, machine::threads()] {
+        for cores in machine::thread_counts([1, 4, machine::threads()]) {
             for _ in 0..3 {
                 {
                     let mut state = shared.lock();
@@ -3605,7 +3608,7 @@ mod tests {
             .unwrap_or(60.0);
         let bands = Bands::standard(1.0);
         let queue = long_queue(bands);
-        for cores in [1, 4, machine::threads()] {
+        for cores in machine::thread_counts([1, 4, machine::threads()]) {
             machine::with_cores(cores, || {
                 walk_with_workers(cores, seconds, bands, queue.clone())
             });

@@ -171,9 +171,9 @@ pub use curtains::{BEARD_MOSS, LIANA, VINE_LEAVES};
 pub use giants::Grove;
 pub use kelp::{KELP_MEMORY, KELP_WATER};
 pub(in crate::planet) use kinds::Layer;
-pub(crate) use kinds::is_plant_kind;
 use kinds::*;
 pub use kinds::{COVER_KINDS, KIND_NAMES, Kind};
+pub(crate) use kinds::{Mode, is_plant_kind};
 use mix::*;
 #[cfg(test)]
 use place::*;
@@ -372,6 +372,11 @@ pub const LEAF_MATERIALS: [Material; 47] = [
 /// `docs/perf/resource-audit.md`, "The Plants (#205)". Above this the canopy is a tint
 /// ([`Planet::canopy_tint`]).
 pub const MAX_LEVEL: usize = 8;
+
+/// The first far level whose brick box is wide enough to read the coarse cache (see
+/// [`Planet::plants_in_box_pruned`]): levels 6 to 8, whose bricks alone ask more than
+/// [`PRUNE_FROM`] blocks. A compact coarse-cache entry keeps only the shapes those levels show.
+pub(super) const FAR_FROM: usize = 6;
 
 /// The middle one of three radii: a blob is as wide as that, so that a flat crown (the savanna's
 /// umbrella, 19 m across and 2 m thick) shows at the coarse levels as the disk that it is and does

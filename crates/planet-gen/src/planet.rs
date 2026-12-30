@@ -90,7 +90,6 @@ use crate::world_map::{
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
-pub(crate) use trees::is_plant_kind;
 pub use trees::{
     BAND as RIPARIAN_BAND, BARK, BARK_MATERIALS, BLADE_REACH, BLUE_FLOWERS, BRIGHT_GRASS,
     BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,
@@ -104,6 +103,7 @@ pub use trees::{
     UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
     site_cache_bytes,
 };
+pub(crate) use trees::{Mode, is_plant_kind};
 
 /// The last level with the Plants' shapes on the smallest machine (see
 /// [`levers::Levers`]): levels 0 to 2, Voxels up to 4 times the finest. Measured on the
@@ -489,14 +489,24 @@ impl GroundBounds {
             return Some(material);
         }
         let (fields, blend) = match self.cell {
-            Some(cell) => cell.fields_and_blend_sized(&planet.map, point, size, &mut cache.warp),
-            None => None,
-        }
-        .unwrap_or_else(|| {
-            planet
-                .map
-                .fields_and_blend_sized(point, size, &mut cache.warp)
-        });
+            Some(cell) => match cell.fields_and_blend_or_moved(
+                &planet.map,
+                point,
+                radius,
+                size,
+                &mut cache.warp,
+            ) {
+                Ok(found) => found,
+                Err(moved) => planet.map.fields_and_blend_on_map(moved),
+            },
+            None => {
+                let moved =
+                    planet
+                        .map
+                        .warped_direction_with_radius(point, radius, size, &mut cache.warp);
+                planet.map.fields_and_blend_on_map(moved)
+            }
+        };
         // Where one Biome can weigh over the whole brick, every column of it is that one's.
         // (Not with an added Formation, whose Voxels are not as deep as the set was made for.)
         let only = self
@@ -758,6 +768,52 @@ impl Planet {
     pub fn with_strata_scale(mut self, scale: f64) -> Planet {
         self.strata = self.strata.scaled(scale);
         self
+    }
+
+    /// A hash of everything this Planet's Guard bricks and `solid_below` flags depend on, for
+    /// the test Planet cache (`crate::test_cache`); `None` when the Planet must be built fresh
+    /// (an artificial cost, or a Formation kind whose configuration the cache cannot key).
+    /// `water_reach` is left out: no Guard brick reads it, and water entries are worked out
+    /// fresh from the loaded bricks each time.
+    pub(crate) fn test_cache_recipe(
+        &self,
+        levels: &std::ops::RangeInclusive<usize>,
+    ) -> Option<u64> {
+        if self.extra_cost.is_some() {
+            return None;
+        }
+        let formations = self.formations.cache_key()?;
+        let mut hash = crate::test_cache::FNV_OFFSET;
+        hash = crate::test_cache::mix_bytes(hash, b"planet-guard-recipe-v1");
+        hash = crate::test_cache::mix(hash, u64::from(crate::GENERATOR_VERSION));
+        hash = crate::test_cache::mix(hash, self.map.cache_key());
+        hash = crate::test_cache::mix(hash, formations);
+        hash = crate::test_cache::mix(hash, self.strata.cache_key());
+        for word in [
+            self.shape.sea.to_bits(),
+            self.shape.molten as i64 as u64,
+            self.shape.interior as i64 as u64,
+            self.shape.max as i64 as u64,
+        ] {
+            hash = crate::test_cache::mix(hash, word);
+        }
+        for word in [
+            u64::from(self.plants),
+            u64::from(self.giants),
+            u64::from(self.blades),
+            self.plant_levels as u64,
+            self.cover_density.to_bits(),
+            self.curtain_density.to_bits(),
+            self.kelp_share.to_bits(),
+            u64::from(self.mass_from),
+            self.carve_up_to.to_bits(),
+            self.far_forest.to_bits(),
+        ] {
+            hash = crate::test_cache::mix(hash, word);
+        }
+        hash = crate::test_cache::mix(hash, *levels.start() as u64);
+        hash = crate::test_cache::mix(hash, *levels.end() as u64);
+        Some(hash)
     }
     /// FNV-1a hash of the tubes of the caves of the cubes in the box from `low` to `high`, bit for
     /// bit, in the order of the cubes: what the golden test holds the walk that grows them to,
@@ -1578,6 +1634,9 @@ impl Planet {
                     // The sea Plants (#531) are written into it afterwards.
                     return Brick::solid(WATER);
                 }
+                if self.deep_in_ice(&samples, river_water, ice) {
+                    return Brick::solid(BLUE_ICE);
+                }
             }
         } else if carvers.is_empty() && sealed() {
             if shallowest >= f64::from(STRATA_DEPTH) {
@@ -1601,6 +1660,29 @@ impl Planet {
             }
         }
         self.evaluate_with(&samples, &carvers, adds, river, &layers, Some(ground))
+    }
+
+    /// Whether every Voxel of the brick sampled at `samples`, and every point beside them that
+    /// [`Planet::evaluate`] looks at, is in a Glacier's ice (#418) under its crevasses, where all
+    /// of it is blue ice ([`Planet::glacier_voxel`]). For a brick wholly above the ground with no
+    /// added Formation near; `water` and `ice` are the highest of the rivers' and lakes' water and
+    /// of the ice's top over it, in Voxels above the sea.
+    fn deep_in_ice(&self, samples: &Samples, water: f64, ice: f64) -> bool {
+        // A coarse Voxel with air beside it takes the Material at the ground's surface, so the
+        // points beside the brick's must be in the ice too.
+        let beside = if samples.size > 1.0 {
+            samples.size
+        } else {
+            0.0
+        };
+        let least = samples.radii().1 + beside + glacier::DEEPEST * VOXELS_PER_METRE + SLACK
+            - self.shape.sea;
+        // The greatest ice says no for most bricks, before the least is looked for.
+        ice >= least
+            && self
+                .map
+                .ice_floor(&samples.corners_with_neighbours(), samples.size)
+                .is_some_and(|floor| floor >= least && floor > water.max(0.0) + SLACK)
     }
 
     /// Whether no Voxel of the brick sampled at `samples` can have air beside it, on one of its
@@ -3312,6 +3394,46 @@ mod tests {
         assert!(columns > 20 && deep == columns, "{deep} of {columns}");
     }
 
+    /// A brick decided as blue ice from the least ice over it ([`Planet::deep_in_ice`]) is the
+    /// brick that working out each of its Voxels makes, at every level.
+    #[test]
+    fn a_brick_decided_as_deep_ice_is_the_brick_that_its_voxels_make() {
+        let planet = planet();
+        let (map, sea) = (planet.map(), planet.sea_radius());
+        let ice_brick = Brick::solid(BLUE_ICE);
+        let mut decided = [0; 6];
+        for (f, i, j, _) in map.glaciers().texels().step_by(211) {
+            let d = unwarped(map.texel_direction(f, i, j));
+            let ice = map.fields_at(d).ice;
+            if !ice.is_finite() {
+                continue;
+            }
+            for (level, decided) in decided.iter_mut().enumerate() {
+                // Down from where the crevasses end, a brick or 4 m at a time: the least ice over
+                // the brick can be tens of metres under the ice right here.
+                let step = f64::from(8u32 << level).max(4.0 * VOXELS_PER_METRE);
+                for k in 0..24 {
+                    let at = ice - glacier::DEEPEST * VOXELS_PER_METRE - f64::from(k - 2) * step;
+                    let voxel = along(d, sea + at);
+                    let coord = BrickCoord(voxel.0.map(|v| v >> (level + 3)));
+                    let before = bricks_worked_out();
+                    let brick = planet.terrain(level, coord);
+                    if brick != ice_brick || bricks_worked_out() != before {
+                        continue;
+                    }
+                    *decided += 1;
+                    assert_eq!(
+                        planet.evaluate(&Samples::new(level, coord)),
+                        ice_brick,
+                        "level {level} {coord:?}"
+                    );
+                }
+            }
+        }
+        println!("decided as deep ice, by level: {decided:?}");
+        assert!(decided.iter().all(|&count| count >= 10), "{decided:?}");
+    }
+
     /// The direction from the centre to the place that the map's warp takes to `at`, a place on
     /// the map's sphere in metres.
     fn unwarped(at: [f64; 3]) -> [f64; 3] {
@@ -4795,7 +4917,7 @@ mod tests {
             })
         };
         let alone = hashes(1);
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert_eq!(hashes(threads), alone, "{threads} threads");
         }
     }

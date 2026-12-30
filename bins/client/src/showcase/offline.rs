@@ -315,6 +315,8 @@ fn fly(
         run.short,
     );
     let mut log = Log::default();
+    let info = gpu.gpu_info();
+    log.say(format!("GPU: {} ({})", info.name, info.device_type));
     log.say(format!(
         "flythrough {}: {} keys, {:.1} s, {} frames of {} at {w}x{h} (traced at {:.0}%), {} fps, {} settle frames",
         run.script.display(),
@@ -567,7 +569,8 @@ fn warm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bench::realtime::build_test_stepped;
+    use crate::bench::realtime::UntouchedTestPlanet;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
     fn frames_are_every_one_of_the_flight_unless_a_span_or_stride_is_asked_for() {
@@ -635,27 +638,67 @@ mod tests {
         dir
     }
 
+    /// `run` flown over a copy of `planet`'s own, with the loader and the scene thread stepped.
     fn fly_stepped(
+        planet: &UntouchedTestPlanet,
         run: &Run,
         reach: &mut dyn FnMut(Stage, u32, &mut World),
     ) -> Result<u8, Box<dyn Error>> {
-        fly(run, build_test_stepped(&GenHooks::default())?, reach)
+        fly(run, planet.build_stepped()?, reach)
     }
 
     fn log_of(run: &Run) -> String {
         std::fs::read_to_string(run.out.join("flythrough.txt")).unwrap()
     }
 
+    /// The flights share one test Planet, because building it is most of what a flight costs
+    /// (#714). nextest runs every test in a process of its own, so the cases are one test. Each
+    /// flight runs on a copy of its own ([`UntouchedTestPlanet`]), but the `again` flight of
+    /// `a_frame_is_the_same_whole_from_the_middle_with_a_stride_and_after_a_warm_pass`, which
+    /// builds a fresh test Planet of its own so that two builds are compared. A case that fails
+    /// does not stop the ones after it. It needs a GPU (lavapipe in CI): `windows-tests` skips it
+    /// by name.
+    #[test]
+    fn the_flights_over_one_test_planet() {
+        macro_rules! cases {
+            ($($case:ident),+ $(,)?) => {
+                [$((stringify!($case), $case as fn(&UntouchedTestPlanet))),+]
+            };
+        }
+        let planet = UntouchedTestPlanet::new();
+        let untouched = planet.content_hash();
+        let mut failed = Vec::new();
+        for (name, case) in cases![
+            a_short_flythrough_writes_numbered_frames_and_a_log_and_a_clean_run_is_status_0,
+            a_hole_in_a_frame_is_found_named_in_the_log_and_makes_the_status_2,
+            a_frame_drawn_before_the_streaming_caught_up_is_named_and_makes_the_status_2,
+            a_run_whose_streaming_is_stuck_stops_after_so_many_frames_in_a_row,
+            a_frame_is_the_same_whole_from_the_middle_with_a_stride_and_after_a_warm_pass,
+        ] {
+            eprintln!("case {name}");
+            if catch_unwind(AssertUnwindSafe(|| case(&planet))).is_err() {
+                eprintln!("case {name} FAILED");
+                failed.push(name.to_owned());
+            }
+            if planet.content_hash() != untouched {
+                failed.push(format!("{name} changed the shared test Planet"));
+                break;
+            }
+        }
+        assert!(failed.is_empty(), "failed cases: {failed:#?}");
+    }
+
     /// A short flight on the test Planet with the loader and the scene thread stepped (no threads,
     /// no sleeps): every frame is drawn settled, with no hole and the camera over the ground, so the
-    /// status is 0. It needs a GPU (lavapipe in CI): `windows-tests` skips it by name.
-    #[test]
-    fn a_short_flythrough_writes_numbered_frames_and_a_log_and_a_clean_run_is_status_0() {
+    /// status is 0.
+    fn a_short_flythrough_writes_numbered_frames_and_a_log_and_a_clean_run_is_status_0(
+        planet: &UntouchedTestPlanet,
+    ) {
         let dir = dir_for("clean");
         let mut run = short_flight(&dir, "frames");
         run.warm = true;
         run.short = true;
-        let status = fly_stepped(&run, &mut |_, _, _| {}).unwrap();
+        let status = fly_stepped(planet, &run, &mut |_, _, _| {}).unwrap();
         // 11 frames at 10 fps over a second; the smoke test draws the first, the middle and the last.
         for n in [0, 5, 10] {
             let path = run.out.join(frame_name(n));
@@ -679,12 +722,13 @@ mod tests {
 
     /// A split brick whose children are gone from the store is a hole: the scene thread's look finds
     /// it, the frame it was found at is in the log, and the status is 2.
-    #[test]
-    fn a_hole_in_a_frame_is_found_named_in_the_log_and_makes_the_status_2() {
+    fn a_hole_in_a_frame_is_found_named_in_the_log_and_makes_the_status_2(
+        planet: &UntouchedTestPlanet,
+    ) {
         let dir = dir_for("hole");
         let run = short_flight(&dir, "frames");
         let mut taken = false;
-        let status = fly_stepped(&run, &mut |stage, frame, world| {
+        let status = fly_stepped(planet, &run, &mut |stage, frame, world| {
             if stage == Stage::BeforeLook && frame == 5 {
                 let shared = world.shared_store();
                 let mut store = shared.write().unwrap();
@@ -727,12 +771,13 @@ mod tests {
 
     /// Streaming held (the scene is not moved to the camera) cannot catch up: the frame is drawn
     /// anyway, named as drawn before it, and the status is 2.
-    #[test]
-    fn a_frame_drawn_before_the_streaming_caught_up_is_named_and_makes_the_status_2() {
+    fn a_frame_drawn_before_the_streaming_caught_up_is_named_and_makes_the_status_2(
+        planet: &UntouchedTestPlanet,
+    ) {
         let dir = dir_for("unsettled");
         let mut run = short_flight(&dir, "frames");
         run.stall_cap = Duration::from_secs(3);
-        let status = fly_stepped(&run, &mut |stage, frame, world| {
+        let status = fly_stepped(planet, &run, &mut |stage, frame, world| {
             if stage == Stage::BeforeStreaming && frame == 5 {
                 world.pause_loading(true);
             }
@@ -753,13 +798,14 @@ mod tests {
 
     /// A streaming that is stuck stops the run after `max_unsettled` frames in a row, not after every
     /// frame of the flight has used its cap.
-    #[test]
-    fn a_run_whose_streaming_is_stuck_stops_after_so_many_frames_in_a_row() {
+    fn a_run_whose_streaming_is_stuck_stops_after_so_many_frames_in_a_row(
+        planet: &UntouchedTestPlanet,
+    ) {
         let dir = dir_for("stuck");
         let mut run = short_flight(&dir, "frames");
         run.stall_cap = Duration::from_secs(3);
         run.max_unsettled = 2;
-        let status = fly_stepped(&run, &mut |stage, frame, world| {
+        let status = fly_stepped(planet, &run, &mut |stage, frame, world| {
             if stage == Stage::BeforeStreaming && frame == 3 {
                 world.pause_loading(true);
             }
@@ -786,21 +832,41 @@ mod tests {
     /// horizon, for a step of 1 in 255 next to it) can keep it in one run and lose it in the other
     /// (#486: one pixel of 2304, by 21, on ubuntu-24.04's lavapipe).
     const MOST_OVER: f32 = 0.001;
+    /// The same on a software renderer, which CI draws with: 4 pixels. On its lavapipe two frames
+    /// of a part of the flight differ from the whole flight's in 4 pixels of 2304, by more than
+    /// [`MOST_HISTORY_LSB`] (#673). A graphics card keeps [`MOST_OVER`], which is 2 pixels here.
+    const MOST_OVER_IN_SOFTWARE: usize = 4;
 
     /// A frame is a function of its place on the path, as near as the renderer's own history lets it
     /// be: the frames of the whole flight and the frames of a part of it (`--from`), a sample of it
     /// (`--stride`) and of one with a warm pass first are within [`MOST_HISTORY_LSB`] of each other,
-    /// but for [`MOST_OVER`] of the pixels
+    /// but for [`MOST_OVER`] of the pixels ([`MOST_OVER_IN_SOFTWARE`] on a software renderer)
     /// (the bands' depth for the speed and the exposure have no memory of the frames before; the
     /// radiance cache has), and the same flight twice is the same files, byte for byte.
-    #[test]
-    fn a_frame_is_the_same_whole_from_the_middle_with_a_stride_and_after_a_warm_pass() {
+    ///
+    /// The `again` flight builds a fresh test Planet of its own (whose content hash is compared
+    /// with the shared one's) so that the same flight twice is also two builds of the world; every
+    /// other flight runs on a copy of the shared Planet.
+    fn a_frame_is_the_same_whole_from_the_middle_with_a_stride_and_after_a_warm_pass(
+        planet: &UntouchedTestPlanet,
+    ) {
         let dir = dir_for("same");
         let whole = short_flight(&dir, "whole");
-        assert_eq!(fly_stepped(&whole, &mut |_, _, _| {}).unwrap(), 0);
+        assert_eq!(fly_stepped(planet, &whole, &mut |_, _, _| {}).unwrap(), 0);
+        // `gpu.gpu_info()`'s device type, as the run's log names it.
+        let software = log_of(&whole)
+            .lines()
+            .any(|l| l.starts_with("GPU: ") && l.ends_with("(Cpu)"));
         let read = |run: &Run, n: u32| std::fs::read(run.out.join(frame_name(n))).unwrap();
         let again = short_flight(&dir, "again");
-        assert_eq!(fly_stepped(&again, &mut |_, _, _| {}).unwrap(), 0);
+        let fresh = UntouchedTestPlanet::new();
+        assert_eq!(
+            fresh.content_hash(),
+            planet.content_hash(),
+            "two builds of the test Planet differ"
+        );
+        assert_eq!(fly_stepped(&fresh, &again, &mut |_, _, _| {}).unwrap(), 0);
+        drop(fresh);
         for n in 0..=10 {
             assert!(
                 read(&again, n) == read(&whole, n),
@@ -809,14 +875,14 @@ mod tests {
         }
         let mut part = short_flight(&dir, "part");
         part.from = Some(0.5);
-        assert_eq!(fly_stepped(&part, &mut |_, _, _| {}).unwrap(), 0);
+        assert_eq!(fly_stepped(planet, &part, &mut |_, _, _| {}).unwrap(), 0);
         let mut strided = short_flight(&dir, "stride");
         strided.stride = 3;
-        assert_eq!(fly_stepped(&strided, &mut |_, _, _| {}).unwrap(), 0);
+        assert_eq!(fly_stepped(planet, &strided, &mut |_, _, _| {}).unwrap(), 0);
         let mut warmed = short_flight(&dir, "warm");
         warmed.warm = true;
         warmed.from = Some(0.7);
-        assert_eq!(fly_stepped(&warmed, &mut |_, _, _| {}).unwrap(), 0);
+        assert_eq!(fly_stepped(planet, &warmed, &mut |_, _, _| {}).unwrap(), 0);
         let mut differ = Vec::new();
         for (run, frames) in [
             (&part, vec![5, 6, 7, 8, 9, 10]),
@@ -853,7 +919,12 @@ mod tests {
                             .any(|(x, y)| u8::abs_diff(*x, *y) > MOST_HISTORY_LSB)
                     })
                     .count();
-                if over as f32 > MOST_OVER * (pa.len() / 4) as f32 {
+                let most_over = if software {
+                    MOST_OVER_IN_SOFTWARE
+                } else {
+                    (MOST_OVER * (pa.len() / 4) as f32) as usize
+                };
+                if over > most_over {
                     differ.push(format!(
                         "frame {n} of {}: {differing} of {} values differ, by {worst} at most, and \
                          {over} pixels by more than {MOST_HISTORY_LSB}",

@@ -535,6 +535,12 @@ impl Kind for Arches {
         ARCHES
     }
 
+    fn cache_key(&self) -> Option<u64> {
+        let default = std::ptr::fn_addr_eq(self.sites.rule, arch_rule as Rule)
+            && self.allowed_by == AllowedBy::OwnRow;
+        default.then_some(0x6172_6368_6573_0001)
+    }
+
     /// A band is lost at a level where it stands up 4 Voxels or fewer (see [`stand::thickened`]); a
     /// fin is not thickened, it keeps the normal rule, and is asked for while a Voxel's volume is
     /// not more than the biggest fin's ([`LARGEST_FIN`]).
@@ -638,6 +644,10 @@ impl Default for Windows {
 impl Kind for Windows {
     fn name(&self) -> &'static str {
         "arch windows"
+    }
+
+    fn cache_key(&self) -> Option<u64> {
+        std::ptr::fn_addr_eq(self.sites.rule, arch_rule as Rule).then_some(0x6172_6368_7769_6e64)
     }
 
     /// The windows are cut in the fins, which are asked for while a Voxel's volume is not more than

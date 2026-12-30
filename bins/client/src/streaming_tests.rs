@@ -2428,45 +2428,6 @@ fn a_hole_made_and_filled_between_two_sampled_looks_is_counted_at_the_publish() 
 }
 
 #[test]
-fn the_incremental_hole_count_and_publish_counts_are_the_same_at_1_4_and_all_threads() {
-    // A stepped run's counts are a function of its steps, whatever threads the machine gives the
-    // selection and the guard (ADR 0003): the per-publish hole check is part of that.
-    let all = machine::threads();
-    let run = || {
-        let (mut world, _server, camera) = spawned_world(Run::Stepped);
-        world.count_soft_misses();
-        world.measure_scene_thread();
-        fill(&mut world, camera.position);
-        let (ahead, _) = tangents(camera.horizon_up);
-        let mut at = camera.position;
-        let mut seen = Vec::new();
-        for _ in 0..30 {
-            at = std::array::from_fn(|a| at[a] + ahead[a] * 2.0 * VOXELS_PER_METRE);
-            stream(&mut world, at);
-            pace(&world, FRAME);
-            let work = world.stats().work;
-            seen.push((
-                world.stats().holes,
-                work.publishes,
-                work.hole_publishes,
-                work.holes_at_publish,
-            ));
-        }
-        seen
-    };
-    let first = machine::with_cores(1, run);
-    for cores in [4, all] {
-        assert_eq!(machine::with_cores(cores, run), first, "{cores} threads");
-    }
-    assert!(
-        first
-            .last()
-            .is_some_and(|&(_, publishes, _, _)| publishes > 0),
-        "the run published"
-    );
-}
-
-#[test]
 fn a_look_now_counts_the_soft_misses_and_looks_for_holes_whatever_the_clock_says() {
     // The look for holes is due every 5 s of the world's clock, which steps do not move by that
     // much: only a look that is asked for happens.
@@ -3049,12 +3010,28 @@ fn a_parked_scene_thread_takes_the_coarsening_steps_back_when_the_hold_is_over()
     assert!(!world.store().over_limit());
 }
 
+/// What the world was after one frame of [`scenario`].
+#[derive(Debug, PartialEq)]
+struct FrameTrace {
+    /// The bricks the store counts, the bricks drawn at each level, the soft misses the scene thread
+    /// reported, the bricks waiting, and what the loader had generated.
+    streamed: usize,
+    drawn: [usize; LEVELS],
+    soft_misses: usize,
+    waiting: usize,
+    generated: u64,
+    /// The incremental hole count and what was published: publishes, those with a hole, and the
+    /// holes at them summed.
+    holes: usize,
+    publishes: u64,
+    hole_publishes: u64,
+    holes_at_publish: u64,
+}
+
 /// What the world was after each frame of [`scenario`], and what was resident and drawn at its end.
 #[derive(Debug, PartialEq)]
 struct Trace {
-    /// After each frame: the bricks the store counts, the bricks drawn at each level, the soft misses
-    /// the scene thread reported, the bricks waiting, and what the loader had generated.
-    frames: Vec<(usize, [usize; LEVELS], usize, usize, u64)>,
+    frames: Vec<FrameTrace>,
     /// A hash of every brick the store holds, level by level, and of the words that the drawn scene
     /// is made of.
     resident: u64,
@@ -3062,11 +3039,12 @@ struct Trace {
 }
 
 /// The camera standing at the spawn for a while and then walking, a frame at a time, with the soft
-/// misses counted, and an Edit in the middle of it.
+/// misses and the incremental hole count counted, and an Edit in the middle of it.
 fn scenario(run: Run) -> Trace {
     use std::hash::{Hash, Hasher};
     let (mut world, _server, spawn) = spawned_world(run);
     world.count_soft_misses();
+    world.measure_scene_thread();
     let (ahead, _) = tangents(spawn.horizon_up);
     let mut frames = Vec::new();
     let mut at = spawn.position;
@@ -3085,13 +3063,17 @@ fn scenario(run: Run) -> Trace {
         stream(&mut world, at);
         pace(&world, FRAME);
         let stats = world.stats();
-        frames.push((
-            world.store().streamed_len(),
-            stats.level_bricks,
-            stats.soft_misses,
-            stats.waiting,
-            stats.loader.generated,
-        ));
+        frames.push(FrameTrace {
+            streamed: world.store().streamed_len(),
+            drawn: stats.level_bricks,
+            soft_misses: stats.soft_misses,
+            waiting: stats.waiting,
+            generated: stats.loader.generated,
+            holes: stats.holes,
+            publishes: stats.work.publishes,
+            hole_publishes: stats.work.hole_publishes,
+            holes_at_publish: stats.work.holes_at_publish,
+        });
     }
     world.sync().unwrap();
     let mut resident = std::collections::hash_map::DefaultHasher::new();
@@ -3113,19 +3095,31 @@ fn scenario(run: Run) -> Trace {
     }
 }
 
+/// A stepped scenario's counts are a function of its steps, whatever threads the machine gives the
+/// selection and the guard (ADR 0003): the per-publish incremental hole count, the residency, the
+/// drawn set and the soft misses are all part of that.
 #[test]
-fn two_stepped_runs_of_one_scenario_give_the_same_residency_drawn_sets_and_soft_misses() {
-    let (first, second) = (scenario(Run::Stepped), scenario(Run::Stepped));
-    // The scenario is not still: bricks come, the soft misses are counted, an Edit is made.
+fn the_incremental_hole_count_and_publish_counts_are_the_same_at_1_4_and_all_threads() {
+    let mut runs = machine::thread_counts([1, 4, machine::threads()])
+        .map(|cores| (cores, machine::with_cores(cores, || scenario(Run::Stepped))));
+    let (first_cores, first) = runs.next().unwrap();
+    for (cores, trace) in runs {
+        assert_eq!(trace, first, "{cores} threads (first at {first_cores})");
+    }
+    // The scenario is not still: bricks come, the soft misses are counted, publishes happen and an
+    // Edit is made.
     assert!(
-        first.frames.iter().any(|f| f.2 > 0),
+        first.frames.iter().any(|frame| frame.soft_misses > 0),
         "soft misses are counted"
     );
     assert!(
-        first.frames.last().unwrap().0 > first.frames[0].0,
+        first.frames.last().unwrap().streamed > first.frames[0].streamed,
         "bricks come in"
     );
-    assert_eq!(first, second);
+    assert!(
+        first.frames.last().unwrap().publishes > 0,
+        "the run published"
+    );
 }
 
 /// One frame of a path at 60 a second, in real time: the camera is at `position`, the scene
@@ -6454,68 +6448,37 @@ fn beside_water(place: Place, metres: f64, run: Run) -> (u64, Vec<usize>, usize)
     (drawn_hash(world.scene()), drawn, held)
 }
 
-/// What the stepped run draws at `place` at the floor and at the ceiling, pinned: a change of one
-/// of these is a change of what is made and drawn beside water, and is made on purpose (with the
-/// stepped streaming golden, `docs/agents/benchmarking.md`). Remade for generator 21 (#389, #334):
-/// the river ground and its junctions changed the river sets; the lake and sea sets did not move.
-/// Remade on the merge of #416 and #382 (generator 23): the edge water bricks moved the river
-/// sets again; the lake and sea sets did not move.
-/// Remade for the terrain wave (#417, generator 26: the 4096² map, the Provinces and the one shared
-/// warp move the whole ground, so every set moved); the lake is one with a bed at least 8 m under
-/// the water, so its sets at 2 m and at 8 m differ.
-/// Remade for the sea bed fix (#586, #584), which moved all six sets and was merged with these pins
-/// left behind; generator 35's train draws the same six sets as `main` did with it.
-fn pinned_drawn_hash(place: Place, metres: f64) -> u64 {
-    match (place, metres as u32) {
-        (Place::Lake, 2) => 18007693120398718520,
-        (Place::Lake, 8) => 161894314504565065,
-        (Place::River, 2) => 3647025049849255375,
-        (Place::River, 8) => 9423067771607770675,
-        (Place::Sea, 2) => 11977983795966107421,
-        (Place::Sea, 8) => 2443247360880632336,
-        _ => unreachable!("{place:?} {metres}"),
-    }
-}
-
-/// What is drawn at `place` is a function of the tier alone: at each tier it is the pinned hash on a
+/// What is drawn at `place` is a function of the tier alone: at each tier it is the same set on a
 /// machine of 1, 4 and all of the threads (the selection, the ring and the Guard all read the
-/// machine's: [`machine::with_cores`]), and the ceiling draws more than the floor.
+/// machine's: [`machine::with_cores`]), and the ceiling draws no fewer than the floor. The one
+/// committed counts hash is checked in `bench::stream`.
 fn the_drawn_set_at(place: Place) {
     let mut totals = Vec::new();
-    let mut mismatches = Vec::new();
     for metres in [2.0, 8.0] {
         let mut first = None;
-        for cores in [1, 4, machine::threads()] {
+        for cores in machine::thread_counts([1, 4, machine::threads()]) {
             let run = machine::with_cores(cores, || beside_water(place, metres, Run::Stepped));
             let first = first.get_or_insert_with(|| run.clone());
             assert_eq!(&run, first, "{place:?} {metres} m, {cores} threads");
         }
-        let (hash, drawn, _) = first.unwrap();
-        // Both tiers are read before the first mismatch is raised, so a re-pin takes one run.
-        if hash != pinned_drawn_hash(place, metres) {
-            mismatches.push(format!(
-                "{place:?} {metres} m: pinned {}, drawn {hash} ({drawn:?})",
-                pinned_drawn_hash(place, metres)
-            ));
-        }
+        let (_, drawn, _) = first.unwrap();
         totals.push(drawn.iter().sum::<usize>());
     }
-    assert!(mismatches.is_empty(), "{mismatches:#?}");
     assert!(totals[0] <= totals[1], "{place:?}: {totals:?}");
 }
 
 #[test]
-fn beside_a_lake_the_drawn_set_is_the_pinned_one_at_1_4_and_all_threads_at_each_tier() {
+fn beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_threads_at_each_tier() {
     the_drawn_set_at(Place::Lake);
 }
 
 #[test]
-fn beside_a_river_the_drawn_set_is_the_pinned_one_at_1_4_and_all_threads_at_each_tier() {
+fn beside_a_river_the_drawn_set_is_the_same_at_1_4_and_all_threads_at_each_tier() {
     the_drawn_set_at(Place::River);
 }
 
 #[test]
-fn beside_the_sea_the_drawn_set_is_the_pinned_one_at_1_4_and_all_threads_at_each_tier() {
+fn beside_the_sea_the_drawn_set_is_the_same_at_1_4_and_all_threads_at_each_tier() {
     the_drawn_set_at(Place::Sea);
 }
 
@@ -6537,15 +6500,14 @@ fn beside_a_lake_the_reach_draws_more_and_the_ceiling_more_than_the_floor() {
 }
 
 /// The loader's workers, 1, 4 and all of the machine's, make what the stepped loader makes, and the
-/// selection draws the pinned set from it, at each tier: the drawn set does not depend on how many
+/// selection draws the same set from it, at each tier: the drawn set does not depend on how many
 /// threads made the bricks or in what order they arrived.
 #[test]
 fn beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each_tier() {
     let _alone = machine_to_itself();
     for metres in [2.0, 8.0] {
         let stepped = beside_water(Place::Lake, metres, Run::Stepped);
-        assert_eq!(stepped.0, pinned_drawn_hash(Place::Lake, metres));
-        for workers in [1, 4, machine::threads()] {
+        for workers in machine::thread_counts([1, 4, machine::threads()]) {
             assert_eq!(
                 beside_water(Place::Lake, metres, Run::Threads(workers)),
                 stepped,

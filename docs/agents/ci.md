@@ -57,8 +57,8 @@ shards that run in parallel (#263).
 | `windows-client` | Builds the release client and uploads it as the `client-windows` artifact, which the benchmark uses. |
 | `determinism` | The golden hash tests of `planet-gen` and `sim`, in debug and release, on Linux and Windows. (These run with `cargo test`, not nextest.) |
 
-The shards are `cargo nextest run --partition hash:N/M`: a test's shard is a hash of its binary and
-name, so it is the same on every run, and the shards together run every test once. There are ten for
+The shards are `cargo nextest run --partition hash:N/M`: a test's shard is a hash of its
+name only, so it is the same on every run, and the shards together run every test once. There are ten for
 `linux-tests` since 2026-12-30 (five before). GitHub runs 20 of our jobs at a time, and a pull
 request uses 17 of them, so a second one waits for the first one's short jobs. A test that is
 slow is a floor under a shard's wall time, so a new very long test is better split in two than added.
@@ -69,8 +69,17 @@ client tests (`flying_away_and_back_...`, about 10 minutes on a Windows runner, 
 `client` and `render` crates at opt-level 2 (`--config profile.dev.package.<crate>.opt-level=2`),
 not the workspace's unoptimised build, for the same reason; the tests run as written, with debug
 assertions and overflow checks on.
+The build cache (`.github/actions/setup-rust`) is saved from failed jobs too: it holds compiled
+dependencies only, and a job that kept failing used to go on restoring its last green cache.
 cargo-nextest is pinned in `.github/actions/setup-nextest` (the version and the `taiki-e/install-action`
 commit), and the job installs the release binary, not a build.
+
+A failed shard's summary lists the tests that a signal killed apart from the tests that failed a check
+(`.github/scripts/list-crashes.sh`, #712): a killed test judged nothing, so read that list first.
+
+lavapipe alone is given a changed source for the kernels that read the radiance cache
+(`shaders::llvmpipe`): Mesa 25.2.8 crashed without it. A new kernel that reads the cache goes in that
+function's list.
 
 ### Run the same split locally
 

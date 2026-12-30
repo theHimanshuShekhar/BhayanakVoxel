@@ -269,7 +269,7 @@ impl Planet {
             row.giants.iter().find_map(|g| {
                 let mine = left < g.density;
                 left -= g.density;
-                mine.then(|| Kind::parse(&g.kind).map(|k| k.0)).flatten()
+                mine.then(|| g.kind_and_mode().map(|k| k.0)).flatten()
             })?
         };
         if spot.slope > kind.max_slope() || self.crowded_out(cube, slot, pick, up) {

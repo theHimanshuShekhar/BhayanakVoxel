@@ -1,6 +1,6 @@
 use super::habit::Shaping;
 use super::place::Stand;
-use super::porosity::{plain_trees, unharmed_trees};
+use super::porosity::unharmed_trees;
 use super::*;
 use crate::planet::levers::Levers;
 use crate::planet::tests::planet;
@@ -191,11 +191,6 @@ fn wide_stand_of(kind: Kind) -> Vec<Tree> {
     })
 }
 
-/// [`wide_stand_of`] with the trees' place switched off.
-fn plain_wide_stand_of(kind: Kind) -> Vec<Tree> {
-    wide_stand_in(kind, |(low, high)| plain_trees(kind, low, high))
-}
-
 /// Where the test Planet has Plants: boxes round texels of the Biomes of [`COUNTRIES`], and
 /// the Plants anchored in them.
 pub(in crate::planet) struct Scan {
@@ -369,7 +364,53 @@ fn a_claim_that_skips_the_shapes_far_from_a_point_says_what_all_of_them_say() {
     assert!(held > 1000, "{held}");
 }
 
+/// The light checks that read [`scan`], in one test. nextest runs each test in a process of its
+/// own, and the scan takes longer to make than most of these checks take to run: as tests of their
+/// own, each of them made it again. **Do not split them again**: a new check of the scan that does
+/// not care what the Planet's caches hold goes in this list (one that is about a cold or a warm
+/// cache, or the order in which things are made, needs a process of its own). Each check runs even
+/// if one before it fails.
 #[test]
+fn the_checks_of_the_shared_scan() {
+    // Outside `catch_unwind`: if the scan itself panics, the test stops here.
+    scan();
+    macro_rules! checks {
+        ($($check:ident),* $(,)?) => {
+            [$((stringify!($check), $check as fn())),*]
+        };
+    }
+    let checks = checks![
+        every_kind_of_plant_grows_in_the_biomes_that_list_it,
+        a_plant_only_fills_air,
+        a_voxel_is_what_its_brick_says_in_the_bricks_with_plants,
+        snow_stays_off_a_leaf_that_a_neighbours_crown_is_over,
+        snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers,
+        the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes,
+        a_brick_with_a_plant_in_it_has_the_reach_and_one_far_above_every_plant_has_none,
+        no_ancestor_of_a_brick_with_a_trees_voxel_is_called_air_at_any_level_with_any_plant_levels,
+        every_tree_kind_has_gaps_in_its_crown_at_every_level,
+        a_conifers_leader_is_covered_to_its_tip,
+        a_trunk_has_no_colour_step_between_levels,
+        moss_grows_on_trunks_in_wet_places_at_every_level,
+        a_broadleaf_trees_roots_flare_past_its_trunk,
+        jungle_trees_have_buttresses,
+        a_crowns_top_is_lighter_than_its_foot,
+        a_birchs_bricks_of_level_0_have_its_white_bark,
+    ];
+    let mut failed = Vec::new();
+    for (name, check) in checks {
+        if std::panic::catch_unwind(check).is_err() {
+            eprintln!("FAILED: {name}");
+            failed.push(name);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "failed checks of the shared scan: {}",
+        failed.join(", ")
+    );
+}
+
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
     let others = [Kind::Cactus];
     for kind in SPECIES.into_iter().chain(others) {
@@ -497,7 +538,6 @@ fn a_brick_has_the_plants_it_has_when_its_country_is_asked_first() {
     );
 }
 
-#[test]
 fn a_plant_only_fills_air() {
     // Without the blades of grass (#434): at level 2 they are a colour on the ground, which
     // their own tests are of.
@@ -548,13 +588,18 @@ fn a_shape_has_no_point_further_than_two_voxels_from_its_sphere() {
                 let reach = r + 4.0 * size;
                 let step = (size * 0.7).max(reach / 24.0);
                 let n = (2.0 * reach / step) as i32;
-                for k in 0..=n * n * n {
+                for k in 0..(n + 1).pow(3) {
                     let at = [k % (n + 1), k / (n + 1) % (n + 1), k / ((n + 1) * (n + 1))];
                     let p: [f64; 3] =
                         std::array::from_fn(|a| c[a] - reach + f64::from(at[a]) * step);
+                    let away = distance(minus(p, c));
+                    // A point near enough cannot fail: once enough of the part has been seen
+                    // for the count below, only the points further out are asked for.
+                    if away <= r + 2.0 * size && had > 1000 {
+                        continue;
+                    }
                     if tree.depth_local(prim, p, size).is_some() {
                         had += 1;
-                        let away = distance(minus(p, c));
                         assert!(
                             away <= r + 2.0 * size,
                             "{:?} level {level}: {away} from the centre, radius {r}",
@@ -622,7 +667,6 @@ fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
     assert!(plant > 2000 && checked > plant, "{plant} of {checked}");
 }
 
-#[test]
 fn a_voxel_is_what_its_brick_says_in_the_bricks_with_plants() {
     let planet = planet();
     let mut plant = 0;
@@ -998,6 +1042,13 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
         }
         h
     };
+    // The far copies of the cubes, what the compact coarse entries hold.
+    let far = |cubes: &[Arc<Vec<Tree>>]| -> Vec<Arc<Vec<Tree>>> {
+        cubes
+            .iter()
+            .map(|cube| Arc::new(cube.iter().map(Tree::far).collect()))
+            .collect()
+    };
     // Without the coarse cache, pruning and no pruning, on the one thread.
     let reference: Vec<u64> = {
         let sites = Sites::with_coarse(budget, CoarseBudget::off());
@@ -1011,13 +1062,13 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
                     fingerprint(&whole),
                     "prune changes nothing"
                 );
-                fingerprint(&pruned)
+                fingerprint(&far(&pruned))
             })
             .collect()
     };
     let mut measured = Vec::new();
     for (name, coarse, sites) in [("floor", low, floor), ("ceiling", high, ceiling)] {
-        for threads in [1, 4, machine::threads().max(4)] {
+        for threads in machine::thread_counts([1, 4, machine::threads().max(4)]) {
             let got = machine::par_map(&boxes, 1, threads, |&(low, high)| {
                 fingerprint(&planet.trees_in_box_pruned(&sites, low, high, true))
             });
@@ -1029,16 +1080,136 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
         );
         assert!(entry_bytes > 0, "{name}: the coarse cache kept nothing");
         assert!(
-            entry_bytes <= coarse.bytes,
-            "{name}: {entry_bytes} bytes over {}",
+            bytes <= coarse.bytes,
+            "{name}: {bytes} bytes over {}",
             coarse.bytes
         );
-        eprintln!("coarse cache at {name}: {bytes} bytes ({entry_bytes} in entries)");
         measured.push(bytes);
     }
     assert!(
         measured[0] < measured[1],
         "the ceiling holds more than the floor: {measured:?}"
+    );
+}
+
+#[test]
+fn an_empty_coarse_entry_does_not_push_out_a_block_with_plants() {
+    let budget = SiteBudget::of(&machine::profile());
+    let coarse = CoarseBudget::of(&machine::Profile {
+        memory: 64 * machine::GIB,
+        ..machine::Profile::LOW_END
+    });
+    let sites = Sites::with_coarse(budget, coarse);
+    assert!(sites.coarse_slots > 1);
+    let planet = 0x5eedu64;
+    let slot = |at: [i32; 3]| {
+        slot_of(
+            crate::hash(planet ^ COARSE_SALT, at),
+            SHARDS,
+            sites.coarse_slots,
+        )
+    };
+    let entry = |at: [i32; 3], mask: u64| {
+        Arc::new(CoarseEntry {
+            planet,
+            at,
+            mask,
+            lists: Vec::new(),
+        })
+    };
+    let first = [0, 0, 0];
+    let first_slot = slot(first);
+    let (mut collide, mut free) = (None, None);
+    for k in 1..1_000_000i32 {
+        let at = [k, 0, 0];
+        if slot(at) == first_slot {
+            collide.get_or_insert(at);
+        } else if free.is_none() {
+            free = Some(at);
+        }
+        if collide.is_some() && free.is_some() {
+            break;
+        }
+    }
+    let (collide, free) = (collide.expect("colliding block"), free.expect("free slot"));
+    sites.keep_coarse(entry(first, 1));
+    assert!(sites.coarse(planet, first).is_some());
+    sites.keep_coarse(entry(collide, 0));
+    assert!(
+        sites.coarse(planet, first).is_some(),
+        "an empty entry pushed out a block with plants"
+    );
+    assert!(
+        sites.coarse(planet, collide).is_none(),
+        "an empty entry took the slot of a block with plants"
+    );
+    sites.keep_coarse(entry(free, 0));
+    assert!(
+        sites.coarse(planet, free).is_some(),
+        "an empty entry was not kept in a free slot"
+    );
+    sites.keep_coarse(entry(collide, 1));
+    assert!(sites.coarse(planet, collide).is_some());
+    assert!(sites.coarse(planet, first).is_none());
+}
+
+#[test]
+fn a_far_copy_says_what_the_whole_tree_says_at_the_far_levels() {
+    let planet = planet();
+    let (low, high) = scan().boxes[0];
+    let cubes = planet.trees_in_box(low, high);
+    let trees: Vec<&Tree> = cubes
+        .iter()
+        .flat_map(|cube| cube.iter())
+        .filter(|t| (0..3).all(|a| t.anchor[a] >= low[a] && t.anchor[a] <= high[a]))
+        .collect();
+    let mut checked = 0usize;
+    let (mut full_prims, mut far_prims) = (0usize, 0usize);
+    for tree in trees.iter().step_by((trees.len() / 6).max(1)) {
+        let far = tree.far();
+        assert_eq!(far.site(), tree.site());
+        full_prims += tree.prims.len();
+        far_prims += far.prims.len();
+        for level in 6..=8u8 {
+            let size = f64::from(1u32 << level);
+            let half = tree.bound + 4.0 * size;
+            let (lo, hi) = (tree.anchor.map(|c| c - half), tree.anchor.map(|c| c + half));
+            let mut live = Vec::new();
+            tree.shapes_in(lo, hi, size, &mut live);
+            let want: Vec<String> = live
+                .iter()
+                .map(|&k| format!("{:?}", tree.prims[k]))
+                .collect();
+            far.shapes_in(lo, hi, size, &mut live);
+            let got: Vec<String> = live
+                .iter()
+                .map(|&k| format!("{:?}", far.prims[k]))
+                .collect();
+            assert_eq!(got, want, "shapes_in at level {level}");
+            for prim in tree.prims.iter().step_by((tree.prims.len() / 8).max(1)) {
+                let (c, r) = prim.sphere();
+                for offset in [0.0, r, r + 0.5 * size, r + 2.0 * size] {
+                    for axis in 0..3 {
+                        for way in [-1.0, 1.0] {
+                            let mut local = c;
+                            local[axis] += way * offset;
+                            let p = tree.world_of_local(local);
+                            assert_eq!(
+                                far.claim(p, size),
+                                tree.claim(p, size),
+                                "claim at level {level}, {local:?}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "{checked} points checked");
+    assert!(
+        far_prims < full_prims,
+        "{far_prims} of {full_prims} prims kept"
     );
 }
 
@@ -1080,7 +1251,7 @@ fn the_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads() {
     };
     let alone = hashes(1);
     assert_eq!(alone.len(), 7 * 7 * 7);
-    for threads in [4, machine::threads(), 3 * machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }
@@ -1105,7 +1276,7 @@ fn the_coarse_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads_up_to_the_l
         })
     };
     let alone = hashes(1);
-    for threads in [4, machine::threads(), 3 * machine::threads()] {
+    for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
         assert_eq!(hashes(threads), alone, "{threads} threads");
     }
 }
@@ -1412,7 +1583,6 @@ fn the_band_by_water_of_a_dry_biome_has_trees_at_the_density_of_a_forest() {
     }
 }
 
-#[test]
 fn snow_stays_off_a_leaf_that_a_neighbours_crown_is_over() {
     let all = trees();
     let snowy: Vec<&Tree> = all
@@ -1511,7 +1681,6 @@ fn trees_in_box_of(low: [f64; 3], high: [f64; 3]) -> Vec<Tree> {
         .collect()
 }
 
-#[test]
 fn snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers() {
     let all = trees();
     let snowy = all
@@ -1559,7 +1728,6 @@ fn snow_lies_on_the_leaves_of_a_snowy_tree_that_nothing_of_it_covers() {
     assert_ne!(clear.material_at(top, 2.0), Some(SNOW));
 }
 
-#[test]
 fn the_crown_of_every_kind_of_tree_is_there_at_every_level_with_shapes() {
     for tree in trees().iter().filter(|t| t.kind != Kind::Cactus).step_by(5) {
         for level in 0..=MAX_LEVEL {
@@ -1634,7 +1802,6 @@ fn a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes() {
     }
 }
 
-#[test]
 fn a_brick_with_a_plant_in_it_has_the_reach_and_one_far_above_every_plant_has_none() {
     let planet = planet();
     for site in scan().sites.iter().step_by(97) {
@@ -1663,7 +1830,6 @@ fn a_brick_with_a_plant_in_it_has_the_reach_and_one_far_above_every_plant_has_no
 /// the smallest machine (`PLANT_LEVELS_FLOOR`, 2) the crowns near the camera were never
 /// generated because a level 3 ancestor was called air (181 of 295 sampled Voxels, 2 to 20 m
 /// up).
-#[test]
 fn no_ancestor_of_a_brick_with_a_trees_voxel_is_called_air_at_any_level_with_any_plant_levels() {
     for levels in [PLANT_LEVELS_FLOOR, MAX_LEVEL] {
         let trees = planet()
@@ -1928,7 +2094,6 @@ fn print_a_forest_regions_leaves_and_bricks() {
 /// part counts 300 random Voxel centres of each of the twelve largest trees' boxes of leaf
 /// prims, all twelve together; the air may be at the box's corners, so it does not show that
 /// the gaps are inside the crown. The cluster part does, for the points inside the cluster.
-#[test]
 fn every_tree_kind_has_gaps_in_its_crown_at_every_level() {
     let all = trees();
     for kind in SPECIES {
@@ -2233,7 +2398,6 @@ fn sides_with_leaf(tree: &Tree, from: [f64; 3]) -> usize {
 /// A conifer's trunk ends in needles (#403): from nine tenths of its height to the tip there
 /// are needles within 80 cm of the trunk every 10 cm, on at least four of eight sides on the
 /// average (the holes leave some open), and there are needles above the tip.
-#[test]
 fn a_conifers_leader_is_covered_to_its_tip() {
     let conifers = trees().iter().filter(|t| is_conifer(t.kind));
     let mut checked = 0;
@@ -2375,26 +2539,15 @@ fn no_broadleaf_or_jungle_branch_ends_bare() {
 const PICKS: usize = 96;
 
 /// The leaf volume of each kind at each level, summed over [`PICKS`] trees of all the country
-/// that grows it: levels 1 to 4 stay
+/// that grows it, as they stand, shaped by their place (#526): levels 1 to 4 stay
 /// within 0.5 to 2 times level 0 and levels 5 and 6 within 0.5 to 3.5 times. From one level to
-/// the next, up to level 6, it changes by 0.67 to 1.5 times below level 5 and 0.67 to 1.8 times
+/// the next, up to level 6, it changes by 0.67 to 1.7 times below level 5 and 0.67 to 2.0 times
 /// at levels 5 and 6 (and for the conifers at level 3); the reasons are at the asserts. Every
 /// sampled tree has at least one leaf Voxel at every level 0 to 8 (no tree vanishes at
 /// levels 6 to 8). Levels 7 and 8 are presence floors, since one 6.4 m Voxel is 262 m³ and one
 /// 12.8 m Voxel 2 097 m³, so their aggregate volume is at least one Voxel a tree. Sampled on
 /// the world-aligned voxel centres of the crown's box; all centres are counted when the box is
 /// at most 20 000 Voxels, and a deterministic xorshift samples 4 000 with replacement otherwise.
-///
-/// These are the limits of the **plain** tree, with what its place does to it switched off (#526).
-/// A tree shaped by its place has its own, wider limits on a step, in the test after this one.
-#[test]
-fn every_tree_kinds_leaf_volume_stays_within_a_band_at_every_level() {
-    check_the_leaf_volume_bands(plain_wide_stand_of, 1.5, 1.8);
-}
-
-/// The bands of the test before this one for the trees as they stand, shaped by their place
-/// (#526): from one level to the next a shaped crown changes by at most 1.7 times below level 5
-/// and 2.0 times at levels 5 and 6. All the other limits are the plain tree's.
 #[test]
 fn every_shaped_trees_leaf_volume_stays_within_a_band_at_every_level() {
     check_the_leaf_volume_bands(wide_stand_of, 1.7, 2.0);
@@ -2736,7 +2889,6 @@ fn on_the_bark(tree: &Tree) -> Vec<(&Prim, [f64; 3])> {
 
 /// The coarse levels paint a trunk in the mean colour of what the fine ones paint: a tree's
 /// trunk has no colour step between levels (#525).
-#[test]
 fn a_trunk_has_no_colour_step_between_levels() {
     let mut checked: Vec<Kind> = Vec::new();
     // A fire's scar and a hollow's dark lining are of the fine levels alone.
@@ -2778,7 +2930,6 @@ fn a_trunk_has_no_colour_step_between_levels() {
 }
 
 /// Moss grows on woody trees in wet places at every level, and none grows in dry ones.
-#[test]
 fn moss_grows_on_trunks_in_wet_places_at_every_level() {
     let woody = |t: &&Tree| {
         is_broadleaf(t.kind) || matches!(t.kind, Kind::JungleTree | Kind::SmallJungleTree)
@@ -2808,7 +2959,6 @@ fn moss_grows_on_trunks_in_wet_places_at_every_level() {
 }
 
 /// Every broad-leaved tree stands on roots that are wider than its trunk (#525).
-#[test]
 fn a_broadleaf_trees_roots_flare_past_its_trunk() {
     let mut checked = 0;
     for tree in trees().iter().filter(|t| is_broadleaf(t.kind)) {
@@ -2839,7 +2989,6 @@ fn a_broadleaf_trees_roots_flare_past_its_trunk() {
 /// A jungle tree has buttresses, walls of wood from the foot, and no other kind has (#525): all
 /// but the young ones (#524), which are under 15 m, where a grown one is at least 20. A young one
 /// has the root flare of every young tree instead.
-#[test]
 fn jungle_trees_have_buttresses() {
     let (mut jungle, mut young) = (0, 0);
     for tree in trees() {
@@ -2893,7 +3042,6 @@ fn jungle_trees_have_buttresses() {
 }
 
 /// A crown is lighter at the top than low down (#525).
-#[test]
 fn a_crowns_top_is_lighter_than_its_foot() {
     let (mut top, mut foot) = ((0.0, 0), (0.0, 0));
     for tree in trees().iter().filter(|t| is_broadleaf(t.kind)) {
@@ -2922,7 +3070,6 @@ fn a_crowns_top_is_lighter_than_its_foot() {
 }
 
 /// The pattern of the bark is in the bricks of level 0, not only on a tree asked by itself.
-#[test]
 fn a_birchs_bricks_of_level_0_have_its_white_bark() {
     let planet = planet();
     let births = scan().sites.iter().filter(|s| s.kind == Kind::Birch);

@@ -202,7 +202,7 @@ except `timing`.
   constants). It is the one number to compare: `bins/client/src/bench/streaming-counts.golden` has the committed value, a check
   in a unit test (`the_counts_are_the_committed_ones`, in `the_checks_of_the_shared_run`; it needs
   no GPU, so it runs on Linux and, on `main`, on Windows) and `tests/bench.rs` check it. When a change to the streaming code moves the counts on
-  purpose, the test prints the new hash; put it in the file and say why in the PR. **The committed hash is the stepped run with the speed scale on** (#168); the run with the scale **off** is what the stepped mode counted before #168 and has its own test (`with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it`). The values the committed hash has had, with the commit and the reason, are in [`bench-history.md`](bench-history.md), "2026-11-12, #181 and #162" and the notes at its end.
+  purpose, the test prints the new hash; put it in the file and say why in the PR. **The committed hash is the stepped run with the speed scale on** (#168); the run with the scale **off** is what the stepped mode counted before #168 (its check was dropped with #713). The values the committed hash has had, with the commit and the reason, are in [`bench-history.md`](bench-history.md), "2026-11-12, #181 and #162" and the notes at its end.
 - `upload`: bytes written to the GPU per frame (`bytes`: `total`, `max`, frames and frames with
   any) and the belt copies per frame (`writes`, the same, each a copy with a barrier of
   its own: neighbouring ranges of a patch are joined into one when they are within `COPY_GAP`
@@ -340,7 +340,8 @@ thread. What it is:
   seeded by the brick's running number, its result passed to `black_box`. The rounds for a µs are
   calibrated once per process (the median of 15 samples of 0.2 ms).
 - **It changes nothing generated**: not which bricks, not what they hold, not the counts hash
-  (`planet_gen::cost`, and the client's test `the_extra_cost_changes_no_count_of_the_stepped_run`).
+  (`planet_gen::cost`, and the check `the_extra_cost_changes_no_count_of_the_stepped_run` in
+  `the_checks_of_the_shared_run`).
 - **The report says what it did**: `streaming_real_time.gen_extra_us_asked` (`N`; 0 with no hook),
   `gen_extra_us_measured` (the wall-clock mean of a charge over every charge of the finished runs, in
   µs: a little over `N` on a busy machine, since a worker preempted in a charge counts its wait; 0
