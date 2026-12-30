@@ -1521,8 +1521,7 @@ fn on_a_machine_of_2_threads_the_boost_is_held_to_the_ground_that_is_made_and_go
 /// same flight on 1, on 4 and on all of the machine's threads is the same to the bit.
 #[test]
 fn the_boost_is_the_same_on_1_4_and_all_threads() {
-    let hashes: Vec<u64> = [1, 4, machine::threads().max(2)]
-        .into_iter()
+    let hashes: Vec<u64> = machine::thread_counts([1, 4, machine::threads().max(2)])
         .map(|threads| boosted_flight(Ground::ceiling_for(DEV_BOX), Some(threads), 3).hash)
         .collect();
     assert!(hashes.iter().all(|&h| h == hashes[0]), "{hashes:x?}");

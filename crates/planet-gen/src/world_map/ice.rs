@@ -32,7 +32,7 @@
 mod fjord;
 
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use machine::{par_chunks, par_fill, par_pieces};
 
@@ -1019,13 +1019,14 @@ pub(super) fn around(size: u32, t: usize) -> [usize; 8] {
 fn limit_walls(heights: &mut [i16], mask: &mut [u8], size: u32, radius: f64, threads: usize) {
     let per_metre = f64::from(ELEVATION_UNITS_PER_METRE);
     let floor = (FLOOR_METRES * per_metre) as i32;
+    let count = mask.len();
     let position = |t: usize| {
         let (face, i, j) = split(size, t);
         centre(size, face, i, j).map(|c| c * radius)
     };
-    let mut active: Vec<u32> = par_pieces(mask.len().div_ceil(PIECE), threads, |piece| {
+    let mut active: Vec<u32> = par_pieces(count.div_ceil(PIECE), threads, |piece| {
         let from = piece * PIECE;
-        (from..(from + PIECE).min(mask.len()))
+        (from..(from + PIECE).min(count))
             .filter(|&t| {
                 mask[t] != 0
                     || around(size, t)
@@ -1036,6 +1037,12 @@ fn limit_walls(heights: &mut [i16], mask: &mut [u8], size: u32, radius: f64, thr
             .collect::<Vec<_>>()
     })
     .concat();
+    // The next round's active texels are marked in a bitset as the changes are found; the touched
+    // words are listed when a word goes from empty to marked, so only those are read and cleared.
+    let words = count.div_ceil(64);
+    let marked: Vec<AtomicU64> = (0..words).map(|_| AtomicU64::new(0)).collect();
+    let touched: Vec<AtomicU32> = (0..words).map(|_| AtomicU32::new(0)).collect();
+    let touched_len = AtomicUsize::new(0);
     while !active.is_empty() {
         let last: &[i16] = heights;
         let changed: Vec<(u32, i16)> = par_pieces(active.len().div_ceil(PIECE), threads, |piece| {
@@ -1047,8 +1054,9 @@ fn limit_walls(heights: &mut [i16], mask: &mut [u8], size: u32, radius: f64, thr
                     return None;
                 }
                 let p = position(t as usize);
+                let near = around(size, t as usize);
                 let mut z = here;
-                for n in around(size, t as usize) {
+                for &n in &near {
                     if n == usize::MAX {
                         continue;
                     }
@@ -1062,23 +1070,42 @@ fn limit_walls(heights: &mut [i16], mask: &mut [u8], size: u32, radius: f64, thr
                     let d = apart.iter().map(|a| a * a).sum::<f64>().sqrt();
                     z = z.min(base + (WALL_LIMIT * d * per_metre) as i32);
                 }
-                (z < here).then_some((t, z as i16))
+                if z >= here {
+                    return None;
+                }
+                for &n in &near {
+                    if n == usize::MAX {
+                        continue;
+                    }
+                    let word = n >> 6;
+                    if marked[word].fetch_or(1u64 << (n & 63), Ordering::Relaxed) == 0 {
+                        let slot = touched_len.fetch_add(1, Ordering::Relaxed);
+                        touched[slot].store(word as u32, Ordering::Relaxed);
+                    }
+                }
+                Some((t, z as i16))
             });
             limited.collect::<Vec<_>>()
         })
-        .concat();
+        .into_iter()
+        .flatten()
+        .collect();
         for &(t, z) in &changed {
             heights[t as usize] = z;
             mask[t as usize] = mask[t as usize].max(1);
         }
-        active = changed
-            .iter()
-            .flat_map(|&(t, _)| around(size, t as usize))
-            .filter(|&n| n != usize::MAX)
-            .map(|n| n as u32)
-            .collect();
-        active.sort_unstable();
-        active.dedup();
+        let mut next = Vec::new();
+        let used = touched_len.swap(0, Ordering::Relaxed);
+        for slot in &touched[..used] {
+            let word = slot.load(Ordering::Relaxed) as usize;
+            let mut bits = marked[word].swap(0, Ordering::Relaxed);
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                next.push((word * 64 + bit) as u32);
+                bits &= bits - 1;
+            }
+        }
+        active = next;
     }
 }
 

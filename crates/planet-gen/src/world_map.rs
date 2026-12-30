@@ -40,6 +40,7 @@
 //! must bump [`GENERATOR_VERSION`](crate::GENERATOR_VERSION), which also keys the map's cache on
 //! disk (with saves), and update the golden hash in `tests/golden.rs`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -413,6 +414,8 @@ pub struct ElevationCell {
     a: [[f64; 3]; 4],
     /// The Biome and temperature byte of the same four texels (#294).
     biomes: [(BiomeId, u8); 4],
+    /// The corners in the order of their Biomes' rows ([`Blend::biomes`]).
+    order: [usize; 4],
     /// The slope of the same four texels ([`WorldMap::texel_steepness`]).
     steepness: [f64; 4],
 }
@@ -605,7 +608,8 @@ fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
 fn by_biome(biomes: [BiomeId; 4]) -> [usize; 4] {
     let mut order = [0, 1, 2, 3];
     let table = biomes::table();
-    order.sort_unstable_by_key(|&k| table.get(biomes[k]).blend_order);
+    let keys = biomes.map(|b| table.get(b).blend_order);
+    order.sort_unstable_by_key(|&k| keys[k]);
     order
 }
 
@@ -653,21 +657,36 @@ impl WarpCache {
     ) -> [f64; 3] {
         warp.warped_direction(point, size, &mut self.inner)
     }
+
+    /// [`WarpCache::warped_direction`] with the point's distance from the centre given.
+    pub(crate) fn warped_direction_with_radius(
+        &mut self,
+        warp: &warp::Warp,
+        point: [f64; 3],
+        radius: f64,
+        size: f64,
+    ) -> [f64; 3] {
+        warp.warped_direction_with_radius(point, radius, size, &mut self.inner)
+    }
 }
 
 impl Blend {
     fn new(corners: [Corner; 4], fx: f64, fy: f64) -> Blend {
+        Self::with_order(corners, by_biome(corners.map(|c| c.1)), fx, fy)
+    }
+
+    /// [`Blend::new`] with the corners' order by Biome row found already.
+    fn with_order(corners: [Corner; 4], order: [usize; 4], fx: f64, fy: f64) -> Blend {
         let bilinear = bilinear_weights(fx, fy);
         let byte: f64 = bilinear
             .iter()
             .zip(&corners)
             .map(|(w, c)| w * f64::from(c.2))
             .sum();
-        let kept = kept_weights(fx, fy);
+        let kept = bilinear.map(|w| (w - BLEND_FLOOR).max(0.0));
         let total: f64 = kept.iter().sum();
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
         let [s00, s10, s01, s11] = corners.map(|c| c.3);
-        let order = by_biome(corners.map(|c| c.1));
         Blend {
             biomes: order.map(|k| corners[k].1),
             weights: order.map(|k| kept[k] / total),
@@ -701,12 +720,27 @@ impl ElevationCell {
         size: f64,
         cache: &mut WarpCache,
     ) -> Option<(Fields, Blend)> {
-        let moved = map.warped_direction(direction, size, cache);
+        self.fields_and_blend_or_moved(map, direction, crate::distance(direction), size, cache)
+            .ok()
+    }
+
+    /// [`ElevationCell::fields_and_blend_sized`] where the caller has already found the point's
+    /// distance from the centre; `Err` with the warped direction if the point is outside this
+    /// cell, so that the fallback does not move the point a second time.
+    pub(crate) fn fields_and_blend_or_moved(
+        &self,
+        map: &WorldMap,
+        direction: [f64; 3],
+        radius: f64,
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> Result<(Fields, Blend), [f64; 3]> {
+        let moved = map.warped_direction_with_radius(direction, radius, size, cache);
         let (face, x, y) = position(self.size, moved);
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         if (face, i, j) != (self.face, self.i, self.j) {
-            return None;
+            return Err(moved);
         }
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
@@ -721,14 +755,14 @@ impl ElevationCell {
                 self.steepness[k],
             )
         });
-        Some((
+        Ok((
             Fields {
                 elevation,
                 rough,
                 drainage,
                 ice: map.ice_in_cell(face, i, j, fx, fy),
             },
-            Blend::new(corners, fx, fy),
+            Blend::with_order(corners, self.order, fx, fy),
         ))
     }
 }
@@ -783,6 +817,12 @@ pub struct BuildTimes {
     pub texels: Duration,
     /// Baking the coarse Climate grid that the Weather is worked out from (#320, #321).
     pub climate_grid: Duration,
+    /// Laying the Glaciers (#418).
+    pub glaciers_laid: Duration,
+    /// The derived water: the river and wet bitmasks.
+    pub water: Duration,
+    /// The blocks of texels that the Planet reads its ground from, and their rivers.
+    pub blocks: Duration,
     /// The Spawn search (#262): the tries, their scoring and the line-of-sight tests.
     pub spawn: Duration,
     /// The whole build.
@@ -1499,10 +1539,13 @@ impl WorldMap {
             seed: noise::salt(seed, 0x676c_6163_6965),
         });
         drop(glaciated);
+        let glaciers_took = lap();
         let (river, wet) = derived_water(size, radius, &|i| texels[i], threads);
+        let water_took = lap();
         let mut blocks = blocks::Blocks::build(size, &|i| Some(texels[i]), threads)
             .expect("every texel of a fresh map is one");
         blocks.mark_rivers(&river, &|i| texels[i], threads);
+        let blocks_took = lap();
         let map = WorldMap {
             uid: next_uid(),
             seed,
@@ -1545,6 +1588,9 @@ impl WorldMap {
             climate: climate_took,
             texels: texels_took,
             climate_grid: climate_grid_took,
+            glaciers_laid: glaciers_took,
+            water: water_took,
+            blocks: blocks_took,
             spawn: spawn_took,
             total: started.elapsed(),
             threads,
@@ -1778,6 +1824,18 @@ impl WorldMap {
         cache: &mut WarpCache,
     ) -> [f64; 3] {
         cache.warped_direction(&self.warp(), direction, size)
+    }
+
+    /// [`WorldMap::warped_direction`] where the caller already has the point's distance from the
+    /// centre: the same direction, without the square root taken again.
+    pub(crate) fn warped_direction_with_radius(
+        &self,
+        direction: [f64; 3],
+        radius: f64,
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> [f64; 3] {
+        cache.warped_direction_with_radius(&self.warp(), direction, radius, size)
     }
 
     /// [`WorldMap::warped_direction`] with a fresh cache, for a lookup of the finest level.
@@ -2744,6 +2802,28 @@ impl WorldMap {
         self.field_range_with(directions, size, true)
     }
 
+    /// The least that [`Fields::ice`] can be over the box of `directions` for Voxels `size` wide:
+    /// `None` where some of it may have no ice, or where the box is over more than a few texels.
+    pub(crate) fn ice_floor(&self, directions: &[[f64; 3]], size: f64) -> Option<f64> {
+        /// The most cells of the map along a side that are read, so that a coarse brick's box
+        /// costs no scan.
+        const CELLS: i32 = 4;
+        if self.glaciers.is_empty() {
+            return None;
+        }
+        let (low, high) = warp::direction_box(directions)?;
+        let warped = self.warp().warped_box_quick(low, high, size);
+        let FaceBox { face, x, y } = self.hull_of_box(warped)?;
+        // The hull is in cells' coordinates: a cell is read between its texel and the next.
+        let span = |(lo, hi): (f64, f64)| (crate::floor_i32(lo), crate::floor_i32(hi) + 1);
+        let (i, j) = (span(x), span(y));
+        if i.1 - i.0 > CELLS || j.1 - j.0 > CELLS {
+            return None;
+        }
+        let least = self.glaciers.lowest(face, i, j)?;
+        Some(self.ice_height(f64::from(least)))
+    }
+
     /// [`WorldMap::field_range_sized`] with the warp's range over the box not worked out lattice
     /// point by lattice point: looser by a few Voxels, and a good deal cheaper.
     pub(crate) fn field_range_loose(&self, directions: &[[f64; 3]], size: f64) -> FieldRange {
@@ -2932,16 +3012,18 @@ impl WorldMap {
         (i0 == i1 && j0 == j1).then(|| {
             let [a00, a10, a01, a11] = [(0, 0), (1, 0), (0, 1), (1, 1)]
                 .map(|(di, dj)| self.fields_beyond(face, i0 + di, j0 + dj));
+            let biomes = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| {
+                let (_, biome, temperature, _) = self.corner_beyond(face, i0 + di, j0 + dj);
+                (biome, temperature)
+            });
             ElevationCell {
                 size: self.size,
                 face,
                 i: i0,
                 j: j0,
                 a: [a00, a10, a01, a11],
-                biomes: [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| {
-                    let (_, biome, temperature, _) = self.corner_beyond(face, i0 + di, j0 + dj);
-                    (biome, temperature)
-                }),
+                order: by_biome(biomes.map(|b| b.0)),
+                biomes,
                 steepness: [(0, 0), (1, 0), (0, 1), (1, 1)]
                     .map(|(di, dj)| self.texel_steepness(face, i0 + di, j0 + dj)),
             }
@@ -3389,38 +3471,64 @@ fn erode(
     let moved = |from: i32, to: i32, talus: i32| (from - to - talus).max(0) / 8;
     let width = size as usize;
     let mut next = vec![0i16; heights.len()];
+    // Most of the land comes to rest within a few steps, and a texel's height after a step depends
+    // only on it and its four neighbours before it. So a tile whose texels, and those next to it,
+    // did not change in the last step is not worked out again: the buffer it would be written to
+    // still holds it, from two steps back, when it did not change either.
+    let tiles = ErodeTiles::new(size);
+    let changed: Vec<AtomicBool> = (0..tiles.count()).map(|_| AtomicBool::new(false)).collect();
+    let mut active = vec![true; tiles.count()];
     for _ in 0..size / 16 {
         let last: &[i16] = heights;
         // Pieces are runs of rows, so that a piece is a fixed number of whole rows of a face
         // (a face is `size` rows, and a piece never starts in the middle of one).
         par_chunks(&mut next, width * ERODE_ROWS, threads, |from, chunk| {
             let (mut face, mut i, mut j) = split(size, from);
-            for (k, slot) in chunk.iter_mut().enumerate() {
-                let index = from + k;
-                let here = i32::from(last[index]);
-                let talus_here = talus_of[usize::from(young[index])];
-                let around = if i > 0 && j > 0 && i + 1 < size && j + 1 < size {
-                    [index - 1, index + 1, index - width, index + width]
+            let mut k = 0;
+            while k < chunk.len() {
+                // The run of one row in one tile.
+                let tile = tiles.of(face, i, j);
+                let run = (ERODE_TILE - i % ERODE_TILE).min(size - i) as usize;
+                let run = run.min(chunk.len() - k);
+                if !active[tile] {
+                    k += run;
+                    i += run as u32;
                 } else {
-                    [0, 1, 2, 3].map(|side| {
-                        let (f, i, j) = step(size, face, i, j, side);
-                        join(size, f, i, j)
-                    })
-                };
-                let (mut shed, mut gained) = (0, 0);
-                for n in around {
-                    let mut talus = talus_here.max(talus_of[usize::from(young[n])]);
-                    let height = i32::from(last[n]);
-                    // The mask is read only where the ground would move without it (a wall's talus
-                    // is no smaller): most texels do not move, and the pass is over all of them.
-                    if (here - height).abs() > talus && (carved_at(index) || carved_at(n)) {
-                        talus = talus.max(wall);
+                    let mut moving = false;
+                    for slot in chunk[k..k + run].iter_mut() {
+                        let index = from + k;
+                        k += 1;
+                        let here = i32::from(last[index]);
+                        let talus_here = talus_of[usize::from(young[index])];
+                        let around = if i > 0 && j > 0 && i + 1 < size && j + 1 < size {
+                            [index - 1, index + 1, index - width, index + width]
+                        } else {
+                            [0, 1, 2, 3].map(|side| {
+                                let (f, i, j) = step(size, face, i, j, side);
+                                join(size, f, i, j)
+                            })
+                        };
+                        let (mut shed, mut gained) = (0, 0);
+                        for n in around {
+                            let mut talus = talus_here.max(talus_of[usize::from(young[n])]);
+                            let height = i32::from(last[n]);
+                            // The mask is read only where the ground would move without it (a wall's talus
+                            // is no smaller): most texels do not move, and the pass is over all of them.
+                            if (here - height).abs() > talus && (carved_at(index) || carved_at(n)) {
+                                talus = talus.max(wall);
+                            }
+                            shed += moved(here, height, talus);
+                            gained += moved(height, here, talus);
+                        }
+                        let after = (here - shed + gained) as i16;
+                        moving |= after != last[index];
+                        *slot = after;
+                        i += 1;
                     }
-                    shed += moved(here, height, talus);
-                    gained += moved(height, here, talus);
+                    if moving {
+                        changed[tile].store(true, Ordering::Relaxed);
+                    }
                 }
-                *slot = (here - shed + gained) as i16;
-                i += 1;
                 if i == size {
                     (i, j) = (0, j + 1);
                     if j == size {
@@ -3430,11 +3538,86 @@ fn erode(
             }
         });
         std::mem::swap(heights, &mut next);
+        par_fill(&mut active, PIECE, threads, |tile| {
+            std::iter::once(tile as u32)
+                .chain(tiles.around(tile))
+                .any(|t| changed[t as usize].load(Ordering::Relaxed))
+        });
+        if !active.contains(&true) {
+            break;
+        }
+        for flag in &changed {
+            flag.store(false, Ordering::Relaxed);
+        }
     }
 }
 
-/// Rows of texels in a piece of the erosion's step.
+/// Rows of texels in a piece of the erosion's step, and in a tile.
 const ERODE_ROWS: usize = 8;
+/// Texels of a tile of the erosion's step along a row.
+const ERODE_TILE: u32 = 32;
+
+/// The tiles of the thermal erosion, [`ERODE_TILE`] texels along a row by [`ERODE_ROWS`] rows, and
+/// which tiles each one reads the heights of: the ones next to it on its face and, on a face's
+/// edge, on the adjacent face.
+struct ErodeTiles {
+    across: u32,
+    down: u32,
+    /// The tiles each tile reads, `starts[t]..starts[t + 1]` of `next`.
+    starts: Vec<u32>,
+    next: Vec<u32>,
+}
+
+impl ErodeTiles {
+    fn new(size: u32) -> ErodeTiles {
+        let rows = ERODE_ROWS as u32;
+        let (across, down) = (size.div_ceil(ERODE_TILE), size.div_ceil(rows));
+        let mut tiles = ErodeTiles {
+            across,
+            down,
+            starts: vec![0],
+            next: Vec::new(),
+        };
+        let mut found = Vec::new();
+        for face in 0..6 {
+            for y in 0..down {
+                for x in 0..across {
+                    let (i0, i1) = (x * ERODE_TILE, ((x + 1) * ERODE_TILE).min(size));
+                    let (j0, j1) = (y * rows, ((y + 1) * rows).min(size));
+                    found.clear();
+                    // Across each of the tile's four sides: the texels on the other side of it.
+                    let sides = (j0..j1)
+                        .flat_map(|j| [(i0, j, 0), (i1 - 1, j, 1)])
+                        .chain((i0..i1).flat_map(|i| [(i, j0, 2), (i, j1 - 1, 3)]));
+                    for (i, j, side) in sides {
+                        let (f, i, j) = step(size, face, i, j, side);
+                        found.push(tiles.of(f, i, j) as u32);
+                    }
+                    found.sort_unstable();
+                    found.dedup();
+                    tiles.next.extend_from_slice(&found);
+                    tiles.starts.push(tiles.next.len() as u32);
+                }
+            }
+        }
+        tiles
+    }
+
+    fn count(&self) -> usize {
+        6 * (self.across * self.down) as usize
+    }
+
+    fn of(&self, face: usize, i: u32, j: u32) -> usize {
+        let tile = (j / ERODE_ROWS as u32) * self.across + i / ERODE_TILE;
+        face * (self.across * self.down) as usize + tile as usize
+    }
+
+    fn around(&self, tile: usize) -> impl Iterator<Item = u32> {
+        self.next[self.starts[tile] as usize..self.starts[tile + 1] as usize]
+            .iter()
+            .copied()
+    }
+}
 
 /// The steepest slope from texel `index` to one of its four neighbours: the rise over the run,
 /// where a texel is `radius_units * pi / 2 / size` elevation units wide (25 cm, as the heights').
@@ -3778,7 +3961,7 @@ mod tests {
     fn the_wet_bits_are_the_same_at_1_4_and_all_threads_and_are_where_the_water_is() {
         let m = map();
         let (river, alone) = derived_water(m.size, m.radius, &|i| m.texel_at(i), 1);
-        for threads in [4, machine::threads(), 3 * machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
             assert_eq!(
                 derived_water(m.size, m.radius, &|i| m.texel_at(i), threads),
                 (river.clone(), alone.clone()),

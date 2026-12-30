@@ -714,11 +714,12 @@ impl Planet {
         let mut found = [None; SLOTS as usize];
         let crowned = sites.iter().filter(|site| site.kind.leaf().is_some());
         for (slot, site) in found.iter_mut().zip(crowned) {
+            let (height, crown) = site.about();
             *slot = Some(Neighbour {
                 anchor: site.spot.anchor,
-                height: site.about_height(),
+                height,
                 kind: site.kind,
-                crown: site.about_crown(),
+                crown,
                 dead: self.fate(site).is_some(),
             });
         }

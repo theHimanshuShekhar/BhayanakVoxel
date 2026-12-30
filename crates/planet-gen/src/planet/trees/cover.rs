@@ -724,7 +724,7 @@ mod tests {
         };
         let alone = hashes(1);
         assert_eq!(alone.len(), 7 * 7 * 7);
-        for threads in [4, machine::threads(), 3 * machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
             assert_eq!(hashes(threads), alone, "{threads} threads");
         }
         // Coarse bricks (levels 1 and 2) and the clumps' own hash, from fresh threads.
@@ -742,13 +742,13 @@ mod tests {
             })
         };
         let alone = coarse(1);
-        for threads in [4, machine::threads(), 3 * machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
             assert_eq!(coarse(threads), alone, "{threads} threads");
         }
         let (_, low, high) = scan().boxes[0];
         let first = planet().cover_hash(low, high);
         assert_ne!(first, planet().plants_hash(low, high));
-        for threads in [1, 4, machine::threads()] {
+        for threads in machine::thread_counts([1, 4, machine::threads()]) {
             let hashes = machine::par_pieces(threads, threads, |_| planet().cover_hash(low, high));
             assert!(hashes.iter().all(|&h| h == first), "{threads} threads");
         }

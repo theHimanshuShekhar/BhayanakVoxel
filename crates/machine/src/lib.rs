@@ -713,6 +713,14 @@ pub fn with_cores<R>(cores: usize, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// `counts` in their order, each one once. A test that does the same work at 1, 4 and all of the
+/// threads (ADR 0003) goes through it, so that a machine of 4 does the work at 4 once.
+pub fn thread_counts<const N: usize>(counts: [usize; N]) -> impl Iterator<Item = usize> {
+    (0..N)
+        .filter(move |&i| !counts[..i].contains(&counts[i]))
+        .map(move |i| counts[i])
+}
+
 /// The profile's threads, without waiting for the card ([`expect_card`]): they do not depend on
 /// it, and the loading that they do goes on while it is read.
 pub(crate) fn own_threads() -> usize {

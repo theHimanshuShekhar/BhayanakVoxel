@@ -552,7 +552,7 @@ mod tests {
             alone.iter().any(|&(_, beard)| beard),
             "no beard in the bricks"
         );
-        for threads in [4, machine::threads()] {
+        for threads in machine::thread_counts([4, machine::threads()]) {
             assert_eq!(bricks(threads), alone, "{threads} threads");
         }
     }

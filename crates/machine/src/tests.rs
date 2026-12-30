@@ -681,14 +681,14 @@ fn the_pool_helpers_give_the_same_results_at_one_four_and_all_threads() {
         (pieces, map, joined, fill, chunks, folded)
     };
     let one = run(1);
-    for threads in [4, all] {
+    for threads in thread_counts([4, all]) {
         assert_eq!(run(threads), one, "{threads} threads");
     }
 }
 
 #[test]
 fn nested_par_calls_from_inside_a_pool_worker_finish_without_deadlock() {
-    for threads in [2, 4, profile().threads.max(2)] {
+    for threads in thread_counts([2, 4, profile().threads.max(2)]) {
         let outer: Vec<u32> = (0..64).collect();
         let got = par_map(&outer, 1, threads, |&n| {
             let inner: Vec<u32> = (0..8).map(|k| n * 8 + k).collect();

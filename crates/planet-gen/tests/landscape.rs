@@ -390,15 +390,14 @@ fn there_are_many_islands_of_30_km_or_more() {
 const CONTINENT_MAP_SIZE: u32 = 1024;
 
 /// The owner's decision of 2026-11-29 (ADR 0008), at the 100 km home Planet (ADR 0015): 4 to 8
-/// continents on a seed, and no supercontinent (one test a seed, so that they run side by side).
+/// continents on a seed, and no supercontinent.
 /// A continent is a land mass of at least 1.5% of the Planet's area (the 320 km Planet's 20 000
 /// km² measure, which was 1.55%), and the claim is held on the three seeds the ticket's measures
 /// were made on, on the map of [`CONTINENT_MAP_SIZE`]. The largest is at most 44% of the land, so
 /// no seed is a supercontinent (the 50 km Planet's largest is about 41% on the pinned seed; the
 /// scaling tests hold the three radii there).
-fn four_to_eight_continents_and_no_supercontinent(seed: u64) {
-    let map = WorldMap::generate(seed, CONTINENT_MAP_SIZE);
-    let areas = land_masses(&map);
+fn four_to_eight_continents_and_no_supercontinent(seed: u64, map: &WorldMap) {
+    let areas = land_masses(map);
     let land: f64 = areas.iter().sum();
     let radius_km = f64::from(map.radius()) / VOXELS_PER_METRE / 1000.0;
     let threshold = 0.015 * 4.0 * std::f64::consts::PI * radius_km * radius_km;
@@ -414,27 +413,11 @@ fn four_to_eight_continents_and_no_supercontinent(seed: u64) {
     );
 }
 
-#[test]
-fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_3030886828() {
-    four_to_eight_continents_and_no_supercontinent(3_030_886_828);
-}
-
-#[test]
-fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_7() {
-    four_to_eight_continents_and_no_supercontinent(7);
-}
-
-#[test]
-fn a_seed_has_four_to_eight_continents_and_none_is_most_of_the_land_123456789() {
-    four_to_eight_continents_and_no_supercontinent(123_456_789);
-}
-
 /// The Biomes' shares of the land (#293), by area, on the map of [`CONTINENT_MAP_SIZE`] of three
 /// seeds (the ticket's measures: the commonest Biome is 17.3%, 19.5% and 13.2% of the land, the
 /// rarest 0.18%, 0.20% and 0.18%, a Boreal valley): every Biome of wave 1 occurs and none is over a
 /// quarter of the land (a sea Biome is held to its share of the sea only to occur).
-fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land(seed: u64) {
-    let map = WorldMap::generate(seed, CONTINENT_MAP_SIZE);
+fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land(seed: u64, map: &WorldMap) {
     let table = biomes::table();
     let mut area = vec![0.0f64; table.len()];
     let (mut land, mut sea) = (0.0, 0.0);
@@ -466,21 +449,6 @@ fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land(seed: u64) {
     }
 }
 
-#[test]
-fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_3030886828() {
-    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(3_030_886_828);
-}
-
-#[test]
-fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_7() {
-    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(7);
-}
-
-#[test]
-fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_123456789() {
-    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(123_456_789);
-}
-
 /// The snowline on a real map (#293's review, owner): on the map of [`CONTINENT_MAP_SIZE`] of a
 /// seed, by area, (1) the land above the snowline and colder than 0 C is a snow Biome wherever its
 /// family has one (a range or a plain: exactly, no threshold), and so the cold, wet summits are
@@ -490,8 +458,7 @@ fn every_biome_occurs_and_none_is_over_a_quarter_of_the_land_123456789() {
 /// map, tropical land above 4.6 km was 35% Glacial peaks, the land colder than -10 C was 34% Cold
 /// steppe against 9% Snowy plains and the cold, wet land was 74% Alpine highlands: the distance
 /// weighed the moisture as much as the temperature, byte for byte.
-fn the_snowline_holds_on_a_real_map(seed: u64) {
-    let map = WorldMap::generate(seed, CONTINENT_MAP_SIZE);
+fn the_snowline_holds_on_a_real_map(seed: u64, map: &WorldMap) {
     let table = biomes::table();
     let metres = |elevation: i16| f64::from(elevation) / f64::from(ELEVATION_UNITS_PER_METRE);
     // (area that is snow, area) of the four sets.
@@ -575,19 +542,30 @@ fn the_snowline_holds_on_a_real_map(seed: u64) {
     );
 }
 
-#[test]
-fn the_snowline_holds_on_a_real_map_3030886828() {
-    the_snowline_holds_on_a_real_map(3_030_886_828);
+/// The checks of a seed's map of [`CONTINENT_MAP_SIZE`], which is made once: its continents, its
+/// Biomes and its snowline. One test a seed, so that the seeds run side by side. nextest runs each
+/// test in a process of its own, so **do not split the checks of a seed into tests of their own**:
+/// each would make the same map again.
+fn the_checks_of_a_seeds_map(seed: u64) {
+    let map = WorldMap::generate(seed, CONTINENT_MAP_SIZE);
+    four_to_eight_continents_and_no_supercontinent(seed, &map);
+    every_biome_occurs_and_none_is_over_a_quarter_of_the_land(seed, &map);
+    the_snowline_holds_on_a_real_map(seed, &map);
 }
 
 #[test]
-fn the_snowline_holds_on_a_real_map_7() {
-    the_snowline_holds_on_a_real_map(7);
+fn the_map_of_seed_3030886828_has_its_continents_its_biomes_and_its_snowline() {
+    the_checks_of_a_seeds_map(3_030_886_828);
 }
 
 #[test]
-fn the_snowline_holds_on_a_real_map_123456789() {
-    the_snowline_holds_on_a_real_map(123_456_789);
+fn the_map_of_seed_7_has_its_continents_its_biomes_and_its_snowline() {
+    the_checks_of_a_seeds_map(7);
+}
+
+#[test]
+fn the_map_of_seed_123456789_has_its_continents_its_biomes_and_its_snowline() {
+    the_checks_of_a_seeds_map(123_456_789);
 }
 
 #[test]

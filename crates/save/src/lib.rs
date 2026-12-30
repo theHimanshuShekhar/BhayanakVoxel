@@ -1,0 +1,13 @@
+//! Core Save for BhayanakVoxel (#62): one SQLite `world.db` per Save.
+
+pub mod load;
+pub mod paths;
+pub mod schema;
+pub mod writer;
+
+pub use load::{LoadedSave, Restored, apply_to_store, apply_to_store_collect};
+pub use paths::{DATA_VAR, data_dir, data_dir_in, database_path, save_dir, saves_root};
+pub use schema::{BodyRecord, ClockRecord, DivergedBrick, JournalRecord, Meta, SCHEMA_VERSION};
+pub use writer::{
+    JOURNAL_FLUSH, OpenedSave, Save, SaveError, SaveOpen, create, find_or_create, open,
+};
