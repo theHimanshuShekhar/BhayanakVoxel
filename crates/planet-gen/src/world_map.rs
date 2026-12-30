@@ -3059,6 +3059,18 @@ fn install_spawn(mut map: WorldMap, threads: usize) -> WorldMap {
     map
 }
 
+/// Runs the Spawn search on `map` alone, as the build does, and returns the Spawn it found with
+/// the time to make the Planet it reads and the time of the search: for the tools that measure the
+/// search (`examples/spawn_search.rs`) and the tests that hold its answers.
+#[doc(hidden)]
+pub fn search_spawn(map: &Arc<WorldMap>, threads: usize) -> (Spawn, Duration, Duration) {
+    let started = Instant::now();
+    let planet = Planet::from_shared_map(Arc::clone(map));
+    let made = started.elapsed();
+    let spawn = crate::planet::spawn::find(&planet, threads);
+    (spawn, made, started.elapsed() - made)
+}
+
 /// Splits a texel's index into (face, i, j).
 fn split(size: u32, index: usize) -> (usize, u32, u32) {
     let size = size as usize;

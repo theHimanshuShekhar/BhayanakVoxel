@@ -44,10 +44,15 @@ jobs:
           # Debug assertions and overflow checks stay on.
           cargo nextest run --workspace --no-fail-fast \
             --config profile.dev.package.client.opt-level=2 --config profile.dev.package.render.opt-level=2 \
-            --partition hash:${{ matrix.shard }}/${{ matrix.of }} -E "not ($filterset)"
+            --partition hash:${{ matrix.shard }}/${{ matrix.of }} -E "not ($filterset)" 2>&1 | tee nextest.log
         env:
           # Where the golden image test writes actual.png, expected.png and diff.png on a mismatch.
           GOLDEN_FAILURE_DIR: ${{ github.workspace }}/golden-failures
+      # A test that a signal killed judged nothing: list those apart from the failed checks (#712).
+      - name: List the crashed tests apart from the failed ones
+        if: failure()
+        shell: bash
+        run: if [ -f nextest.log ]; then bash .github/scripts/list-crashes.sh nextest.log; fi
       - name: Upload golden image failures
         if: failure()
         uses: actions/upload-artifact@v7

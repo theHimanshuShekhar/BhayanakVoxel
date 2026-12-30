@@ -72,6 +72,13 @@ assertions and overflow checks on.
 cargo-nextest is pinned in `.github/actions/setup-nextest` (the version and the `taiki-e/install-action`
 commit), and the job installs the release binary, not a build.
 
+A failed shard's summary lists the tests that a signal killed apart from the tests that failed a check
+(`.github/scripts/list-crashes.sh`, #712): a killed test judged nothing, so read that list first.
+
+lavapipe alone is given a changed source for the kernels that read the radiance cache
+(`shaders::llvmpipe`): Mesa 25.2.8 crashed without it. A new kernel that reads the cache goes in that
+function's list.
+
 ### Run the same split locally
 
 ```

@@ -171,9 +171,9 @@ pub use curtains::{BEARD_MOSS, LIANA, VINE_LEAVES};
 pub use giants::Grove;
 pub use kelp::{KELP_MEMORY, KELP_WATER};
 pub(in crate::planet) use kinds::Layer;
-pub(crate) use kinds::is_plant_kind;
 use kinds::*;
 pub use kinds::{COVER_KINDS, KIND_NAMES, Kind};
+pub(crate) use kinds::{Mode, is_plant_kind};
 use mix::*;
 #[cfg(test)]
 use place::*;

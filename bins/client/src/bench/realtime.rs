@@ -36,6 +36,13 @@
 //! and on the end cross-check agreeing and finding no hole; it fails if a run had no publish at all
 //! (a path with none changed nothing since the publish before it). A hole that opens and fills
 //! between two frames is still seen at its publish.
+//!
+//! The **quick run** (`--quick`, #708) flies the same paths but starts them when a player has
+//! control, not after the whole resident set is loaded, so it takes a fraction of the time. The
+//! camera is held to the Guard as in the game while the Guard is being made
+//! ([`World::hold_to_guard`]), and between paths it waits for the near ground or a limit
+//! ([`WaitEnded`]), never for the whole set. What cannot be judged with the set part-loaded is
+//! left out of the gates and listed ([`Gates::not_measured`]); holes are gated as ever.
 
 use std::any::Any;
 use std::error::Error;
@@ -79,6 +86,17 @@ const FRAME: Duration = Duration::from_micros(16_667);
 const FLIGHT_METRES_PER_SECOND: f64 = 50.0;
 /// The radii in metres of [`ColdStart::near_complete_s`] (#544).
 pub const NEAR_RADII_M: [u16; 6] = [25, 50, 100, 200, 400, 800];
+/// The radius in metres of the near ground that a quick run waits for between paths (#708), one of
+/// [`NEAR_RADII_M`]: all of level 0 is inside it (`d0` is about 51 m at bias 1), so it is the
+/// sharp ground that a player stands in, and it is the "near" of the loading goal (#551).
+pub const QUICK_NEAR_RADIUS_M: u16 = 100;
+/// How long the near ground must have been in, with the scene at the camera, for a wait of the
+/// quick run to believe it: the measure is made every 100 ms, so one older than the camera's
+/// return to the Spawn is not taken for one of it.
+const NEAR_HELD: Duration = Duration::from_millis(250);
+/// What [`Gates::not_measured`] and [`Memory::note`] say of a run whose set was not complete.
+const SET_NOT_COMPLETE: &str = "the resident set was not complete: these are not the peaks of a \
+                                run with it loaded, and no gate reads them";
 /// How often the store's size is looked at, in frames: it takes the store's read lock.
 const STORE_EVERY: u64 = 6;
 /// Metres above the 2 m flight that the high one flies.
@@ -108,7 +126,14 @@ pub struct Script {
     /// as far ahead as they may be ([`crate::scene_worker::BACKED_UP_SLICE`], or what
     /// `--stream-slice-ms` said).
     pub stream_slice: Duration,
+    /// The quick run (#708): the most that a wait between paths, or a hold that the full run
+    /// makes for the whole set, goes on for. `None` is the full run, which waits for the set.
+    pub quick: Option<Duration>,
 }
+
+/// The limit of a wait of the quick run (#708): long enough for the near ground to come in on the
+/// 4090 and short against the paths, and not an error on a machine that is slower.
+const QUICK_WAIT: Duration = Duration::from_secs(60);
 
 impl Script {
     /// The measurement, at full size: the paths of #143.
@@ -123,6 +148,16 @@ impl Script {
             fill_cap: Duration::from_secs(3 * 3600),
             between_cap: Duration::from_secs(1200),
             stream_slice: crate::scene_worker::BACKED_UP_SLICE,
+            quick: None,
+        }
+    }
+
+    /// These paths as a quick run (#708): started when the player has control, and no wait for the
+    /// whole resident set, each wait that stands in for one ending at the latest at [`QUICK_WAIT`].
+    pub fn quick(self) -> Self {
+        Self {
+            quick: Some(QUICK_WAIT),
+            ..self
         }
     }
 
@@ -138,6 +173,7 @@ impl Script {
             fill_cap: Duration::from_secs(600),
             between_cap: Duration::from_secs(300),
             stream_slice: crate::scene_worker::BACKED_UP_SLICE,
+            quick: None,
         }
     }
 }
@@ -852,7 +888,9 @@ pub struct StillAfterFlight {
     pub cuts: StillCutsReport,
     /// From the frame that ended the hold (the view changes, loading goes on) to the first frame
     /// with no soft misses and nothing waiting: the catch-up of what was held back.
-    pub catch_up: CatchUp,
+    /// Null in a quick run (#708): a time to catch up with the set part-loaded is not the full
+    /// run's.
+    pub catch_up: Option<CatchUp>,
     /// What the look at every split brick found after the catch-up. Must be 0: nothing held back
     /// leaves a hole.
     pub holes_after_catch_up: u64,
@@ -1046,6 +1084,11 @@ pub struct PathReport {
     /// settle time), so this is what a Still view gets when the scene thread works as it does for
     /// the Primary view; [`RunReport::still_after_flight`] is the game's policy.
     pub still_cuts: Option<StillCutsReport>,
+    /// Frames of the path in which the camera was held to the ball that the Guard made so far
+    /// covers ([`World::hold_to_guard`]). Only in a quick run (#708): the full run starts its
+    /// paths with the Guard complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_to_guard_frames: Option<usize>,
 }
 
 /// The time of a part of the jobs' waiting (#251, [`LoaderLatency`]): the mean, the upper bound of
@@ -1181,9 +1224,11 @@ pub struct ColdStart {
     /// thread, seen by the first frame after it (#220). Reported, not gated; the camera's flights
     /// start after the fill, which waits for it, and until then a flying camera is held to 2 km of
     /// the Spawn ([`World::hold_to_guard`]).
-    pub guard_complete_s: f64,
-    /// From the start of the load to the resident set being complete.
-    pub fill_s: f64,
+    /// Null in a quick run (#708) if it was not complete by the end of the paths.
+    pub guard_complete_s: Option<f64>,
+    /// From the start of the load to the resident set being complete. Null in a quick run unless
+    /// it was complete when the player had control.
+    pub fill_s: Option<f64>,
     /// Seconds after control until every drawn brick still waiting for the loader whose box
     /// intersects the 1–5 km ring around the camera is drawn within 1 level (and within 2 levels)
     /// of its band's level (#430); `None` if it never fires. Recorded, not gated: the cold-start
@@ -1277,6 +1322,9 @@ pub struct Memory {
     /// saw it (#439); this is a snapshot of that sampled peak, not of the OS's
     /// `whole_process_peak_mib` (which may have been reached earlier, before this run).
     pub breakdown: MemoryBreakdown,
+    /// Only in a quick run (#708): that the numbers above were taken with the set part-loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 
 /// What the dig of a run came to.
@@ -1341,7 +1389,8 @@ pub struct RunReport {
     pub memory: Memory,
     /// The client's sizing constants against what was measured at full size, with the resident set
     /// complete. Reported; the check of it is not a gate.
-    pub sizing: Sizing,
+    /// Null in a quick run (#708), which never has the set complete.
+    pub sizing: Option<Sizing>,
     /// The view held Still after a flight (#217).
     pub still_after_flight: StillAfterFlight,
     /// A control for the frame time: 180 frames with the camera standing at the Spawn, **not paced**
@@ -1354,6 +1403,43 @@ pub struct RunReport {
     /// crystal country and its mean roughness. Reported, not gated; it says what ground the other
     /// numbers were taken on.
     pub ground: GroundReport,
+    /// Only in a quick run (#708): how it waited between the paths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick: Option<QuickReport>,
+}
+
+/// What a quick run (#708) did in place of waiting for the whole resident set.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct QuickReport {
+    /// The radius of the near ground that a wait ends at ([`QUICK_NEAR_RADIUS_M`]).
+    pub near_radius_m: u16,
+    /// The most that a wait goes on for, seconds.
+    pub wait_limit_s: f64,
+    /// Bricks that the loader still had to make when the first path after the cold start began:
+    /// how far from complete the set was.
+    pub loader_pending_at_first_path: usize,
+    /// The waits between the paths, in order.
+    pub waits: Vec<BetweenWait>,
+}
+
+/// One wait of a quick run at the Spawn, between two paths.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct BetweenWait {
+    /// What came before it.
+    pub after: &'static str,
+    pub seconds: f64,
+    pub ended: WaitEnded,
+}
+
+/// What ended a wait of a quick run. Reaching the limit is not an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum WaitEnded {
+    /// The scene was at the camera and the ground within [`QUICK_NEAR_RADIUS_M`] at its band's
+    /// level.
+    #[serde(rename = "near ground in")]
+    NearGroundIn,
+    #[serde(rename = "limit")]
+    Limit,
 }
 
 /// A measure against what it is held to.
@@ -1389,15 +1475,17 @@ pub struct Gates {
     pub publishes_fewest_in_a_path: u64,
     /// The memory gate has two measures: the scene's buffers in use (not what the GPU reserves) and
     /// the store.
-    pub scene_mib: Limit,
-    pub store_bricks: Limit,
+    /// Null in a quick run (#708), where the set is not complete: see `not_measured`.
+    pub scene_mib: Option<Limit>,
+    pub store_bricks: Option<Limit>,
     /// The whole process's resident peak, in MiB, on a low-end run (#439): checked only when
     /// [`machine::Profile::is_low_end`], and zero on a default run. Checked against
     /// `low_end_process_ram_mib` (5120 MiB); a low-end run whose system reports no peak is over.
-    pub process_ram_mib: Limit,
+    /// Null in a quick run.
+    pub process_ram_mib: Option<Limit>,
     /// The low-end target beside the gate (#439): the same peak against 4608 MiB (4.5 GiB). Over
     /// this is a warning (printed with the bench summary), not a gate; zero on a default run.
-    pub process_ram_target_mib: Limit,
+    pub process_ram_target_mib: Option<Limit>,
     /// Frames on the flights (the flights at 2 m and 50 m, the take-off and the turn) in which the
     /// ground below the frame's camera was drawn coarser than the speed-scaled bands ask
     /// ([`PathReport::camera_soft_miss_frames`]), at the most of a run. The speed-scaled level is
@@ -1416,7 +1504,8 @@ pub struct Gates {
     pub time_to_control_s: Limit,
     /// The settle time after the stop, at the most of the runs (the cap's if one did not settle,
     /// which is over whatever the limit): the scene at the camera, no soft miss, nothing waiting.
-    pub settle_s: Limit,
+    /// Null in a quick run.
+    pub settle_s: Option<Limit>,
     /// The `gi` pass's GPU time (#54), mean and 99th percentile, of the worst path of the worst run:
     /// the pass's own 1.5 ms in the run on the full-size Planet.
     pub gi_mean_ms: Limit,
@@ -1429,6 +1518,37 @@ pub struct Gates {
     /// `starting_bias`: a full-size run of the default profile that did not start at the default
     /// LOD bias ([`ProfileReport`]).
     pub over: Vec<&'static str>,
+    /// What this run could not judge and no gate reads (#708): empty, and left out of the JSON,
+    /// for a full run. A gate listed here is null above, which is not a pass of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_measured: Vec<&'static str>,
+}
+
+/// What a quick run (#708) cannot judge, by name: the gates that are null in it, and the other
+/// numbers that need the whole set.
+pub const NOT_MEASURED_IN_QUICK: [&str; 7] = [
+    "scene_mib",
+    "store_bricks",
+    "process_ram",
+    "settle",
+    "sizing",
+    "fill_time",
+    "catch_up_after_still",
+];
+
+impl Gates {
+    /// A quick run (#708) never has the resident set complete, so the gates that read it are null,
+    /// not over, and listed in `not_measured` with the other numbers that need it.
+    fn leave_out_what_a_quick_run_cannot_judge(&mut self) {
+        self.scene_mib = None;
+        self.store_bricks = None;
+        self.process_ram_mib = None;
+        self.process_ram_target_mib = None;
+        self.settle_s = None;
+        self.over
+            .retain(|&gate| !matches!(gate, "memory" | "process_ram" | "settle"));
+        self.not_measured = NOT_MEASURED_IN_QUICK.to_vec();
+    }
 }
 
 /// Holds `runs` to `budgets`: the worst of the runs for each gate.
@@ -1590,27 +1710,32 @@ pub fn gates(runs: &[RunReport], budgets: &StreamingBudgets, low_end: bool) -> G
     .into_iter()
     .filter_map(|(name, over)| over.then_some(name))
     .collect();
-    Gates {
+    let mut gates = Gates {
         frame_time_p99_ms,
         frame_cpu_p99_ms,
         holes,
         publishes_fewest_in_a_run,
         publishes_fewest_in_a_path,
-        scene_mib,
-        store_bricks,
-        process_ram_mib,
-        process_ram_target_mib,
+        scene_mib: Some(scene_mib),
+        store_bricks: Some(store_bricks),
+        process_ram_mib: Some(process_ram_mib),
+        process_ram_target_mib: Some(process_ram_target_mib),
         camera_soft_miss_frames,
         scene_soft_miss_frames,
         scene_lag_d0_max,
         spawn_ring_s,
         time_to_control_s,
-        settle_s,
+        settle_s: Some(settle_s),
         gi_mean_ms,
         gi_p99_ms,
         gi_paths_timed,
         over,
+        not_measured: Vec::new(),
+    };
+    if runs.iter().any(|r| r.quick.is_some()) {
+        gates.leave_out_what_a_quick_run_cannot_judge();
     }
+    gates
 }
 
 /// Why the mode stopped before its last run was done.
@@ -1630,6 +1755,10 @@ pub struct Failure {
 pub struct RealTimeReport {
     /// `real-time`, as opposed to the stepped mode that `streaming` is.
     pub mode: &'static str,
+    /// Only in a quick run (#708), and then true: the paths ran with the set part-loaded, and
+    /// [`Gates::not_measured`] says what that cannot judge.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
     pub deterministic: bool,
     pub planet: String,
     pub d0: f64,
@@ -1769,6 +1898,7 @@ impl RealTimeReport {
         };
         Self {
             mode: "real-time",
+            quick: runs.iter().any(|r| r.quick.is_some()),
             deterministic: false,
             planet,
             d0,
@@ -2244,6 +2374,8 @@ struct Capture {
     largest: Worst,
     /// The lag of the drawn scene behind the camera at each frame, in Voxels.
     lags: Vec<f64>,
+    /// [`PathReport::held_to_guard_frames`]: set by the path, in a quick run.
+    held_to_guard_frames: Option<usize>,
 }
 
 impl Capture {
@@ -2253,6 +2385,7 @@ impl Capture {
         world.take_longest();
         Self {
             name,
+            held_to_guard_frames: None,
             began: Instant::now(),
             seconds: None,
             frames_done: None,
@@ -2632,6 +2765,7 @@ impl Capture {
             absorb_ms: self.longest.absorb.as_secs_f64() * 1e3,
             settle,
             still_cuts,
+            held_to_guard_frames: self.held_to_guard_frames,
         }
     }
 }
@@ -2772,6 +2906,28 @@ fn soft_miss_under(
     (level > 0 && distance < bands.floor(level) * (1.0 - render::lod::HYSTERESIS)).then_some(level)
 }
 
+/// Watches the scene thread's measure of the near ground ([`QUICK_NEAR_RADIUS_M`]) in a quick run.
+struct NearGround {
+    since: Option<Instant>,
+}
+
+impl NearGround {
+    fn new() -> Self {
+        Self { since: None }
+    }
+
+    /// Whether the scene has been at the camera and the near ground at its band's level for
+    /// [`NEAR_HELD`], as of this frame.
+    fn seen(&mut self, world: &World, at_camera: bool) -> bool {
+        if at_camera && world.stats().near_pass == Some((QUICK_NEAR_RADIUS_M, true)) {
+            self.since.get_or_insert_with(Instant::now).elapsed() >= NEAR_HELD
+        } else {
+            self.since = None;
+            false
+        }
+    }
+}
+
 /// What the frame thread has on the world and the GPU, and the peaks over the frames.
 struct Session<'a> {
     /// A walk or flight that the cold start makes before it measures the near radii (#544), and
@@ -2822,6 +2978,13 @@ struct Session<'a> {
     /// Whether a frame sleeps out the rest of its 60th of a second (false only in the unpaced
     /// control, [`RunReport::unpaced_control`]).
     paced: bool,
+    /// The quick run's wait limit ([`Script::quick`]); `None` in a full run.
+    quick: Option<Duration>,
+    /// The waits of a quick run so far.
+    waits: Vec<BetweenWait>,
+    /// When a frame first found the Guard complete, in a quick run, which keeps watching for it
+    /// after the cold start.
+    guard_seen: Option<Instant>,
 }
 
 /// The frames of the unpaced control.
@@ -2853,6 +3016,9 @@ impl<'a> Session<'a> {
             harness_wait: Duration::ZERO,
             last_ended: None,
             paced: true,
+            quick: None,
+            waits: Vec::new(),
+            guard_seen: None,
             step: "starting".to_string(),
             work_before,
             score_camera: false,
@@ -2904,6 +3070,9 @@ impl<'a> Session<'a> {
             .frame(camera, self.world.scene(), update.as_ref())?;
         let time = began.elapsed();
         let lock_wait = self.look_at_memory();
+        if self.quick.is_some() && self.guard_seen.is_none() && self.world.guard_complete() {
+            self.guard_seen = Some(Instant::now());
+        }
         let after_end = began.elapsed();
         let after = after_end - time;
         let (kind, upload_bytes, patch_bytes) = uploaded(self.world.scene(), update.as_ref());
@@ -3155,7 +3324,67 @@ impl<'a> Session<'a> {
         self.look(camera, false)
     }
 
-    /// The cold start: frames at the Spawn from the first until the resident set is complete.
+    /// Between two paths, with the camera back at `camera`: a full run waits until the resident
+    /// set is complete ([`Session::settle`], an error at its cap), a quick run for the near
+    /// ground, or its limit ([`Session::near_wait`]).
+    fn between(
+        &mut self,
+        camera: &Camera,
+        cap: Duration,
+        after: &'static str,
+    ) -> Result<(), Box<dyn Error>> {
+        match self.quick {
+            None => self.settle(camera, cap, after),
+            Some(limit) => self.near_wait(camera, limit, after),
+        }
+    }
+
+    /// Frames at `camera`, not recorded, until the scene is at it and the ground near it is at its
+    /// band's level, or `limit`; which of the two, and how long, goes in the report (#708).
+    fn near_wait(
+        &mut self,
+        camera: &Camera,
+        limit: Duration,
+        after: &'static str,
+    ) -> Result<(), Box<dyn Error>> {
+        self.step = format!("the near ground's wait after {after}");
+        self.last_ended = None;
+        let began = Instant::now();
+        let mut near = NearGround::new();
+        self.world.measure_near(Some(QUICK_NEAR_RADIUS_M));
+        let ended = loop {
+            let frame = self.frame(camera, false)?;
+            if near.seen(&self.world, frame.at_camera) {
+                break WaitEnded::NearGroundIn;
+            }
+            if began.elapsed() >= limit {
+                break WaitEnded::Limit;
+            }
+        };
+        // Off between the waits, so that the next one starts from a measure of its own.
+        self.world.measure_near(None);
+        self.waits.push(BetweenWait {
+            after,
+            seconds: began.elapsed().as_secs_f64(),
+            ended,
+        });
+        self.look(camera, false)
+    }
+
+    /// `camera` as the game would fly it: held to the ball that the Guard made so far covers,
+    /// while the Guard is not complete (`main.rs`). Only a quick run's world has a Guard hold.
+    fn held(&self, mut camera: Camera) -> (Camera, bool) {
+        let held = self.world.hold_to_guard(camera.position);
+        let moved = held != camera.position;
+        if moved {
+            camera.position = held;
+            camera.carry_up(held);
+        }
+        (camera, moved)
+    }
+
+    /// The cold start: frames at the Spawn from the first until the resident set is complete, or in
+    /// a quick run until the player has control.
     fn cold_start(
         &mut self,
         setup: &Setup,
@@ -3167,6 +3396,8 @@ impl<'a> Session<'a> {
         // A path's first frame has no frame before it, so its `before_ms` is 0.
         self.last_ended = None;
         let mut capture = Capture::start("cold start", &self.world, self.limit_ms);
+        // At the Spawn, where nothing is held.
+        capture.held_to_guard_frames = self.quick.map(|_| 0);
         let mut control = None;
         let mut guard_complete = None;
         let mut far_ring_within_1 = None;
@@ -3181,7 +3412,10 @@ impl<'a> Session<'a> {
         let mut near_from = self.wander.is_none().then_some(Duration::ZERO);
         let mut camera = setup.spawn;
         self.world.measure_near(Some(NEAR_RADII_M[0]));
-        while !self.idle() || control.is_none() || (near_from.is_none() && self.wander.is_some()) {
+        while (self.quick.is_none() && !self.idle())
+            || control.is_none()
+            || (near_from.is_none() && self.wander.is_some())
+        {
             if let (Some(wander), Some(control), None) = (self.wander, control, near_from) {
                 let now = setup.load + began.elapsed();
                 let t = (now.saturating_sub(control)).as_secs_f64();
@@ -3300,7 +3534,8 @@ impl<'a> Session<'a> {
         self.world.measure_far_ring(None);
         self.world.measure_near(None);
         let control = control.expect("the loop ends with control");
-        let fill = setup.load + began.elapsed();
+        // A quick run stops at control, with the set part-loaded unless it was quick to make.
+        let fill = (self.quick.is_none() || self.idle()).then(|| setup.load + began.elapsed());
         let cold = ColdStart {
             world_map_s: setup.world_map_s,
             load_s: setup.load.as_secs_f64(),
@@ -3313,9 +3548,15 @@ impl<'a> Session<'a> {
             // A run that stops at the near radii may stop with the Guard still being made.
             guard_complete_s: guard_complete
                 .or_else(|| self.near_only.then_some(Duration::ZERO))
-                .expect("the loop ends with the Guard complete")
-                .as_secs_f64(),
-            fill_s: fill.as_secs_f64(),
+                .or_else(|| {
+                    assert!(
+                        self.quick.is_some(),
+                        "the loop ends with the Guard complete"
+                    );
+                    None
+                })
+                .map(|d| d.as_secs_f64()),
+            fill_s: fill.map(|d| d.as_secs_f64()),
             far_ring_within_1_s: far_ring_within_1,
             far_ring_within_2_s: far_ring_within_2,
             near_complete_s: near,
@@ -3349,9 +3590,11 @@ impl<'a> Session<'a> {
         let mut capture = Capture::start(name, &self.world, self.limit_ms);
         let began = Instant::now();
         self.score_camera = FLIGHTS.contains(&name);
+        let mut held_frames = 0;
         let camera = loop {
             let t = began.elapsed().as_secs_f64();
-            let camera = at(&self.world, t);
+            let (camera, held) = self.held(at(&self.world, t));
+            held_frames += usize::from(held);
             self.camera_wait = began.elapsed() - Duration::from_secs_f64(t);
             let frame = self.frame(&camera, true)?;
             capture.add(&frame);
@@ -3360,6 +3603,7 @@ impl<'a> Session<'a> {
             }
         };
         self.score_camera = false;
+        capture.held_to_guard_frames = self.quick.map(|_| held_frames);
         self.end_path(capture, &camera, None, None)
     }
 
@@ -3412,10 +3656,9 @@ impl<'a> Session<'a> {
                 // 4096 since 2026-12-16); see `measurements.md`),
                 // and what the path is for is the flip's update.
                 let held = |camera: Camera, next: Leg, absorbed: bool| {
-                    let at_camera = world.lag(camera.position) < crate::world::CAUGHT_UP_LAG;
-                    if (at_camera && (!absorbed || world.caught_up(camera.position)))
-                        || t - since > cap
-                    {
+                    let flown = world.hold_to_guard(camera.position);
+                    let at_camera = world.lag(flown) < crate::world::CAUGHT_UP_LAG;
+                    if (at_camera && (!absorbed || world.caught_up(flown))) || t - since > cap {
                         state.set((next, t));
                     }
                     camera
@@ -3471,8 +3714,15 @@ impl<'a> Session<'a> {
         // The time the camera reached the bottom, once it has.
         let reached = std::cell::Cell::new(None::<f64>);
         let done = std::cell::Cell::new(false);
-        let cap = HELD_HOLD_CAP.as_secs_f64();
-        self.path_until(
+        // A quick run does not wait for the whole set: the near ground of the Spawn under the sea,
+        // or the limit of its waits.
+        let quick = self.quick;
+        let cap = quick.unwrap_or(HELD_HOLD_CAP).as_secs_f64();
+        let mut near = NearGround::new();
+        if quick.is_some() {
+            self.world.measure_near(Some(QUICK_NEAR_RADIUS_M));
+        }
+        let report = self.path_until(
             "held under the sea",
             |world, t| {
                 let radius = (start - t * speed).max(bottom);
@@ -3480,10 +3730,16 @@ impl<'a> Session<'a> {
                 if radius <= bottom {
                     let since = reached.get().unwrap_or(t);
                     reached.set(Some(since));
-                    let settled = world.lag(camera.position) < crate::world::CAUGHT_UP_LAG
-                        && world.caught_up(camera.position)
-                        && world.waiting() == 0
-                        && world.loader().is_some_and(|l| l.pending == 0);
+                    let flown = world.hold_to_guard(camera.position);
+                    let settled = world.lag(flown) < crate::world::CAUGHT_UP_LAG
+                        && world.caught_up(flown)
+                        && match quick {
+                            None => {
+                                world.waiting() == 0
+                                    && world.loader().is_some_and(|l| l.pending == 0)
+                            }
+                            Some(_) => near.seen(world, true),
+                        };
                     if settled || t - since > cap {
                         done.set(true);
                     }
@@ -3491,7 +3747,11 @@ impl<'a> Session<'a> {
                 camera
             },
             |_, _| done.get(),
-        )
+        );
+        if quick.is_some() {
+            self.world.measure_near(None);
+        }
+        report
     }
 
     /// A flight, and then the camera standing where it stopped until no brick is drawn coarser than
@@ -3516,9 +3776,12 @@ impl<'a> Session<'a> {
         self.last_ended = None;
         let mut capture = Capture::start("stop after a flight", &self.world, self.limit_ms);
         let began = Instant::now();
+        let mut held_frames = 0;
         let camera = loop {
             let t = began.elapsed().as_secs_f64();
             let camera = course.along(&self.world, course.ahead, FLIGHT_METRES_PER_SECOND * t, 0.0);
+            let (camera, held) = self.held(camera);
+            held_frames += usize::from(held);
             self.camera_wait = began.elapsed() - Duration::from_secs_f64(t);
             let frame = self.frame(&camera, true)?;
             capture.add(&frame);
@@ -3540,6 +3803,13 @@ impl<'a> Session<'a> {
         // only marked: nothing is held back here, the settle time is of the scene thread at work.
         let mut stillness = Stillness::default();
         let cuts_before = self.world.still_cuts();
+        // A quick run stands until the near ground is in, or its limit, and has no settle time:
+        // the soft misses are of the whole set, which is not waited for.
+        let quick = self.quick;
+        let mut near = NearGround::new();
+        if quick.is_some() {
+            self.world.measure_near(Some(QUICK_NEAR_RADIUS_M));
+        }
         let settle = loop {
             let standing = stillness.observe(camera);
             self.world.mark_still(standing >= STILL_FRAMES);
@@ -3554,24 +3824,34 @@ impl<'a> Session<'a> {
                 rebanded = Some(stopped.elapsed().as_secs_f64());
             }
             let seconds = stopped.elapsed().as_secs_f64();
+            if let Some(limit) = quick {
+                if near.seen(&self.world, frame.at_camera) || stopped.elapsed() >= limit {
+                    break None;
+                }
+                continue;
+            }
             let settled = frame.at_camera && frame.soft_misses == 0 && self.world.waiting() == 0;
             if settled || stopped.elapsed() >= script.settle_cap {
                 let walk_s = walked.unwrap_or(seconds);
                 let reband_s = (rebanded.unwrap_or(walk_s) - walk_s)
                     .max(0.0)
                     .min(seconds - walk_s);
-                break Settle {
+                break Some(Settle {
                     seconds,
                     settled,
                     walk_s,
                     reband_s,
                     fill_s: seconds - walk_s - reband_s,
-                };
+                });
             }
         };
+        if quick.is_some() {
+            self.world.measure_near(None);
+        }
         self.world.mark_still(false);
         let still_cuts = StillCutsReport::from(self.world.still_cuts().since(cuts_before));
-        self.end_path(capture, &camera, Some(settle), Some(still_cuts))
+        capture.held_to_guard_frames = quick.map(|_| held_frames);
+        self.end_path(capture, &camera, settle, Some(still_cuts))
     }
 
     /// A flight, and then the camera held where it stopped with the game's policy for a Still view
@@ -3593,6 +3873,7 @@ impl<'a> Session<'a> {
         let camera = loop {
             let t = began.elapsed().as_secs_f64();
             let camera = course.along(&self.world, course.ahead, FLIGHT_METRES_PER_SECOND * t, 0.0);
+            let (camera, _) = self.held(camera);
             self.frame(&camera, true)?;
             if began.elapsed() >= script.flight_before_stop {
                 break camera;
@@ -3633,24 +3914,39 @@ impl<'a> Session<'a> {
         self.world.hold_still(Mode::Reference, 0, camera.position);
         let holes_before = self.world.stats().work.holes_at_publish;
         let left = Instant::now();
+        // A quick run waits for the near ground here too, and reports no time for it.
+        let quick = self.quick;
+        let mut near = NearGround::new();
+        if quick.is_some() {
+            self.world.measure_near(Some(QUICK_NEAR_RADIUS_M));
+        }
         let catch_up = loop {
             let frame = self.frame(&camera, false)?;
+            if let Some(limit) = quick {
+                if near.seen(&self.world, frame.at_camera) || left.elapsed() >= limit {
+                    break None;
+                }
+                continue;
+            }
             if frame.soft_misses == 0
                 && self.world.waiting() == 0
                 && self.world.caught_up(camera.position)
             {
-                break CatchUp {
+                break Some(CatchUp {
                     seconds: left.elapsed().as_secs_f64(),
                     settled: true,
-                };
+                });
             }
             if left.elapsed() >= script.settle_cap {
-                break CatchUp {
+                break Some(CatchUp {
                     seconds: left.elapsed().as_secs_f64(),
                     settled: false,
-                };
+                });
             }
         };
+        if quick.is_some() {
+            self.world.measure_near(None);
+        }
         Ok(StillAfterFlight {
             before_hold: BeforeHold {
                 lag_when_still_voxels: hold_began.lag_when_still,
@@ -3724,9 +4020,15 @@ impl<'a> Session<'a> {
         let course = Course::of(&setup.spawn);
         let ground = course.ground(&setup.map, script.flight);
         eprintln!("real time: {}", ground.summary());
-        let (cold_start, cold) = self.cold_start(setup, script)?;
+        self.quick = script.quick;
+        let began = Instant::now();
+        let (mut cold_start, cold) = self.cold_start(setup, script)?;
         let mut paths = vec![cold];
-        let sizing = self.sizing(setup)?;
+        // Sizing measures the complete set, which a quick run does not have.
+        let sizing = match self.quick {
+            None => Some(self.sizing(setup)?),
+            Some(_) => None,
+        };
         let flight = |height: f64, direction: [f64; 3]| {
             let course = &course;
             move |world: &World, t: f64| {
@@ -3736,15 +4038,16 @@ impl<'a> Session<'a> {
         let speed = FLIGHT_METRES_PER_SECOND * VOXELS_PER_METRE;
         let spawn = setup.spawn;
         let cap = script.between_cap;
-        self.settle(&spawn, cap, "the cold start")?;
+        self.between(&spawn, cap, "the cold start")?;
+        let loader_pending_at_first_path = self.world.loader().map_or(0, |l| l.pending);
         paths.push(self.path("flight at 2 m", script.flight, flight(0.0, course.ahead))?);
-        self.settle(&spawn, cap, "the flight at 2 m")?;
+        self.between(&spawn, cap, "the flight at 2 m")?;
         paths.push(self.path(
             "flight at 50 m",
             script.flight,
             flight(HIGH_METRES * VOXELS_PER_METRE, course.right),
         )?);
-        self.settle(&spawn, cap, "the flight at 50 m")?;
+        self.between(&spawn, cap, "the flight at 50 m")?;
         paths.push(
             self.path("vertical take-off", script.take_off, |_, t| Camera {
                 position: std::array::from_fn(|a| {
@@ -3753,7 +4056,7 @@ impl<'a> Session<'a> {
                 ..spawn
             })?,
         );
-        self.settle(&spawn, cap, "the vertical take-off")?;
+        self.between(&spawn, cap, "the vertical take-off")?;
         // A half turn in the first half of the path and the view still for the second.
         let half = script.turn.as_secs_f64() / 2.0;
         paths.push(self.path("180 degree turn", script.turn, |_, t| {
@@ -3761,17 +4064,17 @@ impl<'a> Session<'a> {
             turned.turn(std::f64::consts::PI * (t / half).min(1.0), 0.0);
             turned
         })?);
-        self.settle(&spawn, cap, "the 180 degree turn")?;
+        self.between(&spawn, cap, "the 180 degree turn")?;
         paths.push(self.sea_level_crossing(&spawn, setup.sea)?);
-        self.settle(&spawn, cap, "the sea-level crossing")?;
+        self.between(&spawn, cap, "the sea-level crossing")?;
         paths.push(self.held_under_the_sea(&spawn, setup.sea)?);
-        self.settle(&spawn, cap, "the camera held under the sea")?;
+        self.between(&spawn, cap, "the camera held under the sea")?;
         paths.push(self.stop_after_a_flight(&course, script)?);
-        self.settle(&spawn, cap, "the stop after a flight")?;
+        self.between(&spawn, cap, "the stop after a flight")?;
         let still_after_flight = self.still_after_a_flight(&course, script)?;
-        self.settle(&spawn, cap, "the still after a flight")?;
+        self.between(&spawn, cap, "the still after a flight")?;
         let unpaced_control = self.unpaced_control(&spawn)?;
-        self.settle(&spawn, cap, "the unpaced control")?;
+        self.between(&spawn, cap, "the unpaced control")?;
         let (edit_latency, edit_not_made) = match self.edit(&spawn)? {
             Edit::Taken(latency) => (Some(latency), None),
             Edit::NotMade(why) => (None, Some(why)),
@@ -3820,7 +4123,19 @@ impl<'a> Session<'a> {
             store_peak_bricks: self.store_peak as u64,
             store_limit_bricks: setup.store_limit as u64,
             breakdown: self.breakdown.clone(),
+            note: self.quick.map(|_| SET_NOT_COMPLETE),
         };
+        // The Guard may have been completed by a path.
+        cold_start.guard_complete_s = cold_start.guard_complete_s.or_else(|| {
+            self.guard_seen
+                .map(|at| (setup.load + at.saturating_duration_since(began)).as_secs_f64())
+        });
+        let quick = self.quick.map(|limit| QuickReport {
+            near_radius_m: QUICK_NEAR_RADIUS_M,
+            wait_limit_s: limit.as_secs_f64(),
+            loader_pending_at_first_path,
+            waits: std::mem::take(&mut self.waits),
+        });
         let publishes = work.publishes - self.work_before.publishes;
         let hole_publishes = work.hole_publishes - self.work_before.hole_publishes;
         let holes = work.holes_at_publish - self.work_before.holes_at_publish;
@@ -3848,6 +4163,7 @@ impl<'a> Session<'a> {
             still_after_flight,
             unpaced_control,
             ground,
+            quick,
         })
     }
 
@@ -3883,7 +4199,14 @@ fn one_run(
     script: &Script,
     limit_ms: f64,
 ) -> Result<RunReport, Stopped> {
-    let Built { world, setup, .. } = built;
+    let Built {
+        mut world, setup, ..
+    } = built;
+    // The game holds a flying camera to the Guard while it is being made. The full run starts
+    // its paths with the Guard complete, so only a quick run has the hold.
+    if script.quick.is_some() {
+        world = world.with_guard_hold(setup.spawn.position, crate::GUARD_REACH);
+    }
     world.set_backed_up_slice(script.stream_slice);
     world.count_soft_misses();
     world.time_scene_thread();
@@ -4153,6 +4476,9 @@ fn run_once(
 /// With `flat_ambient` Primary is drawn with the flat ambient of before #54 instead of the radiance
 /// cache's GI (`--flat-ambient`): a baseline on the same build to read GI's cost against, which the
 /// report's `planet` says. The gates are held as ever.
+///
+/// With `quick` it is the quick run (`--quick`, [`Script::quick`], #708).
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     full: bool,
     runs: u32,
@@ -4160,6 +4486,7 @@ pub fn run(
     flat_ambient: bool,
     budgets: &StreamingBudgets,
     stream_slice: Option<Duration>,
+    quick: bool,
     asked: Asked,
 ) -> RealTimeReport {
     let mut script = if full {
@@ -4167,6 +4494,9 @@ pub fn run(
     } else {
         Script::short()
     };
+    if quick {
+        script = script.quick();
+    }
     if let Some(slice) = stream_slice {
         script.stream_slice = slice;
     }
@@ -4241,6 +4571,12 @@ pub fn run(
     };
     planet.push_str(&format!(", rays by {}", rt.active));
     let mut report = RealTimeReport::new(planet, d0, reports, budgets).with_rt(rt);
+    // A quick run whose first run stopped has no run to say so, and its gates still judge nothing
+    // of the whole set.
+    if quick {
+        report.quick = true;
+        report.gates.leave_out_what_a_quick_run_cannot_judge();
+    }
     report.gen_extra_us_asked = asked.hooks.extra_us.unwrap_or(0);
     report.gen_extra_us_measured = asked.hooks.extra_us.map(|_| extra.measured_us());
     report.gen_extra_bricks = asked.hooks.extra_us.map(|_| extra.bricks);
@@ -4517,6 +4853,7 @@ mod tests {
             absorb_ms: 0.0,
             settle: None,
             still_cuts: None,
+            held_to_guard_frames: None,
         }
     }
 
@@ -4607,8 +4944,8 @@ mod tests {
                 guard_cells_at_control: 30,
                 time_to_control_s: 1.5,
                 time_to_level_0_under_camera_s: 61.0,
-                guard_complete_s: 20.0,
-                fill_s: 200.0,
+                guard_complete_s: Some(20.0),
+                fill_s: Some(200.0),
                 far_ring_within_1_s: Some(40.0),
                 far_ring_within_2_s: Some(20.0),
                 near_complete_s: [Some(8.0); NEAR_RADII_M.len()],
@@ -4656,8 +4993,9 @@ mod tests {
                 store_peak_bricks: 20_000_000,
                 store_limit_bricks: 23_000_000,
                 breakdown: MemoryBreakdown::default(),
+                note: None,
             },
-            sizing: Sizing::check(measured(), &Constants::of_the_client()),
+            sizing: Some(Sizing::check(measured(), &Constants::of_the_client())),
             still_after_flight: StillAfterFlight {
                 before_hold: BeforeHold {
                     lag_when_still_voxels: 0.0,
@@ -4667,10 +5005,10 @@ mod tests {
                 },
                 hold_s: 3.0,
                 cuts: StillCutsReport::default(),
-                catch_up: CatchUp {
+                catch_up: Some(CatchUp {
                     seconds: 0.5,
                     settled: true,
-                },
+                }),
                 holes_after_catch_up: 0,
             },
             unpaced_control: path("unpaced control", 5.0, 3.0, 0),
@@ -4685,6 +5023,7 @@ mod tests {
                 },
                 flights: Vec::new(),
             },
+            quick: None,
         };
         change(&mut run);
         run
@@ -4855,18 +5194,18 @@ mod tests {
         budgets.low_end_process_ram_mib = 5120.0;
         let over_gate = gates(std::slice::from_ref(&run), &budgets, true);
         assert_eq!(over_gate.over, ["process_ram"]);
-        assert_eq!(over_gate.process_ram_mib.worst, 6000.0);
+        assert_eq!(over_gate.process_ram_mib.unwrap().worst, 6000.0);
         let within = run_with(|r| r.memory.whole_process_peak_mib = Some(5120.0));
         let at_limit = gates(std::slice::from_ref(&within), &budgets, true);
         assert!(at_limit.over.is_empty());
         assert!(
-            at_limit.process_ram_target_mib.over(),
+            at_limit.process_ram_target_mib.unwrap().over(),
             "above the 4608 target warns"
         );
         // Between the target and the gate it warns but is not over; at the target it does not warn.
         let target = run_with(|r| r.memory.whole_process_peak_mib = Some(4608.0));
         let at_target = gates(std::slice::from_ref(&target), &budgets, true);
-        assert!(at_target.over.is_empty() && !at_target.process_ram_target_mib.over());
+        assert!(at_target.over.is_empty() && !at_target.process_ram_target_mib.unwrap().over());
         // No reported peak on a low-end run is over, as a gate that saw nothing has not passed.
         let none = run_with(|r| r.memory.whole_process_peak_mib = None);
         assert_eq!(
@@ -4983,10 +5322,16 @@ mod tests {
         let runs = [run_with(|r| r.memory.scene_used_peak_mib = 1024.0)];
         let (default, low) = (gates(&runs, &BUDGETS, false), gates(&runs, &BUDGETS, true));
         // The limits are the budgets' own: 4096 MiB for the default profile, 512 for the low end.
-        assert_eq!(default.scene_mib.limit, BUDGETS.scene_mib);
-        assert_eq!(low.scene_mib.limit, BUDGETS.low_end_scene_mib);
-        assert_ne!(default.scene_mib.limit, low.scene_mib.limit);
-        assert_eq!(default.scene_mib.worst, low.scene_mib.worst);
+        assert_eq!(default.scene_mib.unwrap().limit, BUDGETS.scene_mib);
+        assert_eq!(low.scene_mib.unwrap().limit, BUDGETS.low_end_scene_mib);
+        assert_ne!(
+            default.scene_mib.unwrap().limit,
+            low.scene_mib.unwrap().limit
+        );
+        assert_eq!(
+            default.scene_mib.unwrap().worst,
+            low.scene_mib.unwrap().worst
+        );
         // 1024 MiB is within the one and over the other, and 4096.5 is over both.
         assert!(default.over.is_empty());
         assert_eq!(low.over, ["memory"]);
@@ -5098,7 +5443,7 @@ mod tests {
         assert_eq!(over(&[settle(20.0, false)]), ["settle"]);
         // Reported, and not gated, for any other path: those have no settle.
         let report = RealTimeReport::new("test".into(), 64.0, vec![settle(31.0, true)], &BUDGETS);
-        assert_eq!(report.gates.settle_s.worst, 31.0);
+        assert_eq!(report.gates.settle_s.unwrap().worst, 31.0);
         assert_eq!(exit_code(&report, false), 2);
     }
 
@@ -5549,6 +5894,135 @@ mod tests {
                 "time_to_control_s"
             ]
         );
+    }
+
+    /// A run as a quick run (#708) leaves it, within every gate but for what `change` does to it:
+    /// nothing that needs the whole set was measured.
+    fn quick_run(change: impl FnOnce(&mut RunReport)) -> RunReport {
+        run_with(|r| {
+            r.quick = Some(QuickReport {
+                near_radius_m: QUICK_NEAR_RADIUS_M,
+                wait_limit_s: QUICK_WAIT.as_secs_f64(),
+                loader_pending_at_first_path: 1000,
+                waits: vec![BetweenWait {
+                    after: "the cold start",
+                    seconds: 3.0,
+                    ended: WaitEnded::NearGroundIn,
+                }],
+            });
+            r.cold_start.guard_complete_s = None;
+            r.cold_start.fill_s = None;
+            r.memory.note = Some(SET_NOT_COMPLETE);
+            r.sizing = None;
+            r.still_after_flight.catch_up = None;
+            change(r);
+        })
+    }
+
+    #[test]
+    fn a_quick_run_is_over_on_one_hole_and_when_nothing_was_published() {
+        let passing = RealTimeReport::new("test".into(), 64.0, vec![quick_run(|_| {})], &BUDGETS);
+        assert!(passing.gates.over.is_empty(), "{:?}", passing.gates);
+        assert_eq!(exit_code(&passing, false), 0);
+        for bad in [
+            quick_run(|r| r.holes = 1),
+            quick_run(|r| r.publishes = 0),
+            quick_run(|r| r.holes_cross_check.full = 1),
+        ] {
+            let report = RealTimeReport::new("test".into(), 64.0, vec![bad], &BUDGETS);
+            assert_eq!(report.gates.over, ["holes"]);
+            assert_eq!(exit_code(&report, false), EXIT_OVER_BUDGET);
+        }
+        // The frame's gates read what the paths measured, as in a full run.
+        let slow = quick_run(|r| r.paths[1].frame_time.p99_ms = 16.8);
+        assert_eq!(over(std::slice::from_ref(&slow)), ["frame_time"]);
+    }
+
+    #[test]
+    fn a_quick_runs_memory_and_settle_are_not_measured_however_far_over_their_limits() {
+        // Everything that a full run would be over for.
+        let run = quick_run(|r| {
+            r.memory.scene_used_peak_mib = 1e9;
+            r.memory.store_peak_bricks = r.memory.store_limit_bricks + 1;
+            r.memory.whole_process_peak_mib = Some(1e9);
+            r.paths[1].settle = Some(Settle {
+                seconds: 1e9,
+                settled: false,
+                walk_s: 1e9,
+                reband_s: 0.0,
+                fill_s: 0.0,
+            });
+        });
+        let low_end = gates(std::slice::from_ref(&run), &BUDGETS, true);
+        assert!(low_end.over.is_empty(), "{:?}", low_end.over);
+        assert_eq!(low_end.not_measured, NOT_MEASURED_IN_QUICK);
+        let report = RealTimeReport::new("test".into(), 64.0, vec![run], &BUDGETS);
+        assert!(report.quick);
+        assert!(report.gates.over.is_empty(), "{:?}", report.gates.over);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["quick"], true);
+        for gate in [
+            "scene_mib",
+            "store_bricks",
+            "process_ram_mib",
+            "process_ram_target_mib",
+            "settle_s",
+        ] {
+            // Null, which no reader takes for a pass as it would a 0.
+            assert!(json["gates"][gate].is_null(), "{gate}: {}", json["gates"]);
+        }
+        let listed = json["gates"]["not_measured"].as_array().unwrap();
+        assert!(
+            listed.iter().any(|n| n == "process_ram") && listed.iter().any(|n| n == "sizing"),
+            "{listed:?}"
+        );
+        let run = &json["runs"][0];
+        assert!(run["sizing"].is_null() && run["still_after_flight"]["catch_up"].is_null());
+        assert!(run["cold_start"]["fill_s"].is_null());
+        assert!(run["cold_start"]["guard_complete_s"].is_null());
+        assert_eq!(run["memory"]["note"], SET_NOT_COMPLETE);
+        assert_eq!(run["quick"]["waits"][0]["ended"], "near ground in");
+        assert_eq!(
+            serde_json::to_value(WaitEnded::Limit).unwrap(),
+            serde_json::json!("limit")
+        );
+    }
+
+    #[test]
+    fn a_full_runs_report_has_every_gate_with_its_value_and_nothing_of_the_quick_run() {
+        let report = RealTimeReport::new("test".into(), 64.0, vec![run_with(|_| {})], &BUDGETS);
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(json.get("quick").is_none() && json["gates"].get("not_measured").is_none());
+        for gate in [
+            "scene_mib",
+            "store_bricks",
+            "process_ram_mib",
+            "process_ram_target_mib",
+            "settle_s",
+        ] {
+            assert!(json["gates"][gate]["worst"].is_number(), "{gate}");
+        }
+        let run = &json["runs"][0];
+        assert!(run.get("quick").is_none() && run["memory"].get("note").is_none());
+        assert!(run["paths"][0].get("held_to_guard_frames").is_none());
+        assert_eq!(run["cold_start"]["fill_s"], 200.0);
+        assert_eq!(run["cold_start"]["guard_complete_s"], 20.0);
+        assert_eq!(run["still_after_flight"]["catch_up"]["seconds"], 0.5);
+    }
+
+    #[test]
+    fn the_quick_script_is_the_full_one_with_a_limit_of_60_s_on_its_waits() {
+        for full in [Script::full(), Script::short()] {
+            assert_eq!(full.quick, None);
+            let quick = full.quick();
+            assert_eq!(quick.quick, Some(Duration::from_secs(60)));
+            let but_for_that = Script {
+                quick: None,
+                ..quick
+            };
+            assert_eq!(format!("{but_for_that:?}"), format!("{full:?}"));
+        }
+        assert!(NEAR_RADII_M.contains(&QUICK_NEAR_RADIUS_M));
     }
 
     #[test]
@@ -6087,6 +6561,81 @@ mod tests {
         assert!(ratio >= 0.5, "{stats:?}");
     }
 
+    /// The quick run (#708) on the test Planet, with real workers and a real scene thread and no
+    /// GPU: the paths begin when the player has control, with the set **not** complete, and no wait
+    /// is for the whole of it. The generator is slowed so that the set is still being made when the
+    /// first path begins on a fast machine too. It is in `.github/real-thread-tests.txt`, and does
+    /// not gate.
+    #[test]
+    fn the_quick_run_on_the_test_planet_starts_its_paths_before_the_set_is_complete() {
+        let _alone = crate::streaming_tests::machine_to_itself();
+        let limit = Duration::from_secs(20);
+        let script = Script {
+            quick: Some(limit),
+            ..Script::short()
+        };
+        let hooks = GenHooks {
+            extra_us: Some(100),
+            relief_m: None,
+        };
+        let built = build_test(&hooks).expect("the test Planet builds");
+        let d0 = built.setup.d0;
+        let run = one_run(built, &mut NoGpu, &script, BUDGETS.frame_time_p99_ms).unwrap_or_else(
+            |stopped| panic!("the run stopped at {}: {}", stopped.step, stopped.error),
+        );
+        assert_eq!(run.paths.len(), 8, "every path ran");
+        let quick = run.quick.clone().expect("the run says it was a quick one");
+        eprintln!("quick run on the test Planet: {quick:?}");
+        assert!(
+            quick.loader_pending_at_first_path > 0,
+            "the set was complete before the first path: {quick:?}"
+        );
+        assert_eq!(run.cold_start.fill_s, None);
+        // A wait after the cold start and after each path or hold that the full run settles after,
+        // each ending at the near ground or the limit (a frame or a look over it).
+        assert_eq!(quick.waits.len(), 10, "{quick:?}");
+        for wait in &quick.waits {
+            assert!(wait.seconds <= limit.as_secs_f64() + 5.0, "{wait:?}");
+        }
+        assert!(
+            quick
+                .waits
+                .iter()
+                .any(|w| w.ended == WaitEnded::NearGroundIn),
+            "{quick:?}"
+        );
+        // Nothing that needs the whole set has a number.
+        assert!(run.sizing.is_none() && run.still_after_flight.catch_up.is_none());
+        assert!(run.paths.iter().all(|p| p.settle.is_none()));
+        assert!(run.paths.iter().all(|p| p.held_to_guard_frames.is_some()));
+        assert_eq!(run.memory.note, Some(SET_NOT_COMPLETE));
+        let report = RealTimeReport::new("test".into(), d0, vec![run], &BUDGETS);
+        assert!(report.quick);
+        assert_eq!(report.gates.not_measured, NOT_MEASURED_IN_QUICK);
+        assert_eq!(report.gates.holes.worst, 0.0, "{:?}", report.gates);
+        assert!(report.gates.publishes_fewest_in_a_run >= 1);
+        serde_json::to_string(&report).expect("the report serializes");
+    }
+
+    /// Reaching the limit of a quick run's wait (#708) is not an error: the report says that it
+    /// ended there. In `.github/real-thread-tests.txt`.
+    #[test]
+    fn a_wait_of_the_quick_run_that_reaches_its_limit_is_reported_and_is_not_an_error() {
+        let _alone = crate::streaming_tests::machine_to_itself();
+        let built = build_test(&GenHooks::default()).expect("the test Planet builds");
+        let Built { world, setup, .. } = built;
+        let mut gpu = NoGpu;
+        let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
+        session.quick = Some(Duration::ZERO);
+        session
+            .between(&setup.spawn, Duration::ZERO, "the start")
+            .expect("the limit is not an error");
+        let [wait] = session.waits[..] else {
+            panic!("{:?}", session.waits);
+        };
+        assert_eq!((wait.after, wait.ended), ("the start", WaitEnded::Limit));
+    }
+
     /// The real-time mode on the test Planet, with real workers and a real scene thread and no GPU:
     /// every path runs and the report has its fields. It asserts no time bound, only what was run and
     /// that the parts of a frame's cycle are inside it: how long anything took is not for a test
@@ -6136,7 +6685,7 @@ mod tests {
         let still = &run.still_after_flight;
         assert!(still.hold_s >= Script::short().still_hold.as_secs_f64());
         assert!(still.cuts.still_frames > 0, "{still:?}");
-        assert!(still.catch_up.settled, "{still:?}");
+        assert!(still.catch_up.is_some_and(|c| c.settled), "{still:?}");
         assert_eq!(still.holes_after_catch_up, 0, "{still:?}");
         // The hold began with the scene at the camera (the test Planet's scene keeps up), and the
         // wait for it is reported.
@@ -6247,7 +6796,9 @@ mod tests {
         let cold = &run.cold_start;
         assert!(
             cold.time_to_level_0_under_camera_s >= cold.load_s
-                && cold.fill_s >= cold.time_to_level_0_under_camera_s
+                && cold
+                    .fill_s
+                    .is_some_and(|fill| fill >= cold.time_to_level_0_under_camera_s)
         );
         // The thread did the work of a fill, which is timed by category.
         assert!(run.scene_thread.pack_ms > 0.0 && run.scene_thread.follow_ms > 0.0);
@@ -6263,11 +6814,9 @@ mod tests {
         }
         assert!(run.memory.store_limit_bricks >= run.memory.store_peak_bricks);
         // The sizing is measured at the complete set, with the counts made once and exactly.
-        assert!(run.sizing.measured.ring_bricks > 0 && run.sizing.measured.guard_bricks > 0);
-        assert_eq!(
-            run.sizing.measured.ring_refs_words,
-            run.sizing.measured.ring_bricks
-        );
+        let sizing = run.sizing.as_ref().expect("a full run is sized");
+        assert!(sizing.measured.ring_bricks > 0 && sizing.measured.guard_bricks > 0);
+        assert_eq!(sizing.measured.ring_refs_words, sizing.measured.ring_bricks);
         assert_eq!(
             run.holes_cross_check.incremental, run.holes_cross_check.full,
             "the end-of-run full look disagrees with the incremental count"
@@ -6325,7 +6874,7 @@ mod tests {
                 script.stream_slice,
                 report.cold_start.load_s,
                 report.cold_start.time_to_level_0_under_camera_s,
-                report.cold_start.fill_s,
+                report.cold_start.fill_s.expect("a full run"),
                 report.cold_start.far_ring_within_1_s,
                 report.cold_start.far_ring_within_2_s,
                 report.holes,
@@ -6578,8 +7127,8 @@ mod tests {
             load.as_secs_f64() - setup.ring.as_secs_f64(),
             setup.guard.as_secs_f64(),
             cold.time_to_level_0_under_camera_s,
-            cold.guard_complete_s,
-            cold.fill_s,
+            cold.guard_complete_s.expect("a full run"),
+            cold.fill_s.expect("a full run"),
         );
         // Windows of the run, from the load's start: finer at the start.
         let mut edges = vec![0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 30.0];

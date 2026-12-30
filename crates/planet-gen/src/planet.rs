@@ -90,7 +90,6 @@ use crate::world_map::{
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
-pub(crate) use trees::is_plant_kind;
 pub use trees::{
     BAND as RIPARIAN_BAND, BARK, BARK_MATERIALS, BLADE_REACH, BLUE_FLOWERS, BRIGHT_GRASS,
     BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,
@@ -104,6 +103,7 @@ pub use trees::{
     UP_REACH as PLANT_UP_REACH, WHITE_FLOWERS, WOOD, YELLOW_FLOWERS, coarse_cache_bytes,
     site_cache_bytes,
 };
+pub(crate) use trees::{Mode, is_plant_kind};
 
 /// The last level with the Plants' shapes on the smallest machine (see
 /// [`levers::Levers`]): levels 0 to 2, Voxels up to 4 times the finest. Measured on the
@@ -377,6 +377,45 @@ struct GroundLayers {
     set: GroundSet,
     top: f64,
     layered: surface::Layered,
+}
+
+/// What [`Planet::open_ground`] finds over a box.
+#[derive(Clone, Copy)]
+pub(in crate::planet) struct OpenGround {
+    fields: FieldRange,
+    /// The least and the greatest of the detail.
+    below: f64,
+    above: f64,
+    stepped: strata::Stepped,
+}
+
+impl OpenGround {
+    /// The bounds with the rivers and lakes `near` that can reach the box of `corners`, the box
+    /// that this was found over.
+    pub(in crate::planet) fn channelled(
+        &self,
+        corners: &[[f64; 3]],
+        near: Option<&Near>,
+    ) -> rivers::Bounds {
+        let fields = self.fields;
+        let stepped = self.stepped;
+        // The channels damp the detail and the step together.
+        let detail = (self.below + stepped.down, self.above + stepped.up);
+        match near.map(|near| near.bounds(corners, fields.elevation, detail)) {
+            Some(b) if b.reached => rivers::Bounds {
+                ice: fields.ice,
+                ..b
+            },
+            _ => rivers::Bounds {
+                ice: fields.ice,
+                reached: false,
+                low: stepped.low,
+                high: stepped.high,
+                water: f64::NEG_INFINITY,
+                water_low: f64::INFINITY,
+            },
+        }
+    }
 }
 
 /// What is known of the ground under a brick's Voxels, from the corners of the box that holds
@@ -978,6 +1017,15 @@ impl Planet {
         near: Option<&Near>,
         exact: bool,
     ) -> rivers::Bounds {
+        self.open_ground(corners, size, exact)
+            .channelled(corners, near)
+    }
+
+    /// The bounds on the ground over the box of `corners` before the rivers and lakes that can
+    /// reach it: the dear part of [`Planet::ground_range_water_with`]. It is the same whatever
+    /// channels are near, so a brick's shortcuts, its Voxels and its blades of grass, which ask
+    /// with different ones, work it out once between them.
+    fn open_ground(&self, corners: &[[f64; 3]], size: f64, exact: bool) -> OpenGround {
         let fields = if exact {
             self.map.field_range_sized(corners, size)
         } else {
@@ -985,21 +1033,11 @@ impl Planet {
         };
         let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
         let stepped = self.stepped_range(corners, size, fields, (below, above));
-        // The channels damp the detail and the step together.
-        let detail = (below + stepped.down, above + stepped.up);
-        match near.map(|near| near.bounds(corners, fields.elevation, detail)) {
-            Some(b) if b.reached => rivers::Bounds {
-                ice: fields.ice,
-                ..b
-            },
-            _ => rivers::Bounds {
-                ice: fields.ice,
-                reached: false,
-                low: stepped.low,
-                high: stepped.high,
-                water: f64::NEG_INFINITY,
-                water_low: f64::INFINITY,
-            },
+        OpenGround {
+            fields,
+            below,
+            above,
+            stepped,
         }
     }
 
@@ -1423,7 +1461,8 @@ impl Planet {
         if let Some(cost) = &self.extra_cost {
             cost.burn();
         }
-        let mut brick = self.terrain(level, coord);
+        let mut open = None;
+        let mut brick = self.terrain_over(level, coord, &mut open);
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_crystals(level, coord, &mut brick);
         }
@@ -1441,7 +1480,7 @@ impl Planet {
         }
         self.grow_curtains(level, coord, &mut brick);
         self.grow_mangroves(level, coord, &mut brick);
-        self.grow_blades(level, coord, &mut brick);
+        self.grow_blades(level, coord, open.as_ref(), &mut brick);
         self.grow_seagrass(level, coord, &mut brick);
         self.grow_kelp(level, coord, &mut brick);
         brick
@@ -1449,6 +1488,17 @@ impl Planet {
 
     /// The terrain of the brick at `coord` of mip `level`, without clusters.
     fn terrain(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.terrain_over(level, coord, &mut None)
+    }
+
+    /// [`Planet::terrain`], which leaves in `open` the bounds on the ground over the brick if it
+    /// had to find them.
+    fn terrain_over(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        open: &mut Option<OpenGround>,
+    ) -> Brick {
         let samples = Samples::new(level, coord);
         let (near, far) = samples.radii();
         let shape = self.shape;
@@ -1477,13 +1527,15 @@ impl Planet {
             Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
         let sealed = || level == 0 || self.sealed(&samples, river.as_deref());
         // Every Voxel is in the hull of the corners, so the ground under it is within these.
+        let found = *open.insert(self.open_ground(&corners, samples.size, false));
+        let ground = found.channelled(&corners, river.as_deref());
         let rivers::Bounds {
             low,
             high,
             water: river_water,
             ice,
             ..
-        } = self.brick_range_water(&corners, samples.size, river.as_deref());
+        } = ground;
         // The brick's Voxels are between these many Voxels below the ground.
         let shallowest = sea + low - far - SLACK;
         let deepest = sea + high - near + SLACK;
@@ -1548,7 +1600,7 @@ impl Planet {
                 }
             }
         }
-        self.evaluate_with(&samples, &carvers, adds, river, &layers)
+        self.evaluate_with(&samples, &carvers, adds, river, &layers, Some(ground))
     }
 
     /// Whether no Voxel of the brick sampled at `samples` can have air beside it, on one of its
@@ -1590,7 +1642,7 @@ impl Planet {
         }
         // No carving shape is in the interior: it is deeper than any cave goes, and no river, and
         // no added Formation reaches down into it.
-        Some(self.evaluate_with(samples, &[], Vec::new(), None, &OnceCell::new()))
+        Some(self.evaluate_with(samples, &[], Vec::new(), None, &OnceCell::new(), None))
     }
 
     /// The brick sampled at `samples`, every Voxel worked out.
@@ -1618,6 +1670,7 @@ impl Planet {
             self.adds_near(samples),
             river,
             &OnceCell::new(),
+            None,
         )
     }
 
@@ -1632,12 +1685,14 @@ impl Planet {
             self.adds_near(samples),
             river,
             &OnceCell::new(),
+            None,
         )
     }
 
     /// [`Planet::evaluate`], with the `carvers` that may carve its Voxels, the added shapes `adds`
     /// that may be in them, the rivers and lakes `river` that can reach them and the Voxels
-    /// beside them, and the Biomes over the brick `layers` if they are known.
+    /// beside them, the Biomes over the brick `layers` if they are known, and the bounds on the
+    /// ground over the brick `ground` (with `river`) if they are.
     fn evaluate_with(
         &self,
         samples: &Samples,
@@ -1645,9 +1700,10 @@ impl Planet {
         adds: Vec<Arc<dyn formation::Shape>>,
         river: Option<Rc<Near>>,
         layers: &OnceCell<Option<BrickLayers>>,
+        ground: Option<rivers::Bounds>,
     ) -> Brick {
         EVALUATED.with(|made| made.set(made.get() + 1));
-        let bounds = self.ground_bounds(samples, river.as_deref(), layers, adds);
+        let bounds = self.ground_bounds(samples, river.as_deref(), layers, adds, ground);
         let mut voxels = [None; 512];
         let mut cache = detail::Cache::for_brick(samples.size).with_near(river);
         for z in 0..8 {
@@ -1771,8 +1827,30 @@ impl Planet {
     fn may_be_bare(&self, corners: &[[f64; 3]; 8], size: f64, set: &GroundSet) -> bool {
         let from = self.mixer.rock().0;
         let steps = |rough| set.steepest * self.strata.most_steepening(rough, size) > from;
-        set.steepest > from
-            || (steps(1.0) && steps(self.map.field_range_sized(corners, size).rough.1))
+        set.steepest > from || (steps(1.0) && self.rough_could_step(corners, size, steps))
+    }
+
+    /// Whether `steps` holds for the greatest `rough` of the exact field range over the box of
+    /// `corners`, for a `steps` that stays true as `rough` rises. The exact range reads the warp
+    /// lattice point by lattice point, so it is only asked where neither the box's middle (which
+    /// it holds) nor the loose range (which holds it) can tell.
+    fn rough_could_step(
+        &self,
+        corners: &[[f64; 3]; 8],
+        size: f64,
+        steps: impl Fn(f64) -> bool,
+    ) -> bool {
+        // More than rounding can put a bound on the wrong side of what it bounds.
+        const ROUNDING: f64 = 1e-9;
+        // With no box of directions to bound, the exact range is the whole map's.
+        let middle = std::array::from_fn(|k| corners.iter().map(|c| c[k]).sum::<f64>() / 8.0);
+        let rough = self
+            .map
+            .fields_at_sized(middle, size, &mut crate::world_map::WarpCache::default())
+            .rough;
+        steps(rough - ROUNDING)
+            || (steps(self.map.field_range_loose(corners, size).rough.1 + ROUNDING)
+                && steps(self.map.field_range_sized(corners, size).rough.1))
     }
 
     /// Whether the brick's rock can take the beds' colour bands (#418) over the box of `corners`,
@@ -1809,6 +1887,7 @@ impl Planet {
         near: Option<&Near>,
         layers: &OnceCell<Option<BrickLayers>>,
         adds: Vec<Arc<dyn formation::Shape>>,
+        ground: Option<rivers::Bounds>,
     ) -> GroundBounds {
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
@@ -1819,7 +1898,7 @@ impl Planet {
             water,
             ice,
             ..
-        } = self.brick_range_water(&corners, samples.size, near);
+        } = ground.unwrap_or_else(|| self.brick_range_water(&corners, samples.size, near));
         let (near_radius, far_radius) = samples.radii();
         let depths = (
             self.shape.sea + low - far_radius - SLACK,
@@ -2979,6 +3058,51 @@ mod tests {
     fn along(direction: [f64; 3], radius: f64) -> VoxelCoord {
         let length = direction.iter().map(|d| d * d).sum::<f64>().sqrt();
         VoxelCoord(direction.map(|d| (d / length * radius).round() as i32))
+    }
+
+    /// [`Planet::may_be_bare`] asks the box's middle and the loose field range before the exact
+    /// one: they must lie below and above it, and the answer must be the one the exact range
+    /// alone gives.
+    #[test]
+    fn the_middle_and_the_loose_range_give_the_exact_answer_on_bare_ground() {
+        let planet = terrain_planet();
+        let from = planet.mixer.rock().0;
+        let (mut boxes, mut sets, mut stepping) = (0, 0, 0);
+        // The golden angle as a turn (its cosine and sine), stepped once a box.
+        let (cos, sin) = (-0.737_368_878_078_320_4, 0.675_490_294_261_523_8);
+        let mut turn: (f64, f64) = (1.0, 0.0);
+        for n in 0..6000 {
+            // A golden spiral over the sphere, so that every face and its edges are taken.
+            let z = 1.0 - 2.0 * (f64::from(n) + 0.5) / 6000.0;
+            turn = (turn.0 * cos - turn.1 * sin, turn.0 * sin + turn.1 * cos);
+            let across = (1.0 - z * z).sqrt();
+            let radius = planet.shape.sea;
+            let centre = [across * turn.0, across * turn.1, z].map(|d| d * radius);
+            let size = f64::from(1u32 << (n % 10));
+            let corners: [[f64; 3]; 8] = std::array::from_fn(|c| {
+                std::array::from_fn(|k| centre[k] + if c >> k & 1 == 0 { -4.0 } else { 4.0 } * size)
+            });
+            let exact = planet.map.field_range_sized(&corners, size).rough.1;
+            let loose = planet.map.field_range_loose(&corners, size).rough.1;
+            assert!(loose + 1e-9 >= exact, "box {n}: {loose} < {exact}");
+            let middle = std::array::from_fn(|k| corners.iter().map(|c| c[k]).sum::<f64>() / 8.0);
+            let cache = &mut crate::world_map::WarpCache::default();
+            let rough = planet.map.fields_at_sized(middle, size, cache).rough;
+            assert!(rough - 1e-9 <= exact, "box {n}: {rough} > {exact}");
+            boxes += 1;
+            let Some(set) = planet.layers_over(&corners, size, (0.0, 8.0 * size)) else {
+                continue;
+            };
+            sets += 1;
+            let old = set.steepest > from
+                || set.steepest * planet.strata.most_steepening(exact, size) > from;
+            assert_eq!(planet.may_be_bare(&corners, size, &set), old, "box {n}");
+            stepping += u32::from(planet.strata.most_steepening(exact, size) > 1.0);
+        }
+        assert!(
+            boxes == 6000 && sets > 1000 && stepping > 100,
+            "{sets} {stepping}"
+        );
     }
 
     /// The direction of the middle of the first texel for which `pick` holds, with no river or

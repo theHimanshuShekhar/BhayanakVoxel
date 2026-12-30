@@ -56,9 +56,15 @@ Options:
                    minutes and is not deterministic: for the 4090. With --short it runs on the
                    test Planet, as a smoke test. Exits with status 2 if a gate of the budgets'
                    [streaming] table is over (docs/agents/benchmarking.md)
+  --quick          With --real-time, the short run: the same paths, started when the player has
+                   control and not after the whole resident set is loaded, the camera held to the
+                   Guard as in the game until the Guard is made, and between paths a wait for the
+                   near ground or a limit. Holes are gated as ever; the scene, store and process
+                   memory and the settle time are not measured, and the report says so. Runs
+                   once unless --runs says otherwise
   --runs N         With --real-time, how many times to run the paths in this process
-                   [default: 3]. The report gives each count's min and max over the runs, and
-                   the gates use the worst
+                   [default: 3; 1 with --quick]. The report gives each count's min and max
+                   over the runs, and the gates use the worst
   --flat-ambient   With --real-time, draw Primary with the flat ambient of before #54 and not the
                    radiance cache's GI: a baseline on the same build, to read GI's cost against
                    (the report's planet says `flat ambient`; the gates are held as ever)
@@ -217,6 +223,8 @@ pub struct Args {
     /// The real-time mode of the streaming bench (#162), and how many runs of it.
     pub real_time: bool,
     pub runs: u32,
+    /// `--quick`: the real-time mode's short run, started when the player has control (#708).
+    pub quick: bool,
     /// `--flat-ambient`: the real-time mode draws Primary with the flat ambient of before #54, as a
     /// baseline on the same build to read GI's cost against.
     pub flat_ambient: bool,
@@ -294,6 +302,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         streaming: false,
         real_time: false,
         runs: DEFAULT_RUNS,
+        quick: false,
         flat_ambient: false,
         stream_slice_ms: None,
         gen_extra_us: None,
@@ -329,6 +338,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--short" => parsed.short = true,
             "--streaming" => parsed.streaming = true,
             "--real-time" => parsed.real_time = true,
+            "--quick" => parsed.quick = true,
             "--runs" => {
                 parsed.runs = runs(&value("--runs")?)?;
                 runs_given = true;
@@ -397,6 +407,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
     }
     if runs_given && !parsed.real_time {
         return Err("--runs is for --real-time".into());
+    }
+    if parsed.quick && !parsed.real_time {
+        return Err("--quick is for --real-time".into());
+    }
+    if parsed.quick && !runs_given {
+        parsed.runs = 1;
     }
     if parsed.flat_ambient && !parsed.real_time {
         return Err("--flat-ambient is for --real-time".into());
@@ -632,6 +648,7 @@ mod tests {
                 streaming: false,
                 real_time: false,
                 runs: 3,
+                quick: false,
                 flat_ambient: false,
                 stream_slice_ms: None,
                 gen_extra_us: None,
@@ -784,6 +801,25 @@ mod tests {
         ] {
             assert!(parse_all(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_quick_run_is_for_the_real_time_mode_and_runs_once_unless_told() {
+        assert!(!run(&["--streaming", "--real-time"]).quick);
+        let args = run(&["--streaming", "--real-time", "--quick"]);
+        assert!(args.quick && args.real_time);
+        assert_eq!(args.runs, 1);
+        for said in [
+            &["--streaming", "--real-time", "--quick", "--runs", "3"][..],
+            &["--streaming", "--real-time", "--runs", "3", "--quick"],
+        ] {
+            assert_eq!(run(said).runs, 3, "{said:?}");
+        }
+        assert!(run(&["--streaming", "--real-time", "--quick", "--short"]).quick);
+        for bad in [&["--quick"][..], &["--streaming", "--quick"]] {
+            assert!(parse_all(bad).is_err(), "{bad:?}");
+        }
+        assert!(USAGE.contains("--quick"), "the help says it");
     }
 
     #[test]

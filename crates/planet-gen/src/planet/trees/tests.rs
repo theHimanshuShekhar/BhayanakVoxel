@@ -334,6 +334,42 @@ fn a_sunlit_leaf_is_lighter_and_keeps_its_own_hue() {
 }
 
 #[test]
+fn a_claim_that_skips_the_shapes_far_from_a_point_says_what_all_of_them_say() {
+    let mut held = 0;
+    for country in ["Temperate forest", "Jungle", "Snowy plains"] {
+        let (low, high) = box_at(texels_of(country, 1)[0], 320.0);
+        let cubes = planet().trees_in_box(low, high);
+        let near: Vec<&Tree> = cubes.iter().flat_map(|cube| cube.iter()).collect();
+        for tree in near.iter().step_by((near.len() / 6).max(1)) {
+            // Points on, just in and just past the sphere of some of its shapes.
+            for prim in tree.prims.iter().step_by((tree.prims.len() / 24).max(1)) {
+                let (centre, r) = prim.sphere();
+                for level in [0, 2, 5, 7] {
+                    let size = f64::from(1u32 << level);
+                    for (axis, way) in (0..3).flat_map(|a| [(a, -1.0), (a, 1.0)]) {
+                        for past in [-1.0, 0.0, 1.0, 2.5] {
+                            let mut local = centre;
+                            local[axis] += way * (r + past * size);
+                            let p = tree.world_of_local(local);
+                            let inside = distance(minus(p, tree.anchor)) <= tree.bound + 1.5 * size;
+                            let want = inside.then(|| tree.parts(p, size)).flatten();
+                            held += usize::from(want.is_some());
+                            assert_eq!(
+                                tree.claim(p, size),
+                                want,
+                                "{:?} at {local:?}, level {level}",
+                                tree.kind
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(held > 1000, "{held}");
+}
+
+#[test]
 fn every_kind_of_plant_grows_in_the_biomes_that_list_it() {
     let others = [Kind::Cactus];
     for kind in SPECIES.into_iter().chain(others) {

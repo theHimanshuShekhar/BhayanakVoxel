@@ -302,27 +302,51 @@ impl Glaciers {
     }
 
     /// The heights of the 4 by 4 texels from `(i, j)` of `face`, row by row, [`BARE`] where
-    /// there is none; `None` if their tile has no ice.
+    /// there is none; `None` if the tiles they are in have no ice (over a face's edge, `Some`
+    /// of 16 [`BARE`] instead).
     #[inline]
     fn block(&self, face: usize, i: i32, j: i32) -> Option<[i16; 16]> {
         let (size, tile) = (self.size as i32, TILE as i32);
         let mut block = [BARE; 16];
-        let inside = i >= 0 && j >= 0 && i + 3 < size && j + 3 < size;
-        if inside && i % tile <= tile - 4 && j % tile <= tile - 4 {
-            // All in one tile, as most are.
+        if i >= 0 && j >= 0 && i + 3 < size && j + 3 < size {
             let n = tiles_along(self.size) as usize;
-            let at = self.index[face * n * n + (j / tile) as usize * n + (i / tile) as usize];
-            if at == u32::MAX {
-                return None;
+            let tile_at = |i: i32, j: i32| {
+                self.index[face * n * n + (j / tile) as usize * n + (i / tile) as usize]
+            };
+            if i % tile <= tile - 4 && j % tile <= tile - 4 {
+                // All in one tile, as most are.
+                let at = tile_at(i, j);
+                if at == u32::MAX {
+                    return None;
+                }
+                let from = at as usize * AREA + ((j % tile) * tile + i % tile) as usize;
+                for (row, out) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    out.copy_from_slice(&self.tops[from + row * TILE as usize..][..4]);
+                }
+                return Some(block);
             }
-            let from = at as usize * AREA + ((j % tile) * tile + i % tile) as usize;
-            for (row, out) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                out.copy_from_slice(&self.tops[from + row * TILE as usize..][..4]);
+            // Over a tile's line: each row is up to two pieces, of this tile and of the next.
+            let first = (tile - i % tile).min(4) as usize;
+            let mut some = false;
+            for (y, out) in (j..).zip(block.as_chunks_mut::<4>().0) {
+                let within = ((y % tile) * tile) as usize;
+                let (head, rest) = out.split_at_mut(first);
+                for (x, piece) in [(i, head), (i + first as i32, rest)] {
+                    if piece.is_empty() {
+                        continue;
+                    }
+                    let at = tile_at(x, y);
+                    if at != u32::MAX {
+                        let from = at as usize * AREA + within + (x % tile) as usize;
+                        piece.copy_from_slice(&self.tops[from..][..piece.len()]);
+                        some = true;
+                    }
+                }
             }
-        } else {
-            for (k, top) in (0..).zip(&mut block) {
-                *top = self.beyond(face, i + k % 4, j + k / 4).unwrap_or(BARE);
-            }
+            return some.then_some(block);
+        }
+        for (k, top) in (0..).zip(&mut block) {
+            *top = self.beyond(face, i + k % 4, j + k / 4).unwrap_or(BARE);
         }
         Some(block)
     }
@@ -342,6 +366,9 @@ impl Glaciers {
         let block = self.block(face, i - 1, j - 1)?;
         let mut none = 0.0;
         if block.contains(&BARE) {
+            if block == [BARE; 16] {
+                return None;
+            }
             let (across_x, across_y) = (spline(fx), spline(fy));
             let (mut sum, mut weight) = (0.0, 0.0);
             for (row, wy) in block.as_chunks::<4>().0.iter().zip(across_y) {
@@ -1381,6 +1408,41 @@ mod tests {
         let bare = one_tile(|i, _| if i < 10 { 50 } else { BARE });
         assert!(bare.sample(0, 6, 8, 0.5, 0.5).is_some());
         assert_eq!(bare.sample(0, 12, 8, 0.5, 0.5), None);
+    }
+
+    /// [`Glaciers::block`] leaves out texels only where reading each of them gives no ice.
+    #[test]
+    fn a_block_is_its_sixteen_texels_on_every_tile_line_and_face_edge() {
+        // Three tiles along a face, a third of them with ice, its texels partly bare.
+        let size = 3 * TILE;
+        let numbers: Vec<u32> = (0..54).filter(|n| n % 3 == 0 || *n == 4).collect();
+        let tops = (0..numbers.len() * AREA)
+            .map(|k| if k % 7 == 0 { BARE } else { (k % 911) as i16 })
+            .collect();
+        let firn = vec![BARE; numbers.len() * marks::BLOCKS];
+        let glaciers = Glaciers::of_tiles(size, 100_000.0, numbers, tops, firn, Marks::default());
+        let (mut none, mut some) = (0, 0);
+        for face in 0..6 {
+            for j in -3..size as i32 {
+                for i in -3..size as i32 {
+                    let texels: [i16; 16] = std::array::from_fn(|k| {
+                        let (di, dj) = (k as i32 % 4, k as i32 / 4);
+                        glaciers.beyond(face, i + di, j + dj).unwrap_or(BARE)
+                    });
+                    match glaciers.block(face, i, j) {
+                        Some(block) => {
+                            assert_eq!(block, texels, "{face} {i} {j}");
+                            some += 1;
+                        }
+                        None => {
+                            assert_eq!(texels, [BARE; 16], "{face} {i} {j}");
+                            none += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(none > 10_000 && some > 10_000, "{none} {some}");
     }
 
     /// Behind a front at water the ice comes down to the cliff on a slope, with no wall.
