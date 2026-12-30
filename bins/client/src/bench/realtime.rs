@@ -4581,8 +4581,35 @@ fn misses_by_second(miss_seconds: &[u32], last: Option<Instant>, began: Instant)
 
 #[cfg(test)]
 mod tests {
-    use super::super::stream::{Measured, test_planet};
+    use super::super::stream::Measured;
     use super::*;
+    use brick_store::{Brick, BrickCoord, BrickStore, Material};
+
+    const STONE: Material = Material(7);
+
+    /// A tiny scene with no Planet: one stone brick, enough for a copy to have bytes.
+    fn tiny_scene() -> Scene {
+        let mut store = BrickStore::new();
+        store.insert(BrickCoord([0, 0, 0]), Brick::solid(STONE));
+        Scene::new(&store, None)
+    }
+
+    /// A tiny store, scene and camera with no Planet: a column of stone bricks with the camera high
+    /// above it, looking down at the middle of its top brick.
+    fn tiny_ground() -> (BrickStore, Scene, Camera) {
+        const HEIGHT: i32 = 200;
+        let mut store = BrickStore::new();
+        for y in 0..HEIGHT {
+            store.insert(BrickCoord([0, y, 0]), Brick::solid(STONE));
+        }
+        let scene = Scene::new(&store, None);
+        // The voxel column (4, y, 4) runs through the middle of the bricks; its top face is at
+        // HEIGHT * BRICK_SIZE. The camera is 1500 Voxels above it, far above the deepest crater
+        // the allowance lets the test dig.
+        let top = f64::from(HEIGHT * brick_store::BRICK_SIZE);
+        let spawn = Camera::looking_at([4.5, top + 1500.0, 4.5], [4.5, 0.5, 4.5]);
+        (store, scene, spawn)
+    }
 
     fn report_at(lowered: bool, starting_bias: f64) -> RealTimeReport {
         let mut report = RealTimeReport::new("test".into(), 1.0, Vec::new(), &BUDGETS);
@@ -6143,7 +6170,7 @@ mod tests {
 
     #[test]
     fn an_update_is_told_by_its_kind_and_bytes() {
-        let TestPlanet { scene, .. } = test_planet();
+        let scene = tiny_scene();
         assert_eq!(uploaded(&scene, None), ("none", 0, 0));
         let (kind, bytes, patch) = uploaded(&scene, Some(&SceneUpdate::Rebuilt));
         assert_eq!((kind, patch), ("rebuild", 0));
@@ -6152,13 +6179,8 @@ mod tests {
 
     #[test]
     fn a_dig_with_nothing_in_reach_is_no_edit_and_not_an_error() {
-        // No loader and no threads: the world of the test Planet, with the camera at the sky.
-        let TestPlanet {
-            store,
-            scene,
-            spawn,
-            ..
-        } = test_planet();
+        // No loader and no threads: a tiny world with no Planet, with the camera at the sky.
+        let (store, scene, spawn) = tiny_ground();
         let (client, _server) = loopback();
         let world = World::new(scene, Predictor::new(store), client);
         let mut gpu = NoGpu;
@@ -6179,34 +6201,18 @@ mod tests {
     /// by digging in the world itself, which has no scene thread (so no threads and no waits).
     #[test]
     fn a_dig_the_server_would_turn_down_is_no_edit_and_is_refused() {
-        let TestPlanet {
-            store,
-            scene,
-            spawn,
-            ..
-        } = test_planet();
+        let (store, scene, spawn) = tiny_ground();
         let (client, _server) = loopback();
         let world = World::new(scene, Predictor::new(store), client);
         let mut gpu = NoGpu;
         let mut session = Session::new(world, &mut gpu, BUDGETS.frame_time_p99_ms);
-        // The scene has only the coarse levels over the camera (no loader has made the bricks
-        // between them and the ring), whose ground is above the camera's where the eroded ground
-        // falls away under the Spawn: the camera is lifted over it, 60 m, to look down at it.
-        let up = {
-            let length = spawn.position.iter().map(|c| c * c).sum::<f64>().sqrt();
-            spawn.position.map(|c| c / length)
-        };
-        let spawn = Camera {
-            position: std::array::from_fn(|a| spawn.position[a] + up[a] * 1200.0),
-            ..spawn
-        };
+        // The aim is taken again for each Dig, as the session takes it: a Dig makes a crater, and
+        // the camera is placed 40 Voxels above the ground hit each time. The column is deep enough
+        // for the work allowance to run out before the ground under the camera does.
         let tool = Tool::default();
         let mut made = 0;
         loop {
-            // The aim is taken again for each Dig, as the session takes it: a Dig makes a crater,
-            // and an aim that is kept ends up out of reach of the ground under it, which spends
-            // nothing (at the Spawn that is clear of water the first crater does it, #293).
-            let aim = within_reach(&session.world, &spawn).expect("the Spawn looks at the ground");
+            let aim = within_reach(&session.world, &spawn).expect("the camera looks at the ground");
             let before = session.world.edits_made();
             session.world.edit(&aim, &tool).expect("the link is up");
             if session.world.edits_made() == before {
