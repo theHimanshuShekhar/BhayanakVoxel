@@ -378,7 +378,18 @@ impl Warp {
         size: f64,
         cache: &mut Cache,
     ) -> [f64; 3] {
-        let length = distance(point);
+        self.warped_direction_with_radius(point, distance(point), size, cache)
+    }
+
+    /// [`Warp::warped_direction`] where the caller already has the point's distance from the
+    /// centre: the same result, with the one square root not taken again.
+    pub(crate) fn warped_direction_with_radius(
+        &self,
+        point: [f64; 3],
+        length: f64,
+        size: f64,
+        cache: &mut Cache,
+    ) -> [f64; 3] {
         let moved = cache.moved(self, point, length, size);
         let moved: [f64; 3] = std::array::from_fn(|a| point[a] / length + moved[a]);
         let length = distance(moved);

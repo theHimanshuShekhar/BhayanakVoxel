@@ -413,6 +413,8 @@ pub struct ElevationCell {
     a: [[f64; 3]; 4],
     /// The Biome and temperature byte of the same four texels (#294).
     biomes: [(BiomeId, u8); 4],
+    /// The corners in the order of their Biomes' rows ([`Blend::biomes`]).
+    order: [usize; 4],
     /// The slope of the same four texels ([`WorldMap::texel_steepness`]).
     steepness: [f64; 4],
 }
@@ -605,7 +607,8 @@ fn bilinear_weights(fx: f64, fy: f64) -> [f64; 4] {
 fn by_biome(biomes: [BiomeId; 4]) -> [usize; 4] {
     let mut order = [0, 1, 2, 3];
     let table = biomes::table();
-    order.sort_unstable_by_key(|&k| table.get(biomes[k]).blend_order);
+    let keys = biomes.map(|b| table.get(b).blend_order);
+    order.sort_unstable_by_key(|&k| keys[k]);
     order
 }
 
@@ -653,21 +656,36 @@ impl WarpCache {
     ) -> [f64; 3] {
         warp.warped_direction(point, size, &mut self.inner)
     }
+
+    /// [`WarpCache::warped_direction`] with the point's distance from the centre given.
+    pub(crate) fn warped_direction_with_radius(
+        &mut self,
+        warp: &warp::Warp,
+        point: [f64; 3],
+        radius: f64,
+        size: f64,
+    ) -> [f64; 3] {
+        warp.warped_direction_with_radius(point, radius, size, &mut self.inner)
+    }
 }
 
 impl Blend {
     fn new(corners: [Corner; 4], fx: f64, fy: f64) -> Blend {
+        Self::with_order(corners, by_biome(corners.map(|c| c.1)), fx, fy)
+    }
+
+    /// [`Blend::new`] with the corners' order by Biome row found already.
+    fn with_order(corners: [Corner; 4], order: [usize; 4], fx: f64, fy: f64) -> Blend {
         let bilinear = bilinear_weights(fx, fy);
         let byte: f64 = bilinear
             .iter()
             .zip(&corners)
             .map(|(w, c)| w * f64::from(c.2))
             .sum();
-        let kept = kept_weights(fx, fy);
+        let kept = bilinear.map(|w| (w - BLEND_FLOOR).max(0.0));
         let total: f64 = kept.iter().sum();
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
         let [s00, s10, s01, s11] = corners.map(|c| c.3);
-        let order = by_biome(corners.map(|c| c.1));
         Blend {
             biomes: order.map(|k| corners[k].1),
             weights: order.map(|k| kept[k] / total),
@@ -701,12 +719,27 @@ impl ElevationCell {
         size: f64,
         cache: &mut WarpCache,
     ) -> Option<(Fields, Blend)> {
-        let moved = map.warped_direction(direction, size, cache);
+        self.fields_and_blend_or_moved(map, direction, crate::distance(direction), size, cache)
+            .ok()
+    }
+
+    /// [`ElevationCell::fields_and_blend_sized`] where the caller has already found the point's
+    /// distance from the centre; `Err` with the warped direction if the point is outside this
+    /// cell, so that the fallback does not move the point a second time.
+    pub(crate) fn fields_and_blend_or_moved(
+        &self,
+        map: &WorldMap,
+        direction: [f64; 3],
+        radius: f64,
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> Result<(Fields, Blend), [f64; 3]> {
+        let moved = map.warped_direction_with_radius(direction, radius, size, cache);
         let (face, x, y) = position(self.size, moved);
         let (x, y) = (x - 0.5, y - 0.5);
         let (i, j) = (crate::floor_i32(x), crate::floor_i32(y));
         if (face, i, j) != (self.face, self.i, self.j) {
-            return None;
+            return Err(moved);
         }
         let (fx, fy) = (x - f64::from(i), y - f64::from(j));
         let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
@@ -721,14 +754,14 @@ impl ElevationCell {
                 self.steepness[k],
             )
         });
-        Some((
+        Ok((
             Fields {
                 elevation,
                 rough,
                 drainage,
                 ice: map.ice_in_cell(face, i, j, fx, fy),
             },
-            Blend::new(corners, fx, fy),
+            Blend::with_order(corners, self.order, fx, fy),
         ))
     }
 }
@@ -1778,6 +1811,18 @@ impl WorldMap {
         cache: &mut WarpCache,
     ) -> [f64; 3] {
         cache.warped_direction(&self.warp(), direction, size)
+    }
+
+    /// [`WorldMap::warped_direction`] where the caller already has the point's distance from the
+    /// centre: the same direction, without the square root taken again.
+    pub(crate) fn warped_direction_with_radius(
+        &self,
+        direction: [f64; 3],
+        radius: f64,
+        size: f64,
+        cache: &mut WarpCache,
+    ) -> [f64; 3] {
+        cache.warped_direction_with_radius(&self.warp(), direction, radius, size)
     }
 
     /// [`WorldMap::warped_direction`] with a fresh cache, for a lookup of the finest level.
@@ -2932,16 +2977,18 @@ impl WorldMap {
         (i0 == i1 && j0 == j1).then(|| {
             let [a00, a10, a01, a11] = [(0, 0), (1, 0), (0, 1), (1, 1)]
                 .map(|(di, dj)| self.fields_beyond(face, i0 + di, j0 + dj));
+            let biomes = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| {
+                let (_, biome, temperature, _) = self.corner_beyond(face, i0 + di, j0 + dj);
+                (biome, temperature)
+            });
             ElevationCell {
                 size: self.size,
                 face,
                 i: i0,
                 j: j0,
                 a: [a00, a10, a01, a11],
-                biomes: [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(di, dj)| {
-                    let (_, biome, temperature, _) = self.corner_beyond(face, i0 + di, j0 + dj);
-                    (biome, temperature)
-                }),
+                order: by_biome(biomes.map(|b| b.0)),
+                biomes,
                 steepness: [(0, 0), (1, 0), (0, 1), (1, 1)]
                     .map(|(di, dj)| self.texel_steepness(face, i0 + di, j0 + dj)),
             }
