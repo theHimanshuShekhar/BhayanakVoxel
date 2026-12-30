@@ -20,8 +20,8 @@ Labels: **[checked]** I read it in the source, this repository or an installed t
 | No debug info for dependencies | Yes | Nothing | No | **Try** |
 | Incremental + sccache `cache` mode | Yes | Nothing on the dev box | Not expected | **Try** (agent worktrees) |
 | One test binary per crate | Yes (code change) | Nothing | Test sharing can change | **Try** (`render` first) |
-| `mold`, Linux | Yes, through `link-arg` | Box owner: `apt install mold` | Not expected | Later |
-| `wild`, Linux | Yes, through `link-arg` | Box owner: binary from GitHub | Not expected | Later |
+| `mold`, Linux | Yes, through `link-arg` | You: `apt install mold` | Not expected | Later |
+| `wild`, Linux | Yes, through `link-arg` | You: binary from GitHub | Not expected | Later |
 | `mold`, Windows | Very new | A separate program | Unknown | Skip |
 | Parallel front end | No (nightly) | Nightly toolchain | Diagnostics order can vary | Later |
 | Cranelift | No (nightly) | Nightly and a component | Yes, possibly | Skip |
@@ -34,7 +34,7 @@ Labels: **[checked]** I read it in the source, this repository or an installed t
 
 - **Linux (`x86_64-unknown-linux-gnu`): the bundled `rust-lld`, since Rust 1.90.0** (2025-09-18). [doc: [release notes](https://github.com/rust-lang/rust/blob/1.99.1/RELEASES.md), [PR 140525](https://github.com/rust-lang/rust/pull/140525), [blog](https://blog.rust-lang.org/2025/09/01/rust-lld-on-1.90.0-stable/)]
   - `rustc` still calls `gcc`, and passes `-fuse-ld=lld`. It drops that if the C compiler is too old. [doc: [codegen options](https://doc.rust-lang.org/rustc/codegen-options/index.html#linker-features)]
-  - So the dev box's GNU ld 2.44 does **not** link our Rust binaries, although no `lld` is installed there. [inference: its GCC 14 is new enough]
+  - So the dev box's GNU ld 2.44 does **not** link our Rust binaries, although no `lld` is installed there. [checked by a run on 2026-12-31: a small program's `.comment` section names `LLD 23.1.1`]
   - To go back: `-C linker-features=-lld`. [doc: same page]
 - **Windows (`x86_64-pc-windows-msvc`): Microsoft's `link.exe`.** Making `rust-lld` the default is still an open task. [doc: [rust#71520](https://github.com/rust-lang/rust/issues/71520), open on 2026-12-31]
 
@@ -143,10 +143,10 @@ Run #751 first. Then, for each trial: a quiet machine, a **separate target direc
 4. **One binary for `render` tests** (throwaway branch).
    First get the link share from #751, or `cargo build --timings`. If it is large, merge and time two edits: one in `src/`, one in one test file.
 5. **`mold`** (dev box), only if #751 shows linking is a large cost.
-   The owner installs it. Time the same one-line rebuild with and without the variable, and confirm which linker ran with `readelf -p .comment <binary>`.
+   You install it. Time the same one-line rebuild with and without the variable, and confirm which linker ran with `readelf -p .comment <binary>`.
 
 ## Open doubts
 
 - How much of our rebuild is linking is unknown until #751. It decides items 3, 4 and 5.
 - #750 says that in CI, running tests (17 to 115 minutes a job) costs far more than building (4 to 7). These options shorten the build only. Local waits may differ.
-- The dev box was described as 12 threads and 16 GB. Older notes say 14 and 23.6 GB. #751 should record what it finds.
+- The dev box was described as 12 threads and 16 GB. Older notes say 14 and 23.6 GB. Checked on 2026-12-31: 12 threads and 16 GB.
