@@ -38,6 +38,7 @@ pub use self::world::World;
 use self::world::{Survey, V3, add, dot, frame, lat_lon, mul, norm};
 use super::run::Options;
 
+mod aim;
 mod forests;
 pub(crate) mod sheet;
 mod shoot;
@@ -158,7 +159,7 @@ const SHOTS: [Shot; 18] = [
     },
     Shot {
         name: "cliff coast",
-        subject: "the highest cliff that ends in the sea, from 1.2 km offshore, 80 m up",
+        subject: "the highest cliff that ends in the sea, from 1.2 to 3 km offshore, 100 m up, the sea below and the cliff above",
         search: cliff_coast,
     },
     Shot {
@@ -615,8 +616,8 @@ fn river_mouth(t: &Tour) -> Result<Found, String> {
 
 // 6. A canyon's rim --------------------------------------------------------------------------
 
-/// A canyon's rim: a channel with walls on both sides, the deepest within 2.5 km, from the rim,
-/// looking down it.
+/// A canyon's rim: a channel with walls on both sides, the deepest within 2.5 km, from a crest of
+/// its rim, looking across it (`aim::canyon_rim`: open air, the floor and the far wall in frame).
 fn canyon_rim(t: &Tour) -> Result<Found, String> {
     let (w, s) = (t.world, &t.survey);
     let (lo, hi) = (w.relief(300.0), w.relief(3_800.0));
@@ -650,7 +651,7 @@ fn canyon_rim(t: &Tour) -> Result<Found, String> {
         }
         best
     });
-    let (k, depth, (wall, rim)) = best.ok_or_else(|| {
+    let (k, depth, (_wall, rim_height)) = best.ok_or_else(|| {
         format!(
             "no channel {lo:.0} m to {hi:.0} m up has walls {deep:.0} m above it within 2.5 km on both sides"
         )
@@ -662,15 +663,29 @@ fn canyon_rim(t: &Tour) -> Result<Found, String> {
         ));
     }
     let d = s.dirs[k];
+    // The camera stands on the crest of the ground round the floor and looks across, aimed between
+    // the floor and the far wall, from where it has open air in front of it (`aim`).
+    let rim = aim::canyon_rim(w, d).ok_or_else(|| {
+        format!(
+            "a gorge {depth:.0} m deep is at {}, but no crest within 4 km of its floor has open air and a far wall to look across at",
+            degrees(d)
+        )
+    })?;
+    let (camera, target) = rim.view.spots();
     Ok(Found {
         note: format!(
-            "floor {:.0} m, wall {rim:.0} m, {depth:.0} m deep within 2.5 km, at {}",
+            "floor {:.0} m, wall {rim_m:.0} m, {depth:.0} m deep within 2.5 km, at {}; from a crest {:.0} m over the lowest ground in view, looking {:.0} degrees {:.0} degrees down, the far wall {:.0} m over it",
             s.height[k],
-            degrees(d)
+            degrees(d),
+            rim.drop_m,
+            rim.bearing,
+            -rim.view.pitch(),
+            rim.rise_m,
+            rim_m = rim_height,
         ),
-        camera: Spot::Eye(w.walk(d, wall, 2.5), 4.0),
-        target: Spot::Map(w.walk(d, wall + FRAC_PI_2, 4.0), 0.0),
-        site: Spot::Eye(w.walk(d, wall, 2.5), 0.0),
+        camera,
+        target,
+        site: Spot::Eye(norm(rim.view.camera), 0.0),
         sun: Sun::Elevation(NOON),
         haze: Some(0.015),
         cave: false,
@@ -682,11 +697,49 @@ fn canyon_rim(t: &Tour) -> Result<Found, String> {
 /// A cliff coast: land of the coast or range family that ends in the sea within 250 m, the highest
 /// at its edge. Along each of
 /// eight bearings from a node, in steps of 250 m up to 3 km, the first step that is under the sea
-/// is the sea and the one before it the cliff's top. From 1.2 km offshore, 80 m up. A cliff whose
+/// is the sea and the one before it the cliff's top. From the sea 1.2 to 3 km out and 100 m up, aimed at the middle of the face. A cliff whose
 /// coast row lists the sea stacks or the arches and whose sea is shallow (a stack stands in 2 to 30 m
 /// of water, #302) is taken before any other that is high enough (a low one with them is not), so
 /// that the shot frames one.
 fn cliff_coast(t: &Tour) -> Result<Found, String> {
+    let Cliff { top, way, height } = find_cliff(t)?;
+    let w = t.world;
+    // From the sea, far enough out that the sea is in the lower half of the frame and the cliff
+    // above it, looking at the middle of the face (`aim`), not up at its top.
+    let off = aim::cliff_from_sea(w, top, way, height).ok_or_else(|| {
+        format!(
+            "a cliff {height:.0} m above the sea is at {}, but there is no open sea within 3 km of it with a clear sight of its foot",
+            degrees(top)
+        )
+    })?;
+    let (camera, target) = off.view.spots();
+    Ok(Found {
+        note: format!(
+            "cliff top {height:.0} m above the sea, within 250 m of it, at {}, facing {:.0} degrees; from {:.1} km out, 100 m up, looking {:.0} degrees up at the face",
+            degrees(top),
+            way.to_degrees(),
+            off.back_km,
+            off.view.pitch()
+        ),
+        camera,
+        target,
+        site: Spot::Sea(norm(off.view.camera), 0.0),
+        sun: Sun::Elevation(NOON),
+        haze: Some(0.01),
+        cave: false,
+    })
+}
+
+/// The cliff of the cliff coast shot: where its top is, which way the sea is from it, and how
+/// high it is.
+struct Cliff {
+    top: V3,
+    way: f64,
+    height: f64,
+}
+
+/// The cliff that the cliff coast shot is of (see [`cliff_coast`]).
+fn find_cliff(t: &Tour) -> Result<Cliff, String> {
     let (w, s) = (t.world, &t.survey);
     // A height above the sea, in metres, that is a cliff: a share of the relief, and not under 100 m,
     // which is a 22 degree slope over the 250 m step.
@@ -739,19 +792,7 @@ fn cliff_coast(t: &Tour) -> Result<Found, String> {
             degrees(top)
         ));
     }
-    Ok(Found {
-        note: format!(
-            "cliff top {height:.0} m above the sea, within 250 m of it, at {}, facing {:.0} degrees",
-            degrees(top),
-            way.to_degrees()
-        ),
-        camera: Spot::Sea(w.walk(top, way, 1.2), 80.0),
-        target: Spot::Map(top, 0.0),
-        site: Spot::Sea(w.walk(top, way, 1.2), 0.0),
-        sun: Sun::Elevation(NOON),
-        haze: Some(0.01),
-        cave: false,
-    })
+    Ok(Cliff { top, way, height })
 }
 
 // 8. A plateau's edge ------------------------------------------------------------------------
@@ -947,9 +988,28 @@ pub fn water_cases(world: &World) -> Vec<(&'static str, Result<Found, String>)> 
     vec![
         ("river", shot("river mouth")),
         ("lake shore", shot("lake")),
-        ("sea shore", shot("cliff coast")),
+        ("sea shore", sea_shore(&tour)),
         ("fall", fall(&tour)),
     ]
+}
+
+/// The bench's sea shore: the cliff coast's cliff, from 1.2 km offshore and 80 m up, looking at its
+/// top. Where the tour's shot was before it was aimed (the bench's numbers keep their place).
+fn sea_shore(t: &Tour) -> Result<Found, String> {
+    let (w, Cliff { top, way, height }) = (t.world, find_cliff(t)?);
+    Ok(Found {
+        note: format!(
+            "cliff top {height:.0} m above the sea, within 250 m of it, at {}, facing {:.0} degrees",
+            degrees(top),
+            way.to_degrees()
+        ),
+        camera: Spot::Sea(w.walk(top, way, 1.2), 80.0),
+        target: Spot::Map(top, 0.0),
+        site: Spot::Sea(w.walk(top, way, 1.2), 0.0),
+        sun: Sun::Elevation(NOON),
+        haze: Some(0.01),
+        cave: false,
+    })
 }
 
 /// How many river texels are looked at for a fall, the biggest rivers first, and how many are

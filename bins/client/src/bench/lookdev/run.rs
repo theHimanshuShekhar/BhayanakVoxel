@@ -113,7 +113,7 @@ on lavapipe: --clouds --size 480x270)\n  \
 searches the world map for its feature (orbit, a range, a valley floor, a canyon rim, a crystal cave...) and\n  \
 frames it; a shot whose feature is not there is reported and the tour goes on. Writes tour.png (a sheet), a PNG of\n  \
 each shot and features.txt, 1280x720 at noon (the sun 60 degrees up), the Primary image settled and the Reference\n  \
-(on the 4090: client.exe lookdev --tour --out DIR; --shot NAME for some; on lavapipe: --tour --size 480x270 --spp 16)\n  \
+(on the 4090: client.exe lookdev --tour --out DIR; --shot NAME or --only SLUG,SLUG for some, as --only canyon-rim,cliff-coast, which keep their numbers in the folders' names; on lavapipe: --tour --size 480x270 --spp 16)\n  \
 a smoke test on any device: client lookdev --out DIR --short (with --tour: the tour on the test Planet)\n  \
 --weather REGIME (#335): the Primary images (not the Reference's, which has no clouds until slice 4 of\n  \
 docs/clouds.md) are drawn under a Weather override: cumulus, deck, tower or sea (clear, the default, is no\n  \
@@ -216,7 +216,8 @@ pub struct Options {
     /// The other sheets with the physical atmosphere and no hero tint ([`Look::HERO_B_UNTINTED`]); the
     /// atmosphere's sheet shows both whatever this is.
     pub untinted: bool,
-    /// Only the shots whose names contain one of these (all of them if there are none).
+    /// Only the shots whose names contain one of these (all of them if there are none): `--shot NAME`,
+    /// and `--only A,B`, which for the tour also takes the folder's slug without its number (`canyon-rim`).
     pub only: Vec<String>,
     /// The look-dev tour (#288), in place of everything else: `lookdev::tour` searches the world map
     /// for each shot's feature and renders what it finds.
@@ -327,6 +328,13 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--clouds" => options.clouds = true,
             "--haze" => options.haze = true,
             "--shot" => options.only.push(value("a name")?),
+            // The same, as a comma-separated list, for the tour's folder names:
+            // `--only canyon-rim,cliff-coast`.
+            "--only" => {
+                let list = value("a comma-separated list of names")?;
+                let names = list.split(',').map(str::trim).filter(|n| !n.is_empty());
+                options.only.extend(names.map(str::to_string));
+            }
             "--weather" => {
                 let v = value("a regime")?;
                 regime = if v == "clear" {
@@ -1757,6 +1765,19 @@ mod tests {
         ]))
         .unwrap();
         assert!(o.tour && o.short && o.only == ["orbit"]);
+        // `--only` is the same list, comma-separated, for the tour's folder names.
+        let o = parse(args(&[
+            "--out",
+            "d",
+            "--tour",
+            "--only",
+            "canyon-rim, cliff-coast,",
+            "--shot",
+            "orbit",
+        ]))
+        .unwrap();
+        assert_eq!(o.only, ["canyon-rim", "cliff-coast", "orbit"]);
+        assert!(parse(args(&["--out", "d", "--tour", "--only"])).is_err());
         for other in ["--atmosphere", "--day", "--gi"] {
             let e = parse(args(&["--out", "d", "--tour", other])).unwrap_err();
             assert!(e.contains("--tour is a sheet of its own"), "{other}: {e}");
