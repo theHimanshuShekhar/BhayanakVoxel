@@ -651,8 +651,11 @@ mod tests {
 
     /// The flights share one test Planet, because building it is most of what a flight costs
     /// (#714). nextest runs every test in a process of its own, so the cases are one test. Each
-    /// flight runs on a copy of its own ([`UntouchedTestPlanet`]), and a case that fails does not
-    /// stop the ones after it. It needs a GPU (lavapipe in CI): `windows-tests` skips it by name.
+    /// flight runs on a copy of its own ([`UntouchedTestPlanet`]), but the `again` flight of
+    /// `a_frame_is_the_same_whole_from_the_middle_with_a_stride_and_after_a_warm_pass`, which
+    /// builds a fresh test Planet of its own so that two builds are compared. A case that fails
+    /// does not stop the ones after it. It needs a GPU (lavapipe in CI): `windows-tests` skips it
+    /// by name.
     #[test]
     fn the_flights_over_one_test_planet() {
         macro_rules! cases {
@@ -835,9 +838,9 @@ mod tests {
     /// (the bands' depth for the speed and the exposure have no memory of the frames before; the
     /// radiance cache has), and the same flight twice is the same files, byte for byte.
     ///
-    /// Both flights start from copies of one test Planet, so this does not see that two builds of
-    /// it are the same: `bench::stream`'s golden counts at 1 and 4 threads and `streaming_tests`'
-    /// two stepped runs of one scenario do.
+    /// The `again` flight builds a fresh test Planet of its own (whose content hash is compared
+    /// with the shared one's) so that the same flight twice is also two builds of the world; every
+    /// other flight runs on a copy of the shared Planet.
     fn a_frame_is_the_same_whole_from_the_middle_with_a_stride_and_after_a_warm_pass(
         planet: &UntouchedTestPlanet,
     ) {
@@ -846,7 +849,14 @@ mod tests {
         assert_eq!(fly_stepped(planet, &whole, &mut |_, _, _| {}).unwrap(), 0);
         let read = |run: &Run, n: u32| std::fs::read(run.out.join(frame_name(n))).unwrap();
         let again = short_flight(&dir, "again");
-        assert_eq!(fly_stepped(planet, &again, &mut |_, _, _| {}).unwrap(), 0);
+        let fresh = UntouchedTestPlanet::new();
+        assert_eq!(
+            fresh.content_hash(),
+            planet.content_hash(),
+            "two builds of the test Planet differ"
+        );
+        assert_eq!(fly_stepped(&fresh, &again, &mut |_, _, _| {}).unwrap(), 0);
+        drop(fresh);
         for n in 0..=10 {
             assert!(
                 read(&again, n) == read(&whole, n),
