@@ -3,6 +3,8 @@
 //! the ones the server sends. All of them must end with identical bricks (ADR 0003), so
 //! everything here is integer maths in a fixed order, and `clippy.toml` bans what is not.
 
+use std::collections::BTreeMap;
+
 use brick_store::{
     Brick, BrickCoord, BrickStore, LodRefresh, Material, VOXELS_PER_METRE, VoxelCoord,
 };
@@ -265,18 +267,45 @@ pub fn within_reach(eye: [f64; 3], centre: VoxelCoord) -> bool {
     distance2 <= EDIT_REACH * EDIT_REACH
 }
 
+/// The Voxels an Edit removed and added, by Material (#144): for survival (M7). Nothing reads it
+/// yet. A Voxel that goes from one Material to another is in both.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditReport {
+    pub removed: BTreeMap<Material, u64>,
+    pub added: BTreeMap<Material, u64>,
+}
+
+impl EditReport {
+    /// Adds what `change` does to a brick that is `before` it.
+    fn note(&mut self, before: &Brick, change: &BrickChange) {
+        let mut changed = change.cleared;
+        for (material, mask) in &change.filled {
+            let added: u64 = mask.iter().map(|w| u64::from(w.count_ones())).sum();
+            *self.added.entry(*material).or_default() += added;
+            changed.iter_mut().zip(mask).for_each(|(c, m)| *c |= m);
+        }
+        before.count_materials(&changed, &mut self.removed);
+    }
+}
+
 /// What an applied Edit overwrote: the bricks as they were before, so that it can be taken back.
 /// It also says which coarse bricks of the store's LOD pyramid the Edit changed.
 #[derive(Debug, Default)]
 pub struct Undo {
     bricks: Vec<(BrickCoord, Option<Brick>)>,
     lod: LodRefresh,
+    report: EditReport,
 }
 
 impl Undo {
     /// The bricks the Edit changed, in ascending order.
     pub fn bricks(&self) -> impl Iterator<Item = BrickCoord> + '_ {
         self.bricks.iter().map(|&(coord, _)| coord)
+    }
+
+    /// The Voxels the Edit removed and added.
+    pub fn report(&self) -> &EditReport {
+        &self.report
     }
 
     /// What the Edit did to the store's coarse levels: [`LodRefresh::changed`] is the coarse
@@ -365,6 +394,7 @@ pub fn write_plan_from(
             write_brick(brick, change);
             before
         }) {
+            undo.report.note(&before, change);
             undo.bricks.push((coord, Some(before)));
             continue;
         }
@@ -372,6 +402,7 @@ pub fn write_plan_from(
         // A brick that is air is held only once something is put in it, so that one that
         // is dug out of the core stays held as air and a dig of air holds nothing.
         let holds = !brick.is_air() || !change.filled.is_empty();
+        undo.report.note(&brick, change);
         write_brick(&mut brick, change);
         if holds {
             store.insert(coord, brick);
@@ -399,6 +430,64 @@ mod tests {
     use brick_store::{Interior, LodRefresh, Material, VoxelCoord};
     use net::{Alignment, Brush, EditMode, Shape};
     use planet_gen::{CORE, ROCK, SOIL};
+
+    /// A dig through two Materials, and what it put there, counted against the Voxels before
+    /// and after (#144).
+    #[test]
+    fn an_edit_reports_the_voxels_it_removed_and_added_by_material() {
+        let mut store = BrickStore::new();
+        // Rock under, soil over: the brick at the origin has both, in a pattern.
+        let mut mixed = Brick::solid(ROCK);
+        let mut upper = [0u64; 8];
+        upper
+            .iter_mut()
+            .for_each(|word| *word = 0xffff_ffff_0000_0000);
+        mixed.clear(&upper);
+        mixed.fill(&upper, SOIL);
+        store.insert(BrickCoord([0, 0, 0]), mixed);
+        store.insert(BrickCoord([1, 0, 0]), Brick::solid(SOIL));
+        let count = |store: &BrickStore| {
+            let mut counts = std::collections::BTreeMap::new();
+            for brick in [BrickCoord([0, 0, 0]), BrickCoord([1, 0, 0])] {
+                store
+                    .brick_at(0, brick)
+                    .count_materials(&[u64::MAX; 8], &mut counts);
+            }
+            counts
+        };
+
+        let before = count(&store);
+        let dig = apply(&mut store, &EditOp::dig_sphere(VoxelCoord([8, 4, 4]), 3));
+        let after = count(&store);
+        let report = dig.report();
+        assert!(report.added.is_empty());
+        assert_eq!(
+            report.removed.keys().copied().collect::<Vec<_>>(),
+            [ROCK, SOIL]
+        );
+        for material in [ROCK, SOIL] {
+            assert_eq!(
+                report.removed[&material],
+                before[&material] - after[&material]
+            );
+        }
+
+        let op = EditOp {
+            mode: EditMode::Place,
+            material: ROCK,
+            ..EditOp::dig_sphere(VoxelCoord([8, 4, 4]), 3)
+        };
+        let place = apply(&mut store, &op);
+        assert!(place.report().removed.is_empty());
+        assert_eq!(
+            place.report().added[&ROCK],
+            count(&store)[&ROCK] - after[&ROCK]
+        );
+        assert_eq!(
+            place.report().added[&ROCK],
+            report.removed.values().sum::<u64>()
+        );
+    }
 
     /// Two bricks with a Plant pass: one with rock ground and a plant over it, one that is all
     /// plant.

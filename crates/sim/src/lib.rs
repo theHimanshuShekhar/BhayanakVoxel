@@ -18,10 +18,10 @@ pub use brush::{
 };
 pub use character::{Cell, Character, Content, Occupancy, TICK_DT};
 pub use edit::{
-    EDIT_REACH, EditBudget, MAX_BRUSH_RADIUS, MAX_SMOOTH_RADIUS, MIN_DIG_SECONDS, OPS_PER_SECOND,
-    SECONDS_PER_HARDNESS, SMOOTH_WEIGHT, Undo, VOXEL_BURST, VOXELS_PER_SECOND, WORK_BURST,
-    WORK_PER_SECOND, apply, apply_plan, apply_plan_from, dig_seconds, dig_ticks, target_hardness,
-    validate, within_reach, work, write_plan_from,
+    EDIT_REACH, EditBudget, EditReport, MAX_BRUSH_RADIUS, MAX_SMOOTH_RADIUS, MIN_DIG_SECONDS,
+    OPS_PER_SECOND, SECONDS_PER_HARDNESS, SMOOTH_WEIGHT, Undo, VOXEL_BURST, VOXELS_PER_SECOND,
+    WORK_BURST, WORK_PER_SECOND, apply, apply_plan, apply_plan_from, dig_seconds, dig_ticks,
+    target_hardness, validate, within_reach, work, write_plan_from,
 };
 pub use ground::{Footing, Ground};
 pub use movement::{ConfigError, Movement, MovementConfig};
