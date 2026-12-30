@@ -1714,8 +1714,8 @@ is added, so the bound stays conservative for the Plants, crystals and formation
   (+49, 0.37%) and 16 970 (+44, 0.26%). The stepped streaming run's counts are unchanged: its golden
   hash (`bins/client/src/bench/streaming-counts.golden`, `3f4c45e21b26a201`) and the
   speed-scale-off hash (`717c671a6bd17615`) both still pass. On the merged head (generator 23,
-  #416) the pinned drawn set beside a river moved with the edge bricks:
-  `streaming_tests::pinned_drawn_hash` River 2 m
+  #416) the pinned drawn set beside a river moved with the edge bricks
+  (`streaming_tests::pinned_drawn_hash`, dropped with #713): River 2 m
   17 529 770 235 660 245 081 -> 51 201 139 111 122 900 and 8 m
   7 749 559 925 358 149 788 -> 16 324 207 758 576 580 613; the lake and sea sets did not move. So
   the loader's extra bricks are a few water-edge bricks and no `needs-stream-bench` label is
