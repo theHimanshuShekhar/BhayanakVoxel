@@ -548,13 +548,18 @@ fn a_shape_has_no_point_further_than_two_voxels_from_its_sphere() {
                 let reach = r + 4.0 * size;
                 let step = (size * 0.7).max(reach / 24.0);
                 let n = (2.0 * reach / step) as i32;
-                for k in 0..=n * n * n {
+                for k in 0..(n + 1).pow(3) {
                     let at = [k % (n + 1), k / (n + 1) % (n + 1), k / ((n + 1) * (n + 1))];
                     let p: [f64; 3] =
                         std::array::from_fn(|a| c[a] - reach + f64::from(at[a]) * step);
+                    let away = distance(minus(p, c));
+                    // A point near enough cannot fail: once enough of the part has been seen
+                    // for the count below, only the points further out are asked for.
+                    if away <= r + 2.0 * size && had > 1000 {
+                        continue;
+                    }
                     if tree.depth_local(prim, p, size).is_some() {
                         had += 1;
-                        let away = distance(minus(p, c));
                         assert!(
                             away <= r + 2.0 * size,
                             "{:?} level {level}: {away} from the centre, radius {r}",
