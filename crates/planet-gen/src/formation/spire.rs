@@ -417,6 +417,22 @@ impl Kind for Spires {
         }
     }
 
+    fn cache_key(&self) -> Option<u64> {
+        let default = match self.stands {
+            Stands::Spire => {
+                std::ptr::fn_addr_eq(self.rule, spire_rule as Rule)
+                    && self.allowed_by == AllowedBy::OwnRow
+                    && self.skip_water
+            }
+            Stands::SeaStack => {
+                std::ptr::fn_addr_eq(self.rule, stack_rule as Rule)
+                    && self.allowed_by == AllowedBy::NeighbourRow
+                    && !self.skip_water
+            }
+        };
+        default.then_some(0x7370_6972_6573_0001)
+    }
+
     /// Lost at a level where it stands up 4 Voxels or fewer (see [`stand::thickened`]).
     fn seen_at(&self, size: f64) -> bool {
         4.0 * size <= self.reach_above()

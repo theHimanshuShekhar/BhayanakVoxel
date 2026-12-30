@@ -36,7 +36,7 @@ fn world() -> &'static World {
     WORLD.get_or_init(|| {
         let planet = Planet::new(WorldMap::for_tests(SEED));
         let ground = planet.spawn();
-        let guard = planet.guard(GUARD);
+        let guard = planet_gen::test_cache::guard(&planet, GUARD);
         World {
             planet,
             ground,

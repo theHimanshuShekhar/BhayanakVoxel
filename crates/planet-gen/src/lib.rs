@@ -33,6 +33,10 @@ pub mod vines;
 pub mod weather;
 pub mod world_map;
 
+/// A per-machine file for the test Planet's Guard; for tests only, see the module documentation.
+#[doc(hidden)]
+pub mod test_cache;
+
 pub use caves::Tube;
 #[doc(hidden)]
 pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};

@@ -804,6 +804,17 @@ impl Kind for LeaningCliffs {
         LEANING_CLIFFS
     }
 
+    fn cache_key(&self) -> Option<u64> {
+        #[cfg(test)]
+        let vines_default = self.vines.is_none();
+        #[cfg(not(test))]
+        let vines_default = true;
+        let default = std::ptr::fn_addr_eq(self.rule, cliff_rule as Rule)
+            && self.allowed_by == AllowedBy::OwnRowSteep
+            && vines_default;
+        default.then_some(0x636c_6966_6673_0001)
+    }
+
     /// Up to the Voxels of [`COARSEST_LEVEL`], 25.6 m. A slab is not thickened, so from the next
     /// level, whose Voxels of 51 m are thicker than most of a slab, asking for it costs more than
     /// the few Voxels it would give.
