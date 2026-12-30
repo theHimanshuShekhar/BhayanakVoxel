@@ -370,7 +370,9 @@ impl Planet {
         self.plants_in_box(Layer::Trees, low, high)
     }
 
-    /// [`Planet::trees_in_box`] for the Plants of a `layer`, through that layer's cache.
+    /// [`Planet::trees_in_box`] for the Plants of a `layer`, through that layer's cache. The
+    /// cubes are the whole trees, as the tools, the tests and the hashes read every shape of
+    /// them; the coarse cache's compact far entries are not read here.
     pub(super) fn plants_in_box(
         &self,
         layer: Layer,
@@ -380,7 +382,7 @@ impl Planet {
         if layer == Layer::Giants {
             return self.giants_in_box(low, high);
         }
-        self.plants_in_box_pruned(layer, Sites::of(layer), low, high, true)
+        self.plants_in_box_pruned(layer, Sites::of(layer), low, high, true, false)
     }
 
     /// [`Planet::plants_in_box`] for one point's query ([`Planet::plant_in`]), with the last few
@@ -444,7 +446,7 @@ impl Planet {
             return found;
         }
         let sites = Sites::of(Layer::Giants);
-        let mut cubes = self.plants_in_box_pruned(Layer::Giants, sites, low, high, true);
+        let mut cubes = self.plants_in_box_pruned(Layer::Giants, sites, low, high, true, false);
         cubes.retain(|c| !c.is_empty());
         let count: i64 = (0..3).map(|a| i64::from(last[a] - first[a] + 1)).product();
         if count <= KEPT_CUBES {
@@ -473,8 +475,8 @@ impl Planet {
     }
 
     /// [`Planet::trees_in_box_from`], with `prune` for whether the blocks that the ground cannot
-    /// be in are found a part of the box at a time (the same cubes, in the same order, either way:
-    /// a test holds it to that).
+    /// be in are found a part of the box at a time and the compact far entries of the coarse
+    /// cache are read (the same cubes, in the same order, either way: a test holds it to that).
     #[cfg(test)]
     pub(super) fn trees_in_box_pruned(
         &self,
@@ -483,10 +485,12 @@ impl Planet {
         high: [f64; 3],
         prune: bool,
     ) -> Vec<Arc<Vec<Tree>>> {
-        self.plants_in_box_pruned(Layer::Trees, sites, low, high, prune)
+        self.plants_in_box_pruned(Layer::Trees, sites, low, high, prune, prune)
     }
 
-    /// [`Planet::trees_in_box_pruned`] for the Plants of a `layer`.
+    /// [`Planet::trees_in_box_pruned`] for the Plants of a `layer`. With `far`, a wide box
+    /// reads the coarse cache's compact far entries ([`Tree::far`]); only the far bricks
+    /// (levels [`FAR_FROM`] to [`MAX_LEVEL`]) ask it, and every shape they draw is kept.
     pub(super) fn plants_in_box_pruned(
         &self,
         layer: Layer,
@@ -494,6 +498,7 @@ impl Planet {
         low: [f64; 3],
         high: [f64; 3],
         prune: bool,
+        far: bool,
     ) -> Vec<Arc<Vec<Tree>>> {
         let cube = |c| cube_of(c, layer.cell());
         let (first, last) = (low.map(cube), high.map(cube));
@@ -521,7 +526,7 @@ impl Planet {
         // A box over many blocks reads whole blocks of the coarse cache (#431): each block's
         // non-empty cubes in the order of the cubes, clipped to the cubes of this box, which is
         // the order that the loop below gives.
-        if sites.coarse_enabled() && total[0] * total[1] * total[2] > PRUNE_FROM {
+        if far && sites.coarse_enabled() && total[0] * total[1] * total[2] > PRUNE_FROM {
             let mut cubes = Vec::new();
             let entries: Vec<([i32; 3], Arc<CoarseEntry>)> = at
                 .iter()
@@ -680,7 +685,9 @@ impl Planet {
     }
 
     /// The coarse-cache entry of the block at `at` (#431): the block's non-empty cubes in
-    /// ascending [`bit_of`] order, from the cache or made through the cube cache and kept.
+    /// ascending [`bit_of`] order, from the cache or made through the cube cache and kept. The
+    /// cubes' Plants are kept as compact far copies ([`Tree::far`]), since only far bricks and
+    /// the reaches they ask read them.
     pub(super) fn coarse_entry(
         &self,
         layer: Layer,
@@ -702,7 +709,7 @@ impl Planet {
             ];
             if let Some(trees) = self.cube_in(layer, sites, id, &mut state, cube) {
                 mask |= 1u64 << bit;
-                lists.push(trees);
+                lists.push(Arc::new(trees.iter().map(Tree::far).collect()));
             }
         }
         if state.dirty {
@@ -1393,7 +1400,11 @@ impl Planet {
     ) -> Vec<Arc<Vec<Tree>>> {
         let size = f64::from(1u32 << level);
         let (lo, hi) = Self::plant_box(layer, low, high, size);
-        self.plants_in_box(layer, lo, hi)
+        if layer == Layer::Giants {
+            return self.giants_in_box(lo, hi);
+        }
+        let far = layer == Layer::Trees && level >= FAR_FROM;
+        self.plants_in_box_pruned(layer, Sites::of(layer), lo, hi, true, far)
     }
 
     /// The box of cubes that can hold the anchor of a Plant with a Voxel in the box from `low` to
