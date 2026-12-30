@@ -2,7 +2,7 @@
 
 This spec is for M8. It gathers what was decided in the talks of the Solar system map ([#602](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/602)) between 2026-12-27 and 2026-12-30. It changes only by PR.
 
-- **How firm it is:** the decisions are made. The numbers are starting points, and the trials below may change them. Nothing here is built, and there are no build tickets yet.
+- **How firm it is:** the decisions are made. The numbers are starting points, and the trials below may change them. Nothing here is built. The trials are filed, and the build has one outline ticket ([#694](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/694)), which is split up after them.
 - **When:** the build comes right after multiplayer (M2) and before Debris (M3). See "Order after the showcase" in [`spec.md`](spec.md).
 - **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md). Solar system, Planet, Moon, Save, World clock, Rocket, Weather, Exposure, Pack and Home are defined there.
 - **Architecture decisions:** ADR 0003 (clients generate terrain, bit for bit), ADR 0010 (Saves), ADR 0015 (radii) and ADR 0017 (real light and a Grade). "ADRs to write or amend" below lists what M8 changes in them.
@@ -205,7 +205,7 @@ This is Survival's, and none of it applies in Creative.
 
 ## Trials
 
-They start once the land work after the showcase is done, beside Creative building. Each is filed as a ticket when it is about to start.
+They start once the land work after the showcase is done, beside Creative building. They are tickets [#683](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/683) to [#692](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/692).
 
 1. **The flight** (#613), in five parts:
    - fly between two Planets with two players aboard and a second client watching;
