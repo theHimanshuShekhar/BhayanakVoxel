@@ -368,6 +368,16 @@ pub fn draw(
     })
 }
 
+/// Whether the shot `name` is one that `--shot` or `--only` asks for (all of them, if none is asked
+/// for): the asked word is in its name (`canyon`) or in its folder's slug without the number
+/// (`canyon-rim`, as `--only canyon-rim,cliff-coast` gives them).
+fn wanted(only: &[String], name: &str) -> bool {
+    only.is_empty()
+        || only
+            .iter()
+            .any(|o| name.contains(o.as_str()) || slug(name).contains(o.as_str()))
+}
+
 fn slug(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -399,9 +409,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     let reports: Vec<(usize, Report)> = find(&world)
         .into_iter()
         .enumerate()
-        .filter(|(_, r)| {
-            options.only.is_empty() || options.only.iter().any(|o| r.name.contains(o.as_str()))
-        })
+        .filter(|(_, r)| wanted(&options.only, r.name))
         .collect();
     let search_s = t.elapsed().as_secs_f64();
     if reports.is_empty() {
@@ -504,6 +512,21 @@ mod tests {
             sun,
             cave: false,
         }
+    }
+
+    #[test]
+    fn only_picks_shots_by_a_word_of_their_name_or_by_their_folders_slug() {
+        let ask = |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        for name in ["canyon rim", "cliff coast", "orbit"] {
+            assert!(wanted(&[], name), "none asked is all");
+        }
+        let two = ask(&["canyon-rim", "cliff-coast"]);
+        assert!(wanted(&two, "canyon rim") && wanted(&two, "cliff coast"));
+        assert!(!wanted(&two, "orbit") && !wanted(&two, "plateau edge"));
+        // `--shot canyon` still works, and a slug of a name with a comma has two dashes.
+        assert!(wanted(&ask(&["canyon"]), "canyon rim"));
+        assert!(wanted(&ask(&["range--noon"]), "greatest range, noon"));
+        assert!(!wanted(&ask(&["range--noon"]), "greatest range, dusk"));
     }
 
     #[test]
