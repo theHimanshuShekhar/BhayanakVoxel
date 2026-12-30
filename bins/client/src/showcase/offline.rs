@@ -315,6 +315,8 @@ fn fly(
         run.short,
     );
     let mut log = Log::default();
+    let info = gpu.gpu_info();
+    log.say(format!("GPU: {} ({})", info.name, info.device_type));
     log.say(format!(
         "flythrough {}: {} keys, {:.1} s, {} frames of {} at {w}x{h} (traced at {:.0}%), {} fps, {} settle frames",
         run.script.display(),
@@ -786,11 +788,15 @@ mod tests {
     /// horizon, for a step of 1 in 255 next to it) can keep it in one run and lose it in the other
     /// (#486: one pixel of 2304, by 21, on ubuntu-24.04's lavapipe).
     const MOST_OVER: f32 = 0.001;
+    /// The same on a software renderer, which CI draws with: 4 pixels. On its lavapipe two frames
+    /// of a part of the flight differ from the whole flight's in 4 pixels of 2304, by more than
+    /// [`MOST_HISTORY_LSB`] (#673). A graphics card keeps [`MOST_OVER`], which is 2 pixels here.
+    const MOST_OVER_IN_SOFTWARE: usize = 4;
 
     /// A frame is a function of its place on the path, as near as the renderer's own history lets it
     /// be: the frames of the whole flight and the frames of a part of it (`--from`), a sample of it
     /// (`--stride`) and of one with a warm pass first are within [`MOST_HISTORY_LSB`] of each other,
-    /// but for [`MOST_OVER`] of the pixels
+    /// but for [`MOST_OVER`] of the pixels ([`MOST_OVER_IN_SOFTWARE`] on a software renderer)
     /// (the bands' depth for the speed and the exposure have no memory of the frames before; the
     /// radiance cache has), and the same flight twice is the same files, byte for byte.
     #[test]
@@ -798,6 +804,10 @@ mod tests {
         let dir = dir_for("same");
         let whole = short_flight(&dir, "whole");
         assert_eq!(fly_stepped(&whole, &mut |_, _, _| {}).unwrap(), 0);
+        // `gpu.gpu_info()`'s device type, as the run's log names it.
+        let software = log_of(&whole)
+            .lines()
+            .any(|l| l.starts_with("GPU: ") && l.ends_with("(Cpu)"));
         let read = |run: &Run, n: u32| std::fs::read(run.out.join(frame_name(n))).unwrap();
         let again = short_flight(&dir, "again");
         assert_eq!(fly_stepped(&again, &mut |_, _, _| {}).unwrap(), 0);
@@ -853,7 +863,12 @@ mod tests {
                             .any(|(x, y)| u8::abs_diff(*x, *y) > MOST_HISTORY_LSB)
                     })
                     .count();
-                if over as f32 > MOST_OVER * (pa.len() / 4) as f32 {
+                let most_over = if software {
+                    MOST_OVER_IN_SOFTWARE
+                } else {
+                    (MOST_OVER * (pa.len() / 4) as f32) as usize
+                };
+                if over > most_over {
                     differ.push(format!(
                         "frame {n} of {}: {differing} of {} values differ, by {worst} at most, and \
                          {over} pixels by more than {MOST_HISTORY_LSB}",
