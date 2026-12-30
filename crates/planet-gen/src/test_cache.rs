@@ -11,18 +11,24 @@
 //! render tests' `spawned_store`, and a bench test through `hold_guard`); the game and the
 //! production benches build the Guard as they always did. A Planet with an artificial cost
 //! ([`Planet::with_extra_cost`]) is built fresh, as are a Planet with a Formation kind whose
-//! cache key is not known (a custom rule or kind) and any run whose working tree is not clean.
+//! cache key is not known (a custom rule or kind) and any checkout with no repository or no
+//! `git` (the commit part of the key cannot be made there). A dirty checkout may use the cache:
+//! an edit to a generator source changes the source fingerprint baked into the binary, and
+//! untracked files such as a test log do not turn the cache off.
 //!
 //! **The key.** The file is named and checked by two hashes. The first, the build, is the
-//! checkout's commit (asked of `git` when the test runs, with the cache off for a dirty tree or
-//! no repository), the build's settings (profile, optimisation level, debug assertions, target,
-//! host, Rust flags, features and rustc version, from `build.rs`), [`GENERATOR_VERSION`] and
-//! this module's format. The second, the recipe, is everything the Guard is a function of: the
-//! world map's seed, size, radius, relief, drama, biome band and content hash; the Planet's
-//! formations, strata, shape, flags and levers (except `water_reach`, which no Guard brick reads:
-//! water entries are worked out fresh from the loaded bricks); and the Guard's level range. A file
-//! with any other key is never read, and a successful write removes files of other builds, so a
-//! file is never kept between commits.
+//! checkout's commit (asked of `git` when the test runs, with the cache off for no repository or
+//! no `git`), the fingerprint of the generator's sources compiled into this binary (`build.rs`
+//! hashes the contents and relative paths of `planet-gen`'s sources, manifest and TOML tables,
+//! those of the workspace crates it depends on, and the workspace `Cargo.toml` and `Cargo.lock`),
+//! the build's settings (profile, optimisation level, debug assertions, target, host, Rust flags,
+//! features and rustc version, from `build.rs`), [`GENERATOR_VERSION`] and this module's format.
+//! The second, the recipe, is everything the Guard is a function of: the world map's seed, size,
+//! radius, relief, drama, biome band and content hash; the Planet's formations, strata, shape,
+//! flags and levers (except `water_reach`, which no Guard brick reads: water entries are worked
+//! out fresh from the loaded bricks); and the Guard's level range. A file with any other key is
+//! never read, and a successful write removes files of other builds, so a file is never kept
+//! between commits or source versions.
 //!
 //! **The file.** A header (magic, format, build, recipe, count), then each brick in the order
 //! `Planet::guard` returned it (level, coordinate, solid-below, [`Brick::encode_cache`]), then a
@@ -39,7 +45,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -73,24 +78,10 @@ pub const ENV_REPORT: &str = "BVX_TEST_CACHE_REPORT";
 #[cfg(test)]
 const ENV_CHILD_DIR: &str = "BVX_TEST_CACHE_CHILD_DIR";
 
-/// The offset of the FNV-1a hash used for keys.
-pub(crate) const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+#[allow(dead_code)]
+mod sources;
 
-/// Mixes a word into an FNV-1a hash.
-pub(crate) fn mix(mut hash: u64, word: u64) -> u64 {
-    for byte in word.to_le_bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-/// Mixes bytes into an FNV-1a hash.
-pub(crate) fn mix_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
-    for &byte in bytes {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
+pub(crate) use sources::{FNV_OFFSET, mix, mix_bytes};
 
 /// A Guard as [`Planet::guard`] returns it.
 pub type Guard = Vec<(usize, BrickCoord, Brick, bool)>;
@@ -156,44 +147,12 @@ fn target_cache_dir() -> Option<PathBuf> {
     (!root.is_empty()).then(|| PathBuf::from(root).join(CACHE_FOLDER))
 }
 
-/// The clean checkout's commit, asked of `git` once per process. `None` if the tree is dirty,
-/// there is no repository or `git` cannot be run.
-fn clean_commit() -> Option<&'static str> {
+/// This checkout's commit, asked of `git` once per process. `None` when there is no repository
+/// or `git` cannot be run.
+fn current_commit() -> Option<&'static str> {
     static COMMIT: OnceLock<Option<String>> = OnceLock::new();
     COMMIT
-        .get_or_init(|| {
-            let manifest = env!("CARGO_MANIFEST_DIR");
-            let output = Command::new("git")
-                .args([
-                    "--no-optional-locks",
-                    "-C",
-                    manifest,
-                    "status",
-                    "--porcelain=v2",
-                    "--branch",
-                    "--untracked-files=normal",
-                ])
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let text = String::from_utf8(output.stdout).ok()?;
-            let mut oid = None;
-            for line in text.lines() {
-                if let Some(rest) = line.strip_prefix("# branch.oid ") {
-                    let rest = rest.trim();
-                    if !rest.is_empty() && rest != "(initial)" {
-                        oid = Some(rest.to_string());
-                    }
-                } else if !line.starts_with('#') {
-                    // A changed or untracked file: the build is not of a commit alone.
-                    return None;
-                }
-            }
-            oid
-        })
+        .get_or_init(|| sources::commit_of(Path::new(env!("CARGO_MANIFEST_DIR"))))
         .as_deref()
 }
 
@@ -203,11 +162,18 @@ fn build_settings() -> Option<u64> {
     *SETTINGS.get_or_init(|| u64::from_str_radix(env!("BHAYANAK_TEST_BUILD_KEY"), 16).ok())
 }
 
-/// The hash of the build that a file belongs to: the commit, the build settings,
-/// [`crate::GENERATOR_VERSION`] and the format.
-fn build_id(commit: &str, settings: u64) -> u64 {
-    let mut hash = mix_bytes(FNV_OFFSET, b"planet-gen-test-cache-v1");
+/// The generator source fingerprint from `build.rs`.
+fn source_fingerprint() -> Option<u64> {
+    static SOURCES: OnceLock<Option<u64>> = OnceLock::new();
+    *SOURCES.get_or_init(|| u64::from_str_radix(env!("BHAYANAK_TEST_SOURCE_KEY"), 16).ok())
+}
+
+/// The hash of the build that a file belongs to: the commit, the generator source fingerprint,
+/// the build settings, [`crate::GENERATOR_VERSION`] and the format.
+fn build_id(commit: &str, sources: u64, settings: u64) -> u64 {
+    let mut hash = mix_bytes(FNV_OFFSET, b"planet-gen-test-cache-v2");
     hash = mix_bytes(hash, commit.as_bytes());
+    hash = mix(hash, sources);
     hash = mix(hash, settings);
     hash = mix(hash, u64::from(crate::GENERATOR_VERSION));
     hash = mix(hash, u64::from(FORMAT_VERSION));
@@ -216,9 +182,10 @@ fn build_id(commit: &str, settings: u64) -> u64 {
 
 /// This build's id, or `None` when the cache must not be used.
 fn current_build_id() -> Option<u64> {
-    let commit = clean_commit()?;
+    let commit = current_commit()?;
+    let sources = source_fingerprint()?;
     let settings = build_settings()?;
-    Some(build_id(commit, settings))
+    Some(build_id(commit, sources, settings))
 }
 
 /// Where the Guard of `recipe` of this `build` is kept.
@@ -522,6 +489,7 @@ impl PieceHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
@@ -981,27 +949,43 @@ mod tests {
     }
 
     #[test]
-    fn the_key_follows_the_commit_the_build_settings_and_the_planet() {
+    fn the_key_follows_the_commit_the_sources_the_build_settings_and_the_planet() {
         let settings = build_settings().expect("build.rs set a settings hash");
-        let a = build_id("1111111111111111111111111111111111111111", settings);
-        let b = build_id("2222222222222222222222222222222222222222", settings);
-        let c = build_id("1111111111111111111111111111111111111111", settings ^ 1);
+        let sources = source_fingerprint().expect("build.rs set a source fingerprint");
+        let a = build_id(
+            "1111111111111111111111111111111111111111",
+            sources,
+            settings,
+        );
+        let b = build_id(
+            "2222222222222222222222222222222222222222",
+            sources,
+            settings,
+        );
+        let c = build_id(
+            "1111111111111111111111111111111111111111",
+            sources,
+            settings ^ 1,
+        );
+        let d = build_id(
+            "1111111111111111111111111111111111111111",
+            sources ^ 1,
+            settings,
+        );
         assert_ne!(a, b, "another commit is another key");
         assert_ne!(a, c, "other build settings are another key");
+        assert_ne!(a, d, "another source fingerprint is another key");
     }
 
     #[test]
-    fn a_dirty_tree_leaves_the_cache_off() {
-        // The real tree may be clean or dirty when this runs; either way, ask the same check a
-        // temporary repository to show that an untracked or changed file disables it.
+    fn the_commit_lookup_takes_a_folder_and_ignores_files_beside_the_sources() {
         let repo = TempDir::new("git");
         let init = Command::new("git")
             .args(["init", "--quiet"])
             .current_dir(&repo.0)
-            .status();
-        if !matches!(init, Ok(s) if s.success()) {
-            return;
-        }
+            .status()
+            .expect("git runs");
+        assert!(init.success(), "git init");
         let _ = Command::new("git")
             .args(["config", "user.email", "test@example.com"])
             .current_dir(&repo.0)
@@ -1011,63 +995,75 @@ mod tests {
             .current_dir(&repo.0)
             .status();
         fs::write(repo.0.join("a.txt"), "one\n").unwrap();
-        let _ = Command::new("git")
-            .args(["add", "a.txt"])
-            .current_dir(&repo.0)
-            .status();
-        let committed = Command::new("git")
-            .args(["commit", "--quiet", "-m", "one"])
-            .current_dir(&repo.0)
-            .status();
-        if !matches!(committed, Ok(s) if s.success()) {
-            return;
-        }
-        let clean = git_clean_commit(&repo.0);
-        assert!(clean.is_some(), "a clean repository has a commit");
-        fs::write(repo.0.join("b.txt"), "untracked\n").unwrap();
         assert!(
-            git_clean_commit(&repo.0).is_none(),
-            "an untracked file makes it dirty"
+            Command::new("git")
+                .args(["add", "a.txt"])
+                .current_dir(&repo.0)
+                .status()
+                .expect("git runs")
+                .success()
         );
-        fs::remove_file(repo.0.join("b.txt")).unwrap();
-        fs::write(repo.0.join("a.txt"), "two\n").unwrap();
         assert!(
-            git_clean_commit(&repo.0).is_none(),
-            "an edited file makes it dirty"
+            Command::new("git")
+                .args(["commit", "--quiet", "-m", "one"])
+                .current_dir(&repo.0)
+                .status()
+                .expect("git runs")
+                .success()
+        );
+        let committed = sources::commit_of(&repo.0).expect("a git repository has a commit");
+        assert_eq!(
+            current_commit(),
+            sources::commit_of(Path::new(env!("CARGO_MANIFEST_DIR"))).as_deref(),
+            "the cache asks the same lookup about this crate's folder"
+        );
+        fs::write(repo.0.join("nextest.log"), "untracked\n").unwrap();
+        assert_eq!(
+            sources::commit_of(&repo.0).as_deref(),
+            Some(committed.as_str()),
+            "an untracked file beside the sources leaves the commit"
+        );
+        fs::write(repo.0.join("a.txt"), "two\n").unwrap();
+        assert_eq!(
+            sources::commit_of(&repo.0).as_deref(),
+            Some(committed.as_str()),
+            "an edit beside the sources leaves the commit (the source fingerprint changes)"
+        );
+        let no_repo = TempDir::new("no-git");
+        assert!(
+            sources::commit_of(&no_repo.0).is_none(),
+            "a folder without a repository has no commit"
         );
     }
 
-    /// [`clean_commit`]'s check against `dir`, for the test above.
-    fn git_clean_commit(dir: &Path) -> Option<String> {
-        let output = Command::new("git")
-            .args([
-                "--no-optional-locks",
-                "-C",
-                dir.to_str()?,
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "--untracked-files=normal",
-            ])
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8(output.stdout).ok()?;
-        let mut oid = None;
-        for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("# branch.oid ") {
-                let rest = rest.trim();
-                if !rest.is_empty() && rest != "(initial)" {
-                    oid = Some(rest.to_string());
-                }
-            } else if !line.starts_with('#') {
-                return None;
-            }
-        }
-        oid
+    #[test]
+    fn the_source_hash_follows_content_names_and_presence() {
+        let root = TempDir::new("sources");
+        let src = root.0.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.rs"), "one\n").unwrap();
+        let base = sources::hash_sources(&root.0, &["src"]).expect("hash the sources");
+        assert_eq!(
+            base,
+            sources::hash_sources(&root.0, &["src"]).expect("hash again"),
+            "the same sources give the same hash"
+        );
+        fs::write(src.join("a.rs"), "two\n").unwrap();
+        let content = sources::hash_sources(&root.0, &["src"]).expect("hash after edit");
+        assert_ne!(base, content, "another content is another hash");
+        fs::rename(src.join("a.rs"), src.join("b.rs")).unwrap();
+        let renamed = sources::hash_sources(&root.0, &["src"]).expect("hash after rename");
+        assert_ne!(content, renamed, "another name is another hash");
+        fs::write(src.join("a.rs"), "two\n").unwrap();
+        let added = sources::hash_sources(&root.0, &["src"]).expect("hash after adding");
+        assert_ne!(renamed, added, "another file present is another hash");
+        fs::remove_file(src.join("b.rs")).unwrap();
+        let removed = sources::hash_sources(&root.0, &["src"]).expect("hash after removing");
+        assert_ne!(added, removed, "a file missing is another hash");
+        assert!(
+            sources::hash_sources(&root.0, &["missing"]).is_err(),
+            "a missing entry fails instead of being skipped"
+        );
     }
 
     struct CustomKind;

@@ -1,22 +1,23 @@
-//! Build settings and the target folder for the test Planet cache (`test_cache`).
+//! Build settings, the generator source fingerprint and the target folder for the test Planet
+//! cache (`test_cache`).
 //!
-//! The cache is keyed by the build's settings as well as the commit, so a release and a debug
-//! build, or another target, optimisation level or toolchain, never read each other's files. It
-//! is kept inside Cargo's target folder, in the profile's folder, never in a user's cache folder.
+//! The cache is keyed by the build's settings and by the sources the Guard is compiled from, as
+//! well as the commit, so a release and a debug build, or another target, optimisation level,
+//! toolchain or source edit, never read each other's files. The source fingerprint is hashed
+//! into the binary here, at build time, so a binary built from one source tree never writes a
+//! file under another tree's key. The cache folder stays inside Cargo's target folder, in the
+//! profile's folder, never in a user's cache folder.
 
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-fn mix(mut hash: u64, bytes: &[u8]) -> u64 {
-    for &byte in bytes {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
+#[allow(dead_code)]
+#[path = "src/test_cache/sources.rs"]
+mod sources;
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
     // The settings below are read from the environment Cargo gives a build script.
     const ENV_NAMES: [&str; 15] = [
         "PROFILE",
@@ -53,13 +54,56 @@ fn main() {
         root.display()
     );
 
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    hash = mix(hash, b"planet-gen-test-cache-settings-v1");
+    // The files the Guard is compiled from: the workspace manifest and lock file, the sources and
+    // manifests of planet-gen and the workspace crates it depends on (brick-store, machine,
+    // materials), and every TOML table and build script beside them.
+    let manifest =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));
+    let workspace = manifest
+        .ancestors()
+        .nth(2)
+        .expect("planet-gen is in the workspace's crates folder")
+        .to_path_buf();
+    let mut entries = vec!["Cargo.toml".to_string(), "Cargo.lock".to_string()];
+    for name in ["planet-gen", "brick-store", "machine", "materials"] {
+        let relative = format!("crates/{name}");
+        entries.push(format!("{relative}/src"));
+        let folder = workspace.join(&relative);
+        let listing = fs::read_dir(&folder)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", folder.display()));
+        for item in listing {
+            let item =
+                item.unwrap_or_else(|e| panic!("cannot read folder {}: {e}", folder.display()));
+            let path = item.path();
+            if !path.is_file() {
+                continue;
+            }
+            let file_name = item
+                .file_name()
+                .into_string()
+                .unwrap_or_else(|_| panic!("{} is not valid UTF-8", path.display()));
+            if file_name == "build.rs" || file_name.ends_with(".toml") {
+                entries.push(format!("{relative}/{file_name}"));
+            }
+        }
+    }
+    entries.sort();
+    entries.dedup();
+    for entry in &entries {
+        println!("cargo:rerun-if-changed={}", workspace.join(entry).display());
+    }
+    let entry_refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+    let source_hash = sources::hash_sources(&workspace, &entry_refs)
+        .unwrap_or_else(|e| panic!("cannot hash the generator sources: {e}"));
+    println!("cargo:rustc-env=BHAYANAK_TEST_SOURCE_KEY={source_hash:016x}");
+
+    let mut hash = sources::FNV_OFFSET;
+    hash = sources::mix_bytes(hash, b"planet-gen-test-cache-settings-v1");
     for name in ENV_NAMES {
-        hash = mix(hash, name.as_bytes());
-        hash = mix(hash, b"=");
-        hash = mix(hash, env::var(name).unwrap_or_default().as_bytes());
-        hash = mix(hash, b"\0");
+        hash = sources::mix_bytes(hash, name.as_bytes());
+        hash = sources::mix_bytes(hash, b"=");
+        hash = sources::mix_bytes(hash, env::var(name).unwrap_or_default().as_bytes());
+        hash = sources::mix_bytes(hash, b"\0");
     }
     // Features are a build setting too: none changes a brick today, but a later one could.
     let mut features: Vec<String> = env::vars()
@@ -68,12 +112,12 @@ fn main() {
         .collect();
     features.sort();
     for feature in features {
-        hash = mix(hash, feature.as_bytes());
-        hash = mix(hash, b"\0");
+        hash = sources::mix_bytes(hash, feature.as_bytes());
+        hash = sources::mix_bytes(hash, b"\0");
     }
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     if let Ok(output) = Command::new(rustc).arg("-vV").output() {
-        hash = mix(hash, &output.stdout);
+        hash = sources::mix_bytes(hash, &output.stdout);
     }
     println!("cargo:rustc-env=BHAYANAK_TEST_BUILD_KEY={hash:016x}");
 }
