@@ -46,6 +46,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         planet.radius_km(),
         planet.radius
     );
+    // As the game builds it: the pool's workers at the ordinary priority.
+    let loading = machine::loading();
     let cold = Instant::now();
     let (map, stages) = planet_gen::world_map::WorldMap::with_threads(
         planet.seed,
@@ -54,6 +56,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         threads,
     );
     let cold = cold.elapsed();
+    drop(loading);
     println!(
         "world map built cold on {threads} threads in {cold:.2?}: plates {:.2?}, shape {:.2?}, normalise {:.2?}, stream {:.2?}, erode {:.2?}, lakes {:.2?}, drainage {:.2?}, texels {:.2?}, climate grid {:.2?}, glaciers {:.2?}, water {:.2?}, blocks {:.2?}, spawn {:.2?}",
         stages.plates,
