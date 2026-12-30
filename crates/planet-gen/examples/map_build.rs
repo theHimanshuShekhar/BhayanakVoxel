@@ -154,6 +154,8 @@ fn main() {
     let mode = std::env::var("EROSION").map_or(ErosionMode::DEFAULT, |v| erosion_mode(&v));
     let radius_km: u32 = std::env::var("RADIUS_KM").map_or(100, |v| v.parse().expect("RADIUS_KM"));
     let radius = scaling::radius_voxels(radius_km);
+    // The game builds the map while it loads, with the pool's workers at the ordinary priority.
+    let _loading = machine::loading();
     let started = Instant::now();
     if let Ok(ms) = std::env::var("SAMPLE") {
         sample(ms.parse().expect("SAMPLE is milliseconds"), started);
