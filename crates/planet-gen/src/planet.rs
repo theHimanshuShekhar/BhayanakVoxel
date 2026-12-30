@@ -1474,7 +1474,10 @@ impl Planet {
             cost.burn();
         }
         let mut open = None;
-        let mut brick = self.terrain_over(level, coord, &mut open);
+        let mut brick = trial_oracle::timed(trial_oracle::TERRAIN, || {
+            self.terrain_over(level, coord, &mut open)
+        });
+        trial_oracle::timed(trial_oracle::TREES, || {
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_crystals(level, coord, &mut brick);
         }
@@ -1484,6 +1487,8 @@ impl Planet {
             self.plant_layer(trees::Layer::Giants, level, coord, &mut brick);
             self.plant_trees(level, coord, &mut brick);
         }
+        });
+        trial_oracle::timed(trial_oracle::PLANTS, || {
         if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Middle, level, coord, &mut brick);
         }
@@ -1495,6 +1500,7 @@ impl Planet {
         self.grow_blades(level, coord, open.as_ref(), &mut brick);
         self.grow_seagrass(level, coord, &mut brick);
         self.grow_kelp(level, coord, &mut brick);
+        });
         brick
     }
 
@@ -1535,11 +1541,14 @@ impl Planet {
         let layers: OnceCell<Option<BrickLayers>> = OnceCell::new();
         // The rivers and lakes that can reach the brick's Voxels, and the ones beside them (#292),
         // found once: a brick with none near costs the scan of the texels.
-        let river =
-            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
+        let river = trial_oracle::timed(trial_oracle::BOUNDS, || {
+            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new)
+        });
         let sealed = || level == 0 || self.sealed(&samples, river.as_deref());
         // Every Voxel is in the hull of the corners, so the ground under it is within these.
-        let found = *open.insert(self.open_ground(&corners, samples.size, false));
+        let found = trial_oracle::timed(trial_oracle::BOUNDS, || {
+            *open.insert(self.open_ground(&corners, samples.size, false))
+        });
         let ground = found.channelled(&corners, river.as_deref());
         let rivers::Bounds {
             low,
@@ -1554,7 +1563,7 @@ impl Planet {
         // The Formations are what the bounds on the ground know nothing of. Where a carving shape
         // is near (the caves' tubes, which are under the ground), or an added one, the brick is not
         // what they say, so the shortcuts below are not for it.
-        let adds = self.adds_near(&samples);
+        let adds = trial_oracle::timed(trial_oracle::FORMATIONS, || self.adds_near(&samples));
         trial_oracle::note(|note| {
             note.searched = true;
             note.adds = !adds.is_empty();
@@ -1565,7 +1574,9 @@ impl Planet {
         // window of an arch): the caves' tubes are under it, and the search is not made for it.
         let carvers =
             if deepest > -self.formations.carve_above() && (deepest > 0.0 || !adds.is_empty()) {
-                self.carvers_near(&samples, shallowest, high)
+                trial_oracle::timed(trial_oracle::CAVES, || {
+                    self.carvers_near(&samples, shallowest, high)
+                })
             } else {
                 Vec::new()
             };
@@ -1621,7 +1632,9 @@ impl Planet {
                 }
             }
         }
-        self.evaluate_with(&samples, &carvers, adds, river, &layers, Some(ground))
+        trial_oracle::timed(trial_oracle::FILL, || {
+            self.evaluate_with(&samples, &carvers, adds, river, &layers, Some(ground))
+        })
     }
 
     /// Whether every Voxel of the brick sampled at `samples`, and every point beside them that
@@ -1803,7 +1816,9 @@ impl Planet {
         }
         if !carvers.is_empty() {
             trial_oracle::note(|note| note.before = Some(brick.clone()));
-            self.carve(samples, carvers, &mut brick);
+            trial_oracle::timed(trial_oracle::CAVES, || {
+                self.carve(samples, carvers, &mut brick)
+            });
         }
         brick
     }
@@ -2844,11 +2859,11 @@ impl BrickSource for PlanetSource {
     }
 
     fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
-        self.planet.solid_below(level, coord)
+        trial_oracle::timed(trial_oracle::SOLID_PROOF, || self.planet.solid_below(level, coord))
     }
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
-        self.planet.air_below(level, coord)
+        trial_oracle::timed(trial_oracle::AIR_PROOF, || self.planet.air_below(level, coord))
     }
 
     fn two_pass(&self, level: usize) -> bool {
@@ -2856,31 +2871,31 @@ impl BrickSource for PlanetSource {
     }
 
     fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
-        self.planet.ground_brick(level, coord)
+        trial_oracle::timed(trial_oracle::TERRAIN, || self.planet.ground_brick(level, coord))
     }
 
     fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
-        self.planet.plant_brick(level, coord)
+        trial_oracle::timed(trial_oracle::TREES, || self.planet.plant_brick(level, coord))
     }
 
     fn has_plants(&self, level: usize, coord: BrickCoord, ground: &Brick) -> bool {
-        self.planet.has_plants(level, coord, ground)
+        trial_oracle::timed(trial_oracle::HAS_PLANTS, || self.planet.has_plants(level, coord, ground))
     }
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
-        self.planet.clear_water(level, coord)
+        trial_oracle::timed(trial_oracle::WATER_PROOF, || self.planet.clear_water(level, coord))
     }
 
     fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
-        self.planet.see_through(level, coord)
+        trial_oracle::timed(trial_oracle::WATER_PROOF, || self.planet.see_through(level, coord))
     }
 
     fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
-        self.planet.water_surface_in_reach(level, coord)
+        trial_oracle::timed(trial_oracle::WATER_PROOF, || self.planet.water_surface_in_reach(level, coord))
     }
 
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
-        self.planet.water_entry(level, coord, brick)
+        trial_oracle::timed(trial_oracle::WATER_ENTRY, || self.planet.water_entry(level, coord, brick))
     }
 
     fn guard_cell(
@@ -2889,7 +2904,7 @@ impl BrickSource for PlanetSource {
         top: usize,
         cell: BrickCoord,
     ) -> Vec<(usize, BrickCoord, Brick, bool)> {
-        self.planet.guard_cell(first..=top, top, cell)
+        trial_oracle::timed(trial_oracle::GUARD, || self.planet.guard_cell(first..=top, top, cell))
     }
 }
 

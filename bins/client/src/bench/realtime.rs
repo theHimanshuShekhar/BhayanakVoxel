@@ -6868,6 +6868,68 @@ mod tests {
     /// run with a GPU has to within the machine's speed; the frame times are not (#168 chose the
     /// speed-scaled curve from it, on a box with no GPU). `BENCH_RUNS` runs (default 1).
     /// `cargo test --release -p client --bin client -- --ignored --nocapture a_full_size_run_with_no_gpu`
+    /// THROWAWAY: each live thread's name and CPU seconds, by thread id (Windows only).
+    #[cfg(windows)]
+    fn thread_cpu_s() -> std::collections::HashMap<u32, (String, f64)> {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcessId, GetThreadDescription, GetThreadTimes, OpenThread,
+            THREAD_QUERY_LIMITED_INFORMATION,
+        };
+        let mut all = std::collections::HashMap::new();
+        // SAFETY: plain Win32 calls on handles this function opens and closes; the entry and the
+        // times are ours to write.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            let mut more = Thread32First(snapshot, &mut entry);
+            while more != 0 {
+                if entry.th32OwnerProcessID == GetCurrentProcessId() {
+                    let thread =
+                        OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        let zero = FILETIME {
+                            dwLowDateTime: 0,
+                            dwHighDateTime: 0,
+                        };
+                        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+                        GetThreadTimes(thread, &mut made, &mut ended, &mut kernel, &mut user);
+                        let s = |t: FILETIME| {
+                            (u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) as f64
+                                / 1e7
+                        };
+                        let mut text = std::ptr::null_mut();
+                        let mut name = String::from("unnamed");
+                        if GetThreadDescription(thread, &mut text) >= 0 && !text.is_null() {
+                            let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+                            if length > 0 {
+                                name = String::from_utf16_lossy(std::slice::from_raw_parts(
+                                    text, length,
+                                ));
+                            }
+                        }
+                        // Workers of one kind are one row.
+                        let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
+                        all.insert(entry.th32ThreadID, (name.to_string(), s(kernel) + s(user)));
+                        CloseHandle(thread);
+                    }
+                }
+                more = Thread32Next(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+        }
+        all
+    }
+
+    #[cfg(not(windows))]
+    fn thread_cpu_s() -> std::collections::HashMap<u32, (String, f64)> {
+        std::collections::HashMap::new()
+    }
+
     /// THROWAWAY (#562 part 2a): the client's real load and fill, with a GPU, and with the terrain
     /// replayed for nothing. `ORACLE_PASSES=record,base,free,ground` (see
     /// `planet_gen::trial_oracle`), `NEAR_ONLY=1`, `TRIAL_PLACE=coast|border`, `NO_GPU=1`.
@@ -6889,6 +6951,7 @@ mod tests {
                 other => panic!("no pass {other}"),
             });
             trial_oracle::take_counts();
+            trial_oracle::take_times();
             let cpu_start = process_cpu_s();
             let hooks = GenHooks {
                 extra_us: None,
@@ -6927,11 +6990,24 @@ mod tests {
             };
             let mut session = Session::new(world, gpu, BUDGETS.frame_time_p99_ms);
             session.near_only = std::env::var_os("NEAR_ONLY").is_some();
+            let load_times = trial_oracle::take_times();
+            let threads_before = thread_cpu_s();
             let fill_cpu_start = process_cpu_s();
             let (cold, path) = session
                 .cold_start(&setup, &script)
                 .unwrap_or_else(|e| panic!("the cold start stopped: {e}"));
             let fill_cpu = process_cpu_s() - fill_cpu_start;
+            let mut by_name = std::collections::BTreeMap::<String, f64>::new();
+            for (id, (name, seconds)) in thread_cpu_s() {
+                let before = threads_before.get(&id).map_or(0.0, |t| t.1);
+                *by_name.entry(name).or_default() += seconds - before;
+            }
+            let mut by_name: Vec<_> = by_name.into_iter().collect();
+            by_name.sort_by(|a, b| b.1.total_cmp(&a.1));
+            eprintln!(
+                "TRIAL CPU s after load by thread name (threads alive at the end): {:?}",
+                &by_name[..by_name.len().min(10)]
+            );
             let [hit, miss, adds, carved, differ] = trial_oracle::take_counts();
             eprintln!(
                 "TRIAL pass {n} {pass} at {place}: load {:.2} s ({load_cpu:.1} CPU s), ring {:.2} s, \
@@ -6950,6 +7026,24 @@ mod tests {
                 path.loader_held_back_s,
                 path.generated_bricks,
                 path.arrived_bricks,
+            );
+            for (part, times) in [("load", load_times), ("after load", trial_oracle::take_times())] {
+                let text: Vec<String> = trial_oracle::STAGES
+                    .iter()
+                    .zip(times)
+                    .filter(|_| true)
+                    .map(|(name, s)| format!("{name} {s:.1}"))
+                    .collect();
+                eprintln!("TRIAL stages {part} (worker-s): {}", text.join(", "));
+            }
+            eprintln!(
+                "TRIAL scene thread: {:?}; frames {}, publishes {}, loader queue max {}, \
+                 frames at most ahead {}",
+                path.scene_thread,
+                path.frames,
+                path.publishes,
+                path.loader_queue_max,
+                path.loader_frames_at_max_ahead,
             );
         }
     }

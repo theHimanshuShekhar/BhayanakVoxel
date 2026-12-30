@@ -186,3 +186,69 @@ impl Planet {
     }
 }
 
+
+/// Where the generator's time goes, each stage's own time only (a stage inside another is taken
+/// out of the outer one), summed over the threads.
+pub const STAGES: [&str; 13] = [
+    "heights: ground bounds and rivers",
+    "brick fill, per-Voxel heights and Material",
+    "Caves",
+    "Formations (search)",
+    "terrain: shortcuts and the rest",
+    "crystals and trees",
+    "other plants",
+    "proof: air below",
+    "proof: solid below",
+    "proof: water",
+    "water entries",
+    "has-plants check",
+    "Guard cells (own work)",
+];
+pub const BOUNDS: usize = 0;
+pub const FILL: usize = 1;
+pub const CAVES: usize = 2;
+pub const FORMATIONS: usize = 3;
+pub const TERRAIN: usize = 4;
+pub const TREES: usize = 5;
+pub const PLANTS: usize = 6;
+pub const AIR_PROOF: usize = 7;
+pub const SOLID_PROOF: usize = 8;
+pub const WATER_PROOF: usize = 9;
+pub const WATER_ENTRY: usize = 10;
+pub const HAS_PLANTS: usize = 11;
+pub const GUARD: usize = 12;
+
+/// Sharded by thread, so that the threads do not share counters.
+#[repr(align(128))]
+struct Row([AtomicU64; 16]);
+static TIMES: [Row; 64] = [const { Row([const { AtomicU64::new(0) }; 16]) }; 64];
+
+thread_local! {
+    static CHILD: Cell<u64> = const { Cell::new(0) };
+    static SHARD: usize = {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        NEXT.fetch_add(1, Ordering::Relaxed) as usize % 64
+    };
+}
+
+pub fn timed<R>(stage: usize, f: impl FnOnce() -> R) -> R {
+    let outer = CHILD.replace(0);
+    let started = std::time::Instant::now();
+    let result = f();
+    let all = started.elapsed().as_nanos() as u64;
+    let own = all.saturating_sub(CHILD.get());
+    SHARD.with(|&shard| TIMES[shard].0[stage].fetch_add(own, Ordering::Relaxed));
+    CHILD.set(outer + all);
+    result
+}
+
+/// Each stage's worker-seconds since the last call.
+pub fn take_times() -> [f64; 13] {
+    std::array::from_fn(|stage| {
+        TIMES
+            .iter()
+            .map(|row| row.0[stage].swap(0, Ordering::Relaxed))
+            .sum::<u64>() as f64
+            / 1e9
+    })
+}
