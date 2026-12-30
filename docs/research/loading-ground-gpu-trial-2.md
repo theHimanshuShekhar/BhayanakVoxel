@@ -235,6 +235,36 @@ NEAR_ONLY=1 TRIAL_NEARS=3 <test exe> --ignored --exact \
   bench::realtime::tests::trial_frame_time --nocapture
 ```
 
+## Part 2c's code on the 4090
+
+Part 2c (branch `proto/ground-gpu-trial-562-2c`, commit 16fba6d3) ports more of the height
+generator. It had not run on the 4090. **Measured** 2026-12-31, Vulkan, NVIDIA driver 621.47.
+
+**Exactness: pass.** 0 points differ between GPU and CPU twin, and the hashes are the same as on
+the AMD card.
+
+| Mode | Heights hash | Words hash |
+| --- | --- | --- |
+| `--exact` | `5cc71ee98401cf75` | `261814ae10de4df5` |
+| full | `622fe6e198e86be4` | `4f92191a1dd9a8b6` |
+
+**Times**, in ms, medians of 5 runs after one warm-up. A "tile" is 64 by 64 surface points.
+"Today" is the game's current CPU code for the same points.
+
+| Tiles | CPU tile records | CPU boxes | GPU corner pass | GPU height pass | Ask to usable | Today, 1 thread | Today, 16 threads |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 64 | 0.000 | 0.04 | 0.05 | 0.23 | 0.9 | 123 | 10.8 |
+| 256 | 0.001 | 0.10 | 0.06 | 0.88 | 2.2 | 404 | 41.1 |
+| 591 | 0.001 | 0.12 | 0.11 | 2.00 | 6.7 | 937 | 90.7 |
+
+For 591 tiles that is about 280,000 tiles a second for the GPU passes and 89,000 from ask to
+usable.
+
+```sh
+cargo run --release -p render --example ground_gpu_trial_2b -- --exact
+cargo run --release -p render --example ground_gpu_trial_2b
+```
+
 ## A second graphics card (from part 1)
 
 The part 1 check (commit 12b230aa) passed on the AMD GPU of a Linux box (RADV RENOIR, Mesa 25.0.7,
