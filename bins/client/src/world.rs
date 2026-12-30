@@ -1053,6 +1053,13 @@ impl World {
         self.predictor.character().map(sim::Character::eye)
     }
 
+    /// Where the character's feet are, if it has spawned (the middle of the capsule's base).
+    pub fn feet(&self) -> Option<[f64; 3]> {
+        self.predictor
+            .character()
+            .map(|character| character.state().position)
+    }
+
     /// Which way the player looks, a unit vector: a world that streams loads what is in the view
     /// first (#544). It changes nothing of what is loaded.
     pub fn look(&self, view: [f64; 3]) {

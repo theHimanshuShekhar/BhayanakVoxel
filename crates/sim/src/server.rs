@@ -6,18 +6,20 @@
 //! in-process single-player server today, and the dedicated server once a transport carries the
 //! messages instead of the loopback.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use brick_store::{BrickStore, VOXELS_PER_METRE, VoxelCoord};
+use brick_store::{Brick, BrickCoord, BrickStore, VOXELS_PER_METRE, VoxelCoord};
 use net::{
     ClientMessage, EditMode, EditOp, Leash, MoveInput, RejectReason, ServerEnd, ServerMessage,
     TryRecvError,
 };
 
+use crate::persist::{CHECKPOINT_BRICKS_PER_TICK, CHECKPOINT_TICKS, Checkpoint, SaveCommand};
 use crate::{
     BrickCache, Character, EditBudget, FixedTimestep, Footing, Ground, Movement, Reads,
     apply_plan_from, dig_ticks, plan_bricks_from, target_hardness, validate, within_reach, work,
@@ -159,6 +161,33 @@ impl Avatar {
     }
 }
 
+/// Measured server-tick costs of saving (#62): Journal appends and the incremental checkpoint
+/// snapshot, in nanoseconds.
+#[derive(Clone, Debug, Default)]
+pub struct SaveCosts {
+    /// Journal entries appended, and the total and greatest time encoding and handing one off
+    /// took on the server tick.
+    pub journal_appends: u64,
+    pub journal_append_nanos: u64,
+    pub journal_append_max_nanos: u64,
+    /// Ticks that copied at least one brick of a checkpoint, their total and greatest cost.
+    pub checkpoint_ticks: u64,
+    pub checkpoint_tick_nanos: u64,
+    pub checkpoint_tick_max_nanos: u64,
+    /// Bricks copied for checkpoints, and checkpoints handed to the writer.
+    pub checkpoint_bricks: u64,
+    pub checkpoints_sent: u64,
+    /// Time spent handing a finished checkpoint to the writer, total and greatest.
+    pub checkpoint_handoff_nanos: u64,
+    pub checkpoint_handoff_max_nanos: u64,
+}
+
+/// A checkpoint being built across ticks: the diverged bricks not copied yet, and the copies.
+struct PendingCheckpoint {
+    dirty: BTreeSet<BrickCoord>,
+    bricks: BTreeMap<BrickCoord, Option<Brick>>,
+}
+
 /// The authoritative Planet, the order of the Edits made to it, and the characters on it.
 pub struct Server {
     store: BrickStore,
@@ -187,6 +216,17 @@ pub struct Server {
     cache: BrickCache,
     /// Ticks so far, which decide whose requests are handled first.
     tick_count: u64,
+    /// Where accepted Edits and checkpoints go, when the server is attached to a Save.
+    save: Option<Sender<SaveCommand>>,
+    /// Every brick an Edit has changed since the Planet was loaded (or the last restart), the
+    /// bricks a checkpoint writes. Ascending order.
+    diverged: BTreeSet<BrickCoord>,
+    /// The checkpoint being copied across ticks, if any.
+    checkpoint: Option<PendingCheckpoint>,
+    /// Ticks between automatic checkpoints.
+    checkpoint_ticks: u64,
+    /// Measured saving costs for the report (#62).
+    save_costs: SaveCosts,
 }
 
 impl Server {
@@ -208,7 +248,87 @@ impl Server {
             edit_work: 0,
             cache: BrickCache::new(),
             tick_count: 0,
+            save: None,
+            diverged: BTreeSet::new(),
+            checkpoint: None,
+            checkpoint_ticks: CHECKPOINT_TICKS,
+            save_costs: SaveCosts::default(),
         }
+    }
+
+    /// Attaches the server to a Save writer: every accepted Edit is appended to the Journal as
+    /// it is applied, and checkpoints send their diverged bricks to `sender`.
+    pub fn with_save(mut self, sender: Sender<SaveCommand>) -> Self {
+        self.save = Some(sender);
+        self
+    }
+
+    /// Ticks between automatic checkpoints (about a minute by default).
+    pub fn with_checkpoint_ticks(mut self, ticks: u64) -> Self {
+        self.checkpoint_ticks = ticks.max(1);
+        self
+    }
+
+    /// Continues Edit sequence numbering from a loaded Save's latest `global_seq`.
+    pub fn with_global_seq(mut self, global_seq: u64) -> Self {
+        self.global_seq = global_seq;
+        self
+    }
+
+    /// Marks bricks that were already diverged when a Save was loaded, so that the next
+    /// checkpoint writes them along with the bricks this session edits.
+    pub fn with_diverged(mut self, coords: impl IntoIterator<Item = BrickCoord>) -> Self {
+        self.diverged.extend(coords);
+        self
+    }
+
+    /// Measured saving costs (#62).
+    pub fn save_costs(&self) -> &SaveCosts {
+        &self.save_costs
+    }
+
+    /// Asks for a checkpoint. Its diverged bricks are copied [`CHECKPOINT_BRICKS_PER_TICK`] at a
+    /// time over the next ticks, so the tick never stalls; the writer writes them and truncates
+    /// the Journal in one transaction.
+    pub fn request_checkpoint(&mut self) {
+        if self.save.is_none() || self.checkpoint.is_some() {
+            return;
+        }
+        self.checkpoint = Some(PendingCheckpoint {
+            dirty: self.diverged.clone(),
+            bricks: BTreeMap::new(),
+        });
+    }
+
+    /// Whether a checkpoint snapshot is still being copied across ticks.
+    pub fn checkpoint_pending(&self) -> bool {
+        self.checkpoint.is_some()
+    }
+
+    /// Completes any checkpoint and sends all diverged bricks now, for shutdown: the tick's
+    /// budget does not matter once the server has stopped.
+    pub fn checkpoint_now(&mut self) {
+        let Some(sender) = self.save.clone() else {
+            return;
+        };
+        let bricks: Vec<(BrickCoord, Brick)> = self
+            .diverged
+            .iter()
+            .filter_map(|&coord| self.store.brick(coord).cloned().map(|b| (coord, b)))
+            .collect();
+        self.save_costs.checkpoint_bricks += bricks.len() as u64;
+        let checkpoint = Checkpoint {
+            through_seq: self.global_seq,
+            bricks,
+        };
+        let started = Instant::now();
+        let _ = sender.send(SaveCommand::Checkpoint(checkpoint));
+        let elapsed = started.elapsed().as_nanos() as u64;
+        self.save_costs.checkpoints_sent += 1;
+        self.save_costs.checkpoint_handoff_nanos += elapsed;
+        self.save_costs.checkpoint_handoff_max_nanos =
+            self.save_costs.checkpoint_handoff_max_nanos.max(elapsed);
+        self.checkpoint = None;
     }
 
     /// Generates at most `rate` bricks of ground per input applied, instead of the usual.
@@ -328,14 +448,37 @@ impl Server {
         if !self.players[asker].budget.take_volume(plan.len() as u64) {
             return reject(RejectReason::VolumeLimited);
         }
-        apply_plan_from(&mut self.store, &plan, ground, Some(&mut self.cache));
+        let undo = apply_plan_from(&mut self.store, &plan, ground, Some(&mut self.cache));
+        if self.save.is_some() {
+            for coord in undo.bricks() {
+                self.diverged.insert(coord);
+                if let Some(pending) = &mut self.checkpoint {
+                    pending.dirty.insert(coord);
+                }
+            }
+        }
         if let Some(wait) = wait {
             let player = &mut self.players[asker];
             player.last_dig = self.tick_count.max(player.last_dig + wait);
         }
         self.global_seq += 1;
+        let global_seq = self.global_seq;
+        if let Some(sender) = self.save.clone() {
+            let started = Instant::now();
+            let bytes = net::encode_journal_entry(global_seq, &op).to_vec();
+            let _ = sender.send(SaveCommand::Append {
+                body: op.body,
+                global_seq,
+                bytes,
+            });
+            let elapsed = started.elapsed().as_nanos() as u64;
+            self.save_costs.journal_appends += 1;
+            self.save_costs.journal_append_nanos += elapsed;
+            self.save_costs.journal_append_max_nanos =
+                self.save_costs.journal_append_max_nanos.max(elapsed);
+        }
         Outcome::Applied {
-            global_seq: self.global_seq,
+            global_seq,
             op,
             client_seq,
         }
@@ -552,6 +695,68 @@ impl Server {
                 });
             }
         }
+        if self.save.is_some()
+            && self.tick_count % self.checkpoint_ticks == 0
+            && !self.diverged.is_empty()
+        {
+            self.request_checkpoint();
+        }
+        if self.checkpoint.is_some() {
+            self.step_checkpoint();
+        }
+    }
+
+    /// Copies up to [`CHECKPOINT_BRICKS_PER_TICK`] bricks of the pending checkpoint, and hands it
+    /// to the writer once every brick is at its current content.
+    fn step_checkpoint(&mut self) {
+        let started = Instant::now();
+        let Some(pending) = &mut self.checkpoint else {
+            return;
+        };
+        let mut copied = 0usize;
+        while copied < CHECKPOINT_BRICKS_PER_TICK {
+            let Some(coord) = pending.dirty.pop_first() else {
+                break;
+            };
+            let brick = self.store.brick(coord).cloned();
+            pending.bricks.insert(coord, brick);
+            copied += 1;
+        }
+        if !pending.dirty.is_empty() {
+            let elapsed = started.elapsed().as_nanos() as u64;
+            self.save_costs.checkpoint_ticks += 1;
+            self.save_costs.checkpoint_tick_nanos += elapsed;
+            self.save_costs.checkpoint_tick_max_nanos =
+                self.save_costs.checkpoint_tick_max_nanos.max(elapsed);
+            self.save_costs.checkpoint_bricks += copied as u64;
+            return;
+        }
+        let pending = self.checkpoint.take().expect("it was just there");
+        let bricks: Vec<(BrickCoord, Brick)> = pending
+            .bricks
+            .into_iter()
+            .filter_map(|(coord, brick)| brick.map(|brick| (coord, brick)))
+            .collect();
+        let checkpoint = Checkpoint {
+            through_seq: self.global_seq,
+            bricks,
+        };
+        let handoff = started.elapsed().as_nanos() as u64;
+        let sent = Instant::now();
+        if let Some(sender) = self.save.clone() {
+            let _ = sender.send(SaveCommand::Checkpoint(checkpoint));
+            self.save_costs.checkpoints_sent += 1;
+        }
+        let handed = sent.elapsed().as_nanos() as u64;
+        let elapsed = handoff + handed;
+        self.save_costs.checkpoint_ticks += 1;
+        self.save_costs.checkpoint_tick_nanos += elapsed;
+        self.save_costs.checkpoint_tick_max_nanos =
+            self.save_costs.checkpoint_tick_max_nanos.max(elapsed);
+        self.save_costs.checkpoint_bricks += copied as u64;
+        self.save_costs.checkpoint_handoff_nanos += handed;
+        self.save_costs.checkpoint_handoff_max_nanos =
+            self.save_costs.checkpoint_handoff_max_nanos.max(handed);
     }
 }
 
@@ -572,6 +777,7 @@ fn reads_over<'a>(
 pub struct ServerHandle {
     stop: Arc<AtomicBool>,
     ticks: Arc<AtomicU64>,
+    checkpoint: Arc<AtomicBool>,
     thread: Option<JoinHandle<Server>>,
 }
 
@@ -579,6 +785,11 @@ impl ServerHandle {
     /// Ticks run so far.
     pub fn ticks(&self) -> u64 {
         self.ticks.load(Ordering::Relaxed)
+    }
+
+    /// Asks the server to checkpoint at its next tick (Esc in single-player, and shutdown).
+    pub fn request_checkpoint(&self) {
+        self.checkpoint.store(true, Ordering::SeqCst);
     }
 
     /// Stops the thread and returns the server as it ended.
@@ -605,8 +816,13 @@ pub fn spawn(
 ) -> ServerHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let ticks = Arc::new(AtomicU64::new(0));
+    let checkpoint = Arc::new(AtomicBool::new(false));
     let thread = {
-        let (stop, ticks) = (Arc::clone(&stop), Arc::clone(&ticks));
+        let (stop, ticks, checkpoint) = (
+            Arc::clone(&stop),
+            Arc::clone(&ticks),
+            Arc::clone(&checkpoint),
+        );
         std::thread::spawn(move || {
             let mut server = make_server();
             let mut clock =
@@ -616,6 +832,9 @@ pub fn spawn(
                 std::thread::sleep(clock.until_next_tick());
                 let now = Instant::now();
                 for _ in 0..clock.advance(now - last) {
+                    if checkpoint.swap(false, Ordering::SeqCst) {
+                        server.request_checkpoint();
+                    }
                     server.tick(&clients);
                     ticks.fetch_add(1, Ordering::Relaxed);
                 }
@@ -627,6 +846,7 @@ pub fn spawn(
     ServerHandle {
         stop,
         ticks,
+        checkpoint,
         thread: Some(thread),
     }
 }
