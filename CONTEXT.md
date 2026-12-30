@@ -173,6 +173,18 @@ A fixed Weather (its kind of Clouds, how much cover, the wind, and a held time) 
 A player-caused change to the Planet's Voxels: digging (removing) or placing.
 _Avoid_: Modification, build
 
+**Body id**:
+The number that says which body of the Solar system something is in: a Planet, a Moon, a rock, or the space between them. Every Edit carries one. Today there is only the home Planet's. The character's state that the server reports (`BodyState`) is another thing.
+_Avoid_: Planet id
+
+**Wire codec**:
+The one binary format of every message between client and server and of every Journal entry (`net::codec`).
+_Avoid_: Serialisation, packet format
+
+**Protocol version**:
+The number of the wire codec's format. Any change to the bytes takes a new one. Each end of a connection says it first and refuses any other, and each Journal entry is written with it.
+_Avoid_: Network version, save version (a Save also has its schema's)
+
 **Editing**:
 Whether a Creative player's clicks make Edits, which the player switches on and off. While it is off there is no Ghost and no hotbar, and a click changes nothing. Survival has no such switch: what the character holds decides.
 _Avoid_: Build mode, edit mode

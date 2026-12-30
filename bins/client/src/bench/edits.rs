@@ -29,7 +29,7 @@ use std::error::Error;
 use std::time::Instant;
 
 use brick_store::{BrickCoord, VOXELS_PER_METRE, VoxelCoord};
-use net::{Alignment, Brush, EditMode, EditOp, Shape};
+use net::{Alignment, BodyId, Brush, EditMode, EditOp, Shape};
 use render::Offscreen;
 use serde::Serialize;
 
@@ -165,6 +165,7 @@ pub fn run(
     // On the ground at the +y pole, where the sweep looks.
     let centre = VoxelCoord([0, planet_gen::PLANET_RADIUS, 0]);
     let op = |mode| EditOp {
+        body: BodyId::HOME,
         mode,
         brush: Brush {
             shape: Shape::Cube,

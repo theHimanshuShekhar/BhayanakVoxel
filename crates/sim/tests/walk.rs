@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use brick_store::{Brick, BrickCoord, BrickSource, BrickStore, VoxelCoord};
 use brick_store::{Material, VOXELS_PER_METRE};
 use net::{
-    Alignment, BodyState, Brush, ClientEnd, EditMode, EditOp, Leash, MoveInput, RejectReason,
-    ServerEnd, ServerMessage, Shape, loopback,
+    Alignment, BodyId, BodyState, Brush, ClientEnd, EditMode, EditOp, Leash, MoveInput,
+    RejectReason, ServerEnd, ServerMessage, Shape, loopback,
 };
 use planet_gen::generate_brick;
 use planet_gen::planet::{Planet, PlanetSource, tangents};
@@ -780,6 +780,7 @@ fn every_kind_of_edit(centre: VoxelCoord, up: [f64; 3]) -> Vec<EditOp> {
         }))
     };
     let op = |mode, shape, radius, at, alignment| EditOp {
+        body: BodyId::HOME,
         mode,
         brush: Brush { shape, radius },
         centre: at,
@@ -873,6 +874,7 @@ fn every_edit_200_m_from_the_spawn_is_the_same_on_the_client_and_the_server_and_
         }))
     };
     let mut op = EditOp {
+        body: BodyId::HOME,
         mode: EditMode::Dig,
         brush: Brush {
             shape: Shape::Sphere,
@@ -1084,6 +1086,7 @@ fn a_character_lands_on_a_block_placed_under_it_beyond_the_spawn_and_both_sides_
 
     // A cube of 17 Voxels a side, standing on the local up, between the character and the ground.
     let block = EditOp {
+        body: BodyId::HOME,
         mode: EditMode::Place,
         brush: Brush {
             shape: Shape::Cube,
@@ -1226,6 +1229,7 @@ impl Spot {
     /// A cube of `material`, `radius` Voxels from its middle to each face, laid on the local up.
     fn cube(&self, material: Material, radius: u16, s: f64, h: f64) -> EditOp {
         EditOp {
+            body: BodyId::HOME,
             mode: EditMode::Place,
             brush: Brush {
                 shape: Shape::Cube,

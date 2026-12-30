@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use brick_store::{BrickCoord, BrickStore, VoxelCoord};
-use net::{Alignment, Brush, EditMode, EditOp, Shape};
+use net::{Alignment, BodyId, Brush, EditMode, EditOp, Shape};
 use planet_gen::planet::{Planet, PlanetSource};
 use planet_gen::world_map::WorldMap;
 use sim::{BrickCache, Reads};
@@ -56,6 +56,7 @@ fn costs(scene: Scene) -> Vec<(String, [f64; 3], usize)> {
     for round in 0..3 {
         for &(mode, shape) in &script {
             let edit = EditOp {
+                body: BodyId::HOME,
                 mode,
                 brush: Brush {
                     shape,

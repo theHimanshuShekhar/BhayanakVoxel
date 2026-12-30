@@ -787,7 +787,7 @@ mod tests {
     use super::*;
     use crate::apply;
     use brick_store::{Material, VoxelCoord};
-    use net::RejectReason;
+    use net::{BodyId, RejectReason};
 
     const STONE: Material = Material(7);
 
@@ -881,6 +881,7 @@ mod tests {
 
     fn cube(mode: net::EditMode, radius: u16) -> EditOp {
         EditOp {
+            body: BodyId::HOME,
             mode,
             brush: net::Brush {
                 shape: net::Shape::Cube,

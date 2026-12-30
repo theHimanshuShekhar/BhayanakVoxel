@@ -14,7 +14,7 @@ use materials::MaterialTable;
 use planet_gen::planet::Planet;
 use render::daylight::{DaySky, PINNED_DATE, SkyFit, latitude_degrees};
 use render::lod::Bands;
-use render::{Camera, Look, Scene, Stages, Sun, WaterTier};
+use render::{Camera, Look, Offscreen, Resolution, Scene, Stages, Sun, WaterTier};
 use serde::Serialize;
 
 use crate::bench::path::level_camera;
@@ -71,6 +71,18 @@ pub struct WaterLook {
 pub const WATER_VIEWS: [&str; 2] = ["water_shore", "water_open"];
 
 impl View {
+    /// The renderer that draws this view: the room's with its own lamp ([`room_materials`]).
+    pub fn offscreen(
+        &self,
+        resolution: Resolution,
+    ) -> Result<Offscreen, Box<dyn std::error::Error>> {
+        if self.name == ROOM {
+            Offscreen::with_materials(resolution, &self.scene, &room_materials())
+        } else {
+            Offscreen::with_resolution(resolution, &self.scene)
+        }
+    }
+
     /// Sets `gpu` up for this view: the legacy light of the phase's numbers, or the game's light
     /// at the view's pinned time and Weather, and its pinned water.
     pub fn light(&self, gpu: &mut render::Offscreen) {
@@ -486,9 +498,20 @@ pub fn glossy() -> View {
     }
 }
 
+/// The name of the view in the emissive room.
+const ROOM: &str = "room";
 /// The rock of the room's walls and the block of light in it.
 const ROOM_WALL: &str = "rock";
 const ROOM_LAMP: &str = "warm light";
+/// The lamp's intensity in the bench's rooms, in U, as in the render tests' room. The game's is
+/// 0.17 U since #490, and under the legacy light there is no camera exposure to open up for it:
+/// the room would be nearly black (#673).
+const ROOM_LAMP_U: f32 = 10.0;
+
+/// The Material table the bench's rooms are drawn with: the shipped one with their lamp.
+pub fn room_materials() -> MaterialTable {
+    MaterialTable::built_in().with_emissive_intensity(ROOM_LAMP, ROOM_LAMP_U)
+}
 
 fn material(name: &str) -> Material {
     Material(
@@ -535,7 +558,7 @@ pub fn room() -> View {
     let camera = Camera::looking_at(from, to);
     let sun_angles = (0.9, 0.25, 0.04);
     View {
-        name: "room",
+        name: ROOM,
         scene_name: "emissive room: a closed box of rock with a block of warm light on the floor",
         scene: Scene::new(&room_store(false), None),
         camera,
@@ -1214,6 +1237,23 @@ pub fn motion_view() -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rooms_picture_is_not_near_black() {
+        let view = room();
+        let mut gpu = view.offscreen(Resolution::native(64, 36)).unwrap();
+        view.light(&mut gpu);
+        gpu.set_flat_ambient(false);
+        gpu.set_denoise(render::Denoise::Full);
+        let mut image = gpu.render_upscaled(&view.camera);
+        for _ in 0..31 {
+            image = gpu.render_upscaled(&view.camera);
+        }
+        let mean = crate::bench::convergence::gi::mean_luminance(&image);
+        eprintln!("the room's mean linear luminance: {mean:.4}");
+        // Measured on lavapipe: 0.026 with the rooms' lamp, 0.0009 with the game's.
+        assert!(mean > 0.01, "the room is nearly black: {mean:.4}");
+    }
 
     #[test]
     fn the_sun_view_has_the_hero_suns_geometry_and_the_others_are_named_for_the_legacy_sun() {

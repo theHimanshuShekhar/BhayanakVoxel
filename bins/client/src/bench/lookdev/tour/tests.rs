@@ -7,7 +7,7 @@ use brick_store::VOXELS_PER_METRE;
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{Relief, WorldMap};
 
-use super::world::{Survey, World, dot, frame, norm};
+use super::world::{Survey, World, dot, frame, mul, norm};
 use super::*;
 
 fn planet() -> &'static Planet {
@@ -315,4 +315,98 @@ fn the_tour_on_the_full_planet_says_what_it_finds() {
         eprintln!("{line}");
     }
     assert_eq!(reports.len(), 20);
+}
+
+/// What a shot that stands on or near the ground promises: the camera is in open air, the first
+/// tens of metres of its line of sight are open, and the gaze is within 25 degrees of the horizon.
+/// Returns the pitch and the clear metres, for the report.
+fn assert_into_view(world: &World, report: &Report) -> (f64, f64) {
+    let found = report.found.as_ref().expect("found");
+    let (camera, target) = (found.camera.resolve(world), found.target.resolve(world));
+    let ahead = [0, 1, 2].map(|a| target[a] - camera[a]);
+    let forward = norm(ahead);
+    // In open air: above the Planet's ground (and the sea).
+    let ground = world.sea_voxels() + aim::ground_m(world, camera).max(0.0) * VOXELS_PER_METRE;
+    assert!(
+        length(camera) > ground + 1.0 * VOXELS_PER_METRE,
+        "{}: the camera is in the ground",
+        report.name
+    );
+    let clear = aim::clear_metres(world, camera, forward, 500.0);
+    assert!(
+        clear >= aim::OPEN_M,
+        "{}: the line of sight is open for {clear} m",
+        report.name
+    );
+    let pitch = dot(forward, norm(camera)).asin().to_degrees();
+    assert!(
+        pitch.abs() <= aim::PITCH_LIMIT,
+        "{}: the gaze is {pitch:.1} degrees from the horizon",
+        report.name
+    );
+    (pitch, clear)
+}
+
+const AIMED: [&str; 2] = ["canyon rim", "cliff coast"];
+
+#[test]
+fn the_canyon_rim_and_the_cliff_coast_look_from_open_air_at_the_horizon_wherever_they_are() {
+    let reports = tour_on(2);
+    let world = World::new(planet(), 2);
+    for name in AIMED {
+        let r = reports.iter().find(|r| r.name == name).expect("a shot");
+        // The test Planet may not have the feature; the full one is held to it below.
+        if r.found.is_ok() {
+            assert_into_view(&world, r);
+        }
+    }
+}
+
+#[test]
+fn the_aim_is_the_same_at_1_4_and_all_threads() {
+    let at = |threads| -> Vec<Report> {
+        tour_on(threads)
+            .into_iter()
+            .filter(|r| AIMED.contains(&r.name))
+            .collect()
+    };
+    let all = at(machine::bulk_threads());
+    assert_eq!(all, at(1));
+    assert_eq!(all, at(4));
+}
+
+#[test]
+fn a_gaze_has_the_pitch_it_is_asked_and_a_ray_in_a_wall_is_not_open() {
+    let world = World::new(planet(), 1);
+    let at = world.eye(norm([0.3, 0.5, 0.8]), 4.0);
+    for pitch in [-20.0, 0.0, 15.0] {
+        let f = aim::forward(at, 1.0, pitch);
+        assert!((dot(f, norm(at)).asin().to_degrees() - pitch).abs() < 1e-6);
+        assert!((length(f) - 1.0).abs() < 1e-9);
+    }
+    let down = aim::forward(at, 1.0, -89.0);
+    assert!(
+        aim::clear_metres(&world, at, down, 100.0) < 10.0,
+        "into the ground"
+    );
+    // Inside the ground there is no air at all.
+    let inside = mul(norm(at), world.sea_voxels() - 5_000.0 * VOXELS_PER_METRE);
+    assert_eq!(aim::clear_metres(&world, inside, norm(at), 100.0), 0.0);
+}
+
+/// The two shots on the real Planet, which the tour was run on at #425:
+/// `cargo test -p client --bin client -- --ignored --nocapture the_canyon_rim_and_the_cliff_coast_are_aimed_on_the_full_planet`.
+#[test]
+#[ignore = "makes the world map (about 11 s cold, from the cache after) and searches it"]
+fn the_canyon_rim_and_the_cliff_coast_are_aimed_on_the_full_planet() {
+    let (map, _) = crate::world_map();
+    let planet = Planet::new(map);
+    let world = World::new(&planet, machine::bulk_threads());
+    let reports = find(&world);
+    for name in AIMED {
+        let r = reports.iter().find(|r| r.name == name).expect("a shot");
+        eprintln!("{}", shoot::lines(std::slice::from_ref(r))[0]);
+        let (pitch, clear) = assert_into_view(&world, r);
+        eprintln!("  pitch {pitch:.1} degrees, {clear:.0} m of open air in front");
+    }
 }
