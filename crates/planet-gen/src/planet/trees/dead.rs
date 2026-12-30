@@ -764,6 +764,14 @@ impl Piece {
         d <= 0.5 || (self.trunk && d <= 0.6 * r)
     }
 
+    /// The box from the piece's ends: it holds its axis.
+    fn axis_box(&self) -> ([f64; 3], [f64; 3]) {
+        (
+            std::array::from_fn(|a| self.a[a].min(self.b[a])),
+            std::array::from_fn(|a| self.a[a].max(self.b[a])),
+        )
+    }
+
     /// A box in the tree's frame that holds every point within [`hold`]'s reach of this piece:
     /// the segment's box widened by the greatest radius and half a Voxel, with room for rounding.
     fn reach_box(&self) -> ([f64; 3], [f64; 3]) {
@@ -780,9 +788,31 @@ fn in_box(p: [f64; 3], (low, high): ([f64; 3], [f64; 3])) -> bool {
     (0..3).all(|a| low[a] <= p[a] && p[a] <= high[a])
 }
 
-/// How far `p` is from the nearest axis of `pieces`.
-fn nearest(p: [f64; 3], pieces: impl Iterator<Item = Piece>) -> f64 {
-    pieces.map(|q| q.off(p).0).fold(f64::INFINITY, f64::min)
+/// How far `p` is from the box from `low` to `high`, along each axis, with `pad` of room for the
+/// rounding of the points that the box holds.
+fn box_gap(p: [f64; 3], low: [f64; 3], high: [f64; 3], pad: f64) -> [f64; 3] {
+    std::array::from_fn(|a| (low[a] - pad - p[a]).max(p[a] - (high[a] + pad)).max(0.0))
+}
+
+/// How far `p` is from the nearest axis of `pieces`, whose axes' boxes `boxes` are. A box's gap
+/// to `p` is under its distance to the axis, so the axes far past the nearest found are skipped;
+/// the nearest of the squared distances has the nearest distance's root (the root never turns
+/// one order into another).
+fn nearest(p: [f64; 3], pieces: &[Piece], boxes: &[([f64; 3], [f64; 3])]) -> f64 {
+    let mut best = f64::INFINITY;
+    for (&piece, &(low, high)) in pieces.iter().zip(boxes) {
+        let [gx, gy, gz] = box_gap(p, low, high, 1e-9);
+        if gx * gx + gy * gy + gz * gz > best {
+            continue;
+        }
+        let (at, _) = piece.nearest_on_axis(p);
+        let d = minus(p, at);
+        let d2 = dot(d, d);
+        if d2 < best {
+            best = d2;
+        }
+    }
+    best.sqrt()
 }
 
 /// The trunk of a grown tree: the pieces from its foot up, each starting where the last ended.
@@ -942,6 +972,10 @@ fn hold(wood: &mut Vec<Prim>, gone: &mut Vec<Piece>) {
             if held[j] {
                 continue;
             }
+            // The ends of one piece are in the other's box only if the boxes overlap at all.
+            if (0..3).any(|a| from_box.0[a] > to_box.1[a] || to_box.0[a] > from_box.1[a]) {
+                continue;
+            }
             // The four ends are each inside the other piece only if they are in its box first.
             if !(in_box(to.a, from_box)
                 || in_box(to.b, from_box)
@@ -1047,7 +1081,7 @@ pub(super) fn age(
         .zip(&stays)
         .filter(|(p, _)| !is_mass(p))
         .filter_map(|(p, &stays)| {
-            let (_, r) = reach_of(p)?;
+            let r = reach_of(p)?.r;
             p.center_local().map(|c| (c, r[0] * r[1] * r[2], stays))
         })
         .collect();
@@ -1081,37 +1115,67 @@ pub(super) fn age(
     (hollow, true)
 }
 
-/// The axis of a leaf prim, as three points, and how far it reaches round them along each axis.
-type Reach = ([[f64; 3]; 3], [f64; 3]);
+/// The points of a leaf prim that may touch: its centre for a blob or a cone, or the three points
+/// of its axis; how far it reaches round them along each axis; and the box that holds the points.
+#[derive(Clone, Copy)]
+struct Reach {
+    points: [[f64; 3]; 3],
+    /// How many of `points` are used: 1 for a blob or a cone, whose points are its centre, else 3.
+    count: usize,
+    /// The middle point: the centre for a blob or a cone, else the axis's middle.
+    mid: [f64; 3],
+    r: [f64; 3],
+    /// The least and greatest corners of the points used.
+    low: [f64; 3],
+    high: [f64; 3],
+}
 
 /// A clump or a strand of leaves as the points of it that may touch, and how far round them it
 /// reaches along each axis.
 fn reach_of(prim: &Prim) -> Option<Reach> {
-    match prim.shape {
-        Shape::Blob { c, r } => Some(([c.map(f64::from); 3], r.map(f64::from))),
+    let (points, count, mid, r) = match prim.shape {
+        Shape::Blob { c, r } => {
+            let c = c.map(f64::from);
+            ([c; 3], 1, c, r.map(f64::from))
+        }
         Shape::Cone { height, radius, .. } => {
             let c = prim.center_local()?;
             let r = f64::from(radius);
-            Some(([c; 3], [r, r, 0.5 * f64::from(height)]))
+            ([c; 3], 1, c, [r, r, 0.5 * f64::from(height)])
         }
         _ => {
             let p = Piece::of(prim)?;
-            Some((
-                [p.a, plus(p.a, minus(p.b, p.a), 0.5), p.b],
-                [p.ra.max(p.rb); 3],
-            ))
+            let mid = plus(p.a, minus(p.b, p.a), 0.5);
+            ([p.a, mid, p.b], 3, mid, [p.ra.max(p.rb); 3])
         }
-    }
+    };
+    let used = &points[..count];
+    let low = std::array::from_fn(|a| used.iter().map(|p| p[a]).fold(f64::INFINITY, f64::min));
+    let high = std::array::from_fn(|a| used.iter().map(|p| p[a]).fold(f64::NEG_INFINITY, f64::max));
+    Some(Reach {
+        points,
+        count,
+        mid,
+        r,
+        low,
+        high,
+    })
 }
 
 /// Whether two points are within `reach` of each other, along each axis of the tree's frame.
 fn within(a: [f64; 3], b: [f64; 3], reach: [f64; 3]) -> bool {
     let d = minus(a, b);
-    (0..3)
-        .map(|i| d[i] / reach[i].max(0.5))
-        .map(|c| c * c)
-        .sum::<f64>()
-        <= 1.0
+    let mut sum = 0.0;
+    for i in 0..3 {
+        let c = d[i] / reach[i].max(0.5);
+        let c = c * c;
+        // The terms are not negative: one over the whole is over the sum.
+        if c > 1.0 {
+            return false;
+        }
+        sum += c;
+    }
+    sum <= 1.0
 }
 
 /// Which of the leaves stay on a tree whose wood was `whole` and now is `wood`: those of which
@@ -1119,6 +1183,8 @@ fn within(a: [f64; 3], b: [f64; 3], reach: [f64; 3]) -> bool {
 /// masses of the coarse levels are left to the caller.
 fn carried(leaf: &[Prim], whole: &[Piece], wood: &[Prim], cut: Option<f64>) -> Vec<bool> {
     let kept: Vec<Piece> = wood.iter().filter_map(Piece::of).collect();
+    let kept_boxes: Vec<([f64; 3], [f64; 3])> = kept.iter().map(Piece::axis_box).collect();
+    let whole_boxes: Vec<([f64; 3], [f64; 3])> = whole.iter().map(Piece::axis_box).collect();
     let reaches: Vec<Option<Reach>> = leaf
         .iter()
         .map(|p| if is_mass(p) { None } else { reach_of(p) })
@@ -1126,37 +1192,60 @@ fn carried(leaf: &[Prim], whole: &[Piece], wood: &[Prim], cut: Option<f64>) -> V
     let on: Vec<bool> = reaches
         .iter()
         .map(|reach| {
-            reach.is_some_and(|([first, mid, _], _)| {
-                cut.is_none_or(|cut| mid[2] <= cut + 10.0)
-                    && nearest(first, kept.iter().copied())
-                        <= nearest(first, whole.iter().copied()) + 0.5
+            reach.is_some_and(|reach| {
+                cut.is_none_or(|cut| reach.mid[2] <= cut + 10.0)
+                    && nearest(reach.points[0], &kept, &kept_boxes)
+                        <= nearest(reach.points[0], whole, &whole_boxes) + 0.5
             })
         })
         .collect();
     let mut held = vec![false; leaf.len()];
     let mut next = Vec::new();
     for (i, reach) in reaches.iter().enumerate() {
-        if let Some((points, r)) = reach
-            && on[i]
-            && points.iter().any(|&p| {
-                kept.iter().any(|piece| {
-                    let (at, wide) = piece.nearest_on_axis(p);
-                    within(p, at, r.map(|c| c + wide))
-                })
+        let Some(reach) = reach else { continue };
+        if !on[i] {
+            continue;
+        }
+        let touches = reach.points[..reach.count].iter().any(|&p| {
+            kept.iter().zip(&kept_boxes).any(|(&piece, &(low, high))| {
+                // A box's gap to `p` is under its distance to the axis, and the radius there is at
+                // most the piece's widest, so a piece far enough is passed over.
+                let widest = piece.ra.max(piece.rb) + 1e-9;
+                let gap = box_gap(p, low, high, 1e-9);
+                if (0..3).any(|a| gap[a] > (reach.r[a] + widest).max(0.5)) {
+                    return false;
+                }
+                let (at, wide) = piece.nearest_on_axis(p);
+                within(p, at, reach.r.map(|c| c + wide))
             })
-        {
+        });
+        if touches {
             held[i] = true;
             next.push(i);
         }
     }
     while let Some(i) = next.pop() {
-        let Some((from, r)) = reaches[i] else {
+        let Some(from) = reaches[i] else {
             continue;
         };
         for (j, to) in reaches.iter().enumerate() {
-            let Some((to, wide)) = to else { continue };
-            let near = [0, 1, 2].map(|i| r[i] + wide[i]);
-            if on[j] && !held[j] && from.iter().any(|&a| to.iter().any(|&b| within(a, b, near))) {
+            let Some(to) = to else { continue };
+            if !on[j] || held[j] {
+                continue;
+            }
+            let near = [0, 1, 2].map(|a| from.r[a] + to.r[a]);
+            // Points in the two boxes are at least the boxes' gap apart along that axis, and
+            // `within` has no use for a gap over its reach.
+            let apart = (0..3).any(|a| {
+                (from.low[a] - to.high[a]).max(to.low[a] - from.high[a]) > near[a].max(0.5) + 1e-9
+            });
+            if apart {
+                continue;
+            }
+            let touches = from.points[..from.count]
+                .iter()
+                .any(|&a| to.points[..to.count].iter().any(|&b| within(a, b, near)));
+            if touches {
                 held[j] = true;
                 next.push(j);
             }
