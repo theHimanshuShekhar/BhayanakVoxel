@@ -178,7 +178,7 @@ pub fn take_counts() -> String {
 }
 
 /// Whether the step `name` of the trial's new scene path is off, so that the old code runs:
-/// `BVX_SCENE_OLD` is `all`, or a list of steps with commas (`stuck`, `append`).
+/// `BVX_SCENE_OLD` is `all`, or a list of steps with commas (`stuck`, `beside`).
 pub fn old(name: &str) -> bool {
     static OLD: OnceLock<String> = OnceLock::new();
     let list = OLD.get_or_init(|| std::env::var("BVX_SCENE_OLD").unwrap_or_default());

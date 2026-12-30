@@ -1273,7 +1273,10 @@ impl Selection {
                 .map(|&(l, c)| brick_distance(camera, l, c))
                 .filter(|&d| d < bands.clear_radius(level))
                 .min_by(f64::total_cmp);
-            assert_eq!(nearest[level], walked, "level {level}: the heaps and a walk");
+            assert_eq!(
+                nearest[level], walked,
+                "level {level}: the heaps and a walk"
+            );
         }
         // What the old path goes on from when the camera next moves.
         self.scan = None;
@@ -2215,6 +2218,9 @@ impl Selection {
                         .map(|n| (level - 1, n)),
                 );
             }
+        }
+        if !trial::old("beside") {
+            beside.retain(|key| self.nodes.contains_key(key));
         }
         let _timed = trial::time(Stage::SelectBeside);
         beside.sort_unstable();
