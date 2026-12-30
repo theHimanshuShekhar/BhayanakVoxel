@@ -32,6 +32,7 @@ release: a debug build's CPU side is slow enough to distort the frame times.
 | `--flat-ambient` | With `--real-time`, runs it with the flat ambient light (the goldens' and tests' lighting, no radiance-cache GI) instead of the game's GI, to tell what the GI costs in the real-time frame: the same run, the same paths. The planet's label in the report says ", flat ambient". An error without `--real-time`. |
 | `--flip-gamma-2-2` | Also score each checkpoint with the old gamma-2.2 curve (#188), from the same samples, to tell the sRGB move from the estimator's effect. Not with `--no-convergence` or `--short`. |
 | `--no-convergence` | Leave out the convergence phase (below), which otherwise runs after the caves. |
+| `--world-views` | Also run the three full-planet views and the motion score of #399 (below) in the full convergence phase. Off by default. Not with `--no-convergence` or `--short`. |
 | `--truth-spp N` | Samples of each of the convergence phase's two truths (the emissive room's have at least 8192 with FLIP, `ROOM_TRUTH_SPP`). Default 1024; ADR 0005's is 8192, which takes eight times as long (`client.exe bench --truth-spp 8192` is the 4090 baseline). At least 1024, the last checkpoint. |
 | `--rt-backend B` | How rays find the Planet (#50): **`auto`** (the default, since #50 Part 2: what the player gets, ray queries where the adapter has them and else the compute path with a warning and the reason in `rt.fallback`), `compute` (the compute-shader DDA, the reference and the player's setting for compute), `hw` (ray queries over the bricks' tight boxes, shadow rays ending at the first hit, for the flight, the sweep and the Edit stress, and for `--streaming --real-time`'s runs, #236; on an adapter without them the same warning and fallback in the main bench, and an error in the real-time mode), `hw-nearest` (`hw` with shadow rays that look for the nearest hit) or `both` (the bench as for `compute`, then the same flight and Edit stress on `hw` and the flight on `hw-nearest`, each on a context of its own, and the three compared). See "The hardware ray backend" below. |
 | `--gi-reach R` | Pin Primary's bounce reach (#406): `floor` (820 m), `mid` (1.6 km), `ceiling` (3.3 km), or a positive number of metres (`m`, the default for a bare number), kilometres (`km`) or Voxels (`v` or `voxels`). The default is the machine's for the active backend; the compute tracer is the 820 m floor. The report's `machine.gi_reach` says which ran (`voxels` and `metres`). Also a flag of `client` (the game) and `client lookdev`. |
@@ -179,23 +180,27 @@ except `timing`.
 - `counts_hash`: FNV-1a of the counts of every frame and of every integer, boolean and name in
   the rest of `streaming` (all but `timing`, and itself): the report and each frame's counts are
   hashed as they are serialized (`hash_json` in `bench/stream.rs`), so a field added to either is
-  in the hash without anyone listing it, and a test (`every_integer_of_the_report_and_of_a_frame_is_in_the_hash`)
-  changes each integer in turn and fails if the hash does not move. **Floats are left out** (a
+  in the hash without anyone listing it, and a check
+  (`every_integer_of_the_report_and_of_a_frame_is_in_the_hash`, in the test
+  `the_checks_of_the_shared_run`) changes each integer in turn and fails if the hash does not move.
+  **Floats are left out** (a
   platform's maths library may differ in the last bit); each is worked out from integers that are
   hashed (the sizing values from the `sizing.measured` counts, `band_start` and `d0` from the
-  constants). It is the one number to compare: `bins/client/src/bench/streaming-counts.golden` has the committed value, a unit
-  test (`the_counts_are_the_committed_ones`, which runs on Linux and on Windows, since it needs no
-  GPU) and `tests/bench.rs` check it. When a change to the streaming code moves the counts on
+  constants). It is the one number to compare: `bins/client/src/bench/streaming-counts.golden` has the committed value, a check
+  in a unit test (`the_counts_are_the_committed_ones`, in `the_checks_of_the_shared_run`; it needs
+  no GPU, so it runs on Linux and, on `main`, on Windows) and `tests/bench.rs` check it. When a change to the streaming code moves the counts on
 - `counts_hash`: FNV-1a of the counts of every frame and of every integer, boolean and name in
   the rest of `streaming` (all but `timing`, and itself): the report and each frame's counts are
   hashed as they are serialized (`hash_json` in `bench/stream.rs`), so a field added to either is
-  in the hash without anyone listing it, and a test (`every_integer_of_the_report_and_of_a_frame_is_in_the_hash`)
-  changes each integer in turn and fails if the hash does not move. **Floats are left out** (a
+  in the hash without anyone listing it, and a check
+  (`every_integer_of_the_report_and_of_a_frame_is_in_the_hash`, in the test
+  `the_checks_of_the_shared_run`) changes each integer in turn and fails if the hash does not move.
+  **Floats are left out** (a
   platform's maths library may differ in the last bit); each is worked out from integers that are
   hashed (the sizing values from the `sizing.measured` counts, `band_start` and `d0` from the
-  constants). It is the one number to compare: `bins/client/src/bench/streaming-counts.golden` has the committed value, a unit
-  test (`the_counts_are_the_committed_ones`, which runs on Linux and on Windows, since it needs no
-  GPU) and `tests/bench.rs` check it. When a change to the streaming code moves the counts on
+  constants). It is the one number to compare: `bins/client/src/bench/streaming-counts.golden` has the committed value, a check
+  in a unit test (`the_counts_are_the_committed_ones`, in `the_checks_of_the_shared_run`; it needs
+  no GPU, so it runs on Linux and, on `main`, on Windows) and `tests/bench.rs` check it. When a change to the streaming code moves the counts on
   purpose, the test prints the new hash; put it in the file and say why in the PR. **The committed hash is the stepped run with the speed scale on** (#168); the run with the scale **off** is what the stepped mode counted before #168 and has its own test (`with_the_speed_scale_off_the_counts_are_those_the_run_had_before_it`). The values the committed hash has had, with the commit and the reason, are in [`bench-history.md`](bench-history.md), "2026-11-12, #181 and #162" and the notes at its end.
 - `upload`: bytes written to the GPU per frame (`bytes`: `total`, `max`, frames and frames with
   any) and the belt copies per frame (`writes`, the same, each a copy with a barrier of
@@ -265,7 +270,8 @@ except `timing`.
 `WORDS_PER_BRICK` and `STREAMED_PER_D0_SQUARED`, each measured once at full size by hand (see
 `docs/measurements.md`). `streaming.sizing` has the same four measured on the test Planet with the
 resident set complete, and each beside its constant and `limit` (the constant times `HEADROOM`). A
-unit test (`the_sizes_measured_on_the_test_planet_are_within_the_constants_with_headroom`) fails
+unit test's check (`the_sizes_measured_on_the_test_planet_are_within_the_constants_with_headroom`, in
+`the_checks_of_the_shared_run`) fails
 when one is over, which means the constant in `main.rs` is too small for the Planet: raise it with
 a measurement, not to get green. The test Planet's ground is rougher than the full-size Planet's,
 so its `BRICKS_PER_D0_SQUARED` check uses `bench::stream::TEST_PLANET_BRICKS_PER_D0_SQUARED`
@@ -1131,11 +1137,12 @@ It writes `bench-out/report.json`
 **The views.** The first views are on the patch of the *test* Planet (the small sphere of 1500 Voxels
 that the golden image tests use: `planet_gen::generate_region`), not on the 320 km Planet that the
 flight, the sweep and the cave stills draw. The patch takes a fraction of a second to make, and the
-views are fixed Voxel for Voxel. Since #399 (schema 48) the full phase also runs three views on the
+views are fixed Voxel for Voxel. Since #399 (schema 48) the full phase with `--world-views` also runs three views on the
 **home Planet** at `seed 0xB4A7A9AC` and `WORLD_RADIUS` (see "The full-planet views and the motion
 score" below): `forest_floor`, `far_landscape` and `night_emitters`. Each has `views[].gated` true
 for the patch views and false for these; the scene is built with the landscape golden's 360p LOD
-bands while the Reference still traces at the output resolution. `golden` is the reference golden's camera and sun
+bands while the Reference still traces at the output resolution. Without `--world-views` (the
+default) these three are not run and are not in `views[]`. `golden` is the reference golden's camera and sun
 (`render_reference` in `crates/render/tests/golden.rs`); `pit` is a pit dug into the same hillside
 (41 by 61 Voxels, 40 deep: 2 by 3 m and 2 m deep at 5 cm Voxels, which #99 measured as 4 by 6 m and
 4 m at 10 cm), looked into from its rim with the sun behind the far wall, so that its far wall and
@@ -1184,7 +1191,7 @@ and a truth from before #188 is compared by the same mean of its `truth-a.f32`.
 
 `views[].gated` says whether the view's `primary-flip:VIEW` and `no-further:VIEW` gates are held
 (true for the five patch views and the sun-and-sky view; false for the three full-planet views of
-#399, which are recorded until the optimisation pass with #342). The full-planet views add optional
+#399, which run with `--world-views` and are recorded until the optimisation pass with #342). The full-planet views add optional
 description fields: `time_of_day` (the world clock fraction), `weather` (`"clear"`), `moon_elevation`
 (degrees), `planet_seed` and `planet_radius_voxels`; they are omitted on the patch views. Their
 `what` and `camera_from`/`camera_to` pin the place. `truth-a.json` has the same description. `lines` has,
@@ -1216,7 +1223,8 @@ Truth sample counts matter: the error against a truth of M samples carries the t
 
 **The full-planet views and the motion score (#399, `report.convergence.views[]` and
 `report.convergence.motion`).** The three full-planet views are pinned on main's 320 km home Planet
-(seed `0xB4A7A9AC`) and move when the 100 km shrink (#397) lands:
+(seed `0xB4A7A9AC`) and move when the 100 km shrink (#397) lands. They and the score run only with
+`--world-views`:
 
 - `forest_floor`: a temperate forest floor at eye height, 12 m from a 17 m tree, midday, with the
   generated canopy and ground cover (#205, #273);
@@ -1231,7 +1239,7 @@ reads) and the clear-sky Weather override; the descriptions carry `time_of_day`,
 `views[].gated` is false and `convergence.gi.gates.over` does not name them; they gate from the
 optimisation pass after the showcase, together with the clouds in the Reference view (#342). Their
 scenes are built with the landscape golden's 360p LOD bands (d0 257 Voxels) and only in the full
-phase; `--short` leaves them out and does not build the 320 km world map. `build_world_view` checks each camera's height above `planet.ground_height` against its pinned spec (1.7 m for the two ground views, 3.388 km for `far_landscape`), so a moved Planet (#397) fails loudly.
+phase with `--world-views`; otherwise, and with `--short`, they are left out and the 320 km world map is not built. `build_world_view` checks each camera's height above `planet.ground_height` against its pinned spec (1.7 m for the two ground views, 3.388 km for `far_landscape`), so a moved Planet (#397) fails loudly.
 
 `convergence.motion` is the pinned moving paths' temporal-stability (ghosting) score on a
 synthetic close-object scene (grassy ground, trunks, crowns, a 1.8 m bush, and a textured rock-and-
@@ -1252,7 +1260,7 @@ frames 1..), `flip_max`, `flip_p99_max`, `worst_frame` (the frame whose images a
 `per_frame[]` (`frame`, `camera_position`, `camera_target`, `flip_mean`, `flip_p99`) and `files`
 (`motion/<path>/moving.png`, `motion/<path>/settled.png`). The motion thresholds are in output
 pixels a frame, so numbers compare only at the same recorded `width`/`height`; `convergence.motion`
-is null with `--short` or without FLIP, and recorded and not gated until the same time.
+is null without `--world-views` (so also with `--short`) or without FLIP, and recorded and not gated until the same time.
 
 **The upscaler's history and the ghosting fix (#399).** `upscale.wgsl` writes an output-resolution
 `R32Float` history depth beside the history (two textures, ping-ponged, 8 bytes an output pixel:
@@ -2239,8 +2247,8 @@ it, the Edit shows in the next frame, the holes gate gives status 2, and the siz
 and fails when a constant is lowered below its measured value. A client test
 (`a_round_that_changes_nothing_is_not_published_in_the_games_mode_but_is_when_counting_exactly`)
 fails if the scene thread publishes for its counts of work in the game's mode. They are
-stepped and need no GPU, so they gate on Linux and on Windows, which is how the two operating
-systems are compared. `bins/client/tests/bench.rs` runs the real
+stepped and need no GPU, so they gate on Linux and on Windows (on `main`, not on pull requests),
+which is how the two operating systems are compared. `bins/client/tests/bench.rs` runs the real
 `client bench --short` (and `--short --streaming`) and checks the report's schema (version 38, with
 `streaming_real_time` null), the screenshots and the exit codes, and that `--real-time` needs
 `--streaming` and budgets with a `[streaming]` table: it runs in `cargo test` (and so in CI) on

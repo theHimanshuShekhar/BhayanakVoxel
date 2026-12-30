@@ -399,7 +399,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         let mut settings = if plan.patch {
             convergence::Settings::short(traced, args.truth_spp)
         } else {
-            convergence::Settings::full(traced, args.truth_spp, args.flip_gamma22)
+            convergence::Settings::full(traced, args.truth_spp, args.flip_gamma22, args.world_views)
         };
         if let Some(rays) = args.shadow_rays {
             settings.shadows.shadow_rays = rays;
