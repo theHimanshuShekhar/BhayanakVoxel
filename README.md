@@ -198,3 +198,9 @@ Windows client. The jobs that gate merges, and how Rust and the runner images ar
 | [`docs/perf/resource-audit.md`](docs/perf/resource-audit.md) | The audit of how the game uses the whole machine |
 | [`docs/research/`](docs/research/) | Research notes; [`INSPIRATION.md`](INSPIRATION.md) links the talks that inspired the game |
 | [`AGENTS.md`](AGENTS.md) and [`docs/agents/`](docs/agents/) | Guidance for contributors and agents: the issue tracker, triage labels, CI and benchmarking |
+
+## Licence
+
+Copyright (c) 2026 Himanshu Shekhar. All rights reserved. The code is for viewing as a reference only:
+it may not be copied, used, modified, shared or redistributed without written permission. See
+[`LICENSE`](LICENSE). Third-party code in `third_party/` keeps its own licence.

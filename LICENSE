@@ -1,0 +1,43 @@
+BhayanakVoxel Reference-Only License
+
+Copyright (c) 2026 Himanshu Shekhar. All rights reserved.
+
+This is a proprietary license. It is not an open-source license.
+
+1. Definitions. "The Work" is everything in this repository and its history:
+   source code, shaders, data, assets, images, documentation and any binaries
+   built from them, except the third-party material described in section 5.
+   "The Owner" is the copyright holder named above.
+
+2. What you may do. If the Owner has given you access to the Work, you may
+   view and read it for your own personal reference. No other right is granted,
+   by implication or otherwise.
+
+3. What you may not do. Without the Owner's prior written permission you may
+   not, for any purpose, commercial or not, in whole or in part:
+
+   a. copy or download the Work, except for the temporary copies that viewing
+      it technically requires;
+   b. use, build, run or incorporate the Work in any project or product;
+   c. modify, translate, port or create derivative works of the Work;
+   d. share, publish, redistribute, mirror, sublicense, rent or sell the Work;
+   e. use the Work to train, fine-tune or evaluate machine-learning models, or
+      include it in a dataset; or
+   f. remove or alter this notice or any copyright notice.
+
+4. Hosting services and the law. Nothing here limits rights that a hosting
+   service's terms give its users for content hosted there, or rights that
+   applicable law gives and that cannot be waived.
+
+5. Third-party material. Third-party material keeps its own license, and this
+   license does not restrict it. In particular, third_party/gpu-allocator is
+   under MIT OR Apache-2.0; see the license files in that directory.
+
+6. Termination. Your permission to view the Work ends automatically if you
+   break any of these terms. You must then destroy every copy you hold.
+
+7. No warranty. The Work is provided "as is", without warranty of any kind,
+   express or implied. To the extent the law allows, the Owner is not liable
+   for any claim, damages or other liability arising from the Work.
+
+8. Permission. For any use not allowed above, ask the Owner in writing first.
