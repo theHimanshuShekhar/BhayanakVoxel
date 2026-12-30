@@ -60,7 +60,7 @@ of the time the threads spent in the four stages.
 - At the spawn, terrain is 73 to 89% of the CPU and the proofs are 9 to 10% of the jobs' load, far
   from the 52% of #544.
 - Trees and the rest (water entries and the like), which tiles do not touch, are 16 to 17% of the
-  jobs' load: about 32 to 45 CPU s at the spawn. That alone is 2 to 3 s of the 5 s on 16 threads.
+  jobs' load: about 34 to 42 CPU s at the spawn. That alone is 2 to 3 s of the 5 s on 16 threads.
 
 ## 2. The tiles
 
@@ -79,8 +79,8 @@ From the code as written, not yet from measurements:
 
 - A tile holds one height for each surface point, so anything that puts air under rock or rock over
   air is outside it.
-- **Today's path, whole bricks:** bricks near a Formation that adds rock (arches, leaning cliffs,
-  spires), bricks over a Glacier (and so its crevasses), and the planet's interior.
+- **Today's path, whole bricks:** bricks near a Formation that adds rock,
+  bricks over a Glacier (and so its crevasses), and the planet's interior.
 - **Carved on top of the tile brick, as today:** Caves and carving Formations.
 - **After terrain, unchanged:** Plants and the water entries.
 - **Still `f64` per Voxel:** the Material by depth, the beds' layers (from the point's whole-number
