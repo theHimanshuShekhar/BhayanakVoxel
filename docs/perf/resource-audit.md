@@ -2380,5 +2380,22 @@ are of those profiles; the box was shared (5 cores, load 10 to 22), so shares ar
 | Glacier block read (`Glaciers::block`): a row in one or two pieces, not sixteen texels one at a time | lookup 12.5% of the replay | 0.8% |
 | Bed step (`Strata::step`): the bed's pair of layers read once per point, not twice | 22.6% of the replay | 14.8% |
 
-Open: the coarse cache (#431) never evicts, so a full shard turns away new blocks. That and the Plant
-rewrite at levels 6 to 8 are the next pieces of #482.
+Then in the same #482 work, also 2026-12-30: the ground's range is found once a brick for the
+terrain and the grass blades (spawn ring, one brick in 16: 33.3 to 32.0 µs a brick); empty plant cubes
+are passed over together and a row's blocks found once; the warped texel box of the Formations is
+found once for all kinds; and a plant's kind and mode are read from the Biome table once, not parsed at
+each candidate. Far bricks, one old/new pair on the dev box (load about 20), forest, about 210 bricks
+a level: level 7 cold 6.0 to 5.6 ms a brick, level 8 37.6 to 28.6 ms, the whole run of
+levels 6 to 8 39.7 to 36.1 CPU s. The ring at one brick in 16 showed no difference in CPU time (its
+run is mostly Planet setup). Every brick and hash as before.
+
+The coarse cache (#431) does thrash at level 8. It has about 5,300 slots and 128 MiB a layer on a
+16 GB machine, about 95% of the blocks a far brick asks of are empty, and empty entries take slots.
+Measured with a temporary instrumented build at the forest, 444 level-8 bricks: 128 MiB gave 37.7 ms a
+brick cold and 28.2 ms warm; 2048 MiB gave 28.7 and 5.8, with 342 MiB held in about 1,800 non-empty
+blocks of 170 to 190 KB each. Level 7 was not limited by the cache in that test. Follow-ups, in order:
+a smaller far entry (or a larger budget, from the `machine` crate, floor and ceiling tested) so
+non-empty blocks stay; then the candidate's height work (`relief_and_steepening`, `Detail::height`,
+`ridged`, about half of a cold far pass) and `Tree::new`. Leaving empty entries out of the coarse table
+alone was tried and gave no clear gain (63.5 to 67.1 CPU s for levels 7 and 8, one pair), so it is not
+in.
