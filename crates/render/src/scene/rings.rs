@@ -389,6 +389,8 @@ pub(super) struct Rings {
     reserved: Option<Reserved>,
     /// Why the scene was last made again, if it was.
     rebuilt: Option<Rebuild>,
+    /// The wall time of the tree updates of [`Scene::arrive`] so far.
+    select_time: std::time::Duration,
     /// The lengths of the buffers that the last patch said (see [`RingPatch::sizes`]).
     reported: Lengths,
     /// The most words an unpaged buffer (table, regions, brick refs) may have (see
@@ -1055,6 +1057,7 @@ impl Scene {
                 coarsest: None,
                 reserved: None,
                 rebuilt: None,
+                select_time: std::time::Duration::ZERO,
                 reported: Lengths::default(),
                 limit_words: limits.0,
                 bricks_limit_words: limits.1,
@@ -1819,6 +1822,14 @@ impl Scene {
         }
     }
 
+    /// The wall time [`Scene::arrive`] has spent updating the tree and its levels of detail, the
+    /// packing of what changed not counted: a diagnostic of the bench (#577).
+    pub fn select_time(&self) -> std::time::Duration {
+        self.rings
+            .as_ref()
+            .map_or(std::time::Duration::ZERO, |r| r.select_time)
+    }
+
     /// Splits the bricks `parents`, whose children are resident, as the bands say. Returns
     /// what changed, or `None` if nothing did; like [`Scene::recentre`] it grows the buffer that is
     /// full if the regions do not fit.
@@ -1830,7 +1841,9 @@ impl Scene {
         let Some(rings) = &mut self.rings else {
             return Ok(None);
         };
+        let began = std::time::Instant::now();
         let diff = rings.selection.arrived(store, parents.iter().copied());
+        rings.select_time += began.elapsed();
         self.show_diff(store, &diff)
     }
 

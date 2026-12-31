@@ -548,9 +548,11 @@ enum Part {
     PackReceive,
     PackHold,
     PackArrive,
+    /// The part of [`Part::PackArrive`] that updates the tree (#577).
+    PackSelect,
 }
 
-const PARTS: usize = 13;
+const PARTS: usize = 14;
 
 /// How long the scene thread spent on each part of its rounds since timing was turned on
 /// ([`SceneWorker::time_work`]): the real-time bench's scene-thread time by category (#162).
@@ -576,6 +578,9 @@ pub struct Spent {
     pub pack_receive: Duration,
     pub pack_hold: Duration,
     pub pack_arrive: Duration,
+    /// The part of `pack_arrive` in which the tree and its levels of detail are updated (#577),
+    /// before the changed bricks are packed.
+    pub pack_select: Duration,
 }
 
 /// The longest round and the longest update of the scene thread over a time (see
@@ -1630,6 +1635,7 @@ impl SceneWorker {
             pack_receive: part(Part::PackReceive),
             pack_hold: part(Part::PackHold),
             pack_arrive: part(Part::PackArrive),
+            pack_select: part(Part::PackSelect),
         }
     }
 
@@ -3265,7 +3271,15 @@ impl Engine {
             let update = if resident.is_empty() {
                 None
             } else {
-                self.scene.arrive(&store, &resident)?
+                let selected = self.scene.select_time();
+                let update = self.scene.arrive(&store, &resident)?;
+                if arrive_began.is_some() {
+                    let took = self.scene.select_time().saturating_sub(selected);
+                    let nanos = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
+                    self.shared.spent[Part::PackSelect as usize]
+                        .fetch_add(nanos, Ordering::Relaxed);
+                }
+                update
             };
             let rewrite = if rewritten.is_empty() {
                 None
