@@ -164,6 +164,14 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         render::hw::set_process_blas_budget(blas);
     }
     render::hw::set_process_wait(args.hw_wait);
+    // Before any loader is made (#768).
+    if let Some(shift) = args.region_shift {
+        crate::intake::set_region_shift(shift);
+        eprintln!(
+            "bench: loading regions of {} made bricks a side",
+            2 << shift
+        );
+    }
     let (budgets, source) = match &args.budgets {
         Some(file) => {
             let text = fs::read_to_string(file)
@@ -1804,11 +1812,12 @@ fn print_streaming(s: &stream::StreamReport) {
 pub(crate) fn eprint_loader_detail(p: &realtime::PathReport) {
     if p.scene_thread.pack_ms > 0.0 {
         eprintln!(
-            "        scene thread pack {:.0} ms = request {:.0} + receive {:.0} + hold {:.0} + arrive {:.0} (the rest is waiting for locks and the loop)",
+            "        scene thread pack {:.0} ms = request {:.0} + receive {:.0} + hold {:.0} + take {:.0} + arrive {:.0} (the rest is waiting for locks and the loop)",
             p.scene_thread.pack_ms,
             p.scene_thread.pack_request_ms,
             p.scene_thread.pack_receive_ms,
             p.scene_thread.pack_hold_ms,
+            p.scene_thread.pack_take_ms,
             p.scene_thread.pack_arrive_ms,
         );
     }

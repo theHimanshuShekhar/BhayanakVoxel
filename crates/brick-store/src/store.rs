@@ -1180,7 +1180,6 @@ impl BrickStore {
         }
     }
 
-    /// The answers kept beside the parent of the brick at `coord` of `level`, if there are any.
     /// Remembers, for the calling thread, what this store's source said of the bricks beside the
     /// eight under the brick at `coord` of `level` ([`BesideAnswers`], asked by the loader's
     /// workers), so that taking the eight in does not ask the source (#577). The table is small:
@@ -1194,6 +1193,7 @@ impl BrickStore {
         }
     }
 
+    /// The answers kept beside the parent of the brick at `coord` of `level`, if there are any.
     fn answers_beside(&self, level: usize, coord: BrickCoord) -> Option<ChildAnswers> {
         let s = self.streaming.as_ref()?;
         s.resident.answers(&(level + 1, coord.parent()))

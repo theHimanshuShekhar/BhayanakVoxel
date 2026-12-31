@@ -1,35 +1,40 @@
 //! The region step between the loader and the scene (#577).
 //!
 //! The loader's arrivals are held in the store as they come, and the scene takes them into its
-//! tree a **loading region** at a time: the children of an 8³ block of bricks, 16³ bricks of the
+//! tree a **loading region** at a time: the children of a 4³ block of bricks, 8³ bricks of the
 //! level below. Arrival order scatters the children of one batch over many of the scene's own
 //! regions (8³ bricks), and each is then packed, uploaded and its structure built again for every
-//! batch that touches it.
+//! batch that touches it. A loading region holds the children for exactly one of them.
 //!
 //! A region is taken in when no brick of it is still asked for, when it has a brick in the near
 //! bubble (the ground at the camera's feet is never held), or when its oldest brick has waited
 //! [`HOLD`]. Regions that are ready are taken in the order of the loader's queue: the region with
 //! the most urgent brick first, but one that is begun is finished before the next unless a near
-//! one is ready. Within a region the bricks come a scene region at a time.
+//! one is ready. Within a region the bricks come a scene region at a time, which matters when a
+//! bench run makes the loading region larger ([`set_region_shift`]).
 //!
 //! What is held is the keys and 24 bits of answers for each: the bricks are the store's. So it
-//! needs no budget of its own. The scene thread stops receiving while what is ready would fill its
-//! next batch, which keeps the workers from running ahead as before ([`crate::loader::MAX_AHEAD`]).
+//! needs no budget of its own. The scene thread receives from the loader what the ready regions
+//! will not fill of its next batch, and a few besides so that new near ground is seen
+//! ([`Intake::to_receive`]). It takes the few only while fewer than
+//! [`crate::loader::MAX_AHEAD`] are held, which bounds how far the workers run ahead.
 //!
 //! The step is all of what a region is here: a builder that makes a region's tree on the loader's
 //! threads would take [`Intake::take`]'s place.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use brick_store::{BesideAnswers, BrickCoord};
 use render::scene::REGION_BRICKS;
 use render::scene::select::Key;
 
-/// The bricks asked for along each edge of a loading region, as a shift: 8, whose children are
-/// 16³ bricks, the size the trial chose (`docs/research/loading-scene-regions-trial.md`). The one
-/// place where the loading region's size is set (the size is being measured, #768).
-const REGION_SHIFT: u32 = 3;
+/// The bricks asked for along each edge of a loading region, as a shift: 4, whose children are
+/// the bricks that are made, 8 a side (3.2 m at full detail, the size #768 measured). The one
+/// place where the loading region's size is set. It is a setting and not a constant so that one
+/// build can time another size ([`set_region_shift`]).
+static REGION_SHIFT: AtomicU32 = AtomicU32::new(2);
 
 /// The region a job of the loader makes with `--region-jobs`: 8 bricks a side counted in the
 /// bricks **made** (3.2 m at level 0, #768), which are 4 asked for. The loading region above holds
@@ -52,7 +57,13 @@ fn block((level, coord): Key, shift: u32) -> Region {
 
 /// The loading region of the brick `key`.
 pub fn region_of(key: Key) -> Region {
-    block(key, REGION_SHIFT)
+    block(key, REGION_SHIFT.load(Ordering::Relaxed))
+}
+
+/// Sets the loading region's size, for the bench's `--region-shift` only: 2 makes regions of 8
+/// made bricks a side, 3 of 16. Call it before a loader is made, as it counts by region.
+pub fn set_region_shift(shift: u32) {
+    REGION_SHIFT.store(shift, Ordering::Relaxed);
 }
 
 /// A brick whose children the store holds, waiting to be taken into the scene.
@@ -60,6 +71,17 @@ pub fn region_of(key: Key) -> Region {
 pub struct Finished {
     pub key: Key,
     pub beside: BesideAnswers,
+}
+
+/// How many regions each rule made ready, for the load measure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MadeReady {
+    /// Nothing of it was still coming: its last arrival had come.
+    pub complete: u64,
+    /// A brick of it was in the near bubble.
+    pub near: u64,
+    /// Its oldest brick had waited the hold.
+    pub held: u64,
 }
 
 #[derive(Debug)]
@@ -82,6 +104,9 @@ struct Held {
 pub struct Intake {
     /// The longest a brick waits: [`HOLD`], or what a test sets.
     pub hold: Duration,
+    pub made_ready: MadeReady,
+    /// The loading region's size when this was made ([`set_region_shift`]).
+    shift: u32,
     regions: BTreeMap<Region, Held>,
     held: HashSet<Key>,
 }
@@ -90,6 +115,8 @@ impl Default for Intake {
     fn default() -> Self {
         Self {
             hold: HOLD,
+            made_ready: MadeReady::default(),
+            shift: REGION_SHIFT.load(Ordering::Relaxed),
             regions: BTreeMap::new(),
             held: HashSet::new(),
         }
@@ -104,7 +131,7 @@ impl Intake {
         }
         let held = self
             .regions
-            .entry(region_of(brick.key))
+            .entry(block(brick.key, self.shift))
             .or_insert_with(|| Held {
                 since: now,
                 ready: false,
@@ -124,6 +151,29 @@ impl Intake {
 
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
+    }
+
+    /// The bricks held, for the tests.
+    #[cfg(test)]
+    pub fn keys(&self) -> Vec<Key> {
+        let regions = self.regions.values();
+        regions
+            .flat_map(|held| held.bricks.iter().map(|brick| brick.key))
+            .collect()
+    }
+
+    /// The bricks left in the regions that were ready and were not all taken.
+    fn ready_len(&self) -> usize {
+        let ready = self.regions.values().filter(|held| held.ready);
+        ready.map(|held| held.bricks.len()).sum()
+    }
+
+    /// How many of the loader's arrivals to receive for a batch of `most`: what the ready regions
+    /// will not fill. While fewer than `ahead` are held it is never less than `few`, so that a
+    /// new brick near the camera is seen though what is ready fills batch after batch.
+    pub fn to_receive(&self, most: usize, few: usize, ahead: usize) -> usize {
+        let few = few.min(ahead.saturating_sub(self.len()));
+        most.saturating_sub(self.ready_len()).max(few)
     }
 
     /// Whether `key`'s children wait here to be taken in.
@@ -154,11 +204,22 @@ impl Intake {
                 // A region that is still held has only its new bricks looked at, so a call
                 // costs what has come and what is ready, not all that waits. A brick that the
                 // camera comes near to while it is held waits for the hold, at most.
-                held.ready = !waiting(region)
-                    || age(held.since) >= hold
-                    || held.bricks[held.looked..]
-                        .iter()
-                        .any(|brick| urgency(brick.key).1);
+                let rule = if !waiting(region) {
+                    Some(&mut self.made_ready.complete)
+                } else if held.bricks[held.looked..]
+                    .iter()
+                    .any(|brick| urgency(brick.key).1)
+                {
+                    Some(&mut self.made_ready.near)
+                } else if age(held.since) >= hold {
+                    Some(&mut self.made_ready.held)
+                } else {
+                    None
+                };
+                if let Some(count) = rule {
+                    *count += 1;
+                    held.ready = true;
+                }
                 held.looked = held.bricks.len();
             }
             if !held.ready {
@@ -244,10 +305,10 @@ mod tests {
         intake.push(here, now);
         intake.push(brick(1, 9, 0, 0), now);
         assert_eq!(ready(&mut intake, 100, &[coming]), [brick(1, 9, 0, 0).key]);
-        intake.push(brick(1, 7, 7, 7), now);
+        intake.push(brick(1, 3, 3, 3), now);
         assert_eq!(
             ready(&mut intake, 100, &[]),
-            [here.key, brick(1, 7, 7, 7).key]
+            [here.key, brick(1, 3, 3, 3).key]
         );
         assert!(intake.is_empty());
     }
@@ -265,6 +326,28 @@ mod tests {
         assert_eq!(out, [brick(1, 0, 0, 0)], "the near one only");
         intake.take(8, |_| HOLD, slow, near_the_origin, &mut out);
         assert_eq!(out, [brick(1, 0, 0, 0), brick(1, 20, 0, 0)]);
+        let want = MadeReady {
+            complete: 0,
+            near: 1,
+            held: 1,
+        };
+        assert_eq!(intake.made_ready, want);
+    }
+
+    #[test]
+    fn a_few_are_received_though_the_ready_regions_fill_the_batch() {
+        let mut intake = Intake::default();
+        let now = Instant::now();
+        for x in 0..12 {
+            intake.push(brick(1, x * 8, 0, 0), now);
+        }
+        assert_eq!(intake.to_receive(128, 8, 512), 128, "nothing is ready");
+        // All are ready, and one is taken.
+        assert_eq!(ready(&mut intake, 1, &[]).len(), 1);
+        assert_eq!(intake.to_receive(128, 8, 512), 117, "what 11 ready leave");
+        assert_eq!(intake.to_receive(8, 8, 512), 8, "a few");
+        assert_eq!(intake.to_receive(8, 8, 14), 3, "no further ahead");
+        assert_eq!(intake.to_receive(8, 8, 11), 0);
     }
 
     #[test]
@@ -272,8 +355,19 @@ mod tests {
         let mut keys: Vec<Finished> = (0..16)
             .flat_map(|x| (0..3).map(move |y| brick(2, x, y * 5, 0)))
             .collect();
+        // At 2 a loading region is one scene region; at 3 it is eight, which is what the order
+        // within a region is for.
+        for shift in [2, 3] {
+            order_at(shift, &mut keys);
+        }
+    }
+
+    fn order_at(shift: u32, keys: &mut [Finished]) {
         let taken = |keys: &[Finished], most: usize| {
-            let mut intake = Intake::default();
+            let mut intake = Intake {
+                shift,
+                ..Intake::default()
+            };
             let now = Instant::now();
             for &brick in keys {
                 intake.push(brick, now);
@@ -286,11 +380,11 @@ mod tests {
             }
             out
         };
-        let first = taken(&keys, 7);
+        let first = taken(keys, 7);
         keys.reverse();
-        assert_eq!(taken(&keys, 7), first);
+        assert_eq!(taken(keys, 7), first);
         keys.rotate_left(11);
-        assert_eq!(taken(&keys, 1000), first);
+        assert_eq!(taken(keys, 1000), first);
         assert_eq!(
             first[0],
             brick(2, 0, 0, 0).key,

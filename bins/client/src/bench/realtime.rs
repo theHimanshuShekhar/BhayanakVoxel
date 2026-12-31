@@ -530,6 +530,8 @@ pub struct SceneThread {
     pub pack_request_ms: f64,
     pub pack_receive_ms: f64,
     pub pack_hold_ms: f64,
+    /// Choosing what the scene takes in next of the bricks that wait for their regions (#577).
+    pub pack_take_ms: f64,
     pub pack_arrive_ms: f64,
     /// The part of `pack_arrive_ms` that updates the tree and its levels of detail (#577).
     pub pack_select_ms: f64,
@@ -557,6 +559,7 @@ impl SceneThread {
             pack_request_ms: ms(now.pack_request, then.pack_request),
             pack_receive_ms: ms(now.pack_receive, then.pack_receive),
             pack_hold_ms: ms(now.pack_hold, then.pack_hold),
+            pack_take_ms: ms(now.pack_take, then.pack_take),
             pack_arrive_ms: ms(now.pack_arrive, then.pack_arrive),
             pack_select_ms: ms(now.pack_select, then.pack_select),
             hole_scan_share: 0.0,
@@ -2952,6 +2955,10 @@ struct Session<'a> {
     /// The load measure's time to the near ground within [`LOAD_NEAREST_M`] (#768), which it
     /// waits for before the radii of [`NEAR_RADII_M`].
     nearest_s: Option<f64>,
+    /// The frames that took a publish of the scene thread and were over [`SLOW_TAKE`] at it, and
+    /// the longest any frame was at it, in ms (#577): taking it in, and writing it to the GPU.
+    slow_takes: u64,
+    longest_take_ms: f64,
     /// The seconds after control at which how coarse the ground near the camera is gets said
     /// (#544); the cold start stops after the last.
     series: Vec<f64>,
@@ -3043,6 +3050,8 @@ impl<'a> Session<'a> {
             wander: None,
             near_stop: None,
             nearest_s: None,
+            slow_takes: 0,
+            longest_take_ms: 0.0,
             series: Vec::new(),
             scene_used_peak_bytes: 0,
             scene_used_peak_in: String::new(),
@@ -3088,6 +3097,11 @@ impl<'a> Session<'a> {
             .gpu
             .frame(camera, self.world.scene(), update.as_ref())?;
         let time = began.elapsed();
+        if update.is_some() {
+            let take = followed + gpu.write + gpu.flush + gpu.hardware;
+            self.slow_takes += u64::from(take > SLOW_TAKE);
+            self.longest_take_ms = self.longest_take_ms.max(take.as_secs_f64() * 1e3);
+        }
         let lock_wait = self.look_at_memory();
         if self.quick.is_some() && self.guard_seen.is_none() && self.world.guard_complete() {
             self.guard_seen = Some(Instant::now());
@@ -4254,6 +4268,9 @@ fn one_run(
 
 /// The radius the load measure waits for first: the ground at the player's feet (#768's trial).
 const LOAD_NEAREST_M: u16 = 20;
+/// The frame thread's time on one publish of the scene thread that the load measure counts as
+/// long (#577).
+const SLOW_TAKE: Duration = Duration::from_millis(4);
 
 /// How many of [`NEAR_RADII_M`] the load measure waits for: 25, 50 and 100 m.
 const LOAD_NEAR_RADII: usize = 3;
@@ -4311,13 +4328,20 @@ pub fn load_near(
     );
     let t = &path.scene_thread;
     println!(
-        "LOAD {place}: scene thread pack_ms {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0} of which tree {:.0}), follow {:.0}, upload {:.0}",
+        "LOAD {place}: scene thread pack_ms {:.0} (request {:.0}, receive {:.0}, hold {:.0}, take {:.0}, arrive {:.0} of which tree {:.0}, rest {:.0}), follow {:.0}, upload {:.0}",
         t.pack_ms,
         t.pack_request_ms,
         t.pack_receive_ms,
         t.pack_hold_ms,
+        t.pack_take_ms,
         t.pack_arrive_ms,
         t.pack_select_ms,
+        t.pack_ms
+            - t.pack_request_ms
+            - t.pack_receive_ms
+            - t.pack_hold_ms
+            - t.pack_take_ms
+            - t.pack_arrive_ms,
         t.follow_ms,
         t.upload_ms
     );
@@ -4337,6 +4361,32 @@ pub fn load_near(
         regions as f64 / took,
         path.arrived_bricks as f64 / took,
         path.loader_generating_s * 1e6 / path.arrived_bricks.max(1) as f64
+    );
+    let work = session.world.stats().work;
+    let share = |part: u64| 100.0 * part as f64 / work.tree_batches.max(1) as f64;
+    println!(
+        "LOAD {place}: tree batches {}, parents a batch {:.1}, batches of 32 or more {:.1}%",
+        work.tree_batches,
+        work.tree_parents as f64 / work.tree_batches.max(1) as f64,
+        share(work.tree_batches_of_32)
+    );
+    let ready = work.regions_made_ready;
+    println!(
+        "LOAD {place}: loading regions made ready by the last arrival {}, by the near rule {}, by the hold {}",
+        ready.complete, ready.near, ready.held
+    );
+    let a_brick = |ms: f64| 1e3 * ms / path.arrived_bricks.max(1) as f64;
+    println!(
+        "LOAD {place}: scene thread µs a brick arrived {:.1}, of which tree {:.1}, packing (the rest of arrive) {:.1}",
+        a_brick(t.pack_ms),
+        a_brick(t.pack_select_ms),
+        a_brick(t.pack_arrive_ms - t.pack_select_ms)
+    );
+    println!(
+        "LOAD {place}: frame-thread publishes over {} ms: {}, longest {:.1} ms",
+        SLOW_TAKE.as_millis(),
+        session.slow_takes,
+        session.longest_take_ms
     );
     Ok(())
 }
@@ -6022,6 +6072,7 @@ mod tests {
                 "pack_receive_ms",
                 "pack_request_ms",
                 "pack_select_ms",
+                "pack_take_ms",
                 "reband_ms",
                 "release_ms",
                 "upload_ms"
@@ -7508,12 +7559,13 @@ mod tests {
             );
             let t = &path.scene_thread;
             eprintln!(
-                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0} of which tree {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}, far ring {:.2}",
+                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, take {:.0}, arrive {:.0} of which tree {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}, far ring {:.2}",
                 t.follow_ms,
                 t.pack_ms,
                 t.pack_request_ms,
                 t.pack_receive_ms,
                 t.pack_hold_ms,
+                t.pack_take_ms,
                 t.pack_arrive_ms,
                 t.pack_select_ms,
                 t.reband_ms,

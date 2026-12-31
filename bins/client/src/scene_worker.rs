@@ -50,8 +50,8 @@ use render::{PatchCopy, RingPatch, RingsFull, Scene, SceneMemory, SceneUpdate, U
 use sim::SharedStore;
 
 use crate::clock::Clock;
-use crate::intake::{self, Finished, Intake};
-use crate::loader::{Arrival, Loader, LoaderMemory, RegionCounts};
+use crate::intake::{self, Finished, Intake, MadeReady};
+use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD, RegionCounts};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
 /// asked of it (a new camera, an Edit) and publishes what it has done.
@@ -477,6 +477,13 @@ pub struct Done {
     /// that changed in them.
     pub pack_steps: u64,
     pub pack_bricks: u64,
+    /// For the load measure (#577): the times the tree was given arrived bricks' children, the
+    /// bricks (parents) in them all, and how many of those times had 32 or more.
+    pub tree_batches: u64,
+    pub tree_parents: u64,
+    pub tree_batches_of_32: u64,
+    /// How many loading regions each rule made ready.
+    pub regions_made_ready: MadeReady,
     /// Bricks the loader's arrivals held in the store, which the packing is for.
     pub arrived_bricks: u64,
     /// Arrivals of the loader that an Edit made stale, which are asked for again (#144).
@@ -550,12 +557,14 @@ enum Part {
     PackRequest,
     PackReceive,
     PackHold,
+    /// Choosing what to take in from the regions that wait ([`Intake::take`], #577).
+    PackTake,
     PackArrive,
     /// The part of [`Part::PackArrive`] that updates the tree (#577).
     PackSelect,
 }
 
-const PARTS: usize = 14;
+const PARTS: usize = 15;
 
 /// How long the scene thread spent on each part of its rounds since timing was turned on
 /// ([`SceneWorker::time_work`]): the real-time bench's scene-thread time by category (#162).
@@ -575,11 +584,12 @@ pub struct Spent {
     /// frame thread, which is in `publish`.
     pub release: Duration,
     /// What `pack` is made of (#251): asking the loader and handing over jobs, taking arrivals from
-    /// the channel, holding their bricks in the store, and splitting and packing in the scene.
-    /// Parts of `pack`, not added to it.
+    /// the channel, holding their bricks in the store, choosing what to take in of them, and
+    /// splitting and packing in the scene. Parts of `pack`, not added to it.
     pub pack_request: Duration,
     pub pack_receive: Duration,
     pub pack_hold: Duration,
+    pub pack_take: Duration,
     pub pack_arrive: Duration,
     /// The part of `pack_arrive` in which the tree and its levels of detail are updated (#577),
     /// before the changed bricks are packed.
@@ -1387,6 +1397,19 @@ impl SceneWorker {
         engine.job_after = job_after;
     }
 
+    /// For a test of the loading regions (#577): a stepped thread holds a region for `hold` at
+    /// the most.
+    #[cfg(test)]
+    pub fn hold_regions(&self, hold: Duration) {
+        self.engine_mut().intake.hold = hold;
+    }
+
+    /// The bricks whose children wait for their loading regions.
+    #[cfg(test)]
+    pub fn held_bricks(&self) -> Vec<(usize, BrickCoord)> {
+        self.engine_mut().intake.keys()
+    }
+
     /// For a test of how the count of the soft misses is spaced: each count takes `time` of the
     /// stepped thread's clock.
     #[cfg(test)]
@@ -1637,6 +1660,7 @@ impl SceneWorker {
             pack_request: part(Part::PackRequest),
             pack_receive: part(Part::PackReceive),
             pack_hold: part(Part::PackHold),
+            pack_take: part(Part::PackTake),
             pack_arrive: part(Part::PackArrive),
             pack_select: part(Part::PackSelect),
         }
@@ -3125,11 +3149,6 @@ impl Engine {
                 break;
             };
             let batch_started = self.clock.now();
-            // What the regions that are ready hold comes first (#577), and the loader is received
-            // from only when that would not fill the batch: so its workers do not run further
-            // ahead of the scene than [`crate::loader::MAX_AHEAD`].
-            let mut finished: Vec<Finished> = Vec::new();
-            self.take_in(camera, most, &mut finished);
             // The cells of the Guard that came in this batch (#220).
             let mut cells = Vec::new();
             // The coarse bricks whose Plant pass (#431) was applied, to be packed again.
@@ -3140,41 +3159,15 @@ impl Engine {
             // The bricks whose children came too old for an Edit under them (#144).
             let mut stale = Vec::new();
             let receive_began = self.began();
-            let arrivals = self.loader.receive(most - finished.len());
+            // Less what the ready regions will fill, so that the workers do not run further
+            // ahead of the scene than they did (#577).
+            let asked = self
+                .intake
+                .to_receive(most, LEAST_BATCH as usize, MAX_AHEAD);
+            let arrivals = self.loader.receive(asked);
             self.spend(Part::PackReceive, receive_began);
             let received = arrivals.len();
-            if arrivals.is_empty() && finished.is_empty() {
-                break;
-            }
-            // Held or taken in, it is work for the next round.
-            took = true;
             let now = self.clock.now();
-            #[cfg(test)]
-            {
-                self.clock.pause(self.arrival_sleep);
-                if let Some(batches) = &mut self.job_after {
-                    *batches = batches.saturating_sub(1);
-                    if *batches == 0 {
-                        self.job_after = None;
-                        lock(&self.shared.inbox).jobs.push_back((0, Job::Sync));
-                    }
-                }
-                if let Some(batches) = &mut self.caught_up_after {
-                    *batches = batches.saturating_sub(1);
-                    if *batches == 0 {
-                        self.caught_up_after = None;
-                        self.loader.pretend_backed_up(false);
-                    }
-                }
-                if let Some((batches, to)) = &mut self.camera_after {
-                    *batches = batches.saturating_sub(1);
-                    if *batches == 0 {
-                        let to = *to;
-                        self.camera_after = None;
-                        lock(&self.shared.inbox).camera = to;
-                    }
-                }
-            }
             let hold_began = self.began();
             {
                 let mut store = self
@@ -3240,14 +3233,52 @@ impl Engine {
             }
             self.spend(Part::PackHold, hold_began);
             if !stale.is_empty() || !plant_jobs.is_empty() {
+                let request_began = self.began();
                 if !stale.is_empty() {
                     let store = self.store.read().expect("the store's lock is not poisoned");
                     self.loader.request(&store, stale, camera);
                 }
                 self.loader.request_plants(plant_jobs, camera);
                 self.loader.sync(camera, bands);
+                self.spend(Part::PackRequest, request_began);
             }
-            self.take_in(camera, most - finished.len(), &mut finished);
+            // Once a batch, what has just come with it: a new brick near the camera goes before
+            // the regions that were ready.
+            let mut finished: Vec<Finished> = Vec::new();
+            let take_began = self.began();
+            self.take_in(camera, most, &mut finished);
+            self.spend(Part::PackTake, take_began);
+            if received == 0 && finished.is_empty() {
+                break;
+            }
+            // Held or taken in, it is work for the next round.
+            took = true;
+            #[cfg(test)]
+            {
+                self.clock.pause(self.arrival_sleep);
+                if let Some(batches) = &mut self.job_after {
+                    *batches = batches.saturating_sub(1);
+                    if *batches == 0 {
+                        self.job_after = None;
+                        lock(&self.shared.inbox).jobs.push_back((0, Job::Sync));
+                    }
+                }
+                if let Some(batches) = &mut self.caught_up_after {
+                    *batches = batches.saturating_sub(1);
+                    if *batches == 0 {
+                        self.caught_up_after = None;
+                        self.loader.pretend_backed_up(false);
+                    }
+                }
+                if let Some((batches, to)) = &mut self.camera_after {
+                    *batches = batches.saturating_sub(1);
+                    if *batches == 0 {
+                        let to = *to;
+                        self.camera_after = None;
+                        lock(&self.shared.inbox).camera = to;
+                    }
+                }
+            }
             if finished.is_empty() && cells.is_empty() && rewritten.is_empty() {
                 continue;
             }
@@ -3274,6 +3305,9 @@ impl Engine {
             let update = if resident.is_empty() {
                 None
             } else {
+                self.work.tree_batches += 1;
+                self.work.tree_parents += resident.len() as u64;
+                self.work.tree_batches_of_32 += u64::from(resident.len() >= 32);
                 let selected = self.scene.select_time();
                 let update = self.scene.arrive(&store, &resident)?;
                 if arrive_began.is_some() {
@@ -3330,19 +3364,24 @@ impl Engine {
             intake,
             loader,
             clock,
+            work,
             ..
         } = self;
+        // One reading of each clock for the whole batch.
+        let now = clock.now();
+        let asked = Instant::now();
         intake.take(
             most,
-            |since| clock.since(since),
+            |since| now.saturating_duration_since(since),
             |region| loader.waiting_in(region),
             |key| {
-                let urgency = loader.urgency(key, camera);
+                let urgency = loader.urgency(key, camera, asked);
                 let near = urgency.near();
                 (urgency, near)
             },
             out,
         );
+        work.regions_made_ready = intake.made_ready;
     }
 
     /// Whether the frame thread is waiting for the thread's next round: it has given it a job, or
