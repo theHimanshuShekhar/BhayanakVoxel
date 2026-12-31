@@ -305,7 +305,7 @@ impl Glaciers {
     /// there is none; `None` if the tiles they are in have no ice (over a face's edge, `Some`
     /// of 16 [`BARE`] instead).
     #[inline]
-    fn block(&self, face: usize, i: i32, j: i32) -> Option<[i16; 16]> {
+    pub(crate) fn block(&self, face: usize, i: i32, j: i32) -> Option<[i16; 16]> {
         let (size, tile) = (self.size as i32, TILE as i32);
         let mut block = [BARE; 16];
         if i >= 0 && j >= 0 && i + 3 < size && j + 3 < size {

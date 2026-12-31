@@ -23,7 +23,9 @@ pub mod biomes;
 mod caves;
 pub mod cost;
 mod detail;
+mod fixed;
 pub mod formation;
+pub mod heights;
 pub mod noise;
 pub mod planet;
 pub mod provinces;
@@ -190,11 +192,7 @@ pub const CORE: Interior = Interior {
 
 /// Hashes a seed and lattice point to 64 well-mixed bits (splitmix64 finalizer per coordinate).
 fn hash(seed: u64, point: [i32; 3]) -> u64 {
-    fn mix(mut z: u64) -> u64 {
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
+    use fixed::mix;
     point
         .into_iter()
         .fold(mix(seed), |h, c| mix(h ^ u64::from(c as u32)))

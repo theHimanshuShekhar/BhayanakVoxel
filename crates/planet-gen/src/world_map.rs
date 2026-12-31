@@ -1652,6 +1652,11 @@ impl WorldMap {
         self.relief
     }
 
+    /// The factors [`WorldMap::with_relief`] stretched the ground with, over and under the sea.
+    pub(crate) fn stretch(&self) -> (f64, f64) {
+        self.stretch
+    }
+
     /// The Spawn of this map (#262): where it is, its facing and view, its score and its fallback
     /// step. Kept in the map's cache file.
     pub fn spawn(&self) -> &Spawn {
@@ -2028,7 +2033,7 @@ impl WorldMap {
     /// The elevation (in Voxels), roughness and drainage of texel `(i, j)` of `face`, where
     /// either may be one beyond the face's edge: across it, or at a cube corner the mean of the
     /// three around it.
-    fn fields_beyond(&self, face: usize, i: i32, j: i32) -> [f64; 3] {
+    pub(crate) fn fields_beyond(&self, face: usize, i: i32, j: i32) -> [f64; 3] {
         let last = self.size as i32 - 1;
         let (inner_i, inner_j) = (i.clamp(0, last), j.clamp(0, last));
         let read = |(face, i, j): (usize, u32, u32)| {
