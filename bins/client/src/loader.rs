@@ -1930,6 +1930,21 @@ impl Loader {
         self.requested.len() + self.plant_requested.len() + self.guard_asked.len()
     }
 
+    /// Whether the brick at `level` and `coord` is in the view cone from `camera` (all are
+    /// without a view). A throwaway of the far-view session (#786).
+    pub fn in_view(&self, camera: [f64; 3], level: usize, coord: BrickCoord) -> bool {
+        !out_of_view(self.view, camera, level, coord)
+    }
+
+    /// The Plant passes asked for and not received that are in the view cone from `camera`
+    /// (#786): a far brick without its trees is not yet what the bands ask for.
+    pub fn plants_pending_in_view(&self, camera: [f64; 3]) -> usize {
+        self.plant_requested
+            .keys()
+            .filter(|key| self.in_view(camera, key.0 + 1, key.1.parent()))
+            .count()
+    }
+
     /// Cells of the Guard asked for whose bricks have not been received (#220): part of
     /// [`Loader::pending`].
     pub fn guard_pending(&self) -> usize {

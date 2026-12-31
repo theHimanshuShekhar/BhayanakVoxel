@@ -30,6 +30,7 @@
 
 use std::error::Error;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,7 @@ use crate::bench::lookdev::tour::World as TourWorld;
 use crate::bench::realtime::{Built, GenHooks, build_full, build_test};
 use crate::bench::write_png;
 use crate::world::World;
+use render::lod::LEVELS;
 
 /// What an offline run does.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +73,12 @@ pub struct Run {
     pub short: bool,
     pub size: Option<(u32, u32)>,
     pub fps: Option<u32>,
+    /// Throwaway (#786): a frame is settled when what is **in view** is full, whatever is still
+    /// loading behind the camera.
+    pub view_only: bool,
+    /// Throwaway (#786): the most time the whole run waits for the streaming. Once it is used, the
+    /// frames are drawn as they are (and marked as not full).
+    pub wait_budget: Option<Duration>,
 }
 
 /// The default of [`Run::warm_cap`], in seconds: a point of the warm pass that takes longer is a slow
@@ -130,6 +138,10 @@ struct Streamed {
     pending: usize,
     waiting: usize,
     soft_misses: usize,
+    /// Nothing in view is coarser than the bands ask, and no Plant pass in view is pending (#786).
+    view_full: bool,
+    /// The same all round: nothing waits, nothing is queued, nothing is coarser than asked (#786).
+    all_full: bool,
 }
 
 /// A stepped world's frame, on its clock: what each look at the camera moves it on by.
@@ -141,7 +153,10 @@ fn follow(
     gpu: &mut Offscreen,
     position: V3,
     velocity: V3,
+    view: V3,
 ) -> Result<(), Box<dyn Error>> {
+    // The loader makes what is in view first, as in the window (#786).
+    world.look(view);
     if let Some(update) = world.recentre_moving(position, velocity)? {
         gpu.update_scene(world.scene(), &update)?;
     }
@@ -157,30 +172,63 @@ fn stream_to(
     gpu: &mut Offscreen,
     position: V3,
     velocity: V3,
+    view: V3,
+    view_only: bool,
     cap: Duration,
 ) -> Result<Streamed, Box<dyn Error>> {
     let began = Instant::now();
+    let mut said = began;
     loop {
-        follow(world, gpu, position, velocity)?;
+        follow(world, gpu, position, velocity, view)?;
         let waiting = |world: &World| world.waiting() + world.rebanding();
+        let view_full = |world: &World| {
+            let stats = world.stats();
+            world.caught_up(position)
+                && world.rebanding() == 0
+                && stats.view_misses == 0
+                && stats.view_plants == 0
+                && world.loader().unwrap_or_default().guard_pending == 0
+        };
         let mut settled = false;
-        if world.caught_up(position) && waiting(world) == 0 {
+        if (view_only && view_full(world)) || (world.caught_up(position) && waiting(world) == 0) {
             // The counts the world has are of the last publish, which may be of a camera before
             // this one: look again, for this one, before they are trusted.
             if let Some(update) = world.look_now(false)? {
                 gpu.update_scene(world.scene(), &update)?;
             }
-            settled =
-                world.caught_up(position) && waiting(world) == 0 && world.stats().soft_misses == 0;
+            settled = if view_only {
+                view_full(world)
+            } else {
+                world.caught_up(position) && waiting(world) == 0 && world.stats().soft_misses == 0
+            };
         }
+        let pending = world.loader().unwrap_or_default().pending;
         let streamed = Streamed {
             took: began.elapsed(),
             settled,
             lag_voxels: world.lag(position),
-            pending: world.loader().unwrap_or_default().pending,
+            pending,
             waiting: waiting(world),
             soft_misses: world.stats().soft_misses,
+            view_full: view_full(world),
+            all_full: world.caught_up(position)
+                && waiting(world) == 0
+                && world.stats().soft_misses == 0
+                && pending == 0,
         };
+        if said.elapsed() >= Duration::from_secs(30) {
+            said = Instant::now();
+            let stats = world.stats();
+            eprintln!(
+                "  {:.0} s: in view {} bricks coarse and {} tree passes pending; all round {} coarse, {} queued; memory cap steps {}",
+                streamed.took.as_secs_f64(),
+                stats.view_misses,
+                stats.view_plants,
+                stats.soft_misses,
+                streamed.pending,
+                stats.coarsening
+            );
+        }
         if settled || began.elapsed() >= cap {
             return Ok(streamed);
         }
@@ -191,6 +239,52 @@ fn stream_to(
             std::thread::sleep(Duration::from_millis(2));
         }
     }
+}
+
+/// Throwaway (#786): one line of `stats.csv`, written and flushed as soon as it is known, so that
+/// a run that is stopped keeps what it has.
+fn record(
+    csv: &mut std::fs::File,
+    label: &str,
+    t: f64,
+    run_s: f64,
+    streamed: &Streamed,
+    world: &World,
+) -> std::io::Result<()> {
+    let stats = world.stats();
+    let ram = crate::bench::process::resident().map_or(0, |r| r.peak_since_start);
+    let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    let mut line = format!(
+        "{label},{t:.2},{run_s:.1},{:.1},{},{},{},{},{},{},{},{},{},{:.1},{:.0}",
+        streamed.took.as_secs_f64(),
+        u8::from(streamed.view_full),
+        u8::from(streamed.all_full),
+        stats.view_misses,
+        stats.view_plants,
+        streamed.soft_misses,
+        streamed.waiting,
+        streamed.pending,
+        stats.coarsening,
+        stats.level_bricks.iter().sum::<usize>(),
+        mib(world.scene().used_bytes()),
+        mib(ram),
+    );
+    for bricks in stats.level_bricks {
+        let _ = write!(line, ",{bricks}");
+    }
+    writeln!(csv, "{line}")?;
+    csv.flush()
+}
+
+/// The header of `stats.csv` (see [`record`]).
+fn record_header() -> String {
+    let mut header = String::from(
+        "frame,t_s,run_s,wait_s,view_full,all_full,view_coarse,view_tree_passes,all_coarse,waiting,queued,cap_steps,bricks,scene_mib,ram_peak_mib",
+    );
+    for level in 0..LEVELS {
+        let _ = write!(header, ",bricks_l{level}");
+    }
+    header
 }
 
 /// The velocity of the path at `t`, in Voxels a second (what the loader looks ahead along).
@@ -343,12 +437,32 @@ fn fly(
     // The world was made at the Spawn; the first wait is for the Guard and everything under the
     // camera at the start, which can take minutes on a cold run.
     let start = flight.pose_at(0.0, Some(ground)).camera();
+    let mut csv = std::fs::File::create(run.out.join("stats.csv"))?;
+    writeln!(csv, "{}", record_header())?;
+    // What is left of `--wait-budget`, as a cap on the next wait.
+    let mut waited = Duration::ZERO;
+    let cap = |waited: Duration| {
+        run.wait_budget.map_or(run.stall_cap, |budget| {
+            run.stall_cap.min(budget.saturating_sub(waited))
+        })
+    };
     let first = stream_to(
         &mut world,
         &mut gpu,
         start.position,
         [0.0; 3],
-        run.stall_cap,
+        start.forward(),
+        run.view_only,
+        cap(waited),
+    )?;
+    waited += first.took;
+    record(
+        &mut csv,
+        "start",
+        0.0,
+        began.elapsed().as_secs_f64(),
+        &first,
+        &world,
     )?;
     log.say(format!(
         "at the start of the flight: streaming {} after {:.1} s",
@@ -381,8 +495,11 @@ fn fly(
             &mut gpu,
             camera.position,
             velocity(&flight, t, ground),
-            run.stall_cap,
+            camera.forward(),
+            run.view_only,
+            cap(waited),
         )?;
+        waited += streamed.took;
         slowest = slowest.max(streamed.took);
         if streamed.settled {
             in_a_row = 0;
@@ -431,6 +548,14 @@ fn fly(
         gpu.set_falls(&falls);
         let image = draw(&mut gpu, &camera, &pose, &render, &fit, date, t);
         write_png(&run.out.join(frame_name(frame)), &image)?;
+        record(
+            &mut csv,
+            &frame.to_string(),
+            t,
+            began.elapsed().as_secs_f64(),
+            &streamed,
+            &world,
+        )?;
         drawn += 1;
         if n % 30 == 0 || last {
             eprintln!(
@@ -534,6 +659,8 @@ fn warm(
             gpu,
             camera.position,
             velocity(flight, t, ground),
+            camera.forward(),
+            run.view_only,
             run.warm_cap,
         )?;
         visited += 1;
@@ -629,6 +756,8 @@ mod tests {
             short: false,
             size: None,
             fps: None,
+            view_only: false,
+            wait_budget: None,
         }
     }
 

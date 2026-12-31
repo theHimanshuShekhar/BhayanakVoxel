@@ -1708,6 +1708,13 @@ impl Scene {
         self.rings.as_ref().map_or(0, |r| r.selection.soft_misses())
     }
 
+    /// The soft misses of the bricks `keep` picks (see [`Selection::soft_misses_where`], #786).
+    pub fn soft_misses_where(&self, keep: impl Fn(usize, BrickCoord) -> bool) -> usize {
+        self.rings
+            .as_ref()
+            .map_or(0, |r| r.selection.soft_misses_where(keep))
+    }
+
     /// The soft misses of this moment by the level of the brick that is drawn whole: the bricks of
     /// each Ring that the bands ask to be finer.
     pub fn soft_misses_by_level(&self) -> [usize; LEVELS] {

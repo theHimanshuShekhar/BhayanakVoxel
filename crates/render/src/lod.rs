@@ -103,6 +103,9 @@ pub struct Bands {
     /// step of following the camera, the room reserved) does not change with the speed.
     scale: f64,
     coarsening: Option<Coarsening>,
+    /// A two-part bias: a coarser one past a distance (see [`Bands::coarser_past`]). A throwaway of
+    /// the far-view session (#786).
+    past: Option<(f64, f64)>,
 }
 
 /// The farthest bands drawn coarser, to fit the memory budget: the levels from `from` up use a bias
@@ -124,6 +127,7 @@ impl Bands {
             d0: focal / bias,
             scale: 1.0,
             coarsening: None,
+            past: None,
         }
     }
 
@@ -140,6 +144,22 @@ impl Bands {
             d0,
             scale: 1.0,
             coarsening: None,
+            past: None,
+        }
+    }
+
+    /// These bands as they are up to `from` Voxels from the camera, and past it those of a bias
+    /// `factor` times larger (1 or more; 1 is none): a level that would start past `from` starts
+    /// `factor` times nearer, but no nearer than `from`. The starts stay in order, so each distance
+    /// is owned by exactly one level, with no hole and no overlap where the two rules meet. Some
+    /// levels may own no distance at all. The speed's factor and the memory cap's coarsening are
+    /// applied first.
+    pub fn coarser_past(self, from: f64, factor: f64) -> Self {
+        assert!(from >= 0.0 && from.is_finite(), "from is {from}");
+        assert!(factor >= 1.0 && factor.is_finite(), "factor is {factor}");
+        Self {
+            past: (factor > 1.0).then_some((from, factor)),
+            ..self
         }
     }
 
@@ -213,12 +233,16 @@ impl Bands {
         }
         let base = self.d0 * (1u64 << level) as f64;
         let scale = self.scale_at(level);
-        match self.coarsening {
+        let floor = match self.coarsening {
             // The coarser of the two wins: the speed's factor and the memory cap's do not multiply
             // (a camera fast enough to be drawn coarser already has the fewer bricks the cap is
             // after, and both at once was 4 times fewer than either asked for).
             Some(c) if level >= c.from && scale * c.factor > 1.0 => base / c.factor,
             _ => base * scale,
+        };
+        match self.past {
+            Some((from, factor)) if floor > from => (floor / factor).max(from),
+            _ => floor,
         }
     }
 
@@ -1166,6 +1190,32 @@ mod tests {
             state = next;
         }
         assert_eq!(flips, 2);
+    }
+
+    #[test]
+    fn a_two_part_bias_is_the_near_rule_up_to_the_meeting_point_and_the_far_rule_past_it() {
+        let from = 2000.0;
+        for (near, far) in [(0.8, 2.0), (0.8, 3.0), (1.0, 2.0), (1.0, 1.0)] {
+            let (fine, coarse) = (Bands::standard(near), Bands::standard(far));
+            let both = fine.coarser_past(from, far / near);
+            let top = LEVELS - 1;
+            let mut last = 0;
+            for step in 0..200_000 {
+                let distance = f64::from(step) * 7.0 + 0.5;
+                let level = both.level_at(distance, top);
+                let wanted = if distance < from {
+                    fine.level_at(distance, top)
+                } else {
+                    coarse.level_at(distance, top)
+                };
+                assert_eq!(level, wanted, "bias {near}/{far} at {distance}");
+                assert!(level >= last);
+                last = level;
+            }
+            for level in 0..LEVELS {
+                assert!(both.floor(level) <= both.floor(level + 1));
+            }
+        }
     }
 
     #[test]

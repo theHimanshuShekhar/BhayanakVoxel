@@ -1562,6 +1562,22 @@ impl Selection {
         self.soft_misses_by_level().iter().sum()
     }
 
+    /// [`Selection::soft_misses`] of the bricks `keep` picks. A throwaway of the far-view
+    /// session (#786): it counts the ones in view.
+    pub fn soft_misses_where(&self, keep: impl Fn(usize, BrickCoord) -> bool) -> usize {
+        self.waiting
+            .iter()
+            .filter(|&&(level, coord)| {
+                keep(level, coord)
+                    && self
+                        .nodes
+                        .get(&(level, coord))
+                        .is_some_and(|node| node.draws)
+                    && self.drawn_split((level, coord), None)
+            })
+            .count()
+    }
+
     /// [`Selection::soft_misses`] by the level of the brick that is drawn whole.
     pub fn soft_misses_by_level(&self) -> [usize; LEVELS] {
         let mut by_level = [0; LEVELS];

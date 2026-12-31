@@ -340,8 +340,35 @@ fn bias_for(memory: u64) -> f32 {
 /// The LOD bias the client starts with on this machine: [`bias_for`] its profile's memory, and
 /// finer on a strong one ([`fine_bias`], #534).
 fn default_bias() -> f32 {
+    if let Some(bias) = env_bias("BHAYANAK_LOD_BIAS") {
+        return bias;
+    }
     let profile = machine::profile();
     fine_bias(profile.memory, Levers::for_profile(&profile).detail_reach)
+}
+
+/// Throwaway (#786, the far-view session): where `BHAYANAK_LOD_FAR_BIAS` starts to hold, in Voxels
+/// (100 m from the camera).
+const FAR_BIAS_FROM: f64 = 100.0 * VOXELS_PER_METRE;
+
+/// Throwaway (#786): the bias in the environment variable `name`, if set. A value that is not a
+/// number above 0 ends the run, so that a typing mistake never gives pictures of another setting.
+fn env_bias(name: &str) -> Option<f32> {
+    let text = std::env::var(name).ok()?;
+    match text.trim().parse::<f32>() {
+        Ok(bias) if bias > 0.0 && bias.is_finite() => Some(bias),
+        _ => panic!("{name} is {text:?}, not a bias above 0"),
+    }
+}
+
+/// Throwaway (#786): the bands of `bias`, and past [`FAR_BIAS_FROM`] those of
+/// `BHAYANAK_LOD_FAR_BIAS` if it is set and coarser.
+fn bands_for(bias: f32) -> Bands {
+    let bands = Bands::standard(f64::from(bias));
+    match env_bias("BHAYANAK_LOD_FAR_BIAS") {
+        Some(far) => bands.coarser_past(FAR_BIAS_FROM, (f64::from(far) / f64::from(bias)).max(1.0)),
+        None => bands,
+    }
 }
 
 /// [`bias_for`] the memory, with the bands `reach` times farther ([`Levers::detail_reach`]) where
@@ -1066,7 +1093,12 @@ fn load_with_save(
         took: ring_took,
     } = generate_ground(map, reach, RING_LEVELS, extra, water, at);
     let reserving = Instant::now();
-    let bands = Bands::standard(f64::from(default_bias()));
+    let bands = bands_for(default_bias());
+    eprintln!(
+        "LOD bias {} (BHAYANAK_LOD_FAR_BIAS past 100 m: {})",
+        default_bias(),
+        env_bias("BHAYANAK_LOD_FAR_BIAS").map_or_else(|| "none".into(), |b| b.to_string())
+    );
     let room = room_for(bands);
     store.reserve(&room.held);
     store.reserve_water(&room.water);
@@ -2447,7 +2479,7 @@ impl App {
         let Some(world) = &mut self.world else {
             return Ok(());
         };
-        let update = world.set_bands(Bands::standard(f64::from(bias)))?;
+        let update = world.set_bands(bands_for(bias))?;
         self.show(update)
     }
 

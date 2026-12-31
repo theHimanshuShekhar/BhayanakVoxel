@@ -417,6 +417,10 @@ pub struct Stats {
     /// (see [`SceneWorker::count_exactly`]); the holes are the scene's incremental count at every
     /// publish (see [`Scene::holes`]).
     pub soft_misses_by_level: [usize; LEVELS],
+    /// Throwaway (#786): the soft misses and the Plant passes pending that are in the view cone,
+    /// counted when the soft misses are.
+    pub view_misses: usize,
+    pub view_plants: usize,
     /// Whether the 1–5 km ring passed the tolerance the real-time bench last asked for (#430):
     /// `(tolerance, within)`, or `None` when it is not being measured (see
     /// [`SceneWorker::measure_far_ring`]).
@@ -670,6 +674,8 @@ impl Stats {
     fn same_counts(&self, other: &Stats, exactly: bool) -> bool {
         self.waiting == other.waiting
             && self.soft_misses == other.soft_misses
+            && self.view_misses == other.view_misses
+            && self.view_plants == other.view_plants
             && self.far_ring_pass == other.far_ring_pass
             && self.near_pass == other.near_pass
             && self.near_levels == other.near_levels
@@ -702,6 +708,8 @@ fn stats_of(scene: &Scene, loader: &Loader, slow: &Arc<Slow>, eviction: Eviction
         coarsening: 0,
         soft_misses: 0,
         soft_misses_by_level: [0; LEVELS],
+        view_misses: 0,
+        view_plants: 0,
         far_ring_pass: None,
         near_pass: None,
         near_levels: None,
@@ -1170,6 +1178,8 @@ impl SceneWorker {
             soft_misses_by_level: [0; LEVELS],
             soft_misses_at: clock.now(),
             soft_misses_rest: SOFT_MISSES_EVERY,
+            view_misses: 0,
+            view_plants: 0,
             #[cfg(test)]
             count_sleep: Duration::ZERO,
             #[cfg(test)]
@@ -2034,6 +2044,9 @@ struct Engine {
     /// (see [`SOFT_MISSES_EVERY`] and [`SOFT_MISSES_SHARE`]).
     soft_misses: usize,
     soft_misses_by_level: [usize; LEVELS],
+    /// The last count of [`Stats::view_misses`] and [`Stats::view_plants`] (#786).
+    view_misses: usize,
+    view_plants: usize,
     soft_misses_at: Instant,
     soft_misses_rest: Duration,
     /// For a test of the count's spacing: the time of its clock that a count takes (the clock of a
@@ -3945,7 +3958,17 @@ impl Engine {
                 self.soft_misses_rest = SOFT_MISSES_EVERY
                     .max(self.clock.since(self.soft_misses_at) * SOFT_MISSES_SHARE);
                 self.soft_misses = self.soft_misses_by_level.iter().sum();
+                // Throwaway (#786): the same, of what is in the view cone.
+                if let Some(camera) = self.camera {
+                    let loader = &self.loader;
+                    self.view_misses = self
+                        .scene
+                        .soft_misses_where(|level, coord| loader.in_view(camera, level, coord));
+                    self.view_plants = loader.plants_pending_in_view(camera);
+                }
             }
+            stats.view_misses = self.view_misses;
+            stats.view_plants = self.view_plants;
             stats.soft_misses = self.soft_misses;
             stats.soft_misses_by_level = self.soft_misses_by_level;
         }

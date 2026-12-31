@@ -27,6 +27,8 @@ Offline, numbered PNG frames at a fixed rate and size, each settled (no window, 
   --warm        a pass along the path first that wakes the streaming and logs where it is slow\n  \
   --from S --to S   only the seconds of the flight from S to S; --stride N   every Nth frame\n  \
   --size WxH --fps N   in place of the script's [flight] size and fps\n  \
+  --view-only   a frame is settled when what is in view is full (#786)\n  \
+  --wait-budget S  the longest the whole run waits; then frames are drawn as they are (#786)\n  \
   --stall-cap S    the longest to wait for the streaming to catch up to a frame, and to the start (default 600)\n  \
   --warm-cap S     the longest the warm pass waits at a point (default 30)\n  \
   --max-unsettled N   stop after N frames (or warm points) in a row that the streaming did not catch up to (default 8)\n  \
@@ -57,6 +59,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     let (mut from, mut to, mut stride, mut size, mut fps) = (None, None, 1u32, None, None);
     let (mut stall_cap, mut warm_cap, mut hole_every) = (600.0f64, offline::WARM_CAP_S, 1u32);
     let mut max_unsettled = offline::MAX_UNSETTLED;
+    let (mut view_only, mut wait_budget) = (false, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |what: &str| args.next().ok_or(format!("{arg} needs {what}\n{USAGE}"));
@@ -67,6 +70,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--warm" => warm = true,
             "--hide-ui" => hide_ui = true,
             "--short" => short = true,
+            "--view-only" => view_only = true,
+            "--wait-budget" => {
+                wait_budget = Some(Duration::from_secs_f64(
+                    value("seconds")?
+                        .parse()
+                        .ok()
+                        .filter(|&s: &f64| s >= 0.0 && s.is_finite())
+                        .ok_or_else(|| bad("seconds"))?,
+                ))
+            }
             "--from" => {
                 from = Some(
                     value("seconds")?
@@ -165,6 +178,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             short,
             size,
             fps,
+            view_only,
+            wait_budget,
         }));
     }
     if from.is_some() || to.is_some() || stride != 1 || size.is_some() || fps.is_some() || short {

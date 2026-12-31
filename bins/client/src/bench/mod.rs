@@ -24,7 +24,7 @@ mod landscape;
 pub(crate) mod lookdev;
 mod memory;
 pub(crate) mod path;
-mod process;
+pub(crate) mod process;
 pub(crate) mod realtime;
 mod report;
 mod rt;
