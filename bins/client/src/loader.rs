@@ -825,6 +825,8 @@ struct Shared {
     source: Arc<dyn BrickSource>,
     /// Bricks the workers have asked the generator for.
     generated: AtomicU64,
+    /// Region jobs the workers have made.
+    regions_made: AtomicU64,
     /// Jobs taken from the queue that the frame thread has not taken in (see [`MAX_AHEAD`]).
     ahead: AtomicUsize,
     /// Jobs a worker has taken and not yet sent the arrival of: the ones that are in flight.
@@ -1117,6 +1119,8 @@ pub struct RegionCounts {
     pub lost: u64,
     /// Regions that idle workers took back from an outside maker.
     pub taken_back: u64,
+    /// Region jobs that the loader's own workers made.
+    pub made_here: u64,
 }
 
 /// Workers for `cores` cores: two fewer, so that the simulation and the frame thread always have
@@ -1232,6 +1236,7 @@ impl Loader {
             wake: Condvar::new(),
             source,
             generated: AtomicU64::new(0),
+            regions_made: AtomicU64::new(0),
             ahead: AtomicUsize::new(0),
             epoch: AtomicU64::new(0),
             generating_ns: AtomicU64::new(0),
@@ -1282,11 +1287,6 @@ impl Loader {
         }
     }
 
-    /// Whether this loader works by region (`--region-jobs`).
-    pub fn region_jobs(&self) -> bool {
-        self.region_jobs.is_some()
-    }
-
     /// Turns region jobs on or off (`--region-jobs`), before anything is asked for.
     pub fn set_region_jobs(&mut self, on: bool) {
         assert!(self.requested.is_empty(), "set before the first request");
@@ -1307,7 +1307,10 @@ impl Loader {
 
     /// What has been done by region since the start.
     pub fn region_counts(&self) -> RegionCounts {
-        self.counts
+        RegionCounts {
+            made_here: self.shared.regions_made.load(Atomic::Relaxed),
+            ..self.counts
+        }
     }
 
     /// Sets what the jobs are classed by besides the bands: the margins and where the camera is
@@ -2351,6 +2354,9 @@ fn make(
     bands: Bands,
     reach: Reach,
 ) -> bool {
+    if job.region.is_some() {
+        shared.regions_made.fetch_add(1, Atomic::Relaxed);
+    }
     (0..job.families()).all(|i| {
         let part = job.part(i);
         let started = Instant::now();

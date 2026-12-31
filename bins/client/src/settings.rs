@@ -21,6 +21,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use render::overlay::GroundChoice;
 use render::{CloudQuality, RtBackend};
 use serde::Deserialize;
 
@@ -102,12 +103,52 @@ impl CloudSetting {
     }
 }
 
+/// What makes the ground, as the player's setting says (#562, `render::overlay::GroundChoice`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GroundSetting {
+    /// What suits this machine (`loader::gpu_maker::default_for`). The default.
+    #[default]
+    Automatic,
+    Gpu,
+    Processor,
+}
+
+impl GroundSetting {
+    /// The choice as the overlay shows it.
+    pub fn choice(self) -> GroundChoice {
+        match self {
+            Self::Automatic => GroundChoice::Automatic,
+            Self::Gpu => GroundChoice::Gpu,
+            Self::Processor => GroundChoice::Processor,
+        }
+    }
+
+    /// The setting for a choice.
+    pub fn of(choice: GroundChoice) -> Self {
+        match choice {
+            GroundChoice::Automatic => Self::Automatic,
+            GroundChoice::Gpu => Self::Gpu,
+            GroundChoice::Processor => Self::Processor,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Gpu => "gpu",
+            Self::Processor => "processor",
+        }
+    }
+}
+
 /// What is kept between launches.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     pub ray_tracing: RayTracing,
     pub cloud_quality: CloudSetting,
+    pub ground: GroundSetting,
 }
 
 impl Settings {
@@ -125,9 +166,13 @@ impl Settings {
              ray_tracing = \"{}\"\n\
              # cloud_quality: \"auto\" (the clouds adapt to the machine, the default) or a cap on it:\n\
              # \"low\", \"medium\" or \"high\".\n\
-             cloud_quality = \"{}\"\n",
+             cloud_quality = \"{}\"\n\
+             # ground: what makes the ground: \"automatic\" (what suits this machine, the\n\
+             # default), \"gpu\" or \"processor\".\n\
+             ground = \"{}\"\n",
             self.ray_tracing.name(),
             self.cloud_quality.quality().name(),
+            self.ground.name(),
         )
     }
 
@@ -244,6 +289,7 @@ mod tests {
         let compute = Settings {
             ray_tracing: RayTracing::Compute,
             cloud_quality: CloudSetting::High,
+            ground: GroundSetting::Processor,
         };
         compute.save(&path).unwrap();
         // The next launch reads it, and the backend it asks the renderer for is compute.
@@ -323,6 +369,27 @@ mod tests {
         };
         capped.save(&path).unwrap();
         assert_eq!(Settings::load(&path).0.cloud_quality, CloudSetting::Medium);
+    }
+
+    #[test]
+    fn what_makes_the_ground_is_kept_and_an_old_file_is_automatic() {
+        assert_eq!(Settings::default().ground, GroundSetting::Automatic);
+        // A file from before there was such a setting.
+        let old = Settings::parse("ray_tracing = \"compute\"\ncloud_quality = \"low\"\n").unwrap();
+        assert_eq!(old.ground, GroundSetting::Automatic);
+        assert_eq!(old.cloud_quality, CloudSetting::Low);
+        let scratch = Scratch::new("ground");
+        let path = scratch.0.join(FILE_NAME);
+        for choice in GroundChoice::ALL {
+            let chosen = Settings {
+                ground: GroundSetting::of(choice),
+                ..Settings::default()
+            };
+            assert_eq!(chosen.ground.choice(), choice);
+            chosen.save(&path).unwrap();
+            assert_eq!(Settings::load(&path), (chosen, None));
+        }
+        assert!(Settings::parse("ground = \"tpu\"\n").is_err());
     }
 
     #[test]

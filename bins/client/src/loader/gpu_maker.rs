@@ -11,9 +11,11 @@
 //! layer is not plain, the CPU is asked about each one that a family needs.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
@@ -23,6 +25,9 @@ use brick_store::{
 use planet_gen::planet::Planet;
 use planet_gen::planet::plain::{NotPlain, Region as Box3};
 use render::fill::{Asked, Class, FillService, Next, RegionFill, Side};
+use render::overlay::GroundChoice;
+
+use super::RegionCounts;
 
 /// `--gpu-regions on|off`, as [`NOT_GIVEN`], [`SWITCHED_ON`] or [`SWITCHED_OFF`].
 static SWITCH: AtomicU8 = AtomicU8::new(NOT_GIVEN);
@@ -66,23 +71,120 @@ pub fn take_flags(args: &mut Vec<String>) {
     }
 }
 
-/// Whether the GPU makes the ground on this machine when the command line does not say (#562):
-/// **the one place of the default**. It is off on every PC until the last of the three merges of
-/// the GPU ground (the parts, then the fill with the game window, then the default on). That one
-/// turns it on for a normal PC, as the user chose (2027-01-01); the choice for a low-end PC is
-/// still open.
+/// Whether the GPU makes the ground on this machine when neither the command line nor the player
+/// says (#562): **the one place of the default**. It is off on every PC until the last of the three
+/// merges of the GPU ground (the parts, then the fill with the game window, then the default on).
+/// That one turns it on for suitable PCs; the choice for a low-end PC is still open.
 pub fn default_for(_profile: &machine::Profile) -> bool {
     false
 }
 
-/// Whether the GPU makes the plain regions of ground of a loader that works by region or not
-/// (`by_region`): as `--gpu-regions` says, and without it as [`default_for`] this machine, where
-/// the loader works by region anyway. `--gpu-regions on` turns that on (the caller does).
-pub fn wanted(by_region: bool) -> bool {
-    match SWITCH.load(Ordering::Relaxed) {
-        SWITCHED_ON => true,
-        SWITCHED_OFF => false,
-        _ => by_region && default_for(&machine::profile()),
+/// Whether the player may choose the GPU. **Off until ground made from tiles (#777) is in**: the
+/// GPU's ground and the processor's differ by a few Voxels where they meet, which leaves thin gaps.
+/// `--gpu-regions on` still turns it on, to measure it.
+pub const GPU_CHOICE_READY: bool = false;
+
+/// What the panel says while [`GPU_CHOICE_READY`] is off.
+pub const GPU_NOT_READY: &str = "not ready yet (it would leave thin gaps in the ground)";
+
+/// Why the GPU does, or does not, make ground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    CommandLine,
+    Setting,
+    Default,
+    /// The setting asks for the GPU, which cannot be chosen yet ([`GPU_CHOICE_READY`]).
+    NotReady,
+}
+
+/// Whether the GPU makes the plain regions of ground of a loader, and why. A loader with a GPU
+/// works by region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub gpu: bool,
+    pub why: Why,
+}
+
+/// The decision for the player's `setting` on this machine, with this launch's command line.
+pub fn decision(setting: GroundChoice) -> Decision {
+    let switch = match SWITCH.load(Ordering::Relaxed) {
+        SWITCHED_ON => Some(true),
+        SWITCHED_OFF => Some(false),
+        _ => None,
+    };
+    decide(
+        switch,
+        setting,
+        GPU_CHOICE_READY,
+        default_for(&machine::profile()),
+    )
+}
+
+/// The command line's `switch` wins over the player's `setting`; `Automatic` follows
+/// `by_default`. The GPU is not used before it is `ready` unless the command line says so.
+fn decide(switch: Option<bool>, setting: GroundChoice, ready: bool, by_default: bool) -> Decision {
+    let (gpu, why) = match (switch, setting) {
+        (Some(gpu), _) => (gpu, Why::CommandLine),
+        (None, GroundChoice::Automatic) => (by_default && ready, Why::Default),
+        (None, GroundChoice::Gpu) if ready => (true, Why::Setting),
+        (None, GroundChoice::Gpu) => (false, Why::NotReady),
+        (None, GroundChoice::Processor) => (false, Why::Setting),
+    };
+    Decision { gpu, why }
+}
+
+/// Where a maker that was asked to start has got to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MakerState {
+    #[default]
+    Starting,
+    Running,
+    /// The GPU was never of use, and why: the processor makes all ground.
+    Unsupported(String),
+    /// The GPU was of use and is no longer, and why.
+    Stopped(String),
+}
+
+/// A count with its thousands apart: 3,120.
+fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// What the panel says is in use: `maker` is the loader's GPU maker, if it was made with one, and
+/// `counts` what the loader has done by region.
+pub fn status(decision: Decision, maker: Option<&MakerState>, counts: RegionCounts) -> String {
+    let said = match decision.why {
+        Why::CommandLine => " (set on the command line, which wins)",
+        _ => "",
+    };
+    if !decision.gpu {
+        return match decision.why {
+            Why::NotReady => "Processor: GPU ground is not ready yet".to_string(),
+            _ => format!("Processor{said}"),
+        };
+    }
+    match maker {
+        None | Some(MakerState::Starting) => format!("Processor, while the GPU starts{said}"),
+        Some(MakerState::Unsupported(why)) => {
+            format!("Processor: this GPU has no suitable support ({why})")
+        }
+        Some(MakerState::Stopped(why)) => format!("Processor: the GPU stopped working ({why})"),
+        Some(MakerState::Running) if counts.lost > 0 => {
+            "Processor: the GPU stopped working".to_string()
+        }
+        Some(MakerState::Running) => format!(
+            "GPU, {} regions; processor, {} (sea, water, caves and far ground){said}",
+            count(counts.made_outside),
+            count(counts.made_here),
+        ),
     }
 }
 
@@ -296,6 +398,8 @@ enum Message {
     Start(Arc<FillService>, Arc<Planet>),
     Ask(Vec<RegionAsk>, Instant),
     Cancel(Vec<u64>),
+    /// The run is done with the maker: what is in flight is dropped.
+    Stop,
 }
 
 /// A region that the fill has answered, for a thread to build.
@@ -312,7 +416,24 @@ struct Shared {
     wanted: AtomicUsize,
     cancelled: Mutex<HashSet<u64>>,
     counters: Counters,
-    service: OnceLock<Arc<FillService>>,
+    service: Mutex<Option<Arc<FillService>>>,
+    state: Mutex<MakerState>,
+    /// The maker's threads, for [`Handle::stop`] to wait for.
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Shared {
+    fn service(&self) -> Option<Arc<FillService>> {
+        self.service.lock().expect("no holder panics").clone()
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, MakerState> {
+        self.state.lock().expect("no holder panics")
+    }
+
+    fn keep(&self, thread: JoinHandle<()>) {
+        self.threads.lock().expect("no holder panics").push(thread);
+    }
 }
 
 /// The maker the loader holds.
@@ -340,25 +461,30 @@ pub fn maker() -> (GpuMaker, Handle) {
         wanted: AtomicUsize::new(0),
         cancelled: Mutex::default(),
         counters: Counters::default(),
-        service: OnceLock::new(),
+        service: Mutex::default(),
+        state: Mutex::default(),
+        threads: Mutex::default(),
     });
     let to_build = Arc::new(Mutex::new(to_build));
     for _ in 0..machine::bulk_threads() {
         let (to_build, done, shared) = (to_build.clone(), done.clone(), shared.clone());
-        std::thread::Builder::new()
+        let of_build = shared.clone();
+        let thread = std::thread::Builder::new()
             .name("gpu families".to_string())
             .spawn(move || {
                 // As the loader's workers, so that the maker takes no CPU from a frame.
                 crate::priority::lower_current_thread();
-                build(&to_build, &done, &shared);
+                build(&to_build, &done, &of_build);
             })
             .expect("a thread");
+        shared.keep(thread);
     }
     let of_dispatch = shared.clone();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("gpu regions".to_string())
         .spawn(move || dispatch(&inbox, &work, &done, &of_dispatch))
         .expect("a thread");
+    shared.keep(thread);
     let handle = Handle {
         messages: messages.clone(),
         shared: shared.clone(),
@@ -434,6 +560,8 @@ fn dispatch(
                     flying.remove(&id);
                 }
             }
+            // Nobody waits for what is in flight: dropping the asks stops the fill.
+            Ok(Message::Stop) => return,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => stopped = true,
         }
@@ -451,20 +579,33 @@ fn dispatch(
             }
         }
         if lost {
+            *shared.state() = MakerState::Stopped("its GPU part ended".to_string());
             // Ending the thread drops `done`'s last senders once the builders end: `Gone`.
             return;
         }
         let finished = ready.iter().filter(|(_, fill)| fill.is_some()).count();
         let busy = flying.len() > ready.len();
-        if let Some(per_s) = rate.note(Instant::now(), finished, busy)
+        // A fill that has fallen back to the CPU does it on one thread: the workers are faster,
+        // and it is given no more. A lost device shows here too (a batch that times out).
+        let fallback = started
+            .as_ref()
+            .filter(|_| finished > 0)
+            .and_then(|(service, _)| service.stats().fallback);
+        let fallen = fallback.is_some();
+        if let Some(why) = fallback
             && WANTED.load(Ordering::Relaxed) == 0
         {
-            // A fill that has fallen back to the CPU does it on one thread: the workers are
-            // faster, and it is given no more.
-            let fallen = started
-                .as_ref()
-                .is_some_and(|(service, _)| service.stats().fallback.is_some());
-            let held = if fallen { 0 } else { held_for(per_s, most) };
+            shared.wanted.store(0, Ordering::Relaxed);
+            let mut state = shared.state();
+            if *state == MakerState::Running {
+                *state = MakerState::Stopped(why);
+            }
+        }
+        if let Some(per_s) = rate.note(Instant::now(), finished, busy)
+            && WANTED.load(Ordering::Relaxed) == 0
+            && !fallen
+        {
+            let held = held_for(per_s, most);
             shared.wanted.store(held, Ordering::Relaxed);
         }
         // The order of the asks, which is the order of urgency.
@@ -550,8 +691,9 @@ impl Handle {
     pub fn start(&self, service: FillService, planet: Arc<Planet>) {
         let service = Arc::new(service);
         service.wait_until_settled();
-        let fallen = service.stats().fallback.is_some();
-        let _ = self.shared.service.set(service.clone());
+        let fallback = service.stats().fallback;
+        let fallen = fallback.is_some();
+        *self.shared.service.lock().expect("no holder panics") = Some(service.clone());
         let _ = self.messages.send(Message::Start(service, planet));
         // A few until the rate is known; none without a GPU.
         let wanted = match WANTED.load(Ordering::Relaxed) {
@@ -559,7 +701,75 @@ impl Handle {
             0 => PROBE,
             regions => regions,
         };
+        {
+            let mut state = self.shared.state();
+            if *state == MakerState::Starting {
+                *state = fallback.map_or(MakerState::Running, MakerState::Unsupported);
+            }
+        }
         self.shared.wanted.store(wanted, Ordering::Relaxed);
+    }
+
+    /// [`Handle::start`] on a thread of its own, on the device that `device` makes there: the
+    /// caller does not wait. The maker wants nothing until then, and the CPU makes all ground; it
+    /// stays so if there is no device, with why in [`Handle::state`].
+    pub fn start_in_background(
+        &self,
+        device: impl FnOnce() -> Result<render::SideDevice, String> + Send + 'static,
+        planet: Planet,
+    ) {
+        let handle = self.clone();
+        let thread = std::thread::Builder::new()
+            .name("gpu start".to_string())
+            .spawn(move || {
+                let started = panic::catch_unwind(AssertUnwindSafe(|| {
+                    device().map(|(device, queue)| {
+                        let planet = Arc::new(planet);
+                        let profile = machine::profile();
+                        let service =
+                            FillService::new(&device, &queue, planet.clone(), &profile, SIDE);
+                        handle.start(service, planet);
+                    })
+                }));
+                let why = match started {
+                    Ok(Ok(())) => None,
+                    Ok(Err(why)) => Some(why),
+                    Err(_) => Some("its setup failed".to_string()),
+                };
+                if let Some(why) = why {
+                    eprintln!("warning: the GPU makes no ground: {why}");
+                    *handle.shared.state() = MakerState::Unsupported(why);
+                }
+            })
+            .expect("a thread");
+        self.shared.keep(thread);
+    }
+
+    pub fn state(&self) -> MakerState {
+        self.shared.state().clone()
+    }
+
+    /// Says that a frame of `frame_ms` has passed, and whether the world is still loading, so
+    /// that the fill takes its share of the GPU accordingly ([`FillService::frame`]).
+    pub fn frame(&self, frame_ms: f64, loading: bool) {
+        if let Some(service) = self.shared.service() {
+            service.frame(frame_ms, loading);
+        }
+    }
+
+    /// Ends the maker: waits for its threads and frees the fill's device. For a run that goes on,
+    /// or ends, after the loader that held the maker is gone.
+    pub fn stop(self) {
+        let _ = self.messages.send(Message::Stop);
+        // Not one lock for the whole wait: a thread may be starting yet another.
+        loop {
+            let thread = self.shared.threads.lock().expect("no holder panics").pop();
+            let Some(thread) = thread else { break };
+            // A thread's panic has been reported by the panic hook.
+            let _ = thread.join();
+        }
+        let service = self.shared.service.lock().expect("no holder panics").take();
+        drop(service);
     }
 
     /// The counters, as lines for the load measure.
@@ -573,7 +783,7 @@ impl Handle {
             .zip(&c.refused)
             .map(|((_, name), n)| format!("{name} {}", get(n)))
             .collect();
-        let stats = self.shared.service.get().map(|s| s.stats());
+        let stats = self.shared.service().map(|s| s.stats());
         let stats = stats.unwrap_or_default();
         let batch_ms = |total: f64| total / stats.gpu_regions.max(1) as f64;
         vec![
@@ -625,7 +835,7 @@ impl Handle {
     }
 }
 
-/// The fill's side once [`wanted`] has said that the GPU makes ground: the choice is made there
+/// The fill's side once [`decision`] has said that the GPU makes ground: the choice is made there
 /// and nowhere else.
 pub const SIDE: Side = Side::Gpu;
 

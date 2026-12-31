@@ -522,12 +522,15 @@ fn request_on(
     )?)
 }
 
+/// A device and its queue beside the renderer's ([`Renderer::side_device_maker`]).
+pub type SideDevice = (wgpu::Device, wgpu::Queue);
+
 /// A device and queue of their own on `adapter`, for compute work beside the frames (the fill
 /// service, #562). Each device has its own locks, its own pending writes and its own memory blocks,
 /// so a submit or a write here cannot hold back one of the renderer's. It has the adapter's limits
 /// and the timers, and asks for small memory blocks. Both devices still use the GPU's one queue
 /// (wgpu opens queue 0 of family 0 for each), so their work takes turns on the GPU itself.
-fn side_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue)> {
+fn side_device(adapter: &wgpu::Adapter) -> Result<SideDevice> {
     let descriptor = wgpu::DeviceDescriptor {
         label: Some("bhayanak side device"),
         memory_hints: wgpu::MemoryHints::MemoryUsage,
