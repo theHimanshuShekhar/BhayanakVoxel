@@ -315,7 +315,7 @@ impl Planet {
         ground.steepening = steepening;
         let row = table.get(ground.biome());
         // Not on a reef, nor on rock, nor where the column's Biome has no sand.
-        if ground.material(0.5) != SAND {
+        if ground.material(0.5) != SAND || ground.near_reef() {
             return None;
         }
         let tall = 0.6 * value(seed ^ 4, face, column, BED_CELLS.1) + 0.4 * part(h, 16);

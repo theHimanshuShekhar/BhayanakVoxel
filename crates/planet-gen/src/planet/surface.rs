@@ -96,6 +96,10 @@ const SNOW_EDGE: f64 = 3.0;
 
 /// The share of the sea floor in which a reef grows, where its Biome has one.
 const REEF_SHARE: f64 = 0.6;
+/// How much more of the reefs' noise than [`REEF_SHARE`] counts as near a reef, and how far under
+/// a reef's depth: the fill blends the noise and the height between its points.
+const REEF_RIM: f64 = 0.02;
+const REEF_RIM_DEPTH: f64 = 8.0;
 
 /// The share of the ground that shows its bedrock where the map's slope is `slope` (#383): 0 up
 /// to the preset's `rock.0`, 1 from its `rock.1`, and between them the share of the patches that
@@ -696,6 +700,17 @@ impl<'a> Column<'a> {
         }
         let material = fill::material(rows, beds, column, height, seen, voxel.alt, cut);
         Material(material)
+    }
+
+    /// Whether the fill may have put a reef on the floor here: the patch, or its rim, where the
+    /// fill's blend of the noise can differ from the noise at the point. No sea plant stands
+    /// where this holds (#562).
+    pub(super) fn near_reef(&mut self) -> bool {
+        let depth = f64::from(biomes::table().get(self.biome()).reef_depth);
+        depth > 0.0
+            && self.height < 0.0
+            && self.height > -depth - REEF_RIM_DEPTH
+            && self.patches() < REEF_SHARE + REEF_RIM
     }
 
     /// Whether a warm sea's reef covers the floor at `depth`, in the Biome of `row`.

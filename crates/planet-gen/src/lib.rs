@@ -164,7 +164,15 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// the same numbers: the ice is the mean of both ways round its curve, which moves it a little
 /// wherever it is, and a read past a cube face's edge takes one step over it and goes straight on,
 /// so that both faces of an edge read the same ice.
-pub const GENERATOR_VERSION: u32 = 42;
+///
+/// 43 is the ground from tiles (#777).
+///
+/// 44 lets the fill make the sea (#562): a region that reaches the sea is plain ground, so its
+/// floor is read as the fill reads it, from columns every fourth tile point and heights blended
+/// between tile points, which moves the shore by a few Voxels. The sea's ice is at least one Voxel
+/// of its level thick, and a warm sea's reefs take the fill's noise, blended between columns, so
+/// a patch's edge can move.
+pub const GENERATOR_VERSION: u32 = 44;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
