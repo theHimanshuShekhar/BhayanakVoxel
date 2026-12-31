@@ -76,6 +76,11 @@ pub const SCENE_FLOOR: u64 = 512 * MIB;
 /// bigger machine (#438; the owner's decision of 2026-12-16).
 pub const SCENE_CEILING: u64 = 4 * GIB;
 
+/// The least memory the ground's tiles are kept in ([`Profile::tile_cache_budget`]).
+pub const TILE_CACHE_FLOOR: u64 = 128 * MIB;
+/// The most.
+pub const TILE_CACHE_CEILING: u64 = GIB;
+
 /// The least of a memory-mapped world map a profile lets stay resident before it is given back
 /// ([`Profile::map_pages_budget`]): enough for the ground round the camera, so that a very small
 /// machine does not fault the same pages in again and again.
@@ -157,6 +162,14 @@ impl Profile {
         let available = vram.saturating_sub(driver).saturating_sub(non_scene);
         let by_vram = available / 2;
         tier.min(by_vram.max(SCENE_FLOOR))
+    }
+
+    /// The memory the ground's tiles (#562) may be kept in: a thirty-second of the free memory,
+    /// between [`TILE_CACHE_FLOOR`] (128 MiB) and [`TILE_CACHE_CEILING`] (1 GiB). The trial's
+    /// tiles for the ground within 100 m of the Spawn were about 217 MiB, so the low-end
+    /// reference (160 MiB) makes some of them again.
+    pub fn tile_cache_budget(&self) -> u64 {
+        (self.memory / 32).clamp(TILE_CACHE_FLOOR, TILE_CACHE_CEILING)
     }
 
     /// How many bytes of a memory-mapped world map may stay resident before the pages are given
@@ -972,3 +985,19 @@ pub fn par_chunks<T: Send>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tile_cache_tests {
+    use super::*;
+
+    #[test]
+    fn the_tile_cache_is_sized_from_the_memory_between_a_floor_and_a_ceiling() {
+        let with = |memory| Profile {
+            memory,
+            ..Profile::LOW_END
+        };
+        assert_eq!(with(GIB).tile_cache_budget(), TILE_CACHE_FLOOR);
+        assert_eq!(Profile::LOW_END.tile_cache_budget(), 160 * MIB);
+        assert_eq!(with(64 * GIB).tile_cache_budget(), TILE_CACHE_CEILING);
+    }
+}

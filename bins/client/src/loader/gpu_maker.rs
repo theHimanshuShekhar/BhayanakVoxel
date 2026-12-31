@@ -10,7 +10,7 @@
 //! classes them ([`render::fill::FillService::ask_edged`]); with `--gpu-edges cpu`, or where the
 //! layer is not plain, the CPU is asked about each one that a family needs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -188,7 +188,7 @@ pub fn status(decision: Decision, maker: Option<&MakerState>, counts: RegionCoun
     }
 }
 
-const REASONS: [(NotPlain, &str); 7] = [
+const REASONS: [(NotPlain, &str); 8] = [
     (NotPlain::Deep, "deep"),
     (NotPlain::Sea, "sea"),
     (NotPlain::Water, "water"),
@@ -196,6 +196,7 @@ const REASONS: [(NotPlain, &str); 7] = [
     (NotPlain::Cave, "cave"),
     (NotPlain::Formation, "formation"),
     (NotPlain::Vines, "vines"),
+    (NotPlain::Level, "level"),
 ];
 
 /// The maker holds what the GPU finishes in this long, at the rate measured: a region it is given
@@ -251,7 +252,7 @@ impl Rate {
 /// Times are in ns, summed over regions.
 #[derive(Debug, Default)]
 struct Counters {
-    refused: [AtomicU64; 7],
+    refused: [AtomicU64; REASONS.len()],
     accepted: AtomicU64,
     answered: AtomicU64,
     edged_regions: AtomicU64,
@@ -414,7 +415,9 @@ struct Work {
 #[derive(Debug)]
 struct Shared {
     wanted: AtomicUsize,
-    cancelled: Mutex<HashSet<u64>>,
+    /// The asks that the builders hold, true once given up. An id is here only until its builder
+    /// is done with it, so nothing of an ask stays behind.
+    building: Mutex<HashMap<u64, bool>>,
     counters: Counters,
     service: Mutex<Option<Arc<FillService>>>,
     state: Mutex<MakerState>,
@@ -459,7 +462,7 @@ pub fn maker() -> (GpuMaker, Handle) {
     let (work, to_build) = mpsc::channel::<Work>();
     let shared = Arc::new(Shared {
         wanted: AtomicUsize::new(0),
-        cancelled: Mutex::default(),
+        building: Mutex::default(),
         counters: Counters::default(),
         service: Mutex::default(),
         state: Mutex::default(),
@@ -550,14 +553,28 @@ fn dispatch(
                     } else {
                         (service.ask(&region), &shared.counters.cpu_edge_regions)
                     };
+                    // One the fill cannot make is the processor's.
+                    let Ok(fill) = fill else {
+                        let _ = done.send(RegionDone {
+                            id: ask.id,
+                            families: None,
+                        });
+                        continue;
+                    };
                     count.fetch_add(1, Ordering::Relaxed);
                     flying.insert(ask.id, (ask, fill, asked, Instant::now()));
                 }
             }
             Ok(Message::Cancel(ids)) => {
-                // Dropping the ask stops the fill.
+                let mut building = shared.building.lock().expect("no holder panics");
                 for id in ids {
-                    flying.remove(&id);
+                    // Dropping the ask stops the fill. One that is refused or answered has
+                    // nothing left to stop.
+                    if flying.remove(&id).is_none()
+                        && let Some(given_up) = building.get_mut(&id)
+                    {
+                        *given_up = true;
+                    }
                 }
             }
             // Nobody waits for what is in flight: dropping the asks stops the fill.
@@ -616,6 +633,12 @@ fn dispatch(
             };
             let Some(fill) = fill else { continue };
             add(&shared.counters.gpu_wait_ns, filling);
+            let held = shared
+                .building
+                .lock()
+                .expect("no holder panics")
+                .insert(id, false);
+            debug_assert!(held.is_none(), "an ask is built once");
             let _ = work.send(Work {
                 planet: planet.clone(),
                 ask,
@@ -632,13 +655,13 @@ fn build(work: &Mutex<Receiver<Work>>, done: &Sender<RegionDone>, shared: &Share
         // The lock is held while waiting: only one thread can be handed the next one anyway.
         let next = work.lock().expect("no builder panics").recv();
         let Ok(next) = next else { return };
-        if shared
-            .cancelled
-            .lock()
-            .expect("no holder panics")
-            .remove(&next.ask.id)
+        let id = next.ask.id;
         {
-            continue;
+            let mut building = shared.building.lock().expect("no holder panics");
+            if building.get(&id) == Some(&true) {
+                building.remove(&id);
+                continue;
+            }
         }
         add(&shared.counters.queue_ns, next.filled);
         let making = Instant::now();
@@ -648,6 +671,11 @@ fn build(work: &Mutex<Receiver<Work>>, done: &Sender<RegionDone>, shared: &Share
         shared.counters.families.fetch_add(count, Ordering::Relaxed);
         shared.counters.answered.fetch_add(1, Ordering::Relaxed);
         add(&shared.counters.total_ns, next.asked);
+        shared
+            .building
+            .lock()
+            .expect("no holder panics")
+            .remove(&id);
         let _ = done.send(RegionDone {
             id: next.ask.id,
             families: Some(made),
@@ -669,11 +697,6 @@ impl RegionMaker for GpuMaker {
     }
 
     fn cancel(&mut self, ids: &[u64]) {
-        self.shared
-            .cancelled
-            .lock()
-            .expect("no holder panics")
-            .extend(ids);
         let _ = self.messages.send(Message::Cancel(ids.to_vec()));
     }
 

@@ -179,7 +179,7 @@ fn coarse_tiles_keep_the_strata_step() {
     let map = world();
     let maker = HeightMaker::new(map);
     let coarsest = (0..14)
-        .filter(|&level| maker.strata.stepped_at(level))
+        .filter(|&level| maker.strata().stepped_at(level))
         .max()
         .expect("strata");
     assert!(coarsest >= 5, "no step from level {coarsest} up");

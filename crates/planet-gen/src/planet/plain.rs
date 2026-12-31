@@ -43,6 +43,16 @@ impl Region {
         }
     }
 
+    /// The width of its Voxels, and its box with [`MARGIN`] round it.
+    fn voxel_box(self) -> (f64, [f64; 3], [f64; 3]) {
+        let size = f64::from(1u32 << self.level);
+        let width = f64::from(BRICK_SIZE) * size;
+        let side = f64::from(self.bricks) * width;
+        let margin = MARGIN * size;
+        let low: [f64; 3] = self.first.map(|c| f64::from(c) * width - margin);
+        (size, low, low.map(|c| c + side + 2.0 * margin))
+    }
+
     /// The bricks of the region, `x` first, then `y`, then `z`.
     pub fn coords(self) -> impl Iterator<Item = BrickCoord> {
         let n = self.bricks as i32;
@@ -67,17 +77,20 @@ pub enum NotPlain {
     Formation,
     /// Vines may cover its steep rock, or the map cannot say which Biomes are over it.
     Vines,
+    /// The processor does not make this level's ground from shared tiles: the Planet is too
+    /// small for them, the level is too coarse for them, or a canopy tints its ground.
+    Level,
 }
 
 impl Planet {
     /// Whether the fill can make every brick of `region`, and if not, why.
     pub fn plain(&self, region: Region) -> Result<(), NotPlain> {
-        let size = f64::from(1u32 << region.level);
-        let width = f64::from(BRICK_SIZE) * size;
-        let side = f64::from(region.bricks) * width;
-        let margin = MARGIN * size;
-        let low: [f64; 3] = region.first.map(|c| f64::from(c) * width - margin);
-        let high = low.map(|c| c + side + 2.0 * margin);
+        // Before the sky's answer: the fill's service has no heights for such a region, and the
+        // processor's ground there is not the fill's.
+        if !self.fills(usize::from(region.level)) {
+            return Err(NotPlain::Level);
+        }
+        let (size, low, high) = region.voxel_box();
         let (near, far) = radii_of_box(low, high);
         if near >= f64::from(self.shape.max) {
             return Ok(());
@@ -131,6 +144,12 @@ impl Planet {
         Ok(())
     }
 
+    /// Whether cliff vines (#530) may be on ground in `region`.
+    pub(super) fn region_may_vine(&self, region: Region) -> bool {
+        let (size, low, high) = region.voxel_box();
+        self.may_vine(low, high, size)
+    }
+
     /// Whether cliff vines (#530) may be on ground in the box.
     fn may_vine(&self, low: [f64; 3], high: [f64; 3], size: f64) -> bool {
         let corners = corners_of(low, high);
@@ -163,7 +182,7 @@ fn corners_of(low: [f64; 3], high: [f64; 3]) -> [[f64; 3]; 8] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeMap;
 
     use brick_store::Material;
@@ -174,10 +193,124 @@ mod tests {
     use crate::planet::{BLUE_ICE, GLACIER_ICE, ICE, WATER};
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
+    /// A plain region and a refused one that share a face.
+    #[derive(Clone, Copy, Debug)]
+    pub(in crate::planet) struct Border {
+        pub plain: Region,
+        pub refused: Region,
+        /// The axis that the face is across.
+        pub axis: usize,
+        /// Whether one of them lies over the other.
+        pub stacked: bool,
+    }
+
+    /// Borders of level 0 found on a lattice over the cube: one for each reason to refuse a
+    /// region near the ground, and one on a cube edge, named `edge`. Where the reason lets two
+    /// regions over one another differ, the border is between such two.
+    pub(in crate::planet) fn borders(planet: &Planet) -> BTreeMap<String, Border> {
+        const REASONS: [&str; 6] = ["Cave", "Formation", "Glacier", "Sea", "Vines", "Water"];
+        /// The reasons that are a region's own, not its whole column's.
+        const STACKED: [&str; 3] = ["Cave", "Formation", "Vines"];
+        /// The places along each side of a face, and on each cube edge.
+        const SIDE: i32 = 48;
+        const PIECE: usize = 64;
+        let along = |i: i32| f64::from(2 * i + 1) / f64::from(SIDE) - 1.0;
+        let mut edges = Vec::new();
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            for signs in [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]] {
+                for i in 0..SIDE {
+                    let mut up = [along(i); 3];
+                    (up[a], up[b]) = (signs[0], signs[1]);
+                    edges.push((up, true));
+                }
+            }
+        }
+        let mut places = edges;
+        for i in 0..SIDE {
+            for j in 0..SIDE {
+                for face in 0..6 {
+                    let axis = face / 2;
+                    let mut up = [0.0; 3];
+                    up[axis] = if face % 2 == 0 { 1.0 } else { -1.0 };
+                    up[(axis + 1) % 3] = along(i);
+                    up[(axis + 2) % 3] = along(j);
+                    places.push((up, false));
+                }
+            }
+        }
+        let beside = |&(up, edge): &([f64; 3], bool)| {
+            let length = up.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let up = up.map(|c| c / length);
+            let radius = planet.sea_radius() + planet.ground_height(up);
+            let brick = BrickCoord(up.map(|c| (c * radius / 8.0).floor() as i32));
+            let home = Region::holding(0, brick);
+            let major = (0..3).fold(0, |a, b| if up[b].abs() > up[a].abs() { b } else { a });
+            let mut found: Vec<(String, Border)> = Vec::new();
+            // Over one another first, then side by side.
+            for (axis, k) in [
+                (major, -2),
+                (major, -1),
+                (major, 0),
+                (major, 1),
+                ((major + 1) % 3, -1),
+                ((major + 1) % 3, 0),
+                ((major + 2) % 3, -1),
+                ((major + 2) % 3, 0),
+            ] {
+                let mut low = home;
+                low.first[axis] += k * home.bricks as i32;
+                let mut high = low;
+                high.first[axis] += home.bricks as i32;
+                let (plain, refused, why) = match (planet.plain(low), planet.plain(high)) {
+                    (Ok(()), Err(why)) => (low, high, why),
+                    (Err(why), Ok(())) => (high, low, why),
+                    _ => continue,
+                };
+                let border = Border {
+                    plain,
+                    refused,
+                    axis,
+                    stacked: axis == major,
+                };
+                if edge {
+                    found.push(("edge".to_string(), border));
+                }
+                found.push((format!("{why:?}"), border));
+            }
+            found
+        };
+        let mut borders: BTreeMap<String, Border> = BTreeMap::new();
+        for piece in places.chunks(PIECE) {
+            for found in machine::par_map(piece, 1, machine::threads(), beside) {
+                for (name, border) in found {
+                    let held = borders.entry(name).or_insert(border);
+                    if border.stacked && !held.stacked {
+                        *held = border;
+                    }
+                }
+            }
+            let done = borders.contains_key("edge")
+                && REASONS.iter().all(|r| borders.contains_key(*r))
+                && STACKED
+                    .iter()
+                    .all(|r| borders.get(*r).is_some_and(|b| b.stacked));
+            if done {
+                break;
+            }
+        }
+        for name in REASONS.iter().chain(&["edge"]) {
+            assert!(
+                borders.contains_key(*name),
+                "no border for {name}: {borders:?}"
+            );
+        }
+        borders
+    }
+
     /// Water, ice, Glacier ice and blue ice: nothing of them may be in plain ground.
-    fn wet(planet: &Planet, region: Region) -> bool {
-        region.coords().any(|coord| {
-            let brick = planet.terrain(usize::from(region.level), coord);
+    fn wet(planet: &Planet, coords: &[BrickCoord], level: u8) -> bool {
+        coords.iter().any(|&coord| {
+            let brick = planet.terrain(usize::from(level), coord);
             let mut counts = BTreeMap::new();
             brick.count_materials(&brick.solid_mask(), &mut counts);
             [WATER, ICE, GLACIER_ICE, BLUE_ICE]
@@ -207,14 +340,29 @@ mod tests {
             }
         }
         println!("plain {} of 125, the rest {why:?}", plain.len());
+        assert!(!plain.is_empty(), "no plain region: {why:?}");
         for &region in plain.iter().take(6) {
-            assert!(!wet(&planet, region), "{region:?}");
+            let coords: Vec<BrickCoord> = region.coords().collect();
+            assert!(!wet(&planet, &coords, region.level), "{region:?}");
+        }
+        // Beside what each reason refuses, and on a cube edge.
+        let borders = borders(&planet);
+        for (name, border) in &borders {
+            let coords: Vec<BrickCoord> = border.plain.coords().step_by(3).collect();
+            assert!(
+                !wet(&planet, &coords, border.plain.level),
+                "{name}: {:?}",
+                border.plain
+            );
         }
         // The fill: the same bytes from one thread and from all of them.
         let maker = HeightMaker::new(&planet.map);
         let beds = planet.fill_beds();
         let rows = fill::rows();
-        let coords: Vec<BrickCoord> = home.coords().collect();
+        let coords: Vec<BrickCoord> = std::iter::once(plain[0])
+            .chain(borders.values().map(|border| border.plain))
+            .flat_map(|region| region.coords().step_by(3))
+            .collect();
         let places: Vec<Place> = coords.iter().map(|&c| Place::new(sea, 0, c)).collect();
         let mut keys: Vec<_> = places.iter().flat_map(Place::tiles).collect();
         keys.sort_unstable_by_key(|k| (k.face, k.level, k.at));
