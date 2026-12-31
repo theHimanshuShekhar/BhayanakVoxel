@@ -426,8 +426,9 @@ fn not_deeper_than_the_planet(
 
 /// The finest level of the oracle's at which a ray may show sky past a far tip (see
 /// [`is_far_tip`]). The measured case is a level 10 Voxel of a mountain tip, 77,463 Voxels (3.9 km)
-/// away, that the level 11 stand-in does not have. Level 10 is used from 65,536 Voxels in these
-/// tests (`D0` is 64), so nothing nearer is let through; in the game it starts about 50 km away.
+/// away, that the level 11 stand-in does not have. The level 10 boundary is at 65,536 Voxels in
+/// these tests (`D0` is 64), and with the bands' 5% margin (`HYSTERESIS`) level 10 can start at
+/// about 62,260 Voxels, so nothing nearer is let through; in the game it starts about 50 km away.
 const FAR_TIP_LEVEL: usize = 10;
 
 /// The far tips that one check of the fan's 144 rays may have: the one that was measured.
@@ -435,26 +436,50 @@ const FAR_TIPS_A_CHECK: usize = 1;
 
 /// Whether a ray that the oracle hits at `want`, and that the scene shows as sky, is a far tip that
 /// the stand-in does not have (#673; the real fix is to be weighed in #563). A coarse Voxel is the
-/// Planet at its middle, so a thin mountain tip that a level has can be air one level up. All of
-/// these must hold, else it is a hole:
-///
-/// - the oracle draws it at `FAR_TIP_LEVEL` or coarser, so it is far;
-/// - the scene draws a coarser level than the oracle there;
-/// - the Planet's own brick at that coarser level is air at the hit (asked of the Planet, not of
-///   the scene, so a brick that is wrongly missing is still a hole);
-/// - the Planet as the scene draws it has nothing solid anywhere along the ray, so no ground
-///   behind the tip is missing either.
+/// Planet at its middle, so a thin mountain tip that a level has can be air one level up. The levels
+/// are the oracle's and the scene's where `want` is, and [`far_tip`] has the rule; anything else is
+/// a hole. The Planet's own brick is asked, not the scene's, so a brick that is wrongly missing is
+/// still a hole.
 fn is_far_tip(scene: &Scene, oracle: &Scene, ray: &Ray, want: &Hit) -> bool {
     let Some(want_level) = oracle.level_at(want.voxel) else {
         return false;
     };
-    if want_level < FAR_TIP_LEVEL {
-        return false;
-    }
-    let Some(there) = level_standing(scene, want.voxel).filter(|&there| there > want_level) else {
+    let Some(there) = level_standing(scene, want.voxel) else {
         return false;
     };
-    !solid_at(there, want.voxel) && truth_as_drawn(scene, ray, leaves_the_planet(ray)).is_none()
+    far_tip(
+        want_level,
+        there,
+        || !solid_at(there, want.voxel),
+        || truth_as_drawn(scene, ray, leaves_the_planet(ray)).is_none(),
+    )
+}
+
+/// The far-tip rule. All of these must hold:
+///
+/// - the oracle draws the hit at `FAR_TIP_LEVEL` or coarser, so it is far;
+/// - the scene draws exactly one level coarser there;
+/// - `air_there`: the Planet's own brick at that coarser level is air at the hit;
+/// - `nothing_along_the_ray`: the Planet as the scene draws it has nothing solid anywhere along the
+///   ray, so no ground behind the tip is missing either.
+///
+/// The two answers are asked only when the levels allow it, as the second walks the whole ray.
+fn far_tip(
+    want_level: usize,
+    there: usize,
+    air_there: impl FnOnce() -> bool,
+    nothing_along_the_ray: impl FnOnce() -> bool,
+) -> bool {
+    want_level >= FAR_TIP_LEVEL && there == want_level + 1 && air_there() && nothing_along_the_ray()
+}
+
+/// Counts one more far tip of a check, and panics past `FAR_TIPS_A_CHECK`.
+fn count_far_tip(far_tips: &mut usize, label: &str) {
+    *far_tips += 1;
+    assert!(
+        *far_tips <= FAR_TIPS_A_CHECK,
+        "{label}: a hole: {far_tips} rays show sky past a far tip"
+    );
 }
 
 /// Whether the Planet's own brick of mip `level` is solid where the Voxel of level 0 at `voxel` is.
@@ -596,12 +621,7 @@ fn compare_rays(
                     want.t,
                     level_standing(scene, want.voxel)
                 );
-                counts.far_tips += 1;
-                assert!(
-                    counts.far_tips <= FAR_TIPS_A_CHECK,
-                    "{label}: a hole: {} rays show sky past a far tip",
-                    counts.far_tips
-                );
+                count_far_tip(&mut counts.far_tips, label);
                 continue;
             }
             panic!(
@@ -826,10 +846,12 @@ fn dug_to_sky(store: &BrickStore, position: [f64; 3], ray: &Ray) -> Option<Scene
 /// The far-tip rule (#673) still fails where it must, at the standing Formation right after spawn:
 ///
 /// - ground that is missing far away, where the Planet has it solid at the level drawn;
-/// - a near miss. First a natural one that is like a far tip in every other way (a stand-in that
-///   is air where the Planet's finer level is solid, and nothing behind it), so that only the
-///   distance floor refuses it. The natural ones are all on the Formation, which the walk counts
-///   on its own, so then one on the ground: a hole dug near the camera.
+/// - a near miss. First a natural one that is like a far tip at the Planet (a stand-in that is air
+///   where the Planet's finer level is solid, and nothing behind it) but nearer than the distance
+///   floor. None right after spawn is one level apart, so the step refuses it too; the floor on its
+///   own is tested in `the_far_tip_rule_refuses_when_any_one_of_its_conditions_fails`. The natural
+///   ones are all on the Formation, which the walk counts on its own, so then one on the ground: a
+///   hole dug near the camera.
 #[test]
 fn a_hole_in_ground_or_a_near_miss_still_fails_when_far_tips_are_allowed() {
     let _at = At::site(beside_a_formation());
@@ -885,6 +907,31 @@ fn a_hole_in_ground_or_a_near_miss_still_fails_when_far_tips_are_allowed() {
         .expect("a near ground ray to dig a hole in");
     assert!(!is_far_tip(&holed, &oracle, &ray, &want));
     assert_hole(&holed, &oracle, &ray, &format!("near ground, t {}", want.t));
+}
+
+/// Each condition of the far-tip rule on its own: with the others held, it alone refuses.
+#[test]
+fn the_far_tip_rule_refuses_when_any_one_of_its_conditions_fails() {
+    let yes = || true;
+    let no = || false;
+    assert!(far_tip(10, 11, yes, yes), "all conditions hold");
+    assert!(far_tip(11, 12, yes, yes), "coarser than the floor too");
+    assert!(!far_tip(9, 10, yes, yes), "level 9 is too near");
+    assert!(!far_tip(10, 10, yes, yes), "no stand-in");
+    assert!(!far_tip(11, 10, yes, yes), "a finer stand-in");
+    assert!(!far_tip(10, 12, yes, yes), "two levels coarser");
+    assert!(!far_tip(10, 11, no, yes), "solid at the coarser level");
+    assert!(!far_tip(10, 11, yes, no), "something solid along the ray");
+}
+
+/// The limit is `FAR_TIPS_A_CHECK` (one) far tip a check: the first passes, the second is a hole.
+#[test]
+#[should_panic(expected = "a hole: 2 rays show sky past a far tip")]
+fn a_second_far_tip_in_one_check_is_a_hole() {
+    let mut far_tips = 0;
+    count_far_tip(&mut far_tips, "check");
+    assert_eq!(far_tips, 1);
+    count_far_tip(&mut far_tips, "check");
 }
 
 /// Panics unless [`compare_rays`] on `ray`, judged as the Formation walk judges it, fails with a
