@@ -4,12 +4,16 @@
 # base is built in a work tree and target folder of its own (target/load-base), so that neither
 # build can reuse the other's. Run it on a machine doing nothing else: each run prints the load and
 # the other builds and tests it saw. At the end it prints the medians of the times.
+# The memory budget sets the starting level of detail, so it sets how much ground is loaded: every
+# run is pinned to the same one (6 GiB, or BHAYANAK_MEMORY_MIB). A run on a machine with less free
+# prints a higher "starting LOD bias" and is not comparable.
 # Usage: scripts/region-load.sh [runs] (3 by default). REGION_LOAD_BASE names another base.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 runs=${1:-3}
 base=${REGION_LOAD_BASE:-origin/bench/load-near-main}
 tree=$PWD/target/load-base
+export BHAYANAK_MEMORY_MIB=${BHAYANAK_MEMORY_MIB:-6144}
 
 git worktree prune
 [ -e "$tree/.git" ] || git worktree add --detach "$tree" "$base"
@@ -37,9 +41,9 @@ for place in spawn coast; do
             esac
             echo "== $place, run $run, $build"
             others
-            out=$("$client" bench --load-near "$place" $switch | grep '^LOAD')
+            out=$("$client" bench --load-near "$place" $switch | grep -E '^LOAD|starting LOD bias')
             echo "$out"
-            sed "s/^/$build /" <<<"$out" >>"$log"
+            sed -n "s/^LOAD/$build LOAD/p" <<<"$out" >>"$log"
         done
     done
 done

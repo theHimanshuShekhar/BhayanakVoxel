@@ -2558,9 +2558,9 @@ Not cheap, and not changed here:
 
 ## The scene takes finished ground in by region (#577)
 
-The loader's arrivals used to go into the scene in arrival order, so one batch's bricks were spread over many of the scene's regions (8³ bricks), and each was packed, uploaded and built again for every batch that touched it. Now the bricks wait in the store until their **loading region** (8³ made bricks; 16³ until 2026-12-31) is ready (`bins/client/src/intake.rs`): nothing of it is still asked for, or it has a brick in the near bubble, or its oldest brick has waited 50 ms. Ready regions are taken in the order of the loader's queue. The workers also ask the generator, for the 24 bricks beside each job, whether each is solid all the way down, so the scene thread no longer does.
+The loader's arrivals used to go into the scene in arrival order, so one batch's bricks were spread over many of the scene's regions (8³ bricks), and each was packed, uploaded and built again for every batch that touched it. Now the bricks wait in the store until their **loading region** (8³ made bricks; 16³ until 2026-12-31) is ready (`bins/client/src/intake.rs`): nothing of it is still asked for, or it has a brick in the near bubble, or its oldest brick has waited 50 ms. Ready regions are taken in the order of the loader's queue. (At first the workers also asked the generator about the 24 bricks beside each job; that is removed, see below.)
 
-**Sizes.** The region and the 50 ms are a shape and a time, the same on every machine; nothing here is a budget. A batch is sized by the measured cost of a brick, as before, so a slow machine takes smaller ones. What waits is a 24-byte key and 4 bytes of answers for each brick, under 100 bytes a brick with the set that finds it (10 000 waiting is under 1 MB). The bricks are the store's, which they were already. The low-end profile does the same as a big machine.
+**Sizes.** The region and the 50 ms are a shape and a time, the same on every machine; nothing here is a budget. A batch is sized by the measured cost of a brick, as before, so a slow machine takes smaller ones. What waits is each brick's key and its urgency, about 150 bytes a brick with the set that finds it (10 000 waiting is under 2 MB). The bricks are the store's, which they were already. The low-end profile does the same as a big machine.
 
 The identity test (`taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers`) holds the scene's buffers equal at 1, 4 and all loader workers, and the drawn bricks equal to arrival order.
 
@@ -2602,3 +2602,35 @@ A temporary test (not kept) replayed fixed arrivals over a small made-up ground,
 | 64 | 1.21 | 1.07 (12% less) |
 
 This is small: the whole scene thread costs tens of µs a brick in the game, so a load should not be measurably sooner. It keeps nothing more in memory.
+
+### The 24 questions removed, and the loader by region (#768, 2027-01-01)
+
+**The 24 questions.** The workers asked the generator about the 24 bricks beside each job, so that the scene thread did not have to. The questions cost more than they saved, so they are gone. Coast, switch off: ground to 100 m was 142.2 s with them (2 runs) and 133.3 s without (3 runs); in the one round that ran both, 142.7 and 136.9 s. Loader worker time was 711 and 654 worker-s (714 and 669 in that round).
+
+**The intake's own cost.** A call of `Intake::take` went over every held region for every batch. Now a batch costs what has come and what it takes. In an early run at the coast, `take` fell from 71.5 s to 4.2 s with `--region-jobs` off, and from 2.5 s to 1.2 s with it on.
+
+**Measured** with `client bench --load-near`: daedalus, AMD Renoir graphics (shares memory), 8 threads, release, memory pinned with `BHAYANAK_MEMORY_MIB=6144` (starting LOD bias 1.5), one load at a time, no other build running when each load started. Pin the memory: without it, free memory sets the starting LOD bias, and the brick count then moves by more than the difference measured. Main is `origin/bench/load-near-main` (main with the measure). Medians, in seconds unless said.
+
+| Coast | main | switch off | switch on |
+| --- | --: | --: | --: |
+| Runs | 5 | 3 | 6 |
+| Ground to 25 m | 25.1 | 25.1 | 26.2 |
+| Ground to 100 m | 129.8 | 133.3 | 119.9 |
+| Scene thread packing | 54.7 | 57.5 | 45.3 |
+| Loader workers, worker-s | 654 | 654 | 594 |
+| Bricks arrived, thousands | 802 | 802 | 860 |
+
+| Spawn | main | switch off | switch on |
+| --- | --: | --: | --: |
+| Runs | 2 | 2 | 3 |
+| Ground to 25 m | 17.0 | 16.8 | 17.9 |
+| Ground to 100 m | 66.8 | 66.1 | 66.8 |
+| Scene thread packing | 20.9 | 20.4 | 13.7 |
+| Loader workers, worker-s | 325 | 320 | 325 |
+| Bricks arrived, thousands | 747 | 747 | 793 |
+
+- **Switch off:** near main. At the coast the scene thread spends about 2 to 3 s more, which is the intake's `take` (3.7 s in the run looked at).
+- **Switch on:** at the coast, 100 m comes about 10 s sooner and the scene thread does about 17% less. At Spawn, 100 m comes no sooner, though the scene thread does about a third less.
+- **More bricks with the switch on** (6 to 7% more arrive, 6 to 9% more are generated). They are not thrown away: none arrived that was already held, and at most 5 were dropped. Our reading, not proven: a job asks for its whole region, so some ground is made earlier than it would be.
+- **25 m comes about 1 s later with the switch on.** A region's job takes the queue place of its most urgent family, and one worker makes all of it (up to 64 families) before it looks at the queue again. So farther families of one region come before nearer families of the next. Two changes brought 25 m back to main's time at the coast, which shows the cause: one family a job (100 m then 131 s), and a check after each family that queues the rest again (100 m then 129 to 132 s). Both lose the gain at 100 m.
+- **Follow-up, not in the code:** the same check only near the camera. It is about 60 lines in `bins/client/src/loader.rs`. Two coast runs kept both (25 m 24.0 and 24.4 s, 100 m 117.5 and 118.3 s); two others were slow throughout (25 m 28.3 and 28.7 s, 100 m 134.6 and 134.9 s), with more CPU time for the same work, and at Spawn it did not help (slow period too). It also released far more regions by the 50 ms hold (90,553 against 1,904). It needs a decision on that and timing on a quiet machine.

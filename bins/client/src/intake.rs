@@ -13,7 +13,7 @@
 //! one is ready. Within a region the bricks come a scene region at a time, which matters when a
 //! bench run makes the loading region larger ([`set_region_shift`]).
 //!
-//! What is held is each brick's key, 24 bits of answers and its urgency: the bricks are the
+//! What is held is each brick's key and its urgency: the bricks are the
 //! store's. So it needs no budget of its own. The scene thread receives from the loader what the ready regions
 //! will not fill of its next batch, and a few besides so that new near ground is seen
 //! ([`Intake::to_receive`]). It takes the few only while fewer than
@@ -33,9 +33,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use brick_store::{BesideAnswers, BrickCoord};
+use brick_store::BrickCoord;
 use render::scene::REGION_BRICKS;
-use render::scene::select::Key;
+pub use render::scene::select::Key;
 
 /// The bricks asked for along each edge of a loading region, as a shift: 4, whose children are
 /// the bricks that are made, 8 a side (3.2 m at full detail, the size #768 measured). The one
@@ -78,13 +78,6 @@ pub fn set_region_shift(shift: u32) {
     REGION_SHIFT.store(shift, Ordering::Relaxed);
 }
 
-/// A brick whose children the store holds, waiting to be taken into the scene.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Finished {
-    pub key: Key,
-    pub beside: BesideAnswers,
-}
-
 /// How many regions each rule made ready, for the load measure.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MadeReady {
@@ -105,7 +98,7 @@ type Rank<U> = (bool, bool, U);
 /// A brick held, and its urgency and whether it is near, once asked.
 #[derive(Debug)]
 struct Waiting<U> {
-    brick: Finished,
+    brick: Key,
     urgency: Option<(U, bool)>,
 }
 
@@ -162,7 +155,7 @@ impl<U: Ord + Clone> Held<U> {
             self.best = None;
         }
         for waiting in &mut self.bricks[self.ranked..] {
-            let (urgent, near) = urgency(waiting.brick.key);
+            let (urgent, near) = urgency(waiting.brick);
             self.near += usize::from(near);
             if self.best.as_ref().is_none_or(|best| *best < urgent) {
                 self.best = Some(urgent.clone());
@@ -173,7 +166,7 @@ impl<U: Ord + Clone> Held<U> {
     }
 
     /// Takes out the next brick in the order; the bricks are ranked and sorted.
-    fn pop(&mut self) -> Option<Finished> {
+    fn pop(&mut self) -> Option<Key> {
         let waiting = self.bricks.pop()?;
         self.ranked -= 1;
         self.near -= usize::from(waiting.urgency.is_some_and(|(_, near)| near));
@@ -230,11 +223,11 @@ impl<U> Default for Intake<U> {
 impl<U: Ord + Clone> Intake<U> {
     /// Holds `brick`, which arrived at `now`, no earlier than the bricks before it. One held
     /// already is not held twice.
-    pub fn push(&mut self, brick: Finished, now: Instant) {
-        if !self.held.insert(brick.key) {
+    pub fn push(&mut self, brick: Key, now: Instant) {
+        if !self.held.insert(brick) {
             return;
         }
-        let region = block(brick.key, self.shift);
+        let region = block(brick, self.shift);
         let held = self.regions.entry(region).or_insert_with(|| {
             self.holding.push_back((now, region));
             Held::new(now)
@@ -291,7 +284,7 @@ impl<U: Ord + Clone> Intake<U> {
     pub fn keys(&self) -> Vec<Key> {
         let regions = self.regions.values();
         regions
-            .flat_map(|held| held.bricks.iter().map(|w| w.brick.key))
+            .flat_map(|held| held.bricks.iter().map(|w| w.brick))
             .collect()
     }
 
@@ -322,7 +315,7 @@ impl<U: Ord + Clone> Intake<U> {
         age: impl Fn(Instant) -> Duration,
         waiting: impl Fn(Region) -> bool,
         urgency: impl Fn(Key) -> (U, bool),
-        out: &mut Vec<Finished>,
+        out: &mut Vec<Key>,
     ) {
         if most == 0 {
             return;
@@ -364,14 +357,14 @@ impl<U: Ord + Clone> Intake<U> {
             held.place = None;
             if !held.sorted {
                 held.bricks.sort_unstable_by(|a, b| {
-                    let of = |w: &Waiting<U>| (block(w.brick.key, SCENE_SHIFT), w.brick.key);
+                    let of = |w: &Waiting<U>| (block(w.brick, SCENE_SHIFT), w.brick);
                     of(b).cmp(&of(a))
                 });
                 held.sorted = true;
             }
             for _ in 0..left.min(held.bricks.len()) {
                 let brick = held.pop().expect("as many as it holds");
-                self.held.remove(&brick.key);
+                self.held.remove(&brick);
                 self.ready_bricks -= 1;
                 out.push(brick);
                 left -= 1;
@@ -445,11 +438,8 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    fn brick(level: usize, x: i32, y: i32, z: i32) -> Finished {
-        Finished {
-            key: (level, BrickCoord([x, y, z])),
-            beside: BesideAnswers::default(),
-        }
+    fn brick(level: usize, x: i32, y: i32, z: i32) -> Key {
+        (level, BrickCoord([x, y, z]))
     }
 
     /// Takes all that is ready, nothing having waited `hold`, with `waiting` regions still coming
@@ -464,7 +454,7 @@ mod tests {
             |(_, coord)| (-coord.0.iter().map(|c| c.abs()).sum::<i32>(), false),
             &mut out,
         );
-        out.into_iter().map(|b| b.key).collect()
+        out
     }
 
     #[test]
@@ -472,15 +462,12 @@ mod tests {
         let mut intake = Intake::default();
         let now = Instant::now();
         let here = brick(1, 0, 0, 0);
-        let coming = region_of(here.key);
+        let coming = region_of(here);
         intake.push(here, now);
         intake.push(brick(1, 9, 0, 0), now);
-        assert_eq!(ready(&mut intake, 100, &[coming]), [brick(1, 9, 0, 0).key]);
+        assert_eq!(ready(&mut intake, 100, &[coming]), [brick(1, 9, 0, 0)]);
         intake.push(brick(1, 3, 3, 3), now);
-        assert_eq!(
-            ready(&mut intake, 100, &[]),
-            [here.key, brick(1, 3, 3, 3).key]
-        );
+        assert_eq!(ready(&mut intake, 100, &[]), [here, brick(1, 3, 3, 3)]);
         assert!(intake.is_empty());
     }
 
@@ -572,7 +559,7 @@ mod tests {
             let mut out = Vec::new();
             let urgency = |(_, coord): Key| (sign * coord.0[0], false);
             intake.take(1, version, |_| Duration::ZERO, |_| false, urgency, &mut out);
-            out[0].key.1.0[0]
+            out[0].1.0[0]
         };
         assert_eq!(take(&mut intake, 1, -1), 0);
         assert_eq!(take(&mut intake, 1, -1), 1, "the begun region is finished");
@@ -590,15 +577,15 @@ mod tests {
         let mut intake = Intake::default();
         let here = brick(1, 0, 0, 0);
         intake.push(here, Instant::now());
-        assert_eq!(ready(&mut intake, 8, &[region_of(here.key)]), []);
+        assert_eq!(ready(&mut intake, 8, &[region_of(here)]), []);
         assert_eq!(ready(&mut intake, 8, &[]), [], "nothing told it");
-        intake.stopped_waiting(region_of(here.key));
-        assert_eq!(ready(&mut intake, 8, &[]), [here.key]);
+        intake.stopped_waiting(region_of(here));
+        assert_eq!(ready(&mut intake, 8, &[]), [here]);
     }
 
     #[test]
     fn the_order_is_urgency_then_scene_region_whatever_order_they_came_in() {
-        let mut keys: Vec<Finished> = (0..16)
+        let mut keys: Vec<Key> = (0..16)
             .flat_map(|x| (0..3).map(move |y| brick(2, x, y * 5, 0)))
             .collect();
         // At 2 a loading region is one scene region; at 3 it is eight, which is what the order
@@ -608,8 +595,8 @@ mod tests {
         }
     }
 
-    fn order_at(shift: u32, keys: &mut [Finished]) {
-        let taken = |keys: &[Finished], most: usize| {
+    fn order_at(shift: u32, keys: &mut [Key]) {
+        let taken = |keys: &[Key], most: usize| {
             let mut intake = Intake {
                 shift,
                 ..Intake::default()
@@ -632,11 +619,7 @@ mod tests {
         assert_eq!(taken(keys, 7), first);
         keys.rotate_left(11);
         assert_eq!(taken(keys, 1000), first);
-        assert_eq!(
-            first[0],
-            brick(2, 0, 0, 0).key,
-            "the most urgent region first"
-        );
+        assert_eq!(first[0], brick(2, 0, 0, 0), "the most urgent region first");
         // Each scene region's bricks come together.
         let mut seen = Vec::new();
         for &key in &first {
