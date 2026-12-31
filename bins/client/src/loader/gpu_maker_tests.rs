@@ -178,7 +178,7 @@ fn how_much_cpu_time_a_filled_region_saves() {
     let planet = Arc::new(
         Planet::new(crate::world_map().0)
             .with_water_reach(crate::reach_metres(crate::game_tier()))
-            .with_levers(planet_gen::planet::Levers::for_profile(&machine::profile())),
+            .with_levers(planet_gen::planet::levers::Levers::for_profile(&machine::profile())),
     );
     let maker = planet_gen::heights::HeightMaker::new(planet.map());
     let source = PlanetSource::new((*planet).clone());
