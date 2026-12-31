@@ -11,6 +11,7 @@
 //! The tables are rounded from `f64` values that use only IEEE basic operations (ADR 0003), so
 //! they are the same on every machine, and both sides read the same tables.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::{JITTER, RISER, SEA_GUARD, SOFT_LEAST, SOFT_MOST, Strata};
@@ -243,7 +244,7 @@ pub fn step(
 /// The strata of one Planet, ready to be written as flat tables.
 pub struct Tables<'a> {
     map: &'a WorldMap,
-    strata: Strata,
+    strata: Cow<'a, Strata>,
 }
 
 /// The cell table of one batch of tiles.
@@ -256,13 +257,25 @@ pub struct Cells {
 }
 
 impl<'a> Tables<'a> {
+    #[cfg(test)]
     pub fn new(map: &'a WorldMap) -> Tables<'a> {
         let strata = Strata::new(map);
         assert!(
             strata.cell.fract() == 0.0 && (strata.cell as u32).is_power_of_two(),
             "a cell the step cannot index by shifting"
         );
-        Tables { map, strata }
+        Tables {
+            map,
+            strata: Cow::Owned(strata),
+        }
+    }
+
+    /// The tables of strata that are already made.
+    pub(crate) fn view(map: &'a WorldMap, strata: &'a Strata) -> Tables<'a> {
+        Tables {
+            map,
+            strata: Cow::Borrowed(strata),
+        }
     }
 
     /// `fine >> cell_shift` is a point's cell.

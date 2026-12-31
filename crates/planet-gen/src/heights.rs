@@ -7,8 +7,8 @@
 //! A tile is [`TILE`] by [`TILE`] points of one cube face, evenly spaced by angle: the points of a
 //! level `L` tile are `2^L` Voxels apart at sea level. Heights are in 1/256 Voxel over the sea.
 //!
-//! The brick maker does not read these heights yet: it asks [`crate::planet::Planet`] for the
-//! ground of one point at a time, in `f64`, and the two differ by up to some Voxels of rounding.
+//! The brick maker reads them: [`crate::planet::Planet`] blends the ground between tile points,
+//! with the rivers and lakes cut through them.
 //!
 //! The only `f64` here is in the tables made once per Planet, with IEEE basic operations only
 //! (ADR 0003).
@@ -22,8 +22,11 @@ mod ridge;
 mod tests;
 mod warp;
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use crate::fixed::{mix, scale_q16, signed_mul, smooth_q16};
-use crate::strata::whole;
+use crate::strata::{Strata, whole};
 use crate::world_map::WorldMap;
 
 /// Points along a tile's side.
@@ -153,32 +156,89 @@ fn shares(elevation: i32, rough: i32) -> [u32; 3] {
     [detail, smooth_q16(high), rs]
 }
 
-/// Makes the tile heights of one Planet.
-pub struct HeightMaker<'a> {
-    map: &'a WorldMap,
-    texels: map::Texels<'a>,
+/// One point of a tile, with what the brick maker needs besides [`TileHeights`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Raw {
+    /// The point on the sea sphere, in 1/256 lattice point (1/128 Voxel).
+    pub fine: [i32; 3],
+    /// The map's elevation there, in 1/256 Voxel over the sea.
+    pub elevation: i32,
+    /// The ground, as [`TileHeights::ground`].
+    pub ground: i32,
+    /// The Glaciers' surface, as [`TileHeights::ice`].
+    pub ice: i32,
+}
+
+/// What a [`HeightMaker`] works out once for a Planet, owned, so that it can be kept beside the
+/// map and used again.
+pub(crate) struct Prepared {
     params: Params,
     salts: [u64; 7],
     /// The Relief's stretch of heights over and under the sea, Q16.
     stretch: [i32; 2],
-    strata: whole::Tables<'a>,
+    strata: Strata,
     beds: Vec<i32>,
 }
 
+impl Prepared {
+    /// `None` for a Planet too small for tile heights (see [`MIN_RADIUS`]).
+    pub(crate) fn new(map: &WorldMap) -> Option<Prepared> {
+        (map.radius() >= MIN_RADIUS).then(|| {
+            let strata = Strata::new(map);
+            let beds = whole::Tables::view(map, &strata).beds();
+            let (over, under) = map.stretch();
+            Prepared {
+                params: Params::new(map),
+                salts: noise::detail_salts(map.seed()),
+                stretch: [over, under].map(|s| (s * 65536.0).round() as i32),
+                strata,
+                beds,
+            }
+        })
+    }
+}
+
+/// The least sea radius in Voxels that tile heights are made for.
+pub(crate) const MIN_RADIUS: i32 = 1 << 18;
+
+impl Prepared {
+    /// The strata the heights step by.
+    pub(crate) fn strata(&self) -> &Strata {
+        &self.strata
+    }
+}
+
+/// Makes the tile heights of one Planet.
+pub struct HeightMaker<'a> {
+    map: &'a WorldMap,
+    texels: map::Texels<'a>,
+    prepared: Cow<'a, Arc<Prepared>>,
+}
+
 impl<'a> HeightMaker<'a> {
+    /// # Panics
+    ///
+    /// If the Planet's sea radius is under 2^18 Voxels.
     pub fn new(map: &'a WorldMap) -> HeightMaker<'a> {
-        let strata = whole::Tables::new(map);
-        let beds = strata.beds();
-        let (over, under) = map.stretch();
+        let prepared = Prepared::new(map).expect("a sea radius of at least 2^18 Voxels");
         HeightMaker {
             map,
             texels: map::Texels::new(map),
-            params: Params::new(map),
-            salts: noise::detail_salts(map.seed()),
-            stretch: [over, under].map(|s| (s * 65536.0).round() as i32),
-            strata,
-            beds,
+            prepared: Cow::Owned(Arc::new(prepared)),
         }
+    }
+
+    /// A maker that reads what was prepared before. Costs next to nothing.
+    pub(crate) fn with(map: &'a WorldMap, prepared: &'a Arc<Prepared>) -> HeightMaker<'a> {
+        HeightMaker {
+            map,
+            texels: map::Texels::new(map),
+            prepared: Cow::Borrowed(prepared),
+        }
+    }
+
+    fn strata(&self) -> whole::Tables<'_> {
+        whole::Tables::view(self.map, &self.prepared.strata)
     }
 
     /// The heights of the tile `key`, on this thread.
@@ -197,8 +257,26 @@ impl<'a> HeightMaker<'a> {
         let cells = self.cells(&tiles, threads);
         let numbered: Vec<usize> = (0..tiles.len()).collect();
         machine::par_map(&numbered, 1, threads, |&n| {
-            self.make(&tiles[n], n, &cells.words)
+            let mut out = TileHeights {
+                ground: Vec::with_capacity(POINTS),
+                ice: Vec::with_capacity(POINTS),
+            };
+            self.make(&tiles[n], n, &cells.words, all_steps(), |raw| {
+                out.ground.push(raw.ground);
+                out.ice.push(raw.ice);
+            });
+            out
         })
+    }
+
+    /// The points `steps` (each `[along the first axis, along the second]`, under [`TILE`]) of
+    /// the tile `key`, on this thread: the same numbers as the whole tile has.
+    pub(crate) fn points(&self, key: TileKey, steps: impl Iterator<Item = [usize; 2]>) -> Vec<Raw> {
+        let tile = [self.checked(key)];
+        let cells = self.cells(&tile, 1);
+        let mut out = Vec::with_capacity(steps.size_hint().0);
+        self.make(&tile[0], 0, &cells.words, steps, |raw| out.push(raw));
+        out
     }
 
     fn checked(&self, key: TileKey) -> point::Tile {
@@ -219,7 +297,7 @@ impl<'a> HeightMaker<'a> {
         let boxes: Vec<_> = tiles
             .iter()
             .map(|tile| {
-                self.strata.stepped_at(tile.level).then(|| {
+                self.strata().stepped_at(tile.level).then(|| {
                     // Each component of a point's place is monotone between the tile's edges and
                     // the face's middle lines, so those nine points bound it.
                     let steps = |a: usize| {
@@ -229,7 +307,7 @@ impl<'a> HeightMaker<'a> {
                     let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
                     for i in steps(0) {
                         for j in steps(1) {
-                            let fine = point::point_of(&self.params, tile, i, j).fine;
+                            let fine = point::point_of(&self.prepared.params, tile, i, j).fine;
                             for a in 0..3 {
                                 // Room for the rounding of the projection.
                                 low[a] = low[a].min(fine[a] - 16);
@@ -241,29 +319,37 @@ impl<'a> HeightMaker<'a> {
                 })
             })
             .collect();
-        self.strata.cells_on(&boxes, threads)
+        self.strata().cells_on(&boxes, threads)
     }
 
-    /// Tile `n` of a batch; `cells` is the batch's strata cell table.
-    fn make(&self, tile: &point::Tile, n: usize, cells: &[i32]) -> TileHeights {
-        let params = &self.params;
+    /// The points `steps` of tile `n` of a batch, in order; `cells` is the batch's strata cell
+    /// table.
+    fn make(
+        &self,
+        tile: &point::Tile,
+        n: usize,
+        cells: &[i32],
+        steps: impl Iterator<Item = [usize; 2]>,
+        mut put: impl FnMut(Raw),
+    ) {
+        let prepared = &**self.prepared;
+        let params = &prepared.params;
         let glaciers = self.map.glaciers();
-        let mut out = TileHeights {
-            ground: Vec::with_capacity(POINTS),
-            ice: Vec::with_capacity(POINTS),
-        };
+        let cell_shift = self.strata().cell_shift();
         // Caches of pure values: they change no result.
         let mut warp = warp::Cells::default();
         let mut noise = noise::NoiseCells::default();
         let mut block = ice::IceBlock::default();
         let mut quad = map::Quad::default();
         let mut ridge = None;
-        let angles: [[(bool, u32, u32); TILE]; 2] = std::array::from_fn(|a| {
-            std::array::from_fn(|step| point::angle_of(params, tile, a, step as i32))
-        });
-        for index in 0..POINTS {
-            let (i, j) = (index % TILE, index / TILE);
-            let p = point::point_at(params, tile, angles[0][i], angles[1][j]);
+        let mut angles: [[Option<(bool, u32, u32)>; TILE]; 2] = [[None; TILE]; 2];
+        for [i, j] in steps {
+            let mut angle = |a: usize, step: usize| {
+                *angles[a][step]
+                    .get_or_insert_with(|| point::angle_of(params, tile, a, step as i32))
+            };
+            let (a, b) = (angle(0, i), angle(1, j));
+            let p = point::point_at(params, tile, a, b);
             let moved = warp::offset(params, p.at, p.level, &mut warp);
             let place = self
                 .texels
@@ -277,29 +363,37 @@ impl<'a> HeightMaker<'a> {
             } else {
                 0
             };
-            let detail = noise::height(&self.salts, p.at, p.level, &mut noise);
+            let detail = noise::height(&prepared.salts, p.at, p.level, &mut noise);
             let height = elevation
                 + scale_q16(detail, detail_share)
                 + scale_q16(scale_q16(ridged, ridge_share), rs);
             let step = whole::step(
-                &self.beds,
+                &prepared.beds,
                 cells,
-                self.strata.cell_shift(),
+                cell_shift,
                 n,
                 p.fine,
                 height,
                 rough,
                 p.level,
             );
-            out.ground.push(height + step.shift);
             let (face, x, y) = place;
             let top = ice::sample(glaciers, face, x, y, &mut block);
-            out.ice.push(if top == NO_ICE {
-                NO_ICE
-            } else {
-                signed_mul(top, self.stretch[usize::from(top < 0)], 16)
+            put(Raw {
+                fine: p.fine,
+                elevation,
+                ground: height + step.shift,
+                ice: if top == NO_ICE {
+                    NO_ICE
+                } else {
+                    signed_mul(top, prepared.stretch[usize::from(top < 0)], 16)
+                },
             });
         }
-        out
     }
+}
+
+/// Every point of a tile, row by row.
+fn all_steps() -> impl Iterator<Item = [usize; 2]> {
+    (0..POINTS).map(|n| [n % TILE, n / TILE])
 }
