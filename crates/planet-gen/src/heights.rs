@@ -183,8 +183,12 @@ pub(crate) struct Prepared {
 impl Prepared {
     /// `None` for a Planet too small for tile heights (see [`MIN_RADIUS`]).
     pub(crate) fn new(map: &WorldMap) -> Option<Prepared> {
+        Prepared::with(map, Strata::new(map))
+    }
+
+    /// [`Prepared::new`] with the Planet's own `strata`, whose steps the heights have.
+    pub(crate) fn with(map: &WorldMap, strata: Strata) -> Option<Prepared> {
         (map.radius() >= MIN_RADIUS).then(|| {
-            let strata = Strata::new(map);
             let beds = whole::Tables::view(map, &strata).beds();
             let (over, under) = map.stretch();
             Prepared {

@@ -808,6 +808,12 @@ impl Planet {
     #[doc(hidden)]
     pub fn with_strata_scale(mut self, scale: f64) -> Planet {
         self.strata = self.strata.scaled(scale);
+        // The tiles have the steps in their heights: these are other tiles.
+        self.tiles = Arc::new(tiles::Tiles::with_strata(
+            &self.map,
+            machine::profile().tile_cache_budget(),
+            self.strata.clone(),
+        ));
         self
     }
 

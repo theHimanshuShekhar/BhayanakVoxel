@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use crate::detail;
 use crate::heights::{HeightMaker, NO_ICE, POINTS, Prepared, Scratch, TILE, TileKey};
 use crate::rivers;
+use crate::strata::Strata;
 use crate::world_map::WorldMap;
 
 /// No river or lake at a point.
@@ -200,7 +201,17 @@ fn atan(x: f64) -> f64 {
 impl Tiles {
     /// Tiles for `map`'s Planet, held in at most `budget` bytes.
     pub(crate) fn new(map: &WorldMap, budget: u64) -> Tiles {
-        let prepared = Prepared::new(map).map(Arc::new);
+        Tiles::of(Prepared::new(map), map, budget)
+    }
+
+    /// [`Tiles::new`] for a Planet whose strata are not the map's own: the tiles' heights have
+    /// their steps, and nothing is shared with other tiles.
+    pub(crate) fn with_strata(map: &WorldMap, budget: u64, strata: Strata) -> Tiles {
+        Tiles::of(Prepared::with(map, strata), map, budget)
+    }
+
+    fn of(prepared: Option<Prepared>, map: &WorldMap, budget: u64) -> Tiles {
+        let prepared = prepared.map(Arc::new);
         // A face's points reach an angle of π/4 from its middle, and tiles must stay within a
         // radian, with a tile to spare: 64 · 2^L ≤ 0.21 radius.
         let levels = (map.radius() / 300).checked_ilog2().unwrap_or(0) as u8;

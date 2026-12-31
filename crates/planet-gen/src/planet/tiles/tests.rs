@@ -179,3 +179,19 @@ fn air_and_solid_are_only_said_of_bricks_that_the_tiles_ground_makes_so() {
     }
     assert!(checked > 500, "only {checked} bricks were proved anything");
 }
+
+#[test]
+fn a_planet_with_other_strata_has_heights_from_its_own_tiles() {
+    let planet = planet();
+    let plain = planet.clone().with_strata_scale(0.0);
+    assert!(!Arc::ptr_eq(&planet.tiles, &plain.tiles));
+    // Somewhere the beds step the ground, and only the Planet with beds has that step.
+    let stepped = (0..6000).any(|n| {
+        // Directions from whole numbers: spread over the Planet, never zero.
+        let up = [(97, 48.5), (89, 44.5), (83, 41.5)].map(|(m, half)| f64::from(n % m) - half);
+        let length = up.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let point = up.map(|c| c / length * planet.shape.sea);
+        planet.ground_height(point) != plain.ground_height(point)
+    });
+    assert!(stepped, "no step in 6000 places");
+}
