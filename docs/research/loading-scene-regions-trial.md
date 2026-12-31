@@ -14,7 +14,7 @@ dev box. The dominant cost was the header update: `sync_header` calls `Selection
 and on the old path that walks every stuck brick on every batch. In the 100 m Spawn run it was
 **60.1 s of 95.7 s** of packing (62.8%).
 
-I built two cheap changes, each selectable from one build with `BVX_SCENE_OLD`:
+I built three cheap changes, each selectable from one build with `BVX_SCENE_OLD`:
 
 1. **Distance heaps for stuck bricks** (`BVX_SCENE_OLD=stuck` turns it off). While the camera and
    bands stand, each level keeps a heap of stuck bricks by distance. The header then reads the
@@ -26,14 +26,24 @@ I built two cheap changes, each selectable from one build with `BVX_SCENE_OLD`:
    The new path drops keys that are not in the selection before sorting. The result is the same.
    Beside time fell from 5.41 s to 1.28 s in the two 100 m profiles (different work counts; per
    arrival 38 µs to 23 µs), and 0.05 s to 0.03 s in the fixed-arrival test.
+3. **Reuse resident child answers in the probe** (`BVX_SCENE_OLD=answers` turns it off). The loader
+   already sends what the source says of each parent's eight children, and the store keeps it
+   beside the parent's resident mark. The new probe reads that once for the parent, reads unheld
+   children from it, and asks a face neighbour's parent answers only when the face is reached.
+   `probe.read` fell about 39% per probe across four old/new pairs, and `select.probe` fell 4–7%
+   per probe in the two lighter pairs. Wall time did not move beyond noise: the gain is about
+   0.1–0.2 s of a 20–26 s load, under 1%. `probe.faces` and `select.beside` still dominate
+   selection.
 
-`BVX_SCENE_OLD=all` runs the old path. The new path is the default.
+`BVX_SCENE_OLD=all` runs the old path. The new path is the default. `BVX_SCENE_OLD=answers`
+turns off only the third change; `stuck` and `beside` turn off the first two.
 
 I did **not** build worker-side region packing. After the header fix, selection is the largest
-remaining cost (47.8% of packing; `select.probe` alone 27.1%), and region writes are 14.3%. Moving
-the write to loader workers could at best remove a few seconds of a 13 s dev-box pack, not make
-packing several times faster. The region-block design is still the right next step for GPU-made or
-disk-read regions; what it must hand over is below.
+remaining cost (47.8% of packing; `select.probe` alone 27.1%), and region writes are 14.3%. The
+answers reuse is a small step inside `select.probe`; `probe.faces` is now the largest part of it.
+Moving the write to loader workers could at best remove a few seconds of a 13 s dev-box pack, not
+make packing several times faster. The region-block design is still the right next step for
+GPU-made or disk-read regions; what it must hand over is below.
 
 On the dev box in **today** mode, wall time is now mostly loader ground generation. The faster
 scene thread stops holding the loader back, so 100 m wall times barely move and are noisy. The
@@ -110,7 +120,9 @@ fixed-arrival test below shows a smaller header gain (8×) than the real runs (a
 ## Profile after the changes
 
 Same command, new path, 12 threads and 4.4 GiB held, 100 m Spawn today. This run arrived 56,281
-times (230,006 parents, 387,112 bricks arrived). `pack_ms` was 12.97 s; `upload_ms` 3.84 s.
+times (230,006 parents, 387,112 bricks arrived). `pack_ms` was 12.97 s; `upload_ms` 3.84 s. This
+profile is after the header and beside changes, before the answers reuse; the next selection
+section measures that change.
 
 | Timer | Seconds | Share of 12.97 s pack | Calls |
 |---|---:|---:|---:|
@@ -162,25 +174,66 @@ worker-seconds of generation), so the scene thread's speedup is hidden. The old 
 27.06 s against 17.58 s here (1.5×), while the profiled pair above was 36.7 s against 13.0 s with
 different arrival counts. Use the 4090 floor-mode commands below for the real comparison.
 
+## Selection probe after answers reuse
+
+The loader sends `ChildAnswers` for each parent, and the store keeps them beside the resident mark
+(`BrickStore::set_children_answers`). Before this change, every probe asked the store again for
+each child and for each face of a full child. The new path:
+
+- reads the parent's answers once and uses them to read the eight children: a held brick is read
+  as it is; an unheld child is a full stand-in if the source proves it solid, air otherwise;
+- uses the parent's air answer for the air-ground check instead of looking it up again;
+- for a full child, asks the answers of the parent beside a face only when that face is actually
+  checked, and keeps the answer for all eight children of the parent. Held neighbours are read
+  from the store and do not ask for answers.
+
+The old path stays behind `BVX_SCENE_OLD=answers` (and `all`).
+
+Profile pair, 50 m at Spawn, today mode, `NEAR_ONLY=1 TRIAL_NEARS=2 NO_GPU=1 ORACLE_PASSES=base
+TRIAL_PROF=1`, one old run (`BVX_SCENE_OLD=answers`) then one new run with the same command. This
+pair ran while the shared box was lightly loaded (near 50 m took 26.2 s old, 25.8 s new). The two
+runs did slightly different work (frames 904 old, 879 new; arrive calls 38,206 old, 37,137 new),
+so per-call times are the useful measure:
+
+| Timer | Old µs/call | New µs/call | Change |
+|---|---:|---:|---:|
+| `probe.read` (per probe) | 2.52 | 1.43 | −43% |
+| `probe.air` (per air child) | 0.60 | 0.56 | −7% |
+| `probe.faces` (per non-air child) | 3.44 | 3.57 | +4% (noise) |
+| `probe.water` (per full all-round child) | 0.90 | 0.81 | −10% |
+| `probe.sealed` (per buried child) | 0.68 | 0.64 | −6% |
+| `select.probe` (per probe) | 14.34 | 13.37 | −6.8% |
+| `select` (per arrive call) | 129.8 | 122.3 | −5.8% |
+
+Four old/new pairs in all (two under heavy shared-box load, two lighter): `probe.read` fell from
+2.65 to 1.62 µs per probe (−39%), `probe.air` from 0.81 to 0.71 µs per child (−12%), `probe.faces`
+from 3.89 to 4.09 µs per non-air child (+5%, probably noise or cache cost), `select.probe` from
+16.15 to 15.48 µs per probe (−4.1%) and `select` from 116.3 to 114.5 µs per arrive call (−1.5%).
+In the two lighter pairs `select.probe` fell 4.8% and 6.8% per probe. Wall time did not move beyond
+noise: near 50 m was 26.2 s old vs 25.8 s new in the final pair, and 28.6 vs 27.1 s in the pair
+before. The gain is real but small: about 0.1–0.2 s of a 20–26 s load, under 1%. In the final pair
+`probe.read` fell from 0.47 s to 0.27 s, while `probe.faces` was still 1.93–2.02 s. Selection still
+takes about 45–50% of pack time; the next selection work is faces and beside, not writes.
+
+The probe sub-timers (`probe.read`, `probe.air`, `probe.faces`, `probe.water`, `probe.sealed`) are
+trial-only and count single-brick `probe()` calls as well as `probe_children`; they are on only
+with `TRIAL_PROF=1`. They nest inside `select.probe`, so their times do not add up to it.
+
 ## Fixed-arrival CPU-only test (same arrivals, no generation in timed part)
 
 `scene::rings::tests::trial_scene_arrivals_without_generation` in
 `crates/render/src/scene/rings.rs` (ignored by default). It builds one generated ground store,
-streams it from level 4, and feeds the scene 4,909 arrive calls (19,635 parents, 856 regions,
-10,575 region writes, 3,781 runs, stuck peak 14,314). It takes 0.25–0.34 s total. Measured:
-
-| Timer | Old (`BVX_SCENE_OLD=all`) | New | New + old beside (`BVX_SCENE_OLD=beside`) |
-|---|---:|---:|---:|
-| Total loop | 0.34 s | 0.25 s | 0.25 s |
-| `select` | 0.15 s | 0.14 s | 0.14 s |
-| `select.probe` | 0.05 s | 0.05 s | 0.05 s |
-| `select.beside` | 0.05 s | 0.03 s | 0.05 s |
-| `patch.header` | 0.08 s | 0.01 s | 0.01 s |
-| `write` | 0.04 s | 0.03 s | 0.04 s |
-
-This test keeps the same arrivals for old and new. Its stuck set is larger than `MANY_STUCK`, so
-the old header used the bound/scan path and the heap gain is smaller (8×) than in the real runs
-where the stuck set stayed under 4,096.
+sets a deterministic source (`TrialSource`: rock below the generated region, air above it, unknown
+between), streams it from level 4, and feeds the scene 5,694 arrive calls (22,774 parents, 690
+regions, 10,741 region writes, 4,789 runs, stuck peak 16,524). The source makes the test cover the
+answers path too: `store.set_children_answers` is called on every arrival. Old
+(`BVX_SCENE_OLD=all` or `answers`) and new counts are identical. On the shared box the loop took
+0.30–0.34 s old and 0.30–0.34 s new (`select` 0.20–0.23 s, `select.probe` 0.09–0.11 s,
+`select.beside` 0.03–0.05 s, `patch.header` 0.00–0.01 s, `write` 0.04 s); the 0.01 s timer step is
+too coarse to show the answers gain. Before the source was added, the same test measured 0.34 s old
+vs 0.25 s new for the header and beside changes. It is now mainly an equality check for selection;
+its stuck set is larger than `MANY_STUCK`, so the old header uses the bound/scan path and the heap
+gain is smaller than in the real runs where the stuck set stayed under 4,096.
 
 ## Design built
 
@@ -193,17 +246,33 @@ where the stuck set stayed under 4,096.
   the batches in that frame.
 - `crates/render/src/scene/select.rs`: `arrived` keeps only keys present in `self.nodes` before
   sorting and deduping `beside`. This is the same set of keys the old loop would have checked.
-- `crates/render/src/scene/trial.rs`: `BVX_SCENE_OLD` selector (`all`, `stuck`, `beside`), plus
-  trial counters for stuck heap calls, old-path calls, heap builds and peak stuck count.
-- `crates/render/src/scene/rings.rs`: ignored fixed-arrival test above.
+- `crates/render/src/scene/select.rs`: `ProbeContext`, `FaceAnswers` and `read_child` reuse the
+  parent's resident answers for child reads, air-ground checks and face checks. `FaceAnswers`
+  looks up a neighbouring parent's answers only when an unheld face is reached and keeps them for
+  the parent's other children. `BVX_SCENE_OLD=answers` keeps the old per-child/per-face lookups.
+- `crates/brick-store/src/lod.rs`: `ChildAnswers::solid_below` and `air_below` are public.
+- `crates/brick-store/src/store.rs`: `children_answers`, `is_full_known_with` and
+  `is_full_known_with_answers` read the kept answers; `is_full_known` delegates to the same path
+  with none. The existing kept-answers test now also checks these methods against the old answers
+  with and without a source, held edits, and eviction.
+- `crates/render/src/scene/trial.rs`: `BVX_SCENE_OLD` selector (`all`, `stuck`, `beside`,
+  `answers`), trial counters for stuck heap calls, old-path calls, heap builds and peak stuck
+  count, and the probe sub-timers.
+- `crates/render/src/scene/rings.rs`: ignored fixed-arrival test above, now with a source and
+  answers.
 - `BVX_CHECK_STUCK=1` in a test build compares every heap answer against a full walk of `stuck`
   and fails on any difference. It is off by default so test timings are not distorted. The
   `scene::` tests passed with it on (122 passed, 1 ignored, plus the trial test ignored).
 
 No new buffer layout was added. The drawn bricks, levels, Voxels and GPU words are the old path's
-by construction: the heap returns the same `nearest_stuck` result (checked against the walk), and
-the beside filter only removes keys the old loop skipped. The existing scene tests and the
-1/4/all-thread tests below passed.
+by construction: the heap returns the same `nearest_stuck` result (checked against the walk), the
+beside filter only removes keys the old loop skipped, and the answers path reads the same child
+and face facts the store gave before. For an unheld child of a resident parent, the old path read
+it as a full stand-in exactly when the source proved it solid and air otherwise; the new path uses
+the parent's kept answer for the same question. The fixed-arrival test with a source and answers
+gives identical counts old and new. The scene tests passed with `BVX_CHECK_STUCK=1` (122 passed,
+0 failed, 2 ignored), and `following`, `layout`, the loader 1/4/all-thread test and the lake
+drawn-set 1/4/all-thread test passed.
 
 ## Region size constant
 
@@ -244,7 +313,9 @@ above (mean ~39 writes per region; ~16× copied words; ~19× uploaded bytes agai
 - Worker-side packing and region-relative blocks are not built. The measured write share was
   6.5% old and 14.3% after the header fix, so this was not the first bottleneck.
 - Selection is still on the scene thread. `select.probe` is 27.1% of the new pack and `select`
-  is 47.8% in total; splitting selection is the next big win.
+  is 47.8% in total. The answers reuse cut `probe.read` by about 39% per probe but is only a small
+  step; `probe.faces` (about 2.0 s in the final pair) and `select.beside` (about 0.7 s) are the
+  next selection costs. Splitting selection or making faces cheaper is the next big win.
 - Moving camera: the heap is rebuilt once per camera/bands change. A static camera gets the full
   gain. For a very large stuck set, the old bound/scan path may still be cheaper than rebuilding a
   huge heap on every camera move; this was not measured on the 4090.
@@ -264,6 +335,12 @@ Measured on the 100 m Spawn runs:
   process peak working set **2,653 MiB**, peak commit **4,077 MiB** (fewer bricks arrived).
 - Old path, 5-thread 7.8 GiB run: scene used peak **83 MiB**, reserved **518 MiB**; process peak
   working set **4,735 MiB**, peak commit **6,921 MiB**.
+
+The answers reuse adds **0** retained buffers. `ProbeContext` and `FaceAnswers` live on the stack
+for one probe (a few small arrays), and the kept answers were already stored with the resident
+mark. In the final 50 m pair, scene memory was the same old and new: peak **24 MiB** used, **253
+MiB** reserved; process peak working set **3,499 vs 3,468 MiB**, peak commit **5,396 vs 5,460 MiB**
+(noise).
 
 Extra space used by bricks that are not drawn: **0** new retained space. The layout is unchanged;
 the kept brick words are drawn bricks only. The counters above show repeated uploads and copies
@@ -326,12 +403,16 @@ BVX_SCENE_OLD=all TRIAL_PROF=1 cargo test --release -p render --lib \
 
 ## Done / remaining / traps
 
-- Done: timers and counters, incremental stuck heaps, beside filter, fixed-arrival test,
-  `BVX_SCENE_OLD` old/new switch, scene tests, clippy and fmt.
-- Remaining: selection probe/split, worker-side region blocks, GPU/disk handover, 4090 floor
-  timings.
+- Done: timers and counters, incremental stuck heaps, beside filter, answers reuse in the probe,
+  fixed-arrival test with a source, `BVX_SCENE_OLD` old/new switch (`all`, `stuck`, `beside`,
+  `answers`), scene and equality tests, clippy and fmt.
+- Remaining: selection faces/beside and splitting, worker-side region blocks, GPU/disk handover,
+  4090 floor timings.
 - Traps:
   - `TRIAL_PROF=1` changes absolute times; use it for shares and counts, not for before/after.
+    The probe sub-timers add timer overhead inside the probe when it is on.
+  - `BVX_SCENE_OLD=answers` turns off only the resident-answers reuse; `all` turns off all three
+    trial changes.
   - The shared dev box load changes wall times a lot; today-mode wall time is loader-generation
     bound. Compare per-arrival costs and floor-mode 4090 runs.
   - `MANY_STUCK = 4096` makes the old `nearest_stuck` behaviour change sharply around 4,096 stuck

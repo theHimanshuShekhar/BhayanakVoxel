@@ -1401,16 +1401,51 @@ impl BrickStore {
             .is_some_and(|l| l.bricks.contains_key(&coord))
     }
 
+    /// The source's answers for the eight children under the brick at `coord` of `level`, if the
+    /// store kept them beside the mark that they are resident (see [`Self::set_children_answers`]).
+    /// The answer is only there for a streaming store with a source and a resident entry; `None`
+    /// means ask [`Self::is_full_known`] or [`Self::may_have_ground_below`] as before.
+    pub fn children_answers(&self, level: usize, coord: BrickCoord) -> Option<ChildAnswers> {
+        self.source.as_ref()?;
+        self.streaming.as_ref()?.resident.answers(&(level, coord))
+    }
+
     /// Whether the brick at `coord` of mip `level` is full (see [`Brick::is_full`]), as far as is
     /// known without generating it: in a store that streams, a brick that is not held is full
     /// only if the source says it is solid all the way down. Otherwise the same as
-    /// `brick_at(level, coord).is_full()`.
+    /// `brick_at(level, coord).is_full()`. If the caller has the answers of the brick's parent
+    /// ([`Self::children_answers`]) it can pass them to avoid looking them up again.
     pub fn is_full_known(&self, level: usize, coord: BrickCoord) -> bool {
+        self.is_full_known_with_answers(level, coord, None)
+    }
+
+    /// [`Self::is_full_known`] with the answers of the brick's parent asked only if the brick is
+    /// not held; the closure may return `None` as [`Self::is_full_known`] does.
+    pub fn is_full_known_with(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        answers: impl FnOnce() -> Option<ChildAnswers>,
+    ) -> bool {
         match self.level(level).and_then(|l| l.bricks.get(&coord)) {
             Some(brick) => brick.is_full(),
-            None if self.streaming.is_some() => self.source_solid_below(level, coord),
+            None if self.streaming.is_some() => match answers() {
+                Some(answers) => answers.solid_below(coord),
+                None => self.source_solid_below(level, coord),
+            },
             None => self.brick_at(level, coord).is_full(),
         }
+    }
+
+    /// [`Self::is_full_known`] with the answers of the brick's parent already in hand, if the
+    /// caller has them; `None` is the same as [`Self::is_full_known`].
+    pub fn is_full_known_with_answers(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        answers: Option<ChildAnswers>,
+    ) -> bool {
+        self.is_full_known_with(level, coord, || answers)
     }
 
     /// Whether the brick at `coord` of mip `level` is clear water (all water, no ice and no rock),
@@ -2880,6 +2915,12 @@ mod tests {
         let check = |kept: &BrickStore, asked: &BrickStore| {
             let (mut solid, mut air) = (0, 0);
             for &(level, coord) in &units {
+                let answers = kept.children_answers(level, coord);
+                assert_eq!(
+                    answers.is_some(),
+                    kept.answers_beside(level - 1, coord.children()[0])
+                        .is_some()
+                );
                 for child in coord.children() {
                     let below = level - 1;
                     let all = |s: &BrickStore| {
@@ -2895,6 +2936,18 @@ mod tests {
                     };
                     let want = all(asked);
                     assert_eq!(all(kept), want, "level {below} at {child:?}");
+                    assert_eq!(
+                        kept.is_full_known_with_answers(below, child, answers),
+                        want[3],
+                        "level {below} at {child:?} with its parent's answers"
+                    );
+                    if let Some(answers) = answers {
+                        assert_eq!(
+                            !answers.air_below(child),
+                            want[1],
+                            "level {below} at {child:?} air answer"
+                        );
+                    }
                     solid += usize::from(want[0]);
                     air += usize::from(!want[1]);
                 }
@@ -2929,6 +2982,7 @@ mod tests {
             assert!(store.evict_children(unit.0, unit.1, |_, _| false).is_some());
         }
         assert!(kept.answers_beside(0, unit.1.children()[0]).is_none());
+        assert!(kept.children_answers(unit.0, unit.1).is_none());
         check(&kept, &asked);
     }
 

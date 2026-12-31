@@ -2781,7 +2781,7 @@ const _: () = assert!(REGION_BRICKS == 8);
 mod tests {
     use std::sync::OnceLock;
 
-    use brick_store::{Material, VoxelCoord};
+    use brick_store::{BrickSource, ChildAnswers, Material, VoxelCoord};
     use planet_gen::generate_region;
 
     use super::*;
@@ -4035,6 +4035,30 @@ mod tests {
         assert!(records > 0);
     }
 
+    /// A source for the fixed-arrival trial: rock below the generated region, air above it, and
+    /// unknown in the band between so that both the held bricks and the source's stand-ins are
+    /// looked at. It is cheap and deterministic, and answers the same every time.
+    #[derive(Clone, Copy, Debug)]
+    struct TrialSource;
+
+    impl BrickSource for TrialSource {
+        fn brick(&self, _level: usize, coord: BrickCoord) -> Brick {
+            if self.solid_below(0, coord) {
+                Brick::solid(Material(1))
+            } else {
+                Brick::AIR
+            }
+        }
+
+        fn solid_below(&self, _level: usize, coord: BrickCoord) -> bool {
+            coord.0[1] < 170
+        }
+
+        fn air_below(&self, _level: usize, coord: BrickCoord) -> bool {
+            coord.0[1] >= 196
+        }
+    }
+
     /// TRIAL (#577): feeds the scene the same arrivals on one thread, with no generation in the
     /// timed part. Run with `TRIAL_PROF=1`; `BVX_SCENE_OLD=all` compares the old path.
     #[test]
@@ -4045,6 +4069,7 @@ mod tests {
             BrickCoord([-110, 170, -90]),
             BrickCoord([110, 196, 90]),
         );
+        store.set_source(TrialSource);
         store.build_lod(4);
         store.stream_from(4);
         let mut scene = Scene::rings(&store, ABOVE, Bands::with_d0(1_000_000.0), bound()).unwrap();
@@ -4063,6 +4088,8 @@ mod tests {
             let batch: Vec<_> = pending.drain(..n).collect();
             for &(level, coord) in &batch {
                 store.set_children_resident(level, coord);
+                let answers = ChildAnswers::of(&TrialSource, level, coord);
+                store.set_children_answers(level, coord, answers);
             }
             let _ = scene.arrive(&store, &batch).unwrap();
             arrives += 1;

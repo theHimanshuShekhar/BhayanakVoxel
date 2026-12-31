@@ -45,9 +45,19 @@ pub enum Stage {
     Groups,
     /// Putting the arrivals in the store (not part of `Scene`'s work).
     Hold,
+    /// Reading the children in `probe_children`.
+    ProbeRead,
+    /// Classifying an air child.
+    ProbeAir,
+    /// Checking the six faces of a full child.
+    ProbeFaces,
+    /// Checking water on a full child.
+    ProbeWater,
+    /// Checking whether a buried child is sealed.
+    ProbeSealed,
 }
 
-const STAGES: [&str; 17] = [
+const STAGES: [&str; 22] = [
     "select",
     "select.probe",
     "select.beside",
@@ -65,6 +75,11 @@ const STAGES: [&str; 17] = [
     "patch.occupy",
     "patch.groups",
     "hold",
+    "probe.read",
+    "probe.air",
+    "probe.faces",
+    "probe.water",
+    "probe.sealed",
 ];
 
 static NANOS: [AtomicU64; STAGES.len()] = [const { AtomicU64::new(0) }; STAGES.len()];
@@ -204,6 +219,13 @@ pub fn old(name: &str) -> bool {
     static OLD: OnceLock<String> = OnceLock::new();
     let list = OLD.get_or_init(|| std::env::var("BVX_SCENE_OLD").unwrap_or_default());
     list.split(',').any(|step| step == "all" || step == name)
+}
+
+/// Whether the trial's first selection change is off: `BVX_SCENE_OLD=answers` (or `all`) keeps
+/// the old per-child resident-answer lookups. Cached because it is asked once per probe.
+pub fn old_answers() -> bool {
+    static OLD: OnceLock<bool> = OnceLock::new();
+    *OLD.get_or_init(|| old("answers"))
 }
 
 /// Whether a test build checks the distance heaps against a walk of every stuck brick on each

@@ -47,7 +47,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-use brick_store::{Brick, BrickCoord, BrickStore, TableSize, VOXELS_PER_METRE};
+use brick_store::{Brick, BrickCoord, BrickStore, ChildAnswers, TableSize, VOXELS_PER_METRE};
 
 use crate::lod::{Bands, HYSTERESIS, Horizon, LEVELS, Margins, Placed, Reach, brick_distance};
 
@@ -411,19 +411,27 @@ fn classify(
     level: usize,
     coord: BrickCoord,
     brick: &Brick,
-    held: bool,
-    known: &[(BrickCoord, bool)],
+    context: ProbeContext<'_>,
+    mut beside: Option<&mut FaceAnswers<'_>>,
 ) -> Probe {
     if brick.is_air() {
+        let _timed = trial::time(Stage::ProbeAir);
+        let may_have_ground = match context.answers {
+            Some(answers) => !answers.air_below(coord),
+            None => store.may_have_ground_below(level, coord),
+        };
         return Probe {
-            present: held || (level > 0 && store.may_have_ground_below(level, coord)),
+            present: context.held || (level > 0 && may_have_ground),
             draws: false,
             solid: false,
         };
     }
-    let full_at = |n: BrickCoord| match known.iter().find(|(c, _)| *c == n) {
+    let mut full_at = |face: usize, n: BrickCoord| match context.known.iter().find(|(c, _)| *c == n)
+    {
         Some(&(_, full)) => full,
-        None => store.is_full_known(level, n),
+        None => store.is_full_known_with(level, n, || {
+            beside.as_deref_mut().and_then(|beside| beside.get(face))
+        }),
     };
     // Water within reach of its surface does not bury what it touches (ADR 0014, #584): a full
     // brick that holds water and bed, or that has water against a face, is not buried. Water
@@ -433,12 +441,22 @@ fn classify(
     // The loader makes such a bed brick only where the source cannot prove it buried; a brick
     // that it left out, and that the store reads as a stand-in (`read`), has no Voxels to draw,
     // so it stays buried.
-    let buried = brick.is_full()
-        && faces(coord).all(full_at)
-        && (!store.water_shows(level, coord, brick)
+    let full = {
+        let _timed = trial::time(Stage::ProbeFaces);
+        brick.is_full() && faces(coord).enumerate().all(|(face, n)| full_at(face, n))
+    };
+    let buried = full && {
+        let _timed = trial::time(Stage::ProbeWater);
+        !store.water_shows(level, coord, brick)
             || store.is_clear_water(level, coord)
-            || (!held && store.reads_full_from_source(level, coord)));
+            || (!context.held
+                && match context.from_source {
+                    Some(from_source) => from_source,
+                    None => store.reads_full_from_source(level, coord),
+                })
+    };
     if buried {
+        let _timed = trial::time(Stage::ProbeSealed);
         let sealed =
             store.solid_below(level, coord) && faces(coord).all(|n| store.solid_below(level, n));
         return Probe {
@@ -454,25 +472,104 @@ fn classify(
     }
 }
 
+/// What a probe of a brick knows of its siblings, and the resident answers a probe of a parent's
+/// children can reuse. `answers` and `from_source` are `None` on the old path: ask the store for
+/// each child and face.
+#[derive(Clone, Copy, Default)]
+struct ProbeContext<'a> {
+    /// Whether the store holds the brick.
+    held: bool,
+    /// Which siblings are known to be full; the others are looked up.
+    known: &'a [(BrickCoord, bool)],
+    /// The source's answers for the children of the parent being probed.
+    answers: Option<ChildAnswers>,
+    /// Whether the child was read as a full stand-in from the source; `None` asks the store.
+    from_source: Option<bool>,
+}
+
+/// The source's answers for the six parents beside the one whose children are probed, asked only
+/// for the faces that are actually checked and kept for all eight children of the parent.
+struct FaceAnswers<'a> {
+    store: &'a BrickStore,
+    level: usize,
+    parent: BrickCoord,
+    answers: [Option<ChildAnswers>; 6],
+    fetched: u8,
+}
+
+impl<'a> FaceAnswers<'a> {
+    fn new(store: &'a BrickStore, level: usize, parent: BrickCoord) -> Self {
+        Self {
+            store,
+            level,
+            parent,
+            answers: [None; 6],
+            fetched: 0,
+        }
+    }
+
+    /// The answers for the parent beside `parent` across `face`, in [`faces`] order.
+    fn get(&mut self, face: usize) -> Option<ChildAnswers> {
+        let bit = 1 << face;
+        if self.fetched & bit == 0 {
+            self.fetched |= bit;
+            let axis = face / 2;
+            let mut at = self.parent.0;
+            at[axis] += if face.is_multiple_of(2) { -1 } else { 1 };
+            self.answers[face] = self.store.children_answers(self.level, BrickCoord(at));
+        }
+        self.answers[face]
+    }
+}
+
 /// The brick at `coord` of `level` as the store reads it, and whether the store holds it. A brick
 /// that is not held and that the store knows is full without generating it, as the buried bricks
 /// that the loader leaves out are ([`BrickStore::reads_full_from_source`]), is read as a full brick
 /// of some Material, which is all that the tree asks of a brick: reading it as it is would
 /// generate it, on this thread. A brick that an Edit exposes is drawn from the store, and so is
-/// read as it is.
-fn read(store: &BrickStore, level: usize, coord: BrickCoord) -> (Cow<'_, Brick>, bool) {
+/// read as it is. The third answer says whether it was read as a full stand-in from the source.
+fn read(store: &BrickStore, level: usize, coord: BrickCoord) -> (Cow<'_, Brick>, bool, bool) {
     match store.level(level).and_then(|l| l.brick(coord)) {
-        Some(brick) => (Cow::Borrowed(brick), true),
-        None if store.reads_full_from_source(level, coord) => {
-            (Cow::Owned(Brick::solid(brick_store::Material(1))), false)
-        }
-        None => (Cow::Owned(store.unheld_brick(level, coord)), false),
+        Some(brick) => (Cow::Borrowed(brick), true, false),
+        None if store.reads_full_from_source(level, coord) => (
+            Cow::Owned(Brick::solid(brick_store::Material(1))),
+            false,
+            true,
+        ),
+        None => (Cow::Owned(store.unheld_brick(level, coord)), false, false),
+    }
+}
+
+/// Reads a child of a resident parent, using the parent's answers when they are kept: a child
+/// that is not held is the full stand-in if the source proves it solid, and air otherwise (the
+/// loader leaves out every other unheld child of a resident parent).
+fn read_child(
+    store: &BrickStore,
+    level: usize,
+    coord: BrickCoord,
+    answers: Option<ChildAnswers>,
+) -> (Cow<'_, Brick>, bool, bool) {
+    if let Some(brick) = store.level(level).and_then(|l| l.brick(coord)) {
+        return (Cow::Borrowed(brick), true, false);
+    }
+    match answers {
+        Some(answers) if answers.solid_below(coord) => (
+            Cow::Owned(Brick::solid(brick_store::Material(1))),
+            false,
+            true,
+        ),
+        Some(_) => (Cow::Owned(Brick::AIR), false, false),
+        None => read(store, level, coord),
     }
 }
 
 fn probe(store: &BrickStore, level: usize, coord: BrickCoord) -> Probe {
-    let (brick, held) = read(store, level, coord);
-    classify(store, level, coord, &brick, held, &[])
+    let (brick, held, _) = read(store, level, coord);
+    let context = ProbeContext {
+        held,
+        ..ProbeContext::default()
+    };
+    classify(store, level, coord, &brick, context, None)
 }
 
 /// The eight bricks under `coord` of `level`, and what each is to the tree. They are read once,
@@ -480,16 +577,57 @@ fn probe(store: &BrickStore, level: usize, coord: BrickCoord) -> Probe {
 fn probe_children(store: &BrickStore, level: usize, coord: BrickCoord) -> Vec<(BrickCoord, Probe)> {
     let below = level - 1;
     let children = coord.children();
-    let reads: Vec<_> = children.iter().map(|&c| read(store, below, c)).collect();
-    let known: Vec<(BrickCoord, bool)> = children
-        .iter()
-        .zip(&reads)
-        .map(|(&c, (b, _))| (c, b.is_full()))
-        .collect();
+    if trial::old_answers() {
+        let (reads, known) = {
+            let _timed = trial::time(Stage::ProbeRead);
+            let reads: Vec<_> = children.iter().map(|&c| read(store, below, c)).collect();
+            let known: Vec<(BrickCoord, bool)> = children
+                .iter()
+                .zip(&reads)
+                .map(|(&c, (b, _, _))| (c, b.is_full()))
+                .collect();
+            (reads, known)
+        };
+        return children
+            .iter()
+            .zip(&reads)
+            .map(|(&c, (b, held, _))| {
+                let context = ProbeContext {
+                    held: *held,
+                    known: &known,
+                    ..ProbeContext::default()
+                };
+                (c, classify(store, below, c, b, context, None))
+            })
+            .collect();
+    }
+    let (reads, known, context) = {
+        let _timed = trial::time(Stage::ProbeRead);
+        let answers = store.children_answers(level, coord);
+        let reads: [(Cow<'_, Brick>, bool, bool); 8] =
+            std::array::from_fn(|i| read_child(store, below, children[i], answers));
+        let known: [(BrickCoord, bool); 8] =
+            std::array::from_fn(|i| (children[i], reads[i].0.is_full()));
+        let context = ProbeContext {
+            answers,
+            from_source: Some(false),
+            ..ProbeContext::default()
+        };
+        (reads, known, context)
+    };
+    let mut beside = FaceAnswers::new(store, level, coord);
     children
         .iter()
         .zip(&reads)
-        .map(|(&c, (b, held))| (c, classify(store, below, c, b, *held, &known)))
+        .map(|(&c, (b, held, from_source))| {
+            let context = ProbeContext {
+                held: *held,
+                known: &known,
+                from_source: Some(*from_source),
+                ..context
+            };
+            (c, classify(store, below, c, b, context, Some(&mut beside)))
+        })
         .collect()
 }
 
