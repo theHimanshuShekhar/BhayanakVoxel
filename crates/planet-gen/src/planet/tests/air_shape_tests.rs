@@ -35,9 +35,9 @@ fn on_land_or_shallows(ground: &Ground<'_>, _: &'static str) -> f64 {
     ))
 }
 
-/// A Planet of `map` with every standing kind allowed widely, with full curtains on the cliffs.
-/// No Plants: their reach would hide the Formations'.
-fn standing(map: Arc<WorldMap>) -> Planet {
+/// A Planet of `map` with every standing kind allowed widely, with `vines` of curtains on the
+/// cliffs. No Plants: their reach would hide the Formations'.
+fn standing(map: Arc<WorldMap>, vines: f64) -> Planet {
     Planet::from_shared_map(map)
         .without_plants()
         .with_formations(vec![
@@ -48,7 +48,7 @@ fn standing(map: Arc<WorldMap>) -> Planet {
             Arc::new(
                 LeaningCliffs::new()
                     .with_rule(on_steep_land)
-                    .with_vines(1.0),
+                    .with_vines(vines),
             ),
         ])
 }
@@ -59,7 +59,7 @@ fn planets() -> &'static [Planet] {
     PLANETS.get_or_init(|| {
         std::iter::once(planet().shared_map())
             .chain(SEEDS.iter().map(|&s| Arc::new(WorldMap::for_tests(s))))
-            .map(standing)
+            .map(|map| standing(map, 1.0))
             .collect()
     })
 }
@@ -313,6 +313,11 @@ fn no_brick_that_air_below_claims_holds_a_voxel_of_a_curtain() {
                         for under in over(level) {
                             let coord = brick_at(p, under);
                             assert!(
+                                under > SHAPES_ASKED_TO || asks_true(planet, under, coord),
+                                "{under} {coord:?} misses a curtain at {p:?} of {}",
+                                map.seed()
+                            );
+                            assert!(
                                 !planet.air_below(under, coord),
                                 "{under} {coord:?} holds a curtain at {p:?} of {}",
                                 map.seed()
@@ -325,6 +330,42 @@ fn no_brick_that_air_below_claims_holds_a_voxel_of_a_curtain() {
         }
     }
     assert!(cords > 30 && checked > 1000, "{cords} {checked}");
+}
+
+/// Whether `air_below`'s question to the shapes, about the brick at `coord` of `level`, is `true`.
+fn asks_true(planet: &Planet, level: usize, coord: BrickCoord) -> bool {
+    let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+    let low = coord.0.map(|c| f64::from(c) * width);
+    let high = low.map(|l| l + width);
+    planet
+        .formations
+        .comes_to(&planet.map, low, high, f64::from(1u32 << level))
+}
+
+/// The same as the two tests above, but of the shapes' bound alone: the ground's bounds prove
+/// most of these bricks "not air" whatever the shapes say, which hides a fault in a shape's
+/// bound. There are no curtains here, whose wide margin would hide a fault in a cliff's.
+#[test]
+fn the_bound_that_air_below_asks_holds_every_voxel_of_a_shape() {
+    for (n, planet) in planets().iter().enumerate() {
+        let bare = standing(planet.shared_map(), 0.0);
+        let seed = planet.map().seed();
+        for (s, found) in shapes_of(planet, n, 14).iter().enumerate() {
+            for level in 0..=SHAPES_ASKED_TO {
+                for p in edges(seed, found, level, (s * 16 + level) as u64 + 1) {
+                    for under in level..=SHAPES_ASKED_TO {
+                        let coord = brick_at(p, under);
+                        assert!(
+                            asks_true(&bare, under, coord),
+                            "{} {s} of planet {n}: {under} {coord:?} misses a level {level} \
+                             Voxel at {p:?}",
+                            found.kind
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Whether the brick at `coord` of `level`, and every brick under it down to level 0, is all air:
