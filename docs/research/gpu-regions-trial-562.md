@@ -1,0 +1,285 @@
+# How much sooner does ground arrive when the GPU makes plain ground? (#562)
+
+A trial for timing only. Do not merge it. Measured on 31 December 2026.
+
+## Main result
+
+On the RTX 4090 PC, with the switch on:
+
+- **Ground to 100 m arrives 17% sooner at Spawn** (54.9 s to 45.5 s) **and 8% sooner at the coast**
+  (116.7 s to 106.9 s).
+- Ground to 25 m and 50 m arrives 5% to 9% sooner. Ground to 20 m does not change.
+- **The frame thread has many more slow publishes** (62 to 100 a run, against 3 to 11 without).
+  See "Slow publishes".
+- **The coast gains less** because the maker refuses 46% of its regions: they may reach the sea.
+- More regions in flight does not help.
+
+On the dev box, with a small integrated AMD GPU, ground does not arrive sooner.
+
+## What was built
+
+- `--gpu-regions on|off` (off by default, needs `--region-jobs`). It works in the load measure
+  (`client bench --load-near`) only, not in the game window.
+- A maker behind `RegionMaker` for level 0 regions that `Planet::plain` accepts. The CPU makes all
+  others. The code is in `bins/client/src/loader/gpu_maker.rs`.
+- The plain check, trees and plants, and families run on worker threads.
+- "Is it air", "is it solid" and the child and beside answers come from the filled bricks.
+- The CPU adds trees, plants, ground cover and crystals to the filled bricks (`Planet::dress`).
+- `--gpu-edges gpu|cpu` picks who answers for the bricks just outside a region.
+- `--gpu-wanted N` caps the regions held at once (0: four for each thread).
+
+## The 4090 run
+
+Times are from the start of the load until ground is complete to that distance. Medians of 3 runs.
+"Main" is `origin/bench/load-near-main`. "Off" and "on" are this branch with `--region-jobs`.
+
+| Place, build | 25 m | 50 m | 100 m |
+|---|---|---|---|
+| Spawn, main | 11.7 s | 19.5 s | 53.2 s |
+| Spawn, off | 12.2 s | 21.1 s | 54.9 s |
+| Spawn, on | 11.5 s | 19.3 s | 45.5 s |
+| Coast, main | 15.5 s | 29.8 s | 114.8 s |
+| Coast, off | 16.1 s | 31.8 s | 116.7 s |
+| Coast, on | 15.3 s | 29.1 s | 106.9 s |
+
+Against main, ground to 100 m arrives 15% sooner at Spawn and 7% sooner at the coast.
+
+More regions in flight, one run each (the usual cap on this PC is 64):
+
+| Regions at once | Spawn, 100 m | Coast, 100 m |
+|---|---|---|
+| 64 | 45.5 s | 106.9 s |
+| 128 | 48.0 s | 105.1 s |
+| 512 | 45.3 s | 105.0 s |
+
+With the switch on:
+
+- At Spawn the GPU made 99% of the level 0 families. At the coast it made 53%.
+- The loader's generating time fell from 612 to 491 worker-s at Spawn, and from 1,304 to 1,086 at
+  the coast.
+- The scene thread's time rose against "off": 18.8 s to 25.9 s at Spawn, 68.5 s to 78.2 s at the
+  coast. It is still below main (30.0 s and 83.8 s).
+
+### GPU regions by stage, on the 4090
+
+Milliseconds for each region. Waits include time in queues.
+
+| Stage | Spawn | Coast |
+|---|---|---|
+| Plain check | 0.33 | 0.03 |
+| Waiting for the GPU | 9.8 | 8.8 |
+| GPU time | 0.046 | 0.040 |
+| Readback | 0.30 | 0.09 |
+| Waiting for a thread | 1.6 | 1.7 |
+| Edge answers | 0 | 0.06 |
+| Trees and plants | 6.6 | 5.3 |
+| Making families (includes the two above) | 6.7 | 5.4 |
+| Asked to answered | 20.8 | 16.6 |
+
+**Trees, plants and ground cover are now almost all of the CPU cost of a GPU region.** At Spawn,
+level 0 took 343 worker-s of CPU with the switch off. With it on, the GPU regions took about 200
+thread-seconds (28,400 regions of 7 ms) and the CPU's own level 0 took 5.
+
+## Time to near ground on the dev box
+
+One run each, `client bench --load-near <place> --region-jobs`, 12 threads, AMD integrated GPU.
+The GPU also draws the frames. One region waits 0.4 to 0.7 s for it, and the maker holds at most
+32 regions, about 46 a second. The loader asks for 400 to 700 a second.
+
+| Place, setting | 25 m | 50 m | 100 m |
+|---|---|---|---|
+| Spawn, off | 17.6 s | 31.8 s | 80.8 s |
+| Spawn, on | 18.3 s | 31.9 s | 80.6 s |
+| Spawn, on, CPU edges | 18.4 s | 33.2 s | 85.7 s |
+| Coast, off | 25.9 s | 51.6 s | 192.0 s |
+| Coast, on | 26.4 s | 50.7 s | 185.3 s |
+| Coast, on, CPU edges | 26.3 s | 50.6 s | 184.4 s |
+
+## Regions refused
+
+The maker refuses a region for one of seven reasons. Only "sea" occurred:
+
+- Spawn: none refused.
+- Coast: about 44,400 refused and 51,000 accepted (46% refused).
+
+## Sea regions: what the fill needs
+
+At the coast, level 0 on the CPU still costs about 575 of 1,070 worker-s (about 915 with the switch
+off). Not all of that is in sea regions that the GPU could take.
+
+The fill needs:
+
+1. **Water and sea ice.** The CPU's rule: a Voxel above the ground and below sea level is water;
+   it is ice in the top 0.6 m where the Biome has sea ice. The fill gives air there now. It
+   already knows each Voxel's height over the sea, so this is a few lines in `fill.rs` and
+   `fill.wgsl`, and one flag for each Biome row. The "all air" shortcut must not apply under the
+   sea.
+2. **Reefs.** The CPU grows reef in patches on shallow sea floors (`planet/surface.rs`). The fill
+   has no reef. It needs the patch noise in whole numbers. **This is the largest unknown.**
+3. **The plain check** must stop refusing for sea. The sea check comes before the Formation, cave
+   and vines checks, so some of the 44,400 may then be refused for one of those. Count that first:
+   it is cheap.
+4. **Answers.** Today the maker says a region has no water inside it. With water, the burial rule
+   needs "water in reach" for bricks inside too, and "clear water" and "see-through" from the
+   brick's contents. No water entries are needed: only rivers and lakes have them, and those
+   regions stay refused.
+5. **Sea plants.** `dress` already runs the seagrass, kelp and mangrove passes. They should work on
+   filled water. This needs a test.
+
+**Size:** moderate, about one ticket. Items 1, 4 and 5 are small. Item 2 is real work. Item 3 is
+small, but its count could show that further kinds of region are needed. The shore will move by up
+to 4 Voxels (20 cm) against the CPU's, because the fill's heights are whole numbers. That is why
+the plain check keeps a margin over the sea today.
+
+## Slow publishes
+
+A "publish" time is what the frame thread spends to take in one publish of the scene thread and
+write it to the GPU. The load measure counts those over 4 ms.
+
+| Runs | Spawn | Coast | Longest |
+|---|---|---|---|
+| Main | 7 to 11 | 6 to 7 | 18 ms |
+| Off | 3 to 6 | 4 to 7 | 15 ms |
+| On | 62 to 94 | 79 to 100 | 33 ms |
+| On, 128 regions | 92 | 97 | 75 ms |
+
+**Most likely cause (read from the code, not measured):** the fill shares the renderer's `wgpu`
+device and queue.
+
+- `wgpu` 30 guards writes and submits with device-wide locks (the pending writes, the command
+  index and the resource "snatch" lock). A submit also runs the device's clean-up, as a poll does.
+- While a batch is in flight, the fill thread polls the device every 100 µs (`NAP` in
+  `crates/render/src/fill.rs`). It also writes and submits about 6,600 batches in a Spawn load.
+- The frame thread's writes and submit can wait behind these.
+
+The size of publishes is a weaker explanation. Bricks in each publish rise from 36 to 65 at Spawn,
+but hardly change at the coast (22 to 24). Yet the coast goes from about 6 slow publishes to about
+90. Region jobs alone ("off") add none.
+
+**Smallest fix (not tried):** give `FillService` its own `wgpu` device and queue. Nothing is shared
+with the renderer, because the results come back through the CPU. `FillService::new` already takes
+them, so only the place that starts it changes (`bins/client/src/bench/realtime.rs`). If the slow
+publishes remain, print the parts of each slow one (recentre, write, flush, hardware; the run
+already times them). If "recentre" is the long part, the cause is the size of publishes, and the
+fix is a cap on the bricks in one publish.
+
+## The edge layer, both ways
+
+A region of 8 bricks a side has 384 bricks that touch its six faces from outside. Measured on the
+dev box.
+
+| | GPU classes them | CPU is asked |
+|---|---|---|
+| Extra GPU time for each region | about 0.2 to 0.3 ms | none |
+| CPU time for each region, Spawn | none | 1.7 ms (226 asks of 7.5 µs) |
+| CPU time for each region, coast | under 0.1 ms | 0.75 ms (313 asks of 2.4 µs) |
+
+**Use the GPU for the edges.** It costs less. On the 4090 at the coast, 5,032 of 51,233 regions
+still asked the CPU, because the wider box was not plain. That cost 0.06 ms a region on average.
+
+## Where the CPU time goes
+
+One thread on the dev box, the same 80 plain regions of 64 families near the ground point, with the
+CPU's usual source and with filled ground. The fill itself is not counted: the GPU does it.
+
+| ms for each region | Spawn | Coast |
+|---|---|---|
+| CPU's usual source | 42.98 | 45.81 |
+| Filled ground, no edge layer | 10.32 | 9.58 |
+| Filled ground, with the edge layer | 4.27 | 3.72 |
+
+The usual source's figure is near the 52 to 74 ms measured on the 4090 PC for today's CPU path.
+
+| Question to the source, ms for each region | Usual, Spawn | Usual, coast | No edges, Spawn | No edges, coast | Edges, Spawn | Edges, coast |
+|---|---|---|---|---|---|---|
+| Bricks | 10.53 | 13.42 | 3.90 | 3.34 | 3.87 | 3.31 |
+| Is it solid below | 31.25 | 28.96 | 6.06 | 5.61 | 0.17 | 0.18 |
+| Water in reach | 0.97 | 0.80 | 0.16 | 0.14 | 0.04 | 0.04 |
+| See-through | 0 | 2.37 | 0 | 0.29 | 0 | 0 |
+
+So the air and solid checks are the CPU's main cost today, not the ground itself.
+
+### What "is it solid below" asks on filled ground
+
+About 3,400 calls a region. Each family asks:
+
+- for the burial rule: its eight bricks and the bricks that touch them,
+- for the child answers: its eight bricks again, and
+- for the beside answers: the 24 bricks round the family.
+
+For a brick inside the region, the answer already comes from the filled brick. The 5.6 to 6.1 ms
+was for the bricks **outside** the region, on a fill with no edge layer. Each went to
+`Planet::solid_below` (about 9 µs), with no memory of earlier asks.
+
+With the edge layer, the GPU's classes answer them. That cuts 6.06 to 0.17 ms (Spawn) and 5.61 to
+0.18 ms (coast): **a saving of about 5.5 to 5.9 ms a region.** The load measure's default already
+has it, so the 4090 times include the saving.
+
+What is left is about 50 ns a call. A mixed brick's Voxels are read again at each ask. One flag
+for each brick, made once, would save at most about 0.1 ms a region. It is not worth it.
+
+### Trees, plants and cover
+
+In filled ground, the "bricks" time is these:
+
+| ms for each region | Spawn | Coast |
+|---|---|---|
+| Ground cover (blades) | 2.46 | 1.74 |
+| Trees | 0.71 | 1.09 |
+| Undergrowth | 0.37 | 0.15 |
+| All other passes | 0.2 | 0.2 |
+
+Do they ask the ground again on the old path? **No heights and no `terrain`** (0 calls). One thing
+repeats: the blades ask the ground bounds once for each brick (0.6 to 0.8 ms a region). `dress`
+gives them nothing to reuse.
+
+Work that could be done once a region, not once a brick (about 1.5 to 1.8 ms of the 4):
+
+- Finding the plants near a brick: 0.5 to 0.6 ms.
+- The country over a brick: 0.3 to 0.5 ms.
+- The blades' ground bounds: 0.6 to 0.8 ms.
+
+## Joins and holes
+
+- Filled ground uses whole-number heights. The CPU asks for heights in `f64`. A test in
+  `planet-gen` holds them to under 0.25 Voxel apart on average and under 4 Voxels (20 cm) at worst.
+  So expect small steps where filled ground meets today's ground. They are not fixed here.
+- Plants stand on the generator's heights, not the fill's. A plant may float or sink by the same
+  amount.
+- Holes: a unit test checks that no brick with contents is left out, and that no answer claims air
+  or solid for a brick whose filled contents are not. Nothing checks the joins on screen.
+
+## With the switch off
+
+The loading path is the same as on `feat/region-jobs-768`, apart from two timing counters. The
+generator changed in one way: `generate` is split in two so that `dress` can run the plant passes
+alone. The `planet-gen` hash and golden tests check that the world is the same.
+
+## Run it again
+
+On a machine that does nothing else, from the repository folder, on this branch:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\gpu-regions-4090.ps1 -Runs 3
+```
+
+It builds `origin/bench/load-near-main` as the base. It runs main, switch off and switch on in
+turn, at Spawn and the coast. It prints medians of the time to 25, 50 and 100 m and the time by
+stage. `-Wanted <n>` sets the cap on regions at once.
+
+## Open issues
+
+- The game window is not wired up, only the load measure.
+- The fill service is not told about frames. It uses the loading share of the GPU.
+- A region the maker passes over is offered to the CPU after at most 256 others.
+- The fill knows exactly what is solid. Today's CPU check is cautious. So the counts of
+  "generated" bricks differ (6.5 million off, 1.0 million on, at Spawn on the 4090).
+- "Scene thread" time is for the whole run, not split by maker.
+- The runs on the dev box and with 128 and 512 regions ran once each.
+
+## Repeat the split
+
+The split used temporary timers. They are in the branch's history. Commit `31f1d9ee` holds the
+version with the edge layer, and `a442b655` the version without. Apply one with
+`git cherry-pick -n <commit>`, then run the ignored test
+`how_much_cpu_time_a_filled_region_saves` in the client.
