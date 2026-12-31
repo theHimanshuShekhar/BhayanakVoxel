@@ -613,6 +613,7 @@ mod tests {
     /// near them changed; the reused junction cap and fall edges of the round-3 review moved
     /// them again. The Glaciers (#418,
     /// generator 37) moved the ground, and with it the bricks near water: more are sampled, as 250
-    /// a level gave under 100 entries.
-    const PINNED_ENTRY_HASH: u64 = 0x27d2_2595_aead_dbce;
+    /// a level gave under 100 entries. Generator 43 reads the ground from height tiles (#562),
+    /// so the Voxels of bricks near water moved, and with them their entries.
+    const PINNED_ENTRY_HASH: u64 = 0x14a8_323d_6c47_06f9;
 }
