@@ -1054,6 +1054,11 @@ pub struct Loader {
     /// How many of [`Loader::requested`] lie in each loading region ([`intake::region_of`]):
     /// while there are any, the region's bricks are still coming (#577).
     in_region: HashMap<intake::Region, u32>,
+    /// The regions that came to have none, for the scene thread ([`Loader::stopped_waiting`]).
+    stopped_waiting: Vec<intake::Region>,
+    /// What the urgencies are made of as they were last ([`Loader::order_version`]).
+    ordered: Option<Viewpoint>,
+    order_version: u64,
     /// Coarse bricks asked for whose Plant pass (#431) has not been received: the ground pass
     /// came, the Plants are still to come. A Plant pass is never given up on.
     plant_requested: HashMap<Key, u64>,
@@ -1235,6 +1240,9 @@ impl Loader {
             cancels: Vec::new(),
             requested: HashMap::new(),
             in_region: HashMap::new(),
+            stopped_waiting: Vec::new(),
+            ordered: None,
+            order_version: 0,
             plant_requested: HashMap::new(),
             guard_outbox: Vec::new(),
             guard_asked: HashSet::new(),
@@ -1454,6 +1462,18 @@ impl Loader {
         self.in_region.contains_key(&region)
     }
 
+    /// The regions of which nothing is still coming, since this was last asked.
+    pub fn stopped_waiting(&mut self) -> std::vec::Drain<'_, intake::Region> {
+        self.stopped_waiting.drain(..)
+    }
+
+    /// Changes when [`Loader::urgency`] would order bricks otherwise, as far as the queue is put in
+    /// order again for it: the bands or the reach changed, the player turned, or the camera went
+    /// a part of the first band. [`Loader::sync`] moves it.
+    pub fn order_version(&self) -> u64 {
+        self.order_version
+    }
+
     /// No longer waits for the children of `key`: its ticket, if it was waited for.
     fn forget_requested(&mut self, key: Key) -> Option<Request> {
         let request = self.requested.remove(&key)?;
@@ -1462,6 +1482,7 @@ impl Loader {
             *count -= 1;
             if *count == 0 {
                 self.in_region.remove(&region);
+                self.stopped_waiting.push(region);
             }
         }
         Some(request)
@@ -1608,6 +1629,16 @@ impl Loader {
         state.bands = bands;
         state.reach = self.reach;
         self.bands = bands;
+        let now = Viewpoint {
+            camera,
+            view: self.view,
+            bands,
+            reach: self.reach,
+        };
+        if self.ordered.is_none_or(|then| now.reorders(&then)) {
+            self.ordered = Some(now);
+            self.order_version += 1;
+        }
         let moved = (0..3)
             .map(|a| (camera[a] - state.ordered_for[a]).powi(2))
             .sum::<f64>()
@@ -1616,7 +1647,7 @@ impl Loader {
         // camera has gone a little way, not on every Voxel.
         let queued = !state.queue.is_empty() || !self.outbox.is_empty();
         let turned = turned(state.view, state.ordered_view);
-        if (reclass || turned || moved > bands.d0() / 16.0) && queued {
+        if (reclass || turned || moved > reorder_distance(bands)) && queued {
             state.stale = true;
         }
         state.cancelled.extend(self.cancels.drain(..));
@@ -1936,6 +1967,25 @@ struct Viewpoint {
     view: Option<[f64; 3]>,
     bands: Bands,
     reach: Reach,
+}
+
+impl Viewpoint {
+    /// Whether the order for this is not the order for `then` ([`Loader::order_version`]).
+    fn reorders(&self, then: &Self) -> bool {
+        let moved = (0..3)
+            .map(|a| (self.camera[a] - then.camera[a]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        self.bands != then.bands
+            || self.reach != then.reach
+            || turned(self.view, then.view)
+            || moved > reorder_distance(self.bands)
+    }
+}
+
+/// How far the camera goes before the queue is put in order again.
+fn reorder_distance(bands: Bands) -> f64 {
+    bands.d0() / 16.0
 }
 
 /// `jobs` in order for `from` (see [`Job`]'s order): a shard of the queue, which a worker does

@@ -6936,6 +6936,7 @@ fn spawn_taken_in(workers: usize, by_region: bool, region_jobs: bool) -> Scene {
             while !intake.is_empty() {
                 intake.take(
                     100,
+                    0,
                     |_| Duration::ZERO,
                     |_| false,
                     |key| {
@@ -7009,10 +7010,11 @@ fn a_region_that_fills_slowly_does_not_hold_back_the_near_ground() {
         }
     }
     let held = intake.len();
-    let take = |intake: &mut Intake, age: Duration| {
+    let take = |intake: &mut Intake<crate::loader::Urgency>, age: Duration| {
         let mut out = Vec::new();
         intake.take(
             usize::MAX,
+            0,
             |_| age,
             |region| loader.waiting_in(region),
             |key| {

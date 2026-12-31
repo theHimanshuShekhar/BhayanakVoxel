@@ -51,7 +51,7 @@ use sim::SharedStore;
 
 use crate::clock::Clock;
 use crate::intake::{self, Finished, Intake, MadeReady};
-use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD, RegionCounts};
+use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD, RegionCounts, Urgency};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
 /// asked of it (a new camera, an Edit) and publishes what it has done.
@@ -486,6 +486,12 @@ pub struct Done {
     pub regions_made_ready: MadeReady,
     /// Bricks the loader's arrivals held in the store, which the packing is for.
     pub arrived_bricks: u64,
+    /// What the arrivals were, for the load measure (#768): families, those of them that the
+    /// store had already (made twice), Plant passes, and asks that the loader dropped.
+    pub arrived_families: u64,
+    pub arrived_again: u64,
+    pub arrived_plants: u64,
+    pub arrived_dropped: u64,
     /// Arrivals of the loader that an Edit made stale, which are asked for again (#144).
     pub stale_arrivals: u64,
     /// Times the thread took in what the loader made (a call of [`Engine::stream`]), and in how
@@ -1958,7 +1964,7 @@ struct Engine {
     scene: Scene,
     loader: Loader,
     /// What the loader has made that waits for the rest of its region (#577).
-    intake: Intake,
+    intake: Intake<Urgency>,
     store: SharedStore,
     shared: Arc<Shared>,
     /// The camera the scene was last moved to.
@@ -2185,7 +2191,7 @@ enum Evicting {
 fn wanted<'a>(
     scene: &'a Scene,
     loader: &'a Loader,
-    intake: &'a Intake,
+    intake: &'a Intake<Urgency>,
     bands: Bands,
     camera: [f64; 3],
 ) -> impl Fn(usize, BrickCoord) -> bool + 'a {
@@ -3185,6 +3191,9 @@ impl Engine {
                             beside,
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
+                            self.work.arrived_families += 1;
+                            self.work.arrived_again +=
+                                u64::from(store.children_resident(key.0, key.1));
                             // The children are of the level below the brick's, and only the
                             // ones held now take an entry: an Edited one keeps its own (#366).
                             // The ground is held at once and the Plant passes asked for (#431).
@@ -3199,6 +3208,7 @@ impl Engine {
                         }
                         Arrival::Plant { key, brick, solid } => {
                             self.work.arrived_bricks += 1;
+                            self.work.arrived_plants += 1;
                             // A brick whose parent is yet to be taken in is packed then, with
                             // its Plants.
                             let parent = intake::parent_of(key);
@@ -3215,6 +3225,7 @@ impl Engine {
                             stale.push(key);
                         }
                         Arrival::Dropped(key) => {
+                            self.work.arrived_dropped += 1;
                             // The scene looks at it again.
                             self.scene.unwant(key);
                         }
@@ -3367,11 +3378,16 @@ impl Engine {
             work,
             ..
         } = self;
+        for region in loader.stopped_waiting() {
+            intake.stopped_waiting(region);
+        }
         // One reading of each clock for the whole batch.
         let now = clock.now();
         let asked = Instant::now();
+        let loader = &*loader;
         intake.take(
             most,
+            loader.order_version(),
             |since| now.saturating_duration_since(since),
             |region| loader.waiting_in(region),
             |key| {

@@ -4370,6 +4370,15 @@ pub fn load_near(
         work.tree_parents as f64 / work.tree_batches.max(1) as f64,
         share(work.tree_batches_of_32)
     );
+    println!(
+        "LOAD {place}: arrivals: families {} ({} held already), Plant passes {}, dropped {}; families taken into the tree {}, still asked for or waiting {}",
+        work.arrived_families,
+        work.arrived_again,
+        work.arrived_plants,
+        work.arrived_dropped,
+        work.tree_parents,
+        loader.pending
+    );
     let ready = work.regions_made_ready;
     println!(
         "LOAD {place}: loading regions made ready by the last arrival {}, by the near rule {}, by the hold {}",
