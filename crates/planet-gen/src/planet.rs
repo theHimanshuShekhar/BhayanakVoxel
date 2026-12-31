@@ -252,6 +252,10 @@ const SLACK: f64 = 1e-6;
 /// A Voxel to spare where a height at one point stands for bounds over a box, for the rounding of
 /// the two.
 const ROUNDING: f64 = 1.0;
+/// The coarsest level at which [`Planet::air_below`] asks whether a Formation's shape comes to
+/// the brick (#562): bricks up to 205 m wide. A wider box is over thousands of the kinds' cubes,
+/// and its children are asked anyway.
+const SHAPES_ASKED_TO: usize = 8;
 
 /// Two unit vectors along the ground where `up`, a unit vector away from the centre, points: the
 /// way ahead, which is towards the +x axis (towards +y at the poles of x), and the way across it.
@@ -2643,10 +2647,22 @@ impl Planet {
             self.clears_ground_and_water(&corners, near, reach, over_water)
         };
         // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
-        // near the box, as a cluster does.
-        let crystals = self
-            .crystal_reach(level, low, high)
-            .max(self.formation_reach(low, high));
+        // near the box, as a cluster does, but only where one of their shapes comes to the box
+        // (#562): a kind may be allowed over a whole coast and stand in a few places of it. A box
+        // above the whole reach needs no shape asked. This turns no `true` into `false`: a reach
+        // is longer than the cover's and the crystals', so a box that is not above it is not
+        // proven air by any test below.
+        let mut formations = self.formation_reach(low, high);
+        if formations != 0.0
+            && level <= SHAPES_ASKED_TO
+            && !above(formations, formations)
+            && !self
+                .formations
+                .comes_to(&self.map, low, high, f64::from(1u32 << level))
+        {
+            formations = 0.0;
+        }
+        let crystals = self.crystal_reach(level, low, high).max(formations);
         if !self.plants {
             return above(crystals, crystals);
         }
@@ -5332,9 +5348,31 @@ mod tests {
         assert!(proven > 20, "{proven}");
     }
 
+    /// The reach that [`Planet::air_below`] takes for the Formations (#562), without the answer
+    /// that it has from the bounds for a box above the whole reach.
+    fn reach_of_shapes(planet: &Planet, level: usize, low: [f64; 3], high: [f64; 3]) -> f64 {
+        let allowed = planet.formation_reach(low, high);
+        let size = f64::from(1u32 << level);
+        if level <= SHAPES_ASKED_TO && !planet.formations.comes_to(&planet.map, low, high, size) {
+            0.0
+        } else {
+            allowed
+        }
+    }
+
     /// [`Planet::air_below`] as it was worked out with the reach of the crystals and of the Plants
     /// first, then the ground: the one answer that the faster order must give.
     fn air_below_by_the_reach_first(planet: &Planet, level: usize, coord: BrickCoord) -> bool {
+        air_below_with_the_reach(planet, level, coord, reach_of_shapes)
+    }
+
+    /// [`air_below_by_the_reach_first`] with the Formations' reach over the box from `formations`.
+    fn air_below_with_the_reach(
+        planet: &Planet,
+        level: usize,
+        coord: BrickCoord,
+        formations: fn(&Planet, usize, [f64; 3], [f64; 3]) -> f64,
+    ) -> bool {
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
         let high = low.map(|l| l + width);
@@ -5347,7 +5385,7 @@ mod tests {
         }
         let reach = planet
             .crystal_reach(level, low, high)
-            .max(planet.formation_reach(low, high))
+            .max(formations(planet, level, low, high))
             .max(planet.tree_reach_of_every_tree(level, low, high))
             // The giants (#528), at their last level for a coarser brick.
             .max(planet.plant_reach(
@@ -5470,7 +5508,7 @@ mod tests {
         };
         let crystals = planet
             .crystal_reach(level, low, high)
-            .max(planet.formation_reach(low, high));
+            .max(reach_of_shapes(planet, level, low, high));
         if !above(crystals, crystals) {
             return false;
         }
@@ -5929,6 +5967,7 @@ mod tests {
         }
     }
 
+    mod air_shape_tests;
     mod bands_tests;
     mod border_tests;
     mod cave_tests;

@@ -631,7 +631,7 @@ fn fins_only_planet() -> &'static Planet {
 
 /// Bricks of `level`, `n` of them at random of those within `spread` Voxels of `centre`, the same
 /// for every run.
-fn bricks_near(
+pub(super) fn bricks_near(
     centre: [f64; 3],
     spread: f64,
     level: usize,
