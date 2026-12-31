@@ -36,7 +36,7 @@ use planet_gen::planet::plain::Region;
 pub use crate::heights::Side;
 use crate::heights::pass::{MOST_CORNERS, MOST_TILES, TILE_BYTES};
 use crate::heights::{CORNER_BYTES, LEAST_CORNERS};
-use crate::share::{Allowance, NO_FRAME, Share};
+use crate::share::{Allowance, Claim, NO_FRAME, Share};
 use pass::{AIR, BRICK_WORDS, Batch, Brick, Done, MIXED, NOT_MADE, Pass};
 
 /// A batch that is not back in this long is taken for a lost device.
@@ -588,6 +588,9 @@ pub struct Stats {
     pub cpu_regions: u64,
     /// GPU batches.
     pub batches: u64,
+    /// The bricks sent to the GPU, together and in the largest batch.
+    pub bricks: u64,
+    pub most_bricks: usize,
     /// What they took on the GPU, together and the longest, in ms.
     pub gpu_ms: f64,
     pub worst_gpu_ms: f64,
@@ -877,6 +880,11 @@ impl FillService {
         let _ = self.messages.send(Message::Frame);
     }
 
+    /// [`Share::wind_down`] for the budget this service takes its GPU time from.
+    pub fn wind_down(&self) -> bool {
+        self.share.wind_down()
+    }
+
     /// Takes the service's GPU time from `share` from now on, with whatever else does.
     pub fn join(&mut self, share: &Share) {
         self.share = share.clone();
@@ -1012,10 +1020,11 @@ enum Load {
     Part,
 }
 
-/// A batch in flight, and the GPU ms it was charged.
+/// A batch in flight, and its place in the budget.
 struct Flying {
     load: Load,
-    estimated_ms: f64,
+    /// Until the batch is back.
+    claim: Option<Claim>,
 }
 
 /// A region that takes more than what is left of a frame's share, sent a part at a time.
@@ -1179,17 +1188,24 @@ impl<'m> Worker<'m> {
             return None;
         }
         let allow = self.share.allow(gpu.in_flight() == 0)?;
-        if allow.loading || allow.whole {
+        if allow.loading {
             return Some(allow);
         }
         let fits = self.pacer.bricks(allow.ms);
+        if self.split.as_ref().is_some_and(|split| split.flying) {
+            // While a part is out, only a region that the share holds, even a whole one.
+            let fits = fits.min(self.limits?.bricks);
+            return (fits >= self.waiting_bricks()).then_some(allow);
+        }
+        if allow.whole {
+            return Some(allow);
+        }
         let next = match &self.split {
-            Some(split) if !split.flying => split.prepared.bricks.len() - split.fill.len(),
-            _ => self.waiting_bricks(),
+            Some(split) => split.prepared.bricks.len() - split.fill.len(),
+            None => self.waiting_bricks(),
         };
-        // A region in one, or a part of it if no other is in parts.
-        let part = self.split.as_ref().is_none_or(|split| !split.flying) && fits >= LEAST_PART;
-        (fits >= next || part).then_some(allow)
+        // A region in one, or a part of it.
+        (fits >= next || fits >= LEAST_PART).then_some(allow)
     }
 
     fn waiting_bricks(&self) -> usize {
@@ -1332,6 +1348,10 @@ impl<'m> Worker<'m> {
         else {
             return;
         };
+        // The loading screen may have gone, or be going, since it was allowed.
+        let Some(mut claim) = self.share.claim(allow) else {
+            return;
+        };
         let threads = machine::bulk_threads();
         let want = self.pacer.bricks(allow.ms).min(limits.bricks);
         let mut build = Build::default();
@@ -1375,11 +1395,14 @@ impl<'m> Worker<'m> {
                 alone = self.split.take().map(|split| split.job);
             }
         } else {
+            // Behind a part that is out, in play, not even the first region goes over.
+            let behind_part =
+                !allow.loading && self.split.as_ref().is_some_and(|split| split.flying);
             build.bricks.reserve(want);
             while let Some(job) = self.waiting.get(jobs) {
                 let count = (job.region.bricks as usize).pow(3);
-                // The first region goes in whatever its size.
-                if jobs > 0 && build.bricks.len() + count > want {
+                // Else the first region goes in whatever its size.
+                if (behind_part || jobs > 0) && build.bricks.len() + count > want {
                     break;
                 }
                 let Some(prepared) = self.ready.front() else {
@@ -1409,21 +1432,27 @@ impl<'m> Worker<'m> {
             let (maker, tiles) = (self.maker, &self.tiles);
             let estimated_ms = build.bricks.len() as f64 * self.pacer.brick_ms;
             let submitted = caught(|| build.submit(gpu, slot, maker, tiles, threads));
+            let in_flight = gpu.in_flight();
+            let bytes = gpu.bytes() + gpu.heights().bytes();
+            let load = match self.split.as_mut().filter(|_| part) {
+                Some(split) => {
+                    split.flying = true;
+                    Load::Part
+                }
+                None => Load::Whole(self.waiting.drain(..jobs).collect()),
+            };
+            if submitted.is_ok() {
+                claim.send(estimated_ms);
+            }
+            // Recorded either way, so that nothing is lost.
+            let claim = Some(claim);
+            self.flying[slot] = Some(Flying { load, claim });
             match submitted {
                 Ok(()) => {
-                    let in_flight = gpu.in_flight();
-                    let bytes = gpu.bytes() + gpu.heights().bytes();
-                    let load = match self.split.as_mut().filter(|_| part) {
-                        Some(split) => {
-                            split.flying = true;
-                            Load::Part
-                        }
-                        None => Load::Whole(self.waiting.drain(..jobs).collect()),
-                    };
-                    self.flying[slot] = Some(Flying { load, estimated_ms });
-                    self.share.charge(estimated_ms);
                     let mut stats = lock(&self.stats);
                     stats.batches += 1;
+                    stats.bricks += build.bricks.len() as u64;
+                    stats.most_bricks = stats.most_bricks.max(build.bricks.len());
                     stats.most_in_flight = stats.most_in_flight.max(in_flight);
                     stats.gpu_bytes = bytes;
                 }
@@ -1451,11 +1480,13 @@ impl<'m> Worker<'m> {
                 return;
             }
             // The jobs stay in `flying`, or in `split`, until their bricks are read and checked.
-            let Some(flying) = &self.flying[done.slot] else {
+            let Some(flying) = &mut self.flying[done.slot] else {
                 continue;
             };
             self.pacer.ran(done.classes.len(), done.gpu_ms);
-            self.share.charge(done.gpu_ms - flying.estimated_ms);
+            if let Some(claim) = flying.claim.take() {
+                claim.ran(done.gpu_ms);
+            }
             {
                 let mut stats = lock(&self.stats);
                 stats.readback_ms += done.readback_ms;

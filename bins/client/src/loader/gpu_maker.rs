@@ -10,8 +10,8 @@
 //! classes them ([`render::fill::FillService::ask_edged`]); with `--gpu-edges cpu`, or where the
 //! layer is not plain, the CPU is asked about each one that a family needs.
 
-use std::collections::HashMap;
-use std::panic::{self, AssertUnwindSafe};
+use std::collections::{HashMap, HashSet};
+use std::panic::{self, AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -415,9 +415,10 @@ struct Work {
 #[derive(Debug)]
 struct Shared {
     wanted: AtomicUsize,
-    /// The asks that the builders hold, true once given up. An id is here only until its builder
-    /// is done with it, so nothing of an ask stays behind.
-    building: Mutex<HashMap<u64, bool>>,
+    /// The regions that wait for a builder: a cancel takes its id out.
+    queued: Mutex<HashSet<u64>>,
+    /// The threads that build families and are alive: with none, the maker is gone.
+    builders: AtomicUsize,
     counters: Counters,
     service: Mutex<Option<Arc<FillService>>>,
     state: Mutex<MakerState>,
@@ -462,7 +463,8 @@ pub fn maker() -> (GpuMaker, Handle) {
     let (work, to_build) = mpsc::channel::<Work>();
     let shared = Arc::new(Shared {
         wanted: AtomicUsize::new(0),
-        building: Mutex::default(),
+        queued: Mutex::default(),
+        builders: AtomicUsize::new(0),
         counters: Counters::default(),
         service: Mutex::default(),
         state: Mutex::default(),
@@ -470,17 +472,7 @@ pub fn maker() -> (GpuMaker, Handle) {
     });
     let to_build = Arc::new(Mutex::new(to_build));
     for _ in 0..machine::bulk_threads() {
-        let (to_build, done, shared) = (to_build.clone(), done.clone(), shared.clone());
-        let of_build = shared.clone();
-        let thread = std::thread::Builder::new()
-            .name("gpu families".to_string())
-            .spawn(move || {
-                // As the loader's workers, so that the maker takes no CPU from a frame.
-                crate::priority::lower_current_thread();
-                build(&to_build, &done, &of_build);
-            })
-            .expect("a thread");
-        shared.keep(thread);
+        spawn_builder(to_build.clone(), done.clone(), shared.clone());
     }
     let of_dispatch = shared.clone();
     let thread = std::thread::Builder::new()
@@ -500,6 +492,33 @@ pub fn maker() -> (GpuMaker, Handle) {
     (maker, handle)
 }
 
+/// Counts a builder as dead however its thread ends.
+struct Alive(Arc<Shared>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.builders.fetch_sub(1, Ordering::Release);
+    }
+}
+
+fn spawn_builder(work: Arc<Mutex<Receiver<Work>>>, done: Sender<RegionDone>, shared: Arc<Shared>) {
+    shared.builders.fetch_add(1, Ordering::Release);
+    let alive = Alive(shared.clone());
+    let thread = std::thread::Builder::new()
+        .name("gpu families".to_string())
+        .spawn(move || {
+            // As the loader's workers, so that the maker takes no CPU from a frame.
+            crate::priority::lower_current_thread();
+            build(&work, &done, &alive.0);
+        })
+        .expect("a thread");
+    shared.keep(thread);
+}
+
+fn queued(shared: &Shared) -> std::sync::MutexGuard<'_, HashSet<u64>> {
+    shared.queued.lock().expect("no holder panics")
+}
+
 fn dispatch(
     inbox: &Receiver<Message>,
     work: &Sender<Work>,
@@ -508,10 +527,9 @@ fn dispatch(
 ) {
     let mut started: Option<(Arc<FillService>, Arc<Planet>)> = None;
     let mut flying: HashMap<u64, (RegionAsk, Asked, Instant, Instant)> = HashMap::new();
-    let mut stopped = false;
     let mut rate = Rate::default();
     let most = most_held(&machine::profile());
-    while !stopped || !flying.is_empty() {
+    loop {
         let message = if flying.is_empty() {
             inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
@@ -566,21 +584,17 @@ fn dispatch(
                 }
             }
             Ok(Message::Cancel(ids)) => {
-                let mut building = shared.building.lock().expect("no holder panics");
+                // Dropping the ask stops the fill.
                 for id in ids {
-                    // Dropping the ask stops the fill. One that is refused or answered has
-                    // nothing left to stop.
-                    if flying.remove(&id).is_none()
-                        && let Some(given_up) = building.get_mut(&id)
-                    {
-                        *given_up = true;
-                    }
+                    flying.remove(&id);
+                    queued(shared).remove(&id);
                 }
             }
             // Nobody waits for what is in flight: dropping the asks stops the fill.
             Ok(Message::Stop) => return,
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => stopped = true,
+            // The maker and its handle are gone: nobody waits for an answer.
+            Err(RecvTimeoutError::Disconnected) => return,
         }
         let Some((_, planet)) = &started else {
             continue;
@@ -631,14 +645,14 @@ fn dispatch(
             let Some((ask, _, asked, filling)) = flying.remove(&id) else {
                 continue;
             };
-            let Some(fill) = fill else { continue };
+            // A fill that ends without the region: the CPU makes it.
+            let Some(fill) = fill else {
+                let _ = done.send(RegionDone { id, families: None });
+                continue;
+            };
             add(&shared.counters.gpu_wait_ns, filling);
-            let held = shared
-                .building
-                .lock()
-                .expect("no holder panics")
-                .insert(id, false);
-            debug_assert!(held.is_none(), "an ask is built once");
+            queued(shared).insert(id);
+            // With no builder left, the maker says that it is gone.
             let _ = work.send(Work {
                 planet: planet.clone(),
                 ask,
@@ -655,27 +669,26 @@ fn build(work: &Mutex<Receiver<Work>>, done: &Sender<RegionDone>, shared: &Share
         // The lock is held while waiting: only one thread can be handed the next one anyway.
         let next = work.lock().expect("no builder panics").recv();
         let Ok(next) = next else { return };
-        let id = next.ask.id;
-        {
-            let mut building = shared.building.lock().expect("no holder panics");
-            if building.get(&id) == Some(&true) {
-                building.remove(&id);
-                continue;
-            }
+        if !queued(shared).remove(&next.ask.id) {
+            continue;
         }
         add(&shared.counters.queue_ns, next.filled);
         let making = Instant::now();
-        let made = families(&next.planet, &next.ask, &next.fill, &shared.counters);
+        // A region that panics here is the CPU's, and the thread goes on.
+        let Ok(made) = catch_unwind(AssertUnwindSafe(|| {
+            families(&next.planet, &next.ask, &next.fill, &shared.counters)
+        })) else {
+            let _ = done.send(RegionDone {
+                id: next.ask.id,
+                families: None,
+            });
+            continue;
+        };
         add(&shared.counters.make_ns, making);
         let count = made.len() as u64;
         shared.counters.families.fetch_add(count, Ordering::Relaxed);
         shared.counters.answered.fetch_add(1, Ordering::Relaxed);
         add(&shared.counters.total_ns, next.asked);
-        shared
-            .building
-            .lock()
-            .expect("no holder panics")
-            .remove(&id);
         let _ = done.send(RegionDone {
             id: next.ask.id,
             families: Some(made),
@@ -697,12 +710,20 @@ impl RegionMaker for GpuMaker {
     }
 
     fn cancel(&mut self, ids: &[u64]) {
+        let mut waiting = queued(&self.shared);
+        for id in ids {
+            waiting.remove(id);
+        }
+        drop(waiting);
         let _ = self.messages.send(Message::Cancel(ids.to_vec()));
     }
 
     fn poll(&mut self) -> MakerPoll {
         match self.done.try_recv() {
             Ok(done) => MakerPoll::Done(done),
+            Err(TryRecvError::Empty) if self.shared.builders.load(Ordering::Acquire) == 0 => {
+                MakerPoll::Gone
+            }
             Err(TryRecvError::Empty) => MakerPoll::NotYet,
             Err(TryRecvError::Disconnected) => MakerPoll::Gone,
         }
