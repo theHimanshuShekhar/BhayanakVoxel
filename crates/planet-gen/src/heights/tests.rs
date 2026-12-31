@@ -236,7 +236,7 @@ fn the_heights_keep_their_bytes() {
         .iter()
         .flat_map(|t| t.ground.iter().chain(&t.ice))
         .fold(0_u64, |h, &v| crate::fixed::mix(h ^ u64::from(v as u32)));
-    assert_eq!(hash, 0xf433_0965_6af0_5494, "got {hash:#018x}");
+    assert_eq!(hash, 0x4414_1d61_cd97_1561, "got {hash:#018x}");
 }
 
 #[test]

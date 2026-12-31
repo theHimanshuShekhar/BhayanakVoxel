@@ -323,6 +323,9 @@ impl Glaciers {
     #[inline]
     pub(crate) fn block(&self, face: usize, i: i32, j: i32) -> Option<[i16; 16]> {
         let (size, tile) = (self.size as i32, TILE as i32);
+        if self.index.is_empty() {
+            return None;
+        }
         let mut block = [BARE; 16];
         if i >= 0 && j >= 0 && i + 3 < size && j + 3 < size {
             let n = tiles_along(self.size) as usize;
@@ -1366,11 +1369,15 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     )
 }
 
+/// A point as one face names it: `(face, x, y)`.
+#[cfg(test)]
+pub(crate) type EdgePoint = (usize, f64, f64);
+
 /// The points of every edge of the cube of a map of `size`, `per_edge` + 1 along each, as each of
 /// the two faces that share the edge names them: `(face, x, y)` in texels, texel `(i, j)` covering
 /// `i <= x < i + 1`. And whether the two faces run their axes crosswise there.
 #[cfg(test)]
-pub(crate) fn edge_pairs(size: u32, per_edge: u32) -> Vec<([(usize, f64, f64); 2], bool)> {
+pub(crate) fn edge_pairs(size: u32, per_edge: u32) -> Vec<([EdgePoint; 2], bool)> {
     let far = f64::from(size);
     let dot = |a: [i8; 3], b: [i8; 3]| (0..3).map(|k| i32::from(a[k] * b[k])).sum::<i32>();
     let mut pairs = Vec::new();

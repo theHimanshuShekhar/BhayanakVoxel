@@ -174,6 +174,11 @@ pub struct HeightMaker<'a> {
 
 impl<'a> HeightMaker<'a> {
     pub fn new(map: &'a WorldMap) -> HeightMaker<'a> {
+        assert!(
+            map.radius() <= MAX_SEA_RADIUS,
+            "sea radius {} Voxels is too big for tile heights",
+            map.radius()
+        );
         let strata = whole::Tables::new(map);
         let beds = strata.beds();
         let (over, under) = map.stretch();
