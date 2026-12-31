@@ -82,6 +82,15 @@ pub enum NotPlain {
 impl Planet {
     /// Whether the fill can make every brick of `region`, and if not, why.
     pub fn plain(&self, region: Region) -> Result<(), NotPlain> {
+        self.plain_with(region, true)
+    }
+
+    /// Temporary, to count what sea support wins (#562): [`Planet::plain`] without the sea.
+    pub fn plain_but_for_the_sea(&self, region: Region) -> Result<(), NotPlain> {
+        self.plain_with(region, false)
+    }
+
+    fn plain_with(&self, region: Region, refuse_sea: bool) -> Result<(), NotPlain> {
         let (size, low, high) = region.voxel_box();
         let (near, far) = radii_of_box(low, high);
         if near >= f64::from(self.shape.max) {
@@ -101,7 +110,7 @@ impl Planet {
         if bounds.ice > f64::NEG_INFINITY {
             return Err(NotPlain::Glacier);
         }
-        if bounds.low < SEA_MARGIN {
+        if refuse_sea && bounds.low < SEA_MARGIN {
             return Err(NotPlain::Sea);
         }
         let sea = self.shape.sea;
