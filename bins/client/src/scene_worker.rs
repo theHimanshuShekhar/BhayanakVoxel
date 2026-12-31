@@ -50,7 +50,7 @@ use render::{PatchCopy, RingPatch, RingsFull, Scene, SceneMemory, SceneUpdate, U
 use sim::SharedStore;
 
 use crate::clock::Clock;
-use crate::intake::{self, Finished, Intake, MadeReady};
+use crate::intake::{self, Intake, MadeReady};
 use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD, RegionCounts, Urgency};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
@@ -1134,6 +1134,7 @@ impl SceneWorker {
         let user_bands = scene.bands();
         let engine = Engine {
             scene,
+            by_region: loader.by_region(),
             loader,
             store,
             shared: Arc::clone(&shared),
@@ -1403,11 +1404,13 @@ impl SceneWorker {
         engine.job_after = job_after;
     }
 
-    /// For a test of the loading regions (#577): a stepped thread holds a region for `hold` at
-    /// the most.
+    /// For a test of the loading regions (#577): a stepped thread takes in by region, and holds a
+    /// region for `hold` at the most.
     #[cfg(test)]
     pub fn hold_regions(&self, hold: Duration) {
-        self.engine_mut().intake.hold = hold;
+        let mut engine = self.engine_mut();
+        engine.by_region = true;
+        engine.intake.hold = hold;
     }
 
     /// The bricks whose children wait for their loading regions.
@@ -1963,6 +1966,9 @@ enum Changes {
 struct Engine {
     scene: Scene,
     loader: Loader,
+    /// Whether what the loader makes is taken in by region, which it is with region jobs alone:
+    /// with a job for each family, regions fill too slowly, and the ground comes later (#773).
+    by_region: bool,
     /// What the loader has made that waits for the rest of its region (#577).
     intake: Intake<Urgency>,
     store: SharedStore,
@@ -3141,6 +3147,9 @@ impl Engine {
                 self.throttled = true;
                 break;
             }
+            // With a job for each family only the first batch is taken whatever the budget; by
+            // region, so is each one until something is taken into the scene.
+            guaranteed &= self.by_region;
             let slice = stream_slice(self.loader.backed_up(), longer);
             let spent = self.clock.since(started);
             // A slice that is longer than [`SLICE`] gives way to what the frame thread has asked
@@ -3164,12 +3173,17 @@ impl Engine {
             let mut plant_jobs: Vec<(usize, BrickCoord)> = Vec::new();
             // The bricks whose children came too old for an Edit under them (#144).
             let mut stale = Vec::new();
+            // The bricks whose children go into the scene's tree in this batch.
+            let mut finished: Vec<intake::Key> = Vec::new();
             let receive_began = self.began();
             // Less what the ready regions will fill, so that the workers do not run further
             // ahead of the scene than they did (#577).
-            let asked = self
-                .intake
-                .to_receive(most, LEAST_BATCH as usize, MAX_AHEAD);
+            let asked = if self.by_region {
+                self.intake
+                    .to_receive(most, LEAST_BATCH as usize, MAX_AHEAD)
+            } else {
+                most
+            };
             let arrivals = self.loader.receive(asked);
             self.spend(Part::PackReceive, receive_began);
             let received = arrivals.len();
@@ -3188,7 +3202,6 @@ impl Engine {
                             water,
                             plants,
                             answers,
-                            beside,
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
                             self.work.arrived_families += 1;
@@ -3204,7 +3217,11 @@ impl Engine {
                             for child in jobs {
                                 plant_jobs.push((key.0 - 1, child));
                             }
-                            self.intake.push(Finished { key, beside }, now);
+                            if self.by_region {
+                                self.intake.push(key, now);
+                            } else {
+                                finished.push(key);
+                            }
                         }
                         Arrival::Plant { key, brick, solid } => {
                             self.work.arrived_bricks += 1;
@@ -3226,8 +3243,9 @@ impl Engine {
                         }
                         Arrival::Dropped(key) => {
                             self.work.arrived_dropped += 1;
-                            // The scene looks at it again.
                             self.scene.unwant(key);
+                            // The scene looks at it again: that is work for the next round.
+                            took = true;
                         }
                         Arrival::Guard {
                             cell,
@@ -3255,15 +3273,20 @@ impl Engine {
             }
             // Once a batch, what has just come with it: a new brick near the camera goes before
             // the regions that were ready.
-            let mut finished: Vec<Finished> = Vec::new();
-            let take_began = self.began();
-            self.take_in(camera, most, &mut finished);
-            self.spend(Part::PackTake, take_began);
+            if self.by_region {
+                let take_began = self.began();
+                self.take_in(camera, most, &mut finished);
+                self.spend(Part::PackTake, take_began);
+            } else {
+                // Nothing waits for its region: the loader's notes of them are let go of.
+                drop(self.loader.stopped_waiting());
+                drop(self.loader.handed_over());
+            }
             if received == 0 && finished.is_empty() {
                 break;
             }
             // Held or taken in, it is work for the next round.
-            took = true;
+            took |= self.by_region;
             #[cfg(test)]
             {
                 self.clock.pause(self.arrival_sleep);
@@ -3293,18 +3316,17 @@ impl Engine {
             if finished.is_empty() && cells.is_empty() && rewritten.is_empty() {
                 continue;
             }
+            took = true;
             guaranteed = false;
             let arrive_began = self.began();
             let store = self.store.read().expect("the store's lock is not poisoned");
             let mut resident = Vec::with_capacity(finished.len());
-            for Finished { key, beside } in finished {
-                if !store.children_resident(key.0, key.1) {
+            for key in finished {
+                if self.by_region && !store.children_resident(key.0, key.1) {
                     // Gone while it waited: it is asked for again.
                     self.scene.unwant(key);
                     continue;
                 }
-                // Told just before the scene asks, the table being small.
-                store.remember_beside(key.0, key.1, beside);
                 resident.push(key);
             }
             let before = self.scene.bricks_changed();
@@ -3355,7 +3377,10 @@ impl Engine {
             // Over all that the batch handled: most of what it received may only have been held,
             // and dividing by the few it took in would make an arrival look many times dearer and
             // the batches after it that much smaller (#577).
-            let handled = received.max(resident.len() + cells.len() + rewritten.len());
+            let mut handled = resident.len() + cells.len() + rewritten.len();
+            if self.by_region {
+                handled = handled.max(received);
+            }
             worst = worst.max(self.clock.since(batch_started) / handled.max(1) as u32);
         }
         self.work.stream_slices_used += u64::from(slice_used);
@@ -3370,7 +3395,7 @@ impl Engine {
 
     /// Moves up to `most` bricks of the regions that are ready to the end of `out`, the most
     /// urgent for `camera` first ([`Intake::take`]).
-    fn take_in(&mut self, camera: [f64; 3], most: usize, out: &mut Vec<Finished>) {
+    fn take_in(&mut self, camera: [f64; 3], most: usize, out: &mut Vec<intake::Key>) {
         let Engine {
             intake,
             loader,

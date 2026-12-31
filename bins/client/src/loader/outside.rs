@@ -2,6 +2,7 @@
 //! has not answered. The CPU makes whatever such a maker refuses, leaves out or is lost with.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use brick_store::{MakerPoll, RegionAsk, RegionMaker};
 
@@ -17,10 +18,38 @@ pub(super) struct Given {
     given: Instant,
 }
 
+/// The regions the maker has. A worker with nothing to do may take one back (#562), so that no
+/// region waits for the maker while a worker is idle; the workers share this with the frame
+/// thread. Lock it after the loader's state, never before.
+#[derive(Default)]
+pub(super) struct Lent {
+    /// By the ask's id, so that a maker that is lost gives them back in the same order every time.
+    given: BTreeMap<u64, Given>,
+    /// Asks a worker took back, which the maker has yet to be told of.
+    taken_back: Vec<u64>,
+}
+
+impl Lent {
+    /// For a worker that has nothing to do: the region given last, which the maker is furthest
+    /// from, as a job that only the CPU takes. The maker's answer to it is ignored.
+    pub fn take_back(&mut self) -> Option<Job> {
+        let (id, given) = self.given.pop_last()?;
+        self.taken_back.push(id);
+        let mut job = given.job;
+        job.only_the_cpu();
+        Some(job)
+    }
+}
+
+pub(super) type Book = Arc<Mutex<Lent>>;
+
+fn lock(book: &Book) -> MutexGuard<'_, Lent> {
+    book.lock().expect("a ring loader thread panicked")
+}
+
 pub(super) struct Outside {
     pub maker: Box<dyn RegionMaker>,
-    /// By the ask's id, so that a maker that is lost gives them back in the same order every time.
-    pub given: BTreeMap<u64, Given>,
+    book: Book,
     next_id: u64,
 }
 
@@ -29,6 +58,8 @@ pub(super) struct Outside {
 pub(super) struct Collected {
     /// Jobs for the CPU: refused, not answered in full, or had by a maker that is lost.
     pub back: Vec<Job>,
+    /// Regions that idle workers took back since the last time.
+    pub taken_back: u64,
     pub made: u64,
     pub refused: u64,
     /// The maker is gone and is to be dropped.
@@ -36,19 +67,19 @@ pub(super) struct Collected {
 }
 
 impl Outside {
-    pub fn new(maker: Box<dyn RegionMaker>) -> Self {
+    pub fn new(maker: Box<dyn RegionMaker>, book: Book) -> Self {
+        *lock(&book) = Lent::default();
         Self {
             maker,
-            given: BTreeMap::new(),
+            book,
             next_id: 0,
         }
     }
 
     /// How many more regions the maker wants now.
     pub fn room(&self) -> usize {
-        self.maker
-            .wanted_in_flight()
-            .saturating_sub(self.given.len())
+        let given = lock(&self.book).given.len();
+        self.maker.wanted_in_flight().saturating_sub(given)
     }
 
     /// The ask that gives the maker `job`, a job of a region with at least one family.
@@ -57,14 +88,17 @@ impl Outside {
         self.next_id += 1;
         let ask = job.ask(id, shift, epoch, urgency);
         let given = Instant::now();
-        self.given.insert(id, Given { job, epoch, given });
+        lock(&self.book)
+            .given
+            .insert(id, Given { job, epoch, given });
         ask
     }
 
     /// No longer wants the family of `ticket`, if the maker has it: the ask is cancelled when
     /// none of its families is wanted.
     pub fn cancel(&mut self, ticket: u64) -> bool {
-        let Some((&id, given)) = self
+        let mut book = lock(&self.book);
+        let Some((&id, given)) = book
             .given
             .iter_mut()
             .find(|(_, given)| given.job.has(ticket))
@@ -72,7 +106,8 @@ impl Outside {
             return false;
         };
         if !given.job.remove(ticket) {
-            self.given.remove(&id);
+            book.given.remove(&id);
+            drop(book);
             self.maker.cancel(&[id]);
         }
         true
@@ -82,15 +117,21 @@ impl Outside {
     /// the CPU's workers would send.
     pub fn collect(&mut self, ready: &mut VecDeque<Sent>) -> Collected {
         let mut out = Collected::default();
+        let taken_back = std::mem::take(&mut lock(&self.book).taken_back);
+        if !taken_back.is_empty() {
+            out.taken_back = taken_back.len() as u64;
+            self.maker.cancel(&taken_back);
+        }
         loop {
             match self.maker.poll() {
                 MakerPoll::Done(done) => {
-                    // Cancelled, or answered twice: not waited for.
+                    // Cancelled, taken back or answered twice: not waited for.
+                    let given = lock(&self.book).given.remove(&done.id);
                     let Some(Given {
                         mut job,
                         epoch,
                         given,
-                    }) = self.given.remove(&done.id)
+                    }) = given
                     else {
                         continue;
                     };
@@ -127,7 +168,7 @@ impl Outside {
                 MakerPoll::Gone => {
                     out.lost = true;
                     out.back.extend(
-                        std::mem::take(&mut self.given)
+                        std::mem::take(&mut lock(&self.book).given)
                             .into_values()
                             .map(|given| given.job),
                     );

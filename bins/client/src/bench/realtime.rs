@@ -4478,11 +4478,12 @@ pub fn load_near(
     let cpu_ns = crate::loader::CPU_MAKE_NS.load(std::sync::atomic::Ordering::Relaxed);
     println!(
         "LOAD {place}: CPU workers' families of level 0: {cpu_families}, {:.1} µs each \
-         ({:.2} worker-s); regions made outside {}, refused {}",
+         ({:.2} worker-s); regions made outside {}, refused {}, taken back by idle workers {}",
         cpu_ns as f64 / 1e3 / cpu_families.max(1) as f64,
         cpu_ns as f64 / 1e9,
         loader.regions.made_outside,
-        loader.regions.refused
+        loader.regions.refused,
+        loader.regions.taken_back
     );
     if let Some((_, handle)) = &gpu_regions {
         for line in handle.report(place) {

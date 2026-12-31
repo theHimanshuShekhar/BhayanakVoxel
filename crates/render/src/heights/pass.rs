@@ -15,7 +15,7 @@ pub(crate) const TILE_BYTES: u64 = POINTS as u64 * 8;
 /// The most tiles of one batch: 64 workgroups each, of the 65535 a dispatch can have.
 pub(crate) const MOST_TILES: usize = 1023;
 /// The most ridged corner vectors of one batch.
-pub(crate) const MOST_CORNERS: u32 = 1 << 21;
+pub(crate) const MOST_CORNERS: u32 = 65535 * 64;
 /// A batch that is not back in this long is taken for a lost device.
 const GIVE_UP: Duration = Duration::from_secs(5);
 const NO_PAGE: u32 = u32::MAX;
@@ -169,6 +169,8 @@ pub(crate) struct Pass {
     /// Read back buffers no batch is using.
     spare: Vec<Grow>,
     timer: Option<Timer>,
+    /// When the last batch was seen to be done.
+    done_at: Instant,
     /// [`GIVE_UP`], which a test shortens.
     pub(crate) give_up: Duration,
 }
@@ -344,6 +346,7 @@ impl Pass {
             ),
             spare: Vec::new(),
             give_up: GIVE_UP,
+            done_at: Instant::now(),
             timer,
         }
     }
@@ -449,7 +452,9 @@ impl Pass {
             }
             None => None,
         }
-        .unwrap_or_else(|| flight.submitted.elapsed().as_secs_f64() * 1000.0);
+        // Without timestamps: since the batch before was done, if that is later.
+        .unwrap_or_else(|| flight.submitted.max(self.done_at).elapsed().as_secs_f64() * 1000.0);
+        self.done_at = Instant::now();
         let lacking: &[u8] = &bytes[out_bytes as usize..][..status_bytes as usize];
         let numbered: Vec<usize> = (0..count).collect();
         let tiles = machine::par_map(&numbered, 4, threads, |&n| {

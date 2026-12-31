@@ -31,7 +31,7 @@ const SWITCHED_ON: u8 = 1;
 const SWITCHED_OFF: u8 = 2;
 /// `--gpu-edges cpu`: the CPU is asked about the bricks beside a region.
 static CPU_EDGES: AtomicBool = AtomicBool::new(false);
-/// The most regions at once; 0 sizes it from the machine.
+/// The regions held at once, fixed; 0 follows the GPU's rate ([`Rate`]).
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Takes `--gpu-regions on|off` and `--gpu-edges gpu|cpu` out of `args`.
@@ -50,6 +50,10 @@ pub fn take_flags(args: &mut Vec<String>) {
     if let Some(on) = take("--gpu-regions", "on", "off") {
         let switch = if on { SWITCHED_ON } else { SWITCHED_OFF };
         SWITCH.store(switch, Ordering::Relaxed);
+        // The maker is asked by region.
+        if on {
+            super::turn_region_jobs_on();
+        }
     }
     if let Some(cpu) = take("--gpu-edges", "cpu", "gpu") {
         CPU_EDGES.store(cpu, Ordering::Relaxed);
@@ -63,10 +67,12 @@ pub fn take_flags(args: &mut Vec<String>) {
 }
 
 /// Whether the GPU makes the ground on this machine when the command line does not say (#562):
-/// **the one place of the default**. The user chose the GPU for a normal PC (2027-01-01); the
-/// choice for a low-end one is still open, and until it is made the CPU makes its ground as before.
-pub fn default_for(profile: &machine::Profile) -> bool {
-    !profile.is_low_end()
+/// **the one place of the default**. It is off on every PC until the last of the three merges of
+/// the GPU ground (the parts, then the fill with the game window, then the default on). That one
+/// turns it on for a normal PC, as the user chose (2027-01-01); the choice for a low-end PC is
+/// still open.
+pub fn default_for(_profile: &machine::Profile) -> bool {
+    false
 }
 
 /// Whether the GPU makes the plain regions of ground of a loader that works by region or not
@@ -89,6 +95,56 @@ const REASONS: [(NotPlain, &str); 7] = [
     (NotPlain::Formation, "formation"),
     (NotPlain::Vines, "vines"),
 ];
+
+/// The maker holds what the GPU finishes in this long, at the rate measured: a region it is given
+/// does not wait much longer than this, however slow the GPU is.
+const HORIZON: Duration = Duration::from_millis(200);
+/// The regions held until the GPU's rate is known: enough for a batch or two.
+const PROBE: usize = 8;
+/// The busy time that one sample of the GPU's rate is measured over.
+const SAMPLE: Duration = Duration::from_millis(50);
+
+/// The most regions the maker ever holds: enough to keep a fast GPU fed, held to what the
+/// machine can build families for and keep the fills of (up to 1 MiB each).
+fn most_held(profile: &machine::Profile) -> usize {
+    let by_memory = usize::try_from(profile.memory / (64 * machine::MIB)).unwrap_or(usize::MAX);
+    (24 * profile.threads).min(by_memory).clamp(16, 384)
+}
+
+/// The regions to hold for a GPU that finishes `per_s` regions a second.
+fn held_for(per_s: f64, most: usize) -> usize {
+    ((per_s * HORIZON.as_secs_f64()).ceil() as usize).clamp(1, most)
+}
+
+/// The regions a second that the GPU finishes, measured only while it has some.
+#[derive(Debug, Default)]
+struct Rate {
+    per_s: Option<f64>,
+    since: Option<Instant>,
+    busy: Duration,
+    done: usize,
+}
+
+impl Rate {
+    /// Says that `done` regions came back by `now`, and whether the GPU has some still. A new
+    /// rate once there is a sample's worth of busy time.
+    fn note(&mut self, now: Instant, done: usize, busy: bool) -> Option<f64> {
+        if let Some(since) = self.since {
+            self.busy += now.saturating_duration_since(since);
+        }
+        self.since = busy.then_some(now);
+        self.done += done;
+        if self.busy < SAMPLE {
+            return None;
+        }
+        let sample = self.done as f64 / self.busy.as_secs_f64();
+        let per_s = self.per_s.map_or(sample, |then| (then + sample) / 2.0);
+        self.per_s = Some(per_s);
+        self.busy = Duration::ZERO;
+        self.done = 0;
+        Some(per_s)
+    }
+}
 
 /// Times are in ns, summed over regions.
 #[derive(Debug, Default)]
@@ -291,7 +347,11 @@ pub fn maker() -> (GpuMaker, Handle) {
         let (to_build, done, shared) = (to_build.clone(), done.clone(), shared.clone());
         std::thread::Builder::new()
             .name("gpu families".to_string())
-            .spawn(move || build(&to_build, &done, &shared))
+            .spawn(move || {
+                // As the loader's workers, so that the maker takes no CPU from a frame.
+                crate::priority::lower_current_thread();
+                build(&to_build, &done, &shared);
+            })
             .expect("a thread");
     }
     let of_dispatch = shared.clone();
@@ -320,6 +380,8 @@ fn dispatch(
     let mut started: Option<(Arc<FillService>, Arc<Planet>)> = None;
     let mut flying: HashMap<u64, (RegionAsk, Asked, Instant, Instant)> = HashMap::new();
     let mut stopped = false;
+    let mut rate = Rate::default();
+    let most = most_held(&machine::profile());
     while !stopped || !flying.is_empty() {
         let message = if flying.is_empty() {
             inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -391,6 +453,19 @@ fn dispatch(
         if lost {
             // Ending the thread drops `done`'s last senders once the builders end: `Gone`.
             return;
+        }
+        let finished = ready.iter().filter(|(_, fill)| fill.is_some()).count();
+        let busy = flying.len() > ready.len();
+        if let Some(per_s) = rate.note(Instant::now(), finished, busy)
+            && WANTED.load(Ordering::Relaxed) == 0
+        {
+            // A fill that has fallen back to the CPU does it on one thread: the workers are
+            // faster, and it is given no more.
+            let fallen = started
+                .as_ref()
+                .is_some_and(|(service, _)| service.stats().fallback.is_some());
+            let held = if fallen { 0 } else { held_for(per_s, most) };
+            shared.wanted.store(held, Ordering::Relaxed);
         }
         // The order of the asks, which is the order of urgency.
         ready.sort_unstable_by_key(|&(id, _)| id);
@@ -475,12 +550,13 @@ impl Handle {
     pub fn start(&self, service: FillService, planet: Arc<Planet>) {
         let service = Arc::new(service);
         service.wait_until_settled();
+        let fallen = service.stats().fallback.is_some();
         let _ = self.shared.service.set(service.clone());
         let _ = self.messages.send(Message::Start(service, planet));
-        // Enough for every building thread to have work while as much again is on the GPU, and
-        // no more than the queue hands out in a round or two.
+        // A few until the rate is known; none without a GPU.
         let wanted = match WANTED.load(Ordering::Relaxed) {
-            0 => (4 * machine::threads()).clamp(16, 256),
+            0 if fallen => 0,
+            0 => PROBE,
             regions => regions,
         };
         self.shared.wanted.store(wanted, Ordering::Relaxed);

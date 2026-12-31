@@ -20,6 +20,8 @@ use render::heights::{HeightService, Polled, Side, memory_budget};
 
 const SEED: u64 = 0xB4A7_A9AC;
 const COUNTS: [usize; 4] = [1, 64, 256, 591];
+/// Tiles asked for again and again in the frames with much waiting.
+const MUCH: usize = 8192;
 const ROUNDS: usize = 5;
 
 fn ms(since: Instant) -> f64 {
@@ -72,8 +74,8 @@ fn keys(map: &WorldMap, count: usize) -> Vec<TileKey> {
             .next()
             .map(|(face, i, j, _)| map.texel_direction(face, i, j)),
     );
-    let mut offsets: Vec<(i32, i32)> = (-12..=12)
-        .flat_map(|j| (-12..=12).map(move |i| (i, j)))
+    let mut offsets: Vec<(i32, i32)> = (-48..=48)
+        .flat_map(|j| (-48..=48).map(move |i| (i, j)))
         .collect();
     offsets.sort_by_key(|&(i, j)| (i.abs().max(j.abs()), j, i));
     let mut keys = Vec::with_capacity(count);
@@ -237,6 +239,8 @@ fn main() {
             other => panic!("unknown argument {other}"),
         }
     }
+    // Before the profile: the memory budget is the card's.
+    render::read_card();
     let profile = machine::profile();
     let threads = machine::threads();
 
@@ -259,7 +263,8 @@ fn main() {
         map.size(),
         ms(began) / 1e3
     );
-    let keys = keys(&map, COUNTS[COUNTS.len() - 1]);
+    let much = keys(&map, MUCH);
+    let keys = &much[..COUNTS[COUNTS.len() - 1]];
 
     let began = Instant::now();
     let (mut gpu, camera) = view();
@@ -321,7 +326,11 @@ fn main() {
     );
     println!("| --- | --- | --- | --- | --- | --- | --- |");
     for load in [None, Some(false), Some(true)] {
-        frames(&mut gpu, &camera, &service, &keys, load, seconds);
+        frames(&mut gpu, &camera, &service, keys, load, seconds);
+    }
+    for load in [Some(false), Some(true)] {
+        println!("| the next with {MUCH} tiles asked for |");
+        frames(&mut gpu, &camera, &service, &much, load, seconds);
     }
 
     let stats = service.stats();

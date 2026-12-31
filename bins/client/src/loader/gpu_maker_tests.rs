@@ -156,13 +156,53 @@ fn check(
                 }
             }
         }
-        for (i, next) in brick_store::BesideAnswers::bricks(family.parent)
-            .into_iter()
-            .enumerate()
-        {
-            if family.beside.solid(i) && (inside(next) || edged) {
-                assert!(full_in(&truth, next), "not solid beside: {next:?}");
-            }
-        }
     }
+}
+
+#[test]
+fn the_gpu_is_off_by_default_on_every_machine_until_the_third_merge() {
+    let big = machine::Profile {
+        threads: 64,
+        memory: 128 * machine::GIB,
+        video_memory: Some(24 * machine::GIB),
+        ray_queries: true,
+    };
+    for profile in [machine::Profile::LOW_END, big, machine::profile()] {
+        assert!(!default_for(&profile), "{profile:?}");
+    }
+}
+
+#[test]
+fn the_most_the_maker_holds_grows_with_the_machine_between_its_floor_and_its_ceiling() {
+    let at = |threads, gib| {
+        most_held(&machine::Profile {
+            threads,
+            memory: gib * machine::GIB,
+            video_memory: None,
+            ray_queries: true,
+        })
+    };
+    assert_eq!(at(1, 0), 16);
+    assert_eq!(most_held(&machine::Profile::LOW_END), 80);
+    assert_eq!(at(8, 16), 192);
+    assert_eq!(at(64, 128), 384);
+}
+
+#[test]
+fn a_slow_gpu_is_given_little_and_a_fast_one_as_much_as_the_machine_allows() {
+    assert_eq!(held_for(0.1, 192), 1);
+    assert_eq!(held_for(100.0, 192), 20);
+    assert_eq!(held_for(10_000.0, 192), 192);
+}
+
+#[test]
+fn the_rate_is_of_the_time_the_gpu_had_regions() {
+    let mut rate = Rate::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(rate.note(at(0), 0, true), None);
+    // 10 regions in 100 ms, then 10 s with none, then 30 in 100 ms.
+    assert_eq!(rate.note(at(100), 10, false), Some(100.0));
+    assert_eq!(rate.note(at(10_100), 0, true), None);
+    assert_eq!(rate.note(at(10_200), 30, false), Some(200.0));
 }

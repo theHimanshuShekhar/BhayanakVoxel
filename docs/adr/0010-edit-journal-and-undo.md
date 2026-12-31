@@ -1,6 +1,6 @@
 # An Edit journal for durability, and undo by restored bricks
 
-Status: accepted, 2026-11-10 (the plan review, #165). Amended 2026-12-27 and 2026-12-30, below; the later one puts off Kept ground and migrations until 1.0.
+Status: accepted, 2026-11-10 (the plan review, #165). Amended 2026-12-27, 2026-12-30 and 2027-01-01, below; the one of 2026-12-30 puts off Kept ground and migrations until 1.0.
 
 Decided in the plan review of 2026-11-10. Both parts amend ADR 0003, which stands otherwise: clients generate terrain and the server replicates Edit operations.
 
@@ -83,3 +83,22 @@ Options we did not take:
 - **Saves that last from the first version:** builds stay whole, but every land change leaves a seam, and Kept ground and migrations have to be built and tested before the land is settled.
 - **Opening an old Save on the new land, after a copy:** cheap, since edited bricks are stored whole, but builds hang in the air or are buried.
 - **Waiting for the spike before saving anything:** the format is designed once, but nothing is kept for weeks.
+
+## Amended 2027-01-01: the ground may change between versions until 1.0
+
+Decided with the user on 2027-01-01. Saves are disposable until 1.0 (above), so nothing needs the ground of an older version. We use that to make ground faster (#562).
+
+- **No version has to match the one before it.** Each ground change raises `GENERATOR_VERSION`, brings its own new goldens and hashes, and merges when it is ready. This replaces the plan of 2026-12-31 to put the first changes for #562 into one world change.
+- **Features may be redesigned for the GPU:** rivers, lakes, Glaciers, Caves, Formations and trees. The world keeps the same kinds of places, at about the same size and number, but not in the same spots.
+- **The GPU makes the ground by default. The CPU is only the fallback**, and what a dedicated server uses. We expect most players to have at least an integrated GPU like the development box's (AMD), so the GPU path must work well there and not only on the 4090. **For low-end PCs the default is still open:** we choose between the CPU and a weak GPU later, from measurements.
+- **Each feature keeps a CPU version** for those two uses. It gives exactly the same ground as the GPU version (ADR 0003) and is no slower than the method it replaces.
+- **Coarser levels may be made more simply than level 0**, if they differ from it by at most one Voxel of their own level. No hill, river or Cave mouth may appear or disappear as the player comes closer. Two earlier exceptions stay: small Craters fade with distance, and some far mountain tips are missing (#673).
+- **The user approves pictures, before and after, of a clear change and of every redesigned feature.** Small differences merge after tests and review.
+
+**Inside one version nothing is relaxed:** the same ground on every machine, at any number of threads, on the CPU and the GPU, and no holes.
+
+Options we did not take:
+
+- **Copy today's methods to the GPU exactly:** every river stays where it is, but it is the most work, and some methods may not suit a GPU.
+- **Drop costly small details:** faster still, but a poorer world.
+- **Merge first and show pictures later:** a rejected change could already have other work built on it.

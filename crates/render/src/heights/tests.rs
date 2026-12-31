@@ -11,9 +11,9 @@ use planet_gen::world_map::{MAX_RADIUS_KM, MIN_RADIUS_KM, TEST_MAP_SIZE, TEST_RA
 
 use super::pass::{Pass, Ran};
 use super::{
-    Asked, FRAME_SHARE_MS, Frame, HeightService, LOADING_SHARE_MS, Limits, MEMORY_CEILING,
-    MEMORY_FLOOR, Memory, Pacer, Polled, SELF_CHECK, SLOW_SHARE_MS, Side, memory_budget,
-    self_check, share_ms,
+    Asked, FRAME_SHARE_MS, Frame, HeightService, LEAST_CORNERS, LOADING_SHARE_MS, Limits,
+    MEMORY_CEILING, MEMORY_FLOOR, Memory, Pacer, Polled, SELF_CHECK, SLOW_SHARE_MS, Side,
+    memory_budget, next_batch, self_check, share_ms,
 };
 
 pub(super) fn world() -> &'static WorldMap {
@@ -274,6 +274,7 @@ fn the_service_gives_every_ask_its_tiles() {
     let (_, device, queue) = gpu();
     // A small pool and small batches, so that both fill.
     let limits = Limits {
+        corners: LEAST_CORNERS,
         slots: 20,
         tiles: 48,
     };
@@ -321,15 +322,18 @@ fn the_service_gives_every_ask_its_tiles() {
 }
 
 #[test]
-fn a_batch_is_sized_from_the_ones_before_it() {
+fn a_tile_costs_what_its_level_did() {
     let mut pacer = Pacer::new();
-    assert_eq!(pacer.tiles(3.0), 6);
-    pacer.ran(6, 0.6);
-    // Cheaper tiles are believed slowly, and no batch is more than twice the last.
-    assert_eq!(pacer.tiles(3.0), 7);
-    // A dear batch is believed at once.
-    pacer.ran(7, 14.0);
-    assert_eq!(pacer.tiles(3.0), 1);
+    assert_eq!(pacer.cost(0), 0.5);
+    pacer.ran(&[(0, 0.5)], 2.0, 0.2);
+    assert_eq!((pacer.cost(0), pacer.measured(0)), (0.05, true));
+    // A level not seen is taken to cost what the dearest did.
+    assert_eq!((pacer.cost(7), pacer.measured(7)), (0.05, false));
+    // A cheaper batch is believed by halves, a dearer one at once.
+    pacer.ran(&[(0, 0.05)], 1.0, 0.01);
+    assert_eq!(pacer.cost(0), 0.025);
+    pacer.ran(&[(0, 0.025)], 1.0, 8.0);
+    assert_eq!(pacer.cost(0), 0.2);
     assert_eq!(share_ms(None), LOADING_SHARE_MS);
     let frame = |ms, loading| Some(Frame { ms, loading });
     assert_eq!(share_ms(frame(10.0, false)), FRAME_SHARE_MS);
@@ -446,6 +450,7 @@ fn a_lost_or_lesser_device_loses_no_tile() {
     let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
     let (keys, want) = some_tiles(&map);
     let limits = Limits {
+        corners: LEAST_CORNERS,
         slots: 64,
         tiles: 32,
     };
@@ -548,6 +553,7 @@ fn a_dropped_ask_is_not_made_and_quitting_does_not_wait() {
     // While the GPU is set up, and then with much waiting and a batch on the GPU.
     for settle in [false, true] {
         let limits = Limits {
+            corners: LEAST_CORNERS,
             slots: 64,
             tiles: 32,
         };
@@ -572,7 +578,11 @@ fn started(
     map: &Arc<WorldMap>,
     slots: usize,
 ) -> HeightService {
-    let memory = Ok(Memory::Set(Limits { slots, tiles: 32 }));
+    let memory = Ok(Memory::Set(Limits {
+        slots,
+        tiles: 32,
+        corners: LEAST_CORNERS,
+    }));
     let service = HeightService::start(device, queue, map.clone(), memory);
     service.wait_until_settled();
     service
@@ -676,4 +686,43 @@ fn a_wrong_spot_check_in_use_gives_the_gpu_up() {
     let why = stats.fallback.clone().expect("the CPU");
     assert!(why.contains("other bytes"), "{why}");
     assert_eq!(stats.cpu_tiles, keys.len() as u64, "{stats:?}");
+}
+
+#[test]
+fn a_pause_in_play_does_not_raise_the_share() {
+    let play = Some(Frame {
+        ms: 8.0,
+        loading: false,
+    });
+    assert_eq!(
+        next_batch(play, false, FRAME_SHARE_MS, true),
+        Some((FRAME_SHARE_MS, true))
+    );
+    // What is left of a frame's share holds no tile dearer than that, and then nothing.
+    assert_eq!(next_batch(play, false, 1.0, false), Some((1.0, false)));
+    assert_eq!(next_batch(play, false, -0.1, true), None);
+    // No frames any more: a frame's share at a time, not a loading screen's.
+    assert_eq!(
+        next_batch(None, false, 0.0, true),
+        Some((FRAME_SHARE_MS, true))
+    );
+    assert_eq!(next_batch(None, false, 0.0, false), None);
+    assert_eq!(
+        next_batch(None, true, 0.0, false),
+        Some((LOADING_SHARE_MS, true))
+    );
+}
+
+/// More waits than the GPU holds, so the CPU's threads take the least urgent of it.
+#[test]
+fn free_cpu_threads_help_when_much_waits() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let keys = keys(&map);
+    let want = HeightMaker::new(&map).tiles(&keys, machine::threads());
+    let (_, device, queue) = gpu();
+    let service = started(&device, &queue, &map, 64);
+    same_bytes(&keys, &want, &asked(&service, &keys));
+    let stats = service.stats();
+    assert!(stats.gpu_tiles > 0 && stats.cpu_tiles > 0, "{stats:?}");
+    assert_eq!(stats.fallback, None, "{stats:?}");
 }

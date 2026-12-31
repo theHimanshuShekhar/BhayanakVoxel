@@ -13,7 +13,7 @@
 //!
 //! **What it answers.** A [`Family`] for each one asked: the bricks that are not air and can be
 //! seen (each is one Material or mixed), whether each is solid all the way down, which of the
-//! eight are air or solid, and the same of the bricks beside them. A maker that has the bricks
+//! eight are air or solid. A maker that has the bricks
 //! already gets the rules that leave bricks out exactly right by calling [`Family::make`] with a
 //! source that hands back its bricks and passes every other question to the CPU's source.
 
@@ -21,9 +21,7 @@ use std::fmt::Debug;
 
 use crate::brick::Brick;
 use crate::coord::BrickCoord;
-use crate::lod::{
-    BesideAnswers, BrickSource, ChildAnswers, children_generated_plants, children_water,
-};
+use crate::lod::{BrickSource, ChildAnswers, children_generated_plants, children_water};
 use crate::water::WaterEntry;
 
 /// A cube of bricks of one level: `1 << shift` bricks a side, `coord` counted in regions.
@@ -87,8 +85,6 @@ pub struct Family {
     pub plants: Vec<BrickCoord>,
     /// Which of the eight are solid or air all the way down, held or not.
     pub answers: ChildAnswers,
-    /// Which of the bricks beside the eight are solid all the way down (#577).
-    pub beside: BesideAnswers,
     /// How many bricks were built for it, kept or not: a counter, not part of the ground.
     pub generated: usize,
 }
@@ -114,7 +110,6 @@ impl Family {
             // Asked here, where what generated the bricks has just asked most of it, and not by
             // the thread that holds them (#544).
             answers: ChildAnswers::of(source, level, parent),
-            beside: BesideAnswers::of(source, level, parent),
             bricks,
             generated,
         }

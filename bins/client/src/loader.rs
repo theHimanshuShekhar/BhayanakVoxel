@@ -71,9 +71,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    BRICK_SIZE, BesideAnswers, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, Family,
-    FamilyAsk, Region, RegionAsk, RegionMaker, TableSize, VOXELS_PER_METRE, WaterEntry,
-    guard_water,
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, Family, FamilyAsk,
+    Region, RegionAsk, RegionMaker, TableSize, VOXELS_PER_METRE, WaterEntry, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Placed, Reach, brick_distance};
 use render::scene::select::Key;
@@ -122,6 +121,11 @@ pub fn take_region_jobs_flag(args: &mut Vec<String>) {
     if args.len() < before {
         REGION_JOBS.store(true, Atomic::Relaxed);
     }
+}
+
+/// Turns region jobs on for the loaders made from now on, for a switch that needs them.
+pub(crate) fn turn_region_jobs_on() {
+    REGION_JOBS.store(true, Atomic::Relaxed);
 }
 
 /// Whether a new loader works by region: the switch, or, in a test,
@@ -830,6 +834,8 @@ struct Shared {
     guarding: AtomicUsize,
     /// When the source was last asked to trim its pages (see [`PAGES_TRIMMED_EVERY`]).
     trimmed: Mutex<Option<Instant>>,
+    /// What an outside maker of regions has, for an idle worker to take back ([`outside`]).
+    lent: outside::Book,
     /// The Edit epoch (#144): how many times the loader has been told of Edits
     /// ([`Loader::edited`]). A job carries the epoch it was generated under, the one read before
     /// its generator ran.
@@ -987,9 +993,6 @@ pub enum Arrival {
         /// What the source says of the eight, held or not (#544):
         /// [`brick_store::BrickStore::set_children_answers`].
         answers: ChildAnswers,
-        /// Those of the bricks beside the eight ([`BesideAnswers`]), which the scene asks as it
-        /// takes them in (#577).
-        beside: BesideAnswers,
     },
     /// The Plant pass of the brick at `key` (#431), rewritten with its Plants: what
     /// [`brick_store::BrickStore::apply_plant`] takes. Never dropped for the reach: a ground-only
@@ -1020,7 +1023,6 @@ impl Arrival {
             water: family.water,
             plants: family.plants,
             answers: family.answers,
-            beside: family.beside,
         }
     }
 }
@@ -1113,6 +1115,8 @@ pub struct RegionCounts {
     pub refused: u64,
     /// Outside makers that were lost.
     pub lost: u64,
+    /// Regions that idle workers took back from an outside maker.
+    pub taken_back: u64,
 }
 
 /// Workers for `cores` cores: two fewer, so that the simulation and the frame thread always have
@@ -1235,6 +1239,7 @@ impl Loader {
             working: AtomicUsize::new(0),
             guarding: AtomicUsize::new(0),
             trimmed: Mutex::new(None),
+            lent: outside::Book::default(),
         });
         let (sender, arrivals) = mpsc::channel();
         (shared, sender, arrivals)
@@ -1291,7 +1296,13 @@ impl Loader {
     /// Has `maker` make what regions it can, beside the CPU. Only with region jobs on.
     pub fn set_maker(&mut self, maker: Box<dyn RegionMaker>) {
         assert!(self.region_jobs.is_some(), "a maker is asked by region");
-        self.outside = Some(Outside::new(maker));
+        self.outside = Some(Outside::new(maker, Arc::clone(&self.shared.lent)));
+    }
+
+    /// Whether ground is asked for, made and handed over by region (`--region-jobs`): the scene
+    /// thread takes it in by region only then ([`intake::Intake`]).
+    pub fn by_region(&self) -> bool {
+        self.region_jobs.is_some()
     }
 
     /// What has been done by region since the start.
@@ -1731,7 +1742,8 @@ impl Loader {
             }
         }
         drop(state);
-        if pushed || prune {
+        // Also for a batch alone: a worker with nothing else to do takes a region of it back.
+        if pushed || prune || !batch.is_empty() {
             self.shared.wake.notify_all();
         }
         if let Some(outside) = &mut self.outside
@@ -1750,6 +1762,22 @@ impl Loader {
             return batch;
         };
         let room = outside.room();
+        // The workers begin at once on the most urgent jobs, one each: the maker has what is
+        // behind those, so that a slow maker holds back nothing the CPU could start now. A
+        // stepped loader has no workers waiting.
+        let keep = if self.shared.stepped {
+            0
+        } else {
+            self.shared.workers
+        };
+        if room == 0 || state.queue.len() <= keep {
+            return batch;
+        }
+        let mut kept = Vec::with_capacity(keep);
+        while kept.len() < keep {
+            let Some(job) = state.queue.pop() else { break };
+            kept.push(job);
+        }
         let mut passed_over = Vec::new();
         let epoch = self.shared.epoch.load(Atomic::Acquire);
         while batch.len() < room && passed_over.len() < MOST_PASSED_OVER {
@@ -1785,6 +1813,7 @@ impl Loader {
             let urgency = job.urgency_number();
             batch.push(outside.give(job, shift, epoch, urgency));
         }
+        state.queue.extend(kept);
         state.queue.extend(passed_over);
         batch
     }
@@ -1798,6 +1827,7 @@ impl Loader {
         let collected = outside.collect(&mut self.ready);
         self.counts.made_outside += collected.made;
         self.counts.refused += collected.refused;
+        self.counts.taken_back += collected.taken_back;
         self.outbox.extend(collected.back);
         if collected.lost {
             self.counts.lost += 1;
@@ -1857,7 +1887,6 @@ impl Loader {
                 water,
                 plants,
                 answers,
-                beside,
             } => {
                 match self.requested.get(&key) {
                     Some(request) if request.ticket == ticket => {
@@ -1881,7 +1910,6 @@ impl Loader {
                     water,
                     plants,
                     answers,
-                    beside,
                 });
                 true
             }
@@ -2216,6 +2244,15 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
             state = work_on_queue(shared, state);
             sorted = true;
             continue;
+        }
+        // No region waits for an outside maker while a worker has nothing else to do (#562).
+        if !shared.stepped
+            && state.queue.is_empty()
+            && state.guard.is_empty()
+            && shared.ahead.load(Atomic::Relaxed) < MAX_AHEAD
+        {
+            let taken = shared.lent.lock().expect("no holder panics").take_back();
+            state.queue.extend(taken);
         }
         if state.queue.is_empty() && state.guard.is_empty() {
             // Whatever is left was for jobs that are gone.
