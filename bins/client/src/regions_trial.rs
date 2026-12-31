@@ -1,6 +1,6 @@
 //! Trial #768, not for main: which region size to make, load, save and send ground in.
 //!
-//! `client regions-trial [--radius-m 100] [--runs 3] [--sizes 8,16,32] [--threads-check]`,
+//! `client regions-trial [--radius-m 100] [--runs 3] [--sizes 4,8,16,32] [--threads-check]`,
 //! with `TRIAL_PLACE=coast` for the shore. It records one fill as today's client makes it, with
 //! no spawn ring made before it, then makes the same ground again two ways: as today's jobs (one
 //! parent brick's children each), and as whole regions of N x N x N bricks of one level, one job
@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use brick_store::{
-    Brick, BrickCoord, BrickSource, BrickView, ChildAnswers, Material, Memoized,
-    WaterEntry, children_generated_plants, children_to_generate, children_water, VOXELS_PER_METRE,
+    Brick, BrickCoord, BrickSource, BrickView, ChildAnswers, Material, Memoized, VOXELS_PER_METRE,
+    WaterEntry, children_generated_plants, children_to_generate, children_water,
 };
 use planet_gen::planet::levers::Levers;
 use planet_gen::planet::{Planet, PlanetSource, tangents};
@@ -31,7 +31,8 @@ const ZSTD_LEVEL: i32 = 1;
 const TILE: f64 = 64.0;
 
 /// The CPU time this thread has used, in milliseconds: not inflated by what else runs, which a
-/// clock on the wall is.
+/// clock on the wall is. Windows counts a thread's time in ticks of 15.6 ms, longer than most
+/// jobs, so elsewhere than Linux this is the wall clock: run there on an idle PC.
 fn cpu_ms() -> f64 {
     #[cfg(target_os = "linux")]
     #[allow(unsafe_code)]
@@ -44,21 +45,10 @@ fn cpu_ms() -> f64 {
         unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
         at.tv_sec as f64 * 1000.0 + at.tv_nsec as f64 / 1e6
     }
-    #[cfg(windows)]
-    #[allow(unsafe_code)]
+    #[cfg(not(target_os = "linux"))]
     {
-        use windows_sys::Win32::Foundation::FILETIME;
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
-        let zero = FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        };
-        let mut times = [zero; 4];
-        let [made, ended, kernel, user] = &mut times;
-        // SAFETY: the four pointers are to FILETIMEs of this frame, which the call writes.
-        unsafe { GetThreadTimes(GetCurrentThread(), made, ended, kernel, user) };
-        let units = |t: &FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
-        (units(kernel) + units(user)) as f64 / 10_000.0
+        static FROM: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        FROM.elapsed().as_secs_f64() * 1000.0
     }
 }
 
@@ -142,9 +132,8 @@ fn tiles_of(level: usize, coord: BrickCoord, sea: f64, out: &mut BTreeSet<(u8, i
     let size = f64::from(8_i32 << level);
     let tile = TILE * f64::from(1_i32 << level);
     for corner in 0..8 {
-        let p: [f64; 3] = std::array::from_fn(|a| {
-            (f64::from(coord.0[a]) + f64::from(corner >> a & 1)) * size
-        });
+        let p: [f64; 3] =
+            std::array::from_fn(|a| (f64::from(coord.0[a]) + f64::from(corner >> a & 1)) * size);
         let major = (0..3)
             .max_by(|&a, &b| p[a].abs().total_cmp(&p[b].abs()))
             .expect("three axes");
@@ -252,8 +241,10 @@ fn decode(raw: &[u8], n: i32) -> usize {
     for _ in 0..count {
         let len = usize::from(take(&mut pal, 1)[0]);
         let materials: Vec<Material> = take(&mut pal, len.max(1) * 2)
-            .chunks_exact(2)
-            .map(|c| Material(u16::from_le_bytes([c[0], c[1]])))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| Material(u16::from_le_bytes(*c)))
             .collect();
         if len == 0 {
             std::hint::black_box(Brick::solid(materials[0]));
@@ -263,8 +254,10 @@ fn decode(raw: &[u8], n: i32) -> usize {
             materials.into_iter().map(|m| (m, [0; 8])).collect();
         let occupancy = take(&mut mask, 64);
         let words: Vec<u64> = occupancy
-            .chunks_exact(8)
-            .map(|c| u64::from_le_bytes(c.try_into().expect("eight")))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
             .collect();
         let bits = match len {
             0..=2 => 1,
@@ -273,7 +266,14 @@ fn decode(raw: &[u8], n: i32) -> usize {
             _ => 8,
         };
         let set: usize = words.iter().map(|w| w.count_ones() as usize).sum();
-        let bytes = take(&mut idx, if len == 1 { 0 } else { (set * bits).div_ceil(8) });
+        let bytes = take(
+            &mut idx,
+            if len == 1 {
+                0
+            } else {
+                (set * bits).div_ceil(8)
+            },
+        );
         let mut rank = 0;
         for (w, &word) in words.iter().enumerate() {
             let mut left = word;
@@ -510,7 +510,6 @@ fn unit(a: [f64; 3]) -> [f64; 3] {
     a.map(|c| c / unit_length(a))
 }
 
-
 /// A shore looking out to sea (`bench::landscape::coast_site`).
 pub(crate) fn coast_site(planet: &Planet) -> ([f64; 3], [f64; 3]) {
     let map = planet.map();
@@ -647,9 +646,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             let drawn: Vec<Key> = job.drawn().into_keys().map(|c| (level - 1, c)).collect();
             let near: Vec<bool> = rings
                 .iter()
-                .map(|&r| {
-                    in_ring((level, coord), r) || drawn.iter().any(|&k| in_ring(k, r))
-                })
+                .map(|&r| in_ring((level, coord), r) || drawn.iter().any(|&k| in_ring(k, r)))
                 .collect();
             (level - 1, ms, job.built, drawn.len(), near)
         });
@@ -685,7 +682,12 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             );
         }
 
-        for &n in &sizes {
+        // Every other run takes the sizes backwards, so no size always runs after the same one.
+        let mut order = sizes.clone();
+        if run % 2 == 1 {
+            order.reverse();
+        }
+        for n in order {
             let k = i32::ilog2(n) as usize;
             // The regions that hold the children of any of today's jobs, kept or not: the game
             // cannot know before it has worked a region that it holds nothing.
@@ -830,7 +832,13 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
                 let unzip = began.elapsed().as_secs_f64();
                 let began = Instant::now();
                 assert_eq!(decode(&back, n), regions[i].kept);
-                (raw.len(), small.len(), encode, unzip, began.elapsed().as_secs_f64())
+                (
+                    raw.len(),
+                    small.len(),
+                    encode,
+                    unzip,
+                    began.elapsed().as_secs_f64(),
+                )
             });
             let raw: usize = coded.iter().map(|c| c.0).sum();
             let small: usize = coded.iter().map(|c| c.1).sum();
@@ -861,7 +869,11 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
                 small as f64 / 1e6,
                 small as f64 / kept as f64,
                 blocked as f64 / 1e6,
-                coded.iter().map(|c| c.1.div_ceil(4096) * 4096).sum::<usize>() as f64 / 1e6,
+                coded
+                    .iter()
+                    .map(|c| c.1.div_ceil(4096) * 4096)
+                    .sum::<usize>() as f64
+                    / 1e6,
                 percentile(&sizes_kib, 0.5),
                 percentile(&sizes_kib, 0.95),
                 percentile(&sizes_kib, 1.0),
@@ -940,7 +952,7 @@ mod tests {
         };
         for (level, k) in [(0, 2), (0, 3), (2, 2)] {
             let n = 1_i32 << k;
-            let side = 8 * n << level;
+            let side = (8 * n) << level;
             let region = BrickCoord(spawn.map(|a| (a.floor() as i32).div_euclid(side)));
             let mut flat = BTreeMap::new();
             let half = n / 2;
@@ -959,9 +971,7 @@ mod tests {
             }
             assert!(!flat.is_empty(), "the region at the Spawn has ground");
             let regions: Vec<BrickCoord> = (0..8)
-                .map(|i| {
-                    BrickCoord(std::array::from_fn(|a| region.0[a] + ((i >> a) & 1)))
-                })
+                .map(|i| BrickCoord(std::array::from_fn(|a| region.0[a] + ((i >> a) & 1))))
                 .collect();
             let made = |threads: usize| -> Vec<(usize, Vec<u8>)> {
                 machine::par_pieces(regions.len(), threads, |i| {

@@ -811,6 +811,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     };
     let modes = [
         mode("today", 0, 128, 0),
+        mode("region4", 4, 0, 0),
         mode("region8", 8, 0, 0),
         mode("region16", 16, 0, 0),
         mode("region32", 32, 0, 0),
@@ -831,6 +832,8 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         tree("tree-serial", 16, 0),
         tree("tree-t1", 16, 1),
         tree("tree-t4", 16, 4),
+        tree("tree4-all", 4, all_threads),
+        tree("tree8-all", 8, all_threads),
         tree("tree-all", 16, all_threads),
         tree("tree32-all", 32, all_threads),
         busy(mode("today", 0, 128, 0), "today-busy"),
