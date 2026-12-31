@@ -2,7 +2,8 @@
 //! slope, the formulas of `detail::ridged`.
 
 use super::map::Texels;
-use super::{Params, RIDGE_CELLS, warp};
+use super::point::{Tile, point_of};
+use super::{Params, RIDGE_CELLS, TILE, warp};
 use crate::fixed::{mix, mul_shift, ratio_q30, scale_q16, signed_mul, smooth_q16};
 
 /// One octave's box of cells about a tile, and the corner vector (Q14) at each corner of them.
@@ -16,6 +17,38 @@ struct Octave {
 pub(super) struct Ridge {
     level: u32,
     octaves: [Option<Octave>; 5],
+}
+
+/// The box of cells about a tile: the first cell, and the corners along each axis.
+pub(super) type CellBox = ([i32; 3], [i32; 3]);
+
+/// The box of each octave of `tile` that is on: what [`Ridge::new`] and the GPU pass make corner
+/// vectors for.
+pub(super) fn boxes(params: &Params, tile: &Tile) -> [Option<CellBox>; 5] {
+    let level = tile.level;
+    let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let end = TILE as i32 - 1;
+        let at = point_of(params, tile, i * end, j * end).at;
+        for a in 0..3 {
+            low[a] = low[a].min(at[a]);
+            high[a] = high[a].max(at[a]);
+        }
+    }
+    // The tile bulges beyond its corners: by less than (its diagonal)^2 / (4 radius), in
+    // lattice points; 2 more for the roundings.
+    let diagonal = 45_i64 << level;
+    let margin = 2 + (diagonal * diagonal / i64::from(params.sea_128 >> 6)) as i32;
+    std::array::from_fn(|k| {
+        let cell = RIDGE_CELLS[k];
+        if params.ridge_amplitudes[k] == 0 || cell < (2 << tile.level) {
+            return None;
+        }
+        let shift = cell.trailing_zeros();
+        let first: [i32; 3] = std::array::from_fn(|a| (low[a] - margin) >> shift);
+        let dims: [i32; 3] = std::array::from_fn(|a| ((high[a] + margin) >> shift) - first[a] + 2);
+        Some((first, dims))
+    })
 }
 
 impl Ridge {

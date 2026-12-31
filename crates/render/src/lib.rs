@@ -36,6 +36,7 @@ pub mod emitters;
 mod fallback;
 mod gi;
 mod gpu_materials;
+pub mod heights;
 pub mod hw;
 pub mod light_watch;
 pub mod lod;

@@ -1,0 +1,456 @@
+// The tile keys use the platform's maths: tests only, and no byte of the heights comes from it.
+#![allow(clippy::disallowed_methods)]
+
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
+
+use planet_gen::heights::{HeightMaker, NO_ICE, TILE, TileHeights, TileKey};
+use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
+
+use super::pass::{Pass, Ran};
+use super::{
+    FRAME_SHARE_MS, Frame, HeightService, LOADING_SHARE_MS, Limits, MEMORY_CEILING, MEMORY_FLOOR,
+    Memory, Pacer, SELF_CHECK, SLOW_SHARE_MS, Side, memory_budget, self_check, share_ms,
+};
+
+pub(super) fn world() -> &'static WorldMap {
+    static WORLD: OnceLock<WorldMap> = OnceLock::new();
+    WORLD.get_or_init(|| WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS))
+}
+
+pub(super) fn gpu() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
+    let instance = crate::shared_instance();
+    crate::request_gpu(instance, None, true).expect("a GPU")
+}
+
+/// The tile of `level` that holds the direction `d`.
+fn key_at(map: &WorldMap, d: [f64; 3], level: u8) -> TileKey {
+    let size: [f64; 3] = d.map(f64::abs);
+    let major = if size[0] >= size[1] && size[0] >= size[2] {
+        0
+    } else if size[1] >= size[2] {
+        1
+    } else {
+        2
+    };
+    let tile = f64::from(1_u32 << level) * TILE as f64;
+    let at = [1, 2].map(|a| {
+        let angle = (d[(major + a) % 3] / size[major]).atan();
+        (angle * f64::from(map.radius()) / tile).floor() as i32
+    });
+    TileKey {
+        face: (2 * major + usize::from(d[major] < 0.0)) as u8,
+        level,
+        at,
+    }
+}
+
+/// Spawn, the highest ground, a coast, Glaciers, every face's middle, a face's edge and every
+/// cube corner.
+fn places(map: &WorldMap) -> Vec<[f64; 3]> {
+    let spawn = map.spawn().direction;
+    let (mut high, mut coast) = ((i16::MIN, spawn), None);
+    for face in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() - 1 {
+                let elevation = map.texel(face, i, j).elevation;
+                if elevation > high.0 {
+                    high = (elevation, map.texel_direction(face, i, j));
+                }
+                if coast.is_none() && elevation > 0 && map.texel(face, i + 1, j).elevation < 0 {
+                    coast = Some(map.texel_direction(face, i, j));
+                }
+            }
+        }
+    }
+    let ice: Vec<_> = map.glaciers().texels().collect();
+    assert!(!ice.is_empty(), "the test map has no Glacier");
+    let glacier = |n: usize| {
+        let (face, i, j, _) = ice[n];
+        map.texel_direction(face, i, j)
+    };
+    let edge = |v: [f64; 3]| {
+        let length = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+        v.map(|c| c / length)
+    };
+    let mut places = vec![
+        spawn,
+        high.1,
+        coast.expect("a coast"),
+        glacier(0),
+        glacier(ice.len() / 3),
+        glacier(ice.len() / 2),
+        glacier(ice.len() - 1),
+        edge([1.0, 0.9999, 0.3]),
+        edge([0.2, -1.0, 0.9999]),
+    ];
+    // Ice nearest a face's edge.
+    let from_edge = |&(_, i, j, _): &(usize, u32, u32, i16)| {
+        i.min(j).min(map.size() - 1 - i).min(map.size() - 1 - j)
+    };
+    let (face, i, j, _) = *ice.iter().min_by_key(|t| from_edge(t)).expect("ice");
+    places.push(map.texel_direction(face, i, j));
+    // Ice at each side of each face that has it: the texel over an edge is another face's, and
+    // which one two texels over depends on the face and the side.
+    let last = map.size() - 1;
+    for face in 0..6 {
+        for side in 0..4 {
+            let at_side = ice
+                .iter()
+                .find(|&&(f, i, j, _)| f == face && [i, last - i, j, last - j][side] == 0);
+            if let Some(&(face, i, j, _)) = at_side {
+                places.push(map.texel_direction(face, i, j));
+            }
+        }
+    }
+    for corner in 0..8 {
+        let sign = |bit: u32| if corner >> bit & 1 == 0 { 1.0 } else { -1.0 };
+        places.push(edge([sign(0), 0.9999 * sign(1), 0.9998 * sign(2)]));
+    }
+    for face in 0..6 {
+        let mut middle = [0.01, 0.02, 0.03];
+        middle[face / 2] = if face % 2 == 0 { 1.0 } else { -1.0 };
+        places.push(edge(middle));
+    }
+    places
+}
+
+/// Tiles of every level from 0 to 12 at each of the places.
+pub(super) fn keys(map: &WorldMap) -> Vec<TileKey> {
+    let maker = HeightMaker::new(map);
+    let mut keys = Vec::new();
+    for level in 0..13 {
+        for d in places(map) {
+            let key = key_at(map, d, level);
+            if maker.holds(key) && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
+/// Every page `keys` read, no page twice.
+fn pages_of(maker: &HeightMaker<'_>, keys: &[TileKey]) -> Vec<u32> {
+    let mut pages: Vec<u32> = keys.iter().flat_map(|&k| maker.pages_of(k)).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    pages
+}
+
+fn all_pages(maker: &HeightMaker<'_>) -> usize {
+    6 * (maker.pages_along() * maker.pages_along()) as usize
+}
+
+/// Panics with the first tile and point where `got` is not the CPU's `want`.
+pub(super) fn same_bytes(keys: &[TileKey], want: &[TileHeights], got: &[TileHeights]) {
+    assert_eq!(got.len(), want.len());
+    let mut wrong = Vec::new();
+    for ((key, want), got) in keys.iter().zip(want).zip(got) {
+        for (name, want, got) in [
+            ("ground", &want.ground, &got.ground),
+            ("ice", &want.ice, &got.ice),
+        ] {
+            let apart: Vec<usize> = (0..want.len()).filter(|&n| want[n] != got[n]).collect();
+            if let Some(&n) = apart.first() {
+                wrong.push(format!(
+                    "{key:?}: {} points of the {name} differ, first {n}: CPU {} GPU {}",
+                    apart.len(),
+                    want[n],
+                    got[n]
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} tiles differ:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(12)].join("\n")
+    );
+}
+
+/// Makes `keys` on the GPU, `at_a_time` tiles a batch.
+fn run(
+    pass: &mut Pass,
+    maker: &HeightMaker<'_>,
+    keys: &[TileKey],
+    at_a_time: usize,
+) -> Vec<TileHeights> {
+    keys.chunks(at_a_time)
+        .flat_map(|chunk| {
+            let pages = pages_of(maker, chunk);
+            let Ran { tiles, .. } = pass
+                .run(maker, chunk, &pages, machine::threads())
+                .expect("a batch");
+            tiles
+                .into_iter()
+                .zip(chunk)
+                .map(|(tile, key)| tile.unwrap_or_else(|| panic!("{key:?} lacked something")))
+        })
+        .collect()
+}
+
+#[test]
+fn the_gpu_makes_the_bytes_of_the_cpu() {
+    let map = world();
+    let maker = HeightMaker::new(map);
+    let keys = keys(map);
+    let want = maker.tiles(&keys, machine::threads());
+    let iced = want.iter().flat_map(|t| &t.ice).filter(|&&v| v != NO_ICE);
+    assert!(iced.count() > 1000, "too few points with ice to tell");
+
+    let (adapter, device, queue) = gpu();
+    let mut pass = Pass::new(&device, &queue, &maker, all_pages(&maker)).expect("the passes");
+    let got = run(&mut pass, &maker, &keys, keys.len());
+    println!(
+        "{} tiles on {}: compared",
+        keys.len(),
+        adapter.get_info().name
+    );
+    same_bytes(&keys, &want, &got);
+}
+
+/// The batch's size and order change nothing, and neither does a pool too small for them all, so
+/// that pages are sent again and again.
+#[test]
+fn batches_order_and_a_small_pool_change_no_byte() {
+    let map = world();
+    let maker = HeightMaker::new(map);
+    let keys: Vec<TileKey> = keys(map).into_iter().step_by(7).collect();
+    let want = maker.tiles(&keys, machine::threads());
+    let (_, device, queue) = gpu();
+    let most = keys
+        .iter()
+        .map(|&k| maker.pages_of(k).len())
+        .max()
+        .expect("tiles");
+    // Room for five of the largest tile: less than all the map.
+    let slots = 5 * most;
+    assert!(slots < all_pages(&maker), "the pool holds the whole map");
+    let mut pass = Pass::new(&device, &queue, &maker, slots).expect("the passes");
+    same_bytes(&keys, &want, &run(&mut pass, &maker, &keys, 5));
+    let turned: Vec<TileKey> = keys.iter().rev().copied().collect();
+    let mut got = run(&mut pass, &maker, &turned, 3);
+    got.reverse();
+    same_bytes(&keys, &want, &got);
+    same_bytes(
+        &keys[..4],
+        &want[..4],
+        &run(&mut pass, &maker, &keys[..4], 1),
+    );
+}
+
+#[test]
+fn the_service_gives_every_ask_its_tiles() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let keys = keys(&map);
+    let want = HeightMaker::new(&map).tiles(&keys, machine::threads());
+    let (_, device, queue) = gpu();
+    // A small pool and small batches, so that both fill.
+    let limits = Limits {
+        slots: 20,
+        tiles: 48,
+    };
+    let service = HeightService::start(&device, &queue, map.clone(), Ok(Memory::Set(limits)));
+    // Until the GPU is set up the CPU serves, and this test is of the GPU.
+    service.wait_until_settled();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // Frames at full speed, then slow ones, then none: asks end all the same.
+        scope.spawn(|| {
+            for n in 0..200 {
+                if done.load(Relaxed) {
+                    return;
+                }
+                service.frame(if n < 100 { 8.0 } else { 30.0 }, n < 20);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        let asks: Vec<_> = (keys
+            .chunks(keys.len() / 4 + 1)
+            .zip(want.chunks(keys.len() / 4 + 1)))
+        .map(|(keys, want)| {
+            let service = &service;
+            scope.spawn(move || {
+                let mut got: Vec<Option<TileHeights>> = vec![None; keys.len()];
+                for (key, tile) in service.ask(keys) {
+                    let n = keys.iter().position(|&k| k == key).expect("asked");
+                    got[n] = Some(tile);
+                }
+                let got: Vec<TileHeights> =
+                    got.into_iter().map(|t| t.expect("every tile")).collect();
+                same_bytes(keys, want, &got);
+            })
+        })
+        .collect();
+        for ask in asks {
+            ask.join().expect("the ask");
+        }
+        done.store(true, Relaxed);
+    });
+    let stats = service.stats();
+    assert_eq!(stats.fallback, None);
+    assert_eq!(stats.gpu_tiles + stats.cpu_tiles, keys.len() as u64);
+    assert!(stats.gpu_tiles > 0, "{stats:?}");
+}
+
+#[test]
+fn a_batch_is_sized_from_the_ones_before_it() {
+    let mut pacer = Pacer::new();
+    assert_eq!(pacer.tiles(3.0), 6);
+    pacer.ran(6, 0.6);
+    // Cheaper tiles are believed slowly, and no batch is more than twice the last.
+    assert_eq!(pacer.tiles(3.0), 7);
+    // A dear batch is believed at once.
+    pacer.ran(7, 14.0);
+    assert_eq!(pacer.tiles(3.0), 1);
+    assert_eq!(share_ms(None), LOADING_SHARE_MS);
+    let frame = |ms, loading| Some(Frame { ms, loading });
+    assert_eq!(share_ms(frame(10.0, false)), FRAME_SHARE_MS);
+    assert_eq!(share_ms(frame(33.0, false)), SLOW_SHARE_MS);
+    assert_eq!(share_ms(frame(33.0, true)), LOADING_SHARE_MS);
+}
+
+#[test]
+fn the_memory_is_the_machines_within_a_floor_and_a_ceiling() {
+    let of = |video_memory| {
+        memory_budget(&machine::Profile {
+            video_memory,
+            ..machine::Profile::LOW_END
+        })
+    };
+    assert_eq!(of(None), MEMORY_FLOOR);
+    assert_eq!(of(Some(1 << 30)), MEMORY_FLOOR);
+    assert_eq!(of(Some(8 << 30)), (8 << 30) / 48);
+    assert_eq!(of(Some(24 << 30)), MEMORY_CEILING);
+    assert_eq!(of(Some(64 << 30)), MEMORY_CEILING);
+    // A map of 4096 texels a face: 6 * 65 * 65 pages of 16 KiB, and some Glaciers.
+    let (pages, ice) = (25350, 8 << 20);
+    let device = wgpu::Limits {
+        max_storage_buffer_binding_size: 1 << 31,
+        max_buffer_size: 1 << 31,
+        ..wgpu::Limits::default()
+    };
+    let held = |l: Limits| ice + l.slots as u64 * 16384 + l.tiles as u64 * (64 << 10);
+    let floor = Limits::within(MEMORY_FLOOR, pages, ice, &device).expect("the floor serves");
+    assert!(
+        floor.tiles >= 64 && held(floor) <= MEMORY_FLOOR,
+        "{floor:?}"
+    );
+    let ceiling = Limits::within(MEMORY_CEILING, pages, ice, &device).expect("fits");
+    assert!(held(ceiling) <= MEMORY_CEILING, "{ceiling:?}");
+    // The whole map, and batches as big as the pass takes.
+    assert_eq!((ceiling.slots, ceiling.tiles), (pages, 1023));
+    // Glaciers that leave no room, and a device that cannot bind them.
+    assert_eq!(Limits::within(MEMORY_FLOOR, pages, 40 << 20, &device), None);
+    let small = wgpu::Limits {
+        max_storage_buffer_binding_size: 4 << 20,
+        ..device
+    };
+    assert_eq!(Limits::within(MEMORY_CEILING, pages, 8 << 20, &small), None);
+}
+
+/// Every tile of `keys` from a service, in the order of `keys`.
+fn asked(service: &HeightService, keys: &[TileKey]) -> Vec<TileHeights> {
+    let mut got: Vec<Option<TileHeights>> = vec![None; keys.len()];
+    for (key, tile) in service.ask(keys) {
+        let n = keys.iter().position(|&k| k == key).expect("asked");
+        got[n] = Some(tile);
+    }
+    got.into_iter().map(|t| t.expect("every tile")).collect()
+}
+
+fn some_tiles(map: &WorldMap) -> (Vec<TileKey>, Vec<TileHeights>) {
+    let keys: Vec<TileKey> = keys(map).into_iter().step_by(23).collect();
+    let want = HeightMaker::new(map).tiles(&keys, machine::threads());
+    (keys, want)
+}
+
+#[test]
+fn the_side_asked_for_and_the_low_end_machine_choose_the_cpu() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let (keys, want) = some_tiles(&map);
+    let (_, device, queue) = gpu();
+    let big = machine::Profile {
+        threads: 16,
+        video_memory: Some(24 << 30),
+        ..machine::Profile::LOW_END
+    };
+    for (profile, side, on_gpu) in [
+        (machine::Profile::LOW_END, Side::Auto, false),
+        (machine::Profile::LOW_END, Side::Gpu, true),
+        (big, Side::Cpu, false),
+        (big, Side::Auto, true),
+    ] {
+        let service = HeightService::new(&device, &queue, map.clone(), &profile, side);
+        service.wait_until_settled();
+        same_bytes(&keys, &want, &asked(&service, &keys));
+        let stats = service.stats();
+        assert_eq!(stats.fallback.is_none(), on_gpu, "{side:?}: {stats:?}");
+        let gpu = if on_gpu { keys.len() as u64 } else { 0 };
+        assert_eq!(stats.gpu_tiles, gpu, "{side:?}: {stats:?}");
+        assert_eq!(stats.spot_checks > 0, on_gpu, "{side:?}: {stats:?}");
+    }
+    assert_eq!("gpu".parse(), Ok(Side::Gpu));
+    assert!("fast".parse::<Side>().is_err());
+}
+
+#[test]
+fn a_gpu_that_makes_other_bytes_fails_the_self_check() {
+    let map = world();
+    let maker = HeightMaker::new(map);
+    let (_, device, queue) = gpu();
+    assert!(
+        SELF_CHECK
+            .iter()
+            .any(|&(face, level, at)| { maker.holds(TileKey { face, level, at }) })
+    );
+    let mut right = Pass::new(&device, &queue, &maker, all_pages(&maker)).expect("a pass");
+    assert_eq!(self_check(&mut right, &maker), Ok(()));
+    // A pass with another world's data.
+    let other = WorldMap::with_radius(2, TEST_MAP_SIZE, TEST_RADIUS);
+    let theirs = HeightMaker::new(&other);
+    let mut wrong = Pass::new(&device, &queue, &theirs, all_pages(&maker)).expect("a pass");
+    let why = self_check(&mut wrong, &maker).expect_err("other bytes");
+    assert!(why.starts_with("self-check"), "{why}");
+}
+
+#[test]
+fn a_lost_or_lesser_device_loses_no_tile() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let (keys, want) = some_tiles(&map);
+    let limits = Limits {
+        slots: 64,
+        tiles: 32,
+    };
+    let start = |device: &wgpu::Device, queue: &wgpu::Queue| {
+        let memory = Ok(Memory::Set(limits));
+        let service = HeightService::start(device, queue, map.clone(), memory);
+        service.wait_until_settled();
+        service
+    };
+    // Lost in use: what is asked after comes from the CPU.
+    let (_, device, queue) = gpu();
+    let service = start(&device, &queue);
+    assert_eq!(service.stats().fallback, None);
+    device.destroy();
+    same_bytes(&keys, &want, &asked(&service, &keys));
+    let stats = service.stats();
+    assert!(stats.fallback.is_some(), "{stats:?}");
+    assert_eq!(stats.cpu_tiles, keys.len() as u64, "{stats:?}");
+    // A device that binds too few buffers for the pass.
+    let (adapter, ..) = gpu();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 4,
+            ..wgpu::Limits::default()
+        },
+        ..Default::default()
+    }))
+    .expect("a device");
+    let service = start(&device, &queue);
+    let why = service.stats().fallback.expect("the CPU");
+    assert!(why.contains("storage buffers"), "{why}");
+    same_bytes(&keys, &want, &asked(&service, &keys));
+}

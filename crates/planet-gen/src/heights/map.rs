@@ -22,7 +22,7 @@ pub(super) struct Texels<'a> {
 pub(super) struct Quad(Option<((usize, i32, i32), [i32; 4])>);
 
 /// Elevation in 1/16 Voxel in the high 24 bits, roughness in 1/255 in the low 8.
-fn pack_texel([elevation, rough, _]: [f64; 3]) -> i32 {
+pub(super) fn pack_texel([elevation, rough, _]: [f64; 3]) -> i32 {
     let elevation = (elevation * 16.0).round() as i32;
     assert!(
         (-(1 << 23)..1 << 23).contains(&elevation),

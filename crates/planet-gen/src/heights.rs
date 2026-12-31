@@ -13,6 +13,7 @@
 //! The only `f64` here is in the tables made once per Planet, with IEEE basic operations only
 //! (ADR 0003).
 
+pub mod gpu;
 mod ice;
 mod map;
 mod noise;
@@ -41,7 +42,7 @@ pub const NO_ICE: i32 = i32::MIN;
 
 /// Which tile: a cube face (0 to 5: +x, -x, +y, -y, +z, -z), a level, and the place of the tile
 /// among its level's tiles along the face's two axes, counted from the face's middle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
     pub face: u8,
     pub level: u8,

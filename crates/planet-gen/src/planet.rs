@@ -40,8 +40,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod cliff_vines;
+mod columns;
 mod crystals;
 pub mod levers;
+pub mod plain;
 pub(crate) mod spawn;
 mod surface;
 mod tiles;
