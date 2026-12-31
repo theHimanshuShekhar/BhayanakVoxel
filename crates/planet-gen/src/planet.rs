@@ -87,6 +87,7 @@ use crate::biomes::{self, BiomeId, SNOW_DEPTH};
 use crate::caves::{self, Caves, Tube};
 use crate::cost::ExtraCost;
 use crate::detail::{self, Detail};
+use crate::fill;
 use crate::formation::{self, Carver, Effect, Formations, Kind};
 use crate::rivers::{self, Near};
 use crate::strata::{self, Strata};
@@ -248,7 +249,7 @@ impl Shape {
 
 /// Thickness of the ice on the top of polar seas, those whose Biome row has `sea_ice`, in Voxels:
 /// 60 cm.
-const ICE_THICKNESS: f64 = voxels(0.6) as f64;
+const ICE_THICKNESS: f64 = fill::ICE_THICKNESS as f64;
 
 /// An upper bound on how far a Voxel of a brick is from the middle of its Voxels: the Voxels are
 /// at their minimum corners, 0 to 7 from the brick's origin, so the true figure is
@@ -1486,7 +1487,9 @@ impl Planet {
             let below = sea + fields.ice - radius;
             return self.glacier_voxel(point, size, below, fields.ice - height, fields.ice, cache);
         }
-        if depth <= 0.0 && radius >= sea && added.is_none() {
+        // Under the sea's level as the fill has it, where it has the Voxel.
+        let under_sea = filled.map_or(radius < sea, |voxel| voxel.alt < 0);
+        if depth <= 0.0 && !under_sea && added.is_none() {
             // Above the ground and the sea: air, or the water that a river or lake holds above
             // the ground, up to its surface.
             return (radius <= sea + relief.water).then_some(WATER);
@@ -1521,7 +1524,18 @@ impl Planet {
             return Some(column.material_added(shape.depth(point).max(0.0)));
         }
         if depth <= 0.0 {
-            // Below sea level: water, and ice on a polar sea.
+            // Below sea level: water, and ice on a polar sea. By the fill's rule where it has the
+            // Voxel, so that the sea is the same on both sides of a region it does not make.
+            if let Some(voxel) = filled {
+                let level = (size as u32).trailing_zeros();
+                let (rows, _) = self.fill_words();
+                return Some(Material(fill::over_ground(
+                    rows,
+                    level,
+                    voxel.column,
+                    voxel.alt,
+                )));
+            }
             let frozen =
                 radius >= sea - ICE_THICKNESS && biomes::table().get(column.biome()).sea_ice;
             return Some(if frozen { ICE } else { WATER });
@@ -2322,8 +2336,8 @@ impl Planet {
     }
 
     /// Whether the Voxel at `point` keeps the Material that the fill's rules gave it, its own
-    /// coarse rule among them: it is ground, with no water through it, no ice over it and no
-    /// added Formation at its top.
+    /// coarse rules among them: it is ground or the sea, with no river through it, no Glacier's
+    /// ice over it and no added Formation at its top.
     fn keeps_fill(
         &self,
         point: [f64; 3],
@@ -2336,7 +2350,7 @@ impl Planet {
         let at = Some(voxel.place);
         let relief = self.shaped_at(point, radius, fields, size, cache, at);
         let height = fields.elevation + relief.0.offset;
-        if fill_fixed(height) <= voxel.alt || fields.ice > height {
+        if fields.ice > height {
             return false;
         }
         if cache

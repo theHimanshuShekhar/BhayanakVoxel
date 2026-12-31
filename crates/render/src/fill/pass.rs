@@ -132,11 +132,15 @@ pub(super) struct Pass {
 fn source() -> String {
     format!(
         "const STRATA_DEPTH_Q: i32 = {};\nconst SNOW_DEPTH_Q: i32 = {};\n\
-         const SNOWLINE_Q: i32 = {};\nconst FRAYED_DEPTH: i32 = {};\n{SHADER}",
+         const SNOWLINE_Q: i32 = {};\nconst FRAYED_DEPTH: i32 = {};\n\
+         const ICE_THICKNESS: i32 = {};\nconst ICE: u32 = {}u;\nconst WATER: u32 = {}u;\n{SHADER}",
         fill::STRATA_DEPTH * 256,
         fill::SNOW_DEPTH * 256,
         fill::SNOWLINE,
         fill::FRAYED_DEPTH,
+        fill::ICE_THICKNESS,
+        fill::ICE,
+        fill::WATER,
     )
 }
 
