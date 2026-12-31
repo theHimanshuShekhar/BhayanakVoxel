@@ -23,14 +23,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 use brick_store::{BesideAnswers, BrickCoord};
+use render::scene::REGION_BRICKS;
 use render::scene::select::Key;
 
 /// The bricks asked for along each edge of a loading region, as a shift: 8, whose children are
-/// 16³ bricks, the size the trial chose (`docs/research/loading-scene-regions-trial.md`).
+/// 16³ bricks, the size the trial chose (`docs/research/loading-scene-regions-trial.md`). The one
+/// place where the loading region's size is set (the size is being measured, #768).
 const REGION_SHIFT: u32 = 3;
 
-/// The same of one of the scene's regions, 8³ bricks: the children of 4³ bricks.
-const SCENE_SHIFT: u32 = 2;
+/// The same of one of the scene's regions, whose bricks are the children of half as many along
+/// each edge.
+const SCENE_SHIFT: u32 = (REGION_BRICKS / 2).trailing_zeros();
 
 /// The longest that a brick waits for the rest of its region.
 pub const HOLD: Duration = Duration::from_millis(50);
