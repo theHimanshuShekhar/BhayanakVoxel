@@ -3315,6 +3315,12 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(mapbuild::main(args));
         }
+        // Throwaway (#785): the far-view picture session.
+        Some("far-view") => {
+            set_tool_planet(planet_flags.resolve_pinned());
+            say_machine();
+            return Ok(showcase::farview::main(args));
+        }
         Some("flythrough") => {
             let config = planet_flags.resolve_pinned();
             set_tool_planet(config);

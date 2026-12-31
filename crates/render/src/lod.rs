@@ -1072,12 +1072,86 @@ pub fn brick_distance(camera: [f64; 3], level: usize, coord: BrickCoord) -> f64 
         let outside = (low - at).max(at - (low + size)).max(0.0);
         sum += outside * outside;
     }
-    sum.sqrt()
+    let distance = sum.sqrt();
+    match IN_PICTURE.get() {
+        Some(view) if distance > view.near && !view.holds(level, coord) => distance * OUT_OF_PICTURE,
+        _ => distance,
+    }
+}
+
+/// Throwaway (#785): how many times farther a brick outside the picture counts as: three levels
+/// coarser, so it casts about the right light and shadow and costs about a 64th.
+pub const OUT_OF_PICTURE: f64 = 8.0;
+
+/// Throwaway (#785): the part of the world that one still camera's picture shows, fixed in the
+/// world. Everything outside it (and farther than `near`) counts as [`OUT_OF_PICTURE`] times as
+/// far, to every user of [`brick_distance`] alike: selection, the loader's order and its drops.
+/// It is fixed, so that no saved slack goes stale when the camera moves or turns. A sphere that is
+/// outside keeps the spheres of its children outside, and a child inside has its parent inside, so
+/// a child never counts as nearer than its parent.
+#[derive(Clone, Copy, Debug)]
+pub struct InPicture {
+    /// The camera, a little behind, in Voxels.
+    pub apex: [f64; 3],
+    /// Unit vectors.
+    pub forward: [f64; 3],
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    /// The tangents of the half angles, the margin in them.
+    pub tan_h: f64,
+    pub tan_v: f64,
+    /// Voxels from the camera that are kept whole all round.
+    pub near: f64,
+}
+
+static IN_PICTURE: std::sync::OnceLock<InPicture> = std::sync::OnceLock::new();
+
+/// Sets the picture for the rest of the process (the first call wins). Bands set after it take
+/// it in.
+pub fn keep_in_picture(view: InPicture) {
+    let _ = IN_PICTURE.set(view);
+}
+
+impl InPicture {
+    /// Whether any part of the sphere about the brick is inside the four planes.
+    #[inline]
+    pub fn holds(&self, level: usize, coord: BrickCoord) -> bool {
+        let size = (8u64 << level) as f64;
+        let to: [f64; 3] =
+            std::array::from_fn(|a| (f64::from(coord.0[a]) + 0.5) * size - self.apex[a]);
+        let along = |axis: [f64; 3]| to[0] * axis[0] + to[1] * axis[1] + to[2] * axis[2];
+        let radius = size * 0.866_025_403_784_438_6;
+        let z = along(self.forward);
+        let within = |x: f64, tan: f64| x.abs() - z * tan <= radius * (1.0 + tan * tan).sqrt();
+        within(along(self.right), self.tan_h) && within(along(self.up), self.tan_v)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brick_ahead_is_in_the_picture_and_one_beside_or_behind_is_not() {
+        let view = InPicture {
+            apex: [0.0; 3],
+            forward: [0.0, 0.0, -1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            tan_h: 0.6,
+            tan_v: 1.0,
+            near: 0.0,
+        };
+        assert!(view.holds(0, BrickCoord([0, 0, -100])));
+        assert!(view.holds(0, BrickCoord([55, 0, -100])));
+        assert!(!view.holds(0, BrickCoord([80, 0, -100])));
+        assert!(!view.holds(0, BrickCoord([0, 0, 100])));
+        // A coarse brick that the edge cuts is in, and so is the parent of one that is in.
+        assert!(view.holds(4, BrickCoord([3, 0, -6])));
+        for level in 0..8 {
+            assert!(view.holds(level, BrickCoord([55 >> level, 0, -100 >> level])), "{level}");
+        }
+    }
     use brick_store::VOXELS_PER_METRE;
 
     const VFOV: f64 = 70.0 * std::f64::consts::PI / 180.0;

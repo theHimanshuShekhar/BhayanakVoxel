@@ -78,7 +78,8 @@ pub use gi::{GiRays, GiReach, set_process_gi_rays, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
-    BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
+    BACKEND_VARIABLE, DrawTimes, FrameDrawn, GBuffer, GpuInfo, GpuPasses, Image, Offscreen,
+    UpdateTimes,
 };
 pub use paging::ScenePaging;
 pub use post::{NormalBias, Stages};
