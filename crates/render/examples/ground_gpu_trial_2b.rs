@@ -15,6 +15,9 @@
 #[path = "ground_gpu_trial.rs"]
 mod part1;
 
+#[path = "ground_gpu_trial_2b/proofs.rs"]
+mod proofs;
+
 use bytemuck::{Pod, Zeroable};
 use planet_gen::planet::Planet;
 use planet_gen::trial;
@@ -1497,6 +1500,7 @@ struct Trial {
     corners: wgpu::ComputePipeline,
     stages: wgpu::ComputePipeline,
     height: wgpu::ComputePipeline,
+    range: wgpu::ComputePipeline,
 }
 
 fn shader() -> String {
@@ -1606,6 +1610,7 @@ impl Trial {
         let corners = pipeline("ridge_corners");
         let stages = pipeline("stages");
         let height = pipeline("height");
+        let range = pipeline("range");
         Trial {
             salts,
             params,
@@ -1616,6 +1621,7 @@ impl Trial {
             corners,
             stages,
             height,
+            range,
             gpu,
         }
     }
@@ -1952,6 +1958,7 @@ fn strata_against_today(
 fn main() {
     let mut adapter = 0_usize;
     let mut exact = false;
+    let mut proofs_only = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1963,6 +1970,7 @@ fn main() {
                     .expect("a whole adapter index");
             }
             "--exact" => exact = true,
+            "--proofs" => proofs_only = true,
             other => panic!("`{other}` is not an option"),
         }
     }
@@ -1996,6 +2004,7 @@ fn main() {
     // The strata step's shift: a point's cell is `fine >> ice[1]`.
     let mut params = params;
     params.ice[1] = strata.tables.cell_shift();
+    params.ice[2] = proofs::BLOCK;
     println!(
         "Strata beds: {} bytes for {} Provinces",
         strata.beds.len() * 4,
@@ -2003,6 +2012,10 @@ fn main() {
     );
     let mut trial_gpu = Trial::new(adapter, &texels, &ice, &strata.beds, &params);
     let places = places(&planet, threads);
+    if proofs_only {
+        proofs::measure(&trial_gpu, &planet, &strata, &params, &places, threads);
+        return;
+    }
     let keys = tiles_around(&places, sea, if exact { 40 } else { 591 });
     let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
     let mut ridged = ridges(&params, &records, threads);
@@ -2155,6 +2168,11 @@ fn main() {
         .filter(|(g, t)| **g != t[19])
         .count();
     println!("| full height, the timed pass | {differ} |");
+    differences += differ;
+    let (again, ranges) = trial_gpu.ranges(&records, &ridged, proofs::BLOCK);
+    let differ = proofs::differences(&again, &ranges, proofs::BLOCK)
+        + again.iter().zip(&heights).filter(|(a, b)| a != b).count();
+    println!("| least and greatest height per block | {differ} |");
     differences += differ;
     println!("Output hash of the GPU heights: {:016x}", fnv(&heights));
     println!("Output hash of the GPU words: {:016x}", fnv(&gpu_words));

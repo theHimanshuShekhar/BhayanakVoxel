@@ -1080,3 +1080,30 @@ fn height(@builtin(global_invocation_id) id: vec3<u32>) {
     let words = chain(point_of(index), index);
     out[index] = words[13];
 }
+
+// The least and greatest height of each block of `params.ice.z` by `params.ice.z` points of a
+// tile, from the heights `height` wrote. The pairs go after all the heights, block row by row,
+// tile by tile. `ice.z` divides 64.
+@compute @workgroup_size(64)
+fn range(@builtin(global_invocation_id) id: vec3<u32>) {
+    let block = params.ice.z;
+    let side = 64u / block;
+    let tiles = arrayLength(&tiles);
+    let at = id.x;
+    if (at >= tiles * side * side) {
+        return;
+    }
+    let tile = at / (side * side);
+    let first = tile * 4096u + (at / side % side) * block * 64u + (at % side) * block;
+    var low = out[first];
+    var high = low;
+    for (var j = 0u; j < block; j = j + 1u) {
+        for (var i = 0u; i < block; i = i + 1u) {
+            let h = out[first + j * 64u + i];
+            low = min(low, h);
+            high = max(high, h);
+        }
+    }
+    out[tiles * 4096u + at * 2u] = low;
+    out[tiles * 4096u + at * 2u + 1u] = high;
+}

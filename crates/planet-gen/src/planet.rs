@@ -418,6 +418,10 @@ impl OpenGround {
     }
 }
 
+/// Trial #562 part 4: the least and greatest ground height (with ice), in Voxels over the sea, of
+/// the columns under a box of corners; `None` where it does not know.
+pub type GivenRange<'a> = &'a dyn Fn(&[[f64; 3]]) -> Option<(f64, f64)>;
+
 /// What is known of the ground under a brick's Voxels, from the corners of the box that holds
 /// the points sampled (see [`Planet::generate`]): the ground there, with its detail, is between
 /// `low` and `high` above sea level and of the Biomes of `set`, so that most of the Voxels are
@@ -2544,9 +2548,22 @@ impl Planet {
         near: f64,
         reach: f64,
         over_water: f64,
+        given: Option<GivenRange<'_>>,
     ) -> bool {
         let river = Near::build(&self.map, corners, 1.0);
-        let bounds = self.ground_range_water(corners, 1.0, river.as_ref());
+        let mut bounds = self.ground_range_water(corners, 1.0, river.as_ref());
+        // Trial #562 part 4: a given range stands in for the ground where no river or lake
+        // reaches; where one does, the range answers nothing.
+        if let Some(given) = given {
+            let Some((_, high)) = given(corners) else {
+                return false;
+            };
+            if bounds.reached {
+                return false;
+            }
+            bounds.high = high;
+            bounds.ice = f64::NEG_INFINITY;
+        }
         // A lake's or a river's surface can sit above the ground under it, so the highest
         // surface under the box is the higher of the ground and the water.
         // A Glacier's ice (#418) stands on the ground, so it is a surface of its own.
@@ -2566,6 +2583,64 @@ impl Planet {
     /// half a Voxel into it, and this is `false` for it. Most bricks are decided by a distance or
     /// two: the sky high above the ground by one.
     pub fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+        self.air_below_given(level, coord, None)
+    }
+
+    /// Trial #562 part 4, not for main: [`Planet::air_below`] and [`Planet::solid_below`] with the
+    /// ground's least and greatest height over a box taken from `given` in place of today's
+    /// bounds. Everything else (rivers, lakes, Plants, crystals, Formations, caves) is asked as
+    /// today.
+    pub fn trial_below(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        given: GivenRange<'_>,
+    ) -> (bool, bool) {
+        (
+            self.air_below_given(level, coord, Some(given)),
+            self.solid_below_given(level, coord, given),
+        )
+    }
+
+    fn solid_below_given(&self, level: usize, coord: BrickCoord, given: GivenRange<'_>) -> bool {
+        if self.shape.inside_interior(level, coord) {
+            return true;
+        }
+        let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+        let low = coord.0.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        let (near, far) = radii_of_box(low, high);
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] })
+        });
+        let Some((lowest, highest)) = given(&corners) else {
+            return false;
+        };
+        if Near::build(&self.map, &corners, 1.0)
+            .is_some_and(|n| self.ground_range_water(&corners, 1.0, Some(&n)).reached)
+        {
+            return false;
+        }
+        let sea = self.shape.sea;
+        if far < sea && sea + highest - near + SLACK <= 0.0 {
+            return true;
+        }
+        let shallowest = sea + lowest - far - SLACK;
+        shallowest > 0.0
+            && !self.formations.may_carve_box(
+                &self.map,
+                (low, high),
+                1.0,
+                (shallowest, highest, f64::from(SEA_LEVEL)),
+            )
+    }
+
+    fn air_below_given(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        given: Option<GivenRange<'_>>,
+    ) -> bool {
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
         let high = low.map(|l| l + width);
@@ -2580,7 +2655,9 @@ impl Planet {
         // Whether the box reaches into `reach` over the ground at its middle: then it is not that
         // far above the highest ground under it, whose bounds need not be worked out (#544).
         let height = self.height_in(low, high);
-        let into = |reach: f64| near < self.shape.sea + height + reach + SLACK - ROUNDING;
+        let into = |reach: f64| {
+            given.is_none() && near < self.shape.sea + height + reach + SLACK - ROUNDING
+        };
         // In the ground or on it: no reach is above it, so the reaches need not be found.
         if into(0.0) {
             return false;
@@ -2610,7 +2687,8 @@ impl Planet {
             // highest ground is no lower for any of them (see [`rivers::too_wide_to_cut`]), so
             // one that the ground alone already reaches into, by more than a Voxel of rounding,
             // is not above it.
-            if rivers::too_wide_to_cut(&corners, f64::from(self.map.radius()))
+            if given.is_none()
+                && rivers::too_wide_to_cut(&corners, f64::from(self.map.radius()))
                 && near
                     < self.shape.sea
                         + self.ground_range_water(&corners, 1.0, None).high
@@ -2620,7 +2698,7 @@ impl Planet {
             {
                 return false;
             }
-            self.clears_ground_and_water(&corners, near, reach, over_water)
+            self.clears_ground_and_water(&corners, near, reach, over_water, given)
         };
         // An added Formation (#297, #302) stands up to the reach of the kinds that the map allows
         // near the box, as a cluster does.
@@ -5446,7 +5524,7 @@ mod tests {
                     }
                 })
             });
-            planet.clears_ground_and_water(&corners, near, reach, over_water)
+            planet.clears_ground_and_water(&corners, near, reach, over_water, None)
         };
         let crystals = planet
             .crystal_reach(level, low, high)
@@ -5581,7 +5659,7 @@ mod tests {
                                 })
                             });
                             let plain =
-                                planet.clears_ground_and_water(&corners, near, reach, reach);
+                                planet.clears_ground_and_water(&corners, near, reach, reach, None);
                             let ground = planet.ground_range_water(&corners, 1.0, None).high;
                             if rivers::too_wide_to_cut(&corners, f64::from(planet.map.radius()))
                                 && near < planet.shape.sea + ground + reach + SLACK - 1.0
