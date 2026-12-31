@@ -51,7 +51,7 @@ use sim::SharedStore;
 
 use crate::clock::Clock;
 use crate::intake::{self, Finished, Intake};
-use crate::loader::{Arrival, Loader, LoaderMemory};
+use crate::loader::{Arrival, Loader, LoaderMemory, RegionCounts};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
 /// asked of it (a new camera, an Edit) and publishes what it has done.
@@ -346,6 +346,8 @@ pub struct LoaderStats {
     /// they may be (see [`Loader::busy`]).
     pub generating_us: u64,
     pub held_back_us: u64,
+    /// What has been done by region (#768), all zero with a job for each family.
+    pub regions: RegionCounts,
     /// Jobs the workers have taken that have not been taken in (at [`crate::loader::MAX_AHEAD`]
     /// they wait for the scene thread).
     pub ahead: usize,
@@ -373,6 +375,7 @@ impl LoaderStats {
             generated: loader.generated(),
             generating_us: (generating * 1e6) as u64,
             held_back_us: (held_back * 1e6) as u64,
+            regions: loader.region_counts(),
             ahead: loader.ahead(),
             latency: loader.latency(),
             #[cfg(test)]

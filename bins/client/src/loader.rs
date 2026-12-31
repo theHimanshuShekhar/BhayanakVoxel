@@ -114,13 +114,8 @@ pub fn take_region_jobs_flag(args: &mut Vec<String>) {
     let before = args.len();
     args.retain(|arg| arg != "--region-jobs");
     if args.len() < before {
-        set_process_region_jobs(true);
+        REGION_JOBS.store(true, Atomic::Relaxed);
     }
-}
-
-/// What [`take_region_jobs_flag`] sets: for a tool that compares the two.
-pub fn set_process_region_jobs(on: bool) {
-    REGION_JOBS.store(on, Atomic::Relaxed);
 }
 
 /// Whether a new loader works by region: the switch, or, in a test,
@@ -1258,6 +1253,7 @@ impl Loader {
     }
 
     /// Turns region jobs on or off (`--region-jobs`), before anything is asked for.
+    #[cfg(test)]
     pub fn set_region_jobs(&mut self, on: bool) {
         assert!(self.requested.is_empty(), "set before the first request");
         self.region_jobs = on.then_some(intake::JOB_REGION_SHIFT);

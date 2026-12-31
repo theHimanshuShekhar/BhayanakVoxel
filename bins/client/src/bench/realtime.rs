@@ -2949,6 +2949,9 @@ struct Session<'a> {
     /// whether it ends as soon as they are all measured: a test's.
     wander: Option<Wander>,
     near_stop: Option<usize>,
+    /// The load measure's time to the near ground within [`LOAD_NEAREST_M`] (#768), which it
+    /// waits for before the radii of [`NEAR_RADII_M`].
+    nearest_s: Option<f64>,
     /// The seconds after control at which how coarse the ground near the camera is gets said
     /// (#544); the cold start stops after the last.
     series: Vec<f64>,
@@ -3039,6 +3042,7 @@ impl<'a> Session<'a> {
             score_camera: false,
             wander: None,
             near_stop: None,
+            nearest_s: None,
             series: Vec::new(),
             scene_used_peak_bytes: 0,
             scene_used_peak_in: String::new(),
@@ -3426,7 +3430,12 @@ impl<'a> Session<'a> {
         // When the near radii are timed from: the load's start, or the end of the wandering.
         let mut near_from = self.wander.is_none().then_some(Duration::ZERO);
         let mut camera = setup.spawn;
-        self.world.measure_near(Some(NEAR_RADII_M[0]));
+        let first_radius = if self.near_stop.is_some() {
+            LOAD_NEAREST_M
+        } else {
+            NEAR_RADII_M[0]
+        };
+        self.world.measure_near(Some(first_radius));
         while (self.quick.is_none() && !self.idle())
             || control.is_none()
             || (near_from.is_none() && self.wander.is_some())
@@ -3457,6 +3466,14 @@ impl<'a> Session<'a> {
             }
             let frame = self.frame(&camera, true)?;
             capture.add(&frame);
+            if let Some(from) = near_from
+                && frame.at_camera
+                && self.near_stop.is_some()
+                && self.world.stats().near_pass == Some((LOAD_NEAREST_M, true))
+            {
+                self.nearest_s = Some((setup.load + began.elapsed() - from).as_secs_f64());
+                self.world.measure_near(Some(NEAR_RADII_M[0]));
+            }
             if let Some(from) = near_from
                 && near_next < NEAR_RADII_M.len()
                 && frame.at_camera
@@ -4235,6 +4252,9 @@ fn one_run(
     })
 }
 
+/// The radius the load measure waits for first: the ground at the player's feet (#768's trial).
+const LOAD_NEAREST_M: u16 = 20;
+
 /// How many of [`NEAR_RADII_M`] the load measure waits for: 25, 50 and 100 m.
 const LOAD_NEAR_RADII: usize = 3;
 
@@ -4270,13 +4290,16 @@ pub fn load_near(
     let mut gpu = OffscreenGpu::new(&mut offscreen);
     let mut session = Session::new(world, &mut gpu, limit_ms);
     session.near_stop = Some(LOAD_NEAR_RADII);
+    let began = Instant::now();
     let (cold, path) = session.cold_start(&setup, &script)?;
-    let at_radius: Vec<String> = NEAR_RADII_M
-        .iter()
-        .zip(cold.near_complete_s)
-        .take(LOAD_NEAR_RADII)
+    let took = began.elapsed().as_secs_f64();
+    let loader = session.world.stats().loader;
+    let at_radius: Vec<String> = [(&LOAD_NEAREST_M, session.nearest_s)]
+        .into_iter()
+        .chain(NEAR_RADII_M.iter().zip(cold.near_complete_s))
+        .take(1 + LOAD_NEAR_RADII)
         .map(|(m, s)| match s {
-            Some(s) => format!("{m} m {s:.1} s"),
+            Some(s) => format!("{m} m {s:.2} s"),
             None => format!("{m} m not reached"),
         })
         .collect();
@@ -4306,6 +4329,14 @@ pub fn load_near(
         path.publishes,
         path.loader_generating_s,
         path.loader_held_back_s
+    );
+    let regions = loader.regions.regions;
+    println!(
+        "LOAD {place}: region jobs {}: {regions} regions, {:.0} regions/s, {:.0} bricks/s, {:.1} CPU-µs of the loader per kept brick",
+        if regions > 0 { "on" } else { "off" },
+        regions as f64 / took,
+        path.arrived_bricks as f64 / took,
+        path.loader_generating_s * 1e6 / path.arrived_bricks.max(1) as f64
     );
     Ok(())
 }
