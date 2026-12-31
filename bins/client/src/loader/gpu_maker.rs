@@ -79,13 +79,14 @@ pub fn default_for(_profile: &machine::Profile) -> bool {
     false
 }
 
-/// Whether the player may choose the GPU. **Off until ground made from tiles (#777) is in**: the
-/// GPU's ground and the processor's differ by a few Voxels where they meet, which leaves thin gaps.
-/// `--gpu-regions on` still turns it on, to measure it.
-pub const GPU_CHOICE_READY: bool = false;
+/// Whether the player may choose the GPU. **On** since ground made from tiles (#777) is in: before
+/// it, the GPU's ground and the processor's differed by a few Voxels where they met, which left
+/// thin gaps. `Automatic` still means the processor ([`default_for`]). Off would grey out the
+/// setting's "GPU", with [`GPU_NOT_READY`] under it.
+pub const GPU_CHOICE_READY: bool = true;
 
 /// What the panel says while [`GPU_CHOICE_READY`] is off.
-pub const GPU_NOT_READY: &str = "not ready yet (it would leave thin gaps in the ground)";
+pub const GPU_NOT_READY: &str = "not ready yet";
 
 /// Why the GPU does, or does not, make ground.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

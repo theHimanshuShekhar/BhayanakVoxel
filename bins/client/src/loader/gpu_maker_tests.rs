@@ -253,6 +253,9 @@ fn the_gpu_is_off_by_default_on_every_machine_until_the_third_merge() {
     for profile in [machine::Profile::LOW_END, big, machine::profile()] {
         assert!(!default_for(&profile), "{profile:?}");
     }
+    // The player can choose the GPU, and "Automatic" stays the processor.
+    let of = |setting| decide(None, setting, GPU_CHOICE_READY, false).gpu;
+    assert!(of(GroundChoice::Gpu) && !of(GroundChoice::Automatic));
 }
 
 #[test]
