@@ -58,7 +58,7 @@ pub(super) fn pipeline(
 }
 
 /// A sampled brick of the world.
-struct Sample {
+pub(super) struct Sample {
     coord: BrickCoord,
     brick: BrickGpu,
     face: u8,
@@ -96,18 +96,9 @@ fn samples(planet: &Planet, places: &[(&str, [f64; 3])]) -> Vec<Sample> {
                 for (down, &bricks) in DOWN.iter().enumerate() {
                     let radius = sea + ground - f64::from(bricks) * 8.0;
                     let coord = column.map(|c| (c * radius / 8.0).floor() as i32);
-                    if !seen.insert(coord) {
-                        continue;
+                    if seen.insert(coord) {
+                        found.push(sample_at(planet, column, radius, down));
                     }
-                    let coord = BrickCoord(coord);
-                    let raw = part1::raw_corners(planet, coord);
-                    found.push(Sample {
-                        coord,
-                        brick: part1::brick_of(&raw),
-                        face: raw.face,
-                        low: raw.low,
-                        down,
-                    });
                 }
             }
         }
@@ -189,23 +180,54 @@ fn banded_places(
 }
 
 /// What the fill reads for the bricks, as the CPU makes it.
-struct Made {
-    samples: Vec<Sample>,
-    bricks: Vec<BrickGpu>,
+pub(super) struct Made {
+    pub(super) samples: Vec<Sample>,
+    pub(super) bricks: Vec<BrickGpu>,
     /// Today's heights and water, with the column's Biomes and flags.
-    nodes: Vec<NodeGpu>,
+    pub(super) nodes: Vec<NodeGpu>,
     /// Each node's bed words.
-    node_beds: Vec<[i32; 2]>,
+    pub(super) node_beds: Vec<[i32; 2]>,
 }
 
-fn make(
+/// The brick of the world at `radius` along `column`.
+pub(super) fn sample_at(planet: &Planet, column: [f64; 3], radius: f64, down: usize) -> Sample {
+    let coord = BrickCoord(column.map(|c| (c * radius / 8.0).floor() as i32));
+    let raw = part1::raw_corners(planet, coord);
+    Sample {
+        coord,
+        brick: part1::brick_of(&raw),
+        face: raw.face,
+        low: raw.low,
+        down,
+    }
+}
+
+impl Sample {
+    /// What `tiles` entry points need for this brick: its first patch node from the block's
+    /// first point, the block's first tile and width in tiles, and where the bed words start.
+    pub(super) fn spot(
+        &self,
+        origin: [i64; 2],
+        first: usize,
+        across: usize,
+        beds: usize,
+    ) -> [i32; 4] {
+        [
+            (self.low[0] - origin[0]) as i32,
+            (self.low[1] - origin[1]) as i32,
+            first as i32 | (across as i32) << 24,
+            beds as i32,
+        ]
+    }
+}
+
+pub(super) fn make(
     planet: &Planet,
     strata: &Strata,
     params: &Params,
-    places: &[(&str, [f64; 3])],
+    samples: Vec<Sample>,
     threads: usize,
 ) -> Made {
-    let samples = samples(planet, places);
     let patch = |s: &Sample| {
         let (face, low, size) = (s.face, s.low, s.brick.size);
         (0..size[1]).flat_map(move |j| {
@@ -293,12 +315,7 @@ fn blocks(samples: &[Sample]) -> Block {
         .map(|s| {
             let k = key(s);
             let first = found.binary_search(&k).expect("its block") * 4;
-            [
-                (s.low[0] - i64::from(k.at[0]) * TILE) as i32,
-                (s.low[1] - i64::from(k.at[1]) * TILE) as i32,
-                first as i32 | 2 << 24,
-                words as i32,
-            ]
+            s.spot(k.at.map(|a| i64::from(a) * TILE), first, 2, words)
         })
         .collect();
     Block { tiles, spots }
@@ -424,6 +441,68 @@ fn against_today(made: &Made, today: &[i32], ours: &[(&str, &[i32])], iced: &[bo
     }
 }
 
+/// The CPU copy of the fill against today's whole brick on the same bricks, on 1 and 16 threads:
+/// one warm-up, then the two in alternating order; the median of 7 runs of each. The copy's time
+/// is the fill alone, with heights, bed words and nodes made before.
+fn speed(planet: &Planet, made: &Made, block: &Block, words: &[i32], beds: &[i32]) {
+    const RUNS: usize = 7;
+    let biomes = part1::biome_rows();
+    let bricks: Vec<usize> = (0..made.bricks.len()).collect();
+    let today = |threads: usize| {
+        let began = std::time::Instant::now();
+        let out = machine::par_map(&bricks, 4, threads, |&b| {
+            planet.brick(made.samples[b].coord)
+        });
+        std::hint::black_box(&out);
+        super::ms(began)
+    };
+    let copy = |threads: usize, banded: bool| {
+        let began = std::time::Instant::now();
+        let out = machine::par_map(&bricks, 4, threads, |&b| {
+            let nodes = &made.nodes[b * PATCH_NODES..][..PATCH_NODES];
+            let ground = Ground::Tiles {
+                spot: block.spots[b],
+                words,
+                banded,
+            };
+            std::array::from_fn::<i32, VOXELS, _>(|v| {
+                part1::fill_voxel_from(&made.bricks[b], nodes, &ground, beds, &biomes, v)
+            })
+        });
+        std::hint::black_box(&out);
+        super::ms(began)
+    };
+    println!(
+        "\n## CPU copy of the fill against today's brick ({} bricks, median of {RUNS} runs)",
+        bricks.len()
+    );
+    println!("| threads | today's whole brick, us | copy, no beds, us | copy, beds, us |");
+    println!("|--:|--:|--:|--:|");
+    for threads in [1, 16.min(machine::threads())] {
+        let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        today(threads);
+        copy(threads, true);
+        for run in 0..RUNS {
+            if run % 2 == 0 {
+                a.push(today(threads));
+                b.push(copy(threads, false));
+                c.push(copy(threads, true));
+            } else {
+                c.push(copy(threads, true));
+                b.push(copy(threads, false));
+                a.push(today(threads));
+            }
+        }
+        let each = |times: &mut Vec<f64>| part1::median(times) * 1e3 / bricks.len() as f64;
+        println!(
+            "| {threads} | {:.2} | {:.2} | {:.2} |",
+            each(&mut a),
+            each(&mut b),
+            each(&mut c)
+        );
+    }
+}
+
 /// The GPU fill against its CPU copy with and without bed Materials, fed by the CPU's nodes and
 /// by the height pass, then both against today's bricks. Returns the differences of GPU and CPU.
 #[allow(clippy::too_many_arguments)]
@@ -436,10 +515,11 @@ pub(super) fn exact(
     ice: &super::Ice,
     places: &[(&str, [f64; 3])],
     threads: usize,
+    speed_only: bool,
 ) -> usize {
     let mut places = places.to_vec();
     places.extend(banded_places(planet, strata, params, threads));
-    let made = make(planet, strata, params, &places, threads);
+    let made = make(planet, strata, params, samples(planet, &places), threads);
     let bricks = made.bricks.len();
     let block = blocks(&made.samples);
     let mut ridged = ridges(params, &block.tiles, threads);
@@ -474,6 +554,10 @@ pub(super) fn exact(
     for (i, &(height, bed)) in made_points.iter().enumerate() {
         words[i] = height;
         words[first + 2 * i..][..2].copy_from_slice(&bed);
+    }
+    if speed_only {
+        speed(planet, &made, &block, &words, &strata.beds);
+        return 0;
     }
     let (gpu_words, _) = trial.run(&trial.height_beds, 4, &block.tiles, &ridged);
     let height_differences = count(&gpu_words[..points], &words[..points])

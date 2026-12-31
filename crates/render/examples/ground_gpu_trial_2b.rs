@@ -2016,6 +2016,7 @@ fn main() {
     let mut adapter = 0_usize;
     let mut exact = false;
     let mut proofs_only = false;
+    let mut fill_cpu = false;
     let mut frame_time = false;
     let mut twin_time_only = false;
     let mut ice_only = false;
@@ -2032,8 +2033,17 @@ fn main() {
                     .expect("a whole adapter index");
             }
             "--exact" => exact = true,
+            "--fill-cpu" => fill_cpu = true,
             "--proofs" => proofs_only = true,
             "--frame" => frame_time = true,
+            "--feed" => {
+                options.feed = Some(match value::<String>(&mut args, &arg).as_str() {
+                    "nodes" => frame::Feed::Nodes,
+                    "tiles" => frame::Feed::Tiles,
+                    "beds" => frame::Feed::Beds,
+                    other => panic!("`{other}` is not a feed"),
+                });
+            }
             "--twin" => twin_time_only = true,
             "--ice" => ice_only = true,
             "--twin-seconds" => seconds = value(&mut args, &arg),
@@ -2140,6 +2150,12 @@ fn main() {
     }
     let mut trial_gpu = Trial::new(adapter, &texels, &ice, &strata.beds, &params);
     let places = places(&planet, threads);
+    if fill_cpu {
+        fill_beds::exact(
+            &trial_gpu, &planet, &strata, &params, &texels, &ice, &places, threads, true,
+        );
+        return;
+    }
     if proofs_only {
         proofs::measure(&trial_gpu, &planet, &strata, &params, &places, threads);
         return;
@@ -2330,7 +2346,7 @@ fn main() {
     }
     if exact {
         differences += fill_beds::exact(
-            &trial_gpu, &planet, &strata, &params, &texels, &ice, &places, threads,
+            &trial_gpu, &planet, &strata, &params, &texels, &ice, &places, threads, false,
         );
         if differences != 0 {
             std::process::exit(1);

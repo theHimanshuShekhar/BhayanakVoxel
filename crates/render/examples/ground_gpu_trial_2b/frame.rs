@@ -9,6 +9,10 @@
 //!
 //! `cargo run --release -p render --example ground_gpu_trial_2b -- --frame [--budget 4]
 //! [--tiles 591] [--layers 2] [--regions 4,8,16,32] [--bulk 64] [--seconds 3] [--rounds 3]`
+//!
+//! Part 7: `--feed nodes|tiles|beds` fills bricks that lie on the batch's own tiles. `nodes`
+//! takes the CPU's heights, `tiles` reads the height pass's output on the GPU, `beds` also
+//! makes and reads the bed words for the rock layers' Materials.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, mpsc};
@@ -31,6 +35,25 @@ pub(super) struct Options {
     pub(super) seconds: f64,
     pub(super) rounds: usize,
     pub(super) slot_mib: usize,
+    pub(super) feed: Option<Feed>,
+}
+
+/// Where the fill takes its heights from, on bricks that lie on the batch's tiles.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Feed {
+    Nodes,
+    Tiles,
+    Beds,
+}
+
+impl Feed {
+    fn entry(feed: Option<Feed>) -> &'static fill_beds::Entry {
+        &fill_beds::ENTRIES[match feed {
+            None | Some(Feed::Nodes) => 0,
+            Some(Feed::Tiles) => 2,
+            Some(Feed::Beds) => 3,
+        }]
+    }
 }
 
 impl Default for Options {
@@ -44,6 +67,7 @@ impl Default for Options {
             seconds: 3.0,
             rounds: 3,
             slot_mib: 512,
+            feed: None,
         }
     }
 }
@@ -60,6 +84,8 @@ struct Config {
 
 /// What the CPU prepares for a batch.
 struct Prep {
+    /// Which of the fill's brick sets lies on these tiles.
+    set: usize,
     records: Vec<Tile>,
     ridges: Ridges,
 }
@@ -69,6 +95,7 @@ fn prepare(keys: &[part1::TileKey], params: &Params, strata: &Strata, threads: u
     let mut made = ridges(params, &records, threads);
     made.cells = strata.cells(params, &records).words;
     Prep {
+        set: 0,
         records,
         ridges: made,
     }
@@ -78,7 +105,9 @@ fn prepare(keys: &[part1::TileKey], params: &Params, strata: &Strata, threads: u
 struct Slot {
     batch: Batch,
     fill_out: wgpu::Buffer,
-    fill_bind: wgpu::BindGroup,
+    fill_binds: Vec<wgpu::BindGroup>,
+    /// Bytes of the output to read back: the heights and ranges, not the bed words.
+    copy: u64,
     query: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     staging: wgpu::Buffer,
@@ -106,15 +135,43 @@ struct Slice {
     end: u64,
 }
 
+/// The buffers of one set of bricks, by the fill shader's binding.
+type Set = [Option<wgpu::Buffer>; 8];
+
 struct Fill {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
-    bricks: wgpu::Buffer,
-    nodes: wgpu::Buffer,
-    biomes: wgpu::Buffer,
+    feed: Option<Feed>,
+    sets: Vec<Set>,
+}
+
+fn upload(device: &wgpu::Device, contents: &[u8]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents,
+        usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
+fn set_of(device: &wgpu::Device, bricks: &[part1::BrickGpu], nodes: &[part1::NodeGpu]) -> Set {
+    let mut set: Set = Default::default();
+    set[0] = Some(upload(device, bytemuck::cast_slice(bricks)));
+    set[1] = Some(upload(device, bytemuck::cast_slice(nodes)));
+    set[2] = Some(upload(device, bytemuck::cast_slice(&part1::biome_rows())));
+    set
 }
 
 impl Fill {
+    fn empty(device: &wgpu::Device, feed: Option<Feed>) -> Fill {
+        let (layout, pipeline) = fill_beds::pipeline(device, Feed::entry(feed));
+        Fill {
+            pipeline,
+            layout,
+            feed,
+            sets: Vec::new(),
+        }
+    }
+
     /// Real bricks about the Spawn, uploaded once: in the game their tile inputs would come from
     /// the height pass, on the GPU.
     fn new(device: &wgpu::Device, planet: &Planet, count: usize) -> Fill {
@@ -136,31 +193,84 @@ impl Fill {
             bricks.push(brick);
             nodes.extend_from_slice(&own);
         }
-        let upload = |contents: &[u8]| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents,
-                usage: wgpu::BufferUsages::STORAGE,
-            })
-        };
-        let (pipeline, layout) = part1::create_compute(
-            device,
-            "brick fill",
-            part1::FILL_WGSL,
-            &[
-                part1::storage_entry(0, true),
-                part1::storage_entry(1, true),
-                part1::storage_entry(2, true),
-                part1::storage_entry(3, false),
-            ],
-        );
-        Fill {
-            pipeline,
-            layout,
-            bricks: upload(bytemuck::cast_slice(&bricks)),
-            nodes: upload(bytemuck::cast_slice(&nodes)),
-            biomes: upload(bytemuck::cast_slice(&part1::biome_rows())),
+        let mut fill = Fill::empty(device, None);
+        fill.sets.push(set_of(device, &bricks, &nodes));
+        fill
+    }
+
+    /// For each set of tile keys, real bricks just under the ground of those tiles: `blocks`
+    /// squares of `across` by `across` tiles, with the same bricks' columns in each. Returns
+    /// the fill and each batch's tile keys.
+    fn on_tiles(
+        made: &AdapterFree<'_>,
+        device: &wgpu::Device,
+        feed: Feed,
+        config: &Config,
+        layers: usize,
+        keys: &[part1::TileKey],
+    ) -> (Fill, Vec<Vec<part1::TileKey>>) {
+        const SETS: usize = 8;
+        let AdapterFree {
+            planet,
+            strata,
+            params,
+            threads,
+            ..
+        } = *made;
+        // A region is one square block of tiles; a bulk batch is its tiles, each a block.
+        let region = config.name.starts_with("region");
+        let across = if region { config.tiles.isqrt() } else { 1 };
+        let blocks = config.tiles / (across * across);
+        let layers = if region { layers } else { 2 };
+        let columns = (config.bricks / blocks / layers).isqrt();
+        assert_eq!(blocks * columns * columns * layers, config.bricks);
+        let sea = planet.sea_radius();
+        let mut fill = Fill::empty(device, Some(feed));
+        let mut batches = Vec::new();
+        let mut picture = PictureGround::default();
+        for set in 0..SETS {
+            let mut tiles = Vec::new();
+            let mut samples = Vec::new();
+            let mut spots = Vec::new();
+            for block in 0..blocks {
+                let key = keys[(set * blocks + block) * keys.len() / (SETS * blocks)];
+                let origin = key.at.map(|a| i64::from(a) * TILE);
+                let first = tiles.len();
+                for y in 0..across as i32 {
+                    for x in 0..across as i32 {
+                        tiles.push(part1::TileKey {
+                            at: [key.at[0] + x, key.at[1] + y],
+                            ..key
+                        });
+                    }
+                }
+                for j in 0..columns as i64 {
+                    for i in 0..columns as i64 {
+                        let point = part1::node_point(
+                            planet,
+                            key.face,
+                            origin[0] + 8 * i + 4,
+                            origin[1] + 8 * j + 4,
+                        );
+                        let column = point.map(|c| c / sea);
+                        let (ground, _) = planet.ground_and_water_cached(point, &mut picture);
+                        for down in 0..layers {
+                            let radius = sea + ground - down as f64 * 8.0;
+                            let sample = fill_beds::sample_at(planet, column, radius, down);
+                            spots.push(sample.spot(origin, first, across, out_words(config.tiles)));
+                            samples.push(sample);
+                        }
+                    }
+                }
+            }
+            let bricks = fill_beds::make(planet, strata, params, samples, threads);
+            let mut buffers = set_of(device, &bricks.bricks, &bricks.nodes);
+            buffers[5] = Some(upload(device, bytemuck::cast_slice(&strata.beds)));
+            buffers[7] = Some(upload(device, bytemuck::cast_slice(&spots)));
+            fill.sets.push(buffers);
+            batches.push(tiles);
         }
+        (fill, batches)
     }
 }
 
@@ -169,31 +279,54 @@ pub(super) fn out_words(tiles: usize) -> usize {
     tiles * (POINTS + 2 * (TILE as usize / proofs::BLOCK as usize).pow(2))
 }
 
-fn slot_bytes(config: &Config) -> usize {
-    3 * out_words(config.tiles) * 4
+/// The output buffer's words: with beds, two more for each point.
+fn batch_words(config: &Config, feed: Option<Feed>) -> usize {
+    let beds = if feed == Some(Feed::Beds) { 2 } else { 0 };
+    out_words(config.tiles) + beds * config.tiles * POINTS
+}
+
+fn slot_bytes(config: &Config, feed: Option<Feed>) -> usize {
+    3 * batch_words(config, feed) * 4
         + (2 - usize::from(config.keep_bricks)) * config.bricks * part1::BRICK_VOXELS * 4
 }
 
 fn make_slot(trial: &Trial, fill: &Fill, config: &Config, largest: &Ridges) -> Slot {
     use wgpu::BufferUsages as Use;
     let device = &trial.gpu.device;
-    let out = out_words(config.tiles);
-    let batch = trial.batch_sized(config.tiles * POINTS, largest, out);
+    let copy = (out_words(config.tiles) * 4) as u64;
+    let batch = trial.batch_sized(
+        config.tiles * POINTS,
+        largest,
+        batch_words(config, fill.feed),
+    );
     let fill_bytes = (config.bricks * part1::BRICK_VOXELS * 4) as u64;
     let fill_out = empty(device, fill_bytes, Use::STORAGE | Use::COPY_SRC);
-    let buffers = [&fill.bricks, &fill.nodes, &fill.biomes, &fill_out];
-    let entries: Vec<wgpu::BindGroupEntry<'_>> = (0..)
-        .zip(buffers)
-        .map(|(binding, buffer)| wgpu::BindGroupEntry {
-            binding,
-            resource: buffer.as_entire_binding(),
+    let fill_binds = fill
+        .sets
+        .iter()
+        .map(|set| {
+            let entries: Vec<wgpu::BindGroupEntry<'_>> = Feed::entry(fill.feed)
+                .bindings
+                .iter()
+                .map(|&binding| {
+                    let buffer = match binding {
+                        3 => &fill_out,
+                        6 => &batch.out,
+                        _ => set[binding as usize].as_ref().expect("the set has it"),
+                    };
+                    wgpu::BindGroupEntry {
+                        binding,
+                        resource: buffer.as_entire_binding(),
+                    }
+                })
+                .collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &fill.layout,
+                entries: &entries,
+            })
         })
         .collect();
-    let fill_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &fill.layout,
-        entries: &entries,
-    });
     Slot {
         query: device.create_query_set(&wgpu::QuerySetDescriptor {
             label: None,
@@ -203,12 +336,13 @@ fn make_slot(trial: &Trial, fill: &Fill, config: &Config, largest: &Ridges) -> S
         resolve: empty(device, 16, Use::QUERY_RESOLVE | Use::COPY_SRC),
         staging: empty(
             device,
-            16 + batch.bytes + if config.keep_bricks { 0 } else { fill_bytes },
+            16 + copy + if config.keep_bricks { 0 } else { fill_bytes },
             Use::MAP_READ | Use::COPY_DST,
         ),
         batch,
         fill_out,
-        fill_bind,
+        fill_binds,
+        copy,
     }
 }
 
@@ -238,6 +372,7 @@ fn encode(
         });
         pass.set_pipeline(match phase {
             0 => &trial.corners,
+            1 if fill.feed == Some(Feed::Beds) => &trial.height_beds,
             1 => &trial.height,
             2 => &trial.range,
             _ => &fill.pipeline,
@@ -254,7 +389,7 @@ fn encode(
                     ((tiles * side * side) as u32).div_ceil(64),
                 ),
                 _ => (
-                    &slot.fill_bind,
+                    &slot.fill_binds[prep.set],
                     (config.bricks * part1::BRICK_VOXELS / 64) as u32,
                 ),
             };
@@ -263,13 +398,13 @@ fn encode(
         }
     }
     for &(slot, _) in batches {
-        encoder.copy_buffer_to_buffer(&slot.batch.out, 0, &slot.staging, 16, slot.batch.bytes);
+        encoder.copy_buffer_to_buffer(&slot.batch.out, 0, &slot.staging, 16, slot.copy);
         if !config.keep_bricks {
             encoder.copy_buffer_to_buffer(
                 &slot.fill_out,
                 0,
                 &slot.staging,
-                16 + slot.batch.bytes,
+                16 + slot.copy,
                 slot.fill_out.size(),
             );
         }
@@ -615,7 +750,10 @@ pub(super) fn measure(adapter_free: AdapterFree<'_>, options: &Options) {
         });
     }
     let most_bricks = configs.iter().map(|c| c.bricks).max().expect("a config");
-    let fill = Fill::new(&trial.gpu.device, planet, most_bricks);
+    let fixed = options
+        .feed
+        .is_none()
+        .then(|| Fill::new(&trial.gpu.device, planet, most_bricks));
     // Ridge boxes on the loader's share of threads.
     let workers = machine::loader_workers();
 
@@ -636,20 +774,41 @@ pub(super) fn measure(adapter_free: AdapterFree<'_>, options: &Options) {
     println!("|--|--|--:|--:|--:|--:|--:|--:|--:|");
 
     for config in configs {
-        let sets: Vec<&[part1::TileKey]> = keys.chunks_exact(config.tiles).collect();
+        let built = options.feed.map(|feed| {
+            Fill::on_tiles(
+                &adapter_free,
+                &trial.gpu.device,
+                feed,
+                &config,
+                options.layers,
+                &keys,
+            )
+        });
+        let (fill, sets): (&Fill, Vec<Vec<part1::TileKey>>) = match (&built, &fixed) {
+            (Some((fill, batches)), _) => (fill, batches.clone()),
+            (None, Some(fill)) => (
+                fill,
+                keys.chunks_exact(config.tiles).map(<[_]>::to_vec).collect(),
+            ),
+            (None, None) => unreachable!("one of the two is made"),
+        };
         assert!(!sets.is_empty(), "--tiles is less than a batch");
-        let made: Vec<Arc<Prep>> = sets
-            .iter()
-            .map(|keys| Arc::new(prepare(keys, params, strata, workers)))
-            .collect();
+        // With a feed, each batch's tiles go with one set of bricks.
+        let paired = built.is_some();
+        let prepare_set = move |sets: &[Vec<part1::TileKey>], n: usize| {
+            let mut prep = prepare(&sets[n], params, strata, workers);
+            prep.set = if paired { n } else { 0 };
+            Arc::new(prep)
+        };
+        let made: Vec<Arc<Prep>> = (0..sets.len()).map(|n| prepare_set(&sets, n)).collect();
         let largest = Ridges {
             boxes: vec![[0; 4]; made[0].ridges.boxes.len()],
             cells: vec![0; made.iter().map(|p| p.ridges.cells.len()).max().unwrap_or(0)],
             corners: made.iter().map(|p| p.ridges.corners).max().unwrap_or(0),
         };
-        let slots = ((options.slot_mib << 20) / slot_bytes(&config)).clamp(4, 512);
+        let slots = ((options.slot_mib << 20) / slot_bytes(&config, fill.feed)).clamp(4, 512);
         let slots: Vec<Arc<Slot>> = (0..slots)
-            .map(|_| Arc::new(make_slot(&trial, &fill, &config, &largest)))
+            .map(|_| Arc::new(make_slot(&trial, fill, &config, &largest)))
             .collect();
 
         std::thread::scope(|scope| {
@@ -661,7 +820,7 @@ pub(super) fn measure(adapter_free: AdapterFree<'_>, options: &Options) {
             scope.spawn(move || {
                 for (n, asked) in asks.into_iter().enumerate() {
                     let n = n % sets.len();
-                    let prep = Arc::new(prepare(sets[n], params, strata, workers));
+                    let prep = prepare_set(sets, n);
                     if prepared.send((asked, prep)).is_err() {
                         return;
                     }
@@ -703,7 +862,7 @@ pub(super) fn measure(adapter_free: AdapterFree<'_>, options: &Options) {
             let count = slots.len();
             let mut stream = Stream {
                 trial: &trial,
-                fill: &fill,
+                fill,
                 config: config.clone(),
                 free: (0..count).collect(),
                 slots,
