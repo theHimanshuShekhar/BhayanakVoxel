@@ -7,8 +7,8 @@
 //! batch that touches it. A loading region holds the children for exactly one of them.
 //!
 //! A region is taken in when no brick of it is still asked for, when it has a brick in the near
-//! bubble (the ground at the camera's feet is never held), or when its oldest brick has waited
-//! [`HOLD`]. Regions that are ready are taken in the order of the loader's queue: the region with
+//! bubble (the ground at the camera's feet is never held), when a maker has handed a region of its
+//! own over whole ([`Intake::handed_over`]), or when its oldest brick has waited [`HOLD`]. Regions that are ready are taken in the order of the loader's queue: the region with
 //! the most urgent brick first, but one that is begun is finished before the next unless a near
 //! one is ready. Within a region the bricks come a scene region at a time, which matters when a
 //! bench run makes the loading region larger ([`set_region_shift`]).
@@ -67,6 +67,11 @@ pub fn region_of(key: Key) -> Region {
     block(key, REGION_SHIFT.load(Ordering::Relaxed))
 }
 
+/// The loading region's size as a shift.
+pub fn region_shift() -> u32 {
+    REGION_SHIFT.load(Ordering::Relaxed)
+}
+
 /// Sets the loading region's size, for the bench's `--region-shift` only: 2 makes regions of 8
 /// made bricks a side, 3 of 16. Call it before a loader is made, as it counts by region.
 pub fn set_region_shift(shift: u32) {
@@ -87,6 +92,8 @@ pub struct MadeReady {
     pub complete: u64,
     /// A brick of it was in the near bubble.
     pub near: u64,
+    /// A region job handed it over whole, though more of it was still asked for.
+    pub whole: u64,
     /// Its oldest brick had waited the hold.
     pub held: u64,
 }
@@ -112,6 +119,8 @@ struct Held<U> {
     started: bool,
     /// Whether it is in [`Intake::touched`], to be looked at by the next call.
     touched: bool,
+    /// Whether a region job has handed it over whole, to make it ready.
+    whole: bool,
     bricks: Vec<Waiting<U>>,
     /// Whether `bricks` is in the order it is taken in, from the back.
     sorted: bool,
@@ -132,6 +141,7 @@ impl<U: Ord + Clone> Held<U> {
             ready: false,
             started: false,
             touched: false,
+            whole: false,
             bricks: Vec::new(),
             sorted: true,
             ranked: 0,
@@ -250,6 +260,20 @@ impl<U: Ord + Clone> Intake<U> {
         {
             held.touched = true;
             self.touched.push(region);
+        }
+    }
+
+    /// A maker has handed all it was asked for of `region` over: what is held of it waits for
+    /// nothing, though more of it may have been asked for since. The next call takes it in.
+    pub fn handed_over(&mut self, region: Region) {
+        if let Some(held) = self.regions.get_mut(&region)
+            && !held.ready
+        {
+            held.whole = true;
+            if !held.touched {
+                held.touched = true;
+                self.touched.push(region);
+            }
         }
     }
 
@@ -382,6 +406,8 @@ impl<U: Ord + Clone> Intake<U> {
                 Some(&mut self.made_ready.complete)
             } else if held.near > 0 {
                 Some(&mut self.made_ready.near)
+            } else if held.whole {
+                Some(&mut self.made_ready.whole)
             } else if age(held.since) >= self.hold {
                 Some(&mut self.made_ready.held)
             } else {
@@ -474,6 +500,7 @@ mod tests {
         let want = MadeReady {
             complete: 0,
             near: 1,
+            whole: 0,
             held: 1,
         };
         assert_eq!(intake.made_ready, want);

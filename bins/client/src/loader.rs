@@ -1035,6 +1035,9 @@ struct Request {
     /// The Edit epoch of the last Edit that changed a brick under this one since it was asked for,
     /// 0 for none: an arrival generated under an older one is not taken in.
     edited: u64,
+    /// The region job it was asked for in, with `--region-jobs`: the job's key in
+    /// [`Loader::jobs`].
+    job: Option<u64>,
 }
 
 /// The workers, and the work they have been asked for. Lives on the frame thread, which is the
@@ -1056,6 +1059,12 @@ pub struct Loader {
     in_region: HashMap<intake::Region, u32>,
     /// The regions that came to have none, for the scene thread ([`Loader::stopped_waiting`]).
     stopped_waiting: Vec<intake::Region>,
+    /// How many of [`Loader::requested`] each region job still has, by the ticket of its first
+    /// family.
+    jobs: HashMap<u64, u32>,
+    /// The loading regions of the jobs that have none left, for the scene thread
+    /// ([`Loader::handed_over`]).
+    handed_over: Vec<intake::Region>,
     /// What the urgencies are made of as they were last ([`Loader::order_version`]).
     ordered: Option<Viewpoint>,
     order_version: u64,
@@ -1241,6 +1250,8 @@ impl Loader {
             requested: HashMap::new(),
             in_region: HashMap::new(),
             stopped_waiting: Vec::new(),
+            jobs: HashMap::new(),
+            handed_over: Vec::new(),
             ordered: None,
             order_version: 0,
             plant_requested: HashMap::new(),
@@ -1396,9 +1407,23 @@ impl Loader {
             }
             let ticket = self.next_ticket;
             self.next_ticket += 1;
-            self.requested.insert(key, Request { ticket, edited: 0 });
-            *self.in_region.entry(intake::region_of(key)).or_default() += 1;
             let (level, coord) = key;
+            let region = self
+                .region_jobs
+                .map(|shift| Region::of_family(level, coord, shift + 1));
+            let job = region.map(|region| {
+                let first = regions.get(&region).and_then(|jobs| jobs.first());
+                let job = first.map_or(ticket, |job| job.ticket);
+                *self.jobs.entry(job).or_default() += 1;
+                job
+            });
+            let request = Request {
+                ticket,
+                edited: 0,
+                job,
+            };
+            self.requested.insert(key, request);
+            *self.in_region.entry(intake::region_of(key)).or_default() += 1;
             let held = coord
                 .children()
                 .into_iter()
@@ -1410,9 +1435,7 @@ impl Loader {
                 held,
                 ..self.job_at(key, camera, asked)
             };
-            if let Some(shift) = self.region_jobs {
-                let (level, coord) = key;
-                let region = Region::of_family(level, coord, shift + 1);
+            if let Some(region) = region {
                 regions.entry(region).or_default().push(job);
             } else {
                 self.outbox.push(job);
@@ -1467,6 +1490,11 @@ impl Loader {
         self.stopped_waiting.drain(..)
     }
 
+    /// The loading regions of which a region job has handed all over, since this was last asked.
+    pub fn handed_over(&mut self) -> std::vec::Drain<'_, intake::Region> {
+        self.handed_over.drain(..)
+    }
+
     /// Changes when [`Loader::urgency`] would order bricks otherwise, as far as the queue is put in
     /// order again for it: the bands or the reach changed, the player turned, or the camera went
     /// a part of the first band. [`Loader::sync`] moves it.
@@ -1478,6 +1506,18 @@ impl Loader {
     fn forget_requested(&mut self, key: Key) -> Option<Request> {
         let request = self.requested.remove(&key)?;
         let region = intake::region_of(key);
+        if let Some(job) = request.job
+            && let Some(left) = self.jobs.get_mut(&job)
+        {
+            *left -= 1;
+            if *left == 0 {
+                self.jobs.remove(&job);
+                // A loading region larger than a job's (`--region-shift`) is not whole with it.
+                if intake::region_shift() <= intake::JOB_REGION_SHIFT {
+                    self.handed_over.push(region);
+                }
+            }
+        }
         if let Some(count) = self.in_region.get_mut(&region) {
             *count -= 1;
             if *count == 0 {

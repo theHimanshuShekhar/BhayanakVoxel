@@ -4381,8 +4381,8 @@ pub fn load_near(
     );
     let ready = work.regions_made_ready;
     println!(
-        "LOAD {place}: loading regions made ready by the last arrival {}, by the near rule {}, by the hold {}",
-        ready.complete, ready.near, ready.held
+        "LOAD {place}: loading regions made ready by the last arrival {}, by the near rule {}, by a job handed over {}, by the hold {}",
+        ready.complete, ready.near, ready.whole, ready.held
     );
     let a_brick = |ms: f64| 1e3 * ms / path.arrived_bricks.max(1) as f64;
     println!(

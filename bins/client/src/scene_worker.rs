@@ -3381,6 +3381,9 @@ impl Engine {
         for region in loader.stopped_waiting() {
             intake.stopped_waiting(region);
         }
+        for region in loader.handed_over() {
+            intake.handed_over(region);
+        }
         // One reading of each clock for the whole batch.
         let now = clock.now();
         let asked = Instant::now();
