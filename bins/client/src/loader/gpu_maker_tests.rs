@@ -171,6 +171,7 @@ fn a_builder_panic_is_answered_and_no_builder_at_all_is_gone() {
 
     let shared = Arc::new(Shared {
         wanted: AtomicUsize::new(0),
+        most_wanted: AtomicUsize::new(0),
         queued: Mutex::default(),
         builders: AtomicUsize::new(0),
         counters: Counters::default(),
@@ -515,4 +516,17 @@ fn changing_from_the_gpu_to_the_cpu_and_back_leaves_no_hole_and_nothing_of_the_g
     let (again, made) = load(true);
     assert!(made > 0);
     assert_eq!(again.len(), keys.len(), "a hole");
+}
+
+#[test]
+fn the_report_gives_the_most_the_maker_wanted_to_hold_and_not_the_last() {
+    let (maker, handle) = maker();
+    for regions in [PROBE, 40, 12, 0] {
+        maker.shared.want(regions);
+    }
+    assert_eq!(maker.wanted_in_flight(), 0);
+    let line = &handle.report("spawn")[0];
+    assert!(line.contains("most at once 40,"), "{line}");
+    drop(maker);
+    handle.stop();
 }

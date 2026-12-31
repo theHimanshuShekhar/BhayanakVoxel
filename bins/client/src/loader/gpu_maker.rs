@@ -416,6 +416,8 @@ struct Work {
 #[derive(Debug)]
 struct Shared {
     wanted: AtomicUsize,
+    /// The highest `wanted` has been, for the report.
+    most_wanted: AtomicUsize,
     /// The regions that wait for a builder: a cancel takes its id out.
     queued: Mutex<HashSet<u64>>,
     /// The threads that build families and are alive: with none, the maker is gone.
@@ -428,6 +430,12 @@ struct Shared {
 }
 
 impl Shared {
+    /// Says how many regions the maker wants to hold.
+    fn want(&self, regions: usize) {
+        self.wanted.store(regions, Ordering::Relaxed);
+        self.most_wanted.fetch_max(regions, Ordering::Relaxed);
+    }
+
     fn service(&self) -> Option<Arc<FillService>> {
         self.service.lock().expect("no holder panics").clone()
     }
@@ -464,6 +472,7 @@ pub fn maker() -> (GpuMaker, Handle) {
     let (work, to_build) = mpsc::channel::<Work>();
     let shared = Arc::new(Shared {
         wanted: AtomicUsize::new(0),
+        most_wanted: AtomicUsize::new(0),
         queued: Mutex::default(),
         builders: AtomicUsize::new(0),
         counters: Counters::default(),
@@ -627,7 +636,7 @@ fn dispatch(
         if let Some(why) = fallback
             && WANTED.load(Ordering::Relaxed) == 0
         {
-            shared.wanted.store(0, Ordering::Relaxed);
+            shared.want(0);
             let mut state = shared.state();
             if *state == MakerState::Running {
                 *state = MakerState::Stopped(why);
@@ -638,7 +647,7 @@ fn dispatch(
             && !fallen
         {
             let held = held_for(per_s, most);
-            shared.wanted.store(held, Ordering::Relaxed);
+            shared.want(held);
         }
         // The order of the asks, which is the order of urgency.
         ready.sort_unstable_by_key(|&(id, _)| id);
@@ -752,7 +761,7 @@ impl Handle {
                 *state = fallback.map_or(MakerState::Running, MakerState::Unsupported);
             }
         }
-        self.shared.wanted.store(wanted, Ordering::Relaxed);
+        self.shared.want(wanted);
     }
 
     /// [`Handle::start`] on a thread of its own, on the device that `device` makes there: the
@@ -839,7 +848,7 @@ impl Handle {
         vec![
             format!(
                 "LOAD {place}: gpu regions: most at once {}, accepted {}, answered {}, families {}; refused: {}",
-                self.shared.wanted.load(Ordering::Relaxed),
+                self.shared.most_wanted.load(Ordering::Relaxed),
                 get(&c.accepted),
                 get(&c.answered),
                 get(&c.families),
