@@ -2597,6 +2597,54 @@ impl Planet {
     /// [`Planet::solid_below`], with or without the caves: without, it is what the ground alone
     /// proves.
     fn solid_below_with(&self, level: usize, coord: BrickCoord, caves: bool) -> bool {
+        // Plain ground at level 0: the fill's own heights say (#562).
+        if level == 0
+            && !self.shape.inside_interior(level, coord)
+            && let Some((under, no_cave)) = self.filled_under(coord)
+        {
+            if !under {
+                return false;
+            }
+            if no_cave || !caves {
+                return true;
+            }
+        }
+        // One bound for the eight bricks under a parent, where it is enough (#562).
+        if !self.shape.inside_interior(level, coord)
+            && let Some((lowest, highest)) = self.family_ground(level, coord)
+        {
+            let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+            let low = coord.0.map(|c| f64::from(c) * width);
+            let high = low.map(|l| l + width);
+            let (near, far) = radii_of_box(low, high);
+            let sea = self.shape.sea;
+            // Wholly under the sea and over the ground: water or ice, and no Cave is there.
+            if far < sea && sea + highest - near + SLACK <= 0.0 {
+                return true;
+            }
+            // Its top is over the highest ground, and not under water: not solid.
+            if far >= sea && sea + highest + ROUNDING - far - SLACK <= 0.0 {
+                return false;
+            }
+            let shallowest = sea + lowest - far - SLACK;
+            if shallowest > 0.0
+                && (!caves
+                    || !self.formations.may_carve_box(
+                        &self.map,
+                        (low, high),
+                        1.0,
+                        (shallowest, highest, f64::from(SEA_LEVEL)),
+                    ))
+            {
+                return true;
+            }
+        }
+        self.solid_below_by_columns(level, coord, caves)
+    }
+
+    /// [`Planet::solid_below_with`] from the bounds over the brick's own box, for what no shared
+    /// bound decides, and for the tests to compare with.
+    fn solid_below_by_columns(&self, level: usize, coord: BrickCoord, caves: bool) -> bool {
         if self.shape.inside_interior(level, coord) {
             return true;
         }
@@ -2696,6 +2744,13 @@ impl Planet {
             return true;
         }
         if near < self.shape.sea {
+            return false;
+        }
+        // It reaches into the lowest ground round it: one bound for eight bricks (#562).
+        if self
+            .family_ground(level, coord)
+            .is_some_and(|(lowest, _)| near < self.shape.sea + lowest + SLACK - ROUNDING)
+        {
             return false;
         }
         // Whether the box reaches into `reach` over the ground at its middle: then it is not that

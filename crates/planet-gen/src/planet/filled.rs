@@ -12,7 +12,7 @@ use brick_store::{Brick, BrickCoord};
 
 use super::plain::{NotPlain, Region};
 use super::tiles::{Kept, of_tile};
-use super::{DEEP_ROCK, Planet, SLACK, Samples};
+use super::{DEEP_ROCK, Planet, SLACK, Samples, radii_of_box};
 use crate::fill::{self, Column, Filled, Ground, Place, SIDE};
 #[cfg(test)]
 use crate::heights::HeightMaker;
@@ -26,6 +26,11 @@ const BLOCKS: usize = TILE / BLOCK;
 const TILE_BYTES: usize = TILE * TILE * 4 + BLOCKS * BLOCKS * 8 + SIDE * SIDE * 16;
 /// About the bytes of a kept region.
 const REGION_BYTES: usize = 128;
+/// About the bytes of a kept family's ground.
+const FAMILY_BYTES: usize = 64;
+/// The coarsest level whose families share bounds: further up, the channels under a box twice as
+/// wide are dear to find.
+const FAMILY_LEVELS: usize = 5;
 
 /// What the fill reads of one tile.
 struct FillTile {
@@ -59,6 +64,8 @@ type RegionKey = (u8, [i32; 3]);
 pub(super) struct Caches {
     tiles: Kept<TileKey, Arc<FillTile>>,
     regions: Kept<RegionKey, Arc<Plan>>,
+    /// By level and the parent's coordinate.
+    families: Kept<RegionKey, (f64, f64)>,
     rows: Vec<i32>,
     beds: OnceLock<Vec<i32>>,
 }
@@ -68,8 +75,9 @@ impl Caches {
     pub(super) fn new(budget: u64) -> Caches {
         let regions = budget / 32;
         Caches {
-            tiles: Kept::new(budget - regions, TILE_BYTES),
+            tiles: Kept::new(budget - 2 * regions, TILE_BYTES),
             regions: Kept::new(regions, REGION_BYTES),
+            families: Kept::new(regions, FAMILY_BYTES),
             rows: fill::rows(),
             beds: OnceLock::new(),
         }
@@ -141,6 +149,77 @@ impl Planet {
         });
         self.filled.regions.insert(shard, key, plan.clone());
         (region, plan)
+    }
+
+    /// The least and the greatest ground of level 0 over the brick at `coord` of `level` and the
+    /// seven others under its parent, in Voxels over the sea, as [`Planet::ground_range`] has it:
+    /// one bound for the eight and for both questions about them (#562). `None` for the coarse
+    /// levels, which work out each brick's own.
+    pub(super) fn family_ground(&self, level: usize, coord: BrickCoord) -> Option<(f64, f64)> {
+        if level > FAMILY_LEVELS {
+            return None;
+        }
+        let parent = coord.0.map(|c| c.div_euclid(2));
+        let key = (level as u8, parent);
+        let shard = parent.iter().fold(level as u32, |sum, &c| {
+            sum.wrapping_mul(31).wrapping_add(c as u32)
+        });
+        if let Some(range) = self.filled.families.get(shard, &key) {
+            return Some(range);
+        }
+        let width = f64::from(2 * brick_store::BRICK_SIZE) * f64::from(1u32 << level);
+        let low = parent.map(|c| f64::from(c) * width);
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|i| {
+            std::array::from_fn(|a| low[a] + if i >> a & 1 == 0 { 0.0 } else { width })
+        });
+        let range = self.ground_range(&corners, 1.0);
+        self.filled.families.insert(shard, key, range);
+        Some(range)
+    }
+
+    /// For the level 0 brick at `coord`, if the fill makes its ground: whether every Voxel is
+    /// under it, and whether no Cave may carve it (#562). `None` where the fill does not.
+    ///
+    /// Why it is a proof: each Voxel's height is a blend, rounded down, of the points of the cell
+    /// it is in and the next one each way, and its cell and its altitude are between those of the
+    /// brick's corner Voxels ([`Place`]). So if every point there is above the highest corner,
+    /// every Voxel is under the ground. A tile's points are the same however it is asked for.
+    pub(super) fn filled_under(&self, coord: BrickCoord) -> Option<(bool, bool)> {
+        if !self.fills(0) {
+            return None;
+        }
+        let (_, plan) = self.fill_plan(0, coord);
+        if plan.kind == Kind::Other {
+            return None;
+        }
+        let side = f64::from(brick_store::BRICK_SIZE);
+        let low = coord.0.map(|c| f64::from(c) * side);
+        let high = low.map(|c| c + side - 1.0);
+        let face = fill::face(0, coord);
+        let (_, far) = radii_of_box(low, high);
+        let top = ((far - self.shape.sea) * 256.0).ceil() as i64;
+        let cells = fill::cells_over(self.shape.sea, 0, face, low, high);
+        let [across, up] = cells.map(|[a, b]| (a, b + 1));
+        let tile = TILE as i64;
+        let under = (up.0.div_euclid(tile)..=up.1.div_euclid(tile)).all(|ty| {
+            (across.0.div_euclid(tile)..=across.1.div_euclid(tile)).all(|tx| {
+                let held = self.fill_tile(TileKey {
+                    face: face as u8,
+                    level: 0,
+                    at: [tx as i32, ty as i32],
+                });
+                let within = |(a, b): (i64, i64), t: i64| {
+                    let first = (a - t * tile).max(0) as usize;
+                    let last = (b - t * tile).min(tile - 1) as usize;
+                    first..=last
+                };
+                within(up, ty).all(|y| {
+                    let row = &held.ground[y * TILE..][within(across, tx)];
+                    row.iter().all(|&height| i64::from(height) > top)
+                })
+            })
+        });
+        Some((under, plan.kind == Kind::Plain))
     }
 
     fn fill_tile(&self, key: TileKey) -> Arc<FillTile> {
@@ -346,7 +425,9 @@ mod tests {
             let caches = Caches::new(fill);
             let tiles = caches.tiles.room() as u64 * TILE_BYTES as u64;
             let regions = caches.regions.room() as u64 * REGION_BYTES as u64;
-            assert!(tiles + regions <= fill, "{tiles} + {regions} in {fill}");
+            let families = caches.families.room() as u64 * FAMILY_BYTES as u64;
+            let all = tiles + regions + families;
+            assert!(all <= fill, "{tiles} + {regions} + {families} in {fill}");
             // At the floor there is still room for the tiles of the ground near by.
             assert!(caches.tiles.room() >= 1000, "{}", caches.tiles.room());
         }
