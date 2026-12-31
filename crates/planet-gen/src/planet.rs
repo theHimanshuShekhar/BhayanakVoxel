@@ -1778,7 +1778,13 @@ impl Planet {
             if shallowest >= f64::from(STRATA_DEPTH) {
                 return Brick::solid(DEEP_ROCK);
             }
-            if (low >= 0.0 || high < 0.0) && !self.fills_size(samples.size) {
+            if self.fills_size(samples.size) {
+                // The fill takes each Voxel's column from the points round it, so its columns
+                // say whether the brick is all one stratum, not the Biomes over it.
+                if let Some(material) = self.filled_stratum(level as u8, coord, (low, high)) {
+                    return Brick::solid(Material(material));
+                }
+            } else if low >= 0.0 || high < 0.0 {
                 // Below the ground, all land or all sea floor, and one stratum if every Biome
                 // that can weigh over the brick has the same one there, below what the rules for
                 // the top of the ground (the banks, snow, reef and bare rock) can reach.

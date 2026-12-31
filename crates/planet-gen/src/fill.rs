@@ -528,10 +528,9 @@ fn one_stratum(
     (first == last).then_some(first.1)
 }
 
-/// Fills the brick at `place`: [`voxel`] for each of its Voxels, with the points it reads taken
-/// from `ground` once, and a brick that is all one thing told without its Voxels.
-pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> Filled {
-    // The points under the brick: its corners bound every Voxel, and the next point each way.
+/// The first point under the brick at `place`, and how many there are along each axis: its
+/// corners bound every Voxel, and the next point each way.
+fn span(place: &Place) -> ([i32; 2], [usize; 2]) {
     let span: [(i32, i32); 2] = std::array::from_fn(|a| {
         let cells = place.corners.map(|c| place.origin[a] + (c[a] >> 16));
         (
@@ -541,7 +540,81 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
     });
     let low = [span[0].0, span[1].0];
     let size = [span[0].1, span[1].1].map(|h| h as isize);
-    let wide: [usize; 2] = std::array::from_fn(|a| (size[a] - low[a] as isize + 1) as usize);
+    let wide = std::array::from_fn(|a| (size[a] - low[a] as isize + 1) as usize);
+    (low, wide)
+}
+
+/// The columns round the points of [`span`], in `held`: every STEPth point, each read from the
+/// tile of the points before it, so that the far edge of the last tile is read as that tile's.
+/// With them, the first of them in columns and how many there are along each axis.
+fn columns_under<'a>(
+    place: &Place,
+    ground: &impl Ground,
+    low: [i32; 2],
+    wide: [usize; 2],
+    held: &'a mut [Column; PATCH_COLUMNS * PATCH_COLUMNS],
+) -> (&'a [Column], [i32; 2], [usize; 2]) {
+    let step = STEP as i32;
+    let first = low.map(|l| l.div_euclid(step));
+    let count: [usize; 2] = std::array::from_fn(|a| {
+        ((low[a] + wide[a] as i32 - 2).div_euclid(step) + 2 - first[a]) as usize
+    });
+    let per_tile = 64 / step;
+    for y in 0..count[1] {
+        for x in 0..count[0] {
+            let at: [(i32, usize); 2] = std::array::from_fn(|a| {
+                let n = [x, y][a] as i32;
+                let k = first[a] + n;
+                let tile = (k - i32::from(n > 0)).div_euclid(per_tile);
+                (tile, (k - tile * per_tile) as usize)
+            });
+            let key = TileKey {
+                face: place.face as u8,
+                level: place.level as u8,
+                at: [at[0].0, at[1].0],
+            };
+            held[y * count[0] + x] = ground.column(key, at[0].1, at[1].1);
+        }
+    }
+    (&held[..count[0] * count[1]], first, count)
+}
+
+/// The one Material of every Voxel of the brick at `place`, all of it in the ground, for any
+/// ground from `lowest` to `highest`, if the columns round it can tell. For a brick whose ground
+/// is not the fill's own, such as one by a river. `None` says nothing about the brick.
+pub(crate) fn one_material(
+    rows: &[i32],
+    beds: &[i32],
+    place: &Place,
+    ground: &impl Ground,
+    (lowest, highest): (i32, i32),
+) -> Option<u16> {
+    let alts = place.corners.map(|c| c[2]);
+    let bottom = alts.iter().copied().min().unwrap_or(0);
+    let top = alts.iter().copied().max().unwrap_or(0);
+    let (low, wide) = span(place);
+    if lowest <= top || wide.iter().any(|&w| w > PATCH) {
+        return None;
+    }
+    if lowest.saturating_sub(top) >= deep_from(place.level) {
+        return Some(DEEP_ROCK);
+    }
+    let mut held = [Column::default(); PATCH_COLUMNS * PATCH_COLUMNS];
+    let (columns, ..) = columns_under(place, ground, low, wide, &mut held);
+    one_stratum(
+        rows,
+        beds,
+        columns,
+        place.level,
+        (bottom, top),
+        (lowest, highest),
+    )
+}
+
+/// Fills the brick at `place`: [`voxel`] for each of its Voxels, with the points it reads taken
+/// from `ground` once, and a brick that is all one thing told without its Voxels.
+pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> Filled {
+    let (low, wide) = span(place);
     if wide.iter().any(|&w| w > PATCH) {
         return Filled::of(&std::array::from_fn(|n| {
             let local = [n & 7, n >> 3 & 7, n >> 6].map(|c| c as i32);
@@ -576,27 +649,9 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
     if least.saturating_sub(top) >= deep_from(place.level) {
         return Filled::Solid(DEEP_ROCK);
     }
-    // The columns round the points: every STEPth point, each read from the tile of the points
-    // before it, so that the far edge of the last tile is read as that tile's.
     let step = STEP as i32;
-    let first = low.map(|l| l.div_euclid(step));
-    let count: [usize; 2] = std::array::from_fn(|a| {
-        ((low[a] + wide[a] as i32 - 2).div_euclid(step) + 2 - first[a]) as usize
-    });
-    let mut columns = [Column::default(); PATCH_COLUMNS * PATCH_COLUMNS];
-    let per_tile = 64 / step;
-    for y in 0..count[1] {
-        for x in 0..count[0] {
-            let at: [(i32, usize); 2] = std::array::from_fn(|a| {
-                let n = [x, y][a] as i32;
-                let k = first[a] + n;
-                let tile = (k - i32::from(n > 0)).div_euclid(per_tile);
-                (tile, (k - tile * per_tile) as usize)
-            });
-            columns[y * count[0] + x] = ground.column(key([at[0].0, at[1].0]), at[0].1, at[1].1);
-        }
-    }
-    let columns = &columns[..count[0] * count[1]];
+    let mut held = [Column::default(); PATCH_COLUMNS * PATCH_COLUMNS];
+    let (columns, first, count) = columns_under(place, ground, low, wide, &mut held);
     if least > top
         && let Some(material) = one_stratum(
             rows,
