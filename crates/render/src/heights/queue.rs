@@ -78,7 +78,6 @@ impl Queue {
     }
 
     /// The least urgent one.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the CPU helpers"))]
     pub fn take_last(&mut self) -> Option<TileKey> {
         while let Some((key, place)) = self.order.pop_back() {
             if self.claim(key, place) {
