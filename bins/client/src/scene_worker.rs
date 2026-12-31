@@ -3122,6 +3122,9 @@ impl Engine {
         // A stepped loader has no workers: they do their jobs here, as far ahead as they may go.
         self.loader.step(STEP_JOBS);
         self.spend(Part::PackRequest, request_began);
+        // Here too, not only for a batch: the lists do not grow while streaming is paused or
+        // over budget.
+        self.note_regions();
         if self.paused {
             return Ok(false);
         }
@@ -3187,6 +3190,11 @@ impl Engine {
             let arrivals = self.loader.receive(asked);
             self.spend(Part::PackReceive, receive_began);
             let received = arrivals.len();
+            // By region, what is ready may still be taken in.
+            if received == 0 && !self.by_region {
+                self.note_regions();
+                break;
+            }
             let now = self.clock.now();
             let hold_began = self.began();
             {
@@ -3278,9 +3286,7 @@ impl Engine {
                 self.take_in(camera, most, &mut finished);
                 self.spend(Part::PackTake, take_began);
             } else {
-                // Nothing waits for its region: the loader's notes of them are let go of.
-                drop(self.loader.stopped_waiting());
-                drop(self.loader.handed_over());
+                self.note_regions();
             }
             if received == 0 && finished.is_empty() {
                 break;
@@ -3395,7 +3401,24 @@ impl Engine {
 
     /// Moves up to `most` bricks of the regions that are ready to the end of `out`, the most
     /// urgent for `camera` first ([`Intake::take`]).
+    /// Tells the intake what the loader noted of its regions, or drops it where nothing waits
+    /// for a region.
+    fn note_regions(&mut self) {
+        if !self.by_region {
+            drop(self.loader.stopped_waiting());
+            drop(self.loader.handed_over());
+            return;
+        }
+        for region in self.loader.stopped_waiting() {
+            self.intake.stopped_waiting(region);
+        }
+        for region in self.loader.handed_over() {
+            self.intake.handed_over(region);
+        }
+    }
+
     fn take_in(&mut self, camera: [f64; 3], most: usize, out: &mut Vec<intake::Key>) {
+        self.note_regions();
         let Engine {
             intake,
             loader,
@@ -3403,12 +3426,6 @@ impl Engine {
             work,
             ..
         } = self;
-        for region in loader.stopped_waiting() {
-            intake.stopped_waiting(region);
-        }
-        for region in loader.handed_over() {
-            intake.handed_over(region);
-        }
         // One reading of each clock for the whole batch.
         let now = clock.now();
         let asked = Instant::now();
