@@ -265,6 +265,8 @@ pub(super) fn measure(
     let mut differ = 0;
     for level in LEVELS {
         let mut total = Count::default();
+        // Today's two proofs alone, one thread.
+        let (mut proof_seconds, mut proof_bricks) = (0.0, 0_usize);
         for &dir in &dirs {
             let centre = part1::tile_key_for_direction(dir, level as u8, sea);
             let keys: Vec<part1::TileKey> = (-AROUND..=AROUND)
@@ -294,6 +296,15 @@ pub(super) fn measure(
                 blocks,
             };
             let asked = bricks(planet, sea, dir, level);
+            let timed = Instant::now();
+            for &coord in &asked {
+                std::hint::black_box((
+                    planet.air_below(level as usize, coord),
+                    planet.solid_below(level as usize, coord),
+                ));
+            }
+            proof_seconds += timed.elapsed().as_secs_f64();
+            proof_bricks += asked.len();
             let counts = machine::par_map(&asked, 1, threads, |&coord| {
                 let l = level as usize;
                 let today = (planet.air_below(l, coord), planet.solid_below(l, coord));
@@ -341,6 +352,10 @@ pub(super) fn measure(
                 total.add(count);
             }
         }
+        println!(
+            "Level {level}: today's air and solid proofs take {:.1} us a brick on one thread",
+            proof_seconds * 1e6 / proof_bricks as f64
+        );
         for ((margin, r), wet) in MARGINS.iter().zip(&total.range).zip(&total.water) {
             println!(
                 "| {level} | {} | {} / {} | {} / {} ({}) | {margin} | {} / {} | {} / {} | {} | {} / {wet} |",

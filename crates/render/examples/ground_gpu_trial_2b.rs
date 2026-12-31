@@ -1838,6 +1838,24 @@ fn tile_today(map: &WorldMap, sea: f64, key: part1::TileKey) -> f64 {
         .sum()
 }
 
+/// [`tile_today`] with the strata step and the Glaciers' ice at each point. The strata step takes
+/// the roughness, which this looks up once more.
+fn tile_today_whole(map: &WorldMap, strata: &Strata, sea: f64, key: part1::TileKey) -> f64 {
+    let mut caches = Default::default();
+    let mut ice = Default::default();
+    tile_directions(key, sea)
+        .into_iter()
+        .map(|up| {
+            let point = up.map(|c| c * sea);
+            let height = trial::height_today(map, point, &mut caches);
+            let rough = trial::fields_unwarped_today(map, up)[1];
+            height
+                + strata.tables.today(up, rough, height, u32::from(key.level))
+                + trial::ice_today(map, point, &mut ice)
+        })
+        .sum()
+}
+
 fn ms(from: std::time::Instant) -> f64 {
     from.elapsed().as_secs_f64() * 1e3
 }
@@ -1856,9 +1874,9 @@ fn timings(
     println!(
         "| tiles | CPU tile records | CPU boxes | CPU strata cells | GPU corner pass | GPU \
          height pass | ask to usable | tiles/s, GPU passes | tiles/s, ask to usable | today, 1 \
-         thread | today, {threads} threads |"
+         thread | today, {threads} threads | today with strata and ice, {threads} threads |"
     );
-    println!("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|");
+    println!("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|");
     let mut sizes = Vec::new();
     for count in [64, 256, 591] {
         let keys = &keys[..count];
@@ -1915,9 +1933,19 @@ fn timings(
             })
             .collect();
         let all = part1::median(&mut all);
+        let mut whole: Vec<f64> = (0..5)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(machine::par_map(keys, 1, threads, |&key| {
+                    tile_today_whole(map, strata, sea, key)
+                }));
+                ms(started)
+            })
+            .collect();
+        let whole = part1::median(&mut whole);
         println!(
             "| {count} | {records_ms:.3} | {boxes_ms:.2} | {cells_ms:.2} | {corner_ms:.2} | \
-             {height_ms:.2} | {usable_ms:.1} | {:.0} | {:.0} | {one:.0} | {all:.1} |",
+             {height_ms:.2} | {usable_ms:.1} | {:.0} | {:.0} | {one:.0} | {all:.1} | {whole:.1} |",
             count as f64 / (corner_ms + height_ms) * 1e3,
             count as f64 / usable_ms * 1e3,
         );

@@ -515,6 +515,7 @@ fn view() -> (render::Offscreen, render::Camera) {
 }
 
 /// Draws and generates for `seconds`, then finishes what is in flight.
+#[allow(clippy::too_many_arguments)]
 fn run(
     gpu: &mut render::Offscreen,
     camera: &render::Camera,
