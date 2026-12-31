@@ -301,11 +301,15 @@ impl ChildAnswers {
         1 << (x | y << 1 | z << 2)
     }
 
-    pub(crate) fn solid_below(self, coord: BrickCoord) -> bool {
+    /// Whether the source says that the brick at `coord`, one of the eight, is solid all the way
+    /// down.
+    pub fn solid_below(self, coord: BrickCoord) -> bool {
         self.solid & Self::bit(coord) != 0
     }
 
-    pub(crate) fn air_below(self, coord: BrickCoord) -> bool {
+    /// Whether the source says that the brick at `coord`, one of the eight, is air all the way
+    /// down.
+    pub fn air_below(self, coord: BrickCoord) -> bool {
         self.air & Self::bit(coord) != 0
     }
 }

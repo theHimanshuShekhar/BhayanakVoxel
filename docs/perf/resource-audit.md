@@ -2589,3 +2589,16 @@ The 4090 PC (16 threads), standing still at the Spawn of seed 0xc83e69ec39b590db
 - The neighbour questions are about 2% of a worker job, about 25 thread-seconds over 253,938 jobs (wall time at the lowest priority, so the CPU time is at most that). The scene thread saved about 6 s in all.
 - The whole view was not in by the end of any run (about 886,000 pending in all four).
 - **Follow-up, not measured:** after the first minute the load uses about 4 of the 16 threads, old and new alike. What the loader's workers wait for is the next thing to find.
+
+### The tree asks the parent's answers once (2026-12-31)
+
+To decide what each of eight children is, the tree now reads the parent's kept answers once, and asks for a neighbouring parent's answers only when a full brick has a face to check. Before, it looked them up again for each brick and face. The same bricks are drawn.
+
+A temporary test (not kept) replayed fixed arrivals over a small made-up ground, and timed `Scene::arrive` alone by this thread's CPU time. Dev box, 12 threads, release build, 182,192 bricks, 5 runs each, old and new in turn, medians:
+
+| Parents in a batch | Old, µs a brick | New, µs a brick |
+| --- | --: | --: |
+| 4 | 1.86 | 1.77 (5% less; the runs overlap) |
+| 64 | 1.21 | 1.07 (12% less) |
+
+This is small: the whole scene thread costs tens of µs a brick in the game, so a load should not be measurably sooner. It keeps nothing more in memory.
