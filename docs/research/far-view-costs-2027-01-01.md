@@ -1,0 +1,275 @@
+# What the far view costs to make (#787)
+
+Part of map #785. Throwaway work: the code exists to answer one question.
+
+**Status: not measured yet.** The code is written. No result is in this page.
+
+## The question
+
+The far view is what you see past 100 m. A "surface skin" is a proposed cheaper way to draw
+it: a thin outer layer of ground instead of bricks worked out in full.
+
+The [methods research](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/research/far-view-methods/docs/research/far-view-methods-2027-01-01.md)
+sets the gate. Let **g** be the share of all brick-making time that a skin would remove.
+Give the skin a trial only if g is at least one half in places players are often in.
+Otherwise drop it.
+
+The skin removes plain ground past 100 m: its heights, its Material, its brick fill, and the
+proofs that a region is empty air or solid rock. It does not remove Plants, Formations,
+water or Edits.
+
+The measurement also answers: how many bricks each level makes and keeps, and what a
+coarser setting past 100 m saves while the view inside 100 m stays as it is today.
+
+## How to run it
+
+Build and run through the far-view wrapper, on a quiet machine:
+
+```sh
+~/.cache/farview/farview-run cargo build --release -p client --example far_cost
+~/.cache/farview/farview-run --timing cargo run --release -p client --example far_cost -- --plants normal
+~/.cache/farview/farview-run --timing cargo run --release -p client --example far_cost -- --plants low
+```
+
+Add `--quick` for a run of about a minute that only shows that it works. The options are
+listed at the top of [`far_cost.rs`](../../bins/client/examples/far_cost.rs).
+
+Each run prints a table and writes a CSV file with every level of every setting
+(`far-cost-normal.csv`, `far-cost-low.csv`). It prints its peak memory at the end.
+
+The two plant depths are two runs. The generator keeps the places of Plants in caches that
+the whole process shares, so a second depth in one run would look cheaper than it is.
+
+## Method
+
+### What is counted
+
+A camera stands still 2 m over a place. The loader makes bricks in families of eight: the
+children of one brick a level up. The renderer splits a brick where it is near enough,
+not hidden by the horizon and not proven to be empty air. The example finds these families
+and makes them with the loader's own code (`Family::make` over a memoised source, and the
+second pass for Plants on the levels that have one).
+
+- **Made** is how many bricks were worked out.
+- **Kept** is how many of them the loader holds on to.
+- **CPU time** is the sum of the time of all threads.
+- **Past 100 m** means that the whole parent brick is more than 100 m from the camera.
+
+### Settings
+
+The LOD bias sets how far each level is used. A higher bias makes the view coarser sooner.
+The first number is the bias within 100 m, the second the bias past it.
+
+| Name | Within 100 m | Past 100 m | Use |
+| --- | --- | --- | --- |
+| 0.8 | 0.8 | 0.8 | today on the 4090; all savings are against it |
+| 1 | 1 | 1 | |
+| 2 | 2 | 2 | |
+| 0.8/2 | 0.8 | 2 | today's detail inside, bias 2 past 100 m |
+| 1/2 | 1 | 2 | |
+| 0.8/3 | 0.8 | 3 | |
+
+Plant depth is **normal** (the 4090: all quality levers full, deepest water) or **low-end**
+(Plant shapes end at level 2, shallowest water).
+
+### Places
+
+All are on the game's own Planet (seed `0xB4A7_A9AC`, map size 4096).
+
+| Name | Place |
+| --- | --- |
+| grove | the first giant grove |
+| forest | a Temperate forest |
+| open | a Meadow: open land with few trees |
+| coast | land next to the sea |
+
+The last three are the middle land texel of that kind in map order, with little river
+drainage and no lake. The example prints the latitude and longitude of each.
+
+### The sample
+
+Making the whole far view takes too long for four places, six settings and two depths. The
+example makes a sample instead.
+
+For each level it spreads points evenly over the disc that the level reaches. Each point
+picks the column of bricks over it. The column runs from 150 m over the ground down to the
+first buried brick. Each column is weighted by the number of columns it stands for, so the
+result estimates the whole disc.
+
+A round is four columns for each place and level. Rounds are added until the time budget
+(600 s by default) is used up. The first round always runs whole. All settings use the same
+columns, so their differences are more exact than each total.
+
+### How time is split
+
+Each thread has a timer for the kind of work it is doing. When the timer is off, it does
+nothing and changes no brick.
+
+| Kind | What it is |
+| --- | --- |
+| ground | plain ground: heights, Material, brick fill |
+| proof | proving that a brick is empty air or solid rock |
+| search | looking for water, Formations or Caves near a brick and finding none |
+| wet_ground | filling a brick with a river in reach |
+| carved_ground | filling a brick that Caves or Formations change |
+| plants | Plants |
+| formations | Formations and Caves |
+| water | water |
+| beside | questions about bricks of other families; a full load makes these once, for their own family |
+| rest | the loader's own work |
+| replant | ground worked out again in the second pass for Plants |
+
+The result gives two shares:
+
+- **g** = (ground + proof) past 100 m ÷ all making time. A skin surely removes this.
+- **g_max** also counts search, wet_ground, carved_ground, rest, replant and beside past
+  100 m. A skin cannot remove more than this.
+
+Read them against the gate like this:
+
+| Result | Decision |
+| --- | --- |
+| g is one half or more | give the skin a trial |
+| g_max is less than one half | drop the skin |
+| anything between | not decided; look at the kinds in the CSV |
+
+## How far to trust the numbers
+
+- **Counts** (made, kept) do not depend on the machine or on the number of threads, when the
+  run uses `--rounds N`. With a time budget, a faster machine takes more rounds.
+- **Times** are wall-clock times of each thread. With more threads than cores, each thread
+  runs slower, so the sum is higher. Compare shares, not seconds, between machines.
+- **Other work on the machine** raises the times. Use a quiet machine.
+- **The timer** adds about 40 ns each time it starts. This is an estimate, not a measurement.
+  It matters most for kinds that start very often and do very little.
+- **The error** (`+-`) is two standard errors of g between rounds. With one round there is
+  none. A few very costly bricks can make it wide, for example at level 8 in the grove
+  (about 33 ms a brick, #644).
+- **Check before you trust a run.** Compare the made counts of one place with a full load of
+  the same place, if you have one.
+
+## What it cannot tell
+
+- **How much you see.** It counts bricks made, not bricks drawn or pixels covered.
+- **Levels past 12**, which the Guard covers, and **Edits**.
+- **GPU work.** Uploads and drawing are not timed. If the GPU fills some levels, leave those
+  levels out of g by using the CSV.
+- **Sky islands** and anything else more than 150 m over the ground.
+- **Movement.** The camera stands still. Nothing is said about streaming while you fly.
+- **The whole Planet.** It is four places with one column of weight at each point.
+- **A warm game.** Each round starts new threads, so some caches start empty.
+
+## Results
+
+### Totals
+
+| Place | Plants | Setting | Made | Kept | CPU s | Made saved | CPU saved | Past 100 m | g | g_max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| grove | normal | 0.8 | not measured yet | | | | | | | |
+| grove | low-end | 0.8 | not measured yet | | | | | | | |
+| forest | normal | 0.8 | not measured yet | | | | | | | |
+| forest | low-end | 0.8 | not measured yet | | | | | | | |
+| open | normal | 0.8 | not measured yet | | | | | | | |
+| open | low-end | 0.8 | not measured yet | | | | | | | |
+| coast | normal | 0.8 | not measured yet | | | | | | | |
+| coast | low-end | 0.8 | not measured yet | | | | | | | |
+
+### Bias 2 past 100 m, with today's detail inside (0.8/2 against 0.8)
+
+| Place | Plants | Bricks saved | CPU time saved |
+| --- | --- | --- | --- |
+| grove | normal | not measured yet | not measured yet |
+| forest | normal | not measured yet | not measured yet |
+| open | normal | not measured yet | not measured yet |
+| coast | normal | not measured yet | not measured yet |
+
+### Per level, setting 0.8, normal plants
+
+| Level | Voxel | Made | Kept | CPU s | Share past 100 m |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 5 cm | not measured yet | | | |
+| 1 | 10 cm | not measured yet | | | |
+| 2 | 20 cm | not measured yet | | | |
+| 3 | 40 cm | not measured yet | | | |
+| 4 | 80 cm | not measured yet | | | |
+| 5 | 1.6 m | not measured yet | | | |
+| 6 | 3.2 m | not measured yet | | | |
+| 7 | 6.4 m | not measured yet | | | |
+| 8 | 12.8 m | not measured yet | | | |
+| 9 | 25.6 m | not measured yet | | | |
+| 10 | 51.2 m | not measured yet | | | |
+| 11 | 102.4 m | not measured yet | | | |
+| 12 | 204.8 m | not measured yet | | | |
+
+### CPU time past 100 m by kind, setting 0.8
+
+| Kind | grove | forest | open | coast |
+| --- | --- | --- | --- | --- |
+| ground | not measured yet | | | |
+| proof | not measured yet | | | |
+| search | not measured yet | | | |
+| wet_ground | not measured yet | | | |
+| carved_ground | not measured yet | | | |
+| plants | not measured yet | | | |
+| formations | not measured yet | | | |
+| water | not measured yet | | | |
+| replant | not measured yet | | | |
+| rest | not measured yet | | | |
+
+## Special rules of the far view
+
+These are the rules that make a coarse Voxel look like the fine world under it. A new far
+look would have to keep, replace or drop each one.
+
+- **Lines** are non-blank, non-comment lines of the named function or span, on branch
+  `proto/far-view-costs`. Shared helpers are not counted, so read them as sizes, not sums.
+- **Levels** are Voxel levels: level n has Voxels of 5 cm × 2^n.
+- **Off for a picture** is how to turn the rule off today to see what it does. "No switch"
+  means that only a code change can.
+- Paths are under `crates/planet-gen/src/`, unless the path starts with `crates/`.
+
+### Colour and surface
+
+| Rule | Where | Lines | Levels | Off for a picture |
+| --- | --- | --- | --- | --- |
+| Surface Material on a coarse Voxel: the top of the ground shows, not its middle | `planet.rs`: `expose` 2080, `top_within` 2152, `sealed` 1737, `air_floor` 1746 | 106 | 1 and up | no switch |
+| River tint (#266): a thin river colours the Voxel it crosses | `rivers.rs` `crosses` 1530, used in `top_within` near 2185 | 17 + use | coarse levels, while the river is at least 1/8 of a Voxel wide | no switch |
+| Canopy tint: ground takes the colour of the trees that are not drawn | `planet/trees/place.rs` `canopy_tint` 1845, called at `planet.rs` 2195 | 38 | 9 and up; low-end 3 and up | `without_plants`, which also removes all Plants |
+| Kelp tint | `planet/trees/kelp.rs` 333, 391, 413 (`kelp_marks`, shapes and tint) | 165 | tint 3 to 6; shapes 0 to 2 | `without_blades` or cover density 0, which also removes ground cover blades |
+| Seagrass tint | `planet/trees/seagrass.rs` 69, 133, 157 (shapes and tint) | 145 | tint 3 to 6; shapes 0 to 2 | the same switch as kelp |
+| Polar sea ice on coarse Voxels (#392) | `planet.rs` near 1650 and 1882, and in `top_within` | not counted | 1 and up | no switch |
+
+### Plant shapes
+
+| Rule | Where | Lines | Levels | Off for a picture |
+| --- | --- | --- | --- | --- |
+| Wood is drawn only while its width × 8 is at least a Voxel | `planet/trees/shape.rs` 134, 168, 176 | 25 | 0 to 8 | no switch |
+| Smallest trunk and limb radius: 0.87 of a Voxel, so wood has no gaps | `planet/trees.rs` 483 `SOLID`; used in `planet/trees/tree.rs` | 4 | all wood levels | no switch |
+| Boughs are thinner than the trunk, and the hidden top of a trunk too | `planet/trees.rs` 456, 480; used in `planet/trees/build.rs` 114, 645 | 3 | all wood levels | no switch |
+| Leaves change form by level: clusters, then masses, then one envelope | `planet/trees.rs` 489; `planet/trees/crown.rs` `coarse_crown` 201 | 87 | clusters 0 to 5, masses 6 to 7, envelope 8 | no off switch; a lever starts masses at 5 or 6 |
+| Leaf clumps shrink and keep no holes | `planet/trees/holes.rs` 54, `planet/trees.rs` 474, 477, `planet/trees/tree.rs` near 530 | about 9 | clumps up to 4 Voxels | no off switch; a lever sets 2 or 4 |
+| Level bands of single species (palm, umbrella, curtains, strands, vines) | `palm.rs` 15, `umbrella.rs` 7, `curtains.rs` 38, `strands.rs` 21 (in `planet/trees/`), and `vines.rs` 27 | about 23 | own bands, 0 to 8 | no switch |
+| Mangrove roots end early | `planet/trees/mangrove.rs` 102, 153 | not counted | 0 to 2, no far tint | `without_plants` |
+
+### What is left out
+
+| Rule | Where | Lines | Levels | Off for a picture |
+| --- | --- | --- | --- | --- |
+| Each kind of Plant ends at a level | `planet/trees.rs` 374, 425, 432; `planet/trees/blades.rs` 166; `planet/crystals.rs` 94 | not counted | trees 8, middle storey 4, ground cover 2, crystals 3 | `without_plants`, `without_giants`, `without_blades`, `with_plant_levels` |
+| Far forest thinning: fewer trees are drawn far away | `planet/levers.rs` `draws_far` 147 | 9 | 3 and up | `far_forest` = 1.0 (full levers) |
+| Plants are made in a second pass | `planet.rs` 1477 to 1514, and the loader | 26 + loader | 7 and 8; never low-end | changes no Voxel, so nothing to see |
+| Small detail noise is dropped | `detail.rs` `has` 170 | 3 | every coarse level | no switch |
+| Caves end | `caves.rs` `carves_voxels_of` 101 | 3 | caves up to 7 | no switch |
+| Leaning cliffs end | `formation/cliff.rs` 68 | not counted | up to 9 | `with_formations` or `without_standing_kinds`, which remove all |
+| Rock bands only while a Voxel is small enough to show them | `strata.rs` `bands_visible` 601 | 3 | fine levels | no switch |
+
+### Main findings
+
+- **Few rules can be turned off.** None of the colour rules has its own switch. A picture
+  "without the canopy tint" also loses all Plants.
+- **The kelp and seagrass tints share a switch** with ground cover blades.
+- **`far_look.rs` changes nothing yet.** `crates/render/src/far_look.rs` names two trial
+  switches, `noise_fade` and `haze`. On the commit this branch starts from, nothing reads
+  them. Other far-view branches may change this.
+- **Not looks:** the horizon cap (#81) and the LOD bias choose which bricks are drawn. They
+  are not in the table.
