@@ -60,15 +60,48 @@ fn a_full_cache_drops_tiles_and_changes_no_answer() {
     for n in 0..200 {
         small.tile(map, sea, (0, 0, n, 0));
     }
-    let held: usize = small
-        .shards
-        .iter()
-        .map(|s| s.lock().unwrap().tiles.len())
-        .sum();
-    assert!(held <= small.most * SHARDS, "{held} tiles held");
+    let held = small.tiles.len();
+    assert!(held <= small.tiles.most * SHARDS, "{held} tiles held");
     for (&key, tile) in keys(planet).iter().zip(&first) {
         assert!(small.tile(map, sea, key) == *tile);
     }
+}
+
+#[test]
+fn a_lone_question_has_the_answer_of_the_whole_tiles_and_keeps_only_its_points() {
+    let planet = planet();
+    let (map, sea) = (&planet.map, planet.shape.sea);
+    let whole = Tiles::new(map, 1 << 30);
+    let lone = Tiles::new(map, 0);
+    let spawn = planet.spawn();
+    for level in [0, 3] {
+        let size = f64::from(1u32 << level);
+        for n in 0..300 {
+            // Across several tiles, and many a point of it twice.
+            let step = f64::from(n % 150) * size * 0.7;
+            let point = [
+                spawn[0] + step,
+                spawn[1] - step * 0.6,
+                spawn[2] + step * 0.3,
+            ];
+            let place = whole.place(sea, point, size).expect("tiles at the Spawn");
+            let a = whole.sample(map, sea, place, Some(&mut None));
+            let b = lone.sample(map, sea, place, None);
+            assert_eq!(
+                (a.height.to_bits(), a.water.to_bits(), a.bank),
+                (b.height.to_bits(), b.water.to_bits(), b.bank),
+                "level {level} point {n}"
+            );
+            assert_eq!(
+                (a.kept.to_bits(), a.steepening.to_bits()),
+                (b.kept.to_bits(), b.steepening.to_bits()),
+                "level {level} point {n}"
+            );
+        }
+    }
+    assert_eq!(lone.tiles.len(), 0);
+    let held = lone.points.len();
+    assert!(held <= lone.points.most * SHARDS, "{held} points held");
 }
 
 #[test]

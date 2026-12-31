@@ -208,6 +208,17 @@ impl Prepared {
     }
 }
 
+/// What [`HeightMaker`] keeps from one call to the next, for one Planet: pure values, which
+/// change no result, so that a point asked alone does not pay for all of them again.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    warp: warp::Cells,
+    noise: noise::NoiseCells,
+    block: ice::IceBlock,
+    quad: map::Quad,
+    ridge: Option<ridge::Ridge>,
+}
+
 /// Makes the tile heights of one Planet.
 pub struct HeightMaker<'a> {
     map: &'a WorldMap,
@@ -261,22 +272,72 @@ impl<'a> HeightMaker<'a> {
                 ground: Vec::with_capacity(POINTS),
                 ice: Vec::with_capacity(POINTS),
             };
-            self.make(&tiles[n], n, &cells.words, all_steps(), |raw| {
-                out.ground.push(raw.ground);
-                out.ice.push(raw.ice);
-            });
+            let shift = self.strata().cell_shift();
+            let level = tiles[n].level;
+            let step = |fine, height, rough| {
+                let beds = &self.prepared.beds;
+                whole::step(beds, &cells.words, shift, n, fine, height, rough, level)
+            };
+            self.make(
+                &tiles[n],
+                all_steps(),
+                step,
+                &mut Scratch::default(),
+                |raw| {
+                    out.ground.push(raw.ground);
+                    out.ice.push(raw.ice);
+                },
+            );
             out
         })
     }
 
     /// The points `steps` (each `[along the first axis, along the second]`, under [`TILE`]) of
-    /// the tile `key`, on this thread: the same numbers as the whole tile has.
-    pub(crate) fn points(&self, key: TileKey, steps: impl Iterator<Item = [usize; 2]>) -> Vec<Raw> {
-        let tile = [self.checked(key)];
-        let cells = self.cells(&tile, 1);
+    /// the tile `key`, on this thread: the same numbers as the whole tile has. Only what these
+    /// points need is worked out. `record` gives the [`HeightMaker::record`] of a cell, which
+    /// the caller may keep from one call to the next.
+    pub(crate) fn points(
+        &self,
+        key: TileKey,
+        steps: impl Iterator<Item = [usize; 2]>,
+        mut record: impl FnMut([i32; 3]) -> Arc<[i32]>,
+        scratch: &mut Scratch,
+    ) -> Vec<Raw> {
+        let tile = self.checked(key);
+        let strata = self.strata();
+        let (stepped, shift) = (strata.stepped_at(tile.level), strata.cell_shift());
+        // Nearly every point is in the cell of the one before it.
+        let mut last: Option<([i32; 3], Arc<[i32]>)> = None;
+        let step = |fine, height, rough| {
+            if !stepped {
+                return whole::Step::NONE;
+            }
+            let beds = &self.prepared.beds;
+            whole::step_in(
+                beds,
+                shift,
+                fine,
+                height,
+                rough,
+                tile.level,
+                |index| match &last {
+                    Some((at, words)) if *at == index => words.clone(),
+                    _ => {
+                        let words = record(index);
+                        last = Some((index, words.clone()));
+                        words
+                    }
+                },
+            )
+        };
         let mut out = Vec::with_capacity(steps.size_hint().0);
-        self.make(&tile[0], 0, &cells.words, steps, |raw| out.push(raw));
+        self.make(&tile, steps, step, scratch, |raw| out.push(raw));
         out
+    }
+
+    /// The strata step's record of the Province cell `index`: a function of the index alone.
+    pub(crate) fn record(&self, index: [i32; 3]) -> Vec<i32> {
+        self.strata().record(index)
     }
 
     fn checked(&self, key: TileKey) -> point::Tile {
@@ -322,63 +383,75 @@ impl<'a> HeightMaker<'a> {
         self.strata().cells_on(&boxes, threads)
     }
 
-    /// The points `steps` of tile `n` of a batch, in order; `cells` is the batch's strata cell
-    /// table.
+    /// The points `steps` of `tile`, in order; `step` is the strata step of a point from its
+    /// `fine` place, its height and the map's roughness there.
     fn make(
         &self,
         tile: &point::Tile,
-        n: usize,
-        cells: &[i32],
         steps: impl Iterator<Item = [usize; 2]>,
+        mut step: impl FnMut([i32; 3], i32, i32) -> whole::Step,
+        scratch: &mut Scratch,
         mut put: impl FnMut(Raw),
     ) {
         let prepared = &**self.prepared;
         let params = &prepared.params;
         let glaciers = self.map.glaciers();
-        let cell_shift = self.strata().cell_shift();
-        // Caches of pure values: they change no result.
-        let mut warp = warp::Cells::default();
-        let mut noise = noise::NoiseCells::default();
-        let mut block = ice::IceBlock::default();
-        let mut quad = map::Quad::default();
-        let mut ridge = None;
+        let Scratch {
+            warp,
+            noise,
+            block,
+            quad,
+            ridge,
+        } = scratch;
         let mut angles: [[Option<(bool, u32, u32)>; TILE]; 2] = [[None; TILE]; 2];
-        for [i, j] in steps {
-            let mut angle = |a: usize, step: usize| {
-                *angles[a][step]
-                    .get_or_insert_with(|| point::angle_of(params, tile, a, step as i32))
-            };
-            let (a, b) = (angle(0, i), angle(1, j));
-            let p = point::point_at(params, tile, a, b);
-            let moved = warp::offset(params, p.at, p.level, &mut warp);
+        let points: Vec<point::Point> = steps
+            .map(|[i, j]| {
+                let mut angle = |a: usize, step: usize| {
+                    *angles[a][step]
+                        .get_or_insert_with(|| point::angle_of(params, tile, a, step as i32))
+                };
+                let (a, b) = (angle(0, i), angle(1, j));
+                point::point_at(params, tile, a, b)
+            })
+            .collect();
+        // The lattice points the ridged layer's corners are wanted about.
+        let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for p in &points {
+            for a in 0..3 {
+                low[a] = low[a].min(p.at[a]);
+                high[a] = high[a].max(p.at[a]);
+            }
+        }
+        // A box kept from a call before serves only the points it holds.
+        if ridge
+            .as_ref()
+            .is_some_and(|kept| !kept.covers(tile.level, low, high))
+        {
+            *ridge = None;
+        }
+        for p in points {
+            let moved = warp::offset(params, p.at, p.level, warp);
             let place = self
                 .texels
                 .place(std::array::from_fn(|a| p.fine[a] + moved[a]));
-            let [elevation, rough] = self.texels.lookup_at(place, &mut quad);
+            let [elevation, rough] = self.texels.lookup_at(place, quad);
             let [detail_share, ridge_share, rs] = shares(elevation, rough);
             let ridged = if ridge_share > 0 {
                 ridge
-                    .get_or_insert_with(|| ridge::Ridge::new(&self.texels, params, tile))
+                    .get_or_insert_with(|| {
+                        ridge::Ridge::new(&self.texels, params, tile.level, low, high)
+                    })
                     .height(params, p.at)
             } else {
                 0
             };
-            let detail = noise::height(&prepared.salts, p.at, p.level, &mut noise);
+            let detail = noise::height(&prepared.salts, p.at, p.level, noise);
             let height = elevation
                 + scale_q16(detail, detail_share)
                 + scale_q16(scale_q16(ridged, ridge_share), rs);
-            let step = whole::step(
-                &prepared.beds,
-                cells,
-                cell_shift,
-                n,
-                p.fine,
-                height,
-                rough,
-                p.level,
-            );
+            let step = step(p.fine, height, rough);
             let (face, x, y) = place;
-            let top = ice::sample(glaciers, face, x, y, &mut block);
+            let top = ice::sample(glaciers, face, x, y, block);
             put(Raw {
                 fine: p.fine,
                 elevation,

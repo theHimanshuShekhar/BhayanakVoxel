@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use crate::detail;
-use crate::heights::{HeightMaker, NO_ICE, POINTS, Prepared, TILE, TileKey};
+use crate::heights::{HeightMaker, NO_ICE, POINTS, Prepared, Scratch, TILE, TileKey};
 use crate::rivers;
 use crate::world_map::WorldMap;
 
@@ -74,15 +74,95 @@ pub(crate) type Tile = Arc<[Node]>;
 /// A tile a brick's cache holds on to, since nearly all of a brick's points are in one.
 pub(crate) type Held = Option<(Key, Tile)>;
 
-#[derive(Default)]
-struct Shard {
-    tiles: BTreeMap<Key, Tile>,
-    /// The keys, oldest first.
-    order: VecDeque<Key>,
-}
-
 /// Locks, so that threads do not queue for one.
 const SHARDS: usize = 16;
+
+struct Shard<K, V> {
+    held: BTreeMap<K, V>,
+    /// The keys, oldest first.
+    order: VecDeque<K>,
+}
+
+/// A map of values that are functions of their keys, shared by all the threads and bounded in
+/// size: when it is full, the oldest goes. What it holds changes no answer.
+struct Kept<K, V> {
+    /// The most a shard holds.
+    most: usize,
+    shards: [Mutex<Shard<K, V>>; SHARDS],
+}
+
+impl<K: Ord + Copy, V: Clone> Kept<K, V> {
+    /// Room for `budget` bytes of entries of about `each` bytes.
+    fn new(budget: u64, each: usize) -> Kept<K, V> {
+        Kept {
+            most: ((budget / each as u64) as usize / SHARDS).max(4),
+            shards: std::array::from_fn(|_| {
+                Mutex::new(Shard {
+                    held: BTreeMap::new(),
+                    order: VecDeque::new(),
+                })
+            }),
+        }
+    }
+
+    /// `n` picks the shard: any number that is the same for the same key.
+    fn shard(&self, n: u32) -> std::sync::MutexGuard<'_, Shard<K, V>> {
+        self.shards[n as usize % SHARDS]
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn get(&self, n: u32, key: &K) -> Option<V> {
+        self.shard(n).held.get(key).cloned()
+    }
+
+    fn insert(&self, n: u32, key: K, value: V) {
+        let mut shard = self.shard(n);
+        if shard.held.insert(key, value).is_none() {
+            shard.order.push_back(key);
+            while shard.order.len() > self.most {
+                if let Some(old) = shard.order.pop_front() {
+                    shard.held.remove(&old);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        (0..SHARDS).map(|n| self.shard(n as u32).held.len()).sum()
+    }
+}
+
+/// The shard of a tile.
+fn of_tile((level, face, x, y): Key) -> u32 {
+    (x as u32)
+        .wrapping_mul(5)
+        .wrapping_add(y as u32)
+        .wrapping_add(u32::from(face) * 3 + u32::from(level) * 7)
+}
+
+/// A point of a level: `(level, face, along the first axis, along the second)`.
+type PointKey = (u8, u8, i32, i32);
+
+/// The shard of a lone point: points beside one another share one.
+fn of_point((level, face, x, y): PointKey) -> u32 {
+    of_tile((level, face, x >> 3, y >> 3))
+}
+
+/// The shard of a strata cell.
+fn of_cell(index: [i32; 3]) -> u32 {
+    index
+        .iter()
+        .fold(0_u32, |sum, &c| sum.wrapping_mul(31).wrapping_add(c as u32))
+}
+
+/// The tile that holds the point `global` of a level and face, and the point's place in it.
+fn in_tile(level: u8, face: u8, global: [i32; 2]) -> (Key, [usize; 2]) {
+    let [x, y] = global.map(|g| g.div_euclid(TILE as i32));
+    let at = global.map(|g| g.rem_euclid(TILE as i32) as usize);
+    ((level, face, x, y), at)
+}
 
 /// The tiles of one Planet.
 pub(crate) struct Tiles {
@@ -90,14 +170,18 @@ pub(crate) struct Tiles {
     prepared: Option<Arc<Prepared>>,
     /// The coarsest level with tiles: a coarser tile would reach too far off its face.
     levels: u8,
-    /// The most tiles a shard holds.
-    most: usize,
-    shards: [Mutex<Shard>; SHARDS],
+    tiles: Kept<Key, Tile>,
+    /// The points that lone questions have asked for, so that their neighbours reuse them.
+    points: Kept<PointKey, Node>,
+    /// The strata step's records of Province cells.
+    cells: Kept<[i32; 3], Arc<[i32]>>,
+    /// The height maker's caches, one for each thread that has been making points at once.
+    scratch: Mutex<Vec<Scratch>>,
 }
 
 impl std::fmt::Debug for Tiles {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Tiles({} a shard)", self.most)
+        write!(f, "Tiles({} a shard)", self.tiles.most)
     }
 }
 
@@ -120,12 +204,16 @@ impl Tiles {
         // A face's points reach an angle of π/4 from its middle, and tiles must stay within a
         // radian, with a tile to spare: 64 · 2^L ≤ 0.21 radius.
         let levels = (map.radius() / 300).checked_ilog2().unwrap_or(0) as u8;
-        let tile = (POINTS * size_of::<Node>()) as u64;
+        // Lone points and strata cells are small: a thirty-second and a sixty-fourth of the
+        // budget hold many, with what the maps spend on their own entries.
+        let (points, cells) = (budget / 32, budget / 64);
         Tiles {
             prepared,
             levels,
-            most: ((budget / tile) as usize / SHARDS).max(4),
-            shards: Default::default(),
+            tiles: Kept::new(budget - points - cells, POINTS * size_of::<Node>()),
+            points: Kept::new(points, 64),
+            cells: Kept::new(cells, 256),
+            scratch: Mutex::default(),
         }
     }
 
@@ -165,29 +253,23 @@ impl Tiles {
     }
 
     /// The ground at `place`. A brick's cache (`held`) makes and keeps whole tiles, which its
-    /// next points share; a lone question (`held` is `None`) takes the points it needs from a
-    /// tile that is there, or works out just those four.
+    /// next points share; a lone question (`held` is `None`) is answered by [`Tiles::lone`].
     pub(crate) fn sample(
         &self,
         map: &WorldMap,
         sea: f64,
         place: Place,
-        mut held: Option<&mut Held>,
+        held: Option<&mut Held>,
     ) -> Sample {
         let cell = place.at.map(|a| a.div_euclid(CELL) as i32);
         let [u, v] = place.at.map(|a| a.rem_euclid(CELL));
-        let four: [Node; 4] = std::array::from_fn(|n| {
-            let global = [cell[0] + (n & 1) as i32, cell[1] + (n >> 1) as i32];
-            let key = (
-                place.level,
-                place.face,
-                global[0].div_euclid(TILE as i32),
-                global[1].div_euclid(TILE as i32),
-            );
-            let step = global.map(|g| g.rem_euclid(TILE as i32) as usize);
-            let at = step[0] + TILE * step[1];
-            match held.as_deref_mut() {
-                Some(held) => match held {
+        let global: [[i32; 2]; 4] =
+            std::array::from_fn(|n| [cell[0] + (n & 1) as i32, cell[1] + (n >> 1) as i32]);
+        let four: [Node; 4] = match held {
+            Some(held) => global.map(|global| {
+                let (key, [i, j]) = in_tile(place.level, place.face, global);
+                let at = i + TILE * j;
+                match held {
                     Some((k, tile)) if *k == key => tile[at],
                     _ => {
                         let tile = self.tile(map, sea, key);
@@ -195,13 +277,10 @@ impl Tiles {
                         *held = Some((key, tile));
                         node
                     }
-                },
-                None => match self.cached(key) {
-                    Some(tile) => tile[at],
-                    None => self.make(map, sea, key, std::iter::once(step))[0],
-                },
-            }
-        });
+                }
+            }),
+            None => self.lone(map, sea, place.level, place.face, global),
+        };
         let blend = |of: [i32; 4]| {
             let of = of.map(i64::from);
             let low = of[0] * (CELL - u) + of[1] * u;
@@ -227,38 +306,60 @@ impl Tiles {
         }
     }
 
-    fn shard(&self, key: Key) -> std::sync::MutexGuard<'_, Shard> {
-        let n = (key.2 as u32)
-            .wrapping_mul(5)
-            .wrapping_add(key.3 as u32)
-            .wrapping_add(u32::from(key.1) * 3 + u32::from(key.0) * 7);
-        self.shards[n as usize % SHARDS]
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn cached(&self, key: Key) -> Option<Tile> {
-        self.shard(key).tiles.get(&key).cloned()
+    /// Four points beside one another, for a lone question: each from a tile or from the lone
+    /// points that are there already, and only the rest worked out.
+    fn lone(
+        &self,
+        map: &WorldMap,
+        sea: f64,
+        level: u8,
+        face: u8,
+        global: [[i32; 2]; 4],
+    ) -> [Node; 4] {
+        let point = |n: usize| (level, face, global[n][0], global[n][1]);
+        let tile = |n: usize| in_tile(level, face, global[n]);
+        let mut four: [Option<Node>; 4] = std::array::from_fn(|n| {
+            let (key, [i, j]) = tile(n);
+            match self.tiles.get(of_tile(key), &key) {
+                Some(tile) => Some(tile[i + TILE * j]),
+                None => self.points.get(of_point(point(n)), &point(n)),
+            }
+        });
+        // The points that are missing, a tile's at a time.
+        while let Some(first) = four.iter().position(Option::is_none) {
+            let key = tile(first).0;
+            let wanted: Vec<usize> = (first..4)
+                .filter(|&n| four[n].is_none() && tile(n).0 == key)
+                .collect();
+            let made = self.make(map, sea, key, wanted.iter().map(|&n| tile(n).1));
+            for (&n, node) in wanted.iter().zip(made) {
+                self.points.insert(of_point(point(n)), point(n), node);
+                four[n] = Some(node);
+            }
+        }
+        four.map(|node| node.expect("all four made"))
     }
 
     /// The tile `key`, from the cache or made now. Made outside the lock: two threads may make
     /// the same tile once each, with the same bytes.
     fn tile(&self, map: &WorldMap, sea: f64, key: Key) -> Tile {
-        if let Some(tile) = self.cached(key) {
+        if let Some(tile) = self.tiles.get(of_tile(key), &key) {
             return tile;
         }
         let all = (0..POINTS).map(|n| [n % TILE, n / TILE]);
         let tile: Tile = self.make(map, sea, key, all).into();
-        let mut shard = self.shard(key);
-        if shard.tiles.insert(key, tile.clone()).is_none() {
-            shard.order.push_back(key);
-            while shard.order.len() > self.most {
-                if let Some(old) = shard.order.pop_front() {
-                    shard.tiles.remove(&old);
-                }
-            }
-        }
+        self.tiles.insert(of_tile(key), key, tile.clone());
         tile
+    }
+
+    /// The strata step's record of the cell `index`, from the cache or made now.
+    fn record(&self, maker: &HeightMaker, index: [i32; 3]) -> Arc<[i32]> {
+        if let Some(record) = self.cells.get(of_cell(index), &index) {
+            return record;
+        }
+        let record: Arc<[i32]> = maker.record(index).into();
+        self.cells.insert(of_cell(index), index, record.clone());
+        record
     }
 
     /// The points `steps` of the tile `key`.
@@ -279,9 +380,18 @@ impl Tiles {
         let size = (1u64 << level) as f64;
         let strata = prepared.strata();
         let mut cache = detail::Cache::default();
-        maker
-            .points(key, steps)
-            .into_iter()
+        let mut scratch = self
+            .scratch
+            .lock()
+            .expect("no panic in the pool")
+            .pop()
+            .unwrap_or_default();
+        let raws = maker.points(key, steps, |index| self.record(&maker, index), &mut scratch);
+        self.scratch
+            .lock()
+            .expect("no panic in the pool")
+            .push(scratch);
+        raws.into_iter()
             .map(|raw| {
                 let direction = raw.fine.map(f64::from);
                 let length = direction.iter().map(|c| c * c).sum::<f64>().sqrt();
