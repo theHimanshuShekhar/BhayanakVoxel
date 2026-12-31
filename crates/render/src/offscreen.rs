@@ -267,6 +267,11 @@ impl Offscreen {
         Self::build_with(resolution, scene, true, None, false, backend, true)
     }
 
+    /// The device and queue that draw, for work that shares them (the tile height service, #562).
+    pub fn device_and_queue(&self) -> (&wgpu::Device, &wgpu::Queue) {
+        (&self.device, &self.queue)
+    }
+
     /// Which ray backend runs, and why not the one asked for if it is not.
     pub fn rt(&self) -> &RtChoice {
         &self.rt

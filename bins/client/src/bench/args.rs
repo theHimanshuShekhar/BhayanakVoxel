@@ -62,6 +62,11 @@ Options:
                    near ground or a limit. Holes are gated as ever; the scene, store and process
                    memory and the settle time are not measured, and the report says so. Runs
                    once unless --runs says otherwise
+  --load-near PLACE
+                   Only the load measure (#577), and nothing else of the bench: the full-size
+                   Planet loaded with the player at PLACE (spawn or coast), and frames until the
+                   ground within 25, 50 and 100 m is at its level. Prints the times, the scene
+                   thread's time and the bricks that arrived. Run one place at a time
   --runs N         With --real-time, how many times to run the paths in this process
                    [default: 3; 1 with --quick]. The report gives each count's min and max
                    over the runs, and the gates use the worst
@@ -223,6 +228,11 @@ pub struct Args {
     /// The real-time mode of the streaming bench (#162), and how many runs of it.
     pub real_time: bool,
     pub runs: u32,
+    /// `--load-near`: run the load measure at this place and nothing else (#577).
+    pub load_near: Option<LoadPlace>,
+    /// `--region-shift`, not in the help: the loading region's size, to time one against the
+    /// other ([`crate::intake::set_region_shift`], #768).
+    pub region_shift: Option<u32>,
     /// `--quick`: the real-time mode's short run, started when the player has control (#708).
     pub quick: bool,
     /// `--flat-ambient`: the real-time mode draws Primary with the flat ambient of before #54, as a
@@ -283,6 +293,31 @@ pub struct Args {
     pub diag: Diag,
 }
 
+/// Where `--load-near` puts the player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadPlace {
+    Spawn,
+    Coast,
+}
+
+impl LoadPlace {
+    fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "spawn" => Ok(Self::Spawn),
+            "coast" => Ok(Self::Coast),
+            _ => Err(format!("--load-near takes spawn or coast, not `{text}`")),
+        }
+    }
+
+    /// As `--load-near` spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Spawn => "spawn",
+            Self::Coast => "coast",
+        }
+    }
+}
+
 /// How many times `--real-time` runs its paths when `--runs` does not say: the gates use the
 /// worst of them, and real-time counts vary from run to run.
 pub const DEFAULT_RUNS: u32 = 3;
@@ -302,6 +337,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         streaming: false,
         real_time: false,
         runs: DEFAULT_RUNS,
+        load_near: None,
+        region_shift: None,
         quick: false,
         flat_ambient: false,
         stream_slice_ms: None,
@@ -339,6 +376,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--streaming" => parsed.streaming = true,
             "--real-time" => parsed.real_time = true,
             "--quick" => parsed.quick = true,
+            "--load-near" => {
+                parsed.load_near = Some(LoadPlace::parse(&value("--load-near")?)?);
+            }
+            "--region-shift" => {
+                parsed.region_shift = match value("--region-shift")?.as_str() {
+                    "2" => Some(2),
+                    "3" => Some(3),
+                    other => return Err(format!("--region-shift takes 2 or 3, not `{other}`")),
+                };
+            }
             "--runs" => {
                 parsed.runs = runs(&value("--runs")?)?;
                 runs_given = true;
@@ -648,6 +695,8 @@ mod tests {
                 streaming: false,
                 real_time: false,
                 runs: 3,
+                load_near: None,
+                region_shift: None,
                 quick: false,
                 flat_ambient: false,
                 stream_slice_ms: None,
@@ -820,6 +869,26 @@ mod tests {
             assert!(parse_all(bad).is_err(), "{bad:?}");
         }
         assert!(USAGE.contains("--quick"), "the help says it");
+    }
+
+    #[test]
+    fn the_load_measure_takes_spawn_or_coast() {
+        assert_eq!(run(&[]).load_near, None);
+        for (said, place) in [("spawn", LoadPlace::Spawn), ("coast", LoadPlace::Coast)] {
+            assert_eq!(run(&["--load-near", said]).load_near, Some(place));
+            assert_eq!(place.name(), said);
+        }
+        for bad in [&["--load-near"][..], &["--load-near", "hill"]] {
+            assert!(parse_all(bad).is_err(), "{bad:?}");
+        }
+        assert!(USAGE.contains("--load-near"), "the help says it");
+    }
+
+    #[test]
+    fn the_loading_region_can_be_set_to_2_or_3() {
+        assert_eq!(run(&[]).region_shift, None);
+        assert_eq!(run(&["--region-shift", "3"]).region_shift, Some(3));
+        assert!(parse_all(&["--region-shift", "4"]).is_err());
     }
 
     #[test]

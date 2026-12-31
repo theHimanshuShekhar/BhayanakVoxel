@@ -23,7 +23,10 @@ pub mod biomes;
 mod caves;
 pub mod cost;
 mod detail;
+pub mod fill;
+mod fixed;
 pub mod formation;
+pub mod heights;
 pub mod noise;
 pub mod planet;
 pub mod provinces;
@@ -153,7 +156,12 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// with the fall flag; and tall falls, where steep rivers side by side join into one stream in a
 /// narrow rock channel. 41 also covers the tree levers (#534), which changed the high end's bytes
 /// a little without a number of their own.
-pub const GENERATOR_VERSION: u32 = 41;
+///
+/// 42 reads the Glaciers' ice another way (#562), so that the GPU can make ground height tiles with
+/// the same numbers: the ice is the mean of both ways round its curve, which moves it a little
+/// wherever it is, and a read past a cube face's edge takes one step over it and goes straight on,
+/// so that both faces of an edge read the same ice.
+pub const GENERATOR_VERSION: u32 = 42;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
@@ -190,11 +198,7 @@ pub const CORE: Interior = Interior {
 
 /// Hashes a seed and lattice point to 64 well-mixed bits (splitmix64 finalizer per coordinate).
 fn hash(seed: u64, point: [i32; 3]) -> u64 {
-    fn mix(mut z: u64) -> u64 {
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
+    use fixed::mix;
     point
         .into_iter()
         .fold(mix(seed), |h, c| mix(h ^ u64::from(c as u32)))
