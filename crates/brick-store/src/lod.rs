@@ -139,6 +139,12 @@ pub trait BrickSource: Debug + Send + Sync {
     /// makes it a cell at a time (#220): `(level, coordinate, brick, solid_below)` of each brick
     /// of the levels `first` to `top` under it that is held, as [`crate::BrickStore::hold`] takes
     /// them. The default is none: a source that does not make a Guard has no cells.
+    /// Throwaway (#791): the first level whose Voxels may hold a mix ([`crate::mix`]), so that a
+    /// brick remade from finer ones mixes them as the source does. The default is never.
+    fn mix_from(&self) -> usize {
+        usize::MAX
+    }
+
     fn guard_cell(
         &self,
         _first: usize,
@@ -503,6 +509,16 @@ pub(crate) fn downsample<'a>(
     children: [&'a Brick; 8],
     outside: impl Fn([i32; 3]) -> Cow<'a, Brick>,
 ) -> Brick {
+    downsample_with(children, outside, false)
+}
+
+/// [`downsample`], which with `mix` (#791) makes the coarse Voxel of a block of more than one
+/// Material of the two commonest, in quarters ([`crate::mix::Shares`]).
+pub(crate) fn downsample_with<'a>(
+    children: [&'a Brick; 8],
+    outside: impl Fn([i32; 3]) -> Cow<'a, Brick>,
+    mix: bool,
+) -> Brick {
     // Whole bricks of air, or of one Material, are by far the commonest case up the pyramid.
     if children.iter().all(|c| c.is_air()) {
         return Brick::AIR;
@@ -551,20 +567,30 @@ pub(crate) fn downsample<'a>(
                 })
             });
             let exposed_here = block_bits(mask, first);
-            let mut tally = Tally::new();
             // The exposed Voxels decide if there are any, and else all the solid ones do.
             let decide = if exposed_here != 0 {
                 exposed_here
             } else {
                 solid
             };
-            for j in (0..8).filter(|j| decide >> j & 1 == 1) {
+            let materials = (0..8).filter(|j| decide >> j & 1 == 1).map(|j| {
                 let found = [0, 1, 2].map(|a| (first[a] + (j >> a & 1)) as u8);
-                tally.add(child.get(found).expect("a solid Voxel has a Material"));
+                child.get(found).expect("a solid Voxel has a Material")
+            });
+            if mix {
+                let mut shares = crate::mix::Shares::default();
+                materials.for_each(|m| shares.add(m, 1));
+                shares.winner()
+            } else {
+                let mut tally = Tally::new();
+                materials.for_each(|m| tally.add(m));
+                tally.winner()
             }
-            tally.winner()
         };
         coarse.set(at.map(|a| a as u8), Some(winner));
+    }
+    if mix {
+        crate::mix::cap_palette(&mut coarse);
     }
     coarse
 }

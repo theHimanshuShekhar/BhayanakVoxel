@@ -1528,20 +1528,34 @@ impl Near {
     /// within the Voxel (half a Voxel and the river's own half-width), and the Voxel is within
     /// a Voxel or so of the water's surface there, so that a hillside above a gorge is not blue.
     pub fn crosses(&self, point: [f64; 3], height: f64, size: f64) -> bool {
+        self.crossing(point, height, size).next().is_some()
+    }
+
+    /// Throwaway (#791): the share of the Voxel that the widest river crossing it
+    /// ([`Near::crosses`]) covers, its width over the Voxel's, at most 1.
+    pub(crate) fn covers(&self, point: [f64; 3], height: f64, size: f64) -> Option<f64> {
+        self.crossing(point, height, size)
+            .map(|hw| (2.0 * hw / (size / VPM)).min(1.0))
+            .reduce(f64::max)
+    }
+
+    /// The half-widths, in metres, of the channels that [`Near::crosses`] holds for.
+    fn crossing(&self, point: [f64; 3], height: f64, size: f64) -> impl Iterator<Item = f64> {
         let mut cache = WarpCache::default();
         let dir = self.dir(point, size, &mut cache);
         let reach = (0.5 * size / VPM + REACH) * VPM / self.planet;
         let size_m = size / VPM;
-        self.edges.iter().any(|e| {
+        self.edges.iter().filter_map(move |e| {
             if chord(dir, e.centre) > e.radius + reach {
-                return false;
+                return None;
             }
             let (s, t) = e.nearest(dir, self.planet);
             let hw = e.hw[0] + (e.hw[1] - e.hw[0]) * t;
             let level = e.level_near(dir, t, self.planet);
-            2.0 * hw >= size_m * CUTOFF
+            let holds = 2.0 * hw >= size_m * CUTOFF
                 && s <= 0.5 * size_m + hw
-                && (height - level).abs() <= 1.5 * size + 2.0 * VPM
+                && (height - level).abs() <= 1.5 * size + 2.0 * VPM;
+            holds.then_some(hw)
         })
     }
 }

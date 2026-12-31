@@ -2,8 +2,10 @@
 
 mod brick;
 mod coord;
+mod far;
 mod lod;
 mod memo;
+pub mod mix;
 mod region;
 mod store;
 mod water;
@@ -13,6 +15,7 @@ pub use brick::{
     is_small_plant,
 };
 pub use coord::{BRICK_SIZE, BrickCoord, LocalCoord, VOXELS_PER_METRE, VoxelCoord};
+pub use far::{FarBricks, VARIABLE as FAR_BRICKS_VARIABLE};
 pub use lod::{
     BrickSource, ChildAnswers, Interior, SEA_PLANT_SHAPE_LEVELS, children_from, children_generated,
     children_generated_plants, children_to_generate, children_water, children_with_solid,

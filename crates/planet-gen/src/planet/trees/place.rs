@@ -1849,6 +1849,21 @@ impl Planet {
         surface: Material,
         cache: &mut detail::Cache,
     ) -> Option<Material> {
+        self.canopy_over(point, radius, size, surface, cache)
+            .filter(|&(_, load)| load >= std::f64::consts::LN_2)
+            .map(|(leaf, _)| leaf)
+    }
+
+    /// The leaves of the canopy over the ground at `point` and its load ([`canopy_load`]), under
+    /// the conditions of [`Planet::canopy_tint`] but for how much it covers.
+    pub(in crate::planet) fn canopy_over(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        size: f64,
+        surface: Material,
+        cache: &mut detail::Cache,
+    ) -> Option<(Material, f64)> {
         if !self.plants || size <= f64::from(1u32 << self.plant_levels) {
             return None;
         }
@@ -1869,7 +1884,7 @@ impl Planet {
         );
         let biome = column.biome();
         let row = biomes::table().get(biome);
-        let kind = canopy_of(row)?;
+        let (kind, load) = canopy_load(row)?;
         // Only the Biome's own ground: snow, water, bedrock and banks stay what they are. And only
         // where the canopy's own kind grows (`Kind::max_slope`), as the levels with shapes do: a
         // slope that is bare at level 8 is not green at level 9.
@@ -1881,7 +1896,7 @@ impl Planet {
         if fields.ice > f64::NEG_INFINITY && fields.ice > self.ground_height(point) {
             return None;
         }
-        kind.leaf()
+        Some((kind.leaf()?, load))
     }
 
     /// FNV-1a hash of the Plants whose anchor is in the box from `low` to `high`, bit for bit

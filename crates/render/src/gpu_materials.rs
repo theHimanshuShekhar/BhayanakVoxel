@@ -16,6 +16,7 @@
 //! in step with `materials` in `common.wgsl`: the shaders read roughness and metalness through its
 //! `roughness()` and `metalness()` accessors (#404).
 
+use brick_store::{FarBricks, Material, mix};
 use materials::{Category, MaterialTable};
 
 /// `vec4<f32>`s per Material record.
@@ -54,10 +55,45 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
     packed
 }
 
+/// Throwaway (#791): [`pack`], and after it a record for each mix ([`brick_store::mix`]) when
+/// the far bricks `far` hold them: without, the table is as it was.
+pub fn pack_for(table: &MaterialTable, far: FarBricks) -> Vec<[f32; 4]> {
+    let mut packed = pack(table);
+    if !far.mix {
+        return packed;
+    }
+    packed.resize(usize::from(mix::END) * RECORD_VEC4S, [0.0; 4]);
+    for id in mix::BASE..mix::END {
+        let (a, b, quarters) = mix::parts(Material(id)).expect("a mix");
+        let at = |m: Material| usize::from(m.0) * RECORD_VEC4S;
+        // A table that lacks one of the two leaves the mix unknown, as that one is.
+        let defined = |m: Material| table.defs().iter().any(|d| d.id == m.0);
+        if !defined(a) || !defined(b) {
+            continue;
+        }
+        let w = f32::from(quarters) / 4.0;
+        let of = |row: usize| -> [f32; 4] {
+            std::array::from_fn(|k| {
+                packed[at(a) + row][k] * (1.0 - w) + packed[at(b) + row][k] * w
+            })
+        };
+        // Colour and roughness, noise and metalness: averaged in linear light, as stored.
+        let (colour, noise) = (of(0), of(1));
+        let transmission = of(2)[3];
+        // Ground with water in it stays opaque.
+        let ior = packed[at(a) + 3][1];
+        packed[usize::from(id) * RECORD_VEC4S..][..RECORD_VEC4S].copy_from_slice(&[
+            colour,
+            noise,
+            [0.0, 0.0, 0.0, transmission],
+            [0.0, ior, 1.0, 1.0],
+        ]);
+    }
+    packed
+}
+
 #[cfg(test)]
 mod tests {
-    use brick_store::Material;
-
     use super::*;
 
     fn record(packed: &[[f32; 4]], id: u16) -> &[[f32; 4]] {
@@ -221,5 +257,30 @@ mod tests {
         let table = MaterialTable::built_in();
         let highest = table.defs().last().unwrap().id;
         assert_eq!(pack(table).len(), (usize::from(highest) + 1) * RECORD_VEC4S);
+    }
+
+    #[test]
+    fn mixes_are_added_only_when_they_are_on_and_average_their_two() {
+        let table = MaterialTable::built_in();
+        let plain = pack(table);
+        assert_eq!(pack_for(table, FarBricks::default()), plain);
+        let far = FarBricks {
+            mix: true,
+            canopy: false,
+        };
+        let packed = pack_for(table, far);
+        assert_eq!(packed.len(), usize::from(mix::END) * RECORD_VEC4S);
+        assert_eq!(packed[..plain.len()], plain[..]);
+        for id in mix::BASE..mix::END {
+            let (a, b, q) = mix::parts(Material(id)).unwrap();
+            let r = record(&packed, id);
+            assert_eq!(r[3][2], 1.0, "mix {id}: {a:?} and {b:?} are in the table");
+            assert_eq!(r[2][..3], [0.0; 3], "no mix gives light");
+            let w = f32::from(q) / 4.0;
+            for k in 0..3 {
+                let want = record(&packed, a.0)[0][k] * (1.0 - w) + record(&packed, b.0)[0][k] * w;
+                assert!((r[0][k] - want).abs() < 1e-6, "mix {id}");
+            }
+        }
     }
 }

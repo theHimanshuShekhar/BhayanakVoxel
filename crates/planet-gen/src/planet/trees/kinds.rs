@@ -356,6 +356,14 @@ pub(super) fn entries(row: &crate::biomes::Biome) -> impl Iterator<Item = (Kind,
 /// more than half the ground where the load, which is the cover that would be if crowns did not
 /// overlap, is over `ln 2` (the share left bare of Poisson crowns is `e` to the minus load).
 pub(super) fn canopy_of(row: &crate::biomes::Biome) -> Option<Kind> {
+    canopy_load(row)
+        .filter(|&(_, load)| load >= std::f64::consts::LN_2)
+        .map(|(kind, _)| kind)
+}
+
+/// The kind of tree that covers the most of a Biome, and the load of all its trees: `None` for a
+/// Biome that grows none with leaves.
+pub(super) fn canopy_load(row: &crate::biomes::Biome) -> Option<(Kind, f64)> {
     let cell = f64::from(SITE_CELL) / M;
     let load = |kind: Kind, density: f64| {
         density * kind.pack() * SLOTS as f64 * kind.crown_area() / (cell * cell)
@@ -365,10 +373,10 @@ pub(super) fn canopy_of(row: &crate::biomes::Biome) -> Option<Kind> {
         .map(|(kind, _, density)| (kind, load(kind, density)))
         .collect();
     let total: f64 = trees.iter().map(|t| t.1).sum();
-    if total < std::f64::consts::LN_2 {
-        return None;
-    }
-    trees.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|t| t.0)
+    trees
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|t| (t.0, total))
 }
 
 /// What the ground cover's streams of randomness and noises are salted with.

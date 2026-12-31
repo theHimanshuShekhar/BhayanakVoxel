@@ -83,7 +83,10 @@ pub(super) fn apply(marks: Vec<Mark>, brick: &mut Brick) {
             && match mark.on {
                 None => solid[word] & bit == 0,
                 on => {
-                    brick.get([mark.at % 8, mark.at / 8 % 8, mark.at / 64].map(|c| c as u8)) == on
+                    brick
+                        .get([mark.at % 8, mark.at / 8 % 8, mark.at / 64].map(|c| c as u8))
+                        .map(brick_store::mix::plain)
+                        == on
                 }
             };
         if !fits {
@@ -799,7 +802,7 @@ mod tests {
         for mark in marks {
             let local = [mark.at % 8, mark.at / 8 % 8, mark.at / 64].map(|c| c as u8);
             if mark.on.map_or(brick.get(local).is_none(), |on| {
-                brick.get(local) == Some(on)
+                brick.get(local).map(brick_store::mix::plain) == Some(on)
             }) {
                 brick.set(local, Some(mark.material));
             }

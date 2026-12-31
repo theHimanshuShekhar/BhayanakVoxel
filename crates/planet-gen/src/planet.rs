@@ -40,6 +40,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod far_mix;
 mod cliff_vines;
 mod columns;
 mod crystals;
@@ -59,6 +60,7 @@ pub use spawn::{
     SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, SafetyRule, Spawn, SpawnStep, View,
 };
 
+use brick_store::{FarBricks, mix};
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,
     VoxelMask, WaterEntry,
@@ -578,6 +580,8 @@ pub struct Planet {
     mass_from: u8,
     carve_up_to: f64,
     far_forest: f64,
+    /// Throwaway: how far bricks are made (#791, #793).
+    far: FarBricks,
     /// How far under the surface of its water the bed is drawn, in Voxels (the tier's D, ADR 0014);
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
@@ -662,6 +666,7 @@ impl Planet {
             mass_from: levers::Levers::FULL.mass_from,
             carve_up_to: levers::Levers::FULL.carve_up_to,
             far_forest: levers::Levers::FULL.far_forest,
+            far: FarBricks::get(),
             shape,
             detail: Detail::new(map.seed(), map.radius()),
             mixer: Mixer::new(map.seed(), map.radius(), map.drama().look().rock),
@@ -687,6 +692,13 @@ impl Planet {
         self.shape = Shape::new(self.map.radius(), self.map.relief());
         self.shape.max += formations.largest_reach().ceil() as i32;
         self.formations = Arc::new(formations);
+        self
+    }
+
+    /// Throwaway (#791, #793): this Planet with the far bricks `far`, whatever the environment
+    /// says, so that a test can make each variant in one process.
+    pub fn with_far_bricks(mut self, far: FarBricks) -> Planet {
+        self.far = far;
         self
     }
 
@@ -813,6 +825,12 @@ impl Planet {
             self.far_forest.to_bits(),
         ] {
             hash = crate::test_cache::mix(hash, word);
+        }
+        // Throwaway: today's Planet keeps its key.
+        if self.far != FarBricks::default() {
+            hash = crate::test_cache::mix_bytes(hash, b"far-bricks-v1");
+            hash = crate::test_cache::mix(hash, u64::from(self.far.mix));
+            hash = crate::test_cache::mix(hash, u64::from(self.far.canopy));
         }
         hash = crate::test_cache::mix(hash, *levels.start() as u64);
         hash = crate::test_cache::mix(hash, *levels.end() as u64);
@@ -1524,6 +1542,9 @@ impl Planet {
         let mut open = None;
         let mut brick = self.terrain_over(level, coord, &mut open);
         self.dress_over(level, coord, open.as_ref(), &mut brick);
+        if self.mixes(level) {
+            mix::cap_palette(&mut brick);
+        }
         brick
     }
 
@@ -1876,6 +1897,9 @@ impl Planet {
                     .any(|&id| biomes::table().get(id).sea_ice)
             });
             self.expose(samples, floor, &mut brick, &mut cache, sea_ice);
+            if self.mixes((samples.size as u32).trailing_zeros() as usize) {
+                mix::cap_palette(&mut brick);
+            }
         }
         if !carvers.is_empty() {
             self.carve(samples, carvers, &mut brick);
@@ -2174,6 +2198,10 @@ impl Planet {
             // below it, whether or not the Voxel's top face is above the water.
             self.ground_at(on_axis(sea - 0.5), size, cache)?
         };
+        // Throwaway (#791): the Voxel as a mix, with the tints by their share of it.
+        if self.mixes((size as u32).trailing_zeros() as usize) {
+            return Some(self.mixed_top(point, radius, size, surface, cache));
+        }
         // A coarse Voxel that a river crosses takes the water Material, and its shape does not
         // change (#266, ADR 0002).
         let tinted = cache
@@ -2899,6 +2927,14 @@ impl PlanetSource {
 }
 
 impl BrickSource for PlanetSource {
+    fn mix_from(&self) -> usize {
+        if self.planet.far.mix {
+            mix::FROM_LEVEL
+        } else {
+            usize::MAX
+        }
+    }
+
     /// The world map's pages (#417): a 1.5 GiB mapped file that the Guard and a long flight read
     /// all over, and that the game then reads near the player only.
     fn trim_pages(&self) {
@@ -3105,6 +3141,14 @@ impl RegionSource {
 }
 
 impl BrickSource for RegionSource {
+    fn mix_from(&self) -> usize {
+        if self.planet.far.mix {
+            mix::FROM_LEVEL
+        } else {
+            usize::MAX
+        }
+    }
+
     fn trim_pages(&self) {
         self.planet
             .map()

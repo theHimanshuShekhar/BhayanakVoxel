@@ -190,6 +190,10 @@ impl<S: BrickSource> BrickSource for Memoized<S> {
         self.inner.water(level, coord, brick)
     }
 
+    fn mix_from(&self) -> usize {
+        self.inner.mix_from()
+    }
+
     fn trim_pages(&self) {
         self.inner.trim_pages()
     }
