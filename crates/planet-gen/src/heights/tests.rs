@@ -8,6 +8,7 @@ use std::time::Instant;
 use super::*;
 use crate::detail::{self, Detail};
 use crate::strata::{self, Strata};
+use crate::world_map::scaling::{MAX_RADIUS_KM, MIN_RADIUS_KM, radius_voxels};
 use crate::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 
 fn world() -> &'static WorldMap {
@@ -305,4 +306,32 @@ fn time_tiles_of_a_full_map() {
         .flat_map(|t| t.ground.iter().chain(&t.ice))
         .fold(0_u64, |h, &v| crate::fixed::mix(h ^ u64::from(v as u32)));
     println!("hash {hash:#018x}");
+}
+
+/// A small Planet may have no ice at all: its tiles have none, on any face and level.
+#[test]
+fn a_planet_without_ice_has_heights() {
+    let map = WorldMap::with_radius(6, 64, radius_voxels(MIN_RADIUS_KM));
+    assert!(map.glaciers().is_empty(), "this Planet must have no ice");
+    let maker = HeightMaker::new(&map);
+    let keys: Vec<TileKey> = (0..6)
+        .flat_map(|face| {
+            [0, 5, 10].map(|level| TileKey {
+                face,
+                level,
+                at: [0, 0],
+            })
+        })
+        .collect();
+    for tile in maker.tiles(&keys, machine::threads()) {
+        assert!(tile.ice.iter().all(|&ice| ice == NO_ICE));
+    }
+}
+
+#[test]
+#[should_panic(expected = "too big")]
+fn a_planet_over_the_radius_limit_is_refused() {
+    // Not a world map's: only its radius is read before the refusal.
+    let map = WorldMap::with_radius(1, 64, radius_voxels(MAX_RADIUS_KM + 10));
+    HeightMaker::new(&map);
 }

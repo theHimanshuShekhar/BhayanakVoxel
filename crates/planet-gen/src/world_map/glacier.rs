@@ -302,8 +302,8 @@ impl Glaciers {
     }
 
     /// The heights of the 4 by 4 texels from `(i, j)` of `face`, row by row, [`BARE`] where
-    /// there is none; `None` if the tiles they are in have no ice (over a face's edge, `Some`
-    /// of 16 [`BARE`] instead).
+    /// there is none; `None` if there is no ice anywhere, or if the tiles they are in have
+    /// none (over a face's edge, `Some` of 16 [`BARE`] instead).
     #[inline]
     pub(crate) fn block(&self, face: usize, i: i32, j: i32) -> Option<[i16; 16]> {
         let (size, tile) = (self.size as i32, TILE as i32);

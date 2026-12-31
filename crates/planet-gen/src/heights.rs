@@ -24,7 +24,8 @@ mod warp;
 
 use crate::fixed::{mix, scale_q16, signed_mul, smooth_q16};
 use crate::strata::whole;
-use crate::world_map::WorldMap;
+use crate::world_map::scaling::radius_voxels;
+use crate::world_map::{MAX_RADIUS_KM, WorldMap};
 
 /// Points along a tile's side.
 pub const TILE: usize = 64;
@@ -92,6 +93,11 @@ struct Params {
     /// The ridged strength: (steepness from, over) in Q22, (height from, over) in 1/256 Voxel.
     limits: [i32; 4],
 }
+
+/// The greatest sea radius of tile heights, in Voxels: about 209 km. A lattice corner near the
+/// ground, up to 8192 lattice points over it, is under 2^21 lattice points from the centre.
+const MAX_SEA_RADIUS: i32 = (1 << 22) - (1 << 14);
+const _: () = assert!(radius_voxels(MAX_RADIUS_KM) <= MAX_SEA_RADIUS);
 
 const WARP_SEED: u64 = 0x0b0d_e362_5eed_0001;
 const RIDGE_SEED: u64 = 0x51ed_270b_4e5c_9a3d;
