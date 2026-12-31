@@ -13,6 +13,7 @@
 //! The only `f64` here is in the tables made once per Planet, with IEEE basic operations only
 //! (ADR 0003).
 
+pub mod gpu;
 mod ice;
 mod map;
 mod noise;

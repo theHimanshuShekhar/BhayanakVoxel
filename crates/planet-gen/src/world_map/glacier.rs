@@ -276,6 +276,22 @@ impl Glaciers {
             + self.marks.bytes()
     }
 
+    /// The Glaciers as the GPU pass of tile heights reads them (#562): the tiles along a face's
+    /// side (0 if there is no ice), then for every tile its place among those with ice
+    /// (`u32::MAX` if none), then those tiles, two tops a word, the first in the low half.
+    pub(crate) fn words(&self) -> (u32, Vec<u32>) {
+        if self.index.is_empty() {
+            return (0, vec![0]);
+        }
+        let mut words = Vec::with_capacity(self.index.len() + self.tops.len() / 2);
+        words.extend_from_slice(&self.index);
+        let half = |top: i16| u32::from(top as u16);
+        words.extend(
+            (self.tops.as_chunks::<2>().0.iter()).map(|&[low, high]| half(low) | half(high) << 16),
+        );
+        (tiles_along(self.size), words)
+    }
+
     /// The top over texel `(i, j)` of `face`, which are inside the face.
     #[inline]
     fn inside(&self, face: usize, i: u32, j: u32) -> Option<i16> {
