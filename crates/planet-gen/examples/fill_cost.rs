@@ -55,11 +55,12 @@ fn regions(planet: &Planet, at: [f64; 3]) -> Vec<Region> {
     for z in -4..=4 {
         for y in -4..=4 {
             for x in -4..=4 {
-                let first: [i32; 3] =
-                    std::array::from_fn(|a| home.first[a] + [x, y, z][a] * side);
+                let first: [i32; 3] = std::array::from_fn(|a| home.first[a] + [x, y, z][a] * side);
                 let middle: [f64; 3] =
                     std::array::from_fn(|a| f64::from(first[a]) * 8.0 + width / 2.0);
-                let away: f64 = (0..3).map(|a| (middle[a] - at[a]).powi(2)).sum();
+                let away: f64 = (0..3)
+                    .map(|a| (middle[a] - at[a]) * (middle[a] - at[a]))
+                    .sum();
                 let radius = middle.iter().map(|c| c * c).sum::<f64>().sqrt();
                 let up = middle.map(|c| c / radius);
                 let sea = planet.sea_radius();
