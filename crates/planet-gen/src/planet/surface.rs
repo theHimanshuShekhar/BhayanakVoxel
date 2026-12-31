@@ -637,6 +637,34 @@ impl<'a> Column<'a> {
         self.rocky() && depth < subsoil_end(biomes::table().get(self.own_biome()))
     }
 
+    /// Trial #562 part 7, not for main: what the brick fill reads of a column, as
+    /// `biome | own_biome << 8 | flags << 16`. The flags: a river bank 1, bare rock 2, snow 4,
+    /// reef 8, turf 16, sea ice 32. Vines are left out.
+    pub(super) fn trial_info(&mut self) -> u32 {
+        let biome = self.biome();
+        let own = self.own_biome();
+        let row = biomes::table().get(own);
+        let snow = self.height >= SNOWLINE
+            && self.blend.temperature < SNOW_EDGE
+            && self.blend.temperature + (self.mixing() - 0.5) * 2.0 * SNOW_EDGE < 0.0;
+        let reef = row.reef_depth > 0
+            && self.height < 0.0
+            && self.height > -f64::from(row.reef_depth)
+            && self.patches() < REEF_SHARE;
+        let flags = [
+            self.bank,
+            self.rocky(),
+            snow,
+            reef,
+            row.turf.is_some_and(|turf| self.turfed(turf)),
+            biomes::table().get(biome).sea_ice,
+        ];
+        let flags = (0..)
+            .zip(flags)
+            .fold(0, |all, (k, on)| all | u32::from(on) << k);
+        u32::from(biome.0) | u32::from(own.0) << 8 | flags << 16
+    }
+
     fn material_with(&mut self, depth: f64, ground: bool) -> Material {
         if depth >= f64::from(STRATA_DEPTH) {
             return DEEP_ROCK;

@@ -2586,6 +2586,29 @@ impl Planet {
         self.air_below_given(level, coord, None)
     }
 
+    /// Trial #562 part 7, not for main: see `Column::trial_info`, for the ground at `point`.
+    pub fn trial_info(&self, point: [f64; 3]) -> u32 {
+        let mut cache = detail::Cache::default();
+        let (fields, blend) = self.map.fields_and_blend_sized(point, 1.0, &mut cache.warp);
+        let radius = distance(point);
+        let (relief, steepening) =
+            self.relief_and_steepening(point, radius, fields, 1.0, &mut cache);
+        let mut column = Column::new(
+            &blend,
+            &self.mixer,
+            self,
+            point,
+            radius,
+            1.0,
+            fields.elevation + relief.offset,
+            relief.bank,
+            None,
+            &mut cache,
+        );
+        column.steepening = steepening;
+        column.trial_info()
+    }
+
     /// Trial #562 part 4, not for main: [`Planet::air_below`] and [`Planet::solid_below`] with the
     /// ground's least and greatest height over a box taken from `given` in place of today's
     /// bounds. Everything else (rivers, lakes, Plants, crystals, Formations, caves) is asked as

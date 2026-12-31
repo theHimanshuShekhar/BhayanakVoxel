@@ -25,6 +25,7 @@ use brick_store::{BrickCoord, Material, VOXELS_PER_METRE, VoxelCoord};
 use bytemuck::{Pod, Zeroable};
 use planet_gen::biomes;
 use planet_gen::planet::{DEEP_ROCK, ICE, PictureGround, Planet, SNOW, WATER};
+use planet_gen::trial::whole;
 use planet_gen::world_map::{self, cache};
 use wgpu::util::DeviceExt;
 
@@ -430,32 +431,33 @@ fn test_tiles(planet: &Planet) -> Vec<TileKey> {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct NodeGpu {
-    height: i32,
-    water: i32,
-    info: u32,
+    pub(crate) height: i32,
+    pub(crate) water: i32,
+    pub(crate) info: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct BrickGpu {
-    corners: [[i32; 4]; 8],
-    low: [i32; 2],
-    size: [i32; 2],
+    pub(crate) corners: [[i32; 4]; 8],
+    pub(crate) low: [i32; 2],
+    pub(crate) size: [i32; 2],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct BiomeRowGpu {
-    surface_end: i32,
-    subsoil_end: i32,
-    bank: i32,
-    bedrock: i32,
-    turf_depth: i32,
-    turf_material: i32,
-    layer_count: u32,
-    pad0: u32,
-    layer_end: [i32; 6],
-    layer_material: [i32; 6],
+    pub(crate) surface_end: i32,
+    pub(crate) subsoil_end: i32,
+    pub(crate) bank: i32,
+    pub(crate) bedrock: i32,
+    pub(crate) turf_depth: i32,
+    pub(crate) turf_material: i32,
+    pub(crate) layer_count: u32,
+    pub(crate) band_count: u32,
+    pub(crate) layer_end: [i32; 6],
+    pub(crate) layer_material: [i32; 6],
+    pub(crate) bands: [[i32; 2]; 8],
 }
 
 pub(crate) fn biome_rows() -> Vec<BiomeRowGpu> {
@@ -478,6 +480,11 @@ pub(crate) fn biome_rows() -> Vec<BiomeRowGpu> {
                 ),
                 None => (-1, -1),
             };
+            let mut bands = [[0_i32; 2]; 8];
+            assert!(row.bands.len() <= bands.len());
+            for (into, &(hard, soft)) in bands.iter_mut().zip(&row.bands) {
+                *into = [i32::from(hard.0), i32::from(soft.0)];
+            }
             BiomeRowGpu {
                 surface_end: row.strata[0].0 * UNIT,
                 subsoil_end: row.strata[1].0 * UNIT,
@@ -486,9 +493,10 @@ pub(crate) fn biome_rows() -> Vec<BiomeRowGpu> {
                 turf_depth,
                 turf_material,
                 layer_count: row.strata.len() as u32,
-                pad0: 0,
+                band_count: row.bands.len() as u32,
                 layer_end,
                 layer_material,
+                bands,
             }
         })
         .collect()
@@ -502,15 +510,15 @@ fn units_i32(voxels: f64) -> i32 {
     units_i64(voxels) as i32
 }
 
-struct RawCorners {
-    at: [[i64; 3]; 8],
-    face: u8,
-    low: [i64; 2],
-    size: [i32; 2],
+pub(crate) struct RawCorners {
+    pub(crate) at: [[i64; 3]; 8],
+    pub(crate) face: u8,
+    pub(crate) low: [i64; 2],
+    pub(crate) size: [i32; 2],
 }
 
 /// #561 `Planet::corners8` and `patch_range` for a level-0 brick.
-fn raw_corners(planet: &Planet, coord: BrickCoord) -> RawCorners {
+pub(crate) fn raw_corners(planet: &Planet, coord: BrickCoord) -> RawCorners {
     let first = coord.0.map(|c| f64::from(c) * 8.0);
     let middle: [f64; 3] = std::array::from_fn(|a| first[a] + 3.5);
     let major = (0..3)
@@ -553,13 +561,8 @@ fn raw_corners(planet: &Planet, coord: BrickCoord) -> RawCorners {
     }
 }
 
-fn tile_node(
-    planet: &Planet,
-    face: u8,
-    cell_i: i64,
-    cell_j: i64,
-    picture: &mut PictureGround,
-) -> NodeGpu {
+/// The point of patch node (`cell_i`, `cell_j`) of `face`, on the sea sphere.
+pub(crate) fn node_point(planet: &Planet, face: u8, cell_i: i64, cell_j: i64) -> [f64; 3] {
     let sea = planet.sea_radius();
     let major = usize::from(face / 2);
     let sign = if face.is_multiple_of(2) { 1.0 } else { -1.0 };
@@ -567,8 +570,17 @@ fn tile_node(
     through[major] = sign;
     through[(major + 1) % 3] = (cell_i as f64 / sea).tan();
     through[(major + 2) % 3] = (cell_j as f64 / sea).tan();
-    let up = normalize(through);
-    let point = up.map(|c| c * sea);
+    normalize(through).map(|c| c * sea)
+}
+
+pub(crate) fn tile_node(
+    planet: &Planet,
+    face: u8,
+    cell_i: i64,
+    cell_j: i64,
+    picture: &mut PictureGround,
+) -> NodeGpu {
+    let point = node_point(planet, face, cell_i, cell_j);
     let (height, water) = planet.ground_and_water_cached(point, picture);
     let biome = planet.biome_at(point, 1.0);
     NodeGpu {
@@ -591,13 +603,6 @@ pub(crate) fn make_fill_brick(
     picture: &mut PictureGround,
 ) -> (BrickGpu, [NodeGpu; PATCH_NODES]) {
     let raw = raw_corners(planet, coord);
-    let origin = [raw.low[0] * CELL, raw.low[1] * CELL];
-    let mut corners = [[0_i32; 4]; 8];
-    for (i, c) in corners.iter_mut().enumerate() {
-        c[0] = (raw.at[i][0] - origin[0]) as i32;
-        c[1] = (raw.at[i][1] - origin[1]) as i32;
-        c[2] = raw.at[i][2] as i32;
-    }
     let mut nodes = [NodeGpu::zeroed(); PATCH_NODES];
     for j in 0..raw.size[1] {
         for i in 0..raw.size[0] {
@@ -610,14 +615,23 @@ pub(crate) fn make_fill_brick(
             nodes[(i + j * raw.size[0]) as usize] = node;
         }
     }
-    (
-        BrickGpu {
-            corners,
-            low: [0, 0],
-            size: raw.size,
-        },
-        nodes,
-    )
+    (brick_of(&raw), nodes)
+}
+
+/// A real brick as the GPU takes it, its corners relative to the patch's first node.
+pub(crate) fn brick_of(raw: &RawCorners) -> BrickGpu {
+    let origin = [raw.low[0] * CELL, raw.low[1] * CELL];
+    let mut corners = [[0_i32; 4]; 8];
+    for (i, c) in corners.iter_mut().enumerate() {
+        c[0] = (raw.at[i][0] - origin[0]) as i32;
+        c[1] = (raw.at[i][1] - origin[1]) as i32;
+        c[2] = raw.at[i][2] as i32;
+    }
+    BrickGpu {
+        corners,
+        low: [0, 0],
+        size: raw.size,
+    }
 }
 
 fn synthetic_bricks(count: usize, biome_count: u32) -> (Vec<BrickGpu>, Vec<NodeGpu>) {
@@ -743,26 +757,33 @@ const FLAG_REEF: u32 = 8;
 const FLAG_TURFED: u32 = 16;
 const FLAG_SEA_ICE: u32 = 32;
 const REEF: Material = Material(66);
+pub(crate) const LAYERS: i32 = -2;
 
-fn node_material_cpu(node: NodeGpu, depth: i32, biomes: &[BiomeRowGpu]) -> i32 {
+/// The row that gives the Material at `depth`.
+fn material_row_cpu(node: NodeGpu, depth: i32) -> usize {
+    let rocky = (node.info >> 16) & FLAG_ROCKY != 0;
+    let id = if !rocky && depth < FRAYED_DEPTH_Q {
+        node.info & 255
+    } else {
+        (node.info >> 8) & 255
+    };
+    id as usize
+}
+
+/// [`LAYERS`] asks the caller for the beds' band, which only a column with `banded` can.
+fn node_material_cpu(node: NodeGpu, depth: i32, banded: bool, biomes: &[BiomeRowGpu]) -> i32 {
     if depth >= STRATA_DEPTH_Q {
         return i32::from(DEEP_ROCK.0);
     }
     let flags = node.info >> 16;
-    let biome = node.info & 255;
-    let own = (node.info >> 8) & 255;
     let rocky = flags & FLAG_ROCKY != 0;
-    let id = if !rocky && depth < FRAYED_DEPTH_Q {
-        biome
-    } else {
-        own
-    };
-    let row = &biomes[id as usize];
+    let row = &biomes[material_row_cpu(node, depth)];
+    let layered = banded && row.band_count > 0;
     if flags & FLAG_BANK != 0 && depth < BANK_DEPTH_Q {
         return row.bank;
     }
     if rocky && depth < row.subsoil_end {
-        return row.bedrock;
+        return if layered { LAYERS } else { row.bedrock };
     }
     if flags & FLAG_SNOWY != 0 && depth < SNOW_DEPTH_Q {
         return i32::from(SNOW.0);
@@ -773,6 +794,9 @@ fn node_material_cpu(node: NodeGpu, depth: i32, biomes: &[BiomeRowGpu]) -> i32 {
     if flags & FLAG_TURFED != 0 && depth < row.turf_depth {
         return row.turf_material;
     }
+    if layered && depth >= row.subsoil_end {
+        return LAYERS;
+    }
     for k in 0..row.layer_count as usize {
         if depth < row.layer_end[k] {
             return row.layer_material[k];
@@ -781,9 +805,45 @@ fn node_material_cpu(node: NodeGpu, depth: i32, biomes: &[BiomeRowGpu]) -> i32 {
     i32::from(DEEP_ROCK.0)
 }
 
-fn fill_voxel_cpu(
+/// Where the CPU fill takes the ground's height and the beds' dip from: the shader's entry
+/// points.
+pub(crate) enum Ground<'a> {
+    /// The CPU's nodes, with each node's bed words or none (`main_beds`, `main`).
+    Nodes(Option<&'a [[i32; 2]]>),
+    /// The height pass's output words for the brick at `spot` (`tiles_beds`, `tiles`).
+    #[allow(dead_code)] // The 2b trial makes it.
+    Tiles {
+        spot: [i32; 4],
+        words: &'a [i32],
+        banded: bool,
+    },
+}
+
+/// The bed words of a column from its four nodes': see `blend_hit` in the shader.
+fn blend_hit_cpu(h: [[i32; 2]; 4], u: u32, v: u32) -> [i32; 2] {
+    let mut near = h[usize::from(u >= 32768) + 2 * usize::from(v >= 32768)];
+    if near[0] >= 0 && h.iter().all(|h| h[0] == near[0]) {
+        near[1] = blend4_cpu(h[0][1], h[1][1], h[2][1], h[3][1], u, v);
+    }
+    near
+}
+
+pub(crate) fn fill_voxel_cpu(
     brick: &BrickGpu,
     nodes: &[NodeGpu],
+    biomes: &[BiomeRowGpu],
+    local_index: usize,
+) -> i32 {
+    let ground = Ground::Nodes(None);
+    fill_voxel_from(brick, nodes, &ground, &[], biomes, local_index)
+}
+
+/// One Voxel, matching the WGSL; `beds` is `whole::Tables::beds`.
+pub(crate) fn fill_voxel_from(
+    brick: &BrickGpu,
+    nodes: &[NodeGpu],
+    ground: &Ground<'_>,
+    beds: &[i32],
     biomes: &[BiomeRowGpu],
     local_index: usize,
 ) -> i32 {
@@ -793,7 +853,53 @@ fn fill_voxel_cpu(
         ((local_index >> 6) & 7) as i32,
     ];
     let at = voxel_at_cpu(brick, local);
-    let (height, water, node) = patch_sample_cpu(nodes, brick, at);
+    let (mut height, water, node) = patch_sample_cpu(nodes, brick, at);
+    let (i, j) = (at[0] >> 16, at[1] >> 16);
+    let u = (at[0] & 0xffff) as u32;
+    let v = (at[1] & 0xffff) as u32;
+    let four = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
+    let inside = |i: i32, j: i32| {
+        (
+            (i - brick.low[0]).clamp(0, brick.size[0] - 1),
+            (j - brick.low[1]).clamp(0, brick.size[1] - 1),
+        )
+    };
+    let hit = match *ground {
+        Ground::Nodes(None) => [-1, 0],
+        Ground::Nodes(Some(node_beds)) => {
+            let h = four.map(|(i, j)| {
+                let (ci, cj) = inside(i, j);
+                node_beds[(ci + cj * brick.size[0]) as usize]
+            });
+            blend_hit_cpu(h, u, v)
+        }
+        Ground::Tiles {
+            spot,
+            words,
+            banded,
+        } => {
+            let across = spot[2] >> 24;
+            let last = across * 64 - 1;
+            let point = four.map(|(i, j)| {
+                let (ci, cj) = inside(i, j);
+                let x = (spot[0] + ci).clamp(0, last);
+                let y = (spot[1] + cj).clamp(0, last);
+                let tile = (spot[2] & 0xff_ffff) + (y >> 6) * across + (x >> 6);
+                (tile * 4096 + (y & 63) * 64 + (x & 63)) as usize
+            });
+            let [a, b, c, d] = point.map(|p| words[p]);
+            height = blend4_cpu(a, b, c, d, u, v);
+            if banded {
+                let h = point.map(|p| {
+                    let word = spot[3] as usize + 2 * p;
+                    [words[word], words[word + 1]]
+                });
+                blend_hit_cpu(h, u, v)
+            } else {
+                [-1, 0]
+            }
+        }
+    };
     let depth = height - at[2];
     if depth <= 0 {
         if at[2] >= 0 {
@@ -808,7 +914,14 @@ fn fill_voxel_cpu(
             i32::from(WATER.0)
         }
     } else {
-        node_material_cpu(node, depth, biomes)
+        let mat = node_material_cpu(node, depth, hit[0] >= 0, biomes);
+        if mat != LAYERS {
+            return mat;
+        }
+        let bed = &beds[hit[0] as usize * whole::BED_WORDS..][..whole::BED_WORDS];
+        let (pair, hard) = whole::layer(bed, (at[2] - hit[1]) << 4);
+        let row = &biomes[material_row_cpu(node, depth)];
+        row.bands[whole::band_pick(bed, pair, row.band_count) as usize][usize::from(!hard)]
     }
 }
 
@@ -992,6 +1105,16 @@ pub(crate) fn create_compute(
     wgsl: &str,
     entries: &[wgpu::BindGroupLayoutEntry],
 ) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+    create_compute_entry(device, label, wgsl, entries, "main")
+}
+
+pub(crate) fn create_compute_entry(
+    device: &wgpu::Device,
+    label: &str,
+    wgsl: &str,
+    entries: &[wgpu::BindGroupLayoutEntry],
+    entry: &str,
+) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(wgsl.into()),
@@ -1009,7 +1132,7 @@ pub(crate) fn create_compute(
         label: Some(label),
         layout: Some(&pipeline_layout),
         module: &module,
-        entry_point: Some("main"),
+        entry_point: Some(entry),
         compilation_options: wgpu::PipelineCompilationOptions::default(),
         cache: None,
     });

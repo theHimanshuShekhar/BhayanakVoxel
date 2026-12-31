@@ -20,6 +20,8 @@ use crate::world_map::WorldMap;
 /// thickness (1/4096 Voxel), `2^40 / thickness`, the mixed key (2), the site's place (3), the mixed key of the
 /// colour bands (2), and whether the bands follow the layers.
 pub const BED_WORDS: usize = 14;
+/// Words after the last bed: the mixed keys of the two octaves of the border fade noise.
+pub const FADE_WORDS: usize = 4;
 /// Words of one tile's head in the cell table: the first cell (3), the cells along each axis (3),
 /// where its list of record places starts, and 0.
 pub const HEAD_WORDS: usize = 8;
@@ -181,27 +183,16 @@ const NONE: Step = Step {
     shift: 0,
 };
 
-/// The strata step at a point of tile `tile`: `fine` its place on the sea sphere, `height` its
-/// height before the step, `rough` the map's roughness (65280 is 1), `level` its Voxels' level.
-/// `cell_shift` is [`Tables::cell_shift`].
-#[allow(clippy::too_many_arguments)]
-pub fn step(
+/// The Province of a point of tile `tile` and how far inside it the point is (Q16): the lookup
+/// part of [`step`], for every point of a tile that has cells.
+pub fn place(
     beds: &[i32],
     cells: &[i32],
     cell_shift: u32,
     tile: usize,
     fine: [i32; 3],
-    height: i32,
-    rough: i32,
-    level: u32,
-) -> Step {
+) -> (usize, u32) {
     let head = &cells[tile * HEAD_WORDS..(tile + 1) * HEAD_WORDS];
-    let margin = (height - GUARD).max(0) >> 1;
-    let over = (rough - GENTLE_FROM).clamp(0, GENTLE_OVER as i32) as u32;
-    let gentle = smooth_q16(over * 65536 / GENTLE_OVER);
-    if margin == 0 || gentle == 0 || head[3] == 0 {
-        return NONE;
-    }
     // The Province cell and the point's place in it.
     let cell: [i32; 3] = std::array::from_fn(|a| (fine[a] >> cell_shift) - head[a]);
     assert!(
@@ -247,6 +238,97 @@ pub fn step(
         // 4 km is 16384 units: Q16 is four times the units.
         inside = smooth_q16(apart.min(16_384) * 4);
     }
+    (site, inside)
+}
+
+/// What the brick fill needs of one tile point for the beds' colour bands (#418): the Province
+/// site, or -1 where the rock keeps its bands by depth, and the beds' dip there (`plane`, 1/256
+/// Voxel). `at` is the point's lattice point; the last [`FADE_WORDS`] words of `beds` are the
+/// keys of the border fade noise.
+#[allow(clippy::too_many_arguments)]
+pub fn node_bed(
+    beds: &[i32],
+    cells: &[i32],
+    cell_shift: u32,
+    tile: usize,
+    fine: [i32; 3],
+    at: [i32; 3],
+    level: u32,
+) -> [i32; 2] {
+    if cells[tile * HEAD_WORDS + 3] == 0 {
+        return [-1, 0];
+    }
+    let (site, inside) = place(beds, cells, cell_shift, tile, fine);
+    let bed = &beds[site * BED_WORDS..(site + 1) * BED_WORDS];
+    if bed[13] == 0 || size_fade(bed[4] as u32, level) == 0 {
+        return [-1, 0];
+    }
+    if inside < 65_536 && fade(&beds[beds.len() - FADE_WORDS..], at) >= inside {
+        return [-1, 0];
+    }
+    let plane: i32 = (0..3).map(|k| signed_mul(fine[k], bed[k], 29)).sum();
+    [site as i32, plane]
+}
+
+/// The noise that fades the layered rock in at a Province border, Q16: two octaves of value
+/// noise with cells of 4096 and 1024 lattice points (`Mixer::fade`).
+fn fade(keys: &[i32], at: [i32; 3]) -> u32 {
+    let octave = |k: usize, shift: u32| {
+        let key = u64::from(keys[2 * k] as u32) | u64::from(keys[2 * k + 1] as u32) << 32;
+        let t = at.map(|c| smooth_q16(((c & ((1 << shift) - 1)) as u32) << (16 - shift)));
+        let v: [i32; 8] = std::array::from_fn(|i| {
+            let mut h = key;
+            for (a, c) in at.iter().enumerate() {
+                h = crate::mix(h ^ u64::from(((c >> shift) + (i as i32 >> a & 1)) as u32));
+            }
+            (h >> 48) as i32 * 2 - 65_535
+        });
+        let x: [i32; 4] = std::array::from_fn(|j| blend(v[2 * j], v[2 * j + 1], t[0]));
+        blend(blend(x[0], x[1], t[1]), blend(x[2], x[3], t[1]), t[2])
+    };
+    // 0.6 and 0.4 of the octaves, then 0.5 + 0.8 of the sum.
+    let total = signed_mul(octave(0, 12), 39_322, 16) + signed_mul(octave(1, 10), 26_214, 16);
+    (32_768 + signed_mul(total, 52_429, 16)).clamp(0, 65_536) as u32
+}
+
+/// The layer of `bed` at the layer coordinate `w` (1/4096 Voxel): its pair and whether it is
+/// the hard one (`Bed::layer`).
+pub fn layer(bed: &[i32], w: i32) -> (i32, bool) {
+    let key = u64::from(bed[6] as u32) | u64::from(bed[7] as u32) << 32;
+    let p = pair(key, bed[4] as u32, bed[5] as u32, w);
+    let half = p.soft >> 1;
+    (p.index, p.u >= half && p.u <= Q24 as u32 - half)
+}
+
+/// Which of `count` colour bands pair `index` of `bed` takes (`Bed::band_pick`).
+pub fn band_pick(bed: &[i32], index: i32, count: u32) -> u32 {
+    let key = u64::from(bed[11] as u32) | u64::from(bed[12] as u32) << 32;
+    let h = crate::mix(key ^ u64::from(index as u32));
+    (crate::mix(crate::mix(h)) % u64::from(count)) as u32
+}
+
+/// The strata step at a point of tile `tile`: `fine` its place on the sea sphere, `height` its
+/// height before the step, `rough` the map's roughness (65280 is 1), `level` its Voxels' level.
+/// `cell_shift` is [`Tables::cell_shift`].
+#[allow(clippy::too_many_arguments)]
+pub fn step(
+    beds: &[i32],
+    cells: &[i32],
+    cell_shift: u32,
+    tile: usize,
+    fine: [i32; 3],
+    height: i32,
+    rough: i32,
+    level: u32,
+) -> Step {
+    let head = &cells[tile * HEAD_WORDS..(tile + 1) * HEAD_WORDS];
+    let margin = (height - GUARD).max(0) >> 1;
+    let over = (rough - GENTLE_FROM).clamp(0, GENTLE_OVER as i32) as u32;
+    let gentle = smooth_q16(over * 65536 / GENTLE_OVER);
+    if margin == 0 || gentle == 0 || head[3] == 0 {
+        return NONE;
+    }
+    let (site, inside) = place(beds, cells, cell_shift, tile, fine);
     let bed = &beds[site * BED_WORDS..(site + 1) * BED_WORDS];
     let thickness = bed[4] as u32;
     let strength = mul_shift(
@@ -317,6 +399,15 @@ impl<'a> Tables<'a> {
             out.extend([key as i32, (key >> 32) as i32]);
             out.extend(site.at().map(|c| (c * UNITS_PER_KM).round() as i32));
             out.extend([bands as i32, (bands >> 32) as i32, i32::from(bed.bands)]);
+        }
+        for k in 0..2_u64 {
+            // `Mixer::new`'s seed, `Mixer::fade`'s salt, and octave `k`.
+            let salt = self.map.seed()
+                ^ 0x6d69_7869_6e67_0294
+                ^ 0x03
+                ^ (k + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let key = crate::mix(salt);
+            out.extend([key as i32, (key >> 32) as i32]);
         }
         out
     }

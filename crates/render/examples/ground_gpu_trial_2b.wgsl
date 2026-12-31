@@ -925,24 +925,11 @@ fn less64(a: vec2<u32>, b: vec2<u32>) -> bool {
     return a.y < b.y || (a.y == b.y && a.x < b.x);
 }
 
-fn strata_step(fine: vec3<i32>, height: i32, rough: i32, level: u32, tile: u32) -> Step {
-    let none = Step(-1, 0u, 0u, 0);
+// The Province of a point in cell `cell` of tile `tile`, and how far inside it is (Q16): the
+// lookup part of the step (`whole::place`).
+fn place_of(fine: vec3<i32>, tile: u32, cell: vec3<i32>) -> vec2<u32> {
     let head = tile * 8u;
-    let margin = max(height - 10240, 0) >> 1u;
-    let over = u32(clamp(rough - 19584, 0, 13056));
-    let gentle = smooth_q16(over * 65536u / 13056u);
-    if (margin == 0 || gentle == 0u || cells[head + 3u] == 0) {
-        return none;
-    }
     let shift = params.ice.y;
-    var cell: vec3<i32>;
-    for (var a = 0u; a < 3u; a = a + 1u) {
-        cell[a] = (fine[a] >> shift) - cells[head + a];
-        if (cell[a] < 0 || cell[a] >= cells[head + 3u + a]) {
-            // A point outside its tile's cells: never equal to the twin, so it is counted.
-            return Step(-2, 0u, 0u, 0);
-        }
-    }
     let at = (cell.z * cells[head + 4u] + cell.y) * cells[head + 3u] + cell.x;
     let record = u32(cells[u32(cells[head + 6u] + at)]);
     let count = u32(cells[record + 24u]);
@@ -987,6 +974,30 @@ fn strata_step(fine: vec3<i32>, height: i32, rough: i32, level: u32, tile: u32) 
         }
         inside = smooth_q16(min(isqrt64(second) - isqrt64(first), 16384u) * 4u);
     }
+    return vec2<u32>(site, inside);
+}
+
+fn strata_step(fine: vec3<i32>, height: i32, rough: i32, level: u32, tile: u32) -> Step {
+    let none = Step(-1, 0u, 0u, 0);
+    let head = tile * 8u;
+    let margin = max(height - 10240, 0) >> 1u;
+    let over = u32(clamp(rough - 19584, 0, 13056));
+    let gentle = smooth_q16(over * 65536u / 13056u);
+    if (margin == 0 || gentle == 0u || cells[head + 3u] == 0) {
+        return none;
+    }
+    let shift = params.ice.y;
+    var cell: vec3<i32>;
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        cell[a] = (fine[a] >> shift) - cells[head + a];
+        if (cell[a] < 0 || cell[a] >= cells[head + 3u + a]) {
+            // A point outside its tile's cells: never equal to the twin, so it is counted.
+            return Step(-2, 0u, 0u, 0);
+        }
+    }
+    let found = place_of(fine, tile, cell);
+    let site = found.x;
+    let inside = found.y;
     let bed = site * 14u;
     let thickness = u32(beds[bed + 4u]);
     let strength = mul_shift(
@@ -1079,6 +1090,84 @@ fn height(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let words = chain(point_of(index), index);
     out[index] = words[13];
+}
+
+// The noise that fades the layered rock in at a Province border, Q16 (`whole::fade`).
+fn fade_octave(key: vec2<u32>, at: vec3<i32>, shift: u32) -> i32 {
+    var t: vec3<u32>;
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        t[a] = smooth_q16(u32(at[a] & ((1 << shift) - 1)) << (16u - shift));
+    }
+    var v: array<i32, 8>;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        var h = key;
+        for (var a = 0u; a < 3u; a = a + 1u) {
+            h = mix_in(h, (at[a] >> shift) + i32((i >> a) & 1u));
+        }
+        v[i] = i32(h.y >> 16u) * 2 - 65535;
+    }
+    let x0 = blend(v[0], v[1], t.x);
+    let x1 = blend(v[2], v[3], t.x);
+    let x2 = blend(v[4], v[5], t.x);
+    let x3 = blend(v[6], v[7], t.x);
+    return blend(blend(x0, x1, t.y), blend(x2, x3, t.y), t.z);
+}
+
+fn fade_at(at: vec3<i32>) -> u32 {
+    let k = arrayLength(&beds) - 4u;
+    let first = vec2<u32>(u32(beds[k]), u32(beds[k + 1u]));
+    let second = vec2<u32>(u32(beds[k + 2u]), u32(beds[k + 3u]));
+    let total = signed_mul(fade_octave(first, at, 12u), 39322, 16u)
+        + signed_mul(fade_octave(second, at, 10u), 26214, 16u);
+    return u32(clamp(32768 + signed_mul(total, 52429, 16u), 0, 65536));
+}
+
+// What the brick fill needs of one point for the beds' colour bands (`whole::node_bed`): the
+// Province site, or -1, and the beds' dip.
+fn node_bed(p: Point, tile: u32) -> vec2<i32> {
+    let none = vec2<i32>(-1, 0);
+    let head = tile * 8u;
+    if (cells[head + 3u] == 0) {
+        return none;
+    }
+    var cell: vec3<i32>;
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        cell[a] = (p.fine[a] >> params.ice.y) - cells[head + a];
+        if (cell[a] < 0 || cell[a] >= cells[head + 3u + a]) {
+            return vec2<i32>(-2, 0);
+        }
+    }
+    let found = place_of(p.fine, tile, cell);
+    let bed = found.x * 14u;
+    if (beds[bed + 13u] == 0 || size_fade(u32(beds[bed + 4u]), p.level) == 0u) {
+        return none;
+    }
+    if (found.y < 65536u && fade_at(p.at) >= found.y) {
+        return none;
+    }
+    var plane = 0;
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        plane = plane + signed_mul(p.fine[k], beds[bed + k], 29u);
+    }
+    return vec2<i32>(i32(found.x), plane);
+}
+
+// `height`, and two words a point of bed words after the heights and ranges.
+@compute @workgroup_size(64)
+fn height_beds(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = id.x;
+    let tile_count = arrayLength(&tiles);
+    if (index >= tile_count * 4096u) {
+        return;
+    }
+    let p = point_of(index);
+    let words = chain(p, index);
+    out[index] = words[13];
+    let side = 64u / params.ice.z;
+    let first = tile_count * (4096u + 2u * side * side);
+    let hit = node_bed(p, index / 4096u);
+    out[first + index * 2u] = hit.x;
+    out[first + index * 2u + 1u] = hit.y;
 }
 
 // The least and greatest height of each block of `params.ice.z` by `params.ice.z` points of a

@@ -15,6 +15,8 @@
 #[path = "ground_gpu_trial.rs"]
 mod part1;
 
+#[path = "ground_gpu_trial_2b/fill_beds.rs"]
+mod fill_beds;
 #[path = "ground_gpu_trial_2b/frame.rs"]
 mod frame;
 #[path = "ground_gpu_trial_2b/ice_why.rs"]
@@ -1512,6 +1514,7 @@ struct Trial {
     corners: wgpu::ComputePipeline,
     stages: wgpu::ComputePipeline,
     height: wgpu::ComputePipeline,
+    height_beds: wgpu::ComputePipeline,
     range: wgpu::ComputePipeline,
 }
 
@@ -1627,6 +1630,7 @@ impl Trial {
         let corners = pipeline("ridge_corners");
         let stages = pipeline("stages");
         let height = pipeline("height");
+        let height_beds = pipeline("height_beds");
         let range = pipeline("range");
         Trial {
             salts,
@@ -1638,6 +1642,7 @@ impl Trial {
             corners,
             stages,
             height,
+            height_beds,
             range,
             gpu,
         }
@@ -2324,6 +2329,9 @@ fn main() {
         println!("Points with a {name} above 0: {on}");
     }
     if exact {
+        differences += fill_beds::exact(
+            &trial_gpu, &planet, &strata, &params, &texels, &ice, &places, threads,
+        );
         if differences != 0 {
             std::process::exit(1);
         }

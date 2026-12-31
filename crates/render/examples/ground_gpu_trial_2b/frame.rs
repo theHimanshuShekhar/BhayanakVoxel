@@ -165,7 +165,7 @@ impl Fill {
 }
 
 /// Words the height and range passes write for `tiles` tiles.
-fn out_words(tiles: usize) -> usize {
+pub(super) fn out_words(tiles: usize) -> usize {
     tiles * (POINTS + 2 * (TILE as usize / proofs::BLOCK as usize).pow(2))
 }
 
