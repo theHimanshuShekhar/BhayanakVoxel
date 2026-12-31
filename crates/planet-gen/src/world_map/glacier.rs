@@ -1393,31 +1393,30 @@ fn across(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
     let (ci, cj) = (i.clamp(0, last), j.clamp(0, last));
     let over_i = i - ci;
     let over_j = j - cj;
-    let mut at = (face, ci as u32, cj as u32);
     if over_i == 0 && over_j == 0 {
-        return at;
+        return (face, ci as u32, cj as u32);
     }
     let (side, over) = if over_i.abs() >= over_j.abs() {
         (usize::from(over_i > 0), over_i.unsigned_abs())
     } else {
         (2 + usize::from(over_j > 0), over_j.unsigned_abs())
     };
-    // One step over the edge, then on along the direction that leads away from it.
-    let next = super::step(size, at.0, at.1, at.2, side);
-    let mut previous = at;
-    at = next;
-    for _ in 1..over {
-        let onward = (0..4)
-            .map(|side| super::step(size, at.0, at.1, at.2, side))
-            .filter(|&n| n.0 == at.0 && n != previous)
-            .max_by_key(|n| n.1.abs_diff(previous.1) + n.2.abs_diff(previous.2));
-        let Some(n) = onward else {
-            break;
-        };
-        previous = at;
-        at = n;
-    }
-    at
+    // One step over the edge, then straight on, away from the edge: along the axis of the new face
+    // that points back along the normal of the face we came from, so that the edge is at its far
+    // end. The two faces' texel numbers can not be compared (their axes differ).
+    let (next, a, b) = super::step(size, face, ci as u32, cj as u32, side);
+    let [normal, ..] = super::FACES[face];
+    let [_, u, v] = super::FACES[next];
+    let deeper = (over - 1).min(size - 1);
+    let onward = |coordinate: u32, axis: [i8; 3]| {
+        let towards: i32 = (0..3).map(|k| i32::from(axis[k] * normal[k])).sum();
+        match towards {
+            1 => coordinate - deeper,
+            -1 => coordinate + deeper,
+            _ => coordinate,
+        }
+    };
+    (next, onward(a, u), onward(b, v))
 }
 
 #[cfg(test)]
