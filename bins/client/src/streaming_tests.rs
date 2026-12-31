@@ -5159,8 +5159,8 @@ fn a_throttled_scene_thread_goes_on_when_the_frame_thread_takes_what_waited() {
 
 #[test]
 fn after_one_batch_over_the_budget_further_batches_are_taken_again_once_the_backlog_has_drained() {
-    // A budget under what the fill's biggest batch costs (86 KiB when the fill is taken in by
-    // region, #577), and over what a batch of a flight at a
+    // A budget under what the fill's biggest batch costs (72 KiB when the fill is taken in by
+    // loading regions of 8 made bricks, #577), and over what a batch of a flight at a
     // walking pace does: the fill goes over it once or more, and the flight after is no reason
     // to take one batch a round. (The estimate that one more batch needs room for was the most a
     // batch had ever cost, so after the fill it was over the budget with nothing waiting, and
