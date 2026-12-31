@@ -589,11 +589,11 @@ fn radiance(
     // The air along the mirror, which the light of the mirror's hit crossed, then the camera's.
     if mirror_t >= 0.0 {
         // lighting: Sky and atmosphere
-        light = hazed(light, mirror_t, uv, mirror_dir);
+        light = low_haze(hazed(light, mirror_t, uv, mirror_dir), mirror_t, mirror_dir);
     }
     if first_t >= 0.0 {
         // lighting: Sky and atmosphere
-        light = hazed(light, first_t, uv, first.dir);
+        light = low_haze(hazed(light, first_t, uv, first.dir), first_t, first.dir);
     }
     return light;
 }

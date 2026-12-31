@@ -245,6 +245,60 @@ fn hazed(light: vec3<f32>, t: f32, uv: vec2<f32>, dir: vec3<f32>) -> vec3<f32> {
     return light * mix(vec3<f32>(1.0), through, fade) + added * fade;
 }
 
+// ---- Throwaway (#792): a layered haze near the ground, on top of the air's own, in the colour of
+// the sky low over the horizon ahead. `frame.specular.z` is its strength: 0 (none, today) to 3.
+// Its density falls with the height over the sea, so low ground is hazier than peaks. Only the
+// kernels that already read the sky's tables call it.
+
+const HAZE_SCALE_HEIGHT = 600.0;
+// Above this the haze is under 1% of its density at sea level, and is left out.
+const HAZE_TOP = 3000.0;
+const HAZE_STEPS = 8u;
+
+fn low_haze(light: vec3<f32>, t: f32, dir: vec3<f32>) -> vec3<f32> {
+    let strength = frame.specular.z;
+    if strength == 0.0 || !atmosphere_on() {
+        return light;
+    }
+    // Extinction per metre at sea level.
+    var beta = 3.0e-5;
+    if strength > 1.5 {
+        beta = 8.0e-5;
+    }
+    if strength > 2.5 {
+        beta = 1.8e-4;
+    }
+    let r = atmo.radii.z;
+    let mu = clamp(dot(dir, atmo.up.xyz), -1.0, 1.0);
+    let metres = t / AIR_VOXELS_PER_METRE;
+    // Only the part of the path under HAZE_TOP, so that a camera high up samples the layer and not
+    // the empty air over it.
+    let layer = sphere_roots(r, mu, atmo.radii.x + HAZE_TOP);
+    let t0 = clamp(layer.x, 0.0, metres);
+    let t1 = clamp(layer.y, 0.0, metres);
+    let step = (t1 - t0) / f32(HAZE_STEPS);
+    if step <= 0.0 {
+        return light;
+    }
+    var depth = 0.0;
+    for (var i = 0u; i < HAZE_STEPS; i++) {
+        let s = t0 + (f32(i) + 0.5) * step;
+        // `sqrt(r^2 + rise) - r`, without losing the metres in the radius.
+        let rise = s * (s + 2.0 * r * mu);
+        let height = r - atmo.radii.x + rise / (sqrt(max(r * r + rise, 0.0)) + r);
+        depth += exp(-max(height, 0.0) / HAZE_SCALE_HEIGHT) * step;
+    }
+    let through = exp(-beta * depth);
+    let side = atmo.sun_dir.xyz - atmo.up.xyz * dot(atmo.sun_dir.xyz, atmo.up.xyz);
+    let flat_dir = dir - atmo.up.xyz * mu + side * 1.0e-4 + vec3<f32>(1.0e-6);
+    let ahead = normalize(normalize(flat_dir) + atmo.up.xyz * 0.08);
+    let angles = dir_to_sky_angles(ahead);
+    let uv = sky_view_uv(r, angles.x, angles.y);
+    let at = vec2<f32>(to_sub_uv(uv.x, SKY_VIEW_SIZE.x), to_sub_uv(uv.y, SKY_VIEW_SIZE.y));
+    let colour = night_violet(from_stored(textureSampleLevel(sky_view, sky_sampler, at, 0.0).xyz));
+    return light * through + colour * (1.0 - through);
+}
+
 // ---- Sampling the sun-free table in proportion to its brightness.
 //
 // `sky_cdf` (cdf_kernel in atmosphere.wgsl) holds, for the table's 32 rows, the cumulative share
