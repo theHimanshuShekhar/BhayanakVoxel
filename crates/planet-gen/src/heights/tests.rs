@@ -8,6 +8,7 @@ use std::time::Instant;
 use super::*;
 use crate::detail::{self, Detail};
 use crate::strata::{self, Strata};
+use crate::world_map::scaling::{MAX_RADIUS_KM, MIN_RADIUS_KM, radius_voxels};
 use crate::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 
 fn world() -> &'static WorldMap {
@@ -235,7 +236,7 @@ fn the_heights_keep_their_bytes() {
         .iter()
         .flat_map(|t| t.ground.iter().chain(&t.ice))
         .fold(0_u64, |h, &v| crate::fixed::mix(h ^ u64::from(v as u32)));
-    assert_eq!(hash, 0xf433_0965_6af0_5494, "got {hash:#018x}");
+    assert_eq!(hash, 0x4414_1d61_cd97_1561, "got {hash:#018x}");
 }
 
 #[test]
@@ -305,4 +306,57 @@ fn time_tiles_of_a_full_map() {
         .flat_map(|t| t.ground.iter().chain(&t.ice))
         .fold(0_u64, |h, &v| crate::fixed::mix(h ^ u64::from(v as u32)));
     println!("hash {hash:#018x}");
+}
+
+/// A small Planet may have no ice at all: its tiles have none, on any face and level.
+#[test]
+fn a_planet_without_ice_has_heights() {
+    let map = WorldMap::with_radius(6, 64, radius_voxels(MIN_RADIUS_KM));
+    assert!(map.glaciers().is_empty(), "this Planet must have no ice");
+    let maker = HeightMaker::new(&map);
+    let keys: Vec<TileKey> = (0..6)
+        .flat_map(|face| {
+            [0, 5, 10].map(|level| TileKey {
+                face,
+                level,
+                at: [0, 0],
+            })
+        })
+        .collect();
+    for tile in maker.tiles(&keys, machine::threads()) {
+        assert!(tile.ice.iter().all(|&ice| ice == NO_ICE));
+    }
+}
+
+#[test]
+#[should_panic(expected = "too big")]
+fn a_planet_over_the_radius_limit_is_refused() {
+    // Not a world map's: only its radius is read before the refusal.
+    let map = WorldMap::with_radius(1, 64, radius_voxels(MAX_RADIUS_KM + 10));
+    HeightMaker::new(&map);
+}
+
+/// The same of the whole numbers that make the tiles (`glacier`'s test reads the `f64`).
+#[test]
+fn the_ice_of_a_tile_has_one_height_from_both_faces_of_an_edge() {
+    for (seed, size) in [(3, 256), (4, 256)] {
+        let (map, _) = WorldMap::with_threads(seed, size, TEST_RADIUS, machine::threads());
+        let glaciers = map.glaciers();
+        let top = |(face, x, y): (usize, f64, f64)| {
+            let [x, y] = [x, y].map(|v| (v * 65536.0) as i32);
+            ice::sample(glaciers, face, x, y, &mut Default::default())
+        };
+        let mut iced = 0;
+        for (pair, _) in crate::world_map::glacier::edge_pairs(size, 16 * size) {
+            let [a, b] = pair.map(top);
+            // No ice on one side only either.
+            assert_eq!(a == NO_ICE, b == NO_ICE, "seed {seed} at {pair:?}: {a} {b}");
+            if a != NO_ICE {
+                iced += 1;
+                // The curve read backwards may round one unit the other way.
+                assert!((a - b).abs() <= 1, "seed {seed} at {pair:?}: {a} {b}");
+            }
+        }
+        assert!(iced > 500, "seed {seed}: only {iced} points with ice");
+    }
 }
