@@ -689,7 +689,10 @@ mod tests {
     #[test]
     fn borders_of_plain_and_refused_regions_have_no_gap_of_their_own() {
         let planet = Planet::new(WorldMap::for_tests(1));
-        for (name, border) in borders(&planet) {
+        let borders = borders(&planet);
+        // A border that once had such a gap: Vines refuse the region over or under a plain one.
+        assert!(borders["Vines"].stacked, "{borders:?}");
+        for (name, border) in borders {
             let Border {
                 plain,
                 refused,
