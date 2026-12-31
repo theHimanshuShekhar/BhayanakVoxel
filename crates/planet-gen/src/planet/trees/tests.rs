@@ -1567,7 +1567,8 @@ fn the_band_by_water_of_a_dry_biome_has_trees_at_the_density_of_a_forest() {
         "Desert dunes",
         "Cold steppe",
     ] {
-        let wet = covers(name, 3, true, 1.0);
+        // Each square is 0.25 to 0.85 under crowns: a dozen say what the band has, three do not.
+        let wet = covers(name, 12, true, 1.0);
         assert!(!wet.is_empty(), "{name} has no band of trees");
         let share = wet.iter().sum::<f64>() / wet.len() as f64;
         assert!(
