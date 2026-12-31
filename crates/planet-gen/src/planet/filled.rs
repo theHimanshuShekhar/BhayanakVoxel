@@ -529,9 +529,45 @@ mod tests {
         BrickCoord(up.map(|c| (c * (planet.shape.sea + height) / width).floor() as i32))
     }
 
+    /// The first plain region of `level` found near one of `places`, out from it ring by ring
+    /// over the ground; if there is none, why the regions passed over are not plain.
+    fn plain_region_near(
+        planet: &Planet,
+        places: &[[f64; 3]],
+        level: u8,
+    ) -> Result<Region, BTreeMap<String, u32>> {
+        let mut why = BTreeMap::new();
+        for &up in places {
+            // The axis nearest to up at the place.
+            let major = (0..3).fold(0, |a, b| if up[b].abs() > up[a].abs() { b } else { a });
+            let home = Region::holding(level, home(planet, up, level));
+            for ring in 0..6_i32 {
+                for x in -ring..=ring {
+                    for z in -ring..=ring {
+                        if x.abs().max(z.abs()) != ring {
+                            continue;
+                        }
+                        for y in [0, -1, 1] {
+                            let mut region = home;
+                            region.first[(major + 1) % 3] += x * 8;
+                            region.first[(major + 2) % 3] += z * 8;
+                            region.first[major] += y * 8 * up[major].signum() as i32;
+                            match planet.plain(region) {
+                                Ok(()) => return Ok(region),
+                                Err(e) => *why.entry(format!("{e:?}")).or_insert(0) += 1,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Err(why)
+    }
+
     /// The two paths give one ground: a brick of plain ground worked out Voxel by Voxel has the
-    /// fill's bytes, at levels 0 to 4, on faces, edges and a corner of the cube, and so has a
-    /// brick beside one that is not plain only for what lies elsewhere in its region.
+    /// fill's bytes, at every level that fills, on faces, edges and corners of the cube, and so
+    /// has a brick beside one that is not plain only for what lies elsewhere in its region. A
+    /// level above 3 is compared where a plain region of it is found near one of the places.
     #[test]
     fn the_voxel_by_voxel_ground_has_the_bytes_of_the_fill() {
         let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
@@ -562,6 +598,22 @@ mod tests {
                 }
             }
         }
+        // Above level 3 a region is 100 m wide or more and seldom plain near a place's middle:
+        // look further out for one.
+        let mut coarse = Vec::new();
+        for level in (4..).take_while(|&level| planet.fills(usize::from(level))) {
+            let region = match plain_region_near(&planet, &places, level) {
+                Ok(region) => region,
+                Err(why) => {
+                    println!("level {level}: no plain region near any of the places: {why:?}");
+                    continue;
+                }
+            };
+            coarse.push(level);
+            // Every third brick: all heights of the region, in a third of the time.
+            bricks.extend(region.coords().step_by(3).map(|c| ((level, c.0), true)));
+        }
+        println!("plain regions above level 3 at the levels {coarse:?}");
         let bricks: Vec<_> = bricks.into_iter().collect();
         let made = |off: bool| {
             planet
