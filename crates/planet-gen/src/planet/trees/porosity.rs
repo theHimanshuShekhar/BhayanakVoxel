@@ -26,9 +26,7 @@ const CROWNS: [(Kind, (f64, f64)); 10] = [
     (Kind::Birch, (0.09, 0.30)),
     (Kind::Beech, (0.01, 0.12)),
     (Kind::Pine, (0.15, 0.45)),
-    // Every one of the 629 Spruces of the box: 17.4% of sky, 15.3% in the smaller half and 19.6%
-    // in the larger one, as before the ground of #562. The upper limit leaves room for the sample.
-    (Kind::Spruce, (0.05, 0.22)),
+    (Kind::Spruce, (0.05, 0.20)),
     (Kind::Fir, (0.05, 0.20)),
     (Kind::Larch, (0.20, 0.45)),
     (Kind::JungleTree, (0.15, 0.35)),
