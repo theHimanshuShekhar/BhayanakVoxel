@@ -86,7 +86,7 @@ struct Shard<K, V> {
 
 /// A map of values that are functions of their keys, shared by all the threads and bounded in
 /// size: when it is full, the oldest goes. What it holds changes no answer.
-struct Kept<K, V> {
+pub(super) struct Kept<K, V> {
     /// The most a shard holds.
     most: usize,
     shards: [Mutex<Shard<K, V>>; SHARDS],
@@ -94,7 +94,7 @@ struct Kept<K, V> {
 
 impl<K: Ord + Copy, V: Clone> Kept<K, V> {
     /// Room for `budget` bytes of entries of about `each` bytes.
-    fn new(budget: u64, each: usize) -> Kept<K, V> {
+    pub(super) fn new(budget: u64, each: usize) -> Kept<K, V> {
         Kept {
             most: ((budget / each as u64) as usize / SHARDS).max(4),
             shards: std::array::from_fn(|_| {
@@ -113,11 +113,11 @@ impl<K: Ord + Copy, V: Clone> Kept<K, V> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn get(&self, n: u32, key: &K) -> Option<V> {
+    pub(super) fn get(&self, n: u32, key: &K) -> Option<V> {
         self.shard(n).held.get(key).cloned()
     }
 
-    fn insert(&self, n: u32, key: K, value: V) {
+    pub(super) fn insert(&self, n: u32, key: K, value: V) {
         let mut shard = self.shard(n);
         if shard.held.insert(key, value).is_none() {
             shard.order.push_back(key);
@@ -136,7 +136,7 @@ impl<K: Ord + Copy, V: Clone> Kept<K, V> {
 }
 
 /// The shard of a tile.
-fn of_tile((level, face, x, y): Key) -> u32 {
+pub(super) fn of_tile((level, face, x, y): Key) -> u32 {
     (x as u32)
         .wrapping_mul(5)
         .wrapping_add(y as u32)
@@ -226,6 +226,32 @@ impl Tiles {
             cells: Kept::new(cells, 256),
             scratch: Mutex::default(),
         }
+    }
+
+    /// The coarsest level with tiles.
+    pub(super) fn levels(&self) -> u8 {
+        self.levels
+    }
+
+    /// The raw ground of the tile `key`, without rivers, lakes or ice: what
+    /// [`crate::heights::TileHeights::ground`] holds. The strata records are the ones that the
+    /// other points use.
+    pub(super) fn ground_of(&self, map: &WorldMap, key: TileKey) -> Vec<i32> {
+        let prepared = self.prepared.as_ref().expect("a Planet with tiles");
+        let maker = HeightMaker::with(map, prepared);
+        let mut scratch = self
+            .scratch
+            .lock()
+            .expect("no panic in the pool")
+            .pop()
+            .unwrap_or_default();
+        let all = (0..POINTS).map(|n| [n % TILE, n / TILE]);
+        let raws = maker.points(key, all, |index| self.record(&maker, index), &mut scratch);
+        self.scratch
+            .lock()
+            .expect("no panic in the pool")
+            .push(scratch);
+        raws.into_iter().map(|raw| raw.ground).collect()
     }
 
     /// Whether this Planet has tiles.

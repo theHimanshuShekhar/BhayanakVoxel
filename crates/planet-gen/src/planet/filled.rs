@@ -1,0 +1,393 @@
+//! The bricks of plain ground on the CPU (#777): the whole-number fill of [`crate::fill`] (#781),
+//! so that the CPU and the GPU have one definition of that ground. Each region of bricks is asked
+//! once whether it is plain ([`Planet::plain`]); the heights and columns of each tile are kept for
+//! all the bricks and threads; and a brick that is wholly over or wholly deep under the ground of
+//! its region is told from the region's least and greatest height, with none of its Voxels.
+//!
+//! Everything kept is a function of its key alone, so what is held or dropped changes no byte.
+
+use std::sync::{Arc, OnceLock};
+
+use brick_store::{Brick, BrickCoord};
+
+use super::plain::{NotPlain, Region};
+use super::tiles::{Kept, of_tile};
+use super::{DEEP_ROCK, Planet, SLACK, Samples};
+use crate::fill::{self, Column, Filled, Ground, Place, SIDE};
+#[cfg(test)]
+use crate::heights::HeightMaker;
+use crate::heights::{TILE, TileKey};
+
+/// Points along a side of the square whose least and greatest height a tile keeps.
+const BLOCK: usize = 8;
+/// Blocks along a tile's side.
+const BLOCKS: usize = TILE / BLOCK;
+/// About the bytes of a kept tile: its heights, blocks and columns.
+const TILE_BYTES: usize = TILE * TILE * 4 + BLOCKS * BLOCKS * 8 + SIDE * SIDE * 16;
+/// About the bytes of a kept region.
+const REGION_BYTES: usize = 128;
+
+/// What the fill reads of one tile.
+struct FillTile {
+    /// The ground at each point, row by row, in 1/256 Voxel over the sea.
+    ground: Box<[i32]>,
+    /// The least and the greatest ground of each block of points, row by row.
+    blocks: [(i32, i32); BLOCKS * BLOCKS],
+    /// The columns, asked for by the first brick that needs its Voxels.
+    columns: OnceLock<Box<[Column]>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    /// Plain but that a Cave may carve it.
+    Cave,
+    /// Made Voxel by Voxel.
+    Other,
+}
+
+/// What is known of one region of bricks.
+struct Plan {
+    kind: Kind,
+    /// The least and the greatest ground under the region on each face of the cube.
+    bounds: [OnceLock<(i32, i32)>; 6],
+}
+
+type RegionKey = (u8, [i32; 3]);
+
+/// What is kept for the fill of one Planet.
+pub(super) struct Caches {
+    tiles: Kept<TileKey, Arc<FillTile>>,
+    regions: Kept<RegionKey, Arc<Plan>>,
+    rows: Vec<i32>,
+    beds: OnceLock<Vec<i32>>,
+}
+
+impl Caches {
+    /// Room for `budget` bytes.
+    pub(super) fn new(budget: u64) -> Caches {
+        let regions = budget / 32;
+        Caches {
+            tiles: Kept::new(budget - regions, TILE_BYTES),
+            regions: Kept::new(regions, REGION_BYTES),
+            rows: fill::rows(),
+            beds: OnceLock::new(),
+        }
+    }
+}
+
+/// The tiles that one brick reads.
+struct Under<'a> {
+    planet: &'a Planet,
+    tiles: Vec<(TileKey, Arc<FillTile>)>,
+}
+
+impl Under<'_> {
+    fn of(&self, key: TileKey) -> &FillTile {
+        let found = self.tiles.iter().find(|(k, _)| *k == key);
+        &found.expect("a tile of the brick").1
+    }
+}
+
+impl Ground for Under<'_> {
+    fn height(&self, tile: TileKey, i: usize, j: usize) -> i32 {
+        self.of(tile).ground[j * TILE + i]
+    }
+
+    fn column(&self, tile: TileKey, i: usize, j: usize) -> Column {
+        let columns = self
+            .of(tile)
+            .columns
+            .get_or_init(|| self.planet.fill_columns(tile).into());
+        columns[j * SIDE + i]
+    }
+}
+
+/// A brick made by the fill, and the highest ground of its region, in Voxels from the centre.
+pub(super) struct FilledBrick {
+    pub(super) brick: Brick,
+    pub(super) top: f64,
+}
+
+impl Planet {
+    /// Whether the bricks of mip `level` can be the fill's: the level has tiles, none of which
+    /// reaches too far off its face, and no canopy tints its ground.
+    fn fills(&self, level: usize) -> bool {
+        self.tiles.any() && level + 2 <= usize::from(self.tiles.levels()) && level <= self.plant_levels
+    }
+
+    fn fill_plan(&self, level: u8, coord: BrickCoord) -> (Region, Arc<Plan>) {
+        let region = Region::holding(level, coord);
+        let key = (level, region.first);
+        let shard = region.first.iter().fold(u32::from(level), |sum, &c| {
+            sum.wrapping_mul(31)
+                .wrapping_add(c.div_euclid(Region::BRICKS as i32) as u32)
+        });
+        if let Some(plan) = self.filled.regions.get(shard, &key) {
+            return (region, plan);
+        }
+        // Made outside the lock: two threads may ask once each, with the same answer.
+        let kind = match self.plain(region) {
+            Ok(()) => Kind::Plain,
+            // The first reason found: the ones after a Cave are asked here.
+            Err(NotPlain::Cave) if !self.region_may_vine(region) => Kind::Cave,
+            Err(_) => Kind::Other,
+        };
+        let plan = Arc::new(Plan {
+            kind,
+            bounds: Default::default(),
+        });
+        self.filled.regions.insert(shard, key, plan.clone());
+        (region, plan)
+    }
+
+    fn fill_tile(&self, key: TileKey) -> Arc<FillTile> {
+        let shard = of_tile((key.level, key.face, key.at[0], key.at[1]));
+        if let Some(tile) = self.filled.tiles.get(shard, &key) {
+            return tile;
+        }
+        let ground: Box<[i32]> = self.tiles.ground_of(&self.map, key).into();
+        let blocks = std::array::from_fn(|n| {
+            let (bx, by) = (n % BLOCKS, n / BLOCKS);
+            let mut range = (i32::MAX, i32::MIN);
+            for y in by * BLOCK..(by + 1) * BLOCK {
+                for &height in &ground[y * TILE + bx * BLOCK..][..BLOCK] {
+                    range = (range.0.min(height), range.1.max(height));
+                }
+            }
+            range
+        });
+        let tile = Arc::new(FillTile {
+            ground,
+            blocks,
+            columns: OnceLock::new(),
+        });
+        self.filled.tiles.insert(shard, key, tile.clone());
+        tile
+    }
+
+    /// The least and the greatest ground at the points that the bricks of `region` over `face` can
+    /// read.
+    fn region_ground(&self, region: Region, face: usize) -> (i32, i32) {
+        let size = f64::from(1u32 << region.level);
+        let voxels = f64::from(region.bricks) * f64::from(brick_store::BRICK_SIZE);
+        let low: [f64; 3] = region.first.map(|c| {
+            f64::from(c) * f64::from(brick_store::BRICK_SIZE) * size + (size - 1.0) / 2.0
+        });
+        let high = low.map(|c| c + (voxels - 1.0) * size);
+        let cells = fill::cells_over(self.shape.sea, region.level, face, low, high);
+        // The point before, for rounding, and the two after, for the blend and rounding.
+        let [across, up] = cells.map(|[a, b]| (a - 1, b + 2));
+        let tile = TILE as i64;
+        let block = BLOCK as i64;
+        let (mut least, mut most) = (i32::MAX, i32::MIN);
+        for ty in up.0.div_euclid(tile)..=up.1.div_euclid(tile) {
+            for tx in across.0.div_euclid(tile)..=across.1.div_euclid(tile) {
+                let held = self.fill_tile(TileKey {
+                    face: face as u8,
+                    level: region.level,
+                    at: [tx as i32, ty as i32],
+                });
+                // The blocks of this tile that the range reaches.
+                let reach = |(a, b): (i64, i64), t: i64| {
+                    let first = (a - t * tile).clamp(0, tile - 1) / block;
+                    let last = (b - t * tile).clamp(0, tile - 1) / block;
+                    first as usize..=last as usize
+                };
+                for by in reach(up, ty) {
+                    for bx in reach(across, tx) {
+                        let (low, high) = held.blocks[by * BLOCKS + bx];
+                        (least, most) = (least.min(low), most.max(high));
+                    }
+                }
+            }
+        }
+        (least, most)
+    }
+
+    /// The terrain of the brick at `coord` of mip `level`, sampled at `samples`, if it is plain
+    /// ground, or plain ground that only a Cave may change.
+    pub(super) fn filled_terrain(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        samples: &Samples,
+    ) -> Option<FilledBrick> {
+        if !self.fills(level) {
+            return None;
+        }
+        let (region, plan) = self.fill_plan(level as u8, coord);
+        if plan.kind == Kind::Other {
+            return None;
+        }
+        let face = fill::face(level as u8, coord);
+        let (least, most) = *plan.bounds[face].get_or_init(|| self.region_ground(region, face));
+        let (near, far) = samples.radii();
+        let sea = self.shape.sea;
+        // The Voxels' altitudes in 1/256 Voxel, with room for the fill's rounding.
+        let bottom = ((near - sea) * 256.0).floor() as i64 - 2;
+        let top = ((far - sea) * 256.0).ceil() as i64 + 2;
+        let mut brick = if bottom >= i64::from(most) {
+            Brick::AIR
+        } else if i64::from(least) - top >= i64::from(fill::deep_from(level as u32)) {
+            Brick::solid(DEEP_ROCK)
+        } else {
+            self.fill_brick(level as u8, coord).brick()
+        };
+        let [low, high] = [least, most].map(|h| f64::from(h) / 256.0);
+        if plan.kind == Kind::Cave && !brick.is_air() {
+            let shallowest = sea + low - far - SLACK;
+            let carvers = self.carvers_near(samples, shallowest, high);
+            if !carvers.is_empty() {
+                self.carve(samples, &carvers, &mut brick);
+            }
+        }
+        Some(FilledBrick {
+            brick,
+            top: sea + high,
+        })
+    }
+
+    fn fill_brick(&self, level: u8, coord: BrickCoord) -> Filled {
+        let place = Place::new(self.shape.sea, level, coord);
+        let under = Under {
+            planet: self,
+            tiles: place
+                .tiles()
+                .into_iter()
+                .map(|key| (key, self.fill_tile(key)))
+                .collect(),
+        };
+        let beds = self.filled.beds.get_or_init(|| self.fill_beds());
+        fill::fill(&self.filled.rows, beds, &place, &under)
+    }
+
+    /// The fill's Material at `point`, a Voxel `size` Voxels wide, if the point is the middle of
+    /// a Voxel of its level and its region is plain: `Some(None)` for air. A Cave is not carved
+    /// here.
+    pub(super) fn filled_voxel(&self, point: [f64; 3], size: f64) -> Option<Option<u16>> {
+        let level = (size as u32).trailing_zeros();
+        if !self.fills(level as usize) || size != f64::from(1u32 << level) {
+            return None;
+        }
+        // The Voxel of the level's grid whose middle the point is.
+        let grid = point.map(|c| (c - (size - 1.0) / 2.0) / size);
+        if grid.iter().any(|c| c.fract() != 0.0) {
+            return None;
+        }
+        let grid = grid.map(|c| c as i32);
+        let coord = BrickCoord(grid.map(|c| c.div_euclid(8)));
+        let (_, plan) = self.fill_plan(level as u8, coord);
+        if plan.kind == Kind::Other {
+            return None;
+        }
+        let place = Place::new(self.shape.sea, level as u8, coord);
+        let under = Under {
+            planet: self,
+            tiles: place
+                .tiles()
+                .into_iter()
+                .map(|key| (key, self.fill_tile(key)))
+                .collect(),
+        };
+        let beds = self.filled.beds.get_or_init(|| self.fill_beds());
+        let local = grid.map(|c| c.rem_euclid(8));
+        let material = fill::voxel(&self.filled.rows, beds, &place, &under, local);
+        Some((material != 0).then_some(material))
+    }
+
+    /// Makes a tile's ground for the tests, without keeping it.
+    #[cfg(test)]
+    pub(super) fn made_ground(&self, keys: &[TileKey]) -> fill::Made {
+        let maker = HeightMaker::new(&self.map);
+        fill::Made(
+            keys.iter()
+                .map(|&key| (key, (maker.tile(key), self.fill_columns(key))))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use brick_store::BrickView;
+
+    use super::*;
+    use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
+
+    /// The brick at `coord`, Voxel by Voxel from the fill's definition on made ground.
+    fn defined(planet: &Planet, level: u8, coord: BrickCoord) -> Brick {
+        let place = Place::new(planet.shape.sea, level, coord);
+        let made = planet.made_ground(&place.tiles());
+        let (rows, beds) = (fill::rows(), planet.fill_beds());
+        Filled::Mixed(Box::new(std::array::from_fn(|i| {
+            let local = [i & 7, i >> 3 & 7, i >> 6].map(|c| c as i32);
+            fill::voxel(&rows, &beds, &place, &made, local)
+        })))
+        .brick()
+    }
+
+    /// Plain ground has one definition: `Planet::terrain` gives the bytes of #781's fill, at
+    /// every level, in the air, at the ground and deep, on any number of threads.
+    #[test]
+    fn plain_ground_has_the_bytes_of_the_fill_on_any_threads() {
+        let mut planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        let spawn = planet.spawn();
+        // The axis nearest to up at the Spawn.
+        let up = (0..3).fold(0, |a, b| if spawn[b].abs() > spawn[a].abs() { b } else { a });
+        let mut bricks = Vec::new();
+        for level in 0..4u8 {
+            let width = f64::from(8u32 << level);
+            let home = BrickCoord(spawn.map(|c| (c / width).floor() as i32));
+            let home = Region::holding(level, home);
+            let (mut found, mut why) = (0, BTreeMap::new());
+            // Out from the Spawn's region, ring by ring over the ground, until enough are plain.
+            'out: for ring in 0..24_i32 {
+                for x in -ring..=ring {
+                    for z in -ring..=ring {
+                        if x.abs().max(z.abs()) != ring {
+                            continue;
+                        }
+                        for y in [0, -1, 1] {
+                            let mut region = home;
+                            region.first[(up + 1) % 3] += x * 8;
+                            region.first[(up + 2) % 3] += z * 8;
+                            region.first[up] += y * 8 * spawn[up].signum() as i32;
+                            match planet.plain(region) {
+                                Ok(()) => found += 1,
+                                Err(e) => {
+                                    *why.entry(format!("{e:?}")).or_insert(0) += 1;
+                                    continue;
+                                }
+                            }
+                            // Every third brick: all heights of the region, in a third of the time.
+                            bricks.extend(region.coords().step_by(3).map(|c| (level, c)));
+                        }
+                        if found >= 8 {
+                            break 'out;
+                        }
+                    }
+                }
+            }
+            println!("level {level}: {found} plain, passed over {why:?}");
+            assert!(found > 0, "no plain region near the Spawn at level {level}");
+        }
+        let expected = machine::par_map(&bricks, 8, machine::threads(), |&(level, coord)| {
+            defined(&planet, level, coord)
+        });
+        let mixed = expected.iter().filter(|b| !b.is_air() && !matches!(b.view(), BrickView::Solid(_)));
+        println!("{} bricks, {} mixed", bricks.len(), mixed.count());
+        for threads in [1, 4, machine::threads()] {
+            // Nothing kept from the run before.
+            planet.filled = Arc::new(Caches::new(256 << 20));
+            let made = machine::par_map(&bricks, 8, threads, |&(level, coord)| {
+                planet.terrain(usize::from(level), coord)
+            });
+            for ((&(level, coord), made), expected) in bricks.iter().zip(&made).zip(&expected) {
+                assert!(made == expected, "level {level} {coord:?} on {threads} threads");
+            }
+        }
+    }
+}

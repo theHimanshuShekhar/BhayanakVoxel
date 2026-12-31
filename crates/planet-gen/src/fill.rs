@@ -106,6 +106,50 @@ fn atan(x: f64) -> f64 {
     4.0 * t * series
 }
 
+/// The cube face of the brick at `coord` of mip `level`: the face that its middle is over.
+pub(crate) fn face(level: u8, coord: BrickCoord) -> usize {
+    let size = f64::from(1u32 << level);
+    let middle: [f64; 3] = coord
+        .0
+        .map(|c| f64::from(c) * 8.0 * size + (size - 1.0) / 2.0 + 3.5 * size);
+    let major = (0..3).fold(0, |m, a| {
+        if middle[a].abs() > middle[m].abs() {
+            a
+        } else {
+            m
+        }
+    });
+    2 * major + usize::from(middle[major] < 0.0)
+}
+
+/// The point `p`, in Voxels from the centre, along the two axes of `face`, `scale` to a radian.
+fn along(face: usize, p: [f64; 3], scale: f64) -> [i64; 2] {
+    let major = face / 2;
+    [1, 2].map(|a| (atan(p[(major + a) % 3] / p[major].abs()) * scale).round() as i64)
+}
+
+/// The first and the last point that the Voxels of `face` within the box from `low` to `high`
+/// are at or after, along each axis of the face. Each place along an axis rises or falls with
+/// each axis of the box, so the corners bound it.
+pub(crate) fn cells_over(
+    sea: f64,
+    level: u8,
+    face: usize,
+    low: [f64; 3],
+    high: [f64; 3],
+) -> [[i64; 2]; 2] {
+    let scale = sea / f64::from(1u32 << level) * CELL as f64;
+    let mut out = [[i64::MAX, i64::MIN]; 2];
+    for i in 0..8 {
+        let p = std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] });
+        for (range, at) in out.iter_mut().zip(along(face, p, scale)) {
+            let cell = at.div_euclid(CELL);
+            *range = [range[0].min(cell), range[1].max(cell)];
+        }
+    }
+    out
+}
+
 /// Where a brick is among the points of the height tiles.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,24 +169,15 @@ impl Place {
         let first: [f64; 3] = coord
             .0
             .map(|c| f64::from(c) * 8.0 * size + (size - 1.0) / 2.0);
-        let middle: [f64; 3] = first.map(|f| f + 3.5 * size);
-        let major = (0..3).fold(0, |m, a| {
-            if middle[a].abs() > middle[m].abs() {
-                a
-            } else {
-                m
-            }
-        });
-        let face = (2 * major + usize::from(middle[major] < 0.0)) as u32;
+        let face = face(level, coord);
         let scale = sea / size * CELL as f64;
         let mut at = [[0_i64; 3]; 8];
         for (i, corner) in at.iter_mut().enumerate() {
             let p: [f64; 3] =
                 std::array::from_fn(|a| first[a] + f64::from((i >> a & 1) as u8) * 7.0 * size);
-            let along =
-                |a: usize| (atan(p[(major + a) % 3] / p[major].abs()) * scale).round() as i64;
+            let [first_axis, second_axis] = along(face, p, scale);
             let radius = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
-            *corner = [along(1), along(2), ((radius - sea) * 256.0).round() as i64];
+            *corner = [first_axis, second_axis, ((radius - sea) * 256.0).round() as i64];
         }
         let origin: [i64; 2] = std::array::from_fn(|a| {
             at.iter().map(|c| c[a]).min().unwrap_or(0).div_euclid(CELL) - 1
@@ -157,7 +192,7 @@ impl Place {
                 ]
             }),
             origin: origin.map(|o| o as i32),
-            face,
+            face: face as u32,
             level: u32::from(level),
         }
     }
@@ -298,13 +333,23 @@ fn ground_at(place: &Place, ground: &impl Ground, at: [i32; 3]) -> (i32, Column)
     (blend4(heights, u, v), near)
 }
 
+/// The 64-bit word of `bed` from `at`.
+fn bed_key(bed: &[i32], at: usize) -> u64 {
+    u64::from(bed[at] as u32) | u64::from(bed[at + 1] as u32) << 32
+}
+
+/// The pair of layers of `bed` at altitude `alt`, in 1/256 Voxel.
+fn bed_pair(bed: &[i32], alt: i32) -> whole::Pair {
+    let w = alt.wrapping_mul(16);
+    whole::pair(bed_key(bed, 6), bed[4] as u32, bed[5] as u32, w)
+}
+
 /// The Material of the beds' colour layers at altitude `alt`, for the Biome row `row`.
 fn banded(bed: &[i32], row: &[i32], alt: i32) -> u16 {
-    let key = |at: usize| u64::from(bed[at] as u32) | u64::from(bed[at + 1] as u32) << 32;
-    let pair = whole::pair(key(6), bed[4] as u32, bed[5] as u32, alt.wrapping_mul(16));
+    let pair = bed_pair(bed, alt);
     let half = pair.soft >> 1;
     let hard = pair.u >= half && pair.u <= (1 << 24) - half;
-    let hash = mix(key(11) ^ u64::from(pair.index as u32));
+    let hash = mix(bed_key(bed, 11) ^ u64::from(pair.index as u32));
     let pick = (((mix(hash) >> 32) * u64::from(row[1] as u32)) >> 32) as usize;
     let both = row[8 + 2 * LAYERS_MOST + pick] as u32;
     (if hard { both } else { both >> 16 }) as u16
@@ -353,27 +398,243 @@ fn material(
         .map_or(DEEP_ROCK, |k| row[8 + LAYERS_MOST + k] as u16)
 }
 
-/// Fills the brick at `place`. `rows` is [`rows`], `beds` the beds' words
-/// (`strata::whole::Tables::beds`).
-pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> Filled {
-    let size = 1_i32 << place.level;
+/// The Material of Voxel `local` of the brick at `place`, 0 for air: **the definition** of the
+/// fill. `rows` is [`rows`], `beds` the beds' words (`strata::whole::Tables::beds`).
+pub(crate) fn voxel(
+    rows: &[i32],
+    beds: &[i32],
+    place: &Place,
+    ground: &impl Ground,
+    local: [i32; 3],
+) -> u16 {
+    let at = voxel_at(place, local);
+    let (height, column) = ground_at(place, ground, at);
+    shown(rows, beds, place.level, column, height, at[2])
+}
+
+/// [`voxel`] once the ground at the Voxel is known.
+fn shown(
+    rows: &[i32],
+    beds: &[i32],
+    level: u32,
+    column: Column,
+    height: i32,
+    alt: i32,
+) -> u16 {
+    let size = 1_i32 << level;
+    let depth = height - alt;
+    if depth <= 0 {
+        return 0;
+    }
+    // A coarse Voxel with air over it shows the top of the ground within it.
+    let depth = if level > 0 && depth <= size * 256 {
+        1
+    } else {
+        depth
+    };
     let cut = FRAYED_DEPTH.max(size) * 256;
-    let voxels: [u16; 512] = std::array::from_fn(|n| {
-        let local = [n & 7, n >> 3 & 7, n >> 6].map(|c| c as i32);
-        let at = voxel_at(place, local);
-        let (height, column) = ground_at(place, ground, at);
-        let depth = height - at[2];
-        if depth <= 0 {
-            return 0;
+    material(rows, beds, column, height, depth, alt, cut)
+}
+
+/// The least depth, in 1/256 Voxel, from which every Voxel of `level` in the ground is deep rock.
+pub(crate) fn deep_from(level: u32) -> i32 {
+    (STRATA_DEPTH * 256).max((256 << level) + 1)
+}
+
+/// The most points along a side of the patch of one brick: its eight Voxels span 17 at most.
+const PATCH: usize = 24;
+const PATCH_COLUMNS: usize = PATCH / STEP + 3;
+
+/// Where the altitude `alt` is in the beds' layers: the pair, and whether it is in the soft layer
+/// under the hard one, in the hard one or in the soft one over it. It never goes back as the
+/// altitude rises, so two altitudes with the same answer have it at every altitude between.
+fn bed_zone(bed: &[i32], alt: i32) -> (i32, u8) {
+    let pair = bed_pair(bed, alt);
+    let half = pair.soft >> 1;
+    let zone = u8::from(pair.u >= half) + u8::from(pair.u > (1 << 24) - half);
+    (pair.index, zone)
+}
+
+/// The one Material of every Voxel of a brick in the ground under `columns`, if the rules for the
+/// top of the ground and the beds' layers cannot tell them apart. The Voxels are at the altitudes
+/// `bottom` to `top`, all under the ground, which is at `lowest` to `highest`.
+fn one_stratum(
+    rows: &[i32],
+    beds: &[i32],
+    columns: &[Column],
+    level: u32,
+    (bottom, top): (i32, i32),
+    (lowest, highest): (i32, i32),
+) -> Option<u16> {
+    let size = 1_i32 << level;
+    let (least, most) = (lowest.saturating_sub(top), highest.saturating_sub(bottom));
+    let own = columns[0].flags & 255;
+    let row = &rows[own as usize * ROW_WORDS..][..ROW_WORDS];
+    // Below the top Biome's reach, the bare rock's and the turf's; and no Voxel is shown the top.
+    let reach = (FRAYED_DEPTH.max(size) * 256).max(row[2]).max(row[4]);
+    if least < reach || (level > 0 && least <= size * 256) {
+        return None;
+    }
+    let snow = least < SNOW_DEPTH * 256 && highest >= SNOWLINE;
+    // Under a Biome with beds, the columns must be of one bed, or all of none.
+    let beds_show = row[1] > 0;
+    let site = columns[0].site;
+    if columns.iter().any(|c| {
+        c.flags & 255 != own
+            || (snow && c.flags >> 16 & COLD != 0)
+            || (beds_show && c.site != site)
+    }) {
+        return None;
+    }
+    if beds_show && site >= 0 {
+        if most >= STRATA_DEPTH * 256 {
+            return None;
         }
-        // A coarse Voxel with air over it shows the top of the ground within it.
-        let shown = if place.level > 0 && depth <= size * 256 {
-            1
-        } else {
-            depth
-        };
-        material(rows, beds, column, height, shown, at[2], cut)
+        let bed = &beds[site as usize * whole::BED_WORDS..][..whole::BED_WORDS];
+        let dips = columns.iter().map(|c| c.dip);
+        let (flat, steep) = dips.fold((i32::MAX, i32::MIN), |(a, b), d| (a.min(d), b.max(d)));
+        let low = bottom.wrapping_sub(steep);
+        return (bed_zone(bed, low) == bed_zone(bed, top.wrapping_sub(flat)))
+            .then(|| banded(bed, row, low));
+    }
+    let layer = |depth: i32| {
+        if depth >= STRATA_DEPTH * 256 {
+            return (row[0] as usize, DEEP_ROCK);
+        }
+        (0..row[0] as usize)
+            .find(|&k| depth < row[8 + k])
+            .map_or((row[0] as usize, DEEP_ROCK), |k| {
+                (k, row[8 + LAYERS_MOST + k] as u16)
+            })
+    };
+    let (first, last) = (layer(least), layer(most));
+    (first == last).then_some(first.1)
+}
+
+/// Fills the brick at `place`: [`voxel`] for each of its Voxels, with the points it reads taken
+/// from `ground` once, and a brick that is all one thing told without its Voxels.
+pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> Filled {
+    // The points under the brick: its corners bound every Voxel, and the next point each way.
+    let span: [(i32, i32); 2] = std::array::from_fn(|a| {
+        let cells = place.corners.map(|c| place.origin[a] + (c[a] >> 16));
+        (
+            cells.iter().copied().min().unwrap_or(0),
+            cells.iter().copied().max().unwrap_or(0) + 1,
+        )
     });
+    let low = [span[0].0, span[1].0];
+    let size = [span[0].1, span[1].1].map(|h| h as isize);
+    let wide: [usize; 2] = std::array::from_fn(|a| (size[a] - low[a] as isize + 1) as usize);
+    if wide.iter().any(|&w| w > PATCH) {
+        return Filled::of(&std::array::from_fn(|n| {
+            let local = [n & 7, n >> 3 & 7, n >> 6].map(|c| c as i32);
+            voxel(rows, beds, place, ground, local)
+        }));
+    }
+    let key = |g: [i32; 2]| TileKey {
+        face: place.face as u8,
+        level: place.level as u8,
+        at: g,
+    };
+    let mut heights = [0_i32; PATCH * PATCH];
+    let (mut least, mut most) = (i32::MAX, i32::MIN);
+    for y in 0..wide[1] {
+        for x in 0..wide[0] {
+            let g = [low[0] + x as i32, low[1] + y as i32];
+            let tile = key(g.map(|g| g.div_euclid(64)));
+            let [i, j] = g.map(|g| g.rem_euclid(64) as usize);
+            let height = ground.height(tile, i, j);
+            heights[y * PATCH + x] = height;
+            (least, most) = (least.min(height), most.max(height));
+        }
+    }
+    let alts = place.corners.map(|c| c[2]);
+    let (bottom, top) = (
+        alts.iter().copied().min().unwrap_or(0),
+        alts.iter().copied().max().unwrap_or(0),
+    );
+    if bottom >= most {
+        return Filled::Air;
+    }
+    if least.saturating_sub(top) >= deep_from(place.level) {
+        return Filled::Solid(DEEP_ROCK);
+    }
+    // The columns round the points: every STEPth point, each read from the tile of the points
+    // before it, so that the far edge of the last tile is read as that tile's.
+    let step = STEP as i32;
+    let first = low.map(|l| l.div_euclid(step));
+    let count: [usize; 2] = std::array::from_fn(|a| {
+        ((low[a] + wide[a] as i32 - 2).div_euclid(step) + 2 - first[a]) as usize
+    });
+    let mut columns = [Column::default(); PATCH_COLUMNS * PATCH_COLUMNS];
+    let per_tile = 64 / step;
+    for y in 0..count[1] {
+        for x in 0..count[0] {
+            let at: [(i32, usize); 2] = std::array::from_fn(|a| {
+                let n = [x, y][a] as i32;
+                let k = first[a] + n;
+                let tile = (k - i32::from(n > 0)).div_euclid(per_tile);
+                (tile, (k - tile * per_tile) as usize)
+            });
+            columns[y * count[0] + x] = ground.column(key([at[0].0, at[1].0]), at[0].1, at[1].1);
+        }
+    }
+    let columns = &columns[..count[0] * count[1]];
+    if least > top
+        && let Some(material) = one_stratum(
+            rows,
+            beds,
+            columns,
+            place.level,
+            (bottom, top),
+            (least, most),
+        )
+    {
+        return Filled::Solid(material);
+    }
+    let mut voxels = [0_u16; 512];
+    for ly in 0..8 {
+        for lx in 0..8 {
+            // [`voxel_at`]: along the four edges first, then across the two faces.
+            let ends: [[i32; 3]; 2] = std::array::from_fn(|f| {
+                std::array::from_fn(|k| {
+                    let c = |i: usize| place.corners[4 * f + i][k];
+                    mix7(mix7(c(0), c(1), lx), mix7(c(2), c(3), lx), ly)
+                })
+            });
+            for lz in 0..8 {
+                let at: [i32; 3] = std::array::from_fn(|k| mix7(ends[0][k], ends[1][k], lz));
+                let cell: [i32; 2] = std::array::from_fn(|a| place.origin[a] + (at[a] >> 16));
+                let [u, v] = [at[0] as u32 & 0xffff, at[1] as u32 & 0xffff];
+                let h = (cell[1] - low[1]) as usize * PATCH + (cell[0] - low[0]) as usize;
+                let height = blend4(
+                    [
+                        heights[h],
+                        heights[h + 1],
+                        heights[h + PATCH],
+                        heights[h + PATCH + 1],
+                    ],
+                    u,
+                    v,
+                );
+                if height <= at[2] {
+                    continue;
+                }
+                let [du, dv] = [(cell[0], u), (cell[1], v)]
+                    .map(|(c, f)| (((c.rem_euclid(step) as u32) << 16) + f) / STEP as u32);
+                let k = (cell[1].div_euclid(step) - first[1]) as usize * count[0]
+                    + (cell[0].div_euclid(step) - first[0]) as usize;
+                let four = [k, k + 1, k + count[0], k + count[0] + 1].map(|k| &columns[k]);
+                let mut near =
+                    *four[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
+                if near.site >= 0 && four.iter().all(|c| c.site == near.site) {
+                    near.dip = blend4(four.map(|c| c.dip), du, dv);
+                }
+                let n = lx as usize | (ly as usize) << 3 | (lz as usize) << 6;
+                voxels[n] = shown(rows, beds, place.level, near, height, at[2]);
+            }
+        }
+    }
     Filled::of(&voxels)
 }
 

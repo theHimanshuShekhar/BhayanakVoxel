@@ -42,6 +42,7 @@ use std::sync::Arc;
 mod cliff_vines;
 mod columns;
 mod crystals;
+mod filled;
 pub mod levers;
 pub mod plain;
 pub(crate) mod spawn;
@@ -582,6 +583,8 @@ pub struct Planet {
     strata: Strata,
     /// The ground's tiles (#562), shared with every clone of this Planet.
     tiles: Arc<tiles::Tiles>,
+    /// What the fill of plain ground keeps (#777), shared with every clone of this Planet.
+    filled: Arc<filled::Caches>,
     /// The noises that mix the Biomes where they meet (#294).
     mixer: Mixer,
     /// The bench's artificial cost of each brick generated (#242); none for the game's Planet.
@@ -617,6 +620,13 @@ pub struct Planet {
     /// 0 for a Planet that has no reach, which is every Planet but the game's and the tests that pin
     /// one (see [`Planet::water_surface_in_reach`]).
     water_reach: f64,
+}
+
+/// The bytes for the ground's tiles and for what the fill keeps: the machine's tile budget, a
+/// quarter of it for the fill, whose tiles are a third of the size.
+fn ground_budgets() -> (u64, u64) {
+    let budget = machine::profile().tile_cache_budget();
+    (budget - budget / 4, budget / 4)
 }
 
 impl fmt::Debug for Planet {
@@ -684,15 +694,14 @@ impl Planet {
         // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
         shape.max += formations.largest_reach().ceil() as i32;
         let strata = Strata::new(&map);
-        let tiles = Arc::new(tiles::Tiles::new(
-            &map,
-            machine::profile().tile_cache_budget(),
-        ));
+        let (tile_budget, fill_budget) = ground_budgets();
+        let tiles = Arc::new(tiles::Tiles::new(&map, tile_budget));
         Planet {
             groves: Default::default(),
             giants: true,
             strata,
             tiles,
+            filled: Arc::new(filled::Caches::new(fill_budget)),
             plants: true,
             blades: true,
             plant_levels: PLANT_MAX_LEVEL,
@@ -727,6 +736,8 @@ impl Planet {
         self.shape = Shape::new(self.map.radius(), self.map.relief());
         self.shape.max += formations.largest_reach().ceil() as i32;
         self.formations = Arc::new(formations);
+        // Which regions are plain depends on the Formations.
+        self.filled = Arc::new(filled::Caches::new(ground_budgets().1));
         self
     }
 
@@ -811,11 +822,13 @@ impl Planet {
     pub fn with_strata_scale(mut self, scale: f64) -> Planet {
         self.strata = self.strata.scaled(scale);
         // The tiles have the steps in their heights: these are other tiles.
+        let (tile_budget, fill_budget) = ground_budgets();
         self.tiles = Arc::new(tiles::Tiles::with_strata(
             &self.map,
-            machine::profile().tile_cache_budget(),
+            tile_budget,
             self.strata.clone(),
         ));
+        self.filled = Arc::new(filled::Caches::new(fill_budget));
         self
     }
 
@@ -1592,7 +1605,8 @@ impl Planet {
             cost.burn();
         }
         let mut open = None;
-        let mut brick = self.terrain_over(level, coord, &mut open);
+        let mut top = f64::INFINITY;
+        let mut brick = self.terrain_over(level, coord, &mut open, &mut top);
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_crystals(level, coord, &mut brick);
         }
@@ -1610,7 +1624,9 @@ impl Planet {
         }
         self.grow_curtains(level, coord, &mut brick);
         self.grow_mangroves(level, coord, &mut brick);
-        self.grow_blades(level, coord, open.as_ref(), &mut brick);
+        if !Self::over_blades(level, coord, top) {
+            self.grow_blades(level, coord, open.as_ref(), &mut brick);
+        }
         self.grow_seagrass(level, coord, &mut brick);
         self.grow_kelp(level, coord, &mut brick);
         brick
@@ -1618,16 +1634,19 @@ impl Planet {
 
     /// The terrain of the brick at `coord` of mip `level`, without clusters.
     fn terrain(&self, level: usize, coord: BrickCoord) -> Brick {
-        self.terrain_over(level, coord, &mut None)
+        let mut top = f64::INFINITY;
+        self.terrain_over(level, coord, &mut None, &mut top)
     }
 
     /// [`Planet::terrain`], which leaves in `open` the bounds on the ground over the brick if it
-    /// had to find them.
+    /// had to find them, and lowers `top` to the highest ground of the brick's region, in Voxels
+    /// from the centre, if it knows it (#777).
     fn terrain_over(
         &self,
         level: usize,
         coord: BrickCoord,
         open: &mut Option<OpenGround>,
+        top: &mut f64,
     ) -> Brick {
         let samples = Samples::new(level, coord);
         let (near, far) = samples.radii();
@@ -1645,6 +1664,11 @@ impl Planet {
             && let Some(brick) = self.interior_brick(&samples)
         {
             return brick;
+        }
+        // Plain ground, which the fill of #781 defines: the same bytes as the GPU's.
+        if let Some(made) = self.filled_terrain(level, coord, &samples) {
+            *top = made.top;
+            return made.brick;
         }
         let corners: [[f64; 3]; 8] =
             std::array::from_fn(|i| samples.corner([i & 1, i >> 1 & 1, i >> 2]));
