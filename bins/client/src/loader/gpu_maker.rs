@@ -28,6 +28,8 @@ use render::fill::{Asked, Class, FillService, Next, RegionFill, Side};
 static ON: AtomicBool = AtomicBool::new(false);
 /// `--gpu-edges cpu`: the CPU is asked about the bricks beside a region.
 static CPU_EDGES: AtomicBool = AtomicBool::new(false);
+/// The most regions at once; 0 sizes it from the machine.
+static WANTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Takes `--gpu-regions on|off` and `--gpu-edges gpu|cpu` out of `args`.
 ///
@@ -47,6 +49,12 @@ pub fn take_flags(args: &mut Vec<String>) {
     }
     if let Some(cpu) = take("--gpu-edges", "cpu", "gpu") {
         CPU_EDGES.store(cpu, Ordering::Relaxed);
+    }
+    if let Some(at) = args.iter().position(|a| a == "--gpu-wanted") {
+        let regions = args.get(at + 1).and_then(|v| v.parse().ok());
+        let regions: usize = regions.expect("--gpu-wanted takes a number of regions");
+        WANTED.store(regions, Ordering::Relaxed);
+        args.drain(at..at + 2);
     }
 }
 
@@ -451,7 +459,10 @@ impl Handle {
         let _ = self.messages.send(Message::Start(service, planet));
         // Enough for every building thread to have work while as much again is on the GPU, and
         // no more than the queue hands out in a round or two.
-        let wanted = (4 * machine::threads()).clamp(16, 256);
+        let wanted = match WANTED.load(Ordering::Relaxed) {
+            0 => (4 * machine::threads()).clamp(16, 256),
+            regions => regions,
+        };
         self.shared.wanted.store(wanted, Ordering::Relaxed);
     }
 
@@ -471,7 +482,8 @@ impl Handle {
         let batch_ms = |total: f64| total / stats.gpu_regions.max(1) as f64;
         vec![
             format!(
-                "LOAD {place}: gpu regions: accepted {}, answered {}, families {}; refused: {}",
+                "LOAD {place}: gpu regions: most at once {}, accepted {}, answered {}, families {}; refused: {}",
+                self.shared.wanted.load(Ordering::Relaxed),
                 get(&c.accepted),
                 get(&c.answered),
                 get(&c.families),

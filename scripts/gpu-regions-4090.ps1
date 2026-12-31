@@ -4,11 +4,13 @@
 # and target folder of its own (target\load-base). Run it on a machine doing nothing else. At the
 # end it prints the medians. It works in Windows PowerShell 5.1 and in PowerShell 7.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts\gpu-regions-4090.ps1 [-Runs 3]
-#        [-Base origin/bench/load-near-main] [-Edges gpu|cpu] [-Log <file>]
+#        [-Base origin/bench/load-near-main] [-Edges gpu|cpu] [-Wanted <regions>] [-Log <file>]
+# -Wanted sets the most regions the GPU maker holds at once (0: four a thread).
 param(
     [int]$Runs = 3,
     [string]$Base = 'origin/bench/load-near-main',
     [ValidateSet('gpu', 'cpu')][string]$Edges = 'gpu',
+    [int]$Wanted = 0,
     [string]$Log = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -43,13 +45,14 @@ $branch = Join-Path $target 'release\client.exe'
 
 $head = (git log -1 --format='%h %s')
 $baseHead = (git -C $tree log -1 --format='%h %s')
-"base $baseHead, branch $head, edges $Edges" | Tee-Object -FilePath $Log
+"base $baseHead, branch $head, edges $Edges, wanted $Wanted" | Tee-Object -FilePath $Log
 
 $builds = [ordered]@{
     main = @{ Client = $main; Switches = @() }
     off  = @{ Client = $branch; Switches = @('--region-jobs', '--gpu-regions', 'off') }
     on   = @{ Client = $branch; Switches = @('--region-jobs', '--gpu-regions', 'on', '--gpu-edges', $Edges) }
 }
+if ($Wanted -gt 0) { $builds.on.Switches += '--gpu-wanted', "$Wanted" }
 $lines = @{}
 foreach ($place in 'spawn', 'coast') {
     foreach ($run in 1..$Runs) {

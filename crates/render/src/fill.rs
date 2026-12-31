@@ -644,7 +644,7 @@ impl Pacer {
 }
 
 enum Message {
-    Ask(Vec<Region>, Sender<RegionFill>, Weak<()>),
+    Ask(Vec<Region>, bool, Sender<RegionFill>, Weak<()>),
     Frame(Frame),
     Gpu(Box<Setup>),
     Settled(Sender<()>),
@@ -939,7 +939,7 @@ fn self_check(
             first: spawn.map(|c| (c / width).floor() as i32 - 1),
             bricks: 2,
         };
-        let prepared = Prepared::new(planet.sea_radius(), region, threads);
+        let prepared = Prepared::new(planet.sea_radius(), region, false, threads);
         tiles.hold(planet, maker, &prepared.keys, threads);
         let mut build = Build::default();
         // A batch the pool cannot hold is one the CPU makes anyway.
