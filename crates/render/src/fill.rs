@@ -330,14 +330,7 @@ impl Prepared {
                     face: place.face,
                     level: place.level,
                     tile0,
-                    pad: [
-                        if is_edged {
-                            shell(region.bricks, i)
-                        } else {
-                            0
-                        },
-                        0,
-                    ],
+                    pad: [if is_edged { shell(region.bricks, i) } else { 0 }, 0],
                     slots,
                 }
             })
@@ -580,7 +573,7 @@ pub struct Stats {
     /// What they took on the GPU, together and the longest, in ms.
     pub gpu_ms: f64,
     pub worst_gpu_ms: f64,
-    /// Waiting for the mixed bricks to be copied back, summed over batches, in ms.
+    /// From each batch's submit to having its bricks back, summed over batches, in ms.
     pub readback_ms: f64,
     /// The most batches that were in flight at once.
     pub most_in_flight: usize,
@@ -1217,11 +1210,12 @@ impl<'m> Worker<'m> {
             [(region, edged)] => self
                 .ready
                 .push_back(Prepared::new(sea, region, edged, threads)),
-            _ => self
-                .ready
-                .extend(machine::par_map(&regions, 1, threads, |&(region, edged)| {
-                    Prepared::new(sea, region, edged, 1)
-                })),
+            _ => self.ready.extend(machine::par_map(
+                &regions,
+                1,
+                threads,
+                |&(region, edged)| Prepared::new(sea, region, edged, 1),
+            )),
         };
     }
 
