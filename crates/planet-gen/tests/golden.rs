@@ -162,6 +162,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
 
 /// Bricks of the places that [`places`] finds, by name: (name, hash). What each holds is checked
 /// as it is found (#512).
+/// Generator 42's new read of the ice (#562) moved the glacier's.
 #[rustfmt::skip]
 const PLACE_GOLDEN: &[(&str, u64)] = &[
     ("spawn surface", 0xab13bf630e202535),
@@ -197,7 +198,7 @@ const PLACE_GOLDEN: &[(&str, u64)] = &[
     ("chamber", 0x6ab05ef9aa8b9b25),
     ("second chamber", 0x6ab05ef9aa8b9b25),
     ("Biome border", 0x7873f010a7a44fec),
-    ("glacier", 0x69bc63459d94894c),
+    ("glacier", 0x9b36eaf609e4d4e4),
 ];
 
 /// Boxes of Voxels from the centre, a few caves' cubes each, that [`CAVES_GOLDEN`] hashes the

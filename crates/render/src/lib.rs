@@ -34,6 +34,7 @@ mod debug_view;
 pub mod denoise;
 pub mod emitters;
 mod fallback;
+pub mod fill;
 mod gi;
 mod gpu_materials;
 pub mod heights;

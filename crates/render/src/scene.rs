@@ -925,6 +925,16 @@ impl Scene {
         mixed_words_in(&self.bricks, entry as usize)
     }
 
+    /// The words of the brick with `brick_refs` entry `entry`, as the GPU reads them: none for a
+    /// brick that is one Material throughout. For tests that compare two scenes brick by brick,
+    /// wherever each put them.
+    pub fn brick_words(&self, entry: u32) -> &[u32] {
+        match self.mixed_words(entry) {
+            0 => &[],
+            words => &self.bricks[entry as usize..][..words],
+        }
+    }
+
     /// How the scene shows the brick at `coord`: as the store has it, else as the core, else air.
     fn resolve<'a>(&self, store: &'a BrickStore, coord: BrickCoord) -> Option<BrickView<'a>> {
         match store.brick(coord) {

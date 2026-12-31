@@ -157,9 +157,15 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// narrow rock channel. 41 also covers the tree levers (#534), which changed the high end's bytes
 /// a little without a number of their own.
 ///
-/// 42 reads the ground from shared height tiles (#562): blended in whole numbers between tile
-/// points, so it differs from 41 by a few Voxels.
-pub const GENERATOR_VERSION: u32 = 42;
+/// 42 reads the Glaciers' ice another way (#562), so that the GPU can make ground height tiles with
+/// the same numbers: the ice is the mean of both ways round its curve, which moves it a little
+/// wherever it is, and a read past a cube face's edge takes one step over it and goes straight on,
+/// so that both faces of an edge read the same ice.
+///
+/// 43 reads the ground from those height tiles (#562), blended in whole numbers between tile
+/// points, so it differs from 42 by a few Voxels. Plain ground is made by the whole-number fill,
+/// as the GPU makes it, and the rest takes the fill's height, Materials and rule for coarse Voxels.
+pub const GENERATOR_VERSION: u32 = 43;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

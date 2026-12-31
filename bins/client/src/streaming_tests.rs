@@ -10,7 +10,7 @@
 //! waits, a thread that panics or is busy, the full-size runs) are listed in
 //! `.github/real-thread-tests.txt` and run in the job that does not gate.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,10 +20,11 @@ use planet_gen::planet::{Planet, tangents};
 use planet_gen::world_map::WorldMap;
 use render::lod::{Bands, LEVELS};
 use render::reference::{Ray, trace};
-use render::scene::{Bound, REGION_WORDS, Rebuild};
+use render::scene::{Bound, REGION_WORDS, Rebuild, SOLID_FLAG};
 use render::{Camera, Mode, RingsFull, Scene, ScenePaging, SceneUpdate, camera};
 use sim::Predictor;
 
+use crate::intake::{self, Intake};
 use crate::loader::{Arrival, Loader, hold_guard};
 use crate::world::{STILL_FRAMES, SceneWork, Stillness, World, loading_paused_for};
 
@@ -5158,13 +5159,14 @@ fn a_throttled_scene_thread_goes_on_when_the_frame_thread_takes_what_waited() {
 
 #[test]
 fn after_one_batch_over_the_budget_further_batches_are_taken_again_once_the_backlog_has_drained() {
-    // A budget under what the fill's biggest batch costs, and over what a batch of a flight at a
+    // A budget under what the fill's biggest batch costs (72 KiB when the fill is taken in by
+    // loading regions of 8 made bricks, #577), and over what a batch of a flight at a
     // walking pace does: the fill goes over it once or more, and the flight after is no reason
     // to take one batch a round. (The estimate that one more batch needs room for was the most a
     // batch had ever cost, so after the fill it was over the budget with nothing waiting, and
     // every round took the one batch that it is given and no more.)
     let budget = render::UploadCost {
-        bytes: 100 << 10,
+        bytes: 64 << 10,
         writes: 200,
     };
     let (mut world, _server, camera) = spawned_world(Run::Stepped);
@@ -6438,6 +6440,144 @@ fn drawn_hash(scene: &Scene) -> u64 {
     hash
 }
 
+/// Every brick the scene draws, by level, region and bit, with the words the GPU reads of it (the
+/// Material alone for a brick that is one throughout), wherever the scene put them.
+fn drawn_bricks(scene: &Scene) -> BTreeMap<(usize, [u32; 3], usize), Vec<u32>> {
+    let mut bricks = BTreeMap::new();
+    for (level, l) in scene.levels.iter().enumerate() {
+        for slot in l.table_base..=l.table_base + l.table_mask {
+            let entry = &scene.table[slot as usize * 4..][..4];
+            if entry[3] == 0 {
+                continue;
+            }
+            let record = &scene.regions[(entry[3] as usize - 1) * REGION_WORDS..][..REGION_WORDS];
+            let (mask, first_ref) = (&record[..16], record[16]);
+            let set = (0..512).filter(|bit| mask[bit / 32] >> (bit % 32) & 1 != 0);
+            for (rank, bit) in set.enumerate() {
+                let words = if first_ref & SOLID_FLAG != 0 {
+                    vec![first_ref]
+                } else {
+                    let brick = scene.brick_refs[first_ref as usize + rank];
+                    match brick & SOLID_FLAG {
+                        0 => scene.brick_words(brick).to_vec(),
+                        _ => vec![brick],
+                    }
+                };
+                bricks.insert((level, [entry[0], entry[1], entry[2]], bit), words);
+            }
+        }
+    }
+    bricks
+}
+
+/// Asserts that two scenes draw the same bricks with the same words.
+fn assert_same_bricks(got: &Scene, want: &Scene) {
+    let (got, want) = (drawn_bricks(got), drawn_bricks(want));
+    assert!(want.len() > 1000, "{}", want.len());
+    let missing = want.keys().filter(|key| !got.contains_key(key)).count();
+    let extra = got.keys().filter(|key| !want.contains_key(key)).count();
+    let other = want
+        .iter()
+        .filter(|(key, words)| got.get(key).is_some_and(|got| got != *words))
+        .count();
+    assert_eq!((missing, extra, other), (0, 0, 0), "missing, extra, other");
+}
+
+/// The point on the ground inside the brick `key` asks for the children of, if the ground there
+/// passes through it.
+fn ground_in((level, coord): (usize, BrickCoord)) -> Option<VoxelCoord> {
+    let edge = f64::from(8u32 << level);
+    let middle = coord.0.map(|c| (f64::from(c) + 0.5) * edge);
+    let surface = surface_towards(middle, -5.0);
+    let voxel = VoxelCoord(surface.map(|c| c.floor() as i32));
+    (voxel.brick().0.map(|c| c >> level) == coord.0).then_some(voxel)
+}
+
+/// A loading region is held while an Edit is made in a brick of it (#577): what is drawn and held
+/// is what a world that never held it has.
+#[test]
+fn an_edit_while_a_loading_region_is_held_ends_as_if_it_had_not_been_held() {
+    let (mut world, server, camera) = spawned_world(Run::Stepped);
+    world.worker().hold_regions(Duration::MAX);
+    let mut frames = 0;
+    let (key, centre) = loop {
+        assert!(frames < 200, "no region with ground in it was held");
+        stream(&mut world, camera.position);
+        pace(&world, FRAME);
+        frames += 1;
+        let held = world.worker().held_bricks();
+        let found = held
+            .into_iter()
+            .filter_map(|key| Some((key, ground_in(key)?)))
+            .min_by_key(|(key, _)| *key);
+        if let Some(found) = found {
+            break found;
+        }
+    };
+    let (mut never, never_server, _) = spawned_world(Run::Stepped);
+    never.worker().hold_regions(Duration::ZERO);
+    for _ in 0..frames {
+        stream(&mut never, camera.position);
+        pace(&never, FRAME);
+    }
+    assert!(never.worker().held_bricks().is_empty());
+
+    world.pause_loading(true);
+    let op = EditOp::dig_sphere(centre, 20);
+    let changed = remote_edit(&mut world, &server, op);
+    assert!(!changed.is_empty(), "there is ground to dig");
+    for _ in 0..50 {
+        stream(&mut world, camera.position);
+    }
+    assert!(
+        world.worker().held_bricks().contains(&key),
+        "it is still held after the Edit"
+    );
+    world.pause_loading(false);
+    assert_eq!(remote_edit(&mut never, &never_server, op), changed);
+    fill(&mut world, camera.position);
+    fill(&mut never, camera.position);
+
+    assert!(world.worker().held_bricks().is_empty());
+    let (got, want) = (
+        over(&world.store(), &changed),
+        over(&never.store(), &changed),
+    );
+    assert_eq!(first_difference(&got, &want), None, "the store");
+    assert_same_bricks(world.scene(), never.scene());
+}
+
+/// The camera jumps 2 km while loading regions are held, and back (#577): what is drawn is what a
+/// world that never held them draws, and nothing is left held.
+#[test]
+fn a_camera_jump_while_loading_regions_are_held_ends_as_if_they_had_not_been_held() {
+    let (mut world, _server, camera) = spawned_world(Run::Stepped);
+    let (mut never, _never_server, _) = spawned_world(Run::Stepped);
+    world.worker().hold_regions(Duration::MAX);
+    never.worker().hold_regions(Duration::ZERO);
+    let mut frames = 0;
+    while world.worker().held_bricks().is_empty() {
+        assert!(frames < 200, "no region was held");
+        for world in [&mut world, &mut never] {
+            stream(world, camera.position);
+            pace(world, FRAME);
+        }
+        frames += 1;
+    }
+
+    let (ahead, _) = tangents(camera.horizon_up);
+    let away = std::array::from_fn(|a| camera.position[a] + 2000.0 * VOXELS_PER_METRE * ahead[a]);
+    let there = surface_towards(away, 40.0);
+    for position in [there, camera.position] {
+        for world in [&mut world, &mut never] {
+            world.recentre(position).unwrap();
+            fill(world, position);
+        }
+        assert!(world.worker().held_bricks().is_empty());
+        assert_same_bricks(world.scene(), never.scene());
+    }
+}
+
 /// What a world at `place` draws and holds once the loader has made the resident set complete (as
 /// `run` runs it): the drawn hash, the bricks drawn at each level and the bricks the store holds
 /// at level 0.
@@ -6721,4 +6861,171 @@ fn the_edits_of_one_frame_remake_the_coarse_levels_once() {
     let (four, apart) = run(false);
     assert_eq!((one, four), (1, 4));
     assert_eq!(first_difference(&together, &apart), None);
+}
+
+/// Receives all that `loader` has been asked for and holds it in `store`, as the scene thread does.
+/// Returns the bricks whose children came, in the order they came in.
+fn receive_all(
+    loader: &mut Loader,
+    camera: [f64; 3],
+    store: &mut BrickStore,
+    scene: &mut Scene,
+) -> Vec<intake::Key> {
+    let began = Instant::now();
+    let mut finished = Vec::new();
+    while loader.pending() > 0 {
+        // Hands the workers what was asked for, if they were busy the last time.
+        loader.sync(camera, bands());
+        for arrival in loader.receive(usize::MAX) {
+            match arrival {
+                Arrival::Children {
+                    key,
+                    bricks,
+                    water,
+                    plants,
+                    answers,
+                } => {
+                    store.hold_ground_children_with_water(key.0, key.1, bricks, &water, &plants);
+                    store.set_children_answers(key.0, key.1, answers);
+                    finished.push(key);
+                }
+                Arrival::Dropped(key) => scene.unwant(key),
+                Arrival::Plant { .. } | Arrival::Guard { .. } => unreachable!("not asked for"),
+                Arrival::Stale(_) => unreachable!("no Edit is made"),
+            }
+        }
+        assert!(began.elapsed() < Duration::from_secs(180), "nothing comes");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    finished
+}
+
+/// Takes `finished` into `scene`, 64 bricks at a step.
+fn arrive_all(scene: &mut Scene, store: &BrickStore, finished: &[intake::Key]) {
+    for batch in finished.chunks(64) {
+        scene.arrive(store, batch).unwrap();
+    }
+}
+
+/// The scene right after the spawn once a loader of `workers` threads has made all the selection
+/// asks for, a round of asking at a time: taken in by region, or in the order it came.
+fn spawn_taken_in(workers: usize, by_region: bool, region_jobs: bool) -> Scene {
+    let mut store = spawned_store();
+    let camera = crate::spawn_camera(ground(), spawn_facing());
+    let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
+    let mut loader = Loader::new(store.source().unwrap(), camera.position, bands(), workers);
+    loader.set_region_jobs(region_jobs);
+    loop {
+        let wanted = scene.take_wanted();
+        if wanted.is_empty() {
+            return scene;
+        }
+        loader.request(&store, wanted, camera.position);
+        let mut finished = receive_all(&mut loader, camera.position, &mut store, &mut scene);
+        if by_region {
+            let mut intake = Intake::default();
+            let now = Instant::now();
+            for brick in finished.drain(..) {
+                intake.push(brick, now);
+            }
+            while !intake.is_empty() {
+                intake.take(
+                    100,
+                    0,
+                    |_| Duration::ZERO,
+                    |_| false,
+                    |key| {
+                        let urgency = loader.urgency(key, camera.position, Instant::now());
+                        let near = urgency.near();
+                        (urgency, near)
+                    },
+                    &mut finished,
+                );
+            }
+        }
+        arrive_all(&mut scene, &store, &finished);
+    }
+}
+
+/// The region step (#577) draws the bricks that arrival order draws, and packs the same words
+/// whatever the number of the loader's threads and so whatever order the bricks came in.
+#[test]
+fn taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers() {
+    let _alone = machine_to_itself();
+    let first = spawn_taken_in(1, true, false);
+    assert_eq!(
+        drawn_hash(&first),
+        drawn_hash(&spawn_taken_in(1, false, false))
+    );
+    // With region jobs (#768) on, the same buffers as with it off.
+    for (workers, region_jobs) in [1, 4, machine::threads()]
+        .into_iter()
+        .flat_map(|workers| [(workers, false), (workers, true)])
+        .skip(1)
+    {
+        let scene = spawn_taken_in(workers, true, region_jobs);
+        assert!(
+            scene.table == first.table,
+            "{workers} workers, region jobs {region_jobs}: the table"
+        );
+        assert!(
+            scene.regions == first.regions,
+            "{workers} workers, region jobs {region_jobs}: the regions"
+        );
+        assert!(
+            scene.brick_refs == first.brick_refs,
+            "{workers} workers, region jobs {region_jobs}: the references"
+        );
+        assert!(
+            scene.bricks == first.bricks,
+            "{workers} workers, region jobs {region_jobs}: the bricks"
+        );
+    }
+}
+
+/// With the loader part way through what was asked for, what is near is taken in at once and what
+/// has its whole region, and the rest after [`intake::HOLD`].
+#[test]
+fn a_region_that_fills_slowly_does_not_hold_back_the_near_ground() {
+    let store = spawned_store();
+    let camera = crate::spawn_camera(ground(), spawn_facing());
+    let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
+    let mut loader = Loader::stepped(store.source().unwrap(), camera.position, bands());
+    loader.request(&store, scene.take_wanted(), camera.position);
+    loader.sync(camera.position, bands());
+    let asked = loader.pending();
+    let made = loader.step(asked / 3);
+    assert!(made > 0 && loader.pending() == asked, "{made} of {asked}");
+
+    let mut intake = Intake::default();
+    let now = Instant::now();
+    for arrival in loader.receive(usize::MAX) {
+        if let Arrival::Children { key, .. } = arrival {
+            intake.push(key, now);
+        }
+    }
+    let held = intake.len();
+    let take = |intake: &mut Intake<crate::loader::Urgency>, age: Duration| {
+        let mut out = Vec::new();
+        intake.take(
+            usize::MAX,
+            0,
+            |_| age,
+            |region| loader.waiting_in(region),
+            |key| {
+                let urgency = loader.urgency(key, camera.position, Instant::now());
+                let near = urgency.near();
+                (urgency, near)
+            },
+            &mut out,
+        );
+        out
+    };
+    let at_once = take(&mut intake, Duration::ZERO);
+    let near = |key| loader.urgency(key, camera.position, Instant::now()).near();
+    assert!(at_once.iter().any(|brick| near(*brick)), "near ground");
+    assert!(at_once.len() < held, "regions still coming are held");
+    let after = take(&mut intake, intake::HOLD);
+    assert!(after.iter().all(|brick| !near(*brick)));
+    assert_eq!(at_once.len() + after.len(), held);
 }

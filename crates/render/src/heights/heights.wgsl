@@ -828,9 +828,8 @@ fn texel_step(at: vec3<i32>, side: u32) -> vec3<i32> {
 }
 
 // The top at texel (i, j), which may be up to two beyond the face's edge: the texel across it, and
-// beyond two edges the texel of the face's corner. Across, this is the CPU's `across` step for
-// step: beyond the first texel it takes the neighbour farthest from the last one by their numbers,
-// which across an edge is not always straight on.
+// beyond two edges the texel of the face's corner. Across, this is the CPU's `across`: one step
+// over the edge, then straight on.
 fn ice_beyond(face: u32, i: i32, j: i32) -> i32 {
     let size = 1 << params.head.x;
     let ci = clamp(i, 0, size - 1);
@@ -844,28 +843,18 @@ fn ice_beyond(face: u32, i: i32, j: i32) -> i32 {
         side = select(2u, 3u, j > cj);
         over = abs(j - cj);
     }
-    var previous = vec3<i32>(i32(face), ci, cj);
-    var at = texel_step(previous, side);
-    for (var more = 1; more < over; more = more + 1) {
-        var best = vec3<i32>(-1);
-        var farthest = -1;
-        for (var s = 0u; s < 4u; s = s + 1u) {
-            let n = texel_step(at, s);
-            if (n.x == at.x && any(n != previous)) {
-                let far = abs(n.y - previous.y) + abs(n.z - previous.z);
-                if (far >= farthest) {
-                    farthest = far;
-                    best = n;
-                }
-            }
-        }
-        if (farthest < 0) {
-            break;
-        }
-        previous = at;
-        at = best;
-    }
-    return ice_inside(u32(at.x), at.y, at.z);
+    let at = texel_step(vec3<i32>(i32(face), ci, cj), side);
+    let next = u32(at.x);
+    // Straight on is away from the face that was left, along whichever axis of the next face
+    // points at it.
+    let normal = face_normal(face);
+    let deeper = min(over - 1, size - 1);
+    let towards = vec2<i32>(
+        dot(FACE_U[next], normal),
+        dot(FACE_V[next], normal),
+    );
+    let onward = at.yz - towards * deeper;
+    return ice_inside(next, onward.x, onward.y);
 }
 
 // The weights of the uniform cubic B-spline at t (Q16) in Q15.
@@ -949,17 +938,22 @@ fn ice_sample(p: Place) -> i32 {
             }
         }
     }
-    var rows: vec4<i32>;
+    var tops: array<vec4<i32>, 4>;
     for (var r = 0u; r < 4u; r = r + 1u) {
-        var row: vec4<i32>;
         for (var c = 0u; c < 4u; c = c + 1u) {
             let top = block[r * 4u + c];
-            row[c] = select(top << 12u, fill, top == BARE);
+            tops[r][c] = select(top << 12u, fill, top == BARE);
         }
-        rows[r] = curve(row, fx);
+    }
+    // The mean of both ways round, as the CPU reads the ice.
+    var rows: vec4<i32>;
+    var columns: vec4<i32>;
+    for (var n = 0u; n < 4u; n = n + 1u) {
+        rows[n] = curve(tops[n], fx);
+        columns[n] = curve(vec4<i32>(tops[0][n], tops[1][n], tops[2][n], tops[3][n]), fy);
     }
     // Q12 units of 5 Voxels to 1/256 Voxel.
-    let top = curve(rows, fy);
+    let top = (curve(rows, fy) + curve(columns, fx)) >> 1u;
     let size = i32(mul_shift(u32(abs(top)), 5u, 4u));
     return select(size, -size, top < 0);
 }
