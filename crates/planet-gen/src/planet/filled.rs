@@ -99,13 +99,11 @@ fn of_brick(tiles: &[(TileKey, Arc<FillTile>)], key: TileKey) -> &FillTile {
 
 impl Ground for Under<'_> {
     fn height(&self, tile: TileKey, i: usize, j: usize) -> i32 {
-        self.planet
-            .heights(tile, of_brick(&self.tiles, tile))
-            .ground[j * TILE + i]
+        self.planet.heights(tile, of_brick(self.tiles, tile)).ground[j * TILE + i]
     }
 
     fn column(&self, tile: TileKey, i: usize, j: usize) -> Column {
-        let columns = of_brick(&self.tiles, tile)
+        let columns = of_brick(self.tiles, tile)
             .columns
             .get_or_init(|| self.planet.fill_columns(tile).into());
         columns[j * SIDE + i]
@@ -609,7 +607,10 @@ mod tests {
         // Plain ground has not one Voxel of difference. Beside it, the only difference is what the
         // fill never has: water, or ice on a polar sea, where the fill has air.
         for level in 0..4 {
-            assert!(tally.contains_key(&(level, true)), "no plain brick at {level}");
+            assert!(
+                tally.contains_key(&(level, true)),
+                "no plain brick at {level}"
+            );
         }
         for &(level, plain, slow, fill) in pairs.keys() {
             assert!(
