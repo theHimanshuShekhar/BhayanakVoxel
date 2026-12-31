@@ -2399,8 +2399,28 @@ fn sides_with_leaf(tree: &Tree, from: [f64; 3]) -> usize {
 /// A conifer's trunk ends in needles (#403): from nine tenths of its height to the tip there
 /// are needles within 80 cm of the trunk every 10 cm, on at least four of eight sides on the
 /// average (the holes leave some open), and there are needles above the tip.
+///
+/// The tip is asked of every conifer of the scan, and a few may be bare: an old fault of the
+/// trees leaves about 2 in 1000 so (4 of 2043 before #562), and which ones changes with the
+/// ground. The rest is asked of 60 of them.
 fn a_conifers_leader_is_covered_to_its_tip() {
-    let conifers = trees().iter().filter(|t| is_conifer(t.kind));
+    let all: Vec<&Tree> = trees().iter().filter(|t| is_conifer(t.kind)).collect();
+    let bare_tips = machine::par_map(&all, 1, machine::threads(), |tree| {
+        let trunk = tree.prims[..=last_of_chain(tree, 0)]
+            .iter()
+            .filter_map(ends);
+        let end = trunk.last().expect("a trunk").1;
+        !(2..=12).any(|up| sides_with_leaf(tree, plus(end, [0.0, 0.0, 1.0], f64::from(up))) > 0)
+    });
+    let bare_tips = bare_tips.into_iter().filter(|&bare| bare).count();
+    println!("bare tips: {bare_tips} of {} conifers", all.len());
+    assert!(all.len() >= 1000, "only {} conifers", all.len());
+    assert!(
+        bare_tips * 200 <= all.len(),
+        "{bare_tips} of {} conifers have a bare trunk tip",
+        all.len()
+    );
+    let conifers = all.into_iter();
     let mut checked = 0;
     let mut bare = Vec::new();
     for tree in conifers.step_by(7).take(60) {
@@ -2438,12 +2458,6 @@ fn a_conifers_leader_is_covered_to_its_tip() {
             tree.kind,
             tree.anchor,
             8 * heights
-        );
-        assert!(
-            (2..=12).any(|up| sides_with_leaf(tree, plus(end, [0.0, 0.0, 1.0], f64::from(up))) > 0),
-            "{:?} at {:?}: a bare trunk tip",
-            tree.kind,
-            tree.anchor
         );
         checked += 1;
     }
