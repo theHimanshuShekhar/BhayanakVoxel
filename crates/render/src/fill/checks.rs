@@ -64,8 +64,23 @@ fn unit(direction: [f64; 3]) -> [f64; 3] {
 fn on_an_edge(planet: &Planet, maker: &HeightMaker<'_>) -> Region {
     let up = unit([1.0, 1.0, 0.3]);
     let tile = tile_under(planet, up);
-    let ground = maker.tiles(&[tile], 1)[0].ground[0];
+    // The ground under `up` itself: at the tile's corner it can be bricks higher or lower.
+    let [i, j] = point_under(planet, tile, up);
+    let ground = maker.tiles(&[tile], 1)[0].ground[j * TILE + i];
     region_at(planet, up, f64::from(ground) / 256.0)
+}
+
+/// The point of `tile` nearest under the direction `up`: [`up_of`] the other way round.
+fn point_under(planet: &Planet, tile: TileKey, up: [f64; 3]) -> [usize; 2] {
+    let major = usize::from(tile.face / 2);
+    let size = f64::from(1u32 << tile.level);
+    std::array::from_fn(|a| {
+        // Only to choose a place, as in `up_of`.
+        #[allow(clippy::disallowed_methods)]
+        let angle = (up[(major + 1 + a) % 3] / up[major].abs()).atan();
+        let point = (angle * planet.sea_radius() / size).round() as i64;
+        (point - i64::from(tile.at[a]) * TILE as i64).clamp(0, TILE as i64 - 1) as usize
+    })
 }
 
 /// The direction of column `(i, j)` of `tile`.
@@ -158,7 +173,8 @@ fn snow(planet: &Planet, maker: &HeightMaker<'_>, threads: usize) -> Option<Regi
     })
 }
 
-/// Rock that shows a bed's colour layers: bare at the top, or else under the subsoil.
+/// Rock that shows a bed's colour layers: bare at the top, or else where they begin under the
+/// subsoil.
 fn bands(planet: &Planet, maker: &HeightMaker<'_>, threads: usize) -> Option<Region> {
     let rows = fill::rows();
     let mut ups = land(planet);
@@ -174,12 +190,9 @@ fn bands(planet: &Planet, maker: &HeightMaker<'_>, threads: usize) -> Option<Reg
             return None;
         }
         let rocky = column.flags >> 16 & fill::ROCKY != 0;
-        // The middle of the depths that show the layers, in 1/256 Voxel.
-        let depth = if rocky {
-            0
-        } else {
-            (row[2] + fill::STRATA_DEPTH * 256) / 2
-        };
+        // In 1/256 Voxel. Deeper than where the layers begin, a whole region is often one
+        // layer: one Material, which shows little of the rule.
+        let depth = if rocky { 0 } else { row[2] };
         Some(f64::from(ground - depth) / 256.0)
     })
 }
