@@ -207,6 +207,8 @@ enum Message {
     /// The next batch of the GPU comes back with a wrong first height.
     #[cfg(test)]
     Garble,
+    #[cfg(test)]
+    FullBatches,
 }
 
 /// What [`Asked::poll`] found.
@@ -405,6 +407,13 @@ impl HeightService {
         let _ = self.messages.send(Message::Garble);
     }
 
+    /// Batches take all the tiles they have room for, however long the GPU takes: for a test
+    /// that needs a full one on any GPU.
+    #[cfg(test)]
+    fn full_batches(&self) {
+        let _ = self.messages.send(Message::FullBatches);
+    }
+
     /// Tells the service a frame has passed: `frame_ms` is how long it took, and `loading` says
     /// a loading screen is up, where the GPU may spend more of it on tiles.
     pub fn frame(&self, frame_ms: f64, loading: bool) {
@@ -581,6 +590,8 @@ struct Worker<'m> {
     poison: Option<TileKey>,
     #[cfg(test)]
     garble: bool,
+    #[cfg(test)]
+    full_batches: bool,
 }
 
 impl<'m> Worker<'m> {
@@ -617,6 +628,8 @@ impl<'m> Worker<'m> {
             poison: None,
             #[cfg(test)]
             garble: false,
+            #[cfg(test)]
+            full_batches: false,
         }
     }
 
@@ -672,6 +685,8 @@ impl<'m> Worker<'m> {
             Message::Poison(key) => self.poison = Some(key),
             #[cfg(test)]
             Message::Garble => self.garble = true,
+            #[cfg(test)]
+            Message::FullBatches => self.full_batches = true,
         }
         true
     }
@@ -749,6 +764,12 @@ impl<'m> Worker<'m> {
         let mut planned: Vec<(u8, f64)> = Vec::new();
         let (mut pages, mut corners) = (Vec::new(), 0_u32);
         let (mut estimated_ms, mut unseen, mut took_one) = (0.0, 0, false);
+        let most_unseen = FIRST_OF_A_LEVEL;
+        #[cfg(test)]
+        let (budget_ms, most_unseen) = match self.full_batches {
+            true => (f64::INFINITY, MOST_TILES),
+            false => (budget_ms, most_unseen),
+        };
         while keys.len() < room {
             let Some(key) = self.waiting.tiles.take() else {
                 break;
@@ -768,7 +789,7 @@ impl<'m> Worker<'m> {
             with.dedup();
             let too_dear = estimated_ms + cost > budget_ms && !(at_least_one && keys.is_empty());
             if too_dear
-                || unseen > FIRST_OF_A_LEVEL
+                || unseen > most_unseen
                 || with.len() > slots
                 || corners + its_corners > self.limits.corners
             {

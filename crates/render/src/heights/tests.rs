@@ -642,12 +642,12 @@ fn a_batch_that_takes_too_long_is_given_up() {
     assert!(why.contains("in time"), "{why}");
 }
 
-/// A device whose buffers hold the pool and one tile's heights but not a batch's: the buffer that
-/// grows for the batch cannot be made.
+/// A device whose buffers hold the pool and 31 tiles' heights but not a full batch of 32: the
+/// buffer that grows to read a full batch back cannot be made.
 #[test]
 fn a_buffer_that_cannot_grow_leaves_no_tile_unmade() {
     let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
-    // Neighbours at level 0: each has many corners, so a batch of them is a large one.
+    // Neighbours at level 0: few pages, so a batch is full with 32 of them.
     let first = key_at(&map, places(&map)[0], 0);
     let keys: Vec<TileKey> = (0..64)
         .map(|n| TileKey {
@@ -668,6 +668,8 @@ fn a_buffer_that_cannot_grow_leaves_no_tile_unmade() {
     .expect("a device");
     let service = started(&device, &queue, &map, 64);
     assert_eq!(service.stats().fallback, None, "the self-check fits");
+    // A slow GPU is given small batches, which would fit.
+    service.full_batches();
     same_bytes(&keys, &want, &asked(&service, &keys));
     let stats = service.stats();
     assert!(stats.fallback.is_some(), "{stats:?}");
