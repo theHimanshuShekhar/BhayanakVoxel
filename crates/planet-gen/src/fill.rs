@@ -716,12 +716,8 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(n, thickness)| bed_of(thickness, n as u64 + 1));
-        made.chain(
-            table
-                .chunks_exact(whole::BED_WORDS)
-                .map(|words| words.try_into().expect("a bed")),
-        )
-        .collect()
+        made.chain(table.as_chunks::<{ whole::BED_WORDS }>().0.iter().copied())
+            .collect()
     }
 
     /// The altitudes from `from`, over `pairs` pairs of `bed`, at which the zone changes. Every
@@ -822,7 +818,7 @@ mod tests {
             let id = banded[n % banded.len()];
             let row = &rows[id as usize * ROW_WORDS..][..ROW_WORDS];
             let level = (n % 3) as u32;
-            let tall = 7 * 256 << level;
+            let tall = (7 * 256) << level;
             // Deeper than the subsoil and the turf, and above the deep rock.
             let under = row[2].max(row[4]).max(FRAYED_DEPTH.max(1 << level) * 256) + 256;
             let changes = zone_changes(bed, -20_000, 4);
