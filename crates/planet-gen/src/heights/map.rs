@@ -9,11 +9,17 @@ fn unwarp_q30(q: u32) -> u32 {
     ((n << 30).isqrt() - (1 << 30)) as u32
 }
 
-/// The map as the maths reads it: 6 faces of `(size + 2)^2` packed texels.
-pub(super) struct Texels {
+/// The map as the maths reads it: the World map's own texels, each rounded to one word as it is
+/// read. A GPU pass is sent the same words.
+pub(super) struct Texels<'a> {
+    map: &'a WorldMap,
     log2: u32,
-    words: Vec<i32>,
 }
+
+/// The four words about the cell last read, for [`Texels::lookup_at`]: a cache, so it changes no
+/// result.
+#[derive(Default)]
+pub(super) struct Quad(Option<((usize, i32, i32), [i32; 4])>);
 
 /// Elevation in 1/16 Voxel in the high 24 bits, roughness in 1/255 in the low 8.
 fn pack_texel([elevation, rough, _]: [f64; 3]) -> i32 {
@@ -25,19 +31,11 @@ fn pack_texel([elevation, rough, _]: [f64; 3]) -> i32 {
     (elevation << 8) | (rough * 255.0).round() as i32
 }
 
-impl Texels {
-    pub fn new(map: &WorldMap, threads: usize) -> Texels {
-        let n = map.size();
-        let side = n as usize + 2;
-        let mut words = vec![0; 6 * side * side];
-        machine::par_fill(&mut words, side, threads, |index| {
-            let (face, rest) = (index / (side * side), index % (side * side));
-            let (i, j) = ((rest % side) as i32 - 1, (rest / side) as i32 - 1);
-            pack_texel(map.fields_beyond(face, i, j))
-        });
+impl<'a> Texels<'a> {
+    pub fn new(map: &'a WorldMap) -> Texels<'a> {
         Texels {
-            log2: n.trailing_zeros(),
-            words,
+            map,
+            log2: map.size().trailing_zeros(),
         }
     }
 
@@ -67,24 +65,28 @@ impl Texels {
 
     /// The word of texel `(i, j)` of `face`, `i` and `j` from -1 to the size.
     fn word(&self, face: usize, i: i32, j: i32) -> i32 {
-        let side = (1_usize << self.log2) + 2;
-        self.words[face * side * side + (j + 1) as usize * side + (i + 1) as usize]
+        pack_texel(self.map.fields_beyond(face, i, j))
     }
 
     /// (elevation in 1/256 Voxel, roughness in 1/(255 * 256)) at the direction `w`.
     pub fn lookup(&self, w: [i32; 3]) -> [i32; 2] {
-        self.lookup_at(self.place(w))
+        self.lookup_at(self.place(w), &mut Quad::default())
     }
 
-    /// [`Texels::lookup`] at a [`Texels::place`].
-    pub fn lookup_at(&self, (face, x, y): (usize, i32, i32)) -> [i32; 2] {
+    /// [`Texels::lookup`] at a [`Texels::place`], with the last cell's words kept in `kept`.
+    pub fn lookup_at(&self, (face, x, y): (usize, i32, i32), kept: &mut Quad) -> [i32; 2] {
         let (x, y) = (x - 0x8000, y - 0x8000);
         let (tx, ty) = ((x & 0xffff) as u32, (y & 0xffff) as u32);
         let (i, j) = (x >> 16, y >> 16);
-        let w00 = self.word(face, i, j);
-        let w10 = self.word(face, i + 1, j);
-        let w01 = self.word(face, i, j + 1);
-        let w11 = self.word(face, i + 1, j + 1);
+        let [w00, w10, w01, w11] = match kept.0 {
+            Some((at, words)) if at == (face, i, j) => words,
+            _ => {
+                let words = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .map(|(di, dj)| self.word(face, i + di, j + dj));
+                kept.0 = Some(((face, i, j), words));
+                words
+            }
+        };
         let pair =
             |f: fn(i32) -> i32| blend(blend(f(w00), f(w10), tx), blend(f(w01), f(w11), tx), ty);
         [pair(|w| (w >> 8) << 4), pair(|w| (w & 255) << 8)]

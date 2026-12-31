@@ -3,11 +3,12 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use super::*;
 use crate::detail::{self, Detail};
 use crate::strata::{self, Strata};
-use crate::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
+use crate::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 
 fn world() -> &'static WorldMap {
     static WORLD: OnceLock<WorldMap> = OnceLock::new();
@@ -252,4 +253,56 @@ fn the_smallest_planet_has_heights() {
             assert!(apart < 4.0, "level {}: {apart} Voxels apart", key.level);
         }
     }
+}
+
+/// Timing on a full-size map, by hand:
+/// `cargo test -p planet-gen --release --lib time_tiles -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing"]
+fn time_tiles_of_a_full_map() {
+    let started = Instant::now();
+    let map = WorldMap::with_radius(1, WORLD_MAP_SIZE, WORLD_RADIUS);
+    println!("map {:.1} s", started.elapsed().as_secs_f64());
+    let started = Instant::now();
+    let maker = HeightMaker::new(&map);
+    println!("maker {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    let places = places(&map);
+    let mut keys = Vec::new();
+    'rings: for ring in 0..20_i32 {
+        for dj in -ring..=ring {
+            for di in -ring..=ring {
+                if di.abs().max(dj.abs()) != ring {
+                    continue;
+                }
+                for &d in &places {
+                    let mut key = key_at(&map, d, 0);
+                    key.at = [key.at[0] + di, key.at[1] + dj];
+                    keys.push(key);
+                    if keys.len() == 591 {
+                        break 'rings;
+                    }
+                }
+            }
+        }
+    }
+    for threads in [machine::threads(), 1] {
+        let mut times: Vec<f64> = (0..7)
+            .map(|_| {
+                let started = Instant::now();
+                std::hint::black_box(maker.tiles(&keys, threads));
+                started.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "591 tiles on {threads} threads: median {:.1} ms, least {:.1} ms",
+            times[3], times[0]
+        );
+    }
+    let hash = maker
+        .tiles(&keys, machine::threads())
+        .iter()
+        .flat_map(|t| t.ground.iter().chain(&t.ice))
+        .fold(0_u64, |h, &v| crate::fixed::mix(h ^ u64::from(v as u32)));
+    println!("hash {hash:#018x}");
 }

@@ -156,7 +156,7 @@ fn shares(elevation: i32, rough: i32) -> [u32; 3] {
 /// Makes the tile heights of one Planet.
 pub struct HeightMaker<'a> {
     map: &'a WorldMap,
-    texels: map::Texels,
+    texels: map::Texels<'a>,
     params: Params,
     salts: [u64; 7],
     /// The Relief's stretch of heights over and under the sea, Q16.
@@ -172,7 +172,7 @@ impl<'a> HeightMaker<'a> {
         let (over, under) = map.stretch();
         HeightMaker {
             map,
-            texels: map::Texels::new(map, machine::threads()),
+            texels: map::Texels::new(map),
             params: Params::new(map),
             salts: noise::detail_salts(map.seed()),
             stretch: [over, under].map(|s| (s * 65536.0).round() as i32),
@@ -256,6 +256,7 @@ impl<'a> HeightMaker<'a> {
         let mut warp = warp::Cells::default();
         let mut noise = noise::NoiseCells::default();
         let mut block = ice::IceBlock::default();
+        let mut quad = map::Quad::default();
         let mut ridge = None;
         let angles: [[(bool, u32, u32); TILE]; 2] = std::array::from_fn(|a| {
             std::array::from_fn(|step| point::angle_of(params, tile, a, step as i32))
@@ -267,7 +268,7 @@ impl<'a> HeightMaker<'a> {
             let place = self
                 .texels
                 .place(std::array::from_fn(|a| p.fine[a] + moved[a]));
-            let [elevation, rough] = self.texels.lookup_at(place);
+            let [elevation, rough] = self.texels.lookup_at(place, &mut quad);
             let [detail_share, ridge_share, rs] = shares(elevation, rough);
             let ridged = if ridge_share > 0 {
                 ridge

@@ -17,7 +17,7 @@ struct Octave {
 pub(super) struct Ridge([Option<Octave>; 5]);
 
 impl Ridge {
-    pub fn new(texels: &Texels, params: &Params, tile: &Tile) -> Ridge {
+    pub fn new(texels: &Texels<'_>, params: &Params, tile: &Tile) -> Ridge {
         let level = tile.level;
         let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
         for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -132,7 +132,7 @@ fn warped(params: &Params, up: [i32; 3], level: u32) -> [i32; 3] {
 /// The ridged corner vector of octave `k` at the lattice point `corner`, in Q14: the
 /// formulas of `detail::ridged::corner_vector`.
 fn corner_vector(
-    texels: &Texels,
+    texels: &Texels<'_>,
     params: &Params,
     level: u32,
     k: usize,
