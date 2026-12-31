@@ -535,8 +535,6 @@ impl<'a> Column<'a> {
         over >= (noise - 0.5) * 2.0 * turf.ragged
     }
 
-    /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
-    /// that the mixing noise picks of the blend there.
     /// The column as the fill (#562) reads it: [`crate::fill::Column::flags`] and `turf_from`.
     pub(super) fn fill_words(&mut self) -> (u32, i32) {
         let rocky = self.rocky();
@@ -563,6 +561,8 @@ impl<'a> Column<'a> {
         )
     }
 
+    /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
+    /// that the mixing noise picks of the blend there.
     pub(super) fn own_biome(&mut self) -> BiomeId {
         if let Some(id) = self.own {
             return id;

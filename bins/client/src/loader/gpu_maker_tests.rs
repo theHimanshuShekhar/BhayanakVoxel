@@ -14,7 +14,6 @@ use super::*;
 fn plain_asks(planet: &Planet, most: usize) -> Vec<(RegionAsk, bool)> {
     let ground = planet.spawn();
     let at = ground.map(|c| (c / 64.0).floor() as i32);
-    let maker = planet_gen::heights::HeightMaker::new(planet.map());
     let mut found = Vec::new();
     for step in 0..9 * 9 * 9 {
         let offset = [step % 9 - 4, step / 9 % 9 - 4, step / 81 - 4];
@@ -41,7 +40,7 @@ fn plain_asks(planet: &Planet, most: usize) -> Vec<(RegionAsk, bool)> {
             continue;
         }
         // Regions that are all sky or all rock show nothing.
-        if cpu_fill(planet, &maker, box_of(&ask, false), machine::threads()).mixed() == 0 {
+        if cpu_fill(planet, box_of(&ask, false), machine::threads()).mixed() == 0 {
             continue;
         }
         let wider = planet.plain(box_of(&ask, true)).is_ok();
@@ -55,11 +54,12 @@ fn plain_asks(planet: &Planet, most: usize) -> Vec<(RegionAsk, bool)> {
 
 fn filled(service: &FillService, ask: &RegionAsk, wider: bool) -> RegionFill {
     let region = [box_of(ask, wider)];
-    let mut asked = if wider {
+    let asked = if wider {
         service.ask_edged(&region)
     } else {
         service.ask(&region)
     };
+    let mut asked = asked.expect("a region the service has");
     asked.next().expect("the region")
 }
 
@@ -78,7 +78,6 @@ fn the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer() {
     let service = FillService::new(device, queue, planet.clone(), &profile, Side::Gpu);
     service.wait_until_settled();
     assert_eq!(service.stats().fallback, None);
-    let maker = planet_gen::heights::HeightMaker::new(planet.map());
     let counters = Counters::default();
     let asks = plain_asks(&planet, 6);
     assert!(!asks.is_empty(), "no plain region by the Spawn");
@@ -91,9 +90,9 @@ fn the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer() {
             let from_gpu = filled(&service, ask, edged);
             let box3 = box_of(ask, edged);
             let from_cpu = if edged {
-                cpu_fill_edged(&planet, &maker, box3, machine::threads())
+                cpu_fill_edged(&planet, box3, machine::threads())
             } else {
-                cpu_fill(&planet, &maker, box3, machine::threads())
+                cpu_fill(&planet, box3, machine::threads())
             };
             assert!(from_gpu == from_cpu, "the fills differ: {box3:?}");
             let made = families(&planet, ask, &from_gpu, &counters);
@@ -102,7 +101,7 @@ fn the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer() {
                 format!("{made:?}") == format!("{again:?}"),
                 "the families differ: {box3:?}"
             );
-            check(&planet, ask, &made, &maker, edged);
+            check(&planet, ask, &made, edged);
         }
     }
     let stats = service.stats();
@@ -111,15 +110,9 @@ fn the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer() {
 
 /// No answer claims solid or air for a brick whose filled contents are not, and no brick that
 /// could be seen is left out.
-fn check(
-    planet: &Planet,
-    ask: &RegionAsk,
-    made: &[Family],
-    maker: &planet_gen::heights::HeightMaker<'_>,
-    edged: bool,
-) {
+fn check(planet: &Planet, ask: &RegionAsk, made: &[Family], edged: bool) {
     // The truth: every brick of the wider box, filled in full.
-    let truth = cpu_fill(planet, maker, box_of(ask, true), machine::threads());
+    let truth = cpu_fill(planet, box_of(ask, true), machine::threads());
     let inner = box_of(ask, false);
     let inside = |c: BrickCoord| {
         (0..3).all(|a| (0..inner.bricks as i32).contains(&(c.0[a] - inner.first[a])))

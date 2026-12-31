@@ -31,6 +31,7 @@ fn service(planet: &Arc<Planet>, memory: Memory) -> (FillService, wgpu::Device) 
 const MEMORY: Memory = Memory {
     budget: 256 << 20,
     broken: false,
+    slow: false,
 };
 
 /// The region of `side` bricks that holds the ground `(u, v)` of the way across `face`.
@@ -81,16 +82,15 @@ fn varied(planet: &Planet) -> Vec<Region> {
 }
 
 fn all_of(service: &FillService, regions: &[Region]) -> Vec<RegionFill> {
-    let mut got: Vec<RegionFill> = service.ask(regions).collect();
+    let mut got: Vec<RegionFill> = service.ask(regions).expect("regions").collect();
     assert_eq!(got.len(), regions.len(), "every region comes");
     got.sort_by_key(|f| regions.iter().position(|&r| r == f.region));
     got
 }
 
 fn assert_cpu_bytes(planet: &Planet, fills: &[RegionFill]) {
-    let maker = HeightMaker::new(planet.map());
     for fill in fills {
-        let want = cpu_fill(planet, &maker, fill.region, machine::bulk_threads());
+        let want = cpu_fill(planet, fill.region, machine::bulk_threads());
         for brick in 0..fill.len() {
             assert_eq!(
                 fill.filled(brick),
@@ -167,7 +167,7 @@ fn an_ask_says_not_yet_then_each_region_then_done() {
     let profile = machine::profile();
     let service = FillService::new(&device, &queue, planet.clone(), &profile, Side::Cpu);
     let region = ground_region(&planet, 0, 1, 0.5, 0.5, 2);
-    let mut asked = service.ask(&[region]);
+    let mut asked = service.ask(&[region]).expect("regions");
     let until = Instant::now() + Duration::from_secs(60);
     let fill = loop {
         match asked.poll() {
@@ -181,7 +181,7 @@ fn an_ask_says_not_yet_then_each_region_then_done() {
     };
     assert_eq!(fill.region, region);
     assert!(matches!(asked.poll(), Next::Done));
-    let mut gone = service.ask(&[region; 64]);
+    let mut gone = service.ask(&[region; 64]).expect("regions");
     drop(service);
     let mut got = 0;
     loop {
@@ -201,7 +201,7 @@ fn a_frame_gets_at_most_its_share_and_work_goes_on_without_frames() {
     let regions: Vec<Region> = (0..24)
         .map(|n| ground_region(&planet, 0, n % 6, 0.2 + 0.02 * n as f64, 0.3, 8))
         .collect();
-    let mut asked = service.ask(&regions);
+    let mut asked = service.ask(&regions).expect("regions");
     let mut got = 0;
     let until = Instant::now() + Duration::from_secs(60);
     while asked.left() > 0 {
@@ -251,7 +251,7 @@ fn a_dropped_ask_is_not_made() {
     let profile = machine::profile();
     let service = FillService::new(&device, &queue, planet.clone(), &profile, Side::Cpu);
     let region = ground_region(&planet, 0, 4, 0.5, 0.5, 2);
-    drop(service.ask(&[region; 64]));
+    drop(service.ask(&[region; 64]).expect("regions"));
     assert_eq!(all_of(&service, &[region]).len(), 1);
     // At most the one that was being made, and this one.
     let made = service.stats().cpu_regions;
@@ -266,18 +266,92 @@ fn an_edged_region_is_the_same_on_the_gpu_and_the_cpu_and_classes_its_shell() {
     let service = FillService::new(&device, &queue, planet.clone(), &profile, Side::Gpu);
     service.wait_until_settled();
     assert_eq!(service.stats().fallback, None);
-    let maker = HeightMaker::new(planet.map());
     let regions: Vec<Region> = (0..6)
         .map(|face| ground_region(&planet, 0, face, 0.5, 0.5, 10))
         .collect();
-    let made: Vec<RegionFill> = service.ask_edged(&regions).collect();
+    let made: Vec<RegionFill> = service.ask_edged(&regions).expect("regions").collect();
     assert_eq!(made.len(), regions.len());
     for fill in made {
-        let want = cpu_fill_edged(&planet, &maker, fill.region, machine::threads());
+        let want = cpu_fill_edged(&planet, fill.region, machine::threads());
         assert!(fill == want, "{:?}", fill.region);
-        let whole = cpu_fill(&planet, &maker, fill.region, machine::threads());
+        let whole = cpu_fill(&planet, fill.region, machine::threads());
         // The first brick inside the shell is as the whole fill has it.
         assert_eq!(fill.filled(111), whole.filled(111));
     }
     assert_eq!(service.stats().cpu_regions, 0);
+}
+
+/// A panic of the worker gives its reason, and the CPU serves from there on: what waited for the
+/// GPU still comes, and an ask whose region the CPU was making says it never will.
+#[test]
+fn a_panic_of_the_worker_is_a_reason_to_fall_back() {
+    let planet = planet(1);
+    let regions: Vec<Region> = (0..6)
+        .map(|face| ground_region(&planet, 0, face, 0.5, 0.5, 2))
+        .collect();
+    let (service, _device) = service(&planet, MEMORY);
+    assert_eq!(service.stats().fallback, None);
+    service.messages.send(Message::Break).expect("the worker");
+    assert_cpu_bytes(&planet, &all_of(&service, &regions));
+    let stats = service.stats();
+    let why = stats.fallback.expect("a reason");
+    assert!(why.contains("a test's panic"), "{why}");
+    assert_eq!(stats.cpu_regions, 6);
+
+    // Now on the CPU: the region being made is lost, and the service still serves.
+    service.messages.send(Message::Break).expect("the worker");
+    let mut lost = service.ask(&regions[..1]).expect("regions");
+    assert!(lost.next().is_none());
+    assert!(matches!(lost.poll(), Next::Gone));
+    assert_cpu_bytes(&planet, &all_of(&service, &regions));
+}
+
+#[test]
+fn quitting_during_the_setup_does_not_wait_for_it() {
+    let planet = planet(1);
+    let (device, queue) = gpu();
+    let slow = Memory {
+        slow: true,
+        ..MEMORY
+    };
+    let service = FillService::start(&device, &queue, planet.clone(), 64, Ok(slow));
+    let region = ground_region(&planet, 0, 0, 0.5, 0.5, 2);
+    // It serves from the CPU meanwhile.
+    assert_eq!(all_of(&service, &[region]).len(), 1);
+    let began = Instant::now();
+    drop(service);
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// The self-check's places show what they are there for.
+#[test]
+fn the_self_check_has_a_place_for_a_cube_edge_snow_and_colour_bands() {
+    let planet = planet(1);
+    let maker = HeightMaker::new(planet.map());
+    let threads = machine::threads();
+    let regions = checks::regions(&planet, &maker, threads);
+    assert_eq!(regions.len(), 5, "{regions:?}");
+    assert_eq!(regions, checks::regions(&planet, &maker, 1));
+    let fills: Vec<RegionFill> = regions
+        .iter()
+        .map(|&region| cpu_fill(&planet, region, threads))
+        .collect();
+    for fill in &fills {
+        assert!(fill.mixed() > 0, "{:?}", fill.region);
+    }
+    // The edge's region has bricks of two faces.
+    let faces: BTreeSet<u32> = regions[2]
+        .coords()
+        .map(|c| Place::new(planet.sea_radius(), regions[2].level, c).face)
+        .collect();
+    assert_eq!(faces.len(), 2, "{faces:?}");
+    let has = |fill: &RegionFill, material: u16| {
+        (0..fill.len()).any(|i| match fill.class(i) {
+            Class::Mixed(voxels) => voxels.contains(&material),
+            Class::Solid(solid) => solid == material,
+            Class::Air => false,
+        })
+    };
+    assert!(has(&fills[3], fill::SNOW), "no snow at {:?}", regions[3]);
 }

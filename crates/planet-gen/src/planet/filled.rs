@@ -361,14 +361,24 @@ impl Planet {
     }
 
     fn fill_brick(&self, level: u8, coord: BrickCoord) -> Filled {
-        let place = Place::new(self.shape.sea, level, coord);
-        let tiles = self.brick_tiles(&place);
+        self.fill_at_place(&Place::new(self.shape.sea, level, coord))
+    }
+
+    /// The fill's brick at `place`, whatever its region holds, from the tiles, rows and beds the
+    /// Planet keeps: the bytes that the GPU's pass must make.
+    ///
+    /// # Panics
+    ///
+    /// If the Planet has no tiles ([`Planet::plain`] refuses every region of such a Planet), or
+    /// none that reach the brick.
+    pub fn fill_at_place(&self, place: &Place) -> Filled {
+        let tiles = self.brick_tiles(place);
         let under = Under {
             planet: self,
             tiles: &tiles,
         };
         let beds = self.filled.beds.get_or_init(|| self.fill_beds());
-        fill::fill(&self.filled.rows, beds, &place, &under)
+        fill::fill(&self.filled.rows, beds, place, &under)
     }
 
     /// The fill's Material at `point`, a Voxel `size` Voxels wide, if the point is the middle of
@@ -411,6 +421,7 @@ mod tests {
     use brick_store::BrickView;
 
     use super::*;
+    use crate::planet::plain::tests::{Border, borders};
     use crate::planet::{ICE, WATER, split_ground_budget};
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
@@ -669,6 +680,97 @@ mod tests {
                 !plain && fill == 0 && (slow == WATER.0 || slow == ICE.0),
                 "level {level}, plain {plain}: {slow} for the fill's {fill}"
             );
+        }
+    }
+
+    /// Where a region that the fill makes meets one that the processor makes, no face between
+    /// solid and air is there that neither maker alone has: no thin gap, and no solid Voxel over
+    /// air (#562). Beside every reason to refuse a region, on a cube edge, and at a border that
+    /// once had such a gap.
+    #[test]
+    fn borders_of_plain_and_refused_regions_have_no_gap_of_their_own() {
+        let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        let plain = Region {
+            level: 0,
+            first: [62784, -9112, 79840],
+            bricks: 8,
+        };
+        let refused = Region {
+            first: [62784, -9112, 79832],
+            ..plain
+        };
+        assert_eq!(planet.plain(plain), Ok(()));
+        assert_eq!(planet.plain(refused), Err(NotPlain::Vines));
+        let mut all = borders(&planet);
+        let known = Border {
+            plain,
+            refused,
+            axis: 2,
+            stacked: true,
+        };
+        all.insert("known".to_string(), known);
+        for (name, border) in all {
+            let Border {
+                plain,
+                refused,
+                axis,
+                ..
+            } = border;
+            // The bricks on each side of the face, the lower side of the axis first.
+            let (low, high) = if plain.first[axis] < refused.first[axis] {
+                (plain, refused)
+            } else {
+                (refused, plain)
+            };
+            let below: Vec<BrickCoord> = low
+                .coords()
+                .filter(|c| c.0[axis] == high.first[axis] - 1)
+                .collect();
+            let above: Vec<BrickCoord> = below
+                .iter()
+                .map(|&c| {
+                    let mut c = c;
+                    c.0[axis] += 1;
+                    c
+                })
+                .collect();
+            let bricks: Vec<BrickCoord> = below.iter().chain(&above).copied().collect();
+            let made = |off: bool| {
+                planet
+                    .filled
+                    .off
+                    .store(off, std::sync::atomic::Ordering::Relaxed);
+                machine::par_map(&bricks, 1, machine::threads(), |&c| planet.terrain(0, c))
+            };
+            // Each region by its own maker, and the processor's Voxel by Voxel for both.
+            let mixed = made(false);
+            let processor = made(true);
+            let fill = machine::par_map(&bricks, 1, machine::threads(), |&c| {
+                planet
+                    .fill_at_place(&Place::new(planet.shape.sea, 0, c))
+                    .brick()
+            });
+            let n = below.len();
+            let solid = |bricks: &[Brick], i: usize, local: [u8; 3]| bricks[i].get(local).is_some();
+            let mut own = 0;
+            for i in 0..n {
+                for j in 0..64 {
+                    let at = |end: u8| {
+                        let mut local = [0; 3];
+                        local[axis] = end;
+                        local[(axis + 1) % 3] = j as u8 % 8;
+                        local[(axis + 2) % 3] = j as u8 / 8;
+                        local
+                    };
+                    let face =
+                        |bricks: &[Brick]| (solid(bricks, i, at(7)), solid(bricks, i + n, at(0)));
+                    let seen = face(&mixed);
+                    own += u32::from(
+                        seen.0 != seen.1 && seen != face(&processor) && seen != face(&fill),
+                    );
+                }
+            }
+            assert_eq!(own, 0, "{name}: {border:?}");
         }
     }
 }
