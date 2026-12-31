@@ -123,6 +123,11 @@ pub fn take_region_jobs_flag(args: &mut Vec<String>) {
     }
 }
 
+/// Turns region jobs on for the loaders made from now on, for a switch that needs them.
+pub(crate) fn turn_region_jobs_on() {
+    REGION_JOBS.store(true, Atomic::Relaxed);
+}
+
 /// Whether a new loader works by region: the switch, or, in a test,
 /// `BHAYANAK_TEST_REGION_JOBS` in the environment, to run the loading tests with it on.
 fn region_jobs_by_default() -> bool {
@@ -1283,6 +1288,12 @@ impl Loader {
     pub fn set_maker(&mut self, maker: Box<dyn RegionMaker>) {
         assert!(self.region_jobs.is_some(), "a maker is asked by region");
         self.outside = Some(Outside::new(maker));
+    }
+
+    /// Whether ground is asked for, made and handed over by region (`--region-jobs`): the scene
+    /// thread takes it in by region only then ([`intake::Intake`]).
+    pub fn by_region(&self) -> bool {
+        self.region_jobs.is_some()
     }
 
     /// What has been done by region since the start.

@@ -330,14 +330,7 @@ impl Prepared {
                     face: place.face,
                     level: place.level,
                     tile0,
-                    pad: [
-                        if is_edged {
-                            shell(region.bricks, i)
-                        } else {
-                            0
-                        },
-                        0,
-                    ],
+                    pad: [if is_edged { shell(region.bricks, i) } else { 0 }, 0],
                     slots,
                 }
             })
@@ -1217,11 +1210,12 @@ impl<'m> Worker<'m> {
             [(region, edged)] => self
                 .ready
                 .push_back(Prepared::new(sea, region, edged, threads)),
-            _ => self
-                .ready
-                .extend(machine::par_map(&regions, 1, threads, |&(region, edged)| {
-                    Prepared::new(sea, region, edged, 1)
-                })),
+            _ => self.ready.extend(machine::par_map(
+                &regions,
+                1,
+                threads,
+                |&(region, edged)| Prepared::new(sea, region, edged, 1),
+            )),
         };
     }
 

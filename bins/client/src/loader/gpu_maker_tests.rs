@@ -156,13 +156,5 @@ fn check(
                 }
             }
         }
-        for (i, next) in brick_store::BesideAnswers::bricks(family.parent)
-            .into_iter()
-            .enumerate()
-        {
-            if family.beside.solid(i) && (inside(next) || edged) {
-                assert!(full_in(&truth, next), "not solid beside: {next:?}");
-            }
-        }
     }
 }

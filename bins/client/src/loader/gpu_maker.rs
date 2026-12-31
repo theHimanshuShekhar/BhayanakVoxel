@@ -46,6 +46,10 @@ pub fn take_flags(args: &mut Vec<String>) {
     };
     if let Some(on) = take("--gpu-regions", "on", "off") {
         ON.store(on, Ordering::Relaxed);
+        // The maker is asked by region.
+        if on {
+            super::turn_region_jobs_on();
+        }
     }
     if let Some(cpu) = take("--gpu-edges", "cpu", "gpu") {
         CPU_EDGES.store(cpu, Ordering::Relaxed);
@@ -157,7 +161,9 @@ impl BrickSource for FillSource<'_> {
         let asking = Instant::now();
         let solid = self.planet.solid_below(level, coord);
         add(&self.counters.edge_ns, asking);
-        self.counters.cpu_edge_bricks.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .cpu_edge_bricks
+            .fetch_add(1, Ordering::Relaxed);
         solid
     }
 
@@ -494,7 +500,8 @@ impl Handle {
                  {:.2}, GPU time {:.3}, readback {:.3}, waiting for a thread {:.2}, edge answers \
                  {:.3}, trees and plants {:.2}, making families (with those two) {:.2}, asked to \
                  answered {:.2}",
-                get(&c.plain_ns) as f64 / 1e6
+                get(&c.plain_ns) as f64
+                    / 1e6
                     / (get(&c.accepted) + c.refused.iter().map(get).sum::<u64>()).max(1) as f64,
                 ms(&c.gpu_wait_ns),
                 batch_ms(stats.gpu_ms),
