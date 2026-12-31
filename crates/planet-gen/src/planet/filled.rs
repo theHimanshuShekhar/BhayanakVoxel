@@ -713,22 +713,93 @@ mod tests {
             .expect("such a sea")
     }
 
+    const SEA_PLANTS: [Material; 4] = [
+        SEAGRASS_MATERIAL,
+        KELP_MATERIAL,
+        KELP_BLADE_MATERIAL,
+        KELP_WATER_MATERIAL,
+    ];
+
     /// Whether the brick holds seagrass or kelp.
     fn sea_plants(brick: &Brick) -> bool {
-        let plant = |m: &Material| {
-            [
-                SEAGRASS_MATERIAL,
-                KELP_MATERIAL,
-                KELP_BLADE_MATERIAL,
-                KELP_WATER_MATERIAL,
-            ]
-            .contains(m)
-        };
+        let plant = |m: &Material| SEA_PLANTS.contains(m);
         match brick.view() {
             BrickView::Air => false,
             BrickView::Solid(material) => plant(&material),
             BrickView::Mixed { palette, .. } => palette.iter().any(plant),
         }
+    }
+
+    /// Seagrass and kelp stand beside the reefs that the fill makes, never on a Voxel of one.
+    #[test]
+    fn no_sea_plant_stands_on_a_reef_voxel() {
+        let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        let (mut plants, mut reefs, mut places) = (0, 0, 0);
+        for up in directions() {
+            let at = up.map(|c| c * planet.shape.sea);
+            let height = planet.ground_height(at);
+            let depth = f64::from(biomes::table().get(planet.biome_at(at, 1.0)).reef_depth);
+            if !(height < -20.0 && height > -depth + 20.0) {
+                continue;
+            }
+            let home = home(&planet, up, 0);
+            if planet.plain(Region::holding(0, home)).is_err() {
+                continue;
+            }
+            places += 1;
+            let major = (0..3).fold(0, |a, b| if up[b].abs() > up[a].abs() { b } else { a });
+            let rise = up[major].signum() as i32;
+            let dressed = |coord: BrickCoord| {
+                let mut brick = planet.terrain(0, coord);
+                planet.dress(coord, &mut brick);
+                brick
+            };
+            for i in 0..81 {
+                let mut coord = home;
+                coord.0[(major + 1) % 3] += i % 9 - 4;
+                coord.0[(major + 2) % 3] += i / 9 - 4;
+                coord.0[major] -= 3 * rise;
+                let mut under = dressed(coord);
+                for _ in 0..7 {
+                    coord.0[major] += rise;
+                    let brick = dressed(coord);
+                    for at in 0..512u32 {
+                        let local = [at & 7, at >> 3 & 7, at >> 6].map(|c| c as u8);
+                        let here = brick.get(local);
+                        reefs += usize::from(here.map(|m| m.0) == Some(fill::REEF));
+                        if !here.is_some_and(|m| SEA_PLANTS.contains(&m)) {
+                            continue;
+                        }
+                        plants += 1;
+                        // The Voxel under it, towards the centre along the nearest axis.
+                        let mut low = local;
+                        let step = i32::from(local[major]) - rise;
+                        low[major] = step.rem_euclid(8) as u8;
+                        let below = if (0..8).contains(&step) {
+                            brick.get(low)
+                        } else {
+                            under.get(low)
+                        };
+                        assert_ne!(
+                            below.map(|m| m.0),
+                            Some(fill::REEF),
+                            "a plant on a reef at {coord:?} {local:?}"
+                        );
+                    }
+                    under = brick;
+                }
+            }
+            if plants > 0 && reefs > 0 && places >= 3 {
+                break;
+            }
+            if places >= 40 {
+                break;
+            }
+        }
+        assert!(
+            plants > 0 && reefs > 0,
+            "{plants} plant and {reefs} reef Voxels at {places} places"
+        );
     }
 
     /// A sea brick is proved see-through and clear water only if the fill makes it all water, and
