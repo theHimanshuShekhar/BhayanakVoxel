@@ -724,7 +724,14 @@ fn the_sky_shortcut_never_claims_air_over_a_standing_kind() {
     let (mut claims, mut refused) = (0, 0);
     for (n, (centre, spread)) in some_shapes().into_iter().enumerate() {
         for level in 0..5usize {
-            for coord in bricks_near(centre, spread.max(1500.0) * 4.0, level, 60, 0x51 + n as u64) {
+            // Few of these bricks come to a shape, which alone is what refuses a claim (#562).
+            for coord in bricks_near(
+                centre,
+                spread.max(1500.0) * 4.0,
+                level,
+                150,
+                0x51 + n as u64,
+            ) {
                 let claimed = planet.air_below(level, coord);
                 if claimed {
                     claims += 1;
