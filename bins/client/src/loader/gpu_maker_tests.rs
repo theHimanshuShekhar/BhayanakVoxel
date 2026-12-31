@@ -9,8 +9,8 @@ use render::{Offscreen, Scene};
 use super::super::{Arrival, Bands, BrickStore, Loader};
 use super::*;
 
-/// The sea's surface at the first sea east of the Spawn.
-fn coast(planet: &Planet) -> [f64; 3] {
+/// Points of the sea's surface east of the Spawn that have sea under them.
+fn sea_points(planet: &Planet) -> impl Iterator<Item = [f64; 3]> {
     let sea = planet.sea_radius();
     let spawn = planet.spawn();
     let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
@@ -18,14 +18,13 @@ fn coast(planet: &Planet) -> [f64; 3] {
     let flat = (up[0] * up[0] + up[1] * up[1]).sqrt();
     let east = [-up[1] / flat, up[0] / flat, 0.0];
     (1..200_000)
-        .map(|step| {
+        .map(move |step| {
             let angle = f64::from(step) * 500.0 / sea;
             let through: [f64; 3] = std::array::from_fn(|a| up[a] + east[a] * angle);
             let long = through.iter().map(|c| c * c).sum::<f64>().sqrt();
             through.map(|c| c * sea / long)
         })
-        .find(|&at| planet.ground_height(at) < 0.0)
-        .expect("a sea east of the Spawn")
+        .filter(|&at| planet.ground_height(at) < 0.0)
 }
 
 /// Plain regions round `ground`, the ones that hold ground, with whether the layer beside each is
@@ -99,8 +98,12 @@ fn the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer() {
     let counters = Counters::default();
     let mut asks = plain_asks(&planet, planet.spawn(), 6);
     assert!(!asks.is_empty(), "no plain region by the Spawn");
-    let wet = plain_asks(&planet, coast(&planet), 6);
-    assert!(!wet.is_empty(), "no plain region by the coast");
+    // A sea point beside a river's mouth or a Cave has no plain region: take one that has.
+    let wet = sea_points(&planet)
+        .take(40)
+        .map(|at| plain_asks(&planet, at, 6))
+        .find(|wet| !wet.is_empty())
+        .expect("a plain region by the sea");
     asks.extend(wet);
     for (ask, wider) in &asks {
         // Both ways of the edges, where the wider box is plain.
