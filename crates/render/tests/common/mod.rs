@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use render::reference::{Ray, trace};
+use render::reference::{Hit, Ray, trace};
 use render::{Image, Offscreen, Resolution, Scene, camera};
 
 /// A pixel is "far off" when any channel is off by more than this many levels.
@@ -260,6 +260,22 @@ pub fn ray(position: [f64; 3], towards: [f64; 3]) -> Ray {
     }
 }
 
+/// Whether the GPU's Voxel `gpu` is the CPU's. A Voxel of a coarser level is reported as the
+/// level-0 Voxel on the face that the ray entered it through, and a ray can land on the edge
+/// between two of those: then either is right, if the edge is within the rounding of `t`. The
+/// coarse Voxel itself must still be the same one, and level 0 is exact.
+fn same_voxel(ray: &Ray, gpu: [i32; 3], cpu: &Hit) -> bool {
+    let rounding = 2.0 * f32::EPSILON * cpu.t.abs();
+    (0..3).all(|a| {
+        let (g, c) = (gpu[a], cpu.voxel[a]);
+        let edge = (g.max(c) - ray.cell[a]) as f32;
+        g == c
+            || (g.abs_diff(c) == 1
+                && g >> cpu.level == c >> cpu.level
+                && (cpu.position[a] - edge).abs() <= rounding)
+    })
+}
+
 pub fn assert_agree(label: &str, rays: &[Ray], scene: &Scene) -> usize {
     let gpu = Offscreen::new(8, 8, scene).unwrap().trace_rays(rays);
     assert_eq!(gpu.len(), rays.len());
@@ -272,10 +288,11 @@ pub fn assert_agree(label: &str, rays: &[Ray], scene: &Scene) -> usize {
             (Some(g), Some(w)) => {
                 hits += 1;
                 assert_eq!(
-                    (g.voxel, g.normal, g.material, g.water, g.level),
-                    (w.voxel, w.normal, w.material, w.water, w.level),
+                    (g.normal, g.material, g.water, g.level),
+                    (w.normal, w.material, w.water, w.level),
                     "{context}"
                 );
+                assert!(same_voxel(r, g.voxel, w), "{context}");
                 assert!((g.t - w.t).abs() <= 1e-3 * (1.0 + w.t.abs()), "{context}");
                 for a in 0..3 {
                     assert!(
