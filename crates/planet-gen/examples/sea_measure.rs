@@ -14,8 +14,11 @@ use planet_gen::biomes;
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{WORLD_MAP_SIZE, WorldMap};
 
-/// Samples along each side of a map, one Voxel of the map's level apart.
+/// Samples along each side of a map.
 const SIDE: i32 = 256;
+/// Voxels between samples of a reef map, so that it is 205 m across at every level: the reefs'
+/// noise is tens of metres wide. The other maps have one Voxel of their level between samples.
+const REEF_STEP: f64 = 16.0;
 const ICE: u16 = 15;
 const REEF: u16 = 66;
 /// Water, and the sea's plants, which stand in it.
@@ -78,15 +81,16 @@ impl Bricks<'_> {
     }
 }
 
-/// Writes the map of the `level` round `up`: `#` where `marked` says so.
+/// Writes the map of the `level` round `up`, `step` Voxels between samples: `#` where `marked`
+/// says so.
 fn map(
     planet: &Planet,
     up: [f64; 3],
     level: usize,
+    step: f64,
     path: &str,
     marked: impl Fn(&mut Bricks, [f64; 3]) -> bool,
 ) -> f64 {
-    let step = f64::from(1u32 << level);
     let mut bricks = Bricks {
         planet,
         level,
@@ -165,27 +169,35 @@ fn main() {
     let sea = planet.sea_radius();
     if what != "time" {
         for level in 0..4 {
-            let share = map(&planet, reef, level, &format!("{dir}/reef_{level}.txt"), {
-                |bricks, up| {
-                    // Down from just over the ground to the first Voxel that is not wet.
-                    let size = f64::from(1u32 << bricks.level);
-                    let height = bricks.planet.ground_height(up.map(|c| c * sea));
-                    let mut radius = sea + (height + 8.0 * size).min(-size / 2.0);
-                    for _ in 0..40 {
-                        let material = bricks.at(up.map(|c| c * radius));
-                        if material != 0 && !WET.contains(&material) {
-                            return material == REEF;
+            let share = map(
+                &planet,
+                reef,
+                level,
+                REEF_STEP,
+                &format!("{dir}/reef_{level}.txt"),
+                {
+                    |bricks, up| {
+                        // Down from just over the ground to the first Voxel that is not wet.
+                        let size = f64::from(1u32 << bricks.level);
+                        let height = bricks.planet.ground_height(up.map(|c| c * sea));
+                        let mut radius = sea + (height + 8.0 * size).min(-size / 2.0);
+                        for _ in 0..40 {
+                            let material = bricks.at(up.map(|c| c * radius));
+                            if material != 0 && !WET.contains(&material) {
+                                return material == REEF;
+                            }
+                            radius -= size;
                         }
-                        radius -= size;
+                        false
                     }
-                    false
-                }
-            });
+                },
+            );
             println!("reef level {level}: {:.2}% of the floor", 100.0 * share);
             let share = map(
                 &planet,
                 coast,
                 level,
+                f64::from(1u32 << level),
                 &format!("{dir}/shore_{level}.txt"),
                 {
                     |bricks, up| {
@@ -198,12 +210,19 @@ fn main() {
             println!("shore level {level}: {:.2}% land", 100.0 * share);
         }
         for level in 0..9 {
-            let share = map(&planet, ice, level, &format!("{dir}/ice_{level}.txt"), {
-                |bricks, up| {
-                    let size = f64::from(1u32 << bricks.level);
-                    bricks.at(up.map(|c| c * (sea - size / 2.0))) == ICE
-                }
-            });
+            let share = map(
+                &planet,
+                ice,
+                level,
+                f64::from(1u32 << level),
+                &format!("{dir}/ice_{level}.txt"),
+                {
+                    |bricks, up| {
+                        let size = f64::from(1u32 << bricks.level);
+                        bricks.at(up.map(|c| c * (sea - size / 2.0))) == ICE
+                    }
+                },
+            );
             println!("ice level {level}: {:.2}% of the sea", 100.0 * share);
         }
     }
