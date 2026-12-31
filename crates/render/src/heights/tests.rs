@@ -668,9 +668,6 @@ fn a_buffer_that_cannot_grow_leaves_no_tile_unmade() {
     .expect("a device");
     let service = started(&device, &queue, &map, 64);
     assert_eq!(service.stats().fallback, None, "the self-check fits");
-    // Without this the batches are sized by how fast the GPU is at the time, and on a slow or
-    // shared one each stays small enough for its buffers.
-    service.cheap();
     same_bytes(&keys, &want, &asked(&service, &keys));
     let stats = service.stats();
     assert!(stats.fallback.is_some(), "{stats:?}");
