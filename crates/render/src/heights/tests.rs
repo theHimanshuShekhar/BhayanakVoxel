@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use planet_gen::heights::{HeightMaker, NO_ICE, TILE, TileHeights, TileKey};
 use planet_gen::world_map::scaling::radius_voxels;
@@ -10,8 +11,9 @@ use planet_gen::world_map::{MAX_RADIUS_KM, MIN_RADIUS_KM, TEST_MAP_SIZE, TEST_RA
 
 use super::pass::{Pass, Ran};
 use super::{
-    FRAME_SHARE_MS, Frame, HeightService, LOADING_SHARE_MS, Limits, MEMORY_CEILING, MEMORY_FLOOR,
-    Memory, Pacer, SELF_CHECK, SLOW_SHARE_MS, Side, memory_budget, self_check, share_ms,
+    Asked, FRAME_SHARE_MS, Frame, HeightService, LOADING_SHARE_MS, Limits, MEMORY_CEILING,
+    MEMORY_FLOOR, Memory, Pacer, Polled, SELF_CHECK, SLOW_SHARE_MS, Side, memory_budget,
+    self_check, share_ms,
 };
 
 pub(super) fn world() -> &'static WorldMap {
@@ -476,4 +478,202 @@ fn a_lost_or_lesser_device_loses_no_tile() {
     let why = service.stats().fallback.expect("the CPU");
     assert!(why.contains("storage buffers"), "{why}");
     same_bytes(&keys, &want, &asked(&service, &keys));
+}
+
+/// Polls until `asked` has no tile left or says the service is gone: whether it is.
+fn polled_to_the_end(asked: &mut Asked) -> bool {
+    let began = Instant::now();
+    while asked.left() > 0 {
+        match asked.poll() {
+            Polled::Gone => return true,
+            Polled::NotYet => std::thread::sleep(Duration::from_millis(1)),
+            Polled::Done(..) => {}
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "a wait with no end"
+        );
+    }
+    false
+}
+
+#[test]
+fn a_worker_that_panics_says_it_is_gone() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let (keys, _) = some_tiles(&map);
+    let (_, device, queue) = gpu();
+    let cpu = Err("the CPU was asked for".to_string());
+    let service = HeightService::start(&device, &queue, map.clone(), cpu);
+    service.poison(keys[0]);
+    let mut asked = service.ask(&keys);
+    assert!(polled_to_the_end(&mut asked));
+    assert_eq!(service.stats().gone.as_deref(), Some("a poisoned tile"));
+    // And what is asked after, at once.
+    service.wait_until_settled();
+    let mut later = service.ask(&keys[1..]);
+    assert!(polled_to_the_end(&mut later));
+}
+
+/// The worker's start panics for a Planet too big for tile heights.
+#[test]
+fn a_worker_that_cannot_start_says_it_is_gone() {
+    let map = Arc::new(WorldMap::with_radius(1, 64, radius_voxels(250)));
+    let (_, device, queue) = gpu();
+    let service = HeightService::start(&device, &queue, map, Err("test".to_string()));
+    let key = TileKey {
+        face: 0,
+        level: 0,
+        at: [0, 0],
+    };
+    service.wait_until_settled();
+    let mut asked = service.ask(&[key]);
+    assert!(polled_to_the_end(&mut asked));
+    let why = service.stats().gone.expect("a reason");
+    assert!(why.contains("too big"), "{why}");
+}
+
+#[test]
+fn a_dropped_ask_is_not_made_and_quitting_does_not_wait() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let keys = keys(&map);
+    let (_, device, queue) = gpu();
+    let cpu = Err("the CPU was asked for".to_string());
+    let service = HeightService::start(&device, &queue, map.clone(), cpu);
+    drop(service.ask(&keys));
+    let kept = &keys[keys.len() - 3..];
+    assert_eq!(service.ask(kept).count(), 3);
+    let made = service.stats().cpu_tiles;
+    assert!(made < keys.len() as u64, "{made} tiles of a dropped ask");
+
+    // While the GPU is set up, and then with much waiting and a batch on the GPU.
+    for settle in [false, true] {
+        let limits = Limits {
+            slots: 64,
+            tiles: 32,
+        };
+        let memory = Ok(Memory::Set(limits));
+        let service = HeightService::start(&device, &queue, map.clone(), memory);
+        if settle {
+            service.wait_until_settled();
+        }
+        let many: Vec<TileKey> = keys.iter().cycle().take(20 * keys.len()).copied().collect();
+        let mut asked = service.ask(&many);
+        let began = Instant::now();
+        drop(service);
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(1), "quitting took {took:?}");
+        assert!(polled_to_the_end(&mut asked));
+    }
+}
+
+fn started(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    map: &Arc<WorldMap>,
+    slots: usize,
+) -> HeightService {
+    let memory = Ok(Memory::Set(Limits { slots, tiles: 32 }));
+    let service = HeightService::start(device, queue, map.clone(), memory);
+    service.wait_until_settled();
+    service
+}
+
+/// The device is destroyed at several moments of an ask's batches: every tile still comes, right
+/// and once.
+#[test]
+fn a_device_lost_during_a_batch_loses_no_tile() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let keys = keys(&map);
+    let want = HeightMaker::new(&map).tiles(&keys, machine::threads());
+    for micros in [0, 200, 1000, 3000, 10_000] {
+        let (_, device, queue) = gpu();
+        let service = started(&device, &queue, &map, 64);
+        assert_eq!(service.stats().fallback, None);
+        let asked_for = service.ask(&keys);
+        std::thread::sleep(Duration::from_micros(micros));
+        device.destroy();
+        let mut got: Vec<Option<TileHeights>> = vec![None; keys.len()];
+        for (key, tile) in asked_for {
+            let n = keys.iter().position(|&k| k == key).expect("asked");
+            assert!(got[n].replace(tile).is_none(), "{key:?} twice");
+        }
+        let got: Vec<TileHeights> = got.into_iter().map(|t| t.expect("every tile")).collect();
+        same_bytes(&keys, &want, &got);
+    }
+}
+
+/// A pool of so few pages that most tiles, or all, do not fit goes to the CPU for those.
+#[test]
+fn too_few_page_slots_change_no_byte() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let (keys, want) = some_tiles(&map);
+    let (_, device, queue) = gpu();
+    for slots in [1, 2, 6] {
+        let service = started(&device, &queue, &map, slots);
+        same_bytes(&keys, &want, &asked(&service, &keys));
+        let stats = service.stats();
+        assert_eq!(stats.gone, None, "{stats:?}");
+        assert_eq!(stats.gpu_tiles + stats.cpu_tiles, keys.len() as u64);
+    }
+}
+
+#[test]
+fn a_batch_that_takes_too_long_is_given_up() {
+    let map = world();
+    let maker = HeightMaker::new(map);
+    let keys: Vec<TileKey> = keys(map);
+    let (_, device, queue) = gpu();
+    let mut pass = Pass::new(&device, &queue, &maker, all_pages(&maker)).expect("a pass");
+    pass.give_up = Duration::ZERO;
+    let why = pass
+        .run(&maker, &keys, &pages_of(&maker, &keys), machine::threads())
+        .err()
+        .expect("given up");
+    assert!(why.contains("in time"), "{why}");
+}
+
+/// A device whose buffers hold the pool and one tile's heights but not a batch's: the buffer that
+/// grows for the batch cannot be made.
+#[test]
+fn a_buffer_that_cannot_grow_leaves_no_tile_unmade() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    // Neighbours at level 0: each has many corners, so a batch of them is a large one.
+    let first = key_at(&map, places(&map)[0], 0);
+    let keys: Vec<TileKey> = (0..64)
+        .map(|n| TileKey {
+            at: [first.at[0] + n % 8, first.at[1] + n / 8],
+            ..first
+        })
+        .collect();
+    let want = HeightMaker::new(&map).tiles(&keys, machine::threads());
+    let (adapter, ..) = gpu();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_buffer_size: 1 << 20,
+            max_storage_buffer_binding_size: 1 << 20,
+            ..wgpu::Limits::default()
+        },
+        ..Default::default()
+    }))
+    .expect("a device");
+    let service = started(&device, &queue, &map, 64);
+    assert_eq!(service.stats().fallback, None, "the self-check fits");
+    same_bytes(&keys, &want, &asked(&service, &keys));
+    let stats = service.stats();
+    assert!(stats.fallback.is_some(), "{stats:?}");
+    assert!(stats.cpu_tiles > 0, "{stats:?}");
+}
+
+#[test]
+fn a_wrong_spot_check_in_use_gives_the_gpu_up() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let (keys, want) = some_tiles(&map);
+    let (_, device, queue) = gpu();
+    let service = started(&device, &queue, &map, 64);
+    service.garble();
+    same_bytes(&keys, &want, &asked(&service, &keys));
+    let stats = service.stats();
+    let why = stats.fallback.clone().expect("the CPU");
+    assert!(why.contains("other bytes"), "{why}");
+    assert_eq!(stats.cpu_tiles, keys.len() as u64, "{stats:?}");
 }

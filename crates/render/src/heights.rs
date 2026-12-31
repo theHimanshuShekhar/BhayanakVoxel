@@ -9,12 +9,16 @@
 //! something, has too little memory, is lost, or once makes other bytes than the CPU: at the
 //! self-check of the start, or at the one tile in [`SPOT_CHECK`] that is made both ways after
 //! it (ADR 0003). Nothing asked for is lost in any of these.
+//!
+//! A panic of the service's own code ends it: the asks then say [`Polled::Gone`], and
+//! [`Stats::gone`] says why. A tile asked for twice is made once, and a dropped [`Asked`] is not
+//! made at all.
 
 pub(crate) mod pass;
+mod queue;
 #[cfg(test)]
 mod tests;
 
-use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,7 +29,8 @@ use planet_gen::heights::gpu::holds;
 use planet_gen::heights::{HeightMaker, TileHeights, TileKey};
 use planet_gen::world_map::WorldMap;
 
-use pass::{MOST_CORNERS, MOST_TILES, PAGE_BYTES, Pass, Ran, TILE_BYTES};
+use pass::{Flight, MOST_CORNERS, MOST_TILES, PAGE_BYTES, Pass, Ran, TILE_BYTES};
+use queue::{Queue, Waiter};
 
 /// The GPU time in ms the service aims to take a frame. The ticket's limit is 4 ms, and a batch
 /// is sized from the ones before it, so it aims below.
@@ -155,6 +160,8 @@ pub struct Stats {
     pub spot_checks: u64,
     /// Why the GPU makes no tiles, if it does not.
     pub fallback: Option<String>,
+    /// Why the service makes no tiles at all any more, if it has ended.
+    pub gone: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -164,17 +171,40 @@ struct Frame {
 }
 
 enum Message {
-    Ask(Vec<TileKey>, Sender<(TileKey, TileHeights)>),
+    Ask {
+        keys: Vec<TileKey>,
+        waiter: Waiter,
+        first: bool,
+    },
     Frame(Frame),
     Gpu(Box<Setup>),
     Settled(Sender<()>),
     Stop,
+    /// The worker panics when it comes to make this tile on the CPU.
+    #[cfg(test)]
+    Poison(TileKey),
+    /// The next batch of the GPU comes back with a wrong first height.
+    #[cfg(test)]
+    Garble,
 }
 
-/// The tiles of one ask, as they come: in the order they are made.
+/// What [`Asked::poll`] found.
+#[derive(Debug)]
+pub enum Polled {
+    Done(TileKey, TileHeights),
+    /// No tile is here **yet**: ask again later, while [`Asked::left`] is not 0.
+    NotYet,
+    /// The service has ended and the tiles still to come never will: make them elsewhere.
+    Gone,
+}
+
+/// The tiles of one ask, as they come: in the order they are made. Dropping it takes back what
+/// has not been made.
+#[must_use = "a dropped ask is not made"]
 pub struct Asked {
     tiles: Receiver<(TileKey, TileHeights)>,
     left: usize,
+    _wanted: Arc<()>,
 }
 
 impl Asked {
@@ -184,14 +214,19 @@ impl Asked {
     }
 
     /// The next tile if one is here, without waiting.
-    pub fn ready(&mut self) -> Option<(TileKey, TileHeights)> {
-        let tile = self.tiles.try_recv().ok()?;
-        self.left -= 1;
-        Some(tile)
+    pub fn poll(&mut self) -> Polled {
+        match self.tiles.try_recv() {
+            Ok((key, tile)) => {
+                self.left -= 1;
+                Polled::Done(key, tile)
+            }
+            Err(TryRecvError::Disconnected) if self.left > 0 => Polled::Gone,
+            Err(_) => Polled::NotYet,
+        }
     }
 }
 
-/// Waits for each tile. It ends early only if the service is gone.
+/// Waits for each tile. It ends early only if the service is gone, which [`Asked::left`] tells.
 impl Iterator for Asked {
     type Item = (TileKey, TileHeights);
 
@@ -246,32 +281,36 @@ impl HeightService {
         let worker = std::thread::Builder::new()
             .name("tile heights".to_string())
             .spawn(move || {
-                let maker = HeightMaker::new(&map);
-                let mut worker = Worker::new(&maker, shared);
-                let setup = match memory {
-                    Ok(memory) => {
-                        let map = map.clone();
-                        let thread = std::thread::Builder::new()
-                            .name("tile heights setup".to_string())
-                            .spawn(move || {
-                                let made = caught(|| {
-                                    set_up(&device, &queue, &HeightMaker::new(&map), memory)
-                                });
-                                // The service may be gone by now.
-                                let _ = own.send(Message::Gpu(Box::new(made)));
-                            })
-                            .expect("a thread to set up tile heights");
-                        Some(thread)
+                // Outside what may panic, as the inbox is: the reason is recorded before the
+                // waiting asks are dropped, so whoever finds the service gone can read it.
+                let mut waiting = Waiting::default();
+                let served = catch_unwind(AssertUnwindSafe(|| {
+                    let maker = HeightMaker::new(&map);
+                    let mut worker = Worker::new(&maker, &mut waiting, shared.clone());
+                    match memory {
+                        Ok(memory) => {
+                            let map = map.clone();
+                            // Not joined: a driver can compile for long, and nothing waits on it
+                            // once the service is gone.
+                            std::thread::Builder::new()
+                                .name("tile heights setup".to_string())
+                                .spawn(move || {
+                                    let made = caught(|| {
+                                        set_up(&device, &queue, &HeightMaker::new(&map), memory)
+                                    });
+                                    // The service may be gone by now.
+                                    let _ = own.send(Message::Gpu(Box::new(made)));
+                                })
+                                .expect("a thread to set up tile heights");
+                        }
+                        Err(why) => worker.settle(Err(why)),
                     }
-                    Err(why) => {
-                        worker.settle(Err(why));
-                        None
-                    }
-                };
-                worker.run(&inbox);
-                if let Some(setup) = setup {
-                    // It has caught its own panic.
-                    let _ = setup.join();
+                    worker.run(&inbox);
+                }));
+                if let Err(panic) = served {
+                    let why = panic_text(&*panic);
+                    eprintln!("error: tile heights are made no more: {why}");
+                    lock(&shared).gone = Some(why);
                 }
             })
             .expect("a thread for tile heights");
@@ -292,22 +331,49 @@ impl HeightService {
         let _ = settled.recv();
     }
 
-    /// Asks for the tiles `keys`, from any thread.
+    /// Asks for the tiles `keys`, the most urgent first, from any thread. They are made after
+    /// those asked for before.
     ///
     /// # Panics
     ///
     /// If the Planet has no such tile, as `HeightMaker::tiles` does.
     pub fn ask(&self, keys: &[TileKey]) -> Asked {
+        self.asked(keys, false)
+    }
+
+    /// As [`HeightService::ask`], but before everything that waits.
+    pub fn ask_first(&self, keys: &[TileKey]) -> Asked {
+        self.asked(keys, true)
+    }
+
+    fn asked(&self, keys: &[TileKey], first: bool) -> Asked {
         for &key in keys {
             assert!(holds(self.radius, key), "no such tile: {key:?}");
         }
-        let (sender, tiles) = mpsc::channel();
-        // The worker is only gone if it panicked; the ask then ends with tiles left.
-        let _ = self.messages.send(Message::Ask(keys.to_vec(), sender));
+        let (to, tiles) = mpsc::channel();
+        let held = Arc::new(());
+        let wanted = Arc::downgrade(&held);
+        // A worker that is gone drops the message, and the ask then says so.
+        let _ = self.messages.send(Message::Ask {
+            keys: keys.to_vec(),
+            waiter: Waiter { to, wanted },
+            first,
+        });
         Asked {
             tiles,
             left: keys.len(),
+            _wanted: held,
         }
+    }
+
+    #[cfg(test)]
+    fn poison(&self, key: TileKey) {
+        let _ = self.messages.send(Message::Poison(key));
+    }
+
+    #[cfg(test)]
+    fn garble(&self) {
+        let _ = self.messages.send(Message::Garble);
     }
 
     /// Tells the service a frame has passed: `frame_ms` is how long it took, and `loading` says
@@ -342,6 +408,12 @@ fn lock(stats: &Mutex<Stats>) -> MutexGuard<'_, Stats> {
 fn caught<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err("the GPU code panicked".to_string()))
+}
+
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    (panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".to_string())
 }
 
 /// The pass with its memory on `device`, if it makes the CPU's bytes.
@@ -460,17 +532,18 @@ fn spot_check(
     Ok(checked.len() as u64)
 }
 
-/// A tile asked for, and where it goes.
-struct Job {
-    key: TileKey,
-    to: Sender<(TileKey, TileHeights)>,
+/// What has been asked for and not yet answered.
+#[derive(Default)]
+struct Waiting {
+    tiles: Queue,
+    /// Who waits for the GPU's setup to end.
+    until_settled: Vec<Sender<()>>,
 }
 
-impl Job {
-    fn send(&self, tile: TileHeights) {
-        // Whoever asked may no longer be waiting.
-        let _ = self.to.send((self.key, tile));
-    }
+/// A batch the GPU has.
+struct Batch {
+    keys: Vec<TileKey>,
+    flight: Flight,
 }
 
 struct Worker<'m> {
@@ -478,30 +551,45 @@ struct Worker<'m> {
     gpu: Option<Pass>,
     limits: Limits,
     pacer: Pacer,
-    waiting: VecDeque<Job>,
+    waiting: &'m mut Waiting,
+    flight: Option<Batch>,
     /// The last frame and when it was told, while frames are coming.
     frame: Option<(Frame, Instant)>,
-    /// Whether the GPU's setup has ended, and who waits for that.
+    /// Whether a frame has passed since the last batch.
+    due: bool,
+    /// Whether the GPU's setup has ended.
     settled: bool,
-    until_settled: Vec<Sender<()>>,
     /// Tiles the GPU has made, which says which are made by the CPU too.
     made: u64,
     stats: Arc<Mutex<Stats>>,
+    #[cfg(test)]
+    poison: Option<TileKey>,
+    #[cfg(test)]
+    garble: bool,
 }
 
 impl<'m> Worker<'m> {
-    fn new(maker: &'m HeightMaker<'m>, stats: Arc<Mutex<Stats>>) -> Worker<'m> {
+    fn new(
+        maker: &'m HeightMaker<'m>,
+        waiting: &'m mut Waiting,
+        stats: Arc<Mutex<Stats>>,
+    ) -> Worker<'m> {
         Worker {
             maker,
             gpu: None,
             limits: Limits { slots: 0, tiles: 0 },
             pacer: Pacer::new(),
-            waiting: VecDeque::new(),
+            waiting,
+            flight: None,
             frame: None,
+            due: false,
             settled: false,
-            until_settled: Vec::new(),
             made: 0,
             stats,
+            #[cfg(test)]
+            poison: None,
+            #[cfg(test)]
+            garble: false,
         }
     }
 
@@ -516,7 +604,7 @@ impl<'m> Worker<'m> {
             Err(why) => self.on_the_cpu_from_here(why),
         }
         self.settled = true;
-        self.until_settled.clear();
+        self.waiting.until_settled.clear();
     }
 
     /// Gives the GPU up and frees its memory.
@@ -531,55 +619,60 @@ impl<'m> Worker<'m> {
         stats.fallback = Some(why);
     }
 
-    /// Takes in one message; `false` to stop. `framed` is set by a frame.
-    fn take(&mut self, message: Message, framed: &mut bool) -> bool {
+    /// Takes in one message; `false` to stop.
+    fn take(&mut self, message: Message) -> bool {
         match message {
-            Message::Ask(keys, to) => {
-                let jobs = keys.into_iter().map(|key| Job {
-                    key,
-                    to: to.clone(),
-                });
-                self.waiting.extend(jobs);
-            }
+            Message::Ask {
+                keys,
+                waiter,
+                first,
+            } => self.waiting.tiles.ask(&keys, &waiter, first),
             Message::Frame(frame) => {
                 self.frame = Some((frame, Instant::now()));
-                *framed = true;
+                self.due = true;
             }
             Message::Gpu(setup) => self.settle(*setup),
             Message::Settled(to) => {
                 if !self.settled {
-                    self.until_settled.push(to);
+                    self.waiting.until_settled.push(to);
                 }
             }
             Message::Stop => return false,
+            #[cfg(test)]
+            Message::Poison(key) => self.poison = Some(key),
+            #[cfg(test)]
+            Message::Garble => self.garble = true,
         }
         true
     }
 
-    /// Makes what is asked for until told to stop.
+    /// Makes what is asked for until told to stop. It never waits for the GPU inside wgpu, so it
+    /// is quick to stop.
     fn run(&mut self, inbox: &Receiver<Message>) {
         loop {
             self.frame = self.frame.filter(|(_, told)| told.elapsed() < NO_FRAME);
             // The GPU makes a batch a frame; without a GPU, or with no frames, one after another.
             let paced = self.frame.filter(|_| self.gpu.is_some());
+            let idle = self.flight.is_none();
             let message = match paced {
-                _ if self.waiting.is_empty() => {
+                _ if idle && self.waiting.tiles.waiting() == 0 => {
                     inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
                 }
-                Some((_, told)) => inbox.recv_timeout(NO_FRAME.saturating_sub(told.elapsed())),
-                None => inbox.try_recv().map_err(|e| match e {
+                Some((_, told)) if idle && !self.due => {
+                    inbox.recv_timeout(NO_FRAME.saturating_sub(told.elapsed()))
+                }
+                _ => inbox.try_recv().map_err(|e| match e {
                     TryRecvError::Empty => RecvTimeoutError::Timeout,
                     TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
                 }),
             };
-            let mut framed = false;
             match message {
                 Ok(first) => {
-                    if !self.take(first, &mut framed) {
+                    if !self.take(first) {
                         return;
                     }
                     while let Ok(next) = inbox.try_recv() {
-                        if !self.take(next, &mut framed) {
+                        if !self.take(next) {
                             return;
                         }
                     }
@@ -587,35 +680,51 @@ impl<'m> Worker<'m> {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if (paced.is_some() && !framed) || self.waiting.is_empty() {
+            if self.flight.is_some() {
+                self.collect();
+                if self.flight.is_some() {
+                    // Not a channel's timeout: it is coarser than this on Windows.
+                    std::thread::sleep(Duration::from_micros(100));
+                    continue;
+                }
+            }
+            let paced = self.frame.is_some() && self.gpu.is_some();
+            if (paced && !self.due) || self.waiting.tiles.waiting() == 0 {
                 continue;
             }
             if self.gpu.is_some() {
-                self.gpu_batch();
+                self.due = false;
+                self.submit();
             } else {
-                let count = self.waiting.len().min(2 * machine::bulk_threads());
-                let jobs: Vec<Job> = self.waiting.drain(..count).collect();
-                self.on_cpu(&jobs);
+                let count = 2 * machine::bulk_threads();
+                let keys: Vec<TileKey> = std::iter::from_fn(|| self.waiting.tiles.take())
+                    .take(count)
+                    .collect();
+                self.on_cpu(&keys);
             }
         }
     }
 
-    fn on_cpu(&self, jobs: &[Job]) {
-        if jobs.is_empty() {
+    fn on_cpu(&mut self, keys: &[TileKey]) {
+        if keys.is_empty() {
             return;
         }
-        let keys: Vec<TileKey> = jobs.iter().map(|j| j.key).collect();
-        let tiles = self.maker.tiles(&keys, machine::bulk_threads());
-        lock(&self.stats).cpu_tiles += jobs.len() as u64;
-        for (job, tile) in jobs.iter().zip(tiles) {
-            job.send(tile);
+        #[cfg(test)]
+        assert!(
+            !self.poison.is_some_and(|key| keys.contains(&key)),
+            "a poisoned tile"
+        );
+        let tiles = self.maker.tiles(keys, machine::bulk_threads());
+        lock(&self.stats).cpu_tiles += keys.len() as u64;
+        for (&key, tile) in keys.iter().zip(tiles) {
+            self.waiting.tiles.finish(key, tile);
         }
     }
 
-    /// One batch of the waiting tiles, oldest first: as many as the frame's share, the pages on
-    /// the GPU and the corner buffer hold. A tile that needs more than all of them goes to the
-    /// CPU.
-    fn gpu_batch(&mut self) {
+    /// Hands the GPU one batch of the waiting tiles, the most urgent first: as many as the
+    /// frame's share, the pages on the GPU and the corner buffer hold. A tile that needs more
+    /// than all of them goes to the CPU.
+    fn submit(&mut self) {
         let Some(gpu) = &mut self.gpu else {
             return;
         };
@@ -625,43 +734,69 @@ impl<'m> Worker<'m> {
             .min(self.limits.tiles)
             .min(MOST_TILES);
         let slots = gpu.slots();
-        let (mut jobs, mut alone) = (Vec::new(), Vec::new());
+        let (mut keys, mut alone) = (Vec::new(), Vec::new());
         let (mut pages, mut corners) = (Vec::new(), 0_u32);
-        while jobs.len() < want {
-            let Some(job) = self.waiting.pop_front() else {
+        while keys.len() < want {
+            let Some(key) = self.waiting.tiles.take() else {
                 break;
             };
-            let mut with: Vec<u32> = self.maker.pages_of(job.key);
+            let mut with: Vec<u32> = self.maker.pages_of(key);
             let own = with.len();
-            let its_corners = self.maker.corners_of(job.key);
+            let its_corners = self.maker.corners_of(key);
             if own > slots || its_corners > MOST_CORNERS {
-                alone.push(job);
+                alone.push(key);
                 continue;
             }
             with.extend_from_slice(&pages);
             with.sort_unstable();
             with.dedup();
             if with.len() > slots || corners + its_corners > MOST_CORNERS {
-                self.waiting.push_front(job);
+                self.waiting.tiles.put_back(&[key]);
                 break;
             }
             pages = with;
             corners += its_corners;
-            jobs.push(job);
+            keys.push(key);
         }
-        let keys: Vec<TileKey> = jobs.iter().map(|j| j.key).collect();
-        let maker = self.maker;
-        let made = self.made;
+        if !keys.is_empty() {
+            let maker = self.maker;
+            match caught(|| gpu.submit(maker, &keys, &pages, machine::bulk_threads())) {
+                Ok(flight) => self.flight = Some(Batch { keys, flight }),
+                Err(why) => self.lost(why, &keys),
+            }
+        }
+        self.on_cpu(&alone);
+    }
+
+    /// Hands out the batch of the GPU if it has finished.
+    fn collect(&mut self) {
+        let (Some(gpu), Some(batch)) = (&mut self.gpu, &mut self.flight) else {
+            return;
+        };
+        let (maker, made) = (self.maker, self.made);
+        #[cfg(test)]
+        let garble = &mut self.garble;
         let ran = caught(|| {
-            let ran = gpu.run(maker, &keys, &pages, machine::bulk_threads())?;
-            let checks = spot_check(maker, &keys, &ran, made)?;
-            Ok((ran, checks))
+            #[cfg_attr(not(test), allow(unused_mut))]
+            let Some(mut ran) = gpu.collect(&mut batch.flight, machine::bulk_threads())? else {
+                return Ok(None);
+            };
+            #[cfg(test)]
+            if std::mem::take(garble)
+                && let Some(tile) = &mut ran.tiles[0]
+            {
+                tile.ground[0] ^= 1;
+            }
+            let checks = spot_check(maker, &batch.keys, &ran, made)?;
+            Ok(Some((ran, checks)))
         });
         match ran {
-            Ok((ran, checks)) => {
-                if !jobs.is_empty() {
-                    self.pacer.ran(jobs.len(), ran.gpu_ms);
-                    self.made += jobs.len() as u64;
+            Ok(None) => {}
+            Ok(Some((ran, checks))) => {
+                let keys = self.flight.take().expect("the batch").keys;
+                self.pacer.ran(keys.len(), ran.gpu_ms);
+                self.made += keys.len() as u64;
+                {
                     let mut stats = lock(&self.stats);
                     stats.batches += 1;
                     stats.gpu_ms += ran.gpu_ms;
@@ -669,21 +804,25 @@ impl<'m> Worker<'m> {
                     stats.gpu_tiles += ran.tiles.iter().flatten().count() as u64;
                     stats.spot_checks += checks;
                 }
-                for (job, tile) in jobs.into_iter().zip(ran.tiles) {
+                let mut alone = Vec::new();
+                for (key, tile) in keys.into_iter().zip(ran.tiles) {
                     match tile {
-                        Some(tile) => job.send(tile),
-                        None => alone.push(job),
+                        Some(tile) => self.waiting.tiles.finish(key, tile),
+                        None => alone.push(key),
                     }
                 }
+                self.on_cpu(&alone);
             }
             Err(why) => {
-                // Nothing asked for is lost: these wait again, for the CPU.
-                self.on_the_cpu_from_here(why);
-                for job in jobs.into_iter().rev() {
-                    self.waiting.push_front(job);
-                }
+                let keys = self.flight.take().expect("the batch").keys;
+                self.lost(why, &keys);
             }
         }
-        self.on_cpu(&alone);
+    }
+
+    /// The GPU is given up. Nothing asked for is lost: `keys` wait again, for the CPU.
+    fn lost(&mut self, why: String, keys: &[TileKey]) {
+        self.on_the_cpu_from_here(why);
+        self.waiting.tiles.put_back(keys);
     }
 }
