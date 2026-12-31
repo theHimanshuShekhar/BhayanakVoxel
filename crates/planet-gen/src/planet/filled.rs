@@ -12,7 +12,7 @@ use brick_store::{Brick, BrickCoord};
 
 use super::plain::{NotPlain, Region};
 use super::tiles::{self, Kept, of_tile};
-use super::{DEEP_ROCK, Planet, SLACK, Samples};
+use super::{DEEP_ROCK, Planet, SLACK, Samples, WATER};
 use crate::fill::{self, Column, Filled, Ground, Place, SIDE};
 #[cfg(test)]
 use crate::heights::HeightMaker;
@@ -274,8 +274,12 @@ impl Planet {
         // The Voxels' altitudes in 1/256 Voxel, with room for the fill's rounding.
         let bottom = ((near - sea) * 256.0).floor() as i64 - 2;
         let top = ((far - sea) * 256.0).ceil() as i64 + 2;
-        let mut brick = if bottom >= i64::from(most) {
+        // Over all the ground: air over the sea, and all water under its ice.
+        let ice = i64::from(fill::ice_depth(level as u32));
+        let mut brick = if bottom >= i64::from(most.max(0)) {
             Brick::AIR
+        } else if bottom >= i64::from(most) && top < -ice {
+            Brick::solid(WATER)
         } else if i64::from(least) - top >= i64::from(fill::deep_from(level as u32)) {
             Brick::solid(DEEP_ROCK)
         } else {
@@ -411,7 +415,7 @@ mod tests {
     use brick_store::BrickView;
 
     use super::*;
-    use crate::planet::{ICE, WATER, split_ground_budget};
+    use crate::planet::{ICE, split_ground_budget};
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
     /// The bricks, Voxel by Voxel from the fill's definition on ground made for them.
@@ -656,19 +660,13 @@ mod tests {
         }
         println!("(level, plain): (bricks, differing bricks, Voxels) {tally:?}");
         println!("(level, plain, Voxel by Voxel, fill): Voxels {pairs:?}");
-        // Plain ground has not one Voxel of difference. Beside it, the only difference is what the
-        // fill never has: water, or ice on a polar sea, where the fill has air.
+        // Not one Voxel of difference, plain or not: the sea and its ice are the fill's too.
         for level in 0..4 {
             assert!(
                 tally.contains_key(&(level, true)),
                 "no plain brick at {level}"
             );
         }
-        for &(level, plain, slow, fill) in pairs.keys() {
-            assert!(
-                !plain && fill == 0 && (slow == WATER.0 || slow == ICE.0),
-                "level {level}, plain {plain}: {slow} for the fill's {fill}"
-            );
-        }
+        assert!(pairs.is_empty(), "differences: {pairs:?}");
     }
 }

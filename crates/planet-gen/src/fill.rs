@@ -4,8 +4,9 @@
 //! It takes the ground's height at the points of the height tiles (see [`crate::heights`]), and
 //! at every [`STEP`]th point a [`Column`]: the Biomes there, what rules their top, and the bed
 //! whose colour layers the rock shows. A brick is placed among the points by its eight corner
-//! Voxels ([`Place`]), and each Voxel blends between them. No river, lake, sea, Glacier, Cave or
-//! Formation is here: `Planet::plain` says which regions have none.
+//! Voxels ([`Place`]), and each Voxel blends between them. A Voxel over the ground and under sea
+//! level is the sea's water, or its ice. No river, lake, Glacier, Cave or Formation is here:
+//! `Planet::plain` says which regions have none.
 //!
 //! Units: a place along a face in 1/65536 point of the brick's level; heights and altitudes in
 //! 1/256 Voxel of level 0 over the sea.
@@ -38,6 +39,10 @@ pub const COLD: u32 = 2;
 
 pub const DEEP_ROCK: u16 = 13;
 pub const SNOW: u16 = 14;
+pub const ICE: u16 = 15;
+pub const WATER: u16 = brick_store::WATER_MATERIAL.0;
+/// Thickness of the ice on the top of a sea that freezes, in Voxels: 0.6 m.
+pub const ICE_THICKNESS: i32 = voxels(0.6);
 /// In Voxels.
 pub const STRATA_DEPTH: i32 = voxels(48.0);
 pub const SNOW_DEPTH: i32 = biomes::SNOW_DEPTH;
@@ -63,8 +68,8 @@ pub struct Column {
 
 /// The Biomes' ground as the fill and the shader read it, [`ROW_WORDS`] words a Biome: the count
 /// of layers, the count of colour band pairs, where the subsoil ends, the bedrock, the turf's
-/// depth and Material (-1 with no turf), two words unused, the layers' ends and Materials, and the
-/// band pairs (hard, and soft from bit 16). Depths are in 1/256 Voxel.
+/// depth and Material (-1 with no turf), whether its sea freezes (0 or 1), a word unused, the
+/// layers' ends and Materials, and the band pairs (hard, and soft from bit 16). Depths are in 1/256 Voxel.
 pub fn rows() -> Vec<i32> {
     let table = biomes::table();
     let mut out = Vec::new();
@@ -76,6 +81,7 @@ pub fn rows() -> Vec<i32> {
         words[1] = row.bands.len() as i32;
         words[2] = row.strata[1].0 * 256;
         words[3] = i32::from(row.bedrock.0);
+        words[6] = i32::from(row.sea_ice);
         (words[4], words[5]) = row.turf.map_or((-1, -1), |turf| {
             (
                 (turf.depth * 256.0).round() as i32,
@@ -464,11 +470,31 @@ fn shown(rows: &[i32], beds: &[i32], level: u32, column: Column, height: i32, al
     let size = 1_i32 << level;
     let depth = height - alt;
     if depth <= 0 {
-        return 0;
+        return over_ground(rows, level, column, alt);
     }
     let depth = seen_depth(level, depth);
     let cut = FRAYED_DEPTH.max(size) * 256;
     material(rows, beds, column, height, depth, alt, cut)
+}
+
+/// How far under sea level, in 1/256 Voxel, a sea that freezes is ice: [`ICE_THICKNESS`], and a
+/// whole Voxel of a coarse level that is thicker, so that the ice at the top is seen.
+pub(crate) fn ice_depth(level: u32) -> i32 {
+    ICE_THICKNESS.max(1 << level) * 256
+}
+
+/// The Material of a Voxel of `level` at altitude `alt` that is over the ground: air, and under
+/// the sea's level water, with ice at the top of a sea that freezes.
+pub(crate) fn over_ground(rows: &[i32], level: u32, column: Column, alt: i32) -> u16 {
+    if alt >= 0 {
+        return 0;
+    }
+    let freezes = rows[(column.flags & 255) as usize * ROW_WORDS + 6] != 0;
+    if freezes && alt >= -ice_depth(level) {
+        ICE
+    } else {
+        WATER
+    }
 }
 
 /// The depth whose Material a Voxel of `level` shows, `depth` (above 0) under the ground: a
@@ -602,8 +628,14 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
         alts.iter().copied().min().unwrap_or(0),
         alts.iter().copied().max().unwrap_or(0),
     );
+    // Over all the ground: air over the sea, and all water under its ice.
     if bottom >= most {
-        return Filled::Air;
+        if bottom >= 0 {
+            return Filled::Air;
+        }
+        if top < -ice_depth(place.level) {
+            return Filled::Solid(WATER);
+        }
     }
     if least.saturating_sub(top) >= deep_from(place.level) {
         return Filled::Solid(DEEP_ROCK);
@@ -666,7 +698,7 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
                     u,
                     v,
                 );
-                if height <= at[2] {
+                if height <= at[2] && at[2] >= 0 {
                     continue;
                 }
                 let [du, dv] = [(cell[0], u), (cell[1], v)]
