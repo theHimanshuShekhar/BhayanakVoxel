@@ -53,6 +53,7 @@ pub mod reference;
 mod sampling_tests;
 pub mod scene;
 mod shaders;
+pub mod share;
 pub mod specular;
 pub mod still;
 pub mod sun;

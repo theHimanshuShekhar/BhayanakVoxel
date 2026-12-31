@@ -23,7 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brick_store::BrickCoord;
 use planet_gen::fill::{self, Filled, Made, Place};
@@ -34,21 +34,15 @@ use planet_gen::planet::plain::Region;
 
 pub use crate::heights::Side;
 use crate::heights::pass::{MOST_CORNERS, MOST_TILES};
+use crate::share::{Allowance, NO_FRAME, Share};
 use pass::{AIR, BRICK_WORDS, Batch, Brick, Done, MIXED, NOT_MADE, Pass};
 
-/// The GPU time in ms the batches of one frame are sized for. The ticket's limit is 4 ms, so it
-/// aims a little below.
-const FRAME_SHARE_MS: f64 = 3.5;
-/// The share while frames are already slow.
-const SLOW_SHARE_MS: f64 = 1.0;
-/// The size of a batch during a loading screen, or with no frames.
-const LOADING_SHARE_MS: f64 = 12.0;
-/// A frame longer than this is slow.
-const SLOW_FRAME_MS: f64 = 20.0;
-/// With no frame for this long the renderer is taken to be stopped.
-const NO_FRAME: Duration = Duration::from_millis(250);
 /// A batch that is not back in this long is taken for a lost device.
 const GIVE_UP: Duration = Duration::from_secs(5);
+/// How long the worker waits before it looks again for time in the budget.
+const NAP_FOR_BUDGET: Duration = Duration::from_millis(2);
+/// The least bricks of a region that is sent in parts.
+const LEAST_PART: usize = 64;
 /// How long the worker waits for a message while batches are in flight.
 const NAP: Duration = Duration::from_micros(100);
 
@@ -59,6 +53,8 @@ const MEMORY_CEILING: u64 = 512 << 20;
 const MEMORY_SHARE: u64 = 32;
 /// Batches in flight, fewer where the memory is too small for them.
 const IN_FLIGHT: u64 = 4;
+/// Batches in flight before the first has said what one takes.
+const FIRST_IN_FLIGHT: usize = 1;
 /// The least and the most bricks one batch holds: the dispatch cannot be longer.
 const LEAST_CAPACITY: u64 = 4096;
 const MOST_CAPACITY: u64 = 65_535;
@@ -151,6 +147,39 @@ pub enum Class<'a> {
 }
 
 impl RegionFill {
+    /// A region of which no brick has come yet.
+    fn empty(region: Region) -> RegionFill {
+        RegionFill {
+            region,
+            classes: Vec::new(),
+            voxels: Vec::new(),
+        }
+    }
+
+    /// Takes the region's next `count` bricks from those of a finished batch that start at
+    /// `first`; `false` if the GPU lacked something for one of them.
+    fn decode(&mut self, done: &Done, first: usize, count: usize) -> bool {
+        let classes = &done.classes[first..first + count];
+        let mixed = classes.iter().filter(|&&c| c & MIXED != 0).count();
+        self.classes.reserve(count);
+        self.voxels.reserve(512 * mixed);
+        for &class in classes {
+            if class == NOT_MADE {
+                return false;
+            }
+            self.classes.push(if class & MIXED != 0 {
+                let from = (class & !MIXED) as usize * BRICK_WORDS;
+                let at = self.voxels.len() / 512;
+                self.voxels
+                    .extend_from_slice(bytemuck::cast_slice(&done.mixed[from..from + BRICK_WORDS]));
+                MIXED | at as u32
+            } else {
+                class
+            });
+        }
+        true
+    }
+
     fn from_filled(region: Region, bricks: &[Filled]) -> RegionFill {
         let mut out = RegionFill {
             region,
@@ -309,6 +338,23 @@ struct Prepared {
 }
 
 impl Prepared {
+    /// Bricks `from..from + count` alone, with only the tiles they read.
+    fn part(&self, from: usize, count: usize) -> Prepared {
+        let bricks = &self.bricks[from..from + count];
+        let used: BTreeSet<u32> = bricks.iter().flat_map(|b| b.slots).collect();
+        let used: Vec<u32> = used.into_iter().collect();
+        let to = |slot: u32| used.binary_search(&slot).expect("a used tile") as u32;
+        Prepared {
+            keys: used.iter().map(|&s| self.keys[s as usize]).collect(),
+            bricks: (bricks.iter())
+                .map(|brick| Brick {
+                    slots: brick.slots.map(to),
+                    ..*brick
+                })
+                .collect(),
+        }
+    }
+
     fn new(sea: f64, region: Region, is_edged: bool, threads: usize) -> Prepared {
         let places = places(sea, region, threads);
         let tiles: Vec<([i32; 2], [TileKey; 4])> = places.iter().map(read_tiles).collect();
@@ -479,28 +525,8 @@ impl Build {
 /// something for one of them.
 fn decode(done: &Done, first: usize, region: Region) -> Option<RegionFill> {
     let count = (region.bricks as usize).pow(3);
-    let classes = &done.classes[first..first + count];
-    let mixed = classes.iter().filter(|&&c| c & MIXED != 0).count();
-    let mut out = RegionFill {
-        region,
-        classes: Vec::with_capacity(count),
-        voxels: Vec::with_capacity(512 * mixed),
-    };
-    for &class in classes {
-        if class == NOT_MADE {
-            return None;
-        }
-        out.classes.push(if class & MIXED != 0 {
-            let from = (class & !MIXED) as usize * BRICK_WORDS;
-            let at = out.voxels.len() / 512;
-            out.voxels
-                .extend_from_slice(bytemuck::cast_slice(&done.mixed[from..from + BRICK_WORDS]));
-            MIXED | at as u32
-        } else {
-            class
-        });
-    }
-    Some(out)
+    let mut out = RegionFill::empty(region);
+    out.decode(done, first, count).then_some(out)
 }
 
 /// Makes one brick of `fill` on the CPU too, a mixed one if there is one: an error if it differs.
@@ -585,22 +611,6 @@ pub struct Stats {
     pub fallback: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Frame {
-    ms: f64,
-    loading: bool,
-}
-
-/// The GPU time the batches of a frame may take; with no frames at all, the size of one batch.
-fn share_ms(frame: Option<Frame>) -> f64 {
-    match frame {
-        None => LOADING_SHARE_MS,
-        Some(f) if f.loading => LOADING_SHARE_MS,
-        Some(f) if f.ms > SLOW_FRAME_MS => SLOW_SHARE_MS,
-        Some(_) => FRAME_SHARE_MS,
-    }
-}
-
 /// Sizes the batches from what the ones before them took.
 struct Pacer {
     /// GPU ms a brick, its tiles' heights with it. A guess until the first batch.
@@ -638,7 +648,10 @@ impl Pacer {
 
 enum Message {
     Ask(Vec<Region>, bool, Sender<RegionFill>, Weak<()>),
-    Frame(Frame),
+    /// The budget has had a frame.
+    Frame,
+    /// Takes its GPU time from this budget from now on.
+    Join(Share),
     Gpu(Box<Setup>),
     Settled(Sender<()>),
     Stop,
@@ -708,6 +721,7 @@ pub struct FillService {
     sea: f64,
     radius: i32,
     stats: Arc<Mutex<Stats>>,
+    share: Share,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -746,11 +760,14 @@ impl FillService {
         let (sea, radius) = (planet.sea_radius(), planet.map().radius());
         let (device, queue, shared) = (device.clone(), queue.clone(), stats.clone());
         let own = messages.clone();
+        let share = Share::default();
+        let budget = share.clone();
         let worker = std::thread::Builder::new()
             .name("brick fill".to_string())
             .spawn(move || {
                 let maker = HeightMaker::new(planet.map());
                 let mut worker = Worker::new(&planet, &maker, kept, shared);
+                worker.share = budget;
                 let setup = match memory {
                     Ok(memory) => {
                         let planet = planet.clone();
@@ -784,6 +801,7 @@ impl FillService {
             sea,
             radius,
             stats,
+            share,
             worker: Some(worker),
         }
     }
@@ -846,12 +864,23 @@ impl FillService {
     }
 
     /// Tells the service a frame has passed: `frame_ms` is how long it took, and `loading` says
-    /// a loading screen is up, where the GPU may spend more of it on the fill.
+    /// a loading screen is up, where the GPU is not limited. [`FillService::frame_with_gpu`]
+    /// where the frame's GPU time is known.
     pub fn frame(&self, frame_ms: f64, loading: bool) {
-        let _ = self.messages.send(Message::Frame(Frame {
-            ms: frame_ms,
-            loading,
-        }));
+        self.frame_with_gpu(frame_ms, None, loading);
+    }
+
+    /// [`FillService::frame`] with `gpu_ms`, what the frame's own passes took of the GPU of
+    /// late, which says how much of it is free ([`Share`]).
+    pub fn frame_with_gpu(&self, frame_ms: f64, gpu_ms: Option<f64>, loading: bool) {
+        self.share.frame(frame_ms, gpu_ms, loading);
+        let _ = self.messages.send(Message::Frame);
+    }
+
+    /// Takes the service's GPU time from `share` from now on, with whatever else does.
+    pub fn join(&mut self, share: &Share) {
+        self.share = share.clone();
+        let _ = self.messages.send(Message::Join(share.clone()));
     }
 
     pub fn stats(&self) -> Stats {
@@ -970,6 +999,30 @@ struct Job {
     wanted: Weak<()>,
 }
 
+/// What is in a batch.
+enum Load {
+    /// Whole regions, in the order of their bricks.
+    Whole(Vec<Job>),
+    /// The next bricks of the region that is sent in parts.
+    Part,
+}
+
+/// A batch in flight, and the GPU ms it was charged.
+struct Flying {
+    load: Load,
+    estimated_ms: f64,
+}
+
+/// A region that takes more than what is left of a frame's share, sent a part at a time.
+struct Split {
+    job: Job,
+    prepared: Prepared,
+    /// What has come back.
+    fill: RegionFill,
+    /// Whether a part is in flight: no more than one is.
+    flying: bool,
+}
+
 struct Worker<'m> {
     planet: &'m Planet,
     maker: &'m HeightMaker<'m>,
@@ -979,14 +1032,12 @@ struct Worker<'m> {
     waiting: VecDeque<Job>,
     /// The first waiting jobs' bricks, placed: in their order, from the front.
     ready: VecDeque<Prepared>,
-    /// The jobs of the batch in each slot, in the order of its bricks.
-    flying: Vec<Vec<Job>>,
+    /// The batch in each slot.
+    flying: Vec<Option<Flying>>,
+    split: Option<Split>,
     tiles: Tiles,
-    /// The last frame and when it was told, while frames are coming.
-    frame: Option<(Frame, Instant)>,
-    /// The GPU ms this frame's batches may still take, and whether it has had one.
-    credit: f64,
-    sent: bool,
+    /// The GPU time the batches may take.
+    share: Share,
     settled: bool,
     until_settled: Vec<Sender<()>>,
     /// Regions the GPU has made, which says which are made by the CPU too.
@@ -1011,9 +1062,8 @@ impl<'m> Worker<'m> {
             ready: VecDeque::new(),
             flying: Vec::new(),
             tiles: Tiles::new(kept),
-            frame: None,
-            credit: 0.0,
-            sent: false,
+            share: Share::default(),
+            split: None,
             settled: false,
             until_settled: Vec::new(),
             made: 0,
@@ -1026,7 +1076,7 @@ impl<'m> Worker<'m> {
         match setup {
             Ok((pass, limits)) => {
                 lock(&self.stats).limits = Some(limits);
-                self.flying = (0..limits.in_flight).map(|_| Vec::new()).collect();
+                self.flying = (0..limits.in_flight).map(|_| None).collect();
                 self.gpu = Some(pass);
                 self.limits = Some(limits);
             }
@@ -1044,8 +1094,16 @@ impl<'m> Worker<'m> {
         }
         self.gpu = None;
         self.ready.clear();
-        for job in self.flying.drain(..).flatten() {
-            self.waiting.push_front(job);
+        // The oldest last, so that it is first again.
+        for flying in self.flying.drain(..).rev().flatten() {
+            if let Load::Whole(jobs) = flying.load {
+                for job in jobs.into_iter().rev() {
+                    self.waiting.push_front(job);
+                }
+            }
+        }
+        if let Some(split) = self.split.take() {
+            self.waiting.push_front(split.job);
         }
         let mut stats = lock(&self.stats);
         stats.limits = None;
@@ -1053,7 +1111,7 @@ impl<'m> Worker<'m> {
         stats.fallback = Some(why);
     }
 
-    /// Takes in one message; `false` to stop. `framed` is set by a frame.
+    /// Takes in one message; `false` to stop.
     fn take(&mut self, message: Message) -> bool {
         match message {
             Message::Ask(regions, edged, to, wanted) => {
@@ -1064,11 +1122,8 @@ impl<'m> Worker<'m> {
                     wanted: wanted.clone(),
                 }));
             }
-            Message::Frame(frame) => {
-                self.frame = Some((frame, Instant::now()));
-                self.credit = share_ms(Some(frame));
-                self.sent = false;
-            }
+            Message::Frame => {}
+            Message::Join(share) => self.share = share,
             Message::Gpu(setup) => self.settle(*setup),
             Message::Settled(to) => {
                 if !self.settled {
@@ -1080,15 +1135,35 @@ impl<'m> Worker<'m> {
         true
     }
 
-    /// Whether the GPU may have another batch now.
-    fn may_submit(&self) -> bool {
-        let Some(gpu) = &self.gpu else {
-            return false;
+    /// Whether there is something that a batch could take.
+    fn has_work(&self) -> bool {
+        match &self.split {
+            // What waits behind it may go while its part is out.
+            Some(split) => !split.flying || !self.waiting.is_empty(),
+            None => !self.waiting.is_empty(),
+        }
+    }
+
+    /// Whether the GPU may have another batch now, and what of the budget it may take.
+    fn may_submit(&self) -> Option<Allowance> {
+        let gpu = self.gpu.as_ref()?;
+        // Few before the first batch says what one takes.
+        let too_many = self.pacer.largest == 0 && gpu.in_flight() >= FIRST_IN_FLIGHT;
+        if !self.has_work() || gpu.free().is_none() || too_many {
+            return None;
+        }
+        let allow = self.share.allow(gpu.in_flight() == 0)?;
+        if allow.loading || allow.whole {
+            return Some(allow);
+        }
+        let fits = self.pacer.bricks(allow.ms);
+        let next = match &self.split {
+            Some(split) if !split.flying => split.prepared.bricks.len() - split.fill.len(),
+            _ => self.waiting_bricks(),
         };
-        let spent = self.frame.is_some()
-            && self.sent
-            && self.pacer.bricks(self.credit.max(0.0)) < self.waiting_bricks();
-        !self.waiting.is_empty() && gpu.free().is_some() && !spent
+        // A region in one, or a part of it if no other is in parts.
+        let part = self.split.as_ref().is_none_or(|split| !split.flying) && fits >= LEAST_PART;
+        (fits >= next || part).then_some(allow)
     }
 
     fn waiting_bricks(&self) -> usize {
@@ -1097,6 +1172,8 @@ impl<'m> Worker<'m> {
 
     /// Forgets the waiting regions of asks that have been dropped.
     fn drop_cancelled(&mut self) {
+        self.split
+            .take_if(|s| !s.flying && s.job.wanted.strong_count() == 0);
         if self.waiting.iter().all(|job| job.wanted.strong_count() > 0) {
             return;
         }
@@ -1114,10 +1191,9 @@ impl<'m> Worker<'m> {
     /// Makes what is asked for until told to stop.
     fn run(&mut self, inbox: &Receiver<Message>) {
         loop {
-            self.frame = self.frame.filter(|(_, told)| told.elapsed() < NO_FRAME);
             let in_flight = self.gpu.as_ref().map_or(0, Pass::in_flight);
             let work = match self.gpu {
-                Some(_) => self.may_submit(),
+                Some(_) => self.may_submit().is_some(),
                 None => !self.waiting.is_empty(),
             };
             let first = if work {
@@ -1135,22 +1211,16 @@ impl<'m> Worker<'m> {
                     Err(TryRecvError::Empty) => Ok(None),
                     Err(TryRecvError::Disconnected) => Err(()),
                 }
-            } else {
-                // A stopped renderer is noticed.
-                let wait = match self.frame {
-                    Some((_, told)) if !self.waiting.is_empty() => {
-                        Some(NO_FRAME.saturating_sub(told.elapsed()))
-                    }
-                    _ => None,
-                };
-                match wait {
-                    Some(wait) => match inbox.recv_timeout(wait) {
-                        Ok(message) => Ok(Some(message)),
-                        Err(RecvTimeoutError::Timeout) => Ok(None),
-                        Err(RecvTimeoutError::Disconnected) => Err(()),
-                    },
-                    None => inbox.recv().map(Some).map_err(|_| ()),
+            } else if self.gpu.is_some() && self.has_work() {
+                // Until the next frame, or until frames have stopped. Not for long: the budget
+                // may be another's, whose frames wake only it.
+                match inbox.recv_timeout(NAP_FOR_BUDGET.min(NO_FRAME)) {
+                    Ok(message) => Ok(Some(message)),
+                    Err(RecvTimeoutError::Timeout) => Ok(None),
+                    Err(RecvTimeoutError::Disconnected) => Err(()),
                 }
+            } else {
+                inbox.recv().map(Some).map_err(|_| ())
             };
             let Ok(first) = first else {
                 return;
@@ -1168,8 +1238,8 @@ impl<'m> Worker<'m> {
             self.drop_cancelled();
             if self.gpu.is_some() {
                 self.finish_batches();
-                if self.may_submit() {
-                    self.gpu_batch();
+                if let Some(allow) = self.may_submit() {
+                    self.gpu_batch(allow);
                 }
             } else if let Some(job) = self.waiting.pop_front() {
                 self.on_cpu(job);
@@ -1219,72 +1289,109 @@ impl<'m> Worker<'m> {
         };
     }
 
-    /// One batch of the waiting regions, oldest first: as many as the frame has time for, and at
-    /// least one. A region that no batch can hold goes to the CPU.
-    fn gpu_batch(&mut self) {
+    /// One batch: the next part of the region in parts, or else the waiting regions, oldest
+    /// first, as many as the batch's time holds and at least one. In play a region that takes
+    /// more than that is sent in parts; a region that no batch can hold goes to the CPU.
+    fn gpu_batch(&mut self, allow: Allowance) {
         let (Some(limits), Some(slot)) = (self.limits, self.gpu.as_ref().and_then(Pass::free))
         else {
             return;
         };
         let threads = machine::bulk_threads();
-        let share = match self.frame {
-            Some((frame, _)) if !frame.loading => self.credit.max(0.0),
-            _ => share_ms(None),
-        };
-        let want = self.pacer.bricks(share).min(limits.bricks);
-        self.prepare(want, limits, threads);
+        let want = self.pacer.bricks(allow.ms).min(limits.bricks);
         let mut build = Build::default();
-        build.bricks.reserve(want);
         let mut jobs = Vec::new();
         let mut alone = None;
-        while let Some(job) = self.waiting.front() {
-            let count = (job.region.bricks as usize).pow(3);
-            // The first region goes in whatever its size.
-            if !jobs.is_empty() && build.bricks.len() + count > want {
-                break;
+        let in_parts = self.split.as_ref().is_some_and(|split| !split.flying);
+        if !in_parts {
+            self.prepare(want, limits, threads);
+            // Start on parts: in play, one region alone that takes more than what is left.
+            let next = self.waiting_bricks();
+            if !allow.loading
+                && self.split.is_none()
+                && next > want.max(LEAST_PART)
+                && let Some(prepared) = self.ready.pop_front()
+                && let Some(job) = self.waiting.pop_front()
+            {
+                self.split = Some(Split {
+                    fill: RegionFill::empty(job.region),
+                    job,
+                    prepared,
+                    flying: false,
+                });
             }
-            let Some(prepared) = self.ready.front() else {
-                // One that no batch can hold.
-                if jobs.is_empty() {
-                    alone = self.waiting.pop_front();
-                }
-                break;
+        }
+        let part = self.split.as_ref().is_some_and(|split| !split.flying);
+        if let Some(split) = self.split.as_ref().filter(|_| part) {
+            let from = split.fill.len();
+            let left = split.prepared.bricks.len() - from;
+            // All that is left behind a loading screen.
+            let count = if allow.loading {
+                left
+            } else {
+                want.max(LEAST_PART).min(left)
             };
+            let prepared = split.prepared.part(from, count);
             self.tiles
                 .hold(self.planet, self.maker, &prepared.keys, threads);
-            if !build.add(prepared, &self.tiles, limits) {
-                if jobs.is_empty() {
-                    self.ready.pop_front();
-                    alone = self.waiting.pop_front();
-                }
-                break;
+            if !build.add(&prepared, &self.tiles, limits) {
+                alone = self.split.take().map(|split| split.job);
             }
-            self.ready.pop_front();
-            jobs.extend(self.waiting.pop_front());
+        } else {
+            build.bricks.reserve(want);
+            while let Some(job) = self.waiting.front() {
+                let count = (job.region.bricks as usize).pow(3);
+                // The first region goes in whatever its size.
+                if !jobs.is_empty() && build.bricks.len() + count > want {
+                    break;
+                }
+                let Some(prepared) = self.ready.front() else {
+                    // One that no batch can hold.
+                    if jobs.is_empty() {
+                        alone = self.waiting.pop_front();
+                    }
+                    break;
+                };
+                self.tiles
+                    .hold(self.planet, self.maker, &prepared.keys, threads);
+                if !build.add(prepared, &self.tiles, limits) {
+                    if jobs.is_empty() {
+                        self.ready.pop_front();
+                        alone = self.waiting.pop_front();
+                    }
+                    break;
+                }
+                self.ready.pop_front();
+                jobs.extend(self.waiting.pop_front());
+            }
         }
-        if !jobs.is_empty() {
+        if !build.bricks.is_empty() {
             let Some(gpu) = &mut self.gpu else {
                 return;
             };
             let (maker, tiles) = (self.maker, &self.tiles);
-            match caught(|| build.submit(gpu, slot, maker, tiles, threads)) {
+            let estimated_ms = build.bricks.len() as f64 * self.pacer.brick_ms;
+            let submitted = caught(|| build.submit(gpu, slot, maker, tiles, threads));
+            let in_flight = gpu.in_flight();
+            let bytes = gpu.bytes() + gpu.heights().bytes();
+            let load = match self.split.as_mut().filter(|_| part) {
+                Some(split) => {
+                    split.flying = true;
+                    Load::Part
+                }
+                None => Load::Whole(jobs),
+            };
+            // Recorded either way, so that nothing is lost.
+            self.flying[slot] = Some(Flying { load, estimated_ms });
+            match submitted {
                 Ok(()) => {
-                    self.credit -= build.bricks.len() as f64 * self.pacer.brick_ms;
-                    self.sent = true;
-                    let in_flight = gpu.in_flight();
-                    let bytes = gpu.bytes() + gpu.heights().bytes();
-                    self.flying[slot] = jobs;
+                    self.share.charge(estimated_ms);
                     let mut stats = lock(&self.stats);
                     stats.batches += 1;
                     stats.most_in_flight = stats.most_in_flight.max(in_flight);
                     stats.gpu_bytes = bytes;
                 }
-                Err(why) => {
-                    for job in jobs.into_iter().rev() {
-                        self.waiting.push_front(job);
-                    }
-                    self.on_the_cpu_from_here(why);
-                }
+                Err(why) => self.on_the_cpu_from_here(why),
             }
         }
         self.tiles.trim();
@@ -1307,27 +1414,51 @@ impl<'m> Worker<'m> {
                 // The GPU was given up at an earlier batch, and these wait for the CPU.
                 return;
             }
-            let jobs = std::mem::take(&mut self.flying[done.slot]);
+            let Some(flying) = self.flying[done.slot].take() else {
+                continue;
+            };
             self.pacer.ran(done.classes.len(), done.gpu_ms);
+            self.share.charge(done.gpu_ms - flying.estimated_ms);
             {
                 let mut stats = lock(&self.stats);
                 stats.readback_ms += done.readback_ms;
                 stats.gpu_ms += done.gpu_ms;
                 stats.worst_gpu_ms = stats.worst_gpu_ms.max(done.gpu_ms);
             }
-            let mut first = 0;
-            let parts: Vec<(usize, Region)> = jobs
-                .iter()
-                .map(|job| {
-                    let part = (first, job.region);
-                    first += (job.region.bricks as usize).pow(3);
-                    part
-                })
-                .collect();
-            let threads = machine::bulk_threads();
-            let fills = machine::par_map(&parts, 4, threads, |&(first, region)| {
-                decode(&done, first, region)
-            });
+            let (jobs, fills) = match flying.load {
+                Load::Whole(jobs) => {
+                    let mut first = 0;
+                    let parts: Vec<(usize, Region)> = jobs
+                        .iter()
+                        .map(|job| {
+                            let part = (first, job.region);
+                            first += (job.region.bricks as usize).pow(3);
+                            part
+                        })
+                        .collect();
+                    let threads = machine::bulk_threads();
+                    let fills = machine::par_map(&parts, 4, threads, |&(first, region)| {
+                        decode(&done, first, region)
+                    });
+                    (jobs, fills)
+                }
+                Load::Part => {
+                    let Some(mut split) = self.split.take() else {
+                        continue;
+                    };
+                    split.flying = false;
+                    if !split.fill.decode(&done, 0, done.classes.len()) {
+                        // The whole region is the CPU's.
+                        self.on_cpu(split.job);
+                        continue;
+                    }
+                    if split.fill.len() < split.prepared.bricks.len() {
+                        self.split = Some(split);
+                        continue;
+                    }
+                    (vec![split.job], vec![Some(split.fill)])
+                }
+            };
             // No region of a batch is handed out before its checks.
             let mut checks = 0;
             let shelled: Vec<bool> = jobs.iter().map(|job| job.edged).collect();

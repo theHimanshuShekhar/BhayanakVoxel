@@ -218,6 +218,32 @@ fn a_frame_gets_at_most_its_share_and_work_goes_on_without_frames() {
 }
 
 #[test]
+fn a_region_sent_in_parts_has_the_same_bytes() {
+    let planet = planet(1);
+    let (service, _device) = service(&planet, MEMORY);
+    let regions: Vec<Region> = (0..6)
+        .map(|face| ground_region(&planet, 0, face, 0.45, 0.55, 8))
+        .collect();
+    // Frames of 1 ms in play: a share of a tenth of one, which holds no region of 512 bricks.
+    service.frame(1.0, false);
+    let mut asked = service.ask(&regions);
+    let mut fills = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    while asked.left() > 0 {
+        service.frame(1.0, false);
+        std::thread::sleep(Duration::from_micros(200));
+        while let Next::Ready(fill) = asked.poll() {
+            fills.push(fill);
+        }
+        assert!(Instant::now() < until, "{:?}", service.stats());
+    }
+    let stats = service.stats();
+    assert_eq!(stats.gpu_regions as usize, regions.len(), "{stats:?}");
+    assert!(stats.batches > 2 * regions.len() as u64, "{stats:?}");
+    assert_cpu_bytes(&planet, &fills);
+}
+
+#[test]
 fn the_memory_has_a_floor_and_a_ceiling() {
     let profile = |video| machine::Profile {
         video_memory: video,
