@@ -473,7 +473,7 @@ restart. Command: `bench --load-near <place> --region-jobs --gpu-regions off|on`
 | Coast on | 25.6 s | 169.2 s | 0 (2.9 ms) | 288 ms |
 
 - With the GPU on, the ground is not later: 2% to 6% sooner. The coast ranges overlap.
-- Frames are 2.5% (Spawn) and 5.5% (coast) longer. The frame's own passes do not change.
+- Frames are 2.5% (Spawn) and 5.5% (coast) longer. The frame's own passes change by 2% at most.
 - This measures loading only. The load measure never calls `frame()`, so the share in play is
   covered by tests, not by these runs.
 
