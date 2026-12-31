@@ -1117,8 +1117,10 @@ fn load_with_save(
         loader::workers_for(cores),
     );
     // The GPU maker of regions (#562's trial) wants nothing until it has a device.
-    let gpu_regions = loader::gpu_maker::wanted().then(|| {
+    let gpu_regions = loader::gpu_maker::wanted(loader.region_jobs()).then(|| {
         let (maker, handle) = loader::gpu_maker::maker();
+        // A maker is asked by region, so `--gpu-regions on` is enough alone.
+        loader.set_region_jobs(true);
         loader.set_maker(Box::new(maker));
         (planet.clone(), handle)
     });

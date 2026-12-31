@@ -1,6 +1,6 @@
-//! The GPU brick fill (#562) behind the loader's region jobs (#768), **for a timing trial only**:
-//! `--gpu-regions on`. It makes the regions of bricks of level 0 that [`Planet::plain`] accepts
-//! and refuses the rest, which the CPU makes.
+//! The GPU brick fill (#562) behind the loader's region jobs (#768). Where it is wanted
+//! ([`wanted`]) it makes the regions of bricks of level 0 that [`Planet::plain`] accepts and
+//! refuses the rest, which the CPU makes.
 //!
 //! No call of the maker blocks: it sends and receives on channels. One thread checks and asks
 //! the fill, and a few build the families from what comes back. They read the fill's classes where
@@ -11,7 +11,7 @@
 //! layer is not plain, the CPU is asked about each one that a family needs.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -24,8 +24,11 @@ use planet_gen::planet::Planet;
 use planet_gen::planet::plain::{NotPlain, Region as Box3};
 use render::fill::{Asked, Class, FillService, Next, RegionFill, Side};
 
-/// `--gpu-regions on`: the loaders this process makes from now on hand plain regions to the GPU.
-static ON: AtomicBool = AtomicBool::new(false);
+/// `--gpu-regions on|off`, as [`NOT_GIVEN`], [`SWITCHED_ON`] or [`SWITCHED_OFF`].
+static SWITCH: AtomicU8 = AtomicU8::new(NOT_GIVEN);
+const NOT_GIVEN: u8 = 0;
+const SWITCHED_ON: u8 = 1;
+const SWITCHED_OFF: u8 = 2;
 /// `--gpu-edges cpu`: the CPU is asked about the bricks beside a region.
 static CPU_EDGES: AtomicBool = AtomicBool::new(false);
 /// The most regions at once; 0 sizes it from the machine.
@@ -45,7 +48,8 @@ pub fn take_flags(args: &mut Vec<String>) {
         Some(value == yes)
     };
     if let Some(on) = take("--gpu-regions", "on", "off") {
-        ON.store(on, Ordering::Relaxed);
+        let switch = if on { SWITCHED_ON } else { SWITCHED_OFF };
+        SWITCH.store(switch, Ordering::Relaxed);
     }
     if let Some(cpu) = take("--gpu-edges", "cpu", "gpu") {
         CPU_EDGES.store(cpu, Ordering::Relaxed);
@@ -58,8 +62,22 @@ pub fn take_flags(args: &mut Vec<String>) {
     }
 }
 
-pub fn wanted() -> bool {
-    ON.load(Ordering::Relaxed)
+/// Whether the GPU makes the ground on this machine when the command line does not say (#562):
+/// **the one place of the default**. The user chose the GPU for a normal PC (2027-01-01); the
+/// choice for a low-end one is still open, and until it is made the CPU makes its ground as before.
+pub fn default_for(profile: &machine::Profile) -> bool {
+    !profile.is_low_end()
+}
+
+/// Whether the GPU makes the plain regions of ground of a loader that works by region or not
+/// (`by_region`): as `--gpu-regions` says, and without it as [`default_for`] this machine, where
+/// the loader works by region anyway. `--gpu-regions on` turns that on (the caller does).
+pub fn wanted(by_region: bool) -> bool {
+    match SWITCH.load(Ordering::Relaxed) {
+        SWITCHED_ON => true,
+        SWITCHED_OFF => false,
+        _ => by_region && default_for(&machine::profile()),
+    }
 }
 
 const REASONS: [(NotPlain, &str); 7] = [
@@ -157,7 +175,9 @@ impl BrickSource for FillSource<'_> {
         let asking = Instant::now();
         let solid = self.planet.solid_below(level, coord);
         add(&self.counters.edge_ns, asking);
-        self.counters.cpu_edge_bricks.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .cpu_edge_bricks
+            .fetch_add(1, Ordering::Relaxed);
         solid
     }
 
@@ -491,10 +511,11 @@ impl Handle {
             ),
             format!(
                 "LOAD {place}: gpu regions ms a region: plain check {:.3}, waiting for the GPU \
-                 {:.2}, GPU time {:.3}, readback {:.3}, waiting for a thread {:.2}, edge answers \
+                 {:.2}, GPU time {:.3}, submit to back {:.3}, waiting for a thread {:.2}, edge answers \
                  {:.3}, trees and plants {:.2}, making families (with those two) {:.2}, asked to \
                  answered {:.2}",
-                get(&c.plain_ns) as f64 / 1e6
+                get(&c.plain_ns) as f64
+                    / 1e6
                     / (get(&c.accepted) + c.refused.iter().map(get).sum::<u64>()).max(1) as f64,
                 ms(&c.gpu_wait_ns),
                 batch_ms(stats.gpu_ms),
@@ -528,8 +549,9 @@ impl Handle {
     }
 }
 
-/// The fill's side: the GPU, unless the machine is a low-end one.
-pub const SIDE: Side = Side::Auto;
+/// The fill's side once [`wanted`] has said that the GPU makes ground: the choice is made there
+/// and nowhere else.
+pub const SIDE: Side = Side::Gpu;
 
 #[cfg(test)]
 #[path = "gpu_maker_tests.rs"]

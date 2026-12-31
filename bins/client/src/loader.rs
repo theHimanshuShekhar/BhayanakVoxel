@@ -1277,8 +1277,12 @@ impl Loader {
         }
     }
 
+    /// Whether this loader works by region (`--region-jobs`).
+    pub fn region_jobs(&self) -> bool {
+        self.region_jobs.is_some()
+    }
+
     /// Turns region jobs on or off (`--region-jobs`), before anything is asked for.
-    #[cfg(test)]
     pub fn set_region_jobs(&mut self, on: bool) {
         assert!(self.requested.is_empty(), "set before the first request");
         self.region_jobs = on.then_some(intake::JOB_REGION_SHIFT);
