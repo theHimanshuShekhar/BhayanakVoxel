@@ -11,6 +11,7 @@ mod growth;
 mod loader;
 mod mapbuild;
 mod priority;
+mod regions_trial;
 mod scene_trial;
 mod scene_worker;
 mod seed;
@@ -929,8 +930,13 @@ fn generate_ground(
         planet = planet.with_extra_cost(extra);
     }
     // The Spawn is the world map's: it was searched for when the map was built.
-    let ground = planet.spawn();
-    let facing = planet.spawn_facing();
+    let mut ground = planet.spawn();
+    let mut facing = planet.spawn_facing();
+    // Trial (#768): the same load from a shore looking out to sea.
+    if std::env::var("TRIAL_PLACE").is_ok_and(|place| place == "coast") {
+        (ground, facing) = regions_trial::coast_site(&planet);
+        eprintln!("TRIAL_PLACE=coast: {ground:?}");
+    }
     eprintln!(
         "Planet made (Formations' allowance, Spawn) in {:.2?}",
         making.elapsed()
@@ -3258,6 +3264,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(bench::main(args));
         }
+        Some("regions-trial") => return Ok(regions_trial::main(args)),
         Some("scene-trial") => {
             set_tool_planet(planet_flags.resolve_pinned());
             return Ok(scene_trial::main(args));

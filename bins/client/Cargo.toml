@@ -12,6 +12,7 @@ egui.workspace = true
 egui-winit.workspace = true
 net.workspace = true
 planet-gen.workspace = true
+zstd = "0.13"
 render.workspace = true
 save.workspace = true
 sim.workspace = true

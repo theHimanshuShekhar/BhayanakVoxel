@@ -20,6 +20,8 @@ use render::lod::Bands;
 
 type Key = (usize, BrickCoord);
 
+use planet_gen::world_map::WorldMap;
+
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
 /// How a replay takes the arrivals in.
@@ -73,8 +75,10 @@ struct Times {
     group: f64,
 }
 
-struct Recorded {
-    arrivals: Vec<(Arrival, Duration)>,
+pub(crate) struct Recorded {
+    pub(crate) map: std::sync::Arc<WorldMap>,
+    pub(crate) camera: [f64; 3],
+    pub(crate) arrivals: Vec<(Arrival, Duration)>,
     bricks: u64,
     seconds: f64,
 }
@@ -84,15 +88,15 @@ struct Start {
     bands: Bands,
 }
 
-fn start() -> Start {
+fn start(reach: i32) -> Start {
     let (map, _) = world_map();
-    let loaded = load(map, SPAWN_REACH, None, bench_tier()).expect("the Planet loads");
+    let loaded = load(map, reach, None, bench_tier()).expect("the Planet loads");
     let bands = Bands::standard(f64::from(default_bias()));
     Start { loaded, bands }
 }
 
 /// Whether any of the brick is within `radius` Voxels of `from`.
-fn within((level, coord): Key, from: [f64; 3], radius: f64) -> bool {
+pub(crate) fn within((level, coord): Key, from: [f64; 3], radius: f64) -> bool {
     let size = f64::from(8_i32 << level);
     let square: f64 = (0..3)
         .map(|a| {
@@ -115,8 +119,14 @@ fn bricks_in(arrival: &Arrival) -> u64 {
 
 /// Fills the Planet from a standing start as far as `radius` and keeps every arrival.
 fn record(radius: f64, most: u64) -> Recorded {
+    record_from(SPAWN_REACH, radius, most)
+}
+
+/// (#768) As `record`, with a spawn ring of `reach` Voxels made before the recording starts: 0
+/// for a recording that has every brick of the near ground in its arrivals.
+pub(crate) fn record_from(reach: i32, radius: f64, most: u64) -> Recorded {
     let started = Instant::now();
-    let Start { mut loaded, bands } = start();
+    let Start { mut loaded, bands } = start(reach);
     eprintln!("loaded in {:.1} s", started.elapsed().as_secs_f64());
     let camera = loaded.camera.position;
     let began = Instant::now();
@@ -185,6 +195,8 @@ fn record(radius: f64, most: u64) -> Recorded {
         loaded.loader.sync(camera, bands);
     }
     Recorded {
+        map: loaded.map.clone(),
+        camera,
         arrivals,
         bricks,
         seconds: began.elapsed().as_secs_f64(),
@@ -470,7 +482,7 @@ fn publish(
 }
 
 fn replay(recorded: &Recorded, mode: Mode, cap_bytes: usize, picture: bool) -> Replayed {
-    let Start { loaded, .. } = start();
+    let Start { loaded, .. } = start(SPAWN_REACH);
     let Loaded {
         mut store,
         mut scene,
