@@ -133,7 +133,8 @@ fn source() -> String {
     format!(
         "const STRATA_DEPTH_Q: i32 = {};\nconst SNOW_DEPTH_Q: i32 = {};\n\
          const SNOWLINE_Q: i32 = {};\nconst FRAYED_DEPTH: i32 = {};\n\
-         const ICE_THICKNESS: i32 = {};\nconst ICE: u32 = {}u;\nconst WATER: u32 = {}u;\n{SHADER}",
+         const ICE_THICKNESS: i32 = {};\nconst ICE: u32 = {}u;\nconst WATER: u32 = {}u;\n\
+         const REEF: u32 = {}u;\nconst PATCH_SHIFT: u32 = {}u;\nconst REEF_PATCHES: u32 = {}u;\n{SHADER}",
         fill::STRATA_DEPTH * 256,
         fill::SNOW_DEPTH * 256,
         fill::SNOWLINE,
@@ -141,6 +142,9 @@ fn source() -> String {
         fill::ICE_THICKNESS,
         fill::ICE,
         fill::WATER,
+        fill::REEF,
+        fill::PATCH_SHIFT,
+        fill::REEF_PATCHES,
     )
 }
 

@@ -1,6 +1,8 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use planet_gen::biomes;
+use planet_gen::fill::{Filled, ICE, REEF, WATER};
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 
 use super::*;
@@ -127,6 +129,102 @@ fn the_gpu_makes_the_bytes_of_the_cpu() {
         assert!(mixed > 100, "{mixed} mixed bricks");
         assert!(classes(|c| c == Class::Air) > 100);
         assert!(classes(|c| matches!(c, Class::Solid(_))) > 100);
+    }
+}
+
+/// Directions spread evenly over the sphere (a spiral by the golden angle), then directions
+/// along the cube's edge between the faces of +x and +y.
+fn directions() -> impl Iterator<Item = [f64; 3]> {
+    const N: u32 = 20_000;
+    let spread = (0..N).map(|n| {
+        let z = 1.0 - (2.0 * f64::from(n) + 1.0) / f64::from(N);
+        let round = f64::from(n) * 2.399_963_229_728_653;
+        let flat = (1.0 - z * z).sqrt();
+        [flat * round.cos(), flat * round.sin(), z]
+    });
+    let edge = (0..2000).map(|n| {
+        let z = f64::from(n) / 1000.0 - 1.0;
+        let long = (2.0 + z * z).sqrt();
+        [1.0 / long, 1.0 / long, z / long]
+    });
+    spread.chain(edge)
+}
+
+/// The first direction whose ground `wanted` takes: its height in Voxels over the sea, the Biome
+/// there, and whether it is on the cube's edge.
+fn sea_place(
+    planet: &Planet,
+    wanted: impl Fn(f64, &biomes::Biome, bool) -> bool,
+) -> ([f64; 3], f64) {
+    directions()
+        .find_map(|up| {
+            let at = up.map(|c| c * planet.sea_radius());
+            let height = planet.ground_height(at);
+            let biome = biomes::table().get(planet.biome_at(at, 1.0));
+            wanted(height, biome, up[0] == up[1]).then_some((up, height))
+        })
+        .expect("such a sea")
+}
+
+#[test]
+fn the_gpu_makes_the_sea_of_the_cpu() {
+    let planet = planet(1);
+    let (service, _device) = service(&planet, MEMORY);
+    assert_eq!(service.stats().fallback, None);
+    let places = [
+        (
+            "shallow",
+            sea_place(&planet, |h, _, _| (-100.0..-20.0).contains(&h)),
+        ),
+        ("deep", sea_place(&planet, |h, _, _| h < -1200.0)),
+        ("shore", sea_place(&planet, |h, _, _| h.abs() < 4.0)),
+        ("ice", sea_place(&planet, |h, b, _| b.sea_ice && h < -40.0)),
+        (
+            "reef",
+            sea_place(&planet, |h, b, _| {
+                h < -10.0 && h > -f64::from(b.reef_depth) + 10.0
+            }),
+        ),
+        ("edge", sea_place(&planet, |h, _, edge| edge && h < -10.0)),
+    ];
+    let mut regions = Vec::new();
+    for level in 0..4_u8 {
+        let width = 8.0 * f64::from(1_u32 << level);
+        for &(_, (up, height)) in &places {
+            // At the floor, and at the sea's surface.
+            for at in [height, 0.0] {
+                let radius = planet.sea_radius() + at;
+                let region = Region {
+                    level,
+                    first: up.map(|c| (c * radius / width).floor() as i32 - 2),
+                    bricks: 4,
+                };
+                if !regions.contains(&region) {
+                    regions.push(region);
+                }
+            }
+        }
+    }
+    let fills = all_of(&service, &regions);
+    assert_cpu_bytes(&planet, &fills);
+    let maker = HeightMaker::new(planet.map());
+    for fill in &fills {
+        for threads in [1, 4] {
+            assert!(*fill == cpu_fill(&planet, &maker, fill.region, threads));
+        }
+    }
+    // Every kind of sea must be met at every level, or the test did not try it.
+    for level in 0..4_u8 {
+        for want in [WATER, ICE, REEF] {
+            let found = fills.iter().filter(|f| f.region.level == level).any(|f| {
+                (0..f.len()).any(|b| match f.filled(b) {
+                    Filled::Air => false,
+                    Filled::Solid(m) => m == want,
+                    Filled::Mixed(voxels) => voxels.contains(&want),
+                })
+            });
+            assert!(found, "no Material {want} at level {level}");
+        }
     }
 }
 

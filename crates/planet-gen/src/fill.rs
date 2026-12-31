@@ -36,6 +36,13 @@ pub const CELL: i64 = 1 << 16;
 pub const ROCKY: u32 = 1;
 /// [`Column::flags`]: cold enough for snow, where the ground is above the snowline.
 pub const COLD: u32 = 2;
+/// [`Column::flags`], from this bit up: the noise of the patches that a reef grows in, from 0 to
+/// [`PATCH_ONE`] - 1. It is blended between the four columns round a Voxel.
+pub const PATCH_SHIFT: u32 = 18;
+pub const PATCH_ONE: u32 = 1 << (32 - PATCH_SHIFT);
+/// A reef grows where the blended noise is under this: in 0.6 of [`PATCH_ONE`].
+pub const REEF_PATCHES: u32 = PATCH_ONE * 6 / 10;
+pub const REEF: u16 = 66;
 
 pub const DEEP_ROCK: u16 = 13;
 pub const SNOW: u16 = 14;
@@ -68,8 +75,8 @@ pub struct Column {
 
 /// The Biomes' ground as the fill and the shader read it, [`ROW_WORDS`] words a Biome: the count
 /// of layers, the count of colour band pairs, where the subsoil ends, the bedrock, the turf's
-/// depth and Material (-1 with no turf), whether its sea freezes (0 or 1), a word unused, the
-/// layers' ends and Materials, and the band pairs (hard, and soft from bit 16). Depths are in 1/256 Voxel.
+/// depth and Material (-1 with no turf), whether its sea freezes (0 or 1), how deep its sea has
+/// reefs (0 with none), the layers' ends and Materials, and the band pairs (hard, and soft from bit 16). Depths are in 1/256 Voxel.
 pub fn rows() -> Vec<i32> {
     let table = biomes::table();
     let mut out = Vec::new();
@@ -82,6 +89,7 @@ pub fn rows() -> Vec<i32> {
         words[2] = row.strata[1].0 * 256;
         words[3] = i32::from(row.bedrock.0);
         words[6] = i32::from(row.sea_ice);
+        words[7] = row.reef_depth * 256;
         (words[4], words[5]) = row.turf.map_or((-1, -1), |turf| {
             (
                 (turf.depth * 256.0).round() as i32,
@@ -385,10 +393,18 @@ pub(crate) fn column_at(place: &Place, ground: &impl Ground, at: [i32; 3]) -> Co
         .map(|(c, f)| (((c as u32) << 16) + f) / STEP as u32);
     let columns: [Column; 4] =
         std::array::from_fn(|n| ground.column(tile, i + (n & 1), j + (n >> 1)));
-    let mut near = columns[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
-    if near.site >= 0 && columns.iter().all(|c| c.site == near.site) {
-        near.dip = blend4(columns.map(|c| c.dip), du, dv);
+    between(columns, du, dv)
+}
+
+/// The column at `(du, dv)`, both in 1/65536, between four: the nearest one's words, with the
+/// reefs' noise blended, and the bed's dip too where the four are of one bed.
+fn between(four: [Column; 4], du: u32, dv: u32) -> Column {
+    let mut near = four[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
+    if near.site >= 0 && four.iter().all(|c| c.site == near.site) {
+        near.dip = blend4(four.map(|c| c.dip), du, dv);
     }
+    let patch = blend4(four.map(|c| (c.flags >> PATCH_SHIFT) as i32), du, dv);
+    near.flags = near.flags & ((1 << PATCH_SHIFT) - 1) | (patch as u32) << PATCH_SHIFT;
     near
 }
 
@@ -443,6 +459,14 @@ pub(crate) fn material(
     }
     if flags & COLD != 0 && depth < SNOW_DEPTH * 256 && height >= SNOWLINE {
         return SNOW;
+    }
+    // A reef in patches on the shallow floor of a warm sea, in its surface layer.
+    if depth < row[8]
+        && height < 0
+        && height > -row[7]
+        && column.flags >> PATCH_SHIFT < REEF_PATCHES
+    {
+        return REEF;
     }
     if depth < row[4] && height >= column.turf_from {
         return row[5] as u16;
@@ -782,11 +806,8 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
                     .map(|(c, f)| (((c.rem_euclid(step) as u32) << 16) + f) / STEP as u32);
                 let k = (cell[1].div_euclid(step) - first[1]) as usize * count[0]
                     + (cell[0].div_euclid(step) - first[0]) as usize;
-                let four = [k, k + 1, k + count[0], k + count[0] + 1].map(|k| &columns[k]);
-                let mut near = *four[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
-                if near.site >= 0 && four.iter().all(|c| c.site == near.site) {
-                    near.dip = blend4(four.map(|c| c.dip), du, dv);
-                }
+                let four = [k, k + 1, k + count[0], k + count[0] + 1].map(|k| columns[k]);
+                let near = between(four, du, dv);
                 let n = lx as usize | (ly as usize) << 3 | (lz as usize) << 6;
                 voxels[n] = shown(rows, beds, place.level, near, height, at[2]);
             }

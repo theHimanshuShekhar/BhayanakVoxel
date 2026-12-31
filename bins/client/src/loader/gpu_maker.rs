@@ -193,9 +193,8 @@ pub fn status(decision: Decision, maker: Option<&MakerState>, counts: RegionCoun
     }
 }
 
-const REASONS: [(NotPlain, &str); 8] = [
+const REASONS: [(NotPlain, &str); 7] = [
     (NotPlain::Deep, "deep"),
-    (NotPlain::Sea, "sea"),
     (NotPlain::Water, "water"),
     (NotPlain::Glacier, "glacier"),
     (NotPlain::Cave, "cave"),
@@ -322,6 +321,16 @@ impl FillSource<'_> {
     fn inside(&self, coord: BrickCoord) -> bool {
         (0..3).all(|a| (0..self.side).contains(&(coord.0[a] - self.core[a])))
     }
+
+    /// Whether some part of the brick of level 0 is at or under sea level.
+    fn reaches_sea(&self, coord: BrickCoord) -> bool {
+        let nearest = coord.0.map(|c| {
+            let low = f64::from(c) * 8.0;
+            0.0_f64.clamp(low, low + 8.0)
+        });
+        let sea = self.planet.sea_radius();
+        nearest.iter().map(|c| c * c).sum::<f64>() <= sea * sea
+    }
 }
 
 impl FillSource<'_> {
@@ -396,9 +405,9 @@ impl BrickSource for FillSource<'_> {
         true
     }
 
-    // A region the fill makes has no water; beside it there may be some.
+    // The only water of the fill is the sea's: a brick of it wholly over sea level has none.
     fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
-        (level > 0 || (!self.inside(coord) && self.index(coord).is_none()))
+        (level > 0 || self.index(coord).is_none() || self.reaches_sea(coord))
             && self.planet.water_surface_in_reach(level, coord)
     }
 
@@ -407,7 +416,8 @@ impl BrickSource for FillSource<'_> {
     }
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
-        (level > 0 || !self.inside(coord)) && self.planet.clear_water(level, coord)
+        (level > 0 || !self.inside(coord) || self.reaches_sea(coord))
+            && self.planet.clear_water(level, coord)
     }
 
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
