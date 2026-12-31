@@ -4638,7 +4638,13 @@ pub(crate) mod tests {
     /// the orbit levels, where the bricks under one are too many to make from the Planet, so this
     /// is the agreement that can be checked there. It is one step, not the whole way down: each
     /// finer brick is already a sample and not the Planet's majority.
-    const ORBIT_TOLERANCE: [f64; 7] = [0.032, 0.034, 0.033, 0.025, 0.026, 0.024, 0.031];
+    ///
+    /// Level 9 is 0.034: since level 8 is made by the fill (#562), 3.29% of its Voxels differ
+    /// (3.15% before). The level 9 bricks are the same bytes as before. The new differences are
+    /// one rock shown for another (gravel and granite, limestone and sandstone), not air or
+    /// water. The fill's coarse rule above level 8 does not change this count, and takes levels
+    /// 13 to 15 to 3.0% to 4.0%, over their limits.
+    const ORBIT_TOLERANCE: [f64; 7] = [0.034, 0.034, 0.033, 0.025, 0.026, 0.024, 0.031];
 
     /// The brick at `coord` of mip `level` as the pyramid's downsampling makes it from the eight
     /// bricks one level finer that [`Planet::coarse_brick`] generates, by the pyramid's own rule.
@@ -6152,9 +6158,16 @@ pub(crate) mod tests {
                 }
             }
         }
-        // Measured: 6.2 Voxels in all (2.6 with the value noise's exact corner bound; 5.1 before the erosion's receivers were jittered and the canyon country's cliffs steepened), at both ends of a brick, of its 512 Voxels' heights.
+        // Measured: 27.5 Voxels in all, at both ends of a brick, of its 512 Voxels' heights: the
+        // tiles' margin at each end (16), a Voxel and a half more at each end for the points that
+        // a brick's Voxels ask about beside it (3), and about 8.5 of the bounds' own width. The
+        // margin is measured and not proved (see `tiles::MARGIN`). With it taken off, no height
+        // of 3969 bricks at each of levels 0 to 13, on three seeds, left the bounds (#562).
         let mean = loose / f64::from(bricks);
-        assert!(mean < 7.0, "{mean} Voxels loose in all");
+        assert!(
+            mean < 12.0 + 2.0 * tiles::MARGIN,
+            "{mean} Voxels loose in all"
+        );
     }
 
     /// `Planet::adds_at` through a brick's box finds what each point finds alone, in that box
