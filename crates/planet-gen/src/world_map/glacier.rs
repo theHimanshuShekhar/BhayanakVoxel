@@ -307,6 +307,9 @@ impl Glaciers {
     #[inline]
     pub(crate) fn block(&self, face: usize, i: i32, j: i32) -> Option<[i16; 16]> {
         let (size, tile) = (self.size as i32, TILE as i32);
+        if self.index.is_empty() {
+            return None;
+        }
         let mut block = [BARE; 16];
         if i >= 0 && j >= 0 && i + 3 < size && j + 3 < size {
             let n = tiles_along(self.size) as usize;
