@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 use planet_gen::heights::{HeightMaker, NO_ICE, TILE, TileHeights, TileKey};
-use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
+use planet_gen::world_map::scaling::radius_voxels;
+use planet_gen::world_map::{MAX_RADIUS_KM, MIN_RADIUS_KM, TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 
 use super::pass::{Pass, Ran};
 use super::{
@@ -209,6 +210,28 @@ fn the_gpu_makes_the_bytes_of_the_cpu() {
         adapter.get_info().name
     );
     same_bytes(&keys, &want, &got);
+}
+
+/// The smallest Planet, one with no ice at all, and the biggest: the same bytes on every level.
+#[test]
+fn the_smallest_and_the_biggest_planet_have_the_same_bytes_on_both_sides() {
+    let (_, device, queue) = gpu();
+    for (seed, size, km, iced) in [
+        (6, 64, MIN_RADIUS_KM, false),
+        (1, TEST_MAP_SIZE, MAX_RADIUS_KM, true),
+    ] {
+        let map = WorldMap::with_radius(seed, size, radius_voxels(km));
+        assert_eq!(!map.glaciers().is_empty(), iced, "{km} km");
+        let maker = HeightMaker::new(&map);
+        let keys: Vec<TileKey> = (0..16)
+            .flat_map(|level| (0..6).map(move |face| (face, level)))
+            .flat_map(|(face, level)| [[0, 0], [-1, -1]].map(|at| TileKey { face, level, at }))
+            .filter(|&key| maker.holds(key))
+            .collect();
+        let want = maker.tiles(&keys, machine::threads());
+        let mut pass = Pass::new(&device, &queue, &maker, all_pages(&maker)).expect("the passes");
+        same_bytes(&keys, &want, &run(&mut pass, &maker, &keys, 64));
+    }
 }
 
 /// The batch's size and order change nothing, and neither does a pool too small for them all, so
