@@ -1580,6 +1580,14 @@ fn loading_screen(ctx: &egui::Context, progress: &LoadProgress, planet: PlanetCo
         });
 }
 
+/// Whether a loading screen is up: while a Planet is waited for, at first and whenever another is
+/// loaded (a change of Planet, or of what makes the ground). Ground that still fills in after
+/// control is given is play. The screen is drawn by this, and the GPU maker is told it: the
+/// ground's GPU time is limited in play only (`render::share`).
+fn loading_screen_up<T>(loading: &Option<Receiver<T>>) -> bool {
+    loading.is_some()
+}
+
 struct App {
     window: Option<Arc<Window>>,
     /// The display's refresh rate that the clouds' budget is aimed at, as the window's monitor last said.
@@ -2785,7 +2793,7 @@ impl App {
         let mut events = Vec::new();
         let mut panel = self.planet_panel.clone();
         let current_planet = self.planet;
-        let loading = self.loading.is_some();
+        let loading = loading_screen_up(&self.loading);
         let progress = loading.then(|| {
             self.loading_progress
                 .lock()
@@ -3263,7 +3271,11 @@ impl ApplicationHandler for App {
                     self.scene_work.record(scene_started.elapsed());
                 }
                 if let Some(maker) = &self.gpu_maker {
-                    maker.frame(dt * 1e3, self.filling_since.is_some());
+                    let gpu_ms = self
+                        .renderer
+                        .as_ref()
+                        .and_then(|renderer| renderer.timings().total().average());
+                    maker.frame(dt * 1e3, gpu_ms, loading_screen_up(&self.loading));
                 }
                 let ctx = self.gui.as_ref().map(|gui| gui.ctx.clone());
                 // A lost device draws nothing: end with the reason, not a frozen window (#271).
@@ -3427,6 +3439,21 @@ mod tests {
     use brick_store::VoxelCoord;
 
     use super::*;
+
+    /// The life of `App::loading` and `App::filling_since`: the first load, play while the ground
+    /// still fills in, and another load. It does not drive the window's event loop.
+    #[test]
+    fn the_loading_screen_is_up_while_a_planet_is_waited_for_and_not_while_the_ground_fills_in() {
+        let (_sender, receiver) = mpsc::channel::<()>();
+        let mut loading = Some(receiver);
+        assert!(loading_screen_up(&loading), "the first load");
+        // The Planet is handed over; its ground is not all made yet.
+        loading = None;
+        assert!(!loading_screen_up(&loading), "play");
+        let (_sender, receiver) = mpsc::channel::<()>();
+        loading = Some(receiver);
+        assert!(loading_screen_up(&loading), "loading again");
+    }
 
     /// A load-only driver for time to control (#480): the client's [`load`] on the pinned seed's
     /// full-size map, with the machine's profile (`BHAYANAK_PROFILE`), printing each step and
