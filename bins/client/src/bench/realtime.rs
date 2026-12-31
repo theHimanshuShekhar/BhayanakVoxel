@@ -2949,6 +2949,10 @@ struct Session<'a> {
     /// whether it ends as soon as they are all measured: a test's.
     wander: Option<Wander>,
     near_stop: Option<usize>,
+    /// The frames that took a publish of the scene thread and were over [`SLOW_TAKE`] at it, and
+    /// the longest any frame was at it, in ms (#577): taking it in, and writing it to the GPU.
+    slow_takes: u64,
+    longest_take_ms: f64,
     /// The seconds after control at which how coarse the ground near the camera is gets said
     /// (#544); the cold start stops after the last.
     series: Vec<f64>,
@@ -3039,6 +3043,8 @@ impl<'a> Session<'a> {
             score_camera: false,
             wander: None,
             near_stop: None,
+            slow_takes: 0,
+            longest_take_ms: 0.0,
             series: Vec::new(),
             scene_used_peak_bytes: 0,
             scene_used_peak_in: String::new(),
@@ -3084,6 +3090,11 @@ impl<'a> Session<'a> {
             .gpu
             .frame(camera, self.world.scene(), update.as_ref())?;
         let time = began.elapsed();
+        if update.is_some() {
+            let take = followed + gpu.write + gpu.flush + gpu.hardware;
+            self.slow_takes += u64::from(take > SLOW_TAKE);
+            self.longest_take_ms = self.longest_take_ms.max(take.as_secs_f64() * 1e3);
+        }
         let lock_wait = self.look_at_memory();
         if self.quick.is_some() && self.guard_seen.is_none() && self.world.guard_complete() {
             self.guard_seen = Some(Instant::now());
@@ -4235,6 +4246,10 @@ fn one_run(
     })
 }
 
+/// The frame thread's time on one publish of the scene thread that the load measure counts as
+/// long (#577).
+const SLOW_TAKE: Duration = Duration::from_millis(4);
+
 /// How many of [`NEAR_RADII_M`] the load measure waits for: 25, 50 and 100 m.
 const LOAD_NEAR_RADII: usize = 3;
 
@@ -4306,6 +4321,27 @@ pub fn load_near(
         path.publishes,
         path.loader_generating_s,
         path.loader_held_back_s
+    );
+    let work = session.world.stats().work;
+    let share = |part: u64| 100.0 * part as f64 / work.tree_batches.max(1) as f64;
+    println!(
+        "LOAD {place}: tree batches {}, parents a batch {:.1}, batches of 32 or more {:.1}%",
+        work.tree_batches,
+        work.tree_parents as f64 / work.tree_batches.max(1) as f64,
+        share(work.tree_batches_of_32)
+    );
+    let a_brick = |ms: f64| 1e3 * ms / path.arrived_bricks.max(1) as f64;
+    println!(
+        "LOAD {place}: scene thread µs a brick arrived {:.1}, of which tree {:.1}, packing (the rest of arrive) {:.1}",
+        a_brick(t.pack_ms),
+        a_brick(t.pack_select_ms),
+        a_brick(t.pack_arrive_ms - t.pack_select_ms)
+    );
+    println!(
+        "LOAD {place}: frame-thread publishes over {} ms: {}, longest {:.1} ms",
+        SLOW_TAKE.as_millis(),
+        session.slow_takes,
+        session.longest_take_ms
     );
     Ok(())
 }
