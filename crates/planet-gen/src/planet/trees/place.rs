@@ -1511,6 +1511,11 @@ impl Planet {
         {
             return 0.0;
         }
+        // A canopy level grows no tree (#793).
+        if self.canopy_at(level) && matches!(layer, Layer::Trees | Layer::Giants) {
+            let reached = self.canopy_reaches(layer, level, low, high);
+            return if reached { layer.reach().up } else { 0.0 };
+        }
         let size = f64::from(1u32 << level);
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let (lo, hi) = Self::plant_box(layer, low, high, size);

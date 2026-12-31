@@ -126,6 +126,7 @@ mod bark;
 mod blade_columns;
 mod blades;
 mod build;
+pub(in crate::planet) mod canopy;
 #[cfg(test)]
 mod connected;
 mod cover;

@@ -1495,6 +1495,8 @@ impl Planet {
         self.plants
             && (PLANT_PASS_FROM..=PLANT_MAX_LEVEL).contains(&level)
             && level <= self.plant_levels
+            // A canopy is cheap enough to make with its ground (#793).
+            && !self.canopy_at(level)
     }
 
     /// The ground of the brick at `coord` of mip `level` without its Plants, for a level where
@@ -1570,8 +1572,12 @@ impl Planet {
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             // The giants (#528) first, so that they have the air that the other trees' crowns
             // would take.
-            self.plant_layer(trees::Layer::Giants, level, coord, brick);
-            self.plant_trees(level, coord, brick);
+            if self.canopy_at(level) {
+                self.grow_canopy(level, coord, brick);
+            } else {
+                self.plant_layer(trees::Layer::Giants, level, coord, brick);
+                self.plant_trees(level, coord, brick);
+            }
         }
         if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Middle, level, coord, brick);
