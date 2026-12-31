@@ -647,7 +647,9 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             let drawn: Vec<Key> = job.drawn().into_keys().map(|c| (level - 1, c)).collect();
             let near: Vec<bool> = rings
                 .iter()
-                .map(|&r| drawn.iter().any(|&k| in_ring(k, r)))
+                .map(|&r| {
+                    in_ring((level, coord), r) || drawn.iter().any(|&k| in_ring(k, r))
+                })
                 .collect();
             (level - 1, ms, job.built, drawn.len(), near)
         });
@@ -685,20 +687,26 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
 
         for &n in &sizes {
             let k = i32::ilog2(n) as usize;
-            let keys: BTreeSet<Key> = today
-                .drawn
-                .iter()
-                .map(|&(l, c)| (l, BrickCoord(c.0.map(|a| a.div_euclid(n)))))
-                .collect();
+            // The regions that hold the children of any of today's jobs, kept or not: the game
+            // cannot know before it has worked a region that it holds nothing.
+            let region_of = |l: usize, c: BrickCoord| (l, BrickCoord(c.0.map(|a| a.div_euclid(n))));
+            let of_job = |&(level, c): &Key| region_of(level - 1, BrickCoord(c.0.map(|a| a * 2)));
+            let keys: BTreeSet<Key> = today.jobs.iter().map(of_job).collect();
             let keys: Vec<Key> = keys.into_iter().collect();
             let near: Vec<BTreeSet<Key>> = rings
                 .iter()
                 .map(|&ring| {
-                    today
+                    let drawn = today
                         .drawn
                         .iter()
                         .filter(|&&key| in_ring(key, ring))
-                        .map(|&(l, c)| (l, BrickCoord(c.0.map(|a| a.div_euclid(n)))))
+                        .map(|&(l, c)| region_of(l, c));
+                    today
+                        .jobs
+                        .iter()
+                        .filter(|&&key| in_ring(key, ring))
+                        .map(of_job)
+                        .chain(drawn)
                         .collect()
                 })
                 .collect();
@@ -712,8 +720,9 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             let cpu: f64 = regions.iter().map(|r| r.cpu).sum::<f64>() / 1000.0;
             let built: usize = regions.iter().map(|r| r.built).sum();
             let kept: usize = regions.iter().map(|r| r.kept).sum();
+            let empty = regions.iter().filter(|r| r.kept == 0).count();
             println!(
-                "run {run} region{n}: {} regions, {kept} kept of {built} built ({:.1} % empty), {cpu:.1} s CPU, {:.1} us a kept brick, wall {wall:.1} s",
+                "run {run} region{n}: {} regions ({empty} hold nothing), {kept} kept of {built} built ({:.1} % empty), {cpu:.1} s CPU, {:.1} us a kept brick, wall {wall:.1} s",
                 keys.len(),
                 100.0 * (1.0 - kept as f64 / built as f64),
                 cpu * 1e6 / kept as f64
@@ -802,11 +811,14 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             println!(
                 "region{n} tiles: {} distinct, {reads} region-tile reads, {:.2} tiles a region, each read by {:.1} regions",
                 every.len(),
-                reads as f64 / keys.len() as f64,
+                reads as f64 / (keys.len() - empty) as f64,
                 reads as f64 / every.len() as f64
             );
             // Disk: each region alone, and grouped into blocks.
             let coded = machine::par_pieces(regions.len(), threads, |i| {
+                if regions[i].kept == 0 {
+                    return (0, 0, 0.0, 0.0, 0.0);
+                }
                 let streams = &regions[i].streams;
                 let began = Instant::now();
                 let raw = streams.joined();
@@ -823,11 +835,21 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             let raw: usize = coded.iter().map(|c| c.0).sum();
             let small: usize = coded.iter().map(|c| c.1).sum();
             let blocked = in_blocks(
-                &regions.iter().map(|r| &r.streams).collect::<Vec<_>>(),
+                &regions
+                    .iter()
+                    .filter(|r| r.kept > 0)
+                    .map(|r| &r.streams)
+                    .collect::<Vec<_>>(),
                 threads,
             );
             let per = |s: f64| s * 1e6 / kept as f64;
-            let sizes_kib = sorted(coded.iter().map(|c| c.1 as f64 / 1024.0).collect());
+            let sizes_kib = sorted(
+                coded
+                    .iter()
+                    .filter(|c| c.1 > 0)
+                    .map(|c| c.1 as f64 / 1024.0)
+                    .collect(),
+            );
             println!(
                 "region{n} disk per drawn brick: {:.1} B",
                 small as f64 / today.drawn.len() as f64
@@ -848,7 +870,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
                 per(coded.iter().map(|c| c.4).sum()),
             );
             // Digging: what one Edit redoes in a level-0 region that is held loaded.
-            let level0 = || (0..keys.len()).filter(|&i| keys[i].0 == 0);
+            let level0 = || (0..keys.len()).filter(|&i| keys[i].0 == 0 && regions[i].kept > 0);
             let set = sorted(level0().map(|i| regions[i].set_us).collect());
             let code = sorted(level0().map(|i| regions[i].encode_ms).collect());
             let squeeze = sorted(level0().map(|i| coded[i].2 * 1000.0).collect());
@@ -895,4 +917,77 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use planet_gen::world_map::WorldMap;
+
+    use super::*;
+
+    /// A region worked down from the one brick over it holds what a job of every parent in it
+    /// makes, and the same at 1, 4 and all threads.
+    #[test]
+    fn a_region_is_what_the_jobs_of_all_its_parents_make_at_any_thread_count() {
+        let planet = Planet::new(WorldMap::for_tests(crate::SEED));
+        let spawn = planet.spawn();
+        let source = PlanetSource::new(planet);
+        let none = Today {
+            jobs: Vec::new(),
+            made: HashMap::new(),
+            planted: Vec::new(),
+            drawn: BTreeSet::new(),
+        };
+        for (level, k) in [(0, 2), (0, 3), (2, 2)] {
+            let n = 1_i32 << k;
+            let side = 8 * n << level;
+            let region = BrickCoord(spawn.map(|a| (a.floor() as i32).div_euclid(side)));
+            let mut flat = BTreeMap::new();
+            let half = n / 2;
+            for z in 0..half {
+                for y in 0..half {
+                    for x in 0..half {
+                        let at = [x, y, z];
+                        let parent =
+                            BrickCoord(std::array::from_fn(|a| region.0[a] * half + at[a]));
+                        let made = job(&source, level + 1, parent);
+                        for (coord, brick) in made.drawn() {
+                            flat.insert(coord, brick.content_hash());
+                        }
+                    }
+                }
+            }
+            assert!(!flat.is_empty(), "the region at the Spawn has ground");
+            let regions: Vec<BrickCoord> = (0..8)
+                .map(|i| {
+                    BrickCoord(std::array::from_fn(|a| region.0[a] + ((i >> a) & 1)))
+                })
+                .collect();
+            let made = |threads: usize| -> Vec<(usize, Vec<u8>)> {
+                machine::par_pieces(regions.len(), threads, |i| {
+                    let r = region_job(&source, level, k, regions[i], &none, 0.0, false);
+                    let drawn: Vec<u8> = r.hash.to_le_bytes().to_vec();
+                    (r.kept, drawn)
+                })
+            };
+            let one = made(1);
+            for threads in [4, machine::threads()] {
+                assert_eq!(one, made(threads), "level {level}, {n} bricks a side");
+            }
+            let mut hash = 0xcbf2_9ce4_8422_2325;
+            let mut in_order: Vec<(u64, u64)> = flat
+                .iter()
+                .map(|(c, &h)| {
+                    let local = std::array::from_fn(|a| c.0[a] - region.0[a] * n);
+                    (morton(local), h)
+                })
+                .collect();
+            in_order.sort_unstable();
+            for (place, content) in &in_order {
+                hash = mix(mix(hash, *place), *content);
+            }
+            assert_eq!(one[0].0, flat.len(), "level {level}, {n} bricks a side");
+            assert_eq!(one[0].1, hash.to_le_bytes().to_vec());
+        }
+    }
 }
