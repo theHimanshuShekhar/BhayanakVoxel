@@ -10,7 +10,7 @@ use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 use super::pass::{Pass, Ran};
 use super::{
     FRAME_SHARE_MS, Frame, HeightService, LOADING_SHARE_MS, Limits, MEMORY_CEILING, MEMORY_FLOOR,
-    Memory, Pacer, SLOW_SHARE_MS, memory_budget, share_ms,
+    Memory, Pacer, SELF_CHECK, SLOW_SHARE_MS, Side, memory_budget, self_check, share_ms,
 };
 
 pub(super) fn world() -> &'static WorldMap {
@@ -252,7 +252,9 @@ fn the_service_gives_every_ask_its_tiles() {
         slots: 20,
         tiles: 48,
     };
-    let service = HeightService::start(&device, &queue, map.clone(), Memory::Set(limits));
+    let service = HeightService::start(&device, &queue, map.clone(), Ok(Memory::Set(limits)));
+    // Until the GPU is set up the CPU serves, and this test is of the GPU.
+    service.wait_until_settled();
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         // Frames at full speed, then slow ones, then none: asks end all the same.
@@ -347,4 +349,108 @@ fn the_memory_is_the_machines_within_a_floor_and_a_ceiling() {
         ..device
     };
     assert_eq!(Limits::within(MEMORY_CEILING, pages, 8 << 20, &small), None);
+}
+
+/// Every tile of `keys` from a service, in the order of `keys`.
+fn asked(service: &HeightService, keys: &[TileKey]) -> Vec<TileHeights> {
+    let mut got: Vec<Option<TileHeights>> = vec![None; keys.len()];
+    for (key, tile) in service.ask(keys) {
+        let n = keys.iter().position(|&k| k == key).expect("asked");
+        got[n] = Some(tile);
+    }
+    got.into_iter().map(|t| t.expect("every tile")).collect()
+}
+
+fn some_tiles(map: &WorldMap) -> (Vec<TileKey>, Vec<TileHeights>) {
+    let keys: Vec<TileKey> = keys(map).into_iter().step_by(23).collect();
+    let want = HeightMaker::new(map).tiles(&keys, machine::threads());
+    (keys, want)
+}
+
+#[test]
+fn the_side_asked_for_and_the_low_end_machine_choose_the_cpu() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let (keys, want) = some_tiles(&map);
+    let (_, device, queue) = gpu();
+    let big = machine::Profile {
+        threads: 16,
+        video_memory: Some(24 << 30),
+        ..machine::Profile::LOW_END
+    };
+    for (profile, side, on_gpu) in [
+        (machine::Profile::LOW_END, Side::Auto, false),
+        (machine::Profile::LOW_END, Side::Gpu, true),
+        (big, Side::Cpu, false),
+        (big, Side::Auto, true),
+    ] {
+        let service = HeightService::new(&device, &queue, map.clone(), &profile, side);
+        service.wait_until_settled();
+        same_bytes(&keys, &want, &asked(&service, &keys));
+        let stats = service.stats();
+        assert_eq!(stats.fallback.is_none(), on_gpu, "{side:?}: {stats:?}");
+        let gpu = if on_gpu { keys.len() as u64 } else { 0 };
+        assert_eq!(stats.gpu_tiles, gpu, "{side:?}: {stats:?}");
+        assert_eq!(stats.spot_checks > 0, on_gpu, "{side:?}: {stats:?}");
+    }
+    assert_eq!("gpu".parse(), Ok(Side::Gpu));
+    assert!("fast".parse::<Side>().is_err());
+}
+
+#[test]
+fn a_gpu_that_makes_other_bytes_fails_the_self_check() {
+    let map = world();
+    let maker = HeightMaker::new(map);
+    let (_, device, queue) = gpu();
+    assert!(
+        SELF_CHECK
+            .iter()
+            .any(|&(face, level, at)| { maker.holds(TileKey { face, level, at }) })
+    );
+    let mut right = Pass::new(&device, &queue, &maker, all_pages(&maker)).expect("a pass");
+    assert_eq!(self_check(&mut right, &maker), Ok(()));
+    // A pass with another world's data.
+    let other = WorldMap::with_radius(2, TEST_MAP_SIZE, TEST_RADIUS);
+    let theirs = HeightMaker::new(&other);
+    let mut wrong = Pass::new(&device, &queue, &theirs, all_pages(&maker)).expect("a pass");
+    let why = self_check(&mut wrong, &maker).expect_err("other bytes");
+    assert!(why.starts_with("self-check"), "{why}");
+}
+
+#[test]
+fn a_lost_or_lesser_device_loses_no_tile() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let (keys, want) = some_tiles(&map);
+    let limits = Limits {
+        slots: 64,
+        tiles: 32,
+    };
+    let start = |device: &wgpu::Device, queue: &wgpu::Queue| {
+        let memory = Ok(Memory::Set(limits));
+        let service = HeightService::start(device, queue, map.clone(), memory);
+        service.wait_until_settled();
+        service
+    };
+    // Lost in use: what is asked after comes from the CPU.
+    let (_, device, queue) = gpu();
+    let service = start(&device, &queue);
+    assert_eq!(service.stats().fallback, None);
+    device.destroy();
+    same_bytes(&keys, &want, &asked(&service, &keys));
+    let stats = service.stats();
+    assert!(stats.fallback.is_some(), "{stats:?}");
+    assert_eq!(stats.cpu_tiles, keys.len() as u64, "{stats:?}");
+    // A device that binds too few buffers for the pass.
+    let (adapter, ..) = gpu();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 4,
+            ..wgpu::Limits::default()
+        },
+        ..Default::default()
+    }))
+    .expect("a device");
+    let service = start(&device, &queue);
+    let why = service.stats().fallback.expect("the CPU");
+    assert!(why.contains("storage buffers"), "{why}");
+    same_bytes(&keys, &want, &asked(&service, &keys));
 }

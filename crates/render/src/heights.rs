@@ -4,12 +4,18 @@
 //! [`HeightService`] takes asks from any thread and hands back whole tiles. One worker thread
 //! merges what is waiting into one batch of the GPU, at most one batch a frame, sized so that
 //! the pass keeps within its share of the frame.
+//!
+//! The CPU makes the tiles instead while the GPU is being set up, and for good if the GPU lacks
+//! something, has too little memory, is lost, or once makes other bytes than the CPU: at the
+//! self-check of the start, or at the one tile in [`SPOT_CHECK`] that is made both ways after
+//! it (ADR 0003). Nothing asked for is lost in any of these.
 
 mod pass;
 #[cfg(test)]
 mod tests;
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -19,7 +25,7 @@ use planet_gen::heights::gpu::holds;
 use planet_gen::heights::{HeightMaker, TileHeights, TileKey};
 use planet_gen::world_map::WorldMap;
 
-use pass::{MOST_CORNERS, MOST_TILES, PAGE_BYTES, Pass, TILE_BYTES};
+use pass::{MOST_CORNERS, MOST_TILES, PAGE_BYTES, Pass, Ran, TILE_BYTES};
 
 /// The GPU time in ms the service aims to take a frame. The ticket's limit is 4 ms, and a batch
 /// is sized from the ones before it, so it aims below.
@@ -43,6 +49,44 @@ const MEMORY_SHARE: u64 = 48;
 const SPARE_BYTES: u64 = 24 << 20;
 /// With fewer pages of the World map than this, the CPU does it better.
 const LEAST_SLOTS: u64 = 256;
+/// One tile in this many that the GPU makes is made by the CPU too, and compared.
+const SPOT_CHECK: u64 = 128;
+/// The tiles the self-check makes both ways: the middle of every face at near and far levels,
+/// a pole's ice among them, and two off the middle.
+const SELF_CHECK: [(u8, u8, [i32; 2]); 8] = [
+    (0, 0, [0, 0]),
+    (1, 3, [-1, 0]),
+    (2, 8, [0, -1]),
+    (3, 6, [0, 0]),
+    (4, 5, [-7, 11]),
+    (5, 1, [13, -5]),
+    (0, 9, [-1, -1]),
+    (2, 4, [3, 2]),
+];
+
+/// Which side is to make the tiles: what a command line switch says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Side {
+    /// The GPU where it can, but the CPU on a low-end machine.
+    #[default]
+    Auto,
+    Cpu,
+    /// The GPU on a low-end machine too. Every other reason for the CPU holds.
+    Gpu,
+}
+
+impl std::str::FromStr for Side {
+    type Err = String;
+
+    fn from_str(word: &str) -> Result<Side, String> {
+        match word {
+            "auto" => Ok(Side::Auto),
+            "cpu" => Ok(Side::Cpu),
+            "gpu" => Ok(Side::Gpu),
+            _ => Err(format!("`{word}` is not auto, cpu or gpu")),
+        }
+    }
+}
 
 /// The GPU memory the service may hold on the machine of `profile`. On the biggest it holds the
 /// whole World map.
@@ -72,6 +116,7 @@ impl Limits {
         // Twice: the pass writes them, and the CPU reads them back from a copy.
         let tiles = (budget / 4 / (2 * TILE_BYTES))
             .min(binding / TILE_BYTES)
+            .min(u64::from(device.max_compute_workgroups_per_dimension) / 64)
             .min(MOST_TILES as u64);
         let taken = ice_bytes + tiles * 2 * TILE_BYTES + SPARE_BYTES;
         let slots = (budget.saturating_sub(taken).min(binding) / PAGE_BYTES).min(pages as u64);
@@ -91,6 +136,9 @@ enum Memory {
     Set(Limits),
 }
 
+/// The GPU's side once it has passed the self-check, or why the CPU serves.
+type Setup = Result<(Pass, Limits), String>;
+
 /// What the service has done so far.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stats {
@@ -103,6 +151,8 @@ pub struct Stats {
     pub worst_gpu_ms: f64,
     /// What the GPU holds of the World map and of one batch.
     pub limits: Option<Limits>,
+    /// Tiles of the GPU that the CPU made too.
+    pub spot_checks: u64,
     /// Why the GPU makes no tiles, if it does not.
     pub fallback: Option<String>,
 }
@@ -116,6 +166,8 @@ struct Frame {
 enum Message {
     Ask(Vec<TileKey>, Sender<(TileKey, TileHeights)>),
     Frame(Frame),
+    Gpu(Box<Setup>),
+    Settled(Sender<()>),
     Stop,
 }
 
@@ -163,15 +215,20 @@ pub struct HeightService {
 
 impl HeightService {
     /// The service for `map`'s Planet on `device`, on the machine of `profile`
-    /// (`machine::profile()`). It returns at once: the worker thread sets itself up, and asks
-    /// wait for that.
+    /// (`machine::profile()`), with the tiles made on `side`. It returns at once, and serves
+    /// from the CPU until the GPU is set up.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         map: Arc<WorldMap>,
         profile: &machine::Profile,
+        side: Side,
     ) -> HeightService {
-        let memory = Memory::Budget(memory_budget(profile));
+        let memory = match side {
+            Side::Cpu => Err("the CPU was asked for".to_string()),
+            Side::Auto if profile.is_low_end() => Err("a low-end machine".to_string()),
+            Side::Auto | Side::Gpu => Ok(Memory::Budget(memory_budget(profile))),
+        };
         Self::start(device, queue, map, memory)
     }
 
@@ -179,17 +236,43 @@ impl HeightService {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         map: Arc<WorldMap>,
-        memory: Memory,
+        memory: Result<Memory, String>,
     ) -> HeightService {
         let (messages, inbox) = mpsc::channel();
         let stats = Arc::new(Mutex::new(Stats::default()));
         let radius = map.radius();
         let (device, queue, shared) = (device.clone(), queue.clone(), stats.clone());
+        let own = messages.clone();
         let worker = std::thread::Builder::new()
             .name("tile heights".to_string())
             .spawn(move || {
                 let maker = HeightMaker::new(&map);
-                Worker::new(&maker, &device, &queue, memory, shared).run(&inbox);
+                let mut worker = Worker::new(&maker, shared);
+                let setup = match memory {
+                    Ok(memory) => {
+                        let map = map.clone();
+                        let thread = std::thread::Builder::new()
+                            .name("tile heights setup".to_string())
+                            .spawn(move || {
+                                let made = caught(|| {
+                                    set_up(&device, &queue, &HeightMaker::new(&map), memory)
+                                });
+                                // The service may be gone by now.
+                                let _ = own.send(Message::Gpu(Box::new(made)));
+                            })
+                            .expect("a thread to set up tile heights");
+                        Some(thread)
+                    }
+                    Err(why) => {
+                        worker.settle(Err(why));
+                        None
+                    }
+                };
+                worker.run(&inbox);
+                if let Some(setup) = setup {
+                    // It has caught its own panic.
+                    let _ = setup.join();
+                }
             })
             .expect("a thread for tile heights");
         HeightService {
@@ -198,6 +281,15 @@ impl HeightService {
             stats,
             worker: Some(worker),
         }
+    }
+
+    /// Waits until it is settled which side makes the tiles from here on; [`Stats::fallback`]
+    /// then says why if it is the CPU.
+    pub fn wait_until_settled(&self) {
+        let (sender, settled) = mpsc::channel();
+        let _ = self.messages.send(Message::Settled(sender));
+        // An error is a worker that is gone, which has settled it too.
+        let _ = settled.recv();
     }
 
     /// Asks for the tiles `keys`, from any thread.
@@ -246,6 +338,63 @@ fn lock(stats: &Mutex<Stats>) -> MutexGuard<'_, Stats> {
     stats.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs `work`, with a panic of it as an error: wgpu panics on some errors of a device.
+fn caught<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err("the GPU code panicked".to_string()))
+}
+
+/// The pass with its memory on `device`, if it makes the CPU's bytes.
+fn set_up(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    maker: &HeightMaker<'_>,
+    memory: Memory,
+) -> Setup {
+    let limits = match memory {
+        Memory::Budget(budget) => {
+            let pages = 6 * (maker.pages_along() * maker.pages_along()) as usize;
+            let ice_bytes = 4 * maker.glaciers().words.len() as u64;
+            Limits::within(budget, pages, ice_bytes, &device.limits())
+                .ok_or_else(|| format!("{} MiB of GPU memory are too few", budget >> 20))?
+        }
+        #[cfg(test)]
+        Memory::Set(limits) => limits,
+    };
+    let mut pass = Pass::new(device, queue, maker, limits.slots)?;
+    self_check(&mut pass, maker)?;
+    Ok((pass, limits))
+}
+
+/// Makes a few tiles both ways: an error if any byte differs.
+fn self_check(pass: &mut Pass, maker: &HeightMaker<'_>) -> Result<(), String> {
+    let threads = machine::bulk_threads();
+    let keys: Vec<TileKey> = (SELF_CHECK.iter())
+        .map(|&(face, level, at)| TileKey { face, level, at })
+        .filter(|&key| maker.holds(key))
+        .collect();
+    let mut checked = 0;
+    for (key, want) in keys.iter().zip(maker.tiles(&keys, threads)) {
+        let pages = maker.pages_of(*key);
+        // A tile the pool cannot hold is one the CPU makes anyway.
+        if pages.len() > pass.slots() {
+            continue;
+        }
+        let ran = pass.run(maker, &[*key], &pages, threads)?;
+        match &ran.tiles[0] {
+            Some(got) if *got != want => {
+                return Err(format!("self-check: the GPU makes other bytes at {key:?}"));
+            }
+            Some(_) => checked += 1,
+            None => {}
+        }
+    }
+    if checked == 0 {
+        return Err("self-check: the GPU made no tile".to_string());
+    }
+    Ok(())
+}
+
 /// The GPU time a batch may take, given the last frame; with no frames at all, as in loading.
 fn share_ms(frame: Option<Frame>) -> f64 {
     match frame {
@@ -289,6 +438,28 @@ impl Pacer {
     }
 }
 
+/// Makes on the CPU too those tiles of a batch that are one in [`SPOT_CHECK`], counted from
+/// `made` tiles before it: how many, or an error if any byte differs. No tile of a batch is
+/// handed out before its checks.
+fn spot_check(
+    maker: &HeightMaker<'_>,
+    keys: &[TileKey],
+    ran: &Ran,
+    made: u64,
+) -> Result<u64, String> {
+    let checked: Vec<usize> = (0..keys.len())
+        .filter(|&n| (made + n as u64).is_multiple_of(SPOT_CHECK) && ran.tiles[n].is_some())
+        .collect();
+    let of: Vec<TileKey> = checked.iter().map(|&n| keys[n]).collect();
+    let want = maker.tiles(&of, machine::bulk_threads());
+    for (&n, want) in checked.iter().zip(want) {
+        if ran.tiles[n].as_ref() != Some(&want) {
+            return Err(format!("the GPU made other bytes at {:?}", keys[n]));
+        }
+    }
+    Ok(checked.len() as u64)
+}
+
 /// A tile asked for, and where it goes.
 struct Job {
     key: TileKey,
@@ -310,50 +481,54 @@ struct Worker<'m> {
     waiting: VecDeque<Job>,
     /// The last frame and when it was told, while frames are coming.
     frame: Option<(Frame, Instant)>,
+    /// Whether the GPU's setup has ended, and who waits for that.
+    settled: bool,
+    until_settled: Vec<Sender<()>>,
+    /// Tiles the GPU has made, which says which are made by the CPU too.
+    made: u64,
     stats: Arc<Mutex<Stats>>,
 }
 
 impl<'m> Worker<'m> {
-    fn new(
-        maker: &'m HeightMaker<'m>,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        memory: Memory,
-        stats: Arc<Mutex<Stats>>,
-    ) -> Worker<'m> {
-        let limits = match memory {
-            Memory::Budget(budget) => {
-                let pages = 6 * (maker.pages_along() * maker.pages_along()) as usize;
-                let ice_bytes = 4 * maker.glaciers().words.len() as u64;
-                Limits::within(budget, pages, ice_bytes, &device.limits())
-                    .ok_or_else(|| format!("{} MiB of GPU memory are too few", budget >> 20))
-            }
-            #[cfg(test)]
-            Memory::Set(limits) => Ok(limits),
-        };
-        let made = limits.and_then(|limits| {
-            let pass = Pass::new(device, queue, maker, limits.slots)?;
-            Ok((pass, limits))
-        });
-        let (gpu, limits) = match made {
-            Ok((pass, limits)) => {
-                lock(&stats).limits = Some(limits);
-                (Some(pass), limits)
-            }
-            Err(why) => {
-                lock(&stats).fallback = Some(why);
-                (None, Limits { slots: 0, tiles: 0 })
-            }
-        };
+    fn new(maker: &'m HeightMaker<'m>, stats: Arc<Mutex<Stats>>) -> Worker<'m> {
         Worker {
             maker,
-            gpu,
-            limits,
+            gpu: None,
+            limits: Limits { slots: 0, tiles: 0 },
             pacer: Pacer::new(),
             waiting: VecDeque::new(),
             frame: None,
+            settled: false,
+            until_settled: Vec::new(),
+            made: 0,
             stats,
         }
+    }
+
+    /// The setup has ended: the GPU serves, or the CPU for good.
+    fn settle(&mut self, setup: Setup) {
+        match setup {
+            Ok((pass, limits)) => {
+                lock(&self.stats).limits = Some(limits);
+                self.gpu = Some(pass);
+                self.limits = limits;
+            }
+            Err(why) => self.on_the_cpu_from_here(why),
+        }
+        self.settled = true;
+        self.until_settled.clear();
+    }
+
+    /// Gives the GPU up and frees its memory.
+    fn on_the_cpu_from_here(&mut self, why: String) {
+        // A side asked for, or chosen for the machine, is nothing wrong.
+        if why != "the CPU was asked for" && why != "a low-end machine" {
+            eprintln!("warning: tile heights are made on the CPU: {why}");
+        }
+        self.gpu = None;
+        let mut stats = lock(&self.stats);
+        stats.limits = None;
+        stats.fallback = Some(why);
     }
 
     /// Takes in one message; `false` to stop. `framed` is set by a frame.
@@ -369,6 +544,12 @@ impl<'m> Worker<'m> {
             Message::Frame(frame) => {
                 self.frame = Some((frame, Instant::now()));
                 *framed = true;
+            }
+            Message::Gpu(setup) => self.settle(*setup),
+            Message::Settled(to) => {
+                if !self.settled {
+                    self.until_settled.push(to);
+                }
             }
             Message::Stop => return false,
         }
@@ -469,15 +650,24 @@ impl<'m> Worker<'m> {
             jobs.push(job);
         }
         let keys: Vec<TileKey> = jobs.iter().map(|j| j.key).collect();
-        match gpu.run(self.maker, &keys, &pages, machine::bulk_threads()) {
-            Ok(ran) => {
+        let maker = self.maker;
+        let made = self.made;
+        let ran = caught(|| {
+            let ran = gpu.run(maker, &keys, &pages, machine::bulk_threads())?;
+            let checks = spot_check(maker, &keys, &ran, made)?;
+            Ok((ran, checks))
+        });
+        match ran {
+            Ok((ran, checks)) => {
                 if !jobs.is_empty() {
                     self.pacer.ran(jobs.len(), ran.gpu_ms);
+                    self.made += jobs.len() as u64;
                     let mut stats = lock(&self.stats);
                     stats.batches += 1;
                     stats.gpu_ms += ran.gpu_ms;
                     stats.worst_gpu_ms = stats.worst_gpu_ms.max(ran.gpu_ms);
                     stats.gpu_tiles += ran.tiles.iter().flatten().count() as u64;
+                    stats.spot_checks += checks;
                 }
                 for (job, tile) in jobs.into_iter().zip(ran.tiles) {
                     match tile {
@@ -488,9 +678,7 @@ impl<'m> Worker<'m> {
             }
             Err(why) => {
                 // Nothing asked for is lost: these wait again, for the CPU.
-                lock(&self.stats).fallback = Some(why);
-                self.gpu = None;
-                lock(&self.stats).limits = None;
+                self.on_the_cpu_from_here(why);
                 for job in jobs.into_iter().rev() {
                     self.waiting.push_front(job);
                 }
