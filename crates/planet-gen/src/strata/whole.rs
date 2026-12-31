@@ -394,10 +394,9 @@ impl<'a> Tables<'a> {
 
     /// Whether any bed still has a step for Voxels of `level`.
     pub fn stepped_at(&self, level: u32) -> bool {
-        self.strata
-            .beds
-            .iter()
-            .any(|b| b.strength > 0.0 && size_fade((b.thickness * 256.0).round() as u32, level) > 0)
+        self.strata.beds.iter().any(|b| {
+            b.strength > 0.0 && size_fade((b.thickness * 4096.0).round() as u32, level) > 0
+        })
     }
 
     /// Trial #562 part 6: today's step, with the Province cell kept in `cache` as a game column

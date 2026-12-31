@@ -115,3 +115,17 @@ fn the_cell_table_is_the_same_on_1_4_and_all_threads() {
         assert_eq!(tables.cells_on(&boxes, threads).words, one.words);
     }
 }
+
+#[test]
+fn the_levels_with_a_step_are_the_same_as_in_f64() {
+    let tables = Tables::new(world());
+    for level in 0..24 {
+        assert_eq!(
+            tables.stepped_at(level),
+            f64::from(1_u32 << level) < tables.strata.none_from,
+            "level {level}, no step from {} Voxels",
+            tables.strata.none_from
+        );
+    }
+    println!("no step from {} Voxels wide", tables.strata.none_from);
+}

@@ -193,6 +193,23 @@ pub fn column_today(
     size: f64,
     cache: &mut Caches,
 ) -> f64 {
+    let [ground, ice, _] = column_parts_today(map, strata, point, size, cache);
+    if ice > ground && (ground >= 0.0 || ice > 0.0) {
+        ice
+    } else {
+        ground
+    }
+}
+
+/// [`column_today`] before the cover: `[ground, ice top, height before the strata step]`,
+/// the ice negative infinity where there is none.
+pub fn column_parts_today(
+    map: &WorldMap,
+    strata: &whole::Tables,
+    point: [f64; 3],
+    size: f64,
+    cache: &mut Caches,
+) -> [f64; 3] {
     let radius = (point[0] * point[0] + point[1] * point[1] + point[2] * point[2]).sqrt();
     let fields = map.fields_at_sized(point, size, &mut cache.0.warp);
     let detail = cache
@@ -208,10 +225,5 @@ pub fn column_today(
             size,
             &mut cache.0.strata,
         );
-    let ice = fields.ice;
-    if ice > ground && (ground >= 0.0 || ice > 0.0) {
-        ice
-    } else {
-        ground
-    }
+    [ground, fields.ice, height]
 }

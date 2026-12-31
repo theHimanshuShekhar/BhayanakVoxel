@@ -17,6 +17,8 @@ mod part1;
 
 #[path = "ground_gpu_trial_2b/frame.rs"]
 mod frame;
+#[path = "ground_gpu_trial_2b/ice_why.rs"]
+mod ice_why;
 #[path = "ground_gpu_trial_2b/proofs.rs"]
 mod proofs;
 #[path = "ground_gpu_trial_2b/twin_time.rs"]
@@ -1487,71 +1489,12 @@ fn ice_counts(texels: &Texels, ice: &Ice, words: &[[i32; WORDS]]) -> [usize; 4] 
         let (block, _, _) = ice.block(face, x, y);
         let has = w[18] != NO_ICE;
         counts[0] += usize::from(has);
-        counts[1] += usize::from(covers(w[18], w[11]));
+        counts[1] += usize::from(covers(w[18], w[11] + w[23]));
         counts[2] += usize::from(has && block.contains(&BARE));
         let [i, j] = [x, y].map(|c| (c - 0x8000) >> 16);
         counts[3] += usize::from(has && [i, j].into_iter().any(|c| c < 1 || c + 2 >= size));
     }
     counts
-}
-
-/// The ice and the surface with it, against today's (without rivers).
-fn ice_against_today(
-    map: &WorldMap,
-    sea: f64,
-    keys: &[part1::TileKey],
-    twin: &[[i32; WORDS]],
-    threads: usize,
-) {
-    let directions: Vec<[f64; 3]> =
-        machine::par_map(keys, 1, threads, |&key| tile_directions(key, sea))
-            .into_iter()
-            .flatten()
-            .collect();
-    // Level 0 heights are compared only, as `height_today` samples at 1 Voxel.
-    let indices: Vec<usize> = (0..directions.len()).collect();
-    let rows = machine::par_map(&indices, POINTS, threads, |&i| {
-        let point = directions[i].map(|c| c * sea);
-        let mut cache = trial::Caches::default();
-        let theirs = trial::ice_today(map, point, &mut cache);
-        let height = trial::height_today(map, point, &mut cache);
-        let ours = twin[i][18];
-        let top = f64::from(ours) / 256.0;
-        let both = ours != NO_ICE && theirs.is_finite();
-        let covered = theirs > height && (height >= 0.0 || theirs > 0.0);
-        let surface = if covered { theirs } else { height };
-        (
-            both.then(|| (top - theirs).abs() * MM),
-            covered.then(|| (f64::from(twin[i][19]) / 256.0 - surface).abs() * MM),
-            (ours != NO_ICE) != theirs.is_finite(),
-        )
-    });
-    println!("\n| against today, where (mm) | points | mean | p99 | worst |");
-    println!("|---|--:|--:|--:|--:|");
-    for (name, values) in [
-        (
-            "ice top, both have ice",
-            rows.iter().filter_map(|r| r.0).collect::<Vec<f64>>(),
-        ),
-        (
-            "surface, today's is ice and both have ice",
-            rows.iter().filter(|r| !r.2).filter_map(|r| r.1).collect(),
-        ),
-        (
-            "surface, where only one has ice",
-            rows.iter().filter(|r| r.2).filter_map(|r| r.1).collect(),
-        ),
-    ] {
-        let points = values.len();
-        if points > 0 {
-            let (mean, p99, worst) = mean_p99_worst(values);
-            println!("| {name} | {points} | {mean:.2} | {p99:.2} | {worst:.2} |");
-        }
-    }
-    println!(
-        "Points where only one of the two has ice: {}",
-        rows.iter().filter(|r| r.2).count()
-    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2070,6 +2013,7 @@ fn main() {
     let mut proofs_only = false;
     let mut frame_time = false;
     let mut twin_time_only = false;
+    let mut ice_only = false;
     let mut seconds = 40.0;
     let mut options = frame::Options::default();
     let mut args = std::env::args().skip(1);
@@ -2086,6 +2030,7 @@ fn main() {
             "--proofs" => proofs_only = true,
             "--frame" => frame_time = true,
             "--twin" => twin_time_only = true,
+            "--ice" => ice_only = true,
             "--twin-seconds" => seconds = value(&mut args, &arg),
             "--budget" => options.budget_ms = value(&mut args, &arg),
             "--tiles" => options.tiles = value(&mut args, &arg),
@@ -2167,6 +2112,27 @@ fn main() {
         }
         return;
     }
+    if ice_only {
+        let keys = ice_tiles(map, &ice, sea, if exact { 32 } else { 64 });
+        let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
+        let mut ridged = ridges(&params, &records, threads);
+        ridged.cells = strata.cells(&params, &records).words;
+        let twin = Twin {
+            texels: &texels,
+            params: &params,
+            salts: part1::detail_salts(SEED),
+            corners: twin_corners(&texels, &params, &ridged, threads),
+            ice: &ice,
+            strata: &strata,
+        };
+        let words = twin.all(&ridged, &records, threads);
+        println!(
+            "Output hash of the twin's words: {:016x}",
+            fnv(words.as_flattened())
+        );
+        ice_why::explain(&twin, map, sea, &keys, &words, threads);
+        return;
+    }
     let mut trial_gpu = Trial::new(adapter, &texels, &ice, &strata.beds, &params);
     let places = places(&planet, threads);
     if proofs_only {
@@ -2242,7 +2208,7 @@ fn main() {
             "Points with ice: {has}; covered by it: {covered}; with ice and bare texels about \
              them: {mixed}; with ice and texels across a face's edge: {seam}"
         );
-        ice_against_today(map, sea, &ice_keys, &words, threads);
+        ice_why::explain(&twin, map, sea, &ice_keys, &words, threads);
     }
 
     // Made-up ice along the faces' edges: tiles on the cube's corners and edges' middles.
