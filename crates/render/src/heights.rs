@@ -51,6 +51,11 @@ const SPARE_BYTES: u64 = 24 << 20;
 /// Ridged corners of a batch on any budget, and the bytes of one.
 const LEAST_CORNERS: u32 = 1 << 21;
 const CORNER_BYTES: u64 = 8;
+/// Batches in flight, and before the first has said what a tile takes. Each has a read back
+/// buffer, and each holds at most this part of the tiles, so that the buffers hold no more than
+/// the tiles do.
+const MOST_BATCHES: usize = 4;
+const FIRST_BATCHES: usize = 1;
 /// Tiles of a level not yet measured in one batch.
 const FIRST_OF_A_LEVEL: usize = 4;
 /// The CPU helps with what the GPU would not make in this many frames.
@@ -702,7 +707,15 @@ impl<'m> Worker<'m> {
         while self.gpu.is_some() && self.waiting.tiles.waiting() > 0 {
             // Nor far ahead of the checks: what waits for them is memory too.
             let unchecked: usize = self.checking.iter().map(|c| c.keys.len()).sum();
-            if self.flying >= self.limits.tiles.min(MOST_TILES) || unchecked > self.limits.tiles {
+            let most = if self.tile_ms == 0.0 {
+                FIRST_BATCHES
+            } else {
+                MOST_BATCHES
+            };
+            if self.flights.len() >= most
+                || self.flying >= self.limits.tiles.min(MOST_TILES)
+                || unchecked > self.limits.tiles
+            {
                 return;
             }
             let Some(allow) = self.share.allow(self.flights.is_empty()) else {
@@ -722,7 +735,13 @@ impl<'m> Worker<'m> {
     /// can go now.
     fn submit(&mut self, budget_ms: f64, at_least_one: bool) -> Option<f64> {
         let gpu = self.gpu.as_mut()?;
-        let room = self.limits.tiles.min(MOST_TILES) - self.flying;
+        let tiles = self.limits.tiles.min(MOST_TILES);
+        let room = (tiles - self.flying).min(tiles.div_ceil(MOST_BATCHES));
+        #[cfg(test)]
+        let room = match self.full_batches {
+            true => tiles - self.flying,
+            false => room,
+        };
         let slots = gpu.slots();
         let mut keys = Vec::new();
         let mut planned: Vec<(u8, f64)> = Vec::new();
