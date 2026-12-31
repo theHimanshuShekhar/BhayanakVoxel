@@ -1202,6 +1202,7 @@ impl Planet {
     /// How far above the map's elevation an added shape can reach into the box from `low` to
     /// `high`: the greatest reach of the kinds that the map allows near it, 0 if none.
     fn formation_reach(&self, low: [f64; 3], high: [f64; 3]) -> f64 {
+        let _part = parts::whole(Part::Formations);
         if self.formations.adds() {
             self.formations.reach_over(&self.map, low, high)
         } else {
@@ -1498,7 +1499,7 @@ impl Planet {
     /// brick of air whose ground is air (so that it is queued for the Plant pass although its
     /// ground is not held).
     pub fn has_plants(&self, level: usize, coord: BrickCoord, _ground: &Brick) -> bool {
-        let _part = parts::scope(Part::Plants);
+        let _part = parts::whole(Part::Plants);
         if !self.two_pass(level) {
             return false;
         }
@@ -1542,10 +1543,10 @@ impl Planet {
         brick: &mut Brick,
     ) {
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            let _part = parts::scope(Part::Formations);
+            let _part = parts::whole(Part::Formations);
             self.plant_crystals(level, coord, brick);
         }
-        let _part = parts::scope(Part::Plants);
+        let _part = parts::whole(Part::Plants);
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             // The giants (#528) first, so that they have the air that the other trees' crowns
             // would take.
@@ -1605,8 +1606,13 @@ impl Planet {
         // The rivers and lakes that can reach the brick's Voxels, and the ones beside them (#292),
         // found once: a brick with none near costs the scan of the texels.
         let river = {
-            let _part = parts::scope(Part::Water);
-            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new)
+            let mut part = parts::scope(Part::Water);
+            let near =
+                Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
+            if near.is_none() {
+                part.book(Part::Search);
+            }
+            near
         };
         let sealed = || level == 0 || self.sealed(&samples, river.as_deref());
         // Every Voxel is in the hull of the corners, so the ground under it is within these.
@@ -1625,7 +1631,7 @@ impl Planet {
         // The Formations are what the bounds on the ground know nothing of. Where a carving shape
         // is near (the caves' tubes, which are under the ground), or an added one, the brick is not
         // what they say, so the shortcuts below are not for it.
-        let formations = parts::scope(Part::Formations);
+        let mut formations = parts::scope(Part::Formations);
         let adds = self.adds_near(&samples);
         // A brick that is wholly above the ground has nothing to be carved but an added shape (a
         // window of an arch): the caves' tubes are under it, and the search is not made for it.
@@ -1635,6 +1641,9 @@ impl Planet {
             } else {
                 Vec::new()
             };
+        if adds.is_empty() && carvers.is_empty() {
+            formations.book(Part::Search);
+        }
         drop(formations);
         if deepest <= 0.0 {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
@@ -1688,12 +1697,12 @@ impl Planet {
                 }
             }
         }
-        // A brick with a Formation, a Cave or water near is booked to that: a surface skin would
-        // keep it as Voxels.
+        // #787: filling a brick with a Formation, a Cave or water near is counted apart from plain
+        // ground, because a surface skin might have to keep it as Voxels.
         part.book(if !carvers.is_empty() || !adds.is_empty() {
-            Part::Formations
+            Part::CarvedGround
         } else if river.is_some() {
-            Part::Water
+            Part::WetGround
         } else {
             Part::Ground
         });

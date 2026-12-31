@@ -1,20 +1,27 @@
 //! Throwaway (#787): what each level of the far view costs to make, and by kind of work.
+//! The method and its limits are in `docs/research/far-view-costs-2027-01-01.md`.
 //!
 //! `cargo run --release -p client --example far_cost -- [OPTIONS]`
 //!
-//! * `--max-seconds S` (default 900): rounds are added while the next one fits. The first round
+//! * `--plants normal|low` (default `normal`): the 4090's plant depth and water reach, or the
+//!   low-end profile's. One run does one of them: the generator's caches of Plant places are shared
+//!   by the whole process, so a second depth would find them warm and look cheaper.
+//! * `--quick`: one column a level and 45 s of sampling, about a minute in all.
+//! * `--max-seconds S` (default 600): rounds are added while the next one fits. The first round
 //!   always runs whole.
 //! * `--rounds N`: exactly N rounds instead. The counts of a run are then the same on any machine
 //!   and at any number of threads; the times are not.
-//! * `--columns K` (default 8): columns sampled per place, level and round.
+//! * `--columns K` (default 4): columns sampled per place, level and round.
 //! * `--threads N` (default: the machine's).
-//! * `--out PATH` (default `far-cost.csv`): every level of every setting. Rewritten after each
-//!   round, so a run that is stopped keeps the last whole round.
+//! * `--out PATH` (default `far-cost-normal.csv` or `far-cost-low.csv`): every level of every
+//!   setting. Rewritten after each round, so a run that is stopped keeps the last whole round.
+//! * `--map-size N` (default: the game's): a smaller map is made in memory, for a test that the
+//!   example runs. Its figures are not the game's.
 //!
 //! **What is counted.** A camera stands still 2 m over each place. The loader makes the eight
 //! children of a brick (a "family") where the bands split it: nearer than its level is used from,
-//! and not hidden by the horizon. This counts those families with the loader's own maker
-//! (`Family::make`, and the Plant pass of the two-pass levels).
+//! not hidden by the horizon and not proven to be air. This counts those families with the loader's
+//! own maker (`Family::make` over a memoised source, and the Plant pass of the two-pass levels).
 //!
 //! **The sample.** For each parent level, points spread evenly over the disc that the level
 //! reaches (a fixed low-discrepancy sequence, so each round adds to the rounds before). Each point
@@ -24,32 +31,79 @@
 
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Instant;
 
-use brick_store::{BrickCoord, BrickSource, Family, VOXELS_PER_METRE};
+use brick_store::{
+    Brick, BrickCoord, BrickSource, Family, Memoized, VOXELS_PER_METRE, WaterEntry,
+};
 use planet_gen::parts::{self, PARTS, Part};
 use planet_gen::planet::levers::Levers;
 use planet_gen::planet::{PLANT_LEVELS_FLOOR, Planet, PlanetSource};
-use planet_gen::world_map::{NO_LAKE, SEA_LEVEL, WORLD_RADIUS, WorldMap, cache};
+use planet_gen::world_map::{
+    NO_LAKE, SEA_LEVEL, WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap, cache,
+};
+use render::WaterTier;
 use render::lod::{Bands, Horizon, Reach, brick_distance};
 
+/// The game's Planet.
 const SEED: u64 = 0xB4A7_A9AC;
-const MAP_SIZE: u32 = 2048;
 /// The highest parent level: its children are level 12, the last below the Guard's levels.
 const TOP: usize = 13;
-/// What "past 100 m" is: the parent brick's middle is further than this from the camera.
+/// What "past 100 m" is: the whole parent brick is further than this from the camera, as the bands
+/// measure it.
 const PAST: f64 = 100.0 * VOXELS_PER_METRE;
 /// The height over the ground that a column is walked from.
 const HEADROOM: f64 = 150.0 * VOXELS_PER_METRE;
 
 /// (name, bias within 100 m, bias past it). The first is today's on the 4090 and draws the most:
 /// every other setting's bricks are among its bricks.
-const SETTINGS: [(&str, f64, f64); 5] = [
+const SETTINGS: [(&str, f64, f64); 6] = [
     ("0.8", 0.8, 0.8),
     ("1", 1.0, 1.0),
     ("2", 2.0, 2.0),
-    ("two-2", 0.8, 2.0),
-    ("two-3", 0.8, 3.0),
+    ("0.8/2", 0.8, 2.0),
+    ("1/2", 1.0, 2.0),
+    ("0.8/3", 0.8, 3.0),
+];
+
+/// The kinds of time: the [`Part`]s, and the ground that the Plant pass of a two-pass level works
+/// out again for its Plants.
+const KINDS: usize = PARTS + 1;
+const REPLANT: usize = PARTS;
+/// In the order of [`Part`], then [`REPLANT`].
+const NAMES: [&str; KINDS] = [
+    "ground",
+    "proof",
+    "search",
+    "wet_ground",
+    "carved_ground",
+    "plants",
+    "formations",
+    "water",
+    "beside",
+    "rest",
+    "replant",
+];
+/// The kinds that are the working out of the ground.
+const OF_THE_GROUND: [Part; 5] = [
+    Part::Ground,
+    Part::Proof,
+    Part::Search,
+    Part::WetGround,
+    Part::CarvedGround,
+];
+/// What a surface skin would remove for sure.
+const SKIN: [usize; 2] = [Part::Ground as usize, Part::Proof as usize];
+/// What it might remove, [`Part::Beside`] aside.
+const SKIN_AT_MOST: [usize; 7] = [
+    Part::Ground as usize,
+    Part::Proof as usize,
+    Part::Search as usize,
+    Part::WetGround as usize,
+    Part::CarvedGround as usize,
+    Part::Rest as usize,
+    REPLANT,
 ];
 
 /// Of one level and setting, weighted to the whole disc; `[all, past 100 m]`.
@@ -57,8 +111,8 @@ const SETTINGS: [(&str, f64, f64); 5] = [
 struct Tally {
     made: [f64; 2],
     kept: [f64; 2],
-    /// Seconds by [`Part`].
-    time: [[f64; 2]; PARTS],
+    /// Seconds by kind.
+    time: [[f64; 2]; KINDS],
 }
 
 impl Tally {
@@ -66,28 +120,128 @@ impl Tally {
         for side in 0..2 {
             self.made[side] += other.made[side] * weight;
             self.kept[side] += other.kept[side] * weight;
-            for part in 0..PARTS {
-                self.time[part][side] += other.time[part][side] * weight;
+            for kind in 0..KINDS {
+                self.time[kind][side] += other.time[kind][side] * weight;
             }
         }
     }
 
-    fn seconds(&self, side: usize) -> f64 {
-        self.time.iter().map(|t| t[side]).sum()
+    fn sum(&self, kinds: &[usize], side: usize) -> f64 {
+        kinds.iter().map(|&kind| self.time[kind][side]).sum()
     }
 
-    /// The time that a surface skin would remove: plain ground and the proofs.
-    fn skin(&self, side: usize) -> f64 {
-        self.time[Part::Ground as usize][side] + self.time[Part::Proof as usize][side]
+    /// The making, without the answers about other families' bricks: in a whole load those are
+    /// made once, by their own family.
+    fn seconds(&self, side: usize) -> f64 {
+        (0..KINDS)
+            .filter(|&kind| kind != Part::Beside as usize)
+            .map(|kind| self.time[kind][side])
+            .sum()
+    }
+
+    /// The share of all the making that a skin would surely remove past 100 m.
+    fn share(&self) -> f64 {
+        self.sum(&SKIN, 1) / self.seconds(0).max(f64::MIN_POSITIVE)
+    }
+
+    /// The share that it might remove at the most.
+    fn share_at_most(&self) -> f64 {
+        let beside = Part::Beside as usize;
+        (self.sum(&SKIN_AT_MOST, 1) + self.time[beside][1])
+            / (self.seconds(0) + self.time[beside][0]).max(f64::MIN_POSITIVE)
     }
 }
 
 type Column = [Tally; SETTINGS.len()];
 
-struct Source {
-    name: &'static str,
-    planet: Planet,
-    source: PlanetSource,
+/// The Planet as one column's families ask it. An answer about a brick that is not a child of the
+/// family being made is booked to [`Part::Beside`].
+#[derive(Debug)]
+struct Own<'a> {
+    source: &'a PlanetSource,
+    /// The family being made.
+    parent: [AtomicI32; 3],
+}
+
+impl<'a> Own<'a> {
+    fn new(source: &'a PlanetSource) -> Self {
+        Self {
+            source,
+            parent: Default::default(),
+        }
+    }
+
+    /// Starts the family under `parent`. A column is made on one thread.
+    fn begin(&self, parent: BrickCoord) {
+        for (held, coord) in self.parent.iter().zip(parent.0) {
+            held.store(coord, Ordering::Relaxed);
+        }
+    }
+
+    fn beside(&self, coord: BrickCoord) -> Option<parts::Scope> {
+        let own = coord
+            .parent()
+            .0
+            .iter()
+            .zip(&self.parent)
+            .all(|(&c, held)| c == held.load(Ordering::Relaxed));
+        (!own).then(|| parts::whole(Part::Beside))
+    }
+}
+
+impl BrickSource for Own<'_> {
+    fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.source.brick(level, coord)
+    }
+
+    fn two_pass(&self, level: usize) -> bool {
+        self.source.two_pass(level)
+    }
+
+    fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.source.ground_brick(level, coord)
+    }
+
+    fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.source.plant_brick(level, coord)
+    }
+
+    fn has_plants(&self, level: usize, coord: BrickCoord, ground: &Brick) -> bool {
+        self.source.has_plants(level, coord, ground)
+    }
+
+    fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = self.beside(coord);
+        self.source.solid_below(level, coord)
+    }
+
+    fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = self.beside(coord);
+        self.source.air_below(level, coord)
+    }
+
+    fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = self.beside(coord);
+        self.source.clear_water(level, coord)
+    }
+
+    fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = self.beside(coord);
+        self.source.see_through(level, coord)
+    }
+
+    fn builds_to_find_air(&self) -> bool {
+        self.source.builds_to_find_air()
+    }
+
+    fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = self.beside(coord);
+        self.source.water_in_reach(level, coord)
+    }
+
+    fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
+        self.source.water(level, coord, brick)
+    }
 }
 
 struct Camera {
@@ -109,7 +263,10 @@ fn unit(v: [f64; 3]) -> [f64; 3] {
 }
 
 /// The land texel in the middle (in the map's order) of those that `wanted` takes.
-fn middle(map: &WorldMap, wanted: impl Fn(usize, u32, u32) -> bool) -> (usize, u32, u32) {
+fn middle(
+    map: &WorldMap,
+    wanted: impl Fn(usize, u32, u32) -> bool,
+) -> Option<(usize, u32, u32)> {
     let mut found = Vec::new();
     for face in 0..6 {
         for j in 0..map.size() {
@@ -125,9 +282,10 @@ fn middle(map: &WorldMap, wanted: impl Fn(usize, u32, u32) -> bool) -> (usize, u
             }
         }
     }
-    *found.get(found.len() / 2).expect("the map has such land")
+    found.get(found.len() / 2).copied()
 }
 
+/// The places of the measurement, those of them that the map has.
 fn cameras(planet: &Planet) -> Vec<Camera> {
     let map = planet.map();
     let sea = planet.sea_radius();
@@ -140,7 +298,7 @@ fn cameras(planet: &Planet) -> Vec<Camera> {
     let at_texel = |(face, i, j)| eye(map.texel_direction(face, i, j));
     let biome = |name: &str| {
         let id = planet_gen::biomes::table().find(name).expect("a Biome");
-        at_texel(middle(map, |f, i, j| map.texel(f, i, j).biome == id))
+        middle(map, |f, i, j| map.texel(f, i, j).biome == id)
     };
     let size = map.size();
     let coast = middle(map, |f, i, j| {
@@ -152,78 +310,78 @@ fn cameras(planet: &Planet) -> Vec<Camera> {
                 .into_iter()
                 .any(|(a, b)| map.texel(f, a, b).elevation < SEA_LEVEL)
     });
-    let grove = planet.groves().first().expect("the map has a grove").up;
-    vec![
-        Camera {
-            name: "spawn",
-            at: eye(planet.spawn()),
-        },
-        Camera {
-            name: "grove",
-            at: eye(grove),
-        },
-        Camera {
-            name: "forest",
-            at: biome("Temperate forest"),
-        },
-        Camera {
-            name: "open",
-            at: biome("Meadow"),
-        },
-        Camera {
-            name: "coast",
-            at: at_texel(coast),
-        },
-    ]
+    let places = [
+        ("grove", planet.groves().first().map(|g| eye(g.up))),
+        ("forest", biome("Temperate forest").map(at_texel)),
+        ("open", biome("Meadow").map(at_texel)),
+        ("coast", coast.map(at_texel)),
+    ];
+    places
+        .into_iter()
+        .filter_map(|(name, at)| {
+            if at.is_none() {
+                println!("{name}: this map has no such place");
+            }
+            at.map(|at| Camera { name, at })
+        })
+        .collect()
 }
 
-/// The parent brick `coord` of `level`, if the loader would split it for some setting: its family,
-/// added to `out`.
+/// The parent brick `coord` of `level`, if the renderer would split it for some setting: its
+/// family, added to `out`.
 fn family(
-    source: &PlanetSource,
+    memo: &Memoized<Own<'_>>,
     camera: [f64; 3],
     level: usize,
     coord: BrickCoord,
     splits: &[bool; SETTINGS.len()],
     out: &mut Column,
 ) {
-    let present = if source.two_pass(level) {
-        let ground = source.ground_brick(level, coord);
-        !ground.is_air() || source.has_plants(level, coord, &ground)
-    } else {
-        !source.air_below(level, coord) && !source.brick(level, coord).is_air()
-    };
-    if !present {
+    // The renderer splits every brick that is not proven to be air (`scene/select.rs`), one that
+    // reads as air among them.
+    if memo.inner().source.air_below(level, coord) {
         return;
     }
-    let width = f64::from(8u32 << level);
-    let centre: [f64; 3] = std::array::from_fn(|a| (f64::from(coord.0[a]) + 0.5) * width);
-    let past = length(std::array::from_fn(|a| centre[a] - camera[a])) > PAST;
-    // What the presence checks took is not the loader's.
+    memo.inner().begin(coord);
+    // What the walk and that question took is not the loader's.
     parts::take();
     let family = {
         let _part = parts::scope(Part::Rest);
-        Family::make(source, level, coord, 0)
+        Family::make(memo, level, coord, 0)
     };
+    let first = parts::take();
     let mut kept = family.bricks.len();
-    let mut made = family.generated;
     for &child in &family.plants {
         let brick = {
-            let _part = parts::whole(Part::Plants);
-            source.plant_brick(level - 1, child)
+            let _part = parts::scope(Part::Plants);
+            memo.plant_brick(level - 1, child)
         };
-        made += 1;
-        if !brick.is_air() && !family.bricks.iter().any(|(c, ..)| *c == child) {
-            kept += 1;
+        if !brick.is_air() {
+            // The loader asks this of a Plant brick that it keeps.
+            memo.solid_below(level - 1, child);
+            if !family.bricks.iter().any(|(c, ..)| *c == child) {
+                kept += 1;
+            }
         }
     }
-    let time = parts::take();
+    let second = parts::take();
+    let made = family.generated + family.plants.len();
+
+    let mut time = [0.0; KINDS];
+    for (kind, ns) in first.into_iter().enumerate() {
+        time[kind] += ns as f64 * 1e-9;
+    }
+    for (kind, ns) in second.into_iter().enumerate() {
+        let ground = OF_THE_GROUND.iter().any(|&part| part as usize == kind);
+        time[if ground { REPLANT } else { kind }] += ns as f64 * 1e-9;
+    }
+    let past = brick_distance(camera, level, coord) > PAST;
     for (tally, _) in out.iter_mut().zip(splits).filter(|(_, split)| **split) {
         for side in [Some(0), past.then_some(1)].into_iter().flatten() {
             tally.made[side] += made as f64;
             tally.kept[side] += kept as f64;
-            for part in 0..PARTS {
-                tally.time[part][side] += time[part] as f64 * 1e-9;
+            for kind in 0..KINDS {
+                tally.time[kind][side] += time[kind];
             }
         }
     }
@@ -231,10 +389,16 @@ fn family(
 
 /// Column `index` of the sample of `level` round `camera`, weighted so that the mean of the
 /// columns is the whole disc.
-fn column(of: &Source, camera: [f64; 3], level: usize, index: u64) -> Column {
+fn column(
+    planet: &Planet,
+    source: &PlanetSource,
+    camera: [f64; 3],
+    level: usize,
+    index: u64,
+) -> Column {
     let mut out = Column::default();
-    let source = &of.source;
-    let sea = of.planet.sea_radius();
+    let memo = Memoized::with_slots(Own::new(source), 4096);
+    let sea = planet.sea_radius();
     let width = f64::from(8u32 << level);
     let settings = SETTINGS.map(|(_, near, far)| bands(near, far));
     let widest = settings[0];
@@ -247,7 +411,7 @@ fn column(of: &Source, camera: [f64; 3], level: usize, index: u64) -> Column {
 
     // The disc: as far as the level splits for the finest setting, and not past what the horizon
     // can show of the highest ground.
-    let peak = f64::from(of.planet.map().relief().peak);
+    let peak = f64::from(planet.map().relief().peak);
     let hidden = horizon.tangent(length(camera)) + horizon.tangent(sea + peak + HEADROOM);
     let radius = (widest.d0() * f64::from(1u32 << level)).min(hidden) * 1.2 + 2.0 * width;
     let widest_angle = (radius / sea).min(PI);
@@ -271,7 +435,7 @@ fn column(of: &Source, camera: [f64; 3], level: usize, index: u64) -> Column {
     let (s, c) = (TAU * v).sin_cos();
     let d: [f64; 3] = std::array::from_fn(|a| cos * up[a] + sin * (c * east[a] + s * north[a]));
 
-    let ground = of.planet.ground_height(d.map(|x| x * sea)).max(0.0);
+    let ground = planet.ground_height(d.map(|x| x * sea)).max(0.0);
     let r = sea + ground;
     let point = d.map(|x| x * r);
     let axis = (0..3)
@@ -302,7 +466,7 @@ fn column(of: &Source, camera: [f64; 3], level: usize, index: u64) -> Column {
         let distance = brick_distance(camera, level, brick);
         let splits = settings.map(|b| b.split(level, distance, None));
         if splits.iter().any(|&s| s) && seen.in_cap(level, brick, false) {
-            family(source, camera, level, brick, &splits, &mut out);
+            family(&memo, camera, level, brick, &splits, &mut out);
         }
     }
 
@@ -317,64 +481,81 @@ fn column(of: &Source, camera: [f64; 3], level: usize, index: u64) -> Column {
     weighted
 }
 
-/// `[place and depth][level][setting]`, the sums of one round's columns over their number.
+/// `[place][level][setting]`, the sums of one round's columns over their number.
 type Round = Vec<Vec<Column>>;
 
-fn report(cells: &[(&str, &str)], rounds: &[Round], columns: usize, out: &str) {
+fn report(
+    cameras: &[Camera],
+    depth: &str,
+    rounds: &[Round],
+    columns: usize,
+    out: &str,
+) {
     let n = rounds.len() as f64;
     let mut csv = String::from(
         "place,plant_depth,setting,level,columns,made,made_past,kept,kept_past,cpu_s,cpu_past_s",
     );
-    for part in ["ground", "proof", "plants", "formations", "water", "rest"] {
-        let _ = write!(csv, ",{part}_s,{part}_past_s");
+    for name in NAMES {
+        let _ = write!(csv, ",{name}_s,{name}_past_s");
     }
     csv.push('\n');
     println!(
-        "\nafter {} rounds ({} columns a level). g: plain ground and proofs past 100 m, over all the making",
+        "\n{depth} plants, after {} rounds ({} columns a level)\n\
+         saved: bricks made and CPU time against setting 0.8, today's on the 4090\n\
+         past: the part of the CPU time that is past 100 m\n\
+         g: plain ground and proofs past 100 m, over all the making (+- 2 standard errors)\n\
+         g_max: the same with all that a skin might also remove",
         rounds.len(),
         rounds.len() * columns
     );
     println!(
-        "place   plants  setting       made       kept    cpu_s  past_100m     g  (2 standard errors)  g_of_past"
+        "place   setting       made       kept    cpu_s  made_saved  cpu_saved   past      g    +-   g_max"
     );
-    for (cell, (place, depth)) in cells.iter().enumerate() {
+    for (place, camera) in cameras.iter().enumerate() {
+        let place_name = camera.name;
+        let mut today = Tally::default();
         for (setting, (name, ..)) in SETTINGS.iter().enumerate() {
             let mut total = Tally::default();
-            let mut per_round = Vec::with_capacity(rounds.len());
+            let mut shares = Vec::with_capacity(rounds.len());
             for round in rounds {
                 let mut sum = Tally::default();
-                for level in &round[cell] {
+                for level in &round[place] {
                     sum.add(&level[setting], 1.0);
                 }
-                per_round.push(sum.skin(1) / sum.seconds(0).max(f64::MIN_POSITIVE));
+                shares.push(sum.share());
                 total.add(&sum, 1.0 / n);
             }
-            let mean = per_round.iter().sum::<f64>() / n;
+            if setting == 0 {
+                today = total;
+            }
             let error = if rounds.len() > 1 {
-                let var = per_round.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / (n - 1.0);
-                2.0 * (var / n).sqrt()
+                let mean = shares.iter().sum::<f64>() / n;
+                let var = shares.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / (n - 1.0);
+                format!("{:.1}", 200.0 * (var / n).sqrt())
             } else {
-                f64::NAN
+                String::from("-")
             };
+            let saved = |now: f64, was: f64| 100.0 * (1.0 - now / was.max(f64::MIN_POSITIVE));
             println!(
-                "{place:<7} {depth:<7} {name:<7} {:>10.0} {:>10.0} {:>8.1} {:>9.1}% {:>5.1}% ({:>4.1})           {:>6.1}%",
+                "{place_name:<7} {name:<7} {:>10.0} {:>10.0} {:>8.1} {:>10.1}% {:>9.1}% {:>5.1}% {:>5.1}% {error:>5} {:>6.1}%",
                 total.made[0],
                 total.kept[0],
                 total.seconds(0),
-                100.0 * total.seconds(1) / total.seconds(0),
-                100.0 * total.skin(1) / total.seconds(0),
-                100.0 * error,
-                100.0 * total.skin(1) / total.seconds(1),
+                saved(total.made[0], today.made[0]),
+                saved(total.seconds(0), today.seconds(0)),
+                100.0 * total.seconds(1) / total.seconds(0).max(f64::MIN_POSITIVE),
+                100.0 * total.share(),
+                100.0 * total.share_at_most(),
             );
             for level in 0..TOP {
                 let mut t = Tally::default();
                 for round in rounds {
-                    t.add(&round[cell][level][setting], 1.0 / n);
+                    t.add(&round[place][level][setting], 1.0 / n);
                 }
                 // `level` counts the parents from 1, so it is the children's level here.
                 let _ = write!(
                     csv,
-                    "{place},{depth},{name},{level},{},{:.0},{:.0},{:.0},{:.0},{:.3},{:.3}",
+                    "{place_name},{depth},{name},{level},{},{:.0},{:.0},{:.0},{:.0},{:.3},{:.3}",
                     rounds.len() * columns,
                     t.made[0],
                     t.made[1],
@@ -383,8 +564,8 @@ fn report(cells: &[(&str, &str)], rounds: &[Round], columns: usize, out: &str) {
                     t.seconds(0),
                     t.seconds(1),
                 );
-                for part in t.time {
-                    let _ = write!(csv, ",{:.3},{:.3}", part[0], part[1]);
+                for kind in t.time {
+                    let _ = write!(csv, ",{:.3},{:.3}", kind[0], kind[1]);
                 }
                 csv.push('\n');
             }
@@ -395,63 +576,82 @@ fn report(cells: &[(&str, &str)], rounds: &[Round], columns: usize, out: &str) {
     }
 }
 
+/// The most memory that this process has held, where the system says.
+fn peak_memory() -> Option<String> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    Some(line["VmHWM:".len()..].trim().to_string())
+}
+
 fn main() {
-    let mut max_seconds = 900.0;
+    let mut low = false;
+    let mut max_seconds = 600.0;
     let mut fixed_rounds = None;
-    let mut columns = 8usize;
+    let mut columns = 4usize;
     let mut threads = machine::threads();
-    let mut out = String::from("far-cost.csv");
+    let mut map_size = WORLD_MAP_SIZE;
+    let mut out = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if arg == "--quick" {
+            columns = 1;
+            max_seconds = 45.0;
+            continue;
+        }
         let value = args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
         match arg.as_str() {
+            "--plants" => {
+                low = match value.as_str() {
+                    "normal" => false,
+                    "low" => true,
+                    _ => panic!("--plants is normal or low"),
+                }
+            }
             "--max-seconds" => max_seconds = value.parse().expect("seconds"),
             "--rounds" => fixed_rounds = Some(value.parse::<usize>().expect("a number")),
             "--columns" => columns = value.parse().expect("a number"),
             "--threads" => threads = value.parse().expect("a number"),
-            "--out" => out = value,
+            "--map-size" => map_size = value.parse().expect("a number"),
+            "--out" => out = Some(value),
             _ => panic!("unknown argument {arg}"),
         }
     }
+    assert!(columns > 0, "--columns is at least 1");
+    let depth = if low { "low-end" } else { "normal" };
+    let out = out.unwrap_or_else(|| {
+        format!("far-cost-{}.csv", if low { "low" } else { "normal" })
+    });
 
     let began = Instant::now();
-    let dir = cache::default_dir();
-    let load = || {
-        cache::load_or_build(
-            dir.as_deref(),
-            SEED,
-            MAP_SIZE,
-            WORLD_RADIUS,
-            machine::threads(),
-        )
-        .map
+    // Only the game's own map is read from and written to the game's cache.
+    let dir = cache::default_dir().filter(|_| map_size == WORLD_MAP_SIZE);
+    let map = cache::load_or_build(
+        dir.as_deref(),
+        SEED,
+        map_size,
+        WORLD_RADIUS,
+        machine::threads(),
+    )
+    .map;
+    // The 4090's quality levers and water, whatever machine this runs on, or those with the
+    // low-end profile's last level of Plant shapes and its water.
+    let (levers, water) = if low {
+        let levers = Levers {
+            plant_levels: PLANT_LEVELS_FLOOR,
+            ..Levers::FULL
+        };
+        (levers, WaterTier::FLOOR)
+    } else {
+        (Levers::FULL, WaterTier::CEILING)
     };
-    // The 4090's quality levers, whatever machine this runs on, then the same with the low-end
-    // profile's last level of Plant shapes.
-    let low = Levers {
-        plant_levels: PLANT_LEVELS_FLOOR,
-        ..Levers::FULL
-    };
-    let sources: Vec<Source> = [("normal", Levers::FULL), ("low-end", low)]
-        .into_iter()
-        .map(|(name, levers)| {
-            let planet = Planet::new(load()).with_levers(levers);
-            Source {
-                name,
-                source: PlanetSource::new(planet.clone()),
-                planet,
-            }
-        })
-        .collect();
-    let cameras = cameras(&sources[0].planet);
-    // Made once a Planet and kept: not part of any brick's cost.
-    for of in &sources {
-        of.planet.groves();
-    }
-    let cells: Vec<(&str, &str)> = sources
-        .iter()
-        .flat_map(|s| cameras.iter().map(move |c| (c.name, s.name)))
-        .collect();
+    let planet = Planet::new(map)
+        .with_water_reach(water.depth())
+        .with_levers(levers);
+    // Found once a Planet and kept: not part of any brick's cost. Before the clone, so that the
+    // source has them too.
+    planet.groves();
+    let source = PlanetSource::new(planet.clone());
+    let cameras = cameras(&planet);
     for camera in &cameras {
         let d = unit(camera.at);
         println!(
@@ -462,7 +662,7 @@ fn main() {
         );
     }
     println!(
-        "world map and places in {:.1} s; {threads} threads",
+        "map of {map_size} and places in {:.1} s; {depth} plants; {threads} threads",
         began.elapsed().as_secs_f64()
     );
 
@@ -472,16 +672,14 @@ fn main() {
     loop {
         let round_began = Instant::now();
         let first = (rounds.len() * columns) as u64;
-        let mut round = Vec::with_capacity(cells.len());
-        for (cell, (place, depth)) in cells.iter().enumerate() {
-            let source = &sources[cell / cameras.len()];
-            let camera = cameras[cell % cameras.len()].at;
+        let mut round = Vec::with_capacity(cameras.len());
+        for camera in &cameras {
             let items: Vec<(usize, u64)> = (1..=TOP)
                 .flat_map(|level| (0..columns as u64).map(move |i| (level, first + i)))
                 .collect();
             // One column a piece; the sums are taken in the items' order.
             let made = machine::par_map(&items, 1, threads, |&(level, index)| {
-                column(source, camera, level, index)
+                column(&planet, &source, camera.at, level, index)
             });
             let levels: Vec<Column> = made
                 .chunks(columns)
@@ -498,13 +696,14 @@ fn main() {
             round.push(levels);
             if rounds.is_empty() {
                 eprintln!(
-                    "round 1: {place}, {depth} plants done, {:.0} s",
+                    "round 1: {} done, {:.0} s",
+                    camera.name,
                     sampling.elapsed().as_secs_f64()
                 );
             }
         }
         rounds.push(round);
-        report(&cells, &rounds, columns, &out);
+        report(&cameras, depth, &rounds, columns, &out);
         let took = round_began.elapsed().as_secs_f64();
         let done = match fixed_rounds {
             Some(n) => rounds.len() >= n,
@@ -520,4 +719,7 @@ fn main() {
         }
     }
     println!("every level of every setting: {out}");
+    if let Some(peak) = peak_memory() {
+        println!("peak memory of this process: {peak}");
+    }
 }

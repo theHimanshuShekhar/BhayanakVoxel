@@ -648,6 +648,7 @@ impl Planet {
     /// of the Voxels at its edge). A brick in the country with no cluster that near has none:
     /// the country is most of the land of a region, and its clusters are few.
     pub(super) fn crystal_reach(&self, level: usize, low: [f64; 3], high: [f64; 3]) -> f64 {
+        let _part = crate::parts::whole(crate::parts::Part::Formations);
         let (wide_low, wide_high) = (low.map(|c| c - REACH), high.map(|c| c + REACH));
         if level > MAX_LEVEL || !self.crystal_country(&Self::box_points(wide_low, wide_high)) {
             return 0.0;

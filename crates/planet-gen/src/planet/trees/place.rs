@@ -1505,6 +1505,7 @@ impl Planet {
         low: [f64; 3],
         high: [f64; 3],
     ) -> f64 {
+        let _part = crate::parts::whole(crate::parts::Part::Plants);
         if !self.plants
             || level > self.layer_levels(layer)
             || (layer == Layer::Giants && !self.giants)

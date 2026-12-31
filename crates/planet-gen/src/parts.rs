@@ -9,23 +9,33 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-/// Kinds of work.
+/// Kinds of work. The first two are what a surface skin would surely remove; the next three it
+/// might.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// Plain ground: heights, Material and filling a brick.
+    /// Plain ground: heights, Material and filling a brick, with no river, lake, Formation or
+    /// Cave near.
     Ground,
     /// Deciding that a brick is all air or all one solid thing, without filling it.
     Proof,
+    /// Looking for water, Formations or Caves near a brick, and finding none.
+    Search,
+    /// Filling a brick that has a river or lake near.
+    WetGround,
+    /// Filling a brick that has a Formation or a Cave near.
+    CarvedGround,
     Plants,
     /// Formations, Caves and crystals.
     Formations,
     Water,
+    /// Answers about a brick outside the family being made (only `far_cost` books this).
+    Beside,
     /// Whatever is in none of the others.
     Rest,
 }
 
 /// The number of [`Part`]s.
-pub const PARTS: usize = 6;
+pub const PARTS: usize = 10;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
