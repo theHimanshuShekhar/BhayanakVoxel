@@ -106,7 +106,7 @@ impl BrickCache {
         if let Some(brick) = self.bricks.get(&coord) {
             return Arc::clone(brick);
         }
-        let brick = Arc::new(store.brick_at(0, coord).into_owned());
+        let brick = Arc::new(made(store, coord));
         if self.order.len() >= CACHE_BRICKS
             && let Some(oldest) = self.order.pop_front()
         {
@@ -116,6 +116,15 @@ impl BrickCache {
         self.order.push_back(coord);
         brick
     }
+}
+
+/// The brick at `coord`, made for a read that neither the bricks held nor the ground answer: the
+/// whole brick, Plants and all, if it waits for its Plant pass (#431), and else what the store
+/// reads where it holds none.
+fn made(store: &BrickStore, coord: BrickCoord) -> Brick {
+    store
+        .awaiting_plants(coord)
+        .unwrap_or_else(|| store.brick_at(0, coord).into_owned())
 }
 
 /// A brick as [`Reads`] finds it.
@@ -142,6 +151,10 @@ impl Deref for BrickRef<'_> {
 /// (as [`crate::Footing`] reads), and then what the store says where it holds nothing, through a
 /// [`BrickCache`] if there is one. The store comes first, so that an Edit is never read past; the
 /// others are what the store would say, so what is read is the same from any of them.
+///
+/// A brick that waits for its Plant pass (#431) is the one the store does not answer for: what it
+/// holds then is the ground alone, or nothing. The whole brick comes from the ground, the cache or
+/// the source, which all have its Plants, so that an Edit of it keeps them (#144).
 pub struct Reads<'a> {
     store: &'a BrickStore,
     ground: Option<&'a Ground>,
@@ -186,7 +199,8 @@ impl<'a> Reads<'a> {
     }
 
     /// The bricks of `coords` that no read would find (not held, not in the character's ground,
-    /// not cached) and that a read makes with the source: not those that the store reads as air
+    /// not cached) and that a read makes with the source, which includes those that wait for
+    /// their Plant pass, held or not: not those that the store reads as air
     /// without generating them (see [`BrickStore::unheld_is_made`]), which cost nothing. Empty
     /// without a cache, which keeps none of them.
     pub fn missing(&self, coords: &[BrickCoord]) -> Vec<BrickCoord> {
@@ -197,11 +211,10 @@ impl<'a> Reads<'a> {
             .iter()
             .copied()
             .filter(|&c| {
-                self.store.brick(c).is_none()
-                    && !self.store.plant_pending(0, c)
+                (self.store.plant_pending(0, c)
+                    || self.store.brick(c).is_none() && self.store.unheld_is_made(0, c))
                     && !self.ground.is_some_and(|g| g.get(c).is_some())
                     && !cache.has(c)
-                    && self.store.unheld_is_made(0, c)
             })
             .collect()
     }
@@ -219,19 +232,16 @@ impl<'a> Reads<'a> {
         // The frame thread helps with these at its own priority; the pool's workers run below it
         // and above the loader's (#359), so on a machine with no core to spare the caller makes
         // the pieces the workers are late for.
-        let made = machine::par_map_joined(&missing, PREFETCH_PIECE, threads, |&c| {
-            store.brick_at(0, c).into_owned()
-        });
+        let made = machine::par_map_joined(&missing, PREFETCH_PIECE, threads, |&c| made(store, c));
         for (coord, brick) in missing.into_iter().zip(made) {
             cache.keep(coord, brick);
         }
     }
 
     fn brick(&mut self, coord: BrickCoord) -> BrickRef<'a> {
-        if let Some(whole) = self.store.awaiting_plants(coord) {
-            return BrickRef::Owned(whole);
-        }
-        if let Some(brick) = self.store.brick(coord) {
+        if !self.store.plant_pending(0, coord)
+            && let Some(brick) = self.store.brick(coord)
+        {
             return BrickRef::Held(brick);
         }
         if let Some(brick) = self.ground.and_then(|g| g.get(coord)) {
@@ -239,7 +249,7 @@ impl<'a> Reads<'a> {
         }
         match &mut self.cache {
             Some(cache) => BrickRef::Shared(cache.get(self.store, coord)),
-            None => BrickRef::Owned(self.store.brick_at(0, coord).into_owned()),
+            None => BrickRef::Owned(made(self.store, coord)),
         }
     }
 }

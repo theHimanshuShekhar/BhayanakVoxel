@@ -398,16 +398,23 @@ pub fn write_plan_from(
             undo.bricks.push((coord, Some(before)));
             continue;
         }
+        // A brick that waits for its Plants is held as ground only, or not at all. It is read
+        // whole, from the ground or the cache that the plan read it through, and not made again
+        // here, under the lock (#144). If its Plant pass came since the plan, it was changed
+        // above, as any brick is.
+        let held = store.plant_pending(0, coord) && store.brick(coord).is_some();
         let mut brick = implied_brick(store, ground, cache.as_deref_mut(), coord);
         // A brick that is air is held only once something is put in it, so that one that
         // is dug out of the core stays held as air and a dig of air holds nothing.
-        let holds = !brick.is_air() || !change.filled.is_empty();
+        let holds = held || !brick.is_air() || !change.filled.is_empty();
         undo.report.note(&brick, change);
+        // What taking the Edit back puts in place of a brick that was held.
+        let before = held.then(|| brick.clone());
         write_brick(&mut brick, change);
         if holds {
             store.insert(coord, brick);
         }
-        undo.bricks.push((coord, None));
+        undo.bricks.push((coord, before));
     }
     undo
 }

@@ -475,6 +475,8 @@ pub struct Done {
     pub pack_bricks: u64,
     /// Bricks the loader's arrivals held in the store, which the packing is for.
     pub arrived_bricks: u64,
+    /// Arrivals of the loader that an Edit made stale, which are asked for again (#144).
+    pub stale_arrivals: u64,
     /// Times the thread took in what the loader made (a call of [`Engine::stream`]), and in how
     /// many of them it stopped because its slice was used up, with more to take in, and not
     /// because the loader had no more, the upload budget was reached, or the loader stopped being
@@ -3184,7 +3186,10 @@ impl Engine {
                             }
                         }
                         // The scene still waits for it: it is only the loader that asks again.
-                        Arrival::Stale(key) => stale.push(key),
+                        Arrival::Stale(key) => {
+                            self.work.stale_arrivals += 1;
+                            stale.push(key);
+                        }
                         Arrival::Dropped(key) => {
                             self.scene.unwant(key);
                             // The scene looks at it again: that is work for the next round.
@@ -3197,10 +3202,7 @@ impl Engine {
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
                             // Held and no longer pending in one go; the scene is told below.
-                            store.hold_guard_cell(cell, bricks);
-                            for (level, coord, entry) in water {
-                                store.hold_water(level, coord, entry);
-                            }
+                            store.hold_guard_cell_with_water(cell, bricks, &water);
                             cells.push(cell);
                         }
                     }

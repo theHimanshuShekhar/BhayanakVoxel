@@ -6570,9 +6570,16 @@ fn edit_then_land(
 ) -> (Over, Over) {
     let changed = remote_edit(world, server, op);
     assert!(!changed.is_empty(), "there is ground to dig");
+    let arrived = world.stats().work.arrived_bricks;
     for _ in 0..50 {
-        assert!(stream(world, camera).is_empty() || world.loading_paused());
+        stream(world, camera);
     }
+    assert!(world.loading_paused());
+    assert_eq!(
+        world.stats().work.arrived_bricks,
+        arrived,
+        "nothing lands before the coarse levels are remade"
+    );
     let before = over(&world.store(), &changed);
     world.pause_loading(false);
     fill(world, camera);
@@ -6609,9 +6616,14 @@ fn an_arrival_generated_before_an_edit_and_landing_after_it_loses_to_it_at_every
         !world.store().children_resident(1, unit),
         "not yet taken in"
     );
+    let stale = world.stats().work.stale_arrivals;
     // A dig of 1 m, which turns whole bricks to air.
     let (before, after) =
         edit_then_land(&mut world, &server, moved, EditOp::dig_sphere(centre, 20));
+    assert!(
+        world.stats().work.stale_arrivals > stale,
+        "an arrival from before the dig is turned down"
+    );
     assert!(
         world.store().children_resident(1, unit),
         "the arrivals landed"

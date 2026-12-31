@@ -1577,6 +1577,140 @@ mod tests {
         assert!(hills_predictor().warm_for(&small));
     }
 
+    /// Ground under y = 0 and nothing over it, with a Plant pass that fills the upper half of
+    /// every brick of level 0 with soil (#431). It counts the bricks of level 0 that the thread
+    /// `caller` makes.
+    #[derive(Clone, Debug)]
+    struct Waiting {
+        caller: std::thread::ThreadId,
+        made_here: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl brick_store::BrickSource for Waiting {
+        fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            if level == 0 && std::thread::current().id() == self.caller {
+                self.made_here.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut brick = self.ground_brick(level, coord);
+            if level == 0 {
+                let mut upper = [0u64; 8];
+                upper[4..].iter_mut().for_each(|word| *word = u64::MAX);
+                brick.fill(&upper, planet_gen::SOIL);
+            }
+            brick
+        }
+        fn two_pass(&self, level: usize) -> bool {
+            level == 0
+        }
+        fn ground_brick(&self, _level: usize, coord: BrickCoord) -> Brick {
+            if coord.0[1] < 0 {
+                Brick::solid(planet_gen::ROCK)
+            } else {
+                Brick::AIR
+            }
+        }
+        fn plant_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+            self.brick(level, coord)
+        }
+        fn has_plants(&self, level: usize, _coord: BrickCoord, _ground: &Brick) -> bool {
+            level == 0
+        }
+    }
+
+    /// The level-1 bricks over every brick that the Edits of the test below read.
+    fn waiting_parents() -> impl Iterator<Item = BrickCoord> {
+        (-4..=4)
+            .flat_map(|x| (-4..=4).flat_map(move |y| (-4..=4).map(move |z| BrickCoord([x, y, z]))))
+    }
+
+    fn waiting_store(source: &Waiting) -> BrickStore {
+        let mut store = BrickStore::new();
+        store.set_source(source.clone());
+        store.build_lod(1);
+        store.stream_from(1);
+        store
+    }
+
+    /// Holds the ground pass of every brick under [`waiting_parents`]: they then wait for their
+    /// Plants.
+    fn hold_ground_pass(store: &mut BrickStore) {
+        let source = store.source().expect("it has a source");
+        for parent in waiting_parents() {
+            let (ground, plants, _) =
+                brick_store::children_generated_plants(&*source, 1, parent, |_| false);
+            store.hold_ground_children_with_water(1, parent, ground, &[], &plants);
+        }
+    }
+
+    /// Bricks that wait for their Plants are made for the ghost on other threads, as any that
+    /// the store does not hold, and are not made again for the plan or under the write lock
+    /// (#144, #309).
+    #[test]
+    fn bricks_that_wait_for_their_plants_are_made_off_the_calling_thread() {
+        let op = EditOp::dig_sphere(VoxelCoord([20, 3, 20]), 40);
+        let source = Waiting {
+            caller: std::thread::current().id(),
+            made_here: Arc::default(),
+        };
+        let made_here = || source.made_here.swap(0, Ordering::Relaxed);
+        let coords = crate::brush::bricks_read(&op);
+        // What the server does, which has no passes: every brick is held whole.
+        let mut whole = BrickStore::new();
+        whole.set_source(source.clone());
+        for &coord in &coords {
+            whole.insert(coord, brick_store::BrickSource::brick(&source, 0, coord));
+        }
+        apply(&mut whole, &op);
+
+        // What comes between the plan and the write: nothing, the Plant passes, or the ground
+        // passes of a store that had none when the plan was made.
+        for between in ["nothing", "the Plant passes", "the ground passes"] {
+            let ground_first = between != "the ground passes";
+            let mut store = waiting_store(&source);
+            if ground_first {
+                hold_ground_pass(&mut store);
+                assert!(coords.iter().all(|&c| store.plant_pending(0, c)));
+                assert!(coords.iter().any(|&c| store.brick(c).is_some()));
+                assert!(coords.iter().any(|&c| store.brick(c).is_none()));
+            }
+            let mut predictor = Predictor::new(store);
+            predictor.defer_lod();
+            assert!(!predictor.warm_for(&op), "the bricks are made elsewhere");
+            let began = Instant::now();
+            while !predictor.warm_for(&op) {
+                assert!(began.elapsed() < Duration::from_secs(30), "they are made");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            made_here();
+            let plan = predictor.plan_bricks(&op);
+            assert_eq!(made_here(), 0, "{between}: the plan");
+            match between {
+                "the Plant passes" => {
+                    let mut store = predictor.store.write().unwrap();
+                    for &coord in &coords {
+                        let brick = brick_store::BrickSource::brick(&source, 0, coord);
+                        assert!(store.apply_plant(0, coord, brick, false));
+                    }
+                }
+                "the ground passes" => hold_ground_pass(&mut predictor.store.write().unwrap()),
+                _ => {}
+            }
+            made_here();
+            let changed = predictor.predict_plan(0, op, &plan);
+            assert_eq!(made_here(), 0, "{between}: the write");
+            assert!(!changed.is_empty());
+            let store = predictor.store.read().unwrap();
+            for &coord in &changed {
+                assert!(!store.plant_pending(0, coord));
+                assert_eq!(
+                    *store.brick_at(0, coord),
+                    *whole.brick_at(0, coord),
+                    "{between}: {coord:?} keeps its plants"
+                );
+            }
+        }
+    }
+
     /// Calls `warm_for` until it says yes.
     fn warmed_up(predictor: &mut Predictor, op: &EditOp) {
         let began = Instant::now();

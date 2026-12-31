@@ -605,7 +605,7 @@ impl BrickStore {
 
     /// The level-0 brick at `coord` as the source has it, plants and all, while its Plant pass is
     /// still to come (#431), and `None` otherwise. What the store holds then is the ground alone,
-    /// or nothing, so an Edit is made to this brick.
+    /// or nothing, so an Edit is made to this brick. It generates the brick.
     pub fn awaiting_plants(&self, coord: BrickCoord) -> Option<Brick> {
         if !self.plant_pending(0, coord) {
             return None;
@@ -616,16 +616,15 @@ impl BrickStore {
     /// Changes the held brick at `coord` with `f` and keeps `mixed_heap_bytes` in step with what
     /// the brick became (a flag and a mixed brick take different memory), returning `f`'s answer.
     /// `None` if no brick is held there, or if it was removed from `bricks` by another call (none
-    /// is made inside `f`).
+    /// is made inside `f`), or if it waits for its Plant pass: what is held is then the ground
+    /// alone, so the caller puts in the whole brick ([`Self::awaiting_plants`], [`Self::insert`]).
     pub fn change_brick<R>(
         &mut self,
         coord: BrickCoord,
         f: impl FnOnce(&mut Brick) -> R,
     ) -> Option<R> {
-        if self.bricks.contains_key(&coord)
-            && let Some(whole) = self.awaiting_plants(coord)
-        {
-            self.put_brick(coord, whole);
+        if self.plant_pending(0, coord) {
+            return None;
         }
         let old = self.bricks.get(&coord)?.heap_bytes();
         let brick = self.bricks.get_mut(&coord)?;
@@ -1094,9 +1093,29 @@ impl BrickStore {
         cell: BrickCoord,
         bricks: impl IntoIterator<Item = (usize, BrickCoord, Brick, bool)>,
     ) {
+        self.hold_guard_cell_with_water(cell, bricks, &[]);
+    }
+
+    /// [`Self::hold_guard_cell`], with the water entries of the cell's bricks, `(level,
+    /// coordinate, entry)`: an entry is kept for no brick that was held already (an Edit's, which
+    /// keeps what it has: see [`Self::hold_water`]).
+    pub fn hold_guard_cell_with_water(
+        &mut self,
+        cell: BrickCoord,
+        bricks: impl IntoIterator<Item = (usize, BrickCoord, Brick, bool)>,
+        water: &[(usize, BrickCoord, WaterEntry)],
+    ) {
+        let mut kept = HashSet::new();
         for (level, coord, brick, solid) in bricks {
-            if !self.holds(level, coord) {
+            if self.holds(level, coord) {
+                kept.insert((level, coord));
+            } else {
                 self.hold(level, coord, brick, solid);
+            }
+        }
+        for &(level, coord, entry) in water {
+            if !kept.contains(&(level, coord)) {
+                self.hold_water(level, coord, entry);
             }
         }
         self.guard_pending.remove(&cell);
@@ -3191,8 +3210,25 @@ mod tests {
         let mut other = resident(5, 2, &[]);
         other.defer_guard([there.parent()]);
         assert!(other.children_resident(5, there.parent()));
+        // An Edit made a brick under it while it was pending.
+        let edited = under(there);
+        store.hold(3, edited, Brick::AIR, false);
         // Held, it is no longer pending, with the bricks in the store.
-        store.hold_guard_cell(there, [(4, there, Brick::solid(ROCK), true)]);
+        let water = [
+            (4, there, river_entry(there)),
+            (3, edited, river_entry(edited)),
+        ];
+        store.hold_guard_cell_with_water(
+            there,
+            [
+                (4, there, Brick::solid(ROCK), true),
+                (3, edited, Brick::solid(ROCK), true),
+            ],
+            &water,
+        );
+        assert_eq!(*store.brick_at(3, edited), Brick::AIR, "the Edit's is kept");
+        assert_eq!(store.water_at(3, edited), None, "and it takes no entry");
+        assert_eq!(store.water_at(4, there), Some(river_entry(there)));
         assert_eq!(store.guard_pending(), 0);
         assert!(store.holds(4, there));
         assert!(store.children_resident(4, there) && store.children_resident(3, under(there)));
