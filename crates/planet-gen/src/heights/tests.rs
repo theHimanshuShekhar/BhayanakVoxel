@@ -335,3 +335,28 @@ fn a_planet_over_the_radius_limit_is_refused() {
     let map = WorldMap::with_radius(1, 64, radius_voxels(MAX_RADIUS_KM + 10));
     HeightMaker::new(&map);
 }
+
+/// The same of the whole numbers that make the tiles (`glacier`'s test reads the `f64`).
+#[test]
+fn the_ice_of_a_tile_has_one_height_from_both_faces_of_an_edge() {
+    for (seed, size) in [(3, 256), (4, 256)] {
+        let (map, _) = WorldMap::with_threads(seed, size, TEST_RADIUS, machine::threads());
+        let glaciers = map.glaciers();
+        let top = |(face, x, y): (usize, f64, f64)| {
+            let [x, y] = [x, y].map(|v| (v * 65536.0) as i32);
+            ice::sample(glaciers, face, x, y, &mut Default::default())
+        };
+        let mut iced = 0;
+        for (pair, _) in crate::world_map::glacier::edge_pairs(size, 16 * size) {
+            let [a, b] = pair.map(top);
+            // No ice on one side only either.
+            assert_eq!(a == NO_ICE, b == NO_ICE, "seed {seed} at {pair:?}: {a} {b}");
+            if a != NO_ICE {
+                iced += 1;
+                // The curve read backwards may round one unit the other way.
+                assert!((a - b).abs() <= 1, "seed {seed} at {pair:?}: {a} {b}");
+            }
+        }
+        assert!(iced > 500, "seed {seed}: only {iced} points with ice");
+    }
+}

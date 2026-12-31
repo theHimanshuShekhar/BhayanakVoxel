@@ -1521,29 +1521,26 @@ mod tests {
                 let (i, j) = (x.floor(), y.floor());
                 glaciers.sample(face, i as i32, j as i32, x - i, y - j)
             };
-            // Differences in Voxels, edges whose axes run alike and crosswise apart.
-            let mut apart = [Vec::new(), Vec::new()];
-            let mut one_side = 0;
+            // The most the two differ by in Voxels, edges whose axes run alike and crosswise.
+            let mut worst = [0.0_f64; 2];
+            let mut iced = [0; 2];
             for ([here, there], crosswise) in edge_pairs(size, 16 * size) {
-                match (top(here), top(there)) {
-                    (Some(a), Some(b)) => apart[usize::from(crosswise)].push((a - b).abs() * 5.0),
-                    (None, None) => {}
-                    _ => one_side += 1,
+                // Ice on one side only is left out: on the line where half the weight is bare,
+                // rounding decides. The whole numbers have their own test in `heights`.
+                if let (Some(a), Some(b)) = (top(here), top(there)) {
+                    let way = usize::from(crosswise);
+                    worst[way] = worst[way].max((a - b).abs() * 5.0);
+                    iced[way] += 1;
                 }
             }
-            for (name, apart) in ["alike", "crosswise"].into_iter().zip(&mut apart) {
-                apart.sort_by(f64::total_cmp);
-                let at = |part: f64| apart[((apart.len() - 1) as f64 * part) as usize];
-                if !apart.is_empty() {
-                    println!(
-                        "seed {seed} at {size}, axes {name}: {} points, 9 in 10 under {:.3}, worst {:.3} Voxels",
-                        apart.len(),
-                        at(0.9),
-                        at(1.0)
-                    );
-                }
-            }
-            println!("seed {seed} at {size}: ice on one side only at {one_side} points");
+            assert!(
+                iced.iter().all(|&n| n > 200),
+                "seed {seed}: {iced:?} points"
+            );
+            assert!(
+                worst.iter().all(|&w| w < 0.001),
+                "seed {seed}: a step of {worst:?} Voxels (alike, crosswise)"
+            );
         }
     }
 
