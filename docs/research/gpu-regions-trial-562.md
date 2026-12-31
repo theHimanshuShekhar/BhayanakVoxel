@@ -368,6 +368,85 @@ The memory, held-regions and share settings were temporary switches. They are no
 7. `heights::tests::a_buffer_that_cannot_grow_leaves_no_tile_unmade` failed once in a group
    run and passed alone. The height code is unchanged here.
 
+### Handoff: the third round (2027-01-01)
+
+#### Done
+
+- `feat/gpu-ground-parts-562` (`c1e7fca9`) is merged in. The GPU default is **off on every PC**
+  until the third merge. The one place is `gpu_maker::default_for`, with a test.
+- Open work 4 (`de4fdab0`): the loader gives the GPU only what it finishes soon.
+  - The maker holds what the measured rate makes in 200 ms: 8 before the first measurement,
+    then between 1 and a limit from the machine (16 to 384).
+  - The loader keeps one job a worker back for the processor.
+  - An idle worker takes a region back from the GPU (`outside::Lent`), so none waits for it.
+
+#### Spawn after that change (one run each, 5 threads, busy machine)
+
+| Run | 25 m | 100 m | GPU regions | Publishes over 4 ms | Frames waited for the GPU |
+|---|---|---|---|---|---|
+| Off | 27.6 s | 111.3 s | 0 | 1 (4.2 ms) | 348 ms |
+| On, default limits | 27.9 s | 105.3 s | 3,423 of 20,086 | 0 (2.0 ms at most) | 359 ms |
+
+- The load average was 4 to 11, and other workers ran at the same time. One run each does not
+  show a difference smaller than about 10%.
+- "On" was not slower here: 1% later to 25 m and 5% sooner to 100 m. Before the change it was
+  28% later to 25 m and 25% later to 100 m.
+- A region given to the GPU still took 0.63 s on average to come back. The aim was 200 ms. The
+  work waits behind frames of about 350 ms. Look at this with the shared budget.
+- No region was taken back: the workers were never idle in this run. The test
+  `idle_workers_take_back_what_the_maker_holds_...` covers that path.
+
+#### Decision on GPU time (settled)
+
+- Behind the loading screen the fill may use all the GPU time it can.
+- In play its share a frame is the larger of 4 ms and 10% of the recent GPU time of a frame,
+  and frames get at most 10% longer.
+- The fill and the height service have **one** budget.
+- One submission stays inside that share, so work must be split.
+
+#### Left to do, with a design (none is started)
+
+- **Shared budget** (open work 5.3), for example `heights/share.rs`:
+  - `Share(Arc<Mutex<Budget>>)`. A new frame sets `credit = share + min(credit, 0)`: debt is
+    carried (bounded), unused time is not saved, and loading clears the debt.
+  - Charge the estimate at submit and the difference at completion. Each service has its own
+    `Share` unless it joins one.
+  - Keep `frame(frame_ms, loading)`. Add `frame_with_gpu(frame_ms, gpu_ms, loading)` for the
+    game window to call.
+  - Play share: `without = frame_ms - ours`, `idle = max(0, without - gpu)`,
+    `share = max(4, 0.10 * gpu).min(idle + 0.10 * without)`. Without `gpu_ms`: 4 ms, or 1 ms
+    when frames are over 20 ms.
+  - Loading: no credit limit, and a larger time a batch (32 to 48 ms).
+- **Splitting in play:** send a part of the front region when it is larger than what is left.
+  One part of a region in flight at a time, only the tiles that part needs, and the whole
+  region goes to the processor if any tile is not made. Never split while loading.
+- **Open work 5.1:** at most 1 or 2 batches before the first measurement, a limit on batches in
+  flight (about 4), buffers rounded to 64 KiB, and a bounded spare list.
+- **Open work 5.2:** count running time at each check (at most 100 ms a check), only for the
+  oldest batch in flight, instead of `elapsed() > give_up`.
+- **Open work 5.4:** in `fill::Limits::within`, take the height buffers out of the budget first.
+  `heights::Limits::within` shows how to count them. Also limit ridge corners in `Build::add`.
+- **Open work 2:** an integrated GPU gets `(memory / 64)` between 96 and 512 MiB (16 GB gives
+  256 MiB, which measured better). A GPU with its own memory stays at `video / 32`.
+- **Tests:** the share really used, and a device lost with a batch in flight.
+- **Open work 6:** not looked at.
+- **Open work 1:** the final table (off and on, Spawn and coast, 3 runs each).
+
+#### The flaky test (open work 7, fixed)
+
+`a_buffer_that_cannot_grow_leaves_no_tile_unmade` needs a full batch of 32 tiles, so that a
+buffer passes the device's 1 MiB limit. The service sizes batches by how fast the GPU is at the
+time, and on a slow or shared GPU each batch stays small and fits. `5e16db58` on
+`feat/gpu-ground-parts-562` fixes it (`full_batches`, only in tests), and it is merged here.
+
+#### Gotchas
+
+- The load measure never calls `service.frame()`, so the fill uses the loading share there.
+- `heights.rs` `feed_gpu` has no limit on batches, only on tiles.
+- The coast worker changes `air_below`. The game window, settings, `plain.rs` and the region
+  border tests belong to the `feat/gpu-ground-562` worker.
+- Merge `origin/main` when the parts have landed there.
+
 ### The run for the 4090
 
 ```

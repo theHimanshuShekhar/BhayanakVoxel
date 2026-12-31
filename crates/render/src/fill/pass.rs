@@ -7,7 +7,8 @@ use std::time::Instant;
 use planet_gen::fill;
 use planet_gen::heights::{HeightMaker, TileKey};
 
-use crate::heights::pass::{Pass as Heights, Timing};
+use crate::heights::pass::{GROW_STEP, Pass as Heights, Timing};
+use crate::share::Patience;
 
 const SHADER: &str = include_str!("fill.wgsl");
 /// Words of a mixed brick: 512 Materials of 16 bits.
@@ -90,7 +91,7 @@ impl Grow {
 
     fn at_least(&mut self, device: &wgpu::Device, bytes: u64) -> &wgpu::Buffer {
         if self.buffer.size() < bytes {
-            let size = bytes.next_multiple_of(1 << 20);
+            let size = bytes.next_multiple_of(GROW_STEP);
             self.buffer = buffer(device, size, self.usage);
         }
         &self.buffer
@@ -119,6 +120,8 @@ pub(super) struct Pass {
     columns: Grow,
     classes: Grow,
     slots: Vec<Slot>,
+    /// How long the oldest batch in flight has been waited for.
+    patience: Patience,
     /// Bricks of one batch, at most.
     capacity: usize,
     /// GPU bytes of the buffers whose size is settled at the start.
@@ -255,6 +258,7 @@ impl Pass {
             columns: Grow::new(device, upload),
             classes: Grow::new(device, upload | Usage::COPY_SRC),
             slots,
+            patience: Patience::default(),
             capacity,
             fixed_bytes,
         }
@@ -405,8 +409,8 @@ impl Pass {
         Ok(())
     }
 
-    /// The batches that have come back, without waiting. An error is a lost device, or one that
-    /// has not answered for `give_up`.
+    /// The batches that have come back, without waiting. An error is a lost device, or one whose
+    /// oldest batch has been waited for longer than `give_up` ([`Patience`]).
     pub fn poll(&mut self, give_up: std::time::Duration) -> Result<Vec<Done>, String> {
         self.device
             .poll(wgpu::PollType::Poll)
@@ -421,9 +425,6 @@ impl Pass {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     return Err("the read back was dropped".to_string());
                 }
-                Err(mpsc::TryRecvError::Empty) if slot.since.elapsed() > give_up => {
-                    return Err("the GPU did not finish in time".to_string());
-                }
                 Err(mpsc::TryRecvError::Empty) => continue,
             }
             slot.mapped = None;
@@ -436,6 +437,11 @@ impl Pass {
                 readback_ms: slot.since.elapsed().as_secs_f64() * 1e3,
             });
             slot.bricks = 0;
+        }
+        if !done.is_empty() {
+            self.patience.start_again();
+        } else if self.in_flight() > 0 && self.patience.over(give_up) {
+            return Err("the GPU did not finish in time".to_string());
         }
         Ok(done)
     }
