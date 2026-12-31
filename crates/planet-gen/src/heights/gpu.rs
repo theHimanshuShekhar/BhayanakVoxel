@@ -57,6 +57,18 @@ pub struct Batch {
     pub cells: Vec<i32>,
 }
 
+/// Whether a Planet of `radius` Voxels has the tile `key`, as [`HeightMaker::holds`] says it,
+/// for a caller without a maker.
+pub fn holds(radius: i32, key: TileKey) -> bool {
+    key.face < 6
+        && key.level < 20
+        && key.at.iter().all(|&at| {
+            let first = i64::from(at) * TILE as i64;
+            let far = first.abs().max((first + TILE as i64 - 1).abs()) << key.level;
+            far <= i64::from(radius)
+        })
+}
+
 impl HeightMaker<'_> {
     /// The map this maker reads.
     pub fn map(&self) -> &WorldMap {
@@ -65,13 +77,16 @@ impl HeightMaker<'_> {
 
     /// Whether [`HeightMaker::tiles`] can make `key`.
     pub fn holds(&self, key: TileKey) -> bool {
-        key.face < 6
-            && key.level < 20
-            && key.at.iter().all(|&at| {
-                let first = i64::from(at) * TILE as i64;
-                let far = first.abs().max((first + TILE as i64 - 1).abs()) << key.level;
-                far <= i64::from(self.map.radius())
-            })
+        holds(self.map.radius(), key)
+    }
+
+    /// The ridged corner vectors the pass makes for the tile `key`, which this maker holds.
+    pub fn corners_of(&self, key: TileKey) -> u32 {
+        (ridge::boxes(&self.params, &self.checked(key))
+            .into_iter()
+            .flatten())
+        .map(|(_, [x, y, z])| (x * y * z) as u32)
+        .sum()
     }
 
     pub fn numbers(&self) -> Numbers {

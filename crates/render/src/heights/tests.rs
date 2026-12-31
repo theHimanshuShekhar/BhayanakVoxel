@@ -1,12 +1,16 @@
 // The tile keys use the platform's maths: tests only, and no byte of the heights comes from it.
 #![allow(clippy::disallowed_methods)]
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 use planet_gen::heights::{HeightMaker, NO_ICE, TILE, TileHeights, TileKey};
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 
 use super::pass::{Pass, Ran};
+use super::{
+    FRAME_SHARE_MS, Frame, HeightService, LOADING_SHARE_MS, Limits, Pacer, SLOW_SHARE_MS, share_ms,
+};
 
 pub(super) fn world() -> &'static WorldMap {
     static WORLD: OnceLock<WorldMap> = OnceLock::new();
@@ -15,7 +19,7 @@ pub(super) fn world() -> &'static WorldMap {
 
 pub(super) fn gpu() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
     let instance = crate::shared_instance();
-    crate::request_gpu(&instance, None, true).expect("a GPU")
+    crate::request_gpu(instance, None, true).expect("a GPU")
 }
 
 /// The tile of `level` that holds the direction `d`.
@@ -234,4 +238,73 @@ fn batches_order_and_a_small_pool_change_no_byte() {
         &want[..4],
         &run(&mut pass, &maker, &keys[..4], 1),
     );
+}
+
+#[test]
+fn the_service_gives_every_ask_its_tiles() {
+    let map = Arc::new(WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS));
+    let keys = keys(&map);
+    let want = HeightMaker::new(&map).tiles(&keys, machine::threads());
+    let (_, device, queue) = gpu();
+    // A small pool and small batches, so that both fill.
+    let limits = Limits {
+        slots: 20,
+        tiles: 48,
+    };
+    let service = HeightService::new(&device, &queue, map.clone(), limits);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // Frames at full speed, then slow ones, then none: asks end all the same.
+        scope.spawn(|| {
+            for n in 0..200 {
+                if done.load(Relaxed) {
+                    return;
+                }
+                service.frame(if n < 100 { 8.0 } else { 30.0 }, n < 20);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        let asks: Vec<_> = (keys
+            .chunks(keys.len() / 4 + 1)
+            .zip(want.chunks(keys.len() / 4 + 1)))
+        .map(|(keys, want)| {
+            let service = &service;
+            scope.spawn(move || {
+                let mut got: Vec<Option<TileHeights>> = vec![None; keys.len()];
+                for (key, tile) in service.ask(keys) {
+                    let n = keys.iter().position(|&k| k == key).expect("asked");
+                    got[n] = Some(tile);
+                }
+                let got: Vec<TileHeights> =
+                    got.into_iter().map(|t| t.expect("every tile")).collect();
+                same_bytes(keys, want, &got);
+            })
+        })
+        .collect();
+        for ask in asks {
+            ask.join().expect("the ask");
+        }
+        done.store(true, Relaxed);
+    });
+    let stats = service.stats();
+    assert_eq!(stats.fallback, None);
+    assert_eq!(stats.gpu_tiles + stats.cpu_tiles, keys.len() as u64);
+    assert!(stats.gpu_tiles > 0, "{stats:?}");
+}
+
+#[test]
+fn a_batch_is_sized_from_the_ones_before_it() {
+    let mut pacer = Pacer::new();
+    assert_eq!(pacer.tiles(3.0), 6);
+    pacer.ran(6, 0.6);
+    // Cheaper tiles are believed slowly, and no batch is more than twice the last.
+    assert_eq!(pacer.tiles(3.0), 7);
+    // A dear batch is believed at once.
+    pacer.ran(7, 14.0);
+    assert_eq!(pacer.tiles(3.0), 1);
+    assert_eq!(share_ms(None), LOADING_SHARE_MS);
+    let frame = |ms, loading| Some(Frame { ms, loading });
+    assert_eq!(share_ms(frame(10.0, false)), FRAME_SHARE_MS);
+    assert_eq!(share_ms(frame(33.0, false)), SLOW_SHARE_MS);
+    assert_eq!(share_ms(frame(33.0, true)), LOADING_SHARE_MS);
 }
