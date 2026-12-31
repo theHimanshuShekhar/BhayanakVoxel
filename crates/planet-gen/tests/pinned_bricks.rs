@@ -149,8 +149,8 @@ fn coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones() {
 /// The Glaciers (#418, generator 37) moved them.
 /// Generator 38's train (#435) moved the spawn's level 13.
 /// The falls (#370, generator 41) moved levels 9 and 10 of the sea and the river.
-/// Generator 42's new read of the ice (#562) moved levels 12 and 13 of the spawn and
-/// levels 10 to 13 of the sea and the river.
+/// Generator 42's new read of the ice (#562) moved levels 12 and 13 of the spawn, levels 10 to 13
+/// of the sea and levels 9 to 13 of the river.
 const PINNED: [(&str, [u64; 7]); 3] = [
     (
         "spawn",
