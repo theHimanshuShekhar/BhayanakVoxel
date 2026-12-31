@@ -434,12 +434,10 @@ The memory, held-regions and share settings were temporary switches. They are no
 
 #### The flaky test (open work 7, fixed)
 
-`a_buffer_that_cannot_grow_leaves_no_tile_unmade` needs one batch so large that its buffer
-passes the device's 1 MiB limit. The service sizes batches by how fast the GPU is at the time.
-On a slow or shared GPU each batch stays small (10 batches for 64 tiles when it failed), so no
-buffer grew and the GPU was not given up. The test now tells the service that a tile costs next
-to nothing (`cheap`, only in tests), so the first batch takes 32 tiles on any GPU. The same test
-is on `feat/gpu-ground-parts-562`, so that branch has the same fault.
+`a_buffer_that_cannot_grow_leaves_no_tile_unmade` needs a full batch of 32 tiles, so that a
+buffer passes the device's 1 MiB limit. The service sizes batches by how fast the GPU is at the
+time, and on a slow or shared GPU each batch stays small and fits. `5e16db58` on
+`feat/gpu-ground-parts-562` fixes it (`full_batches`, only in tests), and it is merged here.
 
 #### Gotchas
 
