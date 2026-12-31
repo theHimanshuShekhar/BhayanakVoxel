@@ -447,6 +447,66 @@ time, and on a slow or shared GPU each batch stays small and fits. `5e16db58` on
   border tests belong to the `feat/gpu-ground-562` worker.
 - Merge `origin/main` when the parts have landed there.
 
+### Handoff: the fourth round (2027-01-01)
+
+#### Done
+
+- Open work 2 and 5.1 to 5.4 of the third round, and the two tests. The GPU default stays off.
+- One budget for both services: `render::share::Share`. The game window calls
+  `FillService::frame_with_gpu(frame_ms, gpu_ms, loading)`. `HeightService::join` shares it.
+- While loading there is no limit. In play the fill may take the larger of 4 ms and 10% of the
+  frame's GPU time, but no more than the time the GPU stands idle plus 10% of the frame
+  without the fill. Over-use is paid back. This replaces "4 ms, or 1 ms on long frames", which
+  could make short frames more than 10% longer.
+
+#### Spawn and coast, dev box, 3 runs each (medians)
+
+AMD built-in GPU, compute backend, 8 threads allowed, load average 6 to 15. All 12 runs under
+one exclusive lock, mixed order, but for coast on run 3, which ran again alone after a server
+restart. Command: `bench --load-near <place> --region-jobs --gpu-regions off|on`.
+
+| Run | 25 m | 100 m | Publishes over 4 ms | Mean frame |
+|---|---|---|---|---|
+| Spawn off | 19.0 s | 89.8 s | 2 (4.4 ms at most) | 360 ms |
+| Spawn on | 18.1 s | 84.5 s | 1 (4.1 ms) | 369 ms |
+| Coast off | 26.1 s | 173.4 s | 0 (4.0 ms) | 273 ms |
+| Coast on | 25.6 s | 169.2 s | 0 (2.9 ms) | 288 ms |
+
+- With the GPU on, the ground is not later: 2% to 6% sooner. The coast ranges overlap.
+- Frames are 2.5% (Spawn) and 5.5% (coast) longer. The frame's own passes change by 2% at most.
+- This measures loading only. The load measure never calls `frame()`, so the share in play is
+  covered by tests, not by these runs.
+
+#### A region still takes 0.5 to 0.66 s to come back
+
+- A batch takes 272 to 363 ms from submit to back. That is one frame: the batch waits behind
+  the frame's long submission on the one hardware queue. The GPU work is about 1 ms a region
+  and 5.4 ms a batch at most.
+- A region first waits for one of the 4 batches in flight, then for its own batch.
+- The budget does not change this. While frames take over 200 ms, 0.2 s is out of reach with 4
+  batches in flight. With short frames the wait should be much shorter. Not measured.
+- Idea, not tried: while loading, allow more small batches in flight, so a region is sent in
+  the middle of a frame.
+
+#### Memory of the second device (one run, AMD built-in GPU)
+
+Read from `/proc/self/fdinfo` and `VmRSS` with a temporary test.
+
+| Step | GPU memory added | PC memory added |
+|---|---|---|
+| The second device alone | 14 MiB | 1 MiB |
+| The fill service on it | 34 MiB | 4 MiB |
+| After 284 regions | 35 MiB | 46 MiB |
+
+The fill's buffers were 39 MiB of this. The PC memory in the last row includes work on the
+processor.
+
+#### Open
+
+- The share in play needs a run in the game window.
+- The 4090 run.
+- The report line `most at once` prints the last value, not the most.
+
 ### The run for the 4090
 
 ```
