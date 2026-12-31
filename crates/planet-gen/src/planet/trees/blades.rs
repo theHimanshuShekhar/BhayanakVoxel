@@ -242,6 +242,7 @@ impl Planet {
         n: usize,
         bounds: (f64, f64),
     ) -> Vec<Mark> {
+        let _t = crate::planet::split::time(19);
         let w = f64::from(1u32 << level);
         let sea = self.shape.sea;
         let seed = self.map.seed() ^ BLADE_SALT;

@@ -4438,7 +4438,7 @@ pub fn load_near(
 
 /// The load measure's coast: the ground of the middle one of the world map's dry texels that have
 /// the sea beside them, in the map's own order (as the trials of #562 and #577 picked it).
-fn coast_ground(planet: &Planet) -> [f64; 3] {
+pub(crate) fn coast_ground(planet: &Planet) -> [f64; 3] {
     use planet_gen::world_map::SEA_LEVEL;
     let map = planet.map();
     let size = map.size();
