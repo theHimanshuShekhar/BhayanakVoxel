@@ -15,6 +15,8 @@
 #[path = "ground_gpu_trial.rs"]
 mod part1;
 
+#[path = "ground_gpu_trial_2b/frame.rs"]
+mod frame;
 #[path = "ground_gpu_trial_2b/proofs.rs"]
 mod proofs;
 
@@ -1551,6 +1553,11 @@ impl Trial {
             gpu.info.driver,
             gpu.info.driver_info
         );
+        Trial::on(gpu, texels, ice, beds, params)
+    }
+
+    /// The trial's buffers and pipelines on `gpu`'s device: the renderer's for the frame time test.
+    fn on(gpu: part1::Gpu, texels: &Texels, ice: &Ice, beds: &[i32], params: &Params) -> Trial {
         let detail = part1::detail_salts(SEED);
         let salts = part1::Salts {
             rows: std::array::from_fn(|k| [detail[k] as u32, (detail[k] >> 32) as u32, 0, 0]),
@@ -1955,10 +1962,19 @@ fn strata_against_today(
 // ---------------------------------------------------------------------------------------------
 // Main.
 
+/// The value after the option `name`.
+fn value<T: std::str::FromStr>(args: &mut impl Iterator<Item = String>, name: &str) -> T {
+    args.next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("{name} needs a value"))
+}
+
 fn main() {
     let mut adapter = 0_usize;
     let mut exact = false;
     let mut proofs_only = false;
+    let mut frame_time = false;
+    let mut options = frame::Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1971,6 +1987,20 @@ fn main() {
             }
             "--exact" => exact = true,
             "--proofs" => proofs_only = true,
+            "--frame" => frame_time = true,
+            "--budget" => options.budget_ms = value(&mut args, &arg),
+            "--tiles" => options.tiles = value(&mut args, &arg),
+            "--layers" => options.layers = value(&mut args, &arg),
+            "--bulk" => options.bulk = value(&mut args, &arg),
+            "--seconds" => options.seconds = value(&mut args, &arg),
+            "--rounds" => options.rounds = value(&mut args, &arg),
+            "--slot-mib" => options.slot_mib = value(&mut args, &arg),
+            "--regions" => {
+                options.regions = value::<String>(&mut args, &arg)
+                    .split(',')
+                    .map(|n| n.parse().expect("--regions 4,8,16,32"))
+                    .collect();
+            }
             other => panic!("`{other}` is not an option"),
         }
     }
@@ -2010,6 +2040,18 @@ fn main() {
         strata.beds.len() * 4,
         strata.beds.len() / whole::BED_WORDS
     );
+    if frame_time {
+        let made = frame::AdapterFree {
+            texels: &texels,
+            ice: &ice,
+            strata: &strata,
+            params: &params,
+            planet: &planet,
+            threads,
+        };
+        frame::measure(made, &options);
+        return;
+    }
     let mut trial_gpu = Trial::new(adapter, &texels, &ice, &strata.beds, &params);
     let places = places(&planet, threads);
     if proofs_only {

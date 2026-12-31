@@ -267,6 +267,12 @@ impl Offscreen {
         Self::build_with(resolution, scene, true, None, false, backend, true)
     }
 
+    /// The device and queue the renderer draws on, for the GPU ground trial (#562), which runs its
+    /// passes beside the draw to measure what they cost a frame. Changes no output.
+    pub fn trial_device(&self) -> (wgpu::Device, wgpu::Queue) {
+        (self.device.clone(), self.queue.clone())
+    }
+
     /// Which ray backend runs, and why not the one asked for if it is not.
     pub fn rt(&self) -> &RtChoice {
         &self.rt

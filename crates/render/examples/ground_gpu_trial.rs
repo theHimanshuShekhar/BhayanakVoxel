@@ -29,7 +29,7 @@ use planet_gen::world_map::{self, cache};
 use wgpu::util::DeviceExt;
 
 const TILE_WGSL: &str = include_str!("ground_gpu_trial_tile.wgsl");
-const FILL_WGSL: &str = include_str!("ground_gpu_trial_fill.wgsl");
+pub(crate) const FILL_WGSL: &str = include_str!("ground_gpu_trial_fill.wgsl");
 
 const SEED: u64 = 0xB4A7_A9AC;
 const TILE: i64 = 64;
@@ -40,8 +40,8 @@ const NO_WATER: i32 = i32::MIN;
 // that by at most sqrt(3) near a cube corner (sea / |p[major]| <= sqrt(3)), so the corner span is
 // at most 7*sqrt(3) = 12.13 tile cells, and patch_range adds 4 points: at most 17. 20 leaves room.
 const MAX_PATCH: usize = 20;
-const PATCH_NODES: usize = MAX_PATCH * MAX_PATCH;
-const BRICK_VOXELS: usize = 512;
+pub(crate) const PATCH_NODES: usize = MAX_PATCH * MAX_PATCH;
+pub(crate) const BRICK_VOXELS: usize = 512;
 const F_ONE: u32 = 1 << 14;
 const F_HALF: u32 = 1 << 13;
 
@@ -400,7 +400,7 @@ fn test_tiles(planet: &Planet) -> Vec<TileKey> {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct NodeGpu {
+pub(crate) struct NodeGpu {
     height: i32,
     water: i32,
     info: u32,
@@ -408,7 +408,7 @@ struct NodeGpu {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct BrickGpu {
+pub(crate) struct BrickGpu {
     corners: [[i32; 4]; 8],
     low: [i32; 2],
     size: [i32; 2],
@@ -416,7 +416,7 @@ struct BrickGpu {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct BiomeRowGpu {
+pub(crate) struct BiomeRowGpu {
     surface_end: i32,
     subsoil_end: i32,
     bank: i32,
@@ -429,7 +429,7 @@ struct BiomeRowGpu {
     layer_material: [i32; 6],
 }
 
-fn biome_rows() -> Vec<BiomeRowGpu> {
+pub(crate) fn biome_rows() -> Vec<BiomeRowGpu> {
     let table = biomes::table();
     table
         .ids()
@@ -555,7 +555,7 @@ fn tile_node(
     }
 }
 
-fn make_fill_brick(
+pub(crate) fn make_fill_brick(
     planet: &Planet,
     coord: BrickCoord,
     node_cache: &mut HashMap<(u8, i64, i64), NodeGpu>,
