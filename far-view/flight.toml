@@ -1,0 +1,34 @@
+# Far-view video (#786, throwaway): 10 s of walking towards a giant grove at eye height, then a
+# 15 s flight up over it. Run by scripts/far-view-4090.ps1. Each frame waits until the view is
+# full, so the video shows what each setting looks like as the camera moves, not loading pop-in.
+
+[flight]
+fps = 10
+size = [2560, 1440]
+scale = 0.5
+weather = "cumulus"
+clearance = 2
+settle = 8
+
+[[key]]
+at = { tour = "giant grove", height = 2 }
+look = { tour = "giant grove" }
+time = 0.5
+cover = 0.15
+
+# The walk: 30 m towards the grove.
+[[key]]
+at = { tour = "giant grove walk", height = 2 }
+look = { tour = "giant grove" }
+duration = 10
+
+# The flight: up to 60 m, then to 300 m, still looking at the grove.
+[[key]]
+at = { tour = "giant grove walk", height = 60 }
+look = { tour = "giant grove" }
+duration = 5
+
+[[key]]
+at = { tour = "giant grove", height = 300 }
+look = { tour = "giant grove" }
+duration = 10

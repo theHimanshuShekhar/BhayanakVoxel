@@ -76,6 +76,25 @@ impl Places for PlanetPlaces<'_> {
     }
 
     fn tour(&self, name: &str, target: bool) -> Result<V3, String> {
+        // Not one of the look-dev tour's shots: the Planet's first redwood grove (#786), seen from
+        // 200 m south of its edge and 60 m up, looking at its middle 30 m up.
+        // "giant grove walk" starts 30 m closer, where the flight's short walk ends.
+        if name == "giant grove" || name == "giant grove walk" {
+            let grove = self
+                .world
+                .planet
+                .groves()
+                .first()
+                .ok_or("this Planet has no giant grove")?;
+            return Ok(if target {
+                self.world.eye(grove.up, 30.0)
+            } else {
+                let out = if name == "giant grove" { 200.0 } else { 170.0 };
+                let km = (grove.radius / brick_store::VOXELS_PER_METRE + out) / 1000.0;
+                let south = self.world.walk(grove.up, std::f64::consts::PI, km);
+                self.world.eye(south, 60.0)
+            });
+        }
         let exact: Vec<&Report> = self.reports.iter().filter(|r| r.name == name).collect();
         let found = if exact.is_empty() {
             self.reports
