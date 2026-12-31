@@ -1384,6 +1384,19 @@ impl SceneWorker {
         engine.job_after = job_after;
     }
 
+    /// For a test of the loading regions (#577): a stepped thread holds a region for `hold` at
+    /// the most.
+    #[cfg(test)]
+    pub fn hold_regions(&self, hold: Duration) {
+        self.engine_mut().intake.hold = hold;
+    }
+
+    /// The bricks whose children wait for their loading regions.
+    #[cfg(test)]
+    pub fn held_bricks(&self) -> Vec<(usize, BrickCoord)> {
+        self.engine_mut().intake.keys()
+    }
+
     /// For a test of how the count of the soft misses is spaced: each count takes `time` of the
     /// stepped thread's clock.
     #[cfg(test)]

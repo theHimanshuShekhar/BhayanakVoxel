@@ -135,6 +135,15 @@ impl Intake {
         self.held.is_empty()
     }
 
+    /// The bricks held, for the tests.
+    #[cfg(test)]
+    pub fn keys(&self) -> Vec<Key> {
+        let regions = self.regions.values();
+        regions
+            .flat_map(|held| held.bricks.iter().map(|brick| brick.key))
+            .collect()
+    }
+
     /// The bricks left in the regions that were ready and were not all taken.
     fn ready_len(&self) -> usize {
         let ready = self.regions.values().filter(|held| held.ready);
