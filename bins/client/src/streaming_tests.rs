@@ -6524,7 +6524,7 @@ fn an_edit_while_a_loading_region_is_held_ends_as_if_it_had_not_been_held() {
 
     world.pause_loading(true);
     let op = EditOp::dig_sphere(centre, 20);
-    let changed = remote_edit(&mut world, &server, op.clone());
+    let changed = remote_edit(&mut world, &server, op);
     assert!(!changed.is_empty(), "there is ground to dig");
     for _ in 0..50 {
         stream(&mut world, camera.position);
