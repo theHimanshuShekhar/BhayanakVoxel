@@ -217,6 +217,72 @@ fn a_frame_gets_at_most_its_share_and_work_goes_on_without_frames() {
     assert_eq!(all_of(&service, &regions).len(), regions.len());
 }
 
+/// Over many frames in play the GPU gets about their shares and not more.
+#[test]
+fn frames_in_play_take_no_more_than_their_shares() {
+    let planet = planet(1);
+    let (service, _device) = service(&planet, MEMORY);
+    let regions: Vec<Region> = (0..300)
+        .map(|n| ground_region(&planet, 0, n % 6, 0.1 + 0.0025 * n as f64, 0.4, 8))
+        .collect();
+    // A busy GPU: a tenth of the frame's 16 ms.
+    let (frames, share) = (60, 1.6);
+    service.frame_with_gpu(16.0, Some(16.0), false);
+    let mut asked = service.ask(&regions);
+    for _ in 0..frames {
+        service.frame_with_gpu(16.0, Some(16.0), false);
+        std::thread::sleep(Duration::from_millis(16));
+        while let Next::Ready(_) = asked.poll() {}
+    }
+    let stats = service.stats();
+    let budget = f64::from(frames) * share;
+    // Room for what was measured too low before it was paid back.
+    assert!(stats.gpu_ms <= 1.5 * budget, "{budget} ms: {stats:?}");
+    // And it is used, where the work did not run out.
+    assert!(
+        asked.left() == 0 || stats.gpu_ms >= 0.25 * budget,
+        "{budget} ms: {stats:?}"
+    );
+}
+
+/// Lost while batches are out, parts of a region among them: every region still comes.
+#[test]
+fn a_device_lost_with_a_batch_in_flight_loses_no_region() {
+    let planet = planet(1);
+    for frame_ms in [None, Some(1.0)] {
+        let (service, device) = service(&planet, MEMORY);
+        let regions: Vec<Region> = (0..48)
+            .map(|n| ground_region(&planet, 0, n % 6, 0.2 + 0.01 * n as f64, 0.7, 8))
+            .collect();
+        let play = || {
+            if let Some(ms) = frame_ms {
+                service.frame(ms, false);
+            }
+        };
+        play();
+        let mut asked = service.ask(&regions);
+        let until = Instant::now() + Duration::from_secs(60);
+        while service.stats().batches == 0 {
+            play();
+            std::thread::sleep(Duration::from_micros(50));
+            assert!(Instant::now() < until, "{:?}", service.stats());
+        }
+        device.destroy();
+        let mut fills = Vec::new();
+        while asked.left() > 0 {
+            play();
+            match asked.poll() {
+                Next::Ready(fill) => fills.push(fill),
+                Next::NotYet => std::thread::sleep(Duration::from_millis(1)),
+                other => panic!("{other:?}"),
+            }
+            assert!(Instant::now() < until, "{:?}", service.stats());
+        }
+        assert!(service.stats().fallback.is_some(), "{:?}", service.stats());
+        assert_cpu_bytes(&planet, &fills);
+    }
+}
+
 #[test]
 fn a_region_sent_in_parts_has_the_same_bytes() {
     let planet = planet(1);
