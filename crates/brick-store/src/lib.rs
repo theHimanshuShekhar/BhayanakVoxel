@@ -18,7 +18,10 @@ pub use lod::{
     guard_water,
 };
 pub use memo::{Memoized, slots_for};
-pub use store::{BrickStore, Budget, Candidate, LodRefresh, LodWork, StoreMemory, TableSize};
+pub use store::{
+    BrickStore, Budget, Candidate, LodRefresh, LodWork, StoreMemory, TRIAL_ASK_NS, TRIAL_ASKS,
+    TRIAL_MADE, TRIAL_MADE_NS, TableSize,
+};
 pub use water::{
     FALLS_CEILING, FALLS_FLOOR, FALLS_NEAR_M, FLOW_MAX, FLOW_STEP, FallFoot, GREAT_FALL_DROP_M,
     KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, MANGROVE_ROOT_MATERIAL, MAX_FALLS,

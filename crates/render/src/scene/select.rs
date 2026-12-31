@@ -40,16 +40,20 @@
 //! travel at which that is first possible, and [`Selection::update`] looks only at those that
 //! are due: the work in a frame is the bricks that may change level, not all of them.
 
+use super::trial;
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::Ordering::Relaxed;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use brick_store::{Brick, BrickCoord, BrickStore, TableSize, VOXELS_PER_METRE};
 
 use crate::lod::{Bands, HYSTERESIS, Horizon, LEVELS, Margins, Placed, Reach, brick_distance};
+
+pub mod prepared;
 
 /// The distance from `camera` to the farthest point of the box of the brick at `coord` of mip
 /// `level`: the far side of the brick for whether its box overlaps a ring (#430).
@@ -337,6 +341,12 @@ pub struct Diff {
 }
 
 impl Diff {
+    /// Trial (#564): the keys of `later` to pack with these.
+    pub(super) fn merge(&mut self, later: Diff) {
+        later.added.into_iter().for_each(|k| self.add(k));
+        later.removed.into_iter().for_each(|k| self.remove(k));
+    }
+
     fn add(&mut self, key: Key) {
         if !self.removed.remove(&key) {
             self.added.insert(key);
@@ -2172,8 +2182,13 @@ impl Selection {
         for key in parents {
             // The store has marked the children resident: a split brick that was a hole is not
             // one now, and a brick that splits from here is made with its children in.
+            let began = std::time::Instant::now();
             self.update_hole(store, key);
+            trial::add(&trial::PARTS[0], began);
+            trial::PARTS[4].fetch_add(1, Relaxed);
+            let began = std::time::Instant::now();
             if self.waiting.remove(&key) {
+                trial::PARTS[5].fetch_add(1, Relaxed);
                 // It was whole as a new brick that the rule splits is, so it is split as one is.
                 self.revisit_whole_as(store, key, None, &mut diff);
                 // Not split: its children are for the reach to walk down.
@@ -2185,6 +2200,8 @@ impl Selection {
                     self.want_below(store, self.placed, key);
                 }
             }
+            trial::add(&trial::PARTS[1], began);
+            let began = std::time::Instant::now();
             // The bricks that touch the children just made resident were told, when they were looked
             // at, that these were not known to be full (see [`BrickStore::is_full_known`]), so
             // they may be buried after all.
@@ -2196,10 +2213,15 @@ impl Selection {
                         .map(|n| (level - 1, n)),
                 );
             }
+            trial::add(&trial::PARTS[2], began);
         }
         beside.retain(|key| self.nodes.contains_key(key));
+        let began = std::time::Instant::now();
         beside.sort_unstable();
         beside.dedup();
+        trial::add(&trial::PARTS[2], began);
+        trial::PARTS[6].fetch_add(beside.len() as u64, Relaxed);
+        let began = std::time::Instant::now();
         for key in beside {
             // Only a brick that is full can be buried, which is all that the children have
             // changed for it. The node is looked at first: most of the bricks beside the children
@@ -2207,9 +2229,11 @@ impl Selection {
             // whether it is solid all the way down, which cost 1.1 µs a brick (1.5 s of the
             // scene thread's 10 s in the 2 m flight, 60% of taking the children in, #251).
             if self.nodes.contains_key(&key) && store.is_full_known(key.0, key.1) {
+                trial::PARTS[7].fetch_add(1, Relaxed);
                 self.recheck(store, key, &mut diff);
             }
         }
+        trial::add(&trial::PARTS[3], began);
         diff
     }
 
@@ -4811,6 +4835,79 @@ mod tests {
             during * 100 < parents * 1100,
             "{during} asks for {parents} parents"
         );
+    }
+
+    /// Trial (#564): the tree worked out off the scene thread and linked in is the tree that
+    /// [`Selection::arrived`] makes, with a part of what is wanted taken in at a time, at 1, 4 and
+    /// all threads, and with a parent evicted between the working out and the linking.
+    #[test]
+    fn a_prepared_step_links_to_the_tree_that_arrived_makes() {
+        for threads in [1, 4, machine::threads()] {
+            let mut store = flat(4, 4);
+            store.set_source(AsksSolid(Default::default()));
+            store.stream_from(3);
+            let source = store.source().expect("a source");
+            for x in -3..3 {
+                for y in -3..3 {
+                    for z in -3..3 {
+                        let coord = BrickCoord([x, y, z]);
+                        if !store.holds(3, coord) {
+                            let brick = source.brick(3, coord);
+                            if !brick.is_air() {
+                                store.hold(3, coord, brick, source.solid_below(3, coord));
+                            }
+                        }
+                    }
+                }
+            }
+            let camera = [0.5, 20.0, 0.5];
+            let (mut today, mut prepared) =
+                (select(&store, camera, D0), select(&store, camera, D0));
+            let mut pending: Vec<Key> = Vec::new();
+            let (mut rounds, mut evicted) = (0, 0);
+            loop {
+                let wanted = today.take_wanted();
+                assert_eq!(wanted, prepared.take_wanted(), "round {rounds}");
+                pending.extend(wanted);
+                // One level a step, and only some of it, as a part of a region.
+                let Some(level) = pending.iter().map(|k| k.0).max() else {
+                    break;
+                };
+                let mut step: Vec<Key> = pending.iter().copied().filter(|k| k.0 == level).collect();
+                step.truncate(40);
+                pending.retain(|k| !step.contains(k));
+                rounds += 1;
+                for &(level, coord) in &step {
+                    let bricks = brick_store::children_from(&*source, level, coord, |c| {
+                        store.holds(level - 1, c)
+                    });
+                    store.hold_children(level, coord, bricks);
+                }
+                let pieces = machine::par_pieces(step.len().div_ceil(8), threads, |i| {
+                    let piece = &step[i * 8..step.len().min(i * 8 + 8)];
+                    prepared.prepare(&store, piece, 8)
+                });
+                if level == 1
+                    && rounds % 3 == 0
+                    && store
+                        .evict_children(level, step[0].1, |_, _| false)
+                        .is_some()
+                {
+                    evicted += 1;
+                }
+                today.arrived(&store, step);
+                prepared.link(&store, pieces);
+                assert_eq!(
+                    today.trial_lines(),
+                    prepared.trial_lines(),
+                    "round {rounds}, {threads} threads"
+                );
+            }
+            assert!(
+                rounds > 3 && evicted > 0,
+                "{rounds} rounds, {evicted} evicted"
+            );
+        }
     }
 
     /// Rock under y = -8 (the top of the level 0 bricks at y = -2), at every level: a brick wholly

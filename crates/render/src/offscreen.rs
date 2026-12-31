@@ -303,6 +303,11 @@ impl Offscreen {
         self.tracer.hardware_times_builds()
     }
 
+    /// Trial (#564): the CPU time of the structures since it was last asked.
+    pub fn take_hardware_cost(&mut self) -> std::time::Duration {
+        self.tracer.take_hardware_cost()
+    }
+
     /// Builds every stale group of the hardware backend's acceleration structures at once,
     /// whatever the budget (a no-op on the compute backend).
     pub fn settle_hardware(&mut self) {

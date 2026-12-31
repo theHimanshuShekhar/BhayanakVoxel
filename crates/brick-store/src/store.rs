@@ -723,10 +723,14 @@ impl BrickStore {
             return answers.solid_below(coord);
         }
         if self.source_id == 0 {
-            return source.solid_below(level, coord);
+            return trial_timed(&TRIAL_ASK_NS, &TRIAL_ASKS, || {
+                source.solid_below(level, coord)
+            });
         }
         remembered(self.source_id, level, coord, || {
-            source.solid_below(level, coord)
+            trial_timed(&TRIAL_ASK_NS, &TRIAL_ASKS, || {
+                source.solid_below(level, coord)
+            })
         })
     }
 
@@ -1771,7 +1775,9 @@ impl BrickStore {
     /// What the brick at `coord` of mip `level` reads as where none is held there.
     fn unheld(&self, level: usize, coord: BrickCoord) -> Brick {
         match &self.source {
-            Some(source) if self.unheld_is_made(level, coord) => source.brick(level, coord),
+            Some(source) if self.unheld_is_made(level, coord) => {
+                trial_timed(&TRIAL_MADE_NS, &TRIAL_MADE, || source.brick(level, coord))
+            }
             _ => Brick::AIR,
         }
     }
@@ -1804,6 +1810,28 @@ impl BrickStore {
         let new = entry.heap_bytes();
         self.mixed_heap_bytes = self.mixed_heap_bytes - old + new;
     }
+}
+
+/// Trial (#564): bricks generated because one that is not held was read, the source's solid-below
+/// answers worked out, and the time of each.
+pub static TRIAL_MADE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TRIAL_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TRIAL_ASK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TRIAL_ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn trial_timed<R>(
+    ns: &std::sync::atomic::AtomicU64,
+    count: &std::sync::atomic::AtomicU64,
+    f: impl FnOnce() -> R,
+) -> R {
+    let began = std::time::Instant::now();
+    let out = f();
+    ns.fetch_add(
+        began.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    out
 }
 
 #[cfg(test)]
