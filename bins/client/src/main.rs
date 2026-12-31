@@ -3230,6 +3230,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     };
     // `--gi-reach` pins Primary's bounce reach for any command (#406). Subcommands also parse it
     // themselves for their own tests and direct use.
+    loader::take_region_jobs_flag(&mut args);
     let (args, gi_reach) = gi_reach::take(args)?;
     render::set_process_gi_reach(gi_reach);
     // A constrained profile holds the whole process to its threads' processors, so that the frame

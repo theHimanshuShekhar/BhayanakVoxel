@@ -6776,11 +6776,12 @@ fn arrive_all(scene: &mut Scene, store: &BrickStore, finished: &[Finished]) {
 
 /// The scene right after the spawn once a loader of `workers` threads has made all the selection
 /// asks for, a round of asking at a time: taken in by region, or in the order it came.
-fn spawn_taken_in(workers: usize, by_region: bool) -> Scene {
+fn spawn_taken_in(workers: usize, by_region: bool, region_jobs: bool) -> Scene {
     let mut store = spawned_store();
     let camera = crate::spawn_camera(ground(), spawn_facing());
     let mut scene = Scene::rings(&store, camera.position, bands(), bound()).unwrap();
     let mut loader = Loader::new(store.source().unwrap(), camera.position, bands(), workers);
+    loader.set_region_jobs(region_jobs);
     loop {
         let wanted = scene.take_wanted();
         if wanted.is_empty() {
@@ -6817,22 +6818,33 @@ fn spawn_taken_in(workers: usize, by_region: bool) -> Scene {
 #[test]
 fn taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers() {
     let _alone = machine_to_itself();
-    let first = spawn_taken_in(1, true);
-    assert_eq!(drawn_hash(&first), drawn_hash(&spawn_taken_in(1, false)));
-    for workers in [4, machine::threads()] {
-        let scene = spawn_taken_in(workers, true);
-        assert!(scene.table == first.table, "{workers} workers: the table");
+    let first = spawn_taken_in(1, true, false);
+    assert_eq!(
+        drawn_hash(&first),
+        drawn_hash(&spawn_taken_in(1, false, false))
+    );
+    // With region jobs (#768) on, the same buffers as with it off.
+    for (workers, region_jobs) in [1, 4, machine::threads()]
+        .into_iter()
+        .flat_map(|workers| [(workers, false), (workers, true)])
+        .skip(1)
+    {
+        let scene = spawn_taken_in(workers, true, region_jobs);
+        assert!(
+            scene.table == first.table,
+            "{workers} workers, region jobs {region_jobs}: the table"
+        );
         assert!(
             scene.regions == first.regions,
-            "{workers} workers: the regions"
+            "{workers} workers, region jobs {region_jobs}: the regions"
         );
         assert!(
             scene.brick_refs == first.brick_refs,
-            "{workers} workers: the references"
+            "{workers} workers, region jobs {region_jobs}: the references"
         );
         assert!(
             scene.bricks == first.bricks,
-            "{workers} workers: the bricks"
+            "{workers} workers, region jobs {region_jobs}: the bricks"
         );
     }
 }

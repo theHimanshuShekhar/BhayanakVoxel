@@ -31,6 +31,11 @@ use render::scene::select::Key;
 /// place where the loading region's size is set (the size is being measured, #768).
 const REGION_SHIFT: u32 = 3;
 
+/// The region a job of the loader makes with `--region-jobs`: 8 bricks a side counted in the
+/// bricks **made** (3.2 m at level 0, #768), which are 4 asked for. The loading region above holds
+/// 8 of them; #775 makes it this size too.
+pub const JOB_REGION_SHIFT: u32 = 2;
+
 /// The same of one of the scene's regions, whose bricks are the children of half as many along
 /// each edge.
 const SCENE_SHIFT: u32 = (REGION_BRICKS / 2).trailing_zeros();

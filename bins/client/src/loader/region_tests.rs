@@ -1,0 +1,363 @@
+//! Region jobs (#768): the same ground as a job for each family, and what a maker besides the CPU
+//! may do: be slow, answer out of order, answer only in part, refuse, or be lost.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use brick_store::{MakerPoll, Material, RegionDone};
+
+use super::*;
+
+/// Ground up to sea level, with a different Material in each of some bricks, so that a family made
+/// wrongly shows.
+#[derive(Debug)]
+struct Hills;
+
+impl BrickSource for Hills {
+    fn brick(&self, _: usize, coord: BrickCoord) -> Brick {
+        if coord.0[1] < 0 {
+            let [x, y, z] = coord.0;
+            Brick::solid(Material(1 + (x + 2 * y + 4 * z).rem_euclid(5) as u16))
+        } else {
+            Brick::AIR
+        }
+    }
+    fn solid_below(&self, _: usize, coord: BrickCoord) -> bool {
+        coord.0[1] < 0
+    }
+}
+
+fn bands() -> Bands {
+    Bands::with_d0(64.0)
+}
+
+/// Families about the origin, at the levels of bricks asked for 3 and 9: the second is of a coarse
+/// region, which the CPU makes a family at a time.
+fn keys() -> Vec<Key> {
+    let cube = |level: usize, half: i32| {
+        (-half..half).flat_map(move |x| {
+            (-half..half)
+                .flat_map(move |y| (-half..half).map(move |z| (level, BrickCoord([x, y, z]))))
+        })
+    };
+    cube(3, 4).chain(cube(9, 1)).collect()
+}
+
+/// What a maker is to do.
+#[derive(Clone, Copy, Debug, Default)]
+struct Manners {
+    /// Polls that answer "not yet" before each answer.
+    slow: usize,
+    /// Answers the newest ask first.
+    newest_first: bool,
+    /// Leaves the last family out of each answer.
+    partial: bool,
+    /// Refuses every `n`th ask.
+    refuses: Option<u64>,
+    /// Is gone after this many answers.
+    lost_after: Option<usize>,
+    /// Answers nothing until the test lets it.
+    held: bool,
+}
+
+#[derive(Debug, Default)]
+struct Seen {
+    asked: Vec<RegionAsk>,
+    cancelled: Vec<u64>,
+    answered: usize,
+    let_go: bool,
+}
+
+#[derive(Debug)]
+struct Fake {
+    manners: Manners,
+    wanted: usize,
+    waiting: VecDeque<RegionAsk>,
+    polls: usize,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl RegionMaker for Fake {
+    fn wanted_in_flight(&self) -> usize {
+        self.wanted
+    }
+
+    fn ask(&mut self, batch: Vec<RegionAsk>) {
+        self.seen
+            .lock()
+            .unwrap()
+            .asked
+            .extend(batch.iter().cloned());
+        self.waiting.extend(batch);
+    }
+
+    fn cancel(&mut self, ids: &[u64]) {
+        self.seen.lock().unwrap().cancelled.extend(ids);
+        self.waiting.retain(|ask| !ids.contains(&ask.id));
+    }
+
+    fn poll(&mut self) -> MakerPoll {
+        let mut seen = self.seen.lock().unwrap();
+        if Some(seen.answered) == self.manners.lost_after {
+            return MakerPoll::Gone;
+        }
+        if (self.manners.held && !seen.let_go) || self.waiting.is_empty() {
+            return MakerPoll::NotYet;
+        }
+        if self.polls < self.manners.slow {
+            self.polls += 1;
+            return MakerPoll::NotYet;
+        }
+        self.polls = 0;
+        let ask = if self.manners.newest_first {
+            self.waiting.pop_back()
+        } else {
+            self.waiting.pop_front()
+        }
+        .expect("one waits");
+        seen.answered += 1;
+        if self.manners.refuses.is_some_and(|n| ask.id % n == 0) {
+            return MakerPoll::Done(RegionDone {
+                id: ask.id,
+                families: None,
+            });
+        }
+        let level = ask.region.level + 1;
+        let mut families: Vec<Family> = ask
+            .families
+            .iter()
+            .map(|family| Family::make(&Hills, level, family.parent, family.held))
+            .collect();
+        if self.manners.partial {
+            families.pop();
+        }
+        MakerPoll::Done(RegionDone {
+            id: ask.id,
+            families: Some(families),
+        })
+    }
+}
+
+/// A stepped loader by region, with a maker of those manners that wants `wanted` in flight.
+fn with_maker(manners: Manners, wanted: usize) -> (Loader, Arc<Mutex<Seen>>) {
+    let mut loader = by_region();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    loader.set_maker(Box::new(Fake {
+        manners,
+        wanted,
+        waiting: VecDeque::new(),
+        polls: 0,
+        seen: Arc::clone(&seen),
+    }));
+    (loader, seen)
+}
+
+fn by_region() -> Loader {
+    let mut loader = Loader::stepped(Arc::new(Hills), [0.0; 3], bands());
+    loader.set_region_jobs(true);
+    loader
+}
+
+/// What came for each key: its bricks.
+type Came = BTreeMap<Key, Vec<(BrickCoord, Brick)>>;
+
+/// Takes in what there is: each key must come once, as children or as stale.
+fn take(loader: &mut Loader, came: &mut Came, stale: &mut BTreeSet<Key>) {
+    for arrival in loader.receive(usize::MAX) {
+        match arrival {
+            Arrival::Children { key, bricks, .. } => {
+                let bricks = bricks.into_iter().map(|(c, b, _)| (c, b)).collect();
+                assert!(came.insert(key, bricks).is_none(), "{key:?} came twice");
+            }
+            Arrival::Stale(key) => assert!(stale.insert(key), "{key:?} was stale twice"),
+            _ => unreachable!("only children were asked for"),
+        }
+    }
+}
+
+/// Syncs, works and takes in until nothing is pending.
+fn finish(loader: &mut Loader) -> (Came, BTreeSet<Key>) {
+    let (mut came, mut stale) = (Came::new(), BTreeSet::new());
+    for _ in 0..10_000 {
+        if loader.pending() == 0 {
+            return (came, stale);
+        }
+        loader.sync([0.0; 3], bands());
+        loader.step(32);
+        take(loader, &mut came, &mut stale);
+    }
+    panic!("{} never came", loader.pending());
+}
+
+fn request(loader: &mut Loader, keys: &[Key]) {
+    loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
+}
+
+fn load(mut loader: Loader) -> (Came, Loader) {
+    request(&mut loader, &keys());
+    let (came, stale) = finish(&mut loader);
+    assert!(stale.is_empty());
+    assert_eq!(came.len(), keys().len());
+    assert_eq!(loader.ahead(), 0);
+    (came, loader)
+}
+
+/// The ground as a job for each family makes it.
+fn expected() -> Came {
+    let mut loader = Loader::stepped(Arc::new(Hills), [0.0; 3], bands());
+    loader.set_region_jobs(false);
+    load(loader).0
+}
+
+#[test]
+fn region_jobs_make_the_same_ground_as_a_job_for_each_family_at_1_4_and_all_threads() {
+    let expected = expected();
+    let run = || {
+        let (came, loader) = load(by_region());
+        let generated = loader.generated();
+        (came, generated, loader.region_counts())
+    };
+    let first = machine::with_cores(1, run);
+    assert!(first.0 == expected, "the ground differs");
+    // 4 families a side of level 3 round the origin are 8 regions of level 2 and the coarse ones 8.
+    assert_eq!(first.2.regions, 16);
+    for cores in machine::thread_counts([4, machine::threads()]) {
+        assert!(machine::with_cores(cores, run) == first, "{cores} threads");
+    }
+}
+
+#[test]
+fn a_maker_that_is_slow_out_of_order_partial_refusing_or_lost_changes_no_ground() {
+    let expected = expected();
+    let manners = [
+        Manners::default(),
+        Manners {
+            slow: 3,
+            newest_first: true,
+            ..Manners::default()
+        },
+        Manners {
+            partial: true,
+            ..Manners::default()
+        },
+        Manners {
+            refuses: Some(1),
+            ..Manners::default()
+        },
+        Manners {
+            refuses: Some(3),
+            slow: 1,
+            ..Manners::default()
+        },
+        Manners {
+            lost_after: Some(3),
+            ..Manners::default()
+        },
+    ];
+    for manners in manners {
+        for wanted in [2, 1000] {
+            let (loader, seen) = with_maker(manners, wanted);
+            let (came, loader) = load(loader);
+            assert!(
+                came == expected,
+                "{manners:?}, {wanted}: the ground differs"
+            );
+            let counts = loader.region_counts();
+            let seen = seen.lock().unwrap();
+            assert!(!seen.asked.is_empty(), "{manners:?}: never asked");
+            assert_eq!(counts.lost, u64::from(manners.lost_after.is_some()));
+            assert_eq!(counts.refused > 0, manners.refuses.is_some(), "{manners:?}");
+            assert_eq!(
+                counts.made_outside + counts.refused,
+                seen.answered as u64,
+                "{manners:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_an_outside_maker_made_before_an_edit_is_stale_and_asked_for_again() {
+    let held = Manners {
+        held: true,
+        ..Manners::default()
+    };
+    let (mut loader, seen) = with_maker(held, 1000);
+    let keys = keys();
+    request(&mut loader, &keys);
+    loader.sync([0.0; 3], bands());
+    let asked = seen.lock().unwrap().asked.len();
+    assert_eq!(asked, 16, "the maker has every region");
+
+    // Under the families at the origin, one of each level.
+    loader.edited(&[BrickCoord([0, -1, 0])], 14);
+    seen.lock().unwrap().let_go = true;
+    let (came, stale) = finish(&mut loader);
+    let under = BTreeSet::from([(3, BrickCoord([0, -1, 0])), (9, BrickCoord([0, -1, 0]))]);
+    assert_eq!(stale, under);
+    assert_eq!(came.len() + stale.len(), keys.len());
+
+    // Asked again, they are made at the new epoch.
+    let stale: Vec<Key> = stale.into_iter().collect();
+    request(&mut loader, &stale);
+    let (again, staler) = finish(&mut loader);
+    assert!(staler.is_empty());
+    assert_eq!(again.keys().copied().collect::<Vec<_>>(), stale);
+    assert!(seen.lock().unwrap().asked.last().unwrap().epoch > 0);
+}
+
+/// Eviction: what the scene no longer wants is given up on, in the queue and at the maker.
+#[test]
+fn what_is_given_up_on_is_cancelled_at_the_maker_and_the_rest_comes() {
+    let held = Manners {
+        held: true,
+        ..Manners::default()
+    };
+    for wanted in [0, 1000] {
+        let (mut loader, seen) = with_maker(held, wanted);
+        let keys = keys();
+        request(&mut loader, &keys);
+        loader.sync([0.0; 3], bands());
+        // A whole region of level 2 (4 families a side), and one family of another.
+        let gone: Vec<Key> = keys
+            .iter()
+            .copied()
+            .filter(|&(level, coord)| level == 3 && coord.0.iter().all(|&c| c >= 0))
+            .chain([(3, BrickCoord([-1, 0, 0]))])
+            .collect();
+        assert_eq!(gone.len(), 65);
+        loader.cancel(gone.iter().copied());
+        seen.lock().unwrap().let_go = true;
+        let (came, stale) = finish(&mut loader);
+        assert!(stale.is_empty());
+        assert_eq!(came.len(), keys.len() - gone.len(), "{wanted} in flight");
+        assert!(gone.iter().all(|key| !came.contains_key(key)));
+        if wanted > 0 {
+            assert_eq!(seen.lock().unwrap().cancelled.len(), 1, "one whole region");
+        }
+    }
+}
+
+/// A camera jump with jobs queued: what is no longer wanted comes back as dropped, the rest is
+/// made, and nothing stays pending.
+#[test]
+fn after_a_camera_jump_nothing_stays_pending() {
+    for wanted in [0, 4] {
+        let (mut loader, _) = with_maker(Manners::default(), wanted);
+        request(&mut loader, &keys());
+        loader.sync([0.0; 3], bands());
+        loader.step(16);
+        let far = [1.0e6, 0.0, 0.0];
+        let mut arrived = 0;
+        for _ in 0..10_000 {
+            loader.sync(far, bands());
+            loader.step(32);
+            arrived += loader.receive(usize::MAX).len();
+            if loader.pending() == 0 {
+                break;
+            }
+        }
+        assert_eq!(loader.pending(), 0, "{wanted} in flight");
+        assert_eq!(arrived, keys().len(), "each key once");
+        assert_eq!(loader.ahead(), 0);
+    }
+}
