@@ -32,7 +32,7 @@ use planet_gen::heights::gpu::holds;
 use planet_gen::heights::{HeightMaker, TileHeights, TileKey};
 use planet_gen::world_map::WorldMap;
 
-use crate::share::{NO_FRAME, Share};
+use crate::share::{Claim, NO_FRAME, Share};
 use cpu::{Cpu, Did, Job};
 use pace::Pacer;
 use pass::{Flight, MOST_CORNERS, MOST_TILES, PAGE_BYTES, Pass, Ran, TILE_BYTES};
@@ -432,6 +432,11 @@ impl HeightService {
         let _ = self.messages.send(Message::Frame);
     }
 
+    /// [`Share::wind_down`] for the budget this service takes its GPU time from.
+    pub fn wind_down(&self) -> bool {
+        self.share.wind_down()
+    }
+
     /// Takes the service's GPU time from `share` from now on, with whatever else does.
     pub fn join(&mut self, share: &Share) {
         self.share = share.clone();
@@ -534,7 +539,8 @@ struct Batch {
     flight: Flight,
     /// Each of its levels with the cost in ms a tile of it was given, and the batch's sum.
     planned: Vec<(u8, f64)>,
-    estimated_ms: f64,
+    /// Its place in the budget.
+    claim: Claim,
 }
 
 /// A batch the GPU has made, of which no tile is handed out before its spot checks agree.
@@ -727,20 +733,23 @@ impl<'m> Worker<'m> {
             let Some(allow) = self.share.allow(self.flights.is_empty()) else {
                 return;
             };
-            let Some(took) = self.submit(allow.ms, allow.whole) else {
+            let Some(claim) = self.share.claim(allow) else {
                 return;
             };
-            self.share.charge(took);
+            if !self.submit(allow.ms, allow.whole, claim) {
+                return;
+            }
         }
     }
 
     /// Hands the GPU one batch of the waiting tiles, the most urgent first: as many as
     /// `budget_ms`, the pages on the GPU, the corner buffer and the read back hold. With
     /// `at_least_one`, one tile however dear it is. A tile that needs more than all the GPU has
-    /// goes to the CPU. Returns the ms the batch is taken to cost, or `None` if nothing more
-    /// can go now.
-    fn submit(&mut self, budget_ms: f64, at_least_one: bool) -> Option<f64> {
-        let gpu = self.gpu.as_mut()?;
+    /// goes to the CPU. The batch takes `claim`; `false` if nothing more can go now.
+    fn submit(&mut self, budget_ms: f64, at_least_one: bool, mut claim: Claim) -> bool {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return false;
+        };
         let tiles = self.limits.tiles.min(MOST_TILES);
         let room = (tiles - self.flying).min(tiles.div_ceil(MOST_BATCHES));
         #[cfg(test)]
@@ -794,23 +803,24 @@ impl<'m> Worker<'m> {
             keys.push(key);
         }
         if keys.is_empty() {
-            return took_one.then_some(0.0);
+            return took_one;
         }
         let maker = self.maker;
         match caught(|| gpu.submit(maker, &keys, &pages, machine::bulk_threads())) {
             Ok(flight) => {
                 self.flying += keys.len();
+                claim.send(estimated_ms);
                 self.flights.push_back(Batch {
                     keys,
                     flight,
                     planned,
-                    estimated_ms,
+                    claim,
                 });
-                Some(estimated_ms)
+                true
             }
             Err(why) => {
                 self.lost(why, &keys);
-                None
+                false
             }
         }
     }
@@ -877,10 +887,9 @@ impl<'m> Worker<'m> {
             tile.ground[0] ^= 1;
         }
         self.flying -= batch.keys.len();
-        self.pacer
-            .ran(&batch.planned, batch.estimated_ms, ran.gpu_ms);
+        self.pacer.ran(&batch.planned, batch.claim.ms(), ran.gpu_ms);
         self.tile_ms = ran.gpu_ms / batch.keys.len() as f64;
-        self.share.charge(ran.gpu_ms - batch.estimated_ms);
+        batch.claim.ran(ran.gpu_ms);
         {
             let mut stats = lock(&self.stats);
             stats.batches += 1;

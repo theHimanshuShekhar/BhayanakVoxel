@@ -3,8 +3,11 @@
 //!
 //! Behind a loading screen there is no limit. In play a frame's share is the larger of 4 ms and
 //! a tenth of the frame's GPU time, and never so much that the frame gets more than a tenth
-//! longer. A service charges what it sends, and then what it really took; what goes over a
-//! frame's share is paid back by the frames after it.
+//! longer. A service claims each batch, says what it takes it to cost when it sends it, and then
+//! what it really took; what goes over a frame's share is paid back by the frames after it.
+//!
+//! What is still in flight when a loading screen goes is charged to the frames after it. A caller
+//! that wants none left calls [`Share::wind_down`] before it takes the screen down.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -37,6 +40,11 @@ struct Budget {
     credit_ms: f64,
     /// What has been charged since the last frame.
     ours_ms: f64,
+    /// The batches claimed and not back yet, and what they are taken to cost.
+    flying: usize,
+    flying_ms: f64,
+    /// A loading screen is about to go: it gets no new batch.
+    winding_down: bool,
 }
 
 impl Default for Budget {
@@ -47,7 +55,45 @@ impl Default for Budget {
             share_ms: FLOOR_MS,
             credit_ms: 0.0,
             ours_ms: 0.0,
+            flying: 0,
+            flying_ms: 0.0,
+            winding_down: false,
         }
+    }
+}
+
+/// One batch of a service: in flight from its claim until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Claim {
+    share: Share,
+    /// What it is taken to cost, once sent.
+    ms: f64,
+}
+
+impl Claim {
+    /// The batch is sent, and is taken to cost `ms`.
+    pub fn send(&mut self, ms: f64) {
+        self.ms += ms;
+        self.share.lock().flying_ms += ms;
+        self.share.charge(ms);
+    }
+
+    /// What it was taken to cost.
+    pub fn ms(&self) -> f64 {
+        self.ms
+    }
+
+    /// The batch is back and took `gpu_ms`.
+    pub fn ran(self, gpu_ms: f64) {
+        self.share.charge(gpu_ms - self.ms);
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut budget = self.share.lock();
+        budget.flying -= 1;
+        budget.flying_ms = (budget.flying_ms - self.ms).max(0.0);
     }
 }
 
@@ -82,15 +128,32 @@ impl Share {
     pub(crate) fn frame(&self, frame_ms: f64, gpu_ms: Option<f64>, loading: bool) {
         let mut budget = self.lock();
         budget.told = Some(Instant::now());
+        let leaving = budget.loading && !loading;
         budget.loading = loading;
         if loading {
             budget.credit_ms = 0.0;
-        } else {
-            budget.share_ms = frame_share(frame_ms, gpu_ms, budget.ours_ms);
-            // Unused time is not saved.
-            budget.credit_ms = budget.share_ms + budget.credit_ms.min(0.0);
+            budget.ours_ms = 0.0;
+            return;
         }
+        budget.winding_down = false;
+        budget.share_ms = frame_share(frame_ms, gpu_ms, budget.ours_ms);
+        // Unused time is not saved.
+        budget.credit_ms = budget.share_ms + budget.credit_ms.min(0.0);
         budget.ours_ms = 0.0;
+        if leaving {
+            // What the loading screen left in flight runs in the frames of play.
+            budget.ours_ms = budget.flying_ms;
+            budget.credit_ms = (budget.credit_ms - budget.flying_ms).max(-MOST_DEBT_MS);
+        }
+    }
+
+    /// Call it before taking a loading screen down, once a frame, until it says `true`: no
+    /// service of this budget starts another batch behind the screen (in play it changes
+    /// nothing), and it says whether no batch is in flight. The next frame in play ends it.
+    pub fn wind_down(&self) -> bool {
+        let mut budget = self.lock();
+        budget.winding_down = budget.loading;
+        budget.flying == 0
     }
 
     /// What may be sent now by a service with nothing in flight (`idle`) or with something;
@@ -99,6 +162,9 @@ impl Share {
     pub(crate) fn allow(&self, idle: bool) -> Option<Allowance> {
         let budget = self.lock();
         if budget.loading {
+            if budget.winding_down {
+                return None;
+            }
             return Some(Allowance {
                 ms: LOADING_BATCH_MS,
                 whole: true,
@@ -121,12 +187,29 @@ impl Share {
         })
     }
 
-    /// Takes `ms` of the budget, or gives back what was taken and not used.
-    pub(crate) fn charge(&self, ms: f64) {
+    /// A batch to be put together under `allow`; `None` if that was of a loading screen that
+    /// has since gone or is going.
+    pub(crate) fn claim(&self, allow: Allowance) -> Option<Claim> {
+        let mut budget = self.lock();
+        if allow.loading && (!budget.loading || budget.winding_down) {
+            return None;
+        }
+        budget.flying += 1;
+        Some(Claim {
+            share: self.clone(),
+            ms: 0.0,
+        })
+    }
+
+    /// Takes `ms` of the budget, or gives back what was taken and not used: never more than a
+    /// frame's share is there to take.
+    fn charge(&self, ms: f64) {
         let mut budget = self.lock();
         if !budget.loading {
             budget.ours_ms = (budget.ours_ms + ms).max(0.0);
-            budget.credit_ms = (budget.credit_ms - ms).max(-MOST_DEBT_MS);
+            budget.credit_ms = (budget.credit_ms - ms)
+                .max(-MOST_DEBT_MS)
+                .min(budget.share_ms);
         }
     }
 
@@ -236,6 +319,60 @@ mod tests {
         share.frame(16.0, None, true);
         share.frame(16.0, Some(5.0), false);
         assert_eq!(play(&other), Some((4.0, true)));
+    }
+
+    fn send(share: &Share, ms: f64) -> Claim {
+        let allow = share.allow(true).expect("an allowance");
+        let mut claim = share.claim(allow).expect("a claim");
+        claim.send(ms);
+        claim
+    }
+
+    #[test]
+    fn leaving_a_loading_screen_charges_what_is_in_flight() {
+        let share = Share::default();
+        share.frame(16.0, None, true);
+        let claims: Vec<Claim> = (0..3).map(|_| send(&share, 20.0)).collect();
+        share.frame(16.0, Some(5.0), false);
+        // 60 ms are out: nothing more until the frames have paid them.
+        assert_eq!(play(&share), None);
+        let mut frames = 1;
+        while play(&share).is_none() {
+            share.frame(16.0, Some(5.0), false);
+            frames += 1;
+        }
+        assert!((12..=20).contains(&frames), "{frames} frames of 4 ms");
+        // Cheaper than taken: no more than a frame's share comes back.
+        for claim in claims {
+            claim.ran(1.0);
+        }
+        assert_eq!(play(&share), Some((4.0, true)));
+        assert!(share.wind_down());
+    }
+
+    #[test]
+    fn winding_down_stops_new_batches_until_play_and_says_when_none_is_out() {
+        let share = Share::default();
+        share.frame(16.0, None, true);
+        let claim = send(&share, 40.0);
+        let allow = share.allow(true).expect("an allowance");
+        assert!(!share.wind_down());
+        assert_eq!(share.allow(true), None);
+        // An allowance from before is worth nothing.
+        assert!(share.claim(allow).is_none());
+        // Frames of the loading screen change nothing.
+        share.frame(16.0, None, true);
+        assert_eq!(share.allow(true), None);
+        claim.ran(40.0);
+        assert!(share.wind_down());
+        share.frame(16.0, Some(5.0), false);
+        assert_eq!(play(&share), Some((4.0, true)));
+        // In play it stops nothing.
+        share.wind_down();
+        assert_eq!(play(&share), Some((4.0, true)));
+        // Nor does a claim of play that is given up hold anything.
+        drop(share.claim(share.allow(true).expect("an allowance")));
+        assert!(share.wind_down());
     }
 
     #[test]

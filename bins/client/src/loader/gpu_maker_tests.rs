@@ -159,6 +159,94 @@ fn check(
     }
 }
 
+/// A region that panics in a builder is answered as refused, which the CPU then makes, and the
+/// thread goes on. With no builder left the maker is gone.
+#[test]
+fn a_builder_panic_is_answered_and_no_builder_at_all_is_gone() {
+    let planet = Arc::new(Planet::new(WorldMap::for_tests(crate::SEED)));
+    let maker = planet_gen::heights::HeightMaker::new(planet.map());
+    let (ask, _) = plain_asks(&planet, 1).remove(0);
+    let fill = cpu_fill(&planet, &maker, box_of(&ask, false), machine::threads());
+    // A fill that does not hold the region's own bricks: making the families panics.
+    let mut wrong = fill.clone();
+    wrong.region.first[0] += 1000;
+    let bad = RegionAsk {
+        id: 7,
+        ..ask.clone()
+    };
+    let good = RegionAsk { id: 8, ..ask };
+
+    let shared = Arc::new(Shared {
+        wanted: AtomicUsize::new(0),
+        queued: Mutex::default(),
+        builders: AtomicUsize::new(0),
+        counters: Counters::default(),
+        service: OnceLock::new(),
+    });
+    let (done, answers) = mpsc::channel();
+    let (work, to_build) = mpsc::channel::<Work>();
+    let (messages, _inbox) = mpsc::channel();
+    let mut gpu = GpuMaker {
+        messages,
+        done: answers,
+        shared: shared.clone(),
+    };
+    spawn_builder(Arc::new(Mutex::new(to_build)), done.clone(), shared.clone());
+    let send = |ask: &RegionAsk, fill: &RegionFill| {
+        queued(&shared).insert(ask.id);
+        let sent = work.send(Work {
+            planet: planet.clone(),
+            ask: ask.clone(),
+            fill: fill.clone(),
+            asked: Instant::now(),
+            filled: Instant::now(),
+        });
+        sent.expect("a builder");
+    };
+    let mut answer = || {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            match gpu.poll() {
+                MakerPoll::NotYet => std::thread::sleep(Duration::from_millis(1)),
+                other => return other,
+            }
+            assert!(Instant::now() < until, "no answer");
+        }
+    };
+    send(&bad, &wrong);
+    let refused = answer();
+    assert!(
+        matches!(&refused, MakerPoll::Done(d) if d.id == 7 && d.families.is_none()),
+        "{refused:?}"
+    );
+    // A cancelled one is not built, and leaves nothing behind.
+    let cancelled = RegionAsk {
+        id: 9,
+        ..good.clone()
+    };
+    queued(&shared).insert(9);
+    queued(&shared).remove(&9);
+    work.send(Work {
+        planet: planet.clone(),
+        ask: cancelled,
+        fill: fill.clone(),
+        asked: Instant::now(),
+        filled: Instant::now(),
+    })
+    .expect("a builder");
+    send(&good, &fill);
+    let made = answer();
+    assert!(
+        matches!(&made, MakerPoll::Done(d) if d.id == 8 && d.families.is_some()),
+        "{made:?}"
+    );
+    assert!(queued(&shared).is_empty());
+    // The builder ends; the test still holds a sender of answers.
+    drop(work);
+    assert!(matches!(answer(), MakerPoll::Gone));
+    drop(done);
+}
+
 #[test]
 fn the_gpu_is_off_by_default_on_every_machine_until_the_third_merge() {
     let big = machine::Profile {

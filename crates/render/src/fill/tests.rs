@@ -215,6 +215,175 @@ fn a_frame_gets_at_most_its_share_and_work_goes_on_without_frames() {
     assert_eq!(got, regions.len());
     // Then none: the renderer has stopped.
     assert_eq!(all_of(&service, &regions).len(), regions.len());
+
+    // Frame by frame: what one sends is what its share holds, 1.6 ms of 16 with the GPU's time
+    // not known, which is 160 bricks here.
+    let maker = HeightMaker::new(planet.map());
+    let mut worker = stepped(&planet, &maker);
+    let (_wanted, fills) = ask(&mut worker, &regions[..4]);
+    let mut got = 0;
+    while got < 4 {
+        worker.pacer = pacer();
+        let before = lock(&worker.stats).bricks;
+        worker.share.frame(16.0, None, false);
+        send_all(&mut worker);
+        let sent = lock(&worker.stats).bricks - before;
+        assert!(sent <= 160, "{sent} bricks in a frame");
+        finish_all(&mut worker);
+        got += fills.try_iter().count();
+        assert!(Instant::now() < until + Duration::from_secs(60));
+    }
+    assert!(lock(&worker.stats).batches > 4);
+}
+
+/// A worker on this thread, stepped by the test.
+fn stepped<'m>(planet: &'m Planet, maker: &'m HeightMaker<'m>) -> Worker<'m> {
+    let (device, queue) = gpu();
+    let mut worker = Worker::new(planet, maker, 4096, Arc::default());
+    worker.settle(set_up(&device, &queue, planet, maker, MEMORY));
+    assert!(worker.gpu.is_some(), "{:?}", lock(&worker.stats));
+    worker
+}
+
+/// A measured pace of 0.01 ms a brick.
+fn pacer() -> Pacer {
+    Pacer {
+        brick_ms: 0.01,
+        largest: 4096,
+    }
+}
+
+fn ask(worker: &mut Worker<'_>, regions: &[Region]) -> (Arc<()>, Receiver<RegionFill>) {
+    let (to, fills) = mpsc::channel();
+    let wanted = Arc::new(());
+    let weak = Arc::downgrade(&wanted);
+    worker.take(Message::Ask(regions.to_vec(), false, to, weak));
+    (wanted, fills)
+}
+
+/// Sends every batch the worker may now.
+fn send_all(worker: &mut Worker<'_>) {
+    while let Some(allow) = worker.may_submit() {
+        worker.gpu_batch(allow);
+    }
+}
+
+/// Waits for every batch in flight, sending none.
+fn finish_all(worker: &mut Worker<'_>) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while worker.gpu.as_ref().expect("a GPU").in_flight() > 0 {
+        std::thread::sleep(Duration::from_micros(100));
+        worker.finish_batches();
+        assert!(Instant::now() < until);
+    }
+}
+
+/// While a part of a region is out, a refilled share sends only what it holds: no whole region
+/// of 512 bricks, but a small one behind it.
+#[test]
+fn a_part_in_flight_lets_no_batch_over_the_share_behind_it() {
+    let planet = planet(1);
+    let maker = HeightMaker::new(planet.map());
+    let mut worker = stepped(&planet, &maker);
+    let region = |face, side| ground_region(&planet, 0, face, 0.4, 0.6, side);
+    let regions = [region(0, 8), region(1, 4), region(2, 8)];
+    let (_wanted, fills) = ask(&mut worker, &regions);
+    worker.pacer = pacer();
+    // 4 ms a frame: 400 bricks.
+    worker.share.frame(16.0, Some(5.0), false);
+    send_all(&mut worker);
+    assert!(worker.split.as_ref().is_some_and(|split| split.flying));
+    // Frames pass with the part still out: nothing is collected.
+    for _ in 0..3 {
+        let before = lock(&worker.stats).bricks;
+        worker.share.frame(16.0, Some(5.0), false);
+        send_all(&mut worker);
+        let sent = lock(&worker.stats).bricks - before;
+        assert!(sent <= 400, "{sent} bricks in a frame");
+    }
+    let stats = lock(&worker.stats).clone();
+    assert!(stats.most_bricks <= 400, "{stats:?}");
+    // The first part, and the small region behind it: the work went on.
+    assert_eq!(stats.batches, 2, "{stats:?}");
+    assert_eq!(stats.bricks, 400 + 64, "{stats:?}");
+
+    let mut got = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    while got.len() < regions.len() {
+        worker.share.frame(16.0, Some(5.0), false);
+        send_all(&mut worker);
+        finish_all(&mut worker);
+        got.extend(fills.try_iter());
+        assert!(Instant::now() < until, "{:?}", lock(&worker.stats));
+    }
+    assert_cpu_bytes(&planet, &got);
+}
+
+/// The batches in flight when the loading screen goes are paid for by the frames after it.
+#[test]
+fn leaving_the_loading_screen_with_work_in_flight_takes_it_from_play() {
+    let planet = planet(1);
+    let maker = HeightMaker::new(planet.map());
+    let mut worker = stepped(&planet, &maker);
+    let regions: Vec<Region> = (0..64)
+        .map(|n| ground_region(&planet, 0, n % 6, 0.2 + 0.005 * n as f64, 0.5, 8))
+        .collect();
+    let (_wanted, fills) = ask(&mut worker, &regions);
+    // 40 ms a batch behind the screen: 4,000 bricks.
+    worker.pacer = pacer();
+    worker.share.frame(16.0, None, true);
+    send_all(&mut worker);
+    let out = worker.gpu.as_ref().expect("a GPU").in_flight();
+    assert!(out > 1, "{out} in flight");
+    // Winding down: no more, though work waits.
+    assert!(!worker.share.wind_down());
+    assert!(!worker.waiting.is_empty());
+    assert!(worker.may_submit().is_none());
+    // The screen goes: what is out is more than several frames' shares.
+    worker.share.frame(16.0, Some(5.0), false);
+    assert!(worker.may_submit().is_none());
+    finish_all(&mut worker);
+    assert!(worker.share.wind_down());
+
+    let mut got: Vec<RegionFill> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    while got.len() < regions.len() {
+        worker.share.frame(16.0, Some(5.0), false);
+        send_all(&mut worker);
+        finish_all(&mut worker);
+        got.extend(fills.try_iter());
+        assert!(Instant::now() < until, "{:?}", lock(&worker.stats));
+    }
+}
+
+/// A GPU without timestamp queries is timed by the clock, and serves all the same.
+#[test]
+fn a_gpu_without_timestamps_still_makes_the_bytes_of_the_cpu() {
+    let planet = planet(1);
+    let (_, device, queue) =
+        crate::request_gpu(crate::shared_instance(), None, false).expect("a GPU");
+    assert!(!device.features().contains(wgpu::Features::TIMESTAMP_QUERY));
+    let service = FillService::start(&device, &queue, planet.clone(), 4096, Ok(MEMORY));
+    service.wait_until_settled();
+    assert_eq!(service.stats().fallback, None);
+    let regions = varied(&planet);
+    // Behind a loading screen, then in play.
+    let mut fills = all_of(&service, &regions);
+    let mut asked = service.ask(&regions);
+    let until = Instant::now() + Duration::from_secs(60);
+    while asked.left() > 0 {
+        service.frame(16.0, false);
+        std::thread::sleep(Duration::from_millis(1));
+        while let Next::Ready(fill) = asked.poll() {
+            fills.push(fill);
+        }
+        assert!(Instant::now() < until, "{:?}", service.stats());
+    }
+    let stats = service.stats();
+    assert_eq!(stats.fallback, None);
+    assert_eq!(stats.gpu_regions as usize, 2 * regions.len(), "{stats:?}");
+    assert!(stats.gpu_ms > 0.0 && stats.gpu_ms.is_finite(), "{stats:?}");
+    assert_cpu_bytes(&planet, &fills);
 }
 
 /// Over many frames in play the GPU gets about their shares and not more.
@@ -243,6 +412,14 @@ fn frames_in_play_take_no_more_than_their_shares() {
         asked.left() == 0 || stats.gpu_ms >= 0.25 * budget,
         "{budget} ms: {stats:?}"
     );
+    // No one batch is far over a frame's share, at what a brick cost here.
+    let brick_ms = stats.gpu_ms / stats.bricks as f64;
+    let most = (4.0 * share / brick_ms).max(LEAST_PART as f64);
+    println!(
+        "largest batch {} bricks, {:.4} ms a brick, bound {most:.0}",
+        stats.most_bricks, brick_ms
+    );
+    assert!(stats.most_bricks as f64 <= most, "{most}: {stats:?}");
 }
 
 /// Lost while batches are out, parts of a region among them: every region still comes.
