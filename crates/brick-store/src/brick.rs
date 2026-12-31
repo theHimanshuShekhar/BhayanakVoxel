@@ -2,6 +2,7 @@
 
 use crate::coord::{BRICK_SIZE, LocalCoord};
 use crate::water::{SEAGRASS_MATERIAL, WATER_MATERIAL};
+use std::collections::BTreeMap;
 
 /// Voxels per brick.
 pub const BRICK_VOXELS: usize = (BRICK_SIZE * BRICK_SIZE * BRICK_SIZE) as usize;
@@ -560,6 +561,43 @@ impl Brick {
             Repr::Air => [0; 8],
             Repr::Solid(_) => [u64::MAX; 8],
             Repr::Mixed(mixed) => mixed.occupancy,
+        }
+    }
+
+    /// Adds to `counts`, for each Material, how many solid Voxels of `mask` are of it.
+    pub fn count_materials(&self, mask: &VoxelMask, counts: &mut BTreeMap<Material, u64>) {
+        let solid = self.solid_mask();
+        let wanted: VoxelMask = std::array::from_fn(|w| solid[w] & mask[w]);
+        let total: u64 = wanted.iter().map(|w| u64::from(w.count_ones())).sum();
+        if total == 0 {
+            return;
+        }
+        match &self.0 {
+            Repr::Air => {}
+            Repr::Solid(material) => *counts.entry(*material).or_default() += total,
+            Repr::Mixed(mixed) if mixed.palette.len() == 1 => {
+                *counts.entry(mixed.palette[0]).or_default() += total;
+            }
+            Repr::Mixed(mixed) => {
+                let mut by_entry = vec![0u64; mixed.palette.len()];
+                // The solid Voxels before the word: a Voxel's index is at its rank among them.
+                let mut before = 0;
+                for (&occupancy, &wanted) in mixed.occupancy.iter().zip(&wanted) {
+                    let mut left = wanted;
+                    while left != 0 {
+                        let below = left.isolate_lowest_one() - 1;
+                        let rank = before + (occupancy & below).count_ones() as usize;
+                        by_entry[read_packed(&mixed.indices, mixed.bits, rank)] += 1;
+                        left &= left - 1;
+                    }
+                    before += occupancy.count_ones() as usize;
+                }
+                for (&material, count) in mixed.palette.iter().zip(by_entry) {
+                    if count > 0 {
+                        *counts.entry(material).or_default() += count;
+                    }
+                }
+            }
         }
     }
 

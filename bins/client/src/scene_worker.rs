@@ -475,12 +475,17 @@ pub struct Done {
     pub pack_bricks: u64,
     /// Bricks the loader's arrivals held in the store, which the packing is for.
     pub arrived_bricks: u64,
+    /// Arrivals of the loader that an Edit made stale, which are asked for again (#144).
+    pub stale_arrivals: u64,
     /// Times the thread took in what the loader made (a call of [`Engine::stream`]), and in how
     /// many of them it stopped because its slice was used up, with more to take in, and not
     /// because the loader had no more, the upload budget was reached, or the loader stopped being
     /// backed up in the middle of a long slice, which an ordinary one then ends.
     pub stream_calls: u64,
     pub stream_slices_used: u64,
+    /// Times the thread began to remake the coarse levels, over one Edit or over the Edits that
+    /// were waiting together (#144).
+    pub coarse_passes: u64,
     /// Rounds in which eviction was going on, the units it took, and the bricks they held.
     pub evict_steps: u64,
     pub evicted_units: u64,
@@ -827,6 +832,23 @@ const COARSE_PAUSE: Duration = Duration::from_micros(50);
 struct CoarseWork {
     changed: Vec<BrickCoord>,
     work: Option<LodWork>,
+}
+
+/// Puts the coarse levels over `changed` down to be remade: with those of the Edits that wait for
+/// theirs, if their remake has not begun, so that the Edits of one frame propagate once per level
+/// (#144). So at most two are held: the one being made and the one that waits.
+fn remake_over(coarse: &mut VecDeque<CoarseWork>, changed: Vec<BrickCoord>) {
+    match coarse.back_mut() {
+        Some(waiting) if waiting.work.is_none() => {
+            waiting.changed.extend(changed);
+            waiting.changed.sort_unstable();
+            waiting.changed.dedup();
+        }
+        _ => coarse.push_back(CoarseWork {
+            changed,
+            work: None,
+        }),
+    }
 }
 
 struct Inbox {
@@ -2758,11 +2780,10 @@ impl Engine {
             // is what is drawn near the camera and is published for the frame thread to wait for.
             // The coarse levels are remade after, a step at a time ([`Engine::remake_coarse`]).
             Job::Edit(changed) => {
+                // What the loader has in flight under these was made before them.
+                self.loader.edited(&changed, store.level_count());
                 let update = self.scene.update(&store, &changed)?;
-                self.coarse.push_back(CoarseWork {
-                    changed,
-                    work: None,
-                });
+                remake_over(&mut self.coarse, changed);
                 Some(update)
             }
             Job::Bands(bands) => {
@@ -2800,6 +2821,7 @@ impl Engine {
         let work = match &mut front.work {
             Some(work) => work,
             None => {
+                self.work.coarse_passes += 1;
                 let store = self.store.read().expect("the store's lock is not poisoned");
                 front
                     .work
@@ -3095,6 +3117,8 @@ impl Engine {
             // The Plant passes to ask the loader for, the children of the ground passes
             // that came in this batch.
             let mut plant_jobs: Vec<(usize, BrickCoord)> = Vec::new();
+            // The bricks whose children came too old for an Edit under them (#144).
+            let mut stale = Vec::new();
             let receive_began = self.began();
             let arrivals = self.loader.receive(most);
             self.spend(Part::PackReceive, receive_began);
@@ -3161,6 +3185,11 @@ impl Engine {
                                 rewritten.push(key);
                             }
                         }
+                        // The scene still waits for it: it is only the loader that asks again.
+                        Arrival::Stale(key) => {
+                            self.work.stale_arrivals += 1;
+                            stale.push(key);
+                        }
                         Arrival::Dropped(key) => {
                             self.scene.unwant(key);
                             // The scene looks at it again: that is work for the next round.
@@ -3173,17 +3202,18 @@ impl Engine {
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
                             // Held and no longer pending in one go; the scene is told below.
-                            store.hold_guard_cell(cell, bricks);
-                            for (level, coord, entry) in water {
-                                store.hold_water(level, coord, entry);
-                            }
+                            store.hold_guard_cell_with_water(cell, bricks, &water);
                             cells.push(cell);
                         }
                     }
                 }
             }
             self.spend(Part::PackHold, hold_began);
-            if !plant_jobs.is_empty() {
+            if !stale.is_empty() || !plant_jobs.is_empty() {
+                if !stale.is_empty() {
+                    let store = self.store.read().expect("the store's lock is not poisoned");
+                    self.loader.request(&store, stale, camera);
+                }
                 self.loader.request_plants(plant_jobs, camera);
                 self.loader.sync(camera, bands);
             }

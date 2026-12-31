@@ -107,3 +107,67 @@ fn the_cost_of_the_largest_edits() {
         }
     }
 }
+
+/// What the clicks of one frame cost the coarse levels (#144): one pass for each Edit, as it was,
+/// and one pass over all of them. The clicks are 1 m Brushes half a metre apart.
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_the_clicks_of_one_frame() {
+    let scenes: [Case; 2] = [
+        ("client at the spawn (4 coarse levels)", spawn, 4),
+        ("client at the pole (4 coarse levels, all held)", pole, 4),
+    ];
+    for (name, scene, levels) in scenes {
+        println!("{name}");
+        for clicks in [1i32, 4, 8] {
+            // Each way on its own copy of the Planet, so that both start from the same ground.
+            let [each, once] = [false, true].map(|once| {
+                let (mut store, centre, alignment) = scene();
+                store.build_lod(levels);
+                let mut cache = BrickCache::new();
+                let mut changed = Vec::new();
+                for click in 0..clicks {
+                    let edit = EditOp {
+                        body: BodyId::HOME,
+                        mode: EditMode::Dig,
+                        brush: Brush {
+                            shape: Shape::Sphere,
+                            radius: 20,
+                        },
+                        centre: VoxelCoord([centre.0[0] + 10 * click, centre.0[1], centre.0[2]]),
+                        material: planet_gen::ROCK,
+                        alignment,
+                        rotation: 0,
+                    };
+                    let plan = sim::plan_bricks_from(
+                        &mut Reads::new(&store).with_cache(&mut cache),
+                        &edit,
+                    );
+                    let undo = sim::write_plan_from(&mut store, &plan, None, Some(&mut cache));
+                    changed.push(undo.bricks().collect::<Vec<_>>());
+                }
+                let began = Instant::now();
+                if once {
+                    let mut all = changed.concat();
+                    all.sort_unstable();
+                    all.dedup();
+                    store.refresh_lod(all);
+                } else {
+                    for bricks in changed {
+                        store.refresh_lod(bricks);
+                    }
+                }
+                (began.elapsed().as_secs_f64() * 1e3, store.lod_hash())
+            });
+            assert_eq!(each.1, once.1, "the same coarse levels either way");
+            let per_click = f64::from(clicks);
+            println!(
+                "  {clicks} clicks: one pass each {:7.2} ms ({:6.2} a click)  one pass for all {:7.2} ms ({:6.2} a click)",
+                each.0,
+                each.0 / per_click,
+                once.0,
+                once.0 / per_click,
+            );
+        }
+    }
+}
