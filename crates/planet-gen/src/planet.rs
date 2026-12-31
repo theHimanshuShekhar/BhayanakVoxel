@@ -43,6 +43,7 @@ mod cliff_vines;
 mod crystals;
 pub mod levers;
 pub(crate) mod spawn;
+mod study562;
 mod surface;
 mod trees;
 mod water;

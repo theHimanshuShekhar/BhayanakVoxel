@@ -158,6 +158,7 @@ mod shape;
 mod sites;
 mod species;
 mod splinter;
+mod study562;
 mod strands;
 #[cfg(test)]
 pub(in crate::planet) mod tests;

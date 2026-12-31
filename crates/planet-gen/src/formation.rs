@@ -1449,6 +1449,7 @@ pub(crate) const TEXEL_EDGE: f64 = 1.0;
 pub mod arch;
 pub mod cliff;
 pub mod spire;
+mod study562;
 pub(crate) mod stand;
 
 #[cfg(test)]
