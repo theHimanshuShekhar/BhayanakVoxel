@@ -53,10 +53,16 @@ pub(super) fn sample(glaciers: &Glaciers, face: usize, x: i32, y: i32, kept: &mu
         }
     }
     let height = |top: i32| if top == BARE { fill } else { top << 12 };
-    let rows =
-        std::array::from_fn(|y| curve(std::array::from_fn(|x| height(block[y * 4 + x])), fx));
+    let rows: [[i32; 4]; 4] =
+        std::array::from_fn(|y| std::array::from_fn(|x| height(block[y * 4 + x])));
+    // The mean of both ways round, as the World map reads the ice.
+    let rows_first = curve(rows.map(|row| curve(row, fx)), fy);
+    let columns_first = curve(
+        std::array::from_fn(|x| curve(rows.map(|row| row[x]), fy)),
+        fx,
+    );
     // Q12 units of 5 Voxels to 1/256 Voxel.
-    let top = curve(rows, fy);
+    let top = (rows_first + columns_first) >> 1;
     let size = mul_shift(top.unsigned_abs(), 5, 4) as i32;
     if top < 0 { -size } else { size }
 }

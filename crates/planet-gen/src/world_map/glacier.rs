@@ -352,8 +352,9 @@ impl Glaciers {
     }
 
     /// The top of the ice, in units of the map's elevation, in the cell of `face` from texel
-    /// centre `(i, j)` at `(fx, fy)` in it: a [`curve`] along each row of the 4 by 4 texels
-    /// about the cell and one across the four of them. So it keeps every texel's height, ice one
+    /// centre `(i, j)` at `(fx, fy)` in it: the mean of a [`curve`] along each row of the 4 by 4
+    /// texels about the cell and one across the four of them, and of the same with rows and columns
+    /// changed over. So it keeps every texel's height, ice one
     /// texel wide among them, has no crease at the texels' lines however steep, at every level,
     /// and is never over the highest of them. Where texels have no height, it covers where the
     /// cubic B-spline's weight of those that have one is more than half, so the ice's edge over
@@ -385,11 +386,16 @@ impl Glaciers {
             none = sum / weight;
         }
         let height = |top: i16| if top == BARE { none } else { f64::from(top) };
-        let rows = &block.as_chunks::<4>().0;
-        Some(curve(
-            std::array::from_fn(|y| curve(rows[y].map(height), fx)),
-            fy,
-        ))
+        let rows: [[f64; 4]; 4] =
+            std::array::from_fn(|y| std::array::from_fn(|x| height(block[y * 4 + x])));
+        // Both ways round, so that a face whose axes are crosswise to its neighbour's reads the
+        // same height at their edge.
+        let rows_first = curve(rows.map(|row| curve(row, fx)), fy);
+        let columns_first = curve(
+            std::array::from_fn(|x| curve(rows.map(|row| row[x]), fy)),
+            fx,
+        );
+        Some((rows_first + columns_first) * 0.5)
     }
 
     /// The greatest top, in units of the map's elevation, over the texels `i0..=i1` by `j0..=j1`
