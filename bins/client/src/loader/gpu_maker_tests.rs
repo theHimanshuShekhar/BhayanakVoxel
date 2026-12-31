@@ -8,10 +8,28 @@ use render::{Offscreen, Scene};
 
 use super::*;
 
-/// Plain regions round the ground at the Spawn, the ones that hold ground, with whether the layer
-/// beside each is plain too.
-fn plain_asks(planet: &Planet, most: usize) -> Vec<(RegionAsk, bool)> {
-    let ground = planet.spawn();
+/// The sea's surface at the first sea east of the Spawn.
+fn coast(planet: &Planet) -> [f64; 3] {
+    let sea = planet.sea_radius();
+    let spawn = planet.spawn();
+    let length = spawn.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let up = spawn.map(|c| c / length);
+    let flat = (up[0] * up[0] + up[1] * up[1]).sqrt();
+    let east = [-up[1] / flat, up[0] / flat, 0.0];
+    (1..200_000)
+        .map(|step| {
+            let angle = f64::from(step) * 500.0 / sea;
+            let through: [f64; 3] = std::array::from_fn(|a| up[a] + east[a] * angle);
+            let long = through.iter().map(|c| c * c).sum::<f64>().sqrt();
+            through.map(|c| c * sea / long)
+        })
+        .find(|&at| planet.ground_height(at) < 0.0)
+        .expect("a sea east of the Spawn")
+}
+
+/// Plain regions round `ground`, the ones that hold ground, with whether the layer beside each is
+/// plain too.
+fn plain_asks(planet: &Planet, ground: [f64; 3], most: usize) -> Vec<(RegionAsk, bool)> {
     let at = ground.map(|c| (c / 64.0).floor() as i32);
     let maker = planet_gen::heights::HeightMaker::new(planet.map());
     let mut found = Vec::new();
@@ -79,8 +97,11 @@ fn the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer() {
     assert_eq!(service.stats().fallback, None);
     let maker = planet_gen::heights::HeightMaker::new(planet.map());
     let counters = Counters::default();
-    let asks = plain_asks(&planet, 6);
+    let mut asks = plain_asks(&planet, planet.spawn(), 6);
     assert!(!asks.is_empty(), "no plain region by the Spawn");
+    let wet = plain_asks(&planet, coast(&planet), 6);
+    assert!(!wet.is_empty(), "no plain region by the coast");
+    asks.extend(wet);
     for (ask, wider) in &asks {
         // Both ways of the edges, where the wider box is plain.
         for edged in [false, true] {

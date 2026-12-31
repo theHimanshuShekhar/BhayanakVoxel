@@ -52,7 +52,8 @@ const COLD: u32 = 2u;
 const DEEP_ROCK: u32 = 13u;
 const SNOW: u32 = 14u;
 // `STRATA_DEPTH_Q`, `SNOW_DEPTH_Q`, `SNOWLINE_Q` (1/256 Voxel), `FRAYED_DEPTH`, `ICE_THICKNESS`
-// (Voxels) and the Materials `ICE` and `WATER` are put before this file from the CPU's constants.
+// (Voxels), the Materials `ICE`, `WATER` and `REEF`, and `PATCH_SHIFT` and `REEF_PATCHES` are put
+// before this file from the CPU's constants.
 
 // The constants of `strata::whole`.
 const Q24: i32 = 16777216;
@@ -278,6 +279,10 @@ fn material(col: Column, ground: i32, depth: i32, alt: i32, cut: i32) -> u32 {
     if ((flags & COLD) != 0u && depth < SNOW_DEPTH_Q && ground >= SNOWLINE_Q) {
         return SNOW;
     }
+    // A reef in patches on the shallow floor of a warm sea, in its surface layer.
+    if (depth < tables[row + 8u] && ground < 0 && ground > -tables[row + 7u] && (col.flags >> PATCH_SHIFT) < REEF_PATCHES) {
+        return REEF;
+    }
     if (depth < tables[row + 4u] && ground >= col.turf_from) {
         return u32(tables[row + 5u]) & 0xffffu;
     }
@@ -333,6 +338,9 @@ fn voxel(brick: u32, local: vec3<i32>) -> u32 {
     if (near.site >= 0 && c0.site == near.site && c1.site == near.site && c2.site == near.site && c3.site == near.site) {
         near.dip = blend4(vec4<i32>(c0.dip, c1.dip, c2.dip, c3.dip), du, dv);
     }
+    let patches = vec4<u32>(c0.flags, c1.flags, c2.flags, c3.flags) >> vec4<u32>(PATCH_SHIFT);
+    let patch_here = u32(blend4(vec4<i32>(patches), du, dv));
+    near.flags = (near.flags & ((1u << PATCH_SHIFT) - 1u)) | (patch_here << PATCH_SHIFT);
     let level = bricks[brick].level;
     let size = 1 << level;
     // Over the ground and under the sea's level: water, or ice at the top of a sea that freezes.

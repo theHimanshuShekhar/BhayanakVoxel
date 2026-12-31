@@ -73,13 +73,9 @@ fn share(planet: &Planet, name: &str, at: [f64; 3]) {
                     continue;
                 }
                 all += 1;
-                let named = |answer: Result<(), _>| {
-                    answer.map_or_else(|e| format!("{e:?}"), |()| "plain".into())
-                };
-                let mut answer = named(planet.plain(region));
-                if answer == "Sea" {
-                    answer = format!("Sea then {}", named(planet.plain_but_for_the_sea(region)));
-                }
+                let answer = planet
+                    .plain(region)
+                    .map_or_else(|e| format!("{e:?}"), |()| "plain".into());
                 *why.entry(answer).or_default() += 1;
             }
         }

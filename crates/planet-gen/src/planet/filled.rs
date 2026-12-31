@@ -412,9 +412,13 @@ impl Planet {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use brick_store::BrickView;
+    use brick_store::{
+        BrickView, KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, Material,
+        SEAGRASS_MATERIAL,
+    };
 
     use super::*;
+    use crate::biomes;
     use crate::planet::{ICE, split_ground_budget};
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
@@ -533,6 +537,91 @@ mod tests {
         BrickCoord(up.map(|c| (c * (planet.shape.sea + height) / width).floor() as i32))
     }
 
+    /// Directions spread evenly over the sphere: a spiral by the golden angle.
+    fn directions() -> impl Iterator<Item = [f64; 3]> {
+        const N: u32 = 20_000;
+        (0..N).map(|n| {
+            let z = 1.0 - (2.0 * f64::from(n) + 1.0) / f64::from(N);
+            let round = f64::from(n) * 2.399_963_229_728_653;
+            let flat = (1.0 - z * z).sqrt();
+            [flat * round.cos(), flat * round.sin(), z]
+        })
+    }
+
+    /// The first direction whose ground `wanted` takes: its height in Voxels over the sea, and the
+    /// Biome there.
+    fn sea_place(planet: &Planet, wanted: impl Fn(f64, &biomes::Biome) -> bool) -> [f64; 3] {
+        directions()
+            .find(|up| {
+                let at = up.map(|c| c * planet.shape.sea);
+                let biome = biomes::table().get(planet.biome_at(at, 1.0));
+                wanted(planet.ground_height(at), biome)
+            })
+            .expect("such a sea")
+    }
+
+    /// Whether the brick holds seagrass or kelp.
+    fn sea_plants(brick: &Brick) -> bool {
+        let plant = |m: &Material| {
+            [
+                SEAGRASS_MATERIAL,
+                KELP_MATERIAL,
+                KELP_BLADE_MATERIAL,
+                KELP_WATER_MATERIAL,
+            ]
+            .contains(m)
+        };
+        match brick.view() {
+            BrickView::Air => false,
+            BrickView::Solid(material) => plant(&material),
+            BrickView::Mixed { palette, .. } => palette.iter().any(plant),
+        }
+    }
+
+    /// A sea brick is proved see-through and clear water only if the fill makes it all water, and
+    /// sea plants are written into filled water as into any.
+    #[test]
+    fn filled_water_is_as_proved_and_holds_the_sea_plants() {
+        let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        let (mut planted, mut clear, mut places) = (0, 0, 0);
+        for up in directions() {
+            let height = planet.ground_height(up.map(|c| c * planet.shape.sea));
+            // From 1 to 8 m of water.
+            if !(-160.0..-20.0).contains(&height) {
+                continue;
+            }
+            let home = home(&planet, up, 0);
+            if planet.plain(Region::holding(0, home)).is_err() {
+                continue;
+            }
+            places += 1;
+            // Up from the floor to the surface, along the axis nearest to up.
+            let major = (0..3).fold(0, |a, b| if up[b].abs() > up[a].abs() { b } else { a });
+            for rise in 0..21 {
+                let mut coord = home;
+                coord.0[major] += rise * up[major].signum() as i32;
+                let mut brick = planet.terrain(0, coord);
+                if planet.clear_water(0, coord) {
+                    assert_eq!(brick, Brick::solid(WATER), "{coord:?}");
+                    clear += 1;
+                }
+                let bare = brick.clone();
+                planet.dress(coord, &mut brick);
+                if brick != bare && sea_plants(&brick) {
+                    planted += 1;
+                    assert!(!planet.clear_water(0, coord), "{coord:?} has plants");
+                }
+            }
+            if places >= 200 && planted > 0 && clear > 0 {
+                break;
+            }
+        }
+        assert!(
+            planted > 0 && clear > 0,
+            "{planted} planted and {clear} clear bricks at {places} places"
+        );
+    }
+
     /// The first plain region of `level` found near one of `places`, out from it ring by ring
     /// over the ground; if there is none, why the regions passed over are not plain.
     fn plain_region_near(
@@ -586,6 +675,14 @@ mod tests {
             [-1.0, 0.1, -1.0],
             [1.0, 1.0, 1.0],
             [-1.0, 1.0, -1.0],
+        ]);
+        // The shore, a sea that freezes and a reef.
+        places.extend([
+            sea_place(&planet, |h, _| h.abs() < 4.0),
+            sea_place(&planet, |h, b| b.sea_ice && h < -10.0),
+            sea_place(&planet, |h, b| {
+                h < -10.0 && h > -f64::from(b.reef_depth) + 10.0
+            }),
         ]);
         let mut bricks: BTreeMap<(u8, [i32; 3]), bool> = BTreeMap::new();
         for level in 0..5u8 {

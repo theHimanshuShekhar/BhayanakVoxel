@@ -1,6 +1,6 @@
-//! Which regions of bricks are plain ground (#562): ground that no river, lake, sea, Glacier,
-//! Cave, Formation or cliff vine can change, so that the whole-number fill (`crate::fill`) makes
-//! it. Plants, ground cover and crystals do not make ground less plain: the CPU adds them
+//! Which regions of bricks are plain ground (#562): ground that no river, lake, Glacier, Cave,
+//! Formation or cliff vine can change, so that the whole-number fill (`crate::fill`) makes it, the
+//! sea and its ice with it. Plants, ground cover and crystals do not make ground less plain: the CPU adds them
 //! afterwards, as it does to the ground of today's generator.
 //!
 //! The answer is one way: "plain" must be right, "not plain" may be cautious. It asks the same
@@ -14,9 +14,9 @@ use crate::rivers::Near;
 
 /// Voxels of the region's level added round a region's box.
 const MARGIN: f64 = 2.0;
-/// How far, in Voxels, the ground must be above the sea: the fill's heights are whole-number
-/// ones, which are near today's and not equal to them.
-const SEA_MARGIN: f64 = 16.0;
+/// How far, in Voxels, the ground's bounds are widened for a Cave's reach: the fill's heights are
+/// whole-number ones, which are near the bounds' and not equal to them.
+const HEIGHT_MARGIN: f64 = 16.0;
 /// The narrowest box, in Voxels, that a box too large for the map is split into.
 const SPLIT_TO: f64 = 16.0;
 
@@ -68,8 +68,6 @@ impl Region {
 pub enum NotPlain {
     /// Deep in the interior's layers.
     Deep,
-    /// The ground may be at or under the sea.
-    Sea,
     /// A river or a lake can reach it.
     Water,
     Glacier,
@@ -82,15 +80,6 @@ pub enum NotPlain {
 impl Planet {
     /// Whether the fill can make every brick of `region`, and if not, why.
     pub fn plain(&self, region: Region) -> Result<(), NotPlain> {
-        self.plain_with(region, true)
-    }
-
-    /// Temporary, to count what sea support wins (#562): [`Planet::plain`] without the sea.
-    pub fn plain_but_for_the_sea(&self, region: Region) -> Result<(), NotPlain> {
-        self.plain_with(region, false)
-    }
-
-    fn plain_with(&self, region: Region, refuse_sea: bool) -> Result<(), NotPlain> {
         let (size, low, high) = region.voxel_box();
         let (near, far) = radii_of_box(low, high);
         if near >= f64::from(self.shape.max) {
@@ -110,9 +99,6 @@ impl Planet {
         if bounds.ice > f64::NEG_INFINITY {
             return Err(NotPlain::Glacier);
         }
-        if refuse_sea && bounds.low < SEA_MARGIN {
-            return Err(NotPlain::Sea);
-        }
         let sea = self.shape.sea;
         if self.formations.adds()
             && !self
@@ -122,8 +108,8 @@ impl Planet {
         {
             return Err(NotPlain::Formation);
         }
-        let shallowest = sea + bounds.low - far - SLACK - SEA_MARGIN;
-        let deepest = sea + bounds.high - near + SLACK + SEA_MARGIN;
+        let shallowest = sea + bounds.low - far - SLACK - HEIGHT_MARGIN;
+        let deepest = sea + bounds.high - near + SLACK + HEIGHT_MARGIN;
         let half = (size - 1.0) / 2.0;
         if deepest > 0.0
             && self.formations.may_carve(
@@ -188,26 +174,28 @@ mod tests {
 
     use brick_store::Material;
 
+    use super::super::Samples;
     use super::*;
     use crate::fill::{self, Made, Place};
     use crate::heights::HeightMaker;
     use crate::planet::{BLUE_ICE, GLACIER_ICE, ICE, WATER};
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
-    /// Water, ice, Glacier ice and blue ice: nothing of them may be in plain ground.
+    /// Glacier ice and blue ice, and water or ice over the sea's level: nothing of them may be in
+    /// plain ground, whose only water is the sea's.
     fn wet(planet: &Planet, region: Region) -> bool {
         region.coords().any(|coord| {
             let brick = planet.terrain(usize::from(region.level), coord);
             let mut counts = BTreeMap::new();
             brick.count_materials(&brick.solid_mask(), &mut counts);
-            [WATER, ICE, GLACIER_ICE, BLUE_ICE]
-                .iter()
-                .any(|m: &Material| counts.contains_key(m))
+            let has = |of: [Material; 2]| of.iter().any(|m| counts.contains_key(m));
+            let (near, _) = Samples::new(usize::from(region.level), coord).radii();
+            has([GLACIER_ICE, BLUE_ICE]) || near >= planet.sea_radius() && has([WATER, ICE])
         })
     }
 
     #[test]
-    fn plain_ground_has_no_water_or_ice_and_its_fill_is_the_same_on_any_threads() {
+    fn plain_ground_has_no_river_or_glacier_and_its_fill_is_the_same_on_any_threads() {
         let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
         let sea = planet.sea_radius();
         let spawn = planet.spawn();
