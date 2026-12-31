@@ -36,6 +36,12 @@ impl Pacer {
         if dearest > 0.0 { dearest } else { GUESS_MS }
     }
 
+    /// Takes a tile of `level` to cost `ms`, as if that had been measured.
+    #[cfg(test)]
+    pub fn take_as(&mut self, level: u8, ms: f64) {
+        self.ms[Pacer::at(level)] = ms;
+    }
+
     /// Learns from a batch that was taken to cost `estimated` ms and took `took`. `planned` is
     /// each of its levels with the cost it was given. A dearer tile counts at once; a cheaper
     /// one at most halves what is believed, so that a batch rarely takes more than its share.

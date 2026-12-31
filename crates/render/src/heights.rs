@@ -207,6 +207,9 @@ enum Message {
     /// The next batch of the GPU comes back with a wrong first height.
     #[cfg(test)]
     Garble,
+    /// The GPU is taken to make a tile of level 0 in next to no time.
+    #[cfg(test)]
+    Cheap,
 }
 
 /// What [`Asked::poll`] found.
@@ -403,6 +406,13 @@ impl HeightService {
     #[cfg(test)]
     fn garble(&self) {
         let _ = self.messages.send(Message::Garble);
+    }
+
+    /// So that the next batch of level 0 takes all the tiles the limits allow, however fast
+    /// this GPU is.
+    #[cfg(test)]
+    fn cheap(&self) {
+        let _ = self.messages.send(Message::Cheap);
     }
 
     /// Tells the service a frame has passed: `frame_ms` is how long it took, and `loading` says
@@ -672,6 +682,8 @@ impl<'m> Worker<'m> {
             Message::Poison(key) => self.poison = Some(key),
             #[cfg(test)]
             Message::Garble => self.garble = true,
+            #[cfg(test)]
+            Message::Cheap => self.pacer.take_as(0, 0.000_1),
         }
         true
     }
