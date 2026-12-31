@@ -25,7 +25,7 @@ echo "base $(git -C "$tree" log -1 --format='%h %s'), branch $(git log -1 --form
 others() {
     local found
     found=$(ps -eo comm= | grep -cxE 'cargo|rustc|cargo-nextest|clippy-driver' || true)
-    echo "$(uptime | sed 's/.*load average/load average/'); $found other build or test processes"
+    echo "$(uptime | sed 's/.*load average/load average/'); $(nproc) threads for this shell; $found other build or test processes"
 }
 for place in spawn coast; do
     for run in $(seq "$runs"); do
