@@ -1445,11 +1445,34 @@ impl BrickStore {
     /// only if the source says it is solid all the way down. Otherwise the same as
     /// `brick_at(level, coord).is_full()`.
     pub fn is_full_known(&self, level: usize, coord: BrickCoord) -> bool {
+        self.is_full_known_with(level, coord, || None)
+    }
+
+    /// [`Self::is_full_known`] for a caller that may have the answers of the brick's parent
+    /// ([`Self::children_answers`]): `answers` is called only for a brick that is not held, and
+    /// `None` of it asks the source as [`Self::is_full_known`] does.
+    pub fn is_full_known_with(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        answers: impl FnOnce() -> Option<ChildAnswers>,
+    ) -> bool {
         match self.level(level).and_then(|l| l.bricks.get(&coord)) {
             Some(brick) => brick.is_full(),
-            None if self.streaming.is_some() => self.source_solid_below(level, coord),
+            None if self.streaming.is_some() => match answers() {
+                Some(answers) => answers.solid_below(coord),
+                None => self.source_solid_below(level, coord),
+            },
             None => self.brick_at(level, coord).is_full(),
         }
+    }
+
+    /// The source's answers for the eight bricks under the brick at `coord` of `level`, if the
+    /// store keeps them ([`Self::set_children_answers`]): only for a brick of a store that streams
+    /// whose children are resident.
+    pub fn children_answers(&self, level: usize, coord: BrickCoord) -> Option<ChildAnswers> {
+        self.source.as_ref()?;
+        self.streaming.as_ref()?.resident.answers(&(level, coord))
     }
 
     /// Whether the brick at `coord` of mip `level` is clear water (all water, no ice and no rock),
@@ -2919,6 +2942,7 @@ mod tests {
         let check = |kept: &BrickStore, asked: &BrickStore| {
             let (mut solid, mut air) = (0, 0);
             for &(level, coord) in &units {
+                let answers = kept.children_answers(level, coord);
                 for child in coord.children() {
                     let below = level - 1;
                     let all = |s: &BrickStore| {
@@ -2934,6 +2958,17 @@ mod tests {
                     };
                     let want = all(asked);
                     assert_eq!(all(kept), want, "level {below} at {child:?}");
+                    // The parent's answers in hand say what the store says without them.
+                    assert_eq!(
+                        kept.is_full_known_with(below, child, || answers),
+                        kept.is_full_known(below, child),
+                        "level {below} at {child:?} with its parent's answers"
+                    );
+                    if let Some(answers) = answers
+                        && !kept.holds(below, child)
+                    {
+                        assert_eq!(!answers.air_below(child), want[1], "air at {child:?}");
+                    }
                     solid += usize::from(want[0]);
                     air += usize::from(!want[1]);
                 }

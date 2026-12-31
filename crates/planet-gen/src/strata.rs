@@ -22,6 +22,8 @@
 //! [`Strata::range`] bounds [`Strata::shift`] over a box. A bound that was too tight would make
 //! holes in the ground.
 
+pub(crate) mod whole;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 

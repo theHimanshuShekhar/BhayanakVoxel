@@ -47,7 +47,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-use brick_store::{Brick, BrickCoord, BrickStore, TableSize, VOXELS_PER_METRE};
+use brick_store::{Brick, BrickCoord, BrickStore, ChildAnswers, TableSize, VOXELS_PER_METRE};
 
 use crate::lod::{Bands, HYSTERESIS, Horizon, LEVELS, Margins, Placed, Reach, brick_distance};
 
@@ -375,9 +375,10 @@ fn faces(coord: BrickCoord) -> impl Iterator<Item = BrickCoord> {
     })
 }
 
-/// What the brick at `coord` of `level` is to the tree, given the brick (`brick`, whether the
-/// store `held` it) and which of the bricks of its level are known to be full (`known`: the others
-/// are looked up).
+/// What the brick at `coord` of `level` is to the tree, given the brick as it was read (`read`)
+/// and which of the bricks of its level are known to be full (`known`: the others are looked up).
+/// `answers` are the source's for the brick and its siblings, if the store keeps them, and
+/// `beside` those for the bricks beside their parent: with neither, the store is asked.
 ///
 /// Air is out of it, unless the store holds the brick, which means it holds bricks under it that
 /// may not be air (a coarse brick is air if under half its Voxels are solid), or the source of the
@@ -410,20 +411,31 @@ fn classify(
     store: &BrickStore,
     level: usize,
     coord: BrickCoord,
-    brick: &Brick,
-    held: bool,
+    read: &Read,
     known: &[(BrickCoord, bool)],
+    answers: Option<ChildAnswers>,
+    mut beside: Option<&mut FaceAnswers>,
 ) -> Probe {
+    let Read {
+        ref brick,
+        held,
+        from_source,
+    } = *read;
     if brick.is_air() {
+        let may_have_ground = || match answers {
+            Some(answers) => !answers.air_below(coord),
+            None => store.may_have_ground_below(level, coord),
+        };
         return Probe {
-            present: held || (level > 0 && store.may_have_ground_below(level, coord)),
+            present: held || (level > 0 && may_have_ground()),
             draws: false,
             solid: false,
         };
     }
-    let full_at = |n: BrickCoord| match known.iter().find(|(c, _)| *c == n) {
+    // `face` is `n`'s place in [`faces`].
+    let mut full_at = |face: usize, n: BrickCoord| match known.iter().find(|(c, _)| *c == n) {
         Some(&(_, full)) => full,
-        None => store.is_full_known(level, n),
+        None => store.is_full_known_with(level, n, || beside.as_deref_mut()?.get(store, face)),
     };
     // Water within reach of its surface does not bury what it touches (ADR 0014, #584): a full
     // brick that holds water and bed, or that has water against a face, is not buried. Water
@@ -434,10 +446,10 @@ fn classify(
     // that it left out, and that the store reads as a stand-in (`read`), has no Voxels to draw,
     // so it stays buried.
     let buried = brick.is_full()
-        && faces(coord).all(full_at)
+        && faces(coord).enumerate().all(|(face, n)| full_at(face, n))
         && (!store.water_shows(level, coord, brick)
             || store.is_clear_water(level, coord)
-            || (!held && store.reads_full_from_source(level, coord)));
+            || from_source);
     if buried {
         let sealed =
             store.solid_below(level, coord) && faces(coord).all(|n| store.solid_below(level, n));
@@ -454,25 +466,101 @@ fn classify(
     }
 }
 
-/// The brick at `coord` of `level` as the store reads it, and whether the store holds it. A brick
+/// A brick as the tree reads it.
+struct Read<'a> {
+    brick: Cow<'a, Brick>,
+    /// Whether the store holds it.
+    held: bool,
+    /// Whether it is not held and reads as the full stand-in of
+    /// [`BrickStore::reads_full_from_source`].
+    from_source: bool,
+}
+
+impl<'a> Read<'a> {
+    fn held(brick: &'a Brick) -> Self {
+        Self {
+            brick: Cow::Borrowed(brick),
+            held: true,
+            from_source: false,
+        }
+    }
+
+    fn unheld(brick: Brick, from_source: bool) -> Self {
+        Self {
+            brick: Cow::Owned(brick),
+            held: false,
+            from_source,
+        }
+    }
+
+    fn stand_in() -> Self {
+        Self::unheld(Brick::solid(brick_store::Material(1)), true)
+    }
+}
+
+/// The brick at `coord` of `level` as the store reads it. A brick
 /// that is not held and that the store knows is full without generating it, as the buried bricks
 /// that the loader leaves out are ([`BrickStore::reads_full_from_source`]), is read as a full brick
 /// of some Material, which is all that the tree asks of a brick: reading it as it is would
 /// generate it, on this thread. A brick that an Edit exposes is drawn from the store, and so is
 /// read as it is.
-fn read(store: &BrickStore, level: usize, coord: BrickCoord) -> (Cow<'_, Brick>, bool) {
+fn read(store: &BrickStore, level: usize, coord: BrickCoord) -> Read<'_> {
     match store.level(level).and_then(|l| l.brick(coord)) {
-        Some(brick) => (Cow::Borrowed(brick), true),
-        None if store.reads_full_from_source(level, coord) => {
-            (Cow::Owned(Brick::solid(brick_store::Material(1))), false)
+        Some(brick) => Read::held(brick),
+        None if store.reads_full_from_source(level, coord) => Read::stand_in(),
+        None => Read::unheld(store.unheld_brick(level, coord), false),
+    }
+}
+
+/// [`read`] of a child of a brick whose children are resident and whose `answers` the store keeps:
+/// a child that is not held is the stand-in if the source proves it solid, and air otherwise
+/// ([`BrickStore::unheld_is_made`]), which the answers say without asking the store again.
+fn read_child<'a>(
+    store: &'a BrickStore,
+    level: usize,
+    coord: BrickCoord,
+    answers: Option<ChildAnswers>,
+) -> Read<'a> {
+    let Some(answers) = answers else {
+        return read(store, level, coord);
+    };
+    match store.level(level).and_then(|l| l.brick(coord)) {
+        Some(brick) => Read::held(brick),
+        None if answers.solid_below(coord) => Read::stand_in(),
+        None => Read::unheld(Brick::AIR, false),
+    }
+}
+
+/// The source's answers for the children of the six bricks beside the parent whose children are
+/// probed, looked up only for the faces that are asked about, and kept for all eight children.
+struct FaceAnswers {
+    level: usize,
+    parent: BrickCoord,
+    answers: [Option<Option<ChildAnswers>>; 6],
+}
+
+impl FaceAnswers {
+    fn new(level: usize, parent: BrickCoord) -> Self {
+        Self {
+            level,
+            parent,
+            answers: [None; 6],
         }
-        None => (Cow::Owned(store.unheld_brick(level, coord)), false),
+    }
+
+    /// Those of the brick across `face` of the parent, in [`faces`]' order.
+    fn get(&mut self, store: &BrickStore, face: usize) -> Option<ChildAnswers> {
+        *self.answers[face].get_or_insert_with(|| {
+            let mut at = self.parent.0;
+            at[face / 2] += if face.is_multiple_of(2) { -1 } else { 1 };
+            store.children_answers(self.level, BrickCoord(at))
+        })
     }
 }
 
 fn probe(store: &BrickStore, level: usize, coord: BrickCoord) -> Probe {
-    let (brick, held) = read(store, level, coord);
-    classify(store, level, coord, &brick, held, &[])
+    let read = read(store, level, coord);
+    classify(store, level, coord, &read, &[], None, None)
 }
 
 /// The eight bricks under `coord` of `level`, and what each is to the tree. They are read once,
@@ -480,16 +568,18 @@ fn probe(store: &BrickStore, level: usize, coord: BrickCoord) -> Probe {
 fn probe_children(store: &BrickStore, level: usize, coord: BrickCoord) -> Vec<(BrickCoord, Probe)> {
     let below = level - 1;
     let children = coord.children();
-    let reads: Vec<_> = children.iter().map(|&c| read(store, below, c)).collect();
-    let known: Vec<(BrickCoord, bool)> = children
-        .iter()
-        .zip(&reads)
-        .map(|(&c, (b, _))| (c, b.is_full()))
-        .collect();
+    let answers = store.children_answers(level, coord);
+    let reads = children.map(|c| read_child(store, below, c, answers));
+    let known: [(BrickCoord, bool); 8] =
+        std::array::from_fn(|i| (children[i], reads[i].brick.is_full()));
+    let mut beside = FaceAnswers::new(level, coord);
     children
         .iter()
         .zip(&reads)
-        .map(|(&c, (b, held))| (c, classify(store, below, c, b, *held, &known)))
+        .map(|(&c, read)| {
+            let probe = classify(store, below, c, read, &known, answers, Some(&mut beside));
+            (c, probe)
+        })
         .collect()
 }
 
