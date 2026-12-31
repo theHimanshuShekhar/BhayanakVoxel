@@ -203,7 +203,9 @@ pub(crate) struct Cache {
     /// it (`Some(None)` when none can), made once with its bounds; else those near the last point,
     /// made as it is asked.
     near: Option<Option<Rc<Near>>>,
-    for_brick: bool,
+    /// The last ground tile a brick's points were in (#562).
+    pub(crate) tile: crate::planet::GroundTile,
+    pub(crate) for_brick: bool,
     /// The box that holds the points beside and above the brick's Voxels, which are asked one at
     /// a time (`Planet::expose`), if it has been given.
     pub(crate) around: Option<Around>,

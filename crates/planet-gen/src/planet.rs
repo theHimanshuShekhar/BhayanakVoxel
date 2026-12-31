@@ -44,8 +44,11 @@ mod crystals;
 pub mod levers;
 pub(crate) mod spawn;
 mod surface;
+mod tiles;
 mod trees;
 mod water;
+
+pub(crate) use tiles::Held as GroundTile;
 pub use crystals::{
     ACCENT_SHARE, CAVE_CHANCE, CAVE_SPACING, CrystalSite, GROUND_CHANCE, HUE_NAMES, HUES,
     MAX_LEVEL as CRYSTAL_MAX_LEVEL, MAX_PRISM_LENGTH, MIN_PRISM_LENGTH, Place,
@@ -382,6 +385,9 @@ struct GroundLayers {
 /// What [`Planet::open_ground`] finds over a box.
 #[derive(Clone, Copy)]
 pub(in crate::planet) struct OpenGround {
+    /// How far the box was widened and how much the bounds are, for the tiles.
+    wider: f64,
+    margin: f64,
     fields: FieldRange,
     /// The least and the greatest of the detail.
     below: f64,
@@ -399,9 +405,11 @@ impl OpenGround {
     ) -> rivers::Bounds {
         let fields = self.fields;
         let stepped = self.stepped;
+        let widened = (self.wider > 0.0).then(|| widened(corners, self.wider));
+        let corners = widened.as_deref().unwrap_or(corners);
         // The channels damp the detail and the step together.
         let detail = (self.below + stepped.down, self.above + stepped.up);
-        match near.map(|near| near.bounds(corners, fields.elevation, detail)) {
+        let mut bounds = match near.map(|near| near.bounds(corners, fields.elevation, detail)) {
             Some(b) if b.reached => rivers::Bounds {
                 ice: fields.ice,
                 ..b
@@ -414,8 +422,34 @@ impl OpenGround {
                 water: f64::NEG_INFINITY,
                 water_low: f64::INFINITY,
             },
-        }
+        };
+        // What the tiles' heights may differ by from the formulas these bounds are of (#562).
+        bounds.low -= self.margin;
+        bounds.high += self.margin;
+        bounds.water += self.margin;
+        bounds.water_low -= self.margin;
+        bounds
     }
+}
+
+/// `corners` moved `by` Voxels away from their middle on each axis: a box that holds the tile
+/// points (#562) that the points of the box of `corners` are blended from.
+fn widened(corners: &[[f64; 3]], by: f64) -> Vec<[f64; 3]> {
+    let count = corners.len().max(1) as f64;
+    let middle: [f64; 3] =
+        std::array::from_fn(|a| corners.iter().map(|c| c[a]).sum::<f64>() / count);
+    corners
+        .iter()
+        .map(|c| {
+            std::array::from_fn(|a| {
+                if c[a] < middle[a] {
+                    c[a] - by
+                } else {
+                    c[a] + by
+                }
+            })
+        })
+        .collect()
 }
 
 /// What is known of the ground under a brick's Voxels, from the corners of the box that holds
@@ -544,6 +578,8 @@ pub struct Planet {
     shape: Shape,
     detail: Detail,
     strata: Strata,
+    /// The ground's tiles (#562), shared with every clone of this Planet.
+    tiles: Arc<tiles::Tiles>,
     /// The noises that mix the Biomes where they meet (#294).
     mixer: Mixer,
     /// The bench's artificial cost of each brick generated (#242); none for the game's Planet.
@@ -646,10 +682,15 @@ impl Planet {
         // The highest ground widens by the greatest reach of a kind that is allowed anywhere.
         shape.max += formations.largest_reach().ceil() as i32;
         let strata = Strata::new(&map);
+        let tiles = Arc::new(tiles::Tiles::new(
+            &map,
+            machine::profile().tile_cache_budget(),
+        ));
         Planet {
             groves: Default::default(),
             giants: true,
             strata,
+            tiles,
             plants: true,
             blades: true,
             plant_levels: PLANT_MAX_LEVEL,
@@ -893,7 +934,7 @@ impl Planet {
     /// and as a float: the map's elevation there, bilinear between texel centres, and the detail
     /// that the generator adds to it. The Voxels it makes solid are those below it.
     pub fn ground_height(&self, point: [f64; 3]) -> f64 {
-        self.ground_height_with(point, &mut detail::Cache::for_brick(1.0))
+        self.ground_height_with(point, &mut detail::Cache::default())
     }
 
     /// [`Planet::ground_height`] with a `cache` of the caller's, which may hold the rivers of a
@@ -959,6 +1000,21 @@ impl Planet {
         size: f64,
         cache: &mut detail::Cache,
     ) -> (rivers::Shaped, f64) {
+        // The ground's tiles (#562) say what the height is, so that bricks, trees and everything
+        // else that asks have one answer. The formulas below are for a Planet or a level with no
+        // tiles.
+        if let Some(place) = self.tiles.place(self.shape.sea, point, size) {
+            let held = cache.for_brick.then_some(&mut cache.tile);
+            let ground = self.tiles.sample(&self.map, self.shape.sea, place, held);
+            let shaped = rivers::Shaped {
+                offset: ground.height - fields.elevation,
+                water: ground.water,
+                bank: ground.bank,
+                kept: ground.kept,
+                beneath_curtain: None,
+            };
+            return (shaped, ground.steepening);
+        }
         let detail = self
             .detail
             .height(&self.map, point, radius, fields, size, cache);
@@ -1082,6 +1138,14 @@ impl Planet {
     /// channels are near, so a brick's shortcuts, its Voxels and its blades of grass, which ask
     /// with different ones, work it out once between them.
     fn open_ground(&self, corners: &[[f64; 3]], size: f64, exact: bool) -> OpenGround {
+        // A tile's point is up to a point's spacing from where its height is blended in.
+        let (wider, margin) = if self.tiles.any() {
+            (1.5 * size, tiles::MARGIN)
+        } else {
+            (0.0, 0.0)
+        };
+        let around = (wider > 0.0).then(|| widened(corners, wider));
+        let corners = around.as_deref().unwrap_or(corners);
         let fields = if exact {
             self.map.field_range_sized(corners, size)
         } else {
@@ -1090,6 +1154,8 @@ impl Planet {
         let (below, above) = self.detail.bounds(&self.map, corners, size, fields);
         let stepped = self.stepped_range(corners, size, fields, (below, above));
         OpenGround {
+            wider,
+            margin,
             fields,
             below,
             above,
@@ -3099,7 +3165,7 @@ impl BrickSource for RegionSource {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::biomes::BiomeId;
     use crate::world_map::{NO_LAKE, PEAK, SEA_LEVEL, TEST_MAP_SIZE, TEST_RADIUS, Texel};
