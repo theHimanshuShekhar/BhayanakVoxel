@@ -24,7 +24,7 @@ use render::scene::{Bound, REGION_WORDS, Rebuild, SOLID_FLAG};
 use render::{Camera, Mode, RingsFull, Scene, ScenePaging, SceneUpdate, camera};
 use sim::Predictor;
 
-use crate::intake::{self, Finished, Intake};
+use crate::intake::{self, Intake};
 use crate::loader::{Arrival, Loader, hold_guard};
 use crate::world::{STILL_FRAMES, SceneWork, Stillness, World, loading_paused_for};
 
@@ -6870,7 +6870,7 @@ fn receive_all(
     camera: [f64; 3],
     store: &mut BrickStore,
     scene: &mut Scene,
-) -> Vec<Finished> {
+) -> Vec<intake::Key> {
     let began = Instant::now();
     let mut finished = Vec::new();
     while loader.pending() > 0 {
@@ -6884,11 +6884,10 @@ fn receive_all(
                     water,
                     plants,
                     answers,
-                    beside,
                 } => {
                     store.hold_ground_children_with_water(key.0, key.1, bricks, &water, &plants);
                     store.set_children_answers(key.0, key.1, answers);
-                    finished.push(Finished { key, beside });
+                    finished.push(key);
                 }
                 Arrival::Dropped(key) => scene.unwant(key),
                 Arrival::Plant { .. } | Arrival::Guard { .. } => unreachable!("not asked for"),
@@ -6902,13 +6901,9 @@ fn receive_all(
 }
 
 /// Takes `finished` into `scene`, 64 bricks at a step.
-fn arrive_all(scene: &mut Scene, store: &BrickStore, finished: &[Finished]) {
+fn arrive_all(scene: &mut Scene, store: &BrickStore, finished: &[intake::Key]) {
     for batch in finished.chunks(64) {
-        for Finished { key, beside } in batch {
-            store.remember_beside(key.0, key.1, *beside);
-        }
-        let keys: Vec<_> = batch.iter().map(|brick| brick.key).collect();
-        scene.arrive(store, &keys).unwrap();
+        scene.arrive(store, batch).unwrap();
     }
 }
 
@@ -7005,8 +7000,8 @@ fn a_region_that_fills_slowly_does_not_hold_back_the_near_ground() {
     let mut intake = Intake::default();
     let now = Instant::now();
     for arrival in loader.receive(usize::MAX) {
-        if let Arrival::Children { key, beside, .. } = arrival {
-            intake.push(Finished { key, beside }, now);
+        if let Arrival::Children { key, .. } = arrival {
+            intake.push(key, now);
         }
     }
     let held = intake.len();
@@ -7028,9 +7023,9 @@ fn a_region_that_fills_slowly_does_not_hold_back_the_near_ground() {
     };
     let at_once = take(&mut intake, Duration::ZERO);
     let near = |key| loader.urgency(key, camera.position, Instant::now()).near();
-    assert!(at_once.iter().any(|brick| near(brick.key)), "near ground");
+    assert!(at_once.iter().any(|brick| near(*brick)), "near ground");
     assert!(at_once.len() < held, "regions still coming are held");
     let after = take(&mut intake, intake::HOLD);
-    assert!(after.iter().all(|brick| !near(brick.key)));
+    assert!(after.iter().all(|brick| !near(*brick)));
     assert_eq!(at_once.len() + after.len(), held);
 }

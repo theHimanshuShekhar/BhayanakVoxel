@@ -50,7 +50,7 @@ use render::{PatchCopy, RingPatch, RingsFull, Scene, SceneMemory, SceneUpdate, U
 use sim::SharedStore;
 
 use crate::clock::Clock;
-use crate::intake::{self, Finished, Intake, MadeReady};
+use crate::intake::{self, Intake, MadeReady};
 use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD, RegionCounts, Urgency};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
@@ -3188,7 +3188,6 @@ impl Engine {
                             water,
                             plants,
                             answers,
-                            beside,
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
                             self.work.arrived_families += 1;
@@ -3204,7 +3203,7 @@ impl Engine {
                             for child in jobs {
                                 plant_jobs.push((key.0 - 1, child));
                             }
-                            self.intake.push(Finished { key, beside }, now);
+                            self.intake.push(key, now);
                         }
                         Arrival::Plant { key, brick, solid } => {
                             self.work.arrived_bricks += 1;
@@ -3255,7 +3254,7 @@ impl Engine {
             }
             // Once a batch, what has just come with it: a new brick near the camera goes before
             // the regions that were ready.
-            let mut finished: Vec<Finished> = Vec::new();
+            let mut finished: Vec<intake::Key> = Vec::new();
             let take_began = self.began();
             self.take_in(camera, most, &mut finished);
             self.spend(Part::PackTake, take_began);
@@ -3297,14 +3296,12 @@ impl Engine {
             let arrive_began = self.began();
             let store = self.store.read().expect("the store's lock is not poisoned");
             let mut resident = Vec::with_capacity(finished.len());
-            for Finished { key, beside } in finished {
+            for key in finished {
                 if !store.children_resident(key.0, key.1) {
                     // Gone while it waited: it is asked for again.
                     self.scene.unwant(key);
                     continue;
                 }
-                // Told just before the scene asks, the table being small.
-                store.remember_beside(key.0, key.1, beside);
                 resident.push(key);
             }
             let before = self.scene.bricks_changed();
@@ -3370,7 +3367,7 @@ impl Engine {
 
     /// Moves up to `most` bricks of the regions that are ready to the end of `out`, the most
     /// urgent for `camera` first ([`Intake::take`]).
-    fn take_in(&mut self, camera: [f64; 3], most: usize, out: &mut Vec<Finished>) {
+    fn take_in(&mut self, camera: [f64; 3], most: usize, out: &mut Vec<intake::Key>) {
         let Engine {
             intake,
             loader,

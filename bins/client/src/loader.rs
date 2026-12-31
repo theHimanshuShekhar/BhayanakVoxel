@@ -71,9 +71,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    BRICK_SIZE, BesideAnswers, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, Family,
-    FamilyAsk, Region, RegionAsk, RegionMaker, TableSize, VOXELS_PER_METRE, WaterEntry,
-    guard_water,
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, Family, FamilyAsk,
+    Region, RegionAsk, RegionMaker, TableSize, VOXELS_PER_METRE, WaterEntry, guard_water,
 };
 use render::lod::{Bands, Class, LEVELS, Placed, Reach, brick_distance};
 use render::scene::select::Key;
@@ -987,9 +986,6 @@ pub enum Arrival {
         /// What the source says of the eight, held or not (#544):
         /// [`brick_store::BrickStore::set_children_answers`].
         answers: ChildAnswers,
-        /// Those of the bricks beside the eight ([`BesideAnswers`]), which the scene asks as it
-        /// takes them in (#577).
-        beside: BesideAnswers,
     },
     /// The Plant pass of the brick at `key` (#431), rewritten with its Plants: what
     /// [`brick_store::BrickStore::apply_plant`] takes. Never dropped for the reach: a ground-only
@@ -1020,7 +1016,6 @@ impl Arrival {
             water: family.water,
             plants: family.plants,
             answers: family.answers,
-            beside: family.beside,
         }
     }
 }
@@ -1853,7 +1848,6 @@ impl Loader {
                 water,
                 plants,
                 answers,
-                beside,
             } => {
                 match self.requested.get(&key) {
                     Some(request) if request.ticket == ticket => {
@@ -1877,7 +1871,6 @@ impl Loader {
                     water,
                     plants,
                     answers,
-                    beside,
                 });
                 true
             }

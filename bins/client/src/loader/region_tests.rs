@@ -377,10 +377,10 @@ fn a_region_job_handed_over_whole_is_taken_in_at_once_though_more_of_its_region_
     let now = Instant::now();
     loader.step(1);
     for arrival in loader.receive(usize::MAX) {
-        let Arrival::Children { key, beside, .. } = arrival else {
+        let Arrival::Children { key, .. } = arrival else {
             unreachable!("only children were asked for")
         };
-        intake.push(intake::Finished { key, beside }, now);
+        intake.push(key, now);
     }
     let region = intake::region_of(first[0]);
     assert!(loader.waiting_in(region), "the other job is still to come");
