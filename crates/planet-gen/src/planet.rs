@@ -43,6 +43,7 @@ mod cliff_vines;
 mod columns;
 mod crystals;
 mod filled;
+use filled::fill_fixed;
 pub mod levers;
 pub mod plain;
 pub(crate) mod spawn;
@@ -57,6 +58,7 @@ pub use crystals::{
     REACH as CRYSTAL_REACH, Room, SITE_CELL, SUN_FACING_MIN, SUN_OPENNESS_MIN, SUN_SLOPE, Sunlit,
     Wall,
 };
+pub(crate) use filled::Stand as GroundStand;
 pub use spawn::{
     SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, SafetyRule, Spawn, SpawnStep, View,
 };
@@ -511,7 +513,14 @@ impl GroundBounds {
         {
             return None;
         }
-        if let Some(layers) = &self.layers
+        // The fill takes each Voxel's column from the points round it, so the Biomes over the
+        // brick do not say what it is made of.
+        let filled = planet.fills_size(size);
+        if filled && shallow >= f64::from(STRATA_DEPTH) {
+            return Some(DEEP_ROCK);
+        }
+        if !filled
+            && let Some(layers) = &self.layers
             && shallow > layers.top
             && let Some(material) = surface::one_layer_in(
                 Cover {
@@ -1024,10 +1033,24 @@ impl Planet {
         size: f64,
         cache: &mut detail::Cache,
     ) -> (rivers::Shaped, f64) {
+        self.shaped_at(point, radius, fields, size, cache, None)
+    }
+
+    /// [`Planet::relief_and_steepening`], with the tiles read at `at` where it is given: the
+    /// place that the fill has for a Voxel.
+    fn shaped_at(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        fields: Fields,
+        size: f64,
+        cache: &mut detail::Cache,
+        at: Option<tiles::Place>,
+    ) -> (rivers::Shaped, f64) {
         // The ground's tiles (#562) say what the height is, so that bricks, trees and everything
         // else that asks have one answer. The formulas below are for a Planet or a level with no
         // tiles.
-        if let Some(place) = self.tiles.place(self.shape.sea, point, size) {
+        if let Some(place) = at.or_else(|| self.tiles.place(self.shape.sea, point, size)) {
             let held = cache.for_brick.then_some(&mut cache.tile);
             let ground = self.tiles.sample(&self.map, self.shape.sea, place, held);
             let shaped = rivers::Shaped {
@@ -1434,9 +1457,15 @@ impl Planet {
         cache: &mut detail::Cache,
     ) -> Option<Material> {
         let sea = self.shape.sea;
-        let (relief, steepening) = self.relief_and_steepening(point, radius, fields, size, cache);
+        // The Voxel as the fill has it: its ground, its altitude and its column.
+        let filled = self.fill_at(point, size, &mut cache.stand);
+        let at = filled.map(|voxel| voxel.place);
+        let (relief, steepening) = self.shaped_at(point, radius, fields, size, cache, at);
         let height = fields.elevation + relief.offset;
-        let depth = sea + height - radius;
+        let depth = match filled {
+            Some(voxel) => f64::from(fill_fixed(height) - voxel.alt) / 256.0,
+            None => sea + height - radius,
+        };
         // Above the Relief, solid only inside an added Formation.
         let added = if depth <= 0.0 {
             self.added_in(adds, point, size)
@@ -1494,7 +1523,13 @@ impl Planet {
             return Some(if frozen { ICE } else { WATER });
         }
         column.steepening = steepening;
-        Some(column.material(depth))
+        Some(match filled {
+            Some(voxel) => {
+                let (rows, beds) = self.fill_words();
+                column.material_filled(rows, beds, &voxel, fill_fixed(height))
+            }
+            None => column.material(depth),
+        })
     }
 
     /// Whether a river or a lake can reach the brick at `coord` of mip `level`, or the Voxels
@@ -1743,7 +1778,7 @@ impl Planet {
             if shallowest >= f64::from(STRATA_DEPTH) {
                 return Brick::solid(DEEP_ROCK);
             }
-            if low >= 0.0 || high < 0.0 {
+            if (low >= 0.0 || high < 0.0) && !self.fills_size(samples.size) {
                 // Below the ground, all land or all sea floor, and one stratum if every Biome
                 // that can weigh over the brick has the same one there, below what the rules for
                 // the top of the ground (the banks, snow, reef and bare rock) can reach.
@@ -2216,6 +2251,12 @@ impl Planet {
         }
         let fields = self.map.fields_at_sized(point, size, &mut cache.warp);
         let sea = self.shape.sea;
+        let filled = self.fill_at(point, size, &mut cache.stand);
+        if let Some(voxel) = filled
+            && self.keeps_fill(point, radius, fields, size, voxel, cache)
+        {
+            return None;
+        }
         let ground =
             sea + fields.elevation + self.relief_at(point, radius, fields, size, cache).offset;
         // A Glacier's top is the ground where it is over it.
@@ -2249,6 +2290,36 @@ impl Planet {
             self.canopy_tint(point, radius, size, surface, cache)
                 .unwrap_or(surface)
         })
+    }
+
+    /// Whether the Voxel at `point` keeps the Material that the fill's rules gave it, its own
+    /// coarse rule among them: it is ground, with no water through it, no ice over it and no
+    /// added Formation at its top.
+    fn keeps_fill(
+        &self,
+        point: [f64; 3],
+        radius: f64,
+        fields: Fields,
+        size: f64,
+        voxel: filled::FillVoxel,
+        cache: &mut detail::Cache,
+    ) -> bool {
+        let at = Some(voxel.place);
+        let relief = self.shaped_at(point, radius, fields, size, cache, at);
+        let height = fields.elevation + relief.0.offset;
+        if fill_fixed(height) <= voxel.alt || fields.ice > height {
+            return false;
+        }
+        if cache
+            .near(&self.map, point, size)
+            .is_some_and(|near| near.crosses(point, radius - self.shape.sea, size))
+        {
+            return false;
+        }
+        let lean = (point[0].abs() + point[1].abs() + point[2].abs()) / radius;
+        let top = point.map(|c| c * (radius + size / 2.0 * lean) / radius);
+        let adds = self.adds_at(top, size, cache);
+        !self.added_at(&adds, top, size)
     }
 
     /// Bounds `(lowest, highest)` on the ground's height above sea level within `reach` Voxels

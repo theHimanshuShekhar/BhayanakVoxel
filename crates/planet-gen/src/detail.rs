@@ -205,6 +205,8 @@ pub(crate) struct Cache {
     near: Option<Option<Rc<Near>>>,
     /// The last ground tile a brick's points were in (#562).
     pub(crate) tile: crate::planet::GroundTile,
+    /// What the fill knows of the last brick whose Voxels were asked for.
+    pub(crate) stand: Option<crate::planet::GroundStand>,
     pub(crate) for_brick: bool,
     /// The box that holds the points beside and above the brick's Voxels, which are asked one at
     /// a time (`Planet::expose`), if it has been given.

@@ -289,7 +289,7 @@ fn mix7(from: i32, to: i32, t: i32) -> i32 {
 }
 
 /// The place of Voxel `local` of the brick.
-fn voxel_at(place: &Place, local: [i32; 3]) -> [i32; 3] {
+pub(crate) fn voxel_at(place: &Place, local: [i32; 3]) -> [i32; 3] {
     std::array::from_fn(|k| {
         let c = |i: usize| place.corners[i][k];
         let x = |i: usize| mix7(c(i), c(i + 1), local[0]);
@@ -321,8 +321,19 @@ fn ground_at(place: &Place, ground: &impl Ground, at: [i32; 3]) -> (i32, Column)
         let [i, j] = g.map(|g| g.rem_euclid(64) as usize);
         ground.height(tile_of(g), i, j)
     });
+    (blend4(heights, u, v), column_at(place, ground, at))
+}
+
+/// The column's words at the place `at` of a brick.
+pub(crate) fn column_at(place: &Place, ground: &impl Ground, at: [i32; 3]) -> Column {
+    let cell: [i32; 2] = std::array::from_fn(|a| place.origin[a] + (at[a] >> 16));
+    let [u, v] = [at[0] as u32 & 0xffff, at[1] as u32 & 0xffff];
     // The columns are every STEPth point: the four round this place, within its tile.
-    let tile = tile_of(cell);
+    let tile = TileKey {
+        face: place.face as u8,
+        level: place.level as u8,
+        at: cell.map(|g| g.div_euclid(64)),
+    };
     let step = STEP as i32;
     let within = cell.map(|g| g.rem_euclid(64));
     let [i, j] = within.map(|c| (c / step) as usize);
@@ -334,7 +345,7 @@ fn ground_at(place: &Place, ground: &impl Ground, at: [i32; 3]) -> (i32, Column)
     if near.site >= 0 && columns.iter().all(|c| c.site == near.site) {
         near.dip = blend4(columns.map(|c| c.dip), du, dv);
     }
-    (blend4(heights, u, v), near)
+    near
 }
 
 /// The 64-bit word of `bed` from `at`.
@@ -360,7 +371,7 @@ fn banded(bed: &[i32], row: &[i32], alt: i32) -> u16 {
 }
 
 /// The Material of the ground `depth` (above 0) under its top, at altitude `alt`.
-fn material(
+pub(crate) fn material(
     rows: &[i32],
     beds: &[i32],
     column: Column,
@@ -423,14 +434,19 @@ fn shown(rows: &[i32], beds: &[i32], level: u32, column: Column, height: i32, al
     if depth <= 0 {
         return 0;
     }
-    // A coarse Voxel with air over it shows the top of the ground within it.
-    let depth = if level > 0 && depth <= size * 256 {
+    let depth = seen_depth(level, depth);
+    let cut = FRAYED_DEPTH.max(size) * 256;
+    material(rows, beds, column, height, depth, alt, cut)
+}
+
+/// The depth whose Material a Voxel of `level` shows, `depth` (above 0) under the ground: a
+/// coarse Voxel with air over it shows the top of the ground within it.
+pub(crate) fn seen_depth(level: u32, depth: i32) -> i32 {
+    if level > 0 && depth <= 256 << level {
         1
     } else {
         depth
-    };
-    let cut = FRAYED_DEPTH.max(size) * 256;
-    material(rows, beds, column, height, depth, alt, cut)
+    }
 }
 
 /// The least depth, in 1/256 Voxel, from which every Voxel of `level` in the ground is deep rock.

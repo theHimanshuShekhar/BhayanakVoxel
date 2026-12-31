@@ -62,9 +62,9 @@ pub(crate) struct Sample {
 /// [`CELL`]s of a point's spacing.
 #[derive(Clone, Copy)]
 pub(crate) struct Place {
-    level: u8,
-    face: u8,
-    at: [i64; 2],
+    pub(super) level: u8,
+    pub(super) face: u8,
+    pub(super) at: [i64; 2],
 }
 
 type Key = (u8, u8, i32, i32);

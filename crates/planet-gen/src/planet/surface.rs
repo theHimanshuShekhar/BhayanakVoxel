@@ -75,7 +75,9 @@ use crate::vines;
 use crate::world_map::warp::noise_range;
 use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT, keeps_own_place};
 
+use super::filled::FillVoxel;
 use super::{DEEP_ROCK, Planet, SNOW, STRATA_DEPTH};
+use crate::fill;
 use crate::world_map::voxels;
 
 /// What the ground is made of, topmost first, as (depth at which the layer ends in Voxels,
@@ -663,6 +665,49 @@ impl<'a> Column<'a> {
         self.rocky() && depth < subsoil_end(biomes::table().get(self.own_biome()))
     }
 
+    /// The Material of the ground of the fill's Voxel `voxel`, under ground `height` (in the
+    /// fill's whole numbers, over the Voxel's altitude): [`fill::material`], with what plain
+    /// ground never has laid over it: a water's bank, the vines on a cliff and a reef.
+    pub(super) fn material_filled(
+        &mut self,
+        rows: &[i32],
+        beds: &[i32],
+        voxel: &FillVoxel,
+        height: i32,
+    ) -> Material {
+        let level = (self.size as u32).trailing_zeros();
+        let seen = fill::seen_depth(level, height - voxel.alt);
+        let cut = fill::FRAYED_DEPTH.max(1 << level) * 256;
+        let column = voxel.column;
+        if seen < fill::STRATA_DEPTH * 256 {
+            let rocky = column.flags >> 16 & fill::ROCKY != 0;
+            let shift = if !rocky && seen < cut { 8 } else { 0 };
+            let row = biomes::table().get(BiomeId((column.flags >> shift & 255) as u8));
+            let depth = f64::from(seen) / 256.0;
+            if self.bank && depth < rivers::BANK_DEPTH {
+                return row.bank;
+            }
+            if rocky && depth < subsoil_end(row) {
+                if self.vined(row.vines, depth) {
+                    return vines::CLIFF_VINE;
+                }
+            } else if self.reefed(row, depth) {
+                return REEF;
+            }
+        }
+        let material = fill::material(rows, beds, column, height, seen, voxel.alt, cut);
+        Material(material)
+    }
+
+    /// Whether a warm sea's reef covers the floor at `depth`, in the Biome of `row`.
+    fn reefed(&mut self, row: &biomes::Biome, depth: f64) -> bool {
+        row.reef_depth > 0
+            && depth < surface_end(row)
+            && self.height < 0.0
+            && self.height > -f64::from(row.reef_depth)
+            && self.patches() < REEF_SHARE
+    }
+
     fn material_with(&mut self, depth: f64, ground: bool) -> Material {
         if depth >= f64::from(STRATA_DEPTH) {
             return DEEP_ROCK;
@@ -693,12 +738,7 @@ impl<'a> Column<'a> {
         {
             return SNOW;
         }
-        if row.reef_depth > 0
-            && depth < surface_end(row)
-            && self.height < 0.0
-            && self.height > -f64::from(row.reef_depth)
-            && self.patches() < REEF_SHARE
-        {
+        if self.reefed(row, depth) {
             return REEF;
         }
         if let Some(turf) = row.turf
