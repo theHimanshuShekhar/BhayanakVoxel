@@ -830,9 +830,186 @@ fn detail_height(at: vec3<i32>, level: u32) -> i32 {
     return (sum - 5) / 10;
 }
 
-const WORDS: u32 = 20u;
+// ---- The strata step --------------------------------------------------------------------------
+//
+// The twin is `planet_gen::trial::whole::step` (planet-gen/src/strata/whole.rs): the same
+// formulas over the same two tables.
 
-fn chain(p: Point, index: u32) -> array<i32, 14> {
+// 14 words a bed: see `whole::BED_WORDS`.
+@group(0) @binding(8) var<storage, read> beds: array<i32>;
+// Per tile 8 words (first cell, cells along each axis, where its list of records starts, 0),
+// then the lists, then the records (8 corners of 3 words, a count, the sites).
+@group(0) @binding(9) var<storage, read> cells: array<i32>;
+
+struct Step {
+    site: i32,
+    inside: u32,
+    strength: u32,
+    shift: i32,
+}
+
+struct Pair {
+    index: i32,
+    u: u32,
+    length: u32,
+    soft: u32,
+}
+
+const Q24: i32 = 16777216;
+
+// The share `u` of a pair moved, less `u` itself, both Q24.
+fn remap_move(u: u32, soft: u32) -> i32 {
+    let half = soft >> 1u;
+    let p1 = half + mul_shift(u32(Q24) - soft, 456340275u, 30u);
+    let p2 = u32(Q24) - p1;
+    let slope = ratio_q30(half, p1);
+    if (u < p1) {
+        return -i32(u - mul_shift(u, slope, 30u));
+    }
+    if (u > p2) {
+        let v = u32(Q24) - u;
+        return i32(v - mul_shift(v, slope, 30u));
+    }
+    return i32(half + mul_shift(u - p1, 111848107u, 24u)) - i32(u);
+}
+
+// The top 24 bits of the hash of [index, which, 0] under a mixed key.
+fn draw(key: vec2<u32>, index: i32, which: i32) -> u32 {
+    return mix_in(mix_in(mix_in(key, index), which), 0).y >> 8u;
+}
+
+fn jitter(key: vec2<u32>, index: i32) -> i32 {
+    return signed_mul(i32(draw(key, index, 0)) - (Q24 >> 1u), 39322, 16u);
+}
+
+fn pair_of(key: vec2<u32>, t: i32, inverse: u32, w: i32) -> Pair {
+    var index = w / t;
+    var rest = w - index * t;
+    if (rest < 0) {
+        index = index - 1;
+        rest = rest + t;
+    }
+    var f = i32(mul_shift(u32(rest), inverse, 16u));
+    var from_at = jitter(key, index);
+    var to_at: i32;
+    if (f < from_at) {
+        index = index - 1;
+        f = f + Q24;
+        to_at = Q24 + from_at;
+        from_at = jitter(key, index);
+    } else {
+        to_at = Q24 + jitter(key, index + 1);
+        if (f >= to_at) {
+            index = index + 1;
+            f = f - Q24;
+            from_at = to_at - Q24;
+            to_at = Q24 + jitter(key, index + 1);
+        }
+    }
+    let length = u32(to_at - from_at);
+    let soft = 5033165u + mul_shift(draw(key, index, 1), 13107u, 16u);
+    return Pair(index, ratio_q30(u32(f - from_at), length) >> 6u, length, soft);
+}
+
+fn bed_shift(key: vec2<u32>, t: i32, inverse: u32, w: i32) -> i32 {
+    let p = pair_of(key, t, inverse, w);
+    let in_pairs = signed_mul(remap_move(p.u, p.soft), i32(p.length), 24u);
+    return signed_mul(in_pairs, t, 28u);
+}
+
+fn size_fade(thickness: u32, level: u32) -> u32 {
+    return u32(clamp(i32((thickness << 2u) >> min(level, 31u)) - 65536, 0, 65536));
+}
+
+fn less64(a: vec2<u32>, b: vec2<u32>) -> bool {
+    return a.y < b.y || (a.y == b.y && a.x < b.x);
+}
+
+fn strata_step(fine: vec3<i32>, height: i32, rough: i32, level: u32, tile: u32) -> Step {
+    let none = Step(-1, 0u, 0u, 0);
+    let head = tile * 8u;
+    let margin = max(height - 10240, 0) >> 1u;
+    let over = u32(clamp(rough - 19584, 0, 13056));
+    let gentle = smooth_q16(over * 65536u / 13056u);
+    if (margin == 0 || gentle == 0u || cells[head + 3u] == 0) {
+        return none;
+    }
+    let shift = params.ice.y;
+    var cell: vec3<i32>;
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        cell[a] = (fine[a] >> shift) - cells[head + a];
+        if (cell[a] < 0 || cell[a] >= cells[head + 3u + a]) {
+            // A point outside its tile's cells: never equal to the twin, so it is counted.
+            return Step(-2, 0u, 0u, 0);
+        }
+    }
+    let at = (cell.z * cells[head + 4u] + cell.y) * cells[head + 3u] + cell.x;
+    let record = u32(cells[u32(cells[head + 6u] + at)]);
+    let count = u32(cells[record + 24u]);
+    var site = u32(cells[record + 25u]);
+    var inside = 65536u;
+    if (count > 1u) {
+        var t: vec3<u32>;
+        for (var a = 0u; a < 3u; a = a + 1u) {
+            let part = bitcast<u32>(fine[a]) & ((1u << shift) - 1u);
+            if (shift >= 16u) {
+                t[a] = part >> (shift - 16u);
+            } else {
+                t[a] = part << (16u - shift);
+            }
+        }
+        var q: vec3<i32>;
+        for (var k = 0u; k < 3u; k = k + 1u) {
+            let c = record + k;
+            let x0 = blend(cells[c], cells[c + 3u], t.x);
+            let x1 = blend(cells[c + 6u], cells[c + 9u], t.x);
+            let x2 = blend(cells[c + 12u], cells[c + 15u], t.x);
+            let x3 = blend(cells[c + 18u], cells[c + 21u], t.x);
+            q[k] = blend(blend(x0, x1, t.y), blend(x2, x3, t.y), t.z);
+        }
+        var first = vec2<u32>(0xffffffffu);
+        var second = vec2<u32>(0xffffffffu);
+        for (var n = 0u; n < count; n = n + 1u) {
+            let i = u32(cells[record + 25u + n]);
+            var d = vec2<u32>(0u);
+            for (var k = 0u; k < 3u; k = k + 1u) {
+                let apart = u32(abs(q[k] - beds[i * 14u + 8u + k]));
+                let p = mul_wide(apart, apart);
+                d = add64(d.x, d.y, p.x, p.y);
+            }
+            if (less64(d, first)) {
+                site = i;
+                second = first;
+                first = d;
+            } else if (less64(d, second)) {
+                second = d;
+            }
+        }
+        inside = smooth_q16(min(isqrt64(second) - isqrt64(first), 16384u) * 4u);
+    }
+    let bed = site * 14u;
+    let thickness = u32(beds[bed + 4u]);
+    let strength = mul_shift(
+        mul_shift(mul_shift(u32(beds[bed + 3u]), inside, 16u), gentle, 16u),
+        size_fade(thickness, level),
+        16u,
+    );
+    var moved = 0;
+    if (strength > 0u) {
+        var plane = 0;
+        for (var k = 0u; k < 3u; k = k + 1u) {
+            plane = plane + signed_mul(fine[k], beds[bed + k], 29u);
+        }
+        let key = vec2<u32>(u32(beds[bed + 6u]), u32(beds[bed + 7u]));
+        let step = bed_shift(key, i32(thickness), u32(beds[bed + 5u]), (height - plane) << 4u);
+        moved = clamp(signed_mul(step, i32(strength), 16u), -margin, margin);
+    }
+    return Step(i32(site), inside, strength, moved);
+}
+
+const WORDS: u32 = 24u;
+
+fn chain(p: Point, index: u32) -> array<i32, 18> {
     let moved = warp_offset(p.at, p.level);
     let here = lookup(p.fine + moved);
     let s = shares(here.x, here.y);
@@ -844,7 +1021,8 @@ fn chain(p: Point, index: u32) -> array<i32, 14> {
     let height = here.x + scale_q16(detail, s.detail)
         + scale_q16(scale_q16(ridged, s.ridged), s.rough);
     let ice = ice_sample(place(p.fine + moved));
-    return array<i32, 14>(
+    let step = strata_step(p.fine, height, here.y, p.level, index / 4096u);
+    return array<i32, 18>(
         0,
         0,
         moved.x,
@@ -858,7 +1036,11 @@ fn chain(p: Point, index: u32) -> array<i32, 14> {
         detail,
         height,
         ice,
-        surface(ice, height),
+        surface(ice, height + step.shift),
+        step.site,
+        i32(step.inside),
+        i32(step.strength),
+        step.shift,
     );
 }
 
@@ -883,6 +1065,9 @@ fn stages(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     out[index * WORDS + 18u] = words[12];
     out[index * WORDS + 19u] = words[13];
+    for (var w = 0u; w < 4u; w = w + 1u) {
+        out[index * WORDS + 20u + w] = words[14u + w];
+    }
 }
 
 // The full height tile: one word a point, for the timings. `out` holds only heights here.

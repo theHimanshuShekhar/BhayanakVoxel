@@ -18,6 +18,7 @@ mod part1;
 use bytemuck::{Pod, Zeroable};
 use planet_gen::planet::Planet;
 use planet_gen::trial;
+use planet_gen::trial::whole;
 use planet_gen::world_map::{self, WorldMap, cache};
 use wgpu::util::DeviceExt;
 
@@ -28,8 +29,8 @@ const SEED: u64 = 0xB4A7_A9AC;
 const TILE: i64 = 64;
 const POINTS: usize = (TILE * TILE) as usize;
 /// Words the `stages` entry point writes for each point.
-const WORDS: usize = 20;
-const STAGE_NAMES: [(&str, usize, usize); 10] = [
+const WORDS: usize = 24;
+const STAGE_NAMES: [(&str, usize, usize); 13] = [
     ("point positions", 12, 18),
     ("lookup, no warp", 0, 2),
     ("warp", 2, 5),
@@ -40,6 +41,9 @@ const STAGE_NAMES: [(&str, usize, usize); 10] = [
     ("full height", 11, 12),
     ("Glacier ice top", 18, 19),
     ("surface with ice", 19, 20),
+    ("strata: Province site", 20, 21),
+    ("strata: inside and strength", 21, 23),
+    ("strata: step", 23, 24),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -682,6 +686,8 @@ fn shares(elevation: i32, rough: i32) -> [u32; 3] {
 /// Per tile and octave a box of cells: (first cell, offset into the corner vectors), (dims, 0).
 struct Ridges {
     boxes: Vec<[i32; 4]>,
+    /// The strata step's cell table (`Strata::cells`).
+    cells: Vec<i32>,
     /// Corner vectors in all the boxes.
     corners: usize,
 }
@@ -690,6 +696,7 @@ struct Ridges {
 fn ridge_tile(params: &Params, tile: &Tile) -> Ridges {
     let mut out = Ridges {
         boxes: Vec::with_capacity(10),
+        cells: Vec::new(),
         corners: 0,
     };
     let level = tile.level;
@@ -726,6 +733,7 @@ fn ridges(params: &Params, tiles: &[Tile], threads: usize) -> Ridges {
     let parts = machine::par_map(tiles, 8, threads, |tile| ridge_tile(params, tile));
     let mut out = Ridges {
         boxes: Vec::with_capacity(tiles.len() * 10),
+        cells: Vec::new(),
         corners: 0,
     };
     // In tile order, so the buffers are the same at every thread count.
@@ -770,6 +778,7 @@ fn twin_corners(
 fn edge_boxes(params: &Params) -> Ridges {
     let mut out = Ridges {
         boxes: Vec::new(),
+        cells: Vec::new(),
         corners: 0,
     };
     let radius = f64::from(params.corner[2]);
@@ -890,6 +899,50 @@ struct Twin<'a> {
     salts: [u64; 7],
     corners: Vec<[u32; 2]>,
     ice: &'a Ice,
+    strata: &'a Strata<'a>,
+}
+
+/// The strata step's tables: the beds once, and the Province cells near each batch's tiles.
+struct Strata<'a> {
+    tables: whole::Tables<'a>,
+    beds: Vec<i32>,
+}
+
+impl<'a> Strata<'a> {
+    fn new(map: &'a WorldMap) -> Strata<'a> {
+        let tables = whole::Tables::new(map);
+        let beds = tables.beds();
+        Strata { tables, beds }
+    }
+
+    /// The cell table of `tiles`. Each component of a point's place is monotone between the
+    /// tile's edges and the face's middle lines, so those nine points bound it.
+    fn cells(&self, params: &Params, tiles: &[Tile]) -> whole::Cells {
+        let boxes: Vec<_> = tiles
+            .iter()
+            .map(|tile| {
+                self.tables.stepped_at(tile.level).then(|| {
+                    let steps = |a: usize| {
+                        let middle = (-tile.origin[a]).clamp(0, TILE as i32 - 1);
+                        [0, TILE as i32 - 1, middle]
+                    };
+                    let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+                    for i in steps(0) {
+                        for j in steps(1) {
+                            let fine = point_of(params, tile, i, j).fine;
+                            for a in 0..3 {
+                                // Room for the rounding of the projection.
+                                low[a] = low[a].min(fine[a] - 16);
+                                high[a] = high[a].max(fine[a] + 16);
+                            }
+                        }
+                    }
+                    (low, high)
+                })
+            })
+            .collect();
+        self.tables.cells(&boxes)
+    }
 }
 
 impl Twin<'_> {
@@ -919,11 +972,22 @@ impl Twin<'_> {
         let height = elevation
             + scale_q16(detail, detail_share)
             + scale_q16(scale_q16(ridged, ridge_share), rs);
+        let step = whole::step(
+            &self.strata.beds,
+            &ridges.cells,
+            self.strata.tables.cell_shift(),
+            index / POINTS,
+            fine,
+            height,
+            rough,
+            level,
+        );
+        let stepped = height + step.shift;
         let (face, x, y) = self
             .texels
             .place(std::array::from_fn(|a| fine[a] + moved[a]));
         let ice = self.ice.sample(face, x, y);
-        let surface = if covers(ice, height) { ice } else { height };
+        let surface = if covers(ice, stepped) { ice } else { stepped };
         [
             plain[0],
             plain[1],
@@ -945,6 +1009,10 @@ impl Twin<'_> {
             fine[2],
             ice,
             surface,
+            step.site,
+            step.inside as i32,
+            step.strength as i32,
+            step.shift,
         ]
     }
 
@@ -1424,6 +1492,7 @@ struct Trial {
     params: wgpu::Buffer,
     map: wgpu::Buffer,
     ice: wgpu::Buffer,
+    beds: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     corners: wgpu::ComputePipeline,
     stages: wgpu::ComputePipeline,
@@ -1458,6 +1527,7 @@ fn empty(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::B
 struct Batch {
     tiles: wgpu::Buffer,
     boxes: wgpu::Buffer,
+    cells: wgpu::Buffer,
     corners: wgpu::Buffer,
     corner_groups: u32,
     out: wgpu::Buffer,
@@ -1467,7 +1537,7 @@ struct Batch {
 }
 
 impl Trial {
-    fn new(adapter: usize, texels: &Texels, ice: &Ice, params: &Params) -> Trial {
+    fn new(adapter: usize, texels: &Texels, ice: &Ice, beds: &[i32], params: &Params) -> Trial {
         let gpu = part1::make_gpu(adapter, false);
         println!(
             "Using adapter: {} ({:?}, {:?}, driver {} / {})",
@@ -1497,6 +1567,7 @@ impl Trial {
         });
         let map = storage(device, bytemuck::cast_slice(&texels.words));
         let ice = storage(device, bytemuck::cast_slice(&ice.words));
+        let beds = storage(device, bytemuck::cast_slice(beds));
         let entries = [
             part1::uniform_entry(0),
             part1::uniform_entry(1),
@@ -1506,6 +1577,8 @@ impl Trial {
             part1::storage_entry(5, true),
             part1::storage_entry(6, false),
             part1::storage_entry(7, true),
+            part1::storage_entry(8, true),
+            part1::storage_entry(9, true),
         ];
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("2b"),
@@ -1538,6 +1611,7 @@ impl Trial {
             params,
             map,
             ice,
+            beds,
             layout,
             corners,
             stages,
@@ -1548,12 +1622,18 @@ impl Trial {
 
     /// Buffers for `points` points of `words` words and `ridges`' sizes; nothing written.
     fn batch(&self, points: usize, ridges: &Ridges, words: usize) -> Batch {
+        self.batch_sized(points, ridges, points * words)
+    }
+
+    /// Buffers for `points` points and `out` words of output.
+    fn batch_sized(&self, points: usize, ridges: &Ridges, out: usize) -> Batch {
         use wgpu::BufferUsages as Use;
         let device = &self.gpu.device;
-        let bytes = (points * words * 4) as u64;
+        let bytes = (out * 4) as u64;
         let input = |size: u64| empty(device, size, Use::STORAGE | Use::COPY_DST);
         let tiles = input((points / POINTS * size_of::<Tile>()) as u64);
         let boxes = input((ridges.boxes.len() * 16) as u64);
+        let cells = input((ridges.cells.len().max(whole::HEAD_WORDS) * 4) as u64);
         let corners = empty(
             device,
             (ridges.corners.max(1) * 8) as u64,
@@ -1570,6 +1650,8 @@ impl Trial {
             &boxes,
             &corners,
             &self.ice,
+            &self.beds,
+            &cells,
         ];
         let entries: Vec<wgpu::BindGroupEntry<'_>> = (0..)
             .zip(buffers)
@@ -1586,6 +1668,7 @@ impl Trial {
         Batch {
             tiles,
             boxes,
+            cells,
             corners,
             corner_groups: (ridges.corners.max(1) as u32).div_ceil(64),
             out,
@@ -1599,6 +1682,7 @@ impl Trial {
         let queue = &self.gpu.queue;
         queue.write_buffer(&batch.tiles, 0, bytemuck::cast_slice(tiles));
         queue.write_buffer(&batch.boxes, 0, bytemuck::cast_slice(&ridges.boxes));
+        queue.write_buffer(&batch.cells, 0, bytemuck::cast_slice(&ridges.cells));
     }
 
     /// The corner pass, then `pipeline`, which writes `words` words for each point of `tiles`.
@@ -1749,6 +1833,7 @@ fn timings(
     trial_gpu: &Trial,
     map: &WorldMap,
     params: &Params,
+    strata: &Strata,
     keys: &[part1::TileKey],
     sea: f64,
     threads: usize,
@@ -1756,37 +1841,51 @@ fn timings(
     let timer = Timer::new(&trial_gpu.gpu.device);
     println!("\n## Times (measured; medians of 5 runs after one warm-up; ms)");
     println!(
-        "| tiles | CPU tile records | CPU boxes | GPU corner pass | GPU height pass | ask to \
-         usable | tiles/s, GPU passes | tiles/s, ask to usable | today, 1 thread | today, \
-         {threads} threads |"
+        "| tiles | CPU tile records | CPU boxes | CPU strata cells | GPU corner pass | GPU \
+         height pass | ask to usable | tiles/s, GPU passes | tiles/s, ask to usable | today, 1 \
+         thread | today, {threads} threads |"
     );
-    println!("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|");
+    println!("|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|");
     let mut sizes = Vec::new();
     for count in [64, 256, 591] {
         let keys = &keys[..count];
         let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
-        let first = ridges(params, &records, threads);
+        let mut first = ridges(params, &records, threads);
+        first.cells = strata.cells(params, &records).words;
         let batch = trial_gpu.batch(count * POINTS, &first, 1);
-        let mut runs: [Vec<f64>; 5] = Default::default();
+        let mut runs: [Vec<f64>; 6] = Default::default();
         for run in 0..6 {
             let asked = std::time::Instant::now();
             let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
             let made_records = ms(asked);
-            let boxes = ridges(params, &records, threads);
+            let mut boxes = ridges(params, &records, threads);
             let made_boxes = ms(asked) - made_records;
+            boxes.cells = strata.cells(params, &records).words;
+            let made_cells = ms(asked) - made_records - made_boxes;
             trial_gpu.upload(&batch, &records, &boxes);
             let [corner_ms, height_ms] = trial_gpu.timed(&timer, &batch, count * POINTS);
             if run > 0 {
-                for (into, value) in
-                    runs.iter_mut()
-                        .zip([made_records, made_boxes, corner_ms, height_ms, ms(asked)])
-                {
+                let values = [
+                    made_records,
+                    made_boxes,
+                    made_cells,
+                    corner_ms,
+                    height_ms,
+                    ms(asked),
+                ];
+                for (into, value) in runs.iter_mut().zip(values) {
                     into.push(value);
                 }
             }
         }
-        let [records_ms, boxes_ms, corner_ms, height_ms, usable_ms] =
-            runs.map(|mut v| part1::median(&mut v));
+        let [
+            records_ms,
+            boxes_ms,
+            cells_ms,
+            corner_ms,
+            height_ms,
+            usable_ms,
+        ] = runs.map(|mut v| part1::median(&mut v));
 
         let started = std::time::Instant::now();
         for &key in keys {
@@ -1804,8 +1903,8 @@ fn timings(
             .collect();
         let all = part1::median(&mut all);
         println!(
-            "| {count} | {records_ms:.3} | {boxes_ms:.2} | {corner_ms:.2} | {height_ms:.2} | \
-             {usable_ms:.1} | {:.0} | {:.0} | {one:.0} | {all:.1} |",
+            "| {count} | {records_ms:.3} | {boxes_ms:.2} | {cells_ms:.2} | {corner_ms:.2} | \
+             {height_ms:.2} | {usable_ms:.1} | {:.0} | {:.0} | {one:.0} | {all:.1} |",
             count as f64 / (corner_ms + height_ms) * 1e3,
             count as f64 / usable_ms * 1e3,
         );
@@ -1822,6 +1921,29 @@ fn timings(
              {records} bytes of tile records sent"
         );
     }
+}
+
+/// The twin's strata step against `Strata::step` at the same place, height and roughness.
+fn strata_against_today(
+    strata: &Strata,
+    directions: &[[f64; 3]],
+    tiles: &[Tile],
+    twin: &[[i32; WORDS]],
+    threads: usize,
+) {
+    let indices: Vec<usize> = (0..directions.len()).collect();
+    let rows: Vec<f64> = machine::par_map(&indices, POINTS, threads, |&i| {
+        let w = &twin[i];
+        let today = strata.tables.today(
+            directions[i],
+            f64::from(w[6]) / 65_280.0,
+            f64::from(w[11]) / 256.0,
+            tiles[i / POINTS].level,
+        );
+        (f64::from(w[23]) / 256.0 - today).abs() * MM
+    });
+    let (mean, p99, worst) = mean_p99_worst(rows);
+    println!("Strata step against today, mm: mean {mean:.3}, p99 {p99:.3}, worst {worst:.2}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1870,11 +1992,27 @@ fn main() {
     let params = params(map, texels.log2, sea);
     let ice = Ice::new(map, texels.log2);
     println!("Ice buffer: {} KiB", (ice.words.len() * 4) >> 10);
-    let mut trial_gpu = Trial::new(adapter, &texels, &ice, &params);
+    let strata = Strata::new(map);
+    // The strata step's shift: a point's cell is `fine >> ice[1]`.
+    let mut params = params;
+    params.ice[1] = strata.tables.cell_shift();
+    println!(
+        "Strata beds: {} bytes for {} Provinces",
+        strata.beds.len() * 4,
+        strata.beds.len() / whole::BED_WORDS
+    );
+    let mut trial_gpu = Trial::new(adapter, &texels, &ice, &strata.beds, &params);
     let places = places(&planet, threads);
     let keys = tiles_around(&places, sea, if exact { 40 } else { 591 });
     let records: Vec<Tile> = keys.iter().map(|&k| Tile::new(k)).collect();
-    let ridged = ridges(&params, &records, threads);
+    let mut ridged = ridges(&params, &records, threads);
+    let cells = strata.cells(&params, &records);
+    println!(
+        "Strata cell table: {} cells, {} bytes",
+        cells.cells,
+        cells.words.len() * 4
+    );
+    ridged.cells = cells.words;
 
     // ------------------------------------------------------------ GPU against the CPU twin
     let (gpu_words, gpu_corners) = trial_gpu.run(&trial_gpu.stages, WORDS, &records, &ridged);
@@ -1884,6 +2022,7 @@ fn main() {
         salts: part1::detail_salts(SEED),
         corners: twin_corners(&texels, &params, &ridged, threads),
         ice: &ice,
+        strata: &strata,
     };
     let twin_words = twin.all(&ridged, &records, threads);
     println!(
@@ -1909,7 +2048,8 @@ fn main() {
     let ice_keys = ice_tiles(map, &ice, sea, if exact { 32 } else { 64 });
     if !ice_keys.is_empty() {
         let records: Vec<Tile> = ice_keys.iter().map(|&k| Tile::new(k)).collect();
-        let ridged = ridges(&params, &records, threads);
+        let mut ridged = ridges(&params, &records, threads);
+        ridged.cells = strata.cells(&params, &records).words;
         let (gpu, _) = trial_gpu.run(&trial_gpu.stages, WORDS, &records, &ridged);
         let twin = Twin {
             texels: &texels,
@@ -1917,6 +2057,7 @@ fn main() {
             salts: part1::detail_salts(SEED),
             corners: twin_corners(&texels, &params, &ridged, threads),
             ice: &ice,
+            strata: &strata,
         };
         let words = twin.all(&ridged, &records, threads);
         println!(
@@ -1948,7 +2089,8 @@ fn main() {
         .flatten()
         .collect();
     let seam_records: Vec<Tile> = keys_on_seams.iter().map(|&k| Tile::new(k)).collect();
-    let ridged_seams = ridges(&params, &seam_records, threads);
+    let mut ridged_seams = ridges(&params, &seam_records, threads);
+    ridged_seams.cells = strata.cells(&params, &seam_records).words;
     let real = std::mem::replace(
         &mut trial_gpu.ice,
         storage(&trial_gpu.gpu.device, bytemuck::cast_slice(&seams.words)),
@@ -1961,6 +2103,7 @@ fn main() {
         salts: part1::detail_salts(SEED),
         corners: twin_corners(&texels, &params, &ridged_seams, threads),
         ice: &seams,
+        strata: &strata,
     };
     let seam_words = seam_twin.all(&ridged_seams, &seam_records, threads);
     println!(
@@ -2017,7 +2160,12 @@ fn main() {
     println!("Output hash of the GPU words: {:016x}", fnv(&gpu_words));
     println!("Adapter: {}", trial_gpu.gpu.info.name);
     println!("Corner vectors that are not zero: {vectors}");
-    for (name, share) in [("ridged layer", 9), ("ridged share", 8)] {
+    for (name, share) in [
+        ("ridged layer", 9),
+        ("ridged share", 8),
+        ("strata strength", 22),
+        ("strata step", 23),
+    ] {
         let on = twin_words.iter().filter(|w| w[share] != 0).count();
         println!("Points with a {name} above 0: {on}");
     }
@@ -2035,6 +2183,7 @@ fn main() {
             .flatten()
             .collect();
     against_today(map, sea, &directions, &twin_words, threads);
+    strata_against_today(&strata, &directions, &records, &twin_words, threads);
     corners_against_today(map, &ridged, &twin.corners, threads);
     for (name, place) in places.iter().zip(0..) {
         let first = place * POINTS;
@@ -2046,5 +2195,5 @@ fn main() {
     }
 
     // ------------------------------------------------------------ times
-    timings(&trial_gpu, map, &params, &keys, sea, threads);
+    timings(&trial_gpu, map, &params, &strata, &keys, sea, threads);
 }

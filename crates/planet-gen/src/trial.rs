@@ -5,6 +5,9 @@ use std::time::Instant;
 
 use crate::world_map::{FACES, WorldMap};
 
+/// Trial #562 part 4: the strata step in whole numbers.
+pub use crate::strata::whole;
+
 /// Trial #562 part 3: where the time inside the Plants passes went, for the split probe.
 pub const TT_SELECT: usize = 0;
 pub const TT_RASTER: usize = 1;

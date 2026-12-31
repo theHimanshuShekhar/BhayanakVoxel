@@ -31,6 +31,8 @@ use crate::provinces::PROVINCE_BLEND_KM;
 use crate::world_map::{VOXELS_PER_POINT, WorldMap};
 use crate::{corner_value, floor_i32};
 
+pub mod whole;
+
 /// The most the step moves the ground, up or down, in metres: the table is refused if a row could
 /// move it further ([`most_shift_m`]).
 pub const STEP_REACH_M: f64 = 40.0;
