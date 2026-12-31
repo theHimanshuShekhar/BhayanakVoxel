@@ -81,6 +81,7 @@ fn the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer() {
     let counters = Counters::default();
     let asks = plain_asks(&planet, 6);
     assert!(!asks.is_empty(), "no plain region by the Spawn");
+    assert!(asks.iter().any(|a| a.1), "no region with plain edges by the Spawn");
     for (ask, wider) in &asks {
         // Both ways of the edges, where the wider box is plain.
         for edged in [false, true] {
@@ -163,6 +164,65 @@ fn check(
             if family.beside.solid(i) && (inside(next) || edged) {
                 assert!(full_in(&truth, next), "not solid beside: {next:?}");
             }
+        }
+    }
+}
+
+/// A measurement, not a check: one thread makes the same plain regions' families from the CPU's
+/// usual source and from filled ground, on the full-size world, and splits the plants' time.
+/// Which path goes first alternates, so each has cold and warm regions.
+#[test]
+#[ignore = "a timing, for the #562 trial"]
+fn how_much_cpu_time_a_filled_region_saves() {
+    use planet_gen::planet::{PlanetSource, split};
+    let planet = Arc::new(
+        Planet::new(crate::world_map().0)
+            .with_water_reach(crate::reach_metres(crate::game_tier()))
+            .with_levers(planet_gen::planet::Levers::for_profile(&machine::profile())),
+    );
+    let maker = planet_gen::heights::HeightMaker::new(planet.map());
+    let source = PlanetSource::new((*planet).clone());
+    let asks = plain_asks(&planet, 40);
+    let counters = Counters::default();
+    split::take();
+    // [path][first or second] of ns and regions; [path] of the split.
+    let mut time = [[(0u64, 0u64); 2]; 2];
+    let mut parts = [vec![(0u64, 0u64); split::NAMES.len()], vec![(0u64, 0u64); split::NAMES.len()]];
+    let mut families_made = 0;
+    for (i, (ask, _)) in asks.iter().enumerate() {
+        let fill = cpu_fill(&planet, &maker, box_of(ask, false), machine::threads());
+        split::take();
+        for turn in 0..2 {
+            let path = (i + turn) % 2;
+            let at = std::time::Instant::now();
+            if path == 0 {
+                for family in &ask.families {
+                    std::hint::black_box(Family::make(&source, 1, family.parent, family.held));
+                }
+            } else {
+                std::hint::black_box(self::families(&planet, ask, &fill, &counters));
+            }
+            time[path][turn].0 += at.elapsed().as_nanos() as u64;
+            time[path][turn].1 += 1;
+            for (sum, (_, ns, calls)) in parts[path].iter_mut().zip(split::take()) {
+                sum.0 += ns;
+                sum.1 += calls;
+            }
+        }
+        families_made += ask.families.len();
+    }
+    let regions = asks.len() as f64;
+    eprintln!("SPLIT {} regions, {} families a path", asks.len(), families_made);
+    for (path, name) in ["CPU source", "filled ground"].iter().enumerate() {
+        let [cold, warm] = time[path].map(|(ns, n)| ns as f64 / 1e6 / n.max(1) as f64);
+        let all = time[path].iter().map(|t| t.0).sum::<u64>() as f64 / 1e6 / regions;
+        eprintln!("SPLIT {name}: {all:.2} ms a region (made first {cold:.2}, second {warm:.2})");
+        for (part, (ns, calls)) in split::NAMES.iter().zip(&parts[path]) {
+            eprintln!(
+                "SPLIT {name}:   {part:<20} {:8.3} ms a region, {:9.1} calls",
+                *ns as f64 / 1e6 / regions,
+                *calls as f64 / regions
+            );
         }
     }
 }
