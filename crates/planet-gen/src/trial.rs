@@ -182,3 +182,36 @@ pub fn ridged_limits(map: &WorldMap) -> [(f64, f64); 2] {
 pub fn ice_today(map: &WorldMap, point: [f64; 3], cache: &mut Caches) -> f64 {
     map.fields_at_sized(point, 1.0, &mut cache.0.warp).ice
 }
+
+/// Trial #562 part 6: today's ground (or ice) surface at `point`, in Voxels above the sea, for
+/// Voxels `size` wide, as a game column has it but without rivers and lakes: the map's fields
+/// once, the detail, the strata step and the Glaciers' ice, with every cache the game keeps.
+pub fn column_today(
+    map: &WorldMap,
+    strata: &whole::Tables,
+    point: [f64; 3],
+    size: f64,
+    cache: &mut Caches,
+) -> f64 {
+    let radius = (point[0] * point[0] + point[1] * point[1] + point[2] * point[2]).sqrt();
+    let fields = map.fields_at_sized(point, size, &mut cache.0.warp);
+    let detail = cache
+        .1
+        .get_or_insert_with(|| crate::detail::Detail::new(map.seed(), map.radius()))
+        .height(map, point, radius, fields, size, &mut cache.0);
+    let height = fields.elevation + detail;
+    let ground = height
+        + strata.today_cached(
+            point.map(|c| c / radius),
+            fields.rough,
+            height,
+            size,
+            &mut cache.0.strata,
+        );
+    let ice = fields.ice;
+    if ice > ground && (ground >= 0.0 || ice > 0.0) {
+        ice
+    } else {
+        ground
+    }
+}

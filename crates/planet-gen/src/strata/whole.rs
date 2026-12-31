@@ -341,7 +341,8 @@ impl<'a> Tables<'a> {
         self.cells_on(boxes, machine::threads())
     }
 
-    fn cells_on(&self, boxes: &[Option<([i32; 3], [i32; 3])>], threads: usize) -> Cells {
+    /// [`Tables::cells`] on `threads` threads.
+    pub fn cells_on(&self, boxes: &[Option<([i32; 3], [i32; 3])>], threads: usize) -> Cells {
         let shift = self.cell_shift();
         let mut heads = Vec::with_capacity(boxes.len() * HEAD_WORDS);
         let mut places: Vec<usize> = Vec::new();
@@ -397,6 +398,19 @@ impl<'a> Tables<'a> {
             .beds
             .iter()
             .any(|b| b.strength > 0.0 && size_fade((b.thickness * 256.0).round() as u32, level) > 0)
+    }
+
+    /// Trial #562 part 6: today's step, with the Province cell kept in `cache` as a game column
+    /// keeps it.
+    pub(crate) fn today_cached(
+        &self,
+        up: [f64; 3],
+        rough: f64,
+        height: f64,
+        size: f64,
+        cache: &mut Cache,
+    ) -> f64 {
+        self.strata.step(self.map, up, rough, height, size, cache).0
     }
 
     /// Today's step in Voxels at the unit direction `up`, for comparisons.

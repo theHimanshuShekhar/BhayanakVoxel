@@ -114,17 +114,12 @@ fn lerp_fixed(t: i32, a: i32, b: i32) -> i32 {
     a + (((b - a) * t + F_HALF as i32) >> 14)
 }
 
-fn fixed_noise(seed: u64, at: [i32; 3], k: usize) -> i32 {
-    let cell = CELLS[k];
-    let shift = SHIFTS[k];
-    let lat = at.map(|p| p >> shift);
-    let t: [u32; 3] = std::array::from_fn(|a| ((at[a] & (cell - 1)) as u32) << (14 - shift));
-    let u = t.map(fade_fixed);
+/// The gradients at the eight corners of the cell `lat` of one octave.
+fn cell_gradients(seed: u64, lat: [i32; 3]) -> [[i32; 3]; 8] {
     let base_x = (lat[0] as i64 as u64).wrapping_mul(PRIME_X);
     let base_y = (lat[1] as i64 as u64).wrapping_mul(PRIME_Y);
     let base_z = (lat[2] as i64 as u64).wrapping_mul(PRIME_Z);
-    let mut a = [0_i32; 8];
-    for (i, slot) in a.iter_mut().enumerate() {
+    std::array::from_fn(|i| {
         let cx = if i & 1 != 0 {
             base_x.wrapping_add(PRIME_X)
         } else {
@@ -141,7 +136,17 @@ fn fixed_noise(seed: u64, at: [i32; 3], k: usize) -> i32 {
             base_z
         };
         let h = (seed ^ cx ^ cy ^ cz).wrapping_mul(HASH_MULTIPLIER);
-        let g = GRAD_I[((h >> 60) & 15) as usize];
+        GRAD_I[((h >> 60) & 15) as usize]
+    })
+}
+
+fn fixed_noise(corners: &[[i32; 3]; 8], at: [i32; 3], k: usize) -> i32 {
+    let cell = CELLS[k];
+    let shift = SHIFTS[k];
+    let t: [u32; 3] = std::array::from_fn(|a| ((at[a] & (cell - 1)) as u32) << (14 - shift));
+    let u = t.map(fade_fixed);
+    let mut a = [0_i32; 8];
+    for (i, (slot, g)) in a.iter_mut().zip(corners).enumerate() {
         let dx = t[0] as i32 - ((i & 1) as i32) * F_ONE as i32;
         let dy = t[1] as i32 - (((i >> 1) & 1) as i32) * F_ONE as i32;
         let dz = t[2] as i32 - (((i >> 2) & 1) as i32) * F_ONE as i32;
@@ -161,15 +166,39 @@ fn round_div10(x: i32) -> i32 {
     if x >= 0 { (x + 5) / 10 } else { (x - 5) / 10 }
 }
 
+/// The cell each octave was last read in, and its gradients: a cache, so it changes no result.
+/// A lattice cell and its eight corner gradients.
+type GradientCell = ([i32; 3], [[i32; 3]; 8]);
+
+#[derive(Default)]
+pub(crate) struct NoiseCells([Option<GradientCell>; 7]);
+
 /// The whole-number detail sum of one tile point, in 1/256 Voxel above sea level.
 pub(crate) fn fixed_height(salts: &[u64; 7], at: [i32; 3], level: u32) -> i32 {
+    fixed_height_in(salts, at, level, &mut NoiseCells::default())
+}
+
+/// [`fixed_height`] with the last cells kept in `cells`.
+pub(crate) fn fixed_height_in(
+    salts: &[u64; 7],
+    at: [i32; 3],
+    level: u32,
+    cells: &mut NoiseCells,
+) -> i32 {
     let min_cell = 2_i32 << level;
     let mut sum = 0_i32;
     for (k, cell) in CELLS.into_iter().enumerate() {
         if cell < min_cell {
             continue;
         }
-        let n = fixed_noise(salts[k], at, k);
+        let lat = at.map(|p| p >> SHIFTS[k]);
+        if !matches!(&cells.0[k], Some((kept, _)) if *kept == lat) {
+            cells.0[k] = Some((lat, cell_gradients(salts[k], lat)));
+        }
+        let Some((_, corners)) = &cells.0[k] else {
+            unreachable!("just made")
+        };
+        let n = fixed_noise(corners, at, k);
         let mag = (n.abs() * FACTORS[k] + 512) >> 10;
         let contrib = if k < 3 {
             2 * mag - cell * UNIT

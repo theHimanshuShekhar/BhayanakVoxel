@@ -19,6 +19,8 @@ mod part1;
 mod frame;
 #[path = "ground_gpu_trial_2b/proofs.rs"]
 mod proofs;
+#[path = "ground_gpu_trial_2b/twin_time.rs"]
+mod twin_time;
 
 use bytemuck::{Pod, Zeroable};
 use planet_gen::planet::Planet;
@@ -114,17 +116,32 @@ fn inverse_sqrt(s: u32) -> u32 {
     r
 }
 
+/// (negative, sine, cosine) of the angle at point `step` along axis `a` of `tile`.
+fn angle_of(params: &Params, tile: &Tile, a: usize, step: i32) -> (bool, u32, u32) {
+    let n = (tile.origin[a] + step) << tile.level;
+    // Voxels along the arc times 2^51 / radius, to Q31 radians.
+    let x = mul_shift(n.unsigned_abs(), params.head[1], 20);
+    let (sine, cosine) = sin_cos(x);
+    (n < 0, sine, cosine)
+}
+
 /// Point `(i, j)` of `tile`: the cube face projection of `tile_directions`, in whole numbers.
 fn point_of(params: &Params, tile: &Tile, i: i32, j: i32) -> Point {
-    let angle = |a: usize, step: i32| {
-        let n = (tile.origin[a] + step) << tile.level;
-        // Voxels along the arc times 2^51 / radius, to Q31 radians.
-        let x = mul_shift(n.unsigned_abs(), params.head[1], 20);
-        let (sine, cosine) = sin_cos(x);
-        (n < 0, sine, cosine)
-    };
-    let (neg1, s1, c1) = angle(0, i);
-    let (neg2, s2, c2) = angle(1, j);
+    point_at(
+        params,
+        tile,
+        angle_of(params, tile, 0, i),
+        angle_of(params, tile, 1, j),
+    )
+}
+
+/// [`point_of`] with the two angles made: a tile has only 64 of each.
+fn point_at(
+    params: &Params,
+    tile: &Tile,
+    (neg1, s1, c1): (bool, u32, u32),
+    (neg2, s2, c2): (bool, u32, u32),
+) -> Point {
     // (1, tan a, tan b) times cos a * cos b.
     let v = [
         mul_shift(c1, c2, 31),
@@ -349,7 +366,11 @@ impl Texels {
 
     /// (elevation in 1/256 Voxel, roughness in 1/(255 * 256)) at the direction `w`.
     fn lookup(&self, w: [i32; 3]) -> [i32; 2] {
-        let (face, x, y) = self.place(w);
+        self.lookup_at(self.place(w))
+    }
+
+    /// [`Texels::lookup`] at a [`Texels::place`].
+    fn lookup_at(&self, (face, x, y): (usize, i32, i32)) -> [i32; 2] {
         let (x, y) = (x - 0x8000, y - 0x8000);
         let (tx, ty) = ((x & 0xffff) as u32, (y & 0xffff) as u32);
         let (i, j) = (x >> 16, y >> 16);
@@ -646,8 +667,21 @@ fn lerp_q14(t: i32, a: i32, b: i32) -> i32 {
     a + (((b - a) * t + 8192) >> 14)
 }
 
+/// The cell each warp octave was last read in and its corners' values: a cache, so it changes no
+/// result.
+/// A lattice cell and the three parts' values at its eight corners.
+type WarpCell = ([i32; 3], [[i32; 8]; 3]);
+
+#[derive(Default)]
+struct WarpCells([Option<WarpCell>; 5]);
+
 /// The warp's displacement at lattice point `at` in 1/256 lattice point.
 fn warp_offset(params: &Params, at: [i32; 3], level: u32) -> [i32; 3] {
+    warp_offset_in(params, at, level, &mut WarpCells::default())
+}
+
+/// [`warp_offset`] with the last cells kept in `cells`.
+fn warp_offset_in(params: &Params, at: [i32; 3], level: u32, cells: &mut WarpCells) -> [i32; 3] {
     let mut total = [0_i32; 3];
     for (k, cell) in WARP_CELLS.into_iter().enumerate() {
         if cell < (2 << level) {
@@ -656,16 +690,24 @@ fn warp_offset(params: &Params, at: [i32; 3], level: u32) -> [i32; 3] {
         let shift = cell.trailing_zeros();
         let lattice = at.map(|p| p >> shift);
         let fade = at.map(|p| smooth_q16(((p & (cell - 1)) as u32) << (16 - shift)));
-        for (part, total) in total.iter_mut().enumerate() {
-            let [lo, hi, ..] = params.warp_salts[part * 5 + k];
-            let salt = u64::from(lo) | (u64::from(hi) << 32);
-            let v: [i32; 8] = std::array::from_fn(|i| {
-                let h = (0..3).fold(salt, |h, a| {
-                    let c = lattice[a] + ((i >> a) & 1) as i32;
-                    mix_hash(h ^ u64::from(c as u32))
-                });
-                (h >> 40) as i32
+        if !matches!(&cells.0[k], Some((kept, _)) if *kept == lattice) {
+            let values: [[i32; 8]; 3] = std::array::from_fn(|part| {
+                let [lo, hi, ..] = params.warp_salts[part * 5 + k];
+                let salt = u64::from(lo) | (u64::from(hi) << 32);
+                std::array::from_fn(|i| {
+                    let h = (0..3).fold(salt, |h, a| {
+                        let c = lattice[a] + ((i >> a) & 1) as i32;
+                        mix_hash(h ^ u64::from(c as u32))
+                    });
+                    (h >> 40) as i32
+                })
             });
+            cells.0[k] = Some((lattice, values));
+        }
+        let Some((_, values)) = &cells.0[k] else {
+            unreachable!("just made")
+        };
+        for (v, total) in values.iter().zip(&mut total) {
             let x = |i: usize| blend(v[i], v[i + 1], fade[0]);
             let y = |i: usize| blend(x(i), x(i + 2), fade[1]);
             let noise = 2 * blend(y(0), y(4), fade[2]) - (1 << 24);
@@ -923,6 +965,10 @@ impl<'a> Strata<'a> {
     /// The cell table of `tiles`. Each component of a point's place is monotone between the
     /// tile's edges and the face's middle lines, so those nine points bound it.
     fn cells(&self, params: &Params, tiles: &[Tile]) -> whole::Cells {
+        self.cells_on(params, tiles, machine::threads())
+    }
+
+    fn cells_on(&self, params: &Params, tiles: &[Tile], threads: usize) -> whole::Cells {
         let boxes: Vec<_> = tiles
             .iter()
             .map(|tile| {
@@ -946,7 +992,7 @@ impl<'a> Strata<'a> {
                 })
             })
             .collect();
-        self.tables.cells(&boxes)
+        self.tables.cells_on(&boxes, threads)
     }
 }
 
@@ -1185,6 +1231,10 @@ struct Ice {
     log2: u32,
 }
 
+/// The 4 by 4 texels last read, by face and cell: a cache, so it changes no result.
+#[derive(Default)]
+struct IceBlock(Option<((usize, i32, i32), [i32; 16])>);
+
 impl Ice {
     fn new(map: &WorldMap, log2: u32) -> Ice {
         let n = (1_u32 << log2) / ICE_TILE;
@@ -1299,7 +1349,24 @@ impl Ice {
     /// The top of the ice at the place `(x, y)` of `face` in 1/256 Voxel, or NO_ICE: the
     /// formulas of `Glaciers::sample`.
     fn sample(&self, face: usize, x: i32, y: i32) -> i32 {
-        let (block, fx, fy) = self.block(face, x, y);
+        self.sample_in(face, x, y, &mut IceBlock::default())
+    }
+
+    /// [`Ice::sample`] with the last block of texels kept in `kept`.
+    fn sample_in(&self, face: usize, x: i32, y: i32, kept: &mut IceBlock) -> i32 {
+        let cell = (face, (x - 0x8000) >> 16, (y - 0x8000) >> 16);
+        let (block, fx, fy) = match kept.0 {
+            Some((at, block)) if at == cell => (
+                block,
+                ((x - 0x8000) & 0xffff) as u32,
+                ((y - 0x8000) & 0xffff) as u32,
+            ),
+            _ => {
+                let (block, fx, fy) = self.block(face, x, y);
+                kept.0 = Some((cell, block));
+                (block, fx, fy)
+            }
+        };
         let mut fill = 0;
         if block.contains(&BARE) {
             if block == [BARE; 16] {
@@ -2002,6 +2069,8 @@ fn main() {
     let mut exact = false;
     let mut proofs_only = false;
     let mut frame_time = false;
+    let mut twin_time_only = false;
+    let mut seconds = 40.0;
     let mut options = frame::Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -2016,6 +2085,8 @@ fn main() {
             "--exact" => exact = true,
             "--proofs" => proofs_only = true,
             "--frame" => frame_time = true,
+            "--twin" => twin_time_only = true,
+            "--twin-seconds" => seconds = value(&mut args, &arg),
             "--budget" => options.budget_ms = value(&mut args, &arg),
             "--tiles" => options.tiles = value(&mut args, &arg),
             "--layers" => options.layers = value(&mut args, &arg),
@@ -2078,6 +2149,22 @@ fn main() {
             threads,
         };
         frame::measure(made, &options);
+        return;
+    }
+    if twin_time_only {
+        let places = places(&planet, threads);
+        let keys = tiles_around(&places, sea, 591);
+        let maker = twin_time::Maker {
+            texels: &texels,
+            params: &params,
+            salts: part1::detail_salts(SEED),
+            ice: &ice,
+            strata: &strata,
+        };
+        twin_time::split(&maker, &keys);
+        if seconds > 0.0 {
+            twin_time::measure(&maker, map, sea, &keys, threads, seconds);
+        }
         return;
     }
     let mut trial_gpu = Trial::new(adapter, &texels, &ice, &strata.beds, &params);
@@ -2238,6 +2325,19 @@ fn main() {
         .filter(|(g, t)| **g != t[19])
         .count();
     println!("| full height, the timed pass | {differ} |");
+    differences += differ;
+    // The path `--twin` times makes the same heights.
+    let maker = twin_time::Maker {
+        texels: &texels,
+        params: &params,
+        salts: part1::detail_salts(SEED),
+        ice: &ice,
+        strata: &strata,
+    };
+    let timed: Vec<i32> = maker.tiles(&keys, threads).concat();
+    let differ = heights.iter().zip(&timed).filter(|(a, b)| a != b).count()
+        + heights.len().abs_diff(timed.len());
+    println!("| heights, the CPU twin's timed path | {differ} |");
     differences += differ;
     let (again, ranges) = trial_gpu.ranges(&records, &ridged, proofs::BLOCK);
     let differ = proofs::differences(&again, &ranges, proofs::BLOCK)
