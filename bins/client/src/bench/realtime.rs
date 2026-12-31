@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 use brick_store::{Budget, VOXELS_PER_METRE};
 use net::{ServerEnd, loopback};
 use planet_gen::cost::{ExtraCost, ExtraCostStats};
-use planet_gen::planet::{interior_radius_for, max_radius_for, tangents};
+use planet_gen::planet::{Planet, interior_radius_for, max_radius_for, tangents};
 use planet_gen::world_map::{Relief, TEST_RADIUS, WorldMap};
 use render::reference::{Ray, trace};
 use render::{
@@ -64,6 +64,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sim::Predictor;
 
+use super::args::LoadPlace;
 use super::budget::{EXIT_OVER_BUDGET, StreamingBudgets};
 use super::ground::GroundReport;
 #[cfg(test)]
@@ -530,6 +531,8 @@ pub struct SceneThread {
     pub pack_receive_ms: f64,
     pub pack_hold_ms: f64,
     pub pack_arrive_ms: f64,
+    /// The part of `pack_arrive_ms` that updates the tree and its levels of detail (#577).
+    pub pack_select_ms: f64,
     /// The sampled looks for holes' share of the scene thread's **busy** time above (0 to 1): the
     /// sum of the parts, not wall time, so a thread that is idle most of the time can still read
     /// high. The real-time bench makes one full look at the end of each run for the cross-check:
@@ -555,6 +558,7 @@ impl SceneThread {
             pack_receive_ms: ms(now.pack_receive, then.pack_receive),
             pack_hold_ms: ms(now.pack_hold, then.pack_hold),
             pack_arrive_ms: ms(now.pack_arrive, then.pack_arrive),
+            pack_select_ms: ms(now.pack_select, then.pack_select),
             hole_scan_share: 0.0,
         };
         let all = parts.follow_ms
@@ -2044,14 +2048,25 @@ impl Setup {
 
 /// The Planet of the client, at full size: made as `main.rs` makes it.
 pub(crate) fn build_full(hooks: &GenHooks) -> Result<Built, Box<dyn Error>> {
+    build_full_at(hooks, Planet::spawn)
+}
+
+/// [`build_full`] with the player on the ground that `at` picks of the Planet.
+fn build_full_at(hooks: &GenHooks, at: fn(&Planet) -> [f64; 3]) -> Result<Built, Box<dyn Error>> {
     eprintln!("real time: making the world map (read from the cache if it is there)...");
     let (map, world_map) = crate::world_map();
     let map = hooks.relief(map);
     eprintln!("real time: loading the Planet...");
     let extra = hooks.extra();
     let began = Instant::now();
-    let loaded = crate::load(map, crate::SPAWN_REACH, extra.clone(), crate::bench_tier())
-        .map_err(|_| "the ground around the spawn does not fit the scene's buffers")?;
+    let loaded = crate::load(
+        map,
+        crate::SPAWN_REACH,
+        extra.clone(),
+        crate::bench_tier(),
+        at,
+    )
+    .map_err(|_| "the ground around the spawn does not fit the scene's buffers")?;
     let load = began.elapsed();
     let start = Start::of(&loaded.store);
     let d0 = loaded.scene.bands().ok_or("the scene has no bands")?.d0();
@@ -2933,7 +2948,7 @@ struct Session<'a> {
     /// A walk or flight that the cold start makes before it measures the near radii (#544), and
     /// whether it ends as soon as they are all measured: a test's.
     wander: Option<Wander>,
-    near_only: bool,
+    near_stop: Option<usize>,
     /// The seconds after control at which how coarse the ground near the camera is gets said
     /// (#544); the cold start stops after the last.
     series: Vec<f64>,
@@ -3023,7 +3038,7 @@ impl<'a> Session<'a> {
             work_before,
             score_camera: false,
             wander: None,
-            near_only: false,
+            near_stop: None,
             series: Vec::new(),
             scene_used_peak_bytes: 0,
             scene_used_peak_in: String::new(),
@@ -3480,7 +3495,7 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            if self.near_only && control.is_some() && near_next == NEAR_RADII_M.len() {
+            if self.near_stop.is_some_and(|n| near_next >= n) && control.is_some() {
                 break;
             }
             if control.is_none() && level_0_under(self.world.scene(), &setup.spawn) {
@@ -3547,7 +3562,7 @@ impl<'a> Session<'a> {
             time_to_level_0_under_camera_s: control.as_secs_f64(),
             // A run that stops at the near radii may stop with the Guard still being made.
             guard_complete_s: guard_complete
-                .or_else(|| self.near_only.then_some(Duration::ZERO))
+                .or_else(|| self.near_stop.map(|_| Duration::ZERO))
                 .or_else(|| {
                     assert!(
                         self.quick.is_some(),
@@ -4218,6 +4233,109 @@ fn one_run(
         step: session.step.clone(),
         error,
     })
+}
+
+/// How many of [`NEAR_RADII_M`] the load measure waits for: 25, 50 and 100 m.
+const LOAD_NEAR_RADII: usize = 3;
+
+/// The load measure (`bench --load-near`, #577): the full-size Planet loaded with the player at
+/// `place`, and frames on the GPU until every drawn brick within 25, 50 and 100 m is at its band's
+/// level, at the game's own settings. It prints the times and the scene thread's, and gates
+/// nothing. One place a process, so that nothing of one load is warm in the next.
+pub fn load_near(
+    place: LoadPlace,
+    resolution: Resolution,
+    limit_ms: f64,
+    asked: Asked,
+) -> Result<(), Box<dyn Error>> {
+    let at = match place {
+        LoadPlace::Spawn => Planet::spawn,
+        LoadPlace::Coast => coast_ground,
+    };
+    eprintln!("load measure: machine {}", machine::profile().describe());
+    let built = build_full_at(&asked.hooks, at)?;
+    let mut script = Script::full();
+    script.stream_slice = crate::scene_worker::BACKED_UP_SLICE;
+    let Built { world, setup, .. } = built;
+    let mut offscreen = Offscreen::with_backend(resolution, world.scene(), asked.backend)?;
+    ran_as_asked(asked.backend, offscreen.rt(), asked.may_fall_back)?;
+    offscreen.set_denoise(render::Denoise::Full);
+    offscreen.set_sharpening(render::SHARPENING);
+    offscreen.pin_gi_rays_to_machine();
+    offscreen.set_planet_radius(f64::from(crate::tool_planet().radius));
+    world.set_scene_paging(offscreen.scene_paging());
+    world.set_backed_up_slice(script.stream_slice);
+    world.count_soft_misses();
+    world.time_scene_thread();
+    let mut gpu = OffscreenGpu::new(&mut offscreen);
+    let mut session = Session::new(world, &mut gpu, limit_ms);
+    session.near_stop = Some(LOAD_NEAR_RADII);
+    let (cold, path) = session.cold_start(&setup, &script)?;
+    let at_radius: Vec<String> = NEAR_RADII_M
+        .iter()
+        .zip(cold.near_complete_s)
+        .take(LOAD_NEAR_RADII)
+        .map(|(m, s)| match s {
+            Some(s) => format!("{m} m {s:.1} s"),
+            None => format!("{m} m not reached"),
+        })
+        .collect();
+    let place = place.name();
+    println!(
+        "LOAD {place}: near ground complete (from the load's start) {}; load {:.1} s",
+        at_radius.join(", "),
+        cold.load_s
+    );
+    let t = &path.scene_thread;
+    println!(
+        "LOAD {place}: scene thread pack_ms {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0} of which tree {:.0}), follow {:.0}, upload {:.0}",
+        t.pack_ms,
+        t.pack_request_ms,
+        t.pack_receive_ms,
+        t.pack_hold_ms,
+        t.pack_arrive_ms,
+        t.pack_select_ms,
+        t.follow_ms,
+        t.upload_ms
+    );
+    println!(
+        "LOAD {place}: bricks arrived {}, generated {}; frames {}, publishes {}; loader generating {:.1} worker-s, held back {:.1} worker-s",
+        path.arrived_bricks,
+        path.generated_bricks,
+        path.frames,
+        path.publishes,
+        path.loader_generating_s,
+        path.loader_held_back_s
+    );
+    Ok(())
+}
+
+/// The load measure's coast: the ground of the middle one of the world map's dry texels that have
+/// the sea beside them, in the map's own order (as the trials of #562 and #577 picked it).
+fn coast_ground(planet: &Planet) -> [f64; 3] {
+    use planet_gen::world_map::SEA_LEVEL;
+    let map = planet.map();
+    let size = map.size();
+    let mut coast = Vec::new();
+    for face in 0..6 {
+        for j in 1..size - 1 {
+            for i in 1..size - 1 {
+                if map.texel(face, i, j).elevation >= SEA_LEVEL
+                    && [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)]
+                        .into_iter()
+                        .any(|(a, b)| map.texel(face, a, b).elevation < SEA_LEVEL)
+                {
+                    coast.push((face, i, j));
+                }
+            }
+        }
+    }
+    let (face, i, j) = coast[coast.len() / 2];
+    let through = map.texel_direction(face, i, j);
+    let length = through.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let up = through.map(|d| d / length);
+    let radius = planet.sea_radius() + planet.ground_height(up);
+    up.map(|u| u * radius)
 }
 
 /// What a panic said.
@@ -5872,6 +5990,7 @@ mod tests {
                 "pack_ms",
                 "pack_receive_ms",
                 "pack_request_ms",
+                "pack_select_ms",
                 "reband_ms",
                 "release_ms",
                 "upload_ms"
@@ -7086,7 +7205,9 @@ mod tests {
             }),
             _ => None,
         };
-        session.near_only = std::env::var_os("NEAR_ONLY").is_some();
+        session.near_stop = std::env::var_os("NEAR_ONLY")
+            .is_some()
+            .then_some(NEAR_RADII_M.len());
         // `NEAR_SERIES=10,30,60` says how coarse the ground near the camera is at those times.
         session.series = std::env::var("NEAR_SERIES")
             .unwrap_or_default()
@@ -7356,13 +7477,14 @@ mod tests {
             );
             let t = &path.scene_thread;
             eprintln!(
-                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}, far ring {:.2}",
+                "  scene thread: follow {:.0} ms, pack {:.0} (request {:.0}, receive {:.0}, hold {:.0}, arrive {:.0} of which tree {:.0}), reband {:.0}, upload {:.0}, evict {:.0}, coarse {:.0}, hole scan {:.0}, far ring {:.2}",
                 t.follow_ms,
                 t.pack_ms,
                 t.pack_request_ms,
                 t.pack_receive_ms,
                 t.pack_hold_ms,
                 t.pack_arrive_ms,
+                t.pack_select_ms,
                 t.reband_ms,
                 t.upload_ms,
                 t.evict_ms,

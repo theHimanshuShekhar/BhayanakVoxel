@@ -208,6 +208,25 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     if let Some((width, height)) = args.size {
         (plan.width, plan.height) = (width, height);
     }
+    // The load measure (#577) is a run of its own: none of the rest is wanted with it.
+    if let Some(place) = args.load_near {
+        realtime::load_near(
+            place,
+            Resolution {
+                internal: (plan.width, plan.height),
+                output: (plan.width * 2, plan.height * 2),
+            },
+            budgets
+                .streaming
+                .map_or(f64::INFINITY, |b| b.frame_time_p99_ms),
+            realtime::Asked {
+                backend: args.rt.main_backend(),
+                may_fall_back: args.rt.may_fall_back(),
+                hooks: realtime::GenHooks::default(),
+            },
+        )?;
+        return Ok(0);
+    }
     fs::create_dir_all(&args.out)
         .map_err(|e| format!("cannot create {}: {e}", args.out.display()))?;
 
