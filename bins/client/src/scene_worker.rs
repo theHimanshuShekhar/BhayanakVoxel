@@ -3252,15 +3252,15 @@ impl Engine {
             let arrive_began = self.began();
             let store = self.store.read().expect("the store's lock is not poisoned");
             let mut resident = Vec::with_capacity(finished.len());
+            let mut answers = Vec::with_capacity(finished.len());
             for Finished { key, beside } in finished {
                 if !store.children_resident(key.0, key.1) {
                     // Gone while it waited: it is asked for again.
                     self.scene.unwant(key);
                     continue;
                 }
-                // Told just before the scene asks, the table being small.
-                store.remember_beside(key.0, key.1, beside);
                 resident.push(key);
+                answers.push(beside);
             }
             let before = self.scene.bricks_changed();
             let rooted = if cells.is_empty() {
@@ -3272,7 +3272,7 @@ impl Engine {
                 None
             } else {
                 let selected = self.scene.select_time();
-                let update = self.scene.arrive(&store, &resident)?;
+                let update = self.scene.arrive_beside(&store, &resident, &answers)?;
                 if arrive_began.is_some() {
                     let took = self.scene.select_time().saturating_sub(selected);
                     let nanos = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);

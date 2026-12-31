@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
 
-use brick_store::{Brick, BrickCoord, BrickStore, BrickView, TableSize};
+use brick_store::{BesideAnswers, Brick, BrickCoord, BrickStore, BrickView, TableSize};
 
 use super::select::{self, Selection};
 use super::{
@@ -1838,11 +1838,22 @@ impl Scene {
         store: &BrickStore,
         parents: &[(usize, BrickCoord)],
     ) -> Result<Option<SceneUpdate>, RingsFull> {
+        self.arrive_beside(store, parents, &[])
+    }
+
+    /// [`Scene::arrive`], told what the source says of the bricks beside the ones under each of
+    /// `parents` (see [`Selection::arrived_beside`]).
+    pub fn arrive_beside(
+        &mut self,
+        store: &BrickStore,
+        parents: &[(usize, BrickCoord)],
+        beside: &[BesideAnswers],
+    ) -> Result<Option<SceneUpdate>, RingsFull> {
         let Some(rings) = &mut self.rings else {
             return Ok(None);
         };
         let began = std::time::Instant::now();
-        let diff = rings.selection.arrived(store, parents.iter().copied());
+        let diff = rings.selection.arrived_beside(store, parents, beside);
         rings.select_time += began.elapsed();
         self.show_diff(store, &diff)
     }
@@ -2927,6 +2938,117 @@ mod tests {
             }
         }
         all
+    }
+
+    /// What one round of a load left: what the scene asked for, its tree and its buffers.
+    struct Round {
+        wanted: Vec<(usize, BrickCoord)>,
+        tree: Vec<String>,
+        buffers: Copy,
+    }
+
+    /// Loads the ground round a camera over a ball of rock as the client does, a few hundred
+    /// arrivals at a time, reading them on `threads` (`None`: the machine's). The camera moves on
+    /// each round and a pit is dug under it while the ground is coming.
+    fn load_reading_on(threads: Option<usize>, told: bool) -> (Vec<Round>, usize, usize) {
+        const ROCK: Material = Material(1);
+        let mut store = BrickStore::new();
+        store.set_source(brick_store::Interior {
+            radius: 400,
+            material: ROCK,
+        });
+        store.build_lod(3);
+        store.stream_from(2);
+        let source = store.source().expect("it has a source");
+        let bound = Bound {
+            centre: [0; 3],
+            radius: 450,
+        };
+        let mut camera = [0.5, 410.0, 0.5];
+        let mut scene = Scene::rings(&store, camera, Bands::with_d0(192.0), bound).unwrap();
+        scene.rings.as_mut().unwrap().selection.read_on = threads;
+        let (mut rounds, mut pending, mut stuck) = (Vec::new(), Vec::new(), 0);
+        for round in 0.. {
+            let wanted = scene.take_wanted();
+            pending.extend(wanted.iter().copied());
+            if pending.is_empty() {
+                break;
+            }
+            let now: Vec<_> = pending.drain(..pending.len().min(300)).collect();
+            for &(level, coord) in &now {
+                let bricks = brick_store::children_from(&*source, level, coord, |c| {
+                    store.holds(level - 1, c)
+                });
+                store.hold_children(level, coord, bricks);
+                let answers = brick_store::ChildAnswers::of(&*source, level, coord);
+                store.set_children_answers(level, coord, answers);
+            }
+            if told {
+                let beside: Vec<_> = now
+                    .iter()
+                    .map(|&(level, coord)| BesideAnswers::of(&*source, level, coord))
+                    .collect();
+                scene.arrive_beside(&store, &now, &beside).unwrap();
+            } else {
+                scene.arrive(&store, &now).unwrap();
+            }
+            camera[0] += 6.0;
+            scene.recentre(&store, camera).unwrap();
+            if round == 2 || round == 5 {
+                let mut changed = BTreeSet::new();
+                let x0 = if round == 2 { -12 } else { 30 };
+                for x in x0..x0 + 24 {
+                    for y in 388..401 {
+                        for z in -12..12 {
+                            let voxel = VoxelCoord([x, y, z]);
+                            changed.insert(voxel.brick());
+                            store.set(voxel, None);
+                        }
+                    }
+                }
+                let changed: Vec<BrickCoord> = changed.into_iter().collect();
+                store.refresh_lod(changed.iter().copied());
+                scene.update(&store, &changed).unwrap();
+            }
+            let selection = &scene.rings.as_ref().unwrap().selection;
+            let tree = selection.tree_lines();
+            stuck += tree.iter().filter(|l| l.starts_with("stuck")).count();
+            rounds.push(Round {
+                wanted,
+                tree,
+                buffers: Copy::of(&scene),
+            });
+        }
+        let used = scene.rings.as_ref().unwrap().selection.plans_used;
+        (rounds, used, stuck)
+    }
+
+    /// Worker threads read what arrives and the scene thread links it in (#577): the tree, what
+    /// is asked for next and the buffers are byte for byte what one thread makes, whatever the
+    /// number of threads and whether it is told what is beside the arrivals.
+    #[test]
+    fn arrivals_read_on_worker_threads_make_the_same_tree_and_buffers_as_one_thread() {
+        let (one, used, stuck) = load_reading_on(Some(1), true);
+        assert_eq!(used, 0, "one thread reads nothing ahead");
+        assert!(
+            one.len() > 8,
+            "{} rounds: the Edits came during the load",
+            one.len()
+        );
+        assert!(stuck > 0, "no brick was stuck");
+        for (threads, told) in [(Some(4), true), (None, true), (None, false)] {
+            let (many, used, _) = load_reading_on(threads, told);
+            assert!(used > 100, "{threads:?}: {used} plans used");
+            assert_eq!(many.len(), one.len(), "{threads:?} told {told}");
+            for (n, (a, b)) in many.iter().zip(&one).enumerate() {
+                let at = format!("{threads:?} told {told} round {n}");
+                assert_eq!(a.wanted, b.wanted, "{at}");
+                let differs = a.tree.iter().zip(&b.tree).find(|(a, b)| a != b);
+                assert_eq!(differs, None, "{at}");
+                assert_eq!(a.tree.len(), b.tree.len(), "{at}");
+                assert!(a.buffers == b.buffers, "{at}: the buffers differ");
+            }
+        }
     }
 
     /// The buffers of a scene, as a GPU copy of it holds them.

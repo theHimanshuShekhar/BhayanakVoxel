@@ -47,7 +47,9 @@ use std::hash::{BuildHasherDefault, Hasher};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-use brick_store::{Brick, BrickCoord, BrickStore, ChildAnswers, TableSize, VOXELS_PER_METRE};
+use brick_store::{
+    BesideAnswers, Brick, BrickCoord, BrickStore, ChildAnswers, TableSize, VOXELS_PER_METRE,
+};
 
 use crate::lod::{Bands, HYSTERESIS, Horizon, LEVELS, Margins, Placed, Reach, brick_distance};
 
@@ -355,7 +357,7 @@ impl Diff {
 }
 
 /// What a brick of the store is to the tree.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Probe {
     /// In the tree: not buried, and not air that nothing is under. Air is in it if the store holds
     /// the brick, or has a source that does not say that all the Voxels under it are air.
@@ -707,6 +709,7 @@ const TIDY: usize = 8_192;
 const ABSORB_BRICKS_PER_REVISIT: usize = 10;
 
 /// What to do with a brick that is in the tree.
+#[derive(Clone, Debug)]
 enum Plan {
     /// Draw it whole.
     Whole,
@@ -716,15 +719,78 @@ enum Plan {
     Split(Vec<(BrickCoord, Probe)>),
 }
 
-/// Whether the brick `key`, which is `p` and is new, is drawn whole or split.
-fn plan(store: &BrickStore, bands: Bands, at: Placed, key: Key, p: Probe) -> Plan {
-    let (level, coord) = key;
+/// Whether the brick `key`, which is new, is to be split: by the bands, and by the horizon cap.
+fn splits_when_new(bands: Bands, at: Placed, (level, coord): Key) -> bool {
     let distance = brick_distance(at.camera(), level, coord);
-    if bands.split(level, distance, None) && at.in_cap_at(level, coord, distance, false) {
-        decide(store, level, coord, || p)
+    bands.split(level, distance, None) && at.in_cap_at(level, coord, distance, false)
+}
+
+/// Whether the brick `key`, which is new, is drawn whole or split: `decide` says what it is split
+/// into, if it is to be.
+fn plan(bands: Bands, at: Placed, key: Key, decide: impl FnOnce() -> Plan) -> Plan {
+    if splits_when_new(bands, at, key) {
+        decide()
     } else {
         Plan::Whole
     }
+}
+
+/// Fewest arrivals that are read on the worker threads: below it, waking them costs about what
+/// they save. Under test it is low enough for the unit tests to reach the threads.
+#[cfg(not(test))]
+const AHEAD_FROM: usize = 32;
+#[cfg(test)]
+const AHEAD_FROM: usize = 2;
+
+/// Arrivals in a piece of the read of what they split into, and bricks beside them in a piece of
+/// the look at which of those are buried: fixed numbers, so that the pieces are the same whatever
+/// the number of threads, which take the next piece as they finish one.
+const ARRIVAL_PIECE: usize = 4;
+const BESIDE_PIECE: usize = 64;
+
+/// What the brick `key`, which is to be split, is split into, and what each brick under it that
+/// is split at once is split into (`p` is what `key` is, if it is known already): everything that splitting it asks the store, which
+/// only reads it, so that a worker thread can ask it.
+fn read_splits(
+    store: &BrickStore,
+    bands: Bands,
+    at: Placed,
+    key: Key,
+    p: Option<Probe>,
+    out: &mut Vec<(Key, Plan)>,
+) {
+    let (level, coord) = key;
+    let decided = decide(store, level, coord, || {
+        p.unwrap_or_else(|| probe(store, level, coord))
+    });
+    if let Plan::Split(children) = &decided {
+        for &(child, p) in children {
+            let below = (level - 1, child);
+            if splits_when_new(bands, at, below) {
+                read_splits(store, bands, at, below, Some(p), out);
+            }
+        }
+    }
+    out.push((key, decided));
+}
+
+/// The bricks of the tree that touch the bricks under `parents` and are not under the same
+/// parent, sorted and each once.
+fn bricks_beside(nodes: &HashMap<Key, Node>, parents: &[Key]) -> Vec<Key> {
+    let mut beside = Vec::new();
+    for &(level, coord) in parents {
+        for child in coord.children() {
+            beside.extend(
+                faces(child)
+                    .filter(|n| n.parent() != coord)
+                    .map(|n| (level - 1, n))
+                    .filter(|key| nodes.contains_key(key)),
+            );
+        }
+    }
+    beside.sort_unstable();
+    beside.dedup();
+    beside
 }
 
 /// The coarsest level that is looked at in `store`.
@@ -907,6 +973,18 @@ pub struct Selection {
     /// Bricks that stopped waiting without their children arriving (they were removed, merged or
     /// buried), which nobody has been told of yet.
     cancelled: Vec<Key>,
+    /// What the worker threads read of the arrivals being taken in, for the scene thread to link
+    /// into the tree: what each brick to be split is split into. It is looked up, never walked,
+    /// and is empty between calls of [`Selection::arrived`].
+    plans: HashMap<Key, Plan>,
+    /// The threads that arrivals are read on, one being the scene thread alone: the machine's, or
+    /// a number set by a test.
+    #[cfg(test)]
+    pub(super) read_on: Option<usize>,
+    /// How many of the plans that workers made the scene thread has linked in: for a test to see
+    /// that they were used.
+    #[cfg(test)]
+    pub(super) plans_used: usize,
 }
 
 impl Selection {
@@ -1013,6 +1091,11 @@ impl Selection {
             waiting: HashSet::default(),
             fresh: Vec::new(),
             cancelled: Vec::new(),
+            plans: HashMap::default(),
+            #[cfg(test)]
+            read_on: None,
+            #[cfg(test)]
+            plans_used: 0,
         };
         // Asked for, so that it is on above the sphere itself.
         selection.reach.horizon = horizon;
@@ -1037,8 +1120,11 @@ impl Selection {
             // the selection of a release rebuild was the sum of the two, 6 s of an 8.5 s rebuild.
             // The chunks are put in in order: the tree and the diff are what they were.
             let chunks: Vec<&[(Key, Probe)]> = frontier.chunks(chunk).collect();
-            let plan_chunk =
-                |chunk: &[(Key, Probe)]| par_map(chunk, |&(key, p)| plan(store, bands, at, key, p));
+            let plan_chunk = |chunk: &[(Key, Probe)]| {
+                par_map(chunk, |&(key, p)| {
+                    plan(bands, at, key, || decide(store, key.0, key.1, || p))
+                })
+            };
             let mut next = Vec::new();
             std::thread::scope(|scope| {
                 let mut coming = Some(scope.spawn(|| plan_chunk(chunks[0])));
@@ -1444,7 +1530,8 @@ impl Selection {
     /// under it if it is to be split.
     fn build(&mut self, store: &BrickStore, key: Key, p: Probe, diff: &mut Diff) {
         let distance = brick_distance(self.camera, key.0, key.1);
-        match plan(store, self.bands, self.placed, key, p) {
+        let (bands, at) = (self.bands, self.placed);
+        match plan(bands, at, key, || self.decided(store, key, || p)) {
             Plan::Whole => self.make_whole(store, key, distance, p, diff),
             Plan::Wait => {
                 self.make_whole(store, key, distance, p, diff);
@@ -1452,6 +1539,43 @@ impl Selection {
             }
             Plan::Split(children) => self.split(store, key, distance, children, diff),
         }
+    }
+
+    /// [`decide`], or what a worker thread read for it.
+    fn decided(&mut self, store: &BrickStore, key: Key, p: impl FnOnce() -> Probe) -> Plan {
+        let read = self.plans.remove(&key);
+        #[cfg(test)]
+        {
+            self.plans_used += usize::from(read.is_some());
+        }
+        read.unwrap_or_else(|| decide(store, key.0, key.1, p))
+    }
+
+    /// The tree a line a node, with what waits, what is stuck and how much is drawn, sorted: to
+    /// see whether, and where, two trees differ (the trial's `trial_lines`, #564).
+    #[cfg(test)]
+    pub(super) fn tree_lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .nodes
+            .iter()
+            .map(|(&(level, c), n)| {
+                format!(
+                    "node {level} {:?} split {} draws {} margin {} hole {} watched {}",
+                    c.0,
+                    n.state == State::Split,
+                    n.draws,
+                    n.margin,
+                    n.hole,
+                    watched(n.stamp)
+                )
+            })
+            .collect();
+        for (name, set) in [("waiting", &self.waiting), ("stuck", &self.stuck)] {
+            lines.extend(set.iter().map(|&(l, c)| format!("{name} {l} {:?}", c.0)));
+        }
+        lines.push(format!("drawn {:?} holes {}", self.drawn, self.holes_count));
+        lines.sort_unstable();
+        lines
     }
 
     /// Notes that the whole brick `key` waits for the bricks under it to be resident.
@@ -2257,9 +2381,34 @@ impl Selection {
     /// Splits the bricks `parents` that were waiting, now that the bricks under them are resident.
     /// Returns what changed in what is drawn.
     pub fn arrived(&mut self, store: &BrickStore, parents: impl IntoIterator<Item = Key>) -> Diff {
+        let parents: Vec<Key> = parents.into_iter().collect();
+        self.arrived_beside(store, &parents, &[])
+    }
+
+    /// [`Selection::arrived`], told what the source says of the bricks beside the ones under each
+    /// of `parents`: `beside` is as long as `parents`, or empty. It is remembered
+    /// ([`BrickStore::remember_beside`]) by the thread that reads for each parent, and by this one,
+    /// so that they need not ask the source (the table is for one thread).
+    ///
+    /// With enough arrivals the worker threads read what they split into and which bricks beside
+    /// them are buried, and this thread only links that into the tree. Both only read the store,
+    /// which does not change here, so the tree and what is drawn are what one thread makes.
+    pub fn arrived_beside(
+        &mut self,
+        store: &BrickStore,
+        parents: &[Key],
+        beside: &[BesideAnswers],
+    ) -> Diff {
+        for (&(level, coord), &answers) in parents.iter().zip(beside) {
+            store.remember_beside(level, coord, answers);
+        }
+        let threads = self.read_threads();
+        let ahead = threads > 1 && parents.len() >= AHEAD_FROM;
+        if ahead {
+            self.read_arrivals(store, parents, beside, threads);
+        }
         let mut diff = Diff::default();
-        let mut beside = Vec::new();
-        for key in parents {
+        for &key in parents {
             // The store has marked the children resident: a split brick that was a hole is not
             // one now, and a brick that splits from here is made with its children in.
             self.update_hole(store, key);
@@ -2275,32 +2424,90 @@ impl Selection {
                     self.want_below(store, self.placed, key);
                 }
             }
-            // The bricks that touch the children just made resident were told, when they were looked
-            // at, that these were not known to be full (see [`BrickStore::is_full_known`]), so
-            // they may be buried after all.
-            let (level, coord) = key;
-            for child in coord.children() {
-                beside.extend(
-                    faces(child)
-                        .filter(|n| n.parent() != coord)
-                        .map(|n| (level - 1, n)),
-                );
+        }
+        // The bricks that touch the children just made resident were told, when they were looked
+        // at, that these were not known to be full (see [`BrickStore::is_full_known`]), so they
+        // may be buried after all. Only a brick that is full can be buried, which is all that the
+        // children have changed for it. Only nodes are asked about: most of the bricks beside the
+        // children have none, and asking the store about a brick it does not hold asks the source
+        // whether it is solid all the way down, which cost 1.1 µs a brick (1.5 s of the scene
+        // thread's 10 s in the 2 m flight, 60% of taking the children in, #251).
+        if ahead {
+            let nodes = &self.nodes;
+            let pieces = parents.len().div_ceil(ARRIVAL_PIECE);
+            let mut touched: Vec<Key> = machine::par_pieces(pieces, threads, |piece| {
+                let from = piece * ARRIVAL_PIECE;
+                let to = parents.len().min(from + ARRIVAL_PIECE);
+                bricks_beside(nodes, &parents[from..to])
+            })
+            .concat();
+            touched.sort_unstable();
+            touched.dedup();
+            let probes = machine::par_map(&touched, BESIDE_PIECE, threads, |&(level, coord)| {
+                store
+                    .is_full_known(level, coord)
+                    .then(|| probe(store, level, coord))
+            });
+            for (key, p) in touched.into_iter().zip(probes) {
+                // A brick before it in the list may have taken it out of the tree.
+                if let Some(p) = p
+                    && self.nodes.contains_key(&key)
+                {
+                    self.recheck_as(store, key, p, &mut diff);
+                }
+            }
+        } else {
+            for key in bricks_beside(&self.nodes, parents) {
+                if self.nodes.contains_key(&key) && store.is_full_known(key.0, key.1) {
+                    self.recheck(store, key, &mut diff);
+                }
             }
         }
-        beside.retain(|key| self.nodes.contains_key(key));
-        beside.sort_unstable();
-        beside.dedup();
-        for key in beside {
-            // Only a brick that is full can be buried, which is all that the children have
-            // changed for it. The node is looked at first: most of the bricks beside the children
-            // have none, and asking the store about a brick it does not hold asks the source
-            // whether it is solid all the way down, which cost 1.1 µs a brick (1.5 s of the
-            // scene thread's 10 s in the 2 m flight, 60% of taking the children in, #251).
-            if self.nodes.contains_key(&key) && store.is_full_known(key.0, key.1) {
-                self.recheck(store, key, &mut diff);
-            }
-        }
+        self.plans.clear();
         diff
+    }
+
+    /// The threads that arrivals are read on: all the machine's but the frame thread's.
+    fn read_threads(&self) -> usize {
+        #[cfg(test)]
+        if let Some(threads) = self.read_on {
+            return threads;
+        }
+        machine::bulk_threads()
+    }
+
+    /// Reads on the worker threads what those of `parents` that wait are split into, for
+    /// [`Selection::decided`] to hand out as the scene thread links them in.
+    fn read_arrivals(
+        &mut self,
+        store: &BrickStore,
+        parents: &[Key],
+        beside: &[BesideAnswers],
+        threads: usize,
+    ) {
+        let (bands, at) = (self.bands, self.placed);
+        let (nodes, waiting) = (&self.nodes, &self.waiting);
+        let pieces = parents.len().div_ceil(ARRIVAL_PIECE);
+        let read = machine::par_pieces(pieces, threads, |piece| {
+            let from = piece * ARRIVAL_PIECE;
+            let mut out = Vec::new();
+            let to = parents.len().min(from + ARRIVAL_PIECE);
+            for (i, &key) in (from..).zip(&parents[from..to]) {
+                let (level, coord) = key;
+                if let Some(&answers) = beside.get(i) {
+                    store.remember_beside(level, coord, answers);
+                }
+                // One that is not a node yet is under one that is: that one's read reaches it.
+                if waiting.contains(&key)
+                    && nodes.get(&key).is_some_and(|n| n.state == State::Whole)
+                    && splits_when_new(bands, at, key)
+                {
+                    read_splits(store, bands, at, key, None, &mut out);
+                }
+            }
+            out
+        });
+        self.plans.extend(read.into_iter().flatten());
     }
 
     /// Notes that the brick `key` of `level` is not drawn any more.
@@ -2487,7 +2694,7 @@ impl Selection {
         match node.state {
             State::Whole => {
                 if self.drawn_split(key, whole_was) {
-                    match decide(store, level, coord, || probe(store, level, coord)) {
+                    match self.decided(store, key, || probe(store, level, coord)) {
                         Plan::Split(children) => {
                             if node.draws {
                                 self.undraw(level, key, diff);
@@ -2757,8 +2964,13 @@ impl Selection {
     }
 
     fn recheck(&mut self, store: &BrickStore, key: Key, diff: &mut Diff) {
+        let p = probe(store, key.0, key.1);
+        self.recheck_as(store, key, p, diff);
+    }
+
+    /// [`Selection::recheck`] of a brick that is `p`.
+    fn recheck_as(&mut self, store: &BrickStore, key: Key, p: Probe, diff: &mut Diff) {
         let (level, coord) = key;
-        let p = probe(store, level, coord);
         match self.nodes.get(&key).copied() {
             Some(_) if !p.present => {
                 let node = self.nodes.remove(&key).expect("it was just found");
