@@ -474,6 +474,11 @@ pub struct Done {
     /// that changed in them.
     pub pack_steps: u64,
     pub pack_bricks: u64,
+    /// For the load measure (#577): the times the tree was given arrived bricks' children, the
+    /// bricks (parents) in them all, and how many of those times had 32 or more.
+    pub tree_batches: u64,
+    pub tree_parents: u64,
+    pub tree_batches_of_32: u64,
     /// Bricks the loader's arrivals held in the store, which the packing is for.
     pub arrived_bricks: u64,
     /// Arrivals of the loader that an Edit made stale, which are asked for again (#144).
@@ -3285,6 +3290,9 @@ impl Engine {
             let update = if resident.is_empty() {
                 None
             } else {
+                self.work.tree_batches += 1;
+                self.work.tree_parents += resident.len() as u64;
+                self.work.tree_batches_of_32 += u64::from(resident.len() >= 32);
                 let selected = self.scene.select_time();
                 let update = self.scene.arrive(&store, &resident)?;
                 if arrive_began.is_some() {
