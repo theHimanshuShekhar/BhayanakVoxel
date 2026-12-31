@@ -283,3 +283,94 @@ The split used temporary timers. They are in the branch's history. Commit `31f1d
 version with the edge layer, and `a442b655` the version without. Apply one with
 `git cherry-pick -n <commit>`, then run the ignored test
 `how_much_cpu_time_a_filled_region_saves` in the client.
+
+## Second round on the dev box (2027-01-01)
+
+AMD Radeon (RADV RENOIR), integrated. Branch `feat/gpu-fill-igpu-562`. Spawn only, one run
+each. The load governor gave each run 5 or 8 threads, and other workers used the machine, so
+treat single times as rough.
+
+### The cause of the slow ground
+
+- **The fill alone is fast:** 600 edged regions in 0.60 s, about 1,000 regions a second,
+  0.94 ms of GPU each.
+- **The frames take the GPU.** In the load measure (1280×720 traced, 2560×1440 shown) one
+  frame takes about 360 ms of GPU. Frames run back to back.
+- The fill's work waits behind a frame. It needed two submissions a batch, so two frames.
+- The default memory (96 MiB on an integrated GPU) holds about 4.5 regions a batch, four
+  batches at a time. The maker also holds at most 4 × threads regions.
+- The loading screen ends before this phase. So the game counts it as play.
+
+### Changes
+
+- **One submission a batch.** The mixed bricks come back with the classes. The fill tests pass
+  (the GPU gives the CPU's bytes).
+- **The fill has its own device and queue** on the same adapter. wgpu allows this on Vulkan
+  and DX12. Both devices still share the GPU's one hardware queue. Its memory cost is not
+  measured yet.
+- **The GPU default is in one place**, `gpu_maker::default_for(profile)`. `--gpu-regions
+  on|off` overrides it. A normal PC uses the GPU where the loader works by region
+  (`--region-jobs`). Low-end stays on the CPU until you choose. The game window still does not
+  start the fill service.
+- The load measure prints each publish over 4 ms in its parts, and the frames' GPU time.
+
+### Measurements (Spawn)
+
+| Run | Threads | 25 m | 100 m | GPU regions | Publishes over 4 ms (longest) |
+|---|---|---|---|---|---|
+| Off | 8 | 18.5 s | 84.8 s | 0 | 0 (3.2 ms) |
+| On, default limits | 8 | 23.7 s | 105.7 s | 4,197 | 0 (3.1 ms) |
+| On, 256 MiB, 96 regions held | 5 | 27.0 s | 114.9 s | 10,699 | 0 (1.8 ms) |
+| On, 256 MiB, 192 held, 48 ms a batch | 8 | 18.9 s | 77.1 s | 7,636 | 0 (3.2 ms) |
+| On, shared device (old way), default limits | 8 | 19.4 s | 224.7 s | 12,141 | 26 (16.0 ms) |
+
+The memory, held-regions and share settings were temporary switches. They are not in the code.
+
+- **Slow publishes:** with its own device there were none in three runs. With the shared
+  device there were 26, and 18 in an earlier run. In all 26 the frame thread also waited more
+  than 2 ms for a CPU, so lock waits and CPU load act together.
+- **Speed:** the goal is not shown. One run with large limits was 9% sooner to 100 m than
+  "off" and no sooner to 25 m. Repeat runs are needed: the same setting has varied by more
+  than that. The shared-device run at 225 s is not explained.
+- **The 4 ms rule:** 4 ms a frame at about 2.7 frames a second is about 10 regions a second.
+  Under that rule the GPU cannot help here. The measure never tells the fill about frames, so
+  it uses the loading share. Any gain takes GPU time from the frames.
+- **A basis for the low-end choice:** the GPU alone here makes about 1,000 regions a second
+  (ground only). Under play it makes what its share allows: about 1 region per ms of GPU.
+
+### Open work
+
+1. Final table: 3 runs each of off and on, at Spawn and the coast, on a quiet machine.
+2. Size the limits from the machine, with a floor and a ceiling: memory for an integrated GPU
+   (from system memory), regions held (from the fill's limits, not 4 × threads), and the share.
+3. Choose the share while playing. This needs your decision, because of the 4 ms rule.
+4. Make "on" never slower than "off": give the maker only what the GPU can do soon, from its
+   measured rate. "On, default limits" was slower than "off" in this round.
+5. Four points from an early review (line numbers: heights at `af72ceb3`, fill at
+   `a90819c6`). **All must be done before the GPU can be the default.** None is started.
+   1. `heights.rs:721` `feed_gpu`, `heights/pass.rs:20,102,389,471`: before any measurement
+      the height service sends 4-tile batches up to its tile limit. Each batch has a readback
+      buffer of at least 1 MiB that is never freed (about 48 to 256 MiB). The 5 s limit starts
+      at submit, so a slow, healthy GPU can be given up. Limit unmeasured and in-flight
+      batches, use smaller buffers, and start the 5 s when the batch before is done.
+   2. `heights/pass.rs:423`, `fill/pass.rs` (`poll`): after sleep or a long stall a batch may
+      look lost, and the GPU is given up for the session. Check several times over running
+      time, or try again later. Not tested by the reviewer.
+   3. `heights.rs:661`, `fill.rs:1018,1170`: going over a frame's share is never paid back,
+      the fill always sends at least one whole region, and the two services have separate
+      shares (3.0 and 3.5 ms). Carry the debt, split large regions if needed, share one
+      budget. Measure on the AMD GPU first.
+   4. `fill.rs:104` `Limits::within`: heights (up to 16 MiB), ridge corners (up to 32 MiB) and
+      ice are not counted, so the 96 MiB floor can be passed by about 50 MiB. Count them and
+      test the real buffer sizes.
+   - Add tests of the frame share really used, and of a device lost with a batch in flight.
+6. Measure the second device's memory cost.
+7. `heights::tests::a_buffer_that_cannot_grow_leaves_no_tile_unmade` failed once in a group
+   run and passed alone. The height code is unchanged here.
+
+### The run for the 4090
+
+```
+git fetch origin && git checkout origin/feat/gpu-fill-igpu-562
+powershell -ExecutionPolicy Bypass -File scripts\gpu-regions-4090.ps1 -Runs 3
+```

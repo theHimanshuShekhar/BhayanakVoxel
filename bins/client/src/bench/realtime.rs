@@ -4355,18 +4355,11 @@ pub fn load_near(
     let mut offscreen = Offscreen::with_backend(resolution, world.scene(), asked.backend)?;
     if let Some((planet, handle)) = &gpu_regions {
         // A device of its own: its submits and writes hold back none of the frame's (#562).
-        // TEMPORARY for the before/after measurement: BVX_FILL_SHARED=1 keeps the shared one.
-        let side;
-        let (device, queue) = if std::env::var_os("BVX_FILL_SHARED").is_some() {
-            offscreen.device_and_queue()
-        } else {
-            side = offscreen.side_device()?;
-            (&side.0, &side.1)
-        };
+        let (device, queue) = offscreen.side_device()?;
         let planet = Arc::new(planet.clone());
         let service = render::fill::FillService::new(
-            device,
-            queue,
+            &device,
+            &queue,
             planet.clone(),
             &machine::profile(),
             crate::loader::gpu_maker::SIDE,
