@@ -28,6 +28,7 @@ mod fixed;
 pub mod formation;
 pub mod heights;
 pub mod noise;
+pub mod parts;
 pub mod planet;
 pub mod provinces;
 mod rivers;

@@ -27,6 +27,7 @@
 //! spec has it), and a river below the level's cutoff has no channel and so no entry
 //! ([`rivers::CUTOFF`]).
 
+use crate::parts::{self, Part};
 use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry, is_wet};
 
 use super::{ICE_THICKNESS, Planet, SLACK, Samples, distance, radii_of_box};
@@ -60,6 +61,7 @@ impl Planet {
         coord: BrickCoord,
         brick: &Brick,
     ) -> Option<WaterEntry> {
+        let _part = parts::scope(Part::Water);
         if !holds_water(brick) {
             return None;
         }
@@ -139,6 +141,7 @@ impl Planet {
     /// nothing else, for certain and without generating it: [`Planet::see_through`], where no sea
     /// Plant can stand.
     pub fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = parts::scope(Part::Water);
         !self.sea_plants_may_stand(level, coord) && self.see_through(level, coord)
     }
 
@@ -150,6 +153,7 @@ impl Planet {
     /// means that it is not known: the water of a lake or a river is not proved here, only the
     /// brick says it (ADR 0014, ticket 3a).
     pub fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = parts::scope(Part::Water);
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
         let high = low.map(|l| l + width);
@@ -184,6 +188,7 @@ impl Planet {
     /// the seed, the map, the brick and the reach, in the operations ADR 0003 lists, so the same
     /// at any thread count. Always `false` for a Planet with no reach.
     pub fn water_surface_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = parts::scope(Part::Water);
         let reach = self.water_reach;
         if reach <= 0.0 {
             return false;

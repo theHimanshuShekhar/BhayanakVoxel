@@ -34,6 +34,7 @@
 //! is never read at run time: the output depends on these numbers and `GENERATOR_VERSION`, not
 //! on what the data file calls a Material.
 
+use crate::parts::{self, Part};
 use std::cell::OnceCell;
 use std::fmt;
 use std::rc::Rc;
@@ -1497,6 +1498,7 @@ impl Planet {
     /// brick of air whose ground is air (so that it is queued for the Plant pass although its
     /// ground is not held).
     pub fn has_plants(&self, level: usize, coord: BrickCoord, _ground: &Brick) -> bool {
+        let _part = parts::scope(Part::Plants);
         if !self.two_pass(level) {
             return false;
         }
@@ -1540,8 +1542,10 @@ impl Planet {
         brick: &mut Brick,
     ) {
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            let _part = parts::scope(Part::Formations);
             self.plant_crystals(level, coord, brick);
         }
+        let _part = parts::scope(Part::Plants);
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             // The giants (#528) first, so that they have the air that the other trees' crowns
             // would take.
@@ -1574,6 +1578,8 @@ impl Planet {
         coord: BrickCoord,
         open: &mut Option<OpenGround>,
     ) -> Brick {
+        // #787: a proof, until it is seen that the Voxels have to be worked out.
+        let mut part = parts::scope(Part::Proof);
         let samples = Samples::new(level, coord);
         let (near, far) = samples.radii();
         let shape = self.shape;
@@ -1598,8 +1604,10 @@ impl Planet {
         let layers: OnceCell<Option<BrickLayers>> = OnceCell::new();
         // The rivers and lakes that can reach the brick's Voxels, and the ones beside them (#292),
         // found once: a brick with none near costs the scan of the texels.
-        let river =
-            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
+        let river = {
+            let _part = parts::scope(Part::Water);
+            Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new)
+        };
         let sealed = || level == 0 || self.sealed(&samples, river.as_deref());
         // Every Voxel is in the hull of the corners, so the ground under it is within these.
         let found = *open.insert(self.open_ground(&corners, samples.size, false));
@@ -1617,6 +1625,7 @@ impl Planet {
         // The Formations are what the bounds on the ground know nothing of. Where a carving shape
         // is near (the caves' tubes, which are under the ground), or an added one, the brick is not
         // what they say, so the shortcuts below are not for it.
+        let formations = parts::scope(Part::Formations);
         let adds = self.adds_near(&samples);
         // A brick that is wholly above the ground has nothing to be carved but an added shape (a
         // window of an arch): the caves' tubes are under it, and the search is not made for it.
@@ -1626,6 +1635,7 @@ impl Planet {
             } else {
                 Vec::new()
             };
+        drop(formations);
         if deepest <= 0.0 {
             // All above the ground: sky, or sea if it is below sea level, or the water of a river
             // or lake that is near; unless an added Formation is.
@@ -1678,6 +1688,15 @@ impl Planet {
                 }
             }
         }
+        // A brick with a Formation, a Cave or water near is booked to that: a surface skin would
+        // keep it as Voxels.
+        part.book(if !carvers.is_empty() || !adds.is_empty() {
+            Part::Formations
+        } else if river.is_some() {
+            Part::Water
+        } else {
+            Part::Ground
+        });
         self.evaluate_with(&samples, &carvers, adds, river, &layers, Some(ground))
     }
 
@@ -2301,6 +2320,7 @@ impl Planet {
     /// and a tube is as far under the ground as the ground there is).
     #[cfg(test)]
     fn clear_of_caves(&self, ground: [f64; 3], reach: i32) -> bool {
+        let _part = parts::scope(Part::Formations);
         let (lowest, highest) = self.heights_near(ground, reach);
         self.clear_of_caves_with_bounds(ground, reach, lowest, highest)
     }
@@ -2509,6 +2529,7 @@ impl Planet {
     /// is nearly all of the crust. So does a brick wholly in the sea, above the ground and below
     /// sea level, which is all water.
     pub fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = parts::scope(Part::Proof);
         self.solid_below_with(level, coord, true)
     }
 
@@ -2605,6 +2626,7 @@ impl Planet {
     /// half a Voxel into it, and this is `false` for it. Most bricks are decided by a distance or
     /// two: the sky high above the ground by one.
     pub fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+        let _part = parts::scope(Part::Proof);
         let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
         let low = coord.0.map(|c| f64::from(c) * width);
         let high = low.map(|l| l + width);
