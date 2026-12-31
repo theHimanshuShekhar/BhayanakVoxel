@@ -230,6 +230,9 @@ pub struct Args {
     pub runs: u32,
     /// `--load-near`: run the load measure at this place and nothing else (#577).
     pub load_near: Option<LoadPlace>,
+    /// `--region-shift`, not in the help: the loading region's size, to time one against the
+    /// other ([`crate::intake::set_region_shift`], #768).
+    pub region_shift: Option<u32>,
     /// `--quick`: the real-time mode's short run, started when the player has control (#708).
     pub quick: bool,
     /// `--flat-ambient`: the real-time mode draws Primary with the flat ambient of before #54, as a
@@ -335,6 +338,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         real_time: false,
         runs: DEFAULT_RUNS,
         load_near: None,
+        region_shift: None,
         quick: false,
         flat_ambient: false,
         stream_slice_ms: None,
@@ -374,6 +378,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--quick" => parsed.quick = true,
             "--load-near" => {
                 parsed.load_near = Some(LoadPlace::parse(&value("--load-near")?)?);
+            }
+            "--region-shift" => {
+                parsed.region_shift = match value("--region-shift")?.as_str() {
+                    "2" => Some(2),
+                    "3" => Some(3),
+                    other => return Err(format!("--region-shift takes 2 or 3, not `{other}`")),
+                };
             }
             "--runs" => {
                 parsed.runs = runs(&value("--runs")?)?;
@@ -685,6 +696,7 @@ mod tests {
                 real_time: false,
                 runs: 3,
                 load_near: None,
+                region_shift: None,
                 quick: false,
                 flat_ambient: false,
                 stream_slice_ms: None,
@@ -870,6 +882,13 @@ mod tests {
             assert!(parse_all(bad).is_err(), "{bad:?}");
         }
         assert!(USAGE.contains("--load-near"), "the help says it");
+    }
+
+    #[test]
+    fn the_loading_region_can_be_set_to_2_or_3() {
+        assert_eq!(run(&[]).region_shift, None);
+        assert_eq!(run(&["--region-shift", "3"]).region_shift, Some(3));
+        assert!(parse_all(&["--region-shift", "4"]).is_err());
     }
 
     #[test]

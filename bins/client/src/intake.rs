@@ -1,16 +1,17 @@
 //! The region step between the loader and the scene (#577).
 //!
 //! The loader's arrivals are held in the store as they come, and the scene takes them into its
-//! tree a **loading region** at a time: the children of an 8³ block of bricks, 16³ bricks of the
+//! tree a **loading region** at a time: the children of a 4³ block of bricks, 8³ bricks of the
 //! level below. Arrival order scatters the children of one batch over many of the scene's own
 //! regions (8³ bricks), and each is then packed, uploaded and its structure built again for every
-//! batch that touches it.
+//! batch that touches it. A loading region holds the children for exactly one of them.
 //!
 //! A region is taken in when no brick of it is still asked for, when it has a brick in the near
 //! bubble (the ground at the camera's feet is never held), or when its oldest brick has waited
 //! [`HOLD`]. Regions that are ready are taken in the order of the loader's queue: the region with
 //! the most urgent brick first, but one that is begun is finished before the next unless a near
-//! one is ready. Within a region the bricks come a scene region at a time.
+//! one is ready. Within a region the bricks come a scene region at a time, which matters when a
+//! bench run makes the loading region larger ([`set_region_shift`]).
 //!
 //! What is held is the keys and 24 bits of answers for each: the bricks are the store's. So it
 //! needs no budget of its own. The scene thread stops receiving while what is ready would fill its
@@ -20,16 +21,18 @@
 //! threads would take [`Intake::take`]'s place.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use brick_store::{BesideAnswers, BrickCoord};
 use render::scene::REGION_BRICKS;
 use render::scene::select::Key;
 
-/// The bricks asked for along each edge of a loading region, as a shift: 8, whose children are
-/// 16³ bricks, the size the trial chose (`docs/research/loading-scene-regions-trial.md`). The one
-/// place where the loading region's size is set (the size is being measured, #768).
-const REGION_SHIFT: u32 = 3;
+/// The bricks asked for along each edge of a loading region, as a shift: 4, whose children are
+/// the bricks that are made, 8 a side (3.2 m at full detail, the size #768 measured). The one
+/// place where the loading region's size is set. It is a setting and not a constant so that one
+/// build can time another size ([`set_region_shift`]).
+static REGION_SHIFT: AtomicU32 = AtomicU32::new(2);
 
 /// The same of one of the scene's regions, whose bricks are the children of half as many along
 /// each edge.
@@ -47,7 +50,13 @@ fn block((level, coord): Key, shift: u32) -> Region {
 
 /// The loading region of the brick `key`.
 pub fn region_of(key: Key) -> Region {
-    block(key, REGION_SHIFT)
+    block(key, REGION_SHIFT.load(Ordering::Relaxed))
+}
+
+/// Sets the loading region's size, for the bench's `--region-shift` only: 2 makes regions of 8
+/// made bricks a side, 3 of 16. Call it before a loader is made, as it counts by region.
+pub fn set_region_shift(shift: u32) {
+    REGION_SHIFT.store(shift, Ordering::Relaxed);
 }
 
 /// A brick whose children the store holds, waiting to be taken into the scene.
@@ -239,10 +248,10 @@ mod tests {
         intake.push(here, now);
         intake.push(brick(1, 9, 0, 0), now);
         assert_eq!(ready(&mut intake, 100, &[coming]), [brick(1, 9, 0, 0).key]);
-        intake.push(brick(1, 7, 7, 7), now);
+        intake.push(brick(1, 3, 3, 3), now);
         assert_eq!(
             ready(&mut intake, 100, &[]),
-            [here.key, brick(1, 7, 7, 7).key]
+            [here.key, brick(1, 3, 3, 3).key]
         );
         assert!(intake.is_empty());
     }

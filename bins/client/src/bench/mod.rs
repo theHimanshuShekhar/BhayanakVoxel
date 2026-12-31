@@ -164,6 +164,14 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         render::hw::set_process_blas_budget(blas);
     }
     render::hw::set_process_wait(args.hw_wait);
+    // Before any loader is made (#768).
+    if let Some(shift) = args.region_shift {
+        crate::intake::set_region_shift(shift);
+        eprintln!(
+            "bench: loading regions of {} made bricks a side",
+            2 << shift
+        );
+    }
     let (budgets, source) = match &args.budgets {
         Some(file) => {
             let text = fs::read_to_string(file)
