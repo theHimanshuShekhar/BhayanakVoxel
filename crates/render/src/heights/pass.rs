@@ -133,6 +133,13 @@ pub(crate) struct Ran {
     pub gpu_ms: f64,
 }
 
+/// The timestamps of a recorded batch: the first pass writes query 0 of `set`, and with `end`
+/// the last writes query 1.
+pub(crate) struct Timing<'a> {
+    pub set: &'a wgpu::QuerySet,
+    pub end: bool,
+}
+
 /// The shader, its pipelines and the world data of one Planet on the GPU.
 pub(crate) struct Pass {
     device: wgpu::Device,
@@ -338,6 +345,31 @@ impl Pass {
         self.pages.slots()
     }
 
+    /// GPU bytes of the pass's buffers.
+    pub fn bytes(&self) -> u64 {
+        [
+            &self.world,
+            &self.batch,
+            &self.pool,
+            &self.page_table,
+            &self.glacier,
+        ]
+        .into_iter()
+        .chain(
+            [
+                &self.work,
+                &self.strata,
+                &self.out,
+                &self.corners,
+                &self.status,
+                &self.staging,
+            ]
+            .map(|grow| &grow.buffer),
+        )
+        .map(wgpu::Buffer::size)
+        .sum()
+    }
+
     /// Makes `keys` in one submission. `pages` is every page they read, no page twice.
     ///
     /// The batch must fit: at most [`MOST_TILES`] tiles and [`Pass::slots`] pages.
@@ -436,6 +468,52 @@ impl Pass {
         pages: &[u32],
         threads: usize,
     ) -> Result<Instant, String> {
+        let out_bytes = keys.len() as u64 * TILE_BYTES;
+        let status_bytes = keys.len() as u64 * 4;
+        let times_at = (out_bytes + status_bytes).next_multiple_of(8);
+        self.staging.at_least(&self.device, times_at + 16);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tile heights"),
+            });
+        let set = self.timer.as_ref().map(|timer| timer.set.clone());
+        let timing = set.as_ref().map(|set| Timing { set, end: true });
+        self.record(&mut encoder, maker, keys, pages, threads, timing)?;
+        let staging = &self.staging.buffer;
+        encoder.copy_buffer_to_buffer(&self.out.buffer, 0, staging, 0, out_bytes);
+        encoder.copy_buffer_to_buffer(&self.status.buffer, 0, staging, out_bytes, status_bytes);
+        if let Some(timer) = &self.timer {
+            encoder.resolve_query_set(&timer.set, 0..2, &timer.resolve, 0);
+            encoder.copy_buffer_to_buffer(&timer.resolve, 0, staging, times_at, 16);
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(Instant::now())
+    }
+
+    /// The heights of the last recorded batch: (ground, ice) a point, tile by tile.
+    pub fn heights(&self) -> &wgpu::Buffer {
+        &self.out.buffer
+    }
+
+    /// A word a tile of the last recorded batch: not 0 where the CPU must make the tile.
+    pub fn status(&self) -> &wgpu::Buffer {
+        &self.status.buffer
+    }
+
+    /// Records into `encoder` the passes that make `keys`, for work later in the same encoder
+    /// (the brick fill, #562) to read [`Pass::heights`] and [`Pass::status`]. The limits are
+    /// [`Pass::run`]'s, and `encoder` must be submitted before the next call.
+    pub fn record(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        maker: &HeightMaker<'_>,
+        keys: &[TileKey],
+        pages: &[u32],
+        threads: usize,
+        timing: Option<Timing<'_>>,
+    ) -> Result<(), String> {
+        assert!(!keys.is_empty() && keys.len() <= MOST_TILES);
         let batch = maker.batch(keys, threads);
         if batch.corners > MOST_CORNERS {
             return Err(format!("{} ridged corners in one batch", batch.corners));
@@ -479,13 +557,9 @@ impl Pass {
         self.queue
             .write_buffer(&self.batch, 0, bytemuck::cast_slice(&numbers));
 
-        let out_bytes = keys.len() as u64 * TILE_BYTES;
-        let status_bytes = keys.len() as u64 * 4;
-        let times_at = (out_bytes + status_bytes).next_multiple_of(8);
-        self.out.at_least(device, out_bytes);
-        self.status.at_least(device, status_bytes);
+        self.out.at_least(device, keys.len() as u64 * TILE_BYTES);
+        self.status.at_least(device, keys.len() as u64 * 4);
         self.corners.at_least(device, 8 * u64::from(batch.corners));
-        self.staging.at_least(device, times_at + 16);
 
         let buffers = [
             &self.world,
@@ -511,18 +585,16 @@ impl Pass {
             layout: &self.layout,
             entries: &entries,
         });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("tile heights"),
-        });
         encoder.clear_buffer(&self.status.buffer, 0, None);
         let writes = |first: bool, last: bool| {
-            (self.timer.as_ref())
-                .filter(|_| first || last)
-                .map(|timer| wgpu::ComputePassTimestampWrites {
-                    query_set: &timer.set,
+            timing.as_ref().and_then(|timing| {
+                let last = last && timing.end;
+                (first || last).then(|| wgpu::ComputePassTimestampWrites {
+                    query_set: timing.set,
                     beginning_of_pass_write_index: first.then_some(0),
                     end_of_pass_write_index: last.then_some(1),
                 })
+            })
         };
         let corner_groups = batch.corners.div_ceil(64);
         if corner_groups > 0 {
@@ -543,15 +615,7 @@ impl Pass {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(keys.len() as u32 * (POINTS as u32 / 64), 1, 1);
         }
-        let staging = &self.staging.buffer;
-        encoder.copy_buffer_to_buffer(&self.out.buffer, 0, staging, 0, out_bytes);
-        encoder.copy_buffer_to_buffer(&self.status.buffer, 0, staging, out_bytes, status_bytes);
-        if let Some(timer) = &self.timer {
-            encoder.resolve_query_set(&timer.set, 0..2, &timer.resolve, 0);
-            encoder.copy_buffer_to_buffer(&timer.resolve, 0, staging, times_at, 16);
-        }
-        self.queue.submit([encoder.finish()]);
-        Ok(Instant::now())
+        Ok(())
     }
 }
 

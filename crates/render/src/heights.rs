@@ -10,7 +10,7 @@
 //! self-check of the start, or at the one tile in [`SPOT_CHECK`] that is made both ways after
 //! it (ADR 0003). Nothing asked for is lost in any of these.
 
-mod pass;
+pub(crate) mod pass;
 #[cfg(test)]
 mod tests;
 
