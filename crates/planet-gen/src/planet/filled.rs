@@ -375,6 +375,30 @@ impl Planet {
         fill::fill(&self.filled.rows, beds, &place, &under)
     }
 
+    /// The one Material of the brick at `coord` of mip `level`, all of it in the ground, whatever
+    /// its region holds, if the fill's columns prove it for any ground from `low` to `high`
+    /// Voxels above the sea. See [`fill::one_material`].
+    pub(super) fn filled_stratum(
+        &self,
+        level: u8,
+        coord: BrickCoord,
+        (low, high): (f64, f64),
+    ) -> Option<u16> {
+        let place = Place::new(self.shape.sea, level, coord);
+        let tiles = self.brick_tiles(&place);
+        let under = Under {
+            planet: self,
+            tiles: &tiles,
+        };
+        let beds = self.filled.beds.get_or_init(|| self.fill_beds());
+        // 1/256 Voxel of room each way for the rounding of the bounds.
+        let ground = (
+            fill_fixed(low).saturating_sub(1),
+            fill_fixed(high).saturating_add(1),
+        );
+        fill::one_material(&self.filled.rows, beds, &place, &under, ground)
+    }
+
     /// The fill's Material at `point`, a Voxel `size` Voxels wide, if the point is the middle of
     /// a Voxel of its level and its region is plain: `Some(None)` for air. A Cave is not carved
     /// here.
