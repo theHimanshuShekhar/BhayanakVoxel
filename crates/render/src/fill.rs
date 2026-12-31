@@ -28,12 +28,13 @@ use std::time::Duration;
 use brick_store::BrickCoord;
 use planet_gen::fill::{self, Filled, Made, Place};
 use planet_gen::heights::gpu::{PAGE_TEXELS, holds};
-use planet_gen::heights::{HeightMaker, POINTS, TileKey};
+use planet_gen::heights::{HeightMaker, TileKey};
 use planet_gen::planet::Planet;
 use planet_gen::planet::plain::Region;
 
 pub use crate::heights::Side;
-use crate::heights::pass::{MOST_CORNERS, MOST_TILES};
+use crate::heights::pass::{MOST_CORNERS, MOST_TILES, TILE_BYTES};
+use crate::heights::{CORNER_BYTES, LEAST_CORNERS};
 use crate::share::{Allowance, NO_FRAME, Share};
 use pass::{AIR, BRICK_WORDS, Batch, Brick, Done, MIXED, NOT_MADE, Pass};
 
@@ -51,6 +52,14 @@ const MEMORY_FLOOR: u64 = 96 << 20;
 const MEMORY_CEILING: u64 = 512 << 20;
 /// The part of the video memory it takes between them.
 const MEMORY_SHARE: u64 = 32;
+/// The part of the PC's memory, where the GPU shares it: 16 GB give 256 MiB.
+const SHARED_MEMORY_SHARE: u64 = 64;
+/// What the height pass holds besides its pages, tiles, ridged corners and ice: strata cells,
+/// the batch's numbers and the World's.
+const HEIGHTS_REST: u64 = 8 << 20;
+/// The part of the budget for a batch's heights, and for its ridged corners.
+const HEIGHTS_PART: u64 = 8;
+const CORNERS_PART: u64 = 16;
 /// Batches in flight, fewer where the memory is too small for them.
 const IN_FLIGHT: u64 = 4;
 /// Batches in flight before the first has said what one takes.
@@ -69,11 +78,15 @@ const GPU_LEVELS: u8 = 16;
 /// The most bricks along a region's side.
 const MOST_SIDE: u32 = 32;
 
-/// The GPU memory the service may hold on the machine of `profile`.
+/// The GPU memory the service may hold on the machine of `profile`: a part of the video memory,
+/// or for a GPU that shares the PC's memory (an integrated one, or one not known) of that.
 pub fn memory_budget(profile: &machine::Profile) -> u64 {
-    profile.video_memory.map_or(MEMORY_FLOOR, |video| {
-        (video / MEMORY_SHARE).clamp(MEMORY_FLOOR, MEMORY_CEILING)
-    })
+    profile
+        .video_memory
+        .map_or(profile.memory / SHARED_MEMORY_SHARE, |video| {
+            video / MEMORY_SHARE
+        })
+        .clamp(MEMORY_FLOOR, MEMORY_CEILING)
 }
 
 /// The tiles whose columns are kept, by the machine's memory.
@@ -92,16 +105,29 @@ pub struct Limits {
     pub bricks: usize,
     /// Height tiles of one batch.
     pub tiles: usize,
+    /// Ridged corners of one batch.
+    pub corners: u32,
 }
 
 impl Limits {
-    /// What `budget` bytes hold, of a map of `pages` pages, on a device of `device`'s limits;
-    /// `None` if they are too few for the GPU to be of use. Half is for the map's pages.
-    fn within(budget: u64, pages: u64, device: &wgpu::Limits) -> Option<Limits> {
+    /// What `budget` bytes hold, of a map of `pages` pages whose Glaciers take `ice_bytes`, on a
+    /// device of `device`'s limits; `None` if they are too few for the GPU to be of use. A
+    /// batch's heights and ridged corners come first, and of the rest half is for the map's
+    /// pages.
+    fn within(budget: u64, pages: u64, ice_bytes: u64, device: &wgpu::Limits) -> Option<Limits> {
         let binding = device
             .max_storage_buffer_binding_size
             .min(device.max_buffer_size);
         let page_bytes = PAGE_TEXELS as u64 * 4;
+        let tiles = (budget / HEIGHTS_PART / TILE_BYTES)
+            .min(binding / TILE_BYTES)
+            .min(u64::from(device.max_compute_workgroups_per_dimension) / 64)
+            .min(MOST_TILES.min(BATCH_TILES) as u64);
+        let corners = (budget / CORNERS_PART / CORNER_BYTES)
+            .clamp(u64::from(LEAST_CORNERS), u64::from(MOST_CORNERS))
+            .min(binding / CORNER_BYTES);
+        let heights = ice_bytes + tiles * TILE_BYTES + corners * CORNER_BYTES + HEIGHTS_REST;
+        let budget = budget.saturating_sub(heights);
         let held = (budget / 2 / page_bytes)
             .min(binding / page_bytes)
             .min(pages);
@@ -115,14 +141,12 @@ impl Limits {
             .min(binding / (BRICK_WORDS as u64 * 4))
             .min(u64::from(device.max_compute_workgroups_per_dimension))
             .min(MOST_CAPACITY);
-        let tiles = (binding / (POINTS as u64 * 8))
-            .min(u64::from(device.max_compute_workgroups_per_dimension) / 64)
-            .min(MOST_TILES.min(BATCH_TILES) as u64);
-        (bricks >= LEAST_CAPACITY && tiles > 0).then_some(Limits {
+        (bricks >= LEAST_CAPACITY && tiles > 0 && ice_bytes <= binding).then_some(Limits {
             pages: held as usize,
             in_flight: in_flight as usize,
             bricks: bricks as usize,
             tiles: tiles as usize,
+            corners: corners as u32,
         })
     }
 }
@@ -480,7 +504,7 @@ impl Build {
         if self.bricks.len() + prepared.bricks.len() > limits.bricks
             || self.tiles.len() + new.len() > limits.tiles
             || self.pages.len() + pages.len() > limits.pages
-            || corners > MOST_CORNERS
+            || corners > limits.corners
         {
             return false;
         }
@@ -917,7 +941,8 @@ fn set_up(
     memory: Memory,
 ) -> Setup {
     let pages = 6 * u64::from(maker.pages_along() * maker.pages_along());
-    let limits = Limits::within(memory.budget, pages, &device.limits())
+    let ice_bytes = 4 * maker.glaciers().words.len() as u64;
+    let limits = Limits::within(memory.budget, pages, ice_bytes, &device.limits())
         .ok_or_else(|| format!("{} MiB of GPU memory are too few", memory.budget >> 20))?;
     #[allow(unused_mut)]
     let mut rows = fill::rows();

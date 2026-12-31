@@ -343,7 +343,17 @@ fn the_memory_is_the_machines_within_a_floor_and_a_ceiling() {
             ..machine::Profile::LOW_END
         })
     };
-    assert_eq!(of(None), MEMORY_FLOOR);
+    // A GPU that shares the PC's memory takes a part of that.
+    let shared = |memory| {
+        memory_budget(&machine::Profile {
+            video_memory: None,
+            memory,
+            ..machine::Profile::LOW_END
+        })
+    };
+    assert_eq!(shared(4 << 30), MEMORY_FLOOR);
+    assert_eq!(shared(16 << 30), 128 << 20);
+    assert_eq!(shared(128 << 30), MEMORY_CEILING);
     assert_eq!(of(Some(1 << 30)), MEMORY_FLOOR);
     assert_eq!(of(Some(8 << 30)), (8 << 30) / 48);
     assert_eq!(of(Some(24 << 30)), MEMORY_CEILING);

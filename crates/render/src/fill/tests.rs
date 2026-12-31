@@ -245,29 +245,66 @@ fn a_region_sent_in_parts_has_the_same_bytes() {
 
 #[test]
 fn the_memory_has_a_floor_and_a_ceiling() {
-    let profile = |video| machine::Profile {
-        video_memory: video,
+    let profile = |video_memory, memory| machine::Profile {
+        video_memory,
+        memory,
         ..machine::profile()
     };
-    assert_eq!(memory_budget(&profile(None)), MEMORY_FLOOR);
-    assert_eq!(memory_budget(&profile(Some(1 << 30))), MEMORY_FLOOR);
-    assert_eq!(memory_budget(&profile(Some(64 << 30))), MEMORY_CEILING);
+    // A card of its own, then a GPU that shares the PC's memory.
+    for (video, memory, want) in [
+        (Some(1 << 30), 64 << 30, MEMORY_FLOOR),
+        (Some(8 << 30), 8 << 30, 256 << 20),
+        (Some(64 << 30), 8 << 30, MEMORY_CEILING),
+        (None, 4 << 30, MEMORY_FLOOR),
+        (None, 16 << 30, 256 << 20),
+        (None, 128 << 30, MEMORY_CEILING),
+    ] {
+        assert_eq!(
+            memory_budget(&profile(video, memory)),
+            want,
+            "{video:?} {memory}"
+        );
+    }
     let device = wgpu::Limits {
         max_storage_buffer_binding_size: 2 << 30,
         max_buffer_size: 2 << 30,
         ..wgpu::Limits::default()
     };
-    let least = Limits::within(MEMORY_FLOOR, 6144, &device).expect("the floor is enough");
-    let most = Limits::within(MEMORY_CEILING, 6144, &device).expect("the ceiling is enough");
+    let ice = 4 << 20;
+    let within = |budget| Limits::within(budget, 6144, ice, &device);
+    let least = within(MEMORY_FLOOR).expect("the floor is enough");
+    let most = within(MEMORY_CEILING).expect("the ceiling is enough");
     for (limits, budget) in [(least, MEMORY_FLOOR), (most, MEMORY_CEILING)] {
         assert!(limits.in_flight >= 2 && limits.bricks >= 4096, "{limits:?}");
         let a_brick = pass::SLOT_BYTES_A_BRICK + pass::SHARED_BYTES_A_BRICK;
         let held = (limits.bricks * limits.in_flight) as u64 * a_brick
-            + limits.pages as u64 * PAGE_TEXELS as u64 * 4;
-        assert!(held <= budget, "{limits:?}");
+            + limits.pages as u64 * PAGE_TEXELS as u64 * 4
+            + limits.tiles as u64 * TILE_BYTES
+            + u64::from(limits.corners) * CORNER_BYTES
+            + ice;
+        assert!(held <= budget, "{held} of {limits:?}");
     }
     assert!(most.bricks > least.bricks || most.pages > least.pages);
-    assert_eq!(Limits::within(8 << 20, 6144, &device), None);
+    assert_eq!(within(8 << 20), None);
+}
+
+/// The buffers the service really has, after batches as full as they get, at the floor and above.
+#[test]
+fn the_buffers_stay_within_the_memory() {
+    let planet = planet(1);
+    for budget in [MEMORY_FLOOR, 256 << 20] {
+        let memory = Memory { budget, ..MEMORY };
+        let (service, _device) = service(&planet, memory);
+        let mut regions = varied(&planet);
+        regions.extend(
+            (0..96).map(|n| ground_region(&planet, 0, n % 6, 0.1 + 0.008 * n as f64, 0.6, 8)),
+        );
+        assert_eq!(all_of(&service, &regions).len(), regions.len());
+        let stats = service.stats();
+        assert_eq!(stats.fallback, None);
+        assert!(stats.gpu_bytes <= budget, "{stats:?}");
+        assert!(stats.gpu_bytes > budget / 4, "{stats:?}");
+    }
 }
 
 #[test]

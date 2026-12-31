@@ -46,11 +46,13 @@ const MEMORY_FLOOR: u64 = 48 << 20;
 const MEMORY_CEILING: u64 = 512 << 20;
 /// The part of the video memory it takes between them.
 const MEMORY_SHARE: u64 = 48;
+/// The part of the PC's memory, where the GPU shares it.
+const SHARED_MEMORY_SHARE: u64 = 128;
 /// What a batch's ridged corners and strata cells may take, besides its tiles.
 const SPARE_BYTES: u64 = 24 << 20;
 /// Ridged corners of a batch on any budget, and the bytes of one.
-const LEAST_CORNERS: u32 = 1 << 21;
-const CORNER_BYTES: u64 = 8;
+pub(crate) const LEAST_CORNERS: u32 = 1 << 21;
+pub(crate) const CORNER_BYTES: u64 = 8;
 /// Batches in flight, and before the first has said what a tile takes. Each has a read back
 /// buffer, and each holds at most this part of the tiles, so that the buffers hold no more than
 /// the tiles do.
@@ -101,12 +103,16 @@ impl std::str::FromStr for Side {
     }
 }
 
-/// The GPU memory the service may hold on the machine of `profile`. On the biggest it holds the
-/// whole World map.
+/// The GPU memory the service may hold on the machine of `profile`: a part of the video memory,
+/// or for a GPU that shares the PC's memory (an integrated one, or one not known) of that. On the
+/// biggest it holds the whole World map.
 pub fn memory_budget(profile: &machine::Profile) -> u64 {
-    profile.video_memory.map_or(MEMORY_FLOOR, |video| {
-        (video / MEMORY_SHARE).clamp(MEMORY_FLOOR, MEMORY_CEILING)
-    })
+    profile
+        .video_memory
+        .map_or(profile.memory / SHARED_MEMORY_SHARE, |video| {
+            video / MEMORY_SHARE
+        })
+        .clamp(MEMORY_FLOOR, MEMORY_CEILING)
 }
 
 /// How much of the GPU the service may hold.
