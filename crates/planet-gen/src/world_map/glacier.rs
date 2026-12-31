@@ -318,8 +318,8 @@ impl Glaciers {
     }
 
     /// The heights of the 4 by 4 texels from `(i, j)` of `face`, row by row, [`BARE`] where
-    /// there is none; `None` if the tiles they are in have no ice (over a face's edge, `Some`
-    /// of 16 [`BARE`] instead).
+    /// there is none; `None` if there is no ice anywhere, or if the tiles they are in have
+    /// none (over a face's edge, `Some` of 16 [`BARE`] instead).
     #[inline]
     pub(crate) fn block(&self, face: usize, i: i32, j: i32) -> Option<[i16; 16]> {
         let (size, tile) = (self.size as i32, TILE as i32);
@@ -368,8 +368,9 @@ impl Glaciers {
     }
 
     /// The top of the ice, in units of the map's elevation, in the cell of `face` from texel
-    /// centre `(i, j)` at `(fx, fy)` in it: a [`curve`] along each row of the 4 by 4 texels
-    /// about the cell and one across the four of them. So it keeps every texel's height, ice one
+    /// centre `(i, j)` at `(fx, fy)` in it: the mean of a [`curve`] along each row of the 4 by 4
+    /// texels about the cell and one across the four of them, and of the same with rows and columns
+    /// changed over. So it keeps every texel's height, ice one
     /// texel wide among them, has no crease at the texels' lines however steep, at every level,
     /// and is never over the highest of them. Where texels have no height, it covers where the
     /// cubic B-spline's weight of those that have one is more than half, so the ice's edge over
@@ -401,11 +402,16 @@ impl Glaciers {
             none = sum / weight;
         }
         let height = |top: i16| if top == BARE { none } else { f64::from(top) };
-        let rows = &block.as_chunks::<4>().0;
-        Some(curve(
-            std::array::from_fn(|y| curve(rows[y].map(height), fx)),
-            fy,
-        ))
+        let rows: [[f64; 4]; 4] =
+            std::array::from_fn(|y| std::array::from_fn(|x| height(block[y * 4 + x])));
+        // Both ways round, so that a face whose axes are crosswise to its neighbour's reads the
+        // same height at their edge.
+        let rows_first = curve(rows.map(|row| curve(row, fx)), fy);
+        let columns_first = curve(
+            std::array::from_fn(|x| curve(rows.map(|row| row[x]), fy)),
+            fx,
+        );
+        Some((rows_first + columns_first) * 0.5)
     }
 
     /// The greatest top, in units of the map's elevation, over the texels `i0..=i1` by `j0..=j1`
@@ -1360,6 +1366,48 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     )
 }
 
+/// The points of every edge of the cube of a map of `size`, `per_edge` + 1 along each, as each of
+/// the two faces that share the edge names them: `(face, x, y)` in texels, texel `(i, j)` covering
+/// `i <= x < i + 1`. And whether the two faces run their axes crosswise there.
+#[cfg(test)]
+pub(crate) fn edge_pairs(size: u32, per_edge: u32) -> Vec<([(usize, f64, f64); 2], bool)> {
+    let far = f64::from(size);
+    let dot = |a: [i8; 3], b: [i8; 3]| (0..3).map(|k| i32::from(a[k] * b[k])).sum::<i32>();
+    let mut pairs = Vec::new();
+    for face in 0..6 {
+        for side in 0..4 {
+            let [n, u, v] = super::FACES[face];
+            // The axis of this face that runs along the edge: j on an edge in i.
+            let kept = if side < 2 { v } else { u };
+            let edge = if side % 2 == 0 { 0 } else { size - 1 };
+            let (i, j) = if side < 2 { (edge, 0) } else { (0, edge) };
+            let next = super::step(size, face, i, j, side).0;
+            // Each edge once.
+            if next < face {
+                continue;
+            }
+            let [_, next_u, next_v] = super::FACES[next];
+            let crosswise = (dot(next_u, kept) != 0) == (side < 2);
+            for k in 0..=per_edge {
+                let t = far * f64::from(k) / f64::from(per_edge);
+                let across = f64::from(edge) + f64::from(side as u32 % 2);
+                let here = if side < 2 { (across, t) } else { (t, across) };
+                let along = |axis: [i8; 3]| match dot(axis, kept) {
+                    0 if dot(axis, n) > 0 => far,
+                    0 => 0.0,
+                    d if d > 0 => t,
+                    _ => far - t,
+                };
+                pairs.push((
+                    [(face, here.0, here.1), (next, along(next_u), along(next_v))],
+                    crosswise,
+                ));
+            }
+        }
+    }
+    pairs
+}
+
 /// The texel `(i, j)` of `face` where either may be far beyond the face's edge: across the edge,
 /// near enough for the tiles a piece of ice reaches.
 fn across(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
@@ -1367,37 +1415,36 @@ fn across(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
     let (ci, cj) = (i.clamp(0, last), j.clamp(0, last));
     let over_i = i - ci;
     let over_j = j - cj;
-    let mut at = (face, ci as u32, cj as u32);
     if over_i == 0 && over_j == 0 {
-        return at;
+        return (face, ci as u32, cj as u32);
     }
     let (side, over) = if over_i.abs() >= over_j.abs() {
         (usize::from(over_i > 0), over_i.unsigned_abs())
     } else {
         (2 + usize::from(over_j > 0), over_j.unsigned_abs())
     };
-    // One step over the edge, then on along the direction that leads away from it.
-    let next = super::step(size, at.0, at.1, at.2, side);
-    let mut previous = at;
-    at = next;
-    for _ in 1..over {
-        let onward = (0..4)
-            .map(|side| super::step(size, at.0, at.1, at.2, side))
-            .filter(|&n| n.0 == at.0 && n != previous)
-            .max_by_key(|n| n.1.abs_diff(previous.1) + n.2.abs_diff(previous.2));
-        let Some(n) = onward else {
-            break;
-        };
-        previous = at;
-        at = n;
-    }
-    at
+    // One step over the edge, then straight on, away from the edge: along the axis of the new face
+    // that points back along the normal of the face we came from, so that the edge is at its far
+    // end. The two faces' texel numbers can not be compared (their axes differ).
+    let (next, a, b) = super::step(size, face, ci as u32, cj as u32, side);
+    let [normal, ..] = super::FACES[face];
+    let [_, u, v] = super::FACES[next];
+    let deeper = (over - 1).min(size - 1);
+    let onward = |coordinate: u32, axis: [i8; 3]| {
+        let towards: i32 = (0..3).map(|k| i32::from(axis[k] * normal[k])).sum();
+        match towards {
+            1 => coordinate - deeper,
+            -1 => coordinate + deeper,
+            _ => coordinate,
+        }
+    };
+    (next, onward(a, u), onward(b, v))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world_map::WorldMap;
+    use crate::world_map::{TEST_RADIUS, WorldMap};
 
     /// One tile of a face, its texels as high as `top` says.
     fn one_tile(top: impl Fn(u32, u32) -> i16) -> Glaciers {
@@ -1476,6 +1523,41 @@ mod tests {
             }
         }
         assert!(none > 10_000 && some > 10_000, "{none} {some}");
+    }
+
+    /// The ice has no step where one face of the cube meets the next: an edge point read from
+    /// either face has one height, whether or not their axes run the same way there.
+    #[test]
+    fn the_ice_has_one_height_from_both_faces_of_an_edge() {
+        for (seed, size) in [(3, 256), (4, 256)] {
+            let (map, _) = WorldMap::with_threads(seed, size, TEST_RADIUS, machine::threads());
+            let glaciers = map.glaciers();
+            let top = |(face, x, y): (usize, f64, f64)| {
+                let (x, y) = (x - 0.5, y - 0.5);
+                let (i, j) = (x.floor(), y.floor());
+                glaciers.sample(face, i as i32, j as i32, x - i, y - j)
+            };
+            // The most the two differ by in Voxels, edges whose axes run alike and crosswise.
+            let mut worst = [0.0_f64; 2];
+            let mut iced = [0; 2];
+            for ([here, there], crosswise) in edge_pairs(size, 16 * size) {
+                // Ice on one side only is left out: on the line where half the weight is bare,
+                // rounding decides. The whole numbers have their own test in `heights`.
+                if let (Some(a), Some(b)) = (top(here), top(there)) {
+                    let way = usize::from(crosswise);
+                    worst[way] = worst[way].max((a - b).abs() * 5.0);
+                    iced[way] += 1;
+                }
+            }
+            assert!(
+                iced.iter().all(|&n| n > 200),
+                "seed {seed}: {iced:?} points"
+            );
+            assert!(
+                worst.iter().all(|&w| w < 0.001),
+                "seed {seed}: a step of {worst:?} Voxels (alike, crosswise)"
+            );
+        }
     }
 
     /// Behind a front at water the ice comes down to the cliff on a slope, with no wall.
