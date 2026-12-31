@@ -50,7 +50,7 @@ use render::{PatchCopy, RingPatch, RingsFull, Scene, SceneMemory, SceneUpdate, U
 use sim::SharedStore;
 
 use crate::clock::Clock;
-use crate::intake::{self, Finished, Intake};
+use crate::intake::{self, Finished, Intake, MadeReady};
 use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
@@ -479,6 +479,8 @@ pub struct Done {
     pub tree_batches: u64,
     pub tree_parents: u64,
     pub tree_batches_of_32: u64,
+    /// How many loading regions each rule made ready.
+    pub regions_made_ready: MadeReady,
     /// Bricks the loader's arrivals held in the store, which the packing is for.
     pub arrived_bricks: u64,
     /// Arrivals of the loader that an Edit made stale, which are asked for again (#144).
@@ -3152,7 +3154,9 @@ impl Engine {
             let receive_began = self.began();
             // Less what the ready regions will fill, so that the workers do not run further
             // ahead of the scene than they did (#577).
-            let asked = self.intake.to_receive(most, LEAST_BATCH as usize, MAX_AHEAD);
+            let asked = self
+                .intake
+                .to_receive(most, LEAST_BATCH as usize, MAX_AHEAD);
             let arrivals = self.loader.receive(asked);
             self.spend(Part::PackReceive, receive_began);
             let received = arrivals.len();
@@ -3349,6 +3353,7 @@ impl Engine {
             intake,
             loader,
             clock,
+            work,
             ..
         } = self;
         // One reading of each clock for the whole batch.
@@ -3365,6 +3370,7 @@ impl Engine {
             },
             out,
         );
+        work.regions_made_ready = intake.made_ready;
     }
 
     /// Whether the frame thread is waiting for the thread's next round: it has given it a job, or

@@ -4330,6 +4330,11 @@ pub fn load_near(
         work.tree_parents as f64 / work.tree_batches.max(1) as f64,
         share(work.tree_batches_of_32)
     );
+    let ready = work.regions_made_ready;
+    println!(
+        "LOAD {place}: loading regions made ready by the last arrival {}, by the near rule {}, by the hold {}",
+        ready.complete, ready.near, ready.held
+    );
     let a_brick = |ms: f64| 1e3 * ms / path.arrived_bricks.max(1) as f64;
     println!(
         "LOAD {place}: scene thread µs a brick arrived {:.1}, of which tree {:.1}, packing (the rest of arrive) {:.1}",

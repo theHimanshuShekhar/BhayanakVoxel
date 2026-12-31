@@ -68,6 +68,17 @@ pub struct Finished {
     pub beside: BesideAnswers,
 }
 
+/// How many regions each rule made ready, for the load measure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MadeReady {
+    /// Nothing of it was still coming: its last arrival had come.
+    pub complete: u64,
+    /// A brick of it was in the near bubble.
+    pub near: u64,
+    /// Its oldest brick had waited the hold.
+    pub held: u64,
+}
+
 #[derive(Debug)]
 struct Held {
     /// When the oldest brick held here arrived.
@@ -88,6 +99,7 @@ struct Held {
 pub struct Intake {
     /// The longest a brick waits: [`HOLD`], or what a test sets.
     pub hold: Duration,
+    pub made_ready: MadeReady,
     /// The loading region's size when this was made ([`set_region_shift`]).
     shift: u32,
     regions: BTreeMap<Region, Held>,
@@ -98,6 +110,7 @@ impl Default for Intake {
     fn default() -> Self {
         Self {
             hold: HOLD,
+            made_ready: MadeReady::default(),
             shift: REGION_SHIFT.load(Ordering::Relaxed),
             regions: BTreeMap::new(),
             held: HashSet::new(),
@@ -186,11 +199,22 @@ impl Intake {
                 // A region that is still held has only its new bricks looked at, so a call
                 // costs what has come and what is ready, not all that waits. A brick that the
                 // camera comes near to while it is held waits for the hold, at most.
-                held.ready = !waiting(region)
-                    || age(held.since) >= hold
-                    || held.bricks[held.looked..]
-                        .iter()
-                        .any(|brick| urgency(brick.key).1);
+                let rule = if !waiting(region) {
+                    Some(&mut self.made_ready.complete)
+                } else if held.bricks[held.looked..]
+                    .iter()
+                    .any(|brick| urgency(brick.key).1)
+                {
+                    Some(&mut self.made_ready.near)
+                } else if age(held.since) >= hold {
+                    Some(&mut self.made_ready.held)
+                } else {
+                    None
+                };
+                if let Some(count) = rule {
+                    *count += 1;
+                    held.ready = true;
+                }
                 held.looked = held.bricks.len();
             }
             if !held.ready {
@@ -297,6 +321,12 @@ mod tests {
         assert_eq!(out, [brick(1, 0, 0, 0)], "the near one only");
         intake.take(8, |_| HOLD, slow, near_the_origin, &mut out);
         assert_eq!(out, [brick(1, 0, 0, 0), brick(1, 20, 0, 0)]);
+        let want = MadeReady {
+            complete: 0,
+            near: 1,
+            held: 1,
+        };
+        assert_eq!(intake.made_ready, want);
     }
 
     #[test]
