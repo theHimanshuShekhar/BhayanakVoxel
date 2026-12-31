@@ -23,6 +23,7 @@ pub mod biomes;
 mod caves;
 pub mod cost;
 mod detail;
+pub mod fill;
 mod fixed;
 pub mod formation;
 pub mod heights;
