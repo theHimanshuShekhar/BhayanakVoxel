@@ -2406,10 +2406,12 @@ fn sides_with_leaf(tree: &Tree, from: [f64; 3]) -> usize {
 fn a_conifers_leader_is_covered_to_its_tip() {
     let all: Vec<&Tree> = trees().iter().filter(|t| is_conifer(t.kind)).collect();
     let bare_tips = machine::par_map(&all, 1, machine::threads(), |tree| {
-        let trunk = tree.prims[..=last_of_chain(tree, 0)]
+        let end = tree.prims[..=last_of_chain(tree, 0)]
             .iter()
-            .filter_map(ends);
-        let end = trunk.last().expect("a trunk").1;
+            .filter_map(ends)
+            .next_back()
+            .expect("a trunk")
+            .1;
         !(2..=12).any(|up| sides_with_leaf(tree, plus(end, [0.0, 0.0, 1.0], f64::from(up))) > 0)
     });
     let bare_tips = bare_tips.into_iter().filter(|&bare| bare).count();
