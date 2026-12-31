@@ -269,7 +269,7 @@ const TURF: [(i32, f64); 2] = [(128, 0.6), (32, 0.4)];
 /// How much the noise is stretched about its middle: a sum of value noises sits near its middle.
 const GAIN: f64 = 1.6;
 /// The least steepness (rise over run) of ground that vines cling to.
-const VINES_STEEP: f64 = 0.6;
+pub(super) const VINES_STEEP: f64 = 0.6;
 /// How far the skin of vines goes into the face, in Voxels (15 cm).
 const VINE_SKIN: f64 = 3.0;
 /// The share of a steep face under the skin at a Biome's full `vines`.
@@ -535,6 +535,32 @@ impl<'a> Column<'a> {
 
     /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
     /// that the mixing noise picks of the blend there.
+    /// The column as the fill (#562) reads it: [`crate::fill::Column::flags`] and `turf_from`.
+    pub(super) fn fill_words(&mut self) -> (u32, i32) {
+        let rocky = self.rocky();
+        let own = self.own_biome();
+        let top = if rocky { own } else { self.biome() };
+        let temperature = self.blend.temperature;
+        let cold =
+            temperature < SNOW_EDGE && temperature + (self.mixing() - 0.5) * 2.0 * SNOW_EDGE < 0.0;
+        let turf_from = biomes::table().get(top).turf.map_or(0.0, |turf| {
+            let noise = self.mixer.noise(
+                0x03,
+                &TURF,
+                self.point,
+                self.radius,
+                self.size,
+                &mut self.cache.mix[MIX.len() + PATCHES.len()..],
+            );
+            turf.from + (noise - 0.5) * 2.0 * turf.ragged
+        });
+        let flags = u32::from(rocky) * crate::fill::ROCKY + u32::from(cold) * crate::fill::COLD;
+        (
+            u32::from(own.0) | u32::from(top.0) << 8 | flags << 16,
+            (turf_from * 256.0).round() as i32,
+        )
+    }
+
     pub(super) fn own_biome(&mut self) -> BiomeId {
         if let Some(id) = self.own {
             return id;
