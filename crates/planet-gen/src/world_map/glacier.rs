@@ -1428,7 +1428,7 @@ fn across(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world_map::WorldMap;
+    use crate::world_map::{TEST_RADIUS, WorldMap};
 
     /// One tile of a face, its texels as high as `top` says.
     fn one_tile(top: impl Fn(u32, u32) -> i16) -> Glaciers {
