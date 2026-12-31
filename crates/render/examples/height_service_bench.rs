@@ -16,7 +16,7 @@ use planet_gen::planet::Planet;
 use planet_gen::world_map::{
     TEST_MAP_SIZE, TEST_RADIUS, WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap, cache,
 };
-use render::heights::{HeightService, Side, memory_budget};
+use render::heights::{HeightService, Polled, Side, memory_budget};
 
 const SEED: u64 = 0xB4A7_A9AC;
 const COUNTS: [usize; 4] = [1, 64, 256, 591];
@@ -185,7 +185,7 @@ fn frames(
         let frame = Instant::now();
         if let (Some(loading), Some(asked)) = (load, asked.as_mut()) {
             service.frame(last, loading);
-            while asked.ready().is_some() {}
+            while matches!(asked.poll(), Polled::Done(..)) {}
             if asked.left() == 0 {
                 *asked = service.ask(keys);
             }

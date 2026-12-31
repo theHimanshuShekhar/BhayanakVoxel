@@ -133,6 +133,14 @@ pub(crate) struct Ran {
     pub gpu_ms: f64,
 }
 
+/// One batch handed to the GPU and not yet read back.
+pub(crate) struct Flight {
+    staging: Grow,
+    done: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    submitted: Instant,
+    tiles: usize,
+}
+
 /// The shader, its pipelines and the world data of one Planet on the GPU.
 pub(crate) struct Pass {
     device: wgpu::Device,
@@ -151,8 +159,11 @@ pub(crate) struct Pass {
     out: Grow,
     corners: Grow,
     status: Grow,
-    staging: Grow,
+    /// Read back buffers no batch is using.
+    spare: Vec<Grow>,
     timer: Option<Timer>,
+    /// [`GIVE_UP`], which a test shortens.
+    pub(crate) give_up: Duration,
 }
 
 /// Runs `build` under the device's error scopes, which are this thread's, so that what it does
@@ -324,11 +335,8 @@ impl Pass {
                 "heights status",
                 Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
             ),
-            staging: Grow::new(
-                device,
-                "heights read back",
-                Usage::MAP_READ | Usage::COPY_DST,
-            ),
+            spare: Vec::new(),
+            give_up: GIVE_UP,
             timer,
         }
     }
@@ -338,9 +346,7 @@ impl Pass {
         self.pages.slots()
     }
 
-    /// Makes `keys` in one submission. `pages` is every page they read, no page twice.
-    ///
-    /// The batch must fit: at most [`MOST_TILES`] tiles and [`Pass::slots`] pages.
+    /// Makes `keys` in one submission and waits for it: [`Pass::submit`] and [`Pass::collect`].
     pub fn run(
         &mut self,
         maker: &HeightMaker<'_>,
@@ -348,46 +354,78 @@ impl Pass {
         pages: &[u32],
         threads: usize,
     ) -> Result<Ran, String> {
-        assert!(keys.len() <= MOST_TILES);
         if keys.is_empty() {
             return Ok(Ran {
                 tiles: Vec::new(),
                 gpu_ms: 0.0,
             });
         }
+        let mut flight = self.submit(maker, keys, pages, threads)?;
+        loop {
+            if let Some(ran) = self.collect(&mut flight, threads)? {
+                return Ok(ran);
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+
+    /// Hands `keys` to the GPU as one submission, without waiting for it. `pages` is every page
+    /// they read, no page twice.
+    ///
+    /// The batch must fit: at least one tile, at most [`MOST_TILES`] tiles and [`Pass::slots`]
+    /// pages. Batches are made in the order they are handed in.
+    pub fn submit(
+        &mut self,
+        maker: &HeightMaker<'_>,
+        keys: &[TileKey],
+        pages: &[u32],
+        threads: usize,
+    ) -> Result<Flight, String> {
+        assert!(!keys.is_empty() && keys.len() <= MOST_TILES);
         let device = self.device.clone();
-        let started = Instant::now();
-        let out_bytes = keys.len() as u64 * TILE_BYTES;
-        let status_bytes = keys.len() as u64 * 4;
-        let submitted = scoped(&device, || self.submit(maker, keys, pages, threads))??;
-        let (sender, receiver) = mpsc::channel();
-        let staging = &self.staging.buffer;
-        staging.map_async(wgpu::MapMode::Read, .., move |result| {
+        let mut staging = self.spare.pop().unwrap_or_else(|| {
+            let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+            Grow::new(&device, "heights read back", usage)
+        });
+        let submitted = scoped(&device, || {
+            self.encode(&mut staging, maker, keys, pages, threads)
+        })??;
+        let (sender, done) = mpsc::channel();
+        let mapped = staging.buffer.clone();
+        mapped.map_async(wgpu::MapMode::Read, .., move |result| {
             // Nobody listens once the pass has given up.
             let _ = sender.send(result);
         });
-        // Not a blocking wait: the frame thread submits to the same device.
-        loop {
-            device
-                .poll(wgpu::PollType::Poll)
-                .map_err(|e| format!("the device did not answer: {e}"))?;
-            match receiver.try_recv() {
-                Ok(result) => {
-                    result.map_err(|e| format!("the heights could not be read back: {e}"))?;
-                    break;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err("the read back was dropped".to_string());
-                }
-                Err(mpsc::TryRecvError::Empty) if submitted.elapsed() > GIVE_UP => {
-                    return Err("the GPU did not finish in time".to_string());
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    std::thread::sleep(Duration::from_micros(100));
-                }
+        Ok(Flight {
+            staging,
+            done,
+            submitted,
+            tiles: keys.len(),
+        })
+    }
+
+    /// What `flight` gave, or `None` while the GPU is still at it. It never blocks: the frame
+    /// thread submits to the same device. Once it has given something, the flight is over.
+    pub fn collect(&mut self, flight: &mut Flight, threads: usize) -> Result<Option<Ran>, String> {
+        self.device
+            .poll(wgpu::PollType::Poll)
+            .map_err(|e| format!("the device did not answer: {e}"))?;
+        match flight.done.try_recv() {
+            Ok(result) => {
+                result.map_err(|e| format!("the heights could not be read back: {e}"))?;
             }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err("the read back was dropped".to_string());
+            }
+            Err(mpsc::TryRecvError::Empty) if flight.submitted.elapsed() > self.give_up => {
+                return Err("the GPU did not finish in time".to_string());
+            }
+            Err(mpsc::TryRecvError::Empty) => return Ok(None),
         }
-        let range = self
+        let count = flight.tiles;
+        let out_bytes = count as u64 * TILE_BYTES;
+        let status_bytes = count as u64 * 4;
+        let range = flight
             .staging
             .buffer
             .get_mapped_range(..)
@@ -404,9 +442,9 @@ impl Pass {
             }
             None => None,
         }
-        .unwrap_or_else(|| started.elapsed().as_secs_f64() * 1000.0);
+        .unwrap_or_else(|| flight.submitted.elapsed().as_secs_f64() * 1000.0);
         let lacking: &[u8] = &bytes[out_bytes as usize..][..status_bytes as usize];
-        let numbered: Vec<usize> = (0..keys.len()).collect();
+        let numbered: Vec<usize> = (0..count).collect();
         let tiles = machine::par_map(&numbered, 4, threads, |&n| {
             if lacking[4 * n..4 * n + 4] != [0; 4] {
                 return None;
@@ -424,13 +462,19 @@ impl Pass {
             Some(tile)
         });
         drop(range);
-        self.staging.buffer.unmap();
-        Ok(Ran { tiles, gpu_ms })
+        flight.staging.buffer.unmap();
+        let usage = flight.staging.usage;
+        let empty = Grow::new(&self.device, "heights read back", usage);
+        self.spare
+            .push(std::mem::replace(&mut flight.staging, empty));
+        Ok(Some(Ran { tiles, gpu_ms }))
     }
 
-    /// Uploads what the batch reads, and submits its passes. Returns when.
-    fn submit(
+    /// Uploads what the batch reads, and submits its passes, which copy the result to
+    /// `staging`. Returns when.
+    fn encode(
         &mut self,
+        staging: &mut Grow,
         maker: &HeightMaker<'_>,
         keys: &[TileKey],
         pages: &[u32],
@@ -485,7 +529,7 @@ impl Pass {
         self.out.at_least(device, out_bytes);
         self.status.at_least(device, status_bytes);
         self.corners.at_least(device, 8 * u64::from(batch.corners));
-        self.staging.at_least(device, times_at + 16);
+        staging.at_least(device, times_at + 16);
 
         let buffers = [
             &self.world,
@@ -543,7 +587,7 @@ impl Pass {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(keys.len() as u32 * (POINTS as u32 / 64), 1, 1);
         }
-        let staging = &self.staging.buffer;
+        let staging = &staging.buffer;
         encoder.copy_buffer_to_buffer(&self.out.buffer, 0, staging, 0, out_bytes);
         encoder.copy_buffer_to_buffer(&self.status.buffer, 0, staging, out_bytes, status_bytes);
         if let Some(timer) = &self.timer {
