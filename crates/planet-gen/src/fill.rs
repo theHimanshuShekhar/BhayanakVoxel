@@ -123,9 +123,9 @@ pub(crate) fn face(level: u8, coord: BrickCoord) -> usize {
 }
 
 /// The point `p`, in Voxels from the centre, along the two axes of `face`, `scale` to a radian.
-fn along(face: usize, p: [f64; 3], scale: f64) -> [i64; 2] {
+fn along(face: usize, p: [f64; 3], scale: f64, mut angle: impl FnMut(f64, f64) -> f64) -> [i64; 2] {
     let major = face / 2;
-    [1, 2].map(|a| (atan(p[(major + a) % 3] / p[major].abs()) * scale).round() as i64)
+    [1, 2].map(|a| (angle(p[(major + a) % 3], p[major].abs()) * scale).round() as i64)
 }
 
 /// The first and the last point that the Voxels of `face` within the box from `low` to `high`
@@ -142,7 +142,8 @@ pub(crate) fn cells_over(
     let mut out = [[i64::MAX, i64::MIN]; 2];
     for i in 0..8 {
         let p = std::array::from_fn(|a| if i >> a & 1 == 0 { low[a] } else { high[a] });
-        for (range, at) in out.iter_mut().zip(along(face, p, scale)) {
+        let at = along(face, p, scale, |along, major| atan(along / major));
+        for (range, at) in out.iter_mut().zip(at) {
             let cell = at.div_euclid(CELL);
             *range = [range[0].min(cell), range[1].max(cell)];
         }
@@ -165,6 +166,37 @@ pub struct Place {
 impl Place {
     /// Where the brick at `coord` of mip `level` is, on a sea sphere of radius `sea` Voxels.
     pub fn new(sea: f64, level: u8, coord: BrickCoord) -> Place {
+        Place::with(sea, level, coord, |along, major| atan(along / major))
+    }
+
+    /// [`Place::new`] for each of `coords`. Bricks near each other ask for the same angles again
+    /// and again, and each is worked only once: much faster, and the same places.
+    pub fn many(sea: f64, level: u8, coords: &[BrickCoord]) -> Vec<Place> {
+        const KEPT_BITS: u32 = 12;
+        // (along, major, angle). No point has a `major` of 0, as an empty entry has.
+        let mut kept = vec![(0_u64, 0_u64, 0.0_f64); 1 << KEPT_BITS];
+        (coords.iter())
+            .map(|&coord| {
+                Place::with(sea, level, coord, |along, major| {
+                    let key = (along.to_bits(), major.to_bits());
+                    let mixed = (key.0 ^ key.1.rotate_left(29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    let entry = &mut kept[(mixed >> (64 - KEPT_BITS)) as usize];
+                    if (entry.0, entry.1) != key {
+                        *entry = (key.0, key.1, atan(along / major));
+                    }
+                    entry.2
+                })
+            })
+            .collect()
+    }
+
+    /// The place, with `angle` for `atan(along / major)`.
+    fn with(
+        sea: f64,
+        level: u8,
+        coord: BrickCoord,
+        mut angle: impl FnMut(f64, f64) -> f64,
+    ) -> Place {
         let size = f64::from(1u32 << level);
         let first: [f64; 3] = coord
             .0
@@ -175,7 +207,7 @@ impl Place {
         for (i, corner) in at.iter_mut().enumerate() {
             let p: [f64; 3] =
                 std::array::from_fn(|a| first[a] + f64::from((i >> a & 1) as u8) * 7.0 * size);
-            let [first_axis, second_axis] = along(face, p, scale);
+            let [first_axis, second_axis] = along(face, p, scale, &mut angle);
             let radius = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
             *corner = [
                 first_axis,
@@ -672,6 +704,22 @@ impl Ground for Made {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bricks_placed_together_are_placed_as_one_by_one() {
+        let sea = 2_000_000.0;
+        // Round a cube's edge, where the major axis changes, at three levels.
+        for level in [0, 3, 8] {
+            let edge = (sea / 2.0_f64.sqrt() / 8.0) as i32 >> level;
+            let coords: Vec<BrickCoord> = (0..1000)
+                .map(|n| BrickCoord([edge - 5 + n % 10, edge - 5 + n / 10 % 10, n / 100 - 5]))
+                .collect();
+            let one_by_one: Vec<Place> = (coords.iter())
+                .map(|&c| Place::new(sea, level, c))
+                .collect();
+            assert_eq!(Place::many(sea, level, &coords), one_by_one);
+        }
+    }
 
     fn made(column: Column, ground: i32, ice: i32, place: &Place) -> Made {
         Made(

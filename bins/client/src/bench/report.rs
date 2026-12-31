@@ -327,7 +327,11 @@ use super::water::WaterReport;
 /// 50 (#544) adds to the real-time report's cold start `near_complete_s`: the seconds from the
 /// start of the load until every drawn brick within 25, 50, 100, 200, 400 and 800 m of the camera
 /// is at its band's level (null if it never fires). Recorded, not gated.
-pub const SCHEMA_VERSION: u32 = 50;
+///
+/// 51 (#577) adds to each `scene_thread` `pack_select_ms` (the part of `pack_arrive_ms` that updates
+/// the tree) and `pack_take_ms` (choosing what to take in of the bricks that wait for their loading
+/// regions, a part of `pack_ms`). Nothing else is changed.
+pub const SCHEMA_VERSION: u32 = 51;
 
 /// One timed thing (a pass, or the GPU total of a profiler frame) in one mode, against its
 /// budget. In reference mode a profiler frame is one sample, so the entries of that mode have
@@ -891,7 +895,7 @@ mod tests {
                 "water"
             ]
         );
-        assert_eq!(json["schema_version"], 50);
+        assert_eq!(json["schema_version"], 51);
         assert_eq!(json["rt"]["active"], "compute");
         assert_eq!(json["rt"]["comparison"], serde_json::Value::Null);
         assert_eq!(json["rt"]["real_time_hw"], serde_json::Value::Null);

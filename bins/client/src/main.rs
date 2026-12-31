@@ -8,6 +8,7 @@ mod fly;
 mod ghost;
 pub(crate) mod gi_reach;
 mod growth;
+mod intake;
 mod loader;
 mod mapbuild;
 mod priority;
@@ -724,6 +725,9 @@ struct Loaded {
     scene: Scene,
     /// Generates what the scene is waiting for, on threads of its own.
     loader: Loader,
+    /// The Planet the loader's source reads, and the GPU maker of regions if one was asked for
+    /// (#562's trial): it wants nothing until it is given a device.
+    gpu_regions: Option<(Planet, loader::gpu_maker::Handle)>,
     camera: Camera,
     /// A point on the ground to put the character down on.
     ground: [f64; 3],
@@ -915,6 +919,7 @@ fn generate_ground(
     levels: usize,
     extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
     water: Option<render::WaterTier>,
+    at: fn(&Planet) -> [f64; 3],
 ) -> Ground {
     // The levels with the Plants' shapes are the machine's (a coarse Plant is dear, and the ground
     // above them takes the canopy's tint): the Voxels of the levels below are the same on every
@@ -928,7 +933,7 @@ fn generate_ground(
         planet = planet.with_extra_cost(extra);
     }
     // The Spawn is the world map's: it was searched for when the map was built.
-    let ground = planet.spawn();
+    let ground = at(&planet);
     let facing = planet.spawn_facing();
     eprintln!(
         "Planet made (Formations' allowance, Spawn) in {:.2?}",
@@ -1036,8 +1041,9 @@ fn load(
     reach: i32,
     extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
     water: Option<render::WaterTier>,
+    at: fn(&Planet) -> [f64; 3],
 ) -> Result<Loaded, RingsFull> {
-    load_with_save(map, reach, extra, water, None)
+    load_with_save(map, reach, extra, water, None, at)
 }
 
 /// [`load`] with the Save's diverged bricks and Journal replayed into both stores, before the
@@ -1048,6 +1054,7 @@ fn load_with_save(
     extra: Option<std::sync::Arc<planet_gen::cost::ExtraCost>>,
     water: Option<render::WaterTier>,
     saved: Option<&save::LoadedSave>,
+    at: fn(&Planet) -> [f64; 3],
 ) -> Result<Loaded, RingsFull> {
     let started = Instant::now();
     let Ground {
@@ -1057,7 +1064,7 @@ fn load_with_save(
         camera,
         ground,
         took: ring_took,
-    } = generate_ground(map, reach, RING_LEVELS, extra, water);
+    } = generate_ground(map, reach, RING_LEVELS, extra, water, at);
     let reserving = Instant::now();
     let bands = Bands::standard(f64::from(default_bias()));
     let room = room_for(bands);
@@ -1109,6 +1116,12 @@ fn load_with_save(
         bands,
         loader::workers_for(cores),
     );
+    // The GPU maker of regions (#562's trial) wants nothing until it has a device.
+    let gpu_regions = loader::gpu_maker::wanted().then(|| {
+        let (maker, handle) = loader::gpu_maker::maker();
+        loader.set_maker(Box::new(maker));
+        (planet.clone(), handle)
+    });
     loader.reserve(room.waiting);
     loader.request_guard(GUARD_FIRST, RING_LEVELS - 1, later);
     // The bricks the Guard leaves to split are asked for here, as load time, and not in the first
@@ -1157,6 +1170,7 @@ fn load_with_save(
         .trim_pages(machine::profile().map_pages_budget());
     eprintln!("planet ready after {:.1?}", started.elapsed());
     Ok(Loaded {
+        gpu_regions,
         store,
         server_store,
         scene,
@@ -1340,7 +1354,7 @@ fn load_planet_for(
         }
         None => (None, None, None),
     };
-    let mut loaded = load_with_save(map, SPAWN_REACH, None, water, saved.as_ref())
+    let mut loaded = load_with_save(map, SPAWN_REACH, None, water, saved.as_ref(), Planet::spawn)
         .expect("the ground around the spawn fits the rings' buffers");
     loaded.save = save;
     loaded.restored = restored;
@@ -3229,6 +3243,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     };
     // `--gi-reach` pins Primary's bounce reach for any command (#406). Subcommands also parse it
     // themselves for their own tests and direct use.
+    loader::take_region_jobs_flag(&mut args);
+    loader::gpu_maker::take_flags(&mut args);
     let (args, gi_reach) = gi_reach::take(args)?;
     render::set_process_gi_reach(gi_reach);
     // A constrained profile holds the whole process to its threads' processors, so that the frame
@@ -3313,7 +3329,8 @@ mod tests {
         machine::pin_to_profile();
         let (map, _) = world_map();
         let began = Instant::now();
-        let loaded = load(map, SPAWN_REACH, None, bench_tier()).expect("the Planet loads");
+        let loaded =
+            load(map, SPAWN_REACH, None, bench_tier(), Planet::spawn).expect("the Planet loads");
         let took = began.elapsed();
         let bits = |p: [f64; 3]| p.map(f64::to_bits);
         eprintln!(
@@ -3801,7 +3818,14 @@ mod tests {
     #[test]
     fn the_client_generates_a_planet_it_stands_on_land_in_with_the_ground_around_it() {
         // Ring packing is the renderer's and is tested there; one level is the ground alone.
-        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 1, None, bench_tier());
+        let loaded = generate_ground(
+            WorldMap::for_tests(SEED),
+            100,
+            1,
+            None,
+            bench_tier(),
+            Planet::spawn,
+        );
         let [x, y, z] = loaded.camera.position;
         let up = loaded.camera.horizon_up;
         let feet = |down: f64| {
@@ -3825,7 +3849,14 @@ mod tests {
 
     #[test]
     fn the_server_holds_the_ground_without_a_pyramid_so_an_edit_there_remakes_no_coarse_brick() {
-        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 3, None, bench_tier());
+        let loaded = generate_ground(
+            WorldMap::for_tests(SEED),
+            100,
+            3,
+            None,
+            bench_tier(),
+            Planet::spawn,
+        );
         assert_eq!(loaded.store.level_count(), 3);
         assert_eq!(loaded.server_store.level_count(), 1);
         assert_eq!(
@@ -3839,7 +3870,14 @@ mod tests {
         // The full-size Planet reaches far beyond the test Planet's radius, so the sphere the
         // client clips rays to must be the full-size Planet's. With the test Planet's, every ray
         // from the spawn misses and there is only sky.
-        let loaded = generate_ground(WorldMap::for_tests(SEED), 100, 1, None, bench_tier());
+        let loaded = generate_ground(
+            WorldMap::for_tests(SEED),
+            100,
+            1,
+            None,
+            bench_tier(),
+            Planet::spawn,
+        );
         let (cell, origin) = render::camera::split(loaded.camera.position);
         let ray = render::reference::Ray {
             cell,

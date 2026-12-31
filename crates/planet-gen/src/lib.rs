@@ -159,6 +159,11 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 ///
 /// 42 reads the ground from shared height tiles (#562): blended in whole numbers between tile
 /// points, so it differs from 41 by a few Voxels.
+///
+/// 42 also reads the Glaciers' ice another way (#562), so that the GPU can make ground height tiles with
+/// the same numbers: the ice is the mean of both ways round its curve, which moves it a little
+/// wherever it is, and a read past a cube face's edge takes one step over it and goes straight on,
+/// so that both faces of an edge read the same ice.
 pub const GENERATOR_VERSION: u32 = 42;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.

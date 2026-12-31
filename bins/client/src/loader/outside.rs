@@ -1,0 +1,140 @@
+//! The loader's side of an outside maker of regions (#768, #562): what it has been asked for and
+//! has not answered. The CPU makes whatever such a maker refuses, leaves out or is lost with.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use brick_store::{MakerPoll, RegionAsk, RegionMaker};
+
+use super::{Arrival, Job, Sent, Stamps};
+use std::time::Instant;
+
+/// A region that the maker has and has not answered.
+pub(super) struct Given {
+    /// The job it was in the queue, with the families still wanted.
+    pub job: Job,
+    /// The Edit epoch it was asked at.
+    epoch: u64,
+    given: Instant,
+}
+
+pub(super) struct Outside {
+    pub maker: Box<dyn RegionMaker>,
+    /// By the ask's id, so that a maker that is lost gives them back in the same order every time.
+    pub given: BTreeMap<u64, Given>,
+    next_id: u64,
+}
+
+/// What [`Outside::collect`] found.
+#[derive(Default)]
+pub(super) struct Collected {
+    /// Jobs for the CPU: refused, not answered in full, or had by a maker that is lost.
+    pub back: Vec<Job>,
+    pub made: u64,
+    pub refused: u64,
+    /// The maker is gone and is to be dropped.
+    pub lost: bool,
+}
+
+impl Outside {
+    pub fn new(maker: Box<dyn RegionMaker>) -> Self {
+        Self {
+            maker,
+            given: BTreeMap::new(),
+            next_id: 0,
+        }
+    }
+
+    /// How many more regions the maker wants now.
+    pub fn room(&self) -> usize {
+        self.maker
+            .wanted_in_flight()
+            .saturating_sub(self.given.len())
+    }
+
+    /// The ask that gives the maker `job`, a job of a region with at least one family.
+    pub fn give(&mut self, job: Job, shift: u32, epoch: u64, urgency: u64) -> RegionAsk {
+        let id = self.next_id;
+        self.next_id += 1;
+        let ask = job.ask(id, shift, epoch, urgency);
+        let given = Instant::now();
+        self.given.insert(id, Given { job, epoch, given });
+        ask
+    }
+
+    /// No longer wants the family of `ticket`, if the maker has it: the ask is cancelled when
+    /// none of its families is wanted.
+    pub fn cancel(&mut self, ticket: u64) -> bool {
+        let Some((&id, given)) = self
+            .given
+            .iter_mut()
+            .find(|(_, given)| given.job.has(ticket))
+        else {
+            return false;
+        };
+        if !given.job.remove(ticket) {
+            self.given.remove(&id);
+            self.maker.cancel(&[id]);
+        }
+        true
+    }
+
+    /// Takes the maker's answers: what it made goes to the end of `ready`, as the arrivals that
+    /// the CPU's workers would send.
+    pub fn collect(&mut self, ready: &mut VecDeque<Sent>) -> Collected {
+        let mut out = Collected::default();
+        loop {
+            match self.maker.poll() {
+                MakerPoll::Done(done) => {
+                    // Cancelled, or answered twice: not waited for.
+                    let Some(Given {
+                        mut job,
+                        epoch,
+                        given,
+                    }) = self.given.remove(&done.id)
+                    else {
+                        continue;
+                    };
+                    let Some(families) = done.families else {
+                        out.refused += 1;
+                        job.only_the_cpu();
+                        out.back.push(job);
+                        continue;
+                    };
+                    out.made += 1;
+                    let finished = Instant::now();
+                    for family in families {
+                        let key = (job.key.0, family.parent);
+                        let Some(ticket) = job.take(key) else {
+                            continue;
+                        };
+                        let stamps = Stamps {
+                            class: job.class,
+                            asked: job.asked,
+                            synced: job.synced,
+                            started: given,
+                            finished,
+                        };
+                        let arrival = Arrival::of(key, family);
+                        ready.push_back((ticket, epoch, arrival, Some(stamps)));
+                    }
+                    // What it left out of its answer is the CPU's too.
+                    if job.families() > 0 {
+                        job.only_the_cpu();
+                        out.back.push(job);
+                    }
+                }
+                MakerPoll::NotYet => break,
+                MakerPoll::Gone => {
+                    out.lost = true;
+                    out.back.extend(
+                        std::mem::take(&mut self.given)
+                            .into_values()
+                            .map(|given| given.job),
+                    );
+                    break;
+                }
+            }
+        }
+        out
+    }
+}

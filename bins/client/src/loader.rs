@@ -63,19 +63,30 @@
 //! steps; a stepped loader is one more field, which is `None` there.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as Atomic};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as Atomic};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
-    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, TableSize,
-    VOXELS_PER_METRE, WaterEntry, children_generated_plants, children_water, guard_water,
+    BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, ChildAnswers, Family, FamilyAsk,
+    Region, RegionAsk, RegionMaker, TableSize, VOXELS_PER_METRE, WaterEntry, guard_water,
 };
-use render::lod::{Bands, Class, LEVELS, Reach, brick_distance};
+use render::lod::{Bands, Class, LEVELS, Placed, Reach, brick_distance};
 use render::scene::select::Key;
+
+use crate::intake;
+use outside::Outside;
+
+pub mod gpu_maker;
+mod outside;
+
+/// The families of bricks of level 0 that the CPU's workers made, and the ns they took in
+/// [`Family::make`] (#562's trial, to set beside the GPU's).
+pub static CPU_FAMILIES: AtomicU64 = AtomicU64::new(0);
+pub static CPU_MAKE_NS: AtomicU64 = AtomicU64::new(0);
 
 pub use render::lod::GUARD_FIRST;
 
@@ -98,6 +109,38 @@ const SHARD: usize = 32 * 1024;
 /// stepped loader does not wait: it orders when it is stale, so that it makes the same bricks
 /// every time.
 const REST_AFTER_SORT: u32 = 3;
+
+/// `--region-jobs`: ground is asked for, made and handed over by region (#768). Off until it is
+/// at least as fast as a job for each family.
+static REGION_JOBS: AtomicBool = AtomicBool::new(false);
+
+/// Takes `--region-jobs` out of `args`, for the loaders this process makes from now on.
+pub fn take_region_jobs_flag(args: &mut Vec<String>) {
+    let before = args.len();
+    args.retain(|arg| arg != "--region-jobs");
+    if args.len() < before {
+        REGION_JOBS.store(true, Atomic::Relaxed);
+    }
+}
+
+/// Turns region jobs on for the loaders made from now on, for a switch that needs them.
+pub(crate) fn turn_region_jobs_on() {
+    REGION_JOBS.store(true, Atomic::Relaxed);
+}
+
+/// Whether a new loader works by region: the switch, or, in a test,
+/// `BHAYANAK_TEST_REGION_JOBS` in the environment, to run the loading tests with it on.
+fn region_jobs_by_default() -> bool {
+    REGION_JOBS.load(Atomic::Relaxed)
+        || (cfg!(test) && std::env::var_os("BHAYANAK_TEST_REGION_JOBS").is_some())
+}
+
+/// Regions of bricks of this level and coarser are made a family at a time: a region of the
+/// coarsest levels holds one thread for 0.7 to 2.2 s (#768's trial), which a new job would wait.
+const SPLIT_FROM_LEVEL: usize = 7;
+
+/// The most jobs looked past in the queue for ones that an outside maker may have.
+const MOST_PASSED_OVER: usize = 256;
 
 /// The Guard: the whole Planet at the levels from `first` to the top of `store`'s pyramid, held
 /// in it; from then on the store streams, and a brick of level `first` is split when its children
@@ -246,7 +289,25 @@ pub fn plan_guard(
         .partition(|&cell| horizon.could_see(spawn, reach, top, cell, highest, margin))
 }
 
-/// One brick's children to generate.
+/// The families of one region that one job of the queue makes (#768).
+#[derive(Clone)]
+struct Batch {
+    /// Nearest first. Never empty.
+    parts: Vec<Part>,
+    /// An outside maker would not make it: only the CPU takes it.
+    cpu_only: bool,
+}
+
+/// One family of a [`Batch`]: what a job for one family has in [`Job`].
+#[derive(Clone, Copy)]
+struct Part {
+    key: Key,
+    ticket: u64,
+    held: u8,
+}
+
+/// One brick's children to generate, or, with `--region-jobs`, those of the bricks of one region
+/// (#768): then its order is that of the most urgent of them.
 #[derive(Clone)]
 struct Job {
     /// Who wants the children of `key`, when this was queued or last ordered: the bands, the
@@ -280,6 +341,113 @@ struct Job {
     /// (#251: [`Latency`]).
     asked: Instant,
     synced: Instant,
+    /// The families of a region's job: then `key`, `ticket` and `held` are those of the most
+    /// urgent, and are not read. None for a job for one family, and for a Plant pass.
+    region: Option<Box<Batch>>,
+}
+
+impl Job {
+    /// How many families it makes.
+    fn families(&self) -> usize {
+        self.region.as_ref().map_or(1, |batch| batch.parts.len())
+    }
+
+    fn part(&self, i: usize) -> Part {
+        match &self.region {
+            Some(batch) => batch.parts[i],
+            None => Part {
+                key: self.key,
+                ticket: self.ticket,
+                held: self.held,
+            },
+        }
+    }
+
+    fn has(&self, ticket: u64) -> bool {
+        (0..self.families()).any(|i| self.part(i).ticket == ticket)
+    }
+
+    /// Takes the family of `ticket` out: false if the job has no other and is to be dropped.
+    fn remove(&mut self, ticket: u64) -> bool {
+        match &mut self.region {
+            Some(batch) => {
+                batch.parts.retain(|part| part.ticket != ticket);
+                !batch.parts.is_empty()
+            }
+            None => false,
+        }
+    }
+
+    /// Keeps the families whose tickets are `wanted`: false if none is left and the job is to be
+    /// dropped.
+    fn keep(&mut self, mut wanted: impl FnMut(u64) -> bool) -> bool {
+        match &mut self.region {
+            Some(batch) => {
+                batch.parts.retain(|part| wanted(part.ticket));
+                !batch.parts.is_empty()
+            }
+            None => wanted(self.ticket),
+        }
+    }
+
+    /// Takes the family under `key` out of a region's job: its ticket, if it had it.
+    fn take(&mut self, key: Key) -> Option<u64> {
+        let batch = self.region.as_mut()?;
+        let at = batch.parts.iter().position(|part| part.key == key)?;
+        Some(batch.parts.remove(at).ticket)
+    }
+
+    fn only_the_cpu(&mut self) {
+        if let Some(batch) = &mut self.region {
+            batch.cpu_only = true;
+        }
+    }
+
+    /// What an outside maker is asked for it.
+    fn ask(&self, id: u64, shift: u32, epoch: u64, urgency: u64) -> RegionAsk {
+        let (level, coord) = self.part(0).key;
+        RegionAsk {
+            id,
+            region: Region::of_family(level, coord, shift + 1),
+            epoch,
+            urgency,
+            families: (0..self.families())
+                .map(|i| self.part(i))
+                .map(|part| FamilyAsk {
+                    parent: part.key.1,
+                    held: part.held,
+                })
+                .collect(),
+        }
+    }
+
+    /// Its urgency as one number, less being sooner, for an outside maker: the class, the near
+    /// bubble, the distance.
+    fn urgency_number(&self) -> u64 {
+        ((Class::Drawn as u64 - self.class as u64) << 62)
+            | (u64::from(!self.near) << 61)
+            | (self.distance as u64).min((1 << 61) - 1)
+    }
+}
+
+/// The job of a region, from the jobs for its families, at least one: ordered as the most urgent
+/// of them, and they are made in their order.
+fn region_job(mut jobs: Vec<Job>) -> Job {
+    jobs.sort_by(|a, b| b.cmp(a));
+    let parts = jobs
+        .iter()
+        .map(|job| Part {
+            key: job.key,
+            ticket: job.ticket,
+            held: job.held,
+        })
+        .collect();
+    let mut lead = jobs.swap_remove(0);
+    lead.region = Some(Box::new(Batch {
+        parts,
+        cpu_only: false,
+    }));
+    lead
 }
 
 impl PartialEq for Job {
@@ -357,6 +525,37 @@ impl Ord for Job {
             .then_with(|| other.distance.total_cmp(&self.distance))
             .then_with(|| other.plant.cmp(&self.plant))
             .then_with(|| other.key.cmp(&self.key))
+    }
+}
+
+/// A brick's place in the queue's order ([`Loader::urgency`]).
+#[derive(Clone)]
+pub struct Urgency(Job);
+
+impl Urgency {
+    /// Whether the brick is in the near bubble, the ground at the camera's feet (#459).
+    pub fn near(&self) -> bool {
+        self.0.near
+    }
+}
+
+impl PartialEq for Urgency {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Urgency {}
+
+impl PartialOrd for Urgency {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Urgency {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.cmp(&other.0)
     }
 }
 
@@ -813,6 +1012,19 @@ pub enum Arrival {
     },
 }
 
+impl Arrival {
+    /// The arrival of the family under `key`, as a maker made it.
+    fn of(key: Key, family: Family) -> Self {
+        Self::Children {
+            key,
+            bricks: family.bricks,
+            water: family.water,
+            plants: family.plants,
+            answers: family.answers,
+        }
+    }
+}
+
 /// What a loader is made of before it has workers: the state they share and the two ends of the
 /// channel their arrivals go through.
 type Parts = (Arc<Shared>, Sender<Sent>, Receiver<Sent>);
@@ -829,6 +1041,9 @@ struct Request {
     /// The Edit epoch of the last Edit that changed a brick under this one since it was asked for,
     /// 0 for none: an arrival generated under an older one is not taken in.
     edited: u64,
+    /// The region job it was asked for in, with `--region-jobs`: the job's key in
+    /// [`Loader::jobs`].
+    job: Option<u64>,
 }
 
 /// The workers, and the work they have been asked for. Lives on the frame thread, which is the
@@ -845,6 +1060,20 @@ pub struct Loader {
     cancels: Vec<u64>,
     /// Bricks asked for whose children have not been received, and the request.
     requested: HashMap<Key, Request>,
+    /// How many of [`Loader::requested`] lie in each loading region ([`intake::region_of`]):
+    /// while there are any, the region's bricks are still coming (#577).
+    in_region: HashMap<intake::Region, u32>,
+    /// The regions that came to have none, for the scene thread ([`Loader::stopped_waiting`]).
+    stopped_waiting: Vec<intake::Region>,
+    /// How many of [`Loader::requested`] each region job still has, by the ticket of its first
+    /// family.
+    jobs: HashMap<u64, u32>,
+    /// The loading regions of the jobs that have none left, for the scene thread
+    /// ([`Loader::handed_over`]).
+    handed_over: Vec<intake::Region>,
+    /// What the urgencies are made of as they were last ([`Loader::order_version`]).
+    ordered: Option<Viewpoint>,
+    order_version: u64,
     /// Coarse bricks asked for whose Plant pass (#431) has not been received: the ground pass
     /// came, the Plants are still to come. A Plant pass is never given up on.
     plant_requested: HashMap<Key, u64>,
@@ -853,6 +1082,14 @@ pub struct Loader {
     /// Cells of the Guard asked for whose bricks have not been received (#220).
     guard_asked: HashSet<BrickCoord>,
     next_ticket: u64,
+    /// The loading region's size for a job ([`intake::JOB_REGION_SHIFT`]) with `--region-jobs`;
+    /// none with a job for each family.
+    region_jobs: Option<u32>,
+    /// A maker of regions besides the CPU, such as the GPU (#562).
+    outside: Option<Outside>,
+    /// What an outside maker made and has not been taken in, as a worker's arrivals.
+    ready: VecDeque<Sent>,
+    counts: RegionCounts,
     /// The bands and reach that jobs are classed by (the workers' are in their state).
     bands: Bands,
     reach: Reach,
@@ -864,6 +1101,18 @@ pub struct Loader {
     /// A test says the loader is backed up whatever its workers are doing (a stepped one has none).
     #[cfg(test)]
     pretend_backed_up: bool,
+}
+
+/// What a loader has done by region since the start (#768).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RegionCounts {
+    /// Region jobs queued: a region asked for again is counted again.
+    pub regions: u64,
+    /// Regions an outside maker made, and those it refused.
+    pub made_outside: u64,
+    pub refused: u64,
+    /// Outside makers that were lost.
+    pub lost: u64,
 }
 
 /// Workers for `cores` cores: two fewer, so that the simulation and the frame thread always have
@@ -928,25 +1177,10 @@ impl Loader {
         let mut done = 0;
         while done < most {
             match poll(&self.shared, self.shared.lock()) {
+                // A region's job counts as its families, so that a step does about the same.
                 Next::Job(job, camera, bands, reach) => {
-                    let started = Instant::now();
-                    let epoch = self.shared.epoch.load(Atomic::Acquire);
-                    let arrival = generate(&self.shared, &job, camera, bands, reach);
-                    let stamps = Stamps {
-                        class: job.class,
-                        asked: job.asked,
-                        synced: job.synced,
-                        started,
-                        finished: Instant::now(),
-                    };
-                    complete(
-                        &self.shared,
-                        arrivals,
-                        job.ticket,
-                        epoch,
-                        arrival,
-                        Some(stamps),
-                    );
+                    make(&self.shared, arrivals, &job, camera, bands, reach);
+                    done += job.families() - 1;
                 }
                 // Nothing is made beside it here: the Guard's cells come before the queue's jobs,
                 // which a loader with threads does only while less than [`GUARD_WORKERS`] are on
@@ -1020,10 +1254,20 @@ impl Loader {
             outbox: Vec::new(),
             cancels: Vec::new(),
             requested: HashMap::new(),
+            in_region: HashMap::new(),
+            stopped_waiting: Vec::new(),
+            jobs: HashMap::new(),
+            handed_over: Vec::new(),
+            ordered: None,
+            order_version: 0,
             plant_requested: HashMap::new(),
             guard_outbox: Vec::new(),
             guard_asked: HashSet::new(),
             next_ticket: 0,
+            region_jobs: region_jobs_by_default().then_some(intake::JOB_REGION_SHIFT),
+            outside: None,
+            ready: VecDeque::new(),
+            counts: RegionCounts::default(),
             bands,
             reach: Reach::NONE,
             view: None,
@@ -1031,6 +1275,30 @@ impl Loader {
             #[cfg(test)]
             pretend_backed_up: false,
         }
+    }
+
+    /// Turns region jobs on or off (`--region-jobs`), before anything is asked for.
+    #[cfg(test)]
+    pub fn set_region_jobs(&mut self, on: bool) {
+        assert!(self.requested.is_empty(), "set before the first request");
+        self.region_jobs = on.then_some(intake::JOB_REGION_SHIFT);
+    }
+
+    /// Has `maker` make what regions it can, beside the CPU. Only with region jobs on.
+    pub fn set_maker(&mut self, maker: Box<dyn RegionMaker>) {
+        assert!(self.region_jobs.is_some(), "a maker is asked by region");
+        self.outside = Some(Outside::new(maker));
+    }
+
+    /// Whether ground is asked for, made and handed over by region (`--region-jobs`): the scene
+    /// thread takes it in by region only then ([`intake::Intake`]).
+    pub fn by_region(&self) -> bool {
+        self.region_jobs.is_some()
+    }
+
+    /// What has been done by region since the start.
+    pub fn region_counts(&self) -> RegionCounts {
+        self.counts
     }
 
     /// Sets what the jobs are classed by besides the bands: the margins and where the camera is
@@ -1142,42 +1410,133 @@ impl Loader {
         camera: [f64; 3],
     ) {
         let asked = Instant::now();
+        // By region, in the regions' order.
+        let mut regions: BTreeMap<Region, Vec<Job>> = BTreeMap::new();
         for key in keys {
             if self.requested.contains_key(&key) {
                 continue;
             }
             let ticket = self.next_ticket;
             self.next_ticket += 1;
-            self.requested.insert(key, Request { ticket, edited: 0 });
             let (level, coord) = key;
+            let region = self
+                .region_jobs
+                .map(|shift| Region::of_family(level, coord, shift + 1));
+            let job = region.map(|region| {
+                let first = regions.get(&region).and_then(|jobs| jobs.first());
+                let job = first.map_or(ticket, |job| job.ticket);
+                *self.jobs.entry(job).or_default() += 1;
+                job
+            });
+            let request = Request {
+                ticket,
+                edited: 0,
+                job,
+            };
+            self.requested.insert(key, request);
+            *self.in_region.entry(intake::region_of(key)).or_default() += 1;
             let held = coord
                 .children()
                 .into_iter()
                 .enumerate()
                 .filter(|&(_, child)| store.holds(level - 1, child))
                 .fold(0u8, |mask, (i, _)| mask | 1 << i);
-            // A brick the scene asked for that nothing wants by now (it was wanted a moment ago) is
-            // as urgent as any: it is dropped when a worker comes to it.
-            let class = self
-                .reach
-                .class(self.bands, camera, level, coord)
-                .unwrap_or(Class::Drawn);
-            let distance = brick_distance(camera, level, coord);
-            let near = near(self.bands, distance);
-            self.outbox.push(Job {
-                class,
-                distance,
-                near,
-                outside: !near && out_of_view(self.view, camera, level, coord),
-                too_coarse: too_coarse(self.bands, level, distance),
-                plant: false,
-                key,
+            let job = Job {
                 ticket,
                 held,
-                asked,
-                synced: asked,
-            });
+                ..self.job_at(key, camera, asked)
+            };
+            if let Some(region) = region {
+                regions.entry(region).or_default().push(job);
+            } else {
+                self.outbox.push(job);
+            }
         }
+        self.counts.regions += regions.len() as u64;
+        self.outbox.extend(regions.into_values().map(region_job));
+    }
+
+    /// The ground job of the brick `key` as the queue orders it now, asked for at `asked`: its
+    /// ticket and held children are for the caller to set.
+    fn job_at(&self, key: Key, camera: [f64; 3], asked: Instant) -> Job {
+        let (level, coord) = key;
+        // A brick the scene asked for that nothing wants by now (it was wanted a moment ago) is
+        // as urgent as any: it is dropped when a worker comes to it.
+        let class = self
+            .reach
+            .class(self.bands, camera, level, coord)
+            .unwrap_or(Class::Drawn);
+        let distance = brick_distance(camera, level, coord);
+        let near = near(self.bands, distance);
+        Job {
+            class,
+            distance,
+            near,
+            outside: !near && out_of_view(self.view, camera, level, coord),
+            too_coarse: too_coarse(self.bands, level, distance),
+            plant: false,
+            key,
+            ticket: 0,
+            held: 0,
+            asked,
+            synced: asked,
+            region: None,
+        }
+    }
+
+    /// How urgent the children of `key` are for a camera at `camera`, in the queue's own order
+    /// (#544): the greater comes first. The scene takes in regions by it (#577). `asked` is one
+    /// reading of the clock for all the keys of a batch; the order does not depend on it.
+    pub fn urgency(&self, key: Key, camera: [f64; 3], asked: Instant) -> Urgency {
+        Urgency(self.job_at(key, camera, asked))
+    }
+
+    /// Whether children asked for in the loading region `region` have not been received.
+    pub fn waiting_in(&self, region: intake::Region) -> bool {
+        self.in_region.contains_key(&region)
+    }
+
+    /// The regions of which nothing is still coming, since this was last asked.
+    pub fn stopped_waiting(&mut self) -> std::vec::Drain<'_, intake::Region> {
+        self.stopped_waiting.drain(..)
+    }
+
+    /// The loading regions of which a region job has handed all over, since this was last asked.
+    pub fn handed_over(&mut self) -> std::vec::Drain<'_, intake::Region> {
+        self.handed_over.drain(..)
+    }
+
+    /// Changes when [`Loader::urgency`] would order bricks otherwise, as far as the queue is put in
+    /// order again for it: the bands or the reach changed, the player turned, or the camera went
+    /// a part of the first band. [`Loader::sync`] moves it.
+    pub fn order_version(&self) -> u64 {
+        self.order_version
+    }
+
+    /// No longer waits for the children of `key`: its ticket, if it was waited for.
+    fn forget_requested(&mut self, key: Key) -> Option<Request> {
+        let request = self.requested.remove(&key)?;
+        let region = intake::region_of(key);
+        if let Some(job) = request.job
+            && let Some(left) = self.jobs.get_mut(&job)
+        {
+            *left -= 1;
+            if *left == 0 {
+                self.jobs.remove(&job);
+                // A loading region larger than a job's (`--region-shift`) is not whole with it.
+                if intake::region_shift() <= intake::JOB_REGION_SHIFT {
+                    self.handed_over.push(region);
+                }
+            }
+        }
+        if let Some(count) = self.in_region.get_mut(&region) {
+            *count -= 1;
+            if *count == 0 {
+                self.in_region.remove(&region);
+                self.stopped_waiting.push(region);
+            }
+        }
+        Some(request)
     }
 
     /// Asks for the Plant passes (#431) of the bricks at `keys`, the children of bricks whose
@@ -1214,6 +1573,7 @@ impl Loader {
                 held: 0,
                 asked,
                 synced: asked,
+                region: None,
             });
         }
     }
@@ -1248,14 +1608,21 @@ impl Loader {
     /// not generated if they have not been started. They may be asked for again.
     pub fn cancel(&mut self, keys: impl IntoIterator<Item = Key>) {
         for key in keys {
-            let Some(Request { ticket, .. }) = self.requested.remove(&key) else {
+            let Some(Request { ticket, .. }) = self.forget_requested(key) else {
                 continue;
             };
-            match self.outbox.iter().position(|job| job.ticket == ticket) {
+            match self.outbox.iter().position(|job| job.has(ticket)) {
                 Some(at) => {
-                    self.outbox.swap_remove(at);
+                    if !self.outbox[at].remove(ticket) {
+                        self.outbox.swap_remove(at);
+                    }
                 }
-                None => self.cancels.push(ticket),
+                None => {
+                    let outside = self.outside.as_mut();
+                    if !outside.is_some_and(|outside| outside.cancel(ticket)) {
+                        self.cancels.push(ticket);
+                    }
+                }
             }
         }
     }
@@ -1299,7 +1666,9 @@ impl Loader {
     /// frame, rather than holding up this one.
     pub fn sync(&mut self, camera: [f64; 3], bands: Bands) {
         self.assert_alive();
-        let mut state = match self.shared.state.try_lock() {
+        // A handle of its own, as the offer to a maker needs the loader while the lock is held.
+        let shared = Arc::clone(&self.shared);
+        let mut state = match shared.state.try_lock() {
             Ok(state) => state,
             Err(TryLockError::WouldBlock) => return,
             Err(TryLockError::Poisoned(_)) => panic!("a ring loader thread panicked"),
@@ -1311,6 +1680,16 @@ impl Loader {
         state.bands = bands;
         state.reach = self.reach;
         self.bands = bands;
+        let now = Viewpoint {
+            camera,
+            view: self.view,
+            bands,
+            reach: self.reach,
+        };
+        if self.ordered.is_none_or(|then| now.reorders(&then)) {
+            self.ordered = Some(now);
+            self.order_version += 1;
+        }
         let moved = (0..3)
             .map(|a| (camera[a] - state.ordered_for[a]).powi(2))
             .sum::<f64>()
@@ -1319,7 +1698,7 @@ impl Loader {
         // camera has gone a little way, not on every Voxel.
         let queued = !state.queue.is_empty() || !self.outbox.is_empty();
         let turned = turned(state.view, state.ordered_view);
-        if (reclass || turned || moved > bands.d0() / 16.0) && queued {
+        if (reclass || turned || moved > reorder_distance(bands)) && queued {
             state.stale = true;
         }
         state.cancelled.extend(self.cancels.drain(..));
@@ -1342,6 +1721,8 @@ impl Loader {
             .extend(self.outbox.drain(..).map(|job| Job { synced, ..job }));
         state.guard.extend(self.guard_outbox.drain(..));
         state.peak_queue = state.peak_queue.max(queued_before.max(state.queue.len()));
+        // Under the same lock, so that the maker has the most urgent jobs before the workers.
+        let batch = self.offer(&mut state);
         let prune = state.prune;
         // A stepped loader has no workers to leave it to, and may not be stepped again for a
         // while.
@@ -1355,6 +1736,76 @@ impl Loader {
         if pushed || prune {
             self.shared.wake.notify_all();
         }
+        if let Some(outside) = &mut self.outside
+            && !batch.is_empty()
+        {
+            outside.maker.ask(batch);
+        }
+    }
+
+    /// Takes from the queue the regions that the outside maker has room for, the most urgent
+    /// first: the asks for them. A family that nothing wants by now is dropped, as a worker would
+    /// drop it.
+    fn offer(&mut self, state: &mut State) -> Vec<RegionAsk> {
+        let mut batch = Vec::new();
+        let (Some(shift), Some(outside)) = (self.region_jobs, &mut self.outside) else {
+            return batch;
+        };
+        let room = outside.room();
+        let mut passed_over = Vec::new();
+        let epoch = self.shared.epoch.load(Atomic::Acquire);
+        while batch.len() < room && passed_over.len() < MOST_PASSED_OVER {
+            let Some(mut job) = state.queue.pop() else {
+                break;
+            };
+            // A family's key is its parent's, one level above the bricks.
+            if job.region.as_ref().is_none_or(|region| {
+                region.cpu_only
+                    || (region.parts.first()).is_some_and(|p| !outside.maker.takes(p.key.0 - 1))
+            }) {
+                passed_over.push(job);
+                continue;
+            }
+            if !keep_wanted(state, &mut job) {
+                continue;
+            }
+            let (camera, bands, reach) = (state.camera, state.bands, state.reach);
+            if let Some(region) = &mut job.region {
+                region.parts.retain(|part| {
+                    let (level, coord) = part.key;
+                    let wanted = reach.class(bands, camera, level, coord).is_some();
+                    if !wanted {
+                        let dropped = Arrival::Dropped(part.key);
+                        self.ready.push_back((part.ticket, epoch, dropped, None));
+                    }
+                    wanted
+                });
+            }
+            if job.families() == 0 {
+                continue;
+            }
+            let urgency = job.urgency_number();
+            batch.push(outside.give(job, shift, epoch, urgency));
+        }
+        state.queue.extend(passed_over);
+        batch
+    }
+
+    /// Takes what the outside maker has finished; what it will not make goes back to the CPU at
+    /// the next [`Loader::sync`].
+    fn collect(&mut self) {
+        let Some(outside) = &mut self.outside else {
+            return;
+        };
+        let collected = outside.collect(&mut self.ready);
+        self.counts.made_outside += collected.made;
+        self.counts.refused += collected.refused;
+        self.outbox.extend(collected.back);
+        if collected.lost {
+            self.counts.lost += 1;
+            self.outside = None;
+            eprintln!("loader: the outside maker of ground is gone; the CPU makes all of it");
+        }
     }
 
     /// Takes the children that have been generated, at most `most` of them (and the jobs that
@@ -1362,86 +1813,26 @@ impl Loader {
     /// ([`brick_store::BrickStore::hold_children`]). Taking them in lets the workers go on.
     pub fn receive(&mut self, most: usize) -> Vec<Arrival> {
         self.assert_alive();
+        self.collect();
         let mut out = Vec::new();
         let mut counted = 0;
         let mut taken = 0;
         while counted < most {
-            match self.arrivals.try_recv() {
-                Ok((ticket, epoch, arrival, stamps)) => {
-                    taken += 1;
-                    // A job that was dropped is not made: its near-zero `made` would pull the
-                    // means down, so only what was generated is in the latency (#251).
-                    if let Some(stamps) = stamps.filter(|_| !matches!(arrival, Arrival::Dropped(_)))
-                    {
-                        self.latency.add(&stamps, Instant::now());
+            // An outside maker's first: it was not counted in `ahead`.
+            let sent = match self.ready.pop_front() {
+                Some(sent) => sent,
+                None => match self.arrivals.try_recv() {
+                    Ok(sent) => {
+                        taken += 1;
+                        sent
                     }
-                    match arrival {
-                        Arrival::Children {
-                            key,
-                            bricks,
-                            water,
-                            plants,
-                            answers,
-                        } => {
-                            match self.requested.get(&key) {
-                                Some(request) if request.ticket == ticket => {
-                                    let stale = epoch < request.edited;
-                                    self.requested.remove(&key);
-                                    if stale {
-                                        // Older than an Edit under it: asked for again.
-                                        out.push(Arrival::Stale(key));
-                                        continue;
-                                    }
-                                }
-                                // Given up on, or asked for again since: held all the same, the
-                                // children being what the generator makes, unless an Edit came
-                                // while they were on their way.
-                                _ if epoch < self.shared.epoch.load(Atomic::Acquire) => continue,
-                                _ => {}
-                            }
-                            counted += 1;
-                            out.push(Arrival::Children {
-                                key,
-                                bricks,
-                                water,
-                                plants,
-                                answers,
-                            });
-                        }
-                        Arrival::Plant { key, brick, solid } => {
-                            counted += 1;
-                            if self.plant_requested.get(&key) == Some(&ticket) {
-                                self.plant_requested.remove(&key);
-                                out.push(Arrival::Plant { key, brick, solid });
-                            }
-                        }
-                        Arrival::Dropped(key) => {
-                            // A brick asked for again since is not given up on by the old
-                            // request's end.
-                            if self.requested.get(&key).is_some_and(|r| r.ticket == ticket) {
-                                self.requested.remove(&key);
-                                out.push(Arrival::Dropped(key));
-                            }
-                        }
-                        Arrival::Stale(_) => unreachable!("made here, not by a worker"),
-                        Arrival::Guard {
-                            cell,
-                            bricks,
-                            water,
-                        } => {
-                            counted += 1;
-                            self.guard_asked.remove(&cell);
-                            out.push(Arrival::Guard {
-                                cell,
-                                bricks,
-                                water,
-                            });
-                        }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        panic!("the ring loader's threads are gone")
                     }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => panic!("the ring loader's threads are gone"),
-            }
+                },
+            };
+            counted += usize::from(self.take_in(sent, &mut out));
         }
         if taken > 0 {
             self.shared.ahead.fetch_sub(taken, Atomic::Relaxed);
@@ -1450,6 +1841,81 @@ impl Loader {
             self.shared.wake.notify_all();
         }
         out
+    }
+
+    /// Takes in one arrival, to the end of `out` if it still counts. Whether it counts against
+    /// what may be taken in at once: a job that was dropped or thrown away does not.
+    fn take_in(&mut self, sent: Sent, out: &mut Vec<Arrival>) -> bool {
+        let (ticket, epoch, arrival, stamps) = sent;
+        // A job that was dropped is not made: its near-zero `made` would pull the
+        // means down, so only what was generated is in the latency (#251).
+        if let Some(stamps) = stamps.filter(|_| !matches!(arrival, Arrival::Dropped(_))) {
+            self.latency.add(&stamps, Instant::now());
+        }
+        match arrival {
+            Arrival::Children {
+                key,
+                bricks,
+                water,
+                plants,
+                answers,
+            } => {
+                match self.requested.get(&key) {
+                    Some(request) if request.ticket == ticket => {
+                        let stale = epoch < request.edited;
+                        self.forget_requested(key);
+                        if stale {
+                            // Older than an Edit under it: asked for again.
+                            out.push(Arrival::Stale(key));
+                            return false;
+                        }
+                    }
+                    // Given up on, or asked for again since: held all the same, the
+                    // children being what the generator makes, unless an Edit came
+                    // while they were on their way.
+                    _ if epoch < self.shared.epoch.load(Atomic::Acquire) => return false,
+                    _ => {}
+                }
+                out.push(Arrival::Children {
+                    key,
+                    bricks,
+                    water,
+                    plants,
+                    answers,
+                });
+                true
+            }
+            Arrival::Plant { key, brick, solid } => {
+                if self.plant_requested.get(&key) == Some(&ticket) {
+                    self.plant_requested.remove(&key);
+                    out.push(Arrival::Plant { key, brick, solid });
+                }
+                true
+            }
+            Arrival::Dropped(key) => {
+                // A brick asked for again since is not given up on by the old
+                // request's end.
+                if self.requested.get(&key).is_some_and(|r| r.ticket == ticket) {
+                    self.forget_requested(key);
+                    out.push(Arrival::Dropped(key));
+                }
+                false
+            }
+            Arrival::Stale(_) => unreachable!("made here, not by a worker"),
+            Arrival::Guard {
+                cell,
+                bricks,
+                water,
+            } => {
+                self.guard_asked.remove(&cell);
+                out.push(Arrival::Guard {
+                    cell,
+                    bricks,
+                    water,
+                });
+                true
+            }
+        }
     }
 
     /// How long the jobs that were taken in waited, by class and part, since the start (#251).
@@ -1556,26 +2022,75 @@ struct Viewpoint {
     reach: Reach,
 }
 
+impl Viewpoint {
+    /// Whether the order for this is not the order for `then` ([`Loader::order_version`]).
+    fn reorders(&self, then: &Self) -> bool {
+        let moved = (0..3)
+            .map(|a| (self.camera[a] - then.camera[a]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        self.bands != then.bands
+            || self.reach != then.reach
+            || turned(self.view, then.view)
+            || moved > reorder_distance(self.bands)
+    }
+}
+
+/// How far the camera goes before the queue is put in order again.
+fn reorder_distance(bands: Bands) -> f64 {
+    bands.d0() / 16.0
+}
+
 /// `jobs` in order for `from` (see [`Job`]'s order): a shard of the queue, which a worker does
 /// with the lock let go of.
 fn reordered(mut jobs: Vec<Job>, from: Viewpoint) -> BinaryHeap<Job> {
+    let at = from.reach.from(from.camera);
+    for job in &mut jobs {
+        place(job, &from, at);
+    }
+    BinaryHeap::from(jobs)
+}
+
+/// Sets what orders `job` for `from`, whose reach as the classes are made of it is `at`: for a
+/// region's job, that of the most urgent of its families.
+fn place(job: &mut Job, from: &Viewpoint, at: Placed) {
     let Viewpoint {
         camera,
         view,
         bands,
-        reach,
-    } = from;
-    let at = reach.from(camera);
-    for job in &mut jobs {
-        let (level, coord) = order_key(job);
+        ..
+    } = *from;
+    let one = |job: &mut Job, (level, coord): Key| {
         job.distance = brick_distance(camera, level, coord);
         job.too_coarse = too_coarse(bands, level, job.distance);
         // One that nothing wants now keeps the class it had: a worker drops it.
         job.class = at.class(bands, level, coord).unwrap_or(job.class);
         job.near = near(bands, job.distance);
         job.outside = !job.near && out_of_view(view, camera, level, coord);
-    }
-    BinaryHeap::from(jobs)
+    };
+    let Some(batch) = &job.region else {
+        let key = order_key(job);
+        one(job, key);
+        return;
+    };
+    let lead = batch
+        .parts
+        .iter()
+        .map(|part| {
+            let mut family = Job {
+                key: part.key,
+                region: None,
+                ..*job
+            };
+            one(&mut family, part.key);
+            family
+        })
+        .max()
+        .expect("a region's job has a family");
+    *job = Job {
+        region: job.region.take(),
+        ..lead
+    };
 }
 
 /// What a worker finds when it looks at the queue.
@@ -1646,7 +2161,7 @@ fn work_on_queue<'a>(
         }
         let before = jobs.len();
         if !cancelled.is_empty() {
-            jobs.retain(|job| !cancelled.contains(&job.ticket));
+            jobs.retain_mut(|job| job.keep(|ticket| !cancelled.contains(&ticket)));
         }
         let dropped = before - jobs.len();
         let shard = match order {
@@ -1728,18 +2243,17 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
                 // the rest of the queue is in shards that workers have out.
                 return Next::Idle(state);
             };
+            let mut job = job;
             state.since_guard += 1;
-            let given_up = state
-                .pass
-                .as_ref()
-                .is_some_and(|pass| pass.cancelled.contains(&job.ticket));
-            if state.cancelled.remove(&job.ticket) || given_up {
+            if !keep_wanted(&mut state, &mut job) {
                 continue;
             }
+            split_coarse(&mut state, &mut job);
+            let families = job.families();
             // In flight before ahead, so that no one who sees the job counted in
             // `ahead` can see it not in flight (see `Loader::in_flight`).
-            shared.working.fetch_add(1, Atomic::AcqRel);
-            shared.ahead.fetch_add(1, Atomic::AcqRel);
+            shared.working.fetch_add(families, Atomic::AcqRel);
+            shared.ahead.fetch_add(families, Atomic::AcqRel);
             return Next::Job(job, state.camera, state.bands, state.reach);
         }
         // No job to take: there is time for more of the pass.
@@ -1751,18 +2265,95 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
     }
 }
 
-/// What a worker makes of `job`: the children of its brick, or the news that the camera has gone
-/// from it. Runs with no lock held.
-fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: Reach) -> Arrival {
-    let (level, coord) = job.key;
-    if job.plant {
+/// Takes out of `job`, taken from the queue, the families that have been given up on: false if
+/// none is left.
+fn keep_wanted(state: &mut State, job: &mut Job) -> bool {
+    let State {
+        cancelled, pass, ..
+    } = state;
+    job.keep(|ticket| {
+        let given_up = pass
+            .as_ref()
+            .is_some_and(|pass| pass.cancelled.contains(&ticket));
+        !cancelled.remove(&ticket) && !given_up
+    })
+}
+
+/// Leaves `job`, a job of a coarse region, with its first family, and queues the rest again.
+fn split_coarse(state: &mut State, job: &mut Job) {
+    let Some(batch) = &mut job.region else {
+        return;
+    };
+    let made_level = batch.parts[0].key.0 - 1;
+    if made_level < SPLIT_FROM_LEVEL || batch.parts.len() == 1 {
+        return;
+    }
+    let parts = batch.parts.split_off(1);
+    let cpu_only = batch.cpu_only;
+    let mut rest = Job {
+        region: Some(Box::new(Batch { parts, cpu_only })),
+        ..*job
+    };
+    let from = Viewpoint {
+        camera: state.camera,
+        view: state.view,
+        bands: state.bands,
+        reach: state.reach,
+    };
+    place(&mut rest, &from, from.reach.from(from.camera));
+    state.queue.extend([rest]);
+}
+
+/// Makes the families of `job` one after another and sends each as it is made, so that none waits
+/// for the rest. False if nobody is there to take them.
+fn make(
+    shared: &Shared,
+    arrivals: &Sender<Sent>,
+    job: &Job,
+    camera: [f64; 3],
+    bands: Bands,
+    reach: Reach,
+) -> bool {
+    (0..job.families()).all(|i| {
+        let part = job.part(i);
+        let started = Instant::now();
+        let epoch = shared.epoch.load(Atomic::Acquire);
+        let arrival = generate(shared, part, job.plant, camera, bands, reach);
+        let finished = Instant::now();
+        shared.generating_ns.fetch_add(
+            u64::try_from((finished - started).as_nanos()).unwrap_or(u64::MAX),
+            Atomic::Relaxed,
+        );
+        let stamps = Stamps {
+            class: job.class,
+            asked: job.asked,
+            synced: job.synced,
+            started,
+            finished,
+        };
+        complete(shared, arrivals, part.ticket, epoch, arrival, Some(stamps))
+    })
+}
+
+/// What a worker makes of one family: the children of its brick, or the news that the camera has
+/// gone from it; with `plant`, a Plant pass. Runs with no lock held.
+fn generate(
+    shared: &Shared,
+    part: Part,
+    plant: bool,
+    camera: [f64; 3],
+    bands: Bands,
+    reach: Reach,
+) -> Arrival {
+    let (level, coord) = part.key;
+    if plant {
         // A Plant pass is never dropped: the brick is ground-only and drawn until it comes,
         // and it is made from the source, whatever the camera has done since.
         let brick = shared.source.plant_brick(level, coord);
         let solid = level > 0 && shared.source.solid_below(level, coord);
         shared.generated.fetch_add(1, Atomic::Relaxed);
         return Arrival::Plant {
-            key: job.key,
+            key: part.key,
             brick,
             solid,
         };
@@ -1772,30 +2363,20 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
     // `Bands::split`), so that a job is only dropped for a brick that the camera has really
     // left.
     if reach.class(bands, camera, level, coord).is_some() {
-        let kids = coord.children();
-        let held = |c: BrickCoord| {
-            kids.iter()
-                .position(|&k| k == c)
-                .is_some_and(|i| job.held >> i & 1 == 1)
-        };
-        let (bricks, plants, generated) =
-            children_generated_plants(&*shared.source, level, coord, held);
+        // The CPU maker of regions (#768), and of a family by itself.
+        let making = Instant::now();
+        let family = Family::make(&*shared.source, level, coord, part.held);
+        if level == 1 {
+            let ns = u64::try_from(making.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            CPU_FAMILIES.fetch_add(1, Atomic::Relaxed);
+            CPU_MAKE_NS.fetch_add(ns, Atomic::Relaxed);
+        }
         shared
             .generated
-            .fetch_add(generated as u64, Atomic::Relaxed);
-        let water = children_water(&*shared.source, level - 1, &bricks);
-        // Asked here, where what generated the bricks has just asked most of it, and not by the
-        // scene thread of the store (#544).
-        let answers = ChildAnswers::of(&*shared.source, level, coord);
-        Arrival::Children {
-            key: job.key,
-            bricks,
-            water,
-            plants,
-            answers,
-        }
+            .fetch_add(family.generated as u64, Atomic::Relaxed);
+        Arrival::of(part.key, family)
     } else {
-        Arrival::Dropped(job.key)
+        Arrival::Dropped(part.key)
     }
 }
 
@@ -1893,24 +2474,14 @@ fn work(shared: &Shared, arrivals: &Sender<Sent>) {
                 }
             }
         };
-        let began = Instant::now();
-        let epoch = shared.epoch.load(Atomic::Acquire);
-        let arrival = generate(shared, &job, camera, bands, reach);
-        shared
-            .generating_ns
-            .fetch_add(nanos(began), Atomic::Relaxed);
-        let stamps = Stamps {
-            class: job.class,
-            asked: job.asked,
-            synced: job.synced,
-            started: began,
-            finished: Instant::now(),
-        };
-        if !complete(shared, arrivals, job.ticket, epoch, arrival, Some(stamps)) {
+        if !make(shared, arrivals, &job, camera, bands, reach) {
             return;
         }
     }
 }
+
+#[cfg(test)]
+mod region_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1929,6 +2500,7 @@ mod tests {
             held: 0,
             asked: Instant::now(),
             synced: Instant::now(),
+            region: None,
         }
     }
 

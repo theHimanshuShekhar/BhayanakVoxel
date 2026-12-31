@@ -15,7 +15,7 @@ pub(crate) const TILE_BYTES: u64 = POINTS as u64 * 8;
 /// The most tiles of one batch: 64 workgroups each, of the 65535 a dispatch can have.
 pub(crate) const MOST_TILES: usize = 1023;
 /// The most ridged corner vectors of one batch.
-pub(crate) const MOST_CORNERS: u32 = 1 << 21;
+pub(crate) const MOST_CORNERS: u32 = 65535 * 64;
 /// A batch that is not back in this long is taken for a lost device.
 const GIVE_UP: Duration = Duration::from_secs(5);
 const NO_PAGE: u32 = u32::MAX;
@@ -133,6 +133,21 @@ pub(crate) struct Ran {
     pub gpu_ms: f64,
 }
 
+/// The timestamps of a recorded batch: the first pass writes query 0 of `set`, and with `end`
+/// the last writes query 1.
+pub(crate) struct Timing<'a> {
+    pub set: &'a wgpu::QuerySet,
+    pub end: bool,
+}
+
+/// One batch handed to the GPU and not yet read back.
+pub(crate) struct Flight {
+    staging: Grow,
+    done: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    submitted: Instant,
+    tiles: usize,
+}
+
 /// The shader, its pipelines and the world data of one Planet on the GPU.
 pub(crate) struct Pass {
     device: wgpu::Device,
@@ -151,8 +166,13 @@ pub(crate) struct Pass {
     out: Grow,
     corners: Grow,
     status: Grow,
-    staging: Grow,
+    /// Read back buffers no batch is using.
+    spare: Vec<Grow>,
     timer: Option<Timer>,
+    /// When the last batch was seen to be done.
+    done_at: Instant,
+    /// [`GIVE_UP`], which a test shortens.
+    pub(crate) give_up: Duration,
 }
 
 /// Runs `build` under the device's error scopes, which are this thread's, so that what it does
@@ -324,11 +344,9 @@ impl Pass {
                 "heights status",
                 Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
             ),
-            staging: Grow::new(
-                device,
-                "heights read back",
-                Usage::MAP_READ | Usage::COPY_DST,
-            ),
+            spare: Vec::new(),
+            give_up: GIVE_UP,
+            done_at: Instant::now(),
             timer,
         }
     }
@@ -338,9 +356,7 @@ impl Pass {
         self.pages.slots()
     }
 
-    /// Makes `keys` in one submission. `pages` is every page they read, no page twice.
-    ///
-    /// The batch must fit: at most [`MOST_TILES`] tiles and [`Pass::slots`] pages.
+    /// Makes `keys` in one submission and waits for it: [`Pass::submit`] and [`Pass::collect`].
     pub fn run(
         &mut self,
         maker: &HeightMaker<'_>,
@@ -348,46 +364,78 @@ impl Pass {
         pages: &[u32],
         threads: usize,
     ) -> Result<Ran, String> {
-        assert!(keys.len() <= MOST_TILES);
         if keys.is_empty() {
             return Ok(Ran {
                 tiles: Vec::new(),
                 gpu_ms: 0.0,
             });
         }
+        let mut flight = self.submit(maker, keys, pages, threads)?;
+        loop {
+            if let Some(ran) = self.collect(&mut flight, threads)? {
+                return Ok(ran);
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+
+    /// Hands `keys` to the GPU as one submission, without waiting for it. `pages` is every page
+    /// they read, no page twice.
+    ///
+    /// The batch must fit: at least one tile, at most [`MOST_TILES`] tiles and [`Pass::slots`]
+    /// pages. Batches are made in the order they are handed in.
+    pub fn submit(
+        &mut self,
+        maker: &HeightMaker<'_>,
+        keys: &[TileKey],
+        pages: &[u32],
+        threads: usize,
+    ) -> Result<Flight, String> {
+        assert!(!keys.is_empty() && keys.len() <= MOST_TILES);
         let device = self.device.clone();
-        let started = Instant::now();
-        let out_bytes = keys.len() as u64 * TILE_BYTES;
-        let status_bytes = keys.len() as u64 * 4;
-        let submitted = scoped(&device, || self.submit(maker, keys, pages, threads))??;
-        let (sender, receiver) = mpsc::channel();
-        let staging = &self.staging.buffer;
-        staging.map_async(wgpu::MapMode::Read, .., move |result| {
+        let mut staging = self.spare.pop().unwrap_or_else(|| {
+            let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+            Grow::new(&device, "heights read back", usage)
+        });
+        let submitted = scoped(&device, || {
+            self.encode(&mut staging, maker, keys, pages, threads)
+        })??;
+        let (sender, done) = mpsc::channel();
+        let mapped = staging.buffer.clone();
+        mapped.map_async(wgpu::MapMode::Read, .., move |result| {
             // Nobody listens once the pass has given up.
             let _ = sender.send(result);
         });
-        // Not a blocking wait: the frame thread submits to the same device.
-        loop {
-            device
-                .poll(wgpu::PollType::Poll)
-                .map_err(|e| format!("the device did not answer: {e}"))?;
-            match receiver.try_recv() {
-                Ok(result) => {
-                    result.map_err(|e| format!("the heights could not be read back: {e}"))?;
-                    break;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err("the read back was dropped".to_string());
-                }
-                Err(mpsc::TryRecvError::Empty) if submitted.elapsed() > GIVE_UP => {
-                    return Err("the GPU did not finish in time".to_string());
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    std::thread::sleep(Duration::from_micros(100));
-                }
+        Ok(Flight {
+            staging,
+            done,
+            submitted,
+            tiles: keys.len(),
+        })
+    }
+
+    /// What `flight` gave, or `None` while the GPU is still at it. It never blocks: the frame
+    /// thread submits to the same device. Once it has given something, the flight is over.
+    pub fn collect(&mut self, flight: &mut Flight, threads: usize) -> Result<Option<Ran>, String> {
+        self.device
+            .poll(wgpu::PollType::Poll)
+            .map_err(|e| format!("the device did not answer: {e}"))?;
+        match flight.done.try_recv() {
+            Ok(result) => {
+                result.map_err(|e| format!("the heights could not be read back: {e}"))?;
             }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err("the read back was dropped".to_string());
+            }
+            Err(mpsc::TryRecvError::Empty) if flight.submitted.elapsed() > self.give_up => {
+                return Err("the GPU did not finish in time".to_string());
+            }
+            Err(mpsc::TryRecvError::Empty) => return Ok(None),
         }
-        let range = self
+        let count = flight.tiles;
+        let out_bytes = count as u64 * TILE_BYTES;
+        let status_bytes = count as u64 * 4;
+        let range = flight
             .staging
             .buffer
             .get_mapped_range(..)
@@ -404,9 +452,11 @@ impl Pass {
             }
             None => None,
         }
-        .unwrap_or_else(|| started.elapsed().as_secs_f64() * 1000.0);
+        // Without timestamps: since the batch before was done, if that is later.
+        .unwrap_or_else(|| flight.submitted.max(self.done_at).elapsed().as_secs_f64() * 1000.0);
+        self.done_at = Instant::now();
         let lacking: &[u8] = &bytes[out_bytes as usize..][..status_bytes as usize];
-        let numbered: Vec<usize> = (0..keys.len()).collect();
+        let numbered: Vec<usize> = (0..count).collect();
         let tiles = machine::par_map(&numbered, 4, threads, |&n| {
             if lacking[4 * n..4 * n + 4] != [0; 4] {
                 return None;
@@ -424,18 +474,97 @@ impl Pass {
             Some(tile)
         });
         drop(range);
-        self.staging.buffer.unmap();
-        Ok(Ran { tiles, gpu_ms })
+        flight.staging.buffer.unmap();
+        let usage = flight.staging.usage;
+        let empty = Grow::new(&self.device, "heights read back", usage);
+        self.spare
+            .push(std::mem::replace(&mut flight.staging, empty));
+        Ok(Some(Ran { tiles, gpu_ms }))
     }
 
-    /// Uploads what the batch reads, and submits its passes. Returns when.
-    fn submit(
+    /// Uploads what the batch reads, and submits its passes, which copy the result to
+    /// `staging`. Returns when.
+    fn encode(
         &mut self,
+        staging: &mut Grow,
         maker: &HeightMaker<'_>,
         keys: &[TileKey],
         pages: &[u32],
         threads: usize,
     ) -> Result<Instant, String> {
+        let out_bytes = keys.len() as u64 * TILE_BYTES;
+        let status_bytes = keys.len() as u64 * 4;
+        let times_at = (out_bytes + status_bytes).next_multiple_of(8);
+        staging.at_least(&self.device, times_at + 16);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tile heights"),
+            });
+        let set = self.timer.as_ref().map(|timer| timer.set.clone());
+        let timing = set.as_ref().map(|set| Timing { set, end: true });
+        self.record(&mut encoder, maker, keys, pages, threads, timing)?;
+        let staging = &staging.buffer;
+        encoder.copy_buffer_to_buffer(&self.out.buffer, 0, staging, 0, out_bytes);
+        encoder.copy_buffer_to_buffer(&self.status.buffer, 0, staging, out_bytes, status_bytes);
+        if let Some(timer) = &self.timer {
+            encoder.resolve_query_set(&timer.set, 0..2, &timer.resolve, 0);
+            encoder.copy_buffer_to_buffer(&timer.resolve, 0, staging, times_at, 16);
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(Instant::now())
+    }
+
+    /// The heights of the last recorded batch: (ground, ice) a point, tile by tile.
+    pub fn heights(&self) -> &wgpu::Buffer {
+        &self.out.buffer
+    }
+
+    /// A word a tile of the last recorded batch: not 0 where the CPU must make the tile.
+    pub fn status(&self) -> &wgpu::Buffer {
+        &self.status.buffer
+    }
+
+    /// GPU bytes of the pass's buffers, but for the read backs of batches in flight.
+    pub fn bytes(&self) -> u64 {
+        let fixed = [
+            &self.world,
+            &self.batch,
+            &self.pool,
+            &self.page_table,
+            &self.glacier,
+        ];
+        let grown = [
+            &self.work,
+            &self.strata,
+            &self.out,
+            &self.corners,
+            &self.status,
+        ];
+        (fixed.into_iter())
+            .chain(
+                grown
+                    .into_iter()
+                    .chain(&self.spare)
+                    .map(|grow| &grow.buffer),
+            )
+            .map(wgpu::Buffer::size)
+            .sum()
+    }
+
+    /// Records into `encoder` the passes that make `keys`, for work later in the same encoder
+    /// (the brick fill, #562) to read [`Pass::heights`] and [`Pass::status`]. The limits are
+    /// [`Pass::submit`]'s, and `encoder` must be submitted before the next call.
+    pub fn record(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        maker: &HeightMaker<'_>,
+        keys: &[TileKey],
+        pages: &[u32],
+        threads: usize,
+        timing: Option<Timing<'_>>,
+    ) -> Result<(), String> {
+        assert!(!keys.is_empty() && keys.len() <= MOST_TILES);
         let batch = maker.batch(keys, threads);
         if batch.corners > MOST_CORNERS {
             return Err(format!("{} ridged corners in one batch", batch.corners));
@@ -479,13 +608,9 @@ impl Pass {
         self.queue
             .write_buffer(&self.batch, 0, bytemuck::cast_slice(&numbers));
 
-        let out_bytes = keys.len() as u64 * TILE_BYTES;
-        let status_bytes = keys.len() as u64 * 4;
-        let times_at = (out_bytes + status_bytes).next_multiple_of(8);
-        self.out.at_least(device, out_bytes);
-        self.status.at_least(device, status_bytes);
+        self.out.at_least(device, keys.len() as u64 * TILE_BYTES);
+        self.status.at_least(device, keys.len() as u64 * 4);
         self.corners.at_least(device, 8 * u64::from(batch.corners));
-        self.staging.at_least(device, times_at + 16);
 
         let buffers = [
             &self.world,
@@ -511,47 +636,42 @@ impl Pass {
             layout: &self.layout,
             entries: &entries,
         });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("tile heights"),
-        });
         encoder.clear_buffer(&self.status.buffer, 0, None);
         let writes = |first: bool, last: bool| {
-            (self.timer.as_ref())
-                .filter(|_| first || last)
-                .map(|timer| wgpu::ComputePassTimestampWrites {
-                    query_set: &timer.set,
+            timing.as_ref().and_then(|timing| {
+                let last = last && timing.end;
+                (first || last).then(|| wgpu::ComputePassTimestampWrites {
+                    query_set: timing.set,
                     beginning_of_pass_write_index: first.then_some(0),
                     end_of_pass_write_index: last.then_some(1),
                 })
+            })
         };
         let corner_groups = batch.corners.div_ceil(64);
         if corner_groups > 0 {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            // Neither pass is a pass of the frame, so both are "untimed" to the frame's `Profiler`
+            // only: the services that record them submit on their own threads, where that cannot
+            // be, and measure the GPU time of these passes with timestamps of their own.
+            let descriptor = wgpu::ComputePassDescriptor {
                 label: Some("ridged corners"),
                 timestamp_writes: writes(true, false),
-            });
+            };
+            let mut pass = encoder.begin_compute_pass(&descriptor); // untimed
             pass.set_pipeline(&self.corners_pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(corner_groups, 1, 1);
         }
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let descriptor = wgpu::ComputePassDescriptor {
                 label: Some("tile heights"),
                 timestamp_writes: writes(corner_groups == 0, true),
-            });
+            };
+            let mut pass = encoder.begin_compute_pass(&descriptor); // untimed
             pass.set_pipeline(&self.heights_pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(keys.len() as u32 * (POINTS as u32 / 64), 1, 1);
         }
-        let staging = &self.staging.buffer;
-        encoder.copy_buffer_to_buffer(&self.out.buffer, 0, staging, 0, out_bytes);
-        encoder.copy_buffer_to_buffer(&self.status.buffer, 0, staging, out_bytes, status_bytes);
-        if let Some(timer) = &self.timer {
-            encoder.resolve_query_set(&timer.set, 0..2, &timer.resolve, 0);
-            encoder.copy_buffer_to_buffer(&timer.resolve, 0, staging, times_at, 16);
-        }
-        self.queue.submit([encoder.finish()]);
-        Ok(Instant::now())
+        Ok(())
     }
 }
 
