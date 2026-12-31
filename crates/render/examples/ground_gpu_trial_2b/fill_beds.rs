@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use brick_store::BrickCoord;
 use planet_gen::planet::{PictureGround, Planet};
-use planet_gen::trial::whole;
+use planet_gen::trial::{TT_CARVE, TT_EXPOSE, TT_FILL, take_times, whole};
 use wgpu::util::DeviceExt;
 
 use super::part1::{self, BiomeRowGpu, BrickGpu, Ground, NodeGpu, PATCH_NODES};
@@ -441,65 +441,77 @@ fn against_today(made: &Made, today: &[i32], ours: &[(&str, &[i32])], iced: &[bo
     }
 }
 
-/// The CPU copy of the fill against today's whole brick on the same bricks, on 1 and 16 threads:
-/// one warm-up, then the two in alternating order; the median of 7 runs of each. The copy's time
-/// is the fill alone, with heights, bed words and nodes made before.
+/// The CPU copy of the fill against today's brick on the same bricks, on 1 and 16 threads: one
+/// warm-up, then the runs in alternating order; the median of 7 runs of each. Times are thread
+/// time for one brick. The copy's time is the fill alone, with heights, bed words and nodes made
+/// before. Today's "voxels part" is its terrain fill less exposed faces and carving.
 fn speed(planet: &Planet, made: &Made, block: &Block, words: &[i32], beds: &[i32]) {
     const RUNS: usize = 7;
     let biomes = part1::biome_rows();
     let bricks: Vec<usize> = (0..made.bricks.len()).collect();
+    // Summed over the bricks: the whole brick, its terrain fill and the fill's voxels part.
     let today = |threads: usize| {
-        let began = std::time::Instant::now();
-        let out = machine::par_map(&bricks, 4, threads, |&b| {
-            planet.brick(made.samples[b].coord)
+        let each = machine::par_map(&bricks, 4, threads, |&b| {
+            let _ = take_times();
+            let began = std::time::Instant::now();
+            std::hint::black_box(planet.brick(made.samples[b].coord));
+            let whole = began.elapsed().as_nanos() as u64;
+            let t = take_times();
+            let voxels = t[TT_FILL].saturating_sub(t[TT_EXPOSE] + t[TT_CARVE]);
+            [whole, t[TT_FILL], voxels]
         });
-        std::hint::black_box(&out);
-        super::ms(began)
+        each.iter()
+            .fold([0; 3], |sum, t| std::array::from_fn(|a| sum[a] + t[a]))
     };
-    let copy = |threads: usize, banded: bool| {
-        let began = std::time::Instant::now();
-        let out = machine::par_map(&bricks, 4, threads, |&b| {
+    let copy = |threads: usize, banded: bool| -> u64 {
+        let each = machine::par_map(&bricks, 4, threads, |&b| {
+            let began = std::time::Instant::now();
             let nodes = &made.nodes[b * PATCH_NODES..][..PATCH_NODES];
             let ground = Ground::Tiles {
                 spot: block.spots[b],
                 words,
                 banded,
             };
-            std::array::from_fn::<i32, VOXELS, _>(|v| {
+            let out = std::array::from_fn::<i32, VOXELS, _>(|v| {
                 part1::fill_voxel_from(&made.bricks[b], nodes, &ground, beds, &biomes, v)
-            })
+            });
+            std::hint::black_box(&out);
+            began.elapsed().as_nanos() as u64
         });
-        std::hint::black_box(&out);
-        super::ms(began)
+        each.iter().sum()
     };
     println!(
         "\n## CPU copy of the fill against today's brick ({} bricks, median of {RUNS} runs)",
         bricks.len()
     );
-    println!("| threads | today's whole brick, us | copy, no beds, us | copy, beds, us |");
-    println!("|--:|--:|--:|--:|");
+    println!(
+        "| threads | today: whole brick, us | today: terrain fill, us | today: voxels part, us \
+         | copy, no beds, us | copy, beds, us |"
+    );
+    println!("|--:|--:|--:|--:|--:|--:|");
     for threads in [1, 16.min(machine::threads())] {
-        let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        let mut times: [Vec<f64>; 5] = Default::default();
         today(threads);
         copy(threads, true);
         for run in 0..RUNS {
-            if run % 2 == 0 {
-                a.push(today(threads));
-                b.push(copy(threads, false));
-                c.push(copy(threads, true));
-            } else {
-                c.push(copy(threads, true));
-                b.push(copy(threads, false));
-                a.push(today(threads));
+            let order = if run % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] };
+            for side in order {
+                match side {
+                    0 => {
+                        let t = today(threads);
+                        for a in 0..3 {
+                            times[a].push(t[a] as f64);
+                        }
+                    }
+                    side => times[2 + side].push(copy(threads, side == 2) as f64),
+                }
             }
         }
-        let each = |times: &mut Vec<f64>| part1::median(times) * 1e3 / bricks.len() as f64;
-        println!(
-            "| {threads} | {:.2} | {:.2} | {:.2} |",
-            each(&mut a),
-            each(&mut b),
-            each(&mut c)
-        );
+        print!("| {threads} |");
+        for side in &mut times {
+            print!(" {:.2} |", part1::median(side) / 1e3 / bricks.len() as f64);
+        }
+        println!();
     }
 }
 

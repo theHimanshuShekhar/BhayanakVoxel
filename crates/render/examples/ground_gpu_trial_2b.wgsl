@@ -547,7 +547,8 @@ fn corner_hash(k: u32, h: u32, corner: vec3<i32>) -> u32 {
 }
 
 // The ridged corner vector of octave k at the lattice point `corner`, in Q14, packed.
-fn corner_vector(k: u32, corner: vec3<i32>) -> vec2<u32> {
+// `level` is the tile's: its warp leaves out the octaves too fine for it.
+fn corner_vector(k: u32, corner: vec3<i32>, level: u32) -> vec2<u32> {
     if (all(corner == vec3<i32>(0))) {
         return vec2<u32>(0u);
     }
@@ -563,7 +564,7 @@ fn corner_vector(k: u32, corner: vec3<i32>) -> vec2<u32> {
     for (var a = 0u; a < 3u; a = a + 1u) {
         sea[a] = signed_mul(up[a], i32(params.corner.z), 30u);
     }
-    let moved = warp_offset(sea, 0u);
+    let moved = warp_offset(sea, level);
     var w = vec3<i32>(0);
     for (var a = 0u; a < 3u; a = a + 1u) {
         w[a] = signed_mul(up[a], i32(params.corner.y), 30u) + moved[a];
@@ -625,6 +626,7 @@ fn ridge_corners(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let first = boxes[low * 2u];
     let dims = boxes[low * 2u + 1u].xyz;
+    let level = u32(boxes[low * 2u + 1u].w);
     let n = i32(index) - first.w;
     if (n >= dims.x * dims.y * dims.z) {
         return;
@@ -632,7 +634,7 @@ fn ridge_corners(@builtin(global_invocation_id) id: vec3<u32>) {
     let local = vec3<i32>(n % dims.x, (n / dims.x) % dims.y, n / (dims.x * dims.y));
     let k = low % 5u;
     let corner = (first.xyz + local) << vec3<u32>(RIDGE_SHIFTS[k]);
-    corners[index] = corner_vector(k, corner);
+    corners[index] = corner_vector(k, corner, level);
 }
 
 // ---- The Glaciers' ice ------------------------------------------------------------------------

@@ -26,6 +26,8 @@ mod proofs;
 #[path = "ground_gpu_trial_2b/twin_time.rs"]
 mod twin_time;
 
+use std::collections::BTreeSet;
+
 use bytemuck::{Pod, Zeroable};
 use planet_gen::planet::Planet;
 use planet_gen::trial;
@@ -504,21 +506,28 @@ fn up_q30(corner: [i32; 3]) -> [i32; 3] {
     })
 }
 
-/// Where the map is read for the direction `up`: warped as a point at sea level.
-fn warped(params: &Params, up: [i32; 3]) -> [i32; 3] {
+/// Where the map is read for the direction `up`: warped as a point at sea level, with the warp's
+/// octaves that a tile of `level` keeps.
+fn warped(params: &Params, up: [i32; 3], level: u32) -> [i32; 3] {
     let sea = up.map(|c| signed_mul(c, params.corner[2] as i32, 30));
-    let moved = warp_offset(params, sea, 0);
+    let moved = warp_offset(params, sea, level);
     std::array::from_fn(|a| signed_mul(up[a], params.corner[1] as i32, 30) + moved[a])
 }
 
 /// The ridged corner vector of octave `k` at the lattice point `corner`, in Q14, packed: the
 /// formulas of `detail::ridged::corner_vector`.
-fn corner_vector(texels: &Texels, params: &Params, k: usize, corner: [i32; 3]) -> [u32; 2] {
+fn corner_vector(
+    texels: &Texels,
+    params: &Params,
+    level: u32,
+    k: usize,
+    corner: [i32; 3],
+) -> [u32; 2] {
     if corner == [0; 3] {
         return [0; 2];
     }
     let up = up_q30(corner);
-    let w = warped(params, up);
+    let w = warped(params, up, level);
     let (elevation, slope) = texels.grain(params, w);
     let steepness = length_of(slope, 0);
     let smooth = |x: i32, from: i32, span: i32| {
@@ -734,7 +743,8 @@ fn shares(elevation: i32, rough: i32) -> [u32; 3] {
 // ---------------------------------------------------------------------------------------------
 // The ridged layer's boxes of cells: all the CPU makes. A shader pass fills their corner vectors.
 
-/// Per tile and octave a box of cells: (first cell, offset into the corner vectors), (dims, 0).
+/// Per tile and octave a box of cells: (first cell, offset into the corner vectors),
+/// (dims, the tile's level).
 struct Ridges {
     boxes: Vec<[i32; 4]>,
     /// The strata step's cell table (`Strata::cells`).
@@ -774,7 +784,7 @@ fn ridge_tile(params: &Params, tile: &Tile) -> Ridges {
         let dims: [i32; 3] = std::array::from_fn(|a| ((high[a] + margin) >> shift) - first[a] + 2);
         out.boxes
             .push([first[0], first[1], first[2], out.corners as i32]);
-        out.boxes.push([dims[0], dims[1], dims[2], 0]);
+        out.boxes.push([dims[0], dims[1], dims[2], level as i32]);
         out.corners += (dims[0] * dims[1] * dims[2]) as usize;
     }
     out
@@ -816,7 +826,7 @@ fn twin_corners(
             .map(|m| {
                 let local = [m % dims[0], m / dims[0] % dims[1], m / (dims[0] * dims[1])];
                 let corner = std::array::from_fn(|a| (first[a] + local[a]) * RIDGE_CELLS[k]);
-                corner_vector(texels, params, k, corner)
+                corner_vector(texels, params, dims[3] as u32, k, corner)
             })
             .collect::<Vec<_>>()
     });
@@ -861,7 +871,7 @@ fn edge_boxes(params: &Params) -> Ridges {
             // Few places read beyond two edges: finer cells about the point that the warp
             // moves onto the cube corner.
             let up = up_q30(at);
-            let moved = warped(params, up);
+            let moved = warped(params, up, 0);
             let from = std::array::from_fn(|a| {
                 let still = signed_mul(up[a], params.corner[1] as i32, 30);
                 at[a] - ((moved[a] - still) >> 8)
@@ -881,7 +891,7 @@ fn beyond_counts(texels: &Texels, params: &Params, ridges: &Ridges) -> [usize; 2
         for m in 0..dims[0] * dims[1] * dims[2] {
             let local = [m % dims[0], m / dims[0] % dims[1], m / (dims[0] * dims[1])];
             let corner = std::array::from_fn(|a| (first[a] + local[a]) * RIDGE_CELLS[n % 5]);
-            let (_, x, y) = texels.place(warped(params, up_q30(corner)));
+            let (_, x, y) = texels.place(warped(params, up_q30(corner), 0));
             let out = [x, y]
                 .into_iter()
                 .filter(|&c| {
@@ -2273,6 +2283,55 @@ fn main() {
     println!(
         "Points with ice: {has}; with ice and bare texels about them: {mixed}; with ice and \
          texels across a face's edge: {seam}"
+    );
+
+    // From level 10 up, the ridge corners' warp leaves out its finest octaves.
+    let coarse_keys: Vec<part1::TileKey> = places
+        .iter()
+        .flat_map(|&(_, dir)| [10, 12].map(|level| part1::tile_key_for_direction(dir, level, sea)))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let coarse: Vec<Tile> = coarse_keys.iter().map(|&k| Tile::new(k)).collect();
+    let mut ridged_coarse = ridges(&params, &coarse, threads);
+    ridged_coarse.cells = strata.cells(&params, &coarse).words;
+    let (coarse_gpu, _) = trial_gpu.run(&trial_gpu.stages, WORDS, &coarse, &ridged_coarse);
+    let coarse_twin = Twin {
+        texels: &texels,
+        params: &params,
+        salts: part1::detail_salts(SEED),
+        corners: twin_corners(&texels, &params, &ridged_coarse, threads),
+        ice: &ice,
+        strata: &strata,
+    };
+    let coarse_words = coarse_twin.all(&ridged_coarse, &coarse, threads);
+    let unwarped = {
+        let mut boxes = ridged_coarse.boxes.clone();
+        for dims in boxes.iter_mut().skip(1).step_by(2) {
+            dims[3] = 0;
+        }
+        let level_0 = Ridges {
+            boxes,
+            cells: Vec::new(),
+            corners: ridged_coarse.corners,
+        };
+        twin_corners(&texels, &params, &level_0, threads)
+    };
+    println!(
+        "\n## Levels 10 and 12, GPU against CPU twin ({} tiles, {} points)",
+        coarse.len(),
+        coarse.len() * POINTS
+    );
+    differences += count_differences(&coarse_gpu, &coarse_words);
+    println!(
+        "Corner vectors that differ from the level 0 warp's: {} of {}",
+        coarse_twin
+            .corners
+            .iter()
+            .zip(&unwarped)
+            .filter(|(a, b)| a != b)
+            .count(),
+        unwarped.len()
     );
 
     // The cube's edges and corners, with every corner at full strength so no slope is hidden.
