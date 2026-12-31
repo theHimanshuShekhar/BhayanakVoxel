@@ -5703,7 +5703,7 @@ pub(crate) mod tests {
                         along(direction, planet.sea_radius() + surface + over).brick(),
                         level,
                     );
-                    let solid = planet.solid_below(level, coord);
+                    let solid = planet.solid_below_by_columns(level, coord, true);
                     assert_eq!(
                         solid,
                         solid_below_by_the_bounds(planet, level, coord),
@@ -5721,6 +5721,171 @@ pub(crate) mod tests {
             }
         }
         assert!(counts.iter().all(|&n| n > 1000), "{counts:?}");
+    }
+
+    /// Every level 0 brick under `coord` of `level`, or for the coarse ones those that are the
+    /// furthest from the centre (`up`) or the nearest, and every 61st.
+    fn descendants(level: usize, coord: BrickCoord, up: bool) -> Vec<BrickCoord> {
+        let n = 1_i32 << level;
+        let first = coord.0.map(|c| c * n);
+        let mut all: Vec<BrickCoord> = (0..n * n * n)
+            .map(|i| {
+                let at = [i % n, i / n % n, i / n / n];
+                BrickCoord(std::array::from_fn(|a| first[a] + at[a]))
+            })
+            .collect();
+        if level <= 2 {
+            return all;
+        }
+        let out = |c: &BrickCoord| {
+            c.0.map(|c| (i64::from(c) * 8 + 4).pow(2))
+                .iter()
+                .sum::<i64>()
+        };
+        all.sort_by_key(|c| if up { -out(c) } else { out(c) });
+        let rest: Vec<BrickCoord> = all.iter().skip(48).step_by(61).copied().collect();
+        all.truncate(48);
+        all.extend(rest);
+        all
+    }
+
+    /// The first Voxel of the level 0 brick at `coord` that the older Voxel path has no ground at.
+    fn open_in_the_older_path(planet: &Planet, coord: BrickCoord) -> Option<[f64; 3]> {
+        (0..512).find_map(|i| {
+            let local = [i & 7, i >> 3 & 7, i >> 6];
+            let p: [f64; 3] = std::array::from_fn(|a| f64::from(coord.0[a] * 8 + local[a]));
+            (planet.shape.sea + planet.height_in(p, p) - distance(p) <= 0.0).then_some(p)
+        })
+    }
+
+    /// The answers that the shared bounds give (#562) are true of the bricks themselves: nothing
+    /// that is proven solid has an air Voxel in it, and nothing proven air holds anything, at
+    /// every level a loader asks, in every Biome, by the water, on the peaks, the coast, the
+    /// Glaciers and where the Caves are. They are the same on any number of threads, whatever is
+    /// kept.
+    #[test]
+    fn what_the_shared_bounds_prove_is_so_of_the_bricks_on_any_threads() {
+        let planet = planet();
+        let map = planet.map();
+        let size = map.size();
+        let mut places = lines().to_vec();
+        let spawn = planet.spawn();
+        places.push(spawn);
+        let texels = || {
+            (0..6).flat_map(move |f| (0..size).flat_map(move |j| (0..size).map(move |i| (f, i, j))))
+        };
+        let mut of_biome = std::collections::BTreeMap::new();
+        let (mut wet, mut ice) = (0, 0);
+        for (f, i, j) in texels() {
+            let texel = map.texel(f, i, j);
+            let direction = map.texel_direction(f, i, j);
+            let found = of_biome.entry(format!("{:?}", texel.biome)).or_insert(0);
+            wet +=
+                u32::from(texel.lake != NO_LAKE || (texel.drainage >= 112 && texel.elevation >= 0));
+            let coast = (0..4).contains(&texel.elevation);
+            ice += u32::from(under_ice(direction));
+            if *found < 1
+                || wet % 409 == 1
+                || (coast && i % 31 == 0 && j % 31 == 0)
+                || ice % 211 == 1
+            {
+                *found += 1;
+                places.push(direction);
+            }
+        }
+        // The highest ground of the map.
+        let peak = texels()
+            .max_by_key(|&(f, i, j)| map.texel(f, i, j).elevation)
+            .expect("a texel");
+        places.push(map.texel_direction(peak.0, peak.1, peak.2));
+
+        // Bricks in a small patch round each place, from under the ground to just over it.
+        let mut asked = Vec::new();
+        for &direction in &places {
+            let surface = planet.ground_height(direction).max(0.0);
+            for level in 0..=4 {
+                let width = f64::from(BRICK_SIZE << level);
+                for step in [-8, -5, -3, -2, -1, 0, 1, 2, 4] {
+                    let height = surface + f64::from(step) * width / 2.0;
+                    let coord = ancestor(
+                        along(direction, planet.sea_radius() + height).brick(),
+                        level,
+                    );
+                    // And the one beside it, that the ground may run through another way.
+                    asked.push((level, coord));
+                    asked.push((
+                        level,
+                        BrickCoord([coord.0[0] + 1, coord.0[1], coord.0[2] + 1]),
+                    ));
+                }
+            }
+        }
+        let answers = |planet: &Planet, threads| {
+            machine::par_map(&asked, 16, threads, |&(level, coord)| {
+                (
+                    planet.solid_below(level, coord),
+                    planet.air_below(level, coord),
+                )
+            })
+        };
+        let found = answers(planet, machine::threads());
+        for threads in [1, 4] {
+            // Nothing kept from the run before.
+            let fresh = Planet::new(WorldMap::with_radius(SEED, SIZE, TEST_RADIUS));
+            assert!(answers(&fresh, threads) == found, "on {threads} threads");
+        }
+
+        // [filled and solid, only now solid, no longer solid, solid, air]
+        let checked = machine::par_map(
+            &asked.iter().zip(&found).collect::<Vec<_>>(),
+            1,
+            machine::threads(),
+            |&(&(level, coord), &(solid, air))| {
+                let old = planet.solid_below_by_columns(level, coord, true);
+                let filled = level == 0 && planet.filled_under(coord).is_some_and(|f| f.0);
+                if solid {
+                    for child in descendants(level, coord, true) {
+                        let brick = planet.terrain(0, child);
+                        assert_eq!(
+                            brick.solid_mask(),
+                            [u64::MAX; 8],
+                            "level {level} {coord:?} has air in {child:?}"
+                        );
+                        // What is proven now and was not is so of the older path too.
+                        if !old && level <= 1 {
+                            assert_eq!(
+                                open_in_the_older_path(planet, child),
+                                None,
+                                "level {level} {coord:?}, older path, {child:?}"
+                            );
+                        }
+                    }
+                }
+                if air {
+                    for child in descendants(level, coord, false) {
+                        assert!(
+                            planet.brick(child).is_air(),
+                            "level {level} {coord:?} is not air in {child:?}"
+                        );
+                    }
+                }
+                [solid && filled, solid && !old, !solid && old, solid, air].map(u32::from)
+            },
+        );
+        let counts = checked.iter().fold([0; 5], |sum: [u32; 5], one| {
+            std::array::from_fn(|i| sum[i] + one[i])
+        });
+        println!(
+            "{} places, {} asked, [filled and solid, only now solid, no longer solid, solid, air] {counts:?}",
+            places.len(),
+            asked.len()
+        );
+        assert!(
+            counts[0] > 200 && counts[3] > 1000 && counts[4] > 1000,
+            "{counts:?}"
+        );
+        // A shared bound loses next to nothing of what the brick's own bounds prove.
+        assert!(counts[2] * 100 <= counts[3], "{counts:?}");
     }
 
     /// The wide boxes that are answered from the ground alone get the answer that looking for
