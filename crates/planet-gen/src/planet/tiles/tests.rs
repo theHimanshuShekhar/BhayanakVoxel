@@ -1,8 +1,8 @@
 use super::*;
 use crate::distance;
 use crate::planet::Planet;
-use brick_store::{BRICK_SIZE, BrickCoord};
 use crate::planet::tests::planet;
+use brick_store::{BRICK_SIZE, BrickCoord};
 
 /// Keys round the Spawn at levels 0 and 3.
 fn keys(planet: &Planet) -> Vec<Key> {
@@ -100,7 +100,10 @@ fn the_tile_points_beside_a_cube_edge_make_no_step() {
         let next = planet.ground_height([half + 1.5, half - 1.5, z]);
         let step = (one - other).abs();
         let slope = (next - one).abs();
-        assert!(step <= slope + 2.0, "{step} across the edge at {n}, {slope} beside");
+        assert!(
+            step <= slope + 2.0,
+            "{step} across the edge at {n}, {slope} beside"
+        );
     }
 }
 

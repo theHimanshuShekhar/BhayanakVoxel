@@ -48,7 +48,6 @@ mod tiles;
 mod trees;
 mod water;
 
-pub(crate) use tiles::Held as GroundTile;
 pub use crystals::{
     ACCENT_SHARE, CAVE_CHANCE, CAVE_SPACING, CrystalSite, GROUND_CHANCE, HUE_NAMES, HUES,
     MAX_LEVEL as CRYSTAL_MAX_LEVEL, MAX_PRISM_LENGTH, MIN_PRISM_LENGTH, Place,
@@ -58,6 +57,7 @@ pub use crystals::{
 pub use spawn::{
     SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, SafetyRule, Spawn, SpawnStep, View,
 };
+pub(crate) use tiles::Held as GroundTile;
 
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,

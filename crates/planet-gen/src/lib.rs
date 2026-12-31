@@ -155,7 +155,10 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// with the fall flag; and tall falls, where steep rivers side by side join into one stream in a
 /// narrow rock channel. 41 also covers the tree levers (#534), which changed the high end's bytes
 /// a little without a number of their own.
-pub const GENERATOR_VERSION: u32 = 41;
+///
+/// 42 reads the ground from shared height tiles (#562): blended in whole numbers between tile
+/// points, so it differs from 41 by a few Voxels.
+pub const GENERATOR_VERSION: u32 = 42;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
