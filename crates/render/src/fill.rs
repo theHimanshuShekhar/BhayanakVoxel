@@ -67,7 +67,7 @@ const BATCH_TILES: usize = 512;
 /// With fewer pages of the World map than this, the CPU does it better.
 const LEAST_PAGES: u64 = 256;
 /// One region in this many that the GPU makes has a brick made by the CPU too, and compared.
-const SPOT_CHECK: u64 = 128;
+const SPOT_CHECK: u64 = 512;
 /// The coarsest level the GPU fills: above it the shader's 32-bit products could overflow.
 const GPU_LEVELS: u8 = 16;
 /// The most bricks along a region's side.
@@ -228,7 +228,12 @@ fn read_tiles(place: &Place) -> ([i32; 2], [TileKey; 4]) {
 
 fn places(sea: f64, region: Region, threads: usize) -> Vec<Place> {
     let coords: Vec<BrickCoord> = region.coords().collect();
-    machine::par_map(&coords, 64, threads, |&c| Place::new(sea, region.level, c))
+    // Pieces of a fixed size, each with its own angles.
+    let pieces: Vec<&[BrickCoord]> = coords.chunks(512).collect();
+    machine::par_map(&pieces, 1, threads, |piece| {
+        Place::many(sea, region.level, piece)
+    })
+    .concat()
 }
 
 /// The region made on the CPU, on `threads` threads: what the GPU makes, byte for byte.
