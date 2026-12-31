@@ -57,6 +57,7 @@ enum Stage {
     Mixed {
         classes: Vec<u32>,
         gpu_ms: f64,
+        asked: Instant,
     },
 }
 
@@ -81,6 +82,8 @@ pub(super) struct Done {
     pub mixed: Vec<u32>,
     /// What the passes took on the GPU, in ms; from submit to read back without timers.
     pub gpu_ms: f64,
+    /// From the copy of the mixed bricks to having them, in ms.
+    pub readback_ms: f64,
 }
 
 /// A buffer that grows to what is asked of it.
@@ -444,6 +447,7 @@ impl Pass {
                             classes,
                             mixed: Vec::new(),
                             gpu_ms,
+                            readback_ms: 0.0,
                         });
                         continue;
                     }
@@ -455,11 +459,19 @@ impl Pass {
                     let bytes = mixed as u64 * MIXED_BYTES;
                     encoder.copy_buffer_to_buffer(&slot.mixed, 0, &slot.staging, 0, bytes);
                     self.queue.submit([encoder.finish()]);
-                    slot.stage = Stage::Mixed { classes, gpu_ms };
+                    slot.stage = Stage::Mixed {
+                        classes,
+                        gpu_ms,
+                        asked: Instant::now(),
+                    };
                     slot.since = Instant::now();
                     slot.map();
                 }
-                Stage::Mixed { classes, gpu_ms } => {
+                Stage::Mixed {
+                    classes,
+                    gpu_ms,
+                    asked,
+                } => {
                     let used = classes.iter().filter(|&&c| c & MIXED != 0).count();
                     let range = slot
                         .staging
@@ -473,6 +485,7 @@ impl Pass {
                         classes,
                         mixed,
                         gpu_ms,
+                        readback_ms: asked.elapsed().as_secs_f64() * 1e3,
                     });
                 }
             }

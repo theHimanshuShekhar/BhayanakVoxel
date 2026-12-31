@@ -725,6 +725,9 @@ struct Loaded {
     scene: Scene,
     /// Generates what the scene is waiting for, on threads of its own.
     loader: Loader,
+    /// The Planet the loader's source reads, and the GPU maker of regions if one was asked for
+    /// (#562's trial): it wants nothing until it is given a device.
+    gpu_regions: Option<(Planet, loader::gpu_maker::Handle)>,
     camera: Camera,
     /// A point on the ground to put the character down on.
     ground: [f64; 3],
@@ -1113,6 +1116,12 @@ fn load_with_save(
         bands,
         loader::workers_for(cores),
     );
+    // The GPU maker of regions (#562's trial) wants nothing until it has a device.
+    let gpu_regions = loader::gpu_maker::wanted().then(|| {
+        let (maker, handle) = loader::gpu_maker::maker();
+        loader.set_maker(Box::new(maker));
+        (planet.clone(), handle)
+    });
     loader.reserve(room.waiting);
     loader.request_guard(GUARD_FIRST, RING_LEVELS - 1, later);
     // The bricks the Guard leaves to split are asked for here, as load time, and not in the first
@@ -1161,6 +1170,7 @@ fn load_with_save(
         .trim_pages(machine::profile().map_pages_budget());
     eprintln!("planet ready after {:.1?}", started.elapsed());
     Ok(Loaded {
+        gpu_regions,
         store,
         server_store,
         scene,
@@ -3234,6 +3244,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     // `--gi-reach` pins Primary's bounce reach for any command (#406). Subcommands also parse it
     // themselves for their own tests and direct use.
     loader::take_region_jobs_flag(&mut args);
+    loader::gpu_maker::take_flags(&mut args);
     let (args, gi_reach) = gi_reach::take(args)?;
     render::set_process_gi_reach(gi_reach);
     // A constrained profile holds the whole process to its threads' processors, so that the frame

@@ -2019,6 +2019,8 @@ pub(crate) struct Built {
     /// The generator's artificial cost of a brick, if the run has one (`--gen-extra-us`, #242): the
     /// run reads what it charged from it at the end.
     extra: Option<Arc<ExtraCost>>,
+    /// The GPU maker of regions and its Planet, to be given the device (#562's trial).
+    gpu_regions: Option<(Planet, crate::loader::gpu_maker::Handle)>,
 }
 
 /// What a run needs to know of the world it is on.
@@ -2083,6 +2085,7 @@ fn build_full_at(hooks: &GenHooks, at: fn(&Planet) -> [f64; 3]) -> Result<Built,
         World::new(loaded.scene, Predictor::new(loaded.store), client).with_loader(loaded.loader);
     Ok(Built {
         world,
+        gpu_regions: loaded.gpu_regions,
         _server: server,
         extra,
         setup: Setup {
@@ -2210,6 +2213,7 @@ fn build_on(
     };
     Ok(Built {
         world,
+        gpu_regions: None,
         _server: server,
         extra,
         setup: Setup {
@@ -4293,8 +4297,25 @@ pub fn load_near(
     let built = build_full_at(&asked.hooks, at)?;
     let mut script = Script::full();
     script.stream_slice = crate::scene_worker::BACKED_UP_SLICE;
-    let Built { world, setup, .. } = built;
+    let Built {
+        world,
+        setup,
+        gpu_regions,
+        ..
+    } = built;
     let mut offscreen = Offscreen::with_backend(resolution, world.scene(), asked.backend)?;
+    if let Some((planet, handle)) = &gpu_regions {
+        let (device, queue) = offscreen.device_and_queue();
+        let planet = Arc::new(planet.clone());
+        let service = render::fill::FillService::new(
+            device,
+            queue,
+            planet.clone(),
+            &machine::profile(),
+            crate::loader::gpu_maker::SIDE,
+        );
+        handle.start(service, planet);
+    }
     ran_as_asked(asked.backend, offscreen.rt(), asked.may_fall_back)?;
     offscreen.set_denoise(render::Denoise::Full);
     offscreen.set_sharpening(render::SHARPENING);
@@ -4397,6 +4418,21 @@ pub fn load_near(
         session.slow_takes,
         session.longest_take_ms
     );
+    let cpu_families = crate::loader::CPU_FAMILIES.load(std::sync::atomic::Ordering::Relaxed);
+    let cpu_ns = crate::loader::CPU_MAKE_NS.load(std::sync::atomic::Ordering::Relaxed);
+    println!(
+        "LOAD {place}: CPU workers' families of level 0: {cpu_families}, {:.1} µs each \
+         ({:.2} worker-s); regions made outside {}, refused {}",
+        cpu_ns as f64 / 1e3 / cpu_families.max(1) as f64,
+        cpu_ns as f64 / 1e9,
+        loader.regions.made_outside,
+        loader.regions.refused
+    );
+    if let Some((_, handle)) = &gpu_regions {
+        for line in handle.report(place) {
+            println!("{line}");
+        }
+    }
     Ok(())
 }
 

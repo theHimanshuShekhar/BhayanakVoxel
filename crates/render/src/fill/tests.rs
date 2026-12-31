@@ -257,3 +257,27 @@ fn a_dropped_ask_is_not_made() {
     let made = service.stats().cpu_regions;
     assert!(made <= 2, "{made} regions");
 }
+
+#[test]
+fn an_edged_region_is_the_same_on_the_gpu_and_the_cpu_and_classes_its_shell() {
+    let planet = planet(1);
+    let (device, queue) = gpu();
+    let profile = machine::profile();
+    let service = FillService::new(&device, &queue, planet.clone(), &profile, Side::Gpu);
+    service.wait_until_settled();
+    assert_eq!(service.stats().fallback, None);
+    let maker = HeightMaker::new(planet.map());
+    let regions: Vec<Region> = (0..6)
+        .map(|face| ground_region(&planet, 0, face, 0.5, 0.5, 10))
+        .collect();
+    let made: Vec<RegionFill> = service.ask_edged(&regions).collect();
+    assert_eq!(made.len(), regions.len());
+    for fill in made {
+        let want = cpu_fill_edged(&planet, &maker, fill.region, machine::threads());
+        assert!(fill == want, "{:?}", fill.region);
+        let whole = cpu_fill(&planet, &maker, fill.region, machine::threads());
+        // The first brick inside the shell is as the whole fill has it.
+        assert_eq!(fill.filled(111), whole.filled(111));
+    }
+    assert_eq!(service.stats().cpu_regions, 0);
+}

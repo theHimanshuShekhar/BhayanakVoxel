@@ -1521,27 +1521,44 @@ impl Planet {
         }
         let mut open = None;
         let mut brick = self.terrain_over(level, coord, &mut open);
+        self.dress_over(level, coord, open.as_ref(), &mut brick);
+        brick
+    }
+
+    /// What grows on the terrain of a brick of level 0: its Plants, ground cover and crystals,
+    /// written into `brick`. For the trial of #562, where the terrain is the GPU fill's.
+    pub fn dress(&self, coord: BrickCoord, brick: &mut Brick) {
+        self.dress_over(0, coord, None, brick);
+    }
+
+    /// [`Planet::dress`] at any level, with the bounds on the ground if they are known.
+    fn dress_over(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        open: Option<&OpenGround>,
+        brick: &mut Brick,
+    ) {
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            self.plant_crystals(level, coord, &mut brick);
+            self.plant_crystals(level, coord, brick);
         }
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             // The giants (#528) first, so that they have the air that the other trees' crowns
             // would take.
-            self.plant_layer(trees::Layer::Giants, level, coord, &mut brick);
-            self.plant_trees(level, coord, &mut brick);
+            self.plant_layer(trees::Layer::Giants, level, coord, brick);
+            self.plant_trees(level, coord, brick);
         }
         if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            self.plant_layer(trees::Layer::Middle, level, coord, &mut brick);
+            self.plant_layer(trees::Layer::Middle, level, coord, brick);
         }
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            self.plant_layer(trees::Layer::Undergrowth, level, coord, &mut brick);
+            self.plant_layer(trees::Layer::Undergrowth, level, coord, brick);
         }
-        self.grow_curtains(level, coord, &mut brick);
-        self.grow_mangroves(level, coord, &mut brick);
-        self.grow_blades(level, coord, open.as_ref(), &mut brick);
-        self.grow_seagrass(level, coord, &mut brick);
-        self.grow_kelp(level, coord, &mut brick);
-        brick
+        self.grow_curtains(level, coord, brick);
+        self.grow_mangroves(level, coord, brick);
+        self.grow_blades(level, coord, open, brick);
+        self.grow_seagrass(level, coord, brick);
+        self.grow_kelp(level, coord, brick);
     }
 
     /// The terrain of the brick at `coord` of mip `level`, without clusters.

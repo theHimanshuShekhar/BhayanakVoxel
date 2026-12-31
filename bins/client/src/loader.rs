@@ -81,7 +81,13 @@ use render::scene::select::Key;
 use crate::intake;
 use outside::Outside;
 
+pub mod gpu_maker;
 mod outside;
+
+/// The families of bricks of level 0 that the CPU's workers made, and the ns they took in
+/// [`Family::make`] (#562's trial, to set beside the GPU's).
+pub static CPU_FAMILIES: AtomicU64 = AtomicU64::new(0);
+pub static CPU_MAKE_NS: AtomicU64 = AtomicU64::new(0);
 
 pub use render::lod::GUARD_FIRST;
 
@@ -1279,7 +1285,6 @@ impl Loader {
     }
 
     /// Has `maker` make what regions it can, beside the CPU. Only with region jobs on.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the GPU maker is #562's"))]
     pub fn set_maker(&mut self, maker: Box<dyn RegionMaker>) {
         assert!(self.region_jobs.is_some(), "a maker is asked by region");
         self.outside = Some(Outside::new(maker));
@@ -1747,7 +1752,11 @@ impl Loader {
             let Some(mut job) = state.queue.pop() else {
                 break;
             };
-            if job.region.as_ref().is_none_or(|region| region.cpu_only) {
+            // A family's key is its parent's, one level above the bricks.
+            if job.region.as_ref().is_none_or(|region| {
+                region.cpu_only
+                    || (region.parts.first()).is_some_and(|p| !outside.maker.takes(p.key.0 - 1))
+            }) {
                 passed_over.push(job);
                 continue;
             }
@@ -2351,7 +2360,13 @@ fn generate(
     // left.
     if reach.class(bands, camera, level, coord).is_some() {
         // The CPU maker of regions (#768), and of a family by itself.
+        let making = Instant::now();
         let family = Family::make(&*shared.source, level, coord, part.held);
+        if level == 1 {
+            let ns = u64::try_from(making.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            CPU_FAMILIES.fetch_add(1, Atomic::Relaxed);
+            CPU_MAKE_NS.fetch_add(ns, Atomic::Relaxed);
+        }
         shared
             .generated
             .fetch_add(family.generated as u64, Atomic::Relaxed);

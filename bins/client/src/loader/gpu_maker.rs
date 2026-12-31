@@ -1,0 +1,524 @@
+//! The GPU brick fill (#562) behind the loader's region jobs (#768), **for a timing trial only**:
+//! `--gpu-regions on`. It makes the regions of bricks of level 0 that [`Planet::plain`] accepts
+//! and refuses the rest, which the CPU makes.
+//!
+//! No call of the maker blocks: it sends and receives on channels. One thread checks and asks
+//! the fill, and a few build the families from what comes back. They read the fill's classes where
+//! the CPU would ask the generator whether a brick is air or solid ([`FillSource`]).
+//!
+//! The bricks that touch a region's six faces are asked about too. By default the GPU only
+//! classes them ([`render::fill::FillService::ask_edged`]); with `--gpu-edges cpu`, or where the
+//! layer is not plain, the CPU is asked about each one that a family needs.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use brick_store::{
+    Brick, BrickCoord, BrickSource, Family, MakerPoll, RegionAsk, RegionDone, RegionMaker,
+    WaterEntry,
+};
+use planet_gen::planet::Planet;
+use planet_gen::planet::plain::{NotPlain, Region as Box3};
+use render::fill::{Asked, Class, FillService, Next, RegionFill, Side};
+
+/// `--gpu-regions on`: the loaders this process makes from now on hand plain regions to the GPU.
+static ON: AtomicBool = AtomicBool::new(false);
+/// `--gpu-edges cpu`: the CPU is asked about the bricks beside a region.
+static CPU_EDGES: AtomicBool = AtomicBool::new(false);
+
+/// Takes `--gpu-regions on|off` and `--gpu-edges gpu|cpu` out of `args`.
+///
+/// # Panics
+///
+/// If a flag has no such value.
+pub fn take_flags(args: &mut Vec<String>) {
+    let mut take = |flag: &str, yes: &str, no: &str| {
+        let at = args.iter().position(|a| a == flag)?;
+        let value = args.get(at + 1).cloned().unwrap_or_default();
+        assert!(value == yes || value == no, "{flag} takes {yes} or {no}");
+        args.drain(at..at + 2);
+        Some(value == yes)
+    };
+    if let Some(on) = take("--gpu-regions", "on", "off") {
+        ON.store(on, Ordering::Relaxed);
+    }
+    if let Some(cpu) = take("--gpu-edges", "cpu", "gpu") {
+        CPU_EDGES.store(cpu, Ordering::Relaxed);
+    }
+}
+
+pub fn wanted() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+const REASONS: [(NotPlain, &str); 7] = [
+    (NotPlain::Deep, "deep"),
+    (NotPlain::Sea, "sea"),
+    (NotPlain::Water, "water"),
+    (NotPlain::Glacier, "glacier"),
+    (NotPlain::Cave, "cave"),
+    (NotPlain::Formation, "formation"),
+    (NotPlain::Vines, "vines"),
+];
+
+/// Times are in ns, summed over regions.
+#[derive(Debug, Default)]
+struct Counters {
+    refused: [AtomicU64; 7],
+    accepted: AtomicU64,
+    answered: AtomicU64,
+    edged_regions: AtomicU64,
+    cpu_edge_regions: AtomicU64,
+    cpu_edge_bricks: AtomicU64,
+    families: AtomicU64,
+    dressed: AtomicU64,
+    plain_ns: AtomicU64,
+    /// From the ask of the fill to its answer.
+    gpu_wait_ns: AtomicU64,
+    /// From the fill's answer to a thread taking it up.
+    queue_ns: AtomicU64,
+    edge_ns: AtomicU64,
+    dress_ns: AtomicU64,
+    make_ns: AtomicU64,
+    /// From the loader's ask to the answer to it.
+    total_ns: AtomicU64,
+}
+
+fn add(counter: &AtomicU64, from: Instant) {
+    let ns = u64::try_from(from.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    counter.fetch_add(ns, Ordering::Relaxed);
+}
+
+/// One filled region as a source of bricks of level 0.
+#[derive(Debug)]
+struct FillSource<'a> {
+    planet: &'a Planet,
+    fill: &'a RegionFill,
+    /// The first brick of the region itself, and its bricks a side.
+    core: [i32; 3],
+    side: i32,
+    counters: &'a Counters,
+}
+
+/// Whether every Voxel of the brick is solid.
+fn full(class: Class<'_>) -> bool {
+    match class {
+        Class::Air => false,
+        Class::Solid(_) => true,
+        Class::Mixed(voxels) => voxels.iter().all(|&v| v != 0),
+    }
+}
+
+impl FillSource<'_> {
+    /// The brick's place in the fill, if it is in it.
+    fn index(&self, coord: BrickCoord) -> Option<usize> {
+        let box3 = self.fill.region;
+        let n = box3.bricks as i32;
+        let [x, y, z] = std::array::from_fn(|a| coord.0[a] - box3.first[a]);
+        [x, y, z]
+            .iter()
+            .all(|a| (0..n).contains(a))
+            .then(|| (x + n * (y + n * z)) as usize)
+    }
+
+    fn inside(&self, coord: BrickCoord) -> bool {
+        (0..3).all(|a| (0..self.side).contains(&(coord.0[a] - self.core[a])))
+    }
+}
+
+impl BrickSource for FillSource<'_> {
+    fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        assert!(level == 0 && self.inside(coord), "not of this region");
+        let index = self.index(coord).expect("a brick of the fill");
+        let mut brick = self.fill.filled(index).brick();
+        let dressing = Instant::now();
+        self.planet.dress(coord, &mut brick);
+        add(&self.counters.dress_ns, dressing);
+        self.counters.dressed.fetch_add(1, Ordering::Relaxed);
+        brick
+    }
+
+    fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+        debug_assert_eq!(level, 0);
+        if let Some(index) = self.index(coord) {
+            return full(self.fill.class(index));
+        }
+        let asking = Instant::now();
+        let solid = self.planet.solid_below(level, coord);
+        add(&self.counters.edge_ns, asking);
+        self.counters.cpu_edge_bricks.fetch_add(1, Ordering::Relaxed);
+        solid
+    }
+
+    /// As the CPU's source does (#544): no answer of level 0 says that a brick is air.
+    fn builds_to_find_air(&self) -> bool {
+        true
+    }
+
+    // A region the fill makes has no water; beside it there may be some.
+    fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+        !self.inside(coord)
+            && self.index(coord).is_none()
+            && self.planet.water_surface_in_reach(level, coord)
+    }
+
+    fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        self.planet.see_through(level, coord)
+    }
+
+    fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        !self.inside(coord) && self.planet.clear_water(level, coord)
+    }
+
+    fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
+        self.planet.water_entry(level, coord, brick)
+    }
+}
+
+/// The families asked for of one region, from `fill`.
+fn families(
+    planet: &Planet,
+    ask: &RegionAsk,
+    fill: &RegionFill,
+    counters: &Counters,
+) -> Vec<Family> {
+    let source = FillSource {
+        planet,
+        fill,
+        core: ask.region.coord.map(|c| c << ask.region.shift),
+        side: 1 << ask.region.shift,
+        counters,
+    };
+    ask.families
+        .iter()
+        .map(|family| Family::make(&source, 1, family.parent, family.held))
+        .collect()
+}
+
+/// The box of bricks to fill for `ask`: its own, or one brick wider all round.
+fn box_of(ask: &RegionAsk, wider: bool) -> Box3 {
+    let margin = i32::from(wider);
+    Box3 {
+        level: 0,
+        first: ask.region.coord.map(|c| (c << ask.region.shift) - margin),
+        bricks: (1 << ask.region.shift) + 2 * margin as u32,
+    }
+}
+
+enum Message {
+    Start(Arc<FillService>, Arc<Planet>),
+    Ask(Vec<RegionAsk>, Instant),
+    Cancel(Vec<u64>),
+}
+
+/// A region that the fill has answered, for a thread to build.
+struct Work {
+    planet: Arc<Planet>,
+    ask: RegionAsk,
+    fill: RegionFill,
+    asked: Instant,
+    filled: Instant,
+}
+
+#[derive(Debug)]
+struct Shared {
+    wanted: AtomicUsize,
+    cancelled: Mutex<HashSet<u64>>,
+    counters: Counters,
+    service: OnceLock<Arc<FillService>>,
+}
+
+/// The maker the loader holds.
+#[derive(Debug)]
+pub struct GpuMaker {
+    messages: Sender<Message>,
+    done: Receiver<RegionDone>,
+    shared: Arc<Shared>,
+}
+
+/// What the run holds of the maker: it gives it the device when there is one, and reads its
+/// counters.
+#[derive(Clone, Debug)]
+pub struct Handle {
+    messages: Sender<Message>,
+    shared: Arc<Shared>,
+}
+
+/// A maker that wants nothing until [`Handle::start`].
+pub fn maker() -> (GpuMaker, Handle) {
+    let (messages, inbox) = mpsc::channel();
+    let (done, answers) = mpsc::channel();
+    let (work, to_build) = mpsc::channel::<Work>();
+    let shared = Arc::new(Shared {
+        wanted: AtomicUsize::new(0),
+        cancelled: Mutex::default(),
+        counters: Counters::default(),
+        service: OnceLock::new(),
+    });
+    let to_build = Arc::new(Mutex::new(to_build));
+    for _ in 0..machine::bulk_threads() {
+        let (to_build, done, shared) = (to_build.clone(), done.clone(), shared.clone());
+        std::thread::Builder::new()
+            .name("gpu families".to_string())
+            .spawn(move || build(&to_build, &done, &shared))
+            .expect("a thread");
+    }
+    let of_dispatch = shared.clone();
+    std::thread::Builder::new()
+        .name("gpu regions".to_string())
+        .spawn(move || dispatch(&inbox, &work, &done, &of_dispatch))
+        .expect("a thread");
+    let handle = Handle {
+        messages: messages.clone(),
+        shared: shared.clone(),
+    };
+    let maker = GpuMaker {
+        messages,
+        done: answers,
+        shared,
+    };
+    (maker, handle)
+}
+
+fn dispatch(
+    inbox: &Receiver<Message>,
+    work: &Sender<Work>,
+    done: &Sender<RegionDone>,
+    shared: &Shared,
+) {
+    let mut started: Option<(Arc<FillService>, Arc<Planet>)> = None;
+    let mut flying: HashMap<u64, (RegionAsk, Asked, Instant, Instant)> = HashMap::new();
+    let mut stopped = false;
+    while !stopped || !flying.is_empty() {
+        let message = if flying.is_empty() {
+            inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            inbox.recv_timeout(Duration::from_micros(200))
+        };
+        match message {
+            Ok(Message::Start(service, planet)) => started = Some((service, planet)),
+            Ok(Message::Ask(batch, asked)) => {
+                // Nothing is asked before the start.
+                let Some((service, planet)) = &started else {
+                    continue;
+                };
+                let checking = Instant::now();
+                let cpu_edges = CPU_EDGES.load(Ordering::Relaxed);
+                let checked = machine::par_map(&batch, 1, machine::bulk_threads(), |ask| {
+                    planet.plain(box_of(ask, false)).map(|()| {
+                        // Whether the layer beside it may be the fill's.
+                        !cpu_edges && planet.plain(box_of(ask, true)).is_ok()
+                    })
+                });
+                add(&shared.counters.plain_ns, checking);
+                for (ask, plain) in batch.into_iter().zip(checked) {
+                    let wider = match plain {
+                        Ok(wider) => wider,
+                        Err(why) => {
+                            let at = REASONS.iter().position(|r| r.0 == why).expect("a reason");
+                            shared.counters.refused[at].fetch_add(1, Ordering::Relaxed);
+                            let _ = done.send(RegionDone {
+                                id: ask.id,
+                                families: None,
+                            });
+                            continue;
+                        }
+                    };
+                    shared.counters.accepted.fetch_add(1, Ordering::Relaxed);
+                    let region = [box_of(&ask, wider)];
+                    let (fill, count) = if wider {
+                        (service.ask_edged(&region), &shared.counters.edged_regions)
+                    } else {
+                        (service.ask(&region), &shared.counters.cpu_edge_regions)
+                    };
+                    count.fetch_add(1, Ordering::Relaxed);
+                    flying.insert(ask.id, (ask, fill, asked, Instant::now()));
+                }
+            }
+            Ok(Message::Cancel(ids)) => {
+                // Dropping the ask stops the fill.
+                for id in ids {
+                    flying.remove(&id);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => stopped = true,
+        }
+        let Some((_, planet)) = &started else {
+            continue;
+        };
+        let mut lost = false;
+        let mut ready = Vec::new();
+        for (&id, (_, fill, ..)) in &mut flying {
+            match fill.poll() {
+                Next::Ready(fill) => ready.push((id, Some(fill))),
+                Next::NotYet => {}
+                Next::Done => ready.push((id, None)),
+                Next::Gone => lost = true,
+            }
+        }
+        if lost {
+            // Ending the thread drops `done`'s last senders once the builders end: `Gone`.
+            return;
+        }
+        // The order of the asks, which is the order of urgency.
+        ready.sort_unstable_by_key(|&(id, _)| id);
+        for (id, fill) in ready {
+            let Some((ask, _, asked, filling)) = flying.remove(&id) else {
+                continue;
+            };
+            let Some(fill) = fill else { continue };
+            add(&shared.counters.gpu_wait_ns, filling);
+            let _ = work.send(Work {
+                planet: planet.clone(),
+                ask,
+                fill,
+                asked,
+                filled: Instant::now(),
+            });
+        }
+    }
+}
+
+fn build(work: &Mutex<Receiver<Work>>, done: &Sender<RegionDone>, shared: &Shared) {
+    loop {
+        // The lock is held while waiting: only one thread can be handed the next one anyway.
+        let next = work.lock().expect("no builder panics").recv();
+        let Ok(next) = next else { return };
+        if shared
+            .cancelled
+            .lock()
+            .expect("no holder panics")
+            .remove(&next.ask.id)
+        {
+            continue;
+        }
+        add(&shared.counters.queue_ns, next.filled);
+        let making = Instant::now();
+        let made = families(&next.planet, &next.ask, &next.fill, &shared.counters);
+        add(&shared.counters.make_ns, making);
+        let count = made.len() as u64;
+        shared.counters.families.fetch_add(count, Ordering::Relaxed);
+        shared.counters.answered.fetch_add(1, Ordering::Relaxed);
+        add(&shared.counters.total_ns, next.asked);
+        let _ = done.send(RegionDone {
+            id: next.ask.id,
+            families: Some(made),
+        });
+    }
+}
+
+impl RegionMaker for GpuMaker {
+    fn wanted_in_flight(&self) -> usize {
+        self.shared.wanted.load(Ordering::Relaxed)
+    }
+
+    fn takes(&self, level: usize) -> bool {
+        level == 0
+    }
+
+    fn ask(&mut self, batch: Vec<RegionAsk>) {
+        let _ = self.messages.send(Message::Ask(batch, Instant::now()));
+    }
+
+    fn cancel(&mut self, ids: &[u64]) {
+        self.shared
+            .cancelled
+            .lock()
+            .expect("no holder panics")
+            .extend(ids);
+        let _ = self.messages.send(Message::Cancel(ids.to_vec()));
+    }
+
+    fn poll(&mut self) -> MakerPoll {
+        match self.done.try_recv() {
+            Ok(done) => MakerPoll::Done(done),
+            Err(TryRecvError::Empty) => MakerPoll::NotYet,
+            Err(TryRecvError::Disconnected) => MakerPoll::Gone,
+        }
+    }
+}
+
+impl Handle {
+    /// Starts the fill on `service`, and waits until it has its GPU or has given it up.
+    pub fn start(&self, service: FillService, planet: Arc<Planet>) {
+        let service = Arc::new(service);
+        service.wait_until_settled();
+        let _ = self.shared.service.set(service.clone());
+        let _ = self.messages.send(Message::Start(service, planet));
+        // Enough for every building thread to have work while as much again is on the GPU, and
+        // no more than the queue hands out in a round or two.
+        let wanted = (4 * machine::threads()).clamp(16, 256);
+        self.shared.wanted.store(wanted, Ordering::Relaxed);
+    }
+
+    /// The counters, as lines for the load measure.
+    pub fn report(&self, place: &str) -> Vec<String> {
+        let c = &self.shared.counters;
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        let answered = get(&c.answered).max(1) as f64;
+        let ms = |a: &AtomicU64| get(a) as f64 / 1e6 / answered;
+        let refused: Vec<String> = REASONS
+            .iter()
+            .zip(&c.refused)
+            .map(|((_, name), n)| format!("{name} {}", get(n)))
+            .collect();
+        let stats = self.shared.service.get().map(|s| s.stats());
+        let stats = stats.unwrap_or_default();
+        let batch_ms = |total: f64| total / stats.gpu_regions.max(1) as f64;
+        vec![
+            format!(
+                "LOAD {place}: gpu regions: accepted {}, answered {}, families {}; refused: {}",
+                get(&c.accepted),
+                get(&c.answered),
+                get(&c.families),
+                refused.join(", ")
+            ),
+            format!(
+                "LOAD {place}: gpu regions ms a region: plain check {:.3}, waiting for the GPU \
+                 {:.2}, GPU time {:.3}, readback {:.3}, waiting for a thread {:.2}, edge answers \
+                 {:.3}, trees and plants {:.2}, making families (with those two) {:.2}, asked to \
+                 answered {:.2}",
+                get(&c.plain_ns) as f64 / 1e6
+                    / (get(&c.accepted) + c.refused.iter().map(get).sum::<u64>()).max(1) as f64,
+                ms(&c.gpu_wait_ns),
+                batch_ms(stats.gpu_ms),
+                batch_ms(stats.readback_ms),
+                ms(&c.queue_ns),
+                ms(&c.edge_ns),
+                ms(&c.dress_ns),
+                ms(&c.make_ns),
+                ms(&c.total_ns),
+            ),
+            format!(
+                "LOAD {place}: gpu edges: {} regions classed by the GPU, {} asked of the CPU ({} \
+                 bricks, {:.2} µs each); bricks dressed {}",
+                get(&c.edged_regions),
+                get(&c.cpu_edge_regions),
+                get(&c.cpu_edge_bricks),
+                get(&c.edge_ns) as f64 / 1e3 / get(&c.cpu_edge_bricks).max(1) as f64,
+                get(&c.dressed),
+            ),
+            format!(
+                "LOAD {place}: fill service: {} regions on the GPU, {} on the CPU, {} batches, \
+                 GPU {:.0} ms (longest {:.1}), fallback: {}",
+                stats.gpu_regions,
+                stats.cpu_regions,
+                stats.batches,
+                stats.gpu_ms,
+                stats.worst_gpu_ms,
+                stats.fallback.as_deref().unwrap_or("none"),
+            ),
+        ]
+    }
+}
+
+/// The fill's side: the GPU, unless the machine is a low-end one.
+pub const SIDE: Side = Side::Auto;
+
+#[cfg(test)]
+#[path = "gpu_maker_tests.rs"]
+mod tests;

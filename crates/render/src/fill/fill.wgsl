@@ -388,18 +388,26 @@ fn fill(
         if (lacks) {
             todo = 2u;
         }
+        // A brick of the shell's edges and corners, which nothing asks about (#562 trial).
+        if (bricks[brick].pad.x == 2) {
+            todo = 0u;
+        }
     }
     let what = workgroupUniformLoad(&todo);
 
     if (what == 1u) {
         var pair = 0u;
         var same = 0u;
+        var full = 1u;
         for (var x = 0u; x < 8u; x = x + 1u) {
             let m = voxel(brick, vec3<i32>(i32(x), i32(i & 7u), i32(i >> 3u)));
             if (x == 0u) {
                 same = m;
             } else if (m != same) {
                 same = 0xffffffffu;
+            }
+            if (m == 0u) {
+                full = 0u;
             }
             if ((x & 1u) == 0u) {
                 pair = m;
@@ -408,6 +416,10 @@ fn fill(
             }
         }
         rows_of[i] = same;
+        // Of a brick of the shell, only whether it is solid all through is asked (#562 trial).
+        if (bricks[brick].pad.x == 1) {
+            rows_of[i] = full;
+        }
     }
     workgroupBarrier();
     if (i == 0u) {
@@ -415,6 +427,12 @@ fn fill(
         var class_of = AIR;
         if (what == 2u) {
             class_of = NOT_MADE;
+        } else if (what == 1u && bricks[brick].pad.x == 1) {
+            // 1 is solid, 0 is not: no place and no contents (#562 trial).
+            class_of = 1u;
+            for (var r = 0u; r < 64u; r = r + 1u) {
+                class_of = min(class_of, rows_of[r]);
+            }
         } else if (what == 1u) {
             class_of = rows_of[0];
             for (var r = 1u; r < 64u; r = r + 1u) {

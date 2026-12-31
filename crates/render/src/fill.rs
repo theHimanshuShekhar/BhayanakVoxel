@@ -260,6 +260,46 @@ pub fn cpu_fill(
     RegionFill::from_filled(region, &bricks)
 }
 
+/// What a brick of an edged region of `side` bricks a side is, by its place `i`: 0 inside the
+/// shell, 1 on a face of it, 2 on an edge or a corner of it.
+fn shell(side: u32, i: usize) -> i32 {
+    let side = side as usize;
+    let at = [i % side, i / side % side, i / side / side];
+    let ends = at.iter().filter(|&&a| a == 0 || a + 1 == side).count();
+    ends.min(2) as i32
+}
+
+/// `fill` as an edged ask gives it (#562 trial): inside the shell as it is; of a brick on a face
+/// of it only whether it is solid all through ([`Class::Solid`] of 1) or not ([`Class::Air`]);
+/// [`Class::Air`] of the rest.
+fn edged(fill: RegionFill) -> RegionFill {
+    let bricks: Vec<Filled> = (0..fill.len())
+        .map(|i| match shell(fill.region.bricks, i) {
+            0 => fill.filled(i),
+            1 if match fill.class(i) {
+                Class::Air => false,
+                Class::Solid(_) => true,
+                Class::Mixed(voxels) => voxels.iter().all(|&v| v != 0),
+            } =>
+            {
+                Filled::Solid(1)
+            }
+            _ => Filled::Air,
+        })
+        .collect();
+    RegionFill::from_filled(fill.region, &bricks)
+}
+
+/// [`cpu_fill`] as [`FillService::ask_edged`] gives it.
+pub fn cpu_fill_edged(
+    planet: &Planet,
+    maker: &HeightMaker<'_>,
+    region: Region,
+    threads: usize,
+) -> RegionFill {
+    edged(cpu_fill(planet, maker, region, threads))
+}
+
 /// A region whose bricks are placed, ready but for where a batch puts its tiles.
 struct Prepared {
     /// A brick's `slots` count in `keys` until a batch takes it.
@@ -269,7 +309,7 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn new(sea: f64, region: Region, threads: usize) -> Prepared {
+    fn new(sea: f64, region: Region, is_edged: bool, threads: usize) -> Prepared {
         let places = places(sea, region, threads);
         let tiles: Vec<([i32; 2], [TileKey; 4])> = places.iter().map(read_tiles).collect();
         let keys: BTreeSet<TileKey> = tiles.iter().flat_map(|t| t.1).collect();
@@ -277,7 +317,8 @@ impl Prepared {
         // Neighbours mostly read the same four tiles.
         let mut last = None;
         let bricks = (places.iter().zip(&tiles))
-            .map(|(place, &(tile0, own))| {
+            .enumerate()
+            .map(|(i, (place, &(tile0, own)))| {
                 let slots = match last {
                     Some((of, slots)) if of == own => slots,
                     _ => own.map(|k| keys.binary_search(&k).expect("a key of the region") as u32),
@@ -289,7 +330,14 @@ impl Prepared {
                     face: place.face,
                     level: place.level,
                     tile0,
-                    pad: [0; 2],
+                    pad: [
+                        if is_edged {
+                            shell(region.bricks, i)
+                        } else {
+                            0
+                        },
+                        0,
+                    ],
                     slots,
                 }
             })
@@ -467,6 +515,7 @@ fn spot_check(
     planet: &Planet,
     maker: &HeightMaker<'_>,
     fill: &RegionFill,
+    is_edged: bool,
     nth: u64,
     threads: usize,
 ) -> Result<(), String> {
@@ -474,8 +523,16 @@ fn spot_check(
     let from = (nth as usize * 97 + 11) % count;
     let brick = (0..count)
         .map(|k| (from + k) % count)
+        // The shell of an edged region holds no bricks to compare.
+        .filter(|&k| !is_edged || shell(fill.region.bricks, k) == 0)
         .find(|&k| matches!(fill.class(k), Class::Mixed(_)))
-        .unwrap_or(from);
+        .unwrap_or(if is_edged {
+            // The first brick inside the shell.
+            let side = fill.region.bricks as usize;
+            1 + side * (1 + side)
+        } else {
+            from
+        });
     let coord = fill
         .region
         .coords()
@@ -523,6 +580,8 @@ pub struct Stats {
     /// What they took on the GPU, together and the longest, in ms.
     pub gpu_ms: f64,
     pub worst_gpu_ms: f64,
+    /// Waiting for the mixed bricks to be copied back, summed over batches, in ms.
+    pub readback_ms: f64,
     /// The most batches that were in flight at once.
     pub most_in_flight: usize,
     pub limits: Option<Limits>,
@@ -650,6 +709,7 @@ impl Iterator for Asked {
 }
 
 /// Fills regions of plain ground, on the GPU when it can and else on the CPU.
+#[derive(Debug)]
 pub struct FillService {
     messages: Sender<Message>,
     sea: f64,
@@ -750,6 +810,16 @@ impl FillService {
     ///
     /// If a region's side is 0 or above 32, or the Planet has no heights for one.
     pub fn ask(&self, regions: &[Region]) -> Asked {
+        self.send(regions, false)
+    }
+
+    /// [`FillService::ask`] for regions whose outer layer of bricks is a shell that is only
+    /// classed (#562 trial): see [`cpu_fill_edged`] for what comes back.
+    pub fn ask_edged(&self, regions: &[Region]) -> Asked {
+        self.send(regions, true)
+    }
+
+    fn send(&self, regions: &[Region], edged: bool) -> Asked {
         for &region in regions {
             assert!(
                 (1..=MOST_SIDE).contains(&region.bricks) && region.level < 20,
@@ -771,6 +841,7 @@ impl FillService {
         let wanted = Arc::new(());
         let _ = self.messages.send(Message::Ask(
             regions.to_vec(),
+            edged,
             sender,
             Arc::downgrade(&wanted),
         ));
@@ -900,6 +971,7 @@ fn self_check(
 /// A region asked for, and where it goes.
 struct Job {
     region: Region,
+    edged: bool,
     to: Sender<RegionFill>,
     /// Dead once the ask is dropped.
     wanted: Weak<()>,
@@ -991,9 +1063,10 @@ impl<'m> Worker<'m> {
     /// Takes in one message; `false` to stop. `framed` is set by a frame.
     fn take(&mut self, message: Message) -> bool {
         match message {
-            Message::Ask(regions, to, wanted) => {
+            Message::Ask(regions, edged, to, wanted) => {
                 self.waiting.extend(regions.into_iter().map(|region| Job {
                     region,
+                    edged,
                     to: to.clone(),
                     wanted: wanted.clone(),
                 }));
@@ -1113,7 +1186,10 @@ impl<'m> Worker<'m> {
 
     fn on_cpu(&self, job: Job) {
         let threads = machine::bulk_threads();
-        let fill = cpu_fill(self.planet, self.maker, job.region, threads);
+        let mut fill = cpu_fill(self.planet, self.maker, job.region, threads);
+        if job.edged {
+            fill = edged(fill);
+        }
         lock(&self.stats).cpu_regions += 1;
         // Whoever asked may no longer be waiting.
         let _ = job.to.send(fill);
@@ -1132,17 +1208,19 @@ impl<'m> Worker<'m> {
                 break;
             }
             if n >= self.ready.len() {
-                regions.push(job.region);
+                regions.push((job.region, job.edged));
             }
         }
         let sea = self.planet.sea_radius();
         match regions[..] {
             [] => {}
-            [region] => self.ready.push_back(Prepared::new(sea, region, threads)),
+            [(region, edged)] => self
+                .ready
+                .push_back(Prepared::new(sea, region, edged, threads)),
             _ => self
                 .ready
-                .extend(machine::par_map(&regions, 1, threads, |&region| {
-                    Prepared::new(sea, region, 1)
+                .extend(machine::par_map(&regions, 1, threads, |&(region, edged)| {
+                    Prepared::new(sea, region, edged, 1)
                 })),
         };
     }
@@ -1239,6 +1317,7 @@ impl<'m> Worker<'m> {
             self.pacer.ran(done.classes.len(), done.gpu_ms);
             {
                 let mut stats = lock(&self.stats);
+                stats.readback_ms += done.readback_ms;
                 stats.gpu_ms += done.gpu_ms;
                 stats.worst_gpu_ms = stats.worst_gpu_ms.max(done.gpu_ms);
             }
@@ -1257,12 +1336,14 @@ impl<'m> Worker<'m> {
             });
             // No region of a batch is handed out before its checks.
             let mut checks = 0;
-            for (n, fill) in (self.made..).zip(&fills) {
+            let shelled: Vec<bool> = jobs.iter().map(|job| job.edged).collect();
+            for ((n, fill), is_edged) in (self.made..).zip(&fills).zip(shelled) {
                 if let Some(fill) = fill
                     && n.is_multiple_of(SPOT_CHECK)
                 {
                     let threads = machine::bulk_threads();
-                    if let Err(why) = spot_check(self.planet, self.maker, fill, n, threads) {
+                    let checked = spot_check(self.planet, self.maker, fill, is_edged, n, threads);
+                    if let Err(why) = checked {
                         for job in jobs.into_iter().rev() {
                             self.waiting.push_front(job);
                         }

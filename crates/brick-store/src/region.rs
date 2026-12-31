@@ -152,6 +152,12 @@ pub trait RegionMaker: Debug + Send {
     /// How many regions it wants in flight at once. The loader asks for no more.
     fn wanted_in_flight(&self) -> usize;
 
+    /// Whether it may be asked for regions of bricks of `level` at all. The loader keeps the
+    /// others for the CPU, without the round trip of a refusal.
+    fn takes(&self, _level: usize) -> bool {
+        true
+    }
+
     /// Takes a batch of regions, the most urgent first.
     fn ask(&mut self, batch: Vec<RegionAsk>);
 
