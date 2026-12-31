@@ -625,7 +625,10 @@ pub struct Planet {
 /// The bytes for the ground's tiles and for what the fill keeps: the machine's tile budget, a
 /// quarter of it for the fill, whose tiles are a third of the size.
 fn ground_budgets() -> (u64, u64) {
-    let budget = machine::profile().tile_cache_budget();
+    split_ground_budget(machine::profile().tile_cache_budget())
+}
+
+fn split_ground_budget(budget: u64) -> (u64, u64) {
     (budget - budget / 4, budget / 4)
 }
 

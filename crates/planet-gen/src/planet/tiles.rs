@@ -129,6 +129,12 @@ impl<K: Ord + Copy, V: Clone> Kept<K, V> {
         }
     }
 
+    /// The most entries it holds.
+    #[cfg(test)]
+    pub(super) fn room(&self) -> usize {
+        self.most * SHARDS
+    }
+
     #[cfg(test)]
     fn len(&self) -> usize {
         (0..SHARDS).map(|n| self.shard(n as u32).held.len()).sum()

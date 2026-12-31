@@ -113,7 +113,9 @@ impl Planet {
     /// Whether the bricks of mip `level` can be the fill's: the level has tiles, none of which
     /// reaches too far off its face, and no canopy tints its ground.
     fn fills(&self, level: usize) -> bool {
-        self.tiles.any() && level + 2 <= usize::from(self.tiles.levels()) && level <= self.plant_levels
+        self.tiles.any()
+            && level + 2 <= usize::from(self.tiles.levels())
+            && level <= self.plant_levels
     }
 
     fn fill_plan(&self, level: u8, coord: BrickCoord) -> (Region, Arc<Plan>) {
@@ -171,9 +173,9 @@ impl Planet {
     fn region_ground(&self, region: Region, face: usize) -> (i32, i32) {
         let size = f64::from(1u32 << region.level);
         let voxels = f64::from(region.bricks) * f64::from(brick_store::BRICK_SIZE);
-        let low: [f64; 3] = region.first.map(|c| {
-            f64::from(c) * f64::from(brick_store::BRICK_SIZE) * size + (size - 1.0) / 2.0
-        });
+        let low: [f64; 3] = region
+            .first
+            .map(|c| f64::from(c) * f64::from(brick_store::BRICK_SIZE) * size + (size - 1.0) / 2.0);
         let high = low.map(|c| c + (voxels - 1.0) * size);
         let cells = fill::cells_over(self.shape.sea, region.level, face, low, high);
         // The point before, for rounding, and the two after, for the blend and rounding.
@@ -300,33 +302,54 @@ impl Planet {
     #[cfg(test)]
     pub(super) fn made_ground(&self, keys: &[TileKey]) -> fill::Made {
         let maker = HeightMaker::new(&self.map);
-        fill::Made(
-            keys.iter()
-                .map(|&key| (key, (maker.tile(key), self.fill_columns(key))))
-                .collect(),
-        )
+        let made = machine::par_map(keys, 1, machine::threads(), |&key| {
+            (key, (maker.tile(key), self.fill_columns(key)))
+        });
+        fill::Made(made.into_iter().collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use brick_store::BrickView;
 
     use super::*;
+    use crate::planet::split_ground_budget;
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
-    /// The brick at `coord`, Voxel by Voxel from the fill's definition on made ground.
-    fn defined(planet: &Planet, level: u8, coord: BrickCoord) -> Brick {
-        let place = Place::new(planet.shape.sea, level, coord);
-        let made = planet.made_ground(&place.tiles());
+    /// The bricks, Voxel by Voxel from the fill's definition on ground made for them.
+    fn defined(planet: &Planet, bricks: &[(u8, BrickCoord)]) -> Vec<Brick> {
+        let place = |&(level, coord): &(u8, BrickCoord)| Place::new(planet.shape.sea, level, coord);
+        // Each tile once, however many bricks read it.
+        let keys: BTreeSet<TileKey> = bricks.iter().flat_map(|b| place(b).tiles()).collect();
+        let made = planet.made_ground(&keys.into_iter().collect::<Vec<_>>());
         let (rows, beds) = (fill::rows(), planet.fill_beds());
-        Filled::Mixed(Box::new(std::array::from_fn(|i| {
-            let local = [i & 7, i >> 3 & 7, i >> 6].map(|c| c as i32);
-            fill::voxel(&rows, &beds, &place, &made, local)
-        })))
-        .brick()
+        machine::par_map(bricks, 8, machine::threads(), |brick| {
+            let place = place(brick);
+            Filled::Mixed(Box::new(std::array::from_fn(|i| {
+                let local = [i & 7, i >> 3 & 7, i >> 6].map(|c| c as i32);
+                fill::voxel(&rows, &beds, &place, &made, local)
+            })))
+            .brick()
+        })
+    }
+
+    /// The machine's tile budget, at its floor and at its ceiling, is shared out whole, and the
+    /// fill's caches hold no more than their share of it.
+    #[test]
+    fn the_fills_caches_keep_within_their_share_at_the_floor_and_the_ceiling() {
+        for budget in [machine::TILE_CACHE_FLOOR, machine::TILE_CACHE_CEILING] {
+            let (tiles, fill) = split_ground_budget(budget);
+            assert_eq!(tiles + fill, budget);
+            let caches = Caches::new(fill);
+            let tiles = caches.tiles.room() as u64 * TILE_BYTES as u64;
+            let regions = caches.regions.room() as u64 * REGION_BYTES as u64;
+            assert!(tiles + regions <= fill, "{tiles} + {regions} in {fill}");
+            // At the floor there is still room for the tiles of the ground near by.
+            assert!(caches.tiles.room() >= 1000, "{}", caches.tiles.room());
+        }
     }
 
     /// Plain ground has one definition: `Planet::terrain` gives the bytes of #781's fill, at
@@ -336,7 +359,13 @@ mod tests {
         let mut planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
         let spawn = planet.spawn();
         // The axis nearest to up at the Spawn.
-        let up = (0..3).fold(0, |a, b| if spawn[b].abs() > spawn[a].abs() { b } else { a });
+        let up = (0..3).fold(0, |a, b| {
+            if spawn[b].abs() > spawn[a].abs() {
+                b
+            } else {
+                a
+            }
+        });
         let mut bricks = Vec::new();
         for level in 0..4u8 {
             let width = f64::from(8u32 << level);
@@ -374,19 +403,24 @@ mod tests {
             println!("level {level}: {found} plain, passed over {why:?}");
             assert!(found > 0, "no plain region near the Spawn at level {level}");
         }
-        let expected = machine::par_map(&bricks, 8, machine::threads(), |&(level, coord)| {
-            defined(&planet, level, coord)
-        });
-        let mixed = expected.iter().filter(|b| !b.is_air() && !matches!(b.view(), BrickView::Solid(_)));
+        let expected = defined(&planet, &bricks);
+        let mixed = expected
+            .iter()
+            .filter(|b| !b.is_air() && !matches!(b.view(), BrickView::Solid(_)));
         println!("{} bricks, {} mixed", bricks.len(), mixed.count());
-        for threads in [1, 4, machine::threads()] {
+        // Room for almost nothing too: what is dropped changes no byte.
+        let most = split_ground_budget(machine::TILE_CACHE_CEILING).1;
+        for (threads, budget) in [(1, most), (4, 0), (machine::threads(), most)] {
             // Nothing kept from the run before.
-            planet.filled = Arc::new(Caches::new(256 << 20));
+            planet.filled = Arc::new(Caches::new(budget));
             let made = machine::par_map(&bricks, 8, threads, |&(level, coord)| {
                 planet.terrain(usize::from(level), coord)
             });
             for ((&(level, coord), made), expected) in bricks.iter().zip(&made).zip(&expected) {
-                assert!(made == expected, "level {level} {coord:?} on {threads} threads");
+                assert!(
+                    made == expected,
+                    "level {level} {coord:?} on {threads} threads"
+                );
             }
         }
     }

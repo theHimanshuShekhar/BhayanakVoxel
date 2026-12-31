@@ -177,7 +177,11 @@ impl Place {
                 std::array::from_fn(|a| first[a] + f64::from((i >> a & 1) as u8) * 7.0 * size);
             let [first_axis, second_axis] = along(face, p, scale);
             let radius = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
-            *corner = [first_axis, second_axis, ((radius - sea) * 256.0).round() as i64];
+            *corner = [
+                first_axis,
+                second_axis,
+                ((radius - sea) * 256.0).round() as i64,
+            ];
         }
         let origin: [i64; 2] = std::array::from_fn(|a| {
             at.iter().map(|c| c[a]).min().unwrap_or(0).div_euclid(CELL) - 1
@@ -413,14 +417,7 @@ pub(crate) fn voxel(
 }
 
 /// [`voxel`] once the ground at the Voxel is known.
-fn shown(
-    rows: &[i32],
-    beds: &[i32],
-    level: u32,
-    column: Column,
-    height: i32,
-    alt: i32,
-) -> u16 {
+fn shown(rows: &[i32], beds: &[i32], level: u32, column: Column, height: i32, alt: i32) -> u16 {
     let size = 1_i32 << level;
     let depth = height - alt;
     if depth <= 0 {
@@ -448,6 +445,12 @@ const PATCH_COLUMNS: usize = PATCH / STEP + 3;
 /// Where the altitude `alt` is in the beds' layers: the pair, and whether it is in the soft layer
 /// under the hard one, in the hard one or in the soft one over it. It never goes back as the
 /// altitude rises, so two altitudes with the same answer have it at every altitude between.
+///
+/// Why: in [`whole::pair`], `index × 2²⁴ + f` never falls as `w` rises. The boundary under pair
+/// `k` is `k × 2²⁴ + jitter(k)`, with a jitter of at most 0.3 × 2²⁴, so the boundaries rise, and
+/// the pair is the one between whose boundaries that sum is. Within a pair `u` never falls, and
+/// the zone counts the two limits that `u` is past. This needs `alt × 16` to fit an `i32`: 52 km
+/// each way, far over any ground.
 fn bed_zone(bed: &[i32], alt: i32) -> (i32, u8) {
     let pair = bed_pair(bed, alt);
     let half = pair.soft >> 1;
@@ -480,9 +483,7 @@ fn one_stratum(
     let beds_show = row[1] > 0;
     let site = columns[0].site;
     if columns.iter().any(|c| {
-        c.flags & 255 != own
-            || (snow && c.flags >> 16 & COLD != 0)
-            || (beds_show && c.site != site)
+        c.flags & 255 != own || (snow && c.flags >> 16 & COLD != 0) || (beds_show && c.site != site)
     }) {
         return None;
     }
@@ -625,8 +626,7 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
                 let k = (cell[1].div_euclid(step) - first[1]) as usize * count[0]
                     + (cell[0].div_euclid(step) - first[0]) as usize;
                 let four = [k, k + 1, k + count[0], k + count[0] + 1].map(|k| &columns[k]);
-                let mut near =
-                    *four[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
+                let mut near = *four[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
                 if near.site >= 0 && four.iter().all(|c| c.site == near.site) {
                     near.dip = blend4(four.map(|c| c.dip), du, dv);
                 }
@@ -694,5 +694,181 @@ mod tests {
         };
         assert!(voxels[0] != 0, "solid at the bottom");
         assert!(voxels[7] == 0, "air over the ground, though under the ice");
+    }
+
+    /// The words of one bed with pairs `thickness` Voxels thick, its layers drawn from `seed`.
+    fn bed_of(thickness: f64, seed: u64) -> [i32; whole::BED_WORDS] {
+        let units = (thickness * 4096.0).round() as u64;
+        let (key, bands) = (mix(seed), mix(!seed));
+        let mut words = [0; whole::BED_WORDS];
+        words[4] = units as i32;
+        words[5] = ((1_u64 << 40) / units) as i32;
+        words[6..8].copy_from_slice(&[key as i32, (key >> 32) as i32]);
+        words[11..14].copy_from_slice(&[bands as i32, (bands >> 32) as i32, 1]);
+        words
+    }
+
+    /// The beds' words of a Planet, and made up beds with pairs from half a Voxel to 40 Voxels.
+    fn beds() -> Vec<[i32; whole::BED_WORDS]> {
+        let map = crate::world_map::WorldMap::generate(1, crate::world_map::WORLD_MAP_SIZE);
+        let table = whole::Tables::new(&map).beds();
+        let made = [0.5, 1.0, 2.5, 8.0, 40.0]
+            .into_iter()
+            .enumerate()
+            .map(|(n, thickness)| bed_of(thickness, n as u64 + 1));
+        made.chain(
+            table
+                .chunks_exact(whole::BED_WORDS)
+                .map(|words| words.try_into().expect("a bed")),
+        )
+        .collect()
+    }
+
+    /// The altitudes from `from`, over `pairs` pairs of `bed`, at which the zone changes. Every
+    /// altitude is asked between two samples whose zones differ, and the zone may not go back.
+    fn zone_changes(bed: &[i32], from: i32, pairs: i32) -> Vec<i32> {
+        // One pair in units of altitude, and about 2,000 samples of it.
+        let pair = bed[4] / 16;
+        let stride = (pair / 2000).max(1);
+        let mut out = Vec::new();
+        let (mut at, mut zone) = (from, bed_zone(bed, from));
+        while at < from + pairs * pair {
+            let next = bed_zone(bed, at + stride);
+            assert!(next >= zone, "back from {zone:?} to {next:?} at {at}");
+            if next != zone {
+                let mut last = zone;
+                for alt in at + 1..=at + stride {
+                    let here = bed_zone(bed, alt);
+                    assert!(here >= last, "back from {last:?} to {here:?} at {alt}");
+                    if here != last {
+                        out.push(alt);
+                    }
+                    last = here;
+                }
+            }
+            (at, zone) = (at + stride, next);
+        }
+        out
+    }
+
+    /// [`one_stratum`] rests on this, for every bed: the made up thin ones and every row of a
+    /// Planet's table, under the sea, at it and 3 km over it.
+    #[test]
+    fn a_beds_zone_never_goes_back_as_the_altitude_rises() {
+        for bed in beds() {
+            for from in [-3_000_000, -40_000, 0, 7_680_000] {
+                let changes = zone_changes(&bed, from, 6);
+                // Six pairs of three zones, less the pairs that jitter makes long.
+                assert!(changes.len() >= 6, "{} changes", changes.len());
+            }
+        }
+    }
+
+    /// Ground that is made up: a column everywhere but for its dip, and a height that steps a
+    /// little from point to point.
+    struct Stepped {
+        column: Column,
+        /// The dips run from `column.dip` to this much over it.
+        spread: i32,
+        height: i32,
+    }
+
+    impl Ground for Stepped {
+        fn height(&self, _: TileKey, i: usize, j: usize) -> i32 {
+            self.height + ((i * 3 + j * 5) % 7) as i32 * 64
+        }
+
+        fn column(&self, _: TileKey, i: usize, j: usize) -> Column {
+            let along = ((i + 2 * j) % 5) as i32;
+            Column {
+                dip: self.column.dip + self.spread * along / 4,
+                ..self.column
+            }
+        }
+    }
+
+    /// A brick of `level` among the first points of a tile, from altitude `bottom` to `top`.
+    fn brick_between(level: u32, bottom: i32, top: i32) -> Place {
+        let cell = CELL as i32;
+        Place {
+            corners: std::array::from_fn(|n| {
+                [
+                    cell / 3 + (n & 1) as i32 * 9 * cell + (n >> 1 & 1) as i32 * cell / 2,
+                    cell / 5 + (n >> 1 & 1) as i32 * 9 * cell,
+                    if n < 4 { bottom } else { top },
+                    0,
+                ]
+            }),
+            origin: [0, 0],
+            face: 0,
+            level,
+        }
+    }
+
+    /// The one-bed shortcut gives the bytes of [`voxel`] for every Voxel: under every banded
+    /// Biome, in thin beds and thick ones, with the columns' dips level and apart, and with the
+    /// lowest and the highest altitude of the beds just under, at and just over a change of zone.
+    #[test]
+    fn a_brick_told_from_one_bed_has_the_bytes_of_its_voxels() {
+        let rows = rows();
+        let banded: Vec<u32> = (0..rows.len() / ROW_WORDS)
+            .filter(|&id| rows[id * ROW_WORDS + 1] > 0)
+            .map(|id| id as u32)
+            .collect();
+        assert!(!banded.is_empty(), "no Biome with colour bands");
+        let all = beds();
+        let (mut told, mut mixed) = (0, 0);
+        for (n, bed) in all.iter().enumerate() {
+            let id = banded[n % banded.len()];
+            let row = &rows[id as usize * ROW_WORDS..][..ROW_WORDS];
+            let level = (n % 3) as u32;
+            let tall = 7 * 256 << level;
+            // Deeper than the subsoil and the turf, and above the deep rock.
+            let under = row[2].max(row[4]).max(FRAYED_DEPTH.max(1 << level) * 256) + 256;
+            let changes = zone_changes(bed, -20_000, 4);
+            for &change in changes.iter().step_by((changes.len() / 6).max(1)) {
+                for (spread, e) in [0, 1, 600, 5000]
+                    .into_iter()
+                    .flat_map(|spread| [-1, 0, 1].map(|e| (spread, e)))
+                {
+                    let dip = 300 - spread / 2;
+                    // The change at the low end of the beds' range, then at the high end.
+                    let low = change + e + dip + spread;
+                    let high = change + e + dip;
+                    for (bottom, top) in [(low, low + tall), (high - tall, high)] {
+                        let column = Column {
+                            flags: id | id << 8,
+                            turf_from: i32::MAX,
+                            site: 0,
+                            dip,
+                        };
+                        let ground = Stepped {
+                            column,
+                            spread,
+                            height: top + under,
+                        };
+                        let place = brick_between(level, bottom, top);
+                        let voxels = std::array::from_fn(|i| {
+                            let local = [i & 7, i >> 3 & 7, i >> 6].map(|c| c as i32);
+                            voxel(&rows, bed, &place, &ground, local)
+                        });
+                        let filled = fill(&rows, bed, &place, &ground);
+                        assert!(
+                            filled == Filled::of(&voxels),
+                            "bed {n}, level {level}, {bottom} to {top}, dips {dip}+{spread}"
+                        );
+                        match filled {
+                            Filled::Solid(_) => told += 1,
+                            _ => mixed += 1,
+                        }
+                    }
+                }
+            }
+        }
+        // Both answers must have been met, or one of the two paths was not tried.
+        assert!(
+            told > 100 && mixed > 100,
+            "{told} of one Material, {mixed} mixed"
+        );
     }
 }
