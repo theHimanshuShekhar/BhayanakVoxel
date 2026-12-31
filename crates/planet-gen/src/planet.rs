@@ -895,7 +895,6 @@ impl Planet {
     /// and as a float: the map's elevation there, bilinear between texel centres, and the detail
     /// that the generator adds to it. The Voxels it makes solid are those below it.
     pub fn ground_height(&self, point: [f64; 3]) -> f64 {
-        let _t = crate::planet::split::time(17);
         self.ground_height_with(point, &mut detail::Cache::for_brick(1.0))
     }
 
@@ -1022,7 +1021,6 @@ impl Planet {
     /// the tight one, and much cheaper): for what only prunes work, as the Plants' blocks that the
     /// ground cannot be in, which a looser bound only sends to be looked at and found empty.
     pub(crate) fn ground_range_loose(&self, corners: &[[f64; 3]], size: f64) -> (f64, f64) {
-        let _t = crate::planet::split::time(18);
         let near = Near::build(&self.map, corners, size);
         let b = self.ground_range_water_with(corners, size, near.as_ref(), false);
         (b.low, b.high)
@@ -1542,25 +1540,25 @@ impl Planet {
         brick: &mut Brick,
     ) {
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            { let _t = split::time(0); self.plant_crystals(level, coord, brick); }
+            self.plant_crystals(level, coord, brick);
         }
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             // The giants (#528) first, so that they have the air that the other trees' crowns
             // would take.
-            { let _t = split::time(1); self.plant_layer(trees::Layer::Giants, level, coord, brick); }
-            { let _t = split::time(2); self.plant_trees(level, coord, brick); }
+            self.plant_layer(trees::Layer::Giants, level, coord, brick);
+            self.plant_trees(level, coord, brick);
         }
         if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            { let _t = split::time(3); self.plant_layer(trees::Layer::Middle, level, coord, brick); }
+            self.plant_layer(trees::Layer::Middle, level, coord, brick);
         }
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
-            { let _t = split::time(4); self.plant_layer(trees::Layer::Undergrowth, level, coord, brick); }
+            self.plant_layer(trees::Layer::Undergrowth, level, coord, brick);
         }
-        { let _t = split::time(5); self.grow_curtains(level, coord, brick); }
-        { let _t = split::time(6); self.grow_mangroves(level, coord, brick); }
-        { let _t = split::time(7); self.grow_blades(level, coord, open, brick); }
-        { let _t = split::time(8); self.grow_seagrass(level, coord, brick); }
-        { let _t = split::time(9); self.grow_kelp(level, coord, brick); }
+        self.grow_curtains(level, coord, brick);
+        self.grow_mangroves(level, coord, brick);
+        self.grow_blades(level, coord, open, brick);
+        self.grow_seagrass(level, coord, brick);
+        self.grow_kelp(level, coord, brick);
     }
 
     /// The terrain of the brick at `coord` of mip `level`, without clusters.
@@ -1576,7 +1574,6 @@ impl Planet {
         coord: BrickCoord,
         open: &mut Option<OpenGround>,
     ) -> Brick {
-        let _t = crate::planet::split::time(20);
         let samples = Samples::new(level, coord);
         let (near, far) = samples.radii();
         let shape = self.shape;
@@ -6182,35 +6179,5 @@ mod tests {
             two_pass_children > 0,
             "no Plant pass was asked for around the spawn"
         );
-    }
-}
-
-/// Temporary timers for the #562 split of the plant time. Not for main.
-pub mod split {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    use std::time::Instant;
-
-    pub const NAMES: [&str; 21] = ["crystals", "giants", "trees", "middle", "undergrowth", "curtains", "mangroves", "blades", "seagrass", "kelp", "find near plants", "country over brick", "stamp", "make cubes", "sites of a cube", "grow one plant", "footing", "ground_height", "ground_range_loose", "blade marks", "terrain"];
-    static NS: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
-    static CALLS: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
-
-    pub struct Timer(usize, Instant);
-
-    pub fn time(part: usize) -> Timer {
-        Timer(part, Instant::now())
-    }
-
-    impl Drop for Timer {
-        fn drop(&mut self) {
-            NS[self.0].fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
-            CALLS[self.0].fetch_add(1, Relaxed);
-        }
-    }
-
-    /// Each part's name, ns and calls since the last take.
-    pub fn take() -> Vec<(&'static str, u64, u64)> {
-        (0..NAMES.len())
-            .map(|i| (NAMES[i], NS[i].swap(0, Relaxed), CALLS[i].swap(0, Relaxed)))
-            .collect()
     }
 }
