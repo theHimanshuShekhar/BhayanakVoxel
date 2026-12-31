@@ -191,7 +191,7 @@ pub(super) mod tests {
     use crate::fill::{self, Made, Place};
     use crate::heights::HeightMaker;
     use crate::planet::{BLUE_ICE, GLACIER_ICE, ICE, WATER};
-    use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
+    use crate::world_map::WorldMap;
 
     /// A plain region and a refused one that share a face.
     #[derive(Clone, Copy, Debug)]
@@ -321,7 +321,7 @@ pub(super) mod tests {
 
     #[test]
     fn plain_ground_has_no_water_or_ice_and_its_fill_is_the_same_on_any_threads() {
-        let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        let planet = Planet::new(WorldMap::for_tests(1));
         let sea = planet.sea_radius();
         let spawn = planet.spawn();
         let home = Region::holding(0, BrickCoord(spawn.map(|c| (c / 8.0).floor() as i32)));
