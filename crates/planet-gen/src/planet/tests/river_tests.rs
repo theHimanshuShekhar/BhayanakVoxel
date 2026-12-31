@@ -253,6 +253,9 @@ fn walk(
         let q: [f64; 3] = std::array::from_fn(|a| from[a] + side[a] * f64::from(m) * step);
         let d = q.map(|c| c / distance(q));
         let (g, w) = ground_and_water(planet, d, 1.0, &mut cache);
+        // The rivers and lakes here, for the rules of junctions, lakes and falls: ground that the
+        // tiles give (#562) asks for none.
+        cache.near_rc(planet.map(), d.map(|c| c * planet.sea_radius()), 1.0);
         let lake_now = cache.current_near().is_some_and(|near| near.at_a_lake(d));
         let junction = !lake_now
             && cache

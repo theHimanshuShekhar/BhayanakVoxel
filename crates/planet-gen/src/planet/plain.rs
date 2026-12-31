@@ -43,6 +43,16 @@ impl Region {
         }
     }
 
+    /// The width of its Voxels, and its box with [`MARGIN`] round it.
+    fn voxel_box(self) -> (f64, [f64; 3], [f64; 3]) {
+        let size = f64::from(1u32 << self.level);
+        let width = f64::from(BRICK_SIZE) * size;
+        let side = f64::from(self.bricks) * width;
+        let margin = MARGIN * size;
+        let low: [f64; 3] = self.first.map(|c| f64::from(c) * width - margin);
+        (size, low, low.map(|c| c + side + 2.0 * margin))
+    }
+
     /// The bricks of the region, `x` first, then `y`, then `z`.
     pub fn coords(self) -> impl Iterator<Item = BrickCoord> {
         let n = self.bricks as i32;
@@ -72,12 +82,7 @@ pub enum NotPlain {
 impl Planet {
     /// Whether the fill can make every brick of `region`, and if not, why.
     pub fn plain(&self, region: Region) -> Result<(), NotPlain> {
-        let size = f64::from(1u32 << region.level);
-        let width = f64::from(BRICK_SIZE) * size;
-        let side = f64::from(region.bricks) * width;
-        let margin = MARGIN * size;
-        let low: [f64; 3] = region.first.map(|c| f64::from(c) * width - margin);
-        let high = low.map(|c| c + side + 2.0 * margin);
+        let (size, low, high) = region.voxel_box();
         let (near, far) = radii_of_box(low, high);
         if near >= f64::from(self.shape.max) {
             return Ok(());
@@ -129,6 +134,12 @@ impl Planet {
             return Err(NotPlain::Vines);
         }
         Ok(())
+    }
+
+    /// Whether cliff vines (#530) may be on ground in `region`.
+    pub(super) fn region_may_vine(&self, region: Region) -> bool {
+        let (size, low, high) = region.voxel_box();
+        self.may_vine(low, high, size)
     }
 
     /// Whether cliff vines (#530) may be on ground in the box.

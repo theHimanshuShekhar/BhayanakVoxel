@@ -24,6 +24,7 @@
 use brick_store::{Material, VoxelMask};
 
 use super::super::crystals::{dot, unit};
+use super::super::tiles;
 use super::super::*;
 use super::blade_columns::{Columns, Eval, Key, TILE, Tile};
 use super::mangrove::lowest_floor;
@@ -136,6 +137,17 @@ fn clump(seed: u64, face: i32, i: i32, j: i32) -> f64 {
 }
 
 impl Planet {
+    /// Whether the brick at `coord` of mip `level` is wholly over the blades' tips on ground that is
+    /// at `top` at most, in Voxels from the centre.
+    pub(in crate::planet) fn over_blades(level: usize, coord: BrickCoord, top: f64) -> bool {
+        if level > COVER_MAX_LEVEL || top.is_infinite() {
+            return false;
+        }
+        let samples = Samples::new(level, coord);
+        // The tiles' margin, over which the bounds that the blades are made with are taken.
+        samples.radii().0 > top + tiles::MARGIN + BLADE_REACH + 2.0 * samples.size + SLACK
+    }
+
     /// Whether this Planet grows blades at all.
     pub(in crate::planet) fn blades_on(&self) -> bool {
         self.plants && self.blades && self.cover_density > 0.0

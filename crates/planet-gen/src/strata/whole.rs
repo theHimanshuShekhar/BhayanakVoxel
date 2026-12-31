@@ -11,6 +11,7 @@
 //! The tables are rounded from `f64` values that use only IEEE basic operations (ADR 0003), so
 //! they are the same on every machine, and both sides read the same tables.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::{JITTER, RISER, SEA_GUARD, SOFT_LEAST, SOFT_MOST, Strata};
@@ -145,12 +146,15 @@ pub struct Step {
     pub shift: i32,
 }
 
-const NONE: Step = Step {
-    site: -1,
-    inside: 0,
-    strength: 0,
-    shift: 0,
-};
+impl Step {
+    /// No step at the point.
+    pub(crate) const NONE: Step = Step {
+        site: -1,
+        inside: 0,
+        strength: 0,
+        shift: 0,
+    };
+}
 
 /// The strata step at a point of tile `tile`: `fine` its place on the sea sphere, `height` its
 /// height before the step, `rough` the map's roughness (65280 is 1), `level` its Voxels' level.
@@ -167,20 +171,39 @@ pub fn step(
     level: u32,
 ) -> Step {
     let head = &cells[tile * HEAD_WORDS..(tile + 1) * HEAD_WORDS];
+    if head[3] == 0 {
+        return Step::NONE;
+    }
+    step_in(beds, cell_shift, fine, height, rough, level, |index| {
+        // The Province cell's place among the tile's cells.
+        let cell: [i32; 3] = std::array::from_fn(|a| index[a] - head[a]);
+        assert!(
+            (0..3).all(|a| cell[a] >= 0 && cell[a] < head[3 + a]),
+            "a point outside its tile's cells"
+        );
+        let at = (cell[2] * head[4] + cell[1]) * head[3] + cell[0];
+        &cells[cells[(head[6] + at) as usize] as usize..]
+    })
+}
+
+/// [`step`] with the record of the point's Province cell from `record`, which is given the
+/// cell's index, and is not asked where the ground has no step anyway.
+pub(crate) fn step_in<R: std::ops::Deref<Target = [i32]>>(
+    beds: &[i32],
+    cell_shift: u32,
+    fine: [i32; 3],
+    height: i32,
+    rough: i32,
+    level: u32,
+    record: impl FnOnce([i32; 3]) -> R,
+) -> Step {
     let margin = (height - GUARD).max(0) >> 1;
     let over = (rough - GENTLE_FROM).clamp(0, GENTLE_OVER as i32) as u32;
     let gentle = smooth_q16(over * 65536 / GENTLE_OVER);
-    if margin == 0 || gentle == 0 || head[3] == 0 {
-        return NONE;
+    if margin == 0 || gentle == 0 {
+        return Step::NONE;
     }
-    // The Province cell and the point's place in it.
-    let cell: [i32; 3] = std::array::from_fn(|a| (fine[a] >> cell_shift) - head[a]);
-    assert!(
-        (0..3).all(|a| cell[a] >= 0 && cell[a] < head[3 + a]),
-        "a point outside its tile's cells"
-    );
-    let at = (cell[2] * head[4] + cell[1]) * head[3] + cell[0];
-    let record = &cells[cells[(head[6] + at) as usize] as usize..];
+    let record = record(fine.map(|c| c >> cell_shift));
     let count = record[24] as usize;
     let sites = &record[RECORD_WORDS..RECORD_WORDS + count];
     let (mut site, mut inside) = (sites[0] as usize, 65536);
@@ -243,7 +266,7 @@ pub fn step(
 /// The strata of one Planet, ready to be written as flat tables.
 pub struct Tables<'a> {
     map: &'a WorldMap,
-    strata: Strata,
+    strata: Cow<'a, Strata>,
 }
 
 /// The cell table of one batch of tiles.
@@ -256,13 +279,25 @@ pub struct Cells {
 }
 
 impl<'a> Tables<'a> {
+    #[cfg(test)]
     pub fn new(map: &'a WorldMap) -> Tables<'a> {
         let strata = Strata::new(map);
         assert!(
             strata.cell.fract() == 0.0 && (strata.cell as u32).is_power_of_two(),
             "a cell the step cannot index by shifting"
         );
-        Tables { map, strata }
+        Tables {
+            map,
+            strata: Cow::Owned(strata),
+        }
+    }
+
+    /// The tables of strata that are already made.
+    pub(crate) fn view(map: &'a WorldMap, strata: &'a Strata) -> Tables<'a> {
+        Tables {
+            map,
+            strata: Cow::Borrowed(strata),
+        }
     }
 
     /// `fine >> cell_shift` is a point's cell.
@@ -294,7 +329,7 @@ impl<'a> Tables<'a> {
     }
 
     /// The record of one cell: the warped places of its eight corners and the sites near it.
-    fn record(&self, index: [i32; 3]) -> Vec<i32> {
+    pub(crate) fn record(&self, index: [i32; 3]) -> Vec<i32> {
         let cell = self.strata.cell_made(self.map, index);
         let mut out: Vec<i32> = cell
             .q

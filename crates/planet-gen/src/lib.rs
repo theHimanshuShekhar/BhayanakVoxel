@@ -161,7 +161,10 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// the same numbers: the ice is the mean of both ways round its curve, which moves it a little
 /// wherever it is, and a read past a cube face's edge takes one step over it and goes straight on,
 /// so that both faces of an edge read the same ice.
-pub const GENERATOR_VERSION: u32 = 42;
+///
+/// 43 reads the ground from shared height tiles (#562): blended in whole numbers between tile
+/// points, so it differs from 42 by a few Voxels.
+pub const GENERATOR_VERSION: u32 = 43;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
