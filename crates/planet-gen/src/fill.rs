@@ -709,8 +709,10 @@ mod tests {
     }
 
     /// The beds' words of a Planet, and made up beds with pairs from half a Voxel to 40 Voxels.
+    /// The Planet is the small test one: a whole World map takes minutes to make, for 40 rows.
     fn beds() -> Vec<[i32; whole::BED_WORDS]> {
-        let map = crate::world_map::WorldMap::generate(1, crate::world_map::WORLD_MAP_SIZE);
+        use crate::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
+        let map = WorldMap::with_radius(1, TEST_MAP_SIZE, TEST_RADIUS);
         let table = whole::Tables::new(&map).beds();
         let made = [0.5, 1.0, 2.5, 8.0, 40.0]
             .into_iter()
