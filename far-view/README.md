@@ -1,80 +1,181 @@
-# Far-view session on the 4090 (#786, throwaway branch)
+# Far-view session on the 4090 (#785; #786, #790 to #793). Throwaway branch.
 
-Nothing here has been built or run yet. All times below are guesses.
+One session gives the pictures, clips and GPU times for the far-view decisions. It is planned for 90
+minutes and stops by itself at 110. **All times here are guesses until the first session has run.**
 
 ## Run it (cmd.exe)
 
 ```
-cd /d C:\Users\hshekhar\bvx-agent
 git -C <path to the repo> fetch origin
-git -C <path to the repo> worktree add C:\Users\hshekhar\bvx-agent\786-far-view origin/proto/far-view-session
-cd 786-far-view
+git -C <path to the repo> worktree add %USERPROFILE%\bvx-agent\785-far-view origin/proto/far-view-shots
+cd /d %USERPROFILE%\bvx-agent\785-far-view
+
+powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -BuildOnly
+powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -DryRun
 powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1
 ```
 
-Run the last line again for the next session. Stop the live wallpaper and lock the clocks first, as for a
-bench. The script builds once (`cargo build --release -p client -j 8`, in this work tree's `target`).
+1. `-BuildOnly` builds the client. Do it before the session. It takes 5 to 15 minutes (guess).
+2. `-DryRun` prints the plan. It starts nothing.
+3. The last line is the session. Stop the live wallpaper and lock the clocks first, as for a bench.
 
-One setting of one place by hand: `-Settings 0.8 -Places forest -SessionMinutes 58`.
+Run the last line again to go on. A setting that was drawn in full is not drawn again.
+
+The script does not start if `bvx-agent\QUIET` or `bvx-agent\TIMING` exists or a game is open. While it
+runs it holds `bvx-agent\TIMING`. It stops if `QUIET` appears or a game starts.
+
+Options: `-Runs forest,grove`, `-Settings two-2,today`, `-Width 1280`.
 
 ## What you get
 
-`far-view-out\<place>\<setting>\`: `noon.png` and `low-sun.png` (or the flight's `frame_*.png`),
-`stats.csv`, `result.txt`, `flythrough.txt`, `log.txt`. `far-view-out\summary.csv` has one line per run:
-bricks in the scene, scene memory, first fill time, and whether the view was full.
+Everything is in `far-view-out\`. Open `far-view-out\index.html`: for each run it has a table of numbers,
+the stills with the settings side by side, and the clips (click one to play it).
+
+```
+far-view-out\<run>\measures.csv
+far-view-out\<run>\<setting>\<look>-noon.png, <look>-low.png
+far-view-out\<run>\<setting>\<look>-walk\0000.png ...   (and <look>-flight\)
+far-view-out\<run>\log-*.txt
+```
 
 A folder ending in `-NOT-FULL` shows a half-loaded view. Do not present it as full.
 
-Video from the flight frames: `ffmpeg -framerate 10 -i frame_%06d.png flight.mp4`.
+To make a video of a clip: `ffmpeg -framerate 30 -i %04d.png -pix_fmt yuv420p clip.mp4`.
 
-## What "full" means
+## How it saves time
 
-Full is **what the camera sees**: no brick in view is coarser than its distance asks, no tree pass in view
-is waiting, and the memory cap did not make the picture coarser. Ground behind the camera may still be
-loading. So shadows at low sun that fall from behind the camera can differ from a fully loaded world.
+- **One load per place.** The world is loaded once. The settings are then drawn from coarse to fine by
+  changing the level bands of the loaded world. Each change loads only what is missing.
+- **Only the picture is loaded in full.** A brick outside the picture (with a margin of 8 degrees, and
+  not within 30 m of the camera) counts as 8 times farther away, so it is about 3 levels coarser.
+- **A narrower picture.** 960 of the 2560 columns, with the same 1440 rows, field of view and pixel
+  size. It is a strip of the real frame, not a zoom. Every setting uses the same strip.
 
-The frames wait for the loading. They show how each setting looks, not how late detail appears in play.
+**What may differ from a full load.** Ground outside the picture is coarser, not missing. So shadows
+that fall into the picture from outside (most at low sun), sky light, bounce light and water
+reflections from there can differ a little. It is the same for all settings that are compared.
 
-## Time, and its basis
+## Settings and looks
 
-The one measured full load is 6,970 s on 2026-12-30 (`docs/perf/resource-audit.md`, #551): all round, at
-spawn, most likely at bias 0.8. Two guesses turn it into the table: brick count falls with 1 / bias², and
-loading only what is in view takes 30 to 60 % of loading all round.
-
-| Setting | First fill of a ground-level place |
+| Setting | Detail bias up to 100 m, then past it |
 | --- | --- |
-| 0.8 (today) | 35 to 70 min |
-| 1 | 22 to 45 min |
-| 2 | 6 to 11 min |
-| two-2 | 6 to 12 min |
-| 3 | 3 to 5 min |
-| two-3 | 4 to 6 min |
+| two-3 | 0.8, then 3 |
+| two-2 | 0.8, then 2 |
+| two-1 | 0.8, then 1 |
+| today | 0.8 everywhere |
+| plain-3, plain-2 | 3 or 2 everywhere |
 
-Add 1 to 2 min per run to start the client, and 5 to 15 min once for the build. The high view should load
-much faster than the table says.
+| Look | What it is |
+| --- | --- |
+| base | today's shaders |
+| fade | the noise fade: Voxel colour variation fades out as a pixel covers more ground |
+| haze1, haze2, haze3 | a low distance haze in three strengths |
 
-A 55-minute first session should finish the forest at the four cheap settings (two-2, 2, two-3, 3), and
-perhaps start the grove. All places and the flight at the cheap settings need about 4 sessions. The
-baselines (0.8, then 1) need about one session for each place, and at 0.8 a ground-level place may not be
-full within an hour.
+## The pictures
 
-## To make it shorter
+Each look listed has a noon still, a low-sun still, GPU times and a shimmer number. "walk" is 3 s sideways
+at 1.5 m/s. "flight" is 3 s forward at 20 m/s and up at 5 m/s (600 m/s for the high view). Both are 30 fps.
 
-- Leave out bias 1: 0.8 and 2 are on both sides of it.
-- Use three places: forest, grove, mountains.
-- Give the 0.8 runs one long session outside the 60-minute limit, if the machine's owner allows it.
-- Loading several places at once would not help: one load already uses the whole machine.
+| Setting | Looks (forest, mountains, coast, high) | Clips |
+| --- | --- | --- |
+| two-3 | base, fade | base |
+| two-2 | base, fade, haze1, haze2, haze3 | base, fade |
+| two-1 | base | none |
+| today (not coast, high) | base, fade | base |
+| plain-3, plain-2 | base | none |
+
+The grove has only base, fade and haze2 at two-2.
+
+Why not every look at every setting: haze does not depend on the detail setting, so it is judged at
+two-2 only. The noise fade is shown where it matters: far rings (two-3, two-2) and today's look. two-1 and
+the plain settings are reference points for the choice of bias.
+
+The high view has a flight only.
+
+| Run | Bricks | Settings |
+| --- | --- | --- |
+| forest-mix, coast-mix, mountains-mix | `mix` | two-2: base, fade |
+| forest-canopy, grove-canopy | `canopy` | two-3 and two-2: base |
+
+The `mix` and `canopy` runs need the code from `proto/far-view-materials`. Each needs its own load. Until
+that code is merged, the script leaves them out and says so.
+
+## Time budget
+
+| Run | Guess | Ends at | In the first 90 minutes |
+| --- | --- | --- | --- |
+| forest | 30 min | 30 min | yes |
+| grove | 29 min | 59 min | yes |
+| mountains | 30 min | 88 min | yes |
+| coast | 20 min | 108 min | **no** |
+| high | 13 min | | **no** |
+| forest-mix | 6 min | | **no** |
+| forest-canopy | 6 min | | **no** |
+| grove-canopy | 6 min | | **no** |
+| coast-mix | 6 min | | **no** |
+| mountains-mix | 6 min | | **no** |
+
+**Not everything fits in one session.** Under these guesses, the session gives forest, grove and mountains.
+It drops, from the end of the list: mountains-mix, coast-mix, grove-canopy, forest-canopy, forest-mix,
+high and coast. A second session draws them all (about 63 minutes).
+
+If the material variants matter more than mountains, run this instead (about 89 minutes):
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs forest,grove,forest-mix,forest-canopy,grove-canopy,coast-mix,mountains-mix
+```
+
+### Where the numbers come from
+
+| Number | Value | Basis |
+| --- | --- | --- |
+| Full load all round, bias 0.8 | 6,970 s | measured (`docs/perf/resource-audit.md`, follow-up to #551) |
+| Share of that for the strip | 20 % | guess |
+| Fill of two-3 | 150 s | guess: brick count falls with 1 / bias² |
+| Then two-2 | +120 s | guess, same basis |
+| Then two-1 | +630 s | guess, same basis |
+| Then today | +500 s | guess, same basis |
+| Then plain-3, plain-2 | 5 s each | guess: nothing new to load |
+| High view fills | half of the above | guess |
+| Start of a run | 60 s | guess |
+| Stills and measures of one look | 15 s | guess |
+| Clips of one look | 30 s | guess |
+
+The runner protects the order if a guess is wrong:
+
+- A run starts only if its first setting fits before minute 90.
+- A run may take 1.5 times its guess. Then its finer settings are cut, so later runs keep their time.
+- The script kills the client at minute 110.
+
+A test in `farview.rs` checks this with fills 1.5, 2, 3 and 10 times slower than the guesses.
+
+## The numbers in `measures.csv`
+
+| Column | Meaning |
+| --- | --- |
+| full | 1 if the view was full |
+| fill_s | time to fill the view **from the setting before**. The first setting of a run is a cold load. |
+| bricks, bricks_l0 ... | bricks in the scene, in total and by level |
+| scene_mib, ram_peak_mib | scene memory, and the client's highest memory so far in this run |
+| cap_steps | above 0: the memory cap made the picture coarser |
+| gpu_primary_ms, gpu_frame_ms | median over 120 frames with a still camera at noon |
+| shimmer_far | mean brightness change (0 to 255) between settled frames over 32 frames, for pixels farther than 100 m, without sky |
+| far_pixels | how many pixels that is |
+
+Compare shimmer between settings and looks. The number alone says little: anti-aliasing and moving water add
+to it. The motion score of the benchmark is not used here.
+
+"Full" means full for this session's rule: no brick is coarser than its distance asks, where bricks
+outside the picture count as farther away.
 
 ## Places
 
-| Folder | Where |
+| Run | Where |
 | --- | --- |
 | forest | the look-dev tour's "forest edge" (distant forest) |
 | grove | the Planet's first redwood grove, from 200 m south and 60 m up |
 | mountains | the tour's "greatest range, noon" |
 | coast | the tour's "river mouth" |
 | high | the tour's "30 km over the continent" |
-| flight | at the grove: 30 m walk at eye height, then a climb to 300 m |
 
-Nobody has seen these views yet. A ridge or a tree may block one; look at the first pictures before
-spending a slow run on that place.
+Nobody has seen these views yet. A ridge or a tree may block one. Look at the first pictures.
