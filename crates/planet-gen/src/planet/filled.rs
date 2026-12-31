@@ -447,7 +447,7 @@ mod tests {
     use super::*;
     use crate::planet::plain::tests::{Border, borders};
     use crate::planet::{ICE, WATER, split_ground_budget};
-    use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
+    use crate::world_map::WorldMap;
 
     /// The bricks, Voxel by Voxel from the fill's definition on ground made for them.
     fn defined(planet: &Planet, bricks: &[(u8, BrickCoord)]) -> Vec<Brick> {
@@ -486,7 +486,7 @@ mod tests {
     /// every level, in the air, at the ground and deep, on any number of threads.
     #[test]
     fn plain_ground_has_the_bytes_of_the_fill_on_any_threads() {
-        let mut planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        let mut planet = Planet::new(WorldMap::for_tests(1));
         let spawn = planet.spawn();
         // The axis nearest to up at the Spawn.
         let up = (0..3).fold(0, |a, b| {
@@ -605,7 +605,7 @@ mod tests {
     /// level above 3 is compared where a plain region of it is found near one of the places.
     #[test]
     fn the_voxel_by_voxel_ground_has_the_bytes_of_the_fill() {
-        let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        let planet = Planet::new(WorldMap::for_tests(1));
         let mut places = vec![planet.spawn()];
         // Faces, edges (two of them on each side), and corners of the cube.
         places.extend([
@@ -709,31 +709,14 @@ mod tests {
 
     /// Where a region that the fill makes meets one that the processor makes, no face between
     /// solid and air is there that neither maker alone has: no thin gap, and no solid Voxel over
-    /// air (#562). Beside every reason to refuse a region, on a cube edge, and at a border that
-    /// once had such a gap.
+    /// air (#562). Beside every reason to refuse a region, and on a cube edge.
     #[test]
     fn borders_of_plain_and_refused_regions_have_no_gap_of_their_own() {
-        let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
-        let plain = Region {
-            level: 0,
-            first: [62784, -9112, 79840],
-            bricks: 8,
-        };
-        let refused = Region {
-            first: [62784, -9112, 79832],
-            ..plain
-        };
-        assert_eq!(planet.plain(plain), Ok(()));
-        assert_eq!(planet.plain(refused), Err(NotPlain::Vines));
-        let mut all = borders(&planet);
-        let known = Border {
-            plain,
-            refused,
-            axis: 2,
-            stacked: true,
-        };
-        all.insert("known".to_string(), known);
-        for (name, border) in all {
+        let planet = Planet::new(WorldMap::for_tests(1));
+        let borders = borders(&planet);
+        // A border that once had such a gap: Vines refuse the region over or under a plain one.
+        assert!(borders["Vines"].stacked, "{borders:?}");
+        for (name, border) in borders {
             let Border {
                 plain,
                 refused,

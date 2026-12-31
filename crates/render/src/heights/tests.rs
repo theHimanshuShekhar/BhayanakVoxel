@@ -11,9 +11,8 @@ use planet_gen::world_map::{MAX_RADIUS_KM, MIN_RADIUS_KM, TEST_MAP_SIZE, TEST_RA
 
 use super::pass::{Pass, Ran};
 use super::{
-    Asked, FRAME_SHARE_MS, Frame, HeightService, LEAST_CORNERS, LOADING_SHARE_MS, Limits,
-    MEMORY_CEILING, MEMORY_FLOOR, Memory, Pacer, Polled, SELF_CHECK, SLOW_SHARE_MS, Side,
-    memory_budget, next_batch, self_check, share_ms,
+    Asked, HeightService, LEAST_CORNERS, Limits, MEMORY_CEILING, MEMORY_FLOOR, Memory, Pacer,
+    Polled, SELF_CHECK, Side, memory_budget, self_check,
 };
 
 pub(super) fn world() -> &'static WorldMap {
@@ -334,11 +333,6 @@ fn a_tile_costs_what_its_level_did() {
     assert_eq!(pacer.cost(0), 0.025);
     pacer.ran(&[(0, 0.025)], 1.0, 8.0);
     assert_eq!(pacer.cost(0), 0.2);
-    assert_eq!(share_ms(None), LOADING_SHARE_MS);
-    let frame = |ms, loading| Some(Frame { ms, loading });
-    assert_eq!(share_ms(frame(10.0, false)), FRAME_SHARE_MS);
-    assert_eq!(share_ms(frame(33.0, false)), SLOW_SHARE_MS);
-    assert_eq!(share_ms(frame(33.0, true)), LOADING_SHARE_MS);
 }
 
 #[test]
@@ -349,7 +343,17 @@ fn the_memory_is_the_machines_within_a_floor_and_a_ceiling() {
             ..machine::Profile::LOW_END
         })
     };
-    assert_eq!(of(None), MEMORY_FLOOR);
+    // A GPU that shares the PC's memory takes a part of that.
+    let shared = |memory| {
+        memory_budget(&machine::Profile {
+            video_memory: None,
+            memory,
+            ..machine::Profile::LOW_END
+        })
+    };
+    assert_eq!(shared(4 << 30), MEMORY_FLOOR);
+    assert_eq!(shared(16 << 30), 128 << 20);
+    assert_eq!(shared(128 << 30), MEMORY_CEILING);
     assert_eq!(of(Some(1 << 30)), MEMORY_FLOOR);
     assert_eq!(of(Some(8 << 30)), (8 << 30) / 48);
     assert_eq!(of(Some(24 << 30)), MEMORY_CEILING);
@@ -688,31 +692,6 @@ fn a_wrong_spot_check_in_use_gives_the_gpu_up() {
     let why = stats.fallback.clone().expect("the CPU");
     assert!(why.contains("other bytes"), "{why}");
     assert_eq!(stats.cpu_tiles, keys.len() as u64, "{stats:?}");
-}
-
-#[test]
-fn a_pause_in_play_does_not_raise_the_share() {
-    let play = Some(Frame {
-        ms: 8.0,
-        loading: false,
-    });
-    assert_eq!(
-        next_batch(play, false, FRAME_SHARE_MS, true),
-        Some((FRAME_SHARE_MS, true))
-    );
-    // What is left of a frame's share holds no tile dearer than that, and then nothing.
-    assert_eq!(next_batch(play, false, 1.0, false), Some((1.0, false)));
-    assert_eq!(next_batch(play, false, -0.1, true), None);
-    // No frames any more: a frame's share at a time, not a loading screen's.
-    assert_eq!(
-        next_batch(None, false, 0.0, true),
-        Some((FRAME_SHARE_MS, true))
-    );
-    assert_eq!(next_batch(None, false, 0.0, false), None);
-    assert_eq!(
-        next_batch(None, true, 0.0, false),
-        Some((LOADING_SHARE_MS, true))
-    );
 }
 
 /// More waits than the GPU holds, so the CPU's threads take the least urgent of it.

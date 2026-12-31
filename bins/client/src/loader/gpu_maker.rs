@@ -751,6 +751,10 @@ impl Handle {
                         let profile = machine::profile();
                         let service =
                             FillService::new(&device, &queue, planet.clone(), &profile, SIDE);
+                        // The window starts the maker in play. Said now: a fill that has been
+                        // told of no frame takes itself to be behind a loading screen, with
+                        // no limit on its GPU time.
+                        service.frame(1000.0 / 60.0, false);
                         handle.start(service, planet);
                     })
                 }));
@@ -772,11 +776,12 @@ impl Handle {
         self.shared.state().clone()
     }
 
-    /// Says that a frame of `frame_ms` has passed, and whether the world is still loading, so
-    /// that the fill takes its share of the GPU accordingly ([`FillService::frame`]).
-    pub fn frame(&self, frame_ms: f64, loading: bool) {
+    /// Says that a frame of `frame_ms` has passed, `gpu_ms` of the GPU's time on its own passes
+    /// if known, and whether a loading screen is up, so that the fill takes its share of the GPU
+    /// accordingly ([`FillService::frame_with_gpu`]).
+    pub fn frame(&self, frame_ms: f64, gpu_ms: Option<f64>, loading: bool) {
         if let Some(service) = self.shared.service() {
-            service.frame(frame_ms, loading);
+            service.frame_with_gpu(frame_ms, gpu_ms, loading);
         }
     }
 

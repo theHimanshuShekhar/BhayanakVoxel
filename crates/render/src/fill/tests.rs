@@ -217,31 +217,160 @@ fn a_frame_gets_at_most_its_share_and_work_goes_on_without_frames() {
     assert_eq!(all_of(&service, &regions).len(), regions.len());
 }
 
+/// Over many frames in play the GPU gets about their shares and not more.
+#[test]
+fn frames_in_play_take_no_more_than_their_shares() {
+    let planet = planet(1);
+    let (service, _device) = service(&planet, MEMORY);
+    let regions: Vec<Region> = (0..300)
+        .map(|n| ground_region(&planet, 0, n % 6, 0.1 + 0.0025 * n as f64, 0.4, 8))
+        .collect();
+    // A busy GPU: a tenth of the frame's 16 ms.
+    let (frames, share) = (60, 1.6);
+    service.frame_with_gpu(16.0, Some(16.0), false);
+    let mut asked = service.ask(&regions).expect("regions");
+    for _ in 0..frames {
+        service.frame_with_gpu(16.0, Some(16.0), false);
+        std::thread::sleep(Duration::from_millis(16));
+        while let Next::Ready(_) = asked.poll() {}
+    }
+    let stats = service.stats();
+    let budget = f64::from(frames) * share;
+    // Room for what was measured too low before it was paid back.
+    assert!(stats.gpu_ms <= 1.5 * budget, "{budget} ms: {stats:?}");
+    // And it is used, where the work did not run out.
+    assert!(
+        asked.left() == 0 || stats.gpu_ms >= 0.25 * budget,
+        "{budget} ms: {stats:?}"
+    );
+}
+
+/// Lost while batches are out, parts of a region among them: every region still comes.
+#[test]
+fn a_device_lost_with_a_batch_in_flight_loses_no_region() {
+    let planet = planet(1);
+    for frame_ms in [None, Some(1.0)] {
+        let (service, device) = service(&planet, MEMORY);
+        let regions: Vec<Region> = (0..48)
+            .map(|n| ground_region(&planet, 0, n % 6, 0.2 + 0.01 * n as f64, 0.7, 8))
+            .collect();
+        let play = || {
+            if let Some(ms) = frame_ms {
+                service.frame(ms, false);
+            }
+        };
+        play();
+        let mut asked = service.ask(&regions).expect("regions");
+        let until = Instant::now() + Duration::from_secs(60);
+        while service.stats().batches == 0 {
+            play();
+            std::thread::sleep(Duration::from_micros(50));
+            assert!(Instant::now() < until, "{:?}", service.stats());
+        }
+        device.destroy();
+        let mut fills = Vec::new();
+        while asked.left() > 0 {
+            play();
+            match asked.poll() {
+                Next::Ready(fill) => fills.push(fill),
+                Next::NotYet => std::thread::sleep(Duration::from_millis(1)),
+                other => panic!("{other:?}"),
+            }
+            assert!(Instant::now() < until, "{:?}", service.stats());
+        }
+        assert!(service.stats().fallback.is_some(), "{:?}", service.stats());
+        assert_cpu_bytes(&planet, &fills);
+    }
+}
+
+#[test]
+fn a_region_sent_in_parts_has_the_same_bytes() {
+    let planet = planet(1);
+    let (service, _device) = service(&planet, MEMORY);
+    let regions: Vec<Region> = (0..6)
+        .map(|face| ground_region(&planet, 0, face, 0.45, 0.55, 8))
+        .collect();
+    // Frames of 1 ms in play: a share of a tenth of one, which holds no region of 512 bricks.
+    service.frame(1.0, false);
+    let mut asked = service.ask(&regions).expect("regions");
+    let mut fills = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    while asked.left() > 0 {
+        service.frame(1.0, false);
+        std::thread::sleep(Duration::from_micros(200));
+        while let Next::Ready(fill) = asked.poll() {
+            fills.push(fill);
+        }
+        assert!(Instant::now() < until, "{:?}", service.stats());
+    }
+    let stats = service.stats();
+    assert_eq!(stats.gpu_regions as usize, regions.len(), "{stats:?}");
+    assert!(stats.batches > 2 * regions.len() as u64, "{stats:?}");
+    assert_cpu_bytes(&planet, &fills);
+}
+
 #[test]
 fn the_memory_has_a_floor_and_a_ceiling() {
-    let profile = |video| machine::Profile {
-        video_memory: video,
+    let profile = |video_memory, memory| machine::Profile {
+        video_memory,
+        memory,
         ..machine::profile()
     };
-    assert_eq!(memory_budget(&profile(None)), MEMORY_FLOOR);
-    assert_eq!(memory_budget(&profile(Some(1 << 30))), MEMORY_FLOOR);
-    assert_eq!(memory_budget(&profile(Some(64 << 30))), MEMORY_CEILING);
+    // A card of its own, then a GPU that shares the PC's memory.
+    for (video, memory, want) in [
+        (Some(1 << 30), 64 << 30, MEMORY_FLOOR),
+        (Some(8 << 30), 8 << 30, 256 << 20),
+        (Some(64 << 30), 8 << 30, MEMORY_CEILING),
+        (None, 4 << 30, MEMORY_FLOOR),
+        (None, 16 << 30, 256 << 20),
+        (None, 128 << 30, MEMORY_CEILING),
+    ] {
+        assert_eq!(
+            memory_budget(&profile(video, memory)),
+            want,
+            "{video:?} {memory}"
+        );
+    }
     let device = wgpu::Limits {
         max_storage_buffer_binding_size: 2 << 30,
         max_buffer_size: 2 << 30,
         ..wgpu::Limits::default()
     };
-    let least = Limits::within(MEMORY_FLOOR, 6144, &device).expect("the floor is enough");
-    let most = Limits::within(MEMORY_CEILING, 6144, &device).expect("the ceiling is enough");
+    let ice = 4 << 20;
+    let within = |budget| Limits::within(budget, 6144, ice, &device);
+    let least = within(MEMORY_FLOOR).expect("the floor is enough");
+    let most = within(MEMORY_CEILING).expect("the ceiling is enough");
     for (limits, budget) in [(least, MEMORY_FLOOR), (most, MEMORY_CEILING)] {
         assert!(limits.in_flight >= 2 && limits.bricks >= 4096, "{limits:?}");
         let a_brick = pass::SLOT_BYTES_A_BRICK + pass::SHARED_BYTES_A_BRICK;
         let held = (limits.bricks * limits.in_flight) as u64 * a_brick
-            + limits.pages as u64 * PAGE_TEXELS as u64 * 4;
-        assert!(held <= budget, "{limits:?}");
+            + limits.pages as u64 * PAGE_TEXELS as u64 * 4
+            + limits.tiles as u64 * TILE_BYTES
+            + u64::from(limits.corners) * CORNER_BYTES
+            + ice;
+        assert!(held <= budget, "{held} of {limits:?}");
     }
     assert!(most.bricks > least.bricks || most.pages > least.pages);
-    assert_eq!(Limits::within(8 << 20, 6144, &device), None);
+    assert_eq!(within(8 << 20), None);
+}
+
+/// The buffers the service really has, after batches as full as they get, at the floor and above.
+#[test]
+fn the_buffers_stay_within_the_memory() {
+    let planet = planet(1);
+    for budget in [MEMORY_FLOOR, 256 << 20] {
+        let memory = Memory { budget, ..MEMORY };
+        let (service, _device) = service(&planet, memory);
+        let mut regions = varied(&planet);
+        regions.extend(
+            (0..96).map(|n| ground_region(&planet, 0, n % 6, 0.1 + 0.008 * n as f64, 0.6, 8)),
+        );
+        assert_eq!(all_of(&service, &regions).len(), regions.len());
+        let stats = service.stats();
+        assert_eq!(stats.fallback, None);
+        assert!(stats.gpu_bytes <= budget, "{stats:?}");
+        assert!(stats.gpu_bytes > budget / 4, "{stats:?}");
+    }
 }
 
 #[test]
