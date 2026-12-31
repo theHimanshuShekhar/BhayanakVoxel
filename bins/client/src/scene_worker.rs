@@ -3178,6 +3178,15 @@ impl Engine {
                             answers,
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
+                            if crate::load_study::on() {
+                                use crate::load_study::{ARRIVED_GROUND, ARRIVED_HELD};
+                                ARRIVED_GROUND.fetch_add(bricks.len() as u64, Ordering::Relaxed);
+                                let held = bricks
+                                    .iter()
+                                    .filter(|b| store.holds(key.0 - 1, b.0))
+                                    .count();
+                                ARRIVED_HELD.fetch_add(held as u64, Ordering::Relaxed);
+                            }
                             // The children are of the level below the brick's, and only the
                             // ones held now take an entry: an Edited one keeps its own (#366).
                             // The ground is held at once and the Plant passes asked for (#431).
@@ -3192,6 +3201,9 @@ impl Engine {
                         }
                         Arrival::Plant { key, brick, solid } => {
                             self.work.arrived_bricks += 1;
+                            if crate::load_study::on() {
+                                crate::load_study::ARRIVED_PLANT.fetch_add(1, Ordering::Relaxed);
+                            }
                             if store.apply_plant(key.0, key.1, brick, solid) {
                                 rewritten.push(key);
                             }
@@ -3212,6 +3224,10 @@ impl Engine {
                             water,
                         } => {
                             self.work.arrived_bricks += bricks.len() as u64;
+                            if crate::load_study::on() {
+                                crate::load_study::ARRIVED_GUARD
+                                    .fetch_add(bricks.len() as u64, Ordering::Relaxed);
+                            }
                             // Held and no longer pending in one go; the scene is told below.
                             store.hold_guard_cell_with_water(cell, bricks, &water);
                             cells.push(cell);

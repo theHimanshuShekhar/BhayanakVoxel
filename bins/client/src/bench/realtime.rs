@@ -4268,6 +4268,7 @@ pub fn load_near(
         LoadPlace::Coast => coast_ground,
     };
     eprintln!("load measure: machine {}", machine::profile().describe());
+    crate::load_study::start();
     let built = build_full_at(&asked.hooks, at)?;
     let mut script = Script::full();
     script.stream_slice = crate::scene_worker::BACKED_UP_SLICE;
@@ -4286,6 +4287,12 @@ pub fn load_near(
     let mut session = Session::new(world, &mut gpu, limit_ms);
     session.near_stop = Some(LOAD_NEAR_RADII);
     let (cold, path) = session.cold_start(&setup, &script)?;
+    let source = session
+        .world
+        .store()
+        .source()
+        .expect("the store has a source");
+    crate::load_study::report(place.name(), &source, setup.spawn.position);
     let at_radius: Vec<String> = NEAR_RADII_M
         .iter()
         .zip(cold.near_complete_s)
@@ -4324,6 +4331,10 @@ pub fn load_near(
     );
     let work = session.world.stats().work;
     let share = |part: u64| 100.0 * part as f64 / work.tree_batches.max(1) as f64;
+    println!(
+        "LOAD {place}: evicted units {}, evicted bricks {}",
+        work.evicted_units, work.evicted_bricks
+    );
     println!(
         "LOAD {place}: tree batches {}, parents a batch {:.1}, batches of 32 or more {:.1}%",
         work.tree_batches,

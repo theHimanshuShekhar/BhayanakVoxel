@@ -8,6 +8,7 @@ mod fly;
 mod ghost;
 pub(crate) mod gi_reach;
 mod growth;
+mod load_study;
 mod loader;
 mod mapbuild;
 mod priority;
@@ -1169,7 +1170,13 @@ fn load_with_save(
         ring_took,
         guard_took,
         guard_cells,
-        sea: planet.sea_radius(),
+        sea: {
+            load_study::SEA.store(
+                planet.sea_radius().to_bits(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            planet.sea_radius()
+        },
         map: planet.shared_map(),
         flight: None,
         save: None,

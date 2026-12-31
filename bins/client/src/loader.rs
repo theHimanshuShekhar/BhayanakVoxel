@@ -1755,12 +1755,19 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
 /// from it. Runs with no lock held.
 fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: Reach) -> Arrival {
     let (level, coord) = job.key;
+    let probe = crate::load_study::on().then(|| crate::load_study::Probe::new(&shared.source));
     if job.plant {
         // A Plant pass is never dropped: the brick is ground-only and drawn until it comes,
         // and it is made from the source, whatever the camera has done since.
-        let brick = shared.source.plant_brick(level, coord);
+        let brick = match &probe {
+            Some(probe) => probe.plant_brick(level, coord),
+            None => shared.source.plant_brick(level, coord),
+        };
         let solid = level > 0 && shared.source.solid_below(level, coord);
         shared.generated.fetch_add(1, Atomic::Relaxed);
+        if let Some(probe) = probe {
+            probe.plant_job();
+        }
         return Arrival::Plant {
             key: job.key,
             brick,
@@ -1778,8 +1785,10 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
                 .position(|&k| k == c)
                 .is_some_and(|i| job.held >> i & 1 == 1)
         };
-        let (bricks, plants, generated) =
-            children_generated_plants(&*shared.source, level, coord, held);
+        let (bricks, plants, generated) = match &probe {
+            Some(probe) => children_generated_plants(probe, level, coord, held),
+            None => children_generated_plants(&*shared.source, level, coord, held),
+        };
         shared
             .generated
             .fetch_add(generated as u64, Atomic::Relaxed);
@@ -1787,6 +1796,9 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
         // Asked here, where what generated the bricks has just asked most of it, and not by the
         // scene thread of the store (#544).
         let answers = ChildAnswers::of(&*shared.source, level, coord);
+        if let Some(probe) = probe {
+            probe.ground_job((level, coord), job.class, job.held, bricks.len());
+        }
         Arrival::Children {
             key: job.key,
             bricks,
@@ -1795,6 +1807,9 @@ fn generate(shared: &Shared, job: &Job, camera: [f64; 3], bands: Bands, reach: R
             answers,
         }
     } else {
+        if crate::load_study::on() {
+            crate::load_study::dropped();
+        }
         Arrival::Dropped(job.key)
     }
 }
