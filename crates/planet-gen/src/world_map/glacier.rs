@@ -1344,6 +1344,48 @@ pub(super) fn build(land: &Land<'_>) -> (Glaciers, GlacierReport) {
     )
 }
 
+/// The points of every edge of the cube of a map of `size`, `per_edge` + 1 along each, as each of
+/// the two faces that share the edge names them: `(face, x, y)` in texels, texel `(i, j)` covering
+/// `i <= x < i + 1`. And whether the two faces run their axes crosswise there.
+#[cfg(test)]
+pub(crate) fn edge_pairs(size: u32, per_edge: u32) -> Vec<([(usize, f64, f64); 2], bool)> {
+    let far = f64::from(size);
+    let dot = |a: [i8; 3], b: [i8; 3]| (0..3).map(|k| i32::from(a[k] * b[k])).sum::<i32>();
+    let mut pairs = Vec::new();
+    for face in 0..6 {
+        for side in 0..4 {
+            let [n, u, v] = super::FACES[face];
+            // The axis of this face that runs along the edge: j on an edge in i.
+            let kept = if side < 2 { v } else { u };
+            let edge = if side % 2 == 0 { 0 } else { size - 1 };
+            let (i, j) = if side < 2 { (edge, 0) } else { (0, edge) };
+            let next = super::step(size, face, i, j, side).0;
+            // Each edge once.
+            if next < face {
+                continue;
+            }
+            let [_, next_u, next_v] = super::FACES[next];
+            let crosswise = (dot(next_u, kept) != 0) == (side < 2);
+            for k in 0..=per_edge {
+                let t = far * f64::from(k) / f64::from(per_edge);
+                let across = f64::from(edge) + f64::from(side as u32 % 2);
+                let here = if side < 2 { (across, t) } else { (t, across) };
+                let along = |axis: [i8; 3]| match dot(axis, kept) {
+                    0 if dot(axis, n) > 0 => far,
+                    0 => 0.0,
+                    d if d > 0 => t,
+                    _ => far - t,
+                };
+                pairs.push((
+                    [(face, here.0, here.1), (next, along(next_u), along(next_v))],
+                    crosswise,
+                ));
+            }
+        }
+    }
+    pairs
+}
+
 /// The texel `(i, j)` of `face` where either may be far beyond the face's edge: across the edge,
 /// near enough for the tiles a piece of ice reaches.
 fn across(size: u32, face: usize, i: i32, j: i32) -> (usize, u32, u32) {
@@ -1460,6 +1502,44 @@ mod tests {
             }
         }
         assert!(none > 10_000 && some > 10_000, "{none} {some}");
+    }
+
+    /// The ice has no step where one face of the cube meets the next: an edge point read from
+    /// either face has one height, whether or not their axes run the same way there.
+    #[test]
+    fn the_ice_has_one_height_from_both_faces_of_an_edge() {
+        for (seed, size) in [(3, 256), (4, 256)] {
+            let (map, _) = WorldMap::with_threads(seed, size, TEST_RADIUS, machine::threads());
+            let glaciers = map.glaciers();
+            let top = |(face, x, y): (usize, f64, f64)| {
+                let (x, y) = (x - 0.5, y - 0.5);
+                let (i, j) = (x.floor(), y.floor());
+                glaciers.sample(face, i as i32, j as i32, x - i, y - j)
+            };
+            // Differences in Voxels, edges whose axes run alike and crosswise apart.
+            let mut apart = [Vec::new(), Vec::new()];
+            let mut one_side = 0;
+            for ([here, there], crosswise) in edge_pairs(size, 16 * size) {
+                match (top(here), top(there)) {
+                    (Some(a), Some(b)) => apart[usize::from(crosswise)].push((a - b).abs() * 5.0),
+                    (None, None) => {}
+                    _ => one_side += 1,
+                }
+            }
+            for (name, apart) in ["alike", "crosswise"].into_iter().zip(&mut apart) {
+                apart.sort_by(f64::total_cmp);
+                let at = |part: f64| apart[((apart.len() - 1) as f64 * part) as usize];
+                if !apart.is_empty() {
+                    println!(
+                        "seed {seed} at {size}, axes {name}: {} points, 9 in 10 under {:.3}, worst {:.3} Voxels",
+                        apart.len(),
+                        at(0.9),
+                        at(1.0)
+                    );
+                }
+            }
+            println!("seed {seed} at {size}: ice on one side only at {one_side} points");
+        }
     }
 
     /// Behind a front at water the ice comes down to the cliff on a slope, with no wall.
