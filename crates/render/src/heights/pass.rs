@@ -649,19 +649,24 @@ impl Pass {
         };
         let corner_groups = batch.corners.div_ceil(64);
         if corner_groups > 0 {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            // Neither pass is a pass of the frame, so both are "untimed" to the frame's `Profiler`
+            // only: the services that record them submit on their own threads, where that cannot
+            // be, and measure the GPU time of these passes with timestamps of their own.
+            let descriptor = wgpu::ComputePassDescriptor {
                 label: Some("ridged corners"),
                 timestamp_writes: writes(true, false),
-            });
+            };
+            let mut pass = encoder.begin_compute_pass(&descriptor); // untimed
             pass.set_pipeline(&self.corners_pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(corner_groups, 1, 1);
         }
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let descriptor = wgpu::ComputePassDescriptor {
                 label: Some("tile heights"),
                 timestamp_writes: writes(corner_groups == 0, true),
-            });
+            };
+            let mut pass = encoder.begin_compute_pass(&descriptor); // untimed
             pass.set_pipeline(&self.heights_pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(keys.len() as u32 * (POINTS as u32 / 64), 1, 1);

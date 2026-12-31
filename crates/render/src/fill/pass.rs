@@ -392,10 +392,14 @@ impl Pass {
                     beginning_of_pass_write_index: None,
                     end_of_pass_write_index: Some(1),
                 });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            // Not a pass of the frame, so "untimed" to the frame's `Profiler` only: the service
+            // submits on its own thread, where that cannot be, and measures the GPU time of
+            // this pass with timestamps of its own.
+            let descriptor = wgpu::ComputePassDescriptor {
                 label: Some("brick fill"),
                 timestamp_writes,
-            });
+            };
+            let mut pass = encoder.begin_compute_pass(&descriptor); // untimed
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(count as u32, 1, 1);
