@@ -419,7 +419,7 @@ mod tests {
 
     use super::*;
     use crate::biomes;
-    use crate::planet::{ICE, split_ground_budget};
+    use crate::planet::split_ground_budget;
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
     /// The bricks, Voxel by Voxel from the fill's definition on ground made for them.
