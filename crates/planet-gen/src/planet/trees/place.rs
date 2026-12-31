@@ -299,6 +299,7 @@ impl Planet {
         cube: Option<[f64; 3]>,
         cache: &mut detail::Cache,
     ) -> Option<Footing> {
+        let _t = crate::planet::split::time(16);
         let (relief, steepening) = self.relief_and_steepening(up, 1.0, fields, 1.0, cache);
         let height = fields.elevation + relief.offset;
         // `floor` is below the sea for a shore row (#533): only a river's water counts there. No
@@ -881,6 +882,7 @@ impl Planet {
 
     /// [`Planet::make_trees`] for the Plants of a `layer`.
     pub(super) fn make_plants(&self, layer: Layer, cube: [i32; 3]) -> Vec<Tree> {
+        let _t = crate::planet::split::time(13);
         SCRATCH.with(|scratch| {
             let cache = &mut *scratch.borrow_mut();
             let sites = self.plant_sites_in(layer, cube, cache);
@@ -902,6 +904,7 @@ impl Planet {
         cube: [i32; 3],
         cache: &mut detail::Cache,
     ) -> Vec<Site> {
+        let _t = crate::planet::split::time(14);
         let cell = f64::from(layer.cell());
         let low = cube.map(|c| f64::from(c) * cell);
         // The origin has no direction, and nothing grows there.
@@ -1222,6 +1225,7 @@ impl Planet {
 
     /// Grows the Plant of `site`.
     pub(super) fn grow(&self, site: Site, cache: &mut detail::Cache) -> Tree {
+        let _t = crate::planet::split::time(15);
         let shaping = site.kind.form().map(|f| {
             // A young tree of the middle storey is too small to answer its place.
             if site.stand == Stand::Under {
@@ -1606,7 +1610,9 @@ impl Planet {
             return;
         }
         let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
+        let found = crate::planet::split::time(10);
         let cubes = self.plants_reaching(layer, level, low, high);
+        drop(found);
         let near: Vec<&Tree> = cubes
             .iter()
             .flat_map(|cube| cube.iter())
@@ -1616,9 +1622,10 @@ impl Planet {
         // The country after the Plants: it is a range of the warped map over a box tens of metres
         // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
         // use for it.
-        if near.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+        if near.is_empty() || !{ let _t = crate::planet::split::time(11); self.layer_may_reach(layer, low, high, size) } {
             return;
         }
+        let _t = crate::planet::split::time(12);
         Self::put_plants(&near, &samples, brick);
     }
 
