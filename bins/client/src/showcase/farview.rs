@@ -737,13 +737,9 @@ fn mean_change(a: &render::Image, b: &render::Image, mask: &[bool]) -> f64 {
         0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2])
     };
     let (mut sum, mut count) = (0.0, 0u64);
-    for ((p, q), _) in a
-        .rgba
-        .chunks_exact(4)
-        .zip(b.rgba.chunks_exact(4))
-        .zip(mask)
-        .filter(|(_, far)| **far)
-    {
+    let pixels = a.rgba.as_chunks::<4>().0;
+    let others = b.rgba.as_chunks::<4>().0;
+    for ((p, q), _) in pixels.iter().zip(others).zip(mask).filter(|(_, far)| **far) {
         sum += (luma(p) - luma(q)).abs();
         count += 1;
     }

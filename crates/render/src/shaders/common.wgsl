@@ -210,7 +210,7 @@ fn varied_albedo(material: u32, voxel: vec3<i32>) -> vec3<f32> {
 // The colour of the Voxel's surface before it is lit: the one function that both views take
 // their colours from. Voxels are never more than about a pixel across (the LOD bands, see lod.rs),
 // so the Voxel's own colour variation is drawn at every distance, with no blending towards a
-// plain colour. `flat_colours` is for tests with an answer that is known exactly (the Reference
+// plain colour, unless the far-view noise fade is on ([`noise_fade`], off by default). `flat_colours` is for tests with an answer that is known exactly (the Reference
 // view's FLAT_COLOURS): the Material's base colour, with no variation. Primary passes false.
 fn surface_albedo(hit: Hit, flat_colours: bool) -> vec3<f32> {
     if flat_colours {
