@@ -2214,4 +2214,29 @@ fn main() {
 
     // ------------------------------------------------------------ times
     timings(&trial_gpu, map, &params, &strata, &keys, sea, threads);
+
+    // The range pass: ask to usable with and without it, median of 21.
+    let mut ridged = ridges(&params, &records, threads);
+    let median = |f: &dyn Fn()| {
+        let mut ms: Vec<f64> = (0..21)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                f();
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        ms[10]
+    };
+    ridged.cells = strata.cells(&params, &records).words;
+    let plain = median(&|| {
+        trial_gpu.run(&trial_gpu.height, 1, &records, &ridged);
+    });
+    let with = median(&|| {
+        trial_gpu.ranges(&records, &ridged, proofs::BLOCK);
+    });
+    println!(
+        "{} tiles, heights alone {plain:.2} ms, with least and greatest {with:.2} ms (buffers made each time)",
+        records.len()
+    );
 }
