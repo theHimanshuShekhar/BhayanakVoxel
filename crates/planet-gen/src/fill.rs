@@ -358,6 +358,9 @@ fn material(
 pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> Filled {
     let size = 1_i32 << place.level;
     let cut = FRAYED_DEPTH.max(size) * 256;
+    if over_the_ground(place, ground) {
+        return Filled::Air;
+    }
     let voxels: [u16; 512] = std::array::from_fn(|n| {
         let local = [n & 7, n >> 3 & 7, n >> 6].map(|c| c as i32);
         let at = voxel_at(place, local);
@@ -375,6 +378,36 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
         material(rows, beds, column, height, shown, at[2], cut)
     });
     Filled::of(&voxels)
+}
+
+/// Is the lowest Voxel of the brick at or over all the ground it can read? Then it is all air, and
+/// its 512 Voxels need no work. A Voxel is between the brick's corners, and reads the four points
+/// round it.
+fn over_the_ground(place: &Place, ground: &impl Ground) -> bool {
+    let ends = |k: usize| {
+        let all = place.corners.map(|c| c[k]);
+        (
+            all.into_iter().fold(i32::MAX, i32::min),
+            all.into_iter().fold(i32::MIN, i32::max),
+        )
+    };
+    let lowest = ends(2).0;
+    let [x, y] = [0, 1].map(|a| {
+        let (low, high) = ends(a);
+        place.origin[a] + (low >> 16)..=place.origin[a] + (high >> 16) + 1
+    });
+    y.into_iter().all(|y| {
+        x.clone().all(|x| {
+            let g = [x, y];
+            let tile = TileKey {
+                face: place.face as u8,
+                level: place.level as u8,
+                at: g.map(|g| g.div_euclid(64)),
+            };
+            let [i, j] = g.map(|g| g.rem_euclid(64) as usize);
+            ground.height(tile, i, j) <= lowest
+        })
+    })
 }
 
 /// Heights and columns made on the CPU: the ground that [`fill`] reads when no GPU does. It takes

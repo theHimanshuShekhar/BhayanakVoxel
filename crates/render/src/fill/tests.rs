@@ -243,3 +243,17 @@ fn the_memory_has_a_floor_and_a_ceiling() {
     assert!(most.bricks > least.bricks || most.pages > least.pages);
     assert_eq!(Limits::within(8 << 20, 6144, &device), None);
 }
+
+#[test]
+fn a_dropped_ask_is_not_made() {
+    let planet = planet(1);
+    let (device, queue) = gpu();
+    let profile = machine::profile();
+    let service = FillService::new(&device, &queue, planet.clone(), &profile, Side::Cpu);
+    let region = ground_region(&planet, 0, 4, 0.5, 0.5, 2);
+    drop(service.ask(&[region; 64]));
+    assert_eq!(all_of(&service, &[region]).len(), 1);
+    // At most the one that was being made, and this one.
+    let made = service.stats().cpu_regions;
+    assert!(made <= 2, "{made} regions");
+}

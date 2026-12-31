@@ -21,7 +21,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -255,23 +255,41 @@ pub fn cpu_fill(
     RegionFill::from_filled(region, &bricks)
 }
 
-/// A region whose bricks are placed.
+/// A region whose bricks are placed, ready but for where a batch puts its tiles.
 struct Prepared {
-    region: Region,
-    places: Vec<Place>,
-    /// Each brick's tiles.
-    tiles: Vec<([i32; 2], [TileKey; 4])>,
+    /// A brick's `slots` count in `keys` until a batch takes it.
+    bricks: Vec<Brick>,
+    /// The tiles of the region's bricks, each once, in order.
+    keys: Vec<TileKey>,
 }
 
 impl Prepared {
     fn new(sea: f64, region: Region, threads: usize) -> Prepared {
         let places = places(sea, region, threads);
-        let tiles = places.iter().map(read_tiles).collect();
-        Prepared {
-            region,
-            places,
-            tiles,
-        }
+        let tiles: Vec<([i32; 2], [TileKey; 4])> = places.iter().map(read_tiles).collect();
+        let keys: BTreeSet<TileKey> = tiles.iter().flat_map(|t| t.1).collect();
+        let keys: Vec<TileKey> = keys.into_iter().collect();
+        // Neighbours mostly read the same four tiles.
+        let mut last = None;
+        let bricks = (places.iter().zip(&tiles))
+            .map(|(place, &(tile0, own))| {
+                let slots = match last {
+                    Some((of, slots)) if of == own => slots,
+                    _ => own.map(|k| keys.binary_search(&k).expect("a key of the region") as u32),
+                };
+                last = Some((own, slots));
+                Brick {
+                    corners: place.corners,
+                    origin: place.origin,
+                    face: place.face,
+                    level: place.level,
+                    tile0,
+                    pad: [0; 2],
+                    slots,
+                }
+            })
+            .collect();
+        Prepared { bricks, keys }
     }
 }
 
@@ -355,41 +373,37 @@ struct Build {
 impl Build {
     /// Adds `prepared`, whose tiles are held by `tiles`; `false` if the batch cannot hold it too.
     fn add(&mut self, prepared: &Prepared, tiles: &Tiles, limits: Limits) -> bool {
-        let new: BTreeSet<TileKey> = (prepared.tiles.iter())
-            .flat_map(|(_, keys)| keys)
+        let new: Vec<TileKey> = (prepared.keys.iter())
             .filter(|k| !self.at.contains_key(k))
             .copied()
             .collect();
-        let mut pages = self.pages.clone();
+        // The pages the batch does not have yet.
+        let mut pages: BTreeSet<u32> = BTreeSet::new();
         let mut corners = self.corners;
         for key in &new {
             let tile = &tiles.of[key];
-            pages.extend(&tile.pages);
+            pages.extend(tile.pages.iter().filter(|p| !self.pages.contains(p)));
             corners = corners.saturating_add(tile.corners);
         }
-        if self.bricks.len() + prepared.places.len() > limits.bricks
+        if self.bricks.len() + prepared.bricks.len() > limits.bricks
             || self.tiles.len() + new.len() > limits.tiles
-            || pages.len() > limits.pages
+            || self.pages.len() + pages.len() > limits.pages
             || corners > MOST_CORNERS
         {
             return false;
         }
-        (self.pages, self.corners) = (pages, corners);
+        self.corners = corners;
+        self.pages.extend(pages);
         for key in new {
             self.at.insert(key, self.tiles.len() as u32);
             self.tiles.push(key);
         }
-        for (place, (tile0, keys)) in prepared.places.iter().zip(&prepared.tiles) {
-            self.bricks.push(Brick {
-                corners: place.corners,
-                origin: place.origin,
-                face: place.face,
-                level: place.level,
-                tile0: *tile0,
-                pad: [0; 2],
-                slots: keys.map(|k| self.at[&k]),
-            });
-        }
+        let to: Vec<u32> = prepared.keys.iter().map(|k| self.at[k]).collect();
+        self.bricks
+            .extend(prepared.bricks.iter().map(|brick| Brick {
+                slots: brick.slots.map(|s| to[s as usize]),
+                ..*brick
+            }));
         true
     }
 
@@ -419,12 +433,14 @@ impl Build {
 /// something for one of them.
 fn decode(done: &Done, first: usize, region: Region) -> Option<RegionFill> {
     let count = (region.bricks as usize).pow(3);
+    let classes = &done.classes[first..first + count];
+    let mixed = classes.iter().filter(|&&c| c & MIXED != 0).count();
     let mut out = RegionFill {
         region,
         classes: Vec::with_capacity(count),
-        voxels: Vec::new(),
+        voxels: Vec::with_capacity(512 * mixed),
     };
-    for &class in &done.classes[first..first + count] {
+    for &class in classes {
         if class == NOT_MADE {
             return None;
         }
@@ -564,7 +580,7 @@ impl Pacer {
 }
 
 enum Message {
-    Ask(Vec<Region>, Sender<RegionFill>),
+    Ask(Vec<Region>, Sender<RegionFill>, Weak<()>),
     Frame(Frame),
     Gpu(Box<Setup>),
     Settled(Sender<()>),
@@ -583,8 +599,11 @@ pub enum Next {
     Gone,
 }
 
-/// The regions of one ask, as they come: in the order they are made.
+/// The regions of one ask, as they come: in the order they are made. Dropping it cancels the
+/// regions that are not yet in a batch.
 pub struct Asked {
+    /// What the service looks at to see that the ask is still wanted.
+    _wanted: Arc<()>,
     fills: Receiver<RegionFill>,
     left: usize,
 }
@@ -744,8 +763,14 @@ impl FillService {
         }
         let (sender, fills) = mpsc::channel();
         // The worker is only gone if it panicked; the ask then says so.
-        let _ = self.messages.send(Message::Ask(regions.to_vec(), sender));
+        let wanted = Arc::new(());
+        let _ = self.messages.send(Message::Ask(
+            regions.to_vec(),
+            sender,
+            Arc::downgrade(&wanted),
+        ));
         Asked {
+            _wanted: wanted,
             fills,
             left: regions.len(),
         }
@@ -839,9 +864,7 @@ fn self_check(
             bricks: 2,
         };
         let prepared = Prepared::new(planet.sea_radius(), region, threads);
-        let keys: BTreeSet<TileKey> = prepared.tiles.iter().flat_map(|t| t.1).collect();
-        let keys: Vec<TileKey> = keys.into_iter().collect();
-        tiles.hold(planet, maker, &keys, threads);
+        tiles.hold(planet, maker, &prepared.keys, threads);
         let mut build = Build::default();
         // A batch the pool cannot hold is one the CPU makes anyway.
         if !build.add(&prepared, &tiles, limits) {
@@ -873,6 +896,8 @@ fn self_check(
 struct Job {
     region: Region,
     to: Sender<RegionFill>,
+    /// Dead once the ask is dropped.
+    wanted: Weak<()>,
 }
 
 struct Worker<'m> {
@@ -882,8 +907,8 @@ struct Worker<'m> {
     limits: Option<Limits>,
     pacer: Pacer,
     waiting: VecDeque<Job>,
-    /// The front job's bricks, placed, when the last batch could not take them.
-    held: Option<Prepared>,
+    /// The first waiting jobs' bricks, placed: in their order, from the front.
+    ready: VecDeque<Prepared>,
     /// The jobs of the batch in each slot, in the order of its bricks.
     flying: Vec<Vec<Job>>,
     tiles: Tiles,
@@ -913,7 +938,7 @@ impl<'m> Worker<'m> {
             limits: None,
             pacer: Pacer::new(),
             waiting: VecDeque::new(),
-            held: None,
+            ready: VecDeque::new(),
             flying: Vec::new(),
             tiles: Tiles::new(kept),
             frame: None,
@@ -948,7 +973,7 @@ impl<'m> Worker<'m> {
             eprintln!("warning: plain ground is filled on the CPU: {why}");
         }
         self.gpu = None;
-        self.held = None;
+        self.ready.clear();
         for job in self.flying.drain(..).flatten() {
             self.waiting.push_front(job);
         }
@@ -961,10 +986,11 @@ impl<'m> Worker<'m> {
     /// Takes in one message; `false` to stop. `framed` is set by a frame.
     fn take(&mut self, message: Message) -> bool {
         match message {
-            Message::Ask(regions, to) => {
+            Message::Ask(regions, to, wanted) => {
                 self.waiting.extend(regions.into_iter().map(|region| Job {
                     region,
                     to: to.clone(),
+                    wanted: wanted.clone(),
                 }));
             }
             Message::Frame(frame) => {
@@ -998,6 +1024,22 @@ impl<'m> Worker<'m> {
         (self.waiting.front()).map_or(0, |job| (job.region.bricks as usize).pow(3))
     }
 
+    /// Forgets the waiting regions of asks that have been dropped.
+    fn drop_cancelled(&mut self) {
+        if self.waiting.iter().all(|job| job.wanted.strong_count() > 0) {
+            return;
+        }
+        // `ready` goes with the front of `waiting`, one for one.
+        let mut ready = std::mem::take(&mut self.ready).into_iter();
+        for job in std::mem::take(&mut self.waiting) {
+            let prepared = ready.next();
+            if job.wanted.strong_count() > 0 {
+                self.ready.extend(prepared);
+                self.waiting.push_back(job);
+            }
+        }
+    }
+
     /// Makes what is asked for until told to stop.
     fn run(&mut self, inbox: &Receiver<Message>) {
         loop {
@@ -1013,10 +1055,18 @@ impl<'m> Worker<'m> {
                     Err(TryRecvError::Empty) => Ok(None),
                     Err(TryRecvError::Disconnected) => Err(()),
                 }
+            } else if in_flight > 0 {
+                // Batches in flight are looked for. A sleep, not a timed receive: on Windows
+                // the receive's timer can be many ms late, and the GPU then stands idle.
+                std::thread::sleep(NAP);
+                match inbox.try_recv() {
+                    Ok(message) => Ok(Some(message)),
+                    Err(TryRecvError::Empty) => Ok(None),
+                    Err(TryRecvError::Disconnected) => Err(()),
+                }
             } else {
-                // Batches in flight are looked for, and a stopped renderer is noticed.
+                // A stopped renderer is noticed.
                 let wait = match self.frame {
-                    _ if in_flight > 0 => Some(NAP),
                     Some((_, told)) if !self.waiting.is_empty() => {
                         Some(NO_FRAME.saturating_sub(told.elapsed()))
                     }
@@ -1044,6 +1094,7 @@ impl<'m> Worker<'m> {
                     }
                 }
             }
+            self.drop_cancelled();
             if self.gpu.is_some() {
                 self.finish_batches();
                 if self.may_submit() {
@@ -1063,6 +1114,34 @@ impl<'m> Worker<'m> {
         let _ = job.to.send(fill);
     }
 
+    /// Places the bricks of the waiting regions that a batch of `want` bricks takes: a region a
+    /// thread, or the threads within it if it is the only one. It stops before a region that no
+    /// batch can hold.
+    fn prepare(&mut self, want: usize, limits: Limits, threads: usize) {
+        let mut bricks = 0;
+        let mut regions = Vec::new();
+        for (n, job) in self.waiting.iter().enumerate() {
+            let count = (job.region.bricks as usize).pow(3);
+            bricks += count;
+            if (n > 0 && bricks > want) || job.region.level >= GPU_LEVELS || count > limits.bricks {
+                break;
+            }
+            if n >= self.ready.len() {
+                regions.push(job.region);
+            }
+        }
+        let sea = self.planet.sea_radius();
+        match regions[..] {
+            [] => {}
+            [region] => self.ready.push_back(Prepared::new(sea, region, threads)),
+            _ => self
+                .ready
+                .extend(machine::par_map(&regions, 1, threads, |&region| {
+                    Prepared::new(sea, region, 1)
+                })),
+        };
+    }
+
     /// One batch of the waiting regions, oldest first: as many as the frame has time for, and at
     /// least one. A region that no batch can hold goes to the CPU.
     fn gpu_batch(&mut self) {
@@ -1076,7 +1155,9 @@ impl<'m> Worker<'m> {
             _ => share_ms(None),
         };
         let want = self.pacer.bricks(share).min(limits.bricks);
+        self.prepare(want, limits, threads);
         let mut build = Build::default();
+        build.bricks.reserve(want);
         let mut jobs = Vec::new();
         let mut alone = None;
         while let Some(job) = self.waiting.front() {
@@ -1085,26 +1166,23 @@ impl<'m> Worker<'m> {
             if !jobs.is_empty() && build.bricks.len() + count > want {
                 break;
             }
-            if job.region.level >= GPU_LEVELS || count > limits.bricks {
+            let Some(prepared) = self.ready.front() else {
+                // One that no batch can hold.
                 if jobs.is_empty() {
                     alone = self.waiting.pop_front();
                 }
                 break;
-            }
-            let prepared = (self.held.take()).filter(|p| p.region == job.region);
-            let prepared = prepared
-                .unwrap_or_else(|| Prepared::new(self.planet.sea_radius(), job.region, threads));
-            let keys: BTreeSet<TileKey> = prepared.tiles.iter().flat_map(|t| t.1).collect();
-            let keys: Vec<TileKey> = keys.into_iter().collect();
-            self.tiles.hold(self.planet, self.maker, &keys, threads);
-            if !build.add(&prepared, &self.tiles, limits) {
+            };
+            self.tiles
+                .hold(self.planet, self.maker, &prepared.keys, threads);
+            if !build.add(prepared, &self.tiles, limits) {
                 if jobs.is_empty() {
+                    self.ready.pop_front();
                     alone = self.waiting.pop_front();
-                } else {
-                    self.held = Some(prepared);
                 }
                 break;
             }
+            self.ready.pop_front();
             jobs.extend(self.waiting.pop_front());
         }
         if !jobs.is_empty() {
@@ -1160,14 +1238,18 @@ impl<'m> Worker<'m> {
                 stats.worst_gpu_ms = stats.worst_gpu_ms.max(done.gpu_ms);
             }
             let mut first = 0;
-            let fills: Vec<Option<RegionFill>> = jobs
+            let parts: Vec<(usize, Region)> = jobs
                 .iter()
                 .map(|job| {
-                    let fill = decode(&done, first, job.region);
+                    let part = (first, job.region);
                     first += (job.region.bricks as usize).pow(3);
-                    fill
+                    part
                 })
                 .collect();
+            let threads = machine::bulk_threads();
+            let fills = machine::par_map(&parts, 4, threads, |&(first, region)| {
+                decode(&done, first, region)
+            });
             // No region of a batch is handed out before its checks.
             let mut checks = 0;
             for (n, fill) in (self.made..).zip(&fills) {
