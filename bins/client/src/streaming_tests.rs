@@ -6800,7 +6800,7 @@ fn spawn_taken_in(workers: usize, by_region: bool) -> Scene {
                     |_| Duration::ZERO,
                     |_| false,
                     |key| {
-                        let urgency = loader.urgency(key, camera.position);
+                        let urgency = loader.urgency(key, camera.position, Instant::now());
                         let near = urgency.near();
                         (urgency, near)
                     },
@@ -6866,7 +6866,7 @@ fn a_region_that_fills_slowly_does_not_hold_back_the_near_ground() {
             |_| age,
             |region| loader.waiting_in(region),
             |key| {
-                let urgency = loader.urgency(key, camera.position);
+                let urgency = loader.urgency(key, camera.position, Instant::now());
                 let near = urgency.near();
                 (urgency, near)
             },
@@ -6875,7 +6875,7 @@ fn a_region_that_fills_slowly_does_not_hold_back_the_near_ground() {
         out
     };
     let at_once = take(&mut intake, Duration::ZERO);
-    let near = |key| loader.urgency(key, camera.position).near();
+    let near = |key| loader.urgency(key, camera.position, Instant::now()).near();
     assert!(at_once.iter().any(|brick| near(brick.key)), "near ground");
     assert!(at_once.len() < held, "regions still coming are held");
     let after = take(&mut intake, intake::HOLD);

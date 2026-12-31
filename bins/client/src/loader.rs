@@ -1234,9 +1234,10 @@ impl Loader {
     }
 
     /// How urgent the children of `key` are for a camera at `camera`, in the queue's own order
-    /// (#544): the greater comes first. The scene takes in regions by it (#577).
-    pub fn urgency(&self, key: Key, camera: [f64; 3]) -> Urgency {
-        Urgency(self.job_at(key, camera, Instant::now()))
+    /// (#544): the greater comes first. The scene takes in regions by it (#577). `asked` is one
+    /// reading of the clock for all the keys of a batch; the order does not depend on it.
+    pub fn urgency(&self, key: Key, camera: [f64; 3], asked: Instant) -> Urgency {
+        Urgency(self.job_at(key, camera, asked))
     }
 
     /// Whether children asked for in the loading region `region` have not been received.

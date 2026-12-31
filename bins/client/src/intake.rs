@@ -14,8 +14,10 @@
 //! bench run makes the loading region larger ([`set_region_shift`]).
 //!
 //! What is held is the keys and 24 bits of answers for each: the bricks are the store's. So it
-//! needs no budget of its own. The scene thread stops receiving while what is ready would fill its
-//! next batch, which keeps the workers from running ahead as before ([`crate::loader::MAX_AHEAD`]).
+//! needs no budget of its own. The scene thread receives from the loader what the ready regions
+//! will not fill of its next batch, and a few besides so that new near ground is seen
+//! ([`Intake::to_receive`]). It takes the few only while fewer than
+//! [`crate::loader::MAX_AHEAD`] are held, which bounds how far the workers run ahead.
 //!
 //! The step is all of what a region is here: a builder that makes a region's tree on the loader's
 //! threads would take [`Intake::take`]'s place.
@@ -86,6 +88,8 @@ struct Held {
 pub struct Intake {
     /// The longest a brick waits: [`HOLD`], or what a test sets.
     pub hold: Duration,
+    /// The loading region's size when this was made ([`set_region_shift`]).
+    shift: u32,
     regions: BTreeMap<Region, Held>,
     held: HashSet<Key>,
 }
@@ -94,6 +98,7 @@ impl Default for Intake {
     fn default() -> Self {
         Self {
             hold: HOLD,
+            shift: REGION_SHIFT.load(Ordering::Relaxed),
             regions: BTreeMap::new(),
             held: HashSet::new(),
         }
@@ -108,7 +113,7 @@ impl Intake {
         }
         let held = self
             .regions
-            .entry(region_of(brick.key))
+            .entry(block(brick.key, self.shift))
             .or_insert_with(|| Held {
                 since: now,
                 ready: false,
@@ -128,6 +133,20 @@ impl Intake {
 
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
+    }
+
+    /// The bricks left in the regions that were ready and were not all taken.
+    fn ready_len(&self) -> usize {
+        let ready = self.regions.values().filter(|held| held.ready);
+        ready.map(|held| held.bricks.len()).sum()
+    }
+
+    /// How many of the loader's arrivals to receive for a batch of `most`: what the ready regions
+    /// will not fill. While fewer than `ahead` are held it is never less than `few`, so that a
+    /// new brick near the camera is seen though what is ready fills batch after batch.
+    pub fn to_receive(&self, most: usize, few: usize, ahead: usize) -> usize {
+        let few = few.min(ahead.saturating_sub(self.len()));
+        most.saturating_sub(self.ready_len()).max(few)
     }
 
     /// Whether `key`'s children wait here to be taken in.
@@ -272,12 +291,39 @@ mod tests {
     }
 
     #[test]
+    fn a_few_are_received_though_the_ready_regions_fill_the_batch() {
+        let mut intake = Intake::default();
+        let now = Instant::now();
+        for x in 0..12 {
+            intake.push(brick(1, x * 8, 0, 0), now);
+        }
+        assert_eq!(intake.to_receive(128, 8, 512), 128, "nothing is ready");
+        // All are ready, and one is taken.
+        assert_eq!(ready(&mut intake, 1, &[]).len(), 1);
+        assert_eq!(intake.to_receive(128, 8, 512), 117, "what 11 ready leave");
+        assert_eq!(intake.to_receive(8, 8, 512), 8, "a few");
+        assert_eq!(intake.to_receive(8, 8, 14), 3, "no further ahead");
+        assert_eq!(intake.to_receive(8, 8, 11), 0);
+    }
+
+    #[test]
     fn the_order_is_urgency_then_scene_region_whatever_order_they_came_in() {
         let mut keys: Vec<Finished> = (0..16)
             .flat_map(|x| (0..3).map(move |y| brick(2, x, y * 5, 0)))
             .collect();
+        // At 2 a loading region is one scene region; at 3 it is eight, which is what the order
+        // within a region is for.
+        for shift in [2, 3] {
+            order_at(shift, &mut keys);
+        }
+    }
+
+    fn order_at(shift: u32, keys: &mut [Finished]) {
         let taken = |keys: &[Finished], most: usize| {
-            let mut intake = Intake::default();
+            let mut intake = Intake {
+                shift,
+                ..Intake::default()
+            };
             let now = Instant::now();
             for &brick in keys {
                 intake.push(brick, now);
@@ -290,11 +336,11 @@ mod tests {
             }
             out
         };
-        let first = taken(&keys, 7);
+        let first = taken(keys, 7);
         keys.reverse();
-        assert_eq!(taken(&keys, 7), first);
+        assert_eq!(taken(keys, 7), first);
         keys.rotate_left(11);
-        assert_eq!(taken(&keys, 1000), first);
+        assert_eq!(taken(keys, 1000), first);
         assert_eq!(
             first[0],
             brick(2, 0, 0, 0).key,

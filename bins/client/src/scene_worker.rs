@@ -51,7 +51,7 @@ use sim::SharedStore;
 
 use crate::clock::Clock;
 use crate::intake::{self, Finished, Intake};
-use crate::loader::{Arrival, Loader, LoaderMemory};
+use crate::loader::{Arrival, Loader, LoaderMemory, MAX_AHEAD};
 
 /// The time this thread spends taking in bricks before it looks at what the frame thread has
 /// asked of it (a new camera, an Edit) and publishes what it has done.
@@ -3122,11 +3122,6 @@ impl Engine {
                 break;
             };
             let batch_started = self.clock.now();
-            // What the regions that are ready hold comes first (#577), and the loader is received
-            // from only when that would not fill the batch: so its workers do not run further
-            // ahead of the scene than [`crate::loader::MAX_AHEAD`].
-            let mut finished: Vec<Finished> = Vec::new();
-            self.take_in(camera, most, &mut finished);
             // The cells of the Guard that came in this batch (#220).
             let mut cells = Vec::new();
             // The coarse bricks whose Plant pass (#431) was applied, to be packed again.
@@ -3137,41 +3132,13 @@ impl Engine {
             // The bricks whose children came too old for an Edit under them (#144).
             let mut stale = Vec::new();
             let receive_began = self.began();
-            let arrivals = self.loader.receive(most - finished.len());
+            // Less what the ready regions will fill, so that the workers do not run further
+            // ahead of the scene than they did (#577).
+            let asked = self.intake.to_receive(most, LEAST_BATCH as usize, MAX_AHEAD);
+            let arrivals = self.loader.receive(asked);
             self.spend(Part::PackReceive, receive_began);
             let received = arrivals.len();
-            if arrivals.is_empty() && finished.is_empty() {
-                break;
-            }
-            // Held or taken in, it is work for the next round.
-            took = true;
             let now = self.clock.now();
-            #[cfg(test)]
-            {
-                self.clock.pause(self.arrival_sleep);
-                if let Some(batches) = &mut self.job_after {
-                    *batches = batches.saturating_sub(1);
-                    if *batches == 0 {
-                        self.job_after = None;
-                        lock(&self.shared.inbox).jobs.push_back((0, Job::Sync));
-                    }
-                }
-                if let Some(batches) = &mut self.caught_up_after {
-                    *batches = batches.saturating_sub(1);
-                    if *batches == 0 {
-                        self.caught_up_after = None;
-                        self.loader.pretend_backed_up(false);
-                    }
-                }
-                if let Some((batches, to)) = &mut self.camera_after {
-                    *batches = batches.saturating_sub(1);
-                    if *batches == 0 {
-                        let to = *to;
-                        self.camera_after = None;
-                        lock(&self.shared.inbox).camera = to;
-                    }
-                }
-            }
             let hold_began = self.began();
             {
                 let mut store = self
@@ -3244,7 +3211,41 @@ impl Engine {
                 self.loader.request_plants(plant_jobs, camera);
                 self.loader.sync(camera, bands);
             }
-            self.take_in(camera, most - finished.len(), &mut finished);
+            // Once a batch, what has just come with it: a new brick near the camera goes before
+            // the regions that were ready.
+            let mut finished: Vec<Finished> = Vec::new();
+            self.take_in(camera, most, &mut finished);
+            if received == 0 && finished.is_empty() {
+                break;
+            }
+            // Held or taken in, it is work for the next round.
+            took = true;
+            #[cfg(test)]
+            {
+                self.clock.pause(self.arrival_sleep);
+                if let Some(batches) = &mut self.job_after {
+                    *batches = batches.saturating_sub(1);
+                    if *batches == 0 {
+                        self.job_after = None;
+                        lock(&self.shared.inbox).jobs.push_back((0, Job::Sync));
+                    }
+                }
+                if let Some(batches) = &mut self.caught_up_after {
+                    *batches = batches.saturating_sub(1);
+                    if *batches == 0 {
+                        self.caught_up_after = None;
+                        self.loader.pretend_backed_up(false);
+                    }
+                }
+                if let Some((batches, to)) = &mut self.camera_after {
+                    *batches = batches.saturating_sub(1);
+                    if *batches == 0 {
+                        let to = *to;
+                        self.camera_after = None;
+                        lock(&self.shared.inbox).camera = to;
+                    }
+                }
+            }
             if finished.is_empty() && cells.is_empty() && rewritten.is_empty() {
                 continue;
             }
@@ -3329,12 +3330,15 @@ impl Engine {
             clock,
             ..
         } = self;
+        // One reading of each clock for the whole batch.
+        let now = clock.now();
+        let asked = Instant::now();
         intake.take(
             most,
-            |since| clock.since(since),
+            |since| now.saturating_duration_since(since),
             |region| loader.waiting_in(region),
             |key| {
-                let urgency = loader.urgency(key, camera);
+                let urgency = loader.urgency(key, camera, asked);
                 let near = urgency.near();
                 (urgency, near)
             },
