@@ -249,7 +249,9 @@ impl HeightMaker<'_> {
     pub fn batch(&self, keys: &[TileKey], threads: usize) -> Batch {
         let tiles: Vec<point::Tile> = keys.iter().map(|&k| self.checked(k)).collect();
         let cells = self.cells(&tiles, threads).words;
-        let found = machine::par_map(&tiles, 16, threads, |tile| ridge::boxes(&self.prepared.params, tile));
+        let found = machine::par_map(&tiles, 16, threads, |tile| {
+            ridge::boxes(&self.prepared.params, tile)
+        });
         let mut corners = 0_u32;
         let mut boxes = Vec::with_capacity(tiles.len() * RIDGE_OCTAVES);
         for (tile, octaves) in tiles.iter().zip(found) {

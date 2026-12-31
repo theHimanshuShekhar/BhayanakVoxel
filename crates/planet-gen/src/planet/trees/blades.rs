@@ -24,10 +24,10 @@
 use brick_store::{Material, VoxelMask};
 
 use super::super::crystals::{dot, unit};
+use super::super::tiles;
 use super::super::*;
 use super::blade_columns::{Columns, Eval, Key, TILE, Tile};
 use super::mangrove::lowest_floor;
-use super::super::tiles;
 use super::{LAND_MIN, Layer, Tree, seagrass};
 use crate::biomes;
 
