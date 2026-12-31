@@ -9,7 +9,8 @@ use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};
 
 use super::pass::{Pass, Ran};
 use super::{
-    FRAME_SHARE_MS, Frame, HeightService, LOADING_SHARE_MS, Limits, Pacer, SLOW_SHARE_MS, share_ms,
+    FRAME_SHARE_MS, Frame, HeightService, LOADING_SHARE_MS, Limits, MEMORY_CEILING, MEMORY_FLOOR,
+    Memory, Pacer, SLOW_SHARE_MS, memory_budget, share_ms,
 };
 
 pub(super) fn world() -> &'static WorldMap {
@@ -251,7 +252,7 @@ fn the_service_gives_every_ask_its_tiles() {
         slots: 20,
         tiles: 48,
     };
-    let service = HeightService::new(&device, &queue, map.clone(), limits);
+    let service = HeightService::start(&device, &queue, map.clone(), Memory::Set(limits));
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         // Frames at full speed, then slow ones, then none: asks end all the same.
@@ -307,4 +308,43 @@ fn a_batch_is_sized_from_the_ones_before_it() {
     assert_eq!(share_ms(frame(10.0, false)), FRAME_SHARE_MS);
     assert_eq!(share_ms(frame(33.0, false)), SLOW_SHARE_MS);
     assert_eq!(share_ms(frame(33.0, true)), LOADING_SHARE_MS);
+}
+
+#[test]
+fn the_memory_is_the_machines_within_a_floor_and_a_ceiling() {
+    let of = |video_memory| {
+        memory_budget(&machine::Profile {
+            video_memory,
+            ..machine::Profile::LOW_END
+        })
+    };
+    assert_eq!(of(None), MEMORY_FLOOR);
+    assert_eq!(of(Some(1 << 30)), MEMORY_FLOOR);
+    assert_eq!(of(Some(8 << 30)), (8 << 30) / 48);
+    assert_eq!(of(Some(24 << 30)), MEMORY_CEILING);
+    assert_eq!(of(Some(64 << 30)), MEMORY_CEILING);
+    // A map of 4096 texels a face: 6 * 65 * 65 pages of 16 KiB, and some Glaciers.
+    let (pages, ice) = (25350, 8 << 20);
+    let device = wgpu::Limits {
+        max_storage_buffer_binding_size: 1 << 31,
+        max_buffer_size: 1 << 31,
+        ..wgpu::Limits::default()
+    };
+    let held = |l: Limits| ice + l.slots as u64 * 16384 + l.tiles as u64 * (64 << 10);
+    let floor = Limits::within(MEMORY_FLOOR, pages, ice, &device).expect("the floor serves");
+    assert!(
+        floor.tiles >= 64 && held(floor) <= MEMORY_FLOOR,
+        "{floor:?}"
+    );
+    let ceiling = Limits::within(MEMORY_CEILING, pages, ice, &device).expect("fits");
+    assert!(held(ceiling) <= MEMORY_CEILING, "{ceiling:?}");
+    // The whole map, and batches as big as the pass takes.
+    assert_eq!((ceiling.slots, ceiling.tiles), (pages, 1023));
+    // Glaciers that leave no room, and a device that cannot bind them.
+    assert_eq!(Limits::within(MEMORY_FLOOR, pages, 40 << 20, &device), None);
+    let small = wgpu::Limits {
+        max_storage_buffer_binding_size: 4 << 20,
+        ..device
+    };
+    assert_eq!(Limits::within(MEMORY_CEILING, pages, 8 << 20, &small), None);
 }

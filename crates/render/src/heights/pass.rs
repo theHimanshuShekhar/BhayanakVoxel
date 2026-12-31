@@ -98,8 +98,8 @@ impl Grow {
 
     fn at_least(&mut self, device: &wgpu::Device, bytes: u64) -> &wgpu::Buffer {
         if self.buffer.size() < bytes {
-            let limit = device.limits().max_buffer_size;
-            let size = bytes.next_power_of_two().min(limit).max(bytes);
+            // Little more than asked: the service's budget counts these.
+            let size = bytes.next_multiple_of(1 << 20);
             self.buffer = buffer(device, self.label, size, self.usage);
         }
         &self.buffer

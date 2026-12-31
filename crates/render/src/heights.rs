@@ -19,7 +19,7 @@ use planet_gen::heights::gpu::holds;
 use planet_gen::heights::{HeightMaker, TileHeights, TileKey};
 use planet_gen::world_map::WorldMap;
 
-use pass::{MOST_CORNERS, MOST_TILES, Pass};
+use pass::{MOST_CORNERS, MOST_TILES, PAGE_BYTES, Pass, TILE_BYTES};
 
 /// The GPU time in ms the service aims to take a frame. The ticket's limit is 4 ms, and a batch
 /// is sized from the ones before it, so it aims below.
@@ -34,6 +34,24 @@ const SLOW_FRAME_MS: f64 = 20.0;
 /// fast as they can be: nothing asked for waits on it.
 const NO_FRAME: Duration = Duration::from_millis(250);
 
+/// The least and the most GPU memory the service holds.
+const MEMORY_FLOOR: u64 = 48 << 20;
+const MEMORY_CEILING: u64 = 512 << 20;
+/// The part of the video memory it takes between them.
+const MEMORY_SHARE: u64 = 48;
+/// What a batch's ridged corners and strata cells may take, besides its tiles.
+const SPARE_BYTES: u64 = 24 << 20;
+/// With fewer pages of the World map than this, the CPU does it better.
+const LEAST_SLOTS: u64 = 256;
+
+/// The GPU memory the service may hold on the machine of `profile`. On the biggest it holds the
+/// whole World map.
+pub fn memory_budget(profile: &machine::Profile) -> u64 {
+    profile.video_memory.map_or(MEMORY_FLOOR, |video| {
+        (video / MEMORY_SHARE).clamp(MEMORY_FLOOR, MEMORY_CEILING)
+    })
+}
+
 /// How much of the GPU the service may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -41,6 +59,36 @@ pub struct Limits {
     pub slots: usize,
     /// Tiles of one batch.
     pub tiles: usize,
+}
+
+impl Limits {
+    /// What `budget` bytes hold, of a map of `pages` pages whose Glaciers take `ice_bytes`, on a
+    /// device of `device`'s limits; `None` if they are too few for the GPU to be of use. A
+    /// quarter is for the tiles of a batch, and the pages have what the rest leaves.
+    fn within(budget: u64, pages: usize, ice_bytes: u64, device: &wgpu::Limits) -> Option<Limits> {
+        let binding = device
+            .max_storage_buffer_binding_size
+            .min(device.max_buffer_size);
+        // Twice: the pass writes them, and the CPU reads them back from a copy.
+        let tiles = (budget / 4 / (2 * TILE_BYTES))
+            .min(binding / TILE_BYTES)
+            .min(MOST_TILES as u64);
+        let taken = ice_bytes + tiles * 2 * TILE_BYTES + SPARE_BYTES;
+        let slots = (budget.saturating_sub(taken).min(binding) / PAGE_BYTES).min(pages as u64);
+        let enough = tiles > 0 && ice_bytes <= binding && slots >= LEAST_SLOTS.min(pages as u64);
+        enough.then_some(Limits {
+            slots: slots as usize,
+            tiles: tiles as usize,
+        })
+    }
+}
+
+/// What the GPU is given.
+#[derive(Debug, Clone, Copy)]
+enum Memory {
+    Budget(u64),
+    #[cfg(test)]
+    Set(Limits),
 }
 
 /// What the service has done so far.
@@ -53,6 +101,8 @@ pub struct Stats {
     /// What they took on the GPU, together and the longest, in ms.
     pub gpu_ms: f64,
     pub worst_gpu_ms: f64,
+    /// What the GPU holds of the World map and of one batch.
+    pub limits: Option<Limits>,
     /// Why the GPU makes no tiles, if it does not.
     pub fallback: Option<String>,
 }
@@ -112,13 +162,24 @@ pub struct HeightService {
 }
 
 impl HeightService {
-    /// The service for `map`'s Planet on `device`. It returns at once: the worker thread sets
-    /// itself up, and asks wait for that.
+    /// The service for `map`'s Planet on `device`, on the machine of `profile`
+    /// (`machine::profile()`). It returns at once: the worker thread sets itself up, and asks
+    /// wait for that.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         map: Arc<WorldMap>,
-        limits: Limits,
+        profile: &machine::Profile,
+    ) -> HeightService {
+        let memory = Memory::Budget(memory_budget(profile));
+        Self::start(device, queue, map, memory)
+    }
+
+    fn start(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        map: Arc<WorldMap>,
+        memory: Memory,
     ) -> HeightService {
         let (messages, inbox) = mpsc::channel();
         let stats = Arc::new(Mutex::new(Stats::default()));
@@ -128,7 +189,7 @@ impl HeightService {
             .name("tile heights".to_string())
             .spawn(move || {
                 let maker = HeightMaker::new(&map);
-                Worker::new(&maker, &device, &queue, limits, shared).run(&inbox);
+                Worker::new(&maker, &device, &queue, memory, shared).run(&inbox);
             })
             .expect("a thread for tile heights");
         HeightService {
@@ -257,14 +318,31 @@ impl<'m> Worker<'m> {
         maker: &'m HeightMaker<'m>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        limits: Limits,
+        memory: Memory,
         stats: Arc<Mutex<Stats>>,
     ) -> Worker<'m> {
-        let gpu = match Pass::new(device, queue, maker, limits.slots) {
-            Ok(pass) => Some(pass),
+        let limits = match memory {
+            Memory::Budget(budget) => {
+                let pages = 6 * (maker.pages_along() * maker.pages_along()) as usize;
+                let ice_bytes = 4 * maker.glaciers().words.len() as u64;
+                Limits::within(budget, pages, ice_bytes, &device.limits())
+                    .ok_or_else(|| format!("{} MiB of GPU memory are too few", budget >> 20))
+            }
+            #[cfg(test)]
+            Memory::Set(limits) => Ok(limits),
+        };
+        let made = limits.and_then(|limits| {
+            let pass = Pass::new(device, queue, maker, limits.slots)?;
+            Ok((pass, limits))
+        });
+        let (gpu, limits) = match made {
+            Ok((pass, limits)) => {
+                lock(&stats).limits = Some(limits);
+                (Some(pass), limits)
+            }
             Err(why) => {
                 lock(&stats).fallback = Some(why);
-                None
+                (None, Limits { slots: 0, tiles: 0 })
             }
         };
         Worker {
@@ -412,6 +490,7 @@ impl<'m> Worker<'m> {
                 // Nothing asked for is lost: these wait again, for the CPU.
                 lock(&self.stats).fallback = Some(why);
                 self.gpu = None;
+                lock(&self.stats).limits = None;
                 for job in jobs.into_iter().rev() {
                     self.waiting.push_front(job);
                 }
