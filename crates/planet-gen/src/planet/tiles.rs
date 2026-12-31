@@ -299,18 +299,37 @@ impl Tiles {
             ((low * (CELL - v) + high * v) >> 32) as i32
         };
         let near = four[usize::from(u >= CELL / 2) + 2 * usize::from(v >= CELL / 2)];
-        let water = if four.iter().all(|n| n.water != NO_WATER) {
-            blend(four.map(|n| n.water))
+        let height = blend(four.map(|n| n.height));
+        // The highest water of the four points; [`NO_WATER`] is below every level.
+        let wet = four.map(|n| n.water).into_iter().fold(NO_WATER, i32::max);
+        // A dry point stands for water at its own ground, or at that level if the ground is
+        // higher: the water meets the blended ground between a wet point and a dry one, and
+        // there is no air between it and its bed.
+        let water = if wet == NO_WATER {
+            NO_WATER
         } else {
-            near.water
+            blend(four.map(|n| {
+                if n.water == NO_WATER {
+                    n.height.min(wet)
+                } else {
+                    n.water
+                }
+            }))
+        };
+        // The rule of the rivers: water only where the ground is under its surface, and there
+        // [`rivers::BED_UNDER`] under it at least, or the dry steps show through (#621).
+        let water = if water == NO_WATER || water <= height {
+            f64::NEG_INFINITY
+        } else {
+            f64::from(water) / UNIT
         };
         Sample {
-            height: f64::from(blend(four.map(|n| n.height))) / UNIT,
-            water: if water == NO_WATER {
-                f64::NEG_INFINITY
+            height: if water == f64::NEG_INFINITY {
+                f64::from(height) / UNIT
             } else {
-                f64::from(water) / UNIT
+                (f64::from(height) / UNIT).min(water - rivers::BED_UNDER)
             },
+            water,
             bank: near.bank,
             kept: f64::from(near.kept) / 255.0,
             steepening: f64::from(near.steepening) / 256.0,
