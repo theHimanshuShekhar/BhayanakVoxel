@@ -365,7 +365,8 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
     var run = 0.0;
     for (var i = 0u; i < GROUND_SKY_W; i++) {
         run += stored_weight(i, j);
-        sky_cdf_out[GROUND_SKY_H + j * GROUND_SKY_W + i] = run / sum;
+        // A row ends at exactly 1: a GPU may divide a number by itself to just under 1.
+        sky_cdf_out[GROUND_SKY_H + j * GROUND_SKY_W + i] = select(run / sum, 1.0, i == GROUND_SKY_W - 1u);
     }
     workgroupBarrier();
     if j == 0u {
@@ -376,7 +377,7 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
         var cumulative = 0.0;
         for (var row = 0u; row < GROUND_SKY_H; row++) {
             cumulative += row_sums[row];
-            sky_cdf_out[row] = cumulative / total;
+            sky_cdf_out[row] = select(cumulative / total, 1.0, row == GROUND_SKY_H - 1u);
         }
         sky_cdf_out[GROUND_SKY_H + GROUND_SKY_H * GROUND_SKY_W] = total;
     }

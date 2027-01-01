@@ -420,7 +420,8 @@ fn the_ground_seen_from_high_up_is_dimmed_as_the_cpu_twin_says() {
     let size = AERIAL_SIZE as usize;
     let mut worst = 0.0f32;
     for metres in [5_000.0f64, 10_000.0, 20_000.0, 30_000.0] {
-        let height = GROUND + metres * 20.0;
+        // The floor's scene: sea level is at y = 0, in Voxels of 5 cm.
+        let height = metres * 20.0;
         // Straight down, a little off so that "up" is still up in the image.
         let camera = Camera::looking_at([0.5, height, 0.5], [1.5, height - 1000.0, 0.5]);
         gpu.render(&camera);
