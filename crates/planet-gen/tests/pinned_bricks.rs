@@ -530,16 +530,18 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// Generator 38's train (#435) moved all fourteen levels.
 /// A bed at least a Voxel under its water (#621, generator 40) moved levels 0 to 2, at the river.
 /// Generator 42's new read of the ice (#562) moved levels 5 to 13.
+/// `air_below` asking the Formations' shapes (#562, generator 42 still) moved levels 0 to 6 and 8:
+/// the hash of a brick also has what it says. No Voxel and no other answer changed.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    4513780203341081205,
-    528891377704683011,
-    14798731648603258095,
-    9841002263601198008,
-    10029888746650245502,
-    13474964738762481158,
-    936925995113455260,
+    17005882280785323953,
+    14204752385394911183,
+    1617070236017298475,
+    5820261304426080476,
+    17563762243651786282,
+    12988220857027689378,
+    4798030831647653048,
     1988199999732602662,
-    7359782525965462838,
+    6649804133122341058,
     13509469093971225235,
     14877413003737529832,
     6955993531951049028,
