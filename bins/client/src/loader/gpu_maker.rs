@@ -425,8 +425,11 @@ struct Shared {
     counters: Counters,
     service: Mutex<Option<Arc<FillService>>>,
     state: Mutex<MakerState>,
-    /// The maker's threads, for [`Handle::stop`] to wait for.
+    /// The maker's threads, for [`Handle::stop`] to wait for. Not the one that sets the GPU up:
+    /// a driver may take long, or for ever, and the caller of `stop` is the frame thread.
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Said by [`Handle::stop`] to a setup that is still going.
+    stopping: AtomicBool,
 }
 
 impl Shared {
@@ -479,6 +482,7 @@ pub fn maker() -> (GpuMaker, Handle) {
         service: Mutex::default(),
         state: Mutex::default(),
         threads: Mutex::default(),
+        stopping: AtomicBool::new(false),
     });
     let to_build = Arc::new(Mutex::new(to_build));
     for _ in 0..machine::bulk_threads() {
@@ -744,10 +748,22 @@ impl Handle {
     /// Starts the fill on `service`, and waits until it has its GPU or has given it up.
     pub fn start(&self, service: FillService, planet: Arc<Planet>) {
         let service = Arc::new(service);
+        {
+            // Held from the look to the store, so that a stop finds the service or this finds the
+            // stop.
+            let mut held = self.shared.service.lock().expect("no holder panics");
+            if self.shared.stopping.load(Ordering::Acquire) {
+                return;
+            }
+            *held = Some(service.clone());
+        }
         service.wait_until_settled();
+        if self.shared.stopping.load(Ordering::Acquire) {
+            return;
+        }
         let fallback = service.stats().fallback;
         let fallen = fallback.is_some();
-        *self.shared.service.lock().expect("no holder panics") = Some(service.clone());
+        // The last hold of this thread: once the state says how it went, a stop frees the fill.
         let _ = self.messages.send(Message::Start(service, planet));
         // A few until the rate is known; none without a GPU.
         let wanted = match WANTED.load(Ordering::Relaxed) {
@@ -773,11 +789,15 @@ impl Handle {
         planet: Planet,
     ) {
         let handle = self.clone();
-        let thread = std::thread::Builder::new()
+        // Not kept, so that a stop never waits for it.
+        std::thread::Builder::new()
             .name("gpu start".to_string())
             .spawn(move || {
                 let started = panic::catch_unwind(AssertUnwindSafe(|| {
                     device().map(|(device, queue)| {
+                        if handle.shared.stopping.load(Ordering::Acquire) {
+                            return;
+                        }
                         let planet = Arc::new(planet);
                         let profile = machine::profile();
                         let service =
@@ -800,7 +820,6 @@ impl Handle {
                 }
             })
             .expect("a thread");
-        self.shared.keep(thread);
     }
 
     pub fn state(&self) -> MakerState {
@@ -817,8 +836,14 @@ impl Handle {
     }
 
     /// Ends the maker: waits for its threads and frees the fill's device. For a run that goes on,
-    /// or ends, after the loader that held the maker is gone.
+    /// or ends, after the loader that held the maker is gone. A setup that is still going is not
+    /// waited for: its thread frees what it made when the driver lets it go.
     pub fn stop(self) {
+        self.shared.stopping.store(true, Ordering::Release);
+        let service = self.shared.service.lock().expect("no holder panics").take();
+        if let Some(service) = &service {
+            service.give_up();
+        }
         let _ = self.messages.send(Message::Stop);
         // Not one lock for the whole wait: a thread may be starting yet another.
         loop {
@@ -827,7 +852,6 @@ impl Handle {
             // A thread's panic has been reported by the panic hook.
             let _ = thread.join();
         }
-        let service = self.shared.service.lock().expect("no holder panics").take();
         drop(service);
     }
 

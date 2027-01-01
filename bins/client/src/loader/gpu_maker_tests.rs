@@ -178,6 +178,7 @@ fn a_builder_panic_is_answered_and_no_builder_at_all_is_gone() {
         service: Mutex::default(),
         state: Mutex::default(),
         threads: Mutex::default(),
+        stopping: Default::default(),
     });
     let (done, answers) = mpsc::channel();
     let (work, to_build) = mpsc::channel::<Work>();
@@ -411,6 +412,34 @@ fn without_a_gpu_for_it_the_maker_says_why_and_asks_for_nothing() {
         handle.stop();
         assert_gone(&shared);
     }
+}
+
+/// The frame thread stops the maker: it must not wait for a setup that a driver holds up.
+#[test]
+fn stopping_the_maker_does_not_wait_for_a_slow_setup() {
+    let planet = Planet::new(WorldMap::for_tests(crate::SEED));
+    let (maker, handle) = maker();
+    let (entered, in_setup) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let device = move || {
+        let _ = entered.send(());
+        let _ = held.recv();
+        Err("no suitable GPU".to_string())
+    };
+    handle.start_in_background(device, planet);
+    in_setup.recv().expect("the setup began");
+    let shared = handle.shared.clone();
+    drop(maker);
+    // On a thread of its own, so that a stop that waits fails the test and does not hang it.
+    let (stopped, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        handle.stop();
+        let _ = stopped.send(());
+    });
+    let returned = done.recv_timeout(Duration::from_secs(60));
+    drop(release);
+    returned.expect("stop waited for the setup");
+    assert_gone(&shared);
 }
 
 #[test]
