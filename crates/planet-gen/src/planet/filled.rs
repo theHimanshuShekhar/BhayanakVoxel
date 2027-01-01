@@ -11,12 +11,15 @@ use std::sync::{Arc, OnceLock};
 use brick_store::{Brick, BrickCoord};
 
 use super::plain::{NotPlain, Region};
+use super::surface::{skin_reach, skinned, subsoil_end};
 use super::tiles::{self, Kept, of_tile};
-use super::{DEEP_ROCK, Planet, SLACK, Samples};
+use super::{DEEP_ROCK, Planet, SLACK, Samples, distance};
+use crate::biomes::{self, BiomeId};
 use crate::fill::{self, Column, Filled, Ground, Place, SIDE};
 #[cfg(test)]
 use crate::heights::HeightMaker;
 use crate::heights::{TILE, TileKey};
+use crate::{detail, rivers, vines};
 
 /// Points along a side of the square whose least and greatest height a tile keeps.
 const BLOCK: usize = 8;
@@ -45,8 +48,12 @@ struct Heights {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Plain,
+    /// Plain but that the skin of vines may paint it ([`Planet::lay_skin`]).
+    Skin,
     /// Plain but that a Cave may carve it.
     Cave,
+    /// Both: the skin, then the Cave.
+    SkinCave,
     /// Made Voxel by Voxel.
     Other,
 }
@@ -141,6 +148,7 @@ pub(super) struct FilledBrick {
 }
 
 impl Planet {
+    /// Makes every brick Voxel by Voxel from now on, or not: the two must have the same bytes.
     /// Whether the bricks of mip `level` can be the fill's: the level has tiles, none of which
     /// reaches too far off its face, and no canopy tints its ground.
     pub(super) fn fills(&self, level: usize) -> bool {
@@ -162,8 +170,11 @@ impl Planet {
         // Made outside the lock: two threads may ask once each, with the same answer.
         let kind = match self.plain(region) {
             Ok(()) => Kind::Plain,
+            // The last reason asked, so the only one.
+            Err(NotPlain::Vines) => Kind::Skin,
             // The first reason found: the ones after a Cave are asked here.
-            Err(NotPlain::Cave) if !self.region_may_vine(region) => Kind::Cave,
+            Err(NotPlain::Cave) if self.region_may_vine(region) => Kind::SkinCave,
+            Err(NotPlain::Cave) => Kind::Cave,
             Err(_) => Kind::Other,
         };
         let plan = Arc::new(Plan {
@@ -279,10 +290,19 @@ impl Planet {
         } else if i64::from(least) - top >= i64::from(fill::deep_from(level as u32)) {
             Brick::solid(DEEP_ROCK)
         } else {
-            self.fill_brick(level as u8, coord).brick()
+            let mut brick = self.fill_brick(level as u8, coord).brick();
+            // Not for a brick all too deep for the skin.
+            let deepest_skinned = (skin_reach(samples.size) * 256.0) as i64;
+            if matches!(plan.kind, Kind::Skin | Kind::SkinCave)
+                && i64::from(most) - bottom > 0
+                && i64::from(least) - top < deepest_skinned
+            {
+                self.lay_skin(level, coord, &mut brick);
+            }
+            brick
         };
         let [low, high] = [least, most].map(|h| f64::from(h) / 256.0);
-        if plan.kind == Kind::Cave && !brick.is_air() {
+        if matches!(plan.kind, Kind::Cave | Kind::SkinCave) && !brick.is_air() {
             let shallowest = sea + low - far - SLACK;
             let carvers = self.carvers_near(samples, shallowest, high);
             if !carvers.is_empty() {
@@ -293,6 +313,101 @@ impl Planet {
             brick,
             top: sea + high,
         })
+    }
+
+    /// Lays the skin of vines (#530) on the brick at `coord` of mip `level`, as the fill made it:
+    /// with it, the fill's brick has the bytes of the Voxel-by-Voxel path, on ground that only the
+    /// skin keeps from being plain ([`NotPlain::Vines`]). Call it before anything grows on the
+    /// brick. Where no column round the brick is bare rock of a Biome with vines, it costs a read
+    /// of those columns, so it may be called on any brick of plain ground.
+    pub fn lay_skin(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
+        if brick.is_air() {
+            return;
+        }
+        let place = Place::new(self.shape.sea, level as u8, coord);
+        let tiles = self.brick_tiles(&place);
+        let under = Under {
+            planet: self,
+            tiles: &tiles,
+        };
+        // The Biome of a column whose bare rock can wear the skin: its own.
+        let bare = |column: &Column| {
+            let row = biomes::table().get(BiomeId((column.flags & 255) as u8));
+            (column.flags >> 16 & fill::ROCKY != 0 && row.vines > 0.0).then_some(row)
+        };
+        if !fill::any_column(&place, &under, |column| bare(column).is_some()) {
+            return;
+        }
+        let samples = Samples::new(level, coord);
+        let size = samples.size;
+        let solid = brick.solid_mask();
+        let mut stand = Some(Stand {
+            key: (level as u8, coord.0),
+            place,
+            tiles,
+        });
+        let mut cache = detail::Cache::for_brick(size);
+        cache.for_brick = true;
+        let mut painted = [false; 512];
+        for (i, paint) in painted.iter_mut().enumerate() {
+            if solid[i / 64] >> (i % 64) & 1 == 0 {
+                continue;
+            }
+            let local = [i & 7, i >> 3 & 7, i >> 6].map(|c| c as u8);
+            let point = samples.at(local);
+            let voxel = self.fill_at(point, size, &mut stand);
+            let voxel = voxel.expect("a Voxel of a level that the fill makes");
+            let Some(row) = bare(&voxel.column) else {
+                continue;
+            };
+            let below = |height: f64| {
+                let depth = fill_fixed(height) - voxel.alt;
+                f64::from(fill::seen_depth(level as u32, depth)) / 256.0
+            };
+            let deepest = subsoil_end(row).min(skin_reach(size));
+            // The height first: it is cheap, and most of a brick is too deep.
+            let ground = (self.tiles).sample(
+                &self.map,
+                self.shape.sea,
+                voxel.place,
+                Some(&mut cache.tile),
+            );
+            if below(ground.height) >= deepest {
+                continue;
+            }
+            // As `Planet::ground_below` works them out, to the last bit.
+            let (fields, blend) = self
+                .map
+                .fields_and_blend_sized(point, size, &mut cache.warp);
+            let radius = distance(point);
+            let (relief, steepening) =
+                self.shaped_at(point, radius, fields, size, &mut cache, Some(voxel.place));
+            let height = fields.elevation + relief.offset;
+            let depth = below(height);
+            *paint = depth < subsoil_end(row)
+                && !(relief.bank && depth < rivers::BANK_DEPTH)
+                && skinned(
+                    self,
+                    row.vines,
+                    depth,
+                    height,
+                    blend.slope * steepening,
+                    point,
+                    size,
+                );
+        }
+        if !painted.contains(&true) {
+            return;
+        }
+        let voxels: [u16; 512] = std::array::from_fn(|i| {
+            if painted[i] {
+                return vines::CLIFF_VINE.0;
+            }
+            let local = [i & 7, i >> 3 & 7, i >> 6].map(|c| c as u8);
+            brick.get(local).map_or(0, |material| material.0)
+        });
+        // The palette in the order the Voxels first take them, as the Voxel-by-Voxel path's.
+        *brick = Filled::of(&voxels).brick();
     }
 
     /// The fill's Voxel whose middle is `point`, `size` Voxels wide, if the fill makes its level
@@ -412,7 +527,8 @@ impl Planet {
         let (level, grid) = self.fill_grid(point, size)?;
         let coord = BrickCoord(grid.map(|c| c.div_euclid(8)));
         let (_, plan) = self.fill_plan(level, coord);
-        if plan.kind == Kind::Other {
+        // Where the skin may be, the Voxel is asked in full.
+        if !matches!(plan.kind, Kind::Plain | Kind::Cave) {
             return None;
         }
         let place = Place::new(self.shape.sea, level, coord);
@@ -447,6 +563,7 @@ mod tests {
     use super::*;
     use crate::planet::plain::tests::{Border, borders};
     use crate::planet::{ICE, WATER, split_ground_budget};
+    use crate::vines::CLIFF_VINE;
     use crate::world_map::WorldMap;
 
     /// The bricks, Voxel by Voxel from the fill's definition on ground made for them.
@@ -759,9 +876,81 @@ mod tests {
         }
     }
 
-    /// Where a region that the fill makes meets one that the processor makes, no face between
-    /// solid and air is there that neither maker alone has: no thin gap, and no solid Voxel over
-    /// air (#562). Beside every reason to refuse a region, and on a cube edge.
+    /// The vines' skin laid on the fill gives the bytes of the Voxel-by-Voxel ground: on steep
+    /// ground in a Biome with vines, at every level that has skin, on any number of threads.
+    /// Level 8 has none: the noise of the vines' patches never reaches its threshold there.
+    // The points only choose where to look: nothing of the ground follows from their last bit.
+    #[allow(clippy::disallowed_methods)]
+    #[test]
+    fn the_skin_laid_on_the_fill_has_the_bytes_of_the_voxel_by_voxel_ground() {
+        use std::sync::atomic::Ordering;
+        const POINTS: u32 = 400_000;
+        let planet = Planet::new(WorldMap::for_tests(3));
+        let table = crate::biomes::table();
+        // Places with steep rock in a Biome with vines, by the map alone. (Test Planet 1's vined
+        // ground is too gentle for any skin of its own.)
+        let points: Vec<u32> = (0..POINTS).collect();
+        let found = machine::par_map(&points, 1000, machine::threads(), |&k| {
+            let y = 1.0 - 2.0 * (f64::from(k) + 0.5) / f64::from(POINTS);
+            let turn = f64::from(k) * 2.399_963_229_728_653;
+            let across = (1.0 - y * y).sqrt();
+            let up = [across * turn.cos(), y, across * turn.sin()];
+            let point = up.map(|c| c * planet.sea_radius());
+            let mut warp = Default::default();
+            let (fields, blend) = planet.map.fields_and_blend_sized(point, 1.0, &mut warp);
+            let vines = blend.biomes.iter().zip(blend.weights);
+            let vines = vines.fold(0.0, |all, (&b, w)| all + w * table.get(b).vines);
+            (fields.elevation > 20.0 && blend.slope >= 0.6 && vines > 0.2).then_some(up)
+        });
+        let places: Vec<[f64; 3]> = found.into_iter().flatten().collect();
+        let skin = |brick: &Brick| {
+            (0..512)
+                .map(|i| [i % 8, i / 8 % 8, i / 64].map(|c: u32| c as u8))
+                .filter(|&local| brick.get(local) == Some(CLIFF_VINE))
+                .count()
+        };
+        for level in 0..8u8 {
+            let made = |bricks: &[BrickCoord], off: bool, threads: usize| {
+                planet.filled.off.store(off, Ordering::Relaxed);
+                machine::par_map(bricks, 1, threads, |&coord| {
+                    planet.terrain(usize::from(level), coord)
+                })
+            };
+            // The first two regions, in the order of the places, whose ground has skin.
+            let (mut bricks, mut slow) = (Vec::new(), Vec::new());
+            let (mut tried, mut kept) = (BTreeSet::new(), 0);
+            for &up in &places {
+                let region = Region::holding(level, home(&planet, up, level));
+                if !tried.insert(region.first) || planet.plain(region) != Err(NotPlain::Vines) {
+                    continue;
+                }
+                let some: Vec<BrickCoord> = region.coords().step_by(3).collect();
+                let ground = made(&some, true, machine::threads());
+                if ground.iter().map(skin).sum::<usize>() == 0 {
+                    continue;
+                }
+                bricks.extend(some);
+                slow.extend(ground);
+                kept += 1;
+                if kept == 2 {
+                    break;
+                }
+            }
+            let painted: usize = slow.iter().map(skin).sum();
+            println!(
+                "level {level}: {kept} regions, {painted} skin, {} tried",
+                tried.len()
+            );
+            assert!(painted > 0, "no skin compared at level {level}");
+            for threads in [1, 4, machine::threads()] {
+                let fast = made(&bricks, false, threads);
+                for ((a, b), &coord) in fast.iter().zip(&slow).zip(&bricks) {
+                    assert!(a == b, "level {level} {coord:?} on {threads} threads");
+                }
+            }
+        }
+    }
+
     #[test]
     fn borders_of_plain_and_refused_regions_have_no_gap_of_their_own() {
         let planet = Planet::new(WorldMap::for_tests(1));
