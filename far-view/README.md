@@ -103,6 +103,11 @@ finer near a level boundary than the clips of the first. Stills are not affected
 Each look listed has a noon still, a low-sun still, GPU times and a shimmer number. "walk" is 3 s sideways
 at 1.5 m/s. "flight" is 3 s forward at 20 m/s and up at 5 m/s (600 m/s for the high view). Both are 30 fps.
 
+The low-sun still has the sun 8 degrees up in the evening, worked out for each camera. A fixed
+clock time cannot do this: a camera in the other hemisphere from the Spawn has winter, and an
+evening time can be after sunset there. In winter the "noon" sun is also low (about 22 degrees at
+45 degrees latitude).
+
 | Setting | Looks (forest, mountains, coast, high) | Clips |
 | --- | --- | --- |
 | two-3 | base, fade | base |

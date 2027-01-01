@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use brick_store::VOXELS_PER_METRE;
 use planet_gen::planet::Planet;
-use render::daylight::{PINNED_DATE, SkyFit, latitude_degrees};
+use render::daylight::{DaySky, PINNED_DATE, SkyFit, golden_hour, latitude_degrees};
 use render::far_look::{self, FarLook};
 use render::lod::{Bands, InPicture, LEVELS};
 use render::{Camera, Offscreen, Resolution};
@@ -500,14 +500,29 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     world.set_scene_paging(gpu.scene_paging());
     gpu.take_hardware_updates();
     let ground_up = noon.camera().horizon_up;
+    let fit = SkyFit::at_spawn(latitude_degrees(setup.spawn.position));
+    let date = render.date.unwrap_or(PINNED_DATE);
+    // A low sun is a height, not a clock time: a camera in the other hemisphere from the Spawn has
+    // winter, and the shot file's evening time is after sunset there. The evening time with the
+    // sun 8 degrees up; the shot file's where the sun never gets so high.
+    let latitude = latitude_degrees(noon.position);
+    let mut low = low;
+    low.time_of_day = golden_hour(&fit, date, latitude, false).unwrap_or(low.time_of_day);
+    let sun = |t: f64| DaySky::on(&fit, t, date, latitude).sun_elevation_degrees();
+    eprintln!(
+        "{}: sun {:.0} degrees up at noon, {:.0} degrees in the low-sun still",
+        plan.id,
+        sun(noon.time_of_day),
+        sun(low.time_of_day)
+    );
     let mut session = Session {
         args,
         plan: &plan,
         dir,
         world,
         gpu,
-        fit: SkyFit::at_spawn(latitude_degrees(setup.spawn.position)),
-        date: render.date.unwrap_or(PINNED_DATE),
+        fit,
+        date,
         render,
         noon,
         low,
@@ -576,7 +591,10 @@ impl Session<'_> {
     fn step(&mut self, step: &Step, cap: Duration) -> Result<bool, Box<dyn Error>> {
         let name = step.setting.name;
         let began = Instant::now();
-        if let Some(update) = self.world.set_bands(step.setting.bands(self.args.coarser))? {
+        if let Some(update) = self
+            .world
+            .set_bands(step.setting.bands(self.args.coarser))?
+        {
             self.gpu.update_scene(self.world.scene(), &update)?;
         }
         let camera = self.noon.camera();
