@@ -1662,6 +1662,20 @@ impl Offscreen {
         Some(self.read_image(encoder, &texture, size))
     }
 
+    /// [`Offscreen::reshow_reference`] with the exposure Primary has now. Primary's exposure takes
+    /// seconds to follow a sudden change of the light, and the Reference's own is settled at once:
+    /// compared with each its own, the two differ by the exposure and not by the light.
+    pub fn reshow_reference_as_primary(&mut self) -> Option<Image> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let primary = self.tracer.exposure_state(crate::post::Exposed::Primary);
+        let reference = self.tracer.exposure_state(crate::post::Exposed::Reference);
+        encoder.copy_buffer_to_buffer(primary, 0, reference, 0, primary.size());
+        self.queue.submit([encoder.finish()]);
+        self.reshow_reference()
+    }
+
     /// The most samples one dispatch of the Reference view may take at the size it is traced at
     /// ([`crate::batch::max_samples`]).
     pub fn max_batch_samples(&self) -> u32 {

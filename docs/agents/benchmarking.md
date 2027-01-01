@@ -205,9 +205,9 @@ A terrain or generator PR that moves the Spawn or the land around it reads the s
 - **The small set** (8 stills, clips 1, 2, 4 and 7): add `--small`.
 - **Some of it:** `--only room-night,dig-a-wall`. Runs into the same `RUN` add to it, if the commit and size are the same.
 - **A quick check:** `--size 640x360 --frames 30 --spp 16`. A clip is then drawn in 30 frames, its keys and events with it.
-- **Defaults:** 2560x1440, 256 samples a pixel for a Reference (four times that in a cave), the game's own levels of detail. `--d0-shift 2`, as the close shots used, builds a place sooner, but its scores do not compare with a run without it.
+- **Defaults:** 2560x1440, 256 samples a pixel for a Reference (4 times that in a cave, 16 times in the built rooms, hall and cave), the game's own levels of detail. `--d0-shift 2`, as the close shots used, builds a place sooner, but its scores do not compare with a run without it.
 - **What it writes:** `RUN/run.json`; `RUN/stills/<name>/` with `primary.png`, `reference.png` and `scores.json`; `RUN/clips/<name>/` with `clip.mp4`, `frames/`, `reference/` (five moments) and `scores.json`. The mp4 needs `ffmpeg` on PATH; without it only the frames are written.
-- **Scores:** lower is better. A clip has flicker, FLIP against the Reference at five moments, and settle time in milliseconds after a dig, a lamp or a clock jump. GPU times are only meaningful on a machine with nothing else running.
+- **Scores:** lower is better. A clip has flicker, FLIP against the Reference at five moments, and settle time in milliseconds after a dig, a lamp or a clock jump. A clip's References are shown with the clip's own exposure at that moment, and the settle time is that of the light before the exposure, because the game's exposure takes seconds to follow a sudden change. GPU times are only meaningful on a machine with nothing else running.
 - **A moving block** changes Voxels as it crosses, because the renderer draws no moving body.
 
 ## The look-dev tour

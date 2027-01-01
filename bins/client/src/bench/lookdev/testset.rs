@@ -39,7 +39,8 @@ const CLIPS: &str = include_str!("../../../../../lighttest-clips.toml");
 
 /// The image size of the set, unless `--size` says.
 pub const SIZE: (u32, u32) = (2560, 1440);
-/// The Reference's samples, unless `--spp` says. A view in a cave takes more ([`CAVE_SPP_FACTOR`]).
+/// The Reference's samples, unless `--spp` says. A cave takes more
+/// ([`CAVE_SPP_FACTOR`]), a closed scene still more ([`scenes::CLOSED_SPP_FACTOR`]).
 pub const SPP: u32 = 256;
 /// The levels of detail the set is drawn coarser by, unless `--d0-shift` says: none, the game's own
 /// (#819). The close shots that came before it (#497) used 2, to build a place sooner.
@@ -251,8 +252,8 @@ fn still(
         let scene = render::Scene::new(&built.store, None);
         let gpu = scene_gpu(&scene, kind, shot.time.unwrap_or(0.5), &settings)?;
         let (from, to) = kind.view();
-        let spp = if kind == scenes::Kind::DarkCave {
-            options.spp * CAVE_SPP_FACTOR
+        let spp = if kind.closed() {
+            options.spp * scenes::CLOSED_SPP_FACTOR
         } else {
             options.spp
         };

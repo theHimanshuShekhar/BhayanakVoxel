@@ -89,11 +89,89 @@ fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
-/// Milliseconds, at 60 frames a second, from the event at `event` until the mean luminance of
+/// The light of one frame before the exposure, which takes seconds to follow a sudden change and
+/// would hide how fast the light itself does: how many pixels have each luminance, in steps of a
+/// quarter of a stop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stops([u32; Stops::BINS]);
+
+impl Stops {
+    const BINS: usize = 256;
+    const STEP: f64 = 0.25;
+    /// The stop (log2 of the luminance) of the first step. Black counts there.
+    const FIRST: f64 = -40.0;
+    /// How far under the median of the brighter end of a change light still counts. Darker is
+    /// black beside it.
+    const SEEN: f64 = 8.0;
+
+    /// The light of `pixels`, linear RGB.
+    pub fn of(pixels: &[[f32; 3]]) -> Self {
+        const PIECE: usize = 1 << 16;
+        let pieces = pixels.len().div_ceil(PIECE);
+        let counts = machine::par_pieces(pieces, machine::bulk_threads(), |piece| {
+            let from = piece * PIECE;
+            let mut counts = [0u32; Self::BINS];
+            for [r, g, b] in &pixels[from..(from + PIECE).min(pixels.len())] {
+                let y = 0.2126 * f64::from(*r) + 0.7152 * f64::from(*g) + 0.0722 * f64::from(*b);
+                let step = if y > 0.0 {
+                    ((y.log2() - Self::FIRST) / Self::STEP).clamp(0.0, Self::BINS as f64 - 1.0)
+                } else {
+                    0.0
+                };
+                counts[step as usize] += 1;
+            }
+            counts
+        });
+        let mut all = [0; Self::BINS];
+        for counts in counts {
+            for (sum, n) in all.iter_mut().zip(counts) {
+                *sum += n;
+            }
+        }
+        Self(all)
+    }
+
+    fn median(&self) -> usize {
+        let half = self.0.iter().sum::<u32>() / 2;
+        let mut sum = 0;
+        self.0
+            .iter()
+            .position(|n| {
+                sum += n;
+                sum > half
+            })
+            .unwrap_or(0)
+    }
+
+    /// The mean stops above the step `floor`; a pixel under it counts 0.
+    fn above(&self, floor: usize) -> f64 {
+        let (mut sum, mut pixels) = (0.0, 0.0);
+        for (step, &n) in self.0.iter().enumerate() {
+            sum += step.saturating_sub(floor) as f64 * Self::STEP * f64::from(n);
+            pixels += f64::from(n);
+        }
+        if pixels > 0.0 { sum / pixels } else { 0.0 }
+    }
+}
+
+/// [`settle_ms`] of the light of a clip's frames: of the mean stops over what is seen in the
+/// brighter of the light before the event and the light at the end.
+pub fn light_settle_ms(frames: &[Stops], event: usize, until: usize) -> Option<f64> {
+    let until = until.min(frames.len());
+    let brighter = frames
+        .get(event.checked_sub(1)?)?
+        .median()
+        .max(frames.get(until.checked_sub(1)?)?.median());
+    let floor = brighter.saturating_sub((Stops::SEEN / Stops::STEP) as usize);
+    let series: Vec<f64> = frames.iter().map(|f| f.above(floor)).collect();
+    settle_ms(&series, event, until)
+}
+
+/// Milliseconds, at 60 frames a second, from the event at `event` until the mean light of
 /// `series` (one value a frame) has come to stay near where it ends, before the frame `until`
 /// (the next event, or the clip's end). `None`: the event changed too little to say, or the light
 /// had not settled by then.
-pub fn settle_ms(series: &[f64], event: usize, until: usize) -> Option<f64> {
+fn settle_ms(series: &[f64], event: usize, until: usize) -> Option<f64> {
     let until = until.min(series.len());
     if event == 0 || event + ENDS >= until {
         return None;
@@ -167,6 +245,24 @@ mod tests {
         let ramp: Vec<f64> = (0..120).map(f64::from).collect();
         assert!(settle_ms(&ramp, 60, 120).unwrap_or(1000.0) >= 800.0);
         assert_eq!(settle_ms(&series, 115, 120), None);
+    }
+
+    #[test]
+    fn light_settles_when_what_is_seen_of_it_does() {
+        let frame = |y: f32| Stops::of(&vec![[y; 3]; 100]);
+        // A lamp goes out: half the light is left after each frame. Ten stops down it is black
+        // beside what was, however long it goes on falling.
+        let mut frames = vec![frame(1.0); 60];
+        frames.extend((1..=60).map(|i| frame(0.5f32.powi(i))));
+        let ms = light_settle_ms(&frames, 60, 120).unwrap();
+        assert!((ms - 8.0 * 1000.0 / 60.0).abs() < 17.0, "{ms}");
+        // A lamp in the dark, there at once.
+        let mut frames = vec![frame(0.0); 60];
+        frames.extend(vec![frame(3.0); 60]);
+        let ms = light_settle_ms(&frames, 60, 120).unwrap();
+        assert!((ms - 1000.0 / 60.0).abs() < 1e-9, "{ms}");
+        // Nothing but black.
+        assert_eq!(light_settle_ms(&vec![frame(0.0); 120], 60, 120), None);
     }
 
     #[test]

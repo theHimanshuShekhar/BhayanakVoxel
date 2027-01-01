@@ -29,7 +29,7 @@ use super::super::tour::{self, Found, Settings, Sun};
 use super::metrics::{self, Flicker};
 use super::output::{self, Run, Sheet, Writer};
 use super::{Lands, scene_gpu, scene_sky};
-use crate::bench::convergence::{mean_luminance, score};
+use crate::bench::convergence::score;
 use crate::loader::Loader;
 use crate::showcase::offline::{follow, stream_to};
 use crate::tool::Tool;
@@ -559,8 +559,8 @@ impl Stage {
                 sky: None,
                 date: settings.date,
                 block: Block::default(),
-                spp: if kind == scenes::Kind::DarkCave {
-                    spp * CAVE_SPP_FACTOR
+                spp: if kind.closed() {
+                    spp * scenes::CLOSED_SPP_FACTOR
                 } else {
                     spp
                 },
@@ -849,7 +849,8 @@ impl Stage {
 /// What the first pass of a clip measured.
 #[derive(Default)]
 struct Measured {
-    luminance: Vec<f64>,
+    /// Each frame's light before the exposure, in a clip whose light changes.
+    light: Vec<metrics::Stops>,
     /// Each part's flicker and blotch flicker, with its frames.
     flicker: Vec<(f64, f64, u32)>,
     frame_ms: Vec<f64>,
@@ -916,7 +917,14 @@ fn play(
             stage.gpu.draw_frame(&camera, false, STEP * (start + f + 1));
             let image = measured.as_deref_mut().map(|m| {
                 let image = stage.gpu.shown();
-                m.luminance.push(mean_luminance(&image));
+                if clip
+                    .part
+                    .iter()
+                    .any(|p| p.events.iter().any(|e| e.change().is_some()))
+                {
+                    let ((_, _, light), _) = stage.gpu.read_hdr_and_bloom();
+                    m.light.push(metrics::Stops::of(&light));
+                }
                 m.buried += u32::from(stage.buried(&camera));
                 flicker.push(&image);
                 image
@@ -1008,7 +1016,11 @@ pub fn run(
         &mut |stage, camera, f, _| {
             if at.contains(&f) {
                 stage.gpu.reset_accumulation();
-                let reference = stage.gpu.render_reference(camera, stage.spp);
+                stage.gpu.render_reference(camera, stage.spp);
+                let reference = stage
+                    .gpu
+                    .reshow_reference_as_primary()
+                    .ok_or("the Reference has samples")?;
                 stage.gpu.reset_accumulation();
                 let primary = measured.kept.get(&f).ok_or("the moment was kept")?;
                 let size = (primary.width as usize, primary.height as usize);
@@ -1043,7 +1055,7 @@ pub fn run(
         .changes
         .iter()
         .map(|(label, event, until)| {
-            let settle = metrics::settle_ms(&measured.luminance, *event, *until);
+            let settle = metrics::light_settle_ms(&measured.light, *event, *until);
             (label.clone(), settle)
         })
         .collect();
