@@ -8,6 +8,8 @@
 //! (about 8% of the frame, adaptive); Low, Medium and High cap it. The `O` key steps it and the
 //! window saves it at once.
 //!
+//! **Reduce motion** (#830): the menus move nothing. Off by default.
+//!
 //! It is one small TOML file, `settings.toml`, in the platform's per-user config directory:
 //! `%LOCALAPPDATA%\BhayanakVoxel\` on Windows (not the roaming `%APPDATA%`: the setting depends on
 //! this machine's GPU, so it must not follow the player to another one), `$XDG_CONFIG_HOME/BhayanakVoxel/` or
@@ -149,6 +151,8 @@ pub struct Settings {
     pub ray_tracing: RayTracing,
     pub cloud_quality: CloudSetting,
     pub ground: GroundSetting,
+    /// The menus arrive, slide and grow at once instead of moving.
+    pub reduce_motion: bool,
 }
 
 impl Settings {
@@ -169,10 +173,13 @@ impl Settings {
              cloud_quality = \"{}\"\n\
              # ground: what makes the ground: \"automatic\" (what suits this machine, the\n\
              # default), \"gpu\" or \"processor\".\n\
-             ground = \"{}\"\n",
+             ground = \"{}\"\n\
+             # reduce_motion: true to stop the menus' movement.\n\
+             reduce_motion = {}\n",
             self.ray_tracing.name(),
             self.cloud_quality.quality().name(),
             self.ground.name(),
+            self.reduce_motion,
         )
     }
 
@@ -290,6 +297,7 @@ mod tests {
             ray_tracing: RayTracing::Compute,
             cloud_quality: CloudSetting::High,
             ground: GroundSetting::Processor,
+            reduce_motion: true,
         };
         compute.save(&path).unwrap();
         // The next launch reads it, and the backend it asks the renderer for is compute.
@@ -390,6 +398,21 @@ mod tests {
             assert_eq!(Settings::load(&path), (chosen, None));
         }
         assert!(Settings::parse("ground = \"tpu\"\n").is_err());
+    }
+
+    #[test]
+    fn reduce_motion_is_kept_and_an_old_file_has_it_off() {
+        assert!(!Settings::default().reduce_motion);
+        // A file from before there was such a setting.
+        let old = Settings::parse("ray_tracing = \"compute\"\nground = \"gpu\"\n").unwrap();
+        assert!(!old.reduce_motion);
+        assert_eq!(old.ground, GroundSetting::Gpu);
+        let still = Settings {
+            reduce_motion: true,
+            ..Settings::default()
+        };
+        assert!(still.to_text().contains("reduce_motion = true"));
+        assert_eq!(Settings::parse(&still.to_text()).unwrap(), still);
     }
 
     #[test]

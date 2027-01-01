@@ -11,6 +11,7 @@ mod growth;
 mod intake;
 mod loader;
 mod mapbuild;
+mod menu;
 mod priority;
 mod scene_worker;
 mod seed;
@@ -1638,6 +1639,9 @@ struct App {
     /// there to find its places on (#364).
     flight_run: Option<showcase::WindowRun>,
     flying: Option<showcase::window::Playback>,
+    /// `client menu-test`: the page of the menus' controls, which is shown instead of the game's
+    /// own overlay, and takes the input (#830).
+    menu_test: Option<menu::MenuTest>,
     /// The flythrough has played to its end: the window closes.
     finished: bool,
     /// Walking as the character (the default), or flying the camera through everything as a
@@ -1792,7 +1796,11 @@ impl App {
         }
     }
 
-    fn new(flight_run: Option<showcase::WindowRun>, planet: PlanetConfig) -> Self {
+    fn new(
+        flight_run: Option<showcase::WindowRun>,
+        planet: PlanetConfig,
+        menu_test: Option<menu::MenuTest>,
+    ) -> Self {
         let settings_path = settings::path();
         let settings = settings_path
             .as_deref()
@@ -1816,8 +1824,12 @@ impl App {
             planet.seed,
             planet.radius_km()
         );
-        let save_launch =
-            save_launch_for(flight_run.is_some(), save::data_dir(), &settings.to_text());
+        // Neither a flythrough nor the menus' test page touches a player's Save.
+        let save_launch = save_launch_for(
+            flight_run.is_some() || menu_test.is_some(),
+            save::data_dir(),
+            &settings.to_text(),
+        );
         let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
         let progress = loading_progress.clone();
         let ground = loader::gpu_maker::decision(settings.ground.choice());
@@ -1861,6 +1873,7 @@ impl App {
             fly: Fly::default(),
             flight_run,
             flying: None,
+            menu_test,
             finished: false,
             walking: true,
             clock: FixedTimestep::new(Duration::from_secs(1) / TICK_RATE_HZ, MAX_TICKS_PER_FRAME),
@@ -1895,9 +1908,13 @@ impl App {
     }
 
     fn init(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let window = Arc::new(event_loop.create_window(
-            Window::default_attributes().with_title(format!("{TITLE} (generating the Planet...)")),
-        )?);
+        let mut attributes =
+            Window::default_attributes().with_title(format!("{TITLE} (generating the Planet...)"));
+        if self.menu_test.is_some() {
+            // The size the menus are drawn for.
+            attributes = attributes.with_inner_size(winit::dpi::PhysicalSize::new(1280, 720));
+        }
+        let window = Arc::new(event_loop.create_window(attributes)?);
         let size = window.inner_size();
         // The empty scene shows only sky until the Planet arrives.
         self.renderer = Some(Renderer::new(
@@ -1935,6 +1952,8 @@ impl App {
         }
         self.aim_clouds_at_display(&window);
         let ctx = egui::Context::default();
+        menu::theme::install_fonts(&ctx);
+        menu::motion::set_reduce_motion(&ctx, self.settings.reduce_motion);
         let state = egui_winit::State::new(
             ctx.clone(),
             egui::ViewportId::ROOT,
@@ -1946,7 +1965,8 @@ impl App {
         self.gui = Some(Gui {
             ctx,
             state,
-            visible: true,
+            // The F1 panel starts hidden on the menus' test page.
+            visible: self.menu_test.is_none(),
         });
         self.window = Some(window);
         Ok(())
@@ -2750,6 +2770,26 @@ impl App {
         else {
             return None;
         };
+        let mut input = gui.state.take_egui_input(window);
+        // The menus' pictures (`menu-test --shots`), before anything reads the renderer.
+        if let Some(menu::MenuTest {
+            page,
+            shots: Some(shots),
+            ..
+        }) = &mut self.menu_test
+        {
+            let loading = loading_screen_up(&self.loading);
+            match shots.drive(&gui.ctx, page, renderer, &mut input, loading) {
+                Ok(done) => {
+                    gui.visible = shots.shows_game();
+                    self.finished |= done;
+                }
+                Err(why) => {
+                    self.error = Some(why.into());
+                    self.finished = true;
+                }
+            }
+        }
         // The ghost and the hotbar are painted by the same pass, so a hidden debug panel still
         // runs it.
         let ghost = self.world.as_ref().and_then(World::ghost);
@@ -2794,7 +2834,6 @@ impl App {
             gpu_ground_unavailable: (!loader::gpu_maker::GPU_CHOICE_READY)
                 .then_some(loader::gpu_maker::GPU_NOT_READY),
         };
-        let input = gui.state.take_egui_input(window);
         let camera = &self.camera;
         let slots = tool::slot_labels();
         let status = self.editor.tool.describe();
@@ -2818,8 +2857,17 @@ impl App {
                 .map(|p| p.clone())
                 .unwrap_or_else(|e| e.into_inner().clone())
         });
+        let menu_test = &mut self.menu_test;
+        let laying_out = Instant::now();
         let mut output = gui.ctx.run_pass(input, |ctx| {
-            if let Some(progress) = &progress {
+            if let Some(menu_test) = menu_test
+                && !menu_test.shots.as_ref().is_some_and(|s| s.shows_game())
+            {
+                if gui.visible {
+                    overlay::show(ctx, &info, &mut controls);
+                }
+                menu_test.show(ctx);
+            } else if let Some(progress) = &progress {
                 loading_screen(ctx, progress, current_planet);
             } else {
                 if gui.visible {
@@ -2877,6 +2925,36 @@ impl App {
                 );
             }
         });
+        let laid_out = laying_out.elapsed();
+        // Measured once the Planet is there, as the menus will have it behind them.
+        if let Some(measure) = self.menu_test.as_mut().and_then(|m| m.measure.as_mut())
+            && !loading
+        {
+            let tessellating = Instant::now();
+            let triangles = gui
+                .ctx
+                .tessellate(output.shapes.clone(), output.pixels_per_point);
+            let tessellate = tessellating.elapsed();
+            drop(triangles);
+            let timings = renderer.timings();
+            let report = measure.record(menu::measure::Frame {
+                egui: laid_out.as_secs_f64() * 1e3,
+                tessellate: tessellate.as_secs_f64() * 1e3,
+                overlay_gpu: timings.pass("overlay").and_then(|p| p.times.last()),
+                gpu: timings.total().last(),
+                wall: timings.wall().last(),
+            });
+            if let Some(report) = report {
+                let size = window.inner_size();
+                eprintln!(
+                    "menu-test: window {}x{}, present {:?}\n{report}",
+                    size.width,
+                    size.height,
+                    renderer.present_mode()
+                );
+                self.finished = true;
+            }
+        }
         gui.state
             .handle_platform_output(window, std::mem::take(&mut output.platform_output));
         for event in events {
@@ -3026,6 +3104,8 @@ impl App {
                     gui.visible = !gui.visible;
                 }
             }
+        } else if self.menu_test.is_some() {
+            // The keys are the test page's.
         } else if pressed
             && !repeat
             && (action == Action::Palette
@@ -3148,7 +3228,11 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
+                // The menus' pictures are drawn at sizes of their own.
+                let taking = self.menu_test.as_ref().is_some_and(|m| m.shots.is_some());
+                if let Some(renderer) = &mut self.renderer
+                    && !taking
+                {
                     renderer.resize(size.width, size.height);
                 }
             }
@@ -3169,7 +3253,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 let action = bindings::Input::button(button)
                     .and_then(|input| self.bindings.action_for(input));
-                if action == Some(Action::UseTool) {
+                if action == Some(Action::UseTool) && self.menu_test.is_none() {
                     if state == ElementState::Pressed {
                         // A click on the overlay is not for the camera. The click that captures
                         // the mouse does not dig, and with the palette open there is nothing to
@@ -3196,7 +3280,9 @@ impl ApplicationHandler for App {
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = Mods::from(modifiers.state());
             }
-            WindowEvent::MouseWheel { delta, .. } if !used_by_overlay => {
+            WindowEvent::MouseWheel { delta, .. }
+                if !used_by_overlay && self.menu_test.is_none() =>
+            {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(position) => position.y as f32 / PIXELS_PER_LINE,
@@ -3407,6 +3493,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = args.into_iter();
     let mut flight_run = None;
     let mut flying_planet = None;
+    let mut menu_test = None;
     match args.next().as_deref() {
         Some("bench") => {
             say_machine();
@@ -3441,12 +3528,24 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
                 }
             }
         }
+        Some("menu-test") => match menu::MenuTest::parse(args) {
+            Ok(test) => {
+                menu_test = Some(test);
+                let config = planet_flags.resolve_pinned();
+                set_tool_planet(config);
+                flying_planet = Some(config);
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                return Ok(ExitCode::FAILURE);
+            }
+        },
         _ => {}
     }
     let planet = flying_planet.unwrap_or_else(|| planet_flags.resolve_launch());
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(flight_run, planet);
+    let mut app = App::new(flight_run, planet, menu_test);
     say_machine();
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(ExitCode::SUCCESS), Err)

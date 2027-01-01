@@ -9,6 +9,7 @@ use crate::daylight::{DaySky, LocalFrame, Night};
 use crate::debug_view::DebugView;
 use crate::fallback::{DeviceWatch, Gpu, StartOptions, start_tracer, switch};
 use crate::look::Look;
+use crate::offscreen::{Image, read_texture};
 use crate::post::Stages;
 use crate::profiler::Profiler;
 use crate::scene::{Scene, SceneUpdate};
@@ -78,6 +79,9 @@ pub struct Renderer {
     last_cpu: RenderCpu,
     /// Paints egui's output over the image.
     gui: egui_wgpu::Renderer,
+    /// A picture of the next frame was asked for, and the one that was taken.
+    capture_asked: bool,
+    captured: Option<Image>,
     target: Target,
     /// The share of the window's width and height that primary visibility traces.
     scale: f32,
@@ -194,6 +198,8 @@ impl Renderer {
             profiler,
             last_cpu: RenderCpu::default(),
             gui,
+            capture_asked: false,
+            captured: None,
             target,
             scale: DEFAULT_SCALE,
             mode: Mode::default(),
@@ -701,6 +707,13 @@ impl Renderer {
         self.recreate_target();
     }
 
+    /// [`Renderer::resize`], if the size is not already this.
+    pub fn resize_if_changed(&mut self, width: u32, height: u32) {
+        if (width, height) != (self.config.width, self.config.height) {
+            self.resize(width, height);
+        }
+    }
+
     /// The share of the window's width and height that primary visibility traces.
     pub fn render_scale(&self) -> f32 {
         self.scale
@@ -758,8 +771,25 @@ impl Renderer {
         }
     }
 
+    /// Has the next [`Renderer::render`] draw into an image instead of the window, for
+    /// [`Renderer::take_capture`]: a picture of the game as it draws it, at the size last given to
+    /// [`Renderer::resize`], whether or not the window can be seen. It stalls that frame.
+    pub fn capture_next_frame(&mut self) {
+        self.capture_asked = true;
+    }
+
+    /// The picture that was asked for, once: tightly packed RGBA8, rows from the top. `None` if no
+    /// frame was drawn since, or the surface's format is not one of 8 bits a channel.
+    pub fn take_capture(&mut self) -> Option<Image> {
+        self.captured.take()
+    }
+
     fn draw(&mut self, camera: &Camera, gui: Option<(&egui::Context, egui::FullOutput)>) {
         self.camera_position = camera.position;
+        if std::mem::take(&mut self.capture_asked) {
+            self.captured = self.draw_to_image(camera, gui);
+            return;
+        }
         let acquiring = Instant::now();
         let texture = self.surface.get_current_texture();
         self.last_cpu = RenderCpu {
@@ -781,6 +811,81 @@ impl Renderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let (encoder, mut commands) = self.encode(camera, gui, &view);
+        commands.push(encoder.finish());
+        self.queue.submit(commands);
+        self.profiler.collect(&self.device, false);
+        self.last_cpu.encode_ms = encoding.elapsed().as_secs_f64() * 1e3;
+        let presenting = Instant::now();
+        self.queue.present(frame);
+        self.last_cpu.present_ms = presenting.elapsed().as_secs_f64() * 1e3;
+        // The surface cannot be reconfigured while a frame is alive, so this waits until
+        // the frame has been presented.
+        if suboptimal {
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// [`Renderer::draw`] into a texture of the window's size, read back.
+    fn draw_to_image(
+        &mut self,
+        camera: &Camera,
+        gui: Option<(&egui::Context, egui::FullOutput)>,
+    ) -> Option<Image> {
+        let format = self.config.format;
+        let swapped = match format.remove_srgb_suffix() {
+            wgpu::TextureFormat::Bgra8Unorm => true,
+            wgpu::TextureFormat::Rgba8Unorm => false,
+            _ => return None,
+        };
+        let (width, height) = (self.config.width, self.config.height);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let (encoder, commands) = self.encode(camera, gui, &view);
+        self.queue.submit(commands);
+        let mut rgba = read_texture(
+            &self.device,
+            &self.queue,
+            encoder,
+            &texture,
+            (width, height),
+            4,
+        );
+        self.profiler.collect(&self.device, false);
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            if swapped {
+                pixel.swap(0, 2);
+            }
+            pixel[3] = 255;
+        }
+        Some(Image {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    /// Records the frame into `view`: the traced Planet, then egui over it. Returns its encoder and
+    /// the commands to submit before it.
+    fn encode(
+        &mut self,
+        camera: &Camera,
+        gui: Option<(&egui::Context, egui::FullOutput)>,
+        view: &wgpu::TextureView,
+    ) -> (wgpu::CommandEncoder, Vec<wgpu::CommandBuffer>) {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -804,7 +909,7 @@ impl Renderer {
             let mut pass = self.profiler.render_pass(
                 &mut encoder,
                 "blit",
-                &color_attachment(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+                &color_attachment(view, wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
             );
             self.composite.draw(&mut pass, &self.composite_group);
         }
@@ -825,24 +930,13 @@ impl Renderer {
             let pass = self.profiler.render_pass(
                 &mut encoder,
                 "overlay",
-                &color_attachment(&view, wgpu::LoadOp::Load),
+                &color_attachment(view, wgpu::LoadOp::Load),
             );
             self.gui
                 .render(&mut pass.forget_lifetime(), &paint_jobs, &screen);
         }
         self.profiler.resolve(&mut encoder);
-        commands.push(encoder.finish());
-        self.queue.submit(commands);
-        self.profiler.collect(&self.device, false);
-        self.last_cpu.encode_ms = encoding.elapsed().as_secs_f64() * 1e3;
-        let presenting = Instant::now();
-        self.queue.present(frame);
-        self.last_cpu.present_ms = presenting.elapsed().as_secs_f64() * 1e3;
-        // The surface cannot be reconfigured while a frame is alive, so this waits until
-        // the frame has been presented.
-        if suboptimal {
-            self.surface.configure(&self.device, &self.config);
-        }
+        (encoder, commands)
     }
 }
 
@@ -850,12 +944,16 @@ impl Renderer {
 /// none (#271): new font definitions make egui rebuild its fonts, and a rebuilt atlas goes out in
 /// full. egui does nothing for definitions equal to what it has, so each replacement adds an unused
 /// font of its own, named by `generation`.
-fn resend_egui_textures(ctx: &egui::Context, generation: u32) {
-    let mut fonts = egui::FontDefinitions::default();
+///
+/// The new definitions start from the ones `ctx` has, so the fonts that were installed (the menus',
+/// #830) stay. Call it only after a pass, as egui has no fonts before one.
+pub fn resend_egui_textures(ctx: &egui::Context, generation: u32) {
+    const MARK: &str = "after device replacement ";
+    let mut fonts = ctx.fonts(|f| f.definitions().clone());
+    // The last replacement's goes, so they do not pile up.
+    fonts.font_data.retain(|name, _| !name.starts_with(MARK));
     if let Some(data) = fonts.font_data.values().next().cloned() {
-        fonts
-            .font_data
-            .insert(format!("after device replacement {generation}"), data);
+        fonts.font_data.insert(format!("{MARK}{generation}"), data);
     }
     ctx.set_fonts(fonts);
 }
@@ -885,6 +983,14 @@ mod tests {
     #[test]
     fn egui_sends_its_font_atlas_again_after_a_device_replacement() {
         let ctx = egui::Context::default();
+        // A font of the caller's own, in a family of its own, as the menus have.
+        let mut own = egui::FontDefinitions::default();
+        let family = egui::FontFamily::Name("own".into());
+        let data = own.font_data.values().next().cloned().unwrap();
+        own.font_data.insert("own font".to_string(), data);
+        own.families
+            .insert(family.clone(), vec!["own font".to_string()]);
+        ctx.set_fonts(own);
         let pass = |ctx: &egui::Context| {
             ctx.run_pass(egui::RawInput::default(), |ctx| {
                 egui::Area::new(egui::Id::unique("a")).show(ctx, |ui| {
@@ -915,6 +1021,15 @@ mod tests {
                 1,
                 "replacement {generation} sends the atlas in full with the next pass"
             );
+            let fonts = ctx.fonts(|f| f.definitions().clone());
+            assert_eq!(fonts.families[&family], ["own font"]);
+            assert!(fonts.font_data.contains_key("own font"));
+            let marks = fonts
+                .font_data
+                .keys()
+                .filter(|name| name.starts_with("after device replacement"))
+                .count();
+            assert_eq!(marks, 1, "the marks do not pile up");
         }
     }
 }

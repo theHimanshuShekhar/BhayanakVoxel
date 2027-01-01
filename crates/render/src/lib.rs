@@ -96,7 +96,7 @@ pub use tracer::{
 };
 pub use upscale::{Resolution, SHARPENING};
 pub use water::{Reflection, WaterTier};
-pub use window::{Mode, Renderer};
+pub use window::{Mode, Renderer, resend_egui_textures};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
