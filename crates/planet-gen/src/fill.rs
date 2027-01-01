@@ -4,8 +4,9 @@
 //! It takes the ground's height at the points of the height tiles (see [`crate::heights`]), and
 //! at every [`STEP`]th point a [`Column`]: the Biomes there, what rules their top, and the bed
 //! whose colour layers the rock shows. A brick is placed among the points by its eight corner
-//! Voxels ([`Place`]), and each Voxel blends between them. No river, lake, sea, Glacier, Cave or
-//! Formation is here: `Planet::plain` says which regions have none.
+//! Voxels ([`Place`]), and each Voxel blends between them. A Voxel over the ground and under sea
+//! level is the sea's water, or its ice. No river, lake, Glacier, Cave or Formation is here:
+//! `Planet::plain` says which regions have none.
 //!
 //! Units: a place along a face in 1/65536 point of the brick's level; heights and altitudes in
 //! 1/256 Voxel of level 0 over the sea.
@@ -35,9 +36,20 @@ pub const CELL: i64 = 1 << 16;
 pub const ROCKY: u32 = 1;
 /// [`Column::flags`]: cold enough for snow, where the ground is above the snowline.
 pub const COLD: u32 = 2;
+/// [`Column::flags`], from this bit up: the noise of the patches that a reef grows in, from 0 to
+/// [`PATCH_ONE`] - 1. It is blended between the four columns round a Voxel.
+pub const PATCH_SHIFT: u32 = 18;
+pub const PATCH_ONE: u32 = 1 << (32 - PATCH_SHIFT);
+/// A reef grows where the blended noise is under this: in 0.6 of [`PATCH_ONE`].
+pub const REEF_PATCHES: u32 = PATCH_ONE * 6 / 10;
+pub const REEF: u16 = 66;
 
 pub const DEEP_ROCK: u16 = 13;
 pub const SNOW: u16 = 14;
+pub const ICE: u16 = 15;
+pub const WATER: u16 = brick_store::WATER_MATERIAL.0;
+/// Thickness of the ice on the top of a sea that freezes, in Voxels: 0.6 m.
+pub const ICE_THICKNESS: i32 = voxels(0.6);
 /// In Voxels.
 pub const STRATA_DEPTH: i32 = voxels(48.0);
 pub const SNOW_DEPTH: i32 = biomes::SNOW_DEPTH;
@@ -63,8 +75,8 @@ pub struct Column {
 
 /// The Biomes' ground as the fill and the shader read it, [`ROW_WORDS`] words a Biome: the count
 /// of layers, the count of colour band pairs, where the subsoil ends, the bedrock, the turf's
-/// depth and Material (-1 with no turf), two words unused, the layers' ends and Materials, and the
-/// band pairs (hard, and soft from bit 16). Depths are in 1/256 Voxel.
+/// depth and Material (-1 with no turf), whether its sea freezes (0 or 1), how deep its sea has
+/// reefs (0 with none), the layers' ends and Materials, and the band pairs (hard, and soft from bit 16). Depths are in 1/256 Voxel.
 pub fn rows() -> Vec<i32> {
     let table = biomes::table();
     let mut out = Vec::new();
@@ -76,6 +88,8 @@ pub fn rows() -> Vec<i32> {
         words[1] = row.bands.len() as i32;
         words[2] = row.strata[1].0 * 256;
         words[3] = i32::from(row.bedrock.0);
+        words[6] = i32::from(row.sea_ice);
+        words[7] = row.reef_depth * 256;
         (words[4], words[5]) = row.turf.map_or((-1, -1), |turf| {
             (
                 (turf.depth * 256.0).round() as i32,
@@ -326,6 +340,10 @@ fn mix7(from: i32, to: i32, t: i32) -> i32 {
     from + (d * i64::from(t)).div_euclid(7) as i32
 }
 
+/// The most, in Voxels, that [`voxel_at`]'s altitude lies under the Voxel's own: the corners are
+/// rounded to 1/256 and each of the three blends rounds down.
+pub(crate) const ALT_ROUNDING: f64 = 4.0 / 256.0;
+
 /// The place of Voxel `local` of the brick.
 pub(crate) fn voxel_at(place: &Place, local: [i32; 3]) -> [i32; 3] {
     std::array::from_fn(|k| {
@@ -379,10 +397,18 @@ pub(crate) fn column_at(place: &Place, ground: &impl Ground, at: [i32; 3]) -> Co
         .map(|(c, f)| (((c as u32) << 16) + f) / STEP as u32);
     let columns: [Column; 4] =
         std::array::from_fn(|n| ground.column(tile, i + (n & 1), j + (n >> 1)));
-    let mut near = columns[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
-    if near.site >= 0 && columns.iter().all(|c| c.site == near.site) {
-        near.dip = blend4(columns.map(|c| c.dip), du, dv);
+    between(columns, du, dv)
+}
+
+/// The column at `(du, dv)`, both in 1/65536, between four: the nearest one's words, with the
+/// reefs' noise blended, and the bed's dip too where the four are of one bed.
+fn between(four: [Column; 4], du: u32, dv: u32) -> Column {
+    let mut near = four[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
+    if near.site >= 0 && four.iter().all(|c| c.site == near.site) {
+        near.dip = blend4(four.map(|c| c.dip), du, dv);
     }
+    let patch = blend4(four.map(|c| (c.flags >> PATCH_SHIFT) as i32), du, dv);
+    near.flags = near.flags & ((1 << PATCH_SHIFT) - 1) | (patch as u32) << PATCH_SHIFT;
     near
 }
 
@@ -438,6 +464,14 @@ pub(crate) fn material(
     if flags & COLD != 0 && depth < SNOW_DEPTH * 256 && height >= SNOWLINE {
         return SNOW;
     }
+    // A reef in patches on the shallow floor of a warm sea, in its surface layer.
+    if depth < row[8]
+        && height < 0
+        && height > -row[7]
+        && column.flags >> PATCH_SHIFT < REEF_PATCHES
+    {
+        return REEF;
+    }
     if depth < row[4] && height >= column.turf_from {
         return row[5] as u16;
     }
@@ -470,11 +504,31 @@ fn shown(rows: &[i32], beds: &[i32], level: u32, column: Column, height: i32, al
     let size = 1_i32 << level;
     let depth = height - alt;
     if depth <= 0 {
-        return 0;
+        return over_ground(rows, level, column, alt);
     }
     let depth = seen_depth(level, depth);
     let cut = FRAYED_DEPTH.max(size) * 256;
     material(rows, beds, column, height, depth, alt, cut)
+}
+
+/// How far under sea level, in 1/256 Voxel, a sea that freezes is ice: [`ICE_THICKNESS`], and a
+/// whole Voxel of a coarse level that is thicker, so that the ice at the top is seen.
+pub(crate) fn ice_depth(level: u32) -> i32 {
+    ICE_THICKNESS.max(1 << level) * 256
+}
+
+/// The Material of a Voxel of `level` at altitude `alt` that is over the ground: air, and under
+/// the sea's level water, with ice at the top of a sea that freezes.
+pub(crate) fn over_ground(rows: &[i32], level: u32, column: Column, alt: i32) -> u16 {
+    if alt >= 0 {
+        return 0;
+    }
+    let freezes = rows[(column.flags & 255) as usize * ROW_WORDS + 6] != 0;
+    if freezes && alt >= -ice_depth(level) {
+        ICE
+    } else {
+        WATER
+    }
 }
 
 /// The depth whose Material a Voxel of `level` shows, `depth` (above 0) under the ground: a
@@ -697,8 +751,14 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
         alts.iter().copied().min().unwrap_or(0),
         alts.iter().copied().max().unwrap_or(0),
     );
+    // Over all the ground: air over the sea, and all water under its ice.
     if bottom >= most {
-        return Filled::Air;
+        if bottom >= 0 {
+            return Filled::Air;
+        }
+        if top < -ice_depth(place.level) {
+            return Filled::Solid(WATER);
+        }
     }
     if least.saturating_sub(top) >= deep_from(place.level) {
         return Filled::Solid(DEEP_ROCK);
@@ -743,18 +803,15 @@ pub fn fill(rows: &[i32], beds: &[i32], place: &Place, ground: &impl Ground) -> 
                     u,
                     v,
                 );
-                if height <= at[2] {
+                if height <= at[2] && at[2] >= 0 {
                     continue;
                 }
                 let [du, dv] = [(cell[0], u), (cell[1], v)]
                     .map(|(c, f)| (((c.rem_euclid(step) as u32) << 16) + f) / STEP as u32);
                 let k = (cell[1].div_euclid(step) - first[1]) as usize * count[0]
                     + (cell[0].div_euclid(step) - first[0]) as usize;
-                let four = [k, k + 1, k + count[0], k + count[0] + 1].map(|k| &columns[k]);
-                let mut near = *four[usize::from(du >= 32768) + 2 * usize::from(dv >= 32768)];
-                if near.site >= 0 && four.iter().all(|c| c.site == near.site) {
-                    near.dip = blend4(four.map(|c| c.dip), du, dv);
-                }
+                let four = [k, k + 1, k + count[0], k + count[0] + 1].map(|k| columns[k]);
+                let near = between(four, du, dv);
                 let n = lx as usize | (ly as usize) << 3 | (lz as usize) << 6;
                 voxels[n] = shown(rows, beds, place.level, near, height, at[2]);
             }
