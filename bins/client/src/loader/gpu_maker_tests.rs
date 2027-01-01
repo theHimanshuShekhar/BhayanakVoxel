@@ -867,7 +867,7 @@ fn the_panel_says_what_is_in_use_and_why() {
     );
     assert_eq!(
         said(on(Why::Setting), Some(MakerState::Running)),
-        "GPU, 3,120 regions; processor, 1,000,410 (sea, water, caves and the farthest ground)"
+        "GPU, 3,120 regions; processor, 1,000,410 (rivers, lakes, caves and the farthest ground)"
     );
     let lost = RegionCounts { lost: 1, ..counts };
     assert_eq!(

@@ -188,7 +188,7 @@ pub fn status(decision: Decision, maker: Option<&MakerState>, counts: RegionCoun
             "Processor: the GPU stopped working".to_string()
         }
         Some(MakerState::Running) => format!(
-            "GPU, {} regions; processor, {} (sea, water, caves and the farthest ground){said}",
+            "GPU, {} regions; processor, {} (rivers, lakes, caves and the farthest ground){said}",
             count(counts.made_outside),
             count(counts.made_here),
         ),
@@ -392,9 +392,10 @@ impl FillSource<'_> {
     }
 }
 
-/// At level 0 the fill itself says which bricks of the region are solid, and that the region has
-/// no water. Above it, those answers are about the Voxels of level 0 under a brick, which the fill
-/// did not make: the generator is asked, as for the CPU's bricks.
+/// At level 0 the fill itself says which bricks of the region are solid; its only water is the
+/// sea's, so a brick wholly over sea level has none. Above level 0, those answers are about the
+/// Voxels of level 0 under a brick, which the fill did not make: the generator is asked, as for
+/// the CPU's bricks.
 impl BrickSource for FillSource<'_> {
     fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
         let mut brick = self.ground(level, coord);
