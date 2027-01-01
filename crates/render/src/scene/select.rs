@@ -1182,6 +1182,17 @@ impl Selection {
         true
     }
 
+    /// Every drawn brick inside the horizon cap, with its distance in Voxels from the camera: for
+    /// the bench's look at how blocky the ground is (#562).
+    pub fn drawn_in_cap(&self) -> impl Iterator<Item = (Key, f64)> + '_ {
+        self.bricks().filter_map(|(level, coord)| {
+            let distance = brick_distance(self.camera, level, coord);
+            self.placed
+                .in_cap_at(level, coord, distance, false)
+                .then_some(((level, coord), distance))
+        })
+    }
+
     /// For each of `radii` (Voxels, ascending), how coarse the ground drawn within it is: the most
     /// levels a brick drawn whole is over the level the bands use at its distance, and how many
     /// bricks are over it at all. It looks at every node, so it is for a diagnostic of the

@@ -77,7 +77,7 @@ use super::stream::{
     test_planet_with, within_reach,
 };
 use crate::loader::{Loader, workers_for};
-use crate::scene_worker::{Cause, Done, Longest, Spent, UPLOAD_BUDGET};
+use crate::scene_worker::{BLOCK_RINGS_M, Blocks, Cause, Done, Longest, Spent, UPLOAD_BUDGET};
 use crate::tool::Tool;
 use crate::world::{Hold, STILL_FRAMES, StillCuts, Stillness, World};
 
@@ -3504,6 +3504,7 @@ impl<'a> Session<'a> {
         self.world.measure_near(Some(first_radius));
         // The view is asked about from the frame after the one that told the loader of it.
         let mut ask_view = self.looking.is_some();
+        let mut blocks_look = 0;
         while (self.quick.is_none() && !self.idle())
             || control.is_none()
             || (near_from.is_none() && self.wander.is_some())
@@ -3558,6 +3559,16 @@ impl<'a> Session<'a> {
                 self.world
                     .measure_near(NEAR_RADII_M.get(near_next).copied());
             }
+            if let Some(blocks) = self.world.stats().blocks
+                && blocks.look != blocks_look
+            {
+                blocks_look = blocks.look;
+                eprintln!(
+                    "blocks at {:.0} s: {}",
+                    (setup.load + began.elapsed()).as_secs_f64(),
+                    blocks_text(&blocks)
+                );
+            }
             if let Some(from) = near_from
                 && frame.at_camera
                 && let Some(looking) = &mut self.looking
@@ -3606,7 +3617,7 @@ impl<'a> Session<'a> {
                 (Some(looking), Some(from)) => {
                     let at = (setup.load + began.elapsed() - from).as_secs_f64();
                     looking.stopped_s = at;
-                    looking.done(at, all_round)
+                    looking.done(at)
                 }
                 _ => all_round,
             };
@@ -4427,14 +4438,14 @@ impl Looking {
         turns
     }
 
-    /// Whether the run has all it wants at `at`, `all_round` being whether the ground all round
-    /// is complete to the load measure's radii. Ground behind the player may never be, so a run
-    /// without a turn stops at twice the time the view took.
-    fn done(&self, at: f64, all_round: bool) -> bool {
+    /// Whether the run has all it wants at `at`. Ground behind the player may never be
+    /// complete, and the far ground goes on looking better long after the view to 800 m is, so a
+    /// run without a turn stops at twice the time that took.
+    fn done(&self, at: f64) -> bool {
         if self.turn {
             self.turned_s.is_some() && self.radius().is_none()
         } else {
-            self.view_s[NEAR_RADII_M.len() - 1].is_some_and(|view| all_round || at >= 2.0 * view)
+            self.view_s[NEAR_RADII_M.len() - 1].is_some_and(|view| at >= 2.0 * view)
         }
     }
 
@@ -4472,6 +4483,21 @@ impl Looking {
         }
         lines
     }
+}
+
+/// [`Blocks`] as the load measure prints them: each ring's largest drawn Voxel and 95th
+/// percentile, in screen pixels.
+fn blocks_text(blocks: &Blocks) -> String {
+    let far = |m: Option<&u16>| m.map_or_else(|| "beyond".to_string(), |m| format!("to {m} m"));
+    let rings: Vec<String> = blocks
+        .rings
+        .iter()
+        .enumerate()
+        .map(|(i, (most, p95))| {
+            format!("{} {most:.1} px (p95 {p95:.1})", far(BLOCK_RINGS_M.get(i)))
+        })
+        .collect();
+    rings.join(", ")
 }
 
 /// The load measure (`bench --load-near`, #577): the full-size Planet loaded with the player at
@@ -6496,17 +6522,13 @@ mod tests {
         let mut looking = Looking::new(LoadLook::Ahead);
         for (at, &m) in NEAR_RADII_M.iter().enumerate() {
             assert_eq!(looking.radius(), Some(m));
-            assert!(
-                !looking.done(1e9, true),
-                "the view is not complete at {m} m"
-            );
+            assert!(!looking.done(1e9), "the view is not complete at {m} m");
             assert!(!looking.complete(at as f64 + 10.0), "no turn was asked for");
         }
         assert_eq!(looking.radius(), None);
-        // The view took 15 s: what is behind is waited for until it comes, or for 30 s in all.
-        assert!(!looking.done(29.0, false));
-        assert!(looking.done(16.0, true));
-        assert!(looking.done(30.0, false));
+        // The view took 15 s, so the run goes on for 30 s in all.
+        assert!(!looking.done(29.0));
+        assert!(looking.done(30.0));
     }
 
     #[test]
@@ -6520,10 +6542,10 @@ mod tests {
         assert!(looking.complete(20.0), "the view to 200 m is complete");
         for (seconds, &m) in [2.0, 3.0, 4.0].into_iter().zip(&NEAR_RADII_M) {
             assert_eq!(looking.radius(), Some(m));
-            assert!(!looking.done(1e9, true));
+            assert!(!looking.done(1e9));
             assert!(!looking.complete(20.0 + seconds));
         }
-        assert!(looking.done(24.0, false));
+        assert!(looking.done(24.0));
         assert_eq!(looking.after_s, [Some(2.0), Some(3.0), Some(4.0)]);
         let lines = looking.report("spawn").join("\n");
         assert!(lines.contains("turned round at 20.00 s"), "{lines}");

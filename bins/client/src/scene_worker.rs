@@ -190,6 +190,52 @@ const TABLES_EVERY: Duration = Duration::from_millis(250);
 /// The radii in metres of [`Stats::near_levels`] (#544).
 pub const LEVEL_RADII_M: [u16; 4] = [25, 50, 100, 400];
 
+/// The far ends in metres of the rings of [`Blocks`] (#562): the last ring is all beyond them.
+pub const BLOCK_RINGS_M: [u16; 3] = [100, 400, 1600];
+/// How often [`Blocks`] are looked at.
+const BLOCKS_EVERY: Duration = Duration::from_secs(10);
+
+/// How blocky the drawn ground in view looks (#562): for each ring of [`BLOCK_RINGS_M`], how
+/// many screen pixels the largest drawn Voxel covers, and the 95th percentile over the drawn
+/// bricks, at the standard output height and field of view.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Blocks {
+    /// Which look this is, from 1.
+    pub look: u32,
+    /// `(largest, 95th percentile)` in pixels, both 0 for a ring with nothing drawn.
+    pub rings: [(f32, f32); BLOCK_RINGS_M.len() + 1],
+}
+
+impl Blocks {
+    /// The `look`th look at `drawn` bricks: the level and the distance in Voxels of each.
+    fn of(look: u32, drawn: impl Iterator<Item = (usize, f64)>) -> Blocks {
+        // Pixels that one Voxel at a distance of one Voxel covers.
+        let pixels =
+            f64::from(render::lod::OUTPUT_HEIGHT) / (2.0 * (render::lod::VFOV / 2.0).tan());
+        let mut rings: [Vec<f32>; BLOCK_RINGS_M.len() + 1] = Default::default();
+        for (level, distance) in drawn {
+            let ring = BLOCK_RINGS_M
+                .iter()
+                .take_while(|&&m| distance >= f64::from(m) * VOXELS_PER_METRE)
+                .count();
+            // Nearer than a metre counts as a metre: a brick about the camera has no size.
+            let size = (1u64 << level) as f64 * pixels / distance.max(VOXELS_PER_METRE);
+            rings[ring].push(size as f32);
+        }
+        Blocks {
+            look,
+            rings: rings.map(|mut sizes| {
+                if sizes.is_empty() {
+                    return (0.0, 0.0);
+                }
+                let at = (sizes.len() - 1) * 95 / 100;
+                let (_, &mut p95, above) = sizes.select_nth_unstable_by(at, f32::total_cmp);
+                (above.iter().copied().fold(p95, f32::max), p95)
+            }),
+        }
+    }
+}
+
 /// Most bricks' children taken in at a time, between looks at the clock. How many a slice takes in
 /// at a time is what its time has left over what one costs, so a slice with room takes in many at
 /// once: the scene packs the regions they are in once, not once for each.
@@ -427,6 +473,9 @@ pub struct Stats {
     /// [`Stats::near_pass`] of the ground in the loader's view cone alone
     /// ([`SceneWorker::measure_view`], #562).
     pub view_pass: Option<(u16, bool)>,
+    /// How blocky the ground in view looked at the last look, about every ten seconds while
+    /// [`SceneWorker::measure_view`] is on (#562).
+    pub blocks: Option<Blocks>,
     /// How coarse the ground within each of [`LEVEL_RADII_M`] is, about once a second while
     /// [`SceneWorker::measure_near`] is on (#544): [`Selection::coarse_within`].
     pub near_levels: Option<[(u8, u32); 4]>,
@@ -676,6 +725,7 @@ impl Stats {
             && self.far_ring_pass == other.far_ring_pass
             && self.near_pass == other.near_pass
             && self.view_pass == other.view_pass
+            && self.blocks == other.blocks
             && self.near_levels == other.near_levels
             && (self.rebanding > 0) == (other.rebanding > 0)
             && self.speed_releasing == other.speed_releasing
@@ -709,6 +759,7 @@ fn stats_of(scene: &Scene, loader: &Loader, slow: &Arc<Slow>, eviction: Eviction
         far_ring_pass: None,
         near_pass: None,
         view_pass: None,
+        blocks: None,
         near_levels: None,
         holes: scene.holes(),
         work: Done::default(),
@@ -1187,6 +1238,8 @@ impl SceneWorker {
             view_pass: None,
             view_radius: 0,
             view_at: clock.now(),
+            blocks: None,
+            blocks_at: clock.now(),
             near_levels: None,
             levels_at: clock.now(),
             near_radius: 0,
@@ -2075,6 +2128,9 @@ struct Engine {
     view_pass: Option<(u16, bool)>,
     view_radius: u16,
     view_at: Instant,
+    /// The last [`Stats::blocks`] and when it was looked at.
+    blocks: Option<Blocks>,
+    blocks_at: Instant,
     /// The last [`Stats::near_levels`] and when it was looked at.
     near_levels: Option<[(u8, u32); 4]>,
     levels_at: Instant,
@@ -4047,6 +4103,19 @@ impl Engine {
             self.view_pass = Some((radius, pass));
         }
         stats.view_pass = self.view_pass;
+        if radius > 0 && (self.blocks.is_none() || self.clock.since(self.blocks_at) >= BLOCKS_EVERY)
+        {
+            self.blocks_at = self.clock.now();
+            let view = *self.shared.view.lock().expect("the frame thread panicked");
+            let drawn = self
+                .scene
+                .drawn_in_cap()
+                .filter(|&(camera, (level, coord), _)| !out_of_view(view, camera, level, coord))
+                .map(|(_, (level, _), distance)| (level, distance));
+            let look = self.blocks.map_or(1, |b| b.look + 1);
+            self.blocks = Some(Blocks::of(look, drawn));
+        }
+        stats.blocks = self.blocks;
         if radius > 0 && self.clock.since(self.levels_at) >= Duration::from_secs(1) {
             self.levels_at = self.clock.now();
             let radii = LEVEL_RADII_M.map(|m| f64::from(m) * VOXELS_PER_METRE);
@@ -4116,6 +4185,28 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_blockiness_of_a_ring_is_its_largest_voxel_and_its_95th_percentile() {
+        let metres = |m: f64| m * VOXELS_PER_METRE;
+        // Twenty level 0 bricks at 10 m, one level 4 brick at 50 m, one level 6 brick at 2 km.
+        let drawn = std::iter::repeat_n((0, metres(10.0)), 20)
+            .chain([(4, metres(50.0)), (6, metres(2_000.0))]);
+        let blocks = Blocks::of(3, drawn);
+        let pixels =
+            f64::from(render::lod::OUTPUT_HEIGHT) / (2.0 * (render::lod::VFOV / 2.0).tan());
+        let size = |level: u32, m: f64| (f64::from(1u32 << level) * pixels / metres(m)) as f32;
+        assert_eq!(blocks.look, 3);
+        assert_eq!(
+            blocks.rings,
+            [
+                (size(4, 50.0), size(0, 10.0)),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (size(6, 2_000.0), size(6, 2_000.0)),
+            ]
+        );
+    }
 
     #[test]
     fn a_follow_step_is_sized_by_how_its_cost_compared_to_its_share_and_is_never_over_the_limit() {

@@ -1520,6 +1520,19 @@ impl Scene {
         })
     }
 
+    /// Every drawn brick inside the horizon cap, with its distance, and the camera they are
+    /// measured from (see [`Selection::drawn_in_cap`]; #562). Nothing for a scene that is not
+    /// rings.
+    pub fn drawn_in_cap(&self) -> impl Iterator<Item = ([f64; 3], (usize, BrickCoord), f64)> + '_ {
+        self.rings.iter().flat_map(|rings| {
+            let camera = rings.selection.camera();
+            rings
+                .selection
+                .drawn_in_cap()
+                .map(move |(key, distance)| (camera, key, distance))
+        })
+    }
+
     /// How coarse the ground drawn within each of `radii` Voxels of the camera is (see
     /// [`Selection::coarse_within`]; #544). Zeros for a scene that is not rings.
     pub fn coarse_within<const N: usize>(&self, radii: [f64; N]) -> [(u8, u32); N] {

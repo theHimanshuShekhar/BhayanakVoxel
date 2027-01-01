@@ -69,8 +69,8 @@ Options:
                    thread's time and the bricks that arrived. Run one place at a time
   --look           With --load-near, the player looks ahead, as in the game, so that the loader
                    orders by the view. Also prints when the ground in view is complete, out to
-                   800 m. The run stops when the ground all round is complete too, or at twice
-                   the time the view took
+                   800 m, and every 10 s how many screen pixels its largest Voxels cover. The
+                   run stops at twice the time the view took
   --turn           With --look, the player turns round once the view is complete to 200 m, and
                    the run prints how long the ground then in view takes, to 100 m
   --runs N         With --real-time, how many times to run the paths in this process
