@@ -85,19 +85,22 @@ impl Capturer {
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let to = [Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })];
+                let into = wgpu::RenderPassDescriptor {
                     label: Some("picture"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
+                    color_attachments: &to,
                     ..Default::default()
-                });
+                };
+                // A picture is not part of a frame, and has its own submit: nothing to time.
+                let mut pass = encoder.begin_render_pass(&into); // untimed
                 self.composite.draw(&mut pass, &group);
             }
             // The next step reads this one: both of the pass's images are it, so the fade mixes
@@ -323,18 +326,20 @@ mod tests {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let commands = gui.update_buffers(device, queue, &mut encoder, &jobs, &screen);
         {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+            let to = [Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })];
+            let into = wgpu::RenderPassDescriptor {
+                color_attachments: &to,
                 ..Default::default()
-            });
+            };
+            let pass = encoder.begin_render_pass(&into); // untimed
             gui.render(&mut pass.forget_lifetime(), &jobs, &screen);
         }
         queue.submit(commands.into_iter().chain([encoder.finish()]));
