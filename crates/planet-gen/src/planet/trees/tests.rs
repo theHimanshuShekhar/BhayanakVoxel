@@ -846,13 +846,21 @@ fn a_cache_too_small_to_hold_a_box_gives_the_same_cubes() {
             .map(|c| c.iter().map(Tree::site).collect())
             .collect()
     };
+    // And the floor of a machine's budgets.
+    let least = machine::Profile {
+        memory: 1,
+        ..machine::Profile::LOW_END
+    };
+    let floor = Sites::with_coarse(SiteBudget::of(&least), CoarseBudget::of(&least));
     let mut all = 0;
     for &(low, high) in scan().boxes.iter().take(6) {
         let (low, high) = (low.map(|c| c - 1500.0), high.map(|c| c + 1500.0));
         let want = sites(planet.trees_in_box(low, high));
-        assert_eq!(sites(planet.trees_in_box_from(&tiny, low, high)), want);
-        // Twice, since the second time is read from what the first left, and what it evicted.
-        assert_eq!(sites(planet.trees_in_box_from(&tiny, low, high)), want);
+        for cache in [&tiny, &floor] {
+            assert_eq!(sites(planet.trees_in_box_from(cache, low, high)), want);
+            // Twice, since the second time is read from what the first left, and evicted.
+            assert_eq!(sites(planet.trees_in_box_from(cache, low, high)), want);
+        }
         all += want.len();
     }
     assert!(
@@ -1094,6 +1102,194 @@ fn the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_coun
     );
 }
 
+/// The first `n` keys `[k, 0, 0]` that `slot` puts where it puts the first of them. The keys are
+/// chosen by the slot that a table of one slot a key would give them, which is also in one set.
+fn keys_of_one_slot(n: usize, slot: impl Fn([i32; 3]) -> (usize, usize)) -> Vec<[i32; 3]> {
+    let first = slot([0, 0, 0]);
+    let keys: Vec<[i32; 3]> = (0..1_000_000)
+        .map(|k| [k, 0, 0])
+        .filter(|&at| slot(at) == first)
+        .take(n)
+        .collect();
+    assert_eq!(keys.len(), n, "not enough keys of one slot");
+    keys
+}
+
+#[test]
+fn two_cubes_that_share_a_slot_are_both_kept_and_not_grown_again() {
+    let planet = planet();
+    let layer = Layer::Trees;
+    let id = planet.sites_id(layer);
+    // Cubes that have Plants.
+    let (low, high) = scan().boxes[5];
+    let (low, high) = (low.map(|c| c - 600.0), high.map(|c| c + 600.0));
+    let (first, last) = (
+        low.map(|c| cube_of(c, SITE_CELL)),
+        high.map(|c| cube_of(c, SITE_CELL)),
+    );
+    let mut cubes = Vec::new();
+    for z in first[2]..=last[2] {
+        for y in first[1]..=last[1] {
+            for x in first[0]..=last[0] {
+                if !planet.make_trees([x, y, z]).is_empty() {
+                    cubes.push([x, y, z]);
+                }
+            }
+        }
+    }
+    // Small tables, so that two of them share a slot: first a slot of the cubes' table with
+    // their blocks apart, then a slot of the blocks' table with the cubes apart.
+    let small = |cubes: usize, blocks: usize| {
+        Sites::with_coarse(
+            SiteBudget {
+                cubes,
+                cube_bytes: 64 * 1024,
+                blocks,
+            },
+            CoarseBudget::off(),
+        )
+    };
+    let cube_slot = |sites: &Sites, cube| slot_of(crate::hash(id, cube), SHARDS, sites.cube_slots);
+    let block_slot = |sites: &Sites, cube: [i32; 3]| {
+        slot_of(
+            block_hash(id, cube.map(block_of)),
+            SHARDS,
+            sites.block_slots,
+        )
+    };
+    for (what, sites, share_cubes) in [
+        ("cubes", small(4 * SHARDS, 1024 * SHARDS), true),
+        ("blocks", small(1024 * SHARDS, 4 * SHARDS), false),
+    ] {
+        let (one, two) = cubes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &a)| cubes[i + 1..].iter().map(move |&b| (a, b)))
+            .find(|&(a, b)| {
+                let cubes_meet = cube_slot(&sites, a) == cube_slot(&sites, b);
+                let blocks_meet = block_slot(&sites, a) == block_slot(&sites, b);
+                a.map(block_of) != b.map(block_of)
+                    && cubes_meet == share_cubes
+                    && blocks_meet != share_cubes
+            })
+            .unwrap_or_else(|| panic!("no two {what} share a slot"));
+        let ask = |cube: [i32; 3]| {
+            let mut state = planet.block_state(layer, &sites, id, cube.map(block_of));
+            let trees = planet
+                .cube_in(layer, &sites, id, &mut state, cube)
+                .expect("a cube with Plants");
+            if state.dirty {
+                sites.keep_block(state.block);
+            }
+            trees
+        };
+        let made = [ask(one), ask(two)];
+        // As a brick that needs both asks them, and the next brick.
+        for turn in 0..2 {
+            for (cube, made) in [one, two].into_iter().zip(&made) {
+                assert!(
+                    Arc::ptr_eq(made, &ask(cube)),
+                    "two {what} of one slot: {cube:?} was grown again (turn {turn})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_slot_of_a_set_used_longest_ago_is_the_one_replaced() {
+    let sites = Sites::with_coarse(
+        SiteBudget {
+            cubes: 4 * SHARDS,
+            cube_bytes: CUBE_BYTES,
+            blocks: 4 * SHARDS,
+        },
+        CoarseBudget::off(),
+    );
+    let planet = 0x5eedu64;
+
+    let cubes = keys_of_one_slot(3, |at| {
+        slot_of(crate::hash(planet, at), SHARDS, sites.cube_slots)
+    });
+    let keep = |at| sites.keep_cube(planet, at, Arc::new(Vec::new()));
+    keep(cubes[0]);
+    keep(cubes[1]);
+    assert!(sites.cube(planet, cubes[0]).is_some());
+    keep(cubes[2]);
+    let held = |at| sites.cube(planet, at).is_some();
+    assert_eq!(
+        [held(cubes[0]), held(cubes[1]), held(cubes[2])],
+        [true, false, true]
+    );
+
+    let blocks = keys_of_one_slot(3, |at| {
+        slot_of(block_hash(planet, at), SHARDS, sites.block_slots)
+    });
+    let keep = |at, known| {
+        sites.keep_block(Block {
+            planet,
+            at,
+            known,
+            empty: 0,
+        })
+    };
+    let known = |at| sites.block(planet, at).map(|b| b.known);
+    keep(blocks[0], 1);
+    keep(blocks[1], 2);
+    // The same block again takes its own slot, and pushes nothing out.
+    keep(blocks[0], 3);
+    assert_eq!((known(blocks[0]), known(blocks[1])), (Some(3), Some(2)));
+    // Read last, so that the other is now the one used longest ago.
+    assert_eq!(known(blocks[0]), Some(3));
+    keep(blocks[2], 4);
+    assert_eq!(
+        [known(blocks[0]), known(blocks[1]), known(blocks[2])],
+        [Some(3), None, Some(4)]
+    );
+}
+
+#[test]
+fn the_bytes_counted_are_those_held_when_cubes_replace_one_another() {
+    let planet = planet();
+    let forest: Vec<Arc<Vec<Tree>>> =
+        every_cube_of_trees(planet, scan().boxes[5].0, scan().boxes[5].1)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+    assert!(forest.len() > 1, "{} cubes with Plants", forest.len());
+    let sites = Sites::new(SiteBudget {
+        cubes: 4 * SHARDS,
+        cube_bytes: 64 * 1024,
+        blocks: SHARDS,
+    });
+    let held = || -> usize {
+        sites
+            .cubes
+            .iter()
+            .map(|s| locked(s).iter().flatten().map(|slot| slot.2).sum::<usize>())
+            .sum()
+    };
+    let mut put = 0;
+    // Keys that come back, so that a cube takes its own slot, a free one and another's.
+    for (turn, made) in forest.iter().cycle().enumerate() {
+        if put > 4 * sites.budget_bytes {
+            break;
+        }
+        put += cube_bytes(made);
+        let key = [(turn % 5000) as i32, (turn % 3) as i32, 0];
+        sites.keep_cube(1, key, made.clone());
+        assert!(sites.bytes_held() <= sites.budget_bytes);
+        if turn % 64 == 0 {
+            assert_eq!(sites.bytes_held(), held(), "turn {turn}");
+        }
+    }
+    assert_eq!(sites.bytes_held(), held());
+    assert!(
+        sites.evict_shard.load(Ordering::Relaxed) > 0,
+        "nothing was evicted"
+    );
+}
+
 #[test]
 fn an_empty_coarse_entry_does_not_push_out_a_block_with_plants() {
     let budget = SiteBudget::of(&machine::profile());
@@ -1104,13 +1300,13 @@ fn an_empty_coarse_entry_does_not_push_out_a_block_with_plants() {
     let sites = Sites::with_coarse(budget, coarse);
     assert!(sites.coarse_slots > 1);
     let planet = 0x5eedu64;
-    let slot = |at: [i32; 3]| {
+    let at = keys_of_one_slot(4, |at| {
         slot_of(
             crate::hash(planet ^ COARSE_SALT, at),
             SHARDS,
             sites.coarse_slots,
         )
-    };
+    });
     let entry = |at: [i32; 3], mask: u64| {
         Arc::new(CoarseEntry {
             planet,
@@ -1119,40 +1315,35 @@ fn an_empty_coarse_entry_does_not_push_out_a_block_with_plants() {
             lists: Vec::new(),
         })
     };
-    let first = [0, 0, 0];
-    let first_slot = slot(first);
-    let (mut collide, mut free) = (None, None);
-    for k in 1..1_000_000i32 {
-        let at = [k, 0, 0];
-        if slot(at) == first_slot {
-            collide.get_or_insert(at);
-        } else if free.is_none() {
-            free = Some(at);
-        }
-        if collide.is_some() && free.is_some() {
-            break;
-        }
-    }
-    let (collide, free) = (collide.expect("colliding block"), free.expect("free slot"));
-    sites.keep_coarse(entry(first, 1));
-    assert!(sites.coarse(planet, first).is_some());
-    sites.keep_coarse(entry(collide, 0));
+    let held = |at| sites.coarse(planet, at).is_some();
+
+    // Two blocks of one slot are both kept.
+    sites.keep_coarse(entry(at[0], 1));
+    sites.keep_coarse(entry(at[1], 1));
     assert!(
-        sites.coarse(planet, first).is_some(),
+        held(at[0]) && held(at[1]),
+        "a block of a set was pushed out"
+    );
+    // An empty one finds both slots taken by blocks with Plants.
+    sites.keep_coarse(entry(at[2], 0));
+    assert!(
+        held(at[0]) && held(at[1]) && !held(at[2]),
         "an empty entry pushed out a block with plants"
     );
-    assert!(
-        sites.coarse(planet, collide).is_none(),
-        "an empty entry took the slot of a block with plants"
-    );
-    sites.keep_coarse(entry(free, 0));
-    assert!(
-        sites.coarse(planet, free).is_some(),
-        "an empty entry was not kept in a free slot"
-    );
-    sites.keep_coarse(entry(collide, 1));
-    assert!(sites.coarse(planet, collide).is_some());
-    assert!(sites.coarse(planet, first).is_none());
+    // One with Plants takes the slot of the one used longest ago.
+    assert!(held(at[0]));
+    sites.keep_coarse(entry(at[2], 1));
+    assert!(held(at[0]) && !held(at[1]) && held(at[2]));
+
+    // An empty entry is kept in a free slot, and gives way before a block with Plants does,
+    // even one used longer ago.
+    let sites = Sites::with_coarse(budget, coarse);
+    let held = |at| sites.coarse(planet, at).is_some();
+    sites.keep_coarse(entry(at[0], 1));
+    sites.keep_coarse(entry(at[1], 0));
+    assert!(held(at[0]) && held(at[1]), "a free slot was not taken");
+    sites.keep_coarse(entry(at[2], 1));
+    assert!(held(at[0]) && !held(at[1]) && held(at[2]));
 }
 
 #[test]
