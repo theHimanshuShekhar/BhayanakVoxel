@@ -4074,6 +4074,37 @@ impl Engine {
 mod tests {
     use super::*;
 
+    /// The far view's bands (`bands_for` in `main.rs`) with the speed and the memory cap: the
+    /// levels stay in order, nothing is finer than without the far view, and every step of the cap
+    /// still wants fewer bricks, or the cap could not do its work.
+    #[test]
+    fn the_far_view_keeps_the_levels_in_order_and_the_memory_cap_still_saves() {
+        for far in [1.0, 2.0, 3.0, 4.0] {
+            for near in [0.8, 1.0, 1.5, 1.95, 2.5, 3.0] {
+                let old = Bands::standard(near);
+                let new = old.coarser_past(crate::FAR_FROM, (far / near).max(1.0));
+                for depth in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0] {
+                    for step in 0..=COARSENING.len() {
+                        let old = coarsened(old.speed_scaled(depth), step);
+                        let new = coarsened(new.speed_scaled(depth), step);
+                        let at = format!("{near}/{far}, depth {depth}, step {step}");
+                        for level in 0..LEVELS {
+                            assert!(new.floor(level) <= new.floor(level + 1), "{at}, {level}");
+                            assert!(new.floor(level) <= old.floor(level), "{at}, {level}");
+                            if old.floor(level) < crate::FAR_FROM {
+                                assert_eq!(new.floor(level), old.floor(level), "{at}, {level}");
+                            }
+                        }
+                    }
+                }
+                for step in 1..=COARSENING.len() {
+                    let (before, now) = (coarsened(new, step - 1), coarsened(new, step));
+                    assert!(now.weight() < before.weight(), "{near}/{far}, step {step}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_follow_step_is_sized_by_how_its_cost_compared_to_its_share_and_is_never_over_the_limit() {
         let target = UploadCost {
