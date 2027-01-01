@@ -3020,7 +3020,14 @@ fn a_parked_scene_thread_takes_the_coarsening_steps_back_when_the_hold_is_over()
             break;
         }
         patience.wait(&world, || {
-            format!("does not coarsen: {} steps", world.stats().coarsening)
+            format!(
+                "does not coarsen: {} steps, {} units of a limit of {}, {} bricks waiting, {} jobs",
+                world.stats().coarsening,
+                world.store().streamed_len(),
+                world.store().budget().map_or(0, |b| b.limit()),
+                world.waiting(),
+                world.loader().map_or(0, |l| l.pending),
+            )
         });
     }
     // The camera is exactly still and nothing is waited for with `sync` (which wakes the scene

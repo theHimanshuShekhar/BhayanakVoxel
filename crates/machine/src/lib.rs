@@ -75,6 +75,11 @@ pub const SCENE_FLOOR: u64 = 512 * MIB;
 /// The most scene budget, in bytes, a profile is given: 4 GiB, for the default profile and every
 /// bigger machine (#438; the owner's decision of 2026-12-16).
 pub const SCENE_CEILING: u64 = 4 * GIB;
+/// The least graphics memory the fill service that makes the ground on the GPU (#562) is given:
+/// 96 MiB. See [`Profile::fill_memory_budget`].
+pub const FILL_MEMORY_FLOOR: u64 = 96 * MIB;
+/// The most it is given: 512 MiB, which a card of 16 GiB or more has room for.
+pub const FILL_MEMORY_CEILING: u64 = 512 * MIB;
 
 /// The least memory the ground's tiles are kept in ([`Profile::tile_cache_budget`]).
 pub const TILE_CACHE_FLOOR: u64 = 128 * MIB;
@@ -138,7 +143,9 @@ impl Profile {
     /// that card can carry, by the hardware research's arithmetic (section 11): the card's VRAM
     /// less the Windows/driver share (512 MiB on a 4 GB card, 1 GiB on a bigger one) and the other
     /// buffers (about 1.1 GiB on the compute path and 1.9 GiB on the hardware path), half of what
-    /// is left being the scene in use when the allocator reserves about twice that. It is held
+    /// is left being the scene in use when the allocator reserves about twice that. The memory of
+    /// the fill service that makes the ground on the GPU ([`Self::fill_memory_budget`], on a
+    /// device of its own) comes off the card as well (#562). It is held
     /// between [`SCENE_FLOOR`] and [`SCENE_CEILING`]. The low end's own budget stays the floor. A
     /// discrete card's memory is read (#646), so it gets this cap; where the memory is not known
     /// the budget is the tier's.
@@ -159,9 +166,22 @@ impl Profile {
         } else {
             1100 * MIB
         };
-        let available = vram.saturating_sub(driver).saturating_sub(non_scene);
+        let available = vram
+            .saturating_sub(driver)
+            .saturating_sub(non_scene)
+            .saturating_sub(self.fill_memory_budget());
         let by_vram = available / 2;
         tier.min(by_vram.max(SCENE_FLOOR))
+    }
+
+    /// The memory the fill service that makes the ground on the GPU (#562) may take: a
+    /// thirty-second of the card's video memory, or, where that is not known (a GPU that shares
+    /// the computer's memory), a sixty-fourth of the free memory, between [`FILL_MEMORY_FLOOR`]
+    /// (96 MiB) and [`FILL_MEMORY_CEILING`] (512 MiB).
+    pub fn fill_memory_budget(&self) -> u64 {
+        self.video_memory
+            .map_or(self.memory / 64, |video| video / 32)
+            .clamp(FILL_MEMORY_FLOOR, FILL_MEMORY_CEILING)
     }
 
     /// The memory the ground's tiles (#562) may be kept in: a thirty-second of the free memory,
