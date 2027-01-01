@@ -1305,6 +1305,18 @@ struct PassPipelines {
     sky_probe: wgpu::ComputePipeline,
 }
 
+/// The free memory that each pipeline built at the same time is given room for. A guess, not
+/// measured: the driver's compiler holds the whole of a kernel with all its calls inlined.
+const PIPELINE_BUILD_MEMORY: u64 = 2 * machine::GIB;
+
+/// How many pipelines are built at once: as many as the free `memory` has room for, up to
+/// `threads`, and at least one.
+fn pipeline_builders(memory: u64, threads: usize) -> usize {
+    usize::try_from(memory / PIPELINE_BUILD_MEMORY)
+        .unwrap_or(usize::MAX)
+        .clamp(1, threads.max(1))
+}
+
 impl PassPipelines {
     fn build(
         device: &wgpu::Device,
@@ -1313,68 +1325,109 @@ impl PassPipelines {
         reference: ReferenceOptions,
         pages: &ShaderPages,
     ) -> Self {
-        let make = |label, source, entry, group_1, constants: &[(&str, f64)]| {
-            compute_pipeline(
-                device,
-                label,
-                source,
-                entry,
-                group_1,
-                layouts.scene,
-                hw,
-                constants,
-                pages,
-            )
-        };
-        Self {
-            primary: make("primary", shaders::PRIMARY, "primary", layouts.camera, &[]),
-            reference: make(
+        let constants = reference.constants();
+        let none: &[(&str, f64)] = &[];
+        // Label, source, entry point, bind group 1 and the shader's constants, in the order of the
+        // fields taken out below.
+        let jobs = [
+            ("primary", shaders::PRIMARY, "primary", layouts.camera, none),
+            (
                 "reference",
                 shaders::PATHTRACE,
                 "reference",
                 layouts.camera,
-                &reference.constants(),
+                &constants[..],
             ),
-            normals: make("normals", shaders::SHADE, "normals", layouts.normals, &[]),
-            shadows: make("shadows", shaders::SHADE, "shadows", layouts.shadows, &[]),
-            mist_sun: make(
+            ("normals", shaders::SHADE, "normals", layouts.normals, none),
+            ("shadows", shaders::SHADE, "shadows", layouts.shadows, none),
+            (
                 "mist sun",
                 shaders::SHADE,
                 "mist_sun",
                 layouts.mist_sun,
-                &[],
+                none,
             ),
-            gi: make("gi", shaders::SHADE, "gi_trace", layouts.gi, &[]),
-            gi_resolve: make(
+            ("gi", shaders::SHADE, "gi_trace", layouts.gi, none),
+            (
                 "gi resolve",
                 shaders::SHADE,
                 "gi_resolve",
                 layouts.gi_resolve,
-                &[],
+                none,
             ),
-            samples: make(
+            (
                 "denoise samples",
                 shaders::SHADE,
                 "gi_samples",
                 layouts.samples,
-                &[],
+                none,
             ),
-            shade: make("shade", shaders::SHADE, "shade_pass", layouts.shade, &[]),
-            water: make("water", shaders::SHADE, "water_pass", layouts.water, &[]),
-            specular: make(
+            ("shade", shaders::SHADE, "shade_pass", layouts.shade, none),
+            ("water", shaders::SHADE, "water_pass", layouts.water, none),
+            (
                 "specular",
                 shaders::SHADE,
                 "specular",
                 layouts.specular,
-                &[],
+                none,
             ),
-            sky_probe: make(
+            (
                 "sky probe",
                 shaders::SKY_PROBE,
                 "sky_probe",
                 layouts.sky_probe,
-                &[],
+                none,
             ),
+        ];
+        // Each pipeline is its own long compile, so they are made side by side. A GPU error on
+        // another thread than the caller's is not in the caller's error scopes: it goes to the
+        // device's handler for uncaptured errors, which `fallback::guarded` counts too.
+        let threads = pipeline_builders(machine::profile().memory, machine::bulk_threads());
+        let built = machine::par_map(
+            &jobs,
+            1,
+            threads,
+            |&(label, source, entry, group_1, constants)| {
+                compute_pipeline(
+                    device,
+                    label,
+                    source,
+                    entry,
+                    group_1,
+                    layouts.scene,
+                    hw,
+                    constants,
+                    pages,
+                )
+            },
+        );
+        let [
+            primary,
+            reference,
+            normals,
+            shadows,
+            mist_sun,
+            gi,
+            gi_resolve,
+            samples,
+            shade,
+            water,
+            specular,
+            sky_probe,
+        ] = <[wgpu::ComputePipeline; 12]>::try_from(built).expect("one pipeline for each job");
+        Self {
+            primary,
+            reference,
+            normals,
+            shadows,
+            mist_sun,
+            gi,
+            gi_resolve,
+            samples,
+            shade,
+            water,
+            specular,
+            sky_probe,
         }
     }
 }
@@ -5826,6 +5879,18 @@ fn merged_boost_box(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pipelines_are_built_side_by_side_as_the_memory_and_the_threads_allow() {
+        use super::pipeline_builders;
+        use machine::GIB;
+        // No room: one at a time, never none.
+        assert_eq!(pipeline_builders(0, 3), 1);
+        // The low-end machine: 4 threads, about 5 GiB free.
+        assert_eq!(pipeline_builders(5 * GIB, 3), 2);
+        // A big one is held by its threads.
+        assert_eq!(pipeline_builders(64 * GIB, 31), 31);
+    }
+
     #[test]
     fn the_key_fade_is_the_same_at_two_scales_of_light() {
         use super::{KEY_FADE, key_fade};
