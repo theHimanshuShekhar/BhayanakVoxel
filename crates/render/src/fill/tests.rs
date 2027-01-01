@@ -188,7 +188,7 @@ fn the_gpu_makes_the_sea_of_the_cpu() {
         ("edge", sea_place(&planet, |h, _, edge| edge && h < -10.0)),
     ];
     let mut regions = Vec::new();
-    for level in 0..4_u8 {
+    for level in 0..=8_u8 {
         let width = 8.0 * f64::from(1_u32 << level);
         for &(_, (up, height)) in &places {
             // At the floor, and at the sea's surface.
@@ -213,7 +213,7 @@ fn the_gpu_makes_the_sea_of_the_cpu() {
         }
     }
     // Every kind of sea must be met at every level, or the test did not try it.
-    for level in 0..4_u8 {
+    for level in 0..=8_u8 {
         for want in [WATER, ICE, REEF] {
             let found = fills.iter().filter(|f| f.region.level == level).any(|f| {
                 (0..f.len()).any(|b| match f.filled(b) {

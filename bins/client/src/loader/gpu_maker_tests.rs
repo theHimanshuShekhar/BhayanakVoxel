@@ -241,24 +241,7 @@ fn asks_of_both_kinds(
             if !tried.insert(coord) {
                 continue;
             }
-            let ask = RegionAsk {
-                id: 0,
-                region: Region {
-                    level,
-                    coord,
-                    shift: 3,
-                },
-                epoch: 0,
-                urgency: 0,
-                families: (0..64)
-                    .map(|i| FamilyAsk {
-                        parent: BrickCoord(std::array::from_fn(|a| {
-                            coord[a] * 4 + [i % 4, i / 4 % 4, i / 16][a]
-                        })),
-                        held: 0,
-                    })
-                    .collect(),
-            };
+            let ask = ask_of(level, coord);
             let Ok((skin, _)) = super::check(planet, &ask, false) else {
                 continue;
             };
@@ -282,6 +265,94 @@ fn asks_of_both_kinds(
     found
 }
 
+/// Asks that the maker takes at `level` over the sea: one whose fill holds water, one the sea's
+/// ice, one a reef, and one on a Mangrove coast.
+fn sea_asks(planet: &Planet, level: usize) -> Vec<RegionAsk> {
+    const POINTS: u32 = 40_000;
+    let table = planet_gen::biomes::table();
+    let mangroves = table.find("Mangrove coast").expect("a row");
+    use planet_gen::fill::{Filled, ICE, REEF, WATER};
+    let holds = |ask: &RegionAsk, material: u16| {
+        let fill = cpu_fill(planet, box_of(ask, false), machine::threads());
+        (0..fill.len()).any(|b| match fill.filled(b) {
+            Filled::Air => false,
+            Filled::Solid(m) => m == material,
+            Filled::Mixed(voxels) => voxels.contains(&material),
+        })
+    };
+    let width = f64::from(64u32 << level);
+    // Kind by kind: the water's, the ice's, the reef's, the mangroves'.
+    let mut found: [Option<RegionAsk>; 4] = [None, None, None, None];
+    let mut left = [200_u32; 4];
+    for k in 0..POINTS {
+        if (0..4).all(|kind| found[kind].is_some() || left[kind] == 0) {
+            break;
+        }
+        let y = 1.0 - 2.0 * (f64::from(k) + 0.5) / f64::from(POINTS);
+        let turn = f64::from(k) * 2.399_963_229_728_653;
+        let across = (1.0 - y * y).sqrt();
+        let up = [across * turn.cos(), y, across * turn.sin()];
+        let point = up.map(|c| c * planet.sea_radius());
+        let height = planet.ground_height(up);
+        let id = planet.biome_at(point, 1.0);
+        let biome = table.get(id);
+        let wanted = [
+            (-160.0..-20.0).contains(&height),
+            biome.sea_ice && height < -40.0,
+            height < -10.0 && height > -f64::from(biome.reef_depth) + 10.0,
+            id == mangroves && height.abs() < 20.0,
+        ];
+        for kind in 0..4 {
+            if !wanted[kind] || found[kind].is_some() || left[kind] == 0 {
+                continue;
+            }
+            left[kind] -= 1;
+            // The water and the ice at sea level, the rest on the ground.
+            let at = if kind < 2 { 0.0 } else { height };
+            let radius = planet.sea_radius() + at;
+            let coord = up.map(|c| (c * radius / width).floor() as i32);
+            let ask = ask_of(level, coord);
+            if super::check(planet, &ask, false).is_err() {
+                continue;
+            }
+            let material = [Some(WATER), Some(ICE), Some(REEF), None][kind];
+            if material.is_none_or(|m| holds(&ask, m)) {
+                found[kind] = Some(ask);
+            }
+        }
+    }
+    let names = ["water", "ice", "reef", "mangrove"];
+    for (name, found) in names.iter().zip(&found) {
+        println!("level {level}: {name} {}", found.is_some());
+    }
+    assert!(found[0].is_some(), "level {level}: no sea taken");
+    assert!(found[1].is_some(), "level {level}: no sea ice taken");
+    assert!(found[2].is_some(), "level {level}: no reef taken");
+    found.into_iter().flatten().collect()
+}
+
+/// The ask of the whole region at `coord` of `level`.
+fn ask_of(level: usize, coord: [i32; 3]) -> RegionAsk {
+    RegionAsk {
+        id: 0,
+        region: Region {
+            level,
+            coord,
+            shift: 3,
+        },
+        epoch: 0,
+        urgency: 0,
+        families: (0..64)
+            .map(|i| FamilyAsk {
+                parent: BrickCoord(std::array::from_fn(|a| {
+                    coord[a] * 4 + [i % 4, i / 4 % 4, i / 16][a]
+                })),
+                held: 0,
+            })
+            .collect(),
+    }
+}
+
 /// Voxels of the vines' skin in the bricks of `families`.
 fn skin_in(families: &[Family]) -> usize {
     let bricks = families.iter().flat_map(|f| &f.bricks);
@@ -296,7 +367,7 @@ fn skin_in(families: &[Family]) -> usize {
 }
 
 /// At every level that the maker takes, its families from the GPU's fill are the processor's,
-/// with and without the vines' skin, built on 1, 4 and all threads. At level 0 the fill proves
+/// with and without the vines' skin and over the sea, built on 1, 4 and all threads. At level 0 the fill proves
 /// more bricks buried than the generator does, so the maker may leave out full bricks.
 #[test]
 fn the_maker_gives_the_processors_families_at_every_level_it_takes() {
@@ -325,6 +396,13 @@ fn the_maker_gives_the_processors_families_at_every_level_it_takes() {
             let Some(ask) = ask else { continue };
             let (laid, wider) = super::check(&planet, &ask, false).expect("taken");
             assert_eq!(laid, skin);
+            let fill = filled(&service, &ask, wider);
+            let truth = families_by_the_processor(&source, &ask);
+            work.push((ask, fill, skin, truth));
+        }
+        let of_both_kinds = work.len();
+        for ask in sea_asks(&planet, level) {
+            let (skin, wider) = super::check(&planet, &ask, false).expect("taken");
             let fill = filled(&service, &ask, wider);
             let truth = families_by_the_processor(&source, &ask);
             work.push((ask, fill, skin, truth));
@@ -379,7 +457,7 @@ fn the_maker_gives_the_processors_families_at_every_level_it_takes() {
                     as_true_as(made, truth, &said);
                 }
                 if *skin {
-                    painted = skin_in(made);
+                    painted = painted.max(skin_in(made));
                 }
             }
         }
@@ -390,7 +468,10 @@ fn the_maker_gives_the_processors_families_at_every_level_it_takes() {
         );
         // Above level 5 the test Planet may lack a kind of region, and level 8 has no skin.
         if level <= 5 {
-            assert_eq!(work.len(), 2, "level {level}: a kind of region is missing");
+            assert_eq!(
+                of_both_kinds, 2,
+                "level {level}: a kind of region is missing"
+            );
             assert!(painted > 0, "level {level}: no skin compared");
         }
     }
