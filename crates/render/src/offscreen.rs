@@ -1307,7 +1307,7 @@ impl Offscreen {
         use crate::atmosphere::TableId;
         // The sky's tables hold light and are stored pre-exposed; the other two hold shares of it.
         let unscale = match id {
-            TableId::Transmittance | TableId::MultiScatter => 1.0,
+            TableId::Transmittance | TableId::MultiScatter | TableId::AerialTransmittance => 1.0,
             TableId::SkyView
             | TableId::SunFreeSky
             | TableId::SunFreeSkyClear

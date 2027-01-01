@@ -25,7 +25,7 @@ use render::{Camera, Mode, RingsFull, Scene, ScenePaging, SceneUpdate, camera};
 use sim::Predictor;
 
 use crate::intake::{self, Intake};
-use crate::loader::{Arrival, Loader, hold_guard};
+use crate::loader::{Arrival, COARSE_FIRST_OVER, Loader, hold_guard};
 use crate::world::{STILL_FRAMES, SceneWork, Stillness, World, loading_paused_for};
 
 const SEED: u64 = 0xB4A7_A9AC;
@@ -581,6 +581,38 @@ fn standing_and_walking_under_10_m_per_s_draw_exactly_what_they_drew_before_spee
         standing == STANDING && walking == WALKING,
         "standing {standing:?} (golden {STANDING:?}), walking {walking:?} (golden {WALKING:?})"
     );
+}
+
+/// The load order puts what is more than [`COARSE_FIRST_OVER`] levels too coarse in view ahead of
+/// the ground close behind (#562). Walking on must not add to that, or the ground behind would
+/// wait for as long as the player walks: after the fill, no drawn brick that waits for the loader
+/// is that coarse.
+#[test]
+fn walking_asks_for_nothing_far_too_coarse() {
+    let (mut world, _server, mut camera) = spawned_world(Run::Stepped);
+    fill(&mut world, camera.position);
+    let (ahead, _) = tangents(camera.horizon_up);
+    let speed = 6.0 * VOXELS_PER_METRE;
+    let velocity = ahead.map(|c| c * speed);
+    let mut walked = camera.position;
+    let mut frames_waiting = 0;
+    for frame in 0..600 {
+        walked = std::array::from_fn(|a| walked[a] + ahead[a] * speed / 60.0);
+        let position = over_the_ground(&world.store(), walked);
+        camera.position = position;
+        camera.carry_up(position);
+        world.recentre_moving(position, velocity).unwrap();
+        stream(&mut world, position);
+        pace(&world, FRAME);
+        frames_waiting += usize::from(world.waiting() > 0);
+        assert!(
+            world
+                .scene()
+                .far_ring_within(0.0, f64::MAX, usize::from(COARSE_FIRST_OVER)),
+            "frame {frame}: a brick is far too coarse"
+        );
+    }
+    assert!(frames_waiting > 0, "the walk asked for bricks");
 }
 
 #[test]
