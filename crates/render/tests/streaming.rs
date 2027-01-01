@@ -550,10 +550,11 @@ fn compare_rays(
         };
         counts.hits += 1;
         let oracle_level = oracle.level_at(want.voxel);
-        // Ground cover (#273) has shapes to `COVER_MAX_LEVEL` only: a Voxel of the oracle's that is
+        // Ground cover (#273) has all its kinds to `COVER_MAX_LEVEL` only (bushes and shrubs go
+        // further, #790): a Voxel of the oracle's that is
         // a clump's (`Planet::cover_at`, at the Voxel's own level), or of a Material that only
         // ground cover is made of (the blades of grass fur, #434, are made with the ground and are
-        // no clump's), is counted apart from the trees': a brick above that level has none of it,
+        // no clump's), is counted apart from the trees': a brick above that level has no tufts,
         // and that is thin tufts, not trees lost.
         let cover = is_plant(want.material)
             && (COVER_MATERIALS.iter().any(|m| m.0 == want.material)
@@ -1110,7 +1111,7 @@ fn a_settled_scene_misses_only_thin_parts_of_the_plants_that_a_finer_one_has_up_
     // as fine as the oracle's.
     assert!(counts.plant_hits >= 20, "{counts:?}");
     assert!(counts.plants_missed * 6 <= counts.plant_hits, "{counts:?}");
-    // The cover is thin tufts, which a brick above `COVER_MAX_LEVEL` (0.8 m Voxels) has none of:
+    // Most cover is thin tufts, which a brick above `COVER_MAX_LEVEL` (0.8 m Voxels) has none of:
     // `compare` allows only that miss of it (a Voxel of the oracle's that is a clump's, in a brick
     // of the scene above that level), and counts them. The oracle's rays do hit cover.
     assert!(counts.cover_hits >= 5, "{counts:?}");
