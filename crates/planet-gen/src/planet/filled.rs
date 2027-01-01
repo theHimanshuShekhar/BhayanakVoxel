@@ -1005,7 +1005,8 @@ mod tests {
             let sea = planet.shape.sea;
             // The fill's altitude is blended from a brick's corners, 7 Voxels apart, so on the
             // round sea it lies a little off the Voxel's own.
-            let slack = 3.0 * f64::from(7u32 << level).powi(2) / (8.0 * sea) + fill::ALT_ROUNDING;
+            let across = f64::from(7u32 << level);
+            let slack = 3.0 * across * across / (8.0 * sea) + fill::ALT_ROUNDING;
             for (i, &(_, coord)) in at.iter().enumerate() {
                 // The fill's definition holds for what the maker takes: a region refused for a
                 // river, ice or a Cave is not the fill's.
