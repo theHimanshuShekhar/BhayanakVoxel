@@ -2956,7 +2956,7 @@ mod tests {
 
     #[test]
     fn ground_between_100_and_200_m_does_not_wait_for_the_far_field() {
-        // #551: a brick 150 m out is at most two levels too coarse, so it came after every brick
+        // #551: a brick 150 m out is only a few levels too coarse, so it came after every brick
         // and tree pass anywhere that was more than that.
         let bands = Bands::standard(1.0);
         let near = job_for(bands, Class::Drawn, 1, 90.0 * 20.0, 1);

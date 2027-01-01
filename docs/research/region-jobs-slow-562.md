@@ -19,13 +19,13 @@ Within a class of job:
 
 1. the near bubble
 2. in view to 200 m, nearest first
-3. in view and more than 2 levels too coarse, coarsest first
+3. in view and more than 4 levels too coarse, coarsest first
 4. out of view within 50 m
 5. in view to 400 m, nearest first
 6. out of view within 100 m
 7. the rest: too coarse first, then in view, then by distance
 
-## What was measured
+## Measured on the dev box, with a limit of 2 levels in step 3
 
 Dev box, Spawn, GPU off, `bench --load-near spawn --look`, 6 GiB, two rounds
 (first / second), machine load 8 to 11. Seconds from the start of the load.
@@ -65,7 +65,7 @@ view is complete to 25 / 50 / 100 m:
 | 60 s after the start (`--turn-at 60`) | 1.2/2.0/6.7 and 1.2/2.4/7.2      | 1.2/2.1/7.9 and 1.2/3.4/10.2      |
 
 The ground was made on the CPU. The 4090 PC has a larger near bubble (about
-26 m), so its numbers will differ.
+26 m), so its numbers differ: see below.
 
 ## Why C
 
@@ -81,8 +81,33 @@ turn 60 s after the start took at most 1 s longer to 50 m and 3 s longer to
 100 m than with A.
 
 The ground behind waits because step 3 goes on until nothing in view is more
-than 2 levels too coarse, long after every block is at 16 pixels. A higher limit
-for that step might make it sooner. That is not built or measured.
+coarse than its limit, long after every block is at 16 pixels. So the limit was
+tried next.
+
+## The limit in step 3: 4 levels, not 2
+
+4090 PC, Spawn, GPU off, `bench --load-near spawn --look`. Seconds from the
+start of the load. "never" means not within the run: 240 s, or 90 s where
+marked *.
+
+| Complete         | main         | limit 2     | limit 3 | limit 4       |
+| ---------------- | ------------ | ----------- | ------- | ------------- |
+| Runs             | 2 (one *)    | 2           | 1       | 2 (one *)     |
+| In view, 25 m    | 6.5 / 10.5   | 9.8 / 10.1  | 10.2    | 10.5 / 10.2   |
+| In view, 50 m    | 10.7 / 14.1  | 13.3 / 14.1 | 13.7    | 14.2 / 13.8   |
+| In view, 100 m   | 21.2 / 23.6  | 23.4 / 24.2 | 23.7    | 24.8 / 23.6   |
+| In view, 200 m   | 42.8 / 43.9  | 44.8 / 45.1 | 44.6    | 47.1 / 44.5   |
+| In view, 400 m   | never        | never       | 101.7   | 85.3 / 80.1   |
+| In view, 800 m   | never        | never       | 203.9   | 144.9 / never* |
+| All round, 50 m  | never        | 224 / never | 75.8    | 58.1 / 53.9   |
+| All round, 100 m | never        | never       | 123.4   | 107.5 / never* |
+
+Blocks past 100 m are at 16 pixels or less after about 57 s with every order.
+With limit 4 they stay at 12.8 pixels for the rest of the run. With limit 3 they
+reach 6.4 pixels after 67 s, and the view to 400 m comes about 20 s later.
+
+One of the two runs of `main` was 3.5 s faster up to 50 m. The other was not,
+and the cause is not known.
 
 The bench cannot walk or fly, so two tests move the camera instead:
 `a_walking_camera_does_not_keep_the_ground_close_behind_waiting` and
