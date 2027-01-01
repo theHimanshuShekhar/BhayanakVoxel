@@ -910,7 +910,7 @@ Grass tufts, flowers, ferns, bushes, shrubs and mushrooms as clumps, a second la
 
 The 4090's default run has the scene at **646 MiB** with the trees (the recorded 640.0 on `632d1e1` and 638.8 for the no-GPU run; 704 is the limit). The cover has no trunk to hold up a crown: it is a layer of air a few metres over the ground, and a tuft (16 to 40 cm) is inside the brick that the ground is in, so **most of what it adds is words in bricks that were already there** (a palette with more Materials and more index bits) and a few bricks of the air over them. So it is kept out of every brick that cannot show it:
 
-- **Levels 0 to 2 only** (`COVER_MAX_LEVEL`, 20 cm Voxels; since #790 bushes and shrubs go on to level 4, see below). Above them a tuft is under a Voxel (the same 1/8 rule as every Plant) and a clump is a Voxel of dark green that the ground's own Material already is; a coarse brick keeps no air for it. There are no cover bricks at levels 3 and up, and `air_below` returns at once for a brick above the cover's 2.8 m reach (`COVER_UP_REACH`), whatever the trees' reach is.
+- **Every kind at levels 0 to 2** (`COVER_MAX_LEVEL`, 20 cm Voxels). Above them a tuft is under a Voxel (the same 1/8 rule as every Plant) and a coarse brick keeps no air for it. Since #790 levels 3 and 4 still keep bushes, shrubs and the grass tint (see "Bushes and shrubs at levels 3 and 4" below). There are no cover bricks at levels 5 and up, and `air_below` returns at once for a brick above the cover's 2.8 m reach (`COVER_UP_REACH`), whatever the trees' reach is.
 - **The low end thins it** (owner's decision for the trees, which applies here): `Planet::cover_density_for(profile)`, a share of the candidates between **0.35 on the 4-thread floor and 1.0 from 12 threads**, steps of an eighth of the 8 threads between; the clumps that a thin machine keeps are a subset of the full one's, bit for bit.
 
 *Estimate, not a 4090 figure.* The render probe `print_the_scenes_size_with_and_without_plants` (squeezed bands, `BIOME=Meadow` or `Temperate forest`, the world's Planet with the trees and a copy with the cover; `cargo test -p render --test streaming print_the_scenes -- --ignored --nocapture`) at 4 m over the ground:
@@ -953,6 +953,20 @@ The cost is in the **bricks of the ground and of the air within 2.8 m of it, at 
 - **The cover has no tint at the coarse levels.** A Meadow of grass at level 3 and up is the ground's grassy Material, as it was; a tint of the ground's Material over the cover's density (as the canopy's) would show the tufts' green from a hundred metres. Not built: it would change every coarse brick of the land, and the ticket's "open ground stays the grassy Materials".
 - **The low-end profile run** (`--profile low-end --streaming --real-time`, the cold fill and the stop after a flight) and the 4090's default run are the owner's; the figures above are the single-thread cost.
 - **The landscape goldens** (`bins/client/golden/landscape_*.png`) and the look-dev tour's shots of a meadow, a forest floor and a savanna at eye height and from 50 m need the GPU; they are not remade in this PR (see its description).
+
+### Bushes and shrubs at levels 3 and 4 (#790)
+
+Levels 3 and 4 keep bushes and shrubs (half of them at level 4) and the grass tint. Thin far trunks take their tree's leaves. Measured on the shared PC, release build, in one Temperate forest area, against the code before the change. CPU time is one thread, the median of repeated rounds, so it is what the change costs the processor.
+
+| | bricks that are not air | CPU time | CPU time, low end |
+|---|---|---|---|
+| level 3 | 12 466 to 12 476 | 3 575 to 3 764 ms (+5%) | 2 919 to 3 187 ms (+9%) |
+| level 4 | 1 964 to 1 964 | 658 to 703 ms (+7%) | 518 to 606 ms (+17%) |
+| level 5 | 1 689 to 1 689 | 718 to 718 ms | 492 to 494 ms |
+
+The scene in the render probe `print_the_scenes_size_with_and_without_plants` grows by 2.1% at 4 m over the ground (6 108 to 6 236 KiB) and by 1.9% at 50 m (4 360 to 4 445 KiB).
+
+The low end draws the same bushes: the cover does not follow `plant_levels`, and `cover_density` never thins bushes or shrubs. Its trees still stop at level 2.
 
 ## Grass blades and flowers (#434): what they cost, and what is not cheap
 
@@ -1305,6 +1319,18 @@ The profile has to be made on Windows, with the same toolchain and features; it 
 functions the training ran (the generator and the brick code, where the loader's time goes) and
 leaves the rest as now. The cost is two release builds and the training run for each push to main,
 and the dependencies of the two builds cannot share the build cache with the plain ones.
+
+## GPU ground at levels 0 to 5 (#562): what is not cheap
+
+Full figures: `docs/research/gpu-coarse-levels-count-2027-01-01.md`. With the GPU on (it is off by
+default), it saves 5% to 24% of the processor's brick-making time at six places. Follow-ups:
+
+- Plants are most of what is left, and they stay on the processor.
+- Levels 6 to 8 stay on the processor: they gain about nothing on the GPU.
+- Sea, water, Glacier and Cave regions are not taken. At levels 7 and 8 they hold most of the
+  time.
+- The maker lays the vines' skin on the processor, from its own ground tiles. Those tiles are
+  made on the graphics card too, so this work is done twice.
 
 ## Rules this file keeps
 

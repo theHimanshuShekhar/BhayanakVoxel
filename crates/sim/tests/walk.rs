@@ -1597,7 +1597,9 @@ fn the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_an
 /// turned a step now, as the climbing test's, because the spot's heading met the unturned one at its
 /// corner and the run no longer climbed.
 /// Remade for the Glaciers and the carved terrain (#418, generator 37).
-const GOLDEN_MODES: u64 = 0xbbcc_3430_9b08_8be9;
+/// Remade for the ground that is filled in whole numbers (#562, generator 43: it was
+/// `0xbbcc_3430_9b08_8be9`).
+const GOLDEN_MODES: u64 = 0x085c_82e9_f376_3a56;
 
 /// FNV-1a over the bits of the state: the position, the velocity and the stamina, the mode and the
 /// two flags.

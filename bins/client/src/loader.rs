@@ -81,6 +81,7 @@ use crate::intake;
 use outside::Outside;
 
 pub mod gpu_maker;
+mod made;
 mod outside;
 
 /// The families of bricks of level 0 that the CPU's workers made, and the ns they took in
@@ -423,12 +424,16 @@ impl Job {
         }
     }
 
-    /// Its urgency as one number, less being sooner, for an outside maker: the class, the near
-    /// bubble, the distance.
+    /// Its place in the queue's order as one number, less being sooner, for an outside maker: as
+    /// [`Job::cmp`] orders ground, by the class, the near bubble, the middle step ([`seen_near`]),
+    /// how far too coarse ([`coarse_rank`]), the view cone and the distance.
     fn urgency_number(&self) -> u64 {
         ((Class::Drawn as u64 - self.class as u64) << 62)
             | (u64::from(!self.near) << 61)
-            | (self.distance as u64).min((1 << 61) - 1)
+            | (u64::from(!seen_near(self)) << 60)
+            | (u64::from(u8::MAX - coarse_rank(self)) << 52)
+            | (u64::from(self.outside) << 51)
+            | (self.distance as u64).min((1 << 51) - 1)
     }
 }
 
@@ -578,20 +583,21 @@ fn too_coarse(bands: Bands, level: usize, distance: f64) -> u8 {
     u8::try_from(level.saturating_sub(bands.level_at(distance, LEVELS - 1))).unwrap_or(u8::MAX)
 }
 
-/// The part of the bands' first two levels that is the near bubble: an eighth of `Bands::floor(2)`.
-const NEAR_SHARE: f64 = 8.0;
+/// The near bubble as a share of `Bands::scaled_d0`: an eighth of the first two levels' reach by
+/// the near bias (`4 · d0`).
+const NEAR_SHARE: f64 = 0.5;
 
 /// Whether a job at `distance` is in the near bubble, the ground at the camera's feet (#459): an
 /// eighth of the way to where the bands stop wanting levels 0 and 1, which is 25.7 m at rest on the
 /// default bands. A share of the bands and not a fixed radius, so it follows the speed and the
-/// machine's profile.
+/// machine's profile. The far view's larger Voxels ([`Bands::coarser_past`]) do not make it smaller.
 ///
 /// **All of the bubble comes before anything outside it, so it must be small** (#544). Out to
 /// `floor(2)` (205 m, as it was) it holds more bricks of levels 0 and 1 than a cold fill makes in
 /// minutes, and until they were done nothing farther out was refined at all: the world beyond 200 m
 /// stood as the coarsest blocks.
 fn near(bands: Bands, distance: f64) -> bool {
-    distance < bands.floor(2) / NEAR_SHARE
+    distance < bands.scaled_d0() * NEAR_SHARE
 }
 
 /// The half angle, in degrees, of the view cone that orders the queue (#544). Wider than the
@@ -1039,7 +1045,31 @@ type Parts = (Arc<Shared>, Sender<Sent>, Receiver<Sent>);
 /// What a worker sends: the job's ticket, the Edit epoch it was generated under, what it made, and
 /// when the job was asked for, taken from the queue and done, if it was one of the queue's (a cell
 /// of the Guard is not timed).
-type Sent = (u64, u64, Arrival, Option<Stamps>);
+struct Sent {
+    ticket: u64,
+    epoch: u64,
+    arrival: Arrival,
+    stamps: Option<Stamps>,
+    /// The job's place in the queue's order ([`Job::urgency_number`]), less being sooner; 0 for
+    /// what is no job of the queue.
+    urgency: u64,
+    /// Whether it counts in `ahead` until it is taken in: a worker's.
+    ahead: bool,
+}
+
+impl Sent {
+    /// A worker's bricks of a cell of the Guard, which are taken in before any ground.
+    fn guard(ticket: u64, epoch: u64, arrival: Arrival) -> Self {
+        Sent {
+            ticket,
+            epoch,
+            arrival,
+            stamps: None,
+            urgency: 0,
+            ahead: true,
+        }
+    }
+}
 
 /// A request for the children of a brick.
 #[derive(Clone, Copy)]
@@ -1094,8 +1124,8 @@ pub struct Loader {
     region_jobs: Option<u32>,
     /// A maker of regions besides the CPU, such as the GPU (#562).
     outside: Option<Outside>,
-    /// What an outside maker made and has not been taken in, as a worker's arrivals.
-    ready: VecDeque<Sent>,
+    /// What was made and has not been taken in: the workers' and an outside maker's.
+    made: made::Made,
     counts: RegionCounts,
     /// The bands and reach that jobs are classed by (the workers' are in their state).
     bands: Bands,
@@ -1200,7 +1230,11 @@ impl Loader {
                 Next::Guard(job) => {
                     let epoch = self.shared.epoch.load(Atomic::Acquire);
                     let arrival = guard_cell(&self.shared, job);
-                    complete(&self.shared, arrivals, job.ticket, epoch, arrival, None);
+                    complete(
+                        &self.shared,
+                        arrivals,
+                        Sent::guard(job.ticket, epoch, arrival),
+                    );
                 }
                 Next::Idle(_) | Next::Shutdown => break,
             }
@@ -1280,7 +1314,7 @@ impl Loader {
             next_ticket: 0,
             region_jobs: region_jobs_by_default().then_some(intake::JOB_REGION_SHIFT),
             outside: None,
-            ready: VecDeque::new(),
+            made: made::Made::default(),
             counts: RegionCounts::default(),
             bands,
             reach: Reach::NONE,
@@ -1809,7 +1843,14 @@ impl Loader {
                     let wanted = reach.class(bands, camera, level, coord).is_some();
                     if !wanted {
                         let dropped = Arrival::Dropped(part.key);
-                        self.ready.push_back((part.ticket, epoch, dropped, None));
+                        self.made.push(Sent {
+                            ticket: part.ticket,
+                            epoch,
+                            arrival: dropped,
+                            stamps: None,
+                            urgency: 0,
+                            ahead: false,
+                        });
                     }
                     wanted
                 });
@@ -1831,7 +1872,7 @@ impl Loader {
         let Some(outside) = &mut self.outside else {
             return;
         };
-        let collected = outside.collect(&mut self.ready);
+        let collected = outside.collect(&mut self.made);
         self.counts.made_outside += collected.made;
         self.counts.refused += collected.refused;
         self.counts.taken_back += collected.taken_back;
@@ -1849,24 +1890,19 @@ impl Loader {
     pub fn receive(&mut self, most: usize) -> Vec<Arrival> {
         self.assert_alive();
         self.collect();
+        loop {
+            match self.arrivals.try_recv() {
+                Ok(sent) => self.made.push(sent),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => panic!("the ring loader's threads are gone"),
+            }
+        }
         let mut out = Vec::new();
         let mut counted = 0;
         let mut taken = 0;
         while counted < most {
-            // An outside maker's first: it was not counted in `ahead`.
-            let sent = match self.ready.pop_front() {
-                Some(sent) => sent,
-                None => match self.arrivals.try_recv() {
-                    Ok(sent) => {
-                        taken += 1;
-                        sent
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        panic!("the ring loader's threads are gone")
-                    }
-                },
-            };
+            let Some(sent) = self.made.pop() else { break };
+            taken += usize::from(sent.ahead);
             counted += usize::from(self.take_in(sent, &mut out));
         }
         if taken > 0 {
@@ -1881,7 +1917,13 @@ impl Loader {
     /// Takes in one arrival, to the end of `out` if it still counts. Whether it counts against
     /// what may be taken in at once: a job that was dropped or thrown away does not.
     fn take_in(&mut self, sent: Sent, out: &mut Vec<Arrival>) -> bool {
-        let (ticket, epoch, arrival, stamps) = sent;
+        let Sent {
+            ticket,
+            epoch,
+            arrival,
+            stamps,
+            ..
+        } = sent;
         // A job that was dropped is not made: its near-zero `made` would pull the
         // means down, so only what was generated is in the latency (#251).
         if let Some(stamps) = stamps.filter(|_| !matches!(arrival, Arrival::Dropped(_))) {
@@ -2406,7 +2448,19 @@ fn make(
             started,
             finished,
         };
-        complete(shared, arrivals, part.ticket, epoch, arrival, Some(stamps))
+        let urgency = job.urgency_number();
+        complete(
+            shared,
+            arrivals,
+            Sent {
+                ticket: part.ticket,
+                epoch,
+                arrival,
+                stamps: Some(stamps),
+                urgency,
+                ahead: true,
+            },
+        )
     })
 }
 
@@ -2457,16 +2511,9 @@ fn generate(
 
 /// Sends the `arrival` of the job `ticket` and ends its time in flight. False if nobody is there
 /// to take it.
-fn complete(
-    shared: &Shared,
-    arrivals: &Sender<Sent>,
-    ticket: u64,
-    epoch: u64,
-    arrival: Arrival,
-    stamps: Option<Stamps>,
-) -> bool {
-    let guard = matches!(arrival, Arrival::Guard { .. });
-    let sent = arrivals.send((ticket, epoch, arrival, stamps));
+fn complete(shared: &Shared, arrivals: &Sender<Sent>, sent: Sent) -> bool {
+    let guard = matches!(sent.arrival, Arrival::Guard { .. });
+    let sent = arrivals.send(sent);
     trim_pages(shared);
     if guard {
         shared.guarding.fetch_sub(1, Atomic::Release);
@@ -2526,7 +2573,7 @@ fn work(shared: &Shared, arrivals: &Sender<Sent>) {
                         shared
                             .generating_ns
                             .fetch_add(nanos(began), Atomic::Relaxed);
-                        if !complete(shared, arrivals, job.ticket, epoch, arrival, None) {
+                        if !complete(shared, arrivals, Sent::guard(job.ticket, epoch, arrival)) {
                             return;
                         }
                         state = shared.lock();
@@ -2640,6 +2687,31 @@ mod tests {
         let next = state.queue.pop().unwrap();
         assert_eq!(next.key.1.0[0], 10);
         assert!(!next.near);
+    }
+
+    #[test]
+    fn the_number_an_outside_maker_orders_by_follows_the_queues_order() {
+        let mut jobs = Vec::new();
+        for class in [Class::Prefetch, Class::Margin, Class::Drawn] {
+            for (near, outside) in [(true, false), (false, false), (false, true)] {
+                for too_coarse in [0, COARSE_FIRST_OVER, 3, 8, u8::MAX] {
+                    for distance in [0.0, 100.0, NEAR_VIEW - 1.0, NEAR_VIEW, 1e7] {
+                        jobs.push(Job {
+                            class,
+                            near,
+                            outside,
+                            too_coarse,
+                            ..job(distance, jobs.len() as i32)
+                        });
+                    }
+                }
+            }
+        }
+        jobs.sort_by(|a, b| b.cmp(a));
+        for pair in jobs.windows(2) {
+            let [sooner, later] = [&pair[0], &pair[1]].map(Job::urgency_number);
+            assert!(sooner <= later, "{sooner:x} after {later:x}");
+        }
     }
 
     #[test]
@@ -2792,16 +2864,21 @@ mod tests {
         let low_end = Bands::standard(3.0);
         assert!(low_end.d0() < rest.d0());
         for bands in [rest, fast, low_end, bands()] {
-            let edge = bands.floor(2) / NEAR_SHARE;
+            let edge = bands.scaled_d0() * NEAR_SHARE;
             assert!(near(bands, 0.0));
             assert!(near(bands, edge - 1.0));
             assert!(!near(bands, edge));
             assert_eq!(bands.level_at(edge, LEVELS - 1), 0, "well inside level 0");
         }
         // 25.7 m at rest, half of it one level of speed on.
-        assert!((rest.floor(2) / NEAR_SHARE / 20.0 - 25.7).abs() < 0.1);
-        let between = 1.5 * fast.floor(2) / NEAR_SHARE;
+        let edge = rest.scaled_d0() * NEAR_SHARE;
+        assert!((edge / 20.0 - 25.7).abs() < 0.1);
+        let between = 1.5 * fast.scaled_d0() * NEAR_SHARE;
         assert!(near(rest, between) && !near(fast, between));
+        // The far view's larger Voxels leave it as it was, even from where the bubble ends.
+        let far = rest.coarser_past(edge, 2.0);
+        assert!(far.floor(2) < rest.floor(2));
+        assert!(near(far, edge - 1.0) && !near(far, edge));
     }
 
     #[test]
