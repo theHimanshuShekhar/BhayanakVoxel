@@ -730,7 +730,8 @@ mod tests {
 
     #[test]
     fn the_ev100_of_noon_golden_hour_and_dusk_is_the_approved_frames() {
-        for (elevation, approved) in [(60.0, 14.85), (6.0, 11.85), (-2.0, 9.99)] {
+        // The low sun's was 11.85 before the low haze (#792), which takes a tenth of a stop of its light.
+        for (elevation, approved) in [(60.0, 14.85), (6.0, 11.74), (-2.0, 9.99)] {
             let got = clear_day_ev100(elevation);
             println!("sun {elevation}: EV100 {got:.3} (approved {approved})");
             assert!((got - approved).abs() <= 0.1, "{elevation}: {got}");
