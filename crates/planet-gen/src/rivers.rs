@@ -1533,7 +1533,7 @@ impl Near {
 
     /// Throwaway (#791): the share of the Voxel that the widest river crossing it
     /// ([`Near::crosses`]) covers, its width over the Voxel's, at most 1.
-    pub(crate) fn covers(&self, point: [f64; 3], height: f64, size: f64) -> Option<f64> {
+    pub(crate) fn share_of_river(&self, point: [f64; 3], height: f64, size: f64) -> Option<f64> {
         self.crossing(point, height, size)
             .map(|hw| (2.0 * hw / (size / VPM)).min(1.0))
             .reduce(f64::max)

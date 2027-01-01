@@ -41,6 +41,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod far_mix;
+#[cfg(test)]
+mod far_tests;
 mod cliff_vines;
 mod columns;
 mod crystals;

@@ -44,7 +44,7 @@ impl Planet {
         let above_sea = radius - self.shape.sea;
         let river = cache
             .near(&self.map, point, size)
-            .and_then(|near| near.covers(point, above_sea, size));
+            .and_then(|near| near.share_of_river(point, above_sea, size));
         if let Some(share) = river {
             let quarters = (4.0 * share + 0.5) as u8;
             if quarters > 0 {

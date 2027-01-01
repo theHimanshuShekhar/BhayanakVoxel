@@ -5,6 +5,7 @@
 //! the placement alone. A Voxel of air whose middle is under a dome is that tree's leaf, down to
 //! the ground, so a forest's edge is a wall. No site, no dome: clearings stay clear.
 
+use super::place::{SCRATCH, Site, block_of, cube_of};
 use super::*;
 
 /// The first level whose trees are a canopy: Voxels of 6.4 m, where a common tree (18 to 30 m
