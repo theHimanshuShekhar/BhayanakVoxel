@@ -73,6 +73,8 @@ Options:
                    run stops at twice the time the view took
   --turn           With --look, the player turns round once the view is complete to 200 m, and
                    the run prints how long the ground then in view takes, to 100 m
+  --turn-at <s>    With --look, the player turns round <s> seconds after the load's start
+                   instead, and the run stops as with --turn
   --runs N         With --real-time, how many times to run the paths in this process
                    [default: 3; 1 with --quick]. The report gives each count's min and max
                    over the runs, and the gates use the worst
@@ -309,6 +311,8 @@ pub enum LoadLook {
     Ahead,
     /// `--look --turn`: ahead, then round once the view is complete to 200 m.
     ThenTurn,
+    /// `--look --turn-at <seconds>`: ahead, then round that long after the load's start.
+    TurnAt(u16),
 }
 
 /// Where `--load-near` puts the player.
@@ -387,6 +391,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
     };
     let mut runs_given = false;
     let (mut look, mut turn) = (false, false);
+    let mut turn_at = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |option: &str| args.next().ok_or(format!("{option} needs a value"));
@@ -401,6 +406,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             }
             "--look" => look = true,
             "--turn" => turn = true,
+            "--turn-at" => {
+                let text = value("--turn-at")?;
+                turn_at = Some(text.parse::<u16>().map_err(|_| {
+                    format!("--turn-at takes a whole number of seconds, not `{text}`")
+                })?);
+            }
             "--region-shift" => {
                 parsed.region_shift = match value("--region-shift")?.as_str() {
                     "2" => Some(2),
@@ -474,13 +485,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
     if look && parsed.load_near.is_none() {
         return Err("--look is for --load-near".into());
     }
-    if turn && !look {
-        return Err("--turn is for --look".into());
+    if (turn || turn_at.is_some()) && !look {
+        return Err("--turn and --turn-at are for --look".into());
     }
-    parsed.load_look = look.then_some(if turn {
-        LoadLook::ThenTurn
-    } else {
-        LoadLook::Ahead
+    if turn && turn_at.is_some() {
+        return Err("--turn and --turn-at are two times to turn round: give one".into());
+    }
+    parsed.load_look = look.then_some(match turn_at {
+        Some(seconds) => LoadLook::TurnAt(seconds),
+        None if turn => LoadLook::ThenTurn,
+        None => LoadLook::Ahead,
     });
     if parsed.real_time && !parsed.streaming {
         return Err("--real-time is a mode of the streaming bench: it needs --streaming".into());
@@ -926,6 +940,8 @@ mod tests {
         assert_eq!(run(&looks).load_look, Some(LoadLook::Ahead));
         let turns = [&load[..], &["--turn", "--look"]].concat();
         assert_eq!(run(&turns).load_look, Some(LoadLook::ThenTurn));
+        let later = [&load[..], &["--look", "--turn-at", "60"]].concat();
+        assert_eq!(run(&later).load_look, Some(LoadLook::TurnAt(60)));
         for bad in [&["--look"][..], &["--load-near", "spawn", "--turn"]] {
             assert!(parse_all(bad).is_err(), "{bad:?}");
         }

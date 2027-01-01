@@ -3572,22 +3572,26 @@ impl<'a> Session<'a> {
             if let Some(from) = near_from
                 && frame.at_camera
                 && let Some(looking) = &mut self.looking
-                && let Some(radius) = looking.radius()
             {
-                if ask_view {
-                    self.world.measure_view(Some(radius));
-                    ask_view = false;
-                } else if self.world.stats().view_pass == Some((radius, true)) {
-                    let at = (setup.load + began.elapsed() - from).as_secs_f64();
-                    eprintln!("view {radius} m complete at {at:.1} s");
-                    if looking.complete(at) {
-                        camera.turn(std::f64::consts::PI, 0.0);
-                        self.world.look(camera.forward());
-                        self.world.measure_view(None);
-                        ask_view = true;
-                    } else {
-                        self.world.measure_view(looking.radius());
+                let at = (setup.load + began.elapsed() - from).as_secs_f64();
+                let mut turns = looking.turns_at(at);
+                if !turns && let Some(radius) = looking.radius() {
+                    if ask_view {
+                        self.world.measure_view(Some(radius));
+                        ask_view = false;
+                    } else if self.world.stats().view_pass == Some((radius, true)) {
+                        eprintln!("view {radius} m complete at {at:.1} s");
+                        turns = looking.complete(at);
+                        if !turns {
+                            self.world.measure_view(looking.radius());
+                        }
                     }
+                }
+                if turns {
+                    camera.turn(std::f64::consts::PI, 0.0);
+                    self.world.look(camera.forward());
+                    self.world.measure_view(None);
+                    ask_view = true;
                 }
             }
             if let (Some(control), Some(&at)) = (control, self.series.get(series_next)) {
@@ -4386,7 +4390,7 @@ const TURN_AT_M: u16 = 200;
 /// What `bench --load-near --look` has seen of the ground in view (#562), in seconds from the
 /// load's start but for what follows a turn.
 struct Looking {
-    turn: bool,
+    look: LoadLook,
     /// When the ground in view within each of [`NEAR_RADII_M`] was complete, before any turn.
     view_s: [Option<f64>; NEAR_RADII_M.len()],
     turned_s: Option<f64>,
@@ -4400,7 +4404,7 @@ struct Looking {
 impl Looking {
     fn new(look: LoadLook) -> Self {
         Looking {
-            turn: look == LoadLook::ThenTurn,
+            look,
             view_s: [None; NEAR_RADII_M.len()],
             turned_s: None,
             after_s: [None; LOAD_NEAR_RADII],
@@ -4427,7 +4431,7 @@ impl Looking {
             }
             None => {
                 self.view_s[self.next] = Some(at);
-                self.turn && NEAR_RADII_M[self.next] == TURN_AT_M
+                self.look == LoadLook::ThenTurn && NEAR_RADII_M[self.next] == TURN_AT_M
             }
         };
         self.next += 1;
@@ -4438,11 +4442,22 @@ impl Looking {
         turns
     }
 
+    /// Whether the player turns round at `at` because the time asked for has come.
+    fn turns_at(&mut self, at: f64) -> bool {
+        let due = matches!(self.look, LoadLook::TurnAt(s) if at >= f64::from(s));
+        if !due || self.turned_s.is_some() {
+            return false;
+        }
+        self.turned_s = Some(at);
+        self.next = 0;
+        true
+    }
+
     /// Whether the run has all it wants at `at`. Ground behind the player may never be
     /// complete, and the far ground goes on looking better long after the view to 800 m is, so a
     /// run without a turn stops at twice the time that took.
     fn done(&self, at: f64) -> bool {
-        if self.turn {
+        if self.look != LoadLook::Ahead {
             self.turned_s.is_some() && self.radius().is_none()
         } else {
             self.view_s[NEAR_RADII_M.len() - 1].is_some_and(|view| at >= 2.0 * view)
@@ -4463,7 +4478,7 @@ impl Looking {
         };
         let before = NEAR_RADII_M
             .iter()
-            .take_while(|&&m| !self.turn || m <= TURN_AT_M)
+            .take_while(|&&m| self.look != LoadLook::ThenTurn || m <= TURN_AT_M)
             .count();
         let mut lines = vec![format!(
             "LOAD {place}: looking ahead, ground in view complete (from the load's start) {}; \
@@ -4471,7 +4486,7 @@ impl Looking {
             times(&NEAR_RADII_M[..before], &self.view_s),
             self.stopped_s
         )];
-        if self.turn {
+        if self.look != LoadLook::Ahead {
             lines.push(match self.turned_s {
                 Some(turned) => format!(
                     "LOAD {place}: turned round at {turned:.2} s, ground then in view complete \
@@ -6529,6 +6544,20 @@ mod tests {
         // The view took 15 s, so the run goes on for 30 s in all.
         assert!(!looking.done(29.0));
         assert!(looking.done(30.0));
+    }
+
+    #[test]
+    fn the_load_measure_can_turn_round_at_a_time_whatever_is_complete() {
+        let mut looking = Looking::new(LoadLook::TurnAt(60));
+        assert!(!looking.complete(10.0), "25 m, and no turn for it");
+        assert!(!looking.turns_at(59.9));
+        assert!(looking.turns_at(60.2));
+        assert!(!looking.turns_at(61.0), "only once");
+        assert_eq!(looking.radius(), Some(NEAR_RADII_M[0]));
+        assert!(!looking.complete(61.2));
+        assert_eq!(looking.after_s[0], Some(61.2 - 60.2));
+        assert_eq!(looking.view_s[..2], [Some(10.0), None]);
+        assert!(!Looking::new(LoadLook::ThenTurn).turns_at(1e9));
     }
 
     #[test]
