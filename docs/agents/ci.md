@@ -5,9 +5,12 @@
 **The `CI` workflow is disabled by hand, and stays off until the user switches it on** (owner, 2027-01-01). So a pull request has no checks to wait for, and there is no `client-windows` artifact: build the client on the machine that runs it. Wherever the docs say "merge on green CI", this applies instead:
 
 - **The known failures are listed in [#673](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/673):** every test that fails on `main`, with the machine it fails on. A full run on `main` makes the list.
-- **Before a merge,** run fmt, clippy and the tests the change can affect on our own machines ("Run the same split locally", below). Merge only if nothing fails that is not on the list. Say in the PR what ran and where.
+- **Before a merge,** run fmt, clippy and the tests of the code the change touches, on one of our own machines. Nobody waits for the full test set. Merge only if nothing fails that is not on the list. Say in the PR what ran and where.
+- **A change to how the world is made** also runs the determinism tests. One machine is enough; Windows and Linux are compared in the weekly run.
+- **Once a week, before the Sunday build,** run the full test set on `main`, on Linux and Windows ("Run the same split locally", below). A new failure goes on the list, with a ticket if it is a real fault.
+- **A saved picture that fails because the look changed on purpose** does not block, once the user has approved the new look. Put the test on the list. The pictures are made again in one go, and the user looks at them once.
 - **A test that is not on the list but also fails on `main`** is added to it, with the commit where it was seen.
-- **A change that fixes a listed test** takes it off the list. Approve a new picture only after the user has looked at it.
+- **A change that fixes a listed test** takes it off the list.
 - **A listed hole, crash or determinism fault is still a fault to fix.** The list says who does not have to fix it before merging, not that it is fine.
 
 The rest of this page describes CI as it runs when it is switched on.

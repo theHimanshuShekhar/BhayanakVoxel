@@ -13,17 +13,18 @@ Where to look:
 
 **World and visuals first, as fast as possible** (owner, 2027-01-01; the order is in [`docs/spec.md`](../spec.md), "Order of the work"). Until the home Planet's optimisation ([#661](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/661)) ends, costs are measured and written down, and do not hold a merge back. The visual showcase was dropped as a target on the same day, and older texts that say "after the showcase" mean "in its turn".
 
-- **Only these block a merge:**
-  - holes on the 4090 (`holes` in `gates.over`, or a hole in a stepped run);
-  - a run on the 4090 that crashes, hangs, stops on an error or runs out of memory;
-  - determinism (ADR 0003: the determinism tests and the hashes);
-  - the look: Primary's settled FLIP over 0.05 against the Reference's truth in a gating view (`primary-flip:VIEW` in `convergence.gi.gates.over`; owner, 2026-12-11): the five patch views (`golden`, `pit`, `room`, `water_shore`, `water_open`) and the sun-and-sky view `sun`. The three full-planet views and the motion score of #399 (run only with `--world-views`) are recorded, not gating;
-  - a failing test that is not a known failure ([`ci.md`](ci.md)).
+- **Only these block a merge** (loosened by the owner on 2027-01-01, for faster progress):
+  - the change does not build, or a test of the code it touches fails that is not a known failure ([`ci.md`](ci.md));
+  - a broken determinism test (ADR 0003). A Save keeps only the Edits, so if the same seed makes other ground, old Edits land in the wrong place;
+  - an open fault from the review that can crash the game, leave a hole or damage a Save;
+  - a change of the look that the user has not approved from pictures.
+- **No PR waits for the 4090.** Holes, crashes, hangs and running out of memory are looked for in the group run, after the merge. Such a fault gets a ticket at once, and is fixed or reverted before the next Sunday build. Other merges go on meanwhile. The author may still ask for a run before the merge when a crash or a hole is likely, for example when a new way of making ground becomes the default.
+- **FLIP is recorded, not gating.** This pauses ADR 0005's gate (Primary's settled FLIP at most 0.05) and does not change its target. A view over 0.05 goes on the list in #661.
 - **Everything else is recorded:** frame time, frame-thread CPU, pass times, soft misses, settle time, the time to control, the clouds' limits, the generation cost, and the memory limits (`memory` in `gates.over`). The run still ends with exit status 2 when one of these is over, so read `gates.over` for which. The numbers go in the PR comment and in `docs/perf/bench-history.md`. A clear rise also goes on the list in #661.
 - **Low-end runs are paused** until the overall optimisation ([#230](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/230)). Nobody runs `--profile low-end` for a merge, and `process_ram` and the low-end limits block nothing. A new budget still gets a floor and a unit test for it (`AGENTS.md`).
-- **The 4090's real-time run** happens once per group of 3 to 4 merged tickets, plus a labelled PR's own run. A group run is the full run; a `needs-stream-bench` PR's own run is the **quick run** (#708, below), or the full run if the PR can change how much ground is kept in memory.
+- **The 4090 runs once per group of 3 to 4 merged tickets:** `client bench` and the **quick run** (#708, below). The **full run**, which also measures memory, is made once a week, before the Sunday build.
 - **Two optimisation steps** (2027-01-01, replacing the two passes of 2026-12-30). The first (#661) follows the home Planet's world and visuals, and ends when every limit, the loading times included, is met on the 4090 at normal settings with no freezes. The second (#230) follows the Solar system's first places. It covers everything, the low end and the slowed-down 4090 (#400) included.
-- **From the end of the first step on, speed and memory on the 4090 block merges again.** A change that breaks a limit does not merge, unless the user allows an exception; the exception and its reason go in the PR.
+- **From the end of the first step on, speed, memory and FLIP on the 4090 block merges again.** A change that breaks a limit does not merge, unless the user allows an exception; the exception and its reason go in the PR.
   - It is checked **once per group of 3 to 4 merges**, not for each PR. A group that breaks a limit is bisected and fixed before the next group starts.
   - **Each land change also gets a quick check of its loading cost** on the dev box: `gen_cost`, against the last merged land.
 
@@ -31,13 +32,13 @@ The budgets below stay as they are: they are what the numbers are recorded again
 
 ## Which PRs are benchmarked
 
-The 4090 is slow (the real-time run takes tens of minutes). The cadence (owner, 2026-11-28; what blocks a merge is the section above):
+The 4090 is slow (the real-time run takes tens of minutes). No PR gets its own run before the merge (owner, 2027-01-01). A label says what the next group run must look at:
 
 | PR | What it gets |
 | --- | --- |
-| Shaders, passes, the tracer, the scene's GPU layout, GPU uploads | `needs-benchmark`: its own 4090 run of `client bench` before merge, for its hard floors; its timings are recorded. |
-| The loader, prefetch, eviction, the scene thread's streaming | `needs-stream-bench`: its own 4090 run before merge. The **quick run**, `client bench --streaming --real-time --quick`, for holes and stalls; the **full run** (no `--quick`), for its memory too, if it can change how much ground is kept in memory (below). |
-| Both kinds of change | Both labels. One real-time run answers both. |
+| Shaders, passes, the tracer, the scene's GPU layout, GPU uploads | `needs-benchmark`: the next group run includes `client bench`, and its numbers are read for this PR. |
+| The loader, prefetch, eviction, the scene thread's streaming | `needs-stream-bench`: the next group run includes the **quick run**, `client bench --streaming --real-time --quick`, and its holes and stalls are read for this PR. |
+| Both kinds of change | Both labels. |
 | A terrain or generator PR | Merges on green CI, plus the dev box's generation cost in µs per brick against the budget of #247: `cargo run --release -p planet-gen --example gen_cost -- --json out.json` (one thread, the spawn ring's level-0 bricks at the tall relief; median and spread, plus a range, a coast and a river set that are read and not gated). The PR posts its median against the baseline in `docs/terrain.md` ("Cost budget and the measure"). Until the end of the home Planet's optimisation (#661) the cost is recorded, not gating; after it, a cost over the budget blocks the merge (2026-12-30). |
 | Any other PR, including CPU-only work that is performance-sensitive (brick packing, the sim hot path) | Merges on green CI. The bench measures GPU passes and cannot see CPU-only work: CI targets and tests guard its throughput. |
 
@@ -45,29 +46,26 @@ The 4090 is slow (the real-time run takes tens of minutes). The cadence (owner, 
 
 **The quick run (#708).** `--streaming --real-time --quick` flies the same paths as the full run, but starts them when a player has control (the first frame with level 0 under the camera), not after the whole resident set is loaded, and no wait in it is for the whole set. About 25 minutes on the 4090 against about 100 (an estimate until the first run; the numbers go in [`bench-history.md`](../perf/bench-history.md), in the quick runs' own table). It judges holes, stalls and the paths' gates, and **not memory** (the scene and store peak, the process's memory), sizing, the fill time or the settle time: those gates are null in the report and listed in `gates.not_measured`. Null is not a pass.
 
-- A single PR with `needs-stream-bench` gets the quick run.
-- It gets the **full run** if it can change how much ground is kept in memory: the store's or the scene's budgets, eviction, the brick or index layout, or what is resident.
-- Group runs and final checks are full runs. So a rise in memory that nobody expected shows at the group run, **after** the merge.
+- Group runs are quick runs. The full run is made once a week and for a final check, so a rise in memory shows there, up to a week **after** the merge.
 - A quick run's frame-time, soft-miss and scene-lag figures are taken with the loader still working, so they are not set beside a full run's: they have their own table in the history.
 
-**A group run, in place of a run for each PR.** Once per group of 3 to 4 merged tickets, the orchestrator runs `client bench --streaming --real-time` (the full run) on the 4090 against `main`. It is not run for each PR.
+**A group run, in place of a run for each PR.** Once per group of 3 to 4 merged tickets, the orchestrator runs `client bench` and `client bench --streaming --real-time --quick` on the 4090 against `main`.
 
-- If a group run breaks a hard floor, the orchestrator bisects it with the merged commits' CI artifacts (`bench-pr.sh` with `SHA=<commit>`, a script on the orchestrator's machine and not in the repo) and fixes forward before the next group starts.
+- If a group run shows a hole, a crash, a hang or running out of memory, the orchestrator finds the commit (`bench-pr.sh` with `SHA=<commit>`, a script on the orchestrator's machine and not in the repo; while CI is off there are no artifacts, so build each commit). The fault is fixed or reverted before the next Sunday build.
 - ~~One optimisation pass per group, at the group boundary.~~ Superseded (owner, 2026-12-10): the steps are now the two in "What blocks a merge until the home Planet is optimised", above.
 
-**The PR body** says which label applies and why, which passes or gates it expects to change, and **what the 4090 must report** for it: the report fields and the limits they are held to (for example "`passes[shadows]` mean at most 0.4 ms; `streaming_real_time.gates.over` empty; `convergence.shadows.first_frame.flip.flip_mean`"). A ticket's acceptance names the fields in the same way. Until the showcase it says which of them are hard floors and which are recorded. A PR that deliberately changes a budget in `bench-budgets.toml` says so and why.
+**The PR body** says which label applies and why, which passes or gates it expects to change, and **what the 4090 must report** for it: the report fields and the limits they are held to (for example "`passes[shadows]` mean at most 0.4 ms; `streaming_real_time.gates.over` empty; `convergence.shadows.first_frame.flip.flip_mean`"). A ticket's acceptance names the fields in the same way. The numbers are read after the merge, in the group run. A PR that deliberately changes a budget in `bench-budgets.toml` says so and why.
 
 ## What the orchestrator does
 
-1. Check the PR's comments first, so that a head is not benched twice.
-2. Run on the 4090 (over SSH, from the PR head's `client-windows` CI artifact, with no `--no-fail`, so that the exit status shows the gates):
-   - `needs-benchmark`: `client.exe bench --out bench-out`.
-   - `needs-stream-bench`: `client.exe bench --streaming --real-time --quick --out bench-out` (one run); without `--quick` if the PR can change how much ground is kept in memory (above).
-   - Every group run and final check: `client.exe bench --streaming --real-time --out bench-out`.
+1. Look at the labels of the PRs merged since the last group run.
+2. Run on the 4090 (over SSH, with a release build of `main`, and no `--no-fail`, so that the exit status shows the gates):
+   - Every group: `client.exe bench --out bench-out`, then `client.exe bench --streaming --real-time --quick --out bench-out-quick` (one run).
+   - Once a week, before the Sunday build, and for a final check: `client.exe bench --streaming --real-time --out bench-out-full`.
    - Run either once per invocation: `--runs` defaults to 3 inside the process (1 with `--quick`), and the report keeps each run with the least and the most of every number (`min`, `max`) and gates on the worst. Low-end runs are paused (above).
    - A PR whose acceptance asks for convergence curves: add `--truth-spp 8192` (ADR 0005's baseline, about 2.5 minutes for the phase).
-3. Post `report.json` in a PR comment with a screenshot or two, and the fields the PR body asked for.
-4. A broken hard floor blocks the merge (see "What blocks a merge until the home Planet is optimised"). A pass or gate over its budget that is not a hard floor is recorded in the comment, and does not block. Remove the label once the report is in and no hard floor is broken; merge on green CI and review.
+3. Post the report in a comment on #661 with the PRs in the group, and the fields each labelled PR asked for.
+4. A hole, a crash, a hang or running out of memory gets a ticket at once (see "What blocks a merge until the home Planet is optimised"). Anything else over its budget is only recorded. Remove the labels once the report is in.
 
 Run a release build (the artifact is). A debug build's CPU side distorts the frame times. Do not run a bench while the owner is gaming; the 4090 runs with both clocks locked and the live wallpaper stopped (`bench-pr.sh` does it).
 
@@ -112,7 +110,7 @@ Other flags (`--size`, `--bias`, `--budgets`, `--truth-spp`, `--shadow-rays`, `-
 
 A pass is `within` when its **mean** over the run is at most its budget; `p95_ms` and `max_ms` are for stutter. The pass and total budgets (`[passes]`, `[gpu_total]`) are GPU milliseconds on the 4090 at 1440p output (1280x720 traced): `primary`, `reference` (one sample, catches a gross regression), `upscale`, `shadows`, `atmosphere`, `gi`, `denoise`, the totals, and, as CPU time, `edits` (the Edit stress's mean per frame, hardware acceleration-structure update included) and `edit_frame_thread` (its longest Edit). A pass with no budget is `no-budget`; a stage's budget is uncommented when its pass exists, named as the pass is.
 
-The `[streaming]` gates are held to the worst of the runs of `--streaming --real-time`, and `gates.over` names the ones that are over. Until the end of the home Planet's optimisation (#661) only `holes` among them blocks a merge; the rest are recorded (owner, 2027-01-01). In the convergence phase, `primary-flip:VIEW` is a hard floor and blocks a merge (owner, 2026-12-11) for the gated views (`views[].gated`); the full-planet views of #399 are recorded, not gating. All limits are in `bins/client/bench-budgets.toml`; do not copy them here.
+The `[streaming]` gates are held to the worst of the runs of `--streaming --real-time`, and `gates.over` names the ones that are over. Until the end of the home Planet's optimisation (#661) none of them blocks a merge: `holes` gets a ticket at once and the rest are recorded (owner, 2027-01-01). In the convergence phase, `primary-flip:VIEW` is a hard floor and blocks a merge (owner, 2026-12-11) for the gated views (`views[].gated`); the full-planet views of #399 are recorded, not gating. All limits are in `bins/client/bench-budgets.toml`; do not copy them here.
 
 In a quick run (`streaming_real_time.quick`, #708) `memory`, `process_ram` and `settle` are not measured: their gates (`scene_mib`, `store_bricks`, `process_ram_mib`, `process_ram_target_mib`, `settle_s`) are null and `gates.not_measured` lists them. `holes` is gated as in the full run.
 
