@@ -1607,8 +1607,8 @@ impl Planet {
         // found once: a brick with none near costs the scan of the texels.
         let river = {
             let mut part = parts::scope(Part::Water);
-            let near =
-                Near::build(&self.map, &samples.corners_with_neighbours(), samples.size).map(Rc::new);
+            let near = Near::build(&self.map, &samples.corners_with_neighbours(), samples.size)
+                .map(Rc::new);
             if near.is_none() {
                 part.book(Part::Search);
             }

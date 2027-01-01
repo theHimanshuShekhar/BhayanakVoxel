@@ -34,15 +34,11 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Instant;
 
-use brick_store::{
-    Brick, BrickCoord, BrickSource, Family, Memoized, VOXELS_PER_METRE, WaterEntry,
-};
+use brick_store::{Brick, BrickCoord, BrickSource, Family, Memoized, VOXELS_PER_METRE, WaterEntry};
 use planet_gen::parts::{self, PARTS, Part};
 use planet_gen::planet::levers::Levers;
 use planet_gen::planet::{PLANT_LEVELS_FLOOR, Planet, PlanetSource};
-use planet_gen::world_map::{
-    NO_LAKE, SEA_LEVEL, WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap, cache,
-};
+use planet_gen::world_map::{NO_LAKE, SEA_LEVEL, WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap, cache};
 use render::WaterTier;
 use render::lod::{Bands, Horizon, Reach, brick_distance};
 
@@ -263,10 +259,7 @@ fn unit(v: [f64; 3]) -> [f64; 3] {
 }
 
 /// The land texel in the middle (in the map's order) of those that `wanted` takes.
-fn middle(
-    map: &WorldMap,
-    wanted: impl Fn(usize, u32, u32) -> bool,
-) -> Option<(usize, u32, u32)> {
+fn middle(map: &WorldMap, wanted: impl Fn(usize, u32, u32) -> bool) -> Option<(usize, u32, u32)> {
     let mut found = Vec::new();
     for face in 0..6 {
         for j in 0..map.size() {
@@ -380,8 +373,8 @@ fn family(
         for side in [Some(0), past.then_some(1)].into_iter().flatten() {
             tally.made[side] += made as f64;
             tally.kept[side] += kept as f64;
-            for kind in 0..KINDS {
-                tally.time[kind][side] += time[kind];
+            for (sum, &took) in tally.time.iter_mut().zip(&time) {
+                sum[side] += took;
             }
         }
     }
@@ -484,13 +477,7 @@ fn column(
 /// `[place][level][setting]`, the sums of one round's columns over their number.
 type Round = Vec<Vec<Column>>;
 
-fn report(
-    cameras: &[Camera],
-    depth: &str,
-    rounds: &[Round],
-    columns: usize,
-    out: &str,
-) {
+fn report(cameras: &[Camera], depth: &str, rounds: &[Round], columns: usize, out: &str) {
     let n = rounds.len() as f64;
     let mut csv = String::from(
         "place,plant_depth,setting,level,columns,made,made_past,kept,kept_past,cpu_s,cpu_past_s",
@@ -618,9 +605,7 @@ fn main() {
     }
     assert!(columns > 0, "--columns is at least 1");
     let depth = if low { "low-end" } else { "normal" };
-    let out = out.unwrap_or_else(|| {
-        format!("far-cost-{}.csv", if low { "low" } else { "normal" })
-    });
+    let out = out.unwrap_or_else(|| format!("far-cost-{}.csv", if low { "low" } else { "normal" }));
 
     let began = Instant::now();
     // Only the game's own map is read from and written to the game's cache.
