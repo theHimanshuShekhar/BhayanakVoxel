@@ -118,7 +118,7 @@ A template that grows Plants, such as an oak, a spruce, kelp or a fern, with its
 _Avoid_: Species, tree type
 
 **Canopy**:
-How the trees of a far forest look (levels 7 and 8): one bumpy, coloured surface in the place of single grown trees, with a dome for each tree that would stand there (#793).
+How the trees of a far forest look: one bumpy, coloured surface in the place of single grown trees, with a dome for each tree that would stand there.
 _Avoid_: Billboard, impostor
 
 **Old forest**:
