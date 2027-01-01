@@ -1,0 +1,24 @@
+# The line between single trees (level 6) and the canopy (level 7), #793. Throwaway.
+# At `two-2` and 1440 rows, level 7 starts 3.29 km from the camera. The camera starts 2.5 km
+# before the forest edge, 300 m up, and flies 700 m towards it in 10 s, so the line crosses the
+# forest from 0.8 km to 1.5 km past its edge.
+
+[flight]
+fps = 30
+size = [2560, 1440]
+scale = 0.5
+weather = "cumulus"
+clearance = 0
+ease = false
+
+[[key]]
+at = { tour = "forest hills", height = 300 }
+look = { tour = "forest line end" }
+time = 0.5
+cover = 0.15
+
+[[key]]
+at = { tour = "forest line end", height = 300 }
+look = { tour = "forest line end" }
+time = 0.5
+duration = 10

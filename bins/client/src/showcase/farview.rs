@@ -249,6 +249,20 @@ pub fn queue() -> Vec<Plan> {
         // Last: the proof pictures of the mixes showed next to no gain (2027-01-01).
         mix("mountains-mix", "mountains"),
         mix("coast-mix", "coast"),
+        // The line between single trees (level 6) and the canopy (level 7), #793: the same
+        // path twice, and a clip of the shot file's own flight. Picked with `-Runs`.
+        plan(
+            "line-trees",
+            "line",
+            "",
+            vec![step(TWO_2, &[BASE], &[BASE], 560.0)],
+        ),
+        plan(
+            "line-canopy",
+            "line",
+            "canopy",
+            vec![step(TWO_2, &[BASE], &[BASE], 200.0)],
+        ),
     ]
 }
 
@@ -444,7 +458,12 @@ struct Session<'a> {
     noon: Pose,
     low: Pose,
     ground_up: V3,
+    /// The shot file's flight at twice [`PATH_FPS`], for the runs that film it; else empty.
+    path: Vec<Pose>,
 }
+
+/// The pictures a second of a path clip.
+const PATH_FPS: f64 = 30.0;
 
 /// The height of the sun in a low-sun still. Morning, because in the one place tried, an evening
 /// sun under about 30 degrees gave no sunlight on any ground in view (cause not found).
@@ -540,6 +559,14 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     world.set_scene_paging(gpu.scene_paging());
     gpu.take_hardware_updates();
     let ground_up = noon.camera().horizon_up;
+    let path = if plan.place == "line" {
+        let halves = (flight.duration() * PATH_FPS * 2.0).round() as u32;
+        (0..halves)
+            .map(|n| flight.pose_at(f64::from(n) / (2.0 * PATH_FPS), Some(ground)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let fit = SkyFit::at_spawn(latitude_degrees(setup.spawn.position));
     let date = render.date.unwrap_or(PINNED_DATE);
     // A low sun is a height, not a clock time: the sun's path differs from camera to camera. The
@@ -566,6 +593,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         noon,
         low,
         ground_up,
+        path,
     };
     eprintln!(
         "{}: world made in {:.0} s; {} settings to do",
@@ -747,6 +775,9 @@ impl Session<'_> {
 
     /// The moving clips of one look: a walk sideways and a flight, or the flight alone high up.
     fn clips(&mut self, dir: &Path, look: Look) -> Result<(), Box<dyn Error>> {
+        if !self.path.is_empty() {
+            return self.path_clip(dir, look);
+        }
         const FPS: f64 = 30.0;
         let frames = if self.args.quick { 6 } else { 90 };
         let start = self.noon.camera();
@@ -791,6 +822,57 @@ impl Session<'_> {
         }
         // Back for the next look.
         self.update(&start, Duration::from_secs(60))?;
+        Ok(())
+    }
+}
+
+impl Session<'_> {
+    /// The flight of the shot file, each picture filled before it is drawn, so that what changes
+    /// from picture to picture is the camera and the line between levels, not late loading. With
+    /// `--quick`, five pictures from the start to the end.
+    fn path_clip(&mut self, dir: &Path, look: Look) -> Result<(), Box<dyn Error>> {
+        let to = dir.join(format!("{}-flight", look.name));
+        std::fs::create_dir_all(&to)?;
+        let path = self.path.clone();
+        let pictures = path.len() / 2;
+        let wanted: Vec<usize> = if self.args.quick {
+            (0..5).map(|n| n * (pictures - 1) / 4).collect()
+        } else {
+            (0..pictures).collect()
+        };
+        let start = path[0];
+        self.update(&start.camera(), Duration::from_secs(60))?;
+        self.still(&start, &start.camera());
+        // All waits together: a path that loads slowly must not take the session.
+        let until = Instant::now() + Duration::from_secs(900);
+        let mut late = 0;
+        for n in wanted {
+            let camera = path[2 * n].camera();
+            let wait = until.saturating_duration_since(Instant::now());
+            let (full, _) = self.update(
+                &camera,
+                wait.clamp(Duration::from_millis(20), Duration::from_secs(120)),
+            )?;
+            late += u32::from(!full);
+            self.gpu.set_water_time(n as f64 / PATH_FPS);
+            // Two drawn frames a picture, as a game at 60 has them, with the history kept. A
+            // quick run jumps, so it settles the history first.
+            if self.args.quick {
+                for _ in 0..8 {
+                    self.gpu.draw_upscaled(&camera);
+                }
+            } else {
+                self.gpu
+                    .draw_upscaled(&path[(2 * n).saturating_sub(1)].camera());
+            }
+            let image = self.gpu.render_upscaled(&camera);
+            write_png(&to.join(format!("{n:04}.png")), &image)?;
+        }
+        eprintln!(
+            "{}: flight drawn, {late} pictures before the view was full",
+            self.plan.id
+        );
+        self.update(&start.camera(), Duration::from_secs(60))?;
         Ok(())
     }
 }
