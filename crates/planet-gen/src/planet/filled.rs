@@ -148,7 +148,6 @@ pub(super) struct FilledBrick {
 }
 
 impl Planet {
-    /// Makes every brick Voxel by Voxel from now on, or not: the two must have the same bytes.
     /// Whether the bricks of mip `level` can be the fill's: the level has tiles, none of which
     /// reaches too far off its face, and no canopy tints its ground.
     /// True of every level from 0 up to some level, and false above it.
@@ -877,19 +876,14 @@ mod tests {
         }
     }
 
-    /// The vines' skin laid on the fill gives the bytes of the Voxel-by-Voxel ground: on steep
-    /// ground in a Biome with vines, at every level that has skin, on any number of threads.
-    /// Level 8 has none: the noise of the vines' patches never reaches its threshold there.
+    /// Places with steep rock in a Biome with vines, by the map alone, in the order of points
+    /// spread evenly over `planet`. (Test Planet 1's vined ground is too gentle for any skin of
+    /// its own.)
     // The points only choose where to look: nothing of the ground follows from their last bit.
     #[allow(clippy::disallowed_methods)]
-    #[test]
-    fn the_skin_laid_on_the_fill_has_the_bytes_of_the_voxel_by_voxel_ground() {
-        use std::sync::atomic::Ordering;
+    fn vined_places(planet: &Planet) -> Vec<[f64; 3]> {
         const POINTS: u32 = 400_000;
-        let planet = Planet::new(WorldMap::for_tests(3));
         let table = crate::biomes::table();
-        // Places with steep rock in a Biome with vines, by the map alone. (Test Planet 1's vined
-        // ground is too gentle for any skin of its own.)
         let points: Vec<u32> = (0..POINTS).collect();
         let found = machine::par_map(&points, 1000, machine::threads(), |&k| {
             let y = 1.0 - 2.0 * (f64::from(k) + 0.5) / f64::from(POINTS);
@@ -903,19 +897,44 @@ mod tests {
             let vines = vines.fold(0.0, |all, (&b, w)| all + w * table.get(b).vines);
             (fields.elevation > 20.0 && blend.slope >= 0.6 && vines > 0.2).then_some(up)
         });
-        let places: Vec<[f64; 3]> = found.into_iter().flatten().collect();
-        let skin = |brick: &Brick| {
-            (0..512)
-                .map(|i| [i % 8, i / 8 % 8, i / 64].map(|c: u32| c as u8))
-                .filter(|&local| brick.get(local) == Some(CLIFF_VINE))
-                .count()
-        };
+        found.into_iter().flatten().collect()
+    }
+
+    /// The Voxels of the vines in the brick.
+    fn skin(brick: &Brick) -> usize {
+        (0..512)
+            .map(|i| [i % 8, i / 8 % 8, i / 64].map(|c: u32| c as u8))
+            .filter(|&local| brick.get(local) == Some(CLIFF_VINE))
+            .count()
+    }
+
+    /// The bricks of `level`, by the fill or, if `off`, Voxel by Voxel.
+    fn ground_of(
+        planet: &Planet,
+        level: u8,
+        bricks: &[BrickCoord],
+        off: bool,
+        threads: usize,
+    ) -> Vec<Brick> {
+        planet
+            .filled
+            .off
+            .store(off, std::sync::atomic::Ordering::Relaxed);
+        machine::par_map(bricks, 1, threads, |&coord| {
+            planet.terrain(usize::from(level), coord)
+        })
+    }
+
+    /// The vines' skin laid on the fill gives the bytes of the Voxel-by-Voxel ground: on steep
+    /// ground in a Biome with vines, at every level that has skin, on any number of threads.
+    /// Level 8 has none: the noise of the vines' patches never reaches its threshold there.
+    #[test]
+    fn the_skin_laid_on_the_fill_has_the_bytes_of_the_voxel_by_voxel_ground() {
+        let planet = Planet::new(WorldMap::for_tests(3));
+        let places = vined_places(&planet);
         for level in 0..8u8 {
-            let made = |bricks: &[BrickCoord], off: bool, threads: usize| {
-                planet.filled.off.store(off, Ordering::Relaxed);
-                machine::par_map(bricks, 1, threads, |&coord| {
-                    planet.terrain(usize::from(level), coord)
-                })
+            let made = |bricks: &[BrickCoord], off, threads| {
+                ground_of(&planet, level, bricks, off, threads)
             };
             // The first two regions, in the order of the places, whose ground has skin.
             let (mut bricks, mut slow) = (Vec::new(), Vec::new());
@@ -945,6 +964,63 @@ mod tests {
             assert!(painted > 0, "no skin compared at level {level}");
             for threads in [1, 4, machine::threads()] {
                 let fast = made(&bricks, false, threads);
+                for ((a, b), &coord) in fast.iter().zip(&slow).zip(&bricks) {
+                    assert!(a == b, "level {level} {coord:?} on {threads} threads");
+                }
+            }
+        }
+    }
+
+    /// Where a region may have both vines and a Cave, the skin laid on the fill, and the Cave
+    /// carved from that, give the bytes of the Voxel-by-Voxel ground.
+    #[test]
+    fn a_region_with_vines_and_a_cave_has_the_bytes_of_the_voxel_by_voxel_ground() {
+        let planet = Planet::new(WorldMap::for_tests(3));
+        let places = vined_places(&planet);
+        // None of the regions round these places has both at level 0.
+        for level in [2, 3u8] {
+            // The region of each place and the ones that touch it, in the order of the places.
+            let step = Region::BRICKS as i32;
+            let mut seen = BTreeSet::new();
+            let near: Vec<BrickCoord> = places
+                .iter()
+                .flat_map(|&up| {
+                    let first = Region::holding(level, home(&planet, up, level)).first;
+                    (0..27).map(move |i| {
+                        let by = [i % 3, i / 3 % 3, i / 9].map(|c: i32| (c - 1) * step);
+                        std::array::from_fn(|a| first[a] + by[a])
+                    })
+                })
+                .filter(|&first| seen.insert(first))
+                .map(BrickCoord)
+                .collect();
+            let both: Vec<bool> = machine::par_map(&near, 16, machine::threads(), |&first| {
+                planet.fill_plan(level, first).1.kind == Kind::SkinCave
+            });
+            // The first of them that has both on show.
+            let mut both = near.iter().zip(both).filter(|(_, both)| *both);
+            let (bricks, slow, painted, carved) = both
+                .find_map(|(&first, _)| {
+                    let bricks: Vec<BrickCoord> = Region::holding(level, first).coords().collect();
+                    let slow = ground_of(&planet, level, &bricks, true, machine::threads());
+                    let painted: usize = slow.iter().map(skin).sum();
+                    // Voxels of the fill's ground, with its skin, that the Cave took away.
+                    let at: Vec<usize> = (0..bricks.len()).collect();
+                    let taken = machine::par_map(&at, 8, machine::threads(), |&at| {
+                        let mut whole = planet.fill_brick(level, bricks[at]).brick();
+                        planet.lay_skin(usize::from(level), bricks[at], &mut whole);
+                        (0..512)
+                            .map(|i| [i % 8, i / 8 % 8, i / 64].map(|c: u32| c as u8))
+                            .filter(|&v| whole.get(v).is_some() && slow[at].get(v).is_none())
+                            .count()
+                    });
+                    let carved: usize = taken.into_iter().sum();
+                    (painted > 0 && carved > 0).then_some((bricks, slow, painted, carved))
+                })
+                .unwrap_or_else(|| panic!("level {level}: no region with both"));
+            println!("level {level}: {painted} Voxels of skin, {carved} carved");
+            for threads in [1, 4, machine::threads()] {
+                let fast = ground_of(&planet, level, &bricks, false, threads);
                 for ((a, b), &coord) in fast.iter().zip(&slow).zip(&bricks) {
                     assert!(a == b, "level {level} {coord:?} on {threads} threads");
                 }
