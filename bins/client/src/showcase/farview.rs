@@ -74,8 +74,9 @@ const PLAIN_3: Setting = setting("plain-3", 3.0, 3.0);
 const PLAIN_2: Setting = setting("plain-2", 2.0, 2.0);
 
 impl Setting {
-    fn bands(self) -> Bands {
-        Bands::standard(f64::from(self.near)).coarser_past(
+    /// `coarser` multiplies both biases: 1 but for a proof run on a machine with little memory.
+    fn bands(self, coarser: f32) -> Bands {
+        Bands::standard(f64::from(self.near * coarser)).coarser_past(
             100.0 * VOXELS_PER_METRE,
             f64::from(self.far) / f64::from(self.near),
         )
@@ -253,7 +254,7 @@ fn run_end(now: f64, plan: &Plan, soft_end: f64) -> f64 {
 
 const USAGE: &str = "usage: client far-view plan\n       \
     client far-view run --run ID --shots DIR --out DIR --soft-end UNIX --hard-end UNIX\n           \
-    [--width N] [--settings a,b] [--no-clips] [--quick]\n       \
+    [--width N] [--settings a,b] [--coarser N] [--no-clips] [--quick]\n       \
     client far-view index --out DIR";
 
 #[derive(Debug)]
@@ -267,6 +268,8 @@ struct Args {
     /// Only these settings, if not empty (for a proof run on a small machine).
     settings: Vec<String>,
     clips: bool,
+    /// Every bias times this (for a proof run).
+    coarser: f32,
     /// Few clip, timing and shimmer frames (for a proof run).
     quick: bool,
 }
@@ -288,6 +291,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         width: WIDTH,
         settings: Vec::new(),
         clips: true,
+        coarser: 1.0,
         quick: false,
     };
     let mut args = args;
@@ -302,12 +306,16 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--width" => parsed.width = value()?.parse().map_err(|e| format!("{e}"))?,
             "--settings" => parsed.settings = value()?.split(',').map(str::to_string).collect(),
             "--no-clips" => parsed.clips = false,
+            "--coarser" => parsed.coarser = value()?.parse().map_err(|e| format!("{e}"))?,
             "--quick" => parsed.quick = true,
             other => return Err(format!("unknown option {other}")),
         }
     }
     if !(64..=2560).contains(&parsed.width) {
         return Err(format!("--width is {}, not 64 to 2560", parsed.width));
+    }
+    if !(1.0..=8.0).contains(&parsed.coarser) {
+        return Err(format!("--coarser is {}, not 1 to 8", parsed.coarser));
     }
     Ok(parsed)
 }
@@ -478,7 +486,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let low = flight.pose_at(flight.duration(), Some(ground));
     // Before the first change of bands, which builds the scene again with it.
     render::lod::keep_in_picture(picture(&noon.camera(), args.width));
-    world.set_bands(todo.steps[0].setting.bands())?;
+    world.set_bands(todo.steps[0].setting.bands(args.coarser))?;
 
     let mut gpu =
         Offscreen::with_resolution(Resolution::scaled(render.size, render.scale), world.scene())?;
@@ -568,7 +576,7 @@ impl Session<'_> {
     fn step(&mut self, step: &Step, cap: Duration) -> Result<bool, Box<dyn Error>> {
         let name = step.setting.name;
         let began = Instant::now();
-        if let Some(update) = self.world.set_bands(step.setting.bands())? {
+        if let Some(update) = self.world.set_bands(step.setting.bands(self.args.coarser))? {
             self.gpu.update_scene(self.world.scene(), &update)?;
         }
         let camera = self.noon.camera();
