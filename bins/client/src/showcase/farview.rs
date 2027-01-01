@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use brick_store::VOXELS_PER_METRE;
 use planet_gen::planet::Planet;
-use render::daylight::{DaySky, PINNED_DATE, SkyFit, golden_hour, latitude_degrees};
+use render::daylight::{DaySky, PINNED_DATE, SkyFit, latitude_degrees};
 use render::far_look::{self, FarLook};
 use render::lod::{Bands, InPicture, LEVELS};
 use render::{Camera, Offscreen, Resolution};
@@ -432,6 +432,32 @@ struct Session<'a> {
     ground_up: V3,
 }
 
+/// The height of the sun in a low-sun still. Morning, because in the one place tried, an evening
+/// sun under about 30 degrees gave no sunlight on any ground in view (cause not found).
+const LOW_SUN_DEGREES: f64 = 24.0;
+
+/// The morning time of day with the sun `degrees` up, or three quarters of its noon height if that
+/// is less (a winter noon can be lower than `degrees`); none if the sun does not rise.
+fn morning_at(fit: &SkyFit, date: u32, latitude: f64, degrees: f64) -> Option<f64> {
+    let up = |t: f64| f64::from(DaySky::on(fit, t, date, latitude).sun_elevation_degrees());
+    let noon = up(0.5);
+    if noon <= 0.0 {
+        return None;
+    }
+    let degrees = degrees.min(0.75 * noon);
+    // The sun only climbs from midnight to noon.
+    let (mut before, mut after) = (0.0, 0.5);
+    for _ in 0..40 {
+        let mid = 0.5 * (before + after);
+        if up(mid) < degrees {
+            before = mid;
+        } else {
+            after = mid;
+        }
+    }
+    Some(after)
+}
+
 fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let plan = queue()
         .into_iter()
@@ -502,12 +528,11 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let ground_up = noon.camera().horizon_up;
     let fit = SkyFit::at_spawn(latitude_degrees(setup.spawn.position));
     let date = render.date.unwrap_or(PINNED_DATE);
-    // A low sun is a height, not a clock time: a camera in the other hemisphere from the Spawn has
-    // winter, and the shot file's evening time is after sunset there. The evening time with the
-    // sun 8 degrees up; the shot file's where the sun never gets so high.
+    // A low sun is a height, not a clock time: the sun's path differs from camera to camera. The
+    // shot file's time where the sun never gets that high.
     let latitude = latitude_degrees(noon.position);
     let mut low = low;
-    low.time_of_day = golden_hour(&fit, date, latitude, false).unwrap_or(low.time_of_day);
+    low.time_of_day = morning_at(&fit, date, latitude, LOW_SUN_DEGREES).unwrap_or(low.time_of_day);
     let sun = |t: f64| DaySky::on(&fit, t, date, latitude).sun_elevation_degrees();
     eprintln!(
         "{}: sun {:.0} degrees up at noon, {:.0} degrees in the low-sun still",
@@ -945,6 +970,27 @@ mod tests {
         let plain = forest.only(|s| s.setting == PLAIN_2);
         assert_eq!(plain.steps[0].fill_s, 150.0);
         assert_eq!(forest.only(|_| true).guess_s(), forest.guess_s());
+    }
+
+    #[test]
+    fn the_low_sun_is_a_morning_sun_in_summer_and_in_winter() {
+        // A southern Spawn, so a northern camera has winter.
+        let fit = SkyFit::at_spawn(-40.0);
+        for latitude in [45.0, 0.0, -30.0, -60.0] {
+            let up = |t: f64| {
+                f64::from(DaySky::on(&fit, t, PINNED_DATE, latitude).sun_elevation_degrees())
+            };
+            let t = morning_at(&fit, PINNED_DATE, latitude, LOW_SUN_DEGREES).unwrap();
+            let want = LOW_SUN_DEGREES.min(0.75 * up(0.5));
+            assert!(t < 0.5, "{t}");
+            assert!(
+                (up(t) - want).abs() < 0.2,
+                "{latitude}: {} not {want}",
+                up(t)
+            );
+        }
+        // The polar night.
+        assert_eq!(morning_at(&fit, PINNED_DATE, 85.0, LOW_SUN_DEGREES), None);
     }
 
     #[test]

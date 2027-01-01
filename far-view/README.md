@@ -116,10 +116,12 @@ finer near a level boundary than the clips of the first. Stills are not affected
 Each look listed has a noon still, a low-sun still, GPU times and a shimmer number. "walk" is 3 s sideways
 at 1.5 m/s. "flight" is 3 s forward at 20 m/s and up at 5 m/s (600 m/s for the high view). Both are 30 fps.
 
-The low-sun still has the sun 8 degrees up in the evening, worked out for each camera. A fixed
-clock time cannot do this: a camera in the other hemisphere from the Spawn has winter, and an
-evening time can be after sunset there. In winter the "noon" sun is also low (about 22 degrees at
-45 degrees latitude).
+The low-sun still has the sun 24 degrees up in the **morning**, worked out for each camera (in
+winter, three quarters of the noon height if that is less). It is not the evening for a reason: in the one place tried (forest), an evening sun at 27 degrees or lower gave
+no sunlight on any ground in view, and no tree shadows. A morning sun at 24 degrees, and an evening
+sun at 43, did. Loading all round and clearing the clouds did not change the dark picture. The cause
+is not found; my shader changes do not touch direct sunlight. **Look at the first low-sun picture of
+each place**: a morning sun may be blocked somewhere else.
 
 | Setting | Looks (forest, mountains, coast, high) | Clips |
 | --- | --- | --- |
