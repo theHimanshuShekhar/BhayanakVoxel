@@ -8,6 +8,7 @@
 //! `docs/showcase.md` says how to record a video.
 
 pub mod farview;
+mod farview_probe;
 pub mod flight;
 pub mod offline;
 pub mod places;

@@ -335,6 +335,10 @@ pub fn main(mut args: impl Iterator<Item = String>) -> ExitCode {
             Ok(0)
         }
         "run" => parse(args).map_err(Into::into).and_then(|args| run(&args)),
+        "probe" => {
+            let shot = args.next().unwrap_or_else(|| "far-view/forest.toml".into());
+            super::farview_probe::run(Path::new(&shot))
+        }
         "index" => parse(args)
             .map_err(Box::<dyn Error>::from)
             .and_then(|args| {
@@ -513,8 +517,12 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let flight = Flight::new(&keys, script.settings(&places))?;
     let ground = places.ground();
     let ground: &dyn Fn(V3) -> f64 = &ground;
-    let noon = flight.pose_at(0.0, Some(ground));
+    let mut noon = flight.pose_at(0.0, Some(ground));
     let low = flight.pose_at(flight.duration(), Some(ground));
+    // Diagnosis (evening sun): `BHAYANAK_PROBE_FLIP=1` looks at the same ground from the far side.
+    if std::env::var_os("BHAYANAK_PROBE_FLIP").is_some() {
+        noon = super::farview_probe::flipped(noon, 2_000.0);
+    }
     // Before the first change of bands, which builds the scene again with it.
     render::lod::keep_in_picture(picture(&noon.camera(), args.width));
     world.set_bands(todo.steps[0].setting.bands(args.coarser))?;
@@ -644,6 +652,40 @@ impl Session<'_> {
             format!("{name}-NOT-FULL")
         });
         std::fs::create_dir_all(&dir)?;
+        // Diagnosis (evening sun): `BHAYANAK_PROBE_SUNS=e43,e27,m24` draws those suns and no more.
+        if let Ok(suns) = std::env::var("BHAYANAK_PROBE_SUNS") {
+            let latitude = latitude_degrees(self.noon.position);
+            for sun in suns.split(',') {
+                let (half, degrees) = sun.split_at(1);
+                let time = super::farview_probe::time_at(
+                    &self.fit,
+                    latitude,
+                    degrees.parse()?,
+                    half == "m",
+                )
+                .ok_or("the sun never gets that high")?;
+                let mut pose = self.noon;
+                pose.time_of_day = time;
+                let camera = pose.camera();
+                let image = self.still(&pose, &camera);
+                write_png(&dir.join(format!("sun-{sun}.png")), &image)?;
+                let key = self.gpu.key_light(&camera);
+                let up = render::daylight::LocalFrame::of(&camera).up;
+                let over: f32 = (0..3)
+                    .map(|a| key.light.direction()[a] * up[a] as f32)
+                    .sum();
+                eprintln!(
+                    "sun {sun}: time {time:.4}, key over horizon {:.2}, moon {}, radiance {:?}, dir {:?}",
+                    over.asin().to_degrees(),
+                    key.is_moon,
+                    key.radiance,
+                    key.light.direction()
+                );
+                let faces = super::farview_probe::faces(&self.gpu.gbuffer(), key.light.direction());
+                write_png(&dir.join(format!("faces-{sun}.png")), &faces)?;
+            }
+            return Ok(full);
+        }
         for &look in step.looks {
             set_look(look);
             let (noon, low) = (self.noon, self.low);
