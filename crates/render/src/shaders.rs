@@ -51,6 +51,8 @@ pub const SHADE: &str = concat!(
     "\n",
     include_str!("shaders/water.wgsl"),
     "\n",
+    include_str!("shaders/sun.wgsl"),
+    "\n",
     include_str!("shaders/shade.wgsl"),
     "\n",
     include_str!("shaders/gi.wgsl")
@@ -79,6 +81,8 @@ pub const PATHTRACE: &str = concat!(
     include_str!("shaders/water_waves.wgsl"),
     "\n",
     include_str!("shaders/water.wgsl"),
+    "\n",
+    include_str!("shaders/sun.wgsl"),
     "\n",
     include_str!("shaders/pathtrace.wgsl")
 );
@@ -362,22 +366,26 @@ mod tests {
         );
         // The smooth normal reads the Planet through `solid_at` of trace.wgsl, and the light is
         // drawn from what primary visibility found: the only rays of `shade.wgsl` are the sun's
-        // shadow rays, in `shadows`, one call of occluded() (trace()'s question of how much light
-        // gets through anything in the way, foliage included, which the hardware backend answers
-        // with ray queries) in a loop over `frame.light.w` rays, and nothing else there casts one
-        // (the bounce's and the emitters' are `gi.wgsl`'s).
+        // shadow rays, in `shadows`, one call of sun_seen() (`sun.wgsl`: occluded(), trace()'s
+        // question of how much light gets through anything in the way, foliage included, which the
+        // hardware backend answers with ray queries) in a loop over `frame.light.w` rays, and
+        // nothing else there casts one (the bounce's and the emitters' are `gi.wgsl`'s).
         let kernel = include_str!("shaders/shade.wgsl");
-        let calls = kernel
-            .lines()
-            .filter(|l| !l.trim().starts_with("//") && l.contains("occluded("))
-            .count();
-        assert_eq!(calls, 1);
+        let calls = |source: &str, call: &str| {
+            source
+                .lines()
+                .filter(|l| !l.trim().starts_with("//") && l.contains(call))
+                .count()
+        };
+        assert_eq!(calls(kernel, "occluded("), 0);
+        assert_eq!(calls(kernel, "sun_seen("), 1);
+        assert_eq!(calls(include_str!("shaders/sun.wgsl"), "occluded("), 1);
         let shadows = kernel
             .split("fn shadows(")
             .nth(1)
             .and_then(|rest| rest.split("\nfn ").next())
             .expect("a shadows kernel");
-        assert!(shadows.contains("occluded(leave("));
+        assert!(shadows.contains("sun_seen("));
         assert!(shadows.contains("for (var k = 0u;") && shadows.contains("frame.light.w"));
     }
 
@@ -705,7 +713,7 @@ mod tests {
 
     /// The shader files, all of them known: a new one is neither of a view nor checked until it is
     /// listed here.
-    const FILES: [&str; 26] = [
+    const FILES: [&str; 27] = [
         "trace.wgsl",
         // The hardware backend's boxes, made on the GPU (#236): lights nothing, joined to trace.wgsl by `boxes`.
         "hw_boxes.wgsl",
@@ -748,6 +756,9 @@ mod tests {
         // light is the "Water" row's.
         "water_waves.wgsl",
         "water.wgsl",
+        // The sun's rules that both views share (#806): joined to `SHADE` and `PATHTRACE`, and
+        // checked with each.
+        "sun.wgsl",
     ];
 
     /// Whether `line` (trimmed, code) contains `needle` as a call or member, not in `fn needle(`.
@@ -770,7 +781,7 @@ mod tests {
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("primary.wgsl", include_str!("shaders/primary.wgsl")),
     ];
-    const SHADE_FILES: [(&str, &str); 13] = [
+    const SHADE_FILES: [(&str, &str); 14] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
@@ -788,6 +799,7 @@ mod tests {
         ),
         ("water_waves.wgsl", include_str!("shaders/water_waves.wgsl")),
         ("water.wgsl", include_str!("shaders/water.wgsl")),
+        ("sun.wgsl", include_str!("shaders/sun.wgsl")),
         ("shade.wgsl", include_str!("shaders/shade.wgsl")),
         ("gi.wgsl", include_str!("shaders/gi.wgsl")),
     ];
@@ -801,7 +813,7 @@ mod tests {
         ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ("clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     ];
-    const PATHTRACE_FILES: [(&str, &str); 10] = [
+    const PATHTRACE_FILES: [(&str, &str); 11] = [
         ("trace.wgsl", include_str!("shaders/trace.wgsl")),
         ("common.wgsl", include_str!("shaders/common.wgsl")),
         ("sampling.wgsl", include_str!("shaders/sampling.wgsl")),
@@ -814,6 +826,7 @@ mod tests {
         ("emitters.wgsl", include_str!("shaders/emitters.wgsl")),
         ("water_waves.wgsl", include_str!("shaders/water_waves.wgsl")),
         ("water.wgsl", include_str!("shaders/water.wgsl")),
+        ("sun.wgsl", include_str!("shaders/sun.wgsl")),
         ("pathtrace.wgsl", include_str!("shaders/pathtrace.wgsl")),
     ];
 

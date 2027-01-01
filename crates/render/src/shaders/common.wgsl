@@ -20,7 +20,8 @@ struct Frame {
     // first), the seed of the random numbers, the debug view (0 is the lit image), then the
     // number of samples in the batch (0 is 1).
     params: vec4<u32>,
-    // Where in its pixel primary visibility traces its ray, (0, 0) to (1, 1), then two unused.
+    // Where in its pixel primary visibility traces its ray, (0, 0) to (1, 1), then the height of
+    // the output image in pixels (sun.wgsl), then one unused.
     jitter: vec4<f32>,
     // The local up (a unit vector, the camera's `horizon_up`) that the gradient sky (the atmosphere
     // off, sky.wgsl) is a gradient along, then one unused.

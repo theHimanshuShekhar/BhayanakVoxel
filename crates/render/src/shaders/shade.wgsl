@@ -175,6 +175,10 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
             var shoot = false;
             var lobe = 0.0;
             var water_shadow = false;
+            // For ground turned from the sun only by its cube face (sun.wgsl, #806): its share of
+            // the sun, and how far the ray rises along the smooth normal before it turns to the sun.
+            var part = 1.0;
+            var rise = 0.0;
             if leaf {
                 // lighting: Leaf translucency
                 lobe = leaf_lobe(normal, hit.normal, to_sun, true);
@@ -188,6 +192,14 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
             } else if dot(hit.normal, to_sun) > 0.0 && (facing > 0.0 || !per_sample) {
                 shoot = true;
                 lobe = max(facing, 0.0);
+            } else if facing > 0.0 {
+                // lighting: Sun and shadows
+                part = slope_sun_share(ray, hit, to_sun);
+                if part > 0.0 {
+                    shoot = true;
+                    lobe = part * facing;
+                    rise = slope_sun_rise(ray, hit, normal);
+                }
             }
             if shoot {
                 // lighting: Sun and shadows
@@ -196,11 +208,11 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
                 if water_shadow {
                     vis = occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
                 } else {
-                    vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
+                    vis = sun_seen(ray, hit, to_sun, normal, rise, 3.4e38, frame.gi.w);
                 }
                 if vis > 0.0 {
                     lit += lobe * vis;
-                    through += vis;
+                    through += part * vis;
                 }
             }
         }
