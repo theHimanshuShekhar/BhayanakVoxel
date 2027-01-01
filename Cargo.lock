@@ -2031,6 +2031,7 @@ dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
+ "flip-rs",
  "machine",
  "materials",
  "naga",
