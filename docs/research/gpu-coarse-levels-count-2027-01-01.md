@@ -101,7 +101,7 @@ what a tighter check alone would free. Measured on the families that vines refus
 | --- | --- |
 | a box of 2 bricks a side | 0% to 31% at level 1; 0% to 20% at level 2; 0% to 6% above |
 | each brick alone | 8% or less |
-| steps of the rock beds only where this box is rough | 0% at every place and level |
+| steps of the rock beds only where this box is rough | 0% at every level at spawn, grove, forest, meadow and jungle; Coast not measured |
 
 Smaller pieces cannot help much, because the world map answers for a cell much larger than a
 region.
