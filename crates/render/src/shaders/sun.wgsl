@@ -73,34 +73,58 @@ fn ground_under(voxel: vec3<i32>, level: u32, up: vec3<i32>) -> vec3<i32> {
     return voxel;
 }
 
-// The normal of a hit that takes `part` of the smooth ground's light: `shading_normal`, and where
-// grass is shapes, the ground's without the blades. The sun, the sky's light and ambient occlusion
-// all take it. A blade has its ground's.
+// The normal of a hit that takes `part` of the smooth ground's light (`far_share_at`, which is 0
+// for a material that is not smooth): `shading_normal`, and where grass is shapes, the ground's
+// without the blades. The sun, the sky's light and ambient occlusion all take it. A blade has its
+// ground's, mixed with its own while it takes only a part.
+//
+// There is one `smooth_normal` call, with its arguments chosen first: each call is long to compile.
 fn far_normal(hit: Hit, part: f32) -> vec3<f32> {
-    if part <= 0.0 || hit.level >= BLADE_LEVELS || frame.flags.x == 0u {
-        return shading_normal(hit);
+    if frame.flags.x == 0u || !is_smooth(hit.material) {
+        return hit.normal;
     }
-    let voxel = hit.voxel >> vec3<u32>(hit.level);
-    if !is_blade(hit.material, hit.level) {
-        return smooth_normal(voxel, hit.normal, hit.level, 1.0 - part);
+    // Whether the grass about the hit is shapes that the ground's normal leaves out.
+    let far = part > 0.0 && hit.level < BLADE_LEVELS;
+    let blade = far && is_blade(hit.material, hit.level);
+    var voxel = hit.voxel >> vec3<u32>(hit.level);
+    var face = hit.normal;
+    var weight = select(1.0, 1.0 - part, far);
+    if blade {
+        // Blades grow away from the planet's centre, and are drawn only so near the camera that its
+        // up is theirs. The ground's Voxels step along its longest axis.
+        let toward = frame.look_up.xyz;
+        let size = abs(toward);
+        var axis = 2u;
+        if size.x >= size.y && size.x >= size.z {
+            axis = 0u;
+        } else if size.y >= size.z {
+            axis = 1u;
+        }
+        var up = vec3<i32>(0);
+        up[axis] = select(-1, 1, toward[axis] > 0.0);
+        voxel = ground_under(voxel, hit.level, up);
+        face = vec3<f32>(up);
     }
-    // Blades grow away from the planet's centre, and are drawn only so near the camera that its up
-    // is theirs. The ground's Voxels step along its longest axis.
-    let toward = frame.look_up.xyz;
-    let size = abs(toward);
-    var axis = 2u;
-    if size.x >= size.y && size.x >= size.z {
-        axis = 0u;
-    } else if size.y >= size.z {
-        axis = 1u;
+    // A blade that takes only a part takes a second turn, for its own normal.
+    let mixed = blade && part < 1.0;
+    var ground = hit.normal;
+    var normal = hit.normal;
+    var turn = 0u;
+    loop {
+        normal = smooth_normal(voxel, face, hit.level, weight);
+        if !mixed || turn == 1u {
+            break;
+        }
+        turn = 1u;
+        ground = normal;
+        voxel = hit.voxel >> vec3<u32>(hit.level);
+        face = hit.normal;
+        weight = 1.0;
     }
-    var up = vec3<i32>(0);
-    up[axis] = select(-1, 1, toward[axis] > 0.0);
-    let ground = smooth_normal(ground_under(voxel, hit.level, up), vec3<f32>(up), hit.level, 1.0 - part);
-    if part >= 1.0 {
-        return ground;
+    if mixed {
+        return normalize(mix(normal, ground, part));
     }
-    return normalize(mix(shading_normal(hit), ground, part));
+    return normal;
 }
 
 // How far along the smooth normal `normal` the sun ray of such a hit rises before it turns to the
