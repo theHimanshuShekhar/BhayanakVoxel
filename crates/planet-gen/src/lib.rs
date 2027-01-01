@@ -165,7 +165,11 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// 43 reads the ground from those height tiles (#562), blended in whole numbers between tile
 /// points, so it differs from 42 by a few Voxels. Plain ground is made by the whole-number fill,
 /// as the GPU makes it, and the rest takes the fill's height, Materials and rule for coarse Voxels.
-pub const GENERATOR_VERSION: u32 = 43;
+///
+/// 44 takes bushes, shrubs and the grass's tint on the ground on to levels 3 and 4 (half of the
+/// bushes at level 4), and gives the far Voxels that a thin trunk does not fill at its true width
+/// its tree's leaves (#790). Level 0 and level 1 do not change.
+pub const GENERATOR_VERSION: u32 = 44;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
