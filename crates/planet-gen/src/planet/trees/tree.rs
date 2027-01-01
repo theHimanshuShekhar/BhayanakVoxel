@@ -778,6 +778,28 @@ impl Tree {
         true
     }
 
+    /// [`Tree::prim_has`] without the holes and the broken shell: the shape alone (#562 trial).
+    pub(super) fn prim_shape(&self, prim: &Prim, p: [f64; 3], size: f64) -> bool {
+        let local = self.local_of(p);
+        let level = level_of(size);
+        if !prim.shows(level) {
+            return false;
+        }
+        if !prim.leaf && self.hollow.is_some_and(|h| h.holds(local, size)) {
+            return false;
+        }
+        if prim.claims_center()
+            && level >= 5
+            && let Some(center) = prim.center_local()
+        {
+            let center = self.world_of_local(center);
+            if (0..3).all(|a| (p[a] / size).floor() == (center[a] / size).floor()) {
+                return true;
+            }
+        }
+        self.depth_local(prim, local, size).is_some()
+    }
+
     /// Whether `prim` has the point `p`, a Voxel `size` wide.
     pub(super) fn prim_has(&self, prim: &Prim, p: [f64; 3], size: f64) -> bool {
         let local = self.local_of(p);
@@ -1023,6 +1045,9 @@ impl Tree {
 
     /// How far the bark of the wood `prim` stands out at the local point `p`, in Voxels.
     fn relief(&self, prim: &Prim, p: [f64; 3]) -> f64 {
+        if super::count::NO_RELIEF.load(std::sync::atomic::Ordering::Relaxed) {
+            return 0.0;
+        }
         match self.unrolled(prim, p) {
             // No farther out than a shape's margin ([`Prim::margin`]).
             Some(at) => {

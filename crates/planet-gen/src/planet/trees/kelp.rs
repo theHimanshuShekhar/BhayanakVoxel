@@ -346,6 +346,7 @@ impl Planet {
         if !self.kelp_in_box(level, &corners, samples.radii()) {
             return;
         }
+        let _clock = super::count::scope(None, super::count::FIND);
         let marks = self.kelp_marks(Columns::of_machine(), level, samples.corner([0; 3]), 8);
         apply(marks, brick);
     }

@@ -212,7 +212,10 @@ impl Planet {
         if near > sea + high + slack || far < sea + low - slack {
             return;
         }
-        let marks = self.blade_marks(columns, level, samples.corner([0; 3]), 8, (low, high));
+        let marks = {
+            let _clock = super::count::scope(None, super::count::FIND);
+            self.blade_marks(columns, level, samples.corner([0; 3]), 8, (low, high))
+        };
         apply(marks, brick);
     }
 
@@ -345,7 +348,10 @@ impl Planet {
             };
             let drawn = marks.len();
             let paint = (level == COVER_MAX_LEVEL).then_some(0.5);
-            draw(&blade, level, paint, first, n, &mut marks);
+            {
+                let _clock = super::count::scope(None, super::count::TEST);
+                draw(&blade, level, paint, first, n, &mut marks);
+            }
             if marks.len() == drawn {
                 return;
             }

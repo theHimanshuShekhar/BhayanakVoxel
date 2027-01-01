@@ -1,5 +1,6 @@
 //! Where the Plants are: the candidates, the bricks they reach and the canopy tint.
 
+use super::count;
 use super::dead::{self, Dead, Snag};
 use super::habit::{Shaping, keep_neighbours};
 use super::mangrove::{CROWN_CLEAR, DEEPEST, floor_of, lowest_floor};
@@ -603,6 +604,10 @@ impl Planet {
                         } else {
                             None
                         };
+                        count::counts(|c| match kept {
+                            Some(_) => c.cubes_found += 1,
+                            None => c.cubes_made += 1,
+                        });
                         let trees = match kept {
                             Some(trees) => trees,
                             None => {
@@ -750,8 +755,10 @@ impl Planet {
         if state.block.known & bit != 0
             && let Some(trees) = sites.cube(id, cube)
         {
+            count::counts(|c| c.cubes_found += 1);
             return Some(trees);
         }
+        count::counts(|c| c.cubes_made += 1);
         let made = self.make_plants(layer, cube);
         state.block.known |= bit;
         state.dirty = true;
@@ -883,11 +890,15 @@ impl Planet {
     pub(super) fn make_plants(&self, layer: Layer, cube: [i32; 3]) -> Vec<Tree> {
         SCRATCH.with(|scratch| {
             let cache = &mut *scratch.borrow_mut();
+            let clock = count::scope(None, count::SITES);
             let sites = self.plant_sites_in(layer, cube, cache);
             // The trees of the cubes round this one will ask for these.
             if layer == Layer::Trees && !sites.is_empty() {
                 keep_neighbours(self.sites_id(layer), cube, self.neighbours_in(&sites));
             }
+            drop(clock);
+            let _clock = count::scope(None, count::GROW);
+            count::counts(|c| c.grown += sites.len() as u64);
             sites
                 .into_iter()
                 .map(|site| self.grow(site, cache))
@@ -1227,6 +1238,7 @@ impl Planet {
             if site.stand == Stand::Under {
                 Shaping::even(1.0)
             } else {
+                let _clock = count::scope(None, count::HABIT);
                 self.shaping(&f.reacts, &site, cache)
             }
         });
@@ -1441,6 +1453,7 @@ impl Planet {
         low: [f64; 3],
         high: [f64; 3],
     ) -> Vec<Arc<Vec<Tree>>> {
+        let _clock = count::scope(None, count::FIND);
         let size = f64::from(1u32 << level);
         let (lo, hi) = Self::plant_box(layer, low, high, size);
         if layer == Layer::Giants {
@@ -1511,6 +1524,7 @@ impl Planet {
         {
             return 0.0;
         }
+        let _clock = count::scope(Some(kind_of(layer)), count::FIND);
         let size = f64::from(1u32 << level);
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let (lo, hi) = Self::plant_box(layer, low, high, size);
@@ -1594,6 +1608,7 @@ impl Planet {
         {
             return;
         }
+        let _clock = count::scope(Some(kind_of(layer)), count::REST);
         let samples = Samples::new(level, coord);
         let (low, high) = (samples.corner([0; 3]), samples.corner([1; 3]));
         let (near, far) = samples.radii();
@@ -1607,17 +1622,25 @@ impl Planet {
         }
         let (reach_low, reach_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let cubes = self.plants_reaching(layer, level, low, high);
+        let clock = count::scope(None, count::FIND);
         let near: Vec<&Tree> = cubes
             .iter()
             .flat_map(|cube| cube.iter())
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
             .collect();
+        drop(clock);
         // The country after the Plants: it is a range of the warped map over a box tens of metres
         // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
         // use for it.
-        if near.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+        if near.is_empty() {
             return;
+        }
+        {
+            let _clock = count::scope(None, count::FIND);
+            if !self.layer_may_reach(layer, low, high, size) {
+                return;
+            }
         }
         Self::put_plants(&near, &samples, brick);
     }
@@ -1668,11 +1691,20 @@ pub(super) fn claim_plants(
     let mut live = Vec::new();
     let mut claimed = [None; 512];
     let mut masks: Vec<(Material, VoxelMask)> = Vec::new();
+    let replay = count::mode() == count::REPLAY;
+    let mut asked: Vec<(u32, u16)> = Vec::new();
+    let (mut plants, mut parts, mut pairs, mut tests, mut hits) = (0u64, 0u64, 0u64, 0u64, 0u64);
     for &tree in near {
-        tree.shapes_in(low, high, size, &mut live);
+        {
+            let _clock = count::scope(None, count::CHOOSE);
+            tree.shapes_in(low, high, size, &mut live);
+        }
         if live.is_empty() {
             continue;
         }
+        let _clock = count::scope(None, count::TEST);
+        plants += 1;
+        parts += live.len() as u64;
         // The Voxels that the tree's bound can touch.
         let reach = tree.bound + 1.5 * size;
         let range = |c: f64, margin: f64, a: usize| {
@@ -1697,6 +1729,8 @@ pub(super) fn claim_plants(
                 let own = range(c[a], within, a);
                 (own.0.max(bound[a].0), own.1.min(bound[a].1))
             });
+            let many = |r: (i32, i32)| (r.1 - r.0 + 1).max(0) as u64;
+            pairs += many(sx) * many(sy) * many(sz);
             for z in sz.0..=sz.1 {
                 for y in sy.0..=sy.1 {
                     for x in sx.0..=sx.1 {
@@ -1714,7 +1748,12 @@ pub(super) fn claim_plants(
                         if dot(d, d) > reach * reach {
                             continue;
                         }
+                        tests += 1;
+                        if replay {
+                            asked.push((k as u32, at as u16));
+                        }
                         if tree.prim_has(prim, p, size) {
+                            hits += 1;
                             let material = tree.painted(prim, tree.local_of(p), p, size);
                             claimed[at] = Some((material, prim.leaf));
                         }
@@ -1722,6 +1761,11 @@ pub(super) fn claim_plants(
                 }
             }
         }
+        if replay {
+            count::replayed(replay_tests(tree, &asked, samples));
+            asked.clear();
+        }
+        let _clock = count::scope(None, count::REST);
         for (at, claim) in claimed.iter().enumerate() {
             let Some(claim) = *claim else { continue };
             let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
@@ -1744,7 +1788,62 @@ pub(super) fn claim_plants(
             add_mask(&mut masks, at, material);
         }
     }
+    count::counts(|c| {
+        c.bricks += 1;
+        c.bricks_with_parts += u64::from(plants > 0);
+        c.plants += plants;
+        c.parts += parts;
+        c.pairs += pairs;
+        c.tests += tests;
+        c.hits += hits;
+    });
     masks
+}
+
+fn kind_of(layer: Layer) -> usize {
+    if layer == Layer::Undergrowth {
+        count::COVER
+    } else {
+        count::TREES
+    }
+}
+
+/// The tests of `asked` (a part and a Voxel each) again, a part of the work at a time: the list
+/// alone, the shape without the bark's relief, the shape, shape and holes, and the Material too.
+fn replay_tests(tree: &Tree, asked: &[(u32, u16)], samples: &Samples) -> [f64; count::REPLAYS] {
+    use std::hint::black_box;
+    use std::sync::atomic::Ordering;
+    let size = samples.size;
+    let timed = |each: &dyn Fn(usize, [f64; 3])| {
+        let began = std::time::Instant::now();
+        for &(k, at) in asked {
+            let at = usize::from(at);
+            let local = [(at & 7) as u8, (at >> 3 & 7) as u8, (at >> 6) as u8];
+            each(k as usize, samples.at(local));
+        }
+        began.elapsed().as_secs_f64()
+    };
+    let list = timed(&|k, p| {
+        black_box((k, p));
+    });
+    count::NO_RELIEF.store(true, Ordering::Relaxed);
+    let flat = timed(&|k, p| {
+        black_box(tree.prim_shape(&tree.prims[k], p, size));
+    });
+    count::NO_RELIEF.store(false, Ordering::Relaxed);
+    let shape = timed(&|k, p| {
+        black_box(tree.prim_shape(&tree.prims[k], p, size));
+    });
+    let holes = timed(&|k, p| {
+        black_box(tree.prim_has(&tree.prims[k], p, size));
+    });
+    let material = timed(&|k, p| {
+        let prim = &tree.prims[k];
+        if tree.prim_has(prim, p, size) {
+            black_box(tree.painted(prim, tree.local_of(p), p, size));
+        }
+    });
+    [list, flat, shape, holes, material]
 }
 
 impl Planet {

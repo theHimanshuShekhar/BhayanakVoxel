@@ -66,10 +66,15 @@ impl Planet {
         if near >= f64::from(self.shape.max) || far < self.shape.sea {
             return;
         }
-        let strands = self.strands(samples.corner([0; 3]), samples.corner([1; 3]), samples.size);
+        use crate::planet::trees::count;
+        let strands = {
+            let _clock = count::scope(None, count::FIND);
+            self.strands(samples.corner([0; 3]), samples.corner([1; 3]), samples.size)
+        };
         if strands.is_empty() {
             return;
         }
+        let _clock = count::scope(None, count::TEST);
         let solid = brick.solid_mask();
         let mut leaves: VoxelMask = [0; 8];
         let mut stems: VoxelMask = [0; 8];

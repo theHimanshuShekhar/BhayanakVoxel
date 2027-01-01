@@ -93,6 +93,7 @@ impl Planet {
         if !self.seagrass_in_box(&corners, samples.radii(), slack) {
             return;
         }
+        let _clock = super::count::scope(None, super::count::FIND);
         let marks = self.seagrass_marks(Columns::of_machine(), level, samples.corner([0; 3]), 8);
         apply(marks, brick);
     }

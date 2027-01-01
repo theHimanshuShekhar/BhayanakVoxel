@@ -50,6 +50,8 @@ pub(crate) mod spawn;
 mod surface;
 mod tiles;
 mod trees;
+/// Throwaway (#562): the Plant timers of the GPU trees trial.
+pub use trees::count as plant_count;
 mod water;
 
 pub use crystals::{
@@ -1670,6 +1672,7 @@ impl Planet {
         brick: &mut Brick,
     ) {
         if level <= CRYSTAL_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+            let _clock = trees::count::scope(None, trees::count::CRYSTALS);
             self.plant_crystals(level, coord, brick);
         }
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
@@ -1684,13 +1687,21 @@ impl Planet {
         if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, brick);
         }
-        self.grow_curtains(level, coord, brick);
-        self.grow_mangroves(level, coord, brick);
-        if !Self::over_blades(level, coord, top) {
-            self.grow_blades(level, coord, open, brick);
+        {
+            use trees::count::{BLADES, REST, WATER, scope};
+            {
+                let _clock = scope(Some(WATER), REST);
+                self.grow_curtains(level, coord, brick);
+                self.grow_mangroves(level, coord, brick);
+            }
+            if !Self::over_blades(level, coord, top) {
+                let _clock = scope(Some(BLADES), REST);
+                self.grow_blades(level, coord, open, brick);
+            }
+            let _clock = scope(Some(WATER), REST);
+            self.grow_seagrass(level, coord, brick);
+            self.grow_kelp(level, coord, brick);
         }
-        self.grow_seagrass(level, coord, brick);
-        self.grow_kelp(level, coord, brick);
     }
 
     /// The terrain of the brick at `coord` of mip `level`, without clusters.
@@ -1709,6 +1720,7 @@ impl Planet {
         open: &mut Option<OpenGround>,
         top: &mut f64,
     ) -> Brick {
+        let _clock = trees::count::scope(None, trees::count::TERRAIN);
         let samples = Samples::new(level, coord);
         let (near, far) = samples.radii();
         let shape = self.shape;
@@ -3094,10 +3106,12 @@ impl BrickSource for PlanetSource {
     }
 
     fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
+        let _clock = trees::count::scope(None, trees::count::ANSWERS);
         self.planet.solid_below(level, coord)
     }
 
     fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+        let _clock = trees::count::scope(None, trees::count::ANSWERS);
         self.planet.air_below(level, coord)
     }
 
@@ -3118,18 +3132,22 @@ impl BrickSource for PlanetSource {
     }
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
+        let _clock = trees::count::scope(None, trees::count::ANSWERS);
         self.planet.clear_water(level, coord)
     }
 
     fn see_through(&self, level: usize, coord: BrickCoord) -> bool {
+        let _clock = trees::count::scope(None, trees::count::ANSWERS);
         self.planet.see_through(level, coord)
     }
 
     fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
+        let _clock = trees::count::scope(None, trees::count::ANSWERS);
         self.planet.water_surface_in_reach(level, coord)
     }
 
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
+        let _clock = trees::count::scope(None, trees::count::ENTRY);
         self.planet.water_entry(level, coord, brick)
     }
 

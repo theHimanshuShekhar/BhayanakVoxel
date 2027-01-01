@@ -128,6 +128,7 @@ mod blades;
 mod build;
 #[cfg(test)]
 mod connected;
+pub mod count;
 mod cover;
 mod crown;
 mod curtains;
