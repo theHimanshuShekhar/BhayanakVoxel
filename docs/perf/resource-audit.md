@@ -1306,6 +1306,18 @@ functions the training ran (the generator and the brick code, where the loader's
 leaves the rest as now. The cost is two release builds and the training run for each push to main,
 and the dependencies of the two builds cannot share the build cache with the plain ones.
 
+## GPU ground at every level (#562): what is not cheap
+
+Full figures: `docs/research/gpu-coarse-levels-count-2027-01-01.md`. With the GPU on (it is off by
+default), it saves 5% to 24% of the processor's brick-making time at six places. Follow-ups:
+
+- Plants are most of what is left, and they stay on the processor.
+- Levels 6 to 8 gain about nothing on the GPU.
+- Sea, water, Glacier and Cave regions are not taken. At levels 7 and 8 they hold most of the
+  time.
+- The maker lays the vines' skin on the processor, from its own ground tiles. Those tiles are
+  made on the graphics card too, so this work is done twice.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a

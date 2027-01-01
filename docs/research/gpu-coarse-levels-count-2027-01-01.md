@@ -1,9 +1,153 @@
 # What GPU ground at coarser levels could save (#562)
 
 Date: 2027-01-01. Machine: the icarus laptop (24 threads, AMD graphics in the processor).
-Code: `origin/fix/gpu-on-562` at `78905f59`.
 
-## Answer
+## Result: the GPU now takes levels 0 to 8 (same day)
+
+**The GPU makes the ground of every level it can, also where vines grow. Levels 1 to 8 add 1% to
+8% of the processor's time for brick making.** Levels 6 to 8 gain about nothing. No ground byte
+changed, so the generator version did not change. The GPU stays off by default.
+
+The first answer, further down, said that vines blocked almost every region from level 2 up.
+
+### What was done
+
+- **Vines.** The processor lays the vines' skin on the fill's ground. This is the processor's own
+  code (`Planet::lay_skin`), and the GPU's maker calls it too. A test compared it with the
+  Voxel-by-Voxel path at levels 0 to 8: no brick differed.
+- **Levels.** The maker takes each level that `Planet::fills` accepts: 0 to 8 on a strong machine.
+- **Plants** are still added by the processor (`Planet::dress`).
+
+### The doubt about vines
+
+The count tool's "no vine Voxel" result was wrong. Vines are seen, on steep ground:
+
+- On the home Planet, 18% of the land has a Biome with vines (Jungle, Jungle mountains, Wetlands).
+- 7% of that land has a slope of 0.6 or more, where the rock can take the skin.
+- At level 0, slopes under 0.4 hold no skin. Slopes of 0.6 and over hold skin on 45% of the
+  Voxels that touch air.
+- About 3% of the skin seen is on Cliff Formations. The rest is on plain ground.
+
+So we could not drop the skin from plain ground: the look would change. Drawing it in the fill
+needs two exact copies of the rule. Laying it on the processor keeps the same bytes and needs no
+new shader code, so we chose that.
+
+### It also helps the processor
+
+The processor uses the same path in regions with skin. Time for one mixed brick there, in
+microseconds, on one thread:
+
+| level | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| before | 115 | 438 | 252 | 194 | 226 | 286 | 322 | 347 | 268 |
+| after | 40 | 48 | 21 | 13 | 14 | 17 | 20 | 18 | 12 |
+
+Other jobs ran during this measurement. Read the ratios, not the exact times.
+
+### The count, by place
+
+Method: many samples of the families of bricks that the view needs, at the 4090's setting (0.8).
+For each level and kind of region, six regions are made twice: by the processor, and with the
+ground handed over for free, as the GPU gives it. Laying the skin and adding Plants stay on the
+processor. A figure for one level can move by about 10 points between runs. The tool is
+`bins/client/examples/gpu_coarse_count.rs` (throwaway). The GPU itself was not measured.
+
+All figures are shares of the processor's brick-making time at that place.
+
+| place | in regions the GPU takes (upper limit) | saved, all levels | of that, level 0 | of that, levels 1 to 8 |
+| --- | --- | --- | --- | --- |
+| Spawn | 32% | 5% | 2% | 3% |
+| Giant grove | 56% | 24% | 17% | 8% |
+| forest | 34% | 5% | 2% | 3% |
+| meadow | 41% | 6% | 2% | 4% |
+| jungle | 45% | 5% | 4% | 1% |
+| Coast | 31% | 7% | 3% | 4% |
+
+Share of each level's time that the GPU saves ("none": nothing, or a little slower):
+
+| level | Spawn | grove | forest | meadow | jungle | Coast |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 31% | 60% | 21% | 38% | 41% | 40% |
+| 1 | 7% | 24% | 27% | 27% | 4% | 28% |
+| 2 | 4% | 23% | 10% | 10% | 8% | 16% |
+| 3 | 34% | 33% | 16% | 33% | 11% | 3% |
+| 4 | 9% | 7% | 12% | 6% | 0% | 5% |
+| 5 | 11% | 7% | 10% | 7% | 2% | 2% |
+| 6 | 1% | 2% | none | 2% | none | none |
+| 7 | 1% | none | none | none | 1% | none |
+| 8 | none | none | none | none | none | none |
+
+Share of regions that the GPU takes:
+
+| level | Spawn | grove | forest | meadow | jungle | Coast |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 to 2 | 100% | 100% | 83% to 100% | 99% to 100% | 80% to 100% | 51% to 68% |
+| 3 | 100% | 90% | 79% | 99% | 78% | 17% |
+| 4 | 85% | 64% | 73% | 72% | 75% | 24% |
+| 5 | 69% | 45% | 47% | 47% | 61% | 21% |
+| 6 | 32% | 19% | 20% | 35% | 46% | 23% |
+| 7 | 8% | 1% | 12% | 9% | 22% | 2% |
+| 8 | 0% | 6% | 1% | 0% | 9% | 0% |
+
+### What still refuses levels 4 to 8
+
+Each figure is "share of regions / share of the level's time". An empty cell means none. Cliff
+Formations also refuse about 1% of the grove's regions at level 5.
+
+| place, level | sea | water | Glacier | Cave |
+| --- | --- | --- | --- | --- |
+| Spawn 4 | 15 / 19 | | | 0 / 1 |
+| Spawn 5 | 19 / 9 | 1 / 1 | 6 / 16 | 4 / 3 |
+| Spawn 6 | 29 / 11 | 13 / 20 | 15 / 24 | 11 / 14 |
+| Spawn 7 | 40 / 20 | 29 / 44 | 14 / 20 | 8 / 6 |
+| Spawn 8 | 21 / 10 | 48 / 48 | 30 / 41 | 1 / 1 |
+| grove 4 | 27 / 71 | | 8 / 4 | 1 / 0 |
+| grove 5 | 31 / 19 | 1 / 1 | 20 / 58 | 2 / 1 |
+| grove 6 | 54 / 11 | 4 / 2 | 21 / 70 | 3 / 2 |
+| grove 7 | 47 / 16 | 29 / 71 | 21 / 12 | 3 / 1 |
+| grove 8 | 21 / 17 | 50 / 55 | 16 / 10 | 7 / 10 |
+| forest 4 | 23 / 19 | 2 / 4 | | 3 / 2 |
+| forest 5 | 26 / 8 | 15 / 16 | 11 / 22 | 2 / 3 |
+| forest 6 | 23 / 3 | 40 / 41 | 12 / 12 | 5 / 9 |
+| forest 7 | 10 / 1 | 42 / 34 | 19 / 18 | 18 / 27 |
+| forest 8 | 10 / 15 | 51 / 70 | 27 / 5 | 10 / 8 |
+| meadow 4 | 10 / 3 | | 17 / 68 | 2 / 3 |
+| meadow 5 | 22 / 13 | 7 / 4 | 20 / 45 | 3 / 3 |
+| meadow 6 | 26 / 8 | 19 / 7 | 16 / 46 | 4 / 3 |
+| meadow 7 | 21 / 11 | 50 / 40 | 13 / 7 | 6 / 9 |
+| meadow 8 | 12 / 7 | 74 / 66 | 11 / 3 | 2 / 22 |
+| jungle 4 | | 24 / 28 | | 1 / 1 |
+| jungle 5 | 7 / 3 | 29 / 31 | | 3 / 3 |
+| jungle 6 | 16 / 4 | 26 / 41 | | 12 / 10 |
+| jungle 7 | 14 / 6 | 35 / 42 | | 30 / 26 |
+| jungle 8 | 6 / 2 | 38 / 47 | | 46 / 40 |
+| Coast 4 | 74 / 70 | 2 / 2 | | |
+| Coast 5 | 73 / 47 | 5 / 3 | | 1 / 2 |
+| Coast 6 | 65 / 38 | 10 / 7 | 1 / 0 | 1 / 1 |
+| Coast 7 | 54 / 54 | 36 / 40 | 4 / 1 | 3 / 2 |
+| Coast 8 | 22 / 10 | 66 / 89 | 12 / 1 | |
+
+### Tried and undone
+
+Two changes meant to cut the maker's processor work made it slower, so they are reverted. Both
+asked the region's highest and lowest ground on the processor: to add no grass far over the
+ground, and to lay no skin where it cannot reach. The processor works that out from its ground
+tiles, which cost more than the work saved. With them, the six places saved 1%, 12%, 5%, 0%, 4%
+and 2%.
+
+### Open points
+
+- **Levels 6 to 8 gain about nothing.** They could stay on the processor. The GPU's own cost for
+  them is not measured.
+- **Sea, water, Glacier and Cave** still refuse regions. Each needs new fill code.
+- **The saving is small outside the Giant grove.** Most brick time is Plants, which stay on the
+  processor.
+- The low-end profile was not measured.
+
+## First answer, before the change
+
+Code: `origin/fix/gpu-on-562` at `78905f59`. The result above replaces the choice and the
+handoff at the end of this part.
 
 **Levels 1 to 8 would add 0.9% to 4.6% of the processor time for brick making.** This is under
 10% at all five places. So we stopped before building it.
@@ -11,7 +155,7 @@ Code: `origin/fix/gpu-on-562` at `78905f59`.
 The reason: `Planet::plain` refuses almost every region from level 2 up. **Levels 4 to 8 had no
 plain region at any place.** Those levels take 52% to 80% of the time.
 
-## Method
+### Method
 
 - The real home Planet: the game's seed and full map size, with full settings.
 - Five places: Spawn, Giant grove, temperate forest, meadow, Coast.
@@ -23,7 +167,7 @@ plain region at any place.** Those levels take 52% to 80% of the time.
 - The tool is `bins/client/examples/gpu_coarse_count.rs` in commit `c2a3ae45`. It is not in the
   branch tip.
 
-## By place
+### By place
 
 All figures are shares of all brick-making time at that place. Two figures are run 1 / run 2.
 
@@ -38,7 +182,7 @@ All figures are shares of all brick-making time at that place. Two figures are r
 "Time in plain regions" is the upper limit. Most of it is work that stays on the processor,
 mainly Plants.
 
-## Share of regions that are plain, by level (run 2)
+### Share of regions that are plain, by level (run 2)
 
 | level | Spawn | grove | forest | meadow | Coast |
 | --- | --- | --- | --- | --- | --- |
@@ -48,7 +192,7 @@ mainly Plants.
 | 3 | 2% | 1% | 3% | 0% | 2% |
 | 4 to 8 | 0% | 0% | 0% | 0% | 0% |
 
-## Why regions are refused
+### Why regions are refused
 
 `plain` reports the first reason it finds. The order is: sky or deep, water, Glacier, sea,
 Formation, Cave, vines.
@@ -59,7 +203,7 @@ Formation, Cave, vines.
 | 4 to 6 | vines and sea; some Glacier and water |
 | 7 and 8 | water, sea and Glacier; some Caves in the forest |
 
-## What would have to change
+### What would have to change
 
 **Important: each of these changes the ground.** The processor also makes plain ground with the
 fill (#777), and the fill's ground is near the ground of the other path but not equal to it. So a
@@ -85,14 +229,14 @@ feature that caused the refusal.
 3. **A limit stays.** Ground is only a part of the time at each level. The rest is mainly
    Plants. The second column of the table already allows for this.
 
-## Limits
+### Limits
 
 - Other jobs ran on the laptop during both runs. Some figures for one level moved by up to
   15 points between runs. The conclusion did not change.
 - We did not measure the GPU itself. The count assumes that its ground is free.
 - We did not measure the low-end settings. There, the fill only takes levels 0 to 2.
 
-## Part 1: a tighter vine check (same day)
+### Part 1: a tighter vine check (same day)
 
 We then got the go-ahead to change the ground for vines (generator version 44). Part 1 asked
 what a tighter check alone would free. Measured on the families that vines refuse:
@@ -113,7 +257,7 @@ see a vine, with a place that the vine tests (`planet/tests/vine_tests.rs`) know
 **Choice: draw the vines' skin in the fill** (option 2). No tighter check that we measured gives
 most of the saving. One form is untried: ask the slope and the vine Biome in the same map cell.
 
-## Handoff: what remains
+### Handoff: what remains
 
 Base: `origin/fix/gpu-on-562` (version 43, with the client's equality tests). The branch adds
 only this note and render tests at levels 5 and 7. No product code has changed.
