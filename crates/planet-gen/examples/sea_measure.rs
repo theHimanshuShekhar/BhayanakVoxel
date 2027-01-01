@@ -238,7 +238,7 @@ fn main() {
         }
     }
     for (name, up) in [("coast", coast), ("open sea", open)] {
-        for level in [0, 2, 4, 6] {
+        for level in 0..9 {
             let mut runs: Vec<(usize, f64)> = (0..3).map(|_| time(&world, up, level)).collect();
             runs.sort_by(|a, b| a.1.total_cmp(&b.1));
             let (bricks, seconds) = runs[1];
