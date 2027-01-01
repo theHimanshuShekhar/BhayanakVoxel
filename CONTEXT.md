@@ -425,6 +425,10 @@ _Avoid_: Horizon cull, planet cull
 The distance interval that selects one level: from 2^L·d0 to 2^(L+1)·d0, where d0 is the distance at which a level-0 Voxel covers one output pixel while the camera is slow, and shrinks as the camera moves faster, so a fast camera selects coarser levels.
 _Avoid_: Ring (the ring is the residency; the band is the selection rule)
 
+**Far view**:
+Everything a player sees more than 100 m from the camera. The distance is the same on every computer and at every detail setting, whichever level is drawn there.
+_Avoid_: Far LOD, background
+
 ### Planning
 
 **Vertical slice**:
