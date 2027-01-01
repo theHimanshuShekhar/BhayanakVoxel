@@ -1,4 +1,5 @@
 # Far-view stills of distant forest (#786, throwaway). Run by scripts/far-view-4090.ps1.
+# The camera is nearer and lower than the look-dev "forest edge" shot (showcase/places.rs).
 # Two frames from one camera: frame 0 is noon, frame 1 is a low sun.
 
 [flight]
@@ -9,13 +10,13 @@ weather = "cumulus"
 clearance = 0
 
 [[key]]
-at = { tour = "forest edge" }
-look = { tour = "forest edge" }
+at = { tour = "forest hills" }
+look = { tour = "forest hills" }
 time = 0.5
 cover = 0.15
 
 [[key]]
-at = { tour = "forest edge" }
-look = { tour = "forest edge" }
+at = { tour = "forest hills" }
+look = { tour = "forest hills" }
 time = 0.72
 duration = 1

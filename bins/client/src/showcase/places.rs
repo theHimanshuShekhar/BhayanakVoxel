@@ -95,6 +95,34 @@ impl Places for PlanetPlaces<'_> {
                 self.world.eye(south, 60.0)
             });
         }
+        // The far view's forest (#786): the look-dev "forest edge" shot is 20 km out and 3.5 km
+        // up, where a tree is under a pixel. This looks at the same edge from 2.5 km back along the
+        // same line, 80 m up.
+        if name == "forest hills" {
+            let edge = self
+                .reports
+                .iter()
+                .find(|r| r.name == "forest edge")
+                .ok_or("the tour did not search for \"forest edge\"")?;
+            let found = edge
+                .found
+                .as_ref()
+                .map_err(|why| format!("the tour's \"forest edge\" is not on this Planet: {why}"))?;
+            let unit = |p: V3| {
+                let n = p.iter().map(|c| c * c).sum::<f64>().sqrt();
+                p.map(|c| c / n)
+            };
+            let at = unit(found.target.resolve(self.world));
+            return Ok(if target {
+                eprintln!("forest hills: {}", found.note);
+                self.world.eye(at, 10.0)
+            } else {
+                let from = unit(found.camera.resolve(self.world));
+                // The two are 20 km apart; so close, a straight mix follows the arc.
+                let back = std::array::from_fn(|i| at[i] + (from[i] - at[i]) * (2.5 / 20.0));
+                self.world.eye(unit(back), 80.0)
+            });
+        }
         let exact: Vec<&Report> = self.reports.iter().filter(|r| r.name == name).collect();
         let found = if exact.is_empty() {
             self.reports

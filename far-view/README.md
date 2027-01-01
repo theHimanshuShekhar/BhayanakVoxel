@@ -199,7 +199,7 @@ outside the picture count as farther away.
 
 | Run | Where |
 | --- | --- |
-| forest | the look-dev tour's "forest edge" (distant forest) |
+| forest | "forest hills": the look-dev tour's "forest edge", seen from 2.5 km back and 80 m up |
 | grove | the Planet's first redwood grove, from 200 m south and 60 m up |
 | mountains | the tour's "greatest range, noon" |
 | coast | the tour's "river mouth" |
