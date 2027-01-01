@@ -84,7 +84,7 @@ fn day_times(fit: &SkyFit) -> [(&'static str, f64); 5] {
     ]
 }
 
-const USAGE: &str = "the light test set (#828): client lookdev --out RUN --test-set [--small] [--only NAME,NAME] [--label L] [--frames N] [--shots FILE] [--clips FILE]  (2560x1440, 256 spp, --d0-shift 2)\n\
+const USAGE: &str = "the light test set (#828): client lookdev --out RUN --test-set [--small] [--only NAME,NAME] [--label L] [--frames N] [--shots FILE] [--clips FILE]  (2560x1440, 256 spp)\n\
 usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--shot NAME]...\n  \
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
 (Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
@@ -1779,7 +1779,7 @@ mod tests {
     fn the_test_set_has_its_own_defaults_and_its_flags_need_it() {
         let o = parse(args(&["--out", "d", "--test-set"])).unwrap();
         assert!(o.test_set.on);
-        assert_eq!((o.size, o.spp, o.d0_shift), ((2560, 1440), 256, 2));
+        assert_eq!((o.size, o.spp, o.d0_shift), ((2560, 1440), 256, 0));
         let o = parse(args(&[
             "--out",
             "d",
@@ -1792,10 +1792,10 @@ mod tests {
             "--size",
             "320x180",
             "--d0-shift",
-            "0",
+            "2",
         ]))
         .unwrap();
-        assert_eq!((o.size, o.d0_shift), ((320, 180), 0));
+        assert_eq!((o.size, o.d0_shift), ((320, 180), 2));
         for alone in [
             &["--small"][..],
             &["--label", "x"],

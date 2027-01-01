@@ -41,9 +41,9 @@ const CLIPS: &str = include_str!("../../../../../lighttest-clips.toml");
 pub const SIZE: (u32, u32) = (2560, 1440);
 /// The Reference's samples, unless `--spp` says. A view in a cave takes more ([`CAVE_SPP_FACTOR`]).
 pub const SPP: u32 = 256;
-/// The levels of detail the set is drawn coarser by, unless `--d0-shift` says: the setting of the
-/// close shots that came before it (#497).
-pub const D0_SHIFT: u32 = 2;
+/// The levels of detail the set is drawn coarser by, unless `--d0-shift` says: none, the game's own
+/// (#819). The close shots that came before it (#497) used 2, to build a place sooner.
+pub const D0_SHIFT: u32 = 0;
 /// The latitude and the radius (voxels) of the sky over a built scene.
 const SCENE_LATITUDE: f64 = 45.0;
 const SCENE_RADIUS: f64 = scenes::ORIGIN[1] as f64;
