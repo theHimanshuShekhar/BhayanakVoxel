@@ -22,6 +22,7 @@ pub mod atmosphere;
 pub mod batch;
 pub mod camera;
 pub mod camera_exposure;
+pub mod capture;
 mod card;
 pub mod cloud_cache;
 pub mod cloud_control;
@@ -68,6 +69,7 @@ mod window;
 use std::error::Error;
 
 pub use camera::Camera;
+pub use capture::{Capture, PICTURE_MAX};
 pub use card::read_card;
 pub use cloud_control::CloudQuality;
 pub use clouds::{CloudTier, Extras, Regime, Weather, WeatherOverride, march_image_budget};

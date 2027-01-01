@@ -417,6 +417,14 @@ impl Save {
         &self.path
     }
 
+    /// Where the saved pictures of this Save are kept ([`crate::pictures_dir`]). `None` for a Save
+    /// that is not in a data folder's `saves/<id>` layout.
+    pub fn pictures_dir(&self) -> Option<PathBuf> {
+        let save = self.path.parent()?;
+        let data = save.parent()?.parent()?;
+        Some(crate::pictures_dir(data, save.file_name()?.to_str()?))
+    }
+
     fn send(&self, command: SaveCommand) -> Result<(), SaveError> {
         self.commands
             .send(command)
