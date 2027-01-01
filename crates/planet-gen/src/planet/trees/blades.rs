@@ -60,7 +60,8 @@ const DRY: ([Material; 3], Material) = ([DRY_GRASS_TUFT, STRAW_GRASS, DRY_GRASS_
 const FLOWERS: [Material; 4] = [PINK_FLOWERS, YELLOW_FLOWERS, WHITE_FLOWERS, BLUE_FLOWERS];
 /// Grass texture trial A: for levels 2 and 3, the shares of the painted ground that are darker and
 /// that keep the ground's own Material (the rest takes the tip's). Level 4 keeps the tip's
-/// everywhere: there today's picture has no more grain than that.
+/// everywhere: there, at low sun, today's picture has no more grain than that (at noon it has more).
+/// These shares are guesses from a first try with other shares; no picture has been made with them.
 const PAINT: [(f64, f64); 2] = [(0.3, 0.1), (0.08, 0.02)];
 /// How far the clumps move those shares.
 const PAINT_CLUMP: f64 = 0.5;
