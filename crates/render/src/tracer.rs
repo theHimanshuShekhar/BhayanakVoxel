@@ -2541,7 +2541,10 @@ impl Tracer {
         });
         let materials = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("materials"),
-            contents: bytemuck::cast_slice(&gpu_materials::pack_for(table, brick_store::FarBricks::get())),
+            contents: bytemuck::cast_slice(&gpu_materials::pack_for(
+                table,
+                brick_store::FarBricks::get(),
+            )),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {

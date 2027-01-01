@@ -73,9 +73,7 @@ pub fn pack_for(table: &MaterialTable, far: FarBricks) -> Vec<[f32; 4]> {
         }
         let w = f32::from(quarters) / 4.0;
         let of = |row: usize| -> [f32; 4] {
-            std::array::from_fn(|k| {
-                packed[at(a) + row][k] * (1.0 - w) + packed[at(b) + row][k] * w
-            })
+            std::array::from_fn(|k| packed[at(a) + row][k] * (1.0 - w) + packed[at(b) + row][k] * w)
         };
         // Colour and roughness, noise and metalness: averaged in linear light, as stored.
         let (colour, noise) = (of(0), of(1));
@@ -277,9 +275,10 @@ mod tests {
             assert_eq!(r[3][2], 1.0, "mix {id}: {a:?} and {b:?} are in the table");
             assert_eq!(r[2][..3], [0.0; 3], "no mix gives light");
             let w = f32::from(q) / 4.0;
-            for k in 0..3 {
-                let want = record(&packed, a.0)[0][k] * (1.0 - w) + record(&packed, b.0)[0][k] * w;
-                assert!((r[0][k] - want).abs() < 1e-6, "mix {id}");
+            let (first, second) = (record(&packed, a.0)[0], record(&packed, b.0)[0]);
+            for ((got, x), y) in r[0].iter().zip(first).zip(second).take(3) {
+                let want = x * (1.0 - w) + y * w;
+                assert!((got - want).abs() < 1e-6, "mix {id}");
             }
         }
     }

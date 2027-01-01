@@ -40,12 +40,12 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-mod far_mix;
-#[cfg(test)]
-mod far_tests;
 mod cliff_vines;
 mod columns;
 mod crystals;
+mod far_mix;
+#[cfg(test)]
+mod far_tests;
 pub mod levers;
 pub mod plain;
 pub(crate) mod spawn;
@@ -62,11 +62,11 @@ pub use spawn::{
     SCORE_LANDMARK, SCORE_RANGE, SCORE_WATER, SPAWN_BIOMES, SafetyRule, Spawn, SpawnStep, View,
 };
 
-use brick_store::{FarBricks, mix};
 use brick_store::{
     BRICK_SIZE, Brick, BrickCoord, BrickSource, BrickStore, Material, VOXELS_PER_METRE, VoxelCoord,
     VoxelMask, WaterEntry,
 };
+use brick_store::{FarBricks, mix};
 
 /// Adds Voxel `at` (its index in the brick) to `material`'s mask in `masks`, keeping the
 /// Materials in first-use order so that filling them preserves the brick's palette order.

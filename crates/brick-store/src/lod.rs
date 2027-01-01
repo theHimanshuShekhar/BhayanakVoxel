@@ -505,6 +505,7 @@ pub(crate) fn fold_sea_plants(level: usize, brick: &mut Brick) {
 /// Which Voxels are solid, and which are exposed, are worked out on the occupancy masks of the
 /// bricks, a word at a time, not Voxel by Voxel: only the Materials of the exposed Voxels of a
 /// block are read, and those of all its solid Voxels when none is exposed.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn downsample<'a>(
     children: [&'a Brick; 8],
     outside: impl Fn([i32; 3]) -> Cow<'a, Brick>,

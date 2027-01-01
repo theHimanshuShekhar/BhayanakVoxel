@@ -1786,8 +1786,7 @@ impl BrickStore {
                 )
             };
             let mix = source.as_ref().is_some_and(|s| level >= s.mix_from());
-            let mut brick =
-                downsample_with(read_children.each_ref().map(|c| &**c), around, mix);
+            let mut brick = downsample_with(read_children.each_ref().map(|c| &**c), around, mix);
             fold_sea_plants(level, &mut brick);
             brick
         });

@@ -290,7 +290,10 @@ mod tests {
         // A tint does mix, and keeps mixing up the pyramid.
         let river = tinted(ROCK, WATER, 2);
         assert_eq!(parts(river), Some((ROCK, WATER, 2)));
-        assert_eq!(shares(&[(river, 4), (ROCK, 4)]), of(ROCK, WATER, 1).unwrap());
+        assert_eq!(
+            shares(&[(river, 4), (ROCK, 4)]),
+            of(ROCK, WATER, 1).unwrap()
+        );
         assert_eq!(tinted(ROCK, WATER, 0), ROCK);
         assert_eq!(tinted(ROCK, WATER, 4), WATER);
     }

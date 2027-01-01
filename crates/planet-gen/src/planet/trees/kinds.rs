@@ -355,6 +355,7 @@ pub(super) fn entries(row: &crate::biomes::Biome) -> impl Iterator<Item = (Kind,
 /// as the places' share of a crown's area over a cube's (`crown_area`), and a tree's crown covers
 /// more than half the ground where the load, which is the cover that would be if crowns did not
 /// overlap, is over `ln 2` (the share left bare of Poisson crowns is `e` to the minus load).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn canopy_of(row: &crate::biomes::Biome) -> Option<Kind> {
     canopy_load(row)
         .filter(|&(_, load)| load >= std::f64::consts::LN_2)

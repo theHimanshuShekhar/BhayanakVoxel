@@ -73,8 +73,7 @@ impl Planet {
         cache: &mut detail::Cache,
     ) -> Material {
         let fields = self.map.fields_at_sized(point, size, &mut cache.warp);
-        let (relief, steepening) =
-            self.relief_and_steepening(point, radius, fields, size, cache);
+        let (relief, steepening) = self.relief_and_steepening(point, radius, fields, size, cache);
         let height = fields.elevation + relief.offset;
         // Half a Voxel of level 0 under the ground.
         let top = self.shape.sea + height - 0.5;
@@ -100,9 +99,7 @@ impl Planet {
             let at: [f64; 3] = std::array::from_fn(|k| {
                 up[k] * top + (across[k] * s + along[k] * t) * (size / 4.0)
             });
-            let (fields, blend) = self
-                .map
-                .fields_and_blend_sized(at, size, &mut cache.warp);
+            let (fields, blend) = self.map.fields_and_blend_sized(at, size, &mut cache.warp);
             // A Glacier's ice stands over the ground: no column is its top.
             if fields.ice > height {
                 continue;

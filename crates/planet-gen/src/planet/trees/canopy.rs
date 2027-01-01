@@ -172,8 +172,8 @@ impl Planet {
         if let Some(crowns) = found {
             return crowns;
         }
-        let sites = SCRATCH
-            .with(|scratch| self.plant_sites_in(layer, cube, &mut scratch.borrow_mut()));
+        let sites =
+            SCRATCH.with(|scratch| self.plant_sites_in(layer, cube, &mut scratch.borrow_mut()));
         let crowns: Arc<[Crown]> = sites.iter().filter_map(|site| self.crown(site)).collect();
         CROWNS.with(|kept| {
             let kept = &mut *kept.borrow_mut();
@@ -243,7 +243,12 @@ impl Planet {
 
     /// Makes leaf of the Voxels of air of `brick`, the brick at `coord` of the canopy level
     /// `level`, that are under a tree's dome.
-    pub(in crate::planet) fn grow_canopy(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
+    pub(in crate::planet) fn grow_canopy(
+        &self,
+        level: usize,
+        coord: BrickCoord,
+        brick: &mut Brick,
+    ) {
         let occupied = brick.solid_mask();
         if occupied == [u64::MAX; 8] {
             return;

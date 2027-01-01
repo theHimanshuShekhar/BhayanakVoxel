@@ -1,6 +1,6 @@
 //! The far looks' tests (#791, #793), for the throwaway trial.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use brick_store::{FarBricks, Material, mix};
@@ -136,7 +136,8 @@ fn a_mix_is_of_two_ground_materials_or_of_ground_and_a_tint() {
                     mixes += 1;
                     assert!(level >= mix::FROM_LEVEL, "{name}: a mix at level 0");
                     let fits = |g, other| {
-                        mix::is_ground(g) && (mix::is_ground(other) || mix::TINTS.contains(&other))
+                        mix::is_ground(g)
+                            && (mix::is_ground(other) || mix::TINTS.contains(&other.0))
                     };
                     assert!(fits(a, b) || fits(b, a), "{name} {level}: {a:?} with {b:?}");
                 }
@@ -169,36 +170,35 @@ fn colour(material: Material) -> [f64; 3] {
 struct Columns<'a> {
     planet: &'a Planet,
     level: usize,
-    bricks: HashMap<BrickCoord, Brick>,
+    bricks: BTreeMap<BrickCoord, Brick>,
 }
 
 impl Columns<'_> {
-    /// The Material of the highest solid Voxel over `point` along the axis nearest the way up,
-    /// from 100 m above it to 20 m below, and the height of its middle above the sea's radius.
-    fn top(&mut self, point: [f64; 3]) -> Option<(Material, f64)> {
+    /// The Material of the highest solid Voxel over the ground at `point`, up the radius from
+    /// `above` metres over the ground to `below` metres under it, and the height of its middle
+    /// above the ground, in metres.
+    fn top(&mut self, point: [f64; 3], above: f64, below: f64) -> Option<(Material, f64)> {
         let size = f64::from(1u32 << self.level);
-        let axis = (0..3)
-            .max_by(|&a, &b| point[a].abs().total_cmp(&point[b].abs()))
-            .unwrap_or(0);
-        let sign = point[axis].signum();
-        let mut up = 100.0 * METRE;
-        while up > -20.0 * METRE {
-            let mut p = point;
-            p[axis] += sign * up;
-            let voxel = p.map(|c| (c / size).floor() as i64);
+        let radius = point.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let up = point.map(|c| c / radius);
+        let (planet, level) = (self.planet, self.level);
+        let ground = planet.sea_radius() + planet.ground_height(up);
+        let mut height = above * METRE;
+        while height > -below * METRE {
+            let voxel = up.map(|c| (c * (ground + height) / size).floor() as i64);
             let coord = BrickCoord(voxel.map(|v| v.div_euclid(8) as i32));
             let local = voxel.map(|v| v.rem_euclid(8) as u8);
-            let (planet, level) = (self.planet, self.level);
             let brick = self
                 .bricks
                 .entry(coord)
                 .or_insert_with(|| brick_of(planet, level, coord));
             if let Some(material) = brick.get(local) {
                 let middle = voxel.map(|v| (v as f64 + 0.5) * size);
-                let radius = middle.iter().map(|c| c * c).sum::<f64>().sqrt();
-                return Some((material, radius - self.planet.sea_radius()));
+                let at = middle.iter().map(|c| c * c).sum::<f64>().sqrt();
+                return Some((material, (at - ground) / METRE));
             }
-            up -= size;
+            // Half a Voxel, so that none that the radius crosses is stepped over far.
+            height -= size / 2.0;
         }
         None
     }
@@ -240,7 +240,7 @@ fn patch(planet: &Planet, up: [f64; 3], wide: f64, count: u32) -> Vec<[f64; 3]> 
 #[ignore = "prints a table: run with --release --ignored --nocapture"]
 fn print_the_mean_colour_of_a_patch_of_ground_by_level() {
     for (name, up) in places() {
-        let points = patch(planet(), up, 102.4, 64);
+        let points = patch(planet(), up, 102.4, 32);
         let mut base = None;
         for (look, far) in [("plain", PLAIN), ("mix", MIX)] {
             let planet = variant(far).without_plants();
@@ -248,11 +248,13 @@ fn print_the_mean_colour_of_a_patch_of_ground_by_level() {
                 let mut columns = Columns {
                     planet: &planet,
                     level,
-                    bricks: HashMap::new(),
+                    bricks: BTreeMap::new(),
                 };
                 let (mut sum, mut count) = ([0.0; 3], 0.0);
+                // Two Voxels of the level more, above and below.
+                let more = 2.0 * f64::from(1u32 << level) / METRE;
                 for &point in &points {
-                    if let Some((material, _)) = columns.top(point) {
+                    if let Some((material, _)) = columns.top(point, 2.0 + more, 3.0 + more) {
                         let c = colour(material);
                         sum = std::array::from_fn(|i| sum[i] + c[i]);
                         count += 1.0;
@@ -278,18 +280,15 @@ fn trees_over(planet: &Planet, level: usize, points: &[[f64; 3]]) -> (f64, f64) 
     let mut columns = Columns {
         planet,
         level,
-        bricks: HashMap::new(),
+        bricks: BTreeMap::new(),
     };
     let (mut covered, mut heights) = (0.0, 0.0);
     for &point in points {
-        let radius = point.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let ground = planet.ground_height(point.map(|c| c / radius));
-        if let Some((_, top)) = columns.top(point) {
-            let above = (top - ground) / METRE;
-            if above > 4.0 {
-                covered += 1.0;
-                heights += above;
-            }
+        if let Some((_, above)) = columns.top(point, 110.0, 5.0)
+            && above > 4.0
+        {
+            covered += 1.0;
+            heights += above;
         }
     }
     (
