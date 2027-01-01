@@ -572,7 +572,7 @@ impl Planet {
         );
         ground.steepening = steepening;
         let held = ground.material(0.5);
-        HARD.contains(&held).then_some(Eval {
+        (HARD.contains(&held) && !ground.near_reef()).then_some(Eval {
             radius,
             height: 0,
             body: KELP_MATERIAL,

@@ -85,7 +85,7 @@ use crate::world_map::voxels;
 pub(super) type Strata = [(i32, Material)];
 
 /// The Material of a reef (`materials.toml`, #294).
-pub const REEF: Material = Material(66);
+pub const REEF: Material = Material(crate::fill::REEF);
 
 /// The snowline's height above the sea, in Voxels.
 pub const SNOWLINE: f64 = SNOWLINE_METRES * VOXELS_PER_METRE;
@@ -96,6 +96,21 @@ const SNOW_EDGE: f64 = 3.0;
 
 /// The share of the sea floor in which a reef grows, where its Biome has one.
 const REEF_SHARE: f64 = 0.6;
+/// How much more of the reefs' noise than [`REEF_SHARE`] counts as near a reef: the most that the
+/// fill's blend of the noise under a plant can be below the noise that the plant reads, at level 0,
+/// where plants are decided.
+///
+/// The noise's gradient, its three parts added up without their signs, is at most 4.81 a cell of
+/// each octave (value noise from -1 to 1, smoothstep fades), so at most
+/// `0.8 * 4.81 * (0.65 / 256 + 0.35 / 64)` = 0.031 a lattice point of the greatest move along an
+/// axis. Along each axis, the plant's sample is up to 0.5 points from the floor Voxel (the plant
+/// anywhere in its column) and 0.5 more by rounding to a lattice point, and the four columns'
+/// samples are up to 0.5 from theirs by the same rounding: 1.5 points, 0.046. Blending the columns,
+/// 2 points apart, adds their curvature's 0.0023. Together 0.049.
+const REEF_RIM: f64 = 0.05;
+/// How far under a reef's depth counts as near a reef: the fill blends the height between its
+/// points.
+const REEF_RIM_DEPTH: f64 = 8.0;
 
 /// The share of the ground that shows its bedrock where the map's slope is `slope` (#383): 0 up
 /// to the preset's `rock.0`, 1 from its `rock.1`, and between them the share of the patches that
@@ -587,8 +602,11 @@ impl<'a> Column<'a> {
             turf.from + (noise - 0.5) * 2.0 * turf.ragged
         });
         let flags = u32::from(rocky) * crate::fill::ROCKY + u32::from(cold) * crate::fill::COLD;
+        // The noise of the reefs' patches, as a whole number that the fill blends.
+        let patches = (self.patches() * f64::from(fill::PATCH_ONE)) as u32;
+        let patches = patches.min(fill::PATCH_ONE - 1) << fill::PATCH_SHIFT;
         (
-            u32::from(own.0) | u32::from(top.0) << 8 | flags << 16,
+            u32::from(own.0) | u32::from(top.0) << 8 | flags << 16 | patches,
             (turf_from * 256.0).round() as i32,
         )
     }
@@ -699,7 +717,7 @@ impl<'a> Column<'a> {
 
     /// The Material of the ground of the fill's Voxel `voxel`, under ground `height` (in the
     /// fill's whole numbers, over the Voxel's altitude): [`fill::material`], with what plain
-    /// ground never has laid over it: a water's bank, the vines on a cliff and a reef.
+    /// ground never has laid over it: a water's bank and the vines on a cliff.
     pub(super) fn material_filled(
         &mut self,
         rows: &[i32],
@@ -719,16 +737,23 @@ impl<'a> Column<'a> {
             if self.bank && depth < rivers::BANK_DEPTH {
                 return row.bank;
             }
-            if rocky && depth < subsoil_end(row) {
-                if self.vined(row.vines, depth) {
-                    return vines::CLIFF_VINE;
-                }
-            } else if self.reefed(row, depth) {
-                return REEF;
+            if rocky && depth < subsoil_end(row) && self.vined(row.vines, depth) {
+                return vines::CLIFF_VINE;
             }
         }
         let material = fill::material(rows, beds, column, height, seen, voxel.alt, cut);
         Material(material)
+    }
+
+    /// Whether the fill may have put a reef on the floor here: the patch, or its rim, where the
+    /// fill's blend of the noise can differ from the noise at the point. No sea plant stands
+    /// where this holds (#562).
+    pub(super) fn near_reef(&mut self) -> bool {
+        let depth = f64::from(biomes::table().get(self.biome()).reef_depth);
+        depth > 0.0
+            && self.height < 0.0
+            && self.height > -depth - REEF_RIM_DEPTH
+            && self.patches() < REEF_SHARE + REEF_RIM
     }
 
     /// Whether a warm sea's reef covers the floor at `depth`, in the Biome of `row`.

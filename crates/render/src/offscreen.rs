@@ -1,6 +1,7 @@
 //! Rendering without a window, into a texture that is read back: for tests and tools.
 
 use crate::camera::Camera;
+use crate::capture::{Capture, Capturer};
 use crate::composite::Composite;
 use crate::daylight::{DaySky, LocalFrame, Night};
 use crate::debug_view::DebugView;
@@ -215,6 +216,9 @@ pub struct Offscreen {
     last_draw: DrawTimes,
     last_passes: Vec<(String, f64)>,
     presenter: Option<Presenter>,
+    /// How much of the Reference image the last present showed, for [`Offscreen::capture`].
+    shown_fade: f32,
+    capturer: Capturer,
 }
 
 impl Offscreen {
@@ -552,6 +556,7 @@ impl Offscreen {
         } else {
             Target::new(&device, resolution)
         };
+        let capturer = Capturer::new(&device);
         Ok(Self {
             info,
             rt,
@@ -571,6 +576,8 @@ impl Offscreen {
             last_draw: DrawTimes::default(),
             last_passes: Vec::new(),
             presenter: None,
+            shown_fade: 0.0,
+            capturer,
         })
     }
 
@@ -1307,7 +1314,7 @@ impl Offscreen {
         use crate::atmosphere::TableId;
         // The sky's tables hold light and are stored pre-exposed; the other two hold shares of it.
         let unscale = match id {
-            TableId::Transmittance | TableId::MultiScatter => 1.0,
+            TableId::Transmittance | TableId::MultiScatter | TableId::AerialTransmittance => 1.0,
             TableId::SkyView
             | TableId::SunFreeSky
             | TableId::SunFreeSkyClear
@@ -1793,6 +1800,7 @@ impl Offscreen {
             });
         }
         let presenter = self.presenter.as_ref().expect("made above");
+        self.shown_fade = fade;
         presenter.composite.set_fade(&self.queue, fade);
         let view = presenter
             .texture
@@ -1835,6 +1843,26 @@ impl Offscreen {
             height: size.1,
             rgba,
         }
+    }
+
+    /// The saved picture of the last [`Offscreen::draw_frame`], made to fit `max`, as the window
+    /// makes its own ([`crate::Renderer::capture`]).
+    pub fn capture(&mut self, max: (u32, u32)) -> Capture {
+        self.capturer.capture(
+            &self.device,
+            &self.queue,
+            (self.target.image(), self.target.reference()),
+            self.shown_fade,
+            self.target.resolution().output,
+            max,
+        )
+    }
+
+    /// The texture that stands for the window's surface, for a test to paint over.
+    #[cfg(test)]
+    pub(crate) fn window_texture(&self) -> wgpu::Texture {
+        let presenter = self.presenter.as_ref().expect("no frame has been drawn");
+        presenter.texture.clone()
     }
 
     /// The image that Primary's last frame left for the copy pass (the upscaled image), at the

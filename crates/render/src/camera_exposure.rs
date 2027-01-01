@@ -428,15 +428,18 @@ impl Model {
         model
     }
 
-    /// The air at radius `r`: what scatters by Rayleigh, by Mie, and all that it takes.
-    fn medium(&self, r: f64) -> (V, V, V) {
+    /// The air at radius `r`: what scatters by Rayleigh, by Mie and by the low haze, and all that
+    /// it takes.
+    fn medium(&self, r: f64) -> (V, V, V, V) {
         let h = (r - self.bottom).max(0.0);
         let air = &self.air;
         let dens_r = (-h / f64::from(air.rayleigh_height)).exp();
         let dens_m = (-h / f64::from(air.mie_height)).exp();
         let rayleigh = air.rayleigh.map(|c| f64::from(c) * dens_r);
         let mie = air.mie_scattering.map(|c| f64::from(c) * dens_m);
-        (rayleigh, mie, air.extinction(h))
+        let dens_l = (-h / f64::from(air.low_haze_height)).exp();
+        let low = air.low_haze_scattering.map(|c| f64::from(c) * dens_l);
+        (rayleigh, mie, low, air.extinction(h))
     }
 
     /// The transmittance to the top of the air of a texel of Bruneton's mapping.
@@ -458,7 +461,7 @@ impl Model {
             let (a, b) = step_range(k, TRANSMITTANCE_STEPS, 0.0, d, false);
             let tm = 0.5 * (a + b);
             let rt = (r * mu + tm).hypot(r * s);
-            depth = add(depth, scale(self.medium(rt).2, b - a));
+            depth = add(depth, scale(self.medium(rt).3, b - a));
         }
         depth.map(|d| (-d).exp())
     }
@@ -523,8 +526,8 @@ impl Model {
                     let dt = to - from;
                     let tm = 0.5 * (from + to);
                     let rt = (r * mu + tm).hypot(r * s).max(self.bottom);
-                    let (rayleigh, mie, extinction) = self.medium(rt);
-                    let scattering = add(rayleigh, mie);
+                    let (rayleigh, mie, low, extinction) = self.medium(rt);
+                    let scattering = add(add(rayleigh, mie), low);
                     let step_t = extinction.map(|e| (-e * dt).exp());
                     let mu_s_t = ((r * mu_s + tm * nu) / rt).clamp(-1.0, 1.0);
                     let scattered = mul(
@@ -574,10 +577,14 @@ impl Model {
     fn radiance(&self, r: f64, mu: f64, mu_s: f64, nu: f64) -> V {
         let t1 = sphere_roots(r, mu, self.top).1.max(0.0);
         let s = (1.0 - mu * mu).max(0.0).sqrt();
-        let g = f64::from(self.air.mie_g);
         let rayleigh_phase = 3.0 / (16.0 * PI) * (1.0 + nu * nu);
-        let mie_phase = 3.0 / (8.0 * PI) * (1.0 - g * g) / (2.0 + g * g) * (1.0 + nu * nu)
-            / (1.0 + g * g - 2.0 * g * nu).max(1e-4).powf(1.5);
+        let phase_of = |g: f32| {
+            let g = f64::from(g);
+            3.0 / (8.0 * PI) * (1.0 - g * g) / (2.0 + g * g) * (1.0 + nu * nu)
+                / (1.0 + g * g - 2.0 * g * nu).max(1e-4).powf(1.5)
+        };
+        let mie_phase = phase_of(self.air.mie_g);
+        let low_phase = phase_of(self.air.low_haze_g);
         let e = self.air.sun_light.map(|c| PI * f64::from(c));
         let mut light = [0.0; 3];
         let mut throughput = [1.0; 3];
@@ -586,13 +593,17 @@ impl Model {
             let dt = b - a;
             let tm = 0.5 * (a + b);
             let rt = (r * mu + tm).hypot(r * s).max(self.bottom);
-            let (rayleigh, mie, extinction) = self.medium(rt);
+            let (rayleigh, mie, low, extinction) = self.medium(rt);
             let step_t = extinction.map(|x| (-x * dt).exp());
             let mu_s_t = ((r * mu_s + tm * nu) / rt).clamp(-1.0, 1.0);
             let lit = self.sun_transmittance(rt, mu_s_t);
-            let phase = add(scale(rayleigh, rayleigh_phase), scale(mie, mie_phase));
+            let phase = add(
+                add(scale(rayleigh, rayleigh_phase), scale(mie, mie_phase)),
+                scale(low, low_phase),
+            );
             let multiple = self.multiscatter_light(rt, mu_s_t);
-            let source = mul(e, add(mul(lit, phase), mul(multiple, add(rayleigh, mie))));
+            let scattering = add(add(rayleigh, mie), low);
+            let source = mul(e, add(mul(lit, phase), mul(multiple, scattering)));
             light = add(
                 light,
                 mul(mul(throughput, source), step_gain(extinction, dt, step_t)),
@@ -639,6 +650,45 @@ mod tests {
         assert_eq!(night, pre_exposure_scale(PRE_EXPOSURE_MAX_STOPS));
     }
 
+    /// The clear day's low haze veils far ground and leaves the sky as it was (#792): at noon,
+    /// with a low sun and at golden hour, towards the sun, across it and away from it.
+    #[test]
+    fn the_low_haze_leaves_the_clear_sky_as_it_was() {
+        let air = Atmosphere::PHYSICAL;
+        let with = Model::new(air);
+        let without = Model::new(Atmosphere {
+            low_haze_scattering: [0.0; 3],
+            low_haze_absorption: [0.0; 3],
+            ..air
+        });
+        let r = with.bottom + 150.0;
+        let y = |c: V| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for sun in [60f64, 24.0, 6.0] {
+            for (up, azimuth) in [
+                (90f64, 0f64),
+                (30.0, 90.0),
+                (3.0, 0.0),
+                (3.0, 90.0),
+                (3.0, 180.0),
+            ] {
+                let (mu, mu_s) = (up.to_radians().sin(), sun.to_radians().sin());
+                let across = ((1.0 - mu * mu) * (1.0 - mu_s * mu_s)).max(0.0).sqrt();
+                let nu = mu * mu_s + across * azimuth.to_radians().cos();
+                let now = with.radiance(r, mu, mu_s, nu);
+                let was = without.radiance(r, mu, mu_s, nu);
+                let at = format!("sun {sun}, {up} up, azimuth {azimuth}");
+                let brightness = y(now) / y(was);
+                let allowed = if up > 45.0 { 0.05 } else { 0.10 };
+                assert!((brightness - 1.0).abs() < allowed, "{at}: {brightness}");
+                // No shift towards pink or lilac, or any other colour.
+                for c in [0, 2] {
+                    let colour = (now[c] / now[1]) / (was[c] / was[1]);
+                    assert!((colour - 1.0).abs() < 0.03, "{at}, colour {c}: {colour}");
+                }
+            }
+        }
+    }
+
     fn clear_day_ev100(elevation_degrees: f32) -> f32 {
         outdoor_ev100(&Outdoors {
             night_limit: NIGHT_LIMIT_EV100,
@@ -680,7 +730,8 @@ mod tests {
 
     #[test]
     fn the_ev100_of_noon_golden_hour_and_dusk_is_the_approved_frames() {
-        for (elevation, approved) in [(60.0, 14.85), (6.0, 11.85), (-2.0, 9.99)] {
+        // The low sun's was 11.85 before the low haze (#792), which takes a tenth of a stop of its light.
+        for (elevation, approved) in [(60.0, 14.85), (6.0, 11.74), (-2.0, 9.99)] {
             let got = clear_day_ev100(elevation);
             println!("sun {elevation}: EV100 {got:.3} (approved {approved})");
             assert!((got - approved).abs() <= 0.1, "{elevation}: {got}");
