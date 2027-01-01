@@ -45,7 +45,8 @@ To make a video of a clip: `ffmpeg -framerate 30 -i %04d.png -pix_fmt yuv420p cl
 ## How it saves time
 
 - **One load per place.** The world is loaded once. The settings are then drawn from coarse to fine by
-  changing the level bands of the loaded world. Each change loads only what is missing.
+  changing the level bands of the loaded world. Each change loads only what is missing. See "Why coarse
+  to fine" below.
 - **Only the picture is loaded in full.** A brick outside the picture (with a margin of 8 degrees, and
   not within 30 m of the camera) counts as 8 times farther away, so it is about 3 levels coarser.
 - **A narrower picture.** 960 of the 2560 columns, with the same 1440 rows, field of view and pixel
@@ -54,6 +55,32 @@ To make a video of a clip: `ffmpeg -framerate 30 -i %04d.png -pix_fmt yuv420p cl
 **What may differ from a full load.** Ground outside the picture is coarser, not missing. So shadows
 that fall into the picture from outside (most at low sun), sky light, bounce light and water
 reflections from there can differ a little. It is the same for all settings that are compared.
+
+## Why coarse to fine
+
+The first plan was fine to coarse. Coarse to fine is better, for the same total load:
+
+- A brick is made once and stays in memory. The finest setting needs every brick that any setting of the
+  run needs, or its parent. So a run makes the same set of bricks in either order. The only extra is the
+  coarse parent bricks, which the fine load makes on its way down anyway.
+- Nothing is thrown away between settings, unless the memory cap is reached. Then the view is marked
+  NOT-FULL.
+- The two-part pictures at 3 and 2 exist after a few minutes. Fine to coarse gives nothing until the
+  finest view is full, which may be half an hour or more. A slow fill then loses the finest setting only.
+
+**A setting shows its own level of detail, whatever came before it.**
+
+- At each change the scene is selected again **from nothing** (`Scene::set_bands`). No split from the
+  setting before is carried over. So a finer brick that is still in memory is not drawn.
+- A picture is taken only when no brick in view is coarser than the setting asks, and no Plant pass in
+  view is waiting.
+- If the memory cap had to make the bands coarser (`cap_steps` above 0), the view is not "full".
+- Each still starts the render history again and settles over 32 frames. No pixels of the setting
+  before are left in it.
+
+One limit: a flight clip moves the camera and then moves back. As in the game, bricks then keep their
+split for a little while (hysteresis). So the clips of the second look of a setting can be very slightly
+finer near a level boundary than the clips of the first. Stills are not affected.
 
 ## Settings and looks
 
@@ -153,7 +180,7 @@ A test in `farview.rs` checks this with fills 1.5, 2, 3 and 10 times slower than
 
 | Column | Meaning |
 | --- | --- |
-| full | 1 if the view was full |
+| full | 1 if the view was full and the memory cap did not make it coarser |
 | fill_s | time to fill the view **from the setting before**. The first setting of a run is a cold load. |
 | bricks, bricks_l0 ... | bricks in the scene, in total and by level |
 | scene_mib, ram_peak_mib | scene memory, and the client's highest memory so far in this run |
