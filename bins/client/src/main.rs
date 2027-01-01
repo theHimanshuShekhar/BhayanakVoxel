@@ -287,11 +287,12 @@ const PIXELS_PER_LINE: f32 = 20.0;
 /// it. A machine with the memory for it starts with this ([`default_bias`]).
 const DEFAULT_BIAS: f32 = 1.0;
 
-/// Where the far view starts, in Voxels: 100 m from the camera. Nearer, the bands are those of the
-/// near bias alone.
-const FAR_FROM: f64 = 100.0 * VOXELS_PER_METRE;
+/// Where the far view's larger Voxels start, in Voxels: 500 m from the camera (the owner's first
+/// step, #790; 100 m is to follow). Nearer, the bands are those of the near bias alone. Past it a
+/// Voxel's size on screen grows with the distance, up to [`FAR_BIAS`].
+const FAR_FROM: f64 = 500.0 * VOXELS_PER_METRE;
 
-/// The far view's bias: the output pixels one Voxel may cover past [`FAR_FROM`], on every PC (the
+/// The far view's bias: the most output pixels one Voxel may cover past [`FAR_FROM`], on every PC (the
 /// owner's choice from pictures, #790). A near bias at or over it leaves the bands as they are.
 const FAR_BIAS: f64 = 2.0;
 
@@ -3832,7 +3833,7 @@ mod tests {
     }
 
     #[test]
-    fn the_far_view_leaves_the_first_100_m_as_they_were() {
+    fn the_far_view_leaves_the_first_500_m_as_they_were() {
         let top = RING_LEVELS - 1;
         for bias in near_biases() {
             let (old, new) = (Bands::standard(f64::from(bias)), client_bands(bias));
@@ -3847,6 +3848,32 @@ mod tests {
             for step in 0..(FAR_FROM as u32) {
                 let distance = f64::from(step) + 0.5;
                 assert_eq!(new.level_at(distance, top), old.level_at(distance, top));
+            }
+        }
+    }
+
+    #[test]
+    fn the_far_view_ramps_up_from_500_m() {
+        // Where levels 3 to 6 start, in metres.
+        for (bias, floors) in [
+            (0.8, [507.0, 717.0, 1014.0, 1645.0]),
+            (1.0, [411.0, 641.0, 907.0, 1645.0]),
+        ] {
+            for (level, metres) in (3..).zip(floors) {
+                let got = client_bands(bias).floor(level) / VOXELS_PER_METRE;
+                assert!((got - metres).abs() < 1.0, "{bias}, {level}: {got} m");
+            }
+        }
+    }
+
+    #[test]
+    fn the_far_view_skips_no_level_at_any_near_bias() {
+        for bias in near_biases() {
+            let bands = client_bands(bias);
+            for level in 0..RING_LEVELS {
+                let (start, end) = (bands.floor(level), bands.floor(level + 1));
+                assert!(end >= start * 1.41, "{bias}, {level}: {start} to {end}");
+                assert!(end > start, "{bias}, {level}");
             }
         }
     }

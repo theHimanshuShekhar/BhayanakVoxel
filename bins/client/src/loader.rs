@@ -2875,8 +2875,8 @@ mod tests {
         assert!((edge / 20.0 - 25.7).abs() < 0.1);
         let between = 1.5 * fast.scaled_d0() * NEAR_SHARE;
         assert!(near(rest, between) && !near(fast, between));
-        // The far view's larger Voxels leave it as it was.
-        let far = rest.coarser_past(crate::FAR_FROM, 2.0);
+        // The far view's larger Voxels leave it as it was, even from where the bubble ends.
+        let far = rest.coarser_past(edge, 2.0);
         assert!(far.floor(2) < rest.floor(2));
         assert!(near(far, edge - 1.0) && !near(far, edge));
     }
