@@ -56,6 +56,19 @@ To make a video of a clip: `ffmpeg -framerate 30 -i %04d.png -pix_fmt yuv420p cl
 that fall into the picture from outside (most at low sun), sky light, bounce light and water
 reflections from there can differ a little. It is the same for all settings that are compared.
 
+**Checked once, on a Radeon 890M at a coarse detail (bias 2.4, not the session's 0.8), forest, two-2:**
+loading all round gave 47,268 bricks and a 27 s fill. Loading the picture gave 14,333 bricks and 9 s.
+By eye, no tree, shape or shadow differs, at noon or with the sun 8 degrees up. The pixel differences
+are noise in the leaves, and the edge darkening (vignette), which follows the strip's width. Nobody
+has checked this at bias 0.8, or at a place with high ground beside the picture.
+
+**One load against a load of its own**, same machine: two-2 and plain-3 after another setting in one load
+had 0.9% and 1.4% more bricks than with a load of their own (cause not found), and the pictures of two-2 differ by 0.1% (noon) and
+0.5% (low sun) per pixel, on average.
+
+**A small machine.** `--coarser N` multiplies the near bias of every setting, for a proof run where
+bias 0.8 does not fit in memory. It is not for the session.
+
 ## Why coarse to fine
 
 The first plan was fine to coarse. Coarse to fine is better, for the same total load:
