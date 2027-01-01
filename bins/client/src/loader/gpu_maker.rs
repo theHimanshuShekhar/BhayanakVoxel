@@ -1026,8 +1026,8 @@ impl Handle {
     }
 
     /// Ends the maker: waits for its threads and frees the fill's device. The builders finish the
-    /// family in hand and make no more: a loader that still holds the maker gets [`MakerPoll::Gone`]
-    /// and the processor makes the rest. For a run that goes on, or ends. A setup that is still going is not
+    /// family in hand and make no more: a loader that still holds the maker gets
+    /// [`MakerPoll::Gone`], and the processor makes the rest. A setup that is still going is not
     /// waited for: its thread frees what it made when the driver lets it go.
     pub fn stop(self) {
         self.shared.stopping.store(true, Ordering::Release);
