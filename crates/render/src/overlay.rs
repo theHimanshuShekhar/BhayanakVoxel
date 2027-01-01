@@ -31,6 +31,34 @@ pub struct Controls {
     /// panel's checkbox edits it; on an adapter without ray queries it is greyed out, and compute
     /// runs whatever this says ([`Info::rt_active`]).
     pub backend: RtBackend,
+    /// What makes the ground, as the player's setting has it (#562). The panel's radio buttons
+    /// edit it; [`GroundChoice::Gpu`] is greyed out while [`Info::gpu_ground_unavailable`] says
+    /// why.
+    pub ground: GroundChoice,
+}
+
+/// What the player has chosen to make the ground (#562).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroundChoice {
+    /// What suits this machine.
+    #[default]
+    Automatic,
+    /// The GPU, for the plain regions of ground; the processor makes the rest.
+    Gpu,
+    /// The processor, for all of it.
+    Processor,
+}
+
+impl GroundChoice {
+    pub const ALL: [GroundChoice; 3] = [Self::Automatic, Self::Gpu, Self::Processor];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Gpu => "GPU",
+            Self::Processor => "Processor",
+        }
+    }
 }
 
 /// The world clock as the panel edits it: the time of day in hours (0 is midnight, 6 sunrise, 12
@@ -116,6 +144,10 @@ pub struct Info<'a> {
     /// How many GPU errors the device has had that nothing handled (#271): wgpu would have panicked,
     /// the game logs the first few and counts the rest. Shown only when it is not 0.
     pub gpu_errors: u64,
+    /// What really makes the ground now, and why if it is not what was chosen.
+    pub ground_in_use: &'a str,
+    /// Why the GPU cannot be chosen, if it cannot: its button is then greyed out.
+    pub gpu_ground_unavailable: Option<&'a str>,
 }
 
 /// A time for the panel: milliseconds, or "n/a" where there is none.
@@ -205,6 +237,23 @@ fn rt_rows(ui: &mut egui::Ui, info: &Info, controls: &mut Controls) {
             ),
         );
     }
+}
+
+/// What makes the ground (#562): the setting, and what is really in use.
+fn ground_rows(ui: &mut egui::Ui, info: &Info, controls: &mut Controls) {
+    ui.horizontal(|ui| {
+        ui.label("Ground made by:");
+        for choice in GroundChoice::ALL {
+            let ready = choice != GroundChoice::Gpu || info.gpu_ground_unavailable.is_none();
+            ui.add_enabled_ui(ready, |ui| {
+                ui.radio_value(&mut controls.ground, choice, choice.name());
+            });
+        }
+    });
+    if let Some(reason) = info.gpu_ground_unavailable {
+        ui.weak(format!("GPU: {reason}"));
+    }
+    ui.label(format!("in use: {}", info.ground_in_use));
 }
 
 /// The bias slider and what the bands made of it. The slider keeps its own value while it is
@@ -430,6 +479,8 @@ pub fn show(ctx: &Context, info: &Info, controls: &mut Controls) {
             ui.separator();
             rt_rows(ui, info, controls);
             ui.separator();
+            ground_rows(ui, info, controls);
+            ui.separator();
             lod_rows(ui, info.lod.as_ref(), controls);
             ui.separator();
 
@@ -526,6 +577,7 @@ mod tests {
             stages: Stages::default(),
             bias: 1.0,
             backend: RtBackend::Hardware,
+            ground: GroundChoice::Automatic,
         }
     }
 
@@ -568,6 +620,8 @@ mod tests {
             rt_unavailable,
             rt_note: None,
             gpu_errors: 0,
+            ground_in_use: "Processor",
+            gpu_ground_unavailable: None,
         }
     }
 
@@ -647,6 +701,35 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_says_what_makes_the_ground_and_why_the_gpu_cannot_be_chosen() {
+        let (timings, cpu) = (Timings::default(), CpuBreakdown::default());
+        let mut info = info_with(&timings, &cpu, RtBackend::Hardware, None);
+        info.ground_in_use = "GPU, 3,120 regions; processor, 410";
+        let text = draw(&info, &mut controls());
+        for part in [
+            "Ground made by:",
+            "Automatic",
+            "GPU",
+            "Processor",
+            "in use: GPU, 3,120 regions; processor, 410",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        assert!(!text.contains("GPU: not ready"), "{text}");
+        info.gpu_ground_unavailable = Some("not ready yet");
+        info.ground_in_use = "Processor";
+        let mut setting = controls();
+        setting.ground = GroundChoice::Processor;
+        let text = draw(&info, &mut setting);
+        assert!(text.contains("GPU: not ready yet"), "{text}");
+        assert_eq!(
+            setting.ground,
+            GroundChoice::Processor,
+            "no click, no change"
+        );
+    }
+
+    #[test]
     fn the_help_line_names_the_noclip_key() {
         let timings = Timings::default();
         let info = Info {
@@ -663,6 +746,8 @@ mod tests {
             rt_unavailable: None,
             rt_note: None,
             gpu_errors: 0,
+            ground_in_use: "Processor",
+            gpu_ground_unavailable: None,
         };
         let text = draw(&info, &mut controls());
         assert!(text.contains("N: walk / noclip"), "{text}");
@@ -685,6 +770,8 @@ mod tests {
             rt_unavailable: None,
             rt_note: None,
             gpu_errors: 0,
+            ground_in_use: "Processor",
+            gpu_ground_unavailable: None,
         };
         let text = draw(&info, &mut controls());
         for key in [
@@ -727,6 +814,8 @@ mod tests {
             rt_unavailable: None,
             rt_note: None,
             gpu_errors: 0,
+            ground_in_use: "Processor",
+            gpu_ground_unavailable: None,
         };
         let text = draw(&info, &mut controls());
         for row in Row::ALL {
@@ -779,6 +868,8 @@ mod tests {
             rt_unavailable: None,
             rt_note: None,
             gpu_errors: 0,
+            ground_in_use: "Processor",
+            gpu_ground_unavailable: None,
         };
         let text = draw(&info, &mut controls());
         for expected in [
@@ -822,6 +913,8 @@ mod tests {
             rt_unavailable: None,
             rt_note: None,
             gpu_errors: 0,
+            ground_in_use: "Processor",
+            gpu_ground_unavailable: None,
         };
         let text = draw(&info, &mut controls());
         assert!(text.contains("GPU timers: not supported"), "{text}");
@@ -845,6 +938,8 @@ mod tests {
             rt_unavailable: None,
             rt_note: None,
             gpu_errors: 0,
+            ground_in_use: "Processor",
+            gpu_ground_unavailable: None,
         };
         let mut controls = Controls {
             mode: Mode::Reference,
@@ -858,6 +953,7 @@ mod tests {
             stages: Stages::default(),
             bias: 1.0,
             backend: RtBackend::Hardware,
+            ground: GroundChoice::Automatic,
         };
         let before = controls;
         let text = draw(&info, &mut controls);

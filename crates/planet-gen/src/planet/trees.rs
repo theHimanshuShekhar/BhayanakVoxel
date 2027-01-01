@@ -420,10 +420,16 @@ pub const COVER_SIDE_REACH: f64 = 3.0 * M;
 /// How far below it: the embedding of a tuft's base and the fall of the ground under the clump,
 /// 90 cm.
 pub const COVER_DOWN_REACH: f64 = 0.9 * M;
-/// The coarsest mip level with ground cover's shapes: level 2, 20 cm Voxels (a tuft is a few
-/// Voxels there). Above it the ground is what it is: the cover is the near ground's detail, and a
-/// coarse brick over it would only be a brick of air kept for a hand's height of grass.
+/// The coarsest mip level with every kind of ground cover: level 2, 20 cm Voxels (a tuft is a few
+/// Voxels there). Above it only bushes and shrubs have shapes ([`BUSH_MAX_LEVEL`]) and the grass
+/// is a tint on the ground: a coarse brick kept for a hand's height of grass would only be a brick
+/// of air.
 pub const COVER_MAX_LEVEL: usize = 2;
+/// The coarsest mip level with bushes, shrubs and the tint that grass gives the ground (#790):
+/// level 4, 80 cm Voxels. Ending all cover at [`COVER_MAX_LEVEL`] drew a line across the land. A
+/// bush of 1 to 2 m is still a Voxel or two here, and at level 5 it is less than one. This level
+/// has half of them, by their seed, so that they thin out and do not end in another line.
+pub const BUSH_MAX_LEVEL: usize = 4;
 /// Candidates in each cube for the ground cover: about one to every 5 m squared of ground.
 pub const COVER_SLOTS: u64 = 8;
 

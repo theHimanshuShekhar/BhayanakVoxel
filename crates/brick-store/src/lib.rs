@@ -22,7 +22,9 @@ pub use lod::{
     guard_water,
 };
 pub use memo::{Memoized, slots_for};
-pub use region::{Family, FamilyAsk, MakerPoll, Region, RegionAsk, RegionDone, RegionMaker};
+pub use region::{
+    Family, FamilyAsk, MakerPoll, Region, RegionAsk, RegionDone, RegionMaker, Withdraw,
+};
 pub use store::{BrickStore, Budget, Candidate, LodRefresh, LodWork, StoreMemory, TableSize};
 pub use water::{
     FALLS_CEILING, FALLS_FLOOR, FALLS_NEAR_M, FLOW_MAX, FLOW_STEP, FallFoot, GREAT_FALL_DROP_M,

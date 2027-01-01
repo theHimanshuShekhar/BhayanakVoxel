@@ -6,6 +6,11 @@
 //! Only what the picture shows is loaded in full ([`render::lod::keep_in_picture`]), and the picture
 //! is a narrower strip of the 2560 x 1440 frame: the same 1440 rows, field of view and pixel size,
 //! fewer columns. Every setting that is compared uses the same strip.
+//!
+//! **Step 1 (#790).** The runs `<view>-today` and `<view>-step1` compare today's ground with the far
+//! Voxels from 500 m, on the whole 2560 x 1440 frame. They differ in the bricks too (far bushes and
+//! leaf trunks), which a process reads once, so each is a run of its own. Both keep their pictures
+//! in the view's folder, side by side. The forest runs also fly at a hill ([`Approach`]).
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -31,12 +36,14 @@ use crate::bench::realtime::{Built, GenHooks, build_full};
 use crate::bench::write_png;
 use crate::world::World;
 
-/// Planned end of a session, and its hard end, in seconds from its start.
-pub const PLANNED_S: f64 = 90.0 * 60.0;
-pub const HARD_S: f64 = 110.0 * 60.0;
+/// Planned end of a session, and its hard end, in seconds from its start. Long enough that no
+/// step-1 run is cut when each takes [`RUN_SLACK`] times its guess.
+pub const PLANNED_S: f64 = 360.0 * 60.0;
+pub const HARD_S: f64 = 390.0 * 60.0;
 
-/// The columns of the strip by default, of the 2560 that the whole frame has.
+/// The columns of the strip of an old run, of the 2560 that the whole frame has.
 pub const WIDTH: u32 = 960;
+const FULL_WIDTH: u32 = 2560;
 const HEIGHT: u32 = 1440;
 /// The camera's vertical field of view.
 const VFOV: f64 = 70.0 * std::f64::consts::PI / 180.0;
@@ -52,18 +59,25 @@ const START_S: f64 = 60.0;
 const LOOK_S: f64 = 15.0;
 const CLIP_S: f64 = 30.0;
 /// A run may take this many times its guessed time before its finer settings are cut.
-const RUN_SLACK: f64 = 1.5;
+const RUN_SLACK: f64 = 3.0;
 
-/// One band setting: the bias up to 100 m, and past it.
+/// One band setting: the near bias and the far one. An old setting is far past 100 m at once; the
+/// step-1 setting is what the game draws (`client_bands`: far past 500 m, on a ramp).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Setting {
     pub name: &'static str,
     near: f32,
     far: f32,
+    step_1: bool,
 }
 
 const fn setting(name: &'static str, near: f32, far: f32) -> Setting {
-    Setting { name, near, far }
+    Setting {
+        name,
+        near,
+        far,
+        step_1: false,
+    }
 }
 
 const TWO_3: Setting = setting("two-3", 0.8, 3.0);
@@ -72,11 +86,18 @@ const TWO_1: Setting = setting("two-1", 0.8, 1.0);
 const TODAY: Setting = setting("today", 0.8, 0.8);
 const PLAIN_3: Setting = setting("plain-3", 3.0, 3.0);
 const PLAIN_2: Setting = setting("plain-2", 2.0, 2.0);
+const STEP_1: Setting = Setting {
+    step_1: true,
+    ..setting("step-1", 0.8, 2.0)
+};
 
 impl Setting {
     /// `coarser` multiplies both biases: 1 but for a proof run on a machine with little memory.
     fn bands(self, coarser: f32) -> Bands {
-        Bands::standard(f64::from(self.near * coarser)).coarser_past(
+        if self.step_1 {
+            return crate::client_bands(self.near * coarser);
+        }
+        Bands::standard(f64::from(self.near * coarser)).coarser_past_at_once(
             100.0 * VOXELS_PER_METRE,
             f64::from(self.far) / f64::from(self.near),
         )
@@ -113,6 +134,8 @@ pub struct Step {
     /// The looks that also get moving clips.
     pub clips: &'static [Look],
     pub fill_s: f64,
+    /// The guessed seconds of one look's clips.
+    clip_s: f64,
 }
 
 impl Step {
@@ -121,7 +144,7 @@ impl Step {
     }
 
     fn shots_s(&self) -> f64 {
-        LOOK_S * self.looks.len() as f64 + CLIP_S * self.clips.len() as f64
+        LOOK_S * self.looks.len() as f64 + self.clip_s * self.clips.len() as f64
     }
 }
 
@@ -132,6 +155,12 @@ pub struct Plan {
     pub place: &'static str,
     /// What `BHAYANAK_FAR_BRICKS` must be ("" is today's bricks).
     pub bricks: &'static str,
+    /// The folder of its pictures: the runs of one folder are shown side by side.
+    folder: &'static str,
+    /// The columns of the picture.
+    width: u32,
+    /// Its clip flies at a hill ([`Approach`]), not sideways and then ahead from the still camera.
+    approach: bool,
     pub steps: Vec<Step>,
 }
 
@@ -175,6 +204,7 @@ fn step(setting: Setting, looks: &'static [Look], clips: &'static [Look], fill_s
         looks,
         clips,
         fill_s,
+        clip_s: CLIP_S,
     }
 }
 
@@ -196,10 +226,77 @@ fn place_steps(two_2: &'static [Look], today: bool, scale: f64) -> Vec<Step> {
     steps
 }
 
-/// The session's runs, in order of value: first the two places that show the far Voxel size
+/// The step-1 runs (#790): each view at today's setting and bricks, and at step 1 with its bricks.
+/// The guesses are for the 4090, from the fills of its first two far-view sessions at 960 columns,
+/// times 1.8 for the wider picture. No 4090 time of the step-1 setting was measured.
+fn step_1_runs() -> Vec<Plan> {
+    const ONE: &[Look] = &[BASE];
+    const NONE: &[Look] = &[];
+    let view = |id, place, folder, bricks, setting, fill_s, clip_s: Option<f64>| Plan {
+        id,
+        place,
+        bricks,
+        folder,
+        width: FULL_WIDTH,
+        approach: true,
+        steps: vec![Step {
+            clip_s: clip_s.unwrap_or(0.0),
+            ..step(
+                setting,
+                ONE,
+                if clip_s.is_some() { ONE } else { NONE },
+                fill_s,
+            )
+        }],
+    };
+    const NEW: &str = "cover,trunk-leaf";
+    let today = |id, place, folder, fill, clip| view(id, place, folder, "", TODAY, fill, clip);
+    let far = |id, place, folder, fill, clip| view(id, place, folder, NEW, STEP_1, fill, clip);
+    vec![
+        today(
+            "forest-today",
+            "forest",
+            "step1-forest",
+            2500.0,
+            Some(600.0),
+        ),
+        far(
+            "forest-step1",
+            "forest",
+            "step1-forest",
+            1500.0,
+            Some(450.0),
+        ),
+        today(
+            "mountains-today",
+            "mountains",
+            "step1-mountains",
+            900.0,
+            None,
+        ),
+        far(
+            "mountains-step1",
+            "mountains",
+            "step1-mountains",
+            500.0,
+            None,
+        ),
+        today("high-today", "high", "step1-high", 150.0, None),
+        far("high-step1", "high", "step1-high", 100.0, None),
+    ]
+}
+
+/// Every run: the step-1 runs, then the old ones.
+pub fn queue() -> Vec<Plan> {
+    let mut runs = step_1_runs();
+    runs.extend(old_runs());
+    runs
+}
+
+/// The runs of the first two sessions, in order of value: first the two places that show the far Voxel size
 /// against today's (the grove shows the 100 m line), which fit in one hour; then the other places,
 /// without today's full detail; then the brick variants. What does not fit is left out from the end.
-pub fn queue() -> Vec<Plan> {
+fn old_runs() -> Vec<Plan> {
     const HAZES: &[Look] = &[BASE, FADE, HAZE_1, HAZE_2, HAZE_3];
     // The grove is there for the far Voxel size: few looks, so that it ends within the hour.
     let mut grove = place_steps(&[BASE, FADE], true, 1.0);
@@ -208,6 +305,9 @@ pub fn queue() -> Vec<Plan> {
         id,
         place,
         bricks,
+        folder: id,
+        width: WIDTH,
+        approach: false,
         steps,
     };
     let mix = |id, place| {
@@ -278,7 +378,8 @@ struct Args {
     out: PathBuf,
     soft_end: f64,
     hard_end: f64,
-    width: u32,
+    /// The run's own width if not given.
+    width: Option<u32>,
     /// Only these settings, if not empty (for a proof run on a small machine).
     settings: Vec<String>,
     clips: bool,
@@ -302,7 +403,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         out: PathBuf::from("far-view-out"),
         soft_end: now + PLANNED_S,
         hard_end: now + HARD_S,
-        width: WIDTH,
+        width: None,
         settings: Vec::new(),
         clips: true,
         coarser: 1.0,
@@ -317,7 +418,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--out" => parsed.out = value()?.into(),
             "--soft-end" => parsed.soft_end = value()?.parse().map_err(|e| format!("{e}"))?,
             "--hard-end" => parsed.hard_end = value()?.parse().map_err(|e| format!("{e}"))?,
-            "--width" => parsed.width = value()?.parse().map_err(|e| format!("{e}"))?,
+            "--width" => parsed.width = Some(value()?.parse().map_err(|e| format!("{e}"))?),
             "--settings" => parsed.settings = value()?.split(',').map(str::to_string).collect(),
             "--no-clips" => parsed.clips = false,
             "--coarser" => parsed.coarser = value()?.parse().map_err(|e| format!("{e}"))?,
@@ -325,8 +426,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
             other => return Err(format!("unknown option {other}")),
         }
     }
-    if !(64..=2560).contains(&parsed.width) {
-        return Err(format!("--width is {}, not 64 to 2560", parsed.width));
+    if let Some(width) = parsed.width.filter(|w| !(64..=FULL_WIDTH).contains(w)) {
+        return Err(format!("--width is {width}, not 64 to {FULL_WIDTH}"));
     }
     if !(1.0..=8.0).contains(&parsed.coarser) {
         return Err(format!("--coarser is {}, not 1 to 8", parsed.coarser));
@@ -363,8 +464,9 @@ pub fn main(mut args: impl Iterator<Item = String>) -> ExitCode {
 
 fn print_plan() {
     let mut at = 0.0;
+    let session = step_1_runs().len();
     println!("run             bricks   guess  ends at  settings (guessed fill s)");
-    for plan in queue() {
+    for (n, plan) in queue().into_iter().enumerate() {
         at += plan.guess_s();
         let steps: Vec<String> = plan
             .steps
@@ -382,15 +484,12 @@ fn print_plan() {
             plan.guess_s() / 60.0,
             at / 60.0,
             steps.join(", "),
-            if at > PLANNED_S {
-                "  [does not fit the planned time]"
-            } else {
-                ""
-            }
+            // The script leaves these out unless they are named.
+            if n >= session { "  [old]" } else { "" }
         );
     }
     println!(
-        "planned end {:.0} min, hard end {:.0} min; all times are guesses",
+        "planned end {:.0} min, hard end {:.0} min; all times are guesses; the old runs are extra",
         PLANNED_S / 60.0,
         HARD_S / 60.0
     );
@@ -429,6 +528,93 @@ fn tans(width: u32, margin: f64) -> (f64, f64) {
     (widen(h), widen(v))
 }
 
+// ---- The approach clip.
+
+const FPS: f64 = 30.0;
+/// The walk and then the faster flight of the approach: seconds and metres a second.
+const WALK_S: f64 = 3.0;
+const WALK_MPS: f64 = 1.5;
+const FLIGHT_S: f64 = 12.0;
+const FLIGHT_MPS: f64 = 58.0;
+/// Metres from the camera to the hill at the start: the ground of the hill then crosses the bands'
+/// 1014 m, 717 m and 507 m on the way, which ends about 450 m from it.
+const HILL_FROM_M: f64 = 1150.0;
+/// The least height over the ground on the way, in metres: over the trees.
+const CLEARANCE_M: f64 = 40.0;
+
+/// A straight flight at the ground in the middle of the place's still picture. It comes from the
+/// Planet's ground alone, so that every setting and brick variant flies the same path.
+#[derive(Clone, Copy, Debug)]
+struct Approach {
+    start: V3,
+    /// A unit vector, from the start to the hill.
+    forward: V3,
+    /// The hill's height over the camera's start, and the least height over the ground on the way,
+    /// in metres.
+    above_hill_m: f64,
+    lowest_m: f64,
+}
+
+/// The metres flown after `t` seconds.
+fn flown_m(t: f64) -> f64 {
+    WALK_MPS * t.min(WALK_S) + FLIGHT_MPS * (t - WALK_S).max(0.0)
+}
+
+impl Approach {
+    /// `position` and `forward` are the still camera's; `over_ground` gives the metres that a
+    /// position is over the ground.
+    fn new(position: V3, forward: V3, over_ground: &dyn Fn(V3) -> f64) -> Result<Self, String> {
+        let v = VOXELS_PER_METRE;
+        let add = |a: V3, b: V3, k: f64| -> V3 { std::array::from_fn(|i| a[i] + b[i] * k) };
+        let dot = |a: V3, b: V3| a.iter().zip(&b).map(|(a, b)| a * b).sum::<f64>();
+        let unit = |a: V3| {
+            let n = dot(a, a).sqrt();
+            a.map(|c| c / n)
+        };
+        let hill = (1..=5_000)
+            .map(|n| add(position, forward, f64::from(n) * 2.0 * v))
+            .find(|&p| over_ground(p) <= 0.0)
+            .ok_or("no ground in the middle of the picture within 10 km")?;
+        let up = unit(hill);
+        let back = add(position, hill, -1.0);
+        let level = unit(add(back, up, -dot(back, up)));
+        let travel = flown_m(WALK_S + FLIGHT_S);
+        // Climb until the way is clear and the hill is in sight all along it.
+        for climb in (10..=60).map(|n| f64::from(n) * 10.0) {
+            let along = (HILL_FROM_M * HILL_FROM_M - climb * climb).sqrt();
+            let start = add(add(hill, level, along * v), up, climb * v);
+            let forward = unit(add(hill, start, -1.0));
+            let at = |m: f64| over_ground(add(start, forward, m * v));
+            let lowest_m = (0..=travel as u32)
+                .step_by(2)
+                .map(|m| at(f64::from(m)))
+                .fold(f64::MAX, f64::min);
+            let seen = (travel as u32..(HILL_FROM_M - 20.0) as u32)
+                .step_by(2)
+                .all(|m| at(f64::from(m)) > 0.0);
+            if lowest_m >= CLEARANCE_M && seen {
+                return Ok(Self {
+                    start,
+                    forward,
+                    above_hill_m: climb,
+                    lowest_m,
+                });
+            }
+        }
+        Err("no clear way at the hill from under 600 m over it".into())
+    }
+
+    /// The still camera's pose moved to where the flight is after `t` seconds.
+    fn pose(&self, still: Pose, t: f64) -> Pose {
+        let m = flown_m(t) * VOXELS_PER_METRE;
+        Pose {
+            position: std::array::from_fn(|a| self.start[a] + self.forward[a] * m),
+            forward: self.forward,
+            ..still
+        }
+    }
+}
+
 // ---- A run.
 
 struct Session<'a> {
@@ -444,6 +630,7 @@ struct Session<'a> {
     noon: Pose,
     low: Pose,
     ground_up: V3,
+    approach: Option<Approach>,
 }
 
 /// The height of the sun in a low-sun still. Morning, because in the one place tried, an evening
@@ -485,7 +672,8 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         )
         .into());
     }
-    let dir = args.out.join(plan.id);
+    let dir = args.out.join(plan.folder);
+    let width = args.width.unwrap_or(plan.width);
     let wanted =
         |s: &Step| args.settings.is_empty() || args.settings.iter().any(|n| n == s.setting.name);
     let done = |s: &Step| dir.join(s.setting.name).join("done.txt").exists();
@@ -507,7 +695,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         .map_err(|e| format!("{}: {e}", script_path.display()))?;
     let script = Script::parse(&text).map_err(|e| format!("{}: {e}", script_path.display()))?;
     let mut render = script.render()?;
-    render.size = (args.width, HEIGHT);
+    render.size = (width, HEIGHT);
 
     let loading = Instant::now();
     let Built {
@@ -524,8 +712,25 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let ground: &dyn Fn(V3) -> f64 = &ground;
     let noon = flight.pose_at(0.0, Some(ground));
     let low = flight.pose_at(flight.duration(), Some(ground));
+    let approach = if plan.approach && args.clips && todo.steps.iter().any(|s| !s.clips.is_empty())
+    {
+        let over_ground = |p: V3| places.over_ground(p);
+        let camera = noon.camera();
+        let approach = Approach::new(noon.position, camera.forward(), &over_ground)?;
+        eprintln!(
+            "{}: clip flies at a hill from {HILL_FROM_M:.0} m to {:.0} m of it, {:.0} m over it at \
+             the start, at least {:.0} m over the ground",
+            plan.id,
+            HILL_FROM_M - flown_m(WALK_S + FLIGHT_S),
+            approach.above_hill_m,
+            approach.lowest_m
+        );
+        Some(approach)
+    } else {
+        None
+    };
     // Before the first change of bands, which builds the scene again with it.
-    render::lod::keep_in_picture(picture(&noon.camera(), args.width));
+    render::lod::keep_in_picture(picture(&noon.camera(), width));
     world.set_bands(todo.steps[0].setting.bands(args.coarser))?;
 
     let mut gpu =
@@ -566,6 +771,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         noon,
         low,
         ground_up,
+        approach,
     };
     eprintln!(
         "{}: world made in {:.0} s; {} settings to do",
@@ -586,7 +792,10 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         // The wait is cut at the run's end, and in any case early enough to take the pictures
         // before the session's hard end.
         let cap = (end.min(args.hard_end - step.shots_s()) - unix_now()).max(30.0);
-        let full = session.step(step, Duration::from_secs_f64(cap))?;
+        // By when the waits of an approach clip are to be over.
+        let left = (end.min(args.hard_end - 60.0) - unix_now()).max(30.0);
+        let clips_end = Instant::now() + Duration::from_secs_f64(left);
+        let full = session.step(step, Duration::from_secs_f64(cap), clips_end)?;
         if !full {
             // What is finer than this cannot fill either.
             status = 2;
@@ -627,7 +836,12 @@ impl Session<'_> {
 
     /// One setting: fill the view, then every look's stills, measures and clips. Whether the view
     /// was full.
-    fn step(&mut self, step: &Step, cap: Duration) -> Result<bool, Box<dyn Error>> {
+    fn step(
+        &mut self,
+        step: &Step,
+        cap: Duration,
+        clips_end: Instant,
+    ) -> Result<bool, Box<dyn Error>> {
         let name = step.setting.name;
         let began = Instant::now();
         if let Some(update) = self
@@ -663,14 +877,18 @@ impl Session<'_> {
             // The noon still was drawn last: the measures carry on from it.
             self.measure(step.setting, look, full, fill_s)?;
         }
+        let mut whole = true;
         if self.args.clips {
             for &look in step.clips {
                 set_look(look);
-                self.clips(&dir, look)?;
+                match self.approach {
+                    Some(path) => whole &= self.fly(&dir, look, path, clips_end)?,
+                    None => self.clips(&dir, look)?,
+                }
             }
         }
         set_look(BASE);
-        if full {
+        if full && whole {
             std::fs::write(dir.join("done.txt"), format!("{fill_s:.0}\n"))?;
         }
         write_index(&self.args.out)?;
@@ -745,9 +963,64 @@ impl Session<'_> {
         Ok(())
     }
 
+    /// The approach clip of one look. Every frame waits for its view to be full, as long as the
+    /// run's time lasts. Whether every frame was full: if not, the folder says so.
+    fn fly(
+        &mut self,
+        dir: &Path,
+        look: Look,
+        path: Approach,
+        until: Instant,
+    ) -> Result<bool, Box<dyn Error>> {
+        let name = format!("{}-approach", look.name);
+        let to = dir.join(&name);
+        std::fs::create_dir_all(&to)?;
+        let seconds = WALK_S + FLIGHT_S;
+        // A proof run takes a few frames, spread over the whole way.
+        let frames = if self.args.quick {
+            6
+        } else {
+            (seconds * FPS) as u32
+        };
+        let apart = seconds / f64::from(frames - 1);
+        let wait = || {
+            until
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(20))
+        };
+        let began = Instant::now();
+        let first = path.pose(self.noon, 0.0);
+        self.update(&first.camera(), wait())?;
+        self.still(&first, &first.camera());
+        let mut not_full = 0;
+        for n in 0..frames {
+            let t = f64::from(n) * apart;
+            let (full, _) = self.update(&path.pose(self.noon, t).camera(), wait())?;
+            not_full += u32::from(!full || self.world.stats().coarsening != 0);
+            // Two drawn frames a picture, as a game at 60 has them, with the history kept.
+            self.gpu.set_water_time(t);
+            let between = path.pose(self.noon, (t - 0.5 / FPS).max(0.0)).camera();
+            self.gpu.draw_upscaled(&between);
+            let image = self.gpu.render_upscaled(&path.pose(self.noon, t).camera());
+            write_png(&to.join(format!("{n:04}.png")), &image)?;
+        }
+        eprintln!(
+            "{}: clip of {frames} frames in {:.0} s, {not_full} not full",
+            self.plan.id,
+            began.elapsed().as_secs_f64()
+        );
+        if not_full > 0 {
+            let marked = dir.join(format!("{name}-NOT-FULL"));
+            if marked.exists() {
+                std::fs::remove_dir_all(&marked)?;
+            }
+            std::fs::rename(&to, marked)?;
+        }
+        Ok(not_full == 0)
+    }
+
     /// The moving clips of one look: a walk sideways and a flight, or the flight alone high up.
     fn clips(&mut self, dir: &Path, look: Look) -> Result<(), Box<dyn Error>> {
-        const FPS: f64 = 30.0;
         let frames = if self.args.quick { 6 } else { 90 };
         let start = self.noon.camera();
         let (right, forward, up) = (start.right(), start.forward(), self.ground_up);
@@ -847,12 +1120,14 @@ pub fn write_index(out: &Path) -> Result<(), Box<dyn Error>> {
          table{border-collapse:collapse}td,th{border:1px solid #555;padding:2px 6px}</style>\n\
          <p>Click a picture to open it at full size. Click a clip to play or stop it.</p>\n",
     );
-    for plan in queue() {
-        let dir = out.join(plan.id);
+    let mut folders_of_runs: Vec<&str> = queue().iter().map(|p| p.folder).collect();
+    folders_of_runs.dedup();
+    for run in folders_of_runs {
+        let dir = out.join(run);
         if !dir.is_dir() {
             continue;
         }
-        let _ = writeln!(html, "<h2>{}</h2>", plan.id);
+        let _ = writeln!(html, "<h2>{run}</h2>");
         // The last row of a setting and look wins (a run that was resumed).
         let csv = std::fs::read_to_string(dir.join("measures.csv")).unwrap_or_default();
         let mut rows = BTreeMap::new();
@@ -876,7 +1151,7 @@ pub fn write_index(out: &Path) -> Result<(), Box<dyn Error>> {
         html.push_str("</table>\n");
 
         // Setting folders in the order they are compared: finest first.
-        let folders: Vec<String> = [TODAY, TWO_1, TWO_2, TWO_3, PLAIN_2, PLAIN_3]
+        let folders: Vec<String> = [TODAY, STEP_1, TWO_1, TWO_2, TWO_3, PLAIN_2, PLAIN_3]
             .iter()
             .flat_map(|s| [s.name.to_string(), format!("{}-NOT-FULL", s.name)])
             .filter(|f| dir.join(f).is_dir())
@@ -898,7 +1173,7 @@ pub fn write_index(out: &Path) -> Result<(), Box<dyn Error>> {
         for (name, items) in shown {
             let _ = writeln!(html, "<h3>{name}</h3><div class=row>");
             for (folder, path) in items {
-                let src = format!("{}/{folder}/{name}", plan.id);
+                let src = format!("{run}/{folder}/{name}");
                 if path.is_dir() {
                     let count = std::fs::read_dir(&path)?.count();
                     let _ = writeln!(
@@ -935,19 +1210,24 @@ mod tests {
 
     /// When each run of the queue gets to, if every fill takes `factor` times its guess: the end
     /// of the session, and how many settings each run did in full.
-    fn simulate(factor: f64) -> (f64, BTreeMap<&'static str, usize>) {
+    fn simulate(
+        runs: Vec<Plan>,
+        factor: f64,
+        planned: f64,
+        hard: f64,
+    ) -> (f64, BTreeMap<&'static str, usize>) {
         let (mut now, mut done) = (0.0, BTreeMap::new());
-        for plan in queue() {
-            if !may_start(now, &plan, PLANNED_S) {
+        for plan in runs {
+            if !may_start(now, &plan, planned) {
                 continue;
             }
-            let end = run_end(now, &plan, PLANNED_S);
+            let end = run_end(now, &plan, planned);
             now += START_S * factor;
             for (n, step) in plan.steps.iter().enumerate() {
                 if n > 0 && now + step.guess_s() > end {
                     break;
                 }
-                let cap = (end.min(HARD_S - step.shots_s()) - now).max(30.0);
+                let cap = (end.min(hard - step.shots_s()) - now).max(30.0);
                 let full = step.fill_s * factor <= cap;
                 now += (step.fill_s * factor).min(cap) + step.shots_s();
                 if full {
@@ -960,31 +1240,111 @@ mod tests {
         (now, done)
     }
 
+    /// The planned and hard end of the first two sessions.
+    const OLD_PLANNED_S: f64 = 90.0 * 60.0;
+    const OLD_HARD_S: f64 = 110.0 * 60.0;
+
     #[test]
-    fn the_queue_under_its_guesses_has_every_look_within_the_planned_90_minutes() {
-        let (end, done) = simulate(1.0);
-        assert!(end <= PLANNED_S, "{end}");
-        for plan in &queue()[..5] {
+    fn the_old_queue_under_its_guesses_has_every_look_within_its_90_minutes() {
+        let (end, done) = simulate(old_runs(), 1.0, OLD_PLANNED_S, OLD_HARD_S);
+        assert!(end <= OLD_PLANNED_S, "{end}");
+        for plan in &old_runs()[..5] {
             assert_eq!(done.get(plan.id), Some(&plan.steps.len()), "{}", plan.id);
         }
         // The two places for the far Voxel size within an hour.
-        let first_two: f64 = queue()[..2].iter().map(Plan::guess_s).sum();
+        let first_two: f64 = old_runs()[..2].iter().map(Plan::guess_s).sum();
         assert!(first_two <= 58.0 * 60.0, "{first_two}");
     }
 
     #[test]
-    fn slow_fills_never_take_a_session_past_110_minutes_and_keep_the_two_part_pictures() {
-        assert!(simulate(10.0).0 <= HARD_S);
+    fn slow_fills_never_take_a_session_past_its_hard_end_and_keep_the_two_part_pictures() {
+        assert!(simulate(old_runs(), 10.0, OLD_PLANNED_S, OLD_HARD_S).0 <= OLD_HARD_S);
+        assert!(simulate(queue(), 10.0, PLANNED_S, HARD_S).0 <= HARD_S);
         for factor in [1.5, 2.0, 3.0] {
-            let (end, done) = simulate(factor);
-            assert!(end <= HARD_S, "{factor}: {end}");
+            let (end, done) = simulate(old_runs(), factor, OLD_PLANNED_S, OLD_HARD_S);
+            assert!(end <= OLD_HARD_S, "{factor}: {end}");
             assert!(done.get("forest") >= Some(&2), "{factor}: {done:?}");
         }
     }
 
     #[test]
+    fn no_step_1_run_is_cut_when_every_one_takes_three_times_its_guess() {
+        let (mut now, runs) = (0.0, step_1_runs());
+        for plan in &runs {
+            assert!(may_start(now, plan, PLANNED_S), "{}", plan.id);
+            let end = run_end(now, plan, PLANNED_S);
+            now += 3.0 * plan.guess_s();
+            assert!(now <= end, "{}: {now} over {end}", plan.id);
+        }
+        assert!(now <= HARD_S, "{now}");
+        let (_, done) = simulate(queue(), 3.0, PLANNED_S, HARD_S);
+        assert!(runs.iter().all(|p| done.get(p.id) == Some(&1)), "{done:?}");
+    }
+
+    #[test]
+    fn each_step_1_view_compares_today_with_step_1_on_the_whole_frame() {
+        let runs = step_1_runs();
+        assert_eq!(runs.len(), 6);
+        for pair in runs.chunks(2) {
+            let (today, far) = (&pair[0], &pair[1]);
+            assert_eq!(
+                (today.place, today.folder, today.width, today.approach),
+                (far.place, far.folder, far.width, far.approach)
+            );
+            assert_eq!(today.width, 2560);
+            assert_eq!((today.bricks, far.bricks), ("", "cover,trunk-leaf"));
+            assert_eq!(today.steps[0].setting, TODAY);
+            assert_eq!(far.steps[0].setting, STEP_1);
+            assert_eq!(today.steps[0].clips, far.steps[0].clips);
+            assert_eq!(!today.steps[0].clips.is_empty(), today.place == "forest");
+        }
+        assert!(old_runs().iter().all(|p| p.width == WIDTH && !p.approach));
+    }
+
+    #[test]
+    fn the_old_settings_are_far_past_100_m_at_once_and_step_1_is_the_games() {
+        let at_once = Bands::standard(f64::from(0.8f32))
+            .coarser_past_at_once(100.0 * VOXELS_PER_METRE, 2.0 / f64::from(0.8f32));
+        assert_eq!(TWO_2.bands(1.0), at_once);
+        assert_eq!(TODAY.bands(1.0), Bands::standard(f64::from(0.8f32)));
+        assert_eq!(STEP_1.bands(1.0), crate::client_bands(0.8));
+        assert_ne!(STEP_1.bands(1.0), at_once);
+    }
+
+    #[test]
+    fn the_approach_flies_at_the_ground_in_the_middle_of_the_picture() {
+        // A smooth ball, and a camera 100 m over it looking a little down.
+        let v = VOXELS_PER_METRE;
+        let radius = 320_000.0 * v;
+        let over = move |p: V3| (p.iter().map(|c| c * c).sum::<f64>().sqrt() - radius) / v;
+        let position = [0.0, radius + 100.0 * v, 0.0];
+        let (sin, cos) = 0.05f64.sin_cos();
+        let path = Approach::new(position, [0.0, -sin, -cos], &over).unwrap();
+        let still = Pose {
+            position,
+            forward: [0.0, 0.0, -1.0],
+            time_of_day: 0.5,
+            cover: None,
+        };
+        let away = |a: V3, b: V3| {
+            a.iter()
+                .zip(&b)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>()
+        };
+        let (start, end) = (path.pose(still, 0.0), path.pose(still, WALK_S + FLIGHT_S));
+        assert!((away(end.position, start.position).sqrt() / v - 700.5).abs() < 0.1);
+        // The hill is where the flight's line meets the ground.
+        let hill: V3 = std::array::from_fn(|a| path.start[a] + path.forward[a] * HILL_FROM_M * v);
+        assert!(over(hill).abs() < 0.5, "{}", over(hill));
+        assert!(path.lowest_m >= CLEARANCE_M && over(end.position) >= CLEARANCE_M);
+        assert_eq!(start.forward, end.forward);
+        assert!(Approach::new(position, [0.0, 0.0, -1.0], &over).is_err());
+    }
+
+    #[test]
     fn a_resumed_run_counts_the_ground_of_the_settings_it_leaves_out() {
-        let forest = queue().remove(0);
+        let forest = old_runs().remove(0);
         let today = forest.only(|s| s.setting == TODAY);
         assert_eq!(today.steps[0].fill_s, 150.0 + 120.0 + 630.0 + 500.0);
         let plain = forest.only(|s| s.setting == PLAIN_2);

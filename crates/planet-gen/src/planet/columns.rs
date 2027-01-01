@@ -10,7 +10,7 @@ use crate::strata::{self, whole};
 impl Planet {
     /// The beds' words that [`fill::fill`] reads.
     pub fn fill_beds(&self) -> Vec<i32> {
-        whole::Tables::new(&self.map).beds()
+        whole::Tables::view(&self.map, &self.strata).beds()
     }
 
     /// The columns of `tile`, row by row, [`fill::SIDE`] along each side.

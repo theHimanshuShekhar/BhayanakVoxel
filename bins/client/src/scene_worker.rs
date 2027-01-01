@@ -3135,6 +3135,9 @@ impl Engine {
         // A stepped loader has no workers: they do their jobs here, as far ahead as they may go.
         self.loader.step(STEP_JOBS);
         self.spend(Part::PackRequest, request_began);
+        // Here too, not only for a batch: the lists do not grow while streaming is paused or
+        // over budget.
+        self.note_regions();
         if self.paused {
             return Ok(false);
         }
@@ -3200,6 +3203,11 @@ impl Engine {
             let arrivals = self.loader.receive(asked);
             self.spend(Part::PackReceive, receive_began);
             let received = arrivals.len();
+            // By region, what is ready may still be taken in.
+            if received == 0 && !self.by_region {
+                self.note_regions();
+                break;
+            }
             let now = self.clock.now();
             let hold_began = self.began();
             {
@@ -3291,9 +3299,7 @@ impl Engine {
                 self.take_in(camera, most, &mut finished);
                 self.spend(Part::PackTake, take_began);
             } else {
-                // Nothing waits for its region: the loader's notes of them are let go of.
-                drop(self.loader.stopped_waiting());
-                drop(self.loader.handed_over());
+                self.note_regions();
             }
             if received == 0 && finished.is_empty() {
                 break;
@@ -3408,7 +3414,24 @@ impl Engine {
 
     /// Moves up to `most` bricks of the regions that are ready to the end of `out`, the most
     /// urgent for `camera` first ([`Intake::take`]).
+    /// Tells the intake what the loader noted of its regions, or drops it where nothing waits
+    /// for a region.
+    fn note_regions(&mut self) {
+        if !self.by_region {
+            drop(self.loader.stopped_waiting());
+            drop(self.loader.handed_over());
+            return;
+        }
+        for region in self.loader.stopped_waiting() {
+            self.intake.stopped_waiting(region);
+        }
+        for region in self.loader.handed_over() {
+            self.intake.handed_over(region);
+        }
+    }
+
     fn take_in(&mut self, camera: [f64; 3], most: usize, out: &mut Vec<intake::Key>) {
+        self.note_regions();
         let Engine {
             intake,
             loader,
@@ -3416,12 +3439,6 @@ impl Engine {
             work,
             ..
         } = self;
-        for region in loader.stopped_waiting() {
-            intake.stopped_waiting(region);
-        }
-        for region in loader.handed_over() {
-            intake.handed_over(region);
-        }
         // One reading of each clock for the whole batch.
         let now = clock.now();
         let asked = Instant::now();
@@ -4079,6 +4096,37 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The far view's bands (`client_bands` in `main.rs`) with the speed and the memory cap: the
+    /// levels stay in order, nothing is finer than without the far view, and every step of the cap
+    /// still wants fewer bricks, or the cap could not do its work.
+    #[test]
+    fn the_far_view_keeps_the_levels_in_order_and_the_memory_cap_still_saves() {
+        for far in [1.0, 2.0, 3.0, 4.0] {
+            for near in [0.8, 1.0, 1.5, 1.95, 2.5, 3.0] {
+                let old = Bands::standard(near);
+                let new = old.coarser_past(crate::FAR_FROM, (far / near).max(1.0));
+                for depth in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0] {
+                    for step in 0..=COARSENING.len() {
+                        let old = coarsened(old.speed_scaled(depth), step);
+                        let new = coarsened(new.speed_scaled(depth), step);
+                        let at = format!("{near}/{far}, depth {depth}, step {step}");
+                        for level in 0..LEVELS {
+                            assert!(new.floor(level) <= new.floor(level + 1), "{at}, {level}");
+                            assert!(new.floor(level) <= old.floor(level), "{at}, {level}");
+                            if old.floor(level) < crate::FAR_FROM {
+                                assert_eq!(new.floor(level), old.floor(level), "{at}, {level}");
+                            }
+                        }
+                    }
+                }
+                for step in 1..=COARSENING.len() {
+                    let (before, now) = (coarsened(new, step - 1), coarsened(new, step));
+                    assert!(now.weight() < before.weight(), "{near}/{far}, step {step}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_follow_step_is_sized_by_how_its_cost_compared_to_its_share_and_is_never_over_the_limit() {

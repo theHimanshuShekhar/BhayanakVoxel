@@ -26,40 +26,38 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use planet_gen::heights::gpu::holds;
 use planet_gen::heights::{HeightMaker, TileHeights, TileKey};
 use planet_gen::world_map::WorldMap;
 
+use crate::share::{Claim, NO_FRAME, Share};
 use cpu::{Cpu, Did, Job};
 use pace::Pacer;
 use pass::{Flight, MOST_CORNERS, MOST_TILES, PAGE_BYTES, Pass, Ran, TILE_BYTES};
 use queue::{Queue, Waiter};
 
-/// The GPU time in ms the service aims to take a frame. The ticket's limit is 4 ms, and a batch
-/// is sized from the ones before it, so it aims below.
-const FRAME_SHARE_MS: f64 = 3.0;
-/// The share while frames are already slow.
-const SLOW_SHARE_MS: f64 = 1.0;
-/// The share during a loading screen.
-const LOADING_SHARE_MS: f64 = 12.0;
-/// A frame longer than this is slow.
-const SLOW_FRAME_MS: f64 = 20.0;
-/// With no frame for this long the renderer is taken to be stopped, and waiting tiles are made as
-/// fast as they can be: nothing asked for waits on it.
-const NO_FRAME: Duration = Duration::from_millis(250);
+/// How long the worker waits before it looks again for time in the budget.
+const NAP_FOR_BUDGET: Duration = Duration::from_millis(2);
 
 /// The least and the most GPU memory the service holds.
 const MEMORY_FLOOR: u64 = 48 << 20;
 const MEMORY_CEILING: u64 = 512 << 20;
 /// The part of the video memory it takes between them.
 const MEMORY_SHARE: u64 = 48;
+/// The part of the PC's memory, where the GPU shares it.
+const SHARED_MEMORY_SHARE: u64 = 128;
 /// What a batch's ridged corners and strata cells may take, besides its tiles.
 const SPARE_BYTES: u64 = 24 << 20;
 /// Ridged corners of a batch on any budget, and the bytes of one.
-const LEAST_CORNERS: u32 = 1 << 21;
-const CORNER_BYTES: u64 = 8;
+pub(crate) const LEAST_CORNERS: u32 = 1 << 21;
+pub(crate) const CORNER_BYTES: u64 = 8;
+/// Batches in flight, and before the first has said what a tile takes. Each has a read back
+/// buffer, and each holds at most this part of the tiles, so that the buffers hold no more than
+/// the tiles do.
+const MOST_BATCHES: usize = 4;
+const FIRST_BATCHES: usize = 1;
 /// Tiles of a level not yet measured in one batch.
 const FIRST_OF_A_LEVEL: usize = 4;
 /// The CPU helps with what the GPU would not make in this many frames.
@@ -105,12 +103,16 @@ impl std::str::FromStr for Side {
     }
 }
 
-/// The GPU memory the service may hold on the machine of `profile`. On the biggest it holds the
-/// whole World map.
+/// The GPU memory the service may hold on the machine of `profile`: a part of the video memory,
+/// or for a GPU that shares the PC's memory (an integrated one, or one not known) of that. On the
+/// biggest it holds the whole World map.
 pub fn memory_budget(profile: &machine::Profile) -> u64 {
-    profile.video_memory.map_or(MEMORY_FLOOR, |video| {
-        (video / MEMORY_SHARE).clamp(MEMORY_FLOOR, MEMORY_CEILING)
-    })
+    profile
+        .video_memory
+        .map_or(profile.memory / SHARED_MEMORY_SHARE, |video| {
+            video / MEMORY_SHARE
+        })
+        .clamp(MEMORY_FLOOR, MEMORY_CEILING)
 }
 
 /// How much of the GPU the service may hold.
@@ -184,19 +186,16 @@ pub struct Stats {
     pub gone: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Frame {
-    ms: f64,
-    loading: bool,
-}
-
 enum Message {
     Ask {
         keys: Vec<TileKey>,
         waiter: Waiter,
         first: bool,
     },
-    Frame(Frame),
+    /// The budget has had a frame.
+    Frame,
+    /// Takes its GPU time from this budget from now on.
+    Join(Share),
     Gpu(Box<Setup>),
     Cpu(Did),
     Settled(Sender<()>),
@@ -268,6 +267,7 @@ pub struct HeightService {
     messages: Sender<Message>,
     radius: i32,
     stats: Arc<Mutex<Stats>>,
+    share: Share,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -302,6 +302,8 @@ impl HeightService {
         let (device, queue, shared) = (device.clone(), queue.clone(), stats.clone());
         let own = messages.clone();
         let back = messages.clone();
+        let share = Share::default();
+        let budget = share.clone();
         let worker = std::thread::Builder::new()
             .name("tile heights".to_string())
             .spawn(move || {
@@ -317,6 +319,7 @@ impl HeightService {
                         };
                         let cpu = Cpu::start(scope, &maker, machine::bulk_threads(), done);
                         let mut worker = Worker::new(&maker, &mut waiting, cpu, shared.clone());
+                        worker.share = budget;
                         match memory {
                             Ok(memory) => {
                                 let map = map.clone();
@@ -349,6 +352,7 @@ impl HeightService {
             messages,
             radius,
             stats,
+            share,
             worker: Some(worker),
         }
     }
@@ -415,12 +419,28 @@ impl HeightService {
     }
 
     /// Tells the service a frame has passed: `frame_ms` is how long it took, and `loading` says
-    /// a loading screen is up, where the GPU may spend more of it on tiles.
+    /// a loading screen is up, where the GPU is not limited. [`HeightService::frame_with_gpu`]
+    /// where the frame's GPU time is known.
     pub fn frame(&self, frame_ms: f64, loading: bool) {
-        let _ = self.messages.send(Message::Frame(Frame {
-            ms: frame_ms,
-            loading,
-        }));
+        self.frame_with_gpu(frame_ms, None, loading);
+    }
+
+    /// [`HeightService::frame`] with `gpu_ms`, what the frame's own passes took of the GPU of
+    /// late, which says how much of it is free ([`Share`]).
+    pub fn frame_with_gpu(&self, frame_ms: f64, gpu_ms: Option<f64>, loading: bool) {
+        self.share.frame(frame_ms, gpu_ms, loading);
+        let _ = self.messages.send(Message::Frame);
+    }
+
+    /// [`Share::wind_down`] for the budget this service takes its GPU time from.
+    pub fn wind_down(&self) -> bool {
+        self.share.wind_down()
+    }
+
+    /// Takes the service's GPU time from `share` from now on, with whatever else does.
+    pub fn join(&mut self, share: &Share) {
+        self.share = share.clone();
+        let _ = self.messages.send(Message::Join(share.clone()));
     }
 
     pub fn stats(&self) -> Stats {
@@ -505,34 +525,6 @@ fn self_check(pass: &mut Pass, maker: &HeightMaker<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// The GPU time a batch may take, given the last frame; with no frames at all, as in loading.
-fn share_ms(frame: Option<Frame>) -> f64 {
-    match frame {
-        None => LOADING_SHARE_MS,
-        Some(f) if f.loading => LOADING_SHARE_MS,
-        Some(f) if f.ms > SLOW_FRAME_MS => SLOW_SHARE_MS,
-        Some(_) => FRAME_SHARE_MS,
-    }
-}
-
-/// The GPU ms the next batch may take, and whether it holds one tile even if that is dearer;
-/// `None` if no batch may go now. With frames, each has its share, of which `credit_ms` is left.
-/// With none on a loading screen the GPU is kept full. A pause of frames in play raises
-/// nothing: one batch of a frame's share at a time, the next once the GPU is `idle`.
-fn next_batch(
-    frame: Option<Frame>,
-    loading: bool,
-    credit_ms: f64,
-    idle: bool,
-) -> Option<(f64, bool)> {
-    match frame {
-        Some(_) if credit_ms > 0.0 => Some((credit_ms, credit_ms >= share_ms(frame))),
-        Some(_) => None,
-        None if loading => Some((LOADING_SHARE_MS, true)),
-        None => idle.then_some((FRAME_SHARE_MS, true)),
-    }
-}
-
 /// What has been asked for and not yet answered.
 #[derive(Default)]
 struct Waiting {
@@ -547,7 +539,8 @@ struct Batch {
     flight: Flight,
     /// Each of its levels with the cost in ms a tile of it was given, and the batch's sum.
     planned: Vec<(u8, f64)>,
-    estimated_ms: f64,
+    /// Its place in the budget.
+    claim: Claim,
 }
 
 /// A batch the GPU has made, of which no tile is handed out before its spot checks agree.
@@ -572,12 +565,8 @@ struct Worker<'m> {
     checking: VecDeque<Checking>,
     /// Tiles that only the CPU can make.
     alone: VecDeque<TileKey>,
-    /// The last frame and when it was told, while frames are coming.
-    frame: Option<(Frame, Instant)>,
-    /// Whether a loading screen is up, as the last frame said; it is, before the first one.
-    loading: bool,
-    /// GPU ms that the last frame's share has left.
-    credit_ms: f64,
+    /// The GPU time the batches may take.
+    share: Share,
     /// What a tile of the last batch cost, in ms; 0 before the first one.
     tile_ms: f64,
     /// Whether the GPU's setup has ended.
@@ -616,9 +605,7 @@ impl<'m> Worker<'m> {
             flying: 0,
             checking: VecDeque::new(),
             alone: VecDeque::new(),
-            frame: None,
-            loading: true,
-            credit_ms: 0.0,
+            share: Share::default(),
             tile_ms: 0.0,
             settled: false,
             made: 0,
@@ -667,12 +654,8 @@ impl<'m> Worker<'m> {
                 waiter,
                 first,
             } => self.waiting.tiles.ask(&keys, &waiter, first),
-            Message::Frame(frame) => {
-                self.frame = Some((frame, Instant::now()));
-                self.loading = frame.loading;
-                // Not added to what was left: a frame never has more than its share.
-                self.credit_ms = share_ms(Some(frame));
-            }
+            Message::Frame => {}
+            Message::Join(share) => self.share = share,
             Message::Gpu(setup) => self.settle(*setup),
             Message::Cpu(did) => self.done(did),
             Message::Settled(to) => {
@@ -695,7 +678,6 @@ impl<'m> Worker<'m> {
     /// is quick to stop.
     fn run(&mut self, inbox: &Receiver<Message>) {
         loop {
-            self.frame = self.frame.filter(|(_, told)| told.elapsed() < NO_FRAME);
             self.feed_gpu();
             self.feed_cpu();
             let message = if !self.flights.is_empty() {
@@ -707,10 +689,10 @@ impl<'m> Worker<'m> {
                     }
                     TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
                 })
-            } else if let Some((_, told)) = self.frame.filter(|_| self.waiting.tiles.waiting() > 0)
-            {
-                // Until the next frame, or until frames have stopped.
-                inbox.recv_timeout(NO_FRAME.saturating_sub(told.elapsed()))
+            } else if self.gpu.is_some() && self.waiting.tiles.waiting() > 0 {
+                // Until the next frame, or until frames have stopped. Not for long: the budget
+                // may be another's, whose frames wake only it.
+                inbox.recv_timeout(NAP_FOR_BUDGET.min(NO_FRAME))
             } else {
                 inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
@@ -737,28 +719,44 @@ impl<'m> Worker<'m> {
         while self.gpu.is_some() && self.waiting.tiles.waiting() > 0 {
             // Nor far ahead of the checks: what waits for them is memory too.
             let unchecked: usize = self.checking.iter().map(|c| c.keys.len()).sum();
-            if self.flying >= self.limits.tiles.min(MOST_TILES) || unchecked > self.limits.tiles {
+            let most = if self.tile_ms == 0.0 {
+                FIRST_BATCHES
+            } else {
+                MOST_BATCHES
+            };
+            if self.flights.len() >= most
+                || self.flying >= self.limits.tiles.min(MOST_TILES)
+                || unchecked > self.limits.tiles
+            {
                 return;
             }
-            let frame = self.frame.map(|(frame, _)| frame);
-            let idle = self.flights.is_empty();
-            let took = next_batch(frame, self.loading, self.credit_ms, idle)
-                .and_then(|(budget, at_least_one)| self.submit(budget, at_least_one));
-            let Some(took) = took else {
+            let Some(allow) = self.share.allow(self.flights.is_empty()) else {
                 return;
             };
-            self.credit_ms -= took;
+            let Some(claim) = self.share.claim(allow) else {
+                return;
+            };
+            if !self.submit(allow.ms, allow.whole, claim) {
+                return;
+            }
         }
     }
 
     /// Hands the GPU one batch of the waiting tiles, the most urgent first: as many as
     /// `budget_ms`, the pages on the GPU, the corner buffer and the read back hold. With
     /// `at_least_one`, one tile however dear it is. A tile that needs more than all the GPU has
-    /// goes to the CPU. Returns the ms the batch is taken to cost, or `None` if nothing more
-    /// can go now.
-    fn submit(&mut self, budget_ms: f64, at_least_one: bool) -> Option<f64> {
-        let gpu = self.gpu.as_mut()?;
-        let room = self.limits.tiles.min(MOST_TILES) - self.flying;
+    /// goes to the CPU. The batch takes `claim`; `false` if nothing more can go now.
+    fn submit(&mut self, budget_ms: f64, at_least_one: bool, mut claim: Claim) -> bool {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return false;
+        };
+        let tiles = self.limits.tiles.min(MOST_TILES);
+        let room = (tiles - self.flying).min(tiles.div_ceil(MOST_BATCHES));
+        #[cfg(test)]
+        let room = match self.full_batches {
+            true => tiles - self.flying,
+            false => room,
+        };
         let slots = gpu.slots();
         let mut keys = Vec::new();
         let mut planned: Vec<(u8, f64)> = Vec::new();
@@ -805,23 +803,24 @@ impl<'m> Worker<'m> {
             keys.push(key);
         }
         if keys.is_empty() {
-            return took_one.then_some(0.0);
+            return took_one;
         }
         let maker = self.maker;
         match caught(|| gpu.submit(maker, &keys, &pages, machine::bulk_threads())) {
             Ok(flight) => {
                 self.flying += keys.len();
+                claim.send(estimated_ms);
                 self.flights.push_back(Batch {
                     keys,
                     flight,
                     planned,
-                    estimated_ms,
+                    claim,
                 });
-                Some(estimated_ms)
+                true
             }
             Err(why) => {
                 self.lost(why, &keys);
-                None
+                false
             }
         }
     }
@@ -856,11 +855,7 @@ impl<'m> Worker<'m> {
         if self.tile_ms == 0.0 {
             return self.limits.tiles;
         }
-        let share = match self.frame {
-            Some((frame, _)) => share_ms(Some(frame)),
-            None if self.loading => LOADING_SHARE_MS,
-            None => FRAME_SHARE_MS,
-        };
+        let share = self.share.per_frame_ms();
         (SOON_FRAMES * share / self.tile_ms) as usize
     }
 
@@ -892,9 +887,9 @@ impl<'m> Worker<'m> {
             tile.ground[0] ^= 1;
         }
         self.flying -= batch.keys.len();
-        self.pacer
-            .ran(&batch.planned, batch.estimated_ms, ran.gpu_ms);
+        self.pacer.ran(&batch.planned, batch.claim.ms(), ran.gpu_ms);
         self.tile_ms = ran.gpu_ms / batch.keys.len() as f64;
+        batch.claim.ran(ran.gpu_ms);
         {
             let mut stats = lock(&self.stats);
             stats.batches += 1;

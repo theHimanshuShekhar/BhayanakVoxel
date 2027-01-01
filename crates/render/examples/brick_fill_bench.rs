@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use brick_store::{Brick, BrickCoord};
-use planet_gen::heights::HeightMaker;
 use planet_gen::planet::Planet;
 use planet_gen::planet::plain::Region;
 use planet_gen::world_map::{
@@ -180,7 +179,7 @@ fn frames(
         gpu.draw_upscaled(camera);
     }
     let (mut times, mut shares) = (Vec::new(), Vec::new());
-    let mut asked = load.map(|_| service.ask(regions));
+    let mut asked = load.map(|_| service.ask(regions).expect("plain regions"));
     let mut spent = service.stats().gpu_ms;
     let mut made = 0;
     let mut last = 8.0;
@@ -193,7 +192,7 @@ fn frames(
                 made += 1;
             }
             if asked.left() == 0 {
-                *asked = service.ask(regions);
+                *asked = service.ask(regions).expect("plain regions");
             }
         }
         gpu.draw_upscaled(camera);
@@ -296,7 +295,6 @@ fn main() {
             (None, limits) => format!("the GPU fills: {limits:?}"),
         }
     );
-    let maker = HeightMaker::new(planet.map());
 
     for &bricks in &sides {
         let began = Instant::now();
@@ -317,13 +315,13 @@ fn main() {
             let mut served = Vec::new();
             for _ in 0..ROUNDS {
                 let began = Instant::now();
-                let got = service.ask(asked).map(drop).count();
+                let got = service.ask(asked).expect("plain regions").map(drop).count();
                 served.push(ms(began));
                 assert_eq!(got, asked.len(), "the service lost regions");
             }
             let began = Instant::now();
             for &region in asked {
-                let fill = cpu_fill(&planet, &maker, region, threads);
+                let fill = cpu_fill(&planet, region, threads);
                 std::hint::black_box(fill);
             }
             let cpu = ms(began);
@@ -341,9 +339,9 @@ fn main() {
         let mut air = 0;
         let mut solid = 0;
         let mut mixed = 0;
-        for fill in service.ask(&all[..64]) {
+        for fill in service.ask(&all[..64]).expect("plain regions") {
             assert!(
-                fill == cpu_fill(&planet, &maker, fill.region, threads),
+                fill == cpu_fill(&planet, fill.region, threads),
                 "other bytes than the CPU's: {:?}",
                 fill.region
             );

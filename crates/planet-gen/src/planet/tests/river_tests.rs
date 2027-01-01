@@ -253,6 +253,9 @@ fn walk(
         let q: [f64; 3] = std::array::from_fn(|a| from[a] + side[a] * f64::from(m) * step);
         let d = q.map(|c| c / distance(q));
         let (g, w) = ground_and_water(planet, d, 1.0, &mut cache);
+        // The rivers and lakes here, for the rules of junctions, lakes and falls: ground that the
+        // tiles give (#562) asks for none.
+        cache.near_rc(planet.map(), d.map(|c| c * planet.sea_radius()), 1.0);
         let lake_now = cache.current_near().is_some_and(|near| near.at_a_lake(d));
         let junction = !lake_now
             && cache
@@ -504,6 +507,44 @@ fn the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out() {
         share < 0.2,
         "{evaluated} of {made} bricks worked out: {share:.3}"
     );
+}
+
+/// A brick under the ground by a river that the bounds on the ground and the fill's columns call
+/// one stratum, with no Voxel worked out, is the brick that its Voxels make (#562). The test of
+/// the shortcuts starts at level 1, so level 0 is asked here.
+#[test]
+fn a_brick_of_one_stratum_under_a_river_is_what_its_voxels_make() {
+    let planet = planet();
+    for level in 0..=4 {
+        let size = f64::from(1u32 << level);
+        let mut proven = 0;
+        for near in bricks_near_water_of(Some(Water::River), level, 60, 562) {
+            for under in [3.0, 6.0, 12.0, 24.0, 40.0] {
+                let at = Samples::new(level, near).at([4, 4, 4]);
+                let radius = at.iter().map(|c| c * c).sum::<f64>().sqrt();
+                let deeper = at.map(|c| c * (radius - under * VPM) / radius);
+                let coord = BrickCoord(deeper.map(|c| (c / (size * 8.0)).floor() as i32));
+                let region = crate::planet::plain::Region::holding(level as u8, coord);
+                if planet.plain(region).is_ok() {
+                    continue;
+                }
+                let before = EVALUATED.with(|made| made.get());
+                let brick = planet.terrain(level, coord);
+                if EVALUATED.with(|made| made.get()) != before {
+                    continue;
+                }
+                assert_eq!(
+                    brick,
+                    planet.evaluate(&Samples::new(level, coord)),
+                    "level {level} {coord:?}"
+                );
+                let trivial = [Brick::AIR, Brick::solid(DEEP_ROCK), Brick::solid(WATER)];
+                proven += usize::from(!trivial.contains(&brick));
+            }
+        }
+        println!("level {level}: {proven} bricks of one stratum");
+        assert!(proven > 5, "level {level}: {proven}");
+    }
 }
 
 /// No bed under a lake's water has air beside it over the ground: with the bed a fraction of a

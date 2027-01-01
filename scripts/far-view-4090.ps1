@@ -1,9 +1,11 @@
 # Far-view pictures, clips and GPU times (#785; #786, #790 to #793). Throwaway.
 #
-# One session: one client process per place loads the world once and goes through the settings from
-# coarse to fine. The plan (runs, settings, guessed times) is in the client: `far-view plan`.
-# It is planned for 90 minutes and stops by itself at 110. Run it again to go on: a setting that
-# was drawn in full is not repeated.
+# One session: one client process per run loads the world once and goes through its settings.
+# The plan (runs, settings, guessed times) is in the client: `far-view plan`. Without -Runs only the
+# step-1 runs are drawn (#790): <view>-today and <view>-step1 for forest, mountains and high, at
+# 2560 x 1440. Guess: 2 hours. Each run may take 3 times its guess, so it is planned for 360 minutes
+# and stops by itself at 390. Run it again to go on: a setting that was drawn in full is not
+# repeated.
 #
 # Usage (cmd.exe, from our own work tree of proto/far-view-shots):
 #   powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -BuildOnly    (before the session)
@@ -11,12 +13,12 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1               (the session)
 #
 # -Runs forest,grove   only these runs       -Settings two-2,today   only these settings
-# -Width 960           columns of the strip, of 2560 (0 is the client's default)
+# -Width 960           columns of the picture, of 2560 (0 is each run's own width)
 param(
     [string]$Out = '',
     [string]$AgentDir = (Join-Path $env:USERPROFILE 'bvx-agent'),
-    [double]$SessionMinutes = 90,
-    [double]$HardMinutes = 110,
+    [double]$SessionMinutes = 360,
+    [double]$HardMinutes = 390,
     [string[]]$Runs = @(),
     [string[]]$Settings = @(),
     [int]$Width = 0,
@@ -55,7 +57,7 @@ function Get-Plan {
         $cells = $line -split '\s+'
         if ($cells.Count -gt 2 -and ('today', 'mix', 'canopy', 'cover', 'cover,trunk-dark', 'cover,trunk-leaf') -contains $cells[1]) {
             $bricks = if ($cells[1] -eq 'today') { '' } else { $cells[1] }
-            [pscustomobject]@{ Id = $cells[0]; Bricks = $bricks }
+            [pscustomobject]@{ Id = $cells[0]; Bricks = $bricks; Old = $line.EndsWith('[old]') }
         }
     }
 }
@@ -119,6 +121,7 @@ try {
 
     $queue = @(Get-Plan)
     if ($Runs) { $queue = @($queue | Where-Object { $Runs -contains $_.Id }) }
+    else { $queue = @($queue | Where-Object { -not $_.Old }) }
     if (-not (Test-BrickVariants)) {
         Write-Host 'Leaving out the mix and canopy runs: this tree has no brick variants.'
         $queue = @($queue | Where-Object { -not $_.Bricks })
@@ -162,7 +165,7 @@ try {
         }
         $code = $process.ExitCode
         $process = $null
-        Get-Content $log | Where-Object { $_ -match 'view (full|NOT FULL)|world made|no time|not started|every setting|far-view:' } |
+        Get-Content $log | Where-Object { $_ -match 'view (full|NOT FULL)|clip |world made|no time|not started|every setting|far-view:' } |
             ForEach-Object { Write-Host "   $_" }
         if ($stopped) { Write-Host "Stopped: $stopped."; break }
         # Exit code 2 is a view that did not fill in time; anything else but 0 is an error.

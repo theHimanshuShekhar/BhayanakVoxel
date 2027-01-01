@@ -19,6 +19,14 @@ thread_local! {
     pub(super) static SCRATCH: RefCell<detail::Cache> = RefCell::new(detail::Cache::default());
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has read a box of cubes from a layer's cache, and asked the country
+    /// whether a layer may reach a box, for the tests.
+    pub(super) static BOX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static COUNTRY_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The block, along an axis, that holds the cube `c`.
 pub(super) fn block_of(c: i32) -> i32 {
     c.div_euclid(BLOCK)
@@ -388,7 +396,7 @@ impl Planet {
         high: [f64; 3],
     ) -> Vec<Arc<Vec<Tree>>> {
         if layer == Layer::Giants {
-            return self.giants_in_box(low, high);
+            return self.plants_in_box_kept(layer, low, high, false);
         }
         self.plants_in_box_pruned(layer, Sites::of(layer), low, high, true, false)
     }
@@ -430,36 +438,51 @@ impl Planet {
         cubes
     }
 
-    /// [`Planet::plants_in_box`] for the giants (#528), with the last boxes of this thread kept:
-    /// neighbouring bricks ask the same cubes (a cube is 25.6 m), and where no giant grows, which is
-    /// most of the Planet, the answer is empty and costs one look here rather than one at the
-    /// cache for each of some hundred cubes. Only the cubes that have giants are returned.
-    fn giants_in_box(&self, low: [f64; 3], high: [f64; 3]) -> Vec<Arc<Vec<Tree>>> {
-        /// The boxes kept a thread, and the most cubes of a box worth keeping.
-        const KEPT: usize = 8;
+    /// [`Planet::plants_in_box_pruned`] in the layer's own cache, with the last boxes of this
+    /// thread kept: a Voxel is far smaller than a cube of sites, so neighbouring bricks ask the
+    /// same cubes, and reading them again takes a lock of the cache for every block and cube,
+    /// which the other threads want too. Where no Plant grows (most of the Planet for the giants,
+    /// #528) the answer is empty and costs one look here. The list depends on the cubes of the box
+    /// alone, so what is kept is what would be read. Only the cubes that have Plants are
+    /// returned. `far` is that of [`Planet::plants_in_box_pruned`].
+    fn plants_in_box_kept(
+        &self,
+        layer: Layer,
+        low: [f64; 3],
+        high: [f64; 3],
+        far: bool,
+    ) -> Vec<Arc<Vec<Tree>>> {
+        /// The boxes kept a thread, for the layers together: a brick asks each of them. A kept
+        /// box holds its Plants even if the cache drops them, so the count and the size of a box
+        /// worth keeping are small.
+        const KEPT: usize = 16;
         const KEPT_CUBES: i64 = 1000;
-        type Kept = (u64, [i32; 3], [i32; 3], Vec<Arc<Vec<Tree>>>);
+        type Key = (u64, [i32; 3], [i32; 3], bool);
+        type Kept = (Key, Vec<Arc<Vec<Tree>>>);
         thread_local! {
             static MEMO: RefCell<(Vec<Kept>, usize)> = const { RefCell::new((Vec::new(), 0)) };
         }
-        let cube = |c| cube_of(c, Layer::Giants.cell());
+        let cube = |c| cube_of(c, layer.cell());
         let (first, last) = (low.map(cube), high.map(cube));
-        let id = self.sites_id(Layer::Giants);
+        // The layer is in the id of its sites.
+        let key = (self.sites_id(layer), first, last, far);
         let found = MEMO.with_borrow(|(kept, _)| {
             kept.iter()
-                .find(|k| (k.0, k.1, k.2) == (id, first, last))
-                .map(|k| k.3.clone())
+                .find(|(k, _)| *k == key)
+                .map(|(_, cubes)| cubes.clone())
         });
         if let Some(found) = found {
             return found;
         }
-        let sites = Sites::of(Layer::Giants);
-        let mut cubes = self.plants_in_box_pruned(Layer::Giants, sites, low, high, true, false);
+        #[cfg(test)]
+        BOX_READS.set(BOX_READS.get() + 1);
+        let sites = Sites::of(layer);
+        let mut cubes = self.plants_in_box_pruned(layer, sites, low, high, true, far);
         cubes.retain(|c| !c.is_empty());
         let count: i64 = (0..3).map(|a| i64::from(last[a] - first[a] + 1)).product();
         if count <= KEPT_CUBES {
             MEMO.with_borrow_mut(|(kept, next)| {
-                let entry = (id, first, last, cubes.clone());
+                let entry = (key, cubes.clone());
                 if kept.len() < KEPT {
                     kept.push(entry);
                 } else {
@@ -1374,6 +1397,8 @@ impl Planet {
             Layer::Trees | Layer::Middle | Layer::Undergrowth => reach.up,
         };
         let (wide_low, wide_high) = (low.map(|c| c - wide), high.map(|c| c + wide));
+        #[cfg(test)]
+        COUNTRY_ASKS.set(COUNTRY_ASKS.get() + 1);
         self.country(layer, &Self::box_points(wide_low, wide_high), size)
     }
 
@@ -1418,12 +1443,13 @@ impl Planet {
         COVER_MAX_LEVEL + if self.far.cover { 2 } else { 0 }
     }
 
-    /// Whether a clump of ground cover is made at `level`: past [`COVER_MAX_LEVEL`] only bushes
-    /// are, and half of them at the last level, so that they thin out and do not end in a line.
-    fn keeps_cover(&self, tree: &Tree, level: usize) -> bool {
+    /// Whether a clump of ground cover has its shapes at `level` (#790): past [`COVER_MAX_LEVEL`]
+    /// only bushes and shrubs have, and at [`BUSH_MAX_LEVEL`] half of them, by their seed. So
+    /// those of a level are among those of the level below it, on every machine.
+    pub(super) fn keeps_cover(tree: &Tree, level: usize) -> bool {
         level <= COVER_MAX_LEVEL
             || (matches!(tree.kind, Kind::Bush | Kind::Shrub)
-                && (level < self.cover_levels() || tree.seed.count_ones().is_multiple_of(2)))
+                && (level < BUSH_MAX_LEVEL || tree.seed.count_ones().is_multiple_of(2)))
     }
 
     /// The last level with the shapes of a `layer`'s Plants on this Planet.
@@ -1457,11 +1483,8 @@ impl Planet {
     ) -> Vec<Arc<Vec<Tree>>> {
         let size = f64::from(1u32 << level);
         let (lo, hi) = Self::plant_box(layer, low, high, size);
-        if layer == Layer::Giants {
-            return self.giants_in_box(lo, hi);
-        }
         let far = layer == Layer::Trees && level >= FAR_FROM;
-        self.plants_in_box_pruned(layer, Sites::of(layer), lo, hi, true, far)
+        self.plants_in_box_kept(layer, lo, hi, far)
     }
 
     /// The box of cubes that can hold the anchor of a Plant with a Voxel in the box from `low` to
@@ -1538,7 +1561,7 @@ impl Planet {
             .map(|a| (block_of(cube(hi[a])) - block_of(cube(lo[a])) + 1) as usize)
             .product();
         // The country is a range of the warped map over the box and the giants' reach, dearer than
-        // their kept cubes (see [`Planet::giants_in_box`]): of a narrow box it is asked for them
+        // their kept cubes (see [`Planet::plants_in_box_kept`]): of a narrow box it is asked for them
         // only once a giant reaches it. The answer is the same either way.
         let country_first = layer != Layer::Giants || blocks > PRUNE_FROM;
         if country_first && !self.layer_may_reach(layer, low, high, size) {
@@ -1631,19 +1654,34 @@ impl Planet {
             .flat_map(|cube| cube.iter())
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
-            .filter(|t| layer != Layer::Undergrowth || self.keeps_cover(t, level))
+            .filter(|t| layer != Layer::Undergrowth || Self::keeps_cover(t, level))
             .collect();
-        // The country after the Plants: it is a range of the warped map over a box tens of metres
-        // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
-        // use for it.
-        if near.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+        if near.is_empty() {
             return;
         }
-        Self::put_plants(&near, &samples, brick);
+        let claims = Self::plant_claims(&near, &samples, brick);
+        // The country last: it is a range of the warped map over a box tens of metres high,
+        // dearer than the claims, and only a brick that a Plant changes has a use for it. In a
+        // forest most bricks that a Plant's bound reaches have no Voxel of it.
+        if claims.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+            return;
+        }
+        brick.fill_masks(&claims);
     }
 
     /// Makes plant of the air Voxels of `brick`, sampled by `samples`, that one of `near` has.
+    #[cfg(test)]
     pub(super) fn put_plants(near: &[&Tree], samples: &Samples, brick: &mut Brick) {
+        brick.fill_masks(&Self::plant_claims(near, samples, brick));
+    }
+
+    /// What `near` makes of the air Voxels of `brick`, sampled by `samples`: a mask of each
+    /// Material.
+    fn plant_claims(
+        near: &[&Tree],
+        samples: &Samples,
+        brick: &Brick,
+    ) -> Vec<(Material, VoxelMask)> {
         // A small Plant that an earlier layer put here gives way to what a character cannot walk
         // through: else a machine that left it out would have something here that others lack.
         let mut occupied = brick.solid_mask();
@@ -1656,7 +1694,7 @@ impl Planet {
                 small[at / 64] |= bit;
             }
         }
-        brick.fill_masks(&claim_plants(near, samples, occupied, small, false));
+        claim_plants(near, samples, occupied, small, false)
     }
 }
 
@@ -1784,9 +1822,9 @@ impl Planet {
     }
 
     /// Whether the Voxel `size` wide sampled at `point` is ground cover's (#273): a clump has it
-    /// and no tree does (the cover is made after the trees, in the air they leave). `false` above
-    /// [`COVER_MAX_LEVEL`], which has no cover: the test of a stand-in that is too coarse to have a
-    /// bush reads it.
+    /// and no tree does (the cover is made after the trees, in the air they leave). Above
+    /// [`COVER_MAX_LEVEL`] only a bush or a shrub has any, and above [`BUSH_MAX_LEVEL`] there is
+    /// none: the test of a stand-in that is too coarse to have a bush reads it.
     pub fn cover_at(&self, point: [f64; 3], size: f64) -> bool {
         self.plant_in(Layer::Giants, point, size).is_none()
             && self.plant_in(Layer::Trees, point, size).is_none()
@@ -1815,7 +1853,7 @@ impl Planet {
             .iter()
             .flat_map(|cube| cube.iter())
             .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
-            .filter(|t| layer != Layer::Undergrowth || self.keeps_cover(t, level))
+            .filter(|t| layer != Layer::Undergrowth || Self::keeps_cover(t, level))
             .collect();
         firm_or_first(trees.iter().filter_map(|t| {
             t.material_with(point, size, &|above| {

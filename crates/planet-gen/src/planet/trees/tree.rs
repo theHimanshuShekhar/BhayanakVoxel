@@ -22,6 +22,9 @@ pub(crate) struct Tree {
     old: bool,
     /// Whether it is dead wood (#527): no leaves.
     pub(super) dead: bool,
+    /// The Material of its own leaves, which thin far wood takes ([`Tree::thinned`]); `None` for a
+    /// Plant without leaves. Kept, so that no Voxel searches the shapes for it.
+    pub(super) leaf: Option<Material>,
     /// Of dead wood: the mean of the bark that its trunk had, and whether it fell.
     pub(super) bark: Material,
     fallen: bool,
@@ -50,7 +53,7 @@ pub(crate) struct Tree {
     pub(super) width: f64,
 }
 
-/// The draws of [`Tree::thinned`].
+/// The salt of the draw of [`Tree::thinned`].
 const THIN_SALT: u64 = 0x7468_696e_6e65_6421;
 /// How far under its surface a trunk is cut wood, not bark, in Voxels.
 const CUT_UNDER: f64 = 3.0;
@@ -185,11 +188,20 @@ pub(super) enum Extra {
     Fallen(f64, [f64; 2], [f64; 2], bool),
 }
 
+/// The Material of the first leaf shape of `prims`, if any is a leaf.
+fn leaf_of(prims: &[Prim]) -> Option<Material> {
+    prims
+        .iter()
+        .find(|prim| prim.leaf)
+        .map(|prim| prim.material)
+}
+
 impl Tree {
     /// Lifts the crown clear of water that stands `floor` Voxels over the anchor (#533): a clump
     /// of leaves whose middle is under it is left out, and the rest lose what hangs under it.
     pub(super) fn crown_above(mut self, floor: f64) -> Tree {
         self.prims.retain(|p| !p.leaf || p.sphere().0[2] >= floor);
+        self.leaf = leaf_of(&self.prims);
         for prim in self.prims.iter_mut().filter(|p| p.leaf) {
             if let Some(far) = prim.hold_above(floor as f32) {
                 self.bound = self.bound.max(far);
@@ -328,6 +340,7 @@ impl Tree {
         let mut prims = Vec::with_capacity(wood.len() + leaves.len());
         prims.extend(wood);
         prims.extend(leaves);
+        let leaf = leaf_of(&prims);
         let runs: Vec<Bounds> = prims.chunks(RUN).map(Bounds::of).collect();
         let whole = runs.iter().fold(Bounds::NONE, Bounds::join);
         Tree {
@@ -338,6 +351,7 @@ impl Tree {
             moss: bark::Moss::None,
             old,
             dead: death.is_some(),
+            leaf,
             bark: own,
             fallen: matches!(death, Some(dead::Dead::Fallen(_))),
             broken,
@@ -385,6 +399,8 @@ impl Tree {
             moss: self.moss,
             old: self.old,
             dead: self.dead,
+            // The whole tree's: the first leaf shape of the copy may be another.
+            leaf: self.leaf,
             bark: self.bark,
             fallen: self.fallen,
             broken: self.broken,
@@ -1049,8 +1065,8 @@ impl Tree {
             }
             return prim.material;
         }
-        if let Some(material) = self.thinned(prim, p, world, size) {
-            return material;
+        if let Some(leaf) = self.thinned(prim, p, world, size) {
+            return leaf;
         }
         // A fire's scar, and the dark inside of a hollow (#527).
         if size <= FINE_UP_TO {
@@ -1120,30 +1136,34 @@ impl Tree {
         self.skin(prim, &at, fine).material
     }
 
-    /// Trial (#790, throwaway): what a far Voxel of wood takes in place of its bark, in the share
-    /// of its Voxels that the wood would not fill at its true width.
+    /// The leaf Material that a far Voxel of wood takes in place of its bark (#790). From a
+    /// Voxel of 20 cm up, wood is drawn at least half a Voxel thick ([`SOLID`] of one for a
+    /// trunk), so a thin pale trunk stood as a wide white post. The share `1 - true radius /
+    /// drawn radius` of the wood's Voxels, chosen by the seed and the cell, is the tree's own
+    /// leaves. Wood as thick as it is drawn keeps its bark, and so does a Plant without leaves.
     fn thinned(&self, prim: &Prim, p: [f64; 3], world: [f64; 3], size: f64) -> Option<Material> {
-        let trunks = FarBricks::get().trunks;
-        if trunks == Trunks::Bark || size <= FINE_UP_TO {
+        // Prototype switch: without it, today's bark.
+        if FarBricks::get().trunks == Trunks::Bark || size <= FINE_UP_TO {
             return None;
         }
-        let Shape::Limb { a, ab, ra, rb, .. } = prim.shape else {
+        let leaf = self.leaf?;
+        // The wood that is drawn thicker than it is: a limb, and the torn piece that is left of a
+        // limb or of a trunk that great age broke.
+        let (Shape::Limb { a, ab, ra, rb, .. } | Shape::Snag(Snag { a, ab, ra, rb })) = prim.shape
+        else {
             return None;
         };
         let (a, ab) = (a.map(f64::from), ab.map(f64::from));
-        let len2 = dot(ab, ab).max(1e-9);
-        let t = (dot(minus(p, a), ab) / len2).clamp(0.0, 1.0);
-        let r = f64::from(ra) + (f64::from(rb) - f64::from(ra)) * t;
+        let t = (dot(minus(p, a), ab) / dot(ab, ab).max(1e-9)).clamp(0.0, 1.0);
+        let true_radius = f64::from(ra) + (f64::from(rb) - f64::from(ra)) * t;
         let drawn = size * if prim.trunk { SOLID } else { 0.5 };
-        let cell = world.map(|c| (c / size).floor() as i32);
-        let roll = (crate::hash(self.seed ^ THIN_SALT, cell) % 1000) as f64 / 1000.0;
-        if roll < r / drawn {
+        if true_radius >= drawn {
             return None;
         }
-        match trunks {
-            Trunks::Dark => Some(bark::DARK_WOOD),
-            _ => (self.prims.iter().find(|prim| prim.leaf)).map(|prim| prim.material),
-        }
+        // The cell of the level's lattice: the same for every point of one Voxel.
+        let cell = world.map(|c| (c / size).floor() as i32);
+        let draw = (crate::hash(self.seed ^ THIN_SALT, cell) % 1000) as f64 / 1000.0;
+        (draw >= true_radius / drawn).then_some(leaf)
     }
 
     /// Whether the Voxel at `p` is on the lighter underside of a broad-leaved tree's clump.

@@ -1,5 +1,5 @@
-//! The GPU side of the brick fill (#562): the height pass and the fill pass in one encoder, then
-//! a second submission that copies back only the mixed bricks' contents.
+//! The GPU side of the brick fill (#562): the height pass, the fill pass and the copy of the
+//! classes and the mixed bricks to where the CPU reads them, in one submission.
 
 use std::sync::mpsc;
 use std::time::Instant;
@@ -7,7 +7,8 @@ use std::time::Instant;
 use planet_gen::fill;
 use planet_gen::heights::{HeightMaker, TileKey};
 
-use crate::heights::pass::{Pass as Heights, Timing};
+use crate::heights::pass::{GROW_STEP, Pass as Heights, Timing};
+use crate::share::Patience;
 
 const SHADER: &str = include_str!("fill.wgsl");
 /// Words of a mixed brick: 512 Materials of 16 bits.
@@ -49,21 +50,9 @@ pub(super) struct Batch<'a> {
     pub columns: &'a [i32],
 }
 
-enum Stage {
-    Idle,
-    /// The classes are on their way back.
-    Classes,
-    /// The mixed bricks are on their way back; the classes and the GPU time are known.
-    Mixed {
-        classes: Vec<u32>,
-        gpu_ms: f64,
-        asked: Instant,
-    },
-}
-
 /// One batch in flight.
 struct Slot {
-    stage: Stage,
+    /// Its bricks, 0 while there is no batch in it.
     bricks: usize,
     mixed: wgpu::Buffer,
     staging: wgpu::Buffer,
@@ -82,7 +71,7 @@ pub(super) struct Done {
     pub mixed: Vec<u32>,
     /// What the passes took on the GPU, in ms; from submit to read back without timers.
     pub gpu_ms: f64,
-    /// From the copy of the mixed bricks to having them, in ms.
+    /// From the batch's submit to having its bricks back, in ms.
     pub readback_ms: f64,
 }
 
@@ -102,7 +91,7 @@ impl Grow {
 
     fn at_least(&mut self, device: &wgpu::Device, bytes: u64) -> &wgpu::Buffer {
         if self.buffer.size() < bytes {
-            let size = bytes.next_multiple_of(1 << 20);
+            let size = bytes.next_multiple_of(GROW_STEP);
             self.buffer = buffer(device, size, self.usage);
         }
         &self.buffer
@@ -131,6 +120,8 @@ pub(super) struct Pass {
     columns: Grow,
     classes: Grow,
     slots: Vec<Slot>,
+    /// How long the oldest batch in flight has been waited for.
+    patience: Patience,
     /// Bricks of one batch, at most.
     capacity: usize,
     /// GPU bytes of the buffers whose size is settled at the start.
@@ -234,11 +225,10 @@ impl Pass {
         queue.write_buffer(&tables, 0, bytemuck::cast_slice(&words));
         let timers = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let mixed_bytes = capacity as u64 * MIXED_BYTES;
-        // The classes and the timestamps come back through the same buffer as the mixed bricks.
-        let staging_bytes = mixed_bytes.max(4 * (capacity as u64 + 2) + 24);
+        // The classes, the timestamps and the mixed bricks come back through one buffer.
+        let staging_bytes = Layout::of(capacity).bytes;
         let slots: Vec<Slot> = (0..slots)
             .map(|_| Slot {
-                stage: Stage::Idle,
                 bricks: 0,
                 mixed: buffer(device, mixed_bytes, Usage::STORAGE | Usage::COPY_SRC),
                 staging: buffer(device, staging_bytes, Usage::MAP_READ | Usage::COPY_DST),
@@ -268,6 +258,7 @@ impl Pass {
             columns: Grow::new(device, upload),
             classes: Grow::new(device, upload | Usage::COPY_SRC),
             slots,
+            patience: Patience::default(),
             capacity,
             fixed_bytes,
         }
@@ -287,15 +278,11 @@ impl Pass {
 
     /// A slot with no batch in it.
     pub fn free(&self) -> Option<usize> {
-        self.slots
-            .iter()
-            .position(|s| matches!(s.stage, Stage::Idle))
+        self.slots.iter().position(|s| s.bricks == 0)
     }
 
     pub fn in_flight(&self) -> usize {
-        (self.slots.iter())
-            .filter(|s| !matches!(s.stage, Stage::Idle))
-            .count()
+        self.slots.iter().filter(|s| s.bricks != 0).count()
     }
 
     /// Submits `batch` into the free slot `at`: the heights of its tiles, then its bricks.
@@ -404,23 +391,26 @@ impl Pass {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(count as u32, 1, 1);
         }
+        let layout = Layout::of(count);
         encoder.copy_buffer_to_buffer(&self.classes.buffer, 0, &slot.staging, 0, class_bytes);
         if let Some(set) = &slot.set {
             encoder.resolve_query_set(set, 0..2, &slot.resolve, 0);
-            let times_at = class_bytes.next_multiple_of(8);
-            encoder.copy_buffer_to_buffer(&slot.resolve, 0, &slot.staging, times_at, 16);
+            encoder.copy_buffer_to_buffer(&slot.resolve, 0, &slot.staging, layout.times_at, 16);
         }
+        // Room for every brick being mixed, as the count is not known until the pass has run: a
+        // second copy for it would be a second round trip behind the frames' submits.
+        let all = count as u64 * MIXED_BYTES;
+        encoder.copy_buffer_to_buffer(&slot.mixed, 0, &slot.staging, layout.mixed_at, all);
         self.queue.submit([encoder.finish()]);
         let slot = &mut self.slots[at];
-        slot.stage = Stage::Classes;
         slot.bricks = count;
         slot.since = Instant::now();
-        slot.map();
+        slot.map(layout.bytes);
         Ok(())
     }
 
-    /// The batches that have come back, without waiting. An error is a lost device, or one that
-    /// has not answered for `give_up`.
+    /// The batches that have come back, without waiting. An error is a lost device, or one whose
+    /// oldest batch has been waited for longer than `give_up` ([`Patience`]).
     pub fn poll(&mut self, give_up: std::time::Duration) -> Result<Vec<Done>, String> {
         self.device
             .poll(wgpu::PollType::Poll)
@@ -435,104 +425,85 @@ impl Pass {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     return Err("the read back was dropped".to_string());
                 }
-                Err(mpsc::TryRecvError::Empty) if slot.since.elapsed() > give_up => {
-                    return Err("the GPU did not finish in time".to_string());
-                }
                 Err(mpsc::TryRecvError::Empty) => continue,
             }
             slot.mapped = None;
-            match std::mem::replace(&mut slot.stage, Stage::Idle) {
-                Stage::Idle => unreachable!("an idle slot is not mapped"),
-                Stage::Classes => {
-                    let (classes, mixed, gpu_ms) = slot.classes(&self.queue)?;
-                    if mixed == 0 {
-                        done.push(Done {
-                            slot: at,
-                            classes,
-                            mixed: Vec::new(),
-                            gpu_ms,
-                            readback_ms: 0.0,
-                        });
-                        continue;
-                    }
-                    let mut encoder =
-                        self.device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("mixed bricks"),
-                            });
-                    let bytes = mixed as u64 * MIXED_BYTES;
-                    encoder.copy_buffer_to_buffer(&slot.mixed, 0, &slot.staging, 0, bytes);
-                    self.queue.submit([encoder.finish()]);
-                    slot.stage = Stage::Mixed {
-                        classes,
-                        gpu_ms,
-                        asked: Instant::now(),
-                    };
-                    slot.since = Instant::now();
-                    slot.map();
-                }
-                Stage::Mixed {
-                    classes,
-                    gpu_ms,
-                    asked,
-                } => {
-                    let used = classes.iter().filter(|&&c| c & MIXED != 0).count();
-                    let range = slot
-                        .staging
-                        .get_mapped_range(..used as u64 * MIXED_BYTES)
-                        .map_err(|e| format!("the bricks could not be read back: {e}"))?;
-                    let mixed = bytemuck::cast_slice(&range).to_vec();
-                    drop(range);
-                    slot.staging.unmap();
-                    done.push(Done {
-                        slot: at,
-                        classes,
-                        mixed,
-                        gpu_ms,
-                        readback_ms: asked.elapsed().as_secs_f64() * 1e3,
-                    });
-                }
-            }
+            let (classes, mixed, gpu_ms) = slot.read(&self.queue)?;
+            done.push(Done {
+                slot: at,
+                classes,
+                mixed,
+                gpu_ms,
+                readback_ms: slot.since.elapsed().as_secs_f64() * 1e3,
+            });
+            slot.bricks = 0;
+        }
+        if !done.is_empty() {
+            self.patience.start_again();
+        } else if self.in_flight() > 0 && self.patience.over(give_up) {
+            return Err("the GPU did not finish in time".to_string());
         }
         Ok(done)
     }
 }
 
+/// Where a batch of so many bricks comes back in its staging buffer: the count of mixed bricks
+/// and a class word a brick at the start, then the two timestamps, then the mixed bricks.
+struct Layout {
+    times_at: u64,
+    mixed_at: u64,
+    bytes: u64,
+}
+
+impl Layout {
+    fn of(count: usize) -> Layout {
+        let times_at = (4 * (count as u64 + 1)).next_multiple_of(8);
+        let mixed_at = times_at + 16;
+        Layout {
+            times_at,
+            mixed_at,
+            bytes: mixed_at + count as u64 * MIXED_BYTES,
+        }
+    }
+}
+
 impl Slot {
-    fn map(&mut self) {
+    fn map(&mut self, bytes: u64) {
         let (sender, receiver) = mpsc::channel();
         self.staging
-            .map_async(wgpu::MapMode::Read, .., move |result| {
+            .map_async(wgpu::MapMode::Read, ..bytes, move |result| {
                 // Nobody listens once the pass has given up.
                 let _ = sender.send(result);
             });
         self.mapped = Some(receiver);
     }
 
-    /// The mapped staging buffer's classes, the count of mixed bricks and the GPU time.
-    fn classes(&self, queue: &wgpu::Queue) -> Result<(Vec<u32>, usize, f64), String> {
+    /// The mapped staging buffer's classes, mixed bricks and GPU time.
+    fn read(&self, queue: &wgpu::Queue) -> Result<(Vec<u32>, Vec<u32>, f64), String> {
+        let layout = Layout::of(self.bricks);
         let range = self
             .staging
-            .get_mapped_range(..)
-            .map_err(|e| format!("the classes could not be read back: {e}"))?;
+            .get_mapped_range(..layout.bytes)
+            .map_err(|e| format!("the bricks could not be read back: {e}"))?;
         let bytes: &[u8] = &range;
         let word = |k: usize| u32::from_le_bytes(std::array::from_fn(|b| bytes[4 * k + b]));
-        let mixed = word(0) as usize;
+        let used = word(0) as usize;
         let classes: Vec<u32> = (0..self.bricks).map(|i| word(i + 1)).collect();
-        let times_at = (4 * (self.bricks + 1)).next_multiple_of(8);
         let gpu_ms = self.set.as_ref().and_then(|_| {
             let stamp = |k: usize| {
-                let at = times_at + 8 * k;
+                let at = layout.times_at as usize + 8 * k;
                 u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"))
             };
             crate::timing::ticks_to_ms(stamp(0), stamp(1), queue.get_timestamp_period())
         });
+        let mixed = (used <= self.bricks).then(|| {
+            let from = layout.mixed_at as usize;
+            bytemuck::cast_slice(&bytes[from..from + used * MIXED_BYTES as usize]).to_vec()
+        });
         drop(range);
         self.staging.unmap();
         let gpu_ms = gpu_ms.unwrap_or_else(|| self.since.elapsed().as_secs_f64() * 1000.0);
-        if mixed > self.bricks {
-            return Err(format!("{mixed} mixed bricks of {}", self.bricks));
-        }
+        let mixed = mixed.ok_or_else(|| format!("{used} mixed bricks of {}", self.bricks))?;
         Ok((classes, mixed, gpu_ms))
     }
 }

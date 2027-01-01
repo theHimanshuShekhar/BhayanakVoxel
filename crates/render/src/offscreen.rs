@@ -191,6 +191,8 @@ struct Presenter {
 pub struct Offscreen {
     info: GpuInfo,
     rt: RtChoice,
+    /// The adapter of `device`, for a second device on it ([`Offscreen::side_device`]).
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     tracer: Tracer,
@@ -270,6 +272,12 @@ impl Offscreen {
     /// The device and queue that draw, for work that shares them (the tile height service, #562).
     pub fn device_and_queue(&self) -> (&wgpu::Device, &wgpu::Queue) {
         (&self.device, &self.queue)
+    }
+
+    /// A new device and queue on the same adapter as the ones that draw, for work beside the frames
+    /// (the fill service, #562): it takes none of the renderer's locks.
+    pub fn side_device(&self) -> Result<(wgpu::Device, wgpu::Queue)> {
+        crate::side_device(&self.adapter)
     }
 
     /// Which ray backend runs, and why not the one asked for if it is not.
@@ -547,6 +555,7 @@ impl Offscreen {
         Ok(Self {
             info,
             rt,
+            adapter,
             device,
             queue,
             tracer,
