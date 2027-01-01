@@ -2,6 +2,8 @@
 
 **Update, 1 January 2027:** this work is now being merged into main, off by default, and the game window is connected: the player can choose GPU ground there. The text below is the trial as it was measured.
 
+**Update, 3 January 2027:** GPU ground is now on by default, on every PC but a low-end one (`loader::gpu_maker::default_for`). Without `--gpu-regions`, the load measure and the real-time run follow the same default.
+
 A trial for timing only. Do not merge it. Measured on 31 December 2026.
 
 ## Main result

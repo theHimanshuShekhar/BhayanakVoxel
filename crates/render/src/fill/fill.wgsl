@@ -51,8 +51,9 @@ const ROCKY: u32 = 1u;
 const COLD: u32 = 2u;
 const DEEP_ROCK: u32 = 13u;
 const SNOW: u32 = 14u;
-// `STRATA_DEPTH_Q`, `SNOW_DEPTH_Q`, `SNOWLINE_Q` (1/256 Voxel) and `FRAYED_DEPTH` (Voxels) are
-// put before this file from the CPU's constants.
+// `STRATA_DEPTH_Q`, `SNOW_DEPTH_Q`, `SNOWLINE_Q` (1/256 Voxel), `FRAYED_DEPTH`, `ICE_THICKNESS`
+// (Voxels), the Materials `ICE`, `WATER` and `REEF`, and `PATCH_SHIFT` and `REEF_PATCHES` are put
+// before this file from the CPU's constants.
 
 // The constants of `strata::whole`.
 const Q24: i32 = 16777216;
@@ -250,6 +251,11 @@ fn banded(bed: u32, row: u32, alt: i32) -> u32 {
 
 // ---- One Voxel ----------------------------------------------------------------------------------
 
+// `fill::ice_depth`.
+fn ice_depth(level: u32) -> i32 {
+    return max(ICE_THICKNESS, 1 << level) * 256;
+}
+
 // The Material of the ground `depth` (above 0) under its top, at altitude `alt`.
 fn material(col: Column, ground: i32, depth: i32, alt: i32, cut: i32) -> u32 {
     if (depth >= STRATA_DEPTH_Q) {
@@ -272,6 +278,10 @@ fn material(col: Column, ground: i32, depth: i32, alt: i32, cut: i32) -> u32 {
     }
     if ((flags & COLD) != 0u && depth < SNOW_DEPTH_Q && ground >= SNOWLINE_Q) {
         return SNOW;
+    }
+    // A reef in patches on the shallow floor of a warm sea, in its surface layer.
+    if (depth < tables[row + 8u] && ground < 0 && ground > -tables[row + 7u] && (col.flags >> PATCH_SHIFT) < REEF_PATCHES) {
+        return REEF;
     }
     if (depth < tables[row + 4u] && ground >= col.turf_from) {
         return u32(tables[row + 5u]) & 0xffffu;
@@ -304,7 +314,7 @@ fn voxel(brick: u32, local: vec3<i32>) -> u32 {
         v,
     );
     let depth = ground - at.z;
-    if (depth <= 0) {
+    if (depth <= 0 && at.z >= 0) {
         return 0u;
     }
     let slot = slot_of(brick, cell);
@@ -328,8 +338,19 @@ fn voxel(brick: u32, local: vec3<i32>) -> u32 {
     if (near.site >= 0 && c0.site == near.site && c1.site == near.site && c2.site == near.site && c3.site == near.site) {
         near.dip = blend4(vec4<i32>(c0.dip, c1.dip, c2.dip, c3.dip), du, dv);
     }
+    let patches = vec4<u32>(c0.flags, c1.flags, c2.flags, c3.flags) >> vec4<u32>(PATCH_SHIFT);
+    let patch_here = u32(blend4(vec4<i32>(patches), du, dv));
+    near.flags = (near.flags & ((1u << PATCH_SHIFT) - 1u)) | (patch_here << PATCH_SHIFT);
     let level = bricks[brick].level;
     let size = 1 << level;
+    // Over the ground and under the sea's level: water, or ice at the top of a sea that freezes.
+    if (depth <= 0) {
+        let row = (near.flags & 255u) * ROW_WORDS;
+        if (tables[row + 6u] != 0 && at.z >= -ice_depth(level)) {
+            return ICE;
+        }
+        return WATER;
+    }
     let cut = max(FRAYED_DEPTH, size) * 256;
     // A coarse Voxel with air over it shows the top of the ground within it.
     var shown = depth;
@@ -342,7 +363,7 @@ fn voxel(brick: u32, local: vec3<i32>) -> u32 {
 // ---- One brick ----------------------------------------------------------------------------------
 
 var<workgroup> highest: atomic<i32>;
-// 0: all air, 1: work out the Voxels, 2: a tile is lacking.
+// 0: all air, 1: work out the Voxels, 2: a tile is lacking, 3: all water.
 var<workgroup> todo: u32;
 var<workgroup> words: array<u32, 256>;
 // Each row's Material if all 8 are the same, else 0xffffffff.
@@ -383,8 +404,16 @@ fn fill(
     atomicMax(&highest, most);
     workgroupBarrier();
     if (i == 0u) {
-        // All air where the lowest Voxel is at or over the highest ground it can read.
-        todo = select(1u, 0u, low.z >= atomicLoad(&highest));
+        // Where the lowest Voxel is at or over the highest ground it can read: all air over the
+        // sea's level, and all water under its ice.
+        todo = 1u;
+        if (low.z >= atomicLoad(&highest)) {
+            if (low.z >= 0) {
+                todo = 0u;
+            } else if (high.z < -ice_depth(bricks[brick].level)) {
+                todo = 3u;
+            }
+        }
         if (lacks) {
             todo = 2u;
         }
@@ -427,6 +456,9 @@ fn fill(
         var class_of = AIR;
         if (what == 2u) {
             class_of = NOT_MADE;
+        } else if (what == 3u) {
+            // Water is solid, so a brick of the shell is told the same way.
+            class_of = select(WATER, 1u, bricks[brick].pad.x == 1);
         } else if (what == 1u && bricks[brick].pad.x == 1) {
             // 1 is solid, 0 is not: no place and no contents (#562 trial).
             class_of = 1u;

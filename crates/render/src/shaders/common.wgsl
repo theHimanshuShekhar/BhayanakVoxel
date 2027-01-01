@@ -20,8 +20,8 @@ struct Frame {
     // first), the seed of the random numbers, the debug view (0 is the lit image), then the
     // number of samples in the batch (0 is 1).
     params: vec4<u32>,
-    // Where in its pixel primary visibility traces its ray, (0, 0) to (1, 1), then how many output
-    // pixels a level-0 Voxel covers one Voxel away (sun.wgsl), then one unused.
+    // Where in its pixel primary visibility traces its ray, (0, 0) to (1, 1); then the height in
+    // pixels of the presented picture (`noise_fade`, #791), and one unused.
     jitter: vec4<f32>,
     // The local up (a unit vector, the camera's `horizon_up`) that the gradient sky (the atmosphere
     // off, sky.wgsl) is a gradient along, then one unused.
@@ -169,10 +169,21 @@ fn hash_voxel(cell: vec3<i32>) -> u32 {
     return h ^ (h >> 12u);
 }
 
+// How much of a patch's variation is left at `voxel` (#791), where `patch_voxels` is the patch's
+// edge: all of it while a pixel of the presented picture covers half a patch or less at that
+// distance, none from two patches up, so that far ground flickers less. By the distance from the
+// camera alone, not by the level drawn, so no ring shows at a level boundary. `frame.jitter.z` is
+// the presented picture's height in pixels (not the traced one), the same in both views.
+fn noise_fade(patch_voxels: f32, voxel: vec3<i32>) -> f32 {
+    let to = vec3<f32>(voxel - camera.cell.xyz) + vec3<f32>(0.5) - camera.origin.xyz;
+    let footprint = length(to) * pixel_angle(u32(frame.jitter.z));
+    return 1.0 - smoothstep(0.5, 2.0, footprint / patch_voxels);
+}
+
 // The Material's colour at `voxel`: its base colour with the hue and brightness turned by up to
 // the Material's jitter, by an amount that depends only on the patch of `noise_scale` Voxels
-// that `voxel` is in. There is no colour stored per Voxel: this is a function of the Voxel's
-// position alone, and it does not change with distance.
+// that `voxel` is in. There is no colour stored per Voxel: the patch's colour is a function of the
+// Voxel's position alone, and how far it turns also depends on the distance (`noise_fade`).
 fn varied_albedo(material: u32, voxel: vec3<i32>) -> vec3<f32> {
     let base = albedo(material);
     if !is_known(material) {
@@ -184,18 +195,18 @@ fn varied_albedo(material: u32, voxel: vec3<i32>) -> vec3<f32> {
     let value = f32(h & 255u) / 255.0 * 2.0 - 1.0;
     let hue = f32((h >> 8u) & 255u) / 255.0 * 2.0 - 1.0;
     // Turn the colour about the grey axis (Rodrigues' rotation) for the hue.
-    let angle = hue * params.y;
+    let fade = noise_fade(params.x, voxel);
+    let angle = hue * params.y * fade;
     let axis = vec3<f32>(0.57735027);
     let turned = base * cos(angle) + cross(axis, base) * sin(angle) + axis * dot(axis, base) * (1.0 - cos(angle));
     // No more than 1 in any channel: a surface that gave back more light than it took would let a
     // path's throughput grow, and the reference's depth cap would no longer bound its bias.
-    return min(max(turned, vec3<f32>(0.0)) * (1.0 + value * params.z), vec3<f32>(1.0));
+    return min(max(turned, vec3<f32>(0.0)) * (1.0 + value * params.z * fade), vec3<f32>(1.0));
 }
 
 // The colour of the Voxel's surface before it is lit: the one function that both views take
-// their colours from. Voxels are never more than about a pixel across (the LOD bands, see lod.rs),
-// so the Voxel's own colour variation is drawn at every distance, with no blending towards a
-// plain colour. `flat_colours` is for tests with an answer that is known exactly (the Reference
+// their colours from. The variation fades towards the base colour where its patches are finer than
+// a pixel ([`noise_fade`]). `flat_colours` is for tests with an answer that is known exactly (the Reference
 // view's FLAT_COLOURS): the Material's base colour, with no variation. Primary passes false.
 fn surface_albedo(hit: Hit, flat_colours: bool) -> vec3<f32> {
     if flat_colours {

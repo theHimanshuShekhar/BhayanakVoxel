@@ -340,9 +340,9 @@ struct FrameUniform {
     /// The sample's index (a batch's first), the random seed, the debug view, then the number of
     /// samples in the batch (0 for a dispatch that has none, and for one is the same as 1).
     params: [u32; 4],
-    /// Where in its pixel primary visibility traces, then how many pixels of the output image
-    /// something one level-0 Voxel large covers one Voxel away (what a Voxel's size on screen is
-    /// measured in, `sun.wgsl`), then one unused.
+    /// Where in its pixel primary visibility traces; then the height in pixels of the presented
+    /// picture ([`Resolution::output`], which the Materials' colour variation fades by, #791), and
+    /// one unused.
     jitter: [f32; 4],
     /// The local up of the camera (its `horizon_up`), that the sky is a gradient along, then one
     /// unused.
@@ -759,6 +759,8 @@ pub struct View {
     haze: f32,
     /// The size the reference image is traced at.
     size: (u32, u32),
+    /// The height of the presented picture, which the colour variation fades by (#791).
+    output_height: u32,
 }
 
 impl View {
@@ -777,6 +779,7 @@ impl View {
             night: *night,
             haze,
             size: target.reference_size,
+            output_height: target.resolution.output.1,
         }
     }
 }
@@ -2839,14 +2842,7 @@ impl Tracer {
         self.gi_rays = self.step_gi_rays(profiler);
         // This path runs no denoiser: the frame's uniforms say so (see `write_uniforms`).
         self.denoise_written = None;
-        self.write_uniforms(
-            queue,
-            camera,
-            &key,
-            (0, CENTRE, 0),
-            0,
-            target.resolution.output.1,
-        );
+        self.write_uniforms(queue, camera, &key, (0, CENTRE, 0), 0, target);
         self.encode_atmosphere(
             device,
             queue,
@@ -2957,7 +2953,7 @@ impl Tracer {
             &key,
             (0, frame.jitter(), 0),
             frame.sun_sample(),
-            target.resolution().output.1,
+            target,
         );
         self.encode_atmosphere(
             device,
@@ -3051,14 +3047,7 @@ impl Tracer {
         let key = self.settle_key(camera, sun);
         self.light_camera(camera, sun, &key);
         self.reference_pre_exposure = self.post.light().pre_exposure;
-        self.write_uniforms(
-            queue,
-            camera,
-            &key,
-            (first, CENTRE, samples),
-            0,
-            target.resolution.output.1,
-        );
+        self.write_uniforms(queue, camera, &key, (first, CENTRE, samples), 0, target);
         self.encode_atmosphere(
             device,
             queue,
@@ -4559,7 +4548,7 @@ impl Tracer {
         key: &KeyLight,
         (sample_index, jitter, batch): (u32, [f32; 2], u32),
         sun_sample: u32,
-        output_height: u32,
+        target: &Target,
     ) {
         queue.write_buffer(
             &self.camera_buffer,
@@ -4569,12 +4558,7 @@ impl Tracer {
         let frame = FrameUniform {
             sun: key.light.uniform(),
             params: [sample_index, self.seed, self.debug_view.index(), batch],
-            jitter: [
-                jitter[0],
-                jitter[1],
-                (f64::from(output_height) / (2.0 * (camera.fov_y / 2.0).tan())) as f32,
-                0.0,
-            ],
+            jitter: [jitter[0], jitter[1], target.resolution.output.1 as f32, 0.0],
             look_up: {
                 let [x, y, z] = camera.horizon_up;
                 [x as f32, y as f32, z as f32, 0.0]
