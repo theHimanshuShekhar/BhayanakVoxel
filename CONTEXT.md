@@ -117,6 +117,10 @@ _Avoid_: Species, foliage, flora, vegetation (the informal name for Plants toget
 A template that grows Plants, such as an oak, a spruce, kelp or a fern, with its shape and Materials. Each Biome lists the Plant kinds it grows and how densely.
 _Avoid_: Species, tree type
 
+**Canopy**:
+How the trees of a far forest look (levels 7 and 8): one bumpy, coloured surface in the place of single grown trees, with a dome for each tree that would stand there (#793).
+_Avoid_: Billboard, impostor
+
 **Old forest**:
 A patch of a forest, 100 to 300 m across, where very old trees and dead wood are common. Part of its Biome, not a Biome of its own.
 _Avoid_: Ancient forest, old growth

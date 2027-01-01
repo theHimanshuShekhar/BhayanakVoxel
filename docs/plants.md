@@ -128,7 +128,7 @@ Their far levels and Far trees are built **before** they are planted, since a re
 
 **How it is built** (`planet/trees/giants.rs`, #528; `docs/terrain.md` has the rest):
 
-- A redwood keeps a budget of 1,100 shapes and a jungle giant 800. Their shapes are in levels 0 to 8, as every tree's are; there is no level 9.
+- A redwood keeps a budget of 1,100 shapes and a jungle giant 800. Their shapes are in levels 0 to 6, as every tree's are. At levels 7 and 8 the canopy draws them (#793, approved to build on 2027-01-01, final approval on a clip). There is no level 9.
 - A grove's redwoods are 62 to 76 m high by the table (a very old one is shorter and fuller), and jungle giants 50 to 58 m. A trunk is at most 9 m through, so that its roots stay within the reach down.
 - A jungle giant's crown is about 50 m wide on thick limbs, so it stands over the canopy.
 - A fallen giant has no leaves, tapers, has ridged bark and ends in snapped, splintered wood; its wood is drawn only while it is wide enough for the level: every piece is there up to voxels of 3.2 m, and only the thickest beyond.

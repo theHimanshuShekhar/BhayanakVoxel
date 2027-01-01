@@ -169,7 +169,11 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// 44 takes bushes, shrubs and the grass's tint on the ground on to levels 3 and 4 (half of the
 /// bushes at level 4), and gives the far Voxels that a thin trunk does not fill at its true width
 /// its tree's leaves (#790). Level 0 and level 1 do not change.
-pub const GENERATOR_VERSION: u32 = 44;
+///
+/// 46 draws the trees of levels 7 and 8 as one canopy (#793): a dome of leaves for each living
+/// tree, with its height, width, outline and leaf colour, and a line of wood for each trunk of
+/// what has no leaves. Levels 0 to 6 do not change. 45 is the sea's.
+pub const GENERATOR_VERSION: u32 = 46;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;
