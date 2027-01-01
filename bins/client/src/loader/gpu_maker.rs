@@ -42,7 +42,7 @@ const SWITCHED_ON: u8 = 1;
 const SWITCHED_OFF: u8 = 2;
 /// `--gpu-edges cpu`: the CPU is asked about the bricks beside a region.
 static CPU_EDGES: AtomicBool = AtomicBool::new(false);
-/// The regions held at once, fixed; 0 follows the GPU's rate ([`Rate`]).
+/// The regions held at once, fixed; 0 follows what the maker finishes ([`held_for`]).
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Takes `--gpu-regions on|off` and `--gpu-edges gpu|cpu` out of `args`.
@@ -209,8 +209,8 @@ const REASONS: [(NotPlain, &str); 7] = [
 /// almost nothing, and one region holds a builder for 0.3 to 0.8 s: the processor makes them.
 const LEVELS_TAKEN: usize = 6;
 
-/// The maker holds what the GPU finishes in this long, at the rate measured: a region it is given
-/// does not wait much longer than this, however slow the GPU is.
+/// The maker holds what it finishes in this long, at the rates measured: a region it is given does
+/// not wait much longer than this, however slow the GPU or the builders are.
 const HORIZON: Duration = Duration::from_millis(200);
 /// The regions held until the GPU's rate is known: enough for a batch or two.
 const PROBE: usize = 8;
@@ -224,9 +224,40 @@ fn most_held(profile: &machine::Profile) -> usize {
     (24 * profile.threads).min(by_memory).clamp(16, 384)
 }
 
-/// The regions to hold for a GPU that finishes `per_s` regions a second.
-fn held_for(per_s: f64, most: usize) -> usize {
-    ((per_s * HORIZON.as_secs_f64()).ceil() as usize).clamp(1, most)
+/// The regions to hold for a GPU that finishes `per_s` regions a second, and `builders` threads
+/// that each take `build` for the families of one. A held region waits for the slower of the two:
+/// with a fast GPU and busy builders, one that is held is one that an idle worker does not make.
+/// The builders' share is never below one region each, so that none waits for the next.
+fn held_for(per_s: f64, build: Option<Duration>, builders: usize, most: usize) -> usize {
+    let filled = (per_s * HORIZON.as_secs_f64()).ceil() as usize;
+    let built = build.map_or(most, |build| {
+        let regions = (builders as u128 * HORIZON.as_nanos()).div_ceil(build.as_nanos().max(1));
+        usize::try_from(regions).unwrap_or(most).max(builders)
+    });
+    filled.min(built).clamp(1, most)
+}
+
+/// The time a builder takes for the families of a region, of those built lately.
+#[derive(Debug, Default)]
+struct Building {
+    mean: Option<Duration>,
+    regions: u64,
+    ns: u64,
+}
+
+impl Building {
+    /// Says that the builders have built `regions` in `ns`, in all. A new mean once there are
+    /// `sample` regions more than at the last one.
+    fn note(&mut self, regions: u64, ns: u64, sample: u64) -> Option<Duration> {
+        let more = regions.saturating_sub(self.regions);
+        if more >= sample.max(1) {
+            let lately = Duration::from_nanos(ns.saturating_sub(self.ns) / more);
+            self.mean = Some(self.mean.map_or(lately, |then| (then + lately) / 2));
+            self.regions = regions;
+            self.ns = ns;
+        }
+        self.mean
+    }
 }
 
 /// The regions a second that the GPU finishes, measured only while it has some.
@@ -725,6 +756,8 @@ fn dispatch(inbox: &Receiver<Message>, done: &Sender<RegionDone>, shared: &Share
     let mut started: Option<(Arc<FillService>, Arc<Planet>)> = None;
     let mut flying: HashMap<u64, Flying> = HashMap::new();
     let mut rate = Rate::default();
+    let mut building = Building::default();
+    let builders = machine::bulk_threads();
     let most = most_held(&machine::profile());
     loop {
         let message = if flying.is_empty() {
@@ -841,8 +874,12 @@ fn dispatch(inbox: &Receiver<Message>, done: &Sender<RegionDone>, shared: &Share
             && WANTED.load(Ordering::Relaxed) == 0
             && !fallen
         {
-            let held = held_for(per_s, most);
-            shared.want(held);
+            let build = building.note(
+                shared.counters.answered.load(Ordering::Relaxed),
+                shared.counters.make_ns.load(Ordering::Relaxed),
+                builders as u64,
+            );
+            shared.want(held_for(per_s, build, builders, most));
         }
         // The order of the asks, which is the order of urgency.
         ready.sort_unstable_by_key(|&(id, _)| id);
@@ -936,6 +973,35 @@ impl RegionMaker for GpuMaker {
             Err(TryRecvError::Empty) => MakerPoll::NotYet,
             Err(TryRecvError::Disconnected) => MakerPoll::Gone,
         }
+    }
+}
+
+/// What a thread of its own is making: see [`made_ahead`].
+pub struct Ahead<T>(Receiver<Result<T, String>>);
+
+/// Starts `make` on a thread of its own now, to be handed over when [`Ahead::wait`] asks. For the
+/// fill's device, which is made while the loading screen is up: making it holds up the frames that
+/// are being drawn (about 50 ms on the 4090, #562), and play must not start with that.
+pub fn made_ahead<T: Send + 'static>(
+    make: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Ahead<T> {
+    let (made, coming) = mpsc::channel();
+    // Not kept, so that a stop never waits for it.
+    std::thread::Builder::new()
+        .name("gpu device".to_string())
+        .spawn(move || {
+            // Nobody may be left to take it: then it is dropped here.
+            let _ = made.send(make());
+        })
+        .expect("a thread");
+    Ahead(coming)
+}
+
+impl<T> Ahead<T> {
+    /// Waits for what was made, or why there is none.
+    pub fn wait(self) -> Result<T, String> {
+        let gone = |_| Err("its setup failed".to_string());
+        self.0.recv().unwrap_or_else(gone)
     }
 }
 

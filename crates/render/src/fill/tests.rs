@@ -278,7 +278,16 @@ fn an_ask_says_not_yet_then_each_region_then_done() {
     };
     assert_eq!(fill.region, region);
     assert!(matches!(asked.poll(), Next::Done));
+    // The worker is held while the ask and the stop queue up, so that it takes both before it
+    // makes any of the ask, however fast it is.
+    let (hold, released) = std::sync::mpsc::channel();
+    service
+        .messages
+        .send(Message::Hold(released))
+        .expect("the worker");
     let mut gone = service.ask(&[region; 64]).expect("regions");
+    service.messages.send(Message::Stop).expect("the worker");
+    drop(hold);
     drop(service);
     let mut got = 0;
     loop {
@@ -288,7 +297,7 @@ fn an_ask_says_not_yet_then_each_region_then_done() {
             other => panic!("{other:?} after {got}"),
         }
     }
-    assert!(got < 64);
+    assert_eq!(got, 0);
 }
 
 #[test]
@@ -483,7 +492,9 @@ fn a_gpu_without_timestamps_still_makes_the_bytes_of_the_cpu() {
     assert_cpu_bytes(&planet, &fills);
 }
 
-/// Over many frames in play the GPU gets about their shares and not more.
+/// Over many frames in play the GPU gets about their shares and not more, and gets all the work
+/// done. How many frames that takes depends on how busy the machine is, so none is required: the
+/// test fails only when no more regions come.
 #[test]
 fn frames_in_play_take_no_more_than_their_shares() {
     let planet = planet(1);
@@ -492,23 +503,31 @@ fn frames_in_play_take_no_more_than_their_shares() {
         .map(|n| ground_region(&planet, 0, n % 6, 0.1 + 0.0025 * n as f64, 0.4, 8))
         .collect();
     // A busy GPU: a tenth of the frame's 16 ms.
-    let (frames, share) = (60, 1.6);
+    let share = 1.6;
     service.frame_with_gpu(16.0, Some(16.0), false);
     let mut asked = service.ask(&regions).expect("regions");
-    for _ in 0..frames {
+    let mut frames = 0;
+    let (mut left, mut moved) = (asked.left(), Instant::now());
+    while left > 0 {
         service.frame_with_gpu(16.0, Some(16.0), false);
-        std::thread::sleep(Duration::from_millis(16));
+        frames += 1;
+        // After a second, frames follow one another faster: a slow GPU is not kept waiting.
+        std::thread::sleep(Duration::from_millis(if frames <= 60 { 16 } else { 1 }));
         while let Next::Ready(_) = asked.poll() {}
+        if asked.left() < left {
+            (left, moved) = (asked.left(), Instant::now());
+        }
+        assert!(
+            moved.elapsed() < Duration::from_secs(60),
+            "{left} regions left and none for 60 s: {:?}",
+            service.stats()
+        );
     }
     let stats = service.stats();
+    assert_eq!(stats.fallback, None);
     let budget = f64::from(frames) * share;
     // Room for what was measured too low before it was paid back.
     assert!(stats.gpu_ms <= 1.5 * budget, "{budget} ms: {stats:?}");
-    // And it is used, where the work did not run out.
-    assert!(
-        asked.left() == 0 || stats.gpu_ms >= 0.25 * budget,
-        "{budget} ms: {stats:?}"
-    );
     // No one batch is far over a frame's share, at what a brick cost here.
     let brick_ms = stats.gpu_ms / stats.bricks as f64;
     let most = (4.0 * share / brick_ms).max(LEAST_PART as f64);

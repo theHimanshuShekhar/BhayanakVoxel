@@ -13,7 +13,7 @@ use brick_store::{Brick, BrickCoord};
 use super::plain::{NotPlain, Region};
 use super::surface::{skin_reach, skinned, subsoil_end};
 use super::tiles::{self, Kept, of_tile};
-use super::{DEEP_ROCK, Planet, SLACK, Samples, WATER, distance};
+use super::{DEEP_ROCK, Planet, ROUNDING, SLACK, Samples, WATER, distance, radii_of_box};
 use crate::biomes::{self, BiomeId};
 use crate::fill::{self, Column, Filled, Ground, Place, SIDE};
 #[cfg(test)]
@@ -259,10 +259,56 @@ impl Planet {
         (least, most)
     }
 
+    /// [`Planet::solid_below`] of the brick at `coord` of level 0, where the ground that the fill
+    /// reads for it decides (#562): `None` where it does not. In a plain region, and one that is
+    /// plain but for a Cave, the ground is the fill's, with no river, Glacier or added Formation.
+    /// So a brick that reaches over sea level and the highest ground under it is not solid below,
+    /// and one wholly under the lowest ground is, unless a Cave may carve it. The second is told
+    /// of more bricks than the Planet's looser bounds prove, each of them solid all the same. A
+    /// brick of the sea's water is left to the Planet.
+    pub(super) fn filled_solid_below(&self, coord: BrickCoord) -> Option<bool> {
+        #[cfg(test)]
+        if self.filled.off.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        if !self.fills(0) {
+            return None;
+        }
+        let (_, plan) = self.fill_plan(0, coord);
+        if plan.kind == Kind::Other {
+            return None;
+        }
+        let low = coord
+            .0
+            .map(|c| f64::from(c) * f64::from(brick_store::BRICK_SIZE));
+        let high = low.map(|l| l + f64::from(brick_store::BRICK_SIZE));
+        let (near, far) = radii_of_box(low, high);
+        let sea = self.shape.sea;
+        // The brick's own ground, which is closer than its region's and read from the same tiles.
+        let own = Region {
+            level: 0,
+            first: coord.0,
+            bricks: 1,
+        };
+        let (least, most) = self.region_ground(own, fill::face(0, coord));
+        let [least, most] = [least, most].map(|h| sea + f64::from(h) / 256.0);
+        // A Voxel to spare each way, for the rounding of the two.
+        if far >= sea && far > most + ROUNDING {
+            return Some(false);
+        }
+        let carved = matches!(plan.kind, Kind::Cave | Kind::SkinCave);
+        // Deep under, the middle of the Planet is no face's: left to the Planet.
+        (!carved && near > sea / 2.0 && far + ROUNDING < least).then_some(true)
+    }
+
     /// The least ground, in Voxels over the sea, under the Voxels of the level-0 brick at
     /// `coord`, from the very tile points the fill reads. So it needs no [`tiles::MARGIN`].
     /// `None` where the fill does not make that ground.
     pub(super) fn least_plain_ground(&self, coord: BrickCoord) -> Option<f64> {
+        #[cfg(test)]
+        if self.filled.off.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         if !self.fills(0) {
             return None;
         }
@@ -582,16 +628,18 @@ impl Planet {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::Ordering;
 
     use brick_store::{
-        BrickView, KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, Material,
-        SEAGRASS_MATERIAL,
+        BrickStore, BrickView, KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, Material,
+        SEAGRASS_MATERIAL, children_with_solid,
     };
 
     use super::*;
     use crate::biomes;
     use crate::planet::plain::tests::{Border, borders};
-    use crate::planet::{ICE, split_ground_budget};
+    use crate::planet::trees::BARK_MATERIALS;
+    use crate::planet::{ICE, PlanetSource, split_ground_budget};
     use crate::vines::CLIFF_VINE;
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
@@ -1543,6 +1591,129 @@ mod tests {
                 }
             }
             assert_eq!(own, 0, "{name}: {border:?}");
+        }
+    }
+
+    /// Level-0 bricks round every kind of border of a plain region (water, ice, the sea, Caves,
+    /// added Formations, vines and a cube edge), round the Spawn and in a grove: both regions of
+    /// each border, whole.
+    fn bricks_at_borders(planet: &Planet) -> Vec<BrickCoord> {
+        let grove = planet.groves().first().expect("a grove").up;
+        let mut regions = [planet.spawn(), grove]
+            .map(|up| Region::holding(0, home(planet, up, 0)))
+            .to_vec();
+        for border in borders(planet).values() {
+            regions.extend([border.plain, border.refused]);
+        }
+        let bricks: BTreeSet<[i32; 3]> = regions
+            .iter()
+            .flat_map(|region| region.coords().map(|c| c.0))
+            .collect();
+        bricks.into_iter().map(BrickCoord).collect()
+    }
+
+    /// The answers that the fill's ground gives (#562) are the Planet's own, or else it says
+    /// solid of a brick that is solid, worked out Voxel by Voxel: on any number of threads.
+    #[test]
+    fn solid_below_told_by_the_fills_ground_is_true_of_the_voxels() {
+        let mut planet = Planet::new(WorldMap::for_tests(1));
+        let bricks = bricks_at_borders(&planet);
+        // Off: the bounds alone, without the fill's ground.
+        planet.filled.off.store(true, Ordering::Relaxed);
+        let bounds = machine::par_map(&bricks, 64, machine::threads(), |&c| {
+            planet.solid_below_with(0, c, true)
+        });
+        let mut first: Option<Vec<bool>> = None;
+        for threads in [1, 4, machine::threads()] {
+            planet.filled = Arc::new(Caches::new(
+                split_ground_budget(machine::TILE_CACHE_CEILING).1,
+            ));
+            let told = machine::par_map(&bricks, 64, threads, |&c| planet.solid_below(0, c));
+            assert_eq!(*first.get_or_insert_with(|| told.clone()), told);
+        }
+        let told = first.unwrap();
+        let mut more = Vec::new();
+        for ((&coord, &told), &bounds) in bricks.iter().zip(&told).zip(&bounds) {
+            assert!(
+                told || !bounds,
+                "{coord:?} is solid below, and was not told so"
+            );
+            if told && !bounds {
+                more.push(coord);
+            }
+        }
+        let carved = |&c: &&BrickCoord| {
+            matches!(planet.fill_plan(0, *c).1.kind, Kind::Cave | Kind::SkinCave)
+        };
+        let (solid, caves) = (
+            told.iter().filter(|&&t| t).count(),
+            bricks.iter().filter(carved).count(),
+        );
+        println!(
+            "{} bricks, {solid} solid below, {} more than the bounds prove, {caves} by Caves",
+            bricks.len(),
+            more.len()
+        );
+        assert!(!more.is_empty() && solid < told.len() && caves > 0);
+        // The grove's trees are among the bricks.
+        let trees = machine::par_map(&bricks, 8, machine::threads(), |&c| {
+            let brick = planet.brick(c);
+            let mut held = BTreeMap::new();
+            brick.count_materials(&brick.solid_mask(), &mut held);
+            held.keys().any(|m| BARK_MATERIALS.contains(m))
+        });
+        assert!(trees.contains(&true), "no brick holds a tree's bark");
+        // The Voxels as the processor works them out one by one, with their Plants.
+        planet.filled.off.store(true, Ordering::Relaxed);
+        let solid = machine::par_map(&more, 8, machine::threads(), |&c| {
+            planet.brick(c).solid_mask() == [u64::MAX; 8]
+        });
+        for (coord, solid) in more.iter().zip(solid) {
+            assert!(solid, "{coord:?} has air, and was told solid below");
+        }
+    }
+
+    /// A store loaded with the fill's answers reads as one loaded without them (#562): the same
+    /// ground under every brick of level 1, though more of its children are left out as buried.
+    #[test]
+    fn a_store_reads_the_same_ground_with_the_fills_answers_and_without() {
+        let mut planet = Planet::new(WorldMap::for_tests(1));
+        let parents: Vec<BrickCoord> = bricks_at_borders(&planet)
+            .into_iter()
+            .filter(|c| c.0.iter().all(|c| c % 2 == 0))
+            .map(|c| c.parent())
+            .collect();
+        let children: Vec<BrickCoord> = parents.iter().flat_map(|p| p.children()).collect();
+        let mut load = |off: bool, threads: usize| {
+            planet.filled = Arc::new(Caches::new(
+                split_ground_budget(machine::TILE_CACHE_CEILING).1,
+            ));
+            planet.filled.off.store(off, Ordering::Relaxed);
+            let source = PlanetSource::new(planet.clone());
+            let mut store = BrickStore::new();
+            store.set_source(source.clone());
+            store.build_lod(1);
+            store.stream_from(0);
+            let made = machine::par_map(&parents, 1, threads, |&parent| {
+                children_with_solid(&source, 1, parent, |_| false)
+            });
+            for (&parent, made) in parents.iter().zip(made) {
+                store.hold_children_solid(1, parent, made);
+            }
+            let read: Vec<Brick> = children
+                .iter()
+                .map(|&c| store.brick_at(0, c).into_owned())
+                .collect();
+            (read, store.len())
+        };
+        let (without, held_without) = load(true, machine::threads());
+        for threads in [1, 4, machine::threads()] {
+            let (with, held_with) = load(false, threads);
+            println!("{held_with} bricks held with the answers, {held_without} without");
+            assert!(held_with < held_without, "nothing was left out");
+            for ((coord, with), without) in children.iter().zip(&with).zip(&without) {
+                assert!(with == without, "{coord:?} reads otherwise");
+            }
         }
     }
 }

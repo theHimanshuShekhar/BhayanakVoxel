@@ -13,6 +13,53 @@ struct Octave {
     corners: Vec<[i16; 3]>,
 }
 
+/// Corner vectors that boxes before have made. A point asked alone builds a box of its own, and
+/// making its corners again was nearly all of its cost (17 µs of 19). A vector is a pure value
+/// of one Planet, its level, octave and corner, so a slot that another corner has taken costs
+/// time and nothing else.
+#[derive(Default)]
+pub(super) struct Corners {
+    /// [`SLOTS`] of them, or none before the first corner.
+    slots: Vec<Option<(CornerKey, [i16; 3])>>,
+    /// How many corner vectors were worked out.
+    #[cfg(test)]
+    pub(super) made: usize,
+}
+
+/// `(level, octave, corner)`.
+type CornerKey = (u8, u8, [i32; 3]);
+
+/// A power of 2, several times the corners of the places a thread works at: 96 KiB for each
+/// thread that makes points.
+const SLOTS: usize = 4096;
+
+impl Corners {
+    fn get(&mut self, key: CornerKey, make: impl FnOnce() -> [i16; 3]) -> [i16; 3] {
+        if self.slots.is_empty() {
+            self.slots = vec![None; SLOTS];
+        }
+        let (level, octave, [x, y, z]) = key;
+        let mixed = (x as u32).wrapping_mul(0x9E37_79B1)
+            ^ (y as u32).wrapping_mul(0x85EB_CA77)
+            ^ (z as u32).wrapping_mul(0xC2B2_AE3D)
+            ^ u32::from(u16::from_le_bytes([level, octave])).wrapping_mul(0x27D4_EB2F);
+        // The top bits: a corner's low bits are 0 in the coarse octaves.
+        let slot = &mut self.slots[(mixed >> (32 - SLOTS.trailing_zeros())) as usize];
+        match slot {
+            Some((kept, vector)) if *kept == key => *vector,
+            _ => {
+                #[cfg(test)]
+                {
+                    self.made += 1;
+                }
+                let vector = make();
+                *slot = Some((key, vector));
+                vector
+            }
+        }
+    }
+}
+
 /// The corner vectors that some points of one tile read.
 pub(super) struct Ridge {
     level: u32,
@@ -59,6 +106,7 @@ impl Ridge {
         level: u32,
         low: [i32; 3],
         high: [i32; 3],
+        kept: &mut Corners,
     ) -> Ridge {
         let octaves = std::array::from_fn(|k| {
             let cell = RIDGE_CELLS[k];
@@ -72,7 +120,9 @@ impl Ridge {
                 .map(|m| {
                     let local = [m % dims[0], m / dims[0] % dims[1], m / (dims[0] * dims[1])];
                     let corner = std::array::from_fn(|a| (first[a] + local[a]) * cell);
-                    corner_vector(texels, params, level, k, corner)
+                    kept.get((level as u8, k as u8, corner), || {
+                        corner_vector(texels, params, level, k, corner)
+                    })
                 })
                 .collect();
             Some(Octave {
