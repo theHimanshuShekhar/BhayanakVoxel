@@ -3,6 +3,10 @@
 Date: 2027-01-01. Machine: the dev box (12 threads, AMD graphics). Other workers were busy on it,
 so read shares and ratios, not exact times.
 
+All counts and times are from `feat/gpu-vines-562` at `f6e57c49`. Review fixes to that branch came
+later, among them changes to the GPU's maker. We merged them and ran the tests again, but did not
+measure again. So the "GPU on" figures may be a little different now.
+
 ## Result
 
 **Yes, for one question.** `solid_below` at level 0 now reads the same ground as the fill. It was
@@ -104,7 +108,7 @@ Voxel and no other answer changed. The generator version did not change.
 `the_proofs_from_one_height_are_the_ones_from_the_boxs_bounds` compared `solid_below` with the
 bounds alone. It now compares the bounds path, and checks that `solid_below` never tells less.
 
-Three tests fail on `feat/gpu-vines-562` itself, with the same numbers with and without this
+Three tests failed on `feat/gpu-vines-562` itself at `f6e57c49`, with the same numbers with and without this
 change:
 
 - `an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few` (level 3:
