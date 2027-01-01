@@ -1,5 +1,17 @@
 # CI
 
+## CI is switched off
+
+**The `CI` workflow is disabled by hand, and stays off until the user switches it on** (owner, 2027-01-01). So a pull request has no checks to wait for, and there is no `client-windows` artifact: build the client on the machine that runs it. Wherever the docs say "merge on green CI", this applies instead:
+
+- **The known failures are listed in [#673](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/673):** every test that fails on `main`, with the machine it fails on. A full run on `main` makes the list.
+- **Before a merge,** run fmt, clippy and the tests the change can affect on our own machines ("Run the same split locally", below). Merge only if nothing fails that is not on the list. Say in the PR what ran and where.
+- **A test that is not on the list but also fails on `main`** is added to it, with the commit where it was seen.
+- **A change that fixes a listed test** takes it off the list. Approve a new picture only after the user has looked at it.
+- **A listed hole, crash or determinism fault is still a fault to fix.** The list says who does not have to fix it before merging, not that it is fine.
+
+The rest of this page describes CI as it runs when it is switched on.
+
 The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on every push to
 `main`, except when only docs changed. You can also start it by hand on any branch (below). Its
 jobs are in two files: `ci.yml` has `linux`, `windows-client`, `determinism` and `tests`, and
