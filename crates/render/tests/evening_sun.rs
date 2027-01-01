@@ -247,7 +247,9 @@ fn primary_and_the_reference_agree_on_the_side_away_from_a_low_sun() {
     let rgb = |image: &render::Image| {
         let pixels = image
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| p[..3].to_vec())
             .collect();
         RgbImage::new(W as usize, H as usize, pixels).unwrap()
@@ -256,4 +258,123 @@ fn primary_and_the_reference_agree_on_the_side_away_from_a_low_sun() {
     let mean = f64::from(map.statistics().mean);
     println!("FLIP, Primary against the Reference: {mean:.4}");
     assert!(mean <= 0.05, "FLIP {mean}");
+}
+
+/// A number in 0..1000 for a column, the same every run.
+fn column_hash(x: i32, z: i32, salt: u32) -> u32 {
+    let mut h = (x as u32)
+        .wrapping_mul(0x9E37_79B1)
+        .wrapping_add((z as u32).wrapping_mul(0x85EB_CA6B))
+        ^ salt.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h % 1000
+}
+
+/// The 1 in 4 slope of grassy soil as the level `level` draws it, in Voxels of that level: grass
+/// blades 2 to 8 Voxels high at level 0, 1 to 4 at level 1, paint on the surface at level 2 and
+/// the bare soil from level 3, as planet-gen's blades are.
+fn grass_slope(level: u32) -> Scene {
+    let id = |name: &str| Material(MaterialTable::built_in().by_name(name).unwrap().id);
+    let (soil, body, tip) = (id("grassy soil"), id("grass tuft"), id("grass tip"));
+    let mut store = BrickStore::new();
+    for x in -48..240_i32 {
+        for z in -128..128 {
+            let top = x.div_euclid(4);
+            for y in top - 4..=top {
+                store.set(VoxelCoord([x, y, z]), Some(soil));
+            }
+            if column_hash(x, z, level) >= 400 {
+                continue;
+            }
+            let size = column_hash(x, z, level + 16) as i32;
+            match level {
+                0 | 1 => {
+                    let high = if level == 0 {
+                        2 + size % 7
+                    } else {
+                        1 + size % 4
+                    };
+                    for k in 1..=high {
+                        let material = if k == high { tip } else { body };
+                        store.set(VoxelCoord([x, top + k, z]), Some(material));
+                    }
+                }
+                2 => {
+                    store.set(VoxelCoord([x, top, z]), Some(tip));
+                }
+                _ => {}
+            }
+        }
+    }
+    Scene::new(&store, None)
+}
+
+/// The mean sun weight and the mean brightness of the slope `scene`, seen from the side away from a
+/// 27 degree sun at `pixels` output pixels a Voxel, over the hits near the middle of the view.
+fn slope_light(scene: &Scene, pixels: f64) -> (f64, f64) {
+    const SIZE: u32 = 128;
+    let far = f64::from(SIZE) / (2.0 * TAN_HALF * pixels);
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let target = [96.0, 24.0, 0.0];
+    let camera = Camera::looking_at([96.0 - far * cos, 24.0 + far * sin, 0.0], target);
+    let mut gpu = Offscreen::new(SIZE, SIZE, scene).unwrap();
+    gpu.set_sun(sun(27.0));
+    gpu.set_sun_and_sky_only(true);
+    // No exposure, bloom or tone curve: they follow what else is in view.
+    gpu.set_stages(render::Stages {
+        smooth_normals: true,
+        ..render::Stages::NONE
+    });
+    let image = gpu.render_upscaled(&camera);
+    let signals = gpu.read_light_signals();
+    let linear = |c: u8| (f64::from(c) / 255.0).powf(2.2);
+    let (mut weight, mut bright, mut count) = (0.0, 0.0, 0u32);
+    for i in 0..SIZE * SIZE {
+        let ray = pixel_ray(&camera, (i % SIZE, i / SIZE), SIZE);
+        let Some(hit) = trace(scene, &ray) else {
+            continue;
+        };
+        if f64::from(hit.t) < 0.75 * far || f64::from(hit.t) > 1.25 * far {
+            continue;
+        }
+        let p = &image.rgba[i as usize * 4..];
+        weight += f64::from(signals[i as usize][3]);
+        bright += 0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2]);
+        count += 1;
+    }
+    assert!(count > 500, "{count} ground pixels");
+    (weight / f64::from(count), bright / f64::from(count))
+}
+
+#[test]
+fn a_grassy_slope_keeps_its_brightness_across_the_level_borders() {
+    // Level `L` is drawn up to where its Voxels are half a pixel, and from there level `L + 1`,
+    // whose Voxels are one pixel.
+    let mut wrong = Vec::new();
+    for near in 0..3 {
+        let (before, before_bright) = slope_light(&grass_slope(near), 0.5);
+        let (after, after_bright) = slope_light(&grass_slope(near + 1), 1.0);
+        let line = format!(
+            "levels {near}|{}: sun {before:.3}|{after:.3} ({:.2}), brightness \
+             {before_bright:.4}|{after_bright:.4} ({:.2})",
+            near + 1,
+            before / after,
+            before_bright / after_bright,
+        );
+        println!("{line}");
+        // The sun on the slope: within 1.18 times. The brightness: within 1.25 times where blades
+        // are shapes on one side at least. From level 2 to 3 the paint ends, so the ground's
+        // colour changes there, whatever the sun does.
+        let same_sun = (0.85..=1.18).contains(&(before / after));
+        let same_brightness = near == 2 || (0.8..=1.25).contains(&(before_bright / after_bright));
+        if !same_sun || !same_brightness {
+            wrong.push(line);
+        }
+    }
+    // Near the camera the grass keeps its own shading, darker than the smooth surface's.
+    let (near, near_bright) = slope_light(&grass_slope(0), 8.0);
+    println!("level 0 near: sun {near:.3}, brightness {near_bright:.4}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

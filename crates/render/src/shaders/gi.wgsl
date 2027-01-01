@@ -154,26 +154,27 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
         leaf_lobe(hit.normal, hit.normal, to_sun, true),
         leaf,
     );
-    var lift = hit.normal;
-    var rise = 0.0;
-    // The opaque path also requires the sampled direction to be in front of the face. Ground turned
-    // from the sun only by its cube face is the exception (sun.wgsl, #806): the landing's smooth
-    // normal is found only here.
-    if !leaf && dot(hit.normal, to_sun) <= 0.0 {
+    // The opaque path also requires the sampled direction to be in front of the face.
+    let turned = dot(hit.normal, to_sun) <= 0.0;
+    if !leaf && turned {
         lobe = 0.0;
-        // lighting: Sun and shadows
-        let part = slope_sun_share(ray, hit, to_sun);
-        if part > 0.0 {
-            lift = shading_normal(hit);
-            lobe = part * max(dot(lift, to_sun), 0.0);
-            rise = slope_sun_rise(ray, hit, lift);
+    }
+    var lift = hit.normal;
+    // Far ground and grass take the smooth surface's sun (sun.wgsl, #806). A landing's smooth
+    // normal is found only for a face turned from the sun and for grass.
+    // lighting: Sun and shadows
+    let part = far_sun_share(ray, hit);
+    if part > 0.0 {
+        if turned || is_ground_cover(hit.material) {
+            lift = far_normal(hit, part);
+            lobe = mix(lobe, max(dot(lift, to_sun), 0.0), part);
         }
     }
     if lobe <= 0.0 {
         return vec3<f32>(0.0);
     }
     // lighting: Leaf translucency
-    let vis = sun_seen(ray, hit, to_sun, lift, rise, GI_SUN_REACH, frame.gi.w);
+    let vis = sun_seen(ray, hit, to_sun, lift, part, GI_SUN_REACH, frame.gi.w);
     if vis > 0.0 {
         // The clouds over the landing take their share of the sun, as they do at the pixels.
         // lighting: Clouds

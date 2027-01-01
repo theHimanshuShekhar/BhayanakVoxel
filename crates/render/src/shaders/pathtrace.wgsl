@@ -303,7 +303,12 @@ fn radiance(
         // The normal the surface is shaded with: smooth for the camera's first hit, else the face's.
         var normal = hit.normal;
         if depth == 0u {
-            normal = water_lighting_normal(hit);
+            // As Primary's `normals` pass: far ground takes the normal of the ground under its grass.
+            if is_water(hit.material) {
+                normal = water_lighting_normal(hit);
+            } else {
+                normal = far_normal(hit, far_sun_share(ray, hit));
+            }
         }
         // lighting: Per-Voxel colour variation
         var colour = surface_albedo(hit, FLAT_COLOURS);
@@ -391,19 +396,19 @@ fn radiance(
             select(0.0, facing, facing > 0.0),
             water_first,
         );
-        // Ground turned from the sun only by its cube face (sun.wgsl, #806). Past the first hit the
-        // surface is shaded with its face, so its smooth normal is found only here.
+        // Far ground and grass take the smooth surface's sun (sun.wgsl, #806). Past the first hit
+        // the surface is shaded with its face, so its smooth normal is found only for a face turned
+        // from the sun and for grass.
         var sun_lobe = lobe;
-        var lift = normal;
-        var rise = 0.0;
+        var smoothed = normal;
+        let turned = dot(hit.normal, to_sun) <= 0.0;
         // lighting: Sun and shadows
-        let part = slope_sun_share(ray, hit, to_sun);
+        let part = far_sun_share(ray, hit);
         if part > 0.0 {
-            if depth > 0u {
-                lift = shading_normal(hit);
+            if depth > 0u && (turned || is_ground_cover(hit.material)) {
+                smoothed = far_normal(hit, part);
             }
-            sun_lobe = part * max(dot(lift, to_sun), 0.0);
-            rise = slope_sun_rise(ray, hit, lift);
+            sun_lobe = mix(lobe, max(dot(smoothed, to_sun), 0.0), part);
         }
         let facing_ok = select(sun_lobe > 0.0, facing > 0.0, water_first);
         var vis = 0.0;
@@ -421,7 +426,7 @@ fn radiance(
                     vis = occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
                 } else {
                     // lighting: Sun and shadows
-                    vis = sun_seen(ray, hit, to_sun, lift, rise, 3.4e38, frame.gi.w);
+                    vis = sun_seen(ray, hit, to_sun, smoothed, part, 3.4e38, frame.gi.w);
                 }
             }
         }
@@ -434,16 +439,20 @@ fn radiance(
                 // sun-and-sky-only view the path stops at this surface, so the BSDF lobe samples
                 // nothing: the sun sample counts in full there. So does one that crossed foliage
                 // (`vis` below 1): bounce rays stop at leaves, so no BSDF sample can find it. Nor can
-                // one find the sun behind a face turned from it (`part` above 0, sun.wgsl), where the
-                // lobes are the smooth surface's.
-                var response = surface_response(normal, hit.normal, view_dir, diffuse_colour, spec_f0, spec_alpha, to_sun);
+                // one find the sun behind a face turned from it, where far ground takes the smooth
+                // surface's lobes (`part`, sun.wgsl).
+                var response = vec3<f32>(0.0);
+                if lobe > 0.0 {
+                    response = surface_response(normal, hit.normal, view_dir, diffuse_colour, spec_f0, spec_alpha, to_sun);
+                }
                 if part > 0.0 {
-                    response = part * surface_response(lift, lift, view_dir, diffuse_colour, spec_f0, spec_alpha, to_sun);
+                    let far = surface_response(smoothed, smoothed, view_dir, diffuse_colour, spec_f0, spec_alpha, to_sun);
+                    response = mix(response, far, part);
                 }
                 // lighting: Sun and shadows
                 let p_light = 1.0 / (2.0 * PI * max(1.0 - frame.sun.w, 1e-6));
                 let p_bsdf = surface_pdf(normal, hit.normal, view_dir, spec_alpha, p_spec, to_sun);
-                let mis = select(1.0, p_light / max(p_light + p_bsdf, 1e-6), has_spec_mis && vis >= 1.0 && part <= 0.0);
+                let mis = select(1.0, p_light / max(p_light + p_bsdf, 1e-6), has_spec_mis && vis >= 1.0 && !(part > 0.0 && turned));
                 // lighting: Sun and shadows
                 // lighting: Leaf translucency
                 light += throughput * response * frame.sun_radiance.xyz * (vis * mis * 2.0 * PI / (1.0 + frame.sun.w));

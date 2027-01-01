@@ -20,8 +20,8 @@ struct Frame {
     // first), the seed of the random numbers, the debug view (0 is the lit image), then the
     // number of samples in the batch (0 is 1).
     params: vec4<u32>,
-    // Where in its pixel primary visibility traces its ray, (0, 0) to (1, 1), then the height of
-    // the output image in pixels (sun.wgsl), then one unused.
+    // Where in its pixel primary visibility traces its ray, (0, 0) to (1, 1), then how many output
+    // pixels a level-0 Voxel covers one Voxel away (sun.wgsl), then one unused.
     jitter: vec4<f32>,
     // The local up (a unit vector, the camera's `horizon_up`) that the gradient sky (the atmosphere
     // off, sky.wgsl) is a gradient along, then one unused.
@@ -224,13 +224,31 @@ const SMOOTH_WEIGHTS = array<f32, 13>(
     0.167677249, 0.129922608, 0.100668900, 0.078002031, 0.060438894, 0.046830317,
 );
 
+// Whether `material` is of the ground cover: grass, flowers and the like (`gpu_materials.rs`).
+fn is_ground_cover(material: u32) -> bool {
+    let at = material * RECORD_VEC4S;
+    return at + 3u < arrayLength(&materials) && materials[at + 3u].z == 3.0;
+}
+
+// planet-gen's grass blades and the like are Voxel shapes below this level. From it on they are
+// paint on the ground's own Voxels (`COVER_MAX_LEVEL`), and solid ground like any other.
+const BLADE_LEVELS = 2u;
+
+// Whether a Voxel of `material` at `level` is of such a shape.
+fn is_blade(material: u32, level: u32) -> bool {
+    return level < BLADE_LEVELS && is_ground_cover(material);
+}
+
 // The surface's normal at the Voxel `voxel` of `level`, which a ray entered through the face with
 // unit normal `face`: the direction away from the solid Voxels round the empty one in front of
 // that face, each weighted by how near it is (a Gaussian of 1.4 Voxels), kept to the face's side
 // by adding a quarter of the face's normal (the weight in `flags.z`: 0.25, the owner's pick of
 // 2026-11-16; 0 for look-dev). On a stair-step slope that is the slope's normal; on a flat face,
 // the face's; where there is no solid round it, the face's. The prototype's, as rendered (#148).
-fn smooth_normal(voxel: vec3<i32>, face: vec3<f32>, level: u32) -> vec3<f32> {
+// A blade counts by `blade_weight`: 1, or less where the ground under the blades is wanted
+// (`far_normal`, sun.wgsl). Only blades in bricks of `level` are found: one past a level cut
+// counts in full.
+fn smooth_normal(voxel: vec3<i32>, face: vec3<f32>, level: u32, blade_weight: f32) -> vec3<f32> {
     let front = voxel + vec3<i32>(face);
     var own = new_brick_cache();
     cache_at_level(&own, level);
@@ -244,7 +262,11 @@ fn smooth_normal(voxel: vec3<i32>, face: vec3<f32>, level: u32) -> vec3<f32> {
             for (var dx = -SMOOTH_WINDOW; dx <= SMOOTH_WINDOW; dx++) {
                 let d = vec3<i32>(dx, dy, dz);
                 if solid_at_drawn(front + d, level, &own, &fine, &coarse, &sample) {
-                    sum += vec3<f32>(d) * SMOOTH_WEIGHTS[u32(dx * dx + dy * dy + dz * dz)];
+                    var weight = SMOOTH_WEIGHTS[u32(dx * dx + dy * dy + dz * dz)];
+                    if blade_weight < 1.0 && is_blade(material_at(front + d, &own), level) {
+                        weight *= blade_weight;
+                    }
+                    sum += vec3<f32>(d) * weight;
                 }
             }
         }
@@ -263,7 +285,7 @@ fn shading_normal(hit: Hit) -> vec3<f32> {
     }
     // `hit.voxel` is the level 0 Voxel inside the hit's coarse Voxel; the window is in Voxels of
     // the hit's own level.
-    return smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level);
+    return smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level, 1.0);
 }
 
 // How far a ray starts inside the empty Voxel in front of the face it leaves, in Voxels. It

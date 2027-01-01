@@ -340,8 +340,9 @@ struct FrameUniform {
     /// The sample's index (a batch's first), the random seed, the debug view, then the number of
     /// samples in the batch (0 for a dispatch that has none, and for one is the same as 1).
     params: [u32; 4],
-    /// Where in its pixel primary visibility traces, then the height of the output image in
-    /// pixels (what a Voxel's size on screen is measured in, `sun.wgsl`), then one unused.
+    /// Where in its pixel primary visibility traces, then how many pixels of the output image
+    /// something one level-0 Voxel large covers one Voxel away (what a Voxel's size on screen is
+    /// measured in, `sun.wgsl`), then one unused.
     jitter: [f32; 4],
     /// The local up of the camera (its `horizon_up`), that the sky is a gradient along, then one
     /// unused.
@@ -4568,7 +4569,12 @@ impl Tracer {
         let frame = FrameUniform {
             sun: key.light.uniform(),
             params: [sample_index, self.seed, self.debug_view.index(), batch],
-            jitter: [jitter[0], jitter[1], output_height as f32, 0.0],
+            jitter: [
+                jitter[0],
+                jitter[1],
+                (f64::from(output_height) / (2.0 * (camera.fov_y / 2.0).tan())) as f32,
+                0.0,
+            ],
             look_up: {
                 let [x, y, z] = camera.horizon_up;
                 [x as f32, y as f32, z as f32, 0.0]
