@@ -259,6 +259,27 @@ impl Planet {
         (least, most)
     }
 
+    /// The least ground, in Voxels over the sea, under the Voxels of the level-0 brick at
+    /// `coord`, from the very tile points the fill reads. So it needs no [`tiles::MARGIN`].
+    /// `None` where the fill does not make that ground.
+    pub(super) fn least_plain_ground(&self, coord: BrickCoord) -> Option<f64> {
+        if !self.fills(0) {
+            return None;
+        }
+        let (_, plan) = self.fill_plan(0, coord);
+        if plan.kind == Kind::Other {
+            return None;
+        }
+        let brick = Region {
+            level: 0,
+            first: coord.0,
+            bricks: 1,
+        };
+        let (least, _) = self.region_ground(brick, fill::face(0, coord));
+        // Room for the fill's rounding, as in [`Planet::filled_terrain`].
+        Some(f64::from(least.saturating_sub(2)) / 256.0)
+    }
+
     /// The terrain of the brick at `coord` of mip `level`, sampled at `samples`, if it is plain
     /// ground, or plain ground that only a Cave may change.
     pub(super) fn filled_terrain(
@@ -1116,6 +1137,50 @@ mod tests {
             });
             found.into_iter().flatten().next()
         })
+    }
+
+    /// A buried brick is left out only if [`Planet::solid_below`] proves it and its neighbours
+    /// solid. With bounds [`tiles::MARGIN`] wide, a whole layer of full bricks under the ground
+    /// was kept (#562). Plain ground is read itself, so a brick 2 to 6 Voxels under it is proven.
+    #[test]
+    fn a_brick_a_little_under_plain_ground_is_proven_solid() {
+        let planet = Planet::new(WorldMap::for_tests(1));
+        let up = planet.spawn();
+        let region = plain_region_near(&planet, &[up], 0).expect("plain ground near the Spawn");
+        let (sea, side) = (planet.shape.sea, Region::BRICKS as i32);
+        let (mut under, mut proven) = (0, 0);
+        for n in 0..side * side * side {
+            let coord = BrickCoord(std::array::from_fn(|a| {
+                region.first[a] + (n / side.pow(a as u32)) % side
+            }));
+            let low = coord.0.map(|c| f64::from(c) * 8.0);
+            let far = crate::planet::radii_of_box(low, low.map(|c| c + 8.0)).1;
+            // The least ground at the brick's own Voxels, asked one by one.
+            let least = (0..512)
+                .map(|v| {
+                    let at = [v % 8, v / 8 % 8, v / 64];
+                    planet.ground_height(std::array::from_fn(|a| low[a] + f64::from(at[a])))
+                })
+                .fold(f64::INFINITY, f64::min);
+            let clear = sea + least - far;
+            let solid = planet.solid_below(0, coord);
+            if solid {
+                let brick = planet.brick(coord);
+                for v in 0..512_u32 {
+                    let at = [(v % 8) as u8, (v / 8 % 8) as u8, (v / 64) as u8];
+                    assert!(brick.get(at).is_some(), "{coord:?} is not full");
+                }
+            }
+            if (2.0..6.0).contains(&clear) {
+                under += 1;
+                proven += u32::from(solid);
+            }
+        }
+        assert!(under >= 8, "only {under} bricks a little under the ground");
+        assert!(
+            proven * 10 >= under * 8,
+            "{proven} of {under} bricks a little under the ground are proven solid"
+        );
     }
 
     /// The two paths give one ground: a brick of plain ground worked out Voxel by Voxel has the
