@@ -296,7 +296,8 @@ pub fn plan_guard(
 /// The families of one region that one job of the queue makes (#768).
 #[derive(Clone)]
 struct Batch {
-    /// Nearest first. Never empty.
+    /// Nearest first when the job is made; a split takes the most urgent of them for where the
+    /// camera is then ([`split_after`]). Never empty.
     parts: Vec<Part>,
     /// An outside maker would not make it: only the CPU takes it.
     cpu_only: bool,
@@ -441,7 +442,7 @@ impl Job {
 }
 
 /// The job of a region, from the jobs for its families, at least one: ordered as the most urgent
-/// of them, and they are made in their order.
+/// of them, and made in their order unless the job is split ([`split_after`]).
 fn region_job(mut jobs: Vec<Job>) -> Job {
     jobs.sort_by(|a, b| b.cmp(a));
     let parts = jobs
@@ -855,7 +856,7 @@ struct State {
 }
 
 impl State {
-    /// Whether the camera has been on its way lately ([`MOVING_FOR`]); a jump is not.
+    /// Whether the camera has been on its way lately ([`MOVING_FOR`]); a jump ends that.
     fn moving(&self) -> bool {
         self.moved_at.is_some_and(|at| at.elapsed() < MOVING_FOR)
     }
@@ -1806,8 +1807,8 @@ impl Loader {
                 .map(|a| (camera[a] - was[a]).powi(2))
                 .sum::<f64>()
                 .sqrt();
-            if step > 0.0 && near(bands, step) {
-                state.moved_at = Some(Instant::now());
+            if step > 0.0 {
+                state.moved_at = near(bands, step).then(Instant::now);
             }
         }
         state.camera = camera;
@@ -2224,43 +2225,48 @@ fn reordered(mut jobs: Vec<Job>, from: Viewpoint) -> BinaryHeap<Job> {
 /// Sets what orders `job` for `from`, whose reach as the classes are made of it is `at`: for a
 /// region's job, that of the most urgent of its families.
 fn place(job: &mut Job, from: &Viewpoint, at: Placed) {
-    let Viewpoint {
-        camera,
-        view,
-        bands,
-        ..
-    } = *from;
-    let one = |job: &mut Job, (level, coord): Key| {
-        job.distance = brick_distance(camera, level, coord);
-        job.too_coarse = too_coarse(bands, level, job.distance);
-        // One that nothing wants now keeps the class it had: a worker drops it.
-        job.class = at.class(bands, level, coord).unwrap_or(job.class);
-        job.near = near(bands, job.distance);
-        job.outside = !job.near && out_of_view(view, camera, level, coord);
-    };
     let Some(batch) = &job.region else {
         let key = order_key(job);
-        one(job, key);
+        rank(job, key, from, at);
         return;
     };
     let lead = batch
         .parts
         .iter()
-        .map(|part| {
-            let mut family = Job {
-                key: part.key,
-                region: None,
-                ..*job
-            };
-            one(&mut family, part.key);
-            family
-        })
+        .map(|&part| family_job(job, part, from, at))
         .max()
         .expect("a region's job has a family");
     *job = Job {
         region: job.region.take(),
         ..lead
     };
+}
+
+/// Sets what orders `job` to that of the brick `(level, coord)` for `from`.
+fn rank(job: &mut Job, (level, coord): Key, from: &Viewpoint, at: Placed) {
+    let Viewpoint {
+        camera,
+        view,
+        bands,
+        ..
+    } = *from;
+    job.distance = brick_distance(camera, level, coord);
+    job.too_coarse = too_coarse(bands, level, job.distance);
+    // One that nothing wants now keeps the class it had: a worker drops it.
+    job.class = at.class(bands, level, coord).unwrap_or(job.class);
+    job.near = near(bands, job.distance);
+    job.outside = !job.near && out_of_view(view, camera, level, coord);
+}
+
+/// The family `part` of the region's job `job` as a job of its own, ranked for `from`.
+fn family_job(job: &Job, part: Part, from: &Viewpoint, at: Placed) -> Job {
+    let mut family = Job {
+        key: part.key,
+        region: None,
+        ..*job
+    };
+    rank(&mut family, part.key, from, at);
+    family
 }
 
 /// What a worker finds when it looks at the queue.
@@ -2489,7 +2495,8 @@ fn keep_wanted(state: &mut State, job: &mut Job) -> bool {
     })
 }
 
-/// Leaves `job`, a job of a coarse region, with its first family, and queues the rest again.
+/// Leaves `job`, a job of a coarse region, with its most urgent family, and queues the rest
+/// again.
 fn split_coarse(state: &mut State, job: &mut Job) {
     let coarse = job
         .region
@@ -2500,32 +2507,57 @@ fn split_coarse(state: &mut State, job: &mut Job) {
     }
 }
 
-/// Leaves `job` with its first `keep` families, at least one, and queues the rest of a region's
-/// job again.
+/// Leaves `job` with its `keep` most urgent families, at least one, the most urgent first, and
+/// queues the rest of a region's job again, in the order they had. Urgent as the queue ranks jobs,
+/// for where the camera is now: the job is ranked by its most urgent family, which may be anywhere
+/// in a list that was made for where the camera was.
 fn split_after(state: &mut State, job: &mut Job, keep: usize) {
-    let Some(batch) = &mut job.region else {
+    let Some(batch) = &job.region else {
         return;
     };
     if batch.parts.len() <= keep {
         return;
     }
-    let parts = batch.parts.split_off(keep);
-    let cpu_only = batch.cpu_only;
-    let mut rest = Job {
-        region: Some(Box::new(Batch {
-            parts,
-            cpu_only,
-            rest: true,
-        })),
-        ..*job
-    };
     let from = Viewpoint {
         camera: state.camera,
         view: state.view,
         bands: state.bands,
         reach: state.reach,
     };
-    place(&mut rest, &from, from.reach.from(from.camera));
+    let at = from.reach.from(from.camera);
+    let ranked: Vec<Job> = (batch.parts.iter())
+        .map(|&part| family_job(job, part, &from, at))
+        .collect();
+    // Only what is taken is put in order, so that with one family taken nothing is sorted under
+    // the lock. The keys of a job differ, so the order is total and the choice is not chance.
+    let mut order: Vec<usize> = (0..ranked.len()).collect();
+    let most_urgent_first = |&a: &usize, &b: &usize| ranked[b].cmp(&ranked[a]);
+    order.select_nth_unstable_by(keep, most_urgent_first);
+    let (taken, left) = order.split_at_mut(keep);
+    taken.sort_unstable_by(most_urgent_first);
+    let lead = (left.iter().map(|&i| &ranked[i]).max())
+        .expect("more than are taken")
+        .clone();
+    let kept: Vec<Part> = taken.iter().map(|&i| batch.parts[i]).collect();
+    let mut is_taken = vec![false; ranked.len()];
+    for &i in taken.iter() {
+        is_taken[i] = true;
+    }
+    let Some(batch) = &mut job.region else {
+        return;
+    };
+    let mut parts = std::mem::replace(&mut batch.parts, kept);
+    let mut taken_in_turn = is_taken.into_iter();
+    parts.retain(|_| taken_in_turn.next() == Some(false));
+    let cpu_only = batch.cpu_only;
+    let rest = Job {
+        region: Some(Box::new(Batch {
+            parts,
+            cpu_only,
+            rest: true,
+        })),
+        ..lead
+    };
     state.queue.extend([rest]);
 }
 
