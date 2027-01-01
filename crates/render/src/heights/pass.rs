@@ -180,6 +180,9 @@ pub(crate) struct Pass {
     patience: Patience,
     /// [`GIVE_UP`], which a test shortens.
     pub(crate) give_up: Duration,
+    /// A test's switch: no batch is ever seen to come back, as from a GPU that hangs.
+    #[cfg(test)]
+    pub(crate) hung: bool,
 }
 
 /// Runs `build` under the device's error scopes, which are this thread's, so that what it does
@@ -353,6 +356,8 @@ impl Pass {
             ),
             spare: Vec::new(),
             give_up: GIVE_UP,
+            #[cfg(test)]
+            hung: false,
             patience: Patience::default(),
             done_at: Instant::now(),
             timer,
@@ -428,7 +433,14 @@ impl Pass {
         self.device
             .poll(wgpu::PollType::Poll)
             .map_err(|e| format!("the device did not answer: {e}"))?;
-        match flight.done.try_recv() {
+        let read_back = flight.done.try_recv();
+        #[cfg(test)]
+        let read_back = if self.hung {
+            Err(mpsc::TryRecvError::Empty)
+        } else {
+            read_back
+        };
+        match read_back {
             Ok(result) => {
                 result.map_err(|e| format!("the heights could not be read back: {e}"))?;
             }

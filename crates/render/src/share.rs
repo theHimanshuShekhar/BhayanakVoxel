@@ -8,6 +8,8 @@
 //!
 //! What is still in flight when a loading screen goes is charged to the frames after it. A caller
 //! that wants none left calls [`Share::wind_down`] before it takes the screen down.
+//! The game window does not: it has no GPU maker behind its loading screen, and starts one when
+//! play begins.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};

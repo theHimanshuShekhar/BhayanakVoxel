@@ -2045,6 +2045,8 @@ impl App {
                 self.world = Some(world);
                 // The fill gets a device of its own, made and set up off the frame thread; the
                 // CPU makes all ground until it is ready, and for good if it cannot be (#562).
+                // No maker is running behind the loading screen (the processor makes the ring there), so
+                // nothing has to wind the fill down when the screen goes (`FillService::wind_down`).
                 if let (Some((planet, maker)), Some(renderer)) =
                     (loaded.gpu_regions.take(), &self.renderer)
                 {
