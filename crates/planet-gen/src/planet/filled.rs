@@ -599,13 +599,51 @@ mod tests {
         Err(why)
     }
 
+    /// The first region of `level` that `wanted` takes among those holding the ground under
+    /// points spread evenly over the whole of `planet`, in the order of the points.
+    // The points only choose where to look: nothing of the ground follows from their last bit.
+    #[allow(clippy::disallowed_methods)]
+    fn region_anywhere(
+        planet: &Planet,
+        level: u8,
+        wanted: impl Fn(Region) -> bool + Sync,
+    ) -> Option<Region> {
+        const POINTS: u32 = 400_000;
+        (0..POINTS).step_by(1000).find_map(|from| {
+            let points: Vec<u32> = (from..from + 1000).collect();
+            let found = machine::par_map(&points, 50, machine::threads(), |&k| {
+                let y = 1.0 - 2.0 * (f64::from(k) + 0.5) / f64::from(POINTS);
+                let turn = f64::from(k) * 2.399_963_229_728_653;
+                let across = (1.0 - y * y).sqrt();
+                let up = [across * turn.cos(), y, across * turn.sin()];
+                // The one that holds the ground: those above it are all air.
+                let region = Region::holding(level, home(planet, up, level));
+                wanted(region).then_some(region)
+            });
+            found.into_iter().flatten().next()
+        })
+    }
+
     /// The two paths give one ground: a brick of plain ground worked out Voxel by Voxel has the
     /// fill's bytes, at every level that fills, on faces, edges and corners of the cube, and so
     /// has a brick beside one that is not plain only for what lies elsewhere in its region. A
-    /// level above 3 is compared where a plain region of it is found near one of the places.
+    /// level above 3 is compared in a plain region of it too, with ground in the bricks compared.
+    ///
+    /// At level 8 the fill makes no ground on this Planet, only sky. Its regions are 1.6 km
+    /// wide, and each that holds ground has sea, water, ice, a Cave or vines somewhere: of
+    /// 42,632 found under 2,000,000 points, not one was plain (1,072 were refused for a Cave
+    /// first, 6,194 for ice, 16,011 for the sea, 19,027 for water, 328 for vines). A region
+    /// refused for a Cave alone would still be filled and then carved, but here those may have
+    /// vines too. The test looks for one each time, and compares it if there is one.
     #[test]
     fn the_voxel_by_voxel_ground_has_the_bytes_of_the_fill() {
         let planet = Planet::new(WorldMap::for_tests(1));
+        // The fill makes the levels up to 8, those of the Plants' shapes.
+        let filled: Vec<u8> = (0..)
+            .take_while(|&level| planet.fills(level))
+            .map(|l| l as u8)
+            .collect();
+        assert_eq!(filled, (0..=8).collect::<Vec<u8>>(), "the levels that fill");
         let mut places = vec![planet.spawn()];
         // Faces, edges (two of them on each side), and corners of the cube.
         places.extend([
@@ -619,10 +657,7 @@ mod tests {
             [-1.0, 1.0, -1.0],
         ]);
         let mut bricks: BTreeMap<(u8, [i32; 3]), bool> = BTreeMap::new();
-        for level in 0..5u8 {
-            if !planet.fills(usize::from(level)) {
-                continue;
-            }
+        for &level in filled.iter().filter(|&&level| level < 5) {
             for &up in &places {
                 let home = home(&planet, up, level);
                 for i in 0..27 {
@@ -635,20 +670,27 @@ mod tests {
         }
         // Above level 3 a region is 100 m wide or more and seldom plain near a place's middle:
         // look further out for one.
-        let mut coarse = Vec::new();
-        for level in (4..).take_while(|&level| planet.fills(usize::from(level))) {
-            let region = match plain_region_near(&planet, &places, level) {
-                Ok(region) => region,
-                Err(why) => {
-                    println!("level {level}: no plain region near any of the places: {why:?}");
+        for &level in filled.iter().filter(|&&level| level >= 4) {
+            let region = if level < 8 {
+                plain_region_near(&planet, &places, level)
+                    .or_else(|why| {
+                        region_anywhere(&planet, level, |r| planet.plain(r).is_ok()).ok_or(why)
+                    })
+                    .unwrap_or_else(|why| panic!("level {level}: no plain region, by them {why:?}"))
+            } else {
+                let made = |r: Region| {
+                    planet.fill_plan(r.level, BrickCoord(r.first)).1.kind != Kind::Other
+                };
+                let Some(region) = region_anywhere(&planet, level, made) else {
+                    println!("level {level}: the fill makes no region that holds ground");
                     continue;
-                }
+                };
+                region
             };
-            coarse.push(level);
+            let plain = planet.plain(region).is_ok();
             // Every third brick: all heights of the region, in a third of the time.
-            bricks.extend(region.coords().step_by(3).map(|c| ((level, c.0), true)));
+            bricks.extend(region.coords().step_by(3).map(|c| ((level, c.0), plain)));
         }
-        println!("plain regions above level 3 at the levels {coarse:?}");
         let bricks: Vec<_> = bricks.into_iter().collect();
         let made = |off: bool| {
             planet
@@ -693,11 +735,21 @@ mod tests {
         println!("(level, plain, Voxel by Voxel, fill): Voxels {pairs:?}");
         // Plain ground has not one Voxel of difference. Beside it, the only difference is what the
         // fill never has: water, or ice on a polar sea, where the fill has air.
-        for level in 0..4 {
-            assert!(
-                tally.contains_key(&(level, true)),
-                "no plain brick at {level}"
-            );
+        for &level in &filled {
+            if level == 8 && bricks.iter().all(|&((of, _), _)| of != level) {
+                continue;
+            }
+            // Air against air says nothing: some brick compared at the level has ground, and is
+            // plain where a level has plain ground.
+            let ground = bricks
+                .iter()
+                .zip(&slow)
+                .filter(|&(&((of, _), plain), brick)| {
+                    of == level && (plain || level == 8) && !brick.is_air()
+                })
+                .count();
+            println!("level {level}: {ground} bricks with ground compared");
+            assert!(ground > 0, "no ground compared at level {level}");
         }
         for &(level, plain, slow, fill) in pairs.keys() {
             assert!(

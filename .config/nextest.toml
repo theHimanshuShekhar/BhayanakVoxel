@@ -87,3 +87,11 @@ test(~streaming_tests::flying_with_margins_evicts_the_trail)
 | test(~sky_shows_through_a_crown_and_reaches_the_forest_floor)
 '''
 priority = 50
+
+# The brick fill's share in play is checked over 60 frames of 16 ms (#562). Beside other GPU tests
+# the GPU and the CPU are busy, batches come back late, and too little work gets through: on the
+# 4090, 133 and 256 of 300 regions after 60 frames, against all 300 by frame 23 alone. The GPU was
+# never over its share (6 and 11 ms of 96). So it runs alone; its limits are unchanged.
+[[profile.default.overrides]]
+filter = 'test(=fill::tests::frames_in_play_take_no_more_than_their_shares)'
+threads-required = "num-test-threads"
