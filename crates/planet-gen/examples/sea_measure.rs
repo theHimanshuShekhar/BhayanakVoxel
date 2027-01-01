@@ -3,13 +3,15 @@
 //! `cargo run --release -p planet-gen --example sea_measure -- <directory for the maps>`
 //!
 //! It uses only what every branch has, so the same file runs on the branch to compare with.
+// A measurement tool: its points only choose where to look, so their last bit does not matter.
+#![allow(clippy::disallowed_methods)]
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
 
-use brick_store::{Brick, BrickCoord, BrickSource};
+use brick_store::{Brick, BrickCoord};
 use planet_gen::biomes;
 use planet_gen::planet::Planet;
 use planet_gen::world_map::{WORLD_MAP_SIZE, WorldMap};
@@ -59,10 +61,19 @@ fn sample(planet: &Planet, up: [f64; 3], step: f64, i: i32, j: i32) -> [f64; 3] 
     unit(std::array::from_fn(|a| up[a] + east[a] * x + north[a] * y))
 }
 
+/// The brick at `coord` of mip `level`.
+fn brick_at(planet: &Planet, level: usize, coord: BrickCoord) -> Brick {
+    if level == 0 {
+        planet.brick(coord)
+    } else {
+        planet.coarse_brick(level, coord)
+    }
+}
+
 struct Bricks<'a> {
     planet: &'a Planet,
     level: usize,
-    made: HashMap<[i32; 3], Brick>,
+    made: BTreeMap<[i32; 3], Brick>,
 }
 
 impl Bricks<'_> {
@@ -74,7 +85,7 @@ impl Bricks<'_> {
         let brick = self
             .made
             .entry(coord)
-            .or_insert_with(|| self.planet.brick(self.level, BrickCoord(coord)));
+            .or_insert_with(|| brick_at(self.planet, self.level, BrickCoord(coord)));
         brick
             .get(voxel.map(|v| v.rem_euclid(8) as u8))
             .map_or(0, |m| m.0)
@@ -94,7 +105,7 @@ fn map(
     let mut bricks = Bricks {
         planet,
         level,
-        made: HashMap::new(),
+        made: BTreeMap::new(),
     };
     let mut out = std::fs::File::create(path).expect("a map file");
     let mut count = 0u32;
@@ -140,7 +151,7 @@ fn time(world: &Arc<WorldMap>, up: [f64; 3], level: usize) -> (usize, f64) {
     let planet = Planet::from_shared_map(world.clone());
     let began = Instant::now();
     for &coord in &coords {
-        std::hint::black_box(planet.brick(level, BrickCoord(coord)));
+        std::hint::black_box(brick_at(&planet, level, BrickCoord(coord)));
     }
     (coords.len(), began.elapsed().as_secs_f64())
 }

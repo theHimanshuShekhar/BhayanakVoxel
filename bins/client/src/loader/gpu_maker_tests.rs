@@ -430,7 +430,7 @@ fn as_true_as(made: &[Family], truth: &[Family], said: &str) {
 #[test]
 fn a_builder_panic_is_answered_and_no_builder_at_all_is_gone() {
     let planet = Arc::new(Planet::new(WorldMap::for_tests(crate::SEED)));
-    let (ask, _) = plain_asks(&planet, 1).remove(0);
+    let (ask, _) = plain_asks(&planet, planet.spawn(), 1).remove(0);
     let fill = cpu_fill(&planet, box_of(&ask, false), machine::threads());
     // A fill that does not hold the region's own bricks: making the families panics.
     let mut wrong = fill.clone();
@@ -721,7 +721,10 @@ fn stopping_the_maker_does_not_wait_for_a_slow_setup() {
 fn a_maker_can_be_started_on_a_real_gpu_stopped_with_asks_in_flight_and_started_again() {
     let planet = Planet::new(WorldMap::for_tests(crate::SEED));
     let gpu = Offscreen::new(64, 36, &Scene::default()).expect("a GPU");
-    let asks: Vec<RegionAsk> = plain_asks(&planet, 6).into_iter().map(|a| a.0).collect();
+    let asks: Vec<RegionAsk> = plain_asks(&planet, planet.spawn(), 6)
+        .into_iter()
+        .map(|a| a.0)
+        .collect();
     // On, off, and on again, as the player may set it.
     for turn in 0..2 {
         let (mut maker, handle) = maker();
@@ -757,7 +760,7 @@ fn changing_from_the_gpu_to_the_cpu_and_back_leaves_no_hole_and_nothing_of_the_g
     let gpu = Offscreen::new(64, 36, &Scene::default()).expect("a GPU");
     let spawn = planet.spawn();
     let bands = Bands::with_d0(4096.0);
-    let keys: Vec<(usize, BrickCoord)> = plain_asks(&planet, 2)
+    let keys: Vec<(usize, BrickCoord)> = plain_asks(&planet, planet.spawn(), 2)
         .iter()
         .flat_map(|(ask, _)| ask.families.iter().map(|f| (1, f.parent)))
         .collect();

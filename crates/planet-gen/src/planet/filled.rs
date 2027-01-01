@@ -569,9 +569,9 @@ mod tests {
     };
 
     use super::*;
-    use crate::planet::plain::tests::{Border, borders};
     use crate::biomes;
-    use crate::planet::{ICE, split_ground_budget};
+    use crate::planet::plain::tests::{Border, borders};
+    use crate::planet::split_ground_budget;
     use crate::vines::CLIFF_VINE;
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
@@ -691,6 +691,8 @@ mod tests {
     }
 
     /// Directions spread evenly over the sphere: a spiral by the golden angle.
+    // The points only choose where to look: nothing of the ground follows from their last bit.
+    #[allow(clippy::disallowed_methods)]
     fn directions() -> impl Iterator<Item = [f64; 3]> {
         const N: u32 = 20_000;
         (0..N).map(|n| {
@@ -751,7 +753,7 @@ mod tests {
             let rise = up[major].signum() as i32;
             let dressed = |coord: BrickCoord| {
                 let mut brick = planet.terrain(0, coord);
-                planet.dress(coord, &mut brick);
+                planet.dress(0, coord, &mut brick);
                 brick
             };
             for i in 0..81 {
@@ -830,7 +832,7 @@ mod tests {
                     clear += 1;
                 }
                 let bare = brick.clone();
-                planet.dress(coord, &mut brick);
+                planet.dress(0, coord, &mut brick);
                 if brick != bare && sea_plants(&brick) {
                     planted += 1;
                     assert!(!planet.clear_water(0, coord), "{coord:?} has plants");

@@ -207,10 +207,9 @@ fn the_gpu_makes_the_sea_of_the_cpu() {
     }
     let fills = all_of(&service, &regions);
     assert_cpu_bytes(&planet, &fills);
-    let maker = HeightMaker::new(planet.map());
     for fill in &fills {
         for threads in [1, 4] {
-            assert!(*fill == cpu_fill(&planet, &maker, fill.region, threads));
+            assert!(*fill == cpu_fill(&planet, fill.region, threads));
         }
     }
     // Every kind of sea must be met at every level, or the test did not try it.

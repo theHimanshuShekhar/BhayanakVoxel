@@ -361,7 +361,7 @@ pub(in crate::planet) mod tests {
                     }
                     filled += 1;
                     let mut brick = planet.terrain(0, coord);
-                    planet.dress(coord, &mut brick);
+                    planet.dress(0, coord, &mut brick);
                     rooted += usize::from((0..512u32).any(|at| {
                         let local = [at & 7, at >> 3 & 7, at >> 6].map(|c| c as u8);
                         brick.get(local) == Some(MANGROVE_ROOT_MATERIAL)
