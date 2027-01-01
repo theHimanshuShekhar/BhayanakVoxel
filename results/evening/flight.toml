@@ -1,0 +1,27 @@
+# "forest hills" (the tour place of d1899fa5) as coordinates: builds A and B do not have the name.
+[flight]
+fps = 1
+size = [2560, 1440]
+scale = 0.5
+weather = "cumulus"
+clearance = 0
+
+[[key]]
+at = { lat = 46.66750684349906, lon = -174.34368160413266, height = 80 }
+look = { lat = 45.35265512365107, lon = -173.54844622963827, height = 10 }
+time = 0.5
+cover = 0.0
+
+[[key]]
+at = { lat = 46.66750684349906, lon = -174.34368160413266, height = 80 }
+look = { lat = 45.35265512365107, lon = -173.54844622963827, height = 10 }
+time = 0.70
+cover = 0.0
+duration = 1
+
+[[key]]
+at = { lat = 46.66750684349906, lon = -174.34368160413266, height = 80 }
+look = { lat = 45.35265512365107, lon = -173.54844622963827, height = 10 }
+time = 0.73
+cover = 0.0
+duration = 1

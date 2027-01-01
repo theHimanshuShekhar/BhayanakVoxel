@@ -1,0 +1,42 @@
+diff --git a/bins/client/src/showcase/offline.rs b/bins/client/src/showcase/offline.rs
+index 616acbdc..8139e0f3 100644
+--- a/bins/client/src/showcase/offline.rs
++++ b/bins/client/src/showcase/offline.rs
+@@ -360,6 +360,37 @@ fn fly(
+         first.took.as_secs_f64()
+     ));
+ 
++    // MEASUREMENT ONLY (never committed): GPU pass times at fixed sun times, one load a view.
++    if let Ok(times) = std::env::var("BVX_SUN_TIMES") {
++        let views = flight.duration().round() as u32 + 1;
++        for view in 0..views {
++            let mut pose = flight.pose_at(f64::from(view), Some(ground));
++            let camera = pose.camera();
++            let state = stream_to(&mut world, &mut gpu, camera.position, [0.0; 3], run.stall_cap)?;
++            eprintln!("STATE\t{view}\tsettled {} after {:.1} s, waiting {}, queued {}, soft misses {}", state.settled, state.took.as_secs_f64(), state.waiting, state.pending, state.soft_misses);
++            for time in times.split(',').filter_map(|s| s.parse::<f64>().ok()) {
++                pose.time_of_day = time;
++                let sun = DaySky::on(&fit, time, date, latitude_degrees(camera.position)).sun;
++                let elevation = f64::from(sun[1]).asin().to_degrees();
++                // `draw` settles; then enough still frames to fill the timing window (120) afresh.
++                let mut image = draw(&mut gpu, &camera, &pose, &render, &fit, date, 0.0);
++                for _ in 0..200 {
++                    image = gpu.render_upscaled(&camera);
++                }
++                write_png(&run.out.join(format!("view{view}_t{time}.png")), &image)?;
++                for pass in gpu.timings().passes() {
++                    if let Some(ms) = pass.times.average() {
++                        eprintln!("PASS\t{view}\t{time}\t{elevation:.1}\t{}\t{ms:.4}", pass.name);
++                    }
++                }
++                if let Some(ms) = gpu.timings().total().average() {
++                    eprintln!("PASS\t{view}\t{time}\t{elevation:.1}\tframe\t{ms:.4}");
++                }
++            }
++        }
++        return Ok(0);
++    }
++
+     if run.warm {
+         warm(&flight, ground, &mut world, &mut gpu, run, &mut log)?;
+     }
