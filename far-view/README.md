@@ -1,7 +1,13 @@
 # Far-view session on the 4090 (#785; #786, #790 to #793). Throwaway branch.
 
-One session gives the pictures, clips and GPU times for the far-view decisions. It is planned for 90
-minutes and stops by itself at 110. **All times here are guesses until the first session has run.**
+The pictures, clips and GPU times for the far-view decisions come from **two sessions**:
+
+| Session | Runs | Planned | Stops by itself at |
+| --- | --- | --- | --- |
+| 1 | forest, grove: the far Voxel size against today's | 58 min | 60 min |
+| 2 | all others: more places, brick variants, the high view | 56 min | 65 min |
+
+**All times here are guesses until the first session has run.**
 
 ## Run it (cmd.exe)
 
@@ -12,19 +18,27 @@ cd /d %USERPROFILE%\bvx-agent\785-far-view
 
 powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -BuildOnly
 powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -DryRun
-powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1
+powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs forest,grove -SessionMinutes 58 -HardMinutes 60
 ```
 
 1. `-BuildOnly` builds the client. Do it before the session. It takes 5 to 15 minutes (guess).
 2. `-DryRun` prints the plan. It starts nothing.
-3. The last line is the session. Stop the live wallpaper and lock the clocks first, as for a bench.
+3. The last line is session 1. Stop the live wallpaper and lock the clocks first, as for a bench.
 
-Run the last line again to go on. A setting that was drawn in full is not drawn again.
+Session 2, later, after `proto/far-view-materials` is merged into this branch (fetch, check out and
+build again first):
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs mountains,coast,forest-mix,forest-canopy,grove-canopy,coast-mix,mountains-mix,high -SessionMinutes 58 -HardMinutes 65
+```
+
+Run the same line again to go on. A setting that was drawn in full is not drawn again.
 
 The script does not start if `bvx-agent\QUIET` or `bvx-agent\TIMING` exists or a game is open. While it
 runs it holds `bvx-agent\TIMING`. It stops if `QUIET` appears or a game starts.
 
-Options: `-Runs forest,grove`, `-Settings two-2,today`, `-Width 1280`.
+Options: `-Runs forest,grove`, `-Settings two-2,today`, `-Width 1280`. Without `-SessionMinutes` and
+`-HardMinutes` the session is planned for 90 minutes and stops at 110.
 
 ## What you get
 
@@ -123,15 +137,13 @@ sun at 43, did. Loading all round and clearing the clouds did not change the dar
 is not found; my shader changes do not touch direct sunlight. **Look at the first low-sun picture of
 each place**: a morning sun may be blocked somewhere else.
 
-| Setting | Looks (forest, mountains, coast, high) | Clips |
-| --- | --- | --- |
-| two-3 | base, fade | base |
-| two-2 | base, fade, haze1, haze2, haze3 | base, fade |
-| two-1 | base | none |
-| today (not coast, high) | base, fade | base |
-| plain-3, plain-2 | base | none |
-
-The grove has only base, fade and haze2 at two-2.
+| Setting | Looks (forest, mountains, coast, high) | Looks (grove) | Clips |
+| --- | --- | --- | --- |
+| two-3 | base, fade | base, fade | base |
+| two-2 | base, fade, haze1, haze2, haze3 | base, fade | base, fade (grove: base only) |
+| two-1 (forest and grove only) | base | base | none |
+| today (forest and grove only) | base, fade | base, fade | base |
+| plain-3, plain-2 | base | base | none |
 
 Why not every look at every setting: haze does not depend on the detail setting, so it is judged at
 two-2 only. The noise fade is shown where it matters: far rings (two-3, two-2) and today's look. two-1 and
@@ -149,28 +161,23 @@ that code is merged, the script leaves them out and says so.
 
 ## Time budget
 
-| Run | Guess | Ends at | In the first 90 minutes |
+This is what `far-view plan` prints.
+
+| Session | Run | Guess | Ends at |
 | --- | --- | --- | --- |
-| forest | 30 min | 30 min | yes |
-| grove | 29 min | 59 min | yes |
-| mountains | 30 min | 88 min | yes |
-| coast | 20 min | 108 min | **no** |
-| high | 13 min | | **no** |
-| forest-mix | 6 min | | **no** |
-| forest-canopy | 6 min | | **no** |
-| grove-canopy | 6 min | | **no** |
-| coast-mix | 6 min | | **no** |
-| mountains-mix | 6 min | | **no** |
+| 1 | forest | 30 min | 30 min |
+| 1 | grove | 28 min | 58 min |
+| 2 | mountains | 9 min | 9 min |
+| 2 | coast | 9 min | 19 min |
+| 2 | forest-mix | 6 min | 25 min |
+| 2 | forest-canopy | 6 min | 31 min |
+| 2 | grove-canopy | 6 min | 37 min |
+| 2 | coast-mix | 6 min | 43 min |
+| 2 | mountains-mix | 6 min | 49 min |
+| 2 | high | 7 min | 56 min |
 
-**Not everything fits in one session.** Under these guesses, the session gives forest, grove and mountains.
-It drops, from the end of the list: mountains-mix, coast-mix, grove-canopy, forest-canopy, forest-mix,
-high and coast. A second session draws them all (about 63 minutes).
-
-If the material variants matter more than mountains, run this instead (about 89 minutes):
-
-```
-powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs forest,grove,forest-mix,forest-canopy,grove-canopy,coast-mix,mountains-mix
-```
+The far Voxel size comes first because other work waits for that decision. Only forest and grove go
+on to today's full detail, which is the slowest part. What does not fit is left out from the end.
 
 ### Where the numbers come from
 
@@ -190,9 +197,9 @@ powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs forest,
 
 The runner protects the order if a guess is wrong:
 
-- A run starts only if its first setting fits before minute 90.
+- A run starts only if its first setting fits before the planned end of the session.
 - A run may take 1.5 times its guess. Then its finer settings are cut, so later runs keep their time.
-- The script kills the client at minute 110.
+- The script kills the client at the hard end.
 
 A test in `farview.rs` checks this with fills 1.5, 2, 3 and 10 times slower than the guesses.
 

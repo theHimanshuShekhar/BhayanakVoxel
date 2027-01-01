@@ -179,14 +179,15 @@ fn step(setting: Setting, looks: &'static [Look], clips: &'static [Look], fill_s
 }
 
 /// The steps of a place with today's bricks. `scale` is the guessed fill time next to a ground
-/// place's, and `today` says whether the run goes on to today's full detail.
+/// place's, and `today` says whether the run goes on to today's full detail, which takes most of
+/// the time of a run.
 fn place_steps(two_2: &'static [Look], today: bool, scale: f64) -> Vec<Step> {
     let mut steps = vec![
         step(TWO_3, &[BASE, FADE], &[BASE], 150.0 * scale),
         step(TWO_2, two_2, &[BASE, FADE], 120.0 * scale),
-        step(TWO_1, &[BASE], &[], 630.0 * scale),
     ];
     if today {
+        steps.push(step(TWO_1, &[BASE], &[], 630.0 * scale));
         steps.push(step(TODAY, &[BASE, FADE], &[BASE], 500.0 * scale));
     }
     // Coarser than what is loaded by now: nearly free.
@@ -195,10 +196,14 @@ fn place_steps(two_2: &'static [Look], today: bool, scale: f64) -> Vec<Step> {
     steps
 }
 
-/// The session's runs, in order of value. What does not fit in the time is left out from the end.
+/// The session's runs, in order of value: first the two places that show the far Voxel size
+/// against today's (the grove shows the 100 m line), which fit in one hour; then the other places,
+/// without today's full detail; then the brick variants. What does not fit is left out from the end.
 pub fn queue() -> Vec<Plan> {
     const HAZES: &[Look] = &[BASE, FADE, HAZE_1, HAZE_2, HAZE_3];
-    const GROVE: &[Look] = &[BASE, FADE, HAZE_2];
+    // The grove is there for the far Voxel size: few looks, so that it ends within the hour.
+    let mut grove = place_steps(&[BASE, FADE], true, 1.0);
+    grove[1].clips = &[BASE];
     let plan = |id, place, bricks, steps| Plan {
         id,
         place,
@@ -226,15 +231,15 @@ pub fn queue() -> Vec<Plan> {
     };
     vec![
         plan("forest", "forest", "", place_steps(HAZES, true, 1.0)),
-        plan("grove", "grove", "", place_steps(GROVE, true, 1.0)),
-        plan("mountains", "mountains", "", place_steps(HAZES, true, 1.0)),
+        plan("grove", "grove", "", grove),
+        plan("mountains", "mountains", "", place_steps(HAZES, false, 1.0)),
         plan("coast", "coast", "", place_steps(HAZES, false, 1.0)),
-        plan("high", "high", "", place_steps(HAZES, false, 0.5)),
         mix("forest-mix", "forest"),
         canopy("forest-canopy", "forest"),
         canopy("grove-canopy", "grove"),
         mix("coast-mix", "coast"),
         mix("mountains-mix", "mountains"),
+        plan("high", "high", "", place_steps(HAZES, false, 0.5)),
     ]
 }
 
@@ -759,10 +764,16 @@ impl Session<'_> {
             let pose = self.noon;
             self.update(&start, Duration::from_secs(20))?;
             self.still(&pose, &start);
+            // All waits of a clip together: a move that loads slowly must not take the session.
+            let until = Instant::now() + Duration::from_secs(45);
             for n in 0..frames {
                 // Two drawn frames a picture, as a game at 60 has them, with the history kept.
                 let t = f64::from(n) / FPS;
-                self.update(&at(t), Duration::from_secs(10))?;
+                let wait = until.saturating_duration_since(Instant::now());
+                self.update(
+                    &at(t),
+                    wait.clamp(Duration::from_millis(20), Duration::from_secs(10)),
+                )?;
                 self.gpu.set_water_time(t);
                 self.gpu.draw_upscaled(&at(t - 0.5 / FPS));
                 let image = self.gpu.render_upscaled(&at(t));
@@ -941,15 +952,15 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_under_its_guesses_has_three_places_within_the_planned_90_minutes() {
+    fn the_queue_under_its_guesses_has_every_look_within_the_planned_90_minutes() {
         let (end, done) = simulate(1.0);
         assert!(end <= PLANNED_S, "{end}");
-        for plan in &queue()[..3] {
+        for plan in &queue()[..5] {
             assert_eq!(done.get(plan.id), Some(&plan.steps.len()), "{}", plan.id);
         }
-        // Forest, then grove, in the first hour or so.
+        // The two places for the far Voxel size within an hour.
         let first_two: f64 = queue()[..2].iter().map(Plan::guess_s).sum();
-        assert!(first_two <= 65.0 * 60.0, "{first_two}");
+        assert!(first_two <= 58.0 * 60.0, "{first_two}");
     }
 
     #[test]
