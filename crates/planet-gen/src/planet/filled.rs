@@ -872,6 +872,107 @@ mod tests {
         );
     }
 
+    /// Points of sea level where a sea that freezes meets one that does not, for Voxels `size`
+    /// wide: found between pairs of near directions, and halved down to the border.
+    fn freezing_borders(planet: &Planet, size: f64, most: usize) -> Vec<[f64; 3]> {
+        let unit = |d: [f64; 3]| {
+            let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+            d.map(|c| c / length)
+        };
+        let sea_there = |up: [f64; 3]| {
+            let at = up.map(|c| c * planet.shape.sea);
+            let biome = biomes::table().get(planet.biome_at(at, size));
+            (planet.ground_height(at) < -4.0 * size).then_some(biome.sea_ice)
+        };
+        let mut found = Vec::new();
+        for up in directions() {
+            let other = unit([up[0] + 0.02, up[1] - 0.015, up[2] + 0.01]);
+            let (Some(a), Some(b)) = (sea_there(up), sea_there(other)) else {
+                continue;
+            };
+            if a == b {
+                continue;
+            }
+            let [mut from, mut to] = if a { [up, other] } else { [other, up] };
+            for _ in 0..30 {
+                let middle = unit(std::array::from_fn(|k| from[k] + to[k]));
+                match sea_there(middle) {
+                    Some(true) => from = middle,
+                    Some(false) => to = middle,
+                    None => break,
+                }
+            }
+            if sea_there(to) == Some(false) {
+                found.push(to.map(|c| c * planet.shape.sea));
+                if found.len() == most {
+                    break;
+                }
+            }
+        }
+        found
+    }
+
+    /// At a border between a sea that freezes and one that does not, a brick just outside the
+    /// freezing Biome can still take ice from a column of the fill beside it. No shortcut may
+    /// call such a brick all water, and no water proof may pass it (#562).
+    #[test]
+    fn the_ice_at_a_freezing_border_is_the_same_by_every_path() {
+        let planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        for level in 5..=7u8 {
+            let size = f64::from(1u32 << level);
+            let width = 8.0 * size;
+            let borders = freezing_borders(&planet, size, 60);
+            assert!(!borders.is_empty(), "level {level}: no freezing border");
+            let mut bricks = BTreeSet::new();
+            for at in borders {
+                let under = 1.0 - size / planet.shape.sea;
+                let home = at.map(|c| (c * under / width).floor() as i32);
+                for i in 0..27 {
+                    let step = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+                    bricks.insert(std::array::from_fn::<i32, 3, _>(|a| home[a] + step[a]));
+                }
+            }
+            let bricks: Vec<BrickCoord> = bricks.into_iter().map(BrickCoord).collect();
+            let made = |off: bool| {
+                planet.filled.off.store(off, Ordering::Relaxed);
+                machine::par_map(&bricks, 1, machine::threads(), |&coord| {
+                    planet.terrain(usize::from(level), coord)
+                })
+            };
+            let (slow, fast) = (made(true), made(false));
+            let (mut ice, mut proved, mut differ, mut wrong) = (0, 0, 0, 0);
+            for (i, &coord) in bricks.iter().enumerate() {
+                let has_ice = (0..512u32).any(|n| {
+                    let local = [n & 7, n >> 3 & 7, n >> 6].map(|c| c as u8);
+                    fast[i].get(local) == Some(ICE)
+                });
+                let see_through = planet.see_through(usize::from(level), coord);
+                ice += usize::from(has_ice);
+                proved += usize::from(see_through);
+                differ += usize::from(slow[i] != fast[i]);
+                // The proof is about the Voxels of level 0, which are water under the ice's
+                // thickness whatever the sea: a coarse brick's thicker ice is no fault there.
+                let low = coord.0.map(|c| f64::from(c) * width);
+                let (_, far) = radii_of_box(low, low.map(|l| l + width));
+                let shell = far >= planet.shape.sea - f64::from(fill::ICE_THICKNESS);
+                wrong += usize::from(see_through && has_ice && shell);
+            }
+            println!(
+                "level {level}: {} bricks, {ice} with ice, {proved} proved see-through",
+                bricks.len()
+            );
+            assert!(
+                ice > 0 && proved > 0,
+                "level {level}: {ice} ice, {proved} proved"
+            );
+            assert_eq!(
+                (differ, wrong),
+                (0, 0),
+                "level {level}: bricks that differ by path, and iced bricks proved see-through"
+            );
+        }
+    }
+
     /// A sea brick is proved see-through and clear water only if the fill makes it all water, and
     /// sea plants are written into filled water as into any.
     #[test]
