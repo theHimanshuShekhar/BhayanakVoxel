@@ -613,6 +613,22 @@ fn a_panic_of_the_worker_is_a_reason_to_fall_back() {
 }
 
 #[test]
+fn a_slow_setup_can_be_given_up() {
+    let planet = planet(1);
+    let (device, queue) = gpu();
+    let slow = Memory {
+        slow: true,
+        ..MEMORY
+    };
+    let service = FillService::start(&device, &queue, planet.clone(), 64, Ok(slow));
+    service.give_up();
+    service.wait_until_settled();
+    assert_eq!(service.stats().fallback.as_deref(), Some("given up"));
+    let region = ground_region(&planet, 0, 0, 0.5, 0.5, 2);
+    assert_eq!(all_of(&service, &[region]).len(), 1);
+}
+
+#[test]
 fn quitting_during_the_setup_does_not_wait_for_it() {
     let planet = planet(1);
     let (device, queue) = gpu();

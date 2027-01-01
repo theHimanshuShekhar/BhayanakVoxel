@@ -578,6 +578,9 @@ struct Memory {
     slow: bool,
 }
 
+/// Why the CPU serves after [`FillService::give_up`].
+const GIVEN_UP: &str = "given up";
+
 /// The GPU's side once it has passed the self-check, or why the CPU serves.
 type Setup = Result<(Pass, Limits), String>;
 
@@ -649,6 +652,8 @@ enum Message {
     Join(Share),
     Gpu(Box<Setup>),
     Settled(Sender<()>),
+    /// A GPU whose setup has not ended is not waited for.
+    GiveUp,
     /// Panic at the next region.
     #[cfg(test)]
     Break,
@@ -823,6 +828,12 @@ impl FillService {
         let _ = self.messages.send(Message::Settled(sender));
         // An error is a worker that is gone, which has settled it too.
         let _ = settled.recv();
+    }
+
+    /// Gives up a GPU whose setup has not ended, from any thread: the CPU serves from here, and
+    /// [`FillService::wait_until_settled`] returns. It changes nothing once that is settled.
+    pub fn give_up(&self) {
+        let _ = self.messages.send(Message::GiveUp);
     }
 
     /// Asks for `regions`, from any thread. None is made if one of them cannot be.
@@ -1112,7 +1123,7 @@ impl<'m> Worker<'m> {
     /// Gives the GPU up and frees its memory. What was in flight waits again.
     fn on_the_cpu_from_here(&mut self, why: String) {
         // A side asked for, or chosen for the machine, is nothing wrong.
-        if why != "the CPU was asked for" && why != "a low-end machine" {
+        if ![GIVEN_UP, "the CPU was asked for", "a low-end machine"].contains(&why.as_str()) {
             eprintln!("warning: plain ground is filled on the CPU: {why}");
         }
         self.gpu = None;
@@ -1158,6 +1169,7 @@ impl<'m> Worker<'m> {
             Message::Frame => {}
             Message::Join(share) => self.share = share,
             Message::Gpu(setup) => self.settle(*setup),
+            Message::GiveUp => self.settle(Err(GIVEN_UP.to_string())),
             Message::Settled(to) => {
                 if !self.settled {
                     self.until_settled.push(to);

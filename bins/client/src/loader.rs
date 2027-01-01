@@ -2252,10 +2252,18 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
             sorted = true;
             continue;
         }
-        // No region waits for an outside maker while a worker has nothing else to do (#562).
+        // No region waits for an outside maker while a worker has nothing else to do (#562). Cells
+        // of the Guard are work for it only if one may start now: they can wait while the
+        // Guard has all the workers it may have.
         if !shared.stepped
             && state.queue.is_empty()
-            && state.guard.is_empty()
+            && (state.guard.is_empty()
+                || !guard_may_start(
+                    shared.workers,
+                    shared.guarding.load(Atomic::Relaxed),
+                    true,
+                    state.since_guard,
+                ))
             && shared.ahead.load(Atomic::Relaxed) < MAX_AHEAD
         {
             let taken = shared.lent.lock().expect("no holder panics").take_back();
