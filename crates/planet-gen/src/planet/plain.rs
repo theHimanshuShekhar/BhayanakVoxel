@@ -145,43 +145,9 @@ impl Planet {
     }
 
     /// Whether cliff vines (#530) may be on ground in `region`.
-    pub fn region_may_vine(&self, region: Region) -> bool {
+    pub(super) fn region_may_vine(&self, region: Region) -> bool {
         let (size, low, high) = region.voxel_box();
         self.may_vine(low, high, size)
-    }
-
-    /// The tighter check under trial: the steps of the beds only where this box is rough.
-    pub fn region_may_vine_tight(&self, region: Region) -> bool {
-        let (size, low, high) = region.voxel_box();
-        self.may_vine_tight(low, high, size)
-    }
-
-    fn may_vine_tight(&self, low: [f64; 3], high: [f64; 3], size: f64) -> bool {
-        let corners = corners_of(low, high);
-        if let Some((own, frayed)) = self.map.ground_parts_over(&corners, size, true) {
-            let steepest = own.steepest.max(frayed.map_or(0.0, |set| set.steepest));
-            let vined = own
-                .biomes()
-                .iter()
-                .chain(frayed.iter().flat_map(|set| set.biomes()))
-                .any(|&id| biomes::table().get(id).vines > 0.0);
-            let steps = |rough| steepest * self.strata.most_steepening(rough, size) >= VINES_STEEP;
-            return vined
-                && (steepest >= VINES_STEEP
-                    || (steps(1.0) && self.rough_could_step(&corners, size, steps)));
-        }
-        if high[0] - low[0] <= SPLIT_TO * size {
-            return true;
-        }
-        let middle: [f64; 3] = std::array::from_fn(|a| (low[a] + high[a]) / 2.0);
-        (0..8).any(|i| {
-            let upper = |a: usize| i >> a & 1 == 1;
-            self.may_vine_tight(
-                std::array::from_fn(|a| if upper(a) { middle[a] } else { low[a] }),
-                std::array::from_fn(|a| if upper(a) { high[a] } else { middle[a] }),
-                size,
-            )
-        })
     }
 
     /// Whether cliff vines (#530) may be on ground in the box.
