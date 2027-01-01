@@ -483,6 +483,8 @@ fn plant_layer_plain(layer: Layer, level: usize, coord: BrickCoord, brick: &mut 
         .iter()
         .flat_map(|cube| cube.iter())
         .filter(|t| t.reaches(reach_low, reach_high, size))
+        .filter(|t| layer != Layer::Trees || planet.draws_far(t.seed, level))
+        .filter(|t| layer != Layer::Undergrowth || Planet::keeps_cover(t, level))
         .collect();
     Planet::put_plants(&near, &samples, brick);
 }
