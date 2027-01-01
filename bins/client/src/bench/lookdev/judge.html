@@ -636,7 +636,7 @@ function results() {
   const r = report();
   const box = $("results");
   const lookAt = i => el("button", { onclick: () => { review = true; show(i); } }, "Look at it");
-  box.replaceChildren(
+  box.replaceChildren(...[
     el("h1", null, "Results"),
     el("div", { className: "bar" },
       el("button", { onclick: () => download("judgement.json", "application/json",
@@ -687,7 +687,7 @@ function results() {
         it.reference_differs ? el("div", { className: "warn" },
           "The two runs' References differ here. The page shows the older run's.") : null,
         table(["Name", "Older", "Newer", "Change"], rows));
-    }));
+    })].filter(Boolean));
   $("judge").hidden = true;
   box.hidden = false;
   window.scrollTo(0, 0);
@@ -731,6 +731,8 @@ document.addEventListener("keydown", e => {
     return;
   }
   const k = e.key.toLowerCase();
+  // A button reached by Tab keeps its own Enter and Space.
+  if (e.target.tagName === "BUTTON" && (k === "enter" || k === " ")) return;
   const act = {
     "1": () => showSpot("a"), "2": () => showSpot("b"), "3": () => showSpot("r"),
     "v": () => setMode(mode === "side" ? "spot" : "side"),
