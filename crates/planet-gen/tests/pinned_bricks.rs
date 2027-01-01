@@ -538,16 +538,17 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// `air_below` asking the Formations' shapes (#562, generator 42 still) moved levels 0 to 6 and 8:
 /// the hash of a brick also has what it says. No Voxel and no other answer changed.
 /// Generator 43's ground from height tiles (#562) moved levels 0 to 11.
+/// `air_below` of #800, joined with generator 43's ground, moved levels 0 to 6 and 8.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    14330239750756746336,
-    9198743416387043346,
-    16758496897329683831,
-    1742794433667589325,
-    8984896438087766531,
-    5929775971599009546,
-    7746995678134967294,
+    1072899964291779060,
+    11109154142702702270,
+    17504516210660682883,
+    2429080859997365529,
+    4214013372068443087,
+    17006122843849847462,
+    7059895560262037458,
     6654428053981213640,
-    4195912866887789413,
+    1226315906094216441,
     9515018291458818843,
     7035493770232768148,
     5792630362976758051,

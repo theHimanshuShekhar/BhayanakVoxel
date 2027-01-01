@@ -219,12 +219,12 @@ fn a_point_alone_by_a_river_is_the_point_of_its_whole_tile() {
         }
     }
     let tiles = Tiles::new(map, 0);
-    let chosen: Vec<_> = rivers.iter().step_by(rivers.len() / 12).collect();
+    let chosen: Vec<_> = rivers.iter().step_by(rivers.len() / 48).collect();
     let differ = machine::par_map(&chosen, 1, machine::threads(), |&&(f, i, j)| {
         let mut differ = Vec::new();
         let up = map.texel_direction(f, i, j);
         let length = distance(up);
-        for level in [0u8, 3, 6] {
+        for level in [0u8, 1, 2, 3, 4, 6, 8] {
             let size = f64::from(1u32 << level);
             let point = up.map(|c| c / length * sea);
             let place = tiles.place(sea, point, size).expect("tiles of this level");

@@ -60,3 +60,7 @@ Decided with the user on 2026-12-31. It makes the paragraph on single-player abo
 **What the code still does otherwise** (checked 2026-12-31 in `bins/client/src/main.rs`; a ticket before #184 removes it): the client keeps the World clock and writes it to the Save; it writes the player's record; the server gives its one client debug rights without a rule; a loaded Save's changed bricks are handed to the client in memory; and the client opens the Save and passes its writer to the server.
 
 Rejected: **no sharing at all** (the same ground made and held twice in one game); **keep the shortcuts until multiplayer** (each new feature could add more).
+
+## Amended 2027-01-01: distant ground can differ between machines (#562)
+
+The plain ground has a fill in whole numbers, which the processor and the GPU both run (#562). Level 0 always uses it. Above level 0 it is used only up to the machine's `plant_levels` (2 to the most there is, from the machine's strength); coarser ground is made the other way, with the canopy's tint. So the Materials of distant ground can differ between machines of different strength. Level 0 cannot: it is what characters touch and what Edits change, so bit-identical generation still holds there.
