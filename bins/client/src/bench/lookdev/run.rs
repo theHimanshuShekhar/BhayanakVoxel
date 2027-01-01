@@ -84,8 +84,7 @@ fn day_times(fit: &SkyFit) -> [(&'static str, f64); 5] {
     ]
 }
 
-const USAGE: &str = "usage: client lookdev judge RUN1 RUN2 --out DIR [--seed N]  (see client lookdev judge --help)\n\
-usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--shot NAME]...\n  \
+const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--shot NAME]...\n  \
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
 (Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
 the golden hour is today's hero light B, or at --date N (0 to 15 from the Spawn hemisphere's spring equinox) and\n  \
