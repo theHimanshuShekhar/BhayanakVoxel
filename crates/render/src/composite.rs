@@ -113,13 +113,24 @@ impl Composite {
         primary: &Plane,
         reference: &Plane,
     ) -> wgpu::BindGroup {
+        self.group_of_views(device, &primary.view, &reference.view)
+    }
+
+    /// [`Composite::group`] of images that are not a tracer's [`Plane`]s: the steps of a saved
+    /// picture (`capture.rs`).
+    pub(crate) fn group_of_views(
+        &self,
+        device: &wgpu::Device,
+        primary: &wgpu::TextureView,
+        reference: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blit"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&primary.view),
+                    resource: wgpu::BindingResource::TextureView(primary),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -127,7 +138,7 @@ impl Composite {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&reference.view),
+                    resource: wgpu::BindingResource::TextureView(reference),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
