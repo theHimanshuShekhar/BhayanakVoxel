@@ -4487,12 +4487,12 @@ mod tests {
     #[test]
     fn a_plant_job_ranks_after_the_ground_jobs_of_its_class_and_levels_too_coarse() {
         let ground = Job {
-            too_coarse: 4,
+            too_coarse: COARSE_FIRST_OVER + 2,
             ..job(10_000.0, 0)
         };
         // 250 m against 500 m: both past NEAR_VIEW.
         let plant = Job {
-            too_coarse: 4,
+            too_coarse: COARSE_FIRST_OVER + 2,
             plant: true,
             distance: 5_000.0,
             key: (2, BrickCoord([1, 0, 0])),
