@@ -423,12 +423,16 @@ impl Job {
         }
     }
 
-    /// Its urgency as one number, less being sooner, for an outside maker: the class, the near
-    /// bubble, the distance.
+    /// Its place in the queue's order as one number, less being sooner, for an outside maker: as
+    /// [`Job::cmp`] orders ground, by the class, the near bubble, the middle step ([`seen_near`]),
+    /// how far too coarse ([`coarse_rank`]), the view cone and the distance.
     fn urgency_number(&self) -> u64 {
         ((Class::Drawn as u64 - self.class as u64) << 62)
             | (u64::from(!self.near) << 61)
-            | (self.distance as u64).min((1 << 61) - 1)
+            | (u64::from(!seen_near(self)) << 60)
+            | (u64::from(u8::MAX - coarse_rank(self)) << 52)
+            | (u64::from(self.outside) << 51)
+            | (self.distance as u64).min((1 << 51) - 1)
     }
 }
 
@@ -2640,6 +2644,31 @@ mod tests {
         let next = state.queue.pop().unwrap();
         assert_eq!(next.key.1.0[0], 10);
         assert!(!next.near);
+    }
+
+    #[test]
+    fn the_number_an_outside_maker_orders_by_follows_the_queues_order() {
+        let mut jobs = Vec::new();
+        for class in [Class::Prefetch, Class::Margin, Class::Drawn] {
+            for (near, outside) in [(true, false), (false, false), (false, true)] {
+                for too_coarse in [0, COARSE_FIRST_OVER, 3, 8, u8::MAX] {
+                    for distance in [0.0, 100.0, NEAR_VIEW - 1.0, NEAR_VIEW, 1e7] {
+                        jobs.push(Job {
+                            class,
+                            near,
+                            outside,
+                            too_coarse,
+                            ..job(distance, jobs.len() as i32)
+                        });
+                    }
+                }
+            }
+        }
+        jobs.sort_by(|a, b| b.cmp(a));
+        for pair in jobs.windows(2) {
+            let [sooner, later] = [&pair[0], &pair[1]].map(Job::urgency_number);
+            assert!(sooner <= later, "{sooner:x} after {later:x}");
+        }
     }
 
     #[test]

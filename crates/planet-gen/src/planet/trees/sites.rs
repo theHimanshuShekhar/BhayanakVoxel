@@ -27,13 +27,20 @@ pub const SITE_MEMORY: (u64, u64) = (32 * machine::MIB, 512 * machine::MIB);
 /// is over that.
 pub const CUBE_BYTES: u64 = 12 * 1024;
 
-/// How many slots a cache has for each cube of nominal size that its byte budget holds. The cache
-/// is direct-mapped, and most cubes are much smaller than the nominal size (a far level reads tens
-/// of thousands of cubes of a tree or two), so as many slots as nominal cubes would push cubes out
-/// with most of the budget unused, and the far levels would grow whole trees over and over. The
+/// How many slots a cache has for each cube of nominal size that its byte budget holds. A key has
+/// only [`WAYS`] slots that it may be in, and most cubes are much smaller than the nominal size (a
+/// far level reads tens of thousands of cubes of a tree or two), so as many slots as nominal cubes
+/// would push cubes out with most of the budget unused, and the far levels would grow whole trees
+/// over and over. The
 /// slots take under 3% of the trees' byte budget and under 4% of the cover's, beside it, and
 /// [`site_cache_bytes`] counts them.
 pub(super) const SLOTS_PER_CUBE: usize = 8;
+
+/// The slots of a set. Each of the three tables (cubes, blocks and coarse blocks) is cut into sets
+/// of neighbouring slots, a key may be in either slot of its set, and the slot used last comes
+/// first. With one slot a key, two cubes that hash alike pushed each other out, and every brick
+/// that reads both grew them again.
+pub(super) const WAYS: usize = 2;
 
 /// What the cache of the ground cover's sites may hold in all: a 128th of the machine's memory from
 /// 48 MiB to 512 MiB, its own cache beside the trees' (the cover is read by the bricks near the
@@ -128,7 +135,7 @@ impl CoarseEntry {
     }
 }
 
-/// One shard of the coarse cache: its direct-mapped slots and the bytes its entries hold now.
+/// One shard of the coarse cache: its sets of slots and the bytes its entries hold now.
 pub(super) struct CoarseShard {
     pub(super) slots: Vec<Option<Arc<CoarseEntry>>>,
     pub(super) bytes: u64,
@@ -239,8 +246,8 @@ pub fn site_cache_bytes() -> SiteCacheMemory {
 }
 
 /// The cubes of sites with Plants, and what is known of the blocks, that every thread reads and
-/// makes: only a saving of work, since a cube is the same however it is got. Direct-mapped by
-/// the hash of the Planet and the cube, and the key is compared whole.
+/// makes: only a saving of work, since a cube is the same however it is got. A set of [`WAYS`]
+/// slots is picked by the hash of the Planet and the cube, and the key is compared whole.
 pub(super) struct Sites {
     pub(super) cubes: Vec<Mutex<Vec<Slot>>>,
     pub(super) blocks: Vec<Mutex<Vec<Option<Block>>>>,
@@ -279,12 +286,14 @@ impl Sites {
 
     pub(super) fn with_coarse(budget: SiteBudget, coarse: CoarseBudget) -> Sites {
         let part = |n: usize| (n / SHARDS).max(4);
-        let (held, block_slots) = (part(budget.cubes), part(budget.blocks));
-        let cube_slots = held.saturating_mul(SLOTS_PER_CUBE);
+        // A table holds whole sets.
+        let whole = |slots: usize| slots / WAYS * WAYS;
+        let (held, block_slots) = (part(budget.cubes), whole(part(budget.blocks)));
+        let cube_slots = whole(held.saturating_mul(SLOTS_PER_CUBE));
         let coarse_slots = if coarse.bytes == 0 {
             0
         } else {
-            ((coarse.bytes / COARSE_BLOCK_BYTES) as usize / SHARDS).max(1)
+            whole((coarse.bytes / COARSE_BLOCK_BYTES) as usize / SHARDS).max(WAYS)
         };
         // The slots themselves are part of the cache's bytes, so the entries' room is what the
         // budget leaves after the table: the whole cache stays within the budget at both ends.
@@ -375,17 +384,20 @@ impl Sites {
             return None;
         }
         let hash = crate::hash(id ^ COARSE_SALT, at);
-        let (shard, slot) = slot_of(hash, self.coarse.len(), self.coarse_slots);
-        locked(&self.coarse[shard]).slots[slot]
-            .as_ref()
-            .filter(|e| e.planet == id && e.at == at)
-            .cloned()
+        let (shard, first) = set_of(hash, self.coarse.len(), self.coarse_slots);
+        let mut shard = locked(&self.coarse[shard]);
+        used(&mut shard.slots[first..first + WAYS], |e| {
+            e.planet == id && e.at == at
+        })
+        .cloned()
     }
 
-    /// Keeps the block's entry if its shard has room for it, replacing the entry of the slot it
-    /// hashes to; a block over the room is not kept (the caller still uses what it made). An
-    /// empty block does not push out a block with Plants: it is kept only in a free slot or one
-    /// that holds another empty block, so the cache does not lose a far block's work to air.
+    /// Keeps the block's entry if its shard has room for it; a block over the room is not kept
+    /// (the caller still uses what it made). It takes, in this order: the slot of the same block;
+    /// a free slot, if the room takes it as it is; the slot of an empty block; the slot of the
+    /// block used longest ago. An empty block does not push out a block with Plants: it is kept
+    /// only in a free slot or one that holds another empty block, so the cache does not lose a far
+    /// block's work to air.
     pub(super) fn keep_coarse(&self, entry: Arc<CoarseEntry>) {
         if self.coarse_slots == 0 {
             return;
@@ -396,27 +408,45 @@ impl Sites {
         }
         let (id, at) = (entry.planet, entry.at);
         let hash = crate::hash(id ^ COARSE_SALT, at);
-        let (shard, slot) = slot_of(hash, self.coarse.len(), self.coarse_slots);
+        let (shard, first) = set_of(hash, self.coarse.len(), self.coarse_slots);
         let mut shard = locked(&self.coarse[shard]);
-        let old = shard.slots[slot].as_ref();
-        if entry.mask == 0 && old.is_some_and(|e| e.mask != 0) {
+        let room = self.coarse_shard_bytes;
+        let free_fits = shard.bytes + bytes <= room;
+        let set = &shard.slots[first..first + WAYS];
+        let way = set
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|e| e.planet == id && e.at == at))
+            .or_else(|| set.iter().position(|s| s.is_none() && free_fits))
+            .or_else(|| {
+                set.iter()
+                    .rposition(|s| s.as_ref().is_some_and(|e| e.mask == 0))
+            })
+            .or_else(|| {
+                set.iter()
+                    .rposition(Option::is_some)
+                    .filter(|_| entry.mask != 0)
+            });
+        let Some(way) = way else {
             return;
-        }
-        let held = old.map_or(0, |e| e.bytes());
-        if shard.bytes - held + bytes > self.coarse_shard_bytes {
+        };
+        let held = set[way].as_ref().map_or(0, |e| e.bytes());
+        if shard.bytes - held + bytes > room {
             return;
         }
         shard.bytes = shard.bytes - held + bytes;
-        shard.slots[slot] = Some(entry);
+        let dropped = put_first(&mut shard.slots[first..first + WAYS], way, entry);
+        drop(shard);
+        drop(dropped);
     }
 
     /// The cube's Plants, if the cache has them.
     pub(super) fn cube(&self, id: u64, cube: [i32; 3]) -> Option<Arc<Vec<Tree>>> {
-        let (shard, at) = slot_of(crate::hash(id, cube), self.cubes.len(), self.cube_slots);
-        locked(&self.cubes[shard])[at]
-            .as_ref()
-            .filter(|(planet, held, _, _)| *planet == id && *held == cube)
-            .map(|(.., made)| made.clone())
+        let (shard, first) = set_of(crate::hash(id, cube), self.cubes.len(), self.cube_slots);
+        let mut slots = locked(&self.cubes[shard]);
+        used(&mut slots[first..first + WAYS], |(planet, held, _, _)| {
+            *planet == id && *held == cube
+        })
+        .map(|(.., made)| made.clone())
     }
 
     pub(super) fn keep_cube(&self, id: u64, cube: [i32; 3], made: Arc<Vec<Tree>>) {
@@ -424,13 +454,14 @@ impl Sites {
         if bytes > self.budget_bytes {
             return;
         }
-        let (shard, at) = slot_of(crate::hash(id, cube), self.cubes.len(), self.cube_slots);
-        let old = {
-            let mut slots = locked(&self.cubes[shard]);
-            let old = slots[at].as_ref().map_or(0, |s| s.2);
-            slots[at] = Some((id, cube, bytes, made));
-            old
-        };
+        let (shard, first) = set_of(crate::hash(id, cube), self.cubes.len(), self.cube_slots);
+        let dropped = put(
+            &mut locked(&self.cubes[shard])[first..first + WAYS],
+            (id, cube, bytes, made),
+            |(planet, held, _, _)| *planet == id && *held == cube,
+        );
+        let old = dropped.as_ref().map_or(0, |s| s.2);
+        drop(dropped);
         self.bytes.fetch_add(bytes, Ordering::Relaxed);
         if old > 0 {
             self.bytes.fetch_sub(old, Ordering::Relaxed);
@@ -471,17 +502,25 @@ impl Sites {
     }
 
     pub(super) fn block(&self, id: u64, at: [i32; 3]) -> Option<Block> {
-        let (shard, slot) = slot_of(block_hash(id, at), self.blocks.len(), self.block_slots);
-        locked(&self.blocks[shard])[slot].filter(|b| b.planet == id && b.at == at)
+        let (shard, first) = set_of(block_hash(id, at), self.blocks.len(), self.block_slots);
+        let mut slots = locked(&self.blocks[shard]);
+        used(&mut slots[first..first + WAYS], |b| {
+            b.planet == id && b.at == at
+        })
+        .copied()
     }
 
     pub(super) fn keep_block(&self, block: Block) {
-        let (shard, slot) = slot_of(
+        let (shard, first) = set_of(
             block_hash(block.planet, block.at),
             self.blocks.len(),
             self.block_slots,
         );
-        locked(&self.blocks[shard])[slot] = Some(block);
+        put(
+            &mut locked(&self.blocks[shard])[first..first + WAYS],
+            block,
+            |b| b.planet == block.planet && b.at == block.at,
+        );
     }
 }
 
@@ -501,6 +540,32 @@ pub(super) fn slot_of(hash: u64, shards: usize, slots: usize) -> (usize, usize) 
         (hash % shards as u64) as usize,
         (hash / shards as u64 % slots as u64) as usize,
     )
+}
+
+/// The shard of `hash` and the first slot of its set of [`WAYS`] neighbouring slots.
+pub(super) fn set_of(hash: u64, shards: usize, slots: usize) -> (usize, usize) {
+    let (shard, set) = slot_of(hash, shards, slots / WAYS);
+    (shard, set * WAYS)
+}
+
+/// The entry of a set that `same` takes, moved to the front as the one used last.
+fn used<T>(set: &mut [Option<T>], same: impl Fn(&T) -> bool) -> Option<&T> {
+    let way = set.iter().position(|s| s.as_ref().is_some_and(&same))?;
+    set.swap(0, way);
+    set[0].as_ref()
+}
+
+/// Puts `entry` first in a set, in place of the entry that `same` takes if the set has one, and
+/// else of the one used longest ago. Returns what was there.
+fn put<T>(set: &mut [Option<T>], entry: T, same: impl Fn(&T) -> bool) -> Option<T> {
+    let way = set.iter().position(|s| s.as_ref().is_some_and(&same));
+    put_first(set, way.unwrap_or(set.len() - 1), entry)
+}
+
+/// Puts `entry` in the slot `way` of a set, moves it to the front and returns what was there.
+fn put_first<T>(set: &mut [Option<T>], way: usize, entry: T) -> Option<T> {
+    set.swap(0, way);
+    set[0].replace(entry)
 }
 
 pub(super) const BLOCK_SALT: u64 = 0x7a1c_d4e9_3b52_f608;

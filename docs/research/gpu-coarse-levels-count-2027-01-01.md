@@ -2,20 +2,23 @@
 
 Date: 2027-01-01. Machine: the icarus laptop (24 threads, AMD graphics in the processor).
 
-## Result: the GPU now takes levels 0 to 8 (same day)
+## Result: the GPU takes levels 0 to 5 (same day)
 
-**The GPU makes the ground of every level it can, also where vines grow. Levels 1 to 8 add 1% to
-8% of the processor's time for brick making.** Levels 6 to 8 gain about nothing. No ground byte
-changed, so the generator version did not change. The GPU stays off by default.
+**The GPU makes the ground of levels 0 to 5, also where vines grow. Levels 1 to 8 add 1% to 8% of
+the processor's time for brick making, and levels 6 to 8 are about none of that.** So levels 6 to 8
+stay on the processor: one region there also holds a GPU maker's thread for 0.3 to 0.8 s. No
+ground byte changed, so the generator version did not change. The GPU stays off by default.
 
 The first answer, further down, said that vines blocked almost every region from level 2 up.
 
 ### What was done
 
 - **Vines.** The processor lays the vines' skin on the fill's ground. This is the processor's own
-  code (`Planet::lay_skin`), and the GPU's maker calls it too. A test compared it with the
-  Voxel-by-Voxel path at levels 0 to 8: no brick differed.
-- **Levels.** The maker takes each level that `Planet::fills` accepts: 0 to 8 on a strong machine.
+  code (`Planet::lay_skin`), and the GPU's maker calls it too. A test compares it with the
+  Voxel-by-Voxel path at levels 0 to 7: no brick differs. Level 8 has no skin.
+- **Levels.** The maker takes the levels that `Planet::fills` accepts, up to level 5
+  (`LEVELS_TAKEN` in `client/src/loader/gpu_maker.rs`). The count below was made with levels 0 to 8
+  taken.
 - **Plants** are still added by the processor (`Planet::dress`).
 
 ### The doubt about vines
@@ -50,7 +53,8 @@ Method: many samples of the families of bricks that the view needs, at the 4090'
 For each level and kind of region, six regions are made twice: by the processor, and with the
 ground handed over for free, as the GPU gives it. Laying the skin and adding Plants stay on the
 processor. A figure for one level can move by about 10 points between runs. The tool is
-`bins/client/examples/gpu_coarse_count.rs` (throwaway). The GPU itself was not measured.
+`bins/client/examples/gpu_coarse_count.rs` (throwaway). It is not in the branch tip; commit
+`4148676c` has its last form. The GPU itself was not measured.
 
 All figures are shares of the processor's brick-making time at that place.
 
@@ -137,8 +141,8 @@ and 2%.
 
 ### Open points
 
-- **Levels 6 to 8 gain about nothing.** They could stay on the processor. The GPU's own cost for
-  them is not measured.
+- **Levels 6 to 8 stay on the processor**, as they gain about nothing. The GPU's own cost for them
+  is not measured.
 - **Sea, water, Glacier and Cave** still refuse regions. Each needs new fill code.
 - **The saving is small outside the Giant grove.** Most brick time is Plants, which stay on the
   processor.
