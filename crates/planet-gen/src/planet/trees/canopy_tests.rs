@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use materials::MaterialTable;
 
+use super::super::levers::{FAR_FOREST, Levers};
 use super::super::tests::planet;
 use super::canopy::CANOPY_FROM;
-use super::tests::texels_of;
+use super::tests::{box_at, scan, texels_of};
 use super::*;
 
 /// The Biomes that a forest stands in.
@@ -302,4 +303,106 @@ fn the_crowns_cache_has_a_floor_and_a_ceiling() {
     };
     assert_eq!(of(machine::MIB), 8 * machine::MIB / 384 / 2 * 2 * 384);
     assert_eq!(of(1 << 40), 128 * machine::MIB / 384 / 2 * 2 * 384);
+}
+
+/// The trees of the scan and the giants of the groves and of the Jungle, living and dead.
+fn whole_trees_and_giants() -> Vec<Tree> {
+    let planet = planet();
+    let mut cubes = Vec::new();
+    for &(low, high) in &scan().boxes {
+        cubes.extend(planet.trees_in_box(low, high));
+    }
+    let groves = planet.groves().iter().map(|g| (g.up, g.radius));
+    let jungle = texels_of("Jungle", 12)
+        .into_iter()
+        .map(|up| (up, 100.0 * M));
+    for (up, half) in groves.chain(jungle) {
+        let (low, high) = box_at(up, half);
+        cubes.extend(planet.plants_in_box(Layer::Giants, low, high));
+    }
+    // All the dead and the giants, and every third of the others.
+    let mut others = 0;
+    let mut take = |t: &Tree| {
+        if t.dead || t.kind.layer() == Layer::Giants {
+            return true;
+        }
+        others += 1;
+        others % 3 == 0
+    };
+    cubes
+        .iter()
+        .flat_map(|cube| cube.iter())
+        .filter(|t| take(t))
+        .cloned()
+        .collect()
+}
+
+/// [`Planet::air_below`] says that every Voxel of level 0 under a brick is air, and the loader
+/// skips the whole subtree on that answer. Under a canopy level are the grown trees, which reach
+/// farther than their domes, and at a thinner far forest some have no dome at all.
+#[test]
+fn no_ancestor_of_a_brick_with_a_trees_voxel_is_called_air_over_a_canopy() {
+    let trees = whole_trees_and_giants();
+    assert!(trees.iter().filter(|t| t.dead).count() >= 20, "dead trees");
+    let giants = trees
+        .iter()
+        .filter(|t| t.kind.layer() == Layer::Giants)
+        .count();
+    assert!(giants >= 20, "{giants} giants");
+    let mut failures = Vec::new();
+    for far_forest in [FAR_FOREST.0, 0.0, FAR_FOREST.1] {
+        let thin = planet()
+            .clone()
+            .with_levers(Levers {
+                far_forest,
+                ..Levers::FULL
+            })
+            .with_cover_density(0.0);
+        let bare = thin.clone().without_plants();
+        let found = machine::par_map(&trees, 1, machine::threads(), |tree| {
+            let mut bad = Vec::new();
+            for up in [0.05, 0.3, 0.6, 0.85, 0.97] {
+                for (a, s) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let side = 0.7 * tree.width;
+                    let local = [f64::from(a) * side, f64::from(s) * side, up * tree.height];
+                    let coord = brick_at(tree.world_of_local(local), 0);
+                    let mut above = coord;
+                    let mut air = Vec::new();
+                    for level in 0..=12 {
+                        if level >= CANOPY_FROM && thin.air_below(level, above) {
+                            air.push(level);
+                        }
+                        above = above.parent();
+                    }
+                    if air.is_empty() {
+                        continue;
+                    }
+                    let (with, without) = (thin.brick(coord), bare.brick(coord));
+                    let has_plant = (0..512usize).any(|i| {
+                        let local = [(i & 7) as u8, (i >> 3 & 7) as u8, (i >> 6) as u8];
+                        without.get(local).is_none() && with.get(local).is_some()
+                    });
+                    if has_plant {
+                        bad.push((tree.kind, tree.dead, coord, air));
+                    }
+                }
+            }
+            bad
+        });
+        let bad: Vec<_> = found.into_iter().flatten().collect();
+        if let Some(first) = bad.first() {
+            let dead = bad.iter().filter(|b| b.1).count();
+            failures.push(format!(
+                "far_forest {far_forest}: {} bricks with a tree's Voxel are called air ({dead} of dead trees), first {first:?}",
+                bad.len()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The brick of mip `level` that holds `point`.
+fn brick_at(point: [f64; 3], level: usize) -> BrickCoord {
+    let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+    BrickCoord(point.map(|c| (c / width).floor() as i32))
 }

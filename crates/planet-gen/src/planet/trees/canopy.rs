@@ -394,7 +394,7 @@ impl Planet {
     }
 
     /// Whether a crown of a `layer` may have a Voxel in the box, at mip `level`: what
-    /// [`Planet::plant_reach`] answers for a canopy level, without growing a tree.
+    /// [`Planet::plant_reach`] asks first for a canopy level, without growing a tree.
     pub(super) fn canopy_reaches(
         &self,
         layer: Layer,

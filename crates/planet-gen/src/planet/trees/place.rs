@@ -1557,10 +1557,15 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
-        // A canopy level has no grown tree to ask.
-        if self.canopy_at(level) && matches!(layer, Layer::Trees | Layer::Giants) {
-            let reached = self.canopy_reaches(layer, level, low, high);
-            return if reached { layer.reach().up } else { 0.0 };
+        // A canopy level writes its domes, which the second pass must be told of. Where none
+        // reaches, the grown trees are asked all the same: [`Planet::air_below`] answers for the
+        // finer levels under the box, whose trees reach farther than their domes, and at a
+        // thinner far forest some of them have no dome at all.
+        if self.canopy_at(level)
+            && matches!(layer, Layer::Trees | Layer::Giants)
+            && self.canopy_reaches(layer, level, low, high)
+        {
+            return layer.reach().up;
         }
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let (lo, hi) = Self::plant_box(layer, low, high, size);
