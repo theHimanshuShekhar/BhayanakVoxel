@@ -17,7 +17,6 @@
 //! [`overlay`] draws those times, with the render settings, as an egui panel. [`DebugView`]s show
 //! one input of the shading at a time.
 
-pub mod far_look;
 pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
@@ -35,6 +34,7 @@ mod debug_view;
 pub mod denoise;
 pub mod emitters;
 mod fallback;
+pub mod far_look;
 pub mod fill;
 mod gi;
 mod gpu_materials;

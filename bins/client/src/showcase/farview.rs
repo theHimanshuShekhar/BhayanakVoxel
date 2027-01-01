@@ -138,14 +138,37 @@ impl Plan {
     pub fn guess_s(&self) -> f64 {
         START_S + self.steps.iter().map(Step::guess_s).sum::<f64>()
     }
+
+    /// The plan with only the steps that `keep` picks, as a resumed run has them. A step's fill
+    /// time takes over that of the steps left out before it: their ground has to be loaded too.
+    fn only(&self, keep: impl Fn(&Step) -> bool) -> Plan {
+        let mut left_out = 0.0;
+        let mut steps: Vec<Step> = Vec::new();
+        for step in &self.steps {
+            // The plain settings are coarser than what is loaded before them: they add nothing.
+            let plain = step.setting.name.starts_with("plain");
+            if !keep(step) {
+                left_out += if plain { 0.0 } else { step.fill_s };
+                continue;
+            }
+            let mut step = step.clone();
+            if !plain {
+                step.fill_s += left_out;
+                left_out = 0.0;
+            } else if steps.is_empty() {
+                // A cold load of a coarse setting: about what the first one takes.
+                step.fill_s = self.steps[0].fill_s;
+            }
+            steps.push(step);
+        }
+        Plan {
+            steps,
+            ..self.clone()
+        }
+    }
 }
 
-fn step(
-    setting: Setting,
-    looks: &'static [Look],
-    clips: &'static [Look],
-    fill_s: f64,
-) -> Step {
+fn step(setting: Setting, looks: &'static [Look], clips: &'static [Look], fill_s: f64) -> Step {
     Step {
         setting,
         looks,
@@ -156,11 +179,7 @@ fn step(
 
 /// The steps of a place with today's bricks. `scale` is the guessed fill time next to a ground
 /// place's, and `today` says whether the run goes on to today's full detail.
-fn place_steps(
-    two_2: &'static [Look],
-    today: bool,
-    scale: f64,
-) -> Vec<Step> {
+fn place_steps(two_2: &'static [Look], today: bool, scale: f64) -> Vec<Step> {
     let mut steps = vec![
         step(TWO_3, &[BASE, FADE], &[BASE], 150.0 * scale),
         step(TWO_2, two_2, &[BASE, FADE], 120.0 * scale),
@@ -302,9 +321,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> ExitCode {
             print_plan();
             Ok(0)
         }
-        "run" => parse(args)
-            .map_err(Into::into)
-            .and_then(|args| run(&args)),
+        "run" => parse(args).map_err(Into::into).and_then(|args| run(&args)),
         "index" => parse(args)
             .map_err(Box::<dyn Error>::from)
             .and_then(|args| {
@@ -421,12 +438,10 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         .into());
     }
     let dir = args.out.join(plan.id);
-    let wanted = |s: &Step| {
-        args.settings.is_empty() || args.settings.iter().any(|n| n == s.setting.name)
-    };
+    let wanted =
+        |s: &Step| args.settings.is_empty() || args.settings.iter().any(|n| n == s.setting.name);
     let done = |s: &Step| dir.join(s.setting.name).join("done.txt").exists();
-    let mut todo = plan.clone();
-    todo.steps.retain(|s| wanted(s) && !done(s));
+    let todo = plan.only(|s| wanted(s) && !done(s));
     if todo.steps.is_empty() {
         eprintln!("{}: every setting is done", plan.id);
         return Ok(0);
@@ -465,10 +480,8 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     render::lod::keep_in_picture(picture(&noon.camera(), args.width));
     world.set_bands(todo.steps[0].setting.bands())?;
 
-    let mut gpu = Offscreen::with_resolution(
-        Resolution::scaled(render.size, render.scale),
-        world.scene(),
-    )?;
+    let mut gpu =
+        Offscreen::with_resolution(Resolution::scaled(render.size, render.scale), world.scene())?;
     gpu.set_flat_ambient(false);
     gpu.set_denoise(render::Denoise::Full);
     gpu.set_sharpening(render::SHARPENING);
@@ -502,7 +515,10 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let mut status = 0;
     for (n, step) in todo.steps.iter().enumerate() {
         if n > 0 && unix_now() + step.guess_s() > end {
-            eprintln!("{}: no time left for {} and finer", plan.id, step.setting.name);
+            eprintln!(
+                "{}: no time left for {} and finer",
+                plan.id, step.setting.name
+            );
             break;
         }
         // The wait is cut at the run's end, and in any case early enough to take the pictures
@@ -733,9 +749,8 @@ fn far_mask(gbuffer: &render::GBuffer, width: u32, height: u32) -> Vec<bool> {
 
 /// The mean absolute change of luma (0 to 255) from `a` to `b` over the pixels of `mask`.
 fn mean_change(a: &render::Image, b: &render::Image, mask: &[bool]) -> f64 {
-    let luma = |p: &[u8]| {
-        0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2])
-    };
+    let luma =
+        |p: &[u8]| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
     let (mut sum, mut count) = (0.0, 0u64);
     let pixels = a.rgba.as_chunks::<4>().0;
     let others = b.rgba.as_chunks::<4>().0;
@@ -891,6 +906,16 @@ mod tests {
             assert!(end <= HARD_S, "{factor}: {end}");
             assert!(done.get("forest") >= Some(&2), "{factor}: {done:?}");
         }
+    }
+
+    #[test]
+    fn a_resumed_run_counts_the_ground_of_the_settings_it_leaves_out() {
+        let forest = queue().remove(0);
+        let today = forest.only(|s| s.setting == TODAY);
+        assert_eq!(today.steps[0].fill_s, 150.0 + 120.0 + 630.0 + 500.0);
+        let plain = forest.only(|s| s.setting == PLAIN_2);
+        assert_eq!(plain.steps[0].fill_s, 150.0);
+        assert_eq!(forest.only(|_| true).guess_s(), forest.guess_s());
     }
 
     #[test]

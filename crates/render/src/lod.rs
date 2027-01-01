@@ -1074,7 +1074,9 @@ pub fn brick_distance(camera: [f64; 3], level: usize, coord: BrickCoord) -> f64 
     }
     let distance = sum.sqrt();
     match IN_PICTURE.get() {
-        Some(view) if distance > view.near && !view.holds(level, coord) => distance * OUT_OF_PICTURE,
+        Some(view) if distance > view.near && !view.holds(level, coord) => {
+            distance * OUT_OF_PICTURE
+        }
         _ => distance,
     }
 }
@@ -1149,7 +1151,10 @@ mod tests {
         // A coarse brick that the edge cuts is in, and so is the parent of one that is in.
         assert!(view.holds(4, BrickCoord([3, 0, -6])));
         for level in 0..8 {
-            assert!(view.holds(level, BrickCoord([55 >> level, 0, -100 >> level])), "{level}");
+            assert!(
+                view.holds(level, BrickCoord([55 >> level, 0, -100 >> level])),
+                "{level}"
+            );
         }
     }
     use brick_store::VOXELS_PER_METRE;

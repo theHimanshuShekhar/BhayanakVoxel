@@ -17,7 +17,10 @@ static LOOK: AtomicU8 = AtomicU8::new(0);
 /// Sets the look of the frames drawn from now on.
 pub fn set(look: FarLook) {
     assert!(look.haze <= 3, "haze is {}", look.haze);
-    LOOK.store(u8::from(look.noise_fade) | look.haze << 1, Ordering::Relaxed);
+    LOOK.store(
+        u8::from(look.noise_fade) | look.haze << 1,
+        Ordering::Relaxed,
+    );
 }
 
 /// The look of the next frame.
@@ -38,7 +41,9 @@ mod tests {
     /// Voxel 0 with the frame's switch at `on`.
     fn fades(on: bool, patch_voxels: f32, step: u32, count: u32) -> Vec<f32> {
         let common = include_str!("shaders/common.wgsl");
-        let start = common.find("fn noise_fade(").expect("noise_fade is in common.wgsl");
+        let start = common
+            .find("fn noise_fade(")
+            .expect("noise_fade is in common.wgsl");
         let end = start + common[start..].find("\n}\n").expect("its end") + 3;
         let function = &common[start..end];
         // A 70 degree vertical field of view.
