@@ -222,8 +222,8 @@ fn family(
         for side in [Some(0), past.then_some(1)].into_iter().flatten() {
             tally.made[side] += made as f64;
             tally.kept[side] += kept as f64;
-            for part in 0..PARTS {
-                tally.time[part][side] += time[part] as f64 * 1e-9;
+            for (sum, &nanos) in tally.time.iter_mut().zip(&time) {
+                sum[side] += nanos as f64 * 1e-9;
             }
         }
     }

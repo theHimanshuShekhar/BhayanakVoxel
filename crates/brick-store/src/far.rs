@@ -13,24 +13,53 @@ pub struct FarBricks {
     pub mix: bool,
     /// #793: the farthest forests are a canopy surface, not single trees.
     pub canopy: bool,
+    /// #790: bushes and the grass's tint go on past the last level with ground cover.
+    pub cover: bool,
+    /// #790: how wood that is drawn wider than it is gets its colour.
+    pub trunks: Trunks,
+}
+
+/// What a far Voxel of wood takes in place of its bark, by how much wider than the wood it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Trunks {
+    /// Nothing: today's bark.
+    #[default]
+    Bark,
+    /// Dark wood, like the shade between far trunks.
+    Dark,
+    /// The tree's own leaves.
+    Leaf,
 }
 
 impl FarBricks {
     /// What `value`, the variable's, asks for. `None` is an unset variable.
     pub fn parse(value: Option<&str>) -> Result<Self, String> {
-        let (mix, canopy) = match value {
-            None | Some("") => (false, false),
-            Some("mix") => (true, false),
-            Some("canopy") => (false, true),
-            Some("mix,canopy") => (true, true),
+        let (value, trunks) = match value {
+            Some("cover,trunk-dark") => (Some("cover"), Trunks::Dark),
+            Some("cover,trunk-leaf") => (Some("cover"), Trunks::Leaf),
+            value => (value, Trunks::Bark),
+        };
+        let (mix, canopy, cover) = match value {
+            None | Some("") => (false, false, false),
+            Some("mix") => (true, false, false),
+            Some("canopy") => (false, true, false),
+            Some("mix,canopy") => (true, true, false),
+            Some("cover") => (false, false, true),
+            Some("canopy,cover") => (false, true, true),
             Some(other) => {
                 return Err(format!(
-                    "{VARIABLE} is {other:?}: it must be unset, \"\", \"mix\", \"canopy\" or \
-                     \"mix,canopy\""
+                    "{VARIABLE} is {other:?}: it must be unset, \"\", \"mix\", \"canopy\", \
+                     \"mix,canopy\", \"cover\", \"canopy,cover\", \"cover,trunk-dark\" or \
+                     \"cover,trunk-leaf\""
                 ));
             }
         };
-        Ok(Self { mix, canopy })
+        Ok(Self {
+            mix,
+            canopy,
+            cover,
+            trunks,
+        })
     }
 
     /// The process's choice, read and printed the first time it is asked for. A value that
@@ -49,8 +78,8 @@ impl FarBricks {
             match parsed {
                 Ok(far) => {
                     eprintln!(
-                        "far bricks ({VARIABLE}): mix {}, canopy {}",
-                        far.mix, far.canopy
+                        "far bricks ({VARIABLE}): mix {}, canopy {}, cover {}, trunks {:?}",
+                        far.mix, far.canopy, far.cover, far.trunks
                     );
                     far
                 }
@@ -68,8 +97,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_four_choices_are_taken() {
-        let far = |mix, canopy| Ok(FarBricks { mix, canopy });
+    fn only_the_known_choices_are_taken() {
+        let far = |mix, canopy| {
+            Ok(FarBricks {
+                mix,
+                canopy,
+                cover: false,
+                trunks: Trunks::Bark,
+            })
+        };
+        let cover = |canopy| {
+            Ok(FarBricks {
+                mix: false,
+                canopy,
+                cover: true,
+                trunks: Trunks::Bark,
+            })
+        };
+        for (value, trunks) in [
+            ("cover,trunk-dark", Trunks::Dark),
+            ("cover,trunk-leaf", Trunks::Leaf),
+        ] {
+            let want = cover(false).map(|far: FarBricks| FarBricks { trunks, ..far });
+            assert_eq!(FarBricks::parse(Some(value)), want);
+        }
+        assert_eq!(FarBricks::parse(Some("cover")), cover(false));
+        assert_eq!(FarBricks::parse(Some("canopy,cover")), cover(true));
         assert_eq!(FarBricks::parse(None), far(false, false));
         assert_eq!(FarBricks::parse(Some("")), far(false, false));
         assert_eq!(FarBricks::parse(Some("mix")), far(true, false));

@@ -5,7 +5,7 @@ The pictures, clips and GPU times for the far-view decisions come from **two ses
 | Session | Runs | Planned | Stops by itself at |
 | --- | --- | --- | --- |
 | 1 | forest, grove: the far Voxel size against today's | 58 min | 60 min |
-| 2 | more places, the canopy bricks, the high view | 37 min | 55 min |
+| 2 | more places, the bushes past their line, the canopy bricks, the high view | 42 min | 60 min |
 
 **All times here are guesses until the first session has run.**
 
@@ -29,7 +29,7 @@ Session 2, later, on the branch `proto/far-view-session-2` (fetch, check out and
 build again first):
 
 ```
-powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs mountains,coast,forest-canopy,coast-canopy,high -SessionMinutes 45 -HardMinutes 55
+powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs mountains,coast,forest-cover,forest-canopy,coast-canopy,high -SessionMinutes 50 -HardMinutes 60
 ```
 
 Run the same line again to go on. A setting that was drawn in full is not drawn again.
@@ -155,8 +155,9 @@ The high view has a flight only.
 | --- | --- | --- |
 | mountains-mix, coast-mix | `mix` | two-2: base, fade |
 | forest-canopy, coast-canopy | `canopy` | two-3 and two-2: base |
+| forest-cover | `cover` | two-2: base |
 
-The `mix` and `canopy` runs need this branch (`proto/far-view-session-2`). Each needs its own load.
+The `mix`, `canopy` and `cover` runs need this branch (`proto/far-view-session-2`). Each needs its own load.
 The mixes are last because their proof pictures showed next to no gain, and a river lost its water.
 The grove has no canopy run: the sea is behind it, so no far forest is in the picture.
 

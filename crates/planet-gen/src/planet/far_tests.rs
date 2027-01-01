@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use brick_store::{FarBricks, Material, mix};
+use brick_store::{FarBricks, Material, Trunks, mix};
 use materials::MaterialTable;
 
 use super::tests::planet;
@@ -15,18 +15,26 @@ use crate::world_map::{NO_LAKE, NO_RECEIVER};
 const PLAIN: FarBricks = FarBricks {
     mix: false,
     canopy: false,
+    cover: false,
+    trunks: Trunks::Bark,
 };
 const MIX: FarBricks = FarBricks {
     mix: true,
     canopy: false,
+    cover: false,
+    trunks: Trunks::Bark,
 };
 const CANOPY: FarBricks = FarBricks {
     mix: false,
     canopy: true,
+    cover: false,
+    trunks: Trunks::Bark,
 };
 const BOTH: FarBricks = FarBricks {
     mix: true,
     canopy: true,
+    cover: false,
+    trunks: Trunks::Bark,
 };
 
 /// Voxels of level 0 in a metre.

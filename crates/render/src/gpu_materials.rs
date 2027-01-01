@@ -265,6 +265,8 @@ mod tests {
         let far = FarBricks {
             mix: true,
             canopy: false,
+            cover: false,
+            trunks: Default::default(),
         };
         let packed = pack_for(table, far);
         assert_eq!(packed.len(), usize::from(mix::END) * RECORD_VEC4S);

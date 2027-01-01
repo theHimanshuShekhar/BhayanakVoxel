@@ -53,7 +53,7 @@ function Get-Plan {
     if ($LASTEXITCODE -ne 0) { throw 'the client could not print the plan' }
     foreach ($line in $lines) {
         $cells = $line -split '\s+'
-        if ($cells.Count -gt 2 -and ('today', 'mix', 'canopy') -contains $cells[1]) {
+        if ($cells.Count -gt 2 -and ('today', 'mix', 'canopy', 'cover', 'cover,trunk-dark', 'cover,trunk-leaf') -contains $cells[1]) {
             $bricks = if ($cells[1] -eq 'today') { '' } else { $cells[1] }
             [pscustomobject]@{ Id = $cells[0]; Bricks = $bricks }
         }

@@ -837,6 +837,8 @@ impl Planet {
             hash = crate::test_cache::mix_bytes(hash, b"far-bricks-v1");
             hash = crate::test_cache::mix(hash, u64::from(self.far.mix));
             hash = crate::test_cache::mix(hash, u64::from(self.far.canopy));
+            hash = crate::test_cache::mix(hash, u64::from(self.far.cover));
+            hash = crate::test_cache::mix(hash, self.far.trunks as u64);
         }
         hash = crate::test_cache::mix(hash, *levels.start() as u64);
         hash = crate::test_cache::mix(hash, *levels.end() as u64);
@@ -1588,7 +1590,7 @@ impl Planet {
         if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Middle, level, coord, brick);
         }
-        if level <= COVER_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
+        if level <= self.cover_levels() && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Undergrowth, level, coord, brick);
         }
         self.grow_curtains(level, coord, brick);
@@ -2790,7 +2792,7 @@ impl Planet {
         clear_of_cover
             || self.plant_reach(
                 trees::Layer::Undergrowth,
-                level.min(COVER_MAX_LEVEL),
+                level.min(self.cover_levels()),
                 low,
                 high,
             ) == 0.0
@@ -5635,7 +5637,7 @@ mod tests {
         above(cover, cover)
             || planet.plant_reach(
                 trees::Layer::Undergrowth,
-                level.min(COVER_MAX_LEVEL),
+                level.min(planet.cover_levels()),
                 low,
                 high,
             ) == 0.0

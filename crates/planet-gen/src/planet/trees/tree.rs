@@ -4,6 +4,7 @@ use super::dead::{self, Dead, Hollow, Scar, Snag};
 use super::habit::Shaping;
 use super::place::Stand;
 use super::*;
+use brick_store::{FarBricks, Trunks};
 use std::f64::consts::TAU;
 
 /// A Plant: its anchor on the ground, its frame (the way ahead, the way across and up) and its
@@ -49,6 +50,8 @@ pub(crate) struct Tree {
     pub(super) width: f64,
 }
 
+/// The draws of [`Tree::thinned`].
+const THIN_SALT: u64 = 0x7468_696e_6e65_6421;
 /// How far under its surface a trunk is cut wood, not bark, in Voxels.
 const CUT_UNDER: f64 = 3.0;
 /// The widest Voxel that shows a snapped log's splinters and furrows: levels 0 to 3.
@@ -1046,6 +1049,9 @@ impl Tree {
             }
             return prim.material;
         }
+        if let Some(material) = self.thinned(prim, p, world, size) {
+            return material;
+        }
         // A fire's scar, and the dark inside of a hollow (#527).
         if size <= FINE_UP_TO {
             if prim.trunk && self.scar.is_some_and(|s| s.chars([p[0], p[1]], p[2])) {
@@ -1112,6 +1118,32 @@ impl Tree {
             return style.wood;
         }
         self.skin(prim, &at, fine).material
+    }
+
+    /// Trial (#790, throwaway): what a far Voxel of wood takes in place of its bark, in the share
+    /// of its Voxels that the wood would not fill at its true width.
+    fn thinned(&self, prim: &Prim, p: [f64; 3], world: [f64; 3], size: f64) -> Option<Material> {
+        let trunks = FarBricks::get().trunks;
+        if trunks == Trunks::Bark || size <= FINE_UP_TO {
+            return None;
+        }
+        let Shape::Limb { a, ab, ra, rb, .. } = prim.shape else {
+            return None;
+        };
+        let (a, ab) = (a.map(f64::from), ab.map(f64::from));
+        let len2 = dot(ab, ab).max(1e-9);
+        let t = (dot(minus(p, a), ab) / len2).clamp(0.0, 1.0);
+        let r = f64::from(ra) + (f64::from(rb) - f64::from(ra)) * t;
+        let drawn = size * if prim.trunk { SOLID } else { 0.5 };
+        let cell = world.map(|c| (c / size).floor() as i32);
+        let roll = (crate::hash(self.seed ^ THIN_SALT, cell) % 1000) as f64 / 1000.0;
+        if roll < r / drawn {
+            return None;
+        }
+        match trunks {
+            Trunks::Dark => Some(bark::DARK_WOOD),
+            _ => (self.prims.iter().find(|prim| prim.leaf)).map(|prim| prim.material),
+        }
     }
 
     /// Whether the Voxel at `p` is on the lighter underside of a broad-leaved tree's clump.

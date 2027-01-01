@@ -1412,11 +1412,25 @@ impl Planet {
         reaches
     }
 
+    /// The last level with ground cover: [`COVER_MAX_LEVEL`], or two more in the trial that keeps
+    /// bushes and the grass's tint farther (#790, throwaway).
+    pub(in crate::planet) fn cover_levels(&self) -> usize {
+        COVER_MAX_LEVEL + if self.far.cover { 2 } else { 0 }
+    }
+
+    /// Whether a clump of ground cover is made at `level`: past [`COVER_MAX_LEVEL`] only bushes
+    /// are, and half of them at the last level, so that they thin out and do not end in a line.
+    fn keeps_cover(&self, tree: &Tree, level: usize) -> bool {
+        level <= COVER_MAX_LEVEL
+            || (matches!(tree.kind, Kind::Bush | Kind::Shrub)
+                && (level < self.cover_levels() || tree.seed.count_ones().is_multiple_of(2)))
+    }
+
     /// The last level with the shapes of a `layer`'s Plants on this Planet.
     pub(super) fn layer_levels(&self, layer: Layer) -> usize {
         match layer {
             Layer::Trees | Layer::Giants => self.plant_levels,
-            Layer::Undergrowth => COVER_MAX_LEVEL,
+            Layer::Undergrowth => self.cover_levels(),
             Layer::Middle => self.plant_levels.min(MIDDLE_MAX_LEVEL),
         }
     }
@@ -1617,6 +1631,7 @@ impl Planet {
             .flat_map(|cube| cube.iter())
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
+            .filter(|t| layer != Layer::Undergrowth || self.keeps_cover(t, level))
             .collect();
         // The country after the Plants: it is a range of the warped map over a box tens of metres
         // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
@@ -1800,6 +1815,7 @@ impl Planet {
             .iter()
             .flat_map(|cube| cube.iter())
             .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
+            .filter(|t| layer != Layer::Undergrowth || self.keeps_cover(t, level))
             .collect();
         firm_or_first(trees.iter().filter_map(|t| {
             t.material_with(point, size, &|above| {

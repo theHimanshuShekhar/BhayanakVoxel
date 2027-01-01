@@ -229,11 +229,30 @@ pub fn queue() -> Vec<Plan> {
             ],
         )
     };
+    // Two pixels with the bushes kept past the line where they end today (#790).
+    let cover = plan(
+        "forest-cover",
+        "forest",
+        "cover",
+        vec![step(TWO_2, &[BASE], &[BASE], 270.0)],
+    );
+    // The same, with two ways to colour the far trunks that are drawn too wide.
+    let trunks = |id, bricks| {
+        plan(
+            id,
+            "forest",
+            bricks,
+            vec![step(TWO_2, &[BASE], &[BASE], 270.0)],
+        )
+    };
     vec![
         plan("forest", "forest", "", place_steps(HAZES, true, 1.0)),
         plan("grove", "grove", "", grove),
         plan("mountains", "mountains", "", place_steps(HAZES, false, 1.0)),
         plan("coast", "coast", "", place_steps(HAZES, false, 1.0)),
+        cover,
+        trunks("trunk-dark", "cover,trunk-dark"),
+        trunks("trunk-leaf", "cover,trunk-leaf"),
         canopy("forest-canopy", "forest"),
         canopy("coast-canopy", "coast"),
         plan("high", "high", "", place_steps(HAZES, false, 0.5)),

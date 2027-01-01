@@ -166,7 +166,7 @@ impl Planet {
         open: Option<&OpenGround>,
         brick: &mut Brick,
     ) {
-        if !self.blades_on() || level > COVER_MAX_LEVEL {
+        if !self.blades_on() || level > self.cover_levels() {
             return;
         }
         // Blades fill air, and only paint exposed ground at level 2, which a brick of one Material
@@ -215,7 +215,7 @@ impl Planet {
         point: [f64; 3],
         now: Option<Material>,
     ) -> Option<Material> {
-        if !self.blades_on() || level > COVER_MAX_LEVEL {
+        if !self.blades_on() || level > self.cover_levels() {
             return now;
         }
         let size = f64::from(1u32 << level);
@@ -335,7 +335,7 @@ impl Planet {
                 surface: eval.surface,
             };
             let drawn = marks.len();
-            let paint = (level == COVER_MAX_LEVEL).then_some(0.5);
+            let paint = (level >= COVER_MAX_LEVEL).then_some(0.5);
             draw(&blade, level, paint, first, n, &mut marks);
             if marks.len() == drawn {
                 return;
