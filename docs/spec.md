@@ -67,6 +67,7 @@ Decided 2026-12-30 as "Order after the showcase". It replaces the open items 5 t
 8. **Survival** (M7, [#698](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/698)): Tools, crafting, creatures and animals, and building, fuelling and damaging Rockets.
 9. **The final optimisation pass** ([#230](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/230)), together with the mid-range GPUs (M5). This is where a strong machine's spare power is spent on quality.
 
+- **The first menu does not wait for the Saves lane** (2027-01-01, [`menus.md`](menus.md)). It runs beside item 1: [#830](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/830) and [#831](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/831), then [#832](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/832), [#833](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/833), [#834](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/834), [#835](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/835) and [#836](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/836). [#63](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/63) builds the full Worlds screen after [#184](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/184) and [#832](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/832).
 - **Items 5 to 8 are outlines.** Each ticket holds the scope, the order of work and the open questions. It is split into build tickets when its turn comes.
 - **Lanes may overlap.** Whoever is free starts the next item, except that Creative building waits for the last land ticket.
 - **Speed and memory limits block merges again once the first optimisation pass is done:** see rule 1 of *Milestones*.
@@ -115,6 +116,7 @@ Decided 2026-12-30 as "Order after the showcase". It replaces the open items 5 t
   - **The start menu** (2026-12-30) calls a Save a "World". It can create, open, rename, duplicate and delete one (30 days to undo), go back to a Backup as a new World beside the current one, and export and import a World as one file, which holds the seed and the changes and not the land.
   - **Opening a World** shows the real place, live, sharpening from where the player stands. The player can move once the 25 m around them are solid and sharp, and nothing harms them before that. Every long jump (waking at a Home, a Waystone) works the same after a short fade; the Home is kept ready, and a Waystone's place starts loading when it is picked in the list.
   - **Esc pauses everything** for a player alone in their Save, and makes a checkpoint; ground goes on loading. With other players in it the Save runs on.
+  - **How the menus look and move,** and the saved pictures behind them: [`menus.md`](menus.md) (2027-01-01).
 
 **Acceptance**
 - **60 fps at 1440p output on the 4090**, with core stages within their budgets:
