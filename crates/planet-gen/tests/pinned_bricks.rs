@@ -241,6 +241,7 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// and the plain: it tells more bricks solid below. No Voxel changed.
 /// The tiles' own ground (#808), joined with that, moved those two again. No Voxel changed.
 /// Bushes, shrubs, the grass tint and leaf trunks far out (#790, generator 44) moved levels 6 and 8.
+/// The far canopy (#793, generator 46) moved level 8.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
@@ -249,7 +250,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
             18058071190949158305,
             6512950888913798096,
             2146435317230878590,
-            714969392880018955,
+            2302545917708321863,
         ],
     ),
     (
@@ -259,7 +260,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
             1879648250891472983,
             5690749572235836290,
             16916532718272406495,
-            8160086650922522734,
+            14232652660732292908,
         ],
     ),
     (
@@ -269,7 +270,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
             4189504924832536683,
             12529313873617805273,
             11725999975651897583,
-            11786094655834823553,
+            16758803378054017013,
         ],
     ),
 ];
@@ -548,6 +549,7 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// Level-0 bricks a little under plain ground, proven solid from the tiles' own ground (#808),
 /// joined with that, moved level 0 again. No Voxel and no other answer changed.
 /// Bushes, shrubs, the grass tint and leaf trunks far out (#790, generator 44) moved levels 2 to 7.
+/// The far canopy (#793, generator 46) moved levels 7 and 8.
 const PINNED_EVERYWHERE: [u64; 14] = [
     16974991569308456034,
     11109154142702702270,
@@ -556,8 +558,8 @@ const PINNED_EVERYWHERE: [u64; 14] = [
     2267465306052258185,
     5038875055666272663,
     14607272096243596194,
-    1592464929031647455,
-    1226315906094216441,
+    18409697586095410516,
+    1766070858582219198,
     9515018291458818843,
     7035493770232768148,
     5792630362976758051,
