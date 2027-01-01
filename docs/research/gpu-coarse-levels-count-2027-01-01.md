@@ -91,3 +91,51 @@ feature that caused the refusal.
   15 points between runs. The conclusion did not change.
 - We did not measure the GPU itself. The count assumes that its ground is free.
 - We did not measure the low-end settings. There, the fill only takes levels 0 to 2.
+
+## Part 1: a tighter vine check (same day)
+
+We then got the go-ahead to change the ground for vines (generator version 44). Part 1 asked
+what a tighter check alone would free. Measured on the families that vines refuse:
+
+| tighter check | share that becomes plain |
+| --- | --- |
+| a box of 2 bricks a side | 0% to 31% at level 1; 0% to 20% at level 2; 0% to 6% above |
+| each brick alone | 8% or less |
+| steps of the rock beds only where this box is rough | 0% at every place and level |
+
+Smaller pieces cannot help much, because the world map answers for a cell much larger than a
+region.
+
+**Not proven:** the tool also found no vine Voxel in any refused family, even at a jungle
+mountain place at level 0. That is not believable enough to use. Check first that the tool can
+see a vine, with a place that the vine tests (`planet/tests/vine_tests.rs`) know has one.
+
+**Choice: draw the vines' skin in the fill** (option 2). No tighter check that we measured gives
+most of the saving. One form is untried: ask the slope and the vine Biome in the same map cell.
+
+## Handoff: what remains
+
+Base: `origin/fix/gpu-on-562` (version 43, with the client's equality tests). The branch adds
+only this note and render tests at levels 5 and 7. No product code has changed.
+
+1. Prove or fix the vine count (above). If refused ground really holds no vines, a tighter
+   check is much cheaper than drawing them. Decide again then.
+2. Draw the skin in `render/src/fill/fill.wgsl` and its twin `planet-gen/src/fill.rs`. The rule
+   is `vined()` in `planet/surface.rs` (steep, near the face, above the sea, in patches). Then
+   stop `Planet::plain` refusing for vines. Take version 44, in its own commits. The curtains
+   stay a processor step.
+3. Make the loader take every level that `Planet::fills` accepts, in
+   `client/src/loader/gpu_maker.rs`. Level 0 is fixed in `takes`, `box_of`, `FillSource` and
+   `Family::make(&source, 1, ..)`. At levels 7 and 8, `FillSource` must also answer `two_pass`,
+   `ground_brick`, `plant_brick` and `has_plants` as `PlanetSource` does, and `air_below` at
+   every level.
+4. Rules: vines stay within one Voxel of their level; the processor is not slower at any level
+   (measure); no hill, river or Cave mouth appears or goes above level 0; GPU and processor
+   bytes are equal at 1, 4 and all threads; seams between vined and plain regions.
+5. Make pictures of one vined cliff, before and after, near and far. Run the count again.
+   Give the saving reached next to the upper limit, and what still refuses levels 4 to 8, with
+   the time shares of sea, water and Glacier.
+
+Count tool: commit `59ade1af`, `bins/client/examples/gpu_coarse_count.rs`, with
+`region_may_vine_tight` in `plain.rs`. It is not in the branch tip. Six places take about
+10 minutes, plus the wait for the timing lock: allow more than 15 minutes.
