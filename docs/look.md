@@ -46,19 +46,22 @@ The references are shaderpack scenes: [This mod combo is absolutely unreal!](htt
 
 ## The air
 
-- **Clear air:** Rayleigh 5.802 / 13.558 / 33.1 per Mm, and one Mie layer of 3.996 scatter + 4.4 absorb per Mm, 1.2 km high, `mie_g` 0.77. A hill half-fades at about **32 km** (green light, level ground).
-- **Dawn haze:** around sunrise the same Mie layer is up to 3.5 times thicker, for a half-fade of about **16 km**. It gathers from the sun at −18°, is thickest at sunrise and is clear again once the sun is 25° up. It depends only on the time of day and the sun's elevation, and evenings stay clear.
-- **The Weather** thickens the same layer when it is humid, rainy or foggy (**decided, not built yet:** [Clouds 6a](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/344)). There is one haze model, not two.
+- **Clear air:** Rayleigh 5.802 / 13.558 / 33.1 per Mm, and haze in two parts. The high part is a Mie layer of 3.996 scatter + 4.4 absorb per Mm, 1.2 km high, `mie_g` 0.77. The low part is 15 scatter + 15 absorb per Mm at sea level, 600 m high, `g` 0.3. A hill on low ground half-fades at about **13 km** (green light, level ground).
+- **A light haze on clear days** (decided 2027-01-01, [#792](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/792), from pictures). It is the low part. It is part of the one air model, so the sky, the sunlight, the clouds and the far ground agree. It takes the colour of the light and has no colour of its own. High ground is clearer than low ground. Its `g` is low so that it looks like the approved pictures: with the high part's 0.77, hills toward a low sun glared. It absorbs as much as it scatters so that the sky stays a sky and the distance does not go dark.
+- **Dawn haze:** around sunrise the high part of the haze is up to 3.5 times thicker, for a half-fade of about **9 km**. The low part stays as it is. It gathers from the sun at −18°, is thickest at sunrise and is clear again once the sun is 25° up. It depends only on the time of day and the sun's elevation, and evenings stay clear.
+- **The Weather** thickens the high part when it is humid, rainy or foggy (**decided, not built yet:** [Clouds 6a](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/344)). There is one haze model, not two.
 - **No painted colour.** Far hills are blue at noon, and the haze glows warm around a low sun by itself.
 - **Caves:** the air does not know what is solid, so with little sky in view the air near the camera adds less light (all of it out to 50 m, none past 100 m), by the same weight as the Camera exposure below. Far air is left as it is.
 
 | Share of a hill lost to haze (green, level ground) | 2 km | 5 km | 10 km | 20 km |
 | --- | --- | --- | --- | --- |
 | Before, noon | 16% | 35% | 58% | 82% |
-| Dawn | 8% | 19% | 35% | 58% |
-| Clear day | 4% | 10% | 20% | 36% |
+| Dawn, before the clear-day haze | 8% | 19% | 35% | 58% |
+| Clear day, before the clear-day haze | 4% | 10% | 20% | 36% |
+| Dawn | 14% | 31% | 52% | 77% |
+| Clear day | 10% | 23% | 41% | 65% |
 
-These are computed from the coefficients and ignore the Planet's curvature.
+These are computed from the coefficients, on low ground, and ignore the Planet's curvature. "Before, noon" is the older, thicker look.
 
 ## Camera exposure
 

@@ -371,6 +371,77 @@ fn transmittance_is_the_cpu_twin(gpu: &mut Offscreen, thickening: f32) {
     assert!(compared >= 4, "{compared}");
 }
 
+/// The exposure reads the sky's light from a CPU twin of the whole model (the low haze's own phase
+/// and the multiple scattering too): it is what the GPU's sun-free table holds.
+#[test]
+fn the_exposures_sky_light_is_the_shaders_sun_free_sky() {
+    let mut gpu = sky_gpu(8);
+    for (degrees, haze) in [(60.0f32, 1.0), (8.0, 1.0), (8.0, DAWN_HAZE)] {
+        gpu.set_humid_haze(haze);
+        sky_column(
+            &mut gpu,
+            Look::PHYSICAL,
+            270f32.to_radians(),
+            degrees.to_radians(),
+            8,
+        );
+        let table = gpu.read_atmosphere_table(TableId::SunFreeSky);
+        // A texel covers an equal solid angle; its row is the sine of its elevation. Level
+        // ground's light divided by pi.
+        let (w, h) = (64usize, 32usize);
+        let shader: f32 = (0..w * h)
+            .map(|i| luminance(table[i]) * ((i / w) as f32 + 0.5) / h as f32)
+            .sum::<f32>()
+            * 2.0
+            / (w * h) as f32;
+        let cpu = render::camera_exposure::sky_light(degrees.to_radians().sin(), haze);
+        println!("sun at {degrees} degrees, haze {haze}: {cpu:.4} (CPU), {shader:.4} (shader)");
+        assert!(
+            (cpu - shader).abs() < 0.05 * shader,
+            "sun at {degrees} degrees, haze {haze}: {cpu} against {shader}"
+        );
+    }
+}
+
+/// Seen from high up, a ray drops through all of the low haze inside one or two slices of the
+/// aerial perspective volume: the march takes more steps there (#792), so that what the air lets
+/// through from the ground is still the CPU's and far ground has no rings.
+#[test]
+fn the_ground_seen_from_high_up_is_dimmed_as_the_cpu_twin_says() {
+    let mut gpu = Offscreen::new(64, 36, &floor()).unwrap();
+    gpu.set_stages(Stages::NONE);
+    gpu.set_look(Look::PHYSICAL);
+    gpu.set_sun(Sun::from_angles(
+        270f32.to_radians(),
+        60f32.to_radians(),
+        DEFAULT_ANGULAR_RADIUS,
+    ));
+    let air = Atmosphere::PHYSICAL;
+    let size = AERIAL_SIZE as usize;
+    let mut worst = 0.0f32;
+    for metres in [5_000.0f64, 10_000.0, 20_000.0, 30_000.0] {
+        let height = GROUND + metres * 20.0;
+        // Straight down, a little off so that "up" is still up in the image.
+        let camera = Camera::looking_at([0.5, height, 0.5], [1.5, height - 1000.0, 0.5]);
+        gpu.render(&camera);
+        let table = gpu.read_atmosphere_table(TableId::AerialTransmittance);
+        // The farthest slice, in the middle of the image: the whole way to the ground.
+        let got = table[(size - 1) * size * size + (size / 2) * size + size / 2];
+        let to_top = air.sun_transmittance(metres as f32, 1.0);
+        let from_ground = air.sun_transmittance(0.0, 1.0);
+        for c in 0..3 {
+            let want = from_ground[c] / to_top[c];
+            let off = (got[c] - want).abs();
+            println!(
+                "from {metres} m, channel {c}: {:.4} against {want:.4}",
+                got[c]
+            );
+            worst = worst.max(off);
+        }
+    }
+    assert!(worst < 0.002, "{worst}");
+}
+
 // ---- Goldens: the sky from the side of the Planet, a sunset from the ground, the rim from orbit.
 
 const WIDTH: u32 = 256;
@@ -638,7 +709,11 @@ fn the_air_takes_the_contrast_of_a_distant_wall_and_leaves_the_same_light_in_bot
     let per_metre: f32 = (0..3)
         .map(|c| {
             [0.2126, 0.7152, 0.0722][c]
-                * (air.rayleigh[c] + air.mie_scattering[c] + air.mie_absorption[c])
+                * (air.rayleigh[c]
+                    + air.mie_scattering[c]
+                    + air.mie_absorption[c]
+                    + air.low_haze_scattering
+                    + air.low_haze_absorption)
         })
         .sum();
     let [with, without] =

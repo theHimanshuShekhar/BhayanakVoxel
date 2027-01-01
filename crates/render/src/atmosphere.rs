@@ -1,7 +1,9 @@
 //! The Planet's atmosphere (#53): Hillaire 2020's lookup tables, which both views read.
 //!
-//! The model is the air as three layers of particles: Rayleigh (the blue of the sky), Mie (haze) and
-//! ozone (which takes the red out of a low sun's light, and so keeps a sunset's sky blue overhead).
+//! The model is the air as layers of particles: Rayleigh (the blue of the sky), haze, and ozone
+//! (which takes the red out of a low sun's light, and so keeps a sunset's sky blue overhead). The
+//! haze is in two parts: a Mie layer, which the dawn and the Weather thicken, and a low haze near
+//! the ground that a clear day has too (#792).
 //! `shaders/atmosphere_model.wgsl` is the model and how a table is indexed, `atmosphere.wgsl` the
 //! kernels that fill the tables, `sky.wgsl` what the views read. This file is the parameters, the
 //! tables' textures and the pass that fills them ([`AtmosphereTables`]), and the CPU's twin of one
@@ -48,8 +50,8 @@ const MIN_CAMERA_HEIGHT: f64 = 0.5;
 /// another radius sets it with `set_planet_radius`.
 pub const PLANET_RADIUS_M: f32 = 100_000.0;
 
-/// How many times thicker the Mie layer is in the dawn haze than on a clear day: a half-fade of
-/// about 16 km against about 32 km (#486, `docs/look.md`).
+/// How many times thicker the Mie layer is in the dawn haze than on a clear day. With the low haze,
+/// level ground half-fades at about 9 km at dawn and about 13 km on a clear day (`docs/look.md`).
 pub const DAWN_HAZE: f32 = 3.5;
 /// The sun's elevation, in degrees, from which the morning is clear again.
 pub const DAWN_CLEAR_ELEVATION_DEGREES: f32 = 25.0;
@@ -120,6 +122,15 @@ pub struct Atmosphere {
     pub mie_absorption: [f32; 3],
     pub mie_height: f32,
     pub mie_g: f32,
+    /// The low haze (#792): a second, lower part of the haze, which [`Atmosphere::with_haze`]
+    /// leaves as it is. Its scattering and absorption at the ground (the same for all colours), its
+    /// scale height, and its own phase asymmetry. It scatters far less forwards than the Mie
+    /// layer, so that far ground takes the colour of the sky on every side, without a glare round
+    /// the sun.
+    pub low_haze_scattering: f32,
+    pub low_haze_absorption: f32,
+    pub low_haze_height: f32,
+    pub low_haze_g: f32,
     /// Ozone absorption at the middle of its layer, the layer's height there and its half width.
     pub ozone: [f32; 3],
     pub ozone_height: f32,
@@ -138,10 +149,11 @@ pub struct Atmosphere {
 
 impl Atmosphere {
     /// The Planet's air at the home 100 km, the one both views and the game use (#486,
-    /// `docs/look.md`): Earth's Rayleigh coefficients (1 : 2.34 : 5.7, scale height 8 km) and one
-    /// Mie layer of 3.996 scattering and 4.4 absorption per Mm, 1.2 km high, `mie_g` 0.77: a clear
-    /// day's level ground half-fades at about 32 km. It is never tinted; [`dawn_haze`] thickens
-    /// the Mie layer in the morning. The sun above it is white, 4.87 U (about 110 000 lux at
+    /// `docs/look.md`): Earth's Rayleigh coefficients (1 : 2.34 : 5.7, scale height 8 km), a
+    /// Mie layer of 3.996 scattering and 4.4 absorption per Mm, 1.2 km high, `mie_g` 0.77, and a
+    /// low haze of 15 scattering and 15 absorption per Mm, 600 m high, g 0.3 (#792): a clear
+    /// day's level ground loses 10 % of its green at 2 km, 22 % at 5 km and 41 % at 10 km. It is
+    /// never tinted; [`dawn_haze`] thickens the Mie layer in the morning. The sun above it is white, 4.87 U (about 110 000 lux at
     /// 1 U = 7 200 cd/m²). The ozone and the top height are still the 320 km air's scaled to
     /// 100 km (#397).
     pub const PHYSICAL: Atmosphere = Atmosphere {
@@ -153,6 +165,10 @@ impl Atmosphere {
         mie_absorption: [4.4e-6, 4.4e-6, 4.4e-6],
         mie_height: 1_200.0,
         mie_g: 0.77,
+        low_haze_scattering: 15.0e-6,
+        low_haze_absorption: 15.0e-6,
+        low_haze_height: 600.0,
+        low_haze_g: 0.3,
         ozone: [0.1824e-6, 0.5248e-6, 0.02368e-6],
         ozone_height: 7_812.5,
         ozone_half_width: 4_687.5,
@@ -180,6 +196,9 @@ impl Atmosphere {
             mie_scattering: self.mie_scattering.map(|c| c * inv),
             mie_absorption: self.mie_absorption.map(|c| c * inv),
             mie_height: self.mie_height * k,
+            low_haze_scattering: self.low_haze_scattering * inv,
+            low_haze_absorption: self.low_haze_absorption * inv,
+            low_haze_height: self.low_haze_height * k,
             ozone: self.ozone.map(|c| c * inv),
             ozone_height: self.ozone_height * k,
             ozone_half_width: self.ozone_half_width * k,
@@ -189,7 +208,7 @@ impl Atmosphere {
 
     /// The same air with its Mie layer `thickening` times as thick (its scattering and its
     /// absorption, at the same height): the dawn haze and the Weather's humidity. 1 is the air
-    /// as it is.
+    /// as it is. The low haze stays as it is: these add to it.
     pub fn with_haze(&self, thickening: f32) -> Atmosphere {
         Atmosphere {
             mie_scattering: self.mie_scattering.map(|c| c * thickening),
@@ -202,12 +221,15 @@ impl Atmosphere {
     pub fn extinction(&self, h: f64) -> [f64; 3] {
         let dens_r = (-h / f64::from(self.rayleigh_height)).exp();
         let dens_m = (-h / f64::from(self.mie_height)).exp();
+        let dens_l = (-h / f64::from(self.low_haze_height)).exp();
+        let low = f64::from(self.low_haze_scattering + self.low_haze_absorption) * dens_l;
         let dens_o = (1.0
             - (h - f64::from(self.ozone_height)).abs() / f64::from(self.ozone_half_width))
         .max(0.0);
         std::array::from_fn(|c| {
             f64::from(self.rayleigh[c]) * dens_r
                 + f64::from(self.mie_scattering[c] + self.mie_absorption[c]) * dens_m
+                + low
                 + f64::from(self.ozone[c]) * dens_o
         })
     }
@@ -309,6 +331,7 @@ pub struct AtmosphereUniform {
     ground: [f32; 4],
     night_horizon: [f32; 4],
     night_zenith: [f32; 4],
+    low_haze: [f32; 4],
 }
 
 impl Atmosphere {
@@ -338,6 +361,12 @@ impl Atmosphere {
             ),
             night_horizon: v3(self.night_floor.horizon, view.night_level),
             night_zenith: v3(self.night_floor.zenith, 0.0),
+            low_haze: [
+                self.low_haze_scattering,
+                self.low_haze_absorption,
+                self.low_haze_height,
+                self.low_haze_g,
+            ],
         }
     }
 }
@@ -387,6 +416,8 @@ pub enum TableId {
     /// The light the air adds along the camera's rays: all the aerial perspective volume's slices,
     /// near to far, each [`AERIAL_SIZE`] rows of as many rays.
     AerialScatter,
+    /// What the air lets through along those rays, laid out as [`TableId::AerialScatter`].
+    AerialTransmittance,
 }
 
 struct Kernel {
@@ -854,6 +885,10 @@ impl AtmosphereTables {
             TableId::SunFreeSky => (&self.ground_sky.texture, GROUND_SKY_SIZE),
             TableId::SunFreeSkyClear => (&self.ground_sky_clear.texture, GROUND_SKY_SIZE),
             TableId::AerialScatter => (&self.aerial_scatter.texture, (AERIAL_SIZE, AERIAL_SIZE)),
+            TableId::AerialTransmittance => (
+                &self.aerial_transmittance.texture,
+                (AERIAL_SIZE, AERIAL_SIZE),
+            ),
         }
     }
 
@@ -902,13 +937,14 @@ mod tests {
 
     #[test]
     fn the_uniform_is_the_size_the_shader_declares() {
-        // Eleven vec4s: `Atmo` in atmosphere_model.wgsl.
-        assert_eq!(size_of::<AtmosphereUniform>(), 11 * 16);
+        // Twelve vec4s: `Atmo` in atmosphere_model.wgsl.
+        assert_eq!(size_of::<AtmosphereUniform>(), 12 * 16);
     }
 
-    /// The distance at which level ground half-fades in green light, in metres.
-    fn half_fade(air: &Atmosphere) -> f64 {
-        std::f64::consts::LN_2 / air.extinction(0.0)[1]
+    /// The share of level ground's colour that `metres` of the air at the ground take, in green
+    /// light, in percent.
+    fn share_lost(air: &Atmosphere, metres: f64) -> f64 {
+        100.0 * (1.0 - (-air.extinction(0.0)[1] * metres).exp())
     }
 
     #[test]
@@ -959,12 +995,46 @@ mod tests {
     }
 
     #[test]
-    fn a_clear_day_half_fades_at_about_32_km_and_the_dawn_at_about_16_km() {
-        let clear = half_fade(&Atmosphere::PHYSICAL);
-        assert!((31_000.0..33_000.0).contains(&clear), "{clear}");
-        let dawn = half_fade(&Atmosphere::PHYSICAL.with_haze(dawn_haze(0.25, 0.0)));
-        assert!((15_500.0..16_500.0).contains(&dawn), "{dawn}");
+    fn a_hill_loses_the_approved_share_to_the_haze_on_a_clear_day_and_more_at_dawn() {
+        let clear = Atmosphere::PHYSICAL;
+        let dawn = clear.with_haze(dawn_haze(0.25, 0.0));
+        // The clear day's shares at 2, 5 and 10 km are the ones the owner approved (#792).
+        for (metres, clear_percent, dawn_percent) in [
+            (2_000.0, 10.0, 14.0),
+            (5_000.0, 22.0, 31.0),
+            (10_000.0, 41.0, 52.0),
+            (20_000.0, 65.0, 77.0),
+        ] {
+            for (air, expected, name) in [
+                (clear, clear_percent, "clear"),
+                (dawn, dawn_percent, "dawn"),
+            ] {
+                let lost = share_lost(&air, metres);
+                println!("{name}: {lost:.1} % lost at {metres} m");
+                assert!(
+                    (lost - expected).abs() < 2.0,
+                    "{name}: {lost} % lost at {metres} m, {expected} % expected"
+                );
+            }
+        }
         assert_eq!(Atmosphere::PHYSICAL.with_haze(1.0), Atmosphere::PHYSICAL);
+    }
+
+    #[test]
+    fn the_low_haze_is_on_low_ground_and_the_dawn_and_weather_do_not_thicken_it() {
+        let air = Atmosphere::PHYSICAL;
+        let without = Atmosphere {
+            low_haze_scattering: 0.0,
+            low_haze_absorption: 0.0,
+            ..air
+        };
+        let added = |height: f64| air.extinction(height)[1] - without.extinction(height)[1];
+        assert!((added(0.0) - 30.0e-6).abs() < 1e-9, "{}", added(0.0));
+        // High ground is clearer: at 2 km the low haze is all but gone.
+        assert!(added(2_000.0) < 0.05 * added(0.0), "{}", added(2_000.0));
+        let thick = air.with_haze(DAWN_HAZE);
+        assert_eq!(thick.low_haze_scattering, air.low_haze_scattering);
+        assert_eq!(thick.low_haze_absorption, air.low_haze_absorption);
     }
 
     #[test]
