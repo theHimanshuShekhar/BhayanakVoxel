@@ -113,8 +113,9 @@ const SHARD: usize = 32 * 1024;
 /// every time.
 const REST_AFTER_SORT: u32 = 3;
 
-/// `--region-jobs`: ground is asked for, made and handed over by region (#768). Off until it is
-/// at least as fast as a job for each family.
+/// `--region-jobs`: ground is asked for, made and handed over by region (#768). Without the flag
+/// a loader works by region only where the GPU makes ground (`main::load_with_save`): on the
+/// processor alone it is not yet at least as fast as a job for each family.
 static REGION_JOBS: AtomicBool = AtomicBool::new(false);
 
 /// Takes `--region-jobs` out of `args`, for the loaders this process makes from now on.
