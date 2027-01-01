@@ -276,7 +276,10 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     write_png(&path, &sheet)?;
     std::fs::write(out.join("stats.txt"), &stats)?;
     eprint!("{stats}");
-    if let Some(maker) = run.maker.take() {
+    let maker = run.maker.take();
+    // The World first, as the game does: its loader holds the maker.
+    drop(run);
+    if let Some(maker) = maker {
         maker.stop();
     }
     Ok(path)

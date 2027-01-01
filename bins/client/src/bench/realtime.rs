@@ -4397,8 +4397,11 @@ fn one_run(
         step: session.step.clone(),
         error,
     });
-    // Its threads and device are not the next run's.
-    if let Some((maker, _)) = session.maker.take() {
+    // Its threads and device are not the next run's. Stopped once the World whose loader holds
+    // it is gone, as in the game.
+    let maker = session.maker.take();
+    drop(session);
+    if let Some((maker, _)) = maker {
         maker.stop();
     }
     report
@@ -4710,7 +4713,10 @@ pub fn load_near(
         loader.regions.refused,
         loader.regions.taken_back
     );
-    if let Some((maker, _)) = session.maker.take() {
+    let maker = session.maker.take();
+    // The World first, as the game does: its loader holds the maker.
+    drop(session);
+    if let Some((maker, _)) = maker {
         for line in maker.report(place) {
             println!("{line}");
         }
