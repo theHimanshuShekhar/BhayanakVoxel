@@ -53,6 +53,28 @@ fn a_point_alone_is_the_point_of_its_whole_tile_whatever_the_threads_and_the_ord
 }
 
 #[test]
+fn a_point_asked_again_takes_its_ridge_corners_from_the_calls_before() {
+    let planet = planet();
+    let (map, sea) = (&planet.map, planet.shape.sea);
+    let keys = keys(planet);
+    let tiles = Tiles::new(map, 0);
+    let made = || {
+        let pool = tiles.scratch.lock().expect("no panic in the pool");
+        pool.iter().map(Scratch::corners_made).sum::<usize>()
+    };
+    let ask = |key| tiles.make(map, sea, key, std::iter::once([17, 41]));
+    let first = ask(keys[0]);
+    let once = made();
+    assert!(once > 0, "no ridged ground at the Spawn");
+    // A point of another level: the box kept from the first does not serve it.
+    ask(keys[4]);
+    let between = made();
+    assert_eq!(ask(keys[0]), first);
+    let again = made() - between;
+    assert!(again * 4 < once, "{again} corners made again, of {once}");
+}
+
+#[test]
 fn a_full_cache_drops_tiles_and_changes_no_answer() {
     let planet = planet();
     let (map, sea) = (&planet.map, planet.shape.sea);
