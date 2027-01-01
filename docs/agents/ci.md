@@ -8,7 +8,7 @@
 - **Before a merge,** run fmt, clippy and the tests of the code the change touches, on one of our own machines. Nobody waits for the full test set. Merge only if nothing fails that is not on the list. Say in the PR what ran and where.
 - **A change to how the world is made** also runs the determinism tests. They check that one version makes the same world everywhere, not that it matches the version before. If the ground changed, raise `GENERATOR_VERSION` and remake the hashes in the same PR. One machine is enough; Windows and Linux are compared in the weekly run.
 - **Once a week, before the Sunday build,** run the full test set on `main`, on Linux and Windows ("Run the same split locally", below). A new failure goes on the list, with a ticket if it is a real fault.
-- **A saved picture that fails because the look changed on purpose** does not block, once the user has approved the new look. Put the test on the list. The pictures are made again in one go, and the user looks at them once.
+- **A saved picture that fails because the look changed on purpose** does not block if the difference is minor. A wildly different look needs the user's approval first (owner, 2027-01-02). Put the test on the list. The pictures are made again in one go, and the user looks at them once.
 - **A test that is not on the list but also fails on `main`** is added to it, with the commit where it was seen.
 - **A change that fixes a listed test** takes it off the list.
 - **A listed hole, crash or determinism fault is still a fault to fix.** The list says who does not have to fix it before merging, not that it is fine.
