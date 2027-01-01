@@ -9,6 +9,8 @@
 //! What has no leaves (a dead, fallen or broken tree, a cactus) is grown as before, and each
 //! trunk of it is a line of single Voxels of its wood.
 
+use std::ops::ControlFlow;
+
 use super::dead::Snag;
 use super::habit::{Shaping, keep_neighbours};
 use super::place::{SCRATCH, Site, Stand, block_of, cube_of, leaf_of};
@@ -357,6 +359,23 @@ impl Planet {
         high: [f64; 3],
         size: f64,
     ) -> Vec<Crown> {
+        let mut found = Vec::new();
+        let _ = self.each_crown_in(layer, low, high, size, |&crown| {
+            found.push(crown);
+            ControlFlow::Continue(())
+        });
+        found
+    }
+
+    /// Gives `take` the crowns of [`Planet::crowns_in`] one at a time, until it breaks.
+    fn each_crown_in(
+        &self,
+        layer: Layer,
+        low: [f64; 3],
+        high: [f64; 3],
+        size: f64,
+        mut take: impl FnMut(&Crown) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         let (lo, hi) = Self::plant_box(layer, low, high, size);
         let cube = |c| cube_of(c, layer.cell());
         let (first, last) = (lo.map(cube), hi.map(cube));
@@ -368,7 +387,6 @@ impl Planet {
         let mut blocks = Vec::new();
         self.mark_blocks(layer, first.map(block_of), last.map(block_of), &mut blocks);
         blocks.sort_unstable_by_key(|b| (b[2], b[1], b[0]));
-        let mut found = Vec::new();
         for at in blocks {
             let state = self.block_state(layer, sites, sites_id, at);
             if state.dirty {
@@ -387,10 +405,12 @@ impl Planet {
                     continue;
                 }
                 let crowns = self.crowns_of(layer, id, cube);
-                found.extend(crowns.iter().filter(|c| c.reaches(low, high, size)));
+                for crown in crowns.iter().filter(|c| c.reaches(low, high, size)) {
+                    take(crown)?;
+                }
             }
         }
-        found
+        ControlFlow::Continue(())
     }
 
     /// Whether a crown of a `layer` may have a Voxel in the box, at mip `level`: what
@@ -403,8 +423,11 @@ impl Planet {
         high: [f64; 3],
     ) -> bool {
         let size = f64::from(1u32 << level);
+        // The first crown answers: a wide box has millions of them.
         self.layer_may_reach(layer, low, high, size)
-            && !self.crowns_in(layer, low, high, size).is_empty()
+            && self
+                .each_crown_in(layer, low, high, size, |_| ControlFlow::Break(()))
+                .is_break()
     }
 
     /// Makes plant of the Voxels of air of `brick`, the brick at `coord` of the canopy level
