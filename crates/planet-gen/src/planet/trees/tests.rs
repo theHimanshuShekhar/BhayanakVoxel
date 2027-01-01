@@ -684,7 +684,8 @@ fn a_shape_has_no_point_further_than_two_voxels_from_its_sphere() {
 }
 
 /// `plant_trees` goes through the shapes' Voxels; a Voxel is still what it is when it asks every
-/// Plant in turn (`plant_at`, which has no list of shapes and no ranges).
+/// Plant in turn (`plant_at`, which has no list of shapes and no ranges). Below the canopy's
+/// levels, whose bricks have domes and no grown tree (see `canopy_tests`).
 #[test]
 fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
     // `plant_at` has no blades of grass (#434): their point query has its own test.
@@ -692,7 +693,7 @@ fn the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants() {
     let bare = planet.clone().without_plants();
     let (mut plant, mut checked) = (0, 0);
     for site in scan().sites.iter().step_by(37) {
-        for level in 0..=MAX_LEVEL {
+        for level in 0..super::canopy::CANOPY_FROM {
             // The brick on the trunk, and the ones round the crown above it.
             for lift in [1.0, 0.4 * site.height, 0.8 * site.height] {
                 let point = plus(site.anchor, site.up, lift);
