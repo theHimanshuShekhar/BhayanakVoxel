@@ -412,10 +412,14 @@ fn the_highest_ground_and_the_sky_shortcuts_take_the_reach_of_a_kind_where_it_is
         );
     }
     // The sky shortcut `air_below`: never claimed for a brick with a ball's Voxels in it or under
-    // it (checked on the Voxels), where the base Planet does claim it (so the reach is needed)...
+    // it (checked on the Voxels), where the base Planet does claim it (so the balls are asked
+    // about)... It asks where a ball stands, not only where the map allows one (#562), so the
+    // balls of this Planet, which stand in the patches only, are looked round too.
     let (mut widened, mut kept) = (0, 0);
     let (land, shallow) = scenes();
-    for (ball, _) in land.iter().chain(shallow) {
+    let standing = balls_over(&planet, (1, patch.as_ref()), |e| e >= 40.0 * 5.0, 14);
+    assert!(standing.len() >= 6, "{} balls stand", standing.len());
+    for ball in land.iter().chain(shallow).map(|(a, _)| a).chain(&standing) {
         for level in 0..3 {
             for coord in bricks_round(ball, level, 200) {
                 let claimed = planet.air_below(level, coord);
@@ -449,7 +453,7 @@ fn the_highest_ground_and_the_sky_shortcuts_take_the_reach_of_a_kind_where_it_is
     }
     assert!(
         widened > 20,
-        "{widened} bricks that the reach takes the claim from"
+        "{widened} bricks that the balls take the claim from"
     );
     assert!(kept > 100, "{kept} claims kept");
 }
