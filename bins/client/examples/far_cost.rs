@@ -11,7 +11,10 @@
 //!   always runs whole.
 //! * `--rounds N`: exactly N rounds instead. The counts of a run are then the same on any machine
 //!   and at any number of threads; the times are not.
-//! * `--columns K` (default 4): columns sampled per place, level and round.
+//! * `--columns K` (default 4): sample points per place, level and round.
+//! * `--patch N` (default 1): each sample point takes N x N neighbouring columns, made one after
+//!   another, so that the later ones find caches warm, as a load does. It shows how much the cold
+//!   caches of lone columns change the shares.
 //! * `--threads N` (default: the machine's).
 //! * `--out PATH` (default `far-cost-normal.csv` or `far-cost-low.csv`): every level of every
 //!   setting. Rewritten after each round, so a run that is stopped keeps the last whole round.
@@ -54,10 +57,12 @@ const HEADROOM: f64 = 150.0 * VOXELS_PER_METRE;
 
 /// (name, bias within 100 m, bias past it). The first is today's on the 4090 and draws the most:
 /// every other setting's bricks are among its bricks.
-const SETTINGS: [(&str, f64, f64); 6] = [
+const SETTINGS: [(&str, f64, f64); 7] = [
     ("0.8", 0.8, 0.8),
     ("1", 1.0, 1.0),
     ("2", 2.0, 2.0),
+    // A low-end machine runs coarser than the others (`bias_for` in the client).
+    ("3", 3.0, 3.0),
     ("0.8/2", 0.8, 2.0),
     ("1/2", 1.0, 2.0),
     ("0.8/3", 0.8, 3.0),
@@ -388,6 +393,7 @@ fn column(
     camera: [f64; 3],
     level: usize,
     index: u64,
+    patch: i32,
 ) -> Column {
     let mut out = Column::default();
     let memo = Memoized::with_slots(Own::new(source), 4096);
@@ -436,37 +442,45 @@ fn column(
         .expect("three axes");
     let sign = d[axis].signum();
     let head = HEADROOM / d[axis].abs() + 2.0 * width;
-    let mut coord = point.map(|x| (x / width).floor() as i32);
-    coord[axis] = ((point[axis] + sign * head) / width).floor() as i32;
     let buried = |at: [i32; 3]| {
         let at = BrickCoord(at);
         source.solid_below(level, at)
             && !(source.water_in_reach(level, at) && source.see_through(level, at))
     };
-    for _ in 0..(head / width).ceil() as u32 + 64 {
-        let at = coord;
-        coord[axis] -= sign as i32;
-        let under = buried(at)
-            && (0..6).all(|face| {
-                let mut next = at;
-                next[face / 2] += if face % 2 == 0 { -1 } else { 1 };
-                buried(next)
-            });
-        if under {
-            break;
-        }
-        let brick = BrickCoord(at);
-        let distance = brick_distance(camera, level, brick);
-        let splits = settings.map(|b| b.split(level, distance, None));
-        if splits.iter().any(|&s| s) && seen.in_cap(level, brick, false) {
-            family(&memo, camera, level, brick, &splits, &mut out);
+    for (i, j) in (0..patch).flat_map(|i| (0..patch).map(move |j| (i, j))) {
+        // The column of the point, or a neighbour of it, each from over its own ground.
+        let mut over = point;
+        over[(axis + 1) % 3] += f64::from(i) * width;
+        over[(axis + 2) % 3] += f64::from(j) * width;
+        let dir = unit(over);
+        let height = planet.ground_height(dir.map(|x| x * sea)).max(0.0);
+        let mut coord = over.map(|x| (x / width).floor() as i32);
+        coord[axis] = ((dir[axis] * (sea + height) + sign * head) / width).floor() as i32;
+        for _ in 0..(head / width).ceil() as u32 + 64 {
+            let at = coord;
+            coord[axis] -= sign as i32;
+            let under = buried(at)
+                && (0..6).all(|face| {
+                    let mut next = at;
+                    next[face / 2] += if face % 2 == 0 { -1 } else { 1 };
+                    buried(next)
+                });
+            if under {
+                break;
+            }
+            let brick = BrickCoord(at);
+            let distance = brick_distance(camera, level, brick);
+            let splits = settings.map(|b| b.split(level, distance, None));
+            if splits.iter().any(|&s| s) && seen.in_cap(level, brick, false) {
+                family(&memo, camera, level, brick, &splits, &mut out);
+            }
         }
     }
 
     // A point picks a column by the part of the cap that the column covers, so this is how many
     // columns the point stands for.
     let cap = TAU * (1.0 - widest_angle.cos());
-    let weight = cap * r * r * d[axis].abs() / (width * width);
+    let weight = cap * r * r * d[axis].abs() / (width * width) / f64::from(patch * patch);
     let mut weighted = Column::default();
     for (sum, tally) in weighted.iter_mut().zip(&out) {
         sum.add(tally, weight);
@@ -477,7 +491,19 @@ fn column(
 /// `[place][level][setting]`, the sums of one round's columns over their number.
 type Round = Vec<Vec<Column>>;
 
-fn report(cameras: &[Camera], depth: &str, rounds: &[Round], columns: usize, out: &str) {
+fn report(
+    cameras: &[Camera],
+    depth: &str,
+    rounds: &[Round],
+    columns: usize,
+    out: &str,
+    print: bool,
+) {
+    let table = |line: String| {
+        if print {
+            println!("{line}");
+        }
+    };
     let n = rounds.len() as f64;
     let mut csv = String::from(
         "place,plant_depth,setting,level,columns,made,made_past,kept,kept_past,cpu_s,cpu_past_s",
@@ -486,7 +512,7 @@ fn report(cameras: &[Camera], depth: &str, rounds: &[Round], columns: usize, out
         let _ = write!(csv, ",{name}_s,{name}_past_s");
     }
     csv.push('\n');
-    println!(
+    table(format!(
         "\n{depth} plants, after {} rounds ({} columns a level)\n\
          saved: bricks made and CPU time against setting 0.8, today's on the 4090\n\
          past: the part of the CPU time that is past 100 m\n\
@@ -494,36 +520,43 @@ fn report(cameras: &[Camera], depth: &str, rounds: &[Round], columns: usize, out
          g_max: the same with all that a skin might also remove",
         rounds.len(),
         rounds.len() * columns
-    );
-    println!(
+    ));
+    table(format!(
         "place   setting       made       kept    cpu_s  made_saved  cpu_saved   past      g    +-   g_max"
-    );
+    ));
     for (place, camera) in cameras.iter().enumerate() {
         let place_name = camera.name;
         let mut today = Tally::default();
         for (setting, (name, ..)) in SETTINGS.iter().enumerate() {
             let mut total = Tally::default();
-            let mut shares = Vec::with_capacity(rounds.len());
+            // Of each round: the time that a skin would remove, and all the time.
+            let mut of_g = Vec::with_capacity(rounds.len());
             for round in rounds {
                 let mut sum = Tally::default();
                 for level in &round[place] {
                     sum.add(&level[setting], 1.0);
                 }
-                shares.push(sum.share());
+                of_g.push((sum.sum(&SKIN, 1), sum.seconds(0)));
                 total.add(&sum, 1.0 / n);
             }
             if setting == 0 {
                 today = total;
             }
+            // g is a ratio of two totals: its error is that of `skin - g * all`, over `all`.
             let error = if rounds.len() > 1 {
-                let mean = shares.iter().sum::<f64>() / n;
-                let var = shares.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / (n - 1.0);
-                format!("{:.1}", 200.0 * (var / n).sqrt())
+                let g = total.share();
+                let var = of_g
+                    .iter()
+                    .map(|(skin, all)| (skin - g * all).powi(2))
+                    .sum::<f64>()
+                    / (n - 1.0);
+                let all = total.seconds(0).max(f64::MIN_POSITIVE);
+                format!("{:.1}", 200.0 * (var / n).sqrt() / all)
             } else {
                 String::from("-")
             };
             let saved = |now: f64, was: f64| 100.0 * (1.0 - now / was.max(f64::MIN_POSITIVE));
-            println!(
+            table(format!(
                 "{place_name:<7} {name:<7} {:>10.0} {:>10.0} {:>8.1} {:>10.1}% {:>9.1}% {:>5.1}% {:>5.1}% {error:>5} {:>6.1}%",
                 total.made[0],
                 total.kept[0],
@@ -533,7 +566,7 @@ fn report(cameras: &[Camera], depth: &str, rounds: &[Round], columns: usize, out
                 100.0 * total.seconds(1) / total.seconds(0).max(f64::MIN_POSITIVE),
                 100.0 * total.share(),
                 100.0 * total.share_at_most(),
-            );
+            ));
             for level in 0..TOP {
                 let mut t = Tally::default();
                 for round in rounds {
@@ -575,6 +608,7 @@ fn main() {
     let mut max_seconds = 600.0;
     let mut fixed_rounds = None;
     let mut columns = 4usize;
+    let mut patch = 1;
     let mut threads = machine::threads();
     let mut map_size = WORLD_MAP_SIZE;
     let mut out = None;
@@ -597,6 +631,7 @@ fn main() {
             "--max-seconds" => max_seconds = value.parse().expect("seconds"),
             "--rounds" => fixed_rounds = Some(value.parse::<usize>().expect("a number")),
             "--columns" => columns = value.parse().expect("a number"),
+            "--patch" => patch = value.parse().expect("a number"),
             "--threads" => threads = value.parse().expect("a number"),
             "--map-size" => map_size = value.parse().expect("a number"),
             "--out" => out = Some(value),
@@ -604,6 +639,7 @@ fn main() {
         }
     }
     assert!(columns > 0, "--columns is at least 1");
+    assert!(patch > 0, "--patch is at least 1");
     let depth = if low { "low-end" } else { "normal" };
     let out = out.unwrap_or_else(|| format!("far-cost-{}.csv", if low { "low" } else { "normal" }));
 
@@ -654,6 +690,7 @@ fn main() {
     parts::enable();
     let sampling = Instant::now();
     let mut rounds: Vec<Round> = Vec::new();
+    let mut told = Instant::now();
     loop {
         let round_began = Instant::now();
         let first = (rounds.len() * columns) as u64;
@@ -664,7 +701,7 @@ fn main() {
                 .collect();
             // One column a piece; the sums are taken in the items' order.
             let made = machine::par_map(&items, 1, threads, |&(level, index)| {
-                column(&planet, &source, camera.at, level, index)
+                column(&planet, &source, camera.at, level, index, patch)
             });
             let levels: Vec<Column> = made
                 .chunks(columns)
@@ -688,17 +725,21 @@ fn main() {
             }
         }
         rounds.push(round);
-        report(&cameras, depth, &rounds, columns, &out);
         let took = round_began.elapsed().as_secs_f64();
         let done = match fixed_rounds {
             Some(n) => rounds.len() >= n,
             None => sampling.elapsed().as_secs_f64() + 1.2 * took > max_seconds,
         };
-        println!(
-            "round {} took {took:.0} s; {:.0} s of sampling so far",
-            rounds.len(),
-            sampling.elapsed().as_secs_f64()
-        );
+        // The CSV after every round; the table once, at the end.
+        report(&cameras, depth, &rounds, columns, &out, done);
+        if done || told.elapsed().as_secs() >= 60 {
+            told = Instant::now();
+            println!(
+                "{} rounds, the last {took:.1} s; {:.0} s of sampling",
+                rounds.len(),
+                sampling.elapsed().as_secs_f64()
+            );
+        }
         if done {
             break;
         }

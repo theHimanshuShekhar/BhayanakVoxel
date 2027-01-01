@@ -23,19 +23,26 @@ coarser setting past 100 m saves while the view inside 100 m stays as it is toda
 
 ## How to run it
 
-Build and run through the far-view wrapper, on a quiet machine:
+Build first. Then run both plant depths in one timing slot, through the far-view wrapper:
 
 ```sh
 ~/.cache/farview/farview-run cargo build --release -p client --example far_cost
-~/.cache/farview/farview-run --timing cargo run --release -p client --example far_cost -- --plants normal
-~/.cache/farview/farview-run --timing cargo run --release -p client --example far_cost -- --plants low
+~/.cache/farview/farview-run --timing bash -c '
+  cargo run --release -q -p client --example far_cost -- --plants normal &&
+  cargo run --release -q -p client --example far_cost -- --plants low'
 ```
 
-Add `--quick` for a run of about a minute that only shows that it works. The options are
+| | Expected | Basis |
+| --- | --- | --- |
+| Time | about 20 to 21 minutes for both | each depth samples for 600 s, plus about 5 s to load the map |
+| Peak memory | under 3 GB | 2.3 GB (normal) and 2.1 GB (low-end) in one-minute runs on 10 threads |
+
+Add `--quick` for a run of about a minute that shows that it works. The other options are
 listed at the top of [`far_cost.rs`](../../bins/client/examples/far_cost.rs).
 
-Each run prints a table and writes a CSV file with every level of every setting
-(`far-cost-normal.csv`, `far-cost-low.csv`). It prints its peak memory at the end.
+Each run prints one table at the end and writes a CSV file with every level of every setting
+(`far-cost-normal.csv`, `far-cost-low.csv`). The CSV is rewritten after each round, so a run
+that is stopped keeps its last whole round.
 
 The two plant depths are two runs. The generator keeps the places of Plants in caches that
 the whole process shares, so a second depth in one run would look cheaper than it is.
@@ -65,9 +72,14 @@ The first number is the bias within 100 m, the second the bias past it.
 | 0.8 | 0.8 | 0.8 | today on the 4090; all savings are against it |
 | 1 | 1 | 1 | |
 | 2 | 2 | 2 | |
+| 3 | 3 | 3 | near what a low-end machine uses |
 | 0.8/2 | 0.8 | 2 | today's detail inside, bias 2 past 100 m |
 | 1/2 | 1 | 2 | |
 | 0.8/3 | 0.8 | 3 | |
+
+**Bias 0.8 and bias 1 draw the same inside 100 m.** At the game's 1440p reference, 5 cm
+Voxels reach 128 m at bias 0.8 and 103 m at bias 1. So 100 m of the view is all level 0 at
+both. The rows `0.8/2` and `1/2` are therefore equal.
 
 Plant depth is **normal** (the 4090: all quality levers full, deepest water) or **low-end**
 (Plant shapes end at level 2, shallowest water).
@@ -94,9 +106,10 @@ example makes a sample instead.
 For each level it spreads points evenly over the disc that the level reaches. Each point
 picks the column of bricks over it. The column runs from 150 m over the ground down to the
 first buried brick. Each column is weighted by the number of columns it stands for, so the
-result estimates the whole disc.
+result estimates the whole disc. With `--patch N`, each point takes a block of N × N
+neighbouring columns instead.
 
-A round is four columns for each place and level. Rounds are added until the time budget
+A round is four points for each place and level. Rounds are added until the time budget
 (600 s by default) is used up. The first round always runs whole. All settings use the same
 columns, so their differences are more exact than each total.
 
@@ -142,11 +155,21 @@ Read them against the gate like this:
 - **Other work on the machine** raises the times. Use a quiet machine.
 - **The timer** adds about 40 ns each time it starts. This is an estimate, not a measurement.
   It matters most for kinds that start very often and do very little.
-- **The error** (`+-`) is two standard errors of g between rounds. With one round there is
-  none. A few very costly bricks can make it wide, for example at level 8 in the grove
-  (about 33 ms a brick, #644).
-- **Check before you trust a run.** Compare the made counts of one place with a full load of
-  the same place, if you have one.
+- **The error** (`+-`) is two standard errors of g, from the spread between rounds. With one
+  round there is none. It covers the choice of columns only, not the other points on this
+  list. A few very costly bricks can make it wide, for example at level 8 in the grove (about
+  33 ms a brick, #644).
+- **Cold caches.** The game makes neighbouring bricks one after another, so later ones find
+  work already done. A lone column does not. This raises the seconds and may shift the shares.
+  Compare a run with `--patch 4` to see by how much.
+- **Level 0 counts look right.** In an early test run, the Meadow made 231 level 0 bricks per
+  square metre. The [benchmark history](../perf/bench-history.md) records about 180 for the
+  20 m ring round the Spawn, also a Meadow.
+- **Whole totals are not checked.** The test runs gave several times more bricks than the
+  whole fills recorded in the [resource audit](../perf/resource-audit.md). Those fills were
+  made at other dates, places and settings, so they do not settle it either way. Check one
+  place against a real full fill before you use the counts on their own. Shares and savings
+  depend on this less than counts do.
 
 ## What it cannot tell
 
@@ -161,27 +184,49 @@ Read them against the gate like this:
 
 ## Results
 
-### Totals
+### The share a skin would remove, as g and g_max
 
-| Place | Plants | Setting | Made | Kept | CPU s | Made saved | CPU saved | Past 100 m | g | g_max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| grove | normal | 0.8 | not measured yet | | | | | | | |
-| grove | low-end | 0.8 | not measured yet | | | | | | | |
-| forest | normal | 0.8 | not measured yet | | | | | | | |
-| forest | low-end | 0.8 | not measured yet | | | | | | | |
-| open | normal | 0.8 | not measured yet | | | | | | | |
-| open | low-end | 0.8 | not measured yet | | | | | | | |
-| coast | normal | 0.8 | not measured yet | | | | | | | |
-| coast | low-end | 0.8 | not measured yet | | | | | | | |
+| Place | Plants | 0.8 | 1 | 2 | 3 |
+| --- | --- | --- | --- | --- | --- |
+| grove | normal | not measured yet | | | |
+| grove | low-end | not measured yet | | | |
+| forest | normal | not measured yet | | | |
+| forest | low-end | not measured yet | | | |
+| open | normal | not measured yet | | | |
+| open | low-end | not measured yet | | | |
+| coast | normal | not measured yet | | | |
+| coast | low-end | not measured yet | | | |
 
-### Bias 2 past 100 m, with today's detail inside (0.8/2 against 0.8)
+### Bricks and time at setting 0.8
 
-| Place | Plants | Bricks saved | CPU time saved |
+| Place | Plants | Made | Kept | CPU s | Past 100 m |
+| --- | --- | --- | --- | --- | --- |
+| grove | normal | not measured yet | | | |
+| grove | low-end | not measured yet | | | |
+| forest | normal | not measured yet | | | |
+| forest | low-end | not measured yet | | | |
+| open | normal | not measured yet | | | |
+| open | low-end | not measured yet | | | |
+| coast | normal | not measured yet | | | |
+| coast | low-end | not measured yet | | | |
+
+### CPU time saved against setting 0.8
+
+| Place | Plants | 1 | 2 | 3 | 0.8/2 | 0.8/3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| grove | normal | not measured yet | | | | |
+| forest | normal | not measured yet | | | | |
+| open | normal | not measured yet | | | | |
+| coast | normal | not measured yet | | | | |
+
+### Bricks saved by bias 2 past 100 m, with today's detail inside (0.8/2)
+
+| Place | Plants | Made saved | Kept saved |
 | --- | --- | --- | --- |
-| grove | normal | not measured yet | not measured yet |
-| forest | normal | not measured yet | not measured yet |
-| open | normal | not measured yet | not measured yet |
-| coast | normal | not measured yet | not measured yet |
+| grove | normal | not measured yet | |
+| forest | normal | not measured yet | |
+| open | normal | not measured yet | |
+| coast | normal | not measured yet | |
 
 ### Per level, setting 0.8, normal plants
 
