@@ -1028,6 +1028,9 @@ mod tests {
         }
     }
 
+    /// Where a region that the fill makes meets one that the processor makes, no face between
+    /// solid and air is there that neither maker alone has: no thin gap, and no solid Voxel over
+    /// air (#562). Beside every reason to refuse a region, and on a cube edge.
     #[test]
     fn borders_of_plain_and_refused_regions_have_no_gap_of_their_own() {
         let planet = Planet::new(WorldMap::for_tests(1));
