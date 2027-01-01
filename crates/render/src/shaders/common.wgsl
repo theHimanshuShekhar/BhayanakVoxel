@@ -207,6 +207,37 @@ fn varied_albedo(material: u32, voxel: vec3<i32>) -> vec3<f32> {
     return min(max(turned, vec3<f32>(0.0)) * (1.0 + value * params.z * fade), vec3<f32>(1.0));
 }
 
+// Throwaway (grass texture trial B): the grain of open grass on far, coarse Voxels, whose blades
+// are only paint. `frame.specular.w` packs three strengths in hundredths: near grain + 64 shade +
+// 4096 far grain; 0 is today's picture. `colour` is turned lighter or darker by a hash of the
+// drawn Voxel (its level's cell, so the grain is as coarse as what is drawn) and, near, darkened by
+// `shade` to keep today's mean. Both depend on the distance alone, as today's ground measured
+// (`length(to)` is in Voxels, 20 a metre): the grain goes from near (100 m) to far (350 m) and is
+// gone from 500 m to 1 km, the darkening is gone by 280 m. It also fades out where the drawn Voxel
+// is smaller than a pixel of 1440p output, so it does not shimmer. Levels 0 and 1 have real blades
+// and are left as they are.
+fn grass_grain(colour: vec3<f32>, material: u32, voxel: vec3<i32>, level: u32) -> vec3<f32> {
+    let strengths = u32(frame.specular.w);
+    // Grassy soil, and the grass tufts, blades and straw (materials.toml).
+    let grass = material == 3u || material == 71u || material == 72u || material == 84u
+        || material == 85u || material == 87u || material == 88u;
+    if strengths == 0u || level < 2u || !grass {
+        return colour;
+    }
+    let near = f32(strengths & 63u) / 100.0;
+    let shade = f32((strengths >> 6u) & 63u) / 100.0;
+    let far = f32((strengths >> 12u) & 63u) / 100.0;
+    let cell = voxel >> vec3<u32>(level);
+    let u = f32(hash_voxel(cell + vec3<i32>(i32(level) * 7919)) & 255u) / 255.0 * 2.0 - 1.0;
+    let to = vec3<f32>(voxel - camera.cell.xyz) + vec3<f32>(0.5) - camera.origin.xyz;
+    let away = length(to);
+    let footprint = away * camera.params.x / 720.0;
+    let keep = 1.0 - smoothstep(1.0, 2.0, footprint / f32(1u << level));
+    let grain = mix(near, far, smoothstep(2000.0, 7000.0, away)) * (1.0 - smoothstep(10000.0, 20000.0, away));
+    let dim = shade * (1.0 - smoothstep(2000.0, 5600.0, away));
+    return min(colour * (1.0 - dim) * (1.0 + keep * grain * u), vec3<f32>(1.0));
+}
+
 // The colour of the Voxel's surface before it is lit: the one function that both views take
 // their colours from. Voxels are never more than about a pixel across (the LOD bands, see lod.rs),
 // so the Voxel's own colour variation is drawn at every distance, with no blending towards a
@@ -217,7 +248,7 @@ fn surface_albedo(hit: Hit, flat_colours: bool) -> vec3<f32> {
         return albedo(hit.material);
     }
     // lighting: Per-Voxel colour variation
-    return varied_albedo(hit.material, hit.voxel);
+    return grass_grain(varied_albedo(hit.material, hit.voxel), hit.material, hit.voxel, hit.level);
 }
 
 // Whether a hit of `material` is shaded with smooth computed normals: every Natural Material (see

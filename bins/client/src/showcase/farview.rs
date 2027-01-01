@@ -89,6 +89,7 @@ pub struct Look {
     pub name: &'static str,
     noise_fade: bool,
     haze: u8,
+    grass: [u8; 3],
 }
 
 const fn look(name: &'static str, noise_fade: bool, haze: u8) -> Look {
@@ -96,6 +97,7 @@ const fn look(name: &'static str, noise_fade: bool, haze: u8) -> Look {
         name,
         noise_fade,
         haze,
+        grass: [0; 3],
     }
 }
 
@@ -250,6 +252,47 @@ pub fn queue() -> Vec<Plan> {
         mix("mountains-mix", "mountains"),
         mix("coast-mix", "coast"),
     ]
+}
+
+/// The looks of the grass texture trial (throwaway): today's, then one for every `near:shade:far`
+/// of `BHAYANAK_GRASS_LOOKS` (comma apart, hundredths), so that strengths are tried with no
+/// rebuild.
+fn grass_looks(list: &str) -> Result<Vec<Look>, String> {
+    let mut looks = vec![BASE];
+    for entry in list.split(',').filter(|e| !e.is_empty()) {
+        let parts: Vec<u8> = entry.split(':').filter_map(|p| p.parse().ok()).collect();
+        let grass: [u8; 3] = parts
+            .try_into()
+            .ok()
+            .filter(|g: &[u8; 3]| g.iter().all(|&v| v <= 63))
+            .ok_or_else(|| format!("{entry:?} is not near:shade:far, 0 to 63 each"))?;
+        let name = format!("g{}-s{}-f{}", grass[0], grass[1], grass[2]).leak();
+        looks.push(Look {
+            name,
+            grass,
+            ..BASE
+        });
+    }
+    Ok(looks)
+}
+
+/// The runs of the grass texture trial (throwaway): the forest place at two pixels with the
+/// approved bushes and trunks, with and without the painted grass. Not part of [`queue`]. The long
+/// fill time is for a small machine.
+fn grass_plans() -> Result<Vec<Plan>, String> {
+    let list = std::env::var("BHAYANAK_GRASS_LOOKS").unwrap_or_default();
+    let looks: &'static [Look] = grass_looks(&list)?.leak();
+    Ok([
+        ("grass", "cover,trunk-leaf"),
+        ("grass-paint", "cover,trunk-leaf,grass"),
+    ]
+    .map(|(id, bricks)| Plan {
+        id,
+        place: "forest",
+        bricks,
+        steps: vec![step(TWO_2, looks, &[], 1500.0)],
+    })
+    .to_vec())
 }
 
 /// Whether a run is worth starting: its first setting fits before the planned end.
@@ -475,6 +518,7 @@ fn morning_at(fit: &SkyFit, date: u32, latitude: f64, degrees: f64) -> Option<f6
 fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let plan = queue()
         .into_iter()
+        .chain(grass_plans()?)
         .find(|p| p.id == args.run)
         .ok_or_else(|| format!("no run is called {:?}", args.run))?;
     let bricks = std::env::var("BHAYANAK_FAR_BRICKS").unwrap_or_default();
@@ -697,6 +741,11 @@ impl Session<'_> {
         }
         let mut last = self.gpu.render_upscaled(&camera);
         let gbuffer = self.gpu.gbuffer();
+        if self.plan.id.starts_with("grass") {
+            // For the grass measurements: which pixels are open ground, and how far.
+            let name = format!("{}-{}.gbuf", setting.name, look.name);
+            write_gbuffer(&self.dir.join(name), &gbuffer)?;
+        }
         let far = far_mask(&gbuffer, last.width, last.height);
         let mut change = 0.0;
         for _ in 1..settled {
@@ -799,7 +848,19 @@ fn set_look(look: Look) {
     far_look::set(FarLook {
         noise_fade: look.noise_fade,
         haze: look.haze,
+        grass: look.grass,
     });
+}
+
+/// Width and height (u32), then the depth in Voxels (f32, negative is sky), then the albedo
+/// (RGBA8), all little-endian.
+fn write_gbuffer(path: &Path, gbuffer: &render::GBuffer) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    bytes.extend(gbuffer.width.to_le_bytes());
+    bytes.extend(gbuffer.height.to_le_bytes());
+    bytes.extend(gbuffer.depth.iter().flat_map(|d| d.to_le_bytes()));
+    bytes.extend_from_slice(&gbuffer.albedo);
+    std::fs::write(path, bytes)
 }
 
 fn median(values: &mut [f64]) -> f64 {
@@ -990,6 +1051,18 @@ mod tests {
         let plain = forest.only(|s| s.setting == PLAIN_2);
         assert_eq!(plain.steps[0].fill_s, 150.0);
         assert_eq!(forest.only(|_| true).guess_s(), forest.guess_s());
+    }
+
+    #[test]
+    fn the_grass_looks_are_todays_and_those_of_the_list() {
+        assert_eq!(grass_looks("").unwrap(), [BASE]);
+        let looks = grass_looks("30:10:5,0:12:0").unwrap();
+        assert_eq!(looks.len(), 3);
+        assert_eq!((looks[1].name, looks[1].grass), ("g30-s10-f5", [30, 10, 5]));
+        assert_eq!(looks[2].grass, [0, 12, 0]);
+        for bad in ["1:2", "64:0:0", "a:b:c", "1:2:3:4"] {
+            assert!(grass_looks(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

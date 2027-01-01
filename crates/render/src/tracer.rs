@@ -385,7 +385,8 @@ struct FrameUniform {
     gi_reach: [f32; 4],
     /// The specular tier: 1 if Primary traces the mirror ray of very smooth surfaces; then the
     /// far looks of the throwaway (#791, #792, [`crate::far_look`]): 1 if the Materials' colour
-    /// noise fades with distance, the strength of the low haze (0 to 3), then one unused.
+    /// noise fades with distance, the strength of the low haze (0 to 3), then the grass grain
+    /// (near + 64 shade + 4096 far, in hundredths).
     specular: [f32; 4],
     /// Pre-exposure ([`camera_exposure::pre_exposure_stops`]): what light is multiplied by when
     /// it is stored in a half-float image, what a read is multiplied by to be light again, the
@@ -4654,7 +4655,10 @@ impl Tracer {
                 f32::from(u8::from(self.specular_tier().mirror_rays)),
                 f32::from(u8::from(far_look.noise_fade)),
                 f32::from(far_look.haze),
-                0.0,
+                {
+                    let [near, shade, far] = far_look.grass.map(u32::from);
+                    (near | shade << 6 | far << 12) as f32
+                },
             ],
             pre_exposure: {
                 let scale = camera_exposure::pre_exposure_scale(self.post.light().pre_exposure);

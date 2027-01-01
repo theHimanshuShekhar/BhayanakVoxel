@@ -17,24 +17,28 @@ const PLAIN: FarBricks = FarBricks {
     canopy: false,
     cover: false,
     trunks: Trunks::Bark,
+    grass: false,
 };
 const MIX: FarBricks = FarBricks {
     mix: true,
     canopy: false,
     cover: false,
     trunks: Trunks::Bark,
+    grass: false,
 };
 const CANOPY: FarBricks = FarBricks {
     mix: false,
     canopy: true,
     cover: false,
     trunks: Trunks::Bark,
+    grass: false,
 };
 const BOTH: FarBricks = FarBricks {
     mix: true,
     canopy: true,
     cover: false,
     trunks: Trunks::Bark,
+    grass: false,
 };
 
 /// Voxels of level 0 in a metre.

@@ -1,7 +1,7 @@
 //! Throwaway (#791, #792): the far-view looks that are switched while the client runs. The default
 //! is today's picture.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 /// Which far-view look the next frame is drawn with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10,13 +10,25 @@ pub struct FarLook {
     pub noise_fade: bool,
     /// The strength of the layered distance haze: 0 (today) to 3.
     pub haze: u8,
+    /// The grass texture trial's shader grain near, mean darkening and grain far, in hundredths,
+    /// 0 to 63 each; all 0 is today's picture (`grass_grain` of common.wgsl).
+    pub grass: [u8; 3],
 }
 
 static LOOK: AtomicU8 = AtomicU8::new(0);
+/// [`FarLook::grass`] as the shader reads it: near + 64 shade + 4096 far.
+static GRASS: AtomicU32 = AtomicU32::new(0);
 
 /// Sets the look of the frames drawn from now on.
 pub fn set(look: FarLook) {
     assert!(look.haze <= 3, "haze is {}", look.haze);
+    assert!(
+        look.grass.iter().all(|&g| g <= 63),
+        "grass is {:?}",
+        look.grass
+    );
+    let [near, shade, far] = look.grass.map(u32::from);
+    GRASS.store(near | shade << 6 | far << 12, Ordering::Relaxed);
     LOOK.store(
         u8::from(look.noise_fade) | look.haze << 1,
         Ordering::Relaxed,
@@ -29,6 +41,7 @@ pub fn get() -> FarLook {
     FarLook {
         noise_fade: bits & 1 == 1,
         haze: bits >> 1,
+        grass: [0, 6, 12].map(|at| (GRASS.load(Ordering::Relaxed) >> at & 63) as u8),
     }
 }
 
@@ -110,7 +123,8 @@ mod tests {
             FarLook::default(),
             FarLook {
                 noise_fade: false,
-                haze: 0
+                haze: 0,
+                grass: [0; 3]
             }
         );
         assert!(fades(false, 1.0, 20, 400).iter().all(|&f| f == 1.0));

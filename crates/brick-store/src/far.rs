@@ -17,6 +17,9 @@ pub struct FarBricks {
     pub cover: bool,
     /// #790: how wood that is drawn wider than it is gets its colour.
     pub trunks: Trunks,
+    /// Grass texture trial A: ground that is only painted with grass takes a darker, the ground's
+    /// own or a lighter Material, not the tip's alone.
+    pub grass: bool,
 }
 
 /// What a far Voxel of wood takes in place of its bark, by how much wider than the wood it is.
@@ -34,6 +37,15 @@ pub enum Trunks {
 impl FarBricks {
     /// What `value`, the variable's, asks for. `None` is an unset variable.
     pub fn parse(value: Option<&str>) -> Result<Self, String> {
+        // "grass" alone, or ",grass" after any other choice.
+        let (value, grass) = match value {
+            Some("grass") => (None, true),
+            Some(v) => v
+                .strip_suffix(",grass")
+                .filter(|rest| !rest.is_empty())
+                .map_or((Some(v), false), |rest| (Some(rest), true)),
+            None => (None, false),
+        };
         let (value, trunks) = match value {
             Some("cover,trunk-dark") => (Some("cover"), Trunks::Dark),
             Some("cover,trunk-leaf") => (Some("cover"), Trunks::Leaf),
@@ -50,7 +62,7 @@ impl FarBricks {
                 return Err(format!(
                     "{VARIABLE} is {other:?}: it must be unset, \"\", \"mix\", \"canopy\", \
                      \"mix,canopy\", \"cover\", \"canopy,cover\", \"cover,trunk-dark\" or \
-                     \"cover,trunk-leaf\""
+                     \"cover,trunk-leaf\", each of them with \",grass\" after it, or \"grass\""
                 ));
             }
         };
@@ -59,6 +71,7 @@ impl FarBricks {
             canopy,
             cover,
             trunks,
+            grass,
         })
     }
 
@@ -78,8 +91,8 @@ impl FarBricks {
             match parsed {
                 Ok(far) => {
                     eprintln!(
-                        "far bricks ({VARIABLE}): mix {}, canopy {}, cover {}, trunks {:?}",
-                        far.mix, far.canopy, far.cover, far.trunks
+                        "far bricks ({VARIABLE}): mix {}, canopy {}, cover {}, trunks {:?}, grass {}",
+                        far.mix, far.canopy, far.cover, far.trunks, far.grass
                     );
                     far
                 }
@@ -104,6 +117,7 @@ mod tests {
                 canopy,
                 cover: false,
                 trunks: Trunks::Bark,
+                grass: false,
             })
         };
         let cover = |canopy| {
@@ -112,6 +126,7 @@ mod tests {
                 canopy,
                 cover: true,
                 trunks: Trunks::Bark,
+                grass: false,
             })
         };
         for (value, trunks) in [
@@ -128,7 +143,22 @@ mod tests {
         assert_eq!(FarBricks::parse(Some("mix")), far(true, false));
         assert_eq!(FarBricks::parse(Some("canopy")), far(false, true));
         assert_eq!(FarBricks::parse(Some("mix,canopy")), far(true, true));
-        for bad in ["canopy,mix", "Mix", "mix ", "both", ","] {
+        let grass = |far: Result<FarBricks, String>| far.map(|f| FarBricks { grass: true, ..f });
+        assert_eq!(FarBricks::parse(Some("grass")), grass(far(false, false)));
+        assert_eq!(FarBricks::parse(Some("cover,grass")), grass(cover(false)));
+        assert_eq!(
+            FarBricks::parse(Some("cover,trunk-leaf,grass")),
+            grass(FarBricks::parse(Some("cover,trunk-leaf")))
+        );
+        for bad in [
+            "canopy,mix",
+            ",grass",
+            "grass,cover",
+            "Mix",
+            "mix ",
+            "both",
+            ",",
+        ] {
             assert!(FarBricks::parse(Some(bad)).is_err(), "{bad:?}");
         }
     }

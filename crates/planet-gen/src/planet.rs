@@ -839,6 +839,7 @@ impl Planet {
             hash = crate::test_cache::mix(hash, u64::from(self.far.canopy));
             hash = crate::test_cache::mix(hash, u64::from(self.far.cover));
             hash = crate::test_cache::mix(hash, self.far.trunks as u64);
+            hash = crate::test_cache::mix(hash, u64::from(self.far.grass));
         }
         hash = crate::test_cache::mix(hash, *levels.start() as u64);
         hash = crate::test_cache::mix(hash, *levels.end() as u64);

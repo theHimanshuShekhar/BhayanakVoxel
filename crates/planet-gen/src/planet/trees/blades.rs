@@ -18,6 +18,9 @@
 //! and the hash, the top Voxel the tip's Material or a flower's, leaning by a Voxel in half of
 //! them. 1: the same blade in Voxels twice as wide, so half as many. 2: no geometry; the ground's
 //! surface Voxel under the column takes the top Voxel's Material. Above 2 the ground keeps its own.
+//! With the far-view bushes on, levels 3 and 4 are painted as 2 is. With the grass texture trial A
+//! on ([`brick_store::FarBricks`]), a painted Voxel of level 2 or 3 takes a darker Material, its own
+//! or the tip's by the column's hash and the clumps, so that it keeps a grain.
 //!
 //! The floats are `+ - * /`, `sqrt` and comparisons only (ADR 0003).
 
@@ -55,6 +58,12 @@ const GREEN: ([Material; 3], Material) = ([GRASS_TUFT, GRASS_TUFT, DEEP_GRASS], 
 /// The blades of dry ground.
 const DRY: ([Material; 3], Material) = ([DRY_GRASS_TUFT, STRAW_GRASS, DRY_GRASS_TUFT], STRAW_TIP);
 const FLOWERS: [Material; 4] = [PINK_FLOWERS, YELLOW_FLOWERS, WHITE_FLOWERS, BLUE_FLOWERS];
+/// Grass texture trial A: for levels 2 and 3, the shares of the painted ground that are darker and
+/// that keep the ground's own Material (the rest takes the tip's). Level 4 keeps the tip's
+/// everywhere: there today's picture has no more grain than that.
+const PAINT: [(f64, f64); 2] = [(0.3, 0.1), (0.08, 0.02)];
+/// How far the clumps move those shares.
+const PAINT_CLUMP: f64 = 0.5;
 
 /// What a blade does to a Voxel.
 #[derive(Clone, Copy)]
@@ -325,7 +334,7 @@ impl Planet {
             if ground + f64::from(eval.height) + w < radii.0 || ground - 3.0 * w - 1.0 > radii.1 {
                 return;
             }
-            let blade = Blade {
+            let mut blade = Blade {
                 up,
                 ground,
                 height: u64::from(eval.height),
@@ -336,6 +345,12 @@ impl Planet {
             };
             let drawn = marks.len();
             let paint = (level >= COVER_MAX_LEVEL).then_some(0.5);
+            let shares = paint.and_then(|_| PAINT.get(level - COVER_MAX_LEVEL));
+            if let Some(&shares) =
+                shares.filter(|_| self.far.grass && !FLOWERS.contains(&blade.tip))
+            {
+                blade.tip = self.painted(face, column, &blade, shares);
+            }
             draw(&blade, level, paint, first, n, &mut marks);
             if marks.len() == drawn {
                 return;
@@ -367,6 +382,30 @@ impl Planet {
             }
         });
         marks
+    }
+
+    /// Grass texture trial A: what a column of grass paints its ground with.
+    fn painted(
+        &self,
+        face: i32,
+        column: [i32; 2],
+        blade: &Blade,
+        (dark, ground): (f64, f64),
+    ) -> Material {
+        let seed = self.map.seed() ^ BLADE_SALT;
+        let own = part(crate::hash(seed ^ 2, [column[0], column[1], face]), 0);
+        let at = own + (clump(seed, face, column[0], column[1]) - 0.5) * PAINT_CLUMP;
+        if at < dark {
+            if blade.tip == DRY.1 {
+                DRY_GRASS_TUFT
+            } else {
+                DEEP_GRASS
+            }
+        } else if at < dark + ground {
+            blade.surface
+        } else {
+            blade.tip
+        }
     }
 
     /// The trees whose crown may stand over a blade of the box of [`Planet::blade_marks`].
@@ -1022,6 +1061,49 @@ mod tests {
         let zero = changed(&full, 0).len() as f64 / bricks(0).len() as f64;
         let coarse = one.len() as f64 / bricks(1).len() as f64;
         assert!(coarse < 3.0 * zero, "{coarse} a brick against {zero}");
+    }
+
+    #[test]
+    fn the_painted_grass_trial_changes_only_painted_ground_and_has_three_shades() {
+        let full = planet().clone().with_cover_density(1.0);
+        let painted = full.clone().with_far_bricks(FarBricks {
+            grass: true,
+            ..FarBricks::default()
+        });
+        for level in [0, 1] {
+            assert_eq!(changed(&painted, level), changed(&full, level));
+        }
+        let (mut dark, mut ground, mut light) = (0, 0, 0);
+        for &coord in &bricks(COVER_MAX_LEVEL) {
+            let samples = Samples::new(COVER_MAX_LEVEL, coord);
+            let (bare, with) = grown(&painted, COVER_MAX_LEVEL, coord);
+            let (_, plain) = grown(&full, COVER_MAX_LEVEL, coord);
+            for at in 0..512 {
+                let local = [at % 8, at / 8 % 8, at / 64].map(|c| c as u8);
+                let (was, is) = (plain.get(local), with.get(local));
+                // The same Voxels are painted: only the shade of the grass is another.
+                if was == bare.get(local) {
+                    assert_eq!(is, was);
+                } else if was == Some(GREEN.1) {
+                    match is {
+                        Some(DEEP_GRASS) => dark += 1,
+                        is if is == bare.get(local) => ground += 1,
+                        Some(m) if m == GREEN.1 => light += 1,
+                        other => panic!("{other:?}"),
+                    }
+                }
+                let point = samples.at(local);
+                assert_eq!(
+                    painted.blade_at(COVER_MAX_LEVEL, point, bare.get(local)),
+                    is
+                );
+            }
+        }
+        let all = dark + ground + light;
+        assert!(
+            dark * 5 > all && ground * 20 > all && light * 2 > all,
+            "{dark} dark, {ground} ground and {light} light"
+        );
     }
 
     #[test]
