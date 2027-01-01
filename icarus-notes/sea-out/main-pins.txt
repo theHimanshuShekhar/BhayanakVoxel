@@ -1,0 +1,42 @@
+   Compiling brick-store v0.1.0 (~/.cache/bvx-before-sea/crates/brick-store)
+   Compiling planet-gen v0.1.0 (~/.cache/bvx-before-sea/crates/planet-gen)
+   Compiling materials v0.1.0 (~/.cache/bvx-before-sea/crates/materials)
+    Finished `release` profile [optimized] target(s) in 17.37s
+     Running tests/golden.rs (target/release/deps/golden-c739bbb335ffdfa1)
+
+running 22 tests
+test golden_generator_version ... ok
+test golden_brick_hashes ... ok
+test golden_biome_table_hash ... ok
+test golden_caves_hash ... ok
+test golden_province_table_hash ... ok
+test golden_planet_brick_hashes ... ok
+test golden_crystal_brick_hashes ... ok
+test golden_crystal_clusters_hash ... ok
+test golden_region_hash ... ok
+test noise_golden::golden_noise_hash ... ok
+test print_cover_goldens ... ignored, prints the data of the cover goldens
+test print_plant_goldens ... ignored, prints the data of the plants goldens
+test print_plant_rich_boxes ... ignored, prints the plant-rich boxes of some Biomes
+test golden_world_map_hash ... ok
+test golden_cover_brick_hashes ... ok
+test golden_weather_hash ... ok
+test golden_place_brick_hashes ... ok
+test golden_coarse_brick_hashes ... ok
+test golden_cover_hash ... ok
+test golden_spawn ... ok
+test golden_plant_brick_hashes ... ok
+test golden_plants_hash ... ok
+
+test result: ok. 19 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.70s
+
+     Running tests/pinned_bricks.rs (target/release/deps/pinned_bricks-037e3c0db8745280)
+
+running 4 tests
+test the_coarsest_bricks_are_the_pinned_ones ... ok
+test coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones ... ok
+test plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_ones ... ok
+test every_level_is_the_pinned_one_at_any_thread_count_and_order ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.15s
+

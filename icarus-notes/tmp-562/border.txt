@@ -1,0 +1,13 @@
+   Compiling planet-gen v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/planet-gen)
+    Finished `release` profile [optimized] target(s) in 32.55s
+     Running unittests src/lib.rs (target/release/deps/planet_gen-4cd3a2d618cc57e7)
+
+running 1 test
+test planet::filled::tests::the_ice_at_a_freezing_border_is_the_same_by_every_path has been running for over 60 seconds
+level 5: 1620 bricks, 594 with ice, 388 proved see-through
+level 6: 1620 bricks, 557 with ice, 344 proved see-through
+level 7: 1620 bricks, 584 with ice, 370 proved see-through
+test planet::filled::tests::the_ice_at_a_freezing_border_is_the_same_by_every_path ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 710 filtered out; finished in 82.22s
+

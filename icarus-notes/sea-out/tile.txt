@@ -1,0 +1,5 @@
+== main run 1, load 16.29, core 12
+level 0: 64 inland tiles, 135.3 µs a tile
+level 3: 64 inland tiles, 116.8 µs a tile
+level 5: 64 inland tiles, 128.9 µs a tile
+== branch run 1, load 7.45, core 12

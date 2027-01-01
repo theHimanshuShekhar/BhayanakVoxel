@@ -1,0 +1,5 @@
+    Checking wgpu-core v30.0.1
+    Checking wgpu v30.0.1
+    Checking egui-wgpu v0.37.0
+    Checking render v0.1.0 (~/.t3/worktrees/bhayanakvoxel/t3-19df4b6e-074b209e66f47784/crates/render)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.51s

@@ -1,0 +1,6 @@
+[[shot]]
+name = "reef coast wide"
+sun = 45
+at = { lat = -16.028778, lon = -34.965828, height = 30, from = "sea" }
+look = { lat = -16.015052, lon = -34.929685, height = -2, from = "sea" }
+

@@ -1,0 +1,18 @@
+
+running 6 tests
+test rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall ... ok
+test rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces ... ok
+test world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude ... ok
+test world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise ... ok
+test planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few ... ok
+test planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river has been running for over 60 seconds
+test planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 451 filtered out; finished in 93.23s
+
+   Compiling machine v0.1.0 (~/.cache/bvx-bisect-673/crates/machine)
+   Compiling brick-store v0.1.0 (~/.cache/bvx-bisect-673/crates/brick-store)
+   Compiling materials v0.1.0 (~/.cache/bvx-bisect-673/crates/materials)
+   Compiling planet-gen v0.1.0 (~/.cache/bvx-bisect-673/crates/planet-gen)
+    Finished `release` profile [optimized] target(s) in 20.78s
+     Running unittests src/lib.rs (~/.t3/worktrees/bhayanakvoxel/t3-19df4b6e-074b209e66f47784/target/release/deps/planet_gen-22d5699abeac1bd4)

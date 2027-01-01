@@ -1,0 +1,1 @@
+- [Full planet-gen test time on icarus](icarus-full-planet-gen-test-time.md) — over 30 min under load; set the background timeout to 2 h

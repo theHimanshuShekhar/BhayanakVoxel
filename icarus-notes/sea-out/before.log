@@ -1,0 +1,39 @@
+coast: -0.62959,75.42258
+open: 0.00000,89.42704
+reef: -6.12079,85.58584
+ice: -55.76633,94.97483
+reef level 0: 38.30% of the floor
+shore level 0: 98.15% land
+reef level 1: 38.29% of the floor
+shore level 1: 76.04% land
+reef level 2: 38.32% of the floor
+shore level 2: 54.27% land
+reef level 3: 37.41% of the floor
+shore level 3: 49.37% land
+reef level 4: 37.42% of the floor
+shore level 4: 50.54% land
+reef level 5: 37.24% of the floor
+shore level 5: 51.88% land
+reef level 6: 36.32% of the floor
+shore level 6: 52.23% land
+reef level 7: 36.65% of the floor
+shore level 7: 57.67% land
+reef level 8: 67.36% of the floor
+shore level 8: 64.65% land
+ice level 0: 86.69% of the sea
+ice level 1: 91.98% of the sea
+ice level 2: 94.07% of the sea
+ice level 3: 95.09% of the sea
+ice level 4: 81.77% of the sea
+ice level 5: 81.56% of the sea
+ice level 6: 80.47% of the sea
+ice level 7: 63.96% of the sea
+ice level 8: 49.73% of the sea
+time coast level 0: 685 bricks in 0.166 s, 242.5 us each
+time coast level 2: 749 bricks in 0.220 s, 294.2 us each
+time coast level 4: 809 bricks in 0.273 s, 337.2 us each
+time coast level 6: 805 bricks in 0.472 s, 586.0 us each
+time open sea level 0: 2359 bricks in 0.198 s, 83.9 us each
+time open sea level 2: 2187 bricks in 0.212 s, 97.1 us each
+time open sea level 4: 2206 bricks in 0.196 s, 89.0 us each
+time open sea level 6: 2198 bricks in 0.132 s, 60.0 us each

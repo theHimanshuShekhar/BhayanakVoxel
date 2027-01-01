@@ -1,0 +1,79 @@
+
+running 7 tests
+test planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope ... FAILED
+test rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall ... FAILED
+test planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few ... FAILED
+test rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces ... FAILED
+test world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude ... FAILED
+test world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise ... FAILED
+test planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river ... FAILED
+
+failures:
+
+---- planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope stdout ----
+
+thread 'planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope' (46810) panicked at crates/planet-gen/src/planet/tests/bands_tests.rs:227:9:
+canyon wall: only 0 checked the step
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall stdout ----
+781 edges, 419912 samples, 0 dry by a fall, 0 dry away from a fall, 1 shallow away from a fall
+
+thread 'rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall' (46857) panicked at crates/planet-gen/src/rivers.rs:2473:9:
+assertion `left == right` failed: 1 shallow centreline samples away from a fall: first 1 33 170 at t=0.05: depth 0.090 m < 0.100 m (hw 15.70 m)
+  left: 1
+ right: 0
+
+---- planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few stdout ----
+level 1: 26 of 3302 exposed Voxels differ, 0.0079 (23 are air in the pyramid)
+level 2: 19 of 3115 exposed Voxels differ, 0.0061 (18 are air in the pyramid)
+level 3: 71 of 3126 exposed Voxels differ, 0.0227 (4 are air in the pyramid)
+
+thread 'planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few' (46809) panicked at crates/planet-gen/src/planet.rs:4636:13:
+level 3: 0.022712731925783748
+
+---- rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces stdout ----
+
+thread 'rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces' (46897) panicked at crates/planet-gen/src/rivers.rs:2524:37:
+48505.539172220924 48400.23497492427 at -25 0 size 1024 texel 3 246 28 k 6
+
+---- world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude stdout ----
+
+thread 'world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude' (46899) panicked at crates/planet-gen/src/world_map.rs:4841:13:
+assertion `left == right` failed
+  left: BiomeId(26)
+ right: BiomeId(17)
+
+---- world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise stdout ----
+
+thread 'world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise' (46949) panicked at crates/planet-gen/src/world_map.rs:4154:9:
+steeper with each preset: [0.041545606369106175, 0.04153128003295044, 0.04478773315024602]
+
+---- planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river stdout ----
+without the beds: 19490 profiles: 19 cliffs, 4 steps, 0 walls, 0 deep, worst (5.498334029818944, "1 60 226 probe 2 at 11.25 m")
+with the beds: 19490 profiles: 10740 cliffs, 3868 steps, 0 walls, 0 deep, worst (14.737269252254464, "3 135 96 probe 2 at 209 m")
+
+thread 'planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river' (46811) panicked at crates/planet-gen/src/planet/tests/river_tests.rs:406:5:
+assertion `left == right` failed: worst (5.498334029818944, "1 60 226 probe 2 at 11.25 m")
+  left: (19, 4, 0, 0)
+ right: (0, 0, 0, 0)
+
+
+failures:
+    planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few
+    planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope
+    planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river
+    rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall
+    rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces
+    world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude
+    world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 664 filtered out; finished in 40.17s
+
+   Compiling machine v0.1.0 (~/.cache/bvx-bisect-673/crates/machine)
+   Compiling planet-gen v0.1.0 (~/.cache/bvx-bisect-673/crates/planet-gen)
+   Compiling brick-store v0.1.0 (~/.cache/bvx-bisect-673/crates/brick-store)
+   Compiling materials v0.1.0 (~/.cache/bvx-bisect-673/crates/materials)
+    Finished `release` profile [optimized] target(s) in 41.62s
+     Running unittests src/lib.rs (~/.t3/worktrees/bhayanakvoxel/t3-19df4b6e-074b209e66f47784/target/release/deps/planet_gen-4cd3a2d618cc57e7)
+error: test failed, to rerun pass `-p planet-gen --lib`

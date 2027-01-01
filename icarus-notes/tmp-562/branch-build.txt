@@ -1,0 +1,2 @@
+   Compiling client v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/bins/client)
+    Finished `release` profile [optimized] target(s) in 14.11s

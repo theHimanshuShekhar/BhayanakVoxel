@@ -1,0 +1,48 @@
+== run 1 old, load 35.88 23.37 19.67
+time coast level 7: 796 bricks in 1.566 s, 1967.4 us each
+time coast level 8: 762 bricks in 7.501 s, 9844.2 us each
+== run 1 new, load 17.16 20.69 19.13
+time coast level 7: 796 bricks in 1.416 s, 1778.7 us each
+time coast level 8: 762 bricks in 7.072 s, 9280.7 us each
+== run 2 old, load 15.35 19.26 18.80
+time coast level 7: 796 bricks in 1.100 s, 1382.4 us each
+time coast level 8: 762 bricks in 6.090 s, 7991.6 us each
+== run 2 new, load 18.00 19.30 18.89
+time coast level 7: 796 bricks in 1.027 s, 1290.7 us each
+time coast level 8: 762 bricks in 6.828 s, 8960.7 us each
+== run 3 old, load 16.95 18.95 18.84
+time coast level 7: 796 bricks in 1.481 s, 1860.2 us each
+time coast level 8: 762 bricks in 5.261 s, 6904.4 us each
+== run 3 new, load 16.89 18.76 18.82
+time coast level 7: 796 bricks in 1.016 s, 1277.0 us each
+time coast level 8: 762 bricks in 4.374 s, 5740.7 us each
+== run 4 old, load 14.87 17.82 18.49
+time coast level 7: 796 bricks in 0.975 s, 1225.2 us each
+time coast level 8: 762 bricks in 4.437 s, 5822.8 us each
+== run 4 new, load 14.03 16.98 18.13
+time coast level 7: 796 bricks in 0.908 s, 1140.8 us each
+time coast level 8: 762 bricks in 4.417 s, 5797.0 us each
+== run 5 old, load 14.91 16.66 17.90
+time coast level 7: 796 bricks in 1.067 s, 1340.8 us each
+time coast level 8: 762 bricks in 4.825 s, 6332.6 us each
+== run 5 new, load 18.59 17.34 18.00
+time coast level 7: 796 bricks in 0.988 s, 1241.0 us each
+time coast level 8: 762 bricks in 5.093 s, 6684.2 us each
+== run 6 old, load 22.17 19.48 18.73
+time coast level 7: 796 bricks in 1.074 s, 1349.2 us each
+time coast level 8: 762 bricks in 6.419 s, 8423.4 us each
+== run 6 new, load 21.31 20.64 19.28
+time coast level 7: 796 bricks in 0.986 s, 1239.1 us each
+time coast level 8: 762 bricks in 6.389 s, 8384.3 us each
+== run 7 old, load 23.15 21.86 19.91
+time coast level 7: 796 bricks in 1.071 s, 1345.0 us each
+time coast level 8: 762 bricks in 6.645 s, 8720.2 us each
+== run 7 new, load 24.26 23.10 20.62
+time coast level 7: 796 bricks in 1.023 s, 1285.7 us each
+time coast level 8: 762 bricks in 4.838 s, 6349.2 us each
+== run 8 old, load 25.94 24.47 21.43
+time coast level 7: 796 bricks in 1.158 s, 1455.2 us each
+time coast level 8: 762 bricks in 5.359 s, 7032.7 us each
+== run 8 new, load 25.01 25.09 22.06
+time coast level 7: 796 bricks in 0.982 s, 1233.7 us each
+time coast level 8: 762 bricks in 6.112 s, 8021.0 us each

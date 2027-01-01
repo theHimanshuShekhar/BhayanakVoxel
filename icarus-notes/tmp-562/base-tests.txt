@@ -1,0 +1,16 @@
+test planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope ... FAILED
+test world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude ... FAILED
+test world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise ... FAILED
+test planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few ... FAILED
+thread 'planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope' (681422) panicked at crates/planet-gen/src/planet/tests/bands_tests.rs:227:9:
+thread 'world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude' (681423) panicked at crates/planet-gen/src/world_map.rs:4841:13:
+  left: BiomeId(26)
+ right: BiomeId(17)
+thread 'world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise' (681424) panicked at crates/planet-gen/src/world_map.rs:4154:9:
+thread 'planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few' (681421) panicked at crates/planet-gen/src/planet.rs:4836:13:
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 692 filtered out; finished in 2.83s
+error: test failed, to rerun pass `-p planet-gen --lib`
+error: 1 target failed:
+test result: ok. 19 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 4.86s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34.79s
+done

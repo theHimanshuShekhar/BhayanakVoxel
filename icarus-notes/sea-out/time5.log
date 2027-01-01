@@ -1,0 +1,114 @@
+== run 1 old, load 16.67 12.69 16.81
+time coast level 0: 685 bricks in 0.256 s, 374.3 us each
+time coast level 1: 712 bricks in 0.339 s, 475.4 us each
+time coast level 2: 749 bricks in 0.350 s, 467.1 us each
+time coast level 3: 794 bricks in 0.351 s, 441.9 us each
+time coast level 4: 809 bricks in 0.417 s, 515.7 us each
+time coast level 5: 821 bricks in 0.460 s, 560.0 us each
+time coast level 6: 805 bricks in 0.724 s, 899.0 us each
+time coast level 7: 796 bricks in 2.747 s, 3450.4 us each
+time coast level 8: 762 bricks in 12.967 s, 17017.4 us each
+time open sea level 0: 2359 bricks in 0.298 s, 126.4 us each
+time open sea level 1: 2191 bricks in 0.349 s, 159.5 us each
+time open sea level 2: 2187 bricks in 0.320 s, 146.2 us each
+time open sea level 3: 2201 bricks in 0.324 s, 147.1 us each
+time open sea level 4: 2206 bricks in 0.308 s, 139.7 us each
+time open sea level 5: 2227 bricks in 0.274 s, 123.1 us each
+time open sea level 6: 2198 bricks in 0.280 s, 127.2 us each
+time open sea level 7: 2296 bricks in 0.260 s, 113.4 us each
+time open sea level 8: 2191 bricks in 0.345 s, 157.3 us each
+== run 1 new, load 19.13 17.29 17.86
+time coast level 0: 685 bricks in 0.109 s, 158.5 us each
+time coast level 1: 712 bricks in 0.120 s, 168.5 us each
+time coast level 2: 749 bricks in 0.131 s, 174.9 us each
+time coast level 3: 794 bricks in 0.118 s, 148.3 us each
+time coast level 4: 809 bricks in 0.160 s, 197.6 us each
+time coast level 5: 821 bricks in 0.207 s, 252.5 us each
+time coast level 6: 805 bricks in 0.481 s, 597.0 us each
+time coast level 7: 796 bricks in 1.971 s, 2476.5 us each
+time coast level 8: 762 bricks in 9.882 s, 12968.7 us each
+time open sea level 0: 2359 bricks in 0.068 s, 28.8 us each
+time open sea level 1: 2191 bricks in 0.068 s, 30.9 us each
+time open sea level 2: 2187 bricks in 0.065 s, 29.9 us each
+time open sea level 3: 2201 bricks in 0.064 s, 29.2 us each
+time open sea level 4: 2206 bricks in 0.065 s, 29.5 us each
+time open sea level 5: 2227 bricks in 0.066 s, 29.6 us each
+time open sea level 6: 2198 bricks in 0.100 s, 45.7 us each
+time open sea level 7: 2296 bricks in 0.061 s, 26.6 us each
+time open sea level 8: 2191 bricks in 0.105 s, 48.0 us each
+== run 2 old, load 19.77 19.40 18.69
+time coast level 0: 685 bricks in 0.251 s, 366.9 us each
+time coast level 1: 712 bricks in 0.339 s, 476.5 us each
+time coast level 2: 749 bricks in 0.351 s, 468.7 us each
+time coast level 3: 794 bricks in 0.418 s, 526.7 us each
+time coast level 4: 809 bricks in 0.449 s, 554.7 us each
+time coast level 5: 821 bricks in 0.501 s, 610.5 us each
+time coast level 6: 805 bricks in 0.940 s, 1167.2 us each
+time coast level 7: 796 bricks in 2.317 s, 2910.4 us each
+time coast level 8: 762 bricks in 13.254 s, 17393.4 us each
+time open sea level 0: 2359 bricks in 0.296 s, 125.6 us each
+time open sea level 1: 2191 bricks in 0.349 s, 159.3 us each
+time open sea level 2: 2187 bricks in 0.319 s, 145.9 us each
+time open sea level 3: 2201 bricks in 0.325 s, 147.5 us each
+time open sea level 4: 2206 bricks in 0.308 s, 139.8 us each
+time open sea level 5: 2227 bricks in 0.275 s, 123.5 us each
+time open sea level 6: 2198 bricks in 0.281 s, 128.0 us each
+time open sea level 7: 2296 bricks in 0.262 s, 114.2 us each
+time open sea level 8: 2191 bricks in 0.433 s, 197.6 us each
+== run 2 new, load 19.03 19.27 18.89
+time coast level 0: 685 bricks in 0.109 s, 158.8 us each
+time coast level 1: 712 bricks in 0.120 s, 167.9 us each
+time coast level 2: 749 bricks in 0.131 s, 174.5 us each
+time coast level 3: 794 bricks in 0.119 s, 150.0 us each
+time coast level 4: 809 bricks in 0.159 s, 196.9 us each
+time coast level 5: 821 bricks in 0.209 s, 254.2 us each
+time coast level 6: 805 bricks in 0.481 s, 597.6 us each
+time coast level 7: 796 bricks in 2.731 s, 3431.1 us each
+time coast level 8: 762 bricks in 13.294 s, 17445.8 us each
+time open sea level 0: 2359 bricks in 0.068 s, 28.8 us each
+time open sea level 1: 2191 bricks in 0.068 s, 30.9 us each
+time open sea level 2: 2187 bricks in 0.066 s, 30.0 us each
+time open sea level 3: 2201 bricks in 0.064 s, 29.2 us each
+time open sea level 4: 2206 bricks in 0.065 s, 29.4 us each
+time open sea level 5: 2227 bricks in 0.065 s, 29.3 us each
+time open sea level 6: 2198 bricks in 0.101 s, 45.8 us each
+time open sea level 7: 2296 bricks in 0.061 s, 26.7 us each
+time open sea level 8: 2191 bricks in 0.105 s, 48.1 us each
+== run 3 old, load 18.21 19.21 19.04
+time coast level 0: 685 bricks in 0.256 s, 374.1 us each
+time coast level 1: 712 bricks in 0.340 s, 476.9 us each
+time coast level 2: 749 bricks in 0.387 s, 516.8 us each
+time coast level 3: 794 bricks in 0.471 s, 592.9 us each
+time coast level 4: 809 bricks in 0.549 s, 678.2 us each
+time coast level 5: 821 bricks in 0.463 s, 564.3 us each
+time coast level 6: 805 bricks in 1.015 s, 1260.3 us each
+time coast level 7: 796 bricks in 2.876 s, 3613.5 us each
+time coast level 8: 762 bricks in 13.224 s, 17354.6 us each
+time open sea level 0: 2359 bricks in 0.382 s, 162.1 us each
+time open sea level 1: 2191 bricks in 0.505 s, 230.3 us each
+time open sea level 2: 2187 bricks in 0.370 s, 169.2 us each
+time open sea level 3: 2201 bricks in 0.325 s, 147.8 us each
+time open sea level 4: 2206 bricks in 0.443 s, 200.7 us each
+time open sea level 5: 2227 bricks in 0.276 s, 123.8 us each
+time open sea level 6: 2198 bricks in 0.344 s, 156.4 us each
+time open sea level 7: 2296 bricks in 0.263 s, 114.5 us each
+time open sea level 8: 2191 bricks in 0.347 s, 158.4 us each
+== run 3 new, load 16.36 18.39 18.84
+time coast level 0: 685 bricks in 0.106 s, 154.5 us each
+time coast level 1: 712 bricks in 0.119 s, 166.5 us each
+time coast level 2: 749 bricks in 0.128 s, 170.9 us each
+time coast level 3: 794 bricks in 0.115 s, 144.4 us each
+time coast level 4: 809 bricks in 0.158 s, 195.1 us each
+time coast level 5: 821 bricks in 0.204 s, 249.0 us each
+time coast level 6: 805 bricks in 0.490 s, 608.4 us each
+time coast level 7: 796 bricks in 2.647 s, 3324.8 us each
+time coast level 8: 762 bricks in 13.227 s, 17358.6 us each
+time open sea level 0: 2359 bricks in 0.068 s, 28.8 us each
+time open sea level 1: 2191 bricks in 0.068 s, 30.9 us each
+time open sea level 2: 2187 bricks in 0.066 s, 30.0 us each
+time open sea level 3: 2201 bricks in 0.064 s, 29.3 us each
+time open sea level 4: 2206 bricks in 0.065 s, 29.5 us each
+time open sea level 5: 2227 bricks in 0.065 s, 29.3 us each
+time open sea level 6: 2198 bricks in 0.101 s, 46.1 us each
+time open sea level 7: 2296 bricks in 0.061 s, 26.6 us each
+time open sea level 8: 2191 bricks in 0.105 s, 47.8 us each

@@ -1,0 +1,24 @@
+[[shot]]
+name = "reef coast low"
+sun = 45
+at = { lat = -16.020868, lon = -34.942385, height = 5, from = "sea" }
+look = { lat = -16.015160, lon = -34.929100, height = -2, from = "sea" }
+
+[[shot]]
+name = "reef coast wide"
+sun = 45
+at = { lat = -16.028778, lon = -34.965828, height = 30, from = "sea" }
+look = { lat = -16.015052, lon = -34.929685, height = -2, from = "sea" }
+
+[[shot]]
+name = "frozen edge low"
+sun = 45
+at = { lat = 56.739981, lon = 124.700801, height = 6, from = "sea" }
+look = { lat = 56.748591, lon = 124.673672, height = 0, from = "sea" }
+
+[[shot]]
+name = "frozen edge high"
+sun = 45
+at = { lat = 56.702602, lon = 124.818215, height = 90, from = "sea" }
+look = { lat = 56.762928, lon = 124.628430, height = 0, from = "sea" }
+

@@ -1,0 +1,152 @@
+== run 1 old, load 11.24 16.57 19.92
+time coast level 0: 685 bricks in 0.122 s, 177.6 us each
+time coast level 1: 712 bricks in 0.165 s, 231.2 us each
+time coast level 2: 749 bricks in 0.168 s, 224.0 us each
+time coast level 3: 794 bricks in 0.171 s, 215.9 us each
+time coast level 4: 809 bricks in 0.201 s, 248.0 us each
+time coast level 5: 821 bricks in 0.303 s, 369.2 us each
+time coast level 6: 805 bricks in 0.346 s, 429.7 us each
+time coast level 7: 796 bricks in 0.990 s, 1244.2 us each
+time coast level 8: 762 bricks in 4.461 s, 5854.7 us each
+time open sea level 0: 2359 bricks in 0.143 s, 60.6 us each
+time open sea level 1: 2191 bricks in 0.165 s, 75.5 us each
+time open sea level 2: 2187 bricks in 0.152 s, 69.5 us each
+time open sea level 3: 2201 bricks in 0.155 s, 70.4 us each
+time open sea level 4: 2206 bricks in 0.208 s, 94.2 us each
+time open sea level 5: 2227 bricks in 0.131 s, 59.0 us each
+time open sea level 6: 2198 bricks in 0.142 s, 64.4 us each
+time open sea level 7: 2296 bricks in 0.136 s, 59.3 us each
+time open sea level 8: 2191 bricks in 0.163 s, 74.5 us each
+== run 1 new, load 15.56 16.53 19.40
+time coast level 0: 685 bricks in 0.057 s, 82.6 us each
+time coast level 1: 712 bricks in 0.061 s, 86.1 us each
+time coast level 2: 749 bricks in 0.066 s, 88.7 us each
+time coast level 3: 794 bricks in 0.060 s, 75.5 us each
+time coast level 4: 809 bricks in 0.080 s, 98.5 us each
+time coast level 5: 821 bricks in 0.139 s, 169.1 us each
+time coast level 6: 805 bricks in 0.230 s, 285.9 us each
+time coast level 7: 796 bricks in 0.922 s, 1158.6 us each
+time coast level 8: 762 bricks in 4.456 s, 5847.2 us each
+time open sea level 0: 2359 bricks in 0.034 s, 14.5 us each
+time open sea level 1: 2191 bricks in 0.034 s, 15.4 us each
+time open sea level 2: 2187 bricks in 0.033 s, 15.1 us each
+time open sea level 3: 2201 bricks in 0.032 s, 14.7 us each
+time open sea level 4: 2206 bricks in 0.033 s, 14.8 us each
+time open sea level 5: 2227 bricks in 0.033 s, 14.8 us each
+time open sea level 6: 2198 bricks in 0.050 s, 22.8 us each
+time open sea level 7: 2296 bricks in 0.031 s, 13.4 us each
+time open sea level 8: 2191 bricks in 0.055 s, 25.0 us each
+== run 2 old, load 16.03 16.57 19.00
+time coast level 0: 685 bricks in 0.124 s, 181.2 us each
+time coast level 1: 712 bricks in 0.169 s, 238.0 us each
+time coast level 2: 749 bricks in 0.172 s, 230.2 us each
+time coast level 3: 794 bricks in 0.173 s, 217.8 us each
+time coast level 4: 809 bricks in 0.206 s, 254.9 us each
+time coast level 5: 821 bricks in 0.228 s, 277.6 us each
+time coast level 6: 805 bricks in 0.355 s, 440.7 us each
+time coast level 7: 796 bricks in 1.026 s, 1289.2 us each
+time coast level 8: 762 bricks in 4.744 s, 6225.7 us each
+time open sea level 0: 2359 bricks in 0.152 s, 64.6 us each
+time open sea level 1: 2191 bricks in 0.175 s, 79.7 us each
+time open sea level 2: 2187 bricks in 0.156 s, 71.4 us each
+time open sea level 3: 2201 bricks in 0.159 s, 72.3 us each
+time open sea level 4: 2206 bricks in 0.151 s, 68.4 us each
+time open sea level 5: 2227 bricks in 0.135 s, 60.5 us each
+time open sea level 6: 2198 bricks in 0.139 s, 63.0 us each
+time open sea level 7: 2296 bricks in 0.133 s, 58.0 us each
+time open sea level 8: 2191 bricks in 0.169 s, 77.2 us each
+== run 2 new, load 16.83 17.06 18.81
+time coast level 0: 685 bricks in 0.059 s, 86.6 us each
+time coast level 1: 712 bricks in 0.065 s, 91.2 us each
+time coast level 2: 749 bricks in 0.071 s, 94.7 us each
+time coast level 3: 794 bricks in 0.082 s, 103.7 us each
+time coast level 4: 809 bricks in 0.086 s, 106.1 us each
+time coast level 5: 821 bricks in 0.116 s, 141.3 us each
+time coast level 6: 805 bricks in 0.254 s, 315.8 us each
+time coast level 7: 796 bricks in 1.044 s, 1311.2 us each
+time coast level 8: 762 bricks in 4.992 s, 6550.8 us each
+time open sea level 0: 2359 bricks in 0.037 s, 15.7 us each
+time open sea level 1: 2191 bricks in 0.037 s, 16.7 us each
+time open sea level 2: 2187 bricks in 0.035 s, 15.8 us each
+time open sea level 3: 2201 bricks in 0.034 s, 15.4 us each
+time open sea level 4: 2206 bricks in 0.034 s, 15.6 us each
+time open sea level 5: 2227 bricks in 0.035 s, 15.6 us each
+time open sea level 6: 2198 bricks in 0.053 s, 24.0 us each
+time open sea level 7: 2296 bricks in 0.032 s, 14.1 us each
+time open sea level 8: 2191 bricks in 0.055 s, 24.9 us each
+== run 3 old, load 16.64 17.12 18.58
+time coast level 0: 685 bricks in 0.128 s, 187.6 us each
+time coast level 1: 712 bricks in 0.173 s, 243.7 us each
+time coast level 2: 749 bricks in 0.178 s, 237.7 us each
+time coast level 3: 794 bricks in 0.180 s, 226.3 us each
+time coast level 4: 809 bricks in 0.213 s, 263.5 us each
+time coast level 5: 821 bricks in 0.236 s, 287.1 us each
+time coast level 6: 805 bricks in 0.368 s, 457.2 us each
+time coast level 7: 796 bricks in 1.070 s, 1343.8 us each
+time coast level 8: 762 bricks in 4.831 s, 6339.4 us each
+time open sea level 0: 2359 bricks in 0.220 s, 93.4 us each
+time open sea level 1: 2191 bricks in 0.176 s, 80.3 us each
+time open sea level 2: 2187 bricks in 0.161 s, 73.6 us each
+time open sea level 3: 2201 bricks in 0.164 s, 74.4 us each
+time open sea level 4: 2206 bricks in 0.157 s, 71.0 us each
+time open sea level 5: 2227 bricks in 0.139 s, 62.6 us each
+time open sea level 6: 2198 bricks in 0.143 s, 65.2 us each
+time open sea level 7: 2296 bricks in 0.133 s, 57.7 us each
+time open sea level 8: 2191 bricks in 0.175 s, 80.1 us each
+== run 3 new, load 16.31 17.05 18.34
+time coast level 0: 685 bricks in 0.059 s, 85.6 us each
+time coast level 1: 712 bricks in 0.064 s, 89.3 us each
+time coast level 2: 749 bricks in 0.070 s, 93.2 us each
+time coast level 3: 794 bricks in 0.063 s, 79.3 us each
+time coast level 4: 809 bricks in 0.084 s, 103.8 us each
+time coast level 5: 821 bricks in 0.108 s, 131.8 us each
+time coast level 6: 805 bricks in 0.246 s, 305.6 us each
+time coast level 7: 796 bricks in 1.000 s, 1256.4 us each
+time coast level 8: 762 bricks in 7.389 s, 9696.9 us each
+time open sea level 0: 2359 bricks in 0.036 s, 15.1 us each
+time open sea level 1: 2191 bricks in 0.035 s, 15.9 us each
+time open sea level 2: 2187 bricks in 0.034 s, 15.7 us each
+time open sea level 3: 2201 bricks in 0.034 s, 15.2 us each
+time open sea level 4: 2206 bricks in 0.034 s, 15.3 us each
+time open sea level 5: 2227 bricks in 0.034 s, 15.3 us each
+time open sea level 6: 2198 bricks in 0.051 s, 23.3 us each
+time open sea level 7: 2296 bricks in 0.032 s, 13.8 us each
+time open sea level 8: 2191 bricks in 0.053 s, 24.2 us each
+== count old, load 15.24 16.60 17.99
+this machine: Profile { threads: 10, memory: 10094813184, video_memory: None, ray_queries: true }; its levers end the Plant shapes at level 8
+normal plants; 10 threads
+
+## coast
+
+| level | samples | regions taken | of them with vines' skin | share of all time | of the level's time in taken regions (upper limit) | of the level's time the GPU saves | us a family, taken regions: processor / with GPU | refusals (share of regions, of time) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 21327 | 69% | 0% | 8.0% | 54% | 35% | 543 / 190 | Sea 31% (46% of time) |
+| 1 | 16364 | 62% | 11% | 9.7% | 35% | 12% | 618 / 412 | Sea 38% (65% of time) |
+| 2 | 13615 | 50% | 26% | 8.1% | 39% | 15% | 851 / 531 | Sea 50% (61% of time) |
+| 3 | 10098 | 18% | 16% | 8.8% | 8% | 3% | 734 / 485 | Sea 82% (92% of time) |
+| 4 | 8468 | 24% | 24% | 10.1% | 28% | 5% | 2615 / 2115 | Sea 74% (70% of time), Water 2% (2% of time), Cave 0% (0% of time) |
+| 5 | 6676 | 20% | 20% | 13.6% | 50% | 15% | 9770 / 6809 | Sea 73% (42% of time), Water 5% (6% of time), Cave 2% (2% of time), Formation 0% (0% of time) |
+| 6 | 3233 | 23% | 23% | 20.3% | 64% | 5% | 31360 / 29063 | Sea 66% (26% of time), Water 9% (5% of time), Cave 2% (4% of time), Glacier 0% (0% of time) |
+| 7 | 1141 | 4% | 4% | 14.8% | 9% | -2% | 56143 / 69254 | Sea 56% (21% of time), Water 29% (60% of time), Cave 6% (10% of time), Glacier 5% (1% of time) |
+| 8 | 400 | 0% | 0% | 6.5% | 0% | 0% | 0 / 0 | Water 58% (78% of time), Sea 28% (21% of time), Glacier 14% (1% of time) |
+
+All levels: 35% of the time is in taken regions, and the GPU saves 9% of it.
+== count new, load 16.51 16.80 17.94
+this machine: Profile { threads: 10, memory: 9941856256, video_memory: None, ray_queries: true }; its levers end the Plant shapes at level 8
+normal plants; 10 threads
+
+## coast
+
+| level | samples | regions taken | of them with vines' skin | share of all time | of the level's time in taken regions (upper limit) | of the level's time the GPU saves | us a family, taken regions: processor / with GPU | refusals (share of regions, of time) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 21327 | 100% | 0% | 8.6% | 100% | 76% | 580 / 140 |  |
+| 1 | 16364 | 100% | 14% | 6.8% | 100% | 44% | 599 / 335 |  |
+| 2 | 13615 | 100% | 47% | 6.7% | 100% | 33% | 702 / 470 |  |
+| 3 | 10098 | 100% | 68% | 6.3% | 100% | 48% | 895 / 465 |  |
+| 4 | 8468 | 98% | 65% | 5.0% | 93% | 31% | 814 / 544 | Water 2% (6% of time), Cave 1% (1% of time) |
+| 5 | 6676 | 91% | 91% | 6.9% | 74% | 17% | 1207 / 935 | Water 5% (14% of time), Cave 3% (10% of time), Formation 0% (1% of time) |
+| 6 | 3233 | 82% | 82% | 25.2% | 79% | -15% | 10612 / 12605 | Water 9% (6% of time), Cave 8% (15% of time), Formation 1% (0% of time), Glacier 0% (0% of time) |
+| 7 | 1141 | 50% | 50% | 26.3% | 48% | 7% | 31586 / 27289 | Water 29% (40% of time), Cave 15% (11% of time), Glacier 5% (1% of time), Formation 1% (0% of time) |
+| 8 | 400 | 19% | 19% | 8.1% | 6% | 1% | 8743 / 7690 | Water 58% (80% of time), Glacier 14% (1% of time), Cave 6% (11% of time), Formation 4% (2% of time) |
+
+All levels: 71% of the time is in taken regions, and the GPU saves 16% of it.

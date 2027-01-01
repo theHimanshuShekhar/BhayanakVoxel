@@ -1,0 +1,6 @@
+[[shot]]
+name = "frozen edge high"
+sun = 45
+at = { lat = 56.702602, lon = 124.818215, height = 90, from = "sea" }
+look = { lat = 56.762928, lon = 124.628430, height = 0, from = "sea" }
+

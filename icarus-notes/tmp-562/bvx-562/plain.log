@@ -1,0 +1,8 @@
+   Compiling planet-gen v0.1.0 (~/.t3/worktrees/bhayanakvoxel/t3-7a38631f-f5aeddb046174c0a/crates/planet-gen)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 52.02s
+5 tests
+PASS     1.5 s      56 MB  planet::filled::tests::borders_of_plain_and_refused_regions_have_no_gap_of_their_own
+PASS     2.2 s      56 MB  planet::filled::tests::plain_ground_has_the_bytes_of_the_fill_on_any_threads
+PASS     0.1 s      13 MB  planet::filled::tests::the_fills_caches_keep_within_their_share_at_the_floor_and_the_ceiling
+PASS     2.4 s      65 MB  planet::filled::tests::the_voxel_by_voxel_ground_has_the_bytes_of_the_fill
+PASS     1.8 s      54 MB  planet::plain::tests::plain_ground_has_no_water_or_ice_and_its_fill_is_the_same_on_any_threads

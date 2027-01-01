@@ -1,0 +1,1514 @@
+=== planet-gen
+   Compiling planet-gen v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/planet-gen)
+    Finished `release` profile [optimized] target(s) in 1m 05s
+     Running unittests src/lib.rs (target/release/deps/planet_gen-4cd3a2d618cc57e7)
+
+running 708 tests
+test biomes::tests::a_biome_is_the_row_of_its_family_nearest_the_point_and_the_sea_splits_at_150_m ... ok
+test biomes::tests::moisture_weighs_its_whole_range_as_about_30_c_of_temperature ... ok
+test biomes::tests::the_shore_row_is_only_on_low_gentle_warm_wet_land_beside_the_sea ... ok
+test biomes::tests::every_material_of_every_row_is_in_the_materials_table ... ok
+test biomes::tests::above_the_snowline_a_snow_biome_is_chosen_whatever_the_moisture ... ok
+test caves::tests::a_tube_is_not_reached_by_a_box_that_is_far_from_it ... ok
+test caves::tests::a_density_is_the_share_of_tries_that_grow_a_system_and_not_a_switch ... ok
+test biomes::tests::the_table_has_27_rows_in_five_families ... ok
+test cost::tests::a_charge_of_nothing_counts_the_brick_and_spends_nothing ... ok
+test biomes::tests::every_family_has_a_biome_for_every_climate_point ... ok
+test caves::tests::the_walls_are_rough_but_never_further_than_the_roughness_from_the_radius ... ok
+test cost::tests::the_spin_is_a_function_of_its_seed_and_rounds ... ok
+test biomes::tests::crlf_and_lf_are_the_same_table ... ok
+test caves::tests::a_box_is_reached_by_every_tube_that_carves_a_voxel_in_it ... ok
+test biomes::tests::a_row_lists_the_formation_kinds_it_allows_with_a_density_and_nothing_else ... ok
+test caves::tests::the_distance_between_segments_is_the_least_over_the_points_of_both ... ok
+test detail::ridged::tests::the_reach_is_the_strongest_presets_and_every_preset_is_under_it ... ok
+test biomes::tests::a_missing_unknown_or_wrong_property_is_a_load_error ... ok
+test cost::tests::the_calibration_is_stable_and_plausible ... ok
+test detail::tests::a_bricks_lattice_box_is_a_few_points_wide_and_holds_every_voxel_of_it ... ok
+test biomes::tests::the_hash_follows_every_edit_of_the_table ... ok
+test detail::tests::the_calm_ground_is_calmer_than_the_mountains_and_the_factor_is_continuous ... ok
+test cost::tests::a_charge_takes_about_the_time_asked_on_this_machine ... ok
+test detail::tests::the_height_is_within_the_bounds_that_the_fields_give_at_a_point ... ok
+test detail::tests::the_lattice_box_holds_every_point_of_a_box_across_the_centre_of_a_face ... ok
+test detail::tests::the_height_is_within_the_bounds_that_the_coarse_octaves_give_at_a_point ... ok
+test detail::tests::the_noise_range_over_a_box_holds_at_every_lattice_point ... ok
+test detail::tests::each_field_shapes_the_detail_the_way_it_is_said_to ... ok
+test detail::tests::the_reaches_are_the_amplitudes_times_how_far_each_octave_goes_and_the_channels ... ok
+test detail::tests::the_octaves_have_the_roughness_of_the_value_noise_they_replaced ... ok
+test detail::tests::a_small_box_has_tight_bounds_and_the_whole_planets_are_the_amplitudes ... ok
+test detail::tests::the_height_is_within_its_bounds_everywhere_in_a_box ... ok
+test fill::tests::bricks_placed_together_are_placed_as_one_by_one ... ok
+test fill::tests::the_fill_stops_at_the_ground_under_a_glacier ... ok
+test detail::tests::the_octaves_bounds_hold_at_every_lattice_point_of_a_box_and_the_joint_is_tight ... ok
+test formation::tests::a_boxs_bound_is_the_value_at_its_middle_plus_or_minus_the_slope_times_its_half_diagonal ... ok
+test formation::tests::a_carved_voxel_is_a_ball_of_a_share_of_its_half_inside_the_shape ... ok
+test formation::tests::a_cube_looked_up_by_its_hint_is_the_one_the_search_finds ... ok
+test fill::tests::a_beds_zone_never_goes_back_as_the_altitude_rises ... ok
+test formation::tests::a_thread_keeps_no_more_cubes_than_the_cache_holds_and_a_cube_is_the_same_either_way ... ok
+test fill::tests::a_brick_told_from_one_bed_has_the_bytes_of_its_voxels ... ok
+test formation::tests::the_budget_is_one_for_every_type_of_cube_and_not_one_for_each ... ok
+test formation::tests::the_cache_of_cubes_is_sized_from_the_machine_between_a_floor_and_a_ceiling ... ok
+test formation::tests::the_cubes_of_a_lattice_are_the_ones_that_the_grown_box_touches_in_order ... ok
+test formation::tests::the_one_budget_holds_at_the_floor_and_at_the_ceiling ... ok
+test formation::tests::the_tubes_value_is_an_upper_bound_with_the_slope_it_declares ... ok
+test detail::tests::the_ridged_layer_follows_the_roughness_of_the_map ... ok
+test heights::tests::a_planet_without_ice_has_heights ... ok
+test heights::tests::a_planet_over_the_radius_limit_is_refused - should panic ... ok
+test formation::tests::a_biome_rows_density_is_what_the_kind_reads_and_crystals_stand_in_the_crystal_country ... ok
+test heights::tests::the_heights_keep_their_bytes ... ok
+test heights::tests::coarse_tiles_keep_the_strata_step ... ok
+test detail::ridged::tests::a_cache_that_served_another_map_gives_the_same_heights ... ok
+test detail::ridged::tests::the_layer_is_continuous_and_there_is_none_on_the_plain ... ok
+test heights::tests::time_tiles_of_a_full_map ... ignored, a timing
+test noise::tests::a_cache_keeps_to_its_seed_and_an_empty_lattice_cache_cannot_be_made ... ok
+test noise::tests::a_cached_walk_gives_the_same_bits_as_an_uncached_one ... ok
+test noise::tests::a_negative_frequency_gives_sound_bounds ... ok
+test noise::tests::a_rotation_is_orthogonal_and_undone_by_its_transpose ... ok
+test detail::ridged::tests::the_height_does_not_depend_on_the_cache_or_the_thread ... ok
+test noise::tests::a_spline_passes_through_its_knots_and_is_linear_past_the_ends ... ok
+test noise::tests::authored_slopes_that_leave_the_fritsch_carlson_box_are_rejected ... ok
+test noise::tests::centre_plus_gradient_is_the_value_plus_and_minus_the_gradient_times_the_half_diagonal ... ok
+test noise::tests::a_spline_bound_comes_from_its_knots_and_holds_over_hashed_intervals ... ok
+test noise::tests::nested_splines_evaluate_continuously_and_their_bounds_hold_over_boxes ... ok
+test noise::tests::pchip_accepts_the_end_slope_it_clamps_to_three_times_the_secant ... ok
+test noise::tests::pchip_never_refuses_its_own_slopes_on_random_knots_with_turns ... ok
+test noise::tests::each_octaves_bound_holds_over_thousands_of_hashed_boxes_of_several_sizes ... ok
+test noise::tests::pchip_slopes_pass_the_check_and_the_spline_never_leaves_its_knots_range_on_a_segment ... ok
+test noise::tests::the_analytic_derivatives_match_finite_differences ... ok
+test noise::tests::the_bound_of_a_small_box_is_tight ... ok
+test noise::tests::the_check_is_exact_at_the_edge_of_the_box_and_refuses_what_is_beyond_it ... ok
+test noise::tests::the_blend_of_vectors_is_within_its_bounds_and_its_gradient_and_margin_hold ... ok
+test formation::tests::a_cube_of_tubes_holds_what_the_cache_counts_it_for ... ok
+test noise::tests::the_fbm_bounds_hold_over_hashed_boxes_with_and_without_rotation ... ok
+test noise::tests::the_fold_is_a_ridge_along_two_thirds_with_slope_three ... ok
+test noise::tests::the_fold_reaches_its_peak_at_two_thirds_and_the_bounds_say_so ... ok
+test noise::tests::the_gradient_bound_is_proved_on_a_grid ... ok
+test noise::tests::the_float_fbm_bound_is_not_below_the_change_along_the_steepest_direction ... ok
+test noise::tests::the_greatest_gradient_of_a_sum_of_octaves_is_the_sum_of_amplitude_times_frequency ... ok
+test noise::tests::the_half_diagonal_of_a_box_is_half_the_length_of_its_diagonal ... ok
+test noise::tests::the_expansions_bounds_hold_at_every_lattice_point_of_a_box ... ok
+test noise::tests::the_gradient_range_holds_over_a_box_and_bounds_the_noise_tightly ... ok
+test noise::tests::the_lattice_and_float_paths_agree_for_negative_and_extreme_points ... ok
+test noise::tests::the_hessian_bound_holds_by_finite_differences ... ok
+test noise::tests::the_noise_does_not_repeat_and_is_not_flat ... ok
+test noise::tests::the_interval_range_holds_at_every_lattice_point_of_a_box_in_one_cell ... ok
+test noise::tests::the_noise_is_continuous_a_tiny_step_never_jumps_more_than_the_gradient_allows ... ok
+test noise::tests::the_ridges_bounds_are_the_folds_plus_the_details_weighted_range ... ok
+test noise::tests::the_noise_is_the_same_on_the_lattice_and_between_lattice_points ... ok
+test noise::tests::the_second_order_bound_holds_over_boxes_and_beats_the_first_order_one_when_small ... ok
+test noise::tests::the_ridges_stay_within_their_bounds_and_the_detail_follows_the_slope ... ok
+test noise::tests::the_tangent_part_is_perpendicular_to_the_normal_and_no_longer ... ok
+test noise::tests::the_value_bound_follows_from_the_mean_square_distance ... ok
+test noise::tests::the_lattice_fbm_bounds_hold_in_a_brick_sized_box_and_in_large_ones ... ok
+test noise::tests::the_warp_moves_a_point_along_the_sphere_within_its_proven_distance ... ok
+test noise::tests::the_warps_greatest_displacement_is_the_strength_times_the_fbms_greatest_value_times_root_three ... ok
+test noise::tests::the_worst_gradients_reach_the_formula_and_stay_under_the_bounds ... ok
+test noise::tests::the_value_is_within_its_bound_at_the_worst_corners_and_at_random ... ok
+test noise::tests::the_taylor_range_holds_at_every_lattice_point_of_a_small_box_and_is_tight ... ok
+test heights::tests::the_heights_stay_beside_the_heights_in_f64 ... ok
+test detail::ridged::tests::the_bounds_near_a_point_hold_its_height_across_cell_faces_and_in_ridged_country ... ok
+test heights::tests::the_heights_are_the_same_at_1_4_and_all_threads ... ok
+test planet::crystals::tests::a_prism_depth_is_the_radius_of_a_ball_that_fits_in_it ... ok
+test planet::crystals::tests::a_prism_is_a_hexagon_with_a_pointed_tip ... ok
+test heights::tests::the_smallest_planet_has_heights ... ok
+test formation::tests::the_allowed_bits_are_what_each_texels_allowance_says ... ok
+test heights::tests::the_ice_of_a_tile_has_one_height_from_both_faces_of_an_edge ... ok
+test planet::crystals::tests::a_brick_just_outside_the_crystal_country_has_the_reach_of_a_cluster_anchored_within_reach ... ok
+test planet::crystals::tests::lit_ground_faces_the_equator_and_has_sun ... ok
+test planet::crystals::tests::clusters_are_the_same_from_a_fresh_thread_and_a_warm_cache ... ok
+test planet::crystals::tests::sunlit_ground_clusters_are_on_lit_slopes_and_grow_along_the_surface_normal ... ok
+test planet::crystals::tests::a_brick_with_a_cluster_anchor_in_it_has_the_reach_and_one_in_the_country_with_none_near_has_none ... ok
+test planet::crystals::tests::the_hues_are_the_eight_crystal_materials_and_a_cave_has_a_dominant_one ... ok
+test planet::crystals::tests::the_smallest_prism_is_six_voxels_long_and_three_across ... ok
+test planet::crystals::tests::the_sunlit_rule_wants_a_slope_that_faces_the_equator_under_open_sky ... ok
+test planet::crystals::tests::a_cave_cluster_grows_into_the_cave_from_a_wall_along_its_normal ... ok
+test planet::crystals::tests::there_are_no_clusters_outside_the_crystal_caves_region ... ok
+test planet::crystals::tests::a_room_in_front_of_rock_is_closed_and_in_front_of_open_air_is_open ... ok
+test planet::crystals::tests::a_passage_is_not_open_and_a_chamber_is ... ok
+test detail::ridged::tests::the_bounds_over_a_box_hold_at_every_lattice_point_at_every_level_and_the_layer_is_there ... ok
+test planet::crystals::tests::the_cluster_reach_holds_every_cluster ... ok
+test planet::filled::tests::a_brick_a_little_under_plain_ground_is_proven_solid ... ok
+test planet::crystals::tests::no_ground_cluster_grows_on_a_beach_below_land_min ... ok
+test planet::filled::tests::borders_of_plain_and_refused_regions_have_no_gap_of_their_own ... ok
+test planet::filled::tests::plain_ground_has_the_bytes_of_the_fill_on_any_threads ... ok
+test planet::filled::tests::the_fills_caches_keep_within_their_share_at_the_floor_and_the_ceiling ... ok
+test planet::filled::tests::solid_below_told_by_the_fills_ground_is_true_of_the_voxels ... ok
+test planet::filled::tests::a_store_reads_the_same_ground_with_the_fills_answers_and_without ... ok
+test planet::filled::tests::a_region_with_vines_and_a_cave_has_the_bytes_of_the_voxel_by_voxel_ground ... ok
+test planet::crystals::tests::a_cluster_only_fills_air ... ok
+test planet::crystals::tests::a_voxel_is_what_its_brick_says_in_the_bricks_with_clusters ... ok
+test planet::plain::tests::plain_ground_has_no_river_or_glacier_and_its_fill_is_the_same_on_any_threads ... ok
+test planet::filled::tests::the_voxel_by_voxel_ground_has_the_bytes_of_the_fill ... ok
+test planet::spawn::tests::a_planet_with_no_gentle_ground_drops_the_gentle_rule_for_the_flattest ... ok
+test planet::filled::tests::the_skin_laid_on_the_fill_has_the_bytes_of_the_voxel_by_voxel_ground ... ok
+test planet::spawn::tests::a_seed_with_no_fitting_view_falls_back_and_still_has_a_spawn ... ok
+test planet::spawn::tests::a_planet_with_caves_everywhere_drops_the_cave_rule ... ok
+test planet::spawn::tests::every_fallback_step_survives_the_cache_encoding ... ok
+test planet::spawn::tests::a_spawn_survives_the_cache_encoding_and_rejects_bad_bytes ... ok
+test planet::spawn::tests::a_try_on_a_glacier_is_not_land ... ok
+test planet::spawn::tests::small_planets_meet_every_rule_on_the_full_size_map ... ignored, slow: builds the full-size world map once for each radius and seed, minutes each
+test planet::spawn::tests::a_planet_with_volcanoes_everywhere_drops_the_volcano_rule ... ok
+test planet::spawn::tests::every_river_and_lake_texel_is_marked_wet ... ok
+test planet::spawn::tests::a_planet_with_water_everywhere_drops_every_safety_rule ... ok
+test planet::spawn::tests::the_spawn_is_at_least_30_km_from_an_active_volcano ... ok
+test planet::spawn::tests::the_golden_seed_spawn_passes_every_rule_at_step_zero ... ok
+test planet::surface::tests::rock_shows_from_a_slope_that_falls_with_the_preset_and_is_whole_above_it ... ok
+test planet::tests::a_ball_of_bricks_around_the_spawn_is_its_voxels ... ignored, slow: every Voxel of 33,000 bricks
+test planet::spawn::tests::the_client_seed_spawn_passes_every_rule_at_step_zero ... ok
+test planet::spawn::tests::no_range_target_is_missed_by_looking_block_by_block ... ok
+test planet::spawn::tests::the_spawn_is_the_same_at_1_4_and_all_threads ... ok
+test planet::tests::a_brick_is_generated_alone_and_the_same_every_time ... ok
+test planet::tests::a_coarse_brick_far_from_the_ground_costs_no_voxels ... ok
+test planet::tests::a_cirques_thicker_ice_has_no_rubble_on_it ... ok
+test planet::spawn::tests::stopping_early_finds_the_same_spawn_as_scoring_every_try ... ok
+test planet::crystals::tests::air_below_is_never_claimed_for_a_brick_with_a_cluster_in_it has been running for over 60 seconds
+test planet::crystals::tests::there_are_no_clusters_above_level_3 has been running for over 60 seconds
+test planet::tests::a_brick_decided_as_deep_ice_is_the_brick_that_its_voxels_make ... ok
+test planet::filled::tests::filled_water_is_as_proved_and_holds_the_sea_plants has been running for over 60 seconds
+test planet::filled::tests::no_sea_plant_stands_on_a_reef_voxel has been running for over 60 seconds
+test planet::tests::a_coarse_polar_sea_surface_is_ice_at_every_level ... ok
+test planet::tests::a_coarser_brick_over_the_ground_is_the_planets_downsampled_but_for_a_few_voxels ... ignored, takes minutes: it downsamples 8^4 to 8^7 bricks for each coarse brick
+test planet::tests::a_column_on_temperate_land_goes_deep_rock_limestone_clay_soil_grass_then_air ... ok
+test planet::filled::tests::the_sea_is_the_same_by_every_path_at_every_level has been running for over 60 seconds
+test planet::tests::a_coarse_brick_over_the_ground_is_the_planets_downsampled_but_for_a_few_voxels ... ok
+test planet::tests::a_crevasse_is_a_gap_in_the_ice_that_never_reaches_the_ground ... ok
+test planet::tests::a_point_asked_through_its_bricks_box_has_the_ground_it_has_alone ... ok
+test planet::tests::a_brick_is_what_its_voxels_are_wherever_it_is has been running for over 60 seconds
+test planet::tests::a_polar_sea_is_ice_on_water_on_the_sea_floor ... ok
+test planet::tests::a_polar_sea_surface_level_zero_brick_is_byte_identical ... ok
+test planet::tests::a_region_in_crystal_country_has_the_bricks_of_the_tops_of_its_clusters ... ok
+test planet::tests::a_region_is_as_tall_as_its_clusters_only_in_and_near_crystal_country ... ok
+test planet::tests::a_coarse_brick_is_what_the_planet_is_at_the_middle_of_each_of_its_voxels_but_for_the_surface has been running for over 60 seconds
+test planet::tests::a_coarse_brick_with_crystals_is_the_planets_downsampled_but_for_the_edges_of_the_clusters has been running for over 60 seconds
+test planet::tests::a_spawn_that_used_a_safety_keeping_step_is_safe ... ok
+test planet::crystals::tests::there_are_no_clusters_above_level_3 ... ok
+test planet::tests::air_below_holds_high_in_the_sky_and_not_in_or_under_the_ground_or_the_sea ... ok
+test planet::crystals::tests::air_below_is_never_claimed_for_a_brick_with_a_cluster_in_it ... ok
+test planet::tests::a_wide_box_the_ground_reaches_into_is_answered_without_its_rivers ... ok
+test planet::tests::a_glacier_stands_on_its_ground_with_no_hole_and_air_over_it has been running for over 60 seconds
+test planet::tests::air_below_is_never_claimed_for_a_brick_at_the_mouth_of_a_cave has been running for over 60 seconds
+test planet::tests::air_below_is_never_claimed_for_a_brick_near_water has been running for over 60 seconds
+test planet::tests::a_glacier_stands_on_its_ground_with_no_hole_and_air_over_it ... ok
+test planet::tests::air_below_is_never_claimed_for_a_brick_with_ground_or_sea_under_it has been running for over 60 seconds
+test planet::tests::a_coarse_brick_is_what_the_planet_is_at_the_middle_of_each_of_its_voxels_but_for_the_surface ... ok
+test planet::tests::air_below_is_the_same_whichever_of_the_reach_and_the_ground_is_asked_first ... ok
+test planet::tests::air_below_is_never_claimed_for_a_sampled_brick_near_water ... ok
+test planet::tests::air_below_is_never_claimed_for_a_brick_with_ground_or_sea_under_it ... ok
+test planet::tests::air_shape_tests::no_brick_that_air_below_claims_holds_a_voxel_of_a_shape ... ok
+test planet::tests::air_shape_tests::every_brick_that_the_whole_reach_proved_air_is_still_proven ... ok
+test planet::tests::air_shape_tests::the_bound_that_air_below_asks_holds_every_voxel_of_a_shape ... ok
+test planet::tests::air_shape_tests::the_bricks_under_many_claimed_bricks_beside_the_shapes_are_all_air ... ignored, minutes: run by hand
+test planet::tests::air_shape_tests::no_brick_that_air_below_claims_holds_a_voxel_of_a_curtain has been running for over 60 seconds
+test planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few ... FAILED
+test planet::tests::an_ocean_column_is_seabed_then_water_up_to_sea_level_then_air ... ok
+test planet::tests::air_shape_tests::the_bricks_under_claimed_bricks_beside_the_shapes_are_all_air has been running for over 60 seconds
+test planet::tests::a_coarse_brick_with_crystals_is_the_planets_downsampled_but_for_the_edges_of_the_clusters ... ok
+test planet::tests::an_orbit_level_brick_is_its_eight_finer_bricks_downsampled_but_for_a_few_voxels has been running for over 60 seconds
+test planet::tests::bands_tests::a_small_cliff_on_gentle_land_is_bare_and_the_ground_round_it_keeps_its_soil ... ok
+test planet::tests::bands_tests::bare_rock_on_a_steep_wall_shows_the_beds_layers ... ok
+test planet::tests::bands_tests::layered_over_bounds_every_point_of_a_box_and_asks_for_the_fade_when_it_matters ... ok
+test planet::tests::bands_tests::one_layer_in_and_from_over_keep_layered_rock_right_and_cheap ... ok
+test planet::tests::bands_tests::provinces_and_biomes_without_bands_keep_the_depth_strata ... ok
+test planet::tests::bands_tests::the_layered_bricks_are_the_same_at_1_4_and_all_threads ... ok
+test planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope ... FAILED
+test planet::tests::bands_tests::the_shortcuts_for_layered_rock_give_the_voxels ... ok
+test planet::tests::border_tests::a_border_at_every_level_is_not_the_stair_of_the_texels ... ok
+test planet::tests::border_tests::a_border_weighs_each_biome_by_where_the_place_is_between_the_texels ... ok
+test planet::tests::border_tests::a_coarse_voxel_at_a_border_takes_the_surface_of_one_of_the_biomes_there ... ok
+test planet::tests::border_tests::a_far_border_is_not_the_stair_of_the_texels ... ok
+test planet::tests::border_tests::a_level_11_border_bends_away_from_the_texel_grid_within_a_dozen_texels ... ok
+test planet::tests::border_tests::a_rock_face_keeps_the_rock_of_its_own_place ... ok
+test planet::tests::air_shape_tests::no_brick_that_air_below_claims_holds_a_voxel_of_a_curtain ... ok
+test planet::filled::tests::the_sea_is_the_same_by_every_path_at_every_level ... ok
+test planet::tests::border_tests::only_the_top_of_the_ground_follows_the_ragged_border ... ok
+test planet::tests::border_tests::steep_ground_shows_the_bedrock_of_its_biome ... ok
+test planet::tests::border_tests::bricks_over_a_border_a_steep_face_and_a_summit_are_their_voxels ... ok
+test planet::tests::border_tests::the_bricks_over_a_border_a_steep_face_and_a_summit_are_the_same_at_1_4_and_all_threads ... ok
+test planet::tests::border_tests::a_summit_above_the_snowline_is_snow_where_it_is_cold_and_not_steep ... ok
+test planet::tests::border_tests::the_narrowed_set_of_a_brick_in_the_band_holds_the_biome_of_every_voxel ... ok
+test planet::tests::air_shape_tests::the_bricks_under_claimed_bricks_beside_the_shapes_are_all_air ... ok
+test planet::tests::an_orbit_level_brick_is_its_eight_finer_bricks_downsampled_but_for_a_few_voxels ... ok
+test planet::tests::border_tests::the_test_map_has_borders_to_try ... ok
+test planet::tests::border_tests::the_warp_box_holds_every_place_the_warp_moves_a_hull_to_and_is_tighter_at_mid_face ... ok
+test planet::tests::border_tests::the_weights_of_the_biomes_are_continuous_across_texels_and_across_the_cubes_edges ... ok
+test planet::tests::border_tests::the_biomes_over_a_box_are_those_of_every_column_in_it_at_every_size ... ok
+test planet::tests::border_tests::the_coarse_bricks_over_a_border_a_steep_face_and_a_summit_are_the_planet_at_their_voxels ... ok
+test planet::tests::bricks_across_the_interiors_boundaries_are_what_their_voxels_are ... ok
+test planet::tests::bricks_over_the_steepest_ground_and_a_texel_edge_are_what_their_voxels_are ... ok
+test planet::tests::a_brick_is_what_its_voxels_are_wherever_it_is ... ok
+test planet::tests::border_tests::the_relief_has_no_step_at_a_border has been running for over 60 seconds
+test planet::tests::border_tests::the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show has been running for over 60 seconds
+test planet::tests::bricks_over_the_ground_of_every_biome_and_across_its_strata_and_cells_are_their_voxels has been running for over 60 seconds
+test planet::tests::cave_tests::a_brick_with_caves_is_what_its_voxels_are has been running for over 60 seconds
+test planet::tests::bricks_over_the_ground_of_every_biome_and_across_its_strata_and_cells_are_their_voxels ... ok
+test planet::tests::cave_tests::a_coarse_voxel_is_a_cave_only_where_a_tube_holds_most_of_it ... ok
+test planet::tests::cave_tests::a_coarse_brick_with_caves_at_levels_5_and_6_is_its_eight_finer_bricks_downsampled_but_for_a_few_voxels has been running for over 60 seconds
+test planet::tests::cave_tests::a_coarse_brick_with_caves_is_the_planets_downsampled_but_for_a_few_voxels has been running for over 60 seconds
+test planet::tests::cave_tests::a_coarse_brick_with_caves_at_levels_5_and_6_is_its_eight_finer_bricks_downsampled_but_for_a_few_voxels ... ok
+test planet::tests::cave_tests::a_spawn_that_kept_the_safety_rules_is_clear_of_the_caves ... ok
+test planet::filled::tests::no_sea_plant_stands_on_a_reef_voxel ... ok
+test planet::tests::cave_tests::a_spawn_is_never_clear_when_a_cave_is_carved_within_the_reach_whatever_the_ground_does has been running for over 60 seconds
+test planet::tests::cave_tests::caves_are_only_under_land_less_than_300_m_below_the_ground has been running for over 60 seconds
+test planet::tests::cave_tests::a_coarse_brick_with_caves_is_the_planets_downsampled_but_for_a_few_voxels ... ok
+test planet::tests::cave_tests::no_cave_reaches_further_than_a_kilometre ... ok
+test planet::tests::cave_tests::no_cave_is_wider_than_8_m has been running for over 60 seconds
+test planet::tests::cave_tests::solid_below_is_never_claimed_for_a_brick_with_a_cave_in_it has been running for over 60 seconds
+test planet::tests::cave_tests::solid_below_is_never_claimed_for_a_brick_with_a_cave_in_it ... ok
+test planet::filled::tests::filled_water_is_as_proved_and_holds_the_sea_plants ... ok
+test planet::tests::cave_tests::a_brick_with_caves_is_what_its_voxels_are ... ok
+test planet::tests::cave_tests::solid_below_is_not_known_for_a_brick_that_a_cave_goes_through has been running for over 60 seconds
+test planet::tests::cave_tests::some_caves_open_to_the_surface has been running for over 60 seconds
+test planet::tests::air_below_is_never_claimed_for_a_brick_near_water ... ok
+test planet::tests::cave_tests::some_surfaces_overhang_with_air_under_solid_along_a_radial_column has been running for over 60 seconds
+test planet::tests::air_below_is_never_claimed_for_a_brick_at_the_mouth_of_a_cave ... ok
+test planet::tests::cave_tests::no_cave_is_wider_than_8_m ... ok
+test planet::tests::coarse_bricks_are_the_interiors_layers_where_they_lie_wholly_in_one ... ok
+test planet::tests::deep_bricks_are_uniform_and_cost_a_flag ... ok
+test planet::tests::digging_the_region_shows_in_the_coarse_bricks_over_it_and_not_the_ground_generated ... ok
+test planet::tests::every_biome_has_strata_that_end_where_the_deep_rock_begins ... ok
+test planet::tests::every_map_has_a_spawn_on_land ... ok
+test planet::tests::far_space_is_air ... ok
+test planet::tests::formation_tests::a_ball_takes_its_materials_by_depth_below_its_own_top ... ok
+test planet::tests::formation_tests::a_box_wider_than_the_limit_is_taken_to_be_allowed_and_a_narrower_one_is_read ... ok
+test planet::tests::cave_tests::the_planet_has_caves_under_a_good_part_of_its_land has been running for over 60 seconds
+test planet::tests::formation_tests::a_carving_kind_stops_the_solid_claim_where_it_carves_and_nowhere_else ... ok
+test planet::tests::formation_tests::a_regions_top_takes_the_reach_of_an_added_kind_where_it_is_allowed_and_holds_its_shapes ... ok
+test planet::tests::formation_tests::an_added_ball_is_solid_where_it_is_and_changes_nothing_else ... ok
+test planet::tests::formation_tests::bricks_agree_with_sampling_with_every_kind_in ... ok
+test planet::tests::formation_tests::carving_wins_over_adding_and_the_sea_rule_holds ... ok
+test planet::tests::formation_tests::the_allowance_over_a_box_is_never_less_than_the_places_in_it ... ok
+test planet::tests::cave_tests::the_spawn_is_clear_of_the_caves_and_so_is_the_ring_around_it has been running for over 60 seconds
+test planet::tests::formation_tests::the_bricks_with_formations_in_are_the_same_at_1_4_and_all_threads ... ok
+test planet::tests::formation_tests::the_caves_style_band_never_goes_above_the_relief_or_below_the_sea ... ok
+test planet::tests::border_tests::the_relief_has_no_step_at_a_border ... ok
+test planet::tests::formation_tests::the_reach_is_widened_only_where_the_kind_is_allowed ... ok
+test planet::tests::formation_tests::the_spawn_is_not_under_an_allowed_formation ... ok
+test planet::tests::formation_tests::the_spawns_formation_question_reads_a_box_wider_than_the_limit ... ok
+test planet::tests::cave_tests::solid_below_is_not_known_for_a_brick_that_a_cave_goes_through ... ok
+test planet::tests::no_formation_hollows_a_glacier_or_the_ground_just_under_it ... ok
+test planet::tests::ocean_bricks_below_sea_level_are_water ... ok
+test planet::tests::reach_tests::a_brick_across_the_edge_of_a_polar_seas_ice_is_solid_and_in_reach_and_not_clear_water ... ok
+test planet::tests::formation_tests::the_highest_ground_and_the_sky_shortcuts_take_the_reach_of_a_kind_where_it_is_allowed ... ok
+test planet::tests::reach_tests::a_brick_over_a_fall_is_within_reach_of_the_lower_pool_when_a_brick_under_it_is ... ok
+test planet::tests::reach_tests::a_brick_proven_clear_water_is_all_water_and_solid_below_and_there_are_many ... ok
+test planet::tests::cave_tests::a_spawn_is_never_clear_when_a_cave_is_carved_within_the_reach_whatever_the_ground_does ... ok
+test planet::tests::reach_tests::a_lakes_water_under_the_surface_reads_as_water_to_a_streaming_store_at_both_tiers ... ok
+test planet::tests::reach_tests::a_brick_of_lake_or_river_water_that_is_within_reach_has_the_surface_within_the_reach_above_it ... ok
+test planet::tests::land_is_not_flooded_and_the_sea_floor_is_under_water ... ok
+test planet::tests::reach_tests::air_below_is_the_same_at_1_4_and_all_threads_near_water ... ok
+test planet::tests::reach_tests::clear_water_does_not_depend_on_the_reach ... ok
+test planet::tests::reach_tests::clear_water_is_what_is_seen_through_where_no_sea_plant_can_stand ... ok
+test planet::tests::reach_tests::over_a_shelf_the_bed_within_reach_is_made_and_no_water_brick_is_made_that_was_not_before ... ok
+test planet::tests::reach_tests::solid_below_is_what_it_was_for_every_brick_whatever_the_reach ... ok
+test planet::tests::reach_tests::the_sea_is_within_reach_by_the_tiers_depth_and_a_planet_with_none_has_none ... ok
+test planet::tests::reach_tests::what_is_within_reach_is_the_same_at_1_4_and_all_threads_at_each_tier ... ok
+test planet::tests::reading_bricks_the_region_does_not_hold_generates_nothing ... ok
+test planet::tests::reach_tests::an_edit_beside_a_lakes_bed_within_reach_reads_through_the_neighbour_at_both_tiers ... ok
+test planet::tests::relief_tests::a_relief_taller_than_the_planet_is_refused - should panic ... ok
+test planet::tests::relief_tests::a_squashed_map_reads_every_height_a_quarter_as_high_or_deep_and_keeps_its_texels ... ok
+test planet::tests::cave_tests::the_spawn_is_clear_of_the_caves_and_so_is_the_ring_around_it ... ok
+test planet::tests::relief_tests::solid_below_and_air_below_are_never_wrongly_claimed_on_the_tall_planet ... ok
+test planet::tests::relief_tests::the_bricks_over_the_range_are_the_same_at_1_4_and_all_threads ... ok
+test planet::tests::cave_tests::the_planet_has_caves_under_a_good_part_of_its_land ... ok
+test planet::tests::relief_tests::the_guard_of_the_tall_planet_covers_its_taller_column ... ok
+test planet::tests::relief_tests::what_is_derived_from_the_range_follows_the_relief ... ok
+test planet::tests::relief_tests::bricks_over_the_tall_ground_are_what_their_voxels_are ... ok
+test planet::tests::cave_tests::some_surfaces_overhang_with_air_under_solid_along_a_radial_column ... ok
+test planet::tests::relief_tests::the_default_relief_is_the_12_km_column_and_a_map_that_was_never_stretched_reads_as_it_is ... ok
+test planet::tests::river_tests::a_bed_under_a_lakes_water_has_no_air_beside_it ... ok
+test planet::tests::reach_tests::a_rivers_water_under_the_surface_reads_as_water_to_a_streaming_store_at_both_tiers has been running for over 60 seconds
+test planet::tests::river_tests::bricks_by_rivers_and_lakes_are_what_their_voxels_are ... ok
+test planet::tests::river_tests::a_brick_of_one_stratum_under_a_river_is_what_its_voxels_make ... ok
+test planet::tests::river_tests::the_bounds_over_bricks_near_rivers_and_lakes_hold_at_every_level ... ok
+test planet::tests::river_tests::the_bricks_by_rivers_and_lakes_are_the_same_at_1_4_and_all_threads ... ok
+test planet::tests::river_tests::the_tint_of_a_river_changes_the_material_of_a_coarse_voxel_and_not_its_solidity ... ok
+test planet::tests::reach_tests::an_edit_beside_a_rivers_bed_within_reach_reads_through_the_neighbour_at_both_tiers has been running for over 60 seconds
+test planet::tests::relief_tests::the_bounds_on_the_ground_over_a_brick_hold_on_the_tall_planet has been running for over 60 seconds
+test planet::tests::river_tests::the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out has been running for over 60 seconds
+test planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river has been running for over 60 seconds
+test planet::tests::cave_tests::some_caves_open_to_the_surface ... ok
+test planet::tests::river_tests::the_water_of_a_lake_ends_against_a_bank_and_not_a_wall has been running for over 60 seconds
+test planet::tests::relief_tests::the_bounds_on_the_ground_over_a_brick_hold_on_the_tall_planet ... ok
+test planet::tests::standing_tests::a_brick_wholly_above_the_ground_with_no_added_shape_does_not_ask_the_carvers ... ok
+test planet::tests::standing_tests::a_coarse_brick_does_not_ask_for_the_kinds_it_cannot_see ... ok
+test planet::tests::solid_below_holds_for_the_water_of_the_sea_and_is_never_claimed_with_air_in_it has been running for over 60 seconds
+test planet::tests::river_tests::the_water_of_a_lake_ends_against_a_bank_and_not_a_wall ... ok
+test planet::tests::standing_tests::a_leaning_cliffs_face_and_crest_are_broken_and_nothing_of_it_floats ... ok
+test planet::tests::standing_tests::a_leaning_cliffs_value_is_an_upper_bound_with_the_slope_it_declares ... ok
+test planet::tests::standing_tests::a_sea_stack_in_a_polar_sea_keeps_its_rock_at_the_coarse_levels ... ok
+test planet::tests::standing_tests::a_slab_stays_within_its_reach_and_its_cube ... ok
+test planet::tests::standing_tests::a_spire_agrees_between_levels_where_it_is_wide_and_is_thickened_where_it_is_not ... ok
+test planet::tests::standing_tests::a_spire_stays_within_its_reach_and_its_cube ... ok
+test planet::tests::standing_tests::a_spires_bound_holds_against_sampling_at_every_level ... ok
+test planet::tests::standing_tests::a_windows_hole_is_inside_its_fin_and_leaves_an_arch_of_rock_over_it ... ok
+test planet::tests::standing_tests::a_leaning_cliff_agrees_in_volume_between_levels ... ok
+test planet::tests::standing_tests::arches_are_30_to_150_m_across_flattened_and_their_feet_are_on_the_ground ... ok
+test planet::tests::standing_tests::bricks_agree_with_sampling_at_the_coarse_levels_over_the_tall_shapes ... ok
+test planet::tests::standing_tests::an_arch_band_agrees_between_levels_and_stays_a_voxel_across ... ok
+test planet::tests::standing_tests::from_level_10_a_brick_has_no_slab_and_its_bounds_still_hold_the_slabs_under_it ... ok
+test planet::tests::standing_tests::leaning_cliffs_grow_on_slopes_over_45_degrees_and_lean_downhill ... ok
+test planet::tests::standing_tests::sea_stacks_stand_in_the_shallows_beside_a_cliff_coast_and_rise_above_the_water ... ok
+test planet::tests::standing_tests::slabs_skip_rivers_and_lakes ... ok
+test planet::tests::solid_below_is_never_claimed_for_a_brick_with_air_under_it_and_holds_a_little_under_the_ground has been running for over 60 seconds
+test planet::tests::standing_tests::bricks_agree_with_sampling_with_every_standing_kind_in ... ok
+test planet::tests::standing_tests::spires_are_15_to_120_m_tall_rarely_250_and_4_to_8_times_taller_than_wide ... ok
+test planet::tests::standing_tests::spires_skip_rivers_and_lakes_where_the_kind_is_given_water_it_does_not ... ok
+test planet::tests::standing_tests::spire_groups_arches_and_slabs_are_as_dense_as_the_terrain_spec_says_where_allowed ... ok
+test planet::tests::standing_tests::the_longest_reach_in_texels_is_far_under_the_box_limit ... ok
+test planet::tests::standing_tests::the_biggest_fins_keep_their_volume_to_the_last_level_they_are_asked_for ... ok
+test planet::tests::solid_below_is_never_claimed_for_a_brick_with_air_under_it_and_holds_a_little_under_the_ground ... ok
+test planet::tests::standing_tests::the_standing_kinds_bricks_are_the_same_at_1_4_and_all_threads ... ok
+test planet::tests::standing_tests::the_texels_that_allow_a_kind_are_the_ones_it_says_yes_to ... ok
+test planet::tests::standing_tests::the_windows_are_asked_for_only_where_the_arches_are_allowed ... ok
+test planet::tests::tangents_are_unit_vectors_along_the_ground ... ok
+test planet::tests::the_bounds_on_the_ground_hold_where_the_beds_step_it_at_every_level ... ok
+test planet::tests::standing_tests::the_tallest_and_the_longest_slabs_keep_their_volume_to_the_last_level_they_are_asked_for ... ok
+test planet::tests::the_centre_is_molten_then_deep_rock_going_out ... ok
+test planet::tests::solid_below_holds_for_the_water_of_the_sea_and_is_never_claimed_with_air_in_it ... ok
+test planet::tests::the_core_glows_and_the_ocean_is_water ... ok
+test planet::tests::the_crust_around_the_spawn_is_the_region_with_the_planet_for_a_source ... ok
+test planet::tests::the_crust_coords_are_the_bricks_the_ring_asks_for_and_the_ring_keeps_those_that_are_not_air ... ok
+test planet::tests::the_coarse_plant_levels_are_made_in_two_passes_and_end_as_the_one_pass_brick ... ok
+test planet::tests::the_bounds_on_the_ground_over_a_brick_hold_and_are_tight ... ok
+test planet::tests::the_height_at_a_boxs_middle_is_between_the_boxs_bounds ... ok
+test planet::tests::the_middle_and_the_loose_range_give_the_exact_answer_on_bare_ground ... ok
+test planet::tests::the_planet_constants_are_materials_of_the_shared_table ... ok
+test planet::tests::the_planet_source_and_the_store_say_what_the_planet_does_about_air_below ... ok
+test planet::tests::the_planet_source_gives_the_planets_own_bricks_at_every_level ... ok
+test planet::tests::standing_tests::the_sky_shortcut_never_claims_air_over_a_standing_kind has been running for over 60 seconds
+test planet::tests::the_guard_is_every_brick_of_its_levels_that_is_not_air_and_not_the_interior has been running for over 60 seconds
+test planet::tests::the_guard_made_a_cell_at_a_time_is_the_guard_made_whole has been running for over 60 seconds
+test planet::tests::the_proofs_from_one_height_are_the_ones_from_the_boxs_bounds ... ok
+test planet::tests::the_region_around_the_spawn_holds_the_ground_and_reads_the_rest_as_the_planet ... ok
+test planet::tests::the_region_around_the_spawn_is_the_same_at_1_4_and_all_threads_at_50_100_and_200_km ... ok
+test planet::tests::the_rings_height_bounds_hold_the_ground_and_are_near_its_variation ... ok
+test planet::tests::standing_tests::the_sky_shortcut_never_claims_air_over_a_standing_kind ... ok
+test planet::tests::the_spawn_is_on_land_with_air_above_it ... ok
+test planet::tests::the_strata_below_the_surface_differ_by_biome ... ok
+test planet::tests::the_surface_follows_the_biome ... ok
+test planet::tests::the_top_layer_of_the_ground_is_what_a_coarse_voxel_over_it_is_at_every_level ... ok
+test planet::tests::vine_tests::a_leaning_cliffs_cords_hang_from_it_in_air_uneven_with_gaps_and_no_longer_than_15_m ... ok
+test planet::tests::vine_tests::a_vined_cliffs_skin_and_curtains_are_in_its_bricks_the_same_on_1_4_and_all_threads ... ok
+test planet::tests::vine_tests::the_curtains_are_in_the_bricks_at_every_level_they_claim_and_never_in_air ... ok
+test planet::tests::vine_tests::the_jungle_mountains_steep_ground_wears_the_skin_and_a_drier_rows_is_bare ... ok
+test planet::tests::vine_tests::the_skin_takes_a_patchy_share_of_a_face_more_with_more_vines_and_none_without ... ok
+test planet::tests::vine_tests::vines_are_the_jungles_and_the_wetlands_and_no_drier_rows ... ok
+test planet::tiles::tests::a_full_cache_drops_tiles_and_changes_no_answer ... ok
+test planet::tiles::tests::a_lone_question_has_the_answer_of_the_whole_tiles_and_keeps_only_its_points ... ok
+test planet::tiles::tests::a_planet_with_other_strata_has_heights_from_its_own_tiles ... ok
+test planet::tests::the_shortcuts_make_the_brick_that_working_out_every_voxel_does ... ok
+test planet::tiles::tests::a_point_alone_by_a_river_is_the_point_of_its_whole_tile ... ok
+test planet::tiles::tests::a_point_asked_again_takes_its_ridge_corners_from_the_calls_before ... ok
+test planet::tiles::tests::a_point_alone_is_the_point_of_its_whole_tile_whatever_the_threads_and_the_order ... ok
+test planet::tiles::tests::air_and_solid_are_only_said_of_bricks_that_the_tiles_ground_makes_so ... ok
+test planet::tiles::tests::the_ground_height_at_a_point_is_the_same_alone_and_with_a_bricks_cache ... ok
+test planet::tiles::tests::the_tile_points_beside_a_cube_edge_make_no_step ... ok
+test planet::tests::reach_tests::an_edit_beside_a_rivers_bed_within_reach_reads_through_the_neighbour_at_both_tiers ... ok
+test planet::tiles::tests::the_tiles_of_two_levels_meet_within_a_voxel_of_the_coarser ... ok
+test planet::tiles::tests::plain_ground_meets_the_rest_without_a_step ... ok
+test planet::trees::bark::tests::the_moss_averages_to_its_mean_colour ... ok
+test planet::trees::bark::tests::turns_goes_once_round ... ok
+test planet::trees::blade_columns::tests::a_column_is_made_once_while_its_tile_is_kept ... ok
+test planet::trees::blade_columns::tests::the_budget_is_the_machines_from_its_floor_to_its_ceiling ... ok
+test planet::tiles::tests::the_tiles_of_two_faces_meet_within_two_voxels_at_every_level ... ok
+test planet::trees::bark::tests::every_bark_pattern_averages_to_its_mean_colour ... ok
+test planet::trees::blades::tests::a_blade_fills_air_over_grassy_ground_and_stands_no_higher_than_its_reach ... ok
+test planet::trees::blades::tests::a_brick_with_blades_is_never_called_air_nor_is_a_brick_over_it ... ok
+test planet::trees::blades::tests::the_blades_are_the_same_at_1_4_and_all_threads ... ok
+test planet::trees::blades::tests::the_coarse_levels_have_half_the_voxels_and_then_the_tips_colour ... ok
+test planet::trees::blades::tests::the_point_and_the_brick_agree_and_a_thin_planet_keeps_a_share_of_the_blades ... ok
+test planet::trees::blades::tests::the_blades_are_what_a_plain_evaluation_makes_whatever_is_kept ... ok
+test planet::trees::connected::a_young_tree_of_the_middle_storey_hangs_together ... ok
+test planet::trees::connected::an_acacias_pads_stay_on_its_limbs_from_far_off ... ok
+test planet::trees::connected::print_how_full_the_crowns_look ... ignored, prints a measurement
+test planet::trees::connected::print_what_hangs_free ... ignored, prints a measurement
+test planet::trees::connected::a_species_trunk_is_one_piece_and_its_leaves_hang_on_its_wood ... ok
+test planet::trees::blades::tests::the_blades_a_square_metre_are_the_biomes ... ok
+test planet::trees::cover::tests::a_region_is_as_tall_as_its_cover_where_there_is_no_tree ... ok
+test planet::tests::the_guard_made_a_cell_at_a_time_is_the_guard_made_whole ... ok
+test planet::trees::cover::tests::a_thin_machine_keeps_a_share_of_the_clumps_that_are_the_full_ones ... ok
+test planet::trees::cover::tests::a_cube_of_cover_fits_its_bytes_and_the_cache_is_sized_from_the_machine ... ok
+test planet::trees::cover::tests::the_clumps_stand_on_the_ground_that_the_biome_says ... ok
+test planet::trees::cover::tests::the_cover_is_the_same_at_1_4_and_all_threads ... ok
+test planet::trees::cover::tests::the_cover_kind_names_are_parsed_and_the_materials_are_the_files ... ok
+test planet::trees::cover::tests::the_density_of_the_cover_is_the_biomes ... ok
+test planet::trees::cover::tests::no_clump_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound ... ok
+test planet::trees::curtains::tests::a_swamp_cypress_has_many_long_beards_low_in_its_crown ... ok
+test planet::trees::curtains::tests::a_thin_planets_curtains_are_some_of_a_full_ones ... ok
+test planet::trees::curtains::tests::every_curtain_has_level_bands_and_keeps_its_budget ... ok
+test planet::trees::cover::tests::a_brick_with_cover_is_never_called_air_and_a_brick_above_the_reach_is has been running for over 60 seconds
+test planet::tests::cave_tests::caves_are_only_under_land_less_than_300_m_below_the_ground ... ok
+test planet::trees::dead::tests::a_dead_tree_is_wood_alone_within_its_level_bands_and_shape_budget ... ok
+test planet::tests::the_guard_is_every_brick_of_its_levels_that_is_not_air_and_not_the_interior ... ok
+test planet::trees::dead::tests::a_fallen_trunk_rests_on_dry_ground_along_its_whole_length ... ok
+test planet::trees::cover::tests::the_bricks_have_the_voxels_that_asking_the_clumps_says_and_cover_only_fills_air has been running for over 60 seconds
+test planet::trees::dead::tests::a_hollow_is_air_within_walls_of_two_voxels_and_over_two_and_a_half_metres_a_room ... ok
+test planet::trees::curtains::tests::a_curtain_hangs_on_its_tree has been running for over 60 seconds
+test planet::trees::dead::tests::fire_scars_are_on_pines_and_the_savannas_trees_and_storm_gaps_are_small ... ok
+test planet::trees::dead::tests::dead_wood_is_in_one_piece ... ok
+test planet::trees::dead::tests::only_very_old_trees_are_broken_or_hollow_and_some_of_them_are ... ok
+test planet::trees::curtains::tests::a_curtain_hangs_on_its_tree ... ok
+test planet::trees::curtains::tests::the_bricks_among_a_cypress_s_beards_are_the_same_at_1_4_and_all_threads ... ok
+test planet::trees::dead::tests::the_buttresses_of_a_giant_and_the_stilts_of_a_mangrove_stay_inside_their_foot ... ok
+test planet::trees::dead::tests::the_hollow_rooms_of_a_box_are_the_same_however_often_they_are_asked ... ok
+test planet::trees::dead::tests::the_dead_stand_lie_and_break_in_equal_shares_but_in_the_jungle_mostly_lie ... ok
+test planet::trees::giants_tests::a_fallen_giant_is_a_few_shapes_and_there_while_its_wood_is_drawn ... ok
+test planet::trees::giants_tests::a_grove_is_of_redwoods_and_a_jungle_has_its_lone_giant_with_room_between_them ... ok
+test planet::trees::giants_tests::a_tree_left_in_a_grove_is_shaped_as_in_a_forest ... ok
+test planet::trees::giants_tests::a_world_has_a_few_groves_far_apart_and_the_same_at_any_thread_count ... ok
+test planet::trees::giants_tests::every_giant_has_level_bands_keeps_its_shape_budget_and_its_reach ... ok
+test planet::trees::giants_tests::a_brick_with_giants_is_the_same_at_1_4_and_all_threads_at_every_level ... ok
+test planet::trees::dead::tests::the_dead_wood_of_each_biome_is_its_share ... ok
+test planet::trees::dead::tests::no_dead_wood_stands_or_lies_in_a_giants_or_a_mangroves_foot ... ok
+test planet::trees::habit_tests::a_plane_slope_is_neither_wall_nor_cliff_and_moves_the_butt_down_it ... ok
+test planet::trees::giants_tests::there_is_no_giant_where_none_can_stand ... ok
+test planet::trees::habit_tests::a_swept_crown_is_thinned_to_windward_and_its_lee_stays_inside_the_reach ... ok
+test planet::trees::habit_tests::a_tree_in_the_open_is_not_bent_nor_stunted ... ok
+test planet::trees::habit_tests::a_tree_leans_over_water_and_a_willow_goes_out_low_over_it ... ok
+test planet::trees::habit_tests::a_wall_is_grown_away_from_and_a_cliff_is_leant_over ... ok
+test planet::trees::habit_tests::every_kind_answers_an_exposed_wind_the_pine_more_than_the_oak_and_a_light_one_none ... ok
+test planet::trees::habit_tests::neighbours_crowd_each_side_apart ... ok
+test planet::trees::habit_tests::the_dry_or_cold_end_of_a_range_takes_at_most_two_fifths_of_the_height ... ok
+test planet::trees::habit_tests::the_tree_line_shortens_and_twists_and_then_crawls ... ok
+test planet::trees::habit_tests::wind_on_a_coast_sweeps_the_crown_downwind_and_bares_the_windward_side ... ok
+test planet::trees::giants_tests::no_ancestor_of_a_brick_with_a_giants_voxel_is_called_air ... ok
+test planet::trees::cover::tests::the_bricks_have_the_voxels_that_asking_the_clumps_says_and_cover_only_fills_air ... ok
+test planet::trees::kelp::tests::a_brick_of_strands_keeps_within_its_shape_budget ... ok
+test planet::trees::kelp::tests::a_strand_rises_from_the_bed_to_the_surface ... ok
+test planet::trees::kelp::tests::a_brick_with_kelp_may_have_sea_plants ... ok
+test planet::trees::kelp::tests::strands_take_the_place_of_water_over_rock_three_to_eight_metres_deep ... ok
+test planet::trees::kelp::tests::the_far_kelp_runs_from_the_floors_share_to_all_of_it ... ok
+test planet::trees::cover::tests::a_brick_with_cover_is_never_called_air_and_a_brick_above_the_reach_is ... ok
+test planet::trees::kelp::tests::the_kelp_is_the_same_at_1_4_and_all_threads ... ok
+test planet::trees::levers_tests::a_card_that_reports_a_little_under_its_size_is_at_that_size_for_the_levers ... ok
+test planet::trees::levers_tests::a_fingerprint_leaves_out_small_plants_and_keeps_trees ... ok
+test planet::trees::levers_tests::a_good_card_with_little_free_memory_has_the_levers_of_the_memory ... ok
+test planet::trees::levers_tests::a_later_lever_moves_only_when_the_ones_before_are_at_their_floor ... ok
+test planet::trees::kelp::tests::the_point_and_the_brick_agree_and_a_small_machine_draws_fewer_far_strands ... ok
+test planet::trees::kelp::tests::strands_to_level_2_then_tinted_water_to_level_6_then_the_water_alone ... ok
+test planet::trees::levers_tests::a_weak_machines_masses_keep_a_crown_at_level_5 ... ok
+test planet::trees::levers_tests::every_lever_is_at_its_floor_on_the_low_end_and_full_on_the_high_end ... ok
+test planet::trees::levers_tests::a_weak_machine_makes_the_same_bricks_at_1_4_and_all_threads ... ok
+test planet::trees::mangrove::tests::bare_mud_lies_by_the_water_and_turf_with_the_cover_behind_it ... ok
+test planet::trees::mangrove::tests::mangrove_roots_stand_in_filled_water ... ok
+test planet::trees::mangrove::tests::mangroves_stand_in_the_shallows_and_nothing_else_stands_in_the_sea ... ok
+test planet::trees::levers_tests::a_thinner_far_forest_is_part_of_the_full_one_and_nearer_levels_have_it_all ... ok
+test planet::trees::mangrove::tests::the_mangroves_are_the_same_at_1_4_and_all_threads ... ok
+test planet::trees::kelp::tests::a_coarse_level_keeps_about_the_volume_of_the_strands ... ok
+test planet::trees::levers_tests::every_machine_has_the_same_solid_voxels_and_trees_at_level_0 ... ok
+test planet::trees::middle::tests::a_young_tree_has_leaves_at_every_level_of_the_storey_and_keeps_its_shape_budget ... ok
+test planet::trees::middle::tests::the_forest_rows_and_no_others_have_a_middle_storey ... ok
+test planet::trees::middle::tests::the_middle_storey_is_the_same_at_1_4_and_all_threads_and_at_a_point ... ok
+test planet::trees::middle::tests::the_middle_storey_keeps_to_its_reach_and_fills_only_air ... ok
+test planet::trees::mix::tests::a_colder_place_has_more_fir_and_pine_and_no_more_trees ... ok
+test planet::trees::mix::tests::a_patch_has_a_leading_kind_and_as_many_trees_as_any_other ... ok
+test planet::trees::mix::tests::a_planting_is_a_small_part_of_the_ground ... ok
+test planet::trees::mix::tests::a_riverside_has_its_own_trees ... ok
+test planet::trees::mix::tests::the_patches_are_50_to_150_m_across_and_old_forest_is_about_a_twentieth ... ok
+test planet::trees::porosity::print_the_porosity ... ignored, prints the share of sky through crowns and from the forest floor (#403)
+test planet::trees::mangrove::tests::roots_stand_in_the_water_to_level_2_and_the_point_and_the_brick_agree ... ok
+test planet::trees::middle::tests::a_forest_has_young_trees_in_its_gaps_and_bushes_by_its_trunks ... ok
+test planet::trees::habit_tests::a_new_kind_stays_whole_in_full_wind_on_a_slope_over_water has been running for over 60 seconds
+test planet::trees::middle::tests::a_player_crosses_100_m_of_each_forest_without_digging ... ok
+test planet::trees::habit_tests::a_shaped_tree_keeps_its_reach_its_shape_budget_and_its_trunk_in_one_piece has been running for over 60 seconds
+test planet::trees::seagrass::tests::a_brick_of_strands_keeps_within_its_shape_budget ... ok
+test planet::trees::seagrass::tests::strands_take_the_place_of_water_over_sand_one_to_five_metres_deep ... ok
+test planet::trees::seagrass::tests::a_brick_with_strands_and_every_brick_over_it_may_have_sea_plants ... ok
+test planet::trees::seagrass::tests::a_coarse_level_keeps_the_volume_of_the_strands ... ok
+test planet::trees::seagrass::tests::the_point_and_the_brick_agree_and_a_thin_planet_keeps_a_share_of_the_strands ... ok
+test planet::trees::species::tests::an_old_baobab_thickens_smoothly_from_the_grown_one_to_a_giant ... ok
+test planet::trees::seagrass::tests::strands_to_level_2_then_a_tinted_bed_to_level_6_then_the_bed_alone ... ok
+test planet::trees::seagrass::tests::the_seagrass_is_the_same_at_1_4_and_all_threads ... ok
+test planet::tests::reach_tests::a_rivers_water_under_the_surface_reads_as_water_to_a_streaming_store_at_both_tiers ... ok
+test planet::trees::tests::a_claim_that_skips_the_shapes_far_from_a_point_says_what_all_of_them_say ... ok
+test planet::trees::tests::a_far_copy_says_what_the_whole_tree_says_at_the_far_levels ... ok
+test planet::trees::tests::a_forest_regions_crown_gaps_fall_its_leaves_and_bound_its_bricks ... ok
+test planet::trees::tests::a_brick_has_the_plants_it_has_when_its_country_is_asked_first ... ok
+test planet::trees::tests::a_forests_coarse_ground_takes_the_canopy_above_the_last_level_with_shapes ... ok
+test planet::trees::tests::a_planet_with_fewer_levels_of_plants_is_the_same_below_them_and_has_the_tint_above ... ok
+test planet::trees::porosity::sky_shows_through_a_crown_and_reaches_the_forest_floor has been running for over 60 seconds
+test planet::trees::tests::a_cache_too_small_to_hold_a_box_gives_the_same_cubes has been running for over 60 seconds
+test planet::trees::tests::a_dry_biomes_broadleaf_trees_stand_by_water_only has been running for over 60 seconds
+test planet::trees::tests::a_region_is_as_tall_as_its_trees_in_and_near_a_forest_and_no_taller_elsewhere ... ok
+test planet::trees::tests::a_sunlit_leaf_is_lighter_and_keeps_its_own_hue ... ok
+test planet::trees::tests::a_cache_too_small_to_hold_a_box_gives_the_same_cubes ... ok
+test planet::trees::tests::a_shape_has_no_point_further_than_two_voxels_from_its_sphere has been running for over 60 seconds
+test planet::trees::porosity::sky_shows_through_a_crown_and_reaches_the_forest_floor ... ok
+test planet::trees::tests::an_empty_coarse_entry_does_not_push_out_a_block_with_plants ... ok
+test planet::trees::tests::a_tree_at_a_border_of_the_map_is_within_reach_where_it_stands has been running for over 60 seconds
+test planet::trees::habit_tests::a_new_kind_stays_whole_in_full_wind_on_a_slope_over_water ... ok
+test planet::trees::tests::every_shard_of_the_cache_holds_the_slots_that_it_says_it_does ... ok
+test planet::trees::tests::a_dry_biomes_broadleaf_trees_stand_by_water_only ... ok
+test planet::trees::tests::every_species_has_level_bands_and_keeps_its_shape_budget ... ok
+test planet::trees::tests::a_wide_box_has_the_same_cubes_whether_or_not_its_blocks_are_found_a_part_at_a_time has been running for over 60 seconds
+test planet::trees::tests::every_shaped_trees_leaf_volume_stays_within_a_band_at_every_level has been running for over 60 seconds
+test planet::tests::river_tests::the_bricks_around_a_river_are_decided_by_bounds_and_not_worked_out ... ok
+test planet::trees::tests::print_a_forest_regions_leaves_and_bricks ... ignored, prints the region's leaf share and bricks at each level (#403)
+test planet::trees::tests::print_the_time_to_grow_one_tree ... ignored, prints a measurement
+test planet::trees::tests::print_the_trees_and_the_cover_of_every_biome ... ignored, prints a measurement
+test planet::trees::tests::no_broadleaf_or_jungle_branch_ends_bare has been running for over 60 seconds
+test planet::trees::tests::no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound has been running for over 60 seconds
+test planet::trees::tests::the_band_by_water_of_a_dry_biome_has_trees_at_the_density_of_a_forest has been running for over 60 seconds
+test planet::trees::tests::no_broadleaf_or_jungle_branch_ends_bare ... ok
+test planet::trees::tests::a_tree_at_a_border_of_the_map_is_within_reach_where_it_stands ... ok
+test planet::trees::tests::the_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads ... ok
+test planet::trees::tests::the_blocks_leave_out_no_cube_that_has_a_plant has been running for over 60 seconds
+test planet::trees::tests::the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants has been running for over 60 seconds
+test planet::trees::tests::the_band_by_water_of_a_dry_biome_has_trees_at_the_density_of_a_forest ... ok
+test planet::trees::tests::the_bytes_counted_are_those_held_when_cubes_replace_one_another ... ok
+test planet::trees::tests::the_cache_of_sites_is_sized_from_the_machine_between_a_floor_and_a_ceiling ... ok
+test planet::trees::tests::the_canopy_covers_the_share_of_the_ground_that_the_biomes_ask_for ... ok
+test planet::trees::tests::the_canopys_tint_is_of_the_kind_that_covers_the_most_and_goes_by_its_slope ... ok
+test planet::trees::tests::every_shaped_trees_leaf_volume_stays_within_a_band_at_every_level ... ok
+test planet::trees::tests::the_coarse_bricks_of_a_forest_are_the_same_at_1_4_and_all_threads_up_to_the_last_level ... ok
+test planet::trees::tests::the_coarse_cache_is_sized_at_both_ends_and_changes_no_cube_at_any_thread_count ... ok
+test planet::trees::tests::the_kind_names_are_parsed_and_the_materials_are_the_files ... ok
+test planet::trees::tests::the_leaf_share_of_temperate_forest_holds_over_many_regions ... ok
+test planet::trees::tests::the_levels_with_plants_are_sized_from_the_machine_between_a_floor_and_a_ceiling ... ok
+test planet::trees::tests::the_plants_are_the_same_from_a_fresh_thread_and_a_warm_cache ... ok
+test planet::trees::tests::the_plants_of_a_cube_are_the_same_to_the_last_digit_in_whatever_order_cubes_are_made ... ok
+test planet::trees::tests::the_slot_of_a_set_used_longest_ago_is_the_one_replaced ... ok
+test planet::trees::tests::the_checks_of_the_shared_scan has been running for over 60 seconds
+test planet::trees::tests::the_blocks_leave_out_no_cube_that_has_a_plant ... ok
+test planet::trees::tests::two_cubes_that_share_a_slot_are_both_kept_and_not_grown_again ... ok
+test planet::trees::tests::the_checks_of_the_shared_scan ... ok
+test planet::water::tests::a_brick_of_the_open_sea_has_no_entry ... ok
+test planet::water::tests::a_brick_of_water_alone_deep_under_a_lakes_surface_has_no_entry_and_the_surfaces_bricks_have_one ... ok
+test planet::trees::tests::the_widest_leafy_trees_stay_under_the_side_limit has been running for over 60 seconds
+test planet::trees::tests::the_widest_leafy_trees_stay_under_the_side_limit ... ok
+test planet::water::tests::a_lakes_calm_is_its_fetch_and_a_rivers_its_width ... ok
+test planet::water::tests::a_brick_has_an_entry_exactly_when_it_holds_river_or_lake_water_that_the_channels_reach has been running for over 60 seconds
+test planet::water::tests::an_entry_is_a_rivers_or_a_lakes_and_its_flow_is_tangent_and_no_faster_than_the_clamp has been running for over 60 seconds
+test planet::water::tests::fall_bricks_and_their_entries_are_the_same_at_1_4_and_all_threads has been running for over 60 seconds
+test planet::water::tests::a_brick_has_an_entry_exactly_when_it_holds_river_or_lake_water_that_the_channels_reach ... ok
+test planet::water::tests::an_entry_is_a_rivers_or_a_lakes_and_its_flow_is_tangent_and_no_faster_than_the_clamp ... ok
+test planet::water::tests::some_river_bricks_are_falls_and_most_are_not has been running for over 60 seconds
+test planet::water::tests::the_entries_are_the_same_at_1_4_and_all_threads_and_their_hash_is_pinned has been running for over 60 seconds
+test planet::water::tests::some_river_bricks_are_falls_and_most_are_not ... ok
+test provinces::tests::a_missing_property_is_a_load_error ... ok
+test provinces::tests::a_missing_row_is_a_load_error ... ok
+test provinces::tests::an_unknown_kind_or_out_of_range_value_is_a_load_error ... ok
+test provinces::tests::an_unknown_property_is_a_load_error ... ok
+test provinces::tests::only_canyon_country_and_badlands_take_the_beds_bands ... ok
+test provinces::tests::the_content_hash_changes_when_a_parsed_number_changes ... ok
+test provinces::tests::the_counts_at_50_100_and_200_km_are_inside_the_clamps ... ok
+test provinces::tests::the_table_has_the_eight_kinds_of_wave_1 ... ok
+test rivers::pairs::tests::a_channel_exactly_a_ledge_away_hides_no_partner ... ok
+test rivers::pairs::tests::generated_lists_answer_as_the_plain_loop_does ... ok
+test rivers::pairs::tests::no_channel_or_one_is_no_pair ... ok
+test rivers::pairs::tests::odd_values_answer_as_the_plain_loop_does ... ok
+test rivers::pairs::tests::one_pair_among_many_is_found ... ok
+test rivers::pairs::tests::values_at_the_thresholds_answer_as_the_plain_loop_does ... ok
+test rivers::tests::a_coarse_curtain_is_drawn_exactly_while_the_river_is ... ok
+test rivers::tests::a_drop_where_two_rivers_meet_has_a_mist_foot ... ok
+test rivers::tests::a_gorge_is_carved_a_voxel_wide_at_a_coarse_level_and_never_narrower_than_it_is ... ok
+test rivers::tests::a_river_is_cut_below_the_ground_and_filled_with_water_between_its_banks ... ok
+test rivers::tests::a_river_is_drawn_at_a_level_exactly_while_it_is_an_eighth_of_a_voxel_wide ... ok
+test rivers::tests::a_river_leaves_a_lake_at_its_level_and_goes_on_past_a_receiver_that_drains_less ... ok
+test rivers::tests::curtain_bricks_have_a_fall_entry ... ok
+test rivers::tests::each_catchment_has_the_same_width_in_metres_at_every_radius_and_map_size ... ok
+test rivers::tests::each_column_of_a_tall_fall_is_covered_from_lip_to_foot ... ok
+test rivers::tests::each_junction_drop_has_a_continuous_curtain_from_the_lip_to_the_foot ... ok
+test rivers::tests::no_channel_is_dry_across_its_full_width_at_a_step_under_two_metres ... ok
+test rivers::tests::rivers_are_continuous_across_the_seams_of_the_cube ... ok
+test rivers::tests::tall_falls_are_routed_the_same_at_any_thread_count ... ok
+test rivers::tests::the_bits_of_the_map_skip_only_the_bricks_with_no_water_near_them ... ok
+test rivers::tests::the_bounds_hold_over_the_boxes_near_falls_at_levels_0_to_8 ... ok
+test rivers::tests::the_bounds_hold_over_the_boxes_near_rivers_and_lakes ... ok
+test planet::trees::tests::no_plant_is_higher_or_wider_than_the_reach_or_has_a_voxel_past_its_bound ... ok
+test rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall ... FAILED
+test rivers::tests::the_curtain_of_a_junction_drop_shows_no_rock_between_neighbouring_columns ... ok
+test rivers::tests::the_flow_code_is_decoded_to_the_direction_it_was_made_from ... ok
+test rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces ... FAILED
+test rivers::tests::the_junction_drop_by_the_home_planets_near_fall_has_a_mist_foot ... ignored, slow without a cached map: builds the full-size world map, minutes
+test rivers::tests::the_junction_exposed_faces_are_no_more_than_the_main_generator ... ok
+test rivers::tests::the_junction_walls_are_no_more_than_the_main_generator ... ok
+test rivers::tests::the_scan_a_thread_keeps_is_the_scan_made_for_the_brick_alone ... ok
+test rivers::tests::the_scan_of_the_blocks_makes_the_edges_and_lakes_of_every_texel ... ok
+test strata::tests::a_stepped_height_never_falls_as_the_height_rises ... ok
+test strata::tests::one_layer_says_whether_a_span_stays_in_one_layer ... ok
+test strata::tests::one_reading_of_the_pair_gives_the_shift_and_the_face ... ok
+test strata::tests::the_band_pick_is_a_hash_of_the_pair_and_stays_in_range ... ok
+test strata::tests::the_hard_band_is_the_riser_and_the_soft_bands_are_the_benches ... ok
+test strata::tests::the_range_holds_the_step_at_every_point_of_a_box ... ok
+test strata::tests::the_remap_rises_and_stays_within_its_reach ... ok
+test strata::tests::the_step_is_nothing_at_a_provinces_border ... ok
+test strata::whole::tests::a_pair_holds_its_coordinate_at_every_boundary ... ok
+test strata::whole::tests::the_cell_table_is_the_same_on_1_4_and_all_threads ... ok
+test strata::whole::tests::the_levels_with_a_step_are_the_same_as_in_f64 ... ok
+test strata::whole::tests::the_remap_is_continuous_and_keeps_the_ends ... ok
+test strata::whole::tests::the_step_in_whole_numbers_stays_beside_the_step_in_f64 ... ok
+test test_cache::tests::a_builder_killed_while_holding_the_lock_lets_a_waiter_take_over ... ok
+test test_cache::tests::a_cached_guard_is_the_fresh_guard_brick_for_brick ... ok
+test test_cache::tests::a_child_holds_the_cache_lock_until_killed ... ignored, helper: a child process that holds the cache lock until killed
+test test_cache::tests::a_hit_returns_the_stored_guard_without_building ... ok
+test test_cache::tests::a_lock_released_without_a_file_lets_a_waiter_take_over ... ok
+test test_cache::tests::a_missing_short_long_wrong_key_or_bad_sum_file_is_a_miss ... ok
+test test_cache::tests::a_write_removes_files_of_other_builds_and_keeps_its_own_recipes ... ok
+test test_cache::tests::a_written_guard_reads_back_with_the_same_bricks_and_flags ... ok
+test test_cache::tests::an_artificial_cost_and_a_custom_kind_are_not_cached_and_water_reach_is_shared ... ok
+test test_cache::tests::callers_that_start_together_build_once_and_all_read_the_same_guard ... ok
+test test_cache::tests::the_cache_folder_is_found_from_the_running_program ... ok
+test test_cache::tests::the_key_follows_the_sources_and_the_build_settings ... ok
+test test_cache::tests::the_source_hash_follows_content_names_and_presence ... ok
+test test_cache::tests::the_source_hash_uses_paths_relative_to_the_workspace ... ok
+test test_cache::tests::the_streamed_checksum_matches_the_parallel_one_across_pieces ... ok
+test tests::a_planet_without_its_core_reads_the_core_as_rock ... ok
+test tests::a_region_is_the_same_every_run_and_matches_per_brick_generation ... ok
+test tests::crossing_the_surface_goes_rock_then_mixed_then_air ... ok
+test tests::everything_inside_the_core_radius_is_rock ... ok
+test tests::relief_stays_within_the_bound_the_classifier_relies_on ... ok
+test tests::rock_and_soil_are_materials_of_the_shared_table ... ok
+test tests::rounding_and_flooring_inline_are_the_librarys ... ok
+test tests::skipping_the_core_leaves_out_only_core_bricks ... ok
+test tests::soil_covers_rock_along_a_surface_column ... ok
+test tests::the_bricks_of_a_box_are_the_same_at_1_4_and_all_threads_in_the_same_order ... ok
+test tests::the_centre_is_uniform_rock_and_far_space_is_air ... ok
+test tests::the_distance_shortcuts_agree_with_evaluating_every_voxel ... ok
+test tests::the_same_seed_gives_identical_bricks_and_another_seed_does_not ... ok
+test weather::tests::a_terrain_change_does_not_re_roll_the_sky ... ok
+test weather::tests::precipitation_kind_follows_the_ground_temperature ... ok
+test weather::tests::the_share_of_the_planet_under_weather_is_steady_over_slots ... ok
+test weather::tests::time_keeps_the_day_and_wraps_the_fraction ... ok
+test planet::trees::habit_tests::a_shaped_tree_keeps_its_reach_its_shape_budget_and_its_trunk_in_one_piece ... ok
+test world_map::blocks::tests::a_rectangles_range_is_that_of_its_texels ... ok
+test world_map::cache::tests::a_build_reports_stages_with_non_decreasing_fractions_and_ends_at_1 ... ok
+test world_map::cache::tests::a_cached_map_is_bit_identical_to_a_fresh_build ... ok
+test world_map::cache::tests::a_file_of_another_generator_version_or_build_is_not_used ... ok
+test world_map::cache::tests::a_file_of_another_key_is_rebuilt_and_written_over ... ok
+test world_map::cache::tests::a_corrupt_file_is_rebuilt_and_written_over ... ok
+test world_map::cache::tests::a_file_of_the_last_format_is_rejected_and_rebuilt_as_this_one ... ok
+test world_map::cache::tests::a_map_of_more_than_one_piece_of_bytes_comes_back_texel_for_texel ... ok
+test world_map::cache::tests::a_map_with_no_cache_folder_is_mapped_from_a_temporary_file_and_is_the_same ... ok
+test world_map::cache::tests::a_mapped_map_gives_its_pages_back_only_over_the_budget ... ok
+test world_map::cache::tests::a_texel_that_cannot_be_is_corrupt_even_with_the_checksum_of_what_it_is ... ok
+test world_map::cache::tests::a_missing_cache_and_a_cache_that_is_off_build_the_map ... ok
+test world_map::cache::tests::the_checksum_is_the_same_on_1_4_and_more_threads_than_the_machine_has_and_follows_the_bytes ... ok
+test world_map::cache::tests::a_write_deletes_the_temporary_files_of_launches_that_were_killed_and_keeps_a_live_one ... ok
+test world_map::cache::tests::the_folder_is_the_environments_then_the_systems_and_the_cache_can_be_turned_off ... ok
+test world_map::cache::tests::the_file_is_the_same_whatever_the_threads_that_wrote_and_read_it ... ok
+test world_map::cache::tests::the_key_follows_the_build_and_not_only_the_version ... ok
+test world_map::cache::tests::the_key_knows_the_erosion_mode_that_a_probe_of_16_texels_cannot_show ... ok
+test world_map::cache::tests::the_folder_keeps_the_maps_used_last_and_a_hit_is_a_use ... ok
+test world_map::cache::tests::the_second_launch_reads_the_map_and_the_first_builds_and_writes_it ... ok
+test world_map::climate::tests::rain_falls_on_the_windward_side_of_a_range_and_leaves_a_shadow_behind_it ... ok
+test world_map::climate::tests::the_air_cools_by_6_5_degrees_a_kilometre_and_a_tropical_summit_is_past_the_snowline ... ok
+test world_map::climate::tests::the_longitude_goes_round_once_and_the_direction_comes_back ... ok
+test world_map::climate::tests::the_temperature_runs_from_30_at_the_equator_to_minus_30_at_the_poles ... ok
+test world_map::climate_grid::tests::a_cell_averages_its_texels_and_takes_the_majority_family_and_biome ... ok
+test world_map::drama::tests::a_name_is_a_preset_in_any_case_and_the_default_is_strong ... ok
+test world_map::drama::tests::plains_stay_at_today_s_talus_and_high_ranges_get_the_presets ... ok
+test world_map::drama::tests::the_declared_reach_is_the_strongest_presets_and_the_others_are_under_it ... ok
+test world_map::drama::tests::the_presets_rise_in_every_number_and_every_key_is_its_own ... ok
+test world_map::drama::tests::the_talus_and_the_rock_are_ordered ... ok
+test world_map::drama::tests::the_talus_follows_the_youth_of_the_ground_from_today_s_to_the_presets ... ok
+test world_map::drama::tests::youth_rises_with_the_belt_and_the_height ... ok
+test world_map::erosion::key_tests::a_tuned_mode_has_a_key_for_each_of_its_values_zero_or_not ... ok
+test world_map::cache::tests::the_spawn_is_covered_by_the_checksum ... ok
+test world_map::fray::tests::the_coarser_levels_show_the_same_patches ... ok
+test world_map::fray::tests::the_range_over_a_box_holds_every_displacement_in_it ... ok
+test world_map::fray::tests::the_two_sides_mix_in_patches_over_a_band_of_tens_to_hundreds_of_metres ... ok
+test world_map::glacier::cirques::tests::a_cirques_ice_is_highest_at_its_head_and_thins_to_nothing_at_its_sides_and_front ... ok
+test world_map::glacier::marks::tests::a_crevasse_is_narrow_shallow_and_stays_off_the_ground_and_closes_when_coarse ... ok
+test world_map::glacier::marks::tests::a_stripe_breaks_up_where_it_starts_and_never_stops_short_on_the_ice ... ok
+test world_map::glacier::marks::tests::a_stripe_is_one_line_that_never_slants_steeply_or_crosses_another ... ok
+test world_map::glacier::marks::tests::marks_are_the_same_after_being_written_and_read ... ok
+test world_map::glacier::tests::a_block_is_its_sixteen_texels_on_every_tile_line_and_face_edge ... ok
+test world_map::fray::tests::a_straight_border_comes_out_bent_at_every_scale_and_along_no_axis ... ok
+test world_map::glacier::tests::the_ice_behind_a_front_at_water_stands_no_higher_than_its_ramp ... ok
+test world_map::glacier::tests::the_ice_is_a_smooth_curve_across_the_texels_and_never_over_the_highest ... ok
+test world_map::grid::tests::coordinates_split_as_the_maps_do ... ok
+test world_map::grid::tests::the_neighbours_are_symmetric_and_the_middle_of_a_face_has_eight ... ok
+test planet::water::tests::fall_bricks_and_their_entries_are_the_same_at_1_4_and_all_threads ... ok
+test world_map::plates::tests::no_field_jumps_across_an_edge_between_two_plates ... ok
+test world_map::province_map::tests::every_kind_fits_its_plate_setting_and_appears_on_some_pinned_seed ... ok
+test world_map::province_map::tests::the_blend_is_continuous_across_a_province_border ... ok
+test world_map::province_map::tests::the_counts_at_50_100_and_200_km_are_inside_the_clamps ... ok
+test world_map::glacier::tests::the_ice_has_one_height_from_both_faces_of_an_edge ... ok
+test world_map::province_map::tests::the_world_map_exposes_the_province_and_hardness ... ok
+test world_map::routing::tests::on_a_map_with_no_sea_the_water_drains_to_the_lowest_pit_not_the_lowest_texel ... ok
+test world_map::routing::tests::rounds_walk_the_same_texels_on_any_threads_and_back_in_the_order_of_the_rounds ... ok
+test world_map::routing::tests::the_big_rounds_of_a_map_over_the_threshold_are_shared_with_no_help_from_the_test ... ok
+test world_map::routing::tests::the_rounds_give_the_integer_areas_of_a_queue_on_any_number_of_threads ... ok
+test world_map::routing::tests::the_routing_is_the_same_at_1_2_and_64_threads_with_every_round_shared ... ok
+test world_map::tests::a_canyon_is_found_in_every_direction_at_the_steepest_slope_the_thermal_pass_leaves ... ok
+test world_map::plates::tests::no_field_jumps_at_the_reach_of_a_plate ... ok
+test world_map::province_numbers::tests::the_province_numbers_are_the_same_at_1_4_and_all_threads_and_add_up ... ok
+test world_map::tests::a_direction_is_sampled_whatever_its_length_and_a_cube_corner_lands_on_a_face_corner ... ok
+test world_map::tests::a_range_that_crosses_climates_changes_biome_along_its_length_and_a_tropical_summit_is_snow ... ok
+test world_map::tests::a_texel_centre_is_located_in_its_own_texel ... ok
+test world_map::tests::a_river_runs_on_from_its_start_along_the_receivers_to_the_sea ... ok
+test world_map::tests::a_texel_direction_is_in_its_own_texel ... ok
+test world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude ... FAILED
+test world_map::tests::an_elevation_cell_gives_the_bits_elevation_at_does_and_nothing_outside_it ... ok
+test world_map::tests::a_kept_cell_of_corners_is_the_cell_read_from_the_texels ... ok
+test world_map::tests::elevation_is_continuous_across_face_edges_and_cube_corners ... ok
+test world_map::tests::about_half_the_planets_area_is_ocean ... ok
+test world_map::tests::erosion_cuts_the_slopes_and_the_collision_belts_raise_the_high_ground ... ok
+test world_map::tests::every_biome_occurs_and_none_takes_over_a_quarter_of_the_land ... ok
+test world_map::tests::interpolated_elevation_is_the_texel_elevation_at_its_centre_and_between_at_an_edge ... ok
+test world_map::tests::every_land_texel_drains_to_the_sea_and_every_lake_is_at_its_spill_height ... ok
+test world_map::tests::stepping_across_a_cube_edge_lands_beside_the_texel_and_can_be_undone ... ok
+test world_map::tests::texels_are_within_a_factor_of_two_of_each_other_in_area ... ok
+test world_map::tests::peaks_reach_about_eight_kilometres_and_trenches_about_four ... ok
+test world_map::tests::the_blocks_are_the_same_at_1_4_and_all_threads ... ok
+test world_map::tests::the_climate_is_the_same_at_1_4_and_all_threads ... ok
+test world_map::tests::the_crystal_country_is_rare_but_present ... ok
+test world_map::tests::the_elevation_range_of_some_directions_holds_the_elevation_of_every_direction_between ... ok
+test world_map::tests::the_erosion_is_the_same_at_1_2_and_64_threads_with_every_round_shared ... ok
+test world_map::tests::the_blocks_give_the_extremes_of_every_texel_of_a_rectangle ... ok
+test world_map::tests::the_grain_is_along_the_ground_follows_the_elevation_and_is_continuous ... ok
+test world_map::tests::the_grain_is_continuous_across_the_edges_of_the_cube_and_at_its_corners ... ok
+test world_map::tests::both_erosion_modes_make_the_same_map_at_1_and_4_threads ... ok
+test world_map::tests::the_past_ice_only_lowers_land_holds_lakes_and_is_the_same_at_any_thread_count ... ok
+test world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise ... FAILED
+test world_map::tests::the_routing_and_its_integer_drainage_areas_are_the_same_at_1_4_and_all_threads ... ok
+test world_map::tests::the_map_is_the_same_at_1_4_and_all_threads_and_as_the_hashes_hold ... ok
+test world_map::tests::the_same_seed_gives_the_same_map_and_another_seed_does_not ... ok
+test world_map::tests::the_slope_the_rock_reads_does_not_step_across_a_texel_border ... ok
+test world_map::tests::the_routing_holds_on_a_512_map_at_the_real_radius ... ok
+test world_map::tests::the_talus_follows_the_land_and_material_only_moves ... ok
+test world_map::tests::the_wet_bits_are_the_same_at_1_4_and_all_threads_and_are_where_the_water_is ... ok
+test world_map::tests::the_spawn_falls_back_step_by_step_and_always_exists ... ok
+test rivers::tests::the_film_at_a_junction_step_under_two_metres_is_in_the_water_bound_and_never_proven_air ... ok
+test world_map::tests::the_glaciers_are_the_same_at_1_4_and_all_threads ... ok
+test planet::water::tests::the_entries_are_the_same_at_1_4_and_all_threads_and_their_hash_is_pinned ... ok
+test planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river ... FAILED
+test planet::tests::border_tests::the_surface_at_a_border_is_a_biomes_of_the_blend_there_and_both_show ... ok
+test planet::trees::tests::the_bricks_with_plants_have_the_voxels_that_each_asks_of_the_plants ... ok
+test planet::trees::tests::a_wide_box_has_the_same_cubes_whether_or_not_its_blocks_are_found_a_part_at_a_time ... ok
+test planet::trees::tests::a_shape_has_no_point_further_than_two_voxels_from_its_sphere ... ok
+
+failures:
+
+---- planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few stdout ----
+level 1: 14 of 3282 exposed Voxels differ, 0.0043 (10 are air in the pyramid)
+level 2: 16 of 3117 exposed Voxels differ, 0.0051 (5 are air in the pyramid)
+level 3: 63 of 3122 exposed Voxels differ, 0.0202 (2 are air in the pyramid)
+
+thread 'planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few' (956316) panicked at crates/planet-gen/src/planet.rs:4869:13:
+level 3: 0.020179372197309416
+
+---- planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope stdout ----
+
+thread 'planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope' (957057) panicked at crates/planet-gen/src/planet/tests/bands_tests.rs:227:9:
+canyon wall: only 0 checked the step
+
+---- rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall stdout ----
+781 edges, 419912 samples, 0 dry by a fall, 0 dry away from a fall, 1 shallow away from a fall
+
+thread 'rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall' (979539) panicked at crates/planet-gen/src/rivers.rs:2473:9:
+assertion `left == right` failed: 1 shallow centreline samples away from a fall: first 1 33 170 at t=0.05: depth 0.090 m < 0.100 m (hw 15.70 m)
+  left: 1
+ right: 0
+
+---- rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces stdout ----
+
+thread 'rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces' (979552) panicked at crates/planet-gen/src/rivers.rs:2524:37:
+48505.539172220924 48400.23497492427 at -25 0 size 1024 texel 3 246 28 k 6
+
+---- world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude stdout ----
+
+thread 'world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude' (982608) panicked at crates/planet-gen/src/world_map.rs:4841:13:
+assertion `left == right` failed
+  left: BiomeId(26)
+ right: BiomeId(17)
+
+---- world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise stdout ----
+
+thread 'world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise' (982972) panicked at crates/planet-gen/src/world_map.rs:4154:9:
+steeper with each preset: [0.041545606369106175, 0.04153128003295044, 0.04478773315024602]
+
+---- planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river stdout ----
+without the beds: 19490 profiles: 21 cliffs, 4 steps, 0 walls, 0 deep, worst (5.49775390625, "1 60 226 probe 2 at 11.25 m")
+with the beds: 19490 profiles: 10764 cliffs, 3863 steps, 0 walls, 0 deep, worst (14.696484375, "3 135 96 probe 2 at 240 m")
+
+thread 'planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river' (964838) panicked at crates/planet-gen/src/planet/tests/river_tests.rs:409:5:
+assertion `left == right` failed: worst (5.49775390625, "1 60 226 probe 2 at 11.25 m")
+  left: (21, 4, 0, 0)
+ right: (0, 0, 0, 0)
+
+
+failures:
+    planet::tests::an_exposed_voxel_is_what_the_pyramid_makes_of_its_eight_finer_voxels_but_for_a_few
+    planet::tests::bands_tests::the_rock_bands_follow_the_steps_on_a_canyon_wall_and_a_badlands_slope
+    planet::tests::river_tests::the_ground_and_the_water_have_no_cliff_across_the_whole_reach_of_a_river
+    rivers::tests::the_centreline_of_a_river_is_wet_except_at_a_fall
+    rivers::tests::the_ground_and_the_water_are_continuous_along_across_and_between_texels_and_faces
+    world_map::tests::a_texel_has_the_biome_its_family_and_climate_choose_and_the_climate_follows_latitude
+    world_map::tests::the_presets_steepen_the_land_and_stay_the_same_map_otherwise
+
+test result: FAILED. 688 passed; 7 failed; 13 ignored; 0 measured; 0 filtered out; finished in 2480.61s
+
+error: test failed, to rerun pass `-p planet-gen --lib`
+     Running tests/golden.rs (target/release/deps/golden-c739bbb335ffdfa1)
+
+running 22 tests
+test golden_generator_version ... ok
+test golden_brick_hashes ... ok
+test golden_biome_table_hash ... ok
+test golden_caves_hash ... ok
+test golden_province_table_hash ... ok
+test golden_planet_brick_hashes ... ok
+test golden_crystal_clusters_hash ... ok
+test golden_crystal_brick_hashes ... ok
+test golden_region_hash ... ok
+test noise_golden::golden_noise_hash ... ok
+test print_cover_goldens ... ignored, prints the data of the cover goldens
+test print_plant_goldens ... ignored, prints the data of the plants goldens
+test print_plant_rich_boxes ... ignored, prints the plant-rich boxes of some Biomes
+test golden_weather_hash ... ok
+test golden_world_map_hash ... ok
+test golden_cover_brick_hashes ... ok
+test golden_place_brick_hashes ... FAILED
+test golden_coarse_brick_hashes ... FAILED
+test golden_spawn ... ok
+test golden_cover_hash ... ok
+test golden_plant_brick_hashes ... ok
+test golden_plants_hash ... ok
+
+failures:
+
+---- golden_place_brick_hashes stdout ----
+
+thread 'golden_place_brick_hashes' (985132) panicked at crates/planet-gen/tests/golden.rs:297:5:
+assertion `left == right` failed: actual:
+    ("spawn surface", 0x92e2811cc2e0ee34),
+    ("Meadow surface", 0xc4223596e1c3e855),
+    ("Meadow ground", 0xe0e4f56507851525),
+    ("Temperate forest surface", 0x8ec905ecfe6dd8a9),
+    ("Temperate forest ground", 0xb3c594f58463b525),
+    ("Desert dunes surface", 0xa9065b0fbcebfd97),
+    ("Desert dunes ground", 0x0dc0fd820e036725),
+    ("Snowy plains surface", 0x1d797da82d73298d),
+    ("Snowy plains ground", 0xceeb28d52e1fe325),
+    ("Rocky mountains surface", 0xf847a4da046eb513),
+    ("Rocky mountains ground", 0x40312cd046acb525),
+    ("Jungle surface", 0xacd93fca3d9367f5),
+    ("Jungle ground", 0xe0e4f56507851525),
+    ("Savanna surface", 0x046dca2487479e76),
+    ("Savanna ground", 0xb3c594f58463b525),
+    ("Wetlands surface", 0x82c06dceb6c54151),
+    ("Wetlands ground", 0xdeb0ab5578eb6725),
+    ("Glacial peaks surface", 0x55c8778af4cbe5a5),
+    ("Glacial peaks ground", 0x40312cd046acb525),
+    ("summit", 0x5391abfaed5451d2),
+    ("steep face", 0x2d3534a070469fe1),
+    ("ocean shallow floor", 0xae6701f337babf16),
+    ("deep ocean surface", 0x101ac06aef1bf521),
+    ("deep ocean middle", 0xb812ab782d86a725),
+    ("deep ocean floor", 0x70bb4875d508449a),
+    ("shallow coast", 0x4985610184332ead),
+    ("polar sea surface", 0x0d8feef8c9828cd5),
+    ("river", 0xf34cfb18b57d7db5),
+    ("lake", 0xc33386037b24d3a1),
+    ("cave mouth", 0x3c30267afa744736),
+    ("chamber", 0x6ab05ef9aa8b9b25),
+    ("second chamber", 0x6ab05ef9aa8b9b25),
+    ("Biome border", 0xa67e5a78dcd159e8),
+    ("glacier", 0x9b36eaf609e4d4e4),
+
+  left: [("spawn surface", 10584164034802675252), ("Meadow surface", 14132917502791116885), ("Meadow ground", 16205347173452551461), ("Temperate forest surface", 10288761339143641257), ("Temperate forest ground", 12953923685410125093), ("Desert dunes surface", 12179522365422304663), ("Desert dunes ground", 991070653044188965), ("Snowy plains surface", 2123866860552399245), ("Snowy plains ground", 14910055887407145765), ("Rocky mountains surface", 17890449301036774675), ("Rocky mountains ground", 4625527565336753445), ("Jungle surface", 12455056382318831605), ("Jungle ground", 16205347173452551461), ("Savanna surface", 319133406850424438), ("Savanna ground", 12953923685410125093), ("Wetlands surface", 9421651155056148817), ("Wetlands ground", 16046513855910340389), ("Glacial peaks surface", 6181321927262201253), ("Glacial peaks ground", 4625527565336753445), ("summit", 6021783270982963666), ("steep face", 3257567769155510241), ("ocean shallow floor", 12567015429324324630), ("deep ocean surface", 1160451419511977249), ("deep ocean middle", 13263852385207756581), ("deep ocean floor", 8123166023815283866), ("shallow coast", 5297747195812064941), ("polar sea surface", 977262396462763221), ("river", 17531663532989185461), ("lake", 14065733410717225889), ("cave mouth", 4337008750787577654), ("chamber", 7687748990322580261), ("second chamber", 7687748990322580261), ("Biome border", 11997125932508862952), ("glacier", 11184385067070051556)]
+ right: [("spawn surface", 10584164034802675252), ("Meadow surface", 14132917502791116885), ("Meadow ground", 16205347173452551461), ("Temperate forest surface", 10288761339143641257), ("Temperate forest ground", 12953923685410125093), ("Desert dunes surface", 12179522365422304663), ("Desert dunes ground", 991070653044188965), ("Snowy plains surface", 2123866860552399245), ("Snowy plains ground", 14910055887407145765), ("Rocky mountains surface", 17890449301036774675), ("Rocky mountains ground", 4625527565336753445), ("Jungle surface", 12455056382318831605), ("Jungle ground", 16205347173452551461), ("Savanna surface", 319133406850424438), ("Savanna ground", 12953923685410125093), ("Wetlands surface", 9421651155056148817), ("Wetlands ground", 16046513855910340389), ("Glacial peaks surface", 6181321927262201253), ("Glacial peaks ground", 4625527565336753445), ("summit", 6021783270982963666), ("steep face", 3257567769155510241), ("ocean shallow floor", 12567015429324324630), ("deep ocean surface", 1160451419511977249), ("deep ocean middle", 13263852385207756581), ("deep ocean floor", 8123166023815283866), ("shallow coast", 5297747195812064941), ("polar sea surface", 2723705566119970581), ("river", 17531663532989185461), ("lake", 14065733410717225889), ("cave mouth", 4337008750787577654), ("chamber", 7687748990322580261), ("second chamber", 7687748990322580261), ("Biome border", 11997125932508862952), ("glacier", 11184385067070051556)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- golden_coarse_brick_hashes stdout ----
+
+thread 'golden_coarse_brick_hashes' (985126) panicked at crates/planet-gen/tests/golden.rs:425:5:
+golden mismatch:
+(2, [28862, 28862, 28862]) Solid actual 0x02c5150a75e71525 want 0x02c5150a75e71525
+(2, [28867, 28867, 28867]) Mixed actual 0x3ea3d7661efd6ccb want 0x3ea3d7661efd6ccb
+(3, [28867, 28867, 28867]) Mixed actual 0x615cb87a8c436e19 want 0x615cb87a8c436e19
+(2, [28872, 28872, 28872]) Solid actual 0xd97e511494bfdb25 want 0xd97e511494bfdb25
+(6, [28872, 28872, 28872]) Solid actual 0xd97e511494bfdb25 want 0xd97e511494bfdb25
+(11, [28867, 28867, 28867]) Mixed actual 0x9c31dfda9ca31e8a want 0x9c31dfda9ca31e8a
+    ("spawn surface", 2, Mixed, 0x5820e2b8351e3545),
+    ("spawn surface", 4, Mixed, 0x12b39630faf24c8d),
+    ("spawn surface", 6, Mixed, 0x0edffd3001723ed5),
+    ("spawn surface", 9, Mixed, 0x82bd226e6f7af842),
+    ("spawn surface", 12, Mixed, 0x06d7ba8327c081e7),
+    ("spawn surface", 15, Mixed, 0x0837b22a17c701f1),
+    ("spawn surface", 20, Mixed, 0xefce645930669918),
+    ("spawn surface", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("Meadow surface", 2, Mixed, 0x2b11eab087bf673f),
+    ("Meadow surface", 4, Mixed, 0x7ef7c66618cc95e9),
+    ("Meadow surface", 6, Mixed, 0xdc6ef97281077d79),
+    ("Meadow surface", 9, Mixed, 0x325e2df49131ded9),
+    ("Meadow surface", 12, Mixed, 0xd8284b181b5d4035),
+    ("Meadow surface", 15, Mixed, 0x43bef21f93a31a66),
+    ("Meadow surface", 20, Mixed, 0x9172ad77c53b1453),
+    ("Meadow surface", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("ocean shallow floor", 2, Mixed, 0x12fce0c6be4511b0),
+    ("ocean shallow floor", 4, Mixed, 0xf6876bca55b7caf8),
+    ("ocean shallow floor", 6, Mixed, 0x357850fd3b024f61),
+    ("ocean shallow floor", 9, Mixed, 0x09a787fd418832a2),
+    ("ocean shallow floor", 12, Mixed, 0xbae271f68ad903ad),
+    ("ocean shallow floor", 15, Mixed, 0x8c27f383ec4a1963),
+    ("ocean shallow floor", 20, Mixed, 0x1046f9337e4b25d8),
+    ("ocean shallow floor", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("polar sea surface", 2, Mixed, 0x5629943d8f9faea5),
+    ("polar sea surface", 4, Mixed, 0xd47761ea92e19991),
+    ("polar sea surface", 6, Mixed, 0xce567653db558245),
+    ("polar sea surface", 9, Mixed, 0xf0d63cb6df67c085),
+    ("polar sea surface", 12, Mixed, 0xc71b43976025e64b),
+    ("polar sea surface", 15, Mixed, 0x9151b4f285c5667d),
+    ("polar sea surface", 20, Mixed, 0xc93979f0b790760f),
+    ("polar sea surface", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("summit", 2, Mixed, 0x6ce7aaa04d287336),
+    ("summit", 4, Mixed, 0x79ec5770801813a3),
+    ("summit", 6, Mixed, 0x6faa014f0c0123f3),
+    ("summit", 9, Mixed, 0xf56f03494f31b9ae),
+    ("summit", 12, Mixed, 0xf4ea8fc03574a64b),
+    ("summit", 15, Mixed, 0xfb2091560a6dfff3),
+    ("summit", 20, Mixed, 0xf7bf37a5496d156c),
+    ("summit", 24, Air, 0x6ab05ef9aa8b9b25),
+    ("river", 3, Mixed, 0x7c4b4109c4b77bfc),
+    ("river", 6, Mixed, 0x0cb7aee10cc428bf),
+    ("lake", 3, Mixed, 0x8c279e01e8c609ae),
+    ("lake", 6, Mixed, 0x88d82a76069e63c1),
+
+
+
+failures:
+    golden_coarse_brick_hashes
+    golden_place_brick_hashes
+
+test result: FAILED. 17 passed; 2 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.36s
+
+error: test failed, to rerun pass `-p planet-gen --test golden`
+     Running tests/landscape.rs (target/release/deps/landscape-962ddb3251823664)
+
+running 17 tests
+test the_home_planet_is_100_km_and_a_seed_draws_a_radius_of_50_to_200_km ... ok
+test the_ground_is_at_the_same_height_in_metres_as_the_generator_says_to_a_voxel ... ok
+test a_planet_set_under_50_km_is_the_same_map_at_1_4_and_all_threads ... ok
+test the_radius_scales_are_clamped_gentle_curves_and_unit_at_the_home_planet ... ok
+test the_sea_is_at_sea_level_and_the_ground_is_where_the_height_says ... ok
+test nothing_is_higher_than_about_eight_kilometres_or_lower_than_about_four_kilometres_down ... ok
+test there_are_many_islands_of_30_km_or_more ... ok
+test the_spawn_is_on_land_above_the_sea_and_the_same_every_time ... ok
+test two_planets_of_different_radii_are_made_in_one_process ... ok
+test caves_are_under_land_within_300_m_of_the_ground_and_a_few_metres_across ... ok
+test the_map_of_seed_123456789_has_its_continents_its_biomes_and_its_snowline ... ok
+test continents_peaks_and_ocean_scale_with_radius_and_stay_inside_their_clamps ... ok
+test the_climates_latitude_bands_scale_with_radius ... ok
+test the_map_of_seed_7_has_its_continents_its_biomes_and_its_snowline ... ok
+test the_map_of_seed_3030886828_has_its_continents_its_biomes_and_its_snowline ... ok
+test a_planet_set_under_50_km_has_land_sea_land_masses_peaks_and_a_spawn ... ok
+test small_features_stay_metric_at_50_and_200_km ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.81s
+
+     Running tests/pinned_bricks.rs (target/release/deps/pinned_bricks-037e3c0db8745280)
+
+running 4 tests
+test the_coarsest_bricks_are_the_pinned_ones ... ok
+test coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones ... FAILED
+test plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_ones ... FAILED
+test every_level_is_the_pinned_one_at_any_thread_count_and_order ... FAILED
+
+failures:
+
+---- coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones stdout ----
+
+thread 'coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones' (987313) panicked at crates/planet-gen/tests/pinned_bricks.rs:145:5:
+assertion `left == right` failed: per site, levels 7 to 13
+  left: [("spawn", [16783801289801608074, 9659620577341179725, 12681526260173704136, 5704793715242706147, 9952984263703460809, 16738657033385950464, 9688441914391762161]), ("sea", [10550310302295222076, 16378585076523470510, 9816719239831846270, 15546973582638351384, 17695847851005671101, 5396007555348610776, 7372428228487862977]), ("river", [17655787663651986122, 14951519935087218432, 5099613680554094091, 15546973582638351384, 17695847851005671101, 5396007555348610776, 7372428228487862977])]
+ right: [("spawn", [16783801289801608074, 9659620577341179725, 12681526260173704136, 5704793715242706147, 9952984263703460809, 16738657033385950464, 9688441914391762161]), ("sea", [15552436354760921189, 2038889234945679117, 9816719239831846270, 15546973582638351384, 17695847851005671101, 5396007555348610776, 7372428228487862977]), ("river", [17201678495751046716, 13858185300248639974, 5099613680554094091, 15546973582638351384, 17695847851005671101, 5396007555348610776, 7372428228487862977])]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_ones stdout ----
+
+thread 'plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_ones' (987315) panicked at crates/planet-gen/tests/pinned_bricks.rs:216:5:
+assertion `left == right` failed: per site: the Plants, their number, and levels 0, 6 and 8
+  left: [("ridged", 120, [18058071190949158305, 6512950888913798096, 16957761431218691021, 714969392880018955]), ("river", 72, [1879648250891472983, 5690749572235836290, 10993984835359575318, 1134542381188858585]), ("plain", 148, [4189504924832536683, 12529313873617805273, 16076969450765794124, 7969478336732216569])]
+ right: [("ridged", 120, [18058071190949158305, 6512950888913798096, 16957761431218691021, 714969392880018955]), ("river", 72, [1879648250891472983, 5690749572235836290, 10993984835359575318, 8160086650922522734]), ("plain", 148, [4189504924832536683, 12529313873617805273, 16076969450765794124, 7969478336732216569])]
+
+---- every_level_is_the_pinned_one_at_any_thread_count_and_order stdout ----
+
+thread 'every_level_is_the_pinned_one_at_any_thread_count_and_order' (987314) panicked at crates/planet-gen/tests/pinned_bricks.rs:525:5:
+assertion `left == right` failed: levels 0 to 13
+  left: [15666278363729821468, 11109154142702702270, 17504516210660682883, 2429080859997365529, 4214013372068443087, 17006122843849847462, 7059895560262037458, 6654428053981213640, 1226315906094216441, 9515018291458818843, 7035493770232768148, 5792630362976758051, 1189432108090537534, 3263972705780348862]
+ right: [16974991569308456034, 11109154142702702270, 17504516210660682883, 2429080859997365529, 4214013372068443087, 17006122843849847462, 7059895560262037458, 6654428053981213640, 1226315906094216441, 9515018291458818843, 7035493770232768148, 5792630362976758051, 1189432108090537534, 3263972705780348862]
+
+
+failures:
+    coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones
+    every_level_is_the_pinned_one_at_any_thread_count_and_order
+    plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_ones
+
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.44s
+
+error: test failed, to rerun pass `-p planet-gen --test pinned_bricks`
+     Running tests/weather.rs (target/release/deps/weather-9412266f9cb446e9)
+
+running 6 tests
+test the_weather_takes_the_climates_band_scale_from_the_maps_radius ... ok
+test the_climate_grid_is_the_same_at_1_4_and_all_threads ... ok
+test the_climate_grid_is_one_fixed_power_of_two_grid_on_every_machine ... ok
+test the_seeded_weather_meets_the_cover_and_rain_targets ... ok
+test the_weather_is_the_same_however_it_is_evaluated ... ok
+test the_weather_map_plans_have_a_floor_and_a_ceiling_from_the_machine ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+   Doc-tests planet_gen
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 3 targets failed:
+    `-p planet-gen --lib`
+    `-p planet-gen --test golden`
+    `-p planet-gen --test pinned_bricks`
+=== client
+   Compiling planet-gen v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/planet-gen)
+   Compiling sim v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/sim)
+   Compiling render v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/render)
+   Compiling save v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/save)
+   Compiling client v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/bins/client)
+    Finished `release` profile [optimized] target(s) in 40.73s
+     Running unittests src/main.rs (target/release/deps/client-73e21e5e09528790)
+
+running 102 tests
+test loader::gpu_maker::ground_tests::level_0_is_one_ground_when_the_gpu_stops ... ok
+test loader::gpu_maker::ground_tests::level_0_is_one_ground_when_workers_take_regions_back ... ok
+test loader::gpu_maker::tests::a_builder_panic_is_answered_and_no_builder_at_all_is_gone ... ok
+test loader::gpu_maker::ground_tests::level_0_is_one_ground_on_1_thread ... ok
+test loader::gpu_maker::tests::a_slow_gpu_is_given_little_and_a_fast_one_as_much_as_the_machine_allows ... ok
+test loader::gpu_maker::tests::a_maker_can_be_started_on_a_real_gpu_stopped_with_asks_in_flight_and_started_again ... ok
+test loader::gpu_maker::tests::builders_slower_than_the_gpu_bound_what_is_held ... ok
+test loader::gpu_maker::tests::a_stop_makes_at_most_the_family_in_hand_and_gives_every_region_back ... ok
+test loader::gpu_maker::ground_tests::level_0_is_one_ground_on_4_threads ... ok
+test loader::gpu_maker::tests::builders_take_the_most_urgent_region_and_a_region_they_have_is_not_given_back ... ok
+test loader::gpu_maker::tests::the_building_time_is_of_the_regions_built_lately ... ok
+test loader::gpu_maker::tests::the_command_line_wins_over_the_setting_and_automatic_follows_the_default ... ok
+test loader::gpu_maker::tests::changing_from_the_gpu_to_the_cpu_and_back_leaves_no_hole_and_nothing_of_the_gpu_behind ... ok
+test loader::gpu_maker::tests::the_gpu_is_off_by_default_on_every_machine_until_the_third_merge ... ok
+test loader::gpu_maker::tests::stopping_the_maker_does_not_wait_for_a_slow_setup ... ok
+test loader::gpu_maker::tests::the_most_the_maker_holds_grows_with_the_machine_between_its_floor_and_its_ceiling ... ok
+test loader::gpu_maker::tests::the_panel_says_what_is_in_use_and_why ... ok
+test loader::gpu_maker::tests::the_rate_is_of_the_time_the_gpu_had_regions ... ok
+test loader::gpu_maker::tests::the_report_gives_the_most_the_maker_wanted_to_hold_and_not_the_last ... ok
+test loader::gpu_maker::tests::what_is_made_ahead_is_made_before_anyone_waits_for_it ... ok
+test loader::gpu_maker::ground_tests::level_0_is_one_ground_on_all_threads ... ok
+test loader::region_tests::a_maker_that_is_slow_out_of_order_partial_refusing_or_lost_changes_no_ground ... ok
+test loader::region_tests::a_maker_whose_families_are_not_taken_in_is_asked_for_no_more ... ok
+test loader::region_tests::a_region_job_handed_over_whole_is_taken_in_at_once_though_more_of_its_region_is_asked_for ... ok
+test loader::region_tests::after_a_camera_jump_nothing_stays_pending ... ok
+test loader::region_tests::cells_of_the_guard_that_cannot_start_do_not_keep_an_idle_worker_from_taking_back ... ok
+test loader::region_tests::idle_workers_take_back_what_the_maker_holds_so_that_a_maker_that_never_answers_delays_nothing ... ok
+test loader::region_tests::region_jobs_make_the_same_ground_as_a_job_for_each_family_at_1_4_and_all_threads ... ok
+test loader::region_tests::the_most_urgent_is_taken_first_and_the_oldest_is_not_left_for_ever ... ok
+test loader::region_tests::what_a_maker_has_answered_and_is_not_taken_in_is_bounded ... ok
+test loader::region_tests::what_an_outside_maker_made_before_an_edit_is_stale_and_asked_for_again ... ok
+test loader::region_tests::what_is_given_up_on_is_cancelled_at_the_maker_and_the_rest_comes ... ok
+test loader::region_tests::what_is_taken_in_is_the_most_urgent_whoever_made_it ... ok
+test loader::region_tests::what_may_wait_of_an_outside_maker_has_a_floor_and_a_ceiling ... ok
+test loader::tests::a_brick_wanted_newly_and_near_is_not_queued_behind_the_far_ones_asked_for_before ... ok
+test loader::tests::a_camera_that_moves_every_frame_still_gets_jobs_run_and_no_sort_after_every_sort ... ok
+test loader::tests::a_coarser_far_brick_comes_before_a_finer_near_one_in_the_same_class ... ok
+test loader::tests::a_far_brick_more_than_two_levels_too_coarse_does_not_wait_behind_the_level_two_band ... ok
+test loader::tests::a_guard_that_is_made_costs_the_queue_nothing_whatever_the_workers ... ok
+test loader::tests::a_job_generates_only_the_children_that_can_be_drawn_and_counts_those ... ok
+test loader::tests::a_job_is_classed_by_who_wants_it_and_the_queue_follows_the_reach ... ok
+test loader::tests::a_job_that_only_the_lead_wants_is_prefetch_not_drawn ... ok
+test loader::tests::a_job_that_was_given_up_on_is_not_generated ... ok
+test loader::tests::a_jobs_time_is_sorted_into_its_parts_and_bins_by_class_and_a_path_is_the_difference ... ok
+test loader::tests::a_late_drop_does_not_undo_a_brick_that_was_asked_for_again ... ok
+test loader::tests::a_loader_has_two_fewer_workers_than_cores_and_at_least_one ... ok
+test loader::tests::a_margin_or_prefetch_job_never_comes_before_a_drawn_job ... ok
+test loader::tests::a_plant_job_ranks_after_the_ground_jobs_of_its_class_and_levels_too_coarse ... ok
+test loader::tests::a_plant_pass_is_asked_for_after_the_ground_arrives_never_cancelled_and_received_apart ... ok
+test loader::tests::a_plant_pass_near_its_level_waits_only_for_the_ground_nearer_than_it ... ok
+test loader::tests::a_steady_walk_where_every_drawn_job_is_one_level_too_coarse_keeps_its_order ... ok
+test loader::tests::a_stepped_loader_is_never_backed_up_and_a_threaded_one_is_at_its_most_ahead ... ok
+test loader::tests::a_stepped_loader_makes_the_bricks_of_its_queue_in_the_queue_order_on_the_calling_thread ... ok
+test loader::tests::a_stepped_loader_takes_no_notice_of_the_way_looked ... ok
+test loader::tests::a_turn_past_the_margin_of_the_cone_puts_the_queue_in_order_again_and_a_small_one_does_not ... ok
+test loader::tests::a_worker_that_panics_panics_the_frame_thread_instead_of_loading_stopping_silently - should panic ... ok
+test loader::tests::children_made_before_an_edit_under_them_are_asked_for_again ... ok
+test loader::tests::equal_levels_too_coarse_fall_back_to_nearest_first_then_the_key ... ok
+test loader::tests::ground_between_100_and_200_m_does_not_wait_for_the_far_field ... ok
+test loader::tests::ground_within_two_levels_of_its_band_comes_nearest_first_outside_the_bubble ... ok
+test loader::tests::near_bubble_jobs_come_before_coarser_far_jobs_and_by_distance_in_each_class ... ok
+test loader::gpu_maker::tests::the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer ... ok
+test loader::tests::the_cells_of_the_guard_come_in_the_order_asked_once_each_and_before_the_queues_jobs ... ok
+test loader::tests::the_cold_fill_ground_in_the_near_bubble_comes_before_the_guard_ring ... ok
+test loader::tests::the_cost_of_a_long_queue ... ignored, a measurement, not a test
+test loader::tests::the_cost_of_a_long_queue_to_a_minutes_walk ... ignored, a measurement, not a test
+test loader::tests::the_drawn_set_comes_first_then_the_margin_then_prefetch_and_by_distance_in_each ... ok
+test loader::tests::the_far_view_does_not_wait_for_the_ground_just_past_the_near_bubble ... ok
+test loader::tests::the_guard_gets_its_share_beside_the_queue_and_a_single_worker_a_cell_now_and_then ... ok
+test loader::tests::the_guard_has_two_workers_up_to_six_and_a_third_of_more ... ok
+test loader::tests::the_guard_has_two_workers_while_there_is_other_work_and_never_the_last_one ... ok
+test loader::tests::the_guard_ring_still_comes_before_a_one_level_too_coarse_brick_outside_the_bubble ... ok
+test loader::tests::the_levels_too_coarse_is_a_whole_clamped_level_count_from_the_bands ... ok
+test loader::tests::the_loader_output_is_the_same_at_1_4_and_all_threads ... ok
+test loader::tests::the_loader_times_the_jobs_it_takes_in_by_their_class ... ok
+test loader::tests::the_near_bubble_is_a_share_of_the_bands_and_follows_the_speed_and_the_profile ... ok
+test loader::tests::the_nearest_job_is_taken_first_and_a_new_camera_puts_the_queue_in_order_again ... ok
+test loader::tests::the_number_an_outside_maker_orders_by_follows_the_queues_order ... ok
+test loader::tests::the_shards_give_the_jobs_in_the_order_one_heap_would ... ok
+test loader::tests::the_source_is_asked_to_trim_its_pages_as_jobs_finish_and_not_at_each_of_them ... ok
+test loader::tests::the_view_cone_holds_the_frame_and_the_bricks_about_the_camera ... ok
+test loader::tests::the_workers_go_no_further_ahead_than_what_the_frame_thread_has_taken_in ... ok
+test loader::tests::the_workers_take_other_jobs_while_a_shard_is_out_to_be_put_in_order ... ok
+test loader::tests::the_workers_work_out_the_water_entries_of_what_they_make_and_send_them_with_it ... ok
+test loader::tests::what_is_in_view_within_200_m_comes_after_the_bubble_and_follows_the_view ... ok
+test loader::tests::what_is_looked_at_comes_first_but_after_the_near_bubble_and_the_coarse_ground ... ok
+test scene_worker::tests::the_longer_slice_is_for_a_loader_that_is_backed_up_and_never_less_than_the_ordinary_one ... ok
+test loader::gpu_maker::tests::without_a_gpu_for_it_the_maker_says_why_and_asks_for_nothing ... ok
+test loader::tests::no_job_is_lost_or_run_twice_while_the_queue_is_put_in_order_and_pruned ... ok
+test loader::gpu_maker::ground_tests::the_layer_the_fill_calls_solid_is_solid_as_the_neighbouring_region_is_made ... ok
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_on_1_thread ... ok
+test loader::gpu_maker::tests::the_maker_gives_the_processors_families_at_every_level_it_takes ... ok
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_on_4_threads has been running for over 60 seconds
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_on_all_threads has been running for over 60 seconds
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_when_the_gpu_stops has been running for over 60 seconds
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_when_workers_take_regions_back has been running for over 60 seconds
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_when_workers_take_regions_back ... ok
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_when_the_gpu_stops ... ok
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_on_4_threads ... ok
+test loader::gpu_maker::ground_tests::a_coarse_level_is_one_ground_on_all_threads ... ok
+test streaming_tests::a_loader_that_stops_being_backed_up_mid_slice_has_not_used_the_slice_up ... ok
+test streaming_tests::with_the_camera_still_the_loader_makes_the_resident_set_complete_and_then_has_no_work ... ok
+test streaming_tests::after_walking_at_5_m_per_s_the_loader_fills_in_and_the_ground_under_the_camera_is_level_0 ... ok
+test streaming_tests::beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each_tier has been running for over 60 seconds
+test streaming_tests::taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers has been running for over 60 seconds
+test streaming_tests::walking_at_5_m_per_s_while_the_loader_runs_reports_the_scene_work_of_every_frame has been running for over 60 seconds
+test streaming_tests::beside_a_lake_the_drawn_set_is_the_same_at_1_4_and_all_loader_workers_at_each_tier ... ok
+test streaming_tests::taken_in_by_region_the_buffers_are_the_same_at_1_4_and_all_loader_workers ... ok
+test streaming_tests::walking_at_5_m_per_s_while_the_loader_runs_reports_the_scene_work_of_every_frame ... ok
+
+test result: ok. 100 passed; 0 failed; 2 ignored; 0 measured; 610 filtered out; finished in 217.15s
+
+     Running tests/bench.rs (target/release/deps/bench-bd5b3bc492a0319b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+=== render
+   Compiling render v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/render)
+    Finished `release` profile [optimized] target(s) in 23.51s
+     Running unittests src/lib.rs (target/release/deps/render-3c08c849a9430272)
+
+running 34 tests
+test cloud_cache::tests::a_generation_is_never_filled_at_once_and_its_memory_is_what_the_plan_says ... ok
+test cloud_cache::tests::a_camera_out_of_reach_of_the_clouds_fills_nothing_and_reads_nothing ... ok
+test cloud_cache::tests::after_a_whole_reset_the_first_step_fills_every_slab_and_reads_what_it_filled ... ok
+test cloud_cache::tests::the_measured_fill_sets_the_frames_between_the_least_and_the_most ... ok
+test cloud_shadow::tests::a_generation_is_never_filled_at_once_on_any_plan ... ok
+test cloud_cache::tests::the_slabs_of_a_generation_are_each_filled_once_and_it_is_read_from_the_next_frame ... ok
+test cloud_cache::tests::a_grid_that_no_cloud_is_in_reach_of_has_nothing_to_fill ... ok
+test cloud_shadow::tests::the_rows_of_a_generation_are_each_filled_once ... ok
+test cloud_shadow::tests::after_a_whole_reset_the_first_step_fills_every_row_and_reads_what_it_filled ... ok
+test clouds::tests::a_generation_read_later_is_shifted_by_the_drift_since_the_mean_of_its_fill ... ok
+test cloud_shadow::tests::the_measured_fill_sets_the_frames_between_the_least_and_the_most ... ok
+test fill::tests::a_slow_setup_can_be_given_up ... ok
+test fill::tests::a_dropped_ask_is_not_made ... ok
+test fill::tests::an_ask_says_not_yet_then_each_region_then_done ... ok
+test fill::tests::a_wrong_table_on_the_gpu_is_caught_and_the_cpu_serves ... ok
+test fill::tests::a_part_in_flight_lets_no_batch_over_the_share_behind_it ... ok
+test fill::tests::quitting_during_the_setup_does_not_wait_for_it ... ok
+test fill::tests::a_panic_of_the_worker_is_a_reason_to_fall_back ... ok
+test fill::tests::an_edged_region_is_the_same_on_the_gpu_and_the_cpu_and_classes_its_shell ... ok
+test fill::tests::a_lost_device_loses_no_region ... ok
+test fill::tests::the_memory_has_a_floor_and_a_ceiling ... ok
+test fill::tests::leaving_the_loading_screen_with_work_in_flight_takes_it_from_play ... ok
+test fill::tests::a_region_sent_in_parts_has_the_same_bytes ... ok
+test fill::tests::the_self_check_has_a_place_for_a_cube_edge_snow_and_colour_bands ... ok
+test fill::tests::a_gpu_without_timestamps_still_makes_the_bytes_of_the_cpu ... ok
+test scene::select::tests::there_is_no_hole_while_a_band_fills_and_the_camera_moves ... ok
+test fill::tests::a_frame_gets_at_most_its_share_and_work_goes_on_without_frames ... ok
+test fill::tests::a_device_lost_with_a_batch_in_flight_loses_no_region ... ok
+test scene::rings::tests::a_copys_filled_words_are_the_pools_and_a_paste_past_them_moves_them ... ok
+test scene::rings::tests::a_scene_that_was_given_too_little_room_is_an_error_and_one_that_was_not_grows_the_buffer_that_filled ... ok
+test fill::tests::the_buffers_stay_within_the_memory ... ok
+test fill::tests::the_gpu_makes_the_sea_of_the_cpu ... ok
+test fill::tests::the_gpu_makes_the_bytes_of_the_cpu ... ok
+test fill::tests::frames_in_play_take_no_more_than_their_shares ... ok
+
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 635 filtered out; finished in 4.55s
+
+     Running tests/allocator_keeps_blocks.rs (target/release/deps/allocator_keeps_blocks-9ec85e673e2fe4e1)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/art_direction.rs (target/release/deps/art_direction-d603cb0cd475c3a9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s
+
+     Running tests/atmosphere.rs (target/release/deps/atmosphere-2f8ef96797cac737)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+
+     Running tests/camera.rs (target/release/deps/camera-8e75b7818593d874)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/clouds.rs (target/release/deps/clouds-51e72dcfe7b021f3)
+
+running 5 tests
+test the_floor_has_no_cache_and_a_camera_far_from_the_clouds_fills_none ... ok
+test the_shadow_map_that_the_march_fills_matches_its_golden ... FAILED
+test the_shadow_map_is_filled_over_frames_and_read_when_a_generation_is_whole ... ok
+test the_cache_holds_the_density_function_so_the_shadow_map_it_fills_is_the_functions ... ok
+test the_cache_is_filled_over_frames_and_read_when_a_generation_is_whole_and_holds_the_memory_it_says ... ok
+
+failures:
+
+---- the_shadow_map_that_the_march_fills_matches_its_golden stdout ----
+29042 of 65536 texels are under a cloud
+golden clouds_shadow_map_256x256.png on compute: mse 3.2785, far off 775 of 65536 pixels (limits: mse 4, 327)
+
+thread 'the_shadow_map_that_the_march_fills_matches_its_golden' (998182) panicked at crates/render/tests/common/mod.rs:227:9:
+render differs from ~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/render/tests/golden/clouds_shadow_map_256x256.png: Difference { mse: 3.2785186767578125, far_off: 775 } (limits: mse 4, far off 327 pixels). Images are in ~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/render/../../target/golden-failures/clouds_shadow_map_256x256. If the change is intended, rerun with UPDATE_GOLDEN=1.
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    the_shadow_map_that_the_march_fills_matches_its_golden
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 50 filtered out; finished in 1.65s
+
+error: test failed, to rerun pass `-p render --test clouds`
+     Running tests/convergence.rs (target/release/deps/convergence-3fc949ebebbf1612)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests/daylight.rs (target/release/deps/daylight-a31562469c30fe0b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
+
+     Running tests/debug_views.rs (target/release/deps/debug_views-33cde60f53f7caad)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests/denoise.rs (target/release/deps/denoise-096833aedb04a7bf)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests/estimator.rs (target/release/deps/estimator-752cfb0b5a591a2b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests/far_from_origin.rs (target/release/deps/far_from_origin-a2ffccb45aa94425)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/following.rs (target/release/deps/following-402fd29e31f4b892)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/gi.rs (target/release/deps/gi-2632866bbec4949e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
+
+     Running tests/golden.rs (target/release/deps/golden-3b28ac414713d94f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
+
+     Running tests/gpu_timers.rs (target/release/deps/gpu_timers-056d8af3932d6c31)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests/hw_agreement.rs (target/release/deps/hw_agreement-358594e5e748a651)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s
+
+     Running tests/hw_process_diagnosis.rs (target/release/deps/hw_process_diagnosis-0589ea85c5784fa0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/hw_process_grouping.rs (target/release/deps/hw_process_grouping-89c8642be6f7c7dd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/layout.rs (target/release/deps/layout-49b42aa59ee9e19c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/leaves.rs (target/release/deps/leaves-eb5358a6af6f424d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests/light_jump.rs (target/release/deps/light_jump-625c9ceddf8c2f5d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests/light_jump_thin.rs (target/release/deps/light_jump_thin-0134070b116793ef)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/night.rs (target/release/deps/night-18112241a2ca1045)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/paging.rs (target/release/deps/paging-1058d1faadfaf02d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests/path_tracer.rs (target/release/deps/path_tracer-2d6a06dceda5bb0c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests/pre_exposure.rs (target/release/deps/pre_exposure-ab32d3bb85381380)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests/rings.rs (target/release/deps/rings-b2ee864aa5e8ccde)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
+
+     Running tests/scene_update.rs (target/release/deps/scene_update-d9327cddd81cbddd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests/shadows.rs (target/release/deps/shadows-9fbc009e4beb66ab)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests/specular.rs (target/release/deps/specular-55b50d20a9f7d806)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests/still_frames.rs (target/release/deps/still_frames-da6953b50b416da4)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/streaming.rs (target/release/deps/streaming-5b6a883e0c04f5d0)
+
+running 1 test
+test with_the_camera_still_the_loader_fills_the_bands_and_then_has_nothing_to_do has been running for over 60 seconds
+test with_the_camera_still_the_loader_fills_the_bands_and_then_has_nothing_to_do ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 99.88s
+
+     Running tests/trace_agreement.rs (target/release/deps/trace_agreement-e43f21a194fae4bc)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests/upscale.rs (target/release/deps/upscale-0d18be7f04e61235)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+
+     Running tests/water_bed.rs (target/release/deps/water_bed-65bc134007e64bf6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/water_entry.rs (target/release/deps/water_entry-f542bf19d9518d6c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/water_surface.rs (target/release/deps/water_surface-2b7688f7755de7d2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `-p render --test clouds`
+=== sim
+   Compiling sim v0.1.0 (~/.t3/worktrees/bhayanakvoxel/feat-gpu-sea2-562-fa4921bea14ac4f7/crates/sim)
+    Finished `release` profile [optimized] target(s) in 3.47s
+     Running tests/walk.rs (target/release/deps/walk-5226d47a1f189ef3)
+
+running 25 tests
+test a_tick_of_the_kilometre_walk_stays_within_the_time_it_has_with_the_ground_generated_in_it ... ignored, wall-clock limits: run by the real-thread-tests job (#193)
+test a_leash_from_before_a_respawn_that_arrives_after_it_is_ignored_and_the_walk_goes_on ... ok
+test golden_the_client_and_the_server_agree_on_every_bit_of_a_walk_held_at_the_edge_of_the_leash ... ok
+test a_character_falls_into_a_hole_dug_under_it_beyond_the_spawn_and_both_sides_agree ... ok
+test a_character_lands_on_a_block_placed_under_it_beyond_the_spawn_and_both_sides_agree ... ok
+test nothing_is_generated_for_a_collision_query_only_for_the_ground ... ok
+test a_fall_and_a_teleport_onto_ground_that_is_not_held_land_exactly_as_on_the_servers ... ok
+test golden_the_client_and_the_server_agree_on_every_bit_of_a_walk_past_the_spawn ... ok
+test every_edit_200_m_from_the_spawn_is_the_same_on_the_client_and_the_server_and_so_is_taking_it_back ... ok
+test the_boost_is_the_same_on_1_4_and_all_threads ... ok
+test the_client_and_the_server_agree_on_every_bit_of_climbing_a_wall_and_mantling_its_ledge ... ok
+test an_edit_taken_back_beyond_the_spawn_in_a_client_that_streams_leaves_it_reading_as_the_server_does ... ok
+test on_a_machine_of_2_threads_the_boost_is_held_to_the_ground_that_is_made_and_goes_on ... ok
+test the_client_and_the_server_agree_on_every_bit_of_flying_at_10_and_at_50_m_s_and_landing ... ok
+test the_client_and_the_server_agree_on_every_bit_of_swimming_in_a_pond_and_getting_out_of_it ... ok
+test on_a_machine_of_4_threads_the_boost_is_flown_at_45_m_s_with_no_correction_too ... ok
+test the_boost_is_flown_at_45_m_s_or_more_for_10_s_with_no_correction_on_a_machine_of_8_threads ... ok
+test the_walk_is_the_same_with_the_ground_made_on_1_4_and_all_threads ... ok
+test what_the_server_does_with_the_inputs_does_not_depend_on_how_late_the_client_hears_of_it ... ok
+test a_tick_of_a_steady_walk_or_run_makes_under_a_hundred_bricks_on_the_client ... ok
+test the_server_makes_ground_once_per_input_not_once_per_tick ... ok
+test golden_the_client_and_the_server_agree_on_every_bit_of_a_run_through_every_mode ... ok
+test with_a_slow_generator_the_character_stops_at_the_edge_of_the_ground_and_never_falls ... ok
+test the_client_and_the_server_agree_on_every_bit_of_hanging_on_until_the_stamina_is_out_and_falling ... ok
+test a_character_runs_a_kilometre_from_the_spawn_without_stopping_while_the_ground_keeps_up ... ok
+
+test result: ok. 24 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 55.32s
+

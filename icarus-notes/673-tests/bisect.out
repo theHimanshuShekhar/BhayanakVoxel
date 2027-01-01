@@ -1,0 +1,25 @@
+135 merges, 02fdb95b to abdd52fb
+[134] abdd52fb 304s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'FAILED', 'presets': 'FAILED'}
+[0] 02fdb95b 50s {'exposed_voxel': 'ok', 'rock_bands': 'absent', 'river_cliffs': 'ok', 'centreline_wet': 'absent', 'continuous': 'ok', 'texel_biome': 'ok', 'presets': 'ok'}
+[67] 885dd44f 66s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'ok', 'presets': 'FAILED'}
+[33] 6aa5dc77 114s {'exposed_voxel': 'ok', 'rock_bands': 'absent', 'river_cliffs': 'ok', 'centreline_wet': 'ok', 'continuous': 'ok', 'texel_biome': 'ok', 'presets': 'ok'}
+[50] 07328fe1 113s {'exposed_voxel': 'ok', 'rock_bands': 'absent', 'river_cliffs': 'ok', 'centreline_wet': 'ok', 'continuous': 'ok', 'texel_biome': 'ok', 'presets': 'ok'}
+[58] 0057fa2f 113s {'exposed_voxel': 'ok', 'rock_bands': 'absent', 'river_cliffs': 'ok', 'centreline_wet': 'ok', 'continuous': 'ok', 'texel_biome': 'ok', 'presets': 'ok'}
+[62] f8508406 113s {'exposed_voxel': 'ok', 'rock_bands': 'absent', 'river_cliffs': 'ok', 'centreline_wet': 'ok', 'continuous': 'ok', 'texel_biome': 'ok', 'presets': 'ok'}
+[64] 273ae1d0 102s {'exposed_voxel': 'ok', 'rock_bands': 'absent', 'river_cliffs': 'ok', 'centreline_wet': 'ok', 'continuous': 'ok', 'texel_biome': 'ok', 'presets': 'ok'}
+[65] 582c654d 53s {'exposed_voxel': 'ok', 'rock_bands': 'absent', 'river_cliffs': 'ok', 'centreline_wet': 'ok', 'continuous': 'ok', 'texel_biome': 'ok', 'presets': 'ok'}
+[66] 9904ae84 43s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'ok', 'presets': 'FAILED'}
+RESULT exposed_voxel: first fails at 9904ae84 (before it 582c654d: ok) Merge pull request #549 from theHimanshuShekhar/t3/terrain-wave-2-418
+RESULT rock_bands: first fails at 9904ae84 (before it 582c654d: absent) Merge pull request #549 from theHimanshuShekhar/t3/terrain-wave-2-418
+RESULT river_cliffs: first fails at 9904ae84 (before it 582c654d: ok) Merge pull request #549 from theHimanshuShekhar/t3/terrain-wave-2-418
+RESULT centreline_wet: first fails at 9904ae84 (before it 582c654d: ok) Merge pull request #549 from theHimanshuShekhar/t3/terrain-wave-2-418
+RESULT continuous: first fails at 9904ae84 (before it 582c654d: ok) Merge pull request #549 from theHimanshuShekhar/t3/terrain-wave-2-418
+[100] 56905930 47s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'FAILED', 'presets': 'FAILED'}
+[83] deb6a7ea 46s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'FAILED', 'presets': 'FAILED'}
+[75] dcd674aa 45s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'FAILED', 'presets': 'FAILED'}
+[71] 986fcbd6 45s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'FAILED', 'presets': 'FAILED'}
+[69] cfbfd90d 45s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'FAILED', 'presets': 'FAILED'}
+[68] 8da4f3a9 45s {'exposed_voxel': 'FAILED', 'rock_bands': 'FAILED', 'river_cliffs': 'FAILED', 'centreline_wet': 'FAILED', 'continuous': 'FAILED', 'texel_biome': 'FAILED', 'presets': 'FAILED'}
+RESULT texel_biome: first fails at 8da4f3a9 (before it 885dd44f: ok) Merge pull request #628 from theHimanshuShekhar/train/2026-12-28
+RESULT presets: first fails at 9904ae84 (before it 582c654d: ok) Merge pull request #549 from theHimanshuShekhar/t3/terrain-wave-2-418
+DONE

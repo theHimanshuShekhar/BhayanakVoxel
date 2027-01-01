@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+     Running tests/rings.rs (target/debug/deps/rings-b41dd14618e4a6c6)
+
+running 1 test
+test the_gpu_and_the_cpu_agree_on_rays_that_are_clipped_to_the_bounding_ball ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 47.43s
+

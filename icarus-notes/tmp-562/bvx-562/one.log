@@ -1,0 +1,7 @@
+
+running 1 test
+test planet::plain::tests::plain_ground_has_no_water_or_ice_and_its_fill_is_the_same_on_any_threads ... plain 125 of 125, the rest {}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 687 filtered out; finished in 1.80s
+
