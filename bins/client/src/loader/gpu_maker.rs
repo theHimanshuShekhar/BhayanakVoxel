@@ -925,3 +925,7 @@ pub const SIDE: Side = Side::Gpu;
 #[cfg(test)]
 #[path = "gpu_maker_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gpu_ground_tests.rs"]
+mod ground_tests;

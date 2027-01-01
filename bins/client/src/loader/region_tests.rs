@@ -447,3 +447,44 @@ fn idle_workers_take_back_what_the_maker_holds_so_that_a_maker_that_never_answer
     // The maker was told of each, so that it does not go on making them.
     assert_eq!(seen.lock().unwrap().cancelled.len(), 16 - workers);
 }
+
+/// Cells of the Guard that wait, with the Guard on all the workers it may have, are no work for an
+/// idle worker: it takes back what the maker holds (#562).
+#[test]
+fn cells_of_the_guard_that_cannot_start_do_not_keep_an_idle_worker_from_taking_back() {
+    let workers = 4;
+    let mut loader = Loader::new(Arc::new(Hills), [0.0; 3], bands(), workers);
+    loader.set_region_jobs(true);
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    loader.set_maker(Box::new(Fake {
+        manners: Manners {
+            held: true,
+            ..Manners::default()
+        },
+        wanted: 1000,
+        waiting: VecDeque::new(),
+        polls: 0,
+        seen: Arc::clone(&seen),
+    }));
+    // As if all but one of the workers were on cells, for the whole test.
+    loader.shared.guarding.store(workers - 1, Atomic::Relaxed);
+    loader.request_guard(11, 13, [BrickCoord([0, 0, 0])]);
+    request(&mut loader, &keys());
+    loader.sync([0.0; 3], bands());
+
+    let (mut came, mut stale) = (Came::new(), BTreeSet::new());
+    let began = Instant::now();
+    while loader.pending() > loader.guard_pending() {
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{} never came",
+            loader.pending() - loader.guard_pending()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        loader.sync([0.0; 3], bands());
+        take(&mut loader, &mut came, &mut stale);
+    }
+    assert!(came == expected(), "the ground differs");
+    assert_eq!(loader.region_counts().taken_back, 16 - workers as u64);
+    assert_eq!(loader.guard_pending(), 1, "the cell still waits");
+}

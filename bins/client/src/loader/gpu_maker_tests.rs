@@ -376,7 +376,7 @@ fn the_panel_says_what_is_in_use_and_why() {
 }
 
 /// Waits, off no frame, until the maker has its device or has given it up.
-fn settled(handle: &Handle) -> MakerState {
+pub(super) fn settled(handle: &Handle) -> MakerState {
     let began = Instant::now();
     loop {
         let state = handle.state();
@@ -389,7 +389,7 @@ fn settled(handle: &Handle) -> MakerState {
 }
 
 /// Nothing of the maker is left: neither its threads nor the fill and its device.
-fn assert_gone(shared: &Shared) {
+pub(super) fn assert_gone(shared: &Shared) {
     assert!(shared.threads.lock().unwrap().is_empty());
     assert!(shared.service().is_none());
 }
