@@ -2965,6 +2965,57 @@ mod tests {
     }
 
     #[test]
+    fn turning_and_stepping_back_do_not_keep_the_far_ground_waiting() {
+        // Only ground within 50 m goes ahead of the far ground because it is close behind, and
+        // that is a set made once: however often the camera turns, a far brick waits for no more
+        // jobs than there are near ones.
+        let bands = Bands::standard(1.0);
+        let at = |level: usize, metres: f64, ticket: u64| {
+            let size = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+            let coord = (metres * VOXELS_PER_METRE / size).floor() as i32;
+            Job {
+                key: (level, BrickCoord([coord, 0, 0])),
+                ticket,
+                ..job(0.0, 0)
+            }
+        };
+        // Ten near bricks ahead and ten behind, and one far brick each way.
+        let near = 20;
+        let mut jobs: Vec<Job> = (0..near)
+            .map(|i| {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                at(1, side * (5.0 + 2.0 * i as f64), i as u64)
+            })
+            .collect();
+        jobs.push(at(9, 3_000.0, 100));
+        jobs.push(at(9, -3_000.0, 101));
+        let mut turns = 0;
+        let mut first_far = None;
+        let mut queue = BinaryHeap::from(jobs);
+        while !queue.is_empty() {
+            let way = if turns % 2 == 0 { 1.0 } else { -1.0 };
+            queue = reordered(
+                queue.into_vec(),
+                Viewpoint {
+                    camera: [way * VOXELS_PER_METRE, 0.0, 0.0],
+                    view: Some([way, 0.0, 0.0]),
+                    bands,
+                    reach: Reach::NONE,
+                },
+            );
+            let taken = queue.pop().expect("the queue has jobs");
+            if taken.ticket >= 100 {
+                first_far.get_or_insert(turns);
+            }
+            turns += 1;
+        }
+        assert!(
+            first_far.is_some_and(|jobs_before| jobs_before <= near),
+            "{first_far:?} jobs before the first far brick"
+        );
+    }
+
+    #[test]
     fn a_plant_pass_near_its_level_waits_only_for_the_ground_nearer_than_it() {
         let with = |too_coarse, near, plant, distance, x| Job {
             too_coarse,
