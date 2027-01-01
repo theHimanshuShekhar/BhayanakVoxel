@@ -5811,11 +5811,16 @@ pub(crate) mod tests {
                         along(direction, planet.sea_radius() + surface + over).brick(),
                         level,
                     );
-                    let solid = planet.solid_below(level, coord);
+                    // The bounds' own answer: the fill's ground may tell more at level 0, never less.
+                    let solid = planet.solid_below_with(level, coord, true);
                     assert_eq!(
                         solid,
                         solid_below_by_the_bounds(planet, level, coord),
                         "solid, level {level} {coord:?}"
+                    );
+                    assert!(
+                        !solid || planet.solid_below(level, coord),
+                        "told less, level {level} {coord:?}"
                     );
                     let air = planet.air_below(level, coord);
                     assert_eq!(
