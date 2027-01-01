@@ -1,6 +1,6 @@
 // The atmosphere's model (Hillaire 2020, "A Scalable and Production Ready Sky and Atmosphere
 // Rendering Technique", with the multiple scattering of its section 5): the Planet's air as
-// Rayleigh, Mie and ozone layers, and how the lookup tables (LUTs) are indexed. It is pure
+// Rayleigh, Mie, low haze and ozone layers, and how the lookup tables (LUTs) are indexed. It is pure
 // functions of the `atmo` uniform that the including module declares (atmosphere.wgsl writes the
 // tables; sky.wgsl reads them), so that the module that fills a table and the modules that read
 // it cannot index it differently. Distances are in metres, as the Planet's physics is; the
@@ -42,6 +42,10 @@ struct Atmo {
     // (rgb) and how much of it there is, 0 (day) to 1 (night) (w), then at the zenith (rgb).
     night_horizon: vec4<f32>,
     night_zenith: vec4<f32>,
+    // The low haze (#792): scattering per metre at the ground (rgb) and its scale height in metres
+    // (w), then absorption per metre (rgb) and its phase function's asymmetry g (w).
+    low_haze_scattering: vec4<f32>,
+    low_haze_absorption: vec4<f32>,
 }
 
 // The tables' sizes. Keep in step with atmosphere.rs.
@@ -138,6 +142,8 @@ fn night_floor_colour(mu: f32) -> vec3<f32> {
 struct Medium {
     rayleigh: vec3<f32>,
     mie: vec3<f32>,
+    // The low haze's scattering, which has its own phase function.
+    low: vec3<f32>,
     scattering: vec3<f32>,
     extinction: vec3<f32>,
 }
@@ -146,12 +152,15 @@ struct Medium {
 fn medium_at(h: f32) -> Medium {
     let dens_r = exp(-h / atmo.rayleigh.w);
     let dens_m = exp(-h / atmo.mie_scattering.w);
+    let dens_l = exp(-h / atmo.low_haze_scattering.w);
     let dens_o = max(1.0 - abs(h - atmo.ozone.w) / atmo.sun_dir.w, 0.0);
     var m: Medium;
     m.rayleigh = atmo.rayleigh.xyz * dens_r;
     m.mie = atmo.mie_scattering.xyz * dens_m;
-    m.scattering = m.rayleigh + m.mie;
-    m.extinction = m.scattering + atmo.mie_absorption.xyz * dens_m + atmo.ozone.xyz * dens_o;
+    m.low = atmo.low_haze_scattering.xyz * dens_l;
+    m.scattering = m.rayleigh + m.mie + m.low;
+    m.extinction = m.scattering + atmo.mie_absorption.xyz * dens_m + atmo.ozone.xyz * dens_o
+        + atmo.low_haze_absorption.xyz * dens_l;
     return m;
 }
 

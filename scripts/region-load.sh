@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The loading of the near ground at Spawn and at a coast (#768), one process a load. Each round
-# runs, in turn: main plus the load measure, this branch with `--region-jobs` off, and on. The
-# base is built in a work tree and target folder of its own (target/load-base), so that neither
+# runs, in turn: main plus the load measure, this branch with `--region-jobs` off, and on, both
+# with `--gpu-regions off` (the GPU's ground works by region, #562; name a base whose default is
+# the processor). The base is built in a work tree and target folder of its own (target/load-base), so that neither
 # build can reuse the other's. Run it on a machine doing nothing else: each run prints the load and
 # the other builds and tests it saw. At the end it prints the medians of the times.
 # The memory budget sets the starting level of detail, so it sets how much ground is loaded: every
@@ -36,11 +37,12 @@ for place in spawn coast; do
         for build in main off on; do
             case $build in
                 main) client=$main switch= ;;
-                off) client=$branch switch= ;;
-                on) client=$branch switch=--region-jobs ;;
+                off) client=$branch switch='--gpu-regions off' ;;
+                on) client=$branch switch='--gpu-regions off --region-jobs' ;;
             esac
             echo "== $place, run $run, $build"
             others
+            # shellcheck disable=SC2086 # $switch is none, one or more words.
             out=$("$client" bench --load-near "$place" $switch | grep -E '^LOAD|starting LOD bias')
             echo "$out"
             sed -n "s/^LOAD/$build LOAD/p" <<<"$out" >>"$log"
