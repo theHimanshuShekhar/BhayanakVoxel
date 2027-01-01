@@ -2,8 +2,8 @@
 //! and with regions that idle workers take back, at 1, 4 and all threads; and no hole where their
 //! regions meet.
 //!
-//! The places are borders: a region that the fill makes with the layer beside it, next to one that
-//! it refuses, which the processor makes by its own rule.
+//! The places are borders: a region that the maker takes, next to one that it refuses, which the
+//! processor makes by its own rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -105,6 +105,12 @@ fn directions(planet: &Planet) -> Vec<[f64; 3]> {
     all
 }
 
+/// Whether the maker takes this region, as [`check`] says: whether with the vines' skin, and
+/// whether with the layer beside it.
+fn taken(planet: &Planet, coord: [i32; 3]) -> Result<(bool, bool), NotPlain> {
+    check(planet, &region_ask(coord), false)
+}
+
 /// The regions at the ground of a direction that are on a border of the two makers: each plain one
 /// with a refused face neighbour, that neighbour, and why it is refused. `edged` says whether the
 /// fill also classes the layer beside the plain one.
@@ -115,14 +121,14 @@ fn borders_at(planet: &Planet, at: [f64; 3]) -> Vec<([i32; 3], [i32; 3], NotPlai
         let offset = [step % 5 - 2, step / 5 % 5 - 2, step / 25 - 2];
         let coord: [i32; 3] = std::array::from_fn(|a| home[a] + offset[a]);
         let ask = region_ask(coord);
-        if planet.plain(box_of(&ask, false)).is_err() {
+        let Ok((_, edged)) = taken(planet, coord) else {
             continue;
-        }
+        };
         let refused: Vec<_> = (0..6)
             .filter_map(|face: usize| {
                 let mut next = coord;
                 next[face / 2] += if face.is_multiple_of(2) { -1 } else { 1 };
-                let why = planet.plain(box_of(&region_ask(next), false)).err()?;
+                let why = taken(planet, next).err()?;
                 Some((next, why))
             })
             .collect();
@@ -132,7 +138,6 @@ fn borders_at(planet: &Planet, at: [f64; 3]) -> Vec<([i32; 3], [i32; 3], NotPlai
         {
             continue;
         }
-        let edged = planet.plain(box_of(&ask, true)).is_ok();
         found.extend(
             refused
                 .into_iter()
@@ -154,7 +159,7 @@ fn near(planet: &Planet, up: [f64; 3]) -> Option<([f64; 3], BTreeSet<String>)> {
         .map(|step| {
             let offset = [step % 3 - 1, step / 3 % 3 - 1, step / 9 - 1];
             let coord = std::array::from_fn(|a| home[a] + offset[a]);
-            planet.plain(box_of(&region_ask(coord), false))
+            taken(planet, coord)
         })
         .collect();
     asked.iter().any(Result::is_ok).then(|| {
@@ -433,8 +438,14 @@ fn the_gpu_and_the_processor_make_one_ground_at_1_4_and_all_threads() {
     let gpu = Offscreen::new(64, 36, &Scene::default()).expect("a GPU");
     let (places, kinds) = places(&planet, 2);
     println!("borders: {kinds:?}, {} places", places.len());
-    // A border of each way that the processor's own rule differs from the fill's.
-    for reason in ["Water", "Cave", "Vines"] {
+    // Regions with the vines' skin, which the maker's builders lay.
+    let skinned = (places.iter().flat_map(|p| &p.regions))
+        .filter(|r| taken(&planet, r.coord).is_ok_and(|(skin, _)| skin))
+        .count();
+    println!("{skinned} regions with the vines' skin");
+    assert!(skinned > 0, "no region with the vines' skin: {kinds:?}");
+    // A border of each way that the processor's own rule differs from the maker's.
+    for reason in ["Water", "Cave"] {
         assert!(
             kinds.keys().any(|k| k.starts_with(reason)),
             "no border with {reason}: {kinds:?}"
@@ -497,7 +508,7 @@ fn the_layer_the_fill_calls_solid_is_solid_as_the_neighbouring_region_is_made() 
     for region in places.iter().flat_map(|p| &p.regions).filter(|r| r.plain) {
         let ask = region_ask(region.coord);
         let wider = box_of(&ask, true);
-        if planet.plain(wider).is_err() {
+        if !taken(&planet, region.coord).is_ok_and(|(_, edged)| edged) {
             continue;
         }
         regions += 1;

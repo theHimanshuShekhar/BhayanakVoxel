@@ -151,7 +151,8 @@ impl Planet {
     /// Makes every brick Voxel by Voxel from now on, or not: the two must have the same bytes.
     /// Whether the bricks of mip `level` can be the fill's: the level has tiles, none of which
     /// reaches too far off its face, and no canopy tints its ground.
-    pub(super) fn fills(&self, level: usize) -> bool {
+    /// True of every level from 0 up to some level, and false above it.
+    pub fn fills(&self, level: usize) -> bool {
         self.tiles.any()
             && level + 2 <= usize::from(self.tiles.levels())
             && level <= self.plant_levels

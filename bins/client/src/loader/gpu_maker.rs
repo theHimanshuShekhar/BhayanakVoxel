@@ -1,12 +1,16 @@
 //! The GPU brick fill (#562) behind the loader's region jobs (#768). Where it is wanted
-//! ([`wanted`]) it makes the regions of bricks of level 0 that [`Planet::plain`] accepts and
-//! refuses the rest, which the CPU makes.
+//! ([`wanted`]) it makes the regions of bricks, of every level that [`Planet::fills`], that are
+//! plain ([`Planet::plain`]) or that only the vines' skin keeps from being plain: there a builder
+//! lays the skin on the fill's bricks ([`Planet::lay_skin`]). It refuses the rest, which the CPU
+//! makes.
 //!
 //! No call of the maker blocks: it sends and receives on channels. One thread checks and asks
 //! the fill, and a few build the families from what comes back. They read the fill's classes where
 //! the CPU would ask the generator whether a brick is air or solid ([`FillSource`]).
 //!
-//! The bricks that touch a region's six faces are asked about too. By default the GPU only
+//! Above level 0 the generator is asked which bricks are solid or air all the way down, as on
+//! the CPU: the fill's classes are those of its own level only. At level 0 the bricks that touch
+//! a region's six faces are asked about too. By default the GPU only
 //! classes them ([`render::fill::FillService::ask_edged`]); with `--gpu-edges cpu`, or where the
 //! layer is not plain, the CPU is asked about each one that a family needs.
 
@@ -255,6 +259,8 @@ impl Rate {
 struct Counters {
     refused: [AtomicU64; REASONS.len()],
     accepted: AtomicU64,
+    /// Of the accepted ones, those with the vines' skin to lay.
+    skinned: AtomicU64,
     answered: AtomicU64,
     edged_regions: AtomicU64,
     cpu_edge_regions: AtomicU64,
@@ -269,6 +275,7 @@ struct Counters {
     edge_ns: AtomicU64,
     dress_ns: AtomicU64,
     make_ns: AtomicU64,
+    skin_ns: AtomicU64,
     /// From the loader's ask to the answer to it.
     total_ns: AtomicU64,
 }
@@ -278,7 +285,7 @@ fn add(counter: &AtomicU64, from: Instant) {
     counter.fetch_add(ns, Ordering::Relaxed);
 }
 
-/// One filled region as a source of bricks of level 0.
+/// One filled region as a source of bricks of its level.
 #[derive(Debug)]
 struct FillSource<'a> {
     planet: &'a Planet,
@@ -286,6 +293,8 @@ struct FillSource<'a> {
     /// The first brick of the region itself, and its bricks a side.
     core: [i32; 3],
     side: i32,
+    /// The region's ground wears the vines' skin, which the fill does not draw.
+    skin: bool,
     counters: &'a Counters,
 }
 
@@ -315,21 +324,58 @@ impl FillSource<'_> {
     }
 }
 
-impl BrickSource for FillSource<'_> {
-    fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
-        assert!(level == 0 && self.inside(coord), "not of this region");
+impl FillSource<'_> {
+    fn level(&self) -> usize {
+        usize::from(self.fill.region.level)
+    }
+
+    /// The terrain of the brick: the fill's, with the vines' skin where the region has it.
+    fn ground(&self, level: usize, coord: BrickCoord) -> Brick {
+        assert!(
+            level == self.level() && self.inside(coord),
+            "not of this region"
+        );
         let index = self.index(coord).expect("a brick of the fill");
         let mut brick = self.fill.filled(index).brick();
+        if self.skin {
+            let laying = Instant::now();
+            self.planet.lay_skin(level, coord, &mut brick);
+            add(&self.counters.skin_ns, laying);
+        }
+        brick
+    }
+}
+
+/// At level 0 the fill itself says which bricks of the region are solid, and that the region has
+/// no water. Above it, those answers are about the Voxels of level 0 under a brick, which the fill
+/// did not make: the generator is asked, as for the CPU's bricks.
+impl BrickSource for FillSource<'_> {
+    fn brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        let mut brick = self.ground(level, coord);
         let dressing = Instant::now();
-        self.planet.dress(coord, &mut brick);
+        self.planet.dress(level, coord, &mut brick);
         add(&self.counters.dress_ns, dressing);
         self.counters.dressed.fetch_add(1, Ordering::Relaxed);
         brick
     }
 
+    fn two_pass(&self, level: usize) -> bool {
+        self.planet.two_pass(level)
+    }
+
+    fn ground_brick(&self, level: usize, coord: BrickCoord) -> Brick {
+        self.ground(level, coord)
+    }
+
+    fn has_plants(&self, level: usize, coord: BrickCoord, ground: &Brick) -> bool {
+        self.planet.has_plants(level, coord, ground)
+    }
+
     fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
-        debug_assert_eq!(level, 0);
-        if let Some(index) = self.index(coord) {
+        if level == 0
+            && self.level() == 0
+            && let Some(index) = self.index(coord)
+        {
             return full(self.fill.class(index));
         }
         let asking = Instant::now();
@@ -341,6 +387,10 @@ impl BrickSource for FillSource<'_> {
         solid
     }
 
+    fn air_below(&self, level: usize, coord: BrickCoord) -> bool {
+        self.planet.air_below(level, coord)
+    }
+
     /// As the CPU's source does (#544): no answer of level 0 says that a brick is air.
     fn builds_to_find_air(&self) -> bool {
         true
@@ -348,8 +398,7 @@ impl BrickSource for FillSource<'_> {
 
     // A region the fill makes has no water; beside it there may be some.
     fn water_in_reach(&self, level: usize, coord: BrickCoord) -> bool {
-        !self.inside(coord)
-            && self.index(coord).is_none()
+        (level > 0 || (!self.inside(coord) && self.index(coord).is_none()))
             && self.planet.water_surface_in_reach(level, coord)
     }
 
@@ -358,7 +407,7 @@ impl BrickSource for FillSource<'_> {
     }
 
     fn clear_water(&self, level: usize, coord: BrickCoord) -> bool {
-        !self.inside(coord) && self.planet.clear_water(level, coord)
+        (level > 0 || !self.inside(coord)) && self.planet.clear_water(level, coord)
     }
 
     fn water(&self, level: usize, coord: BrickCoord, brick: &Brick) -> Option<WaterEntry> {
@@ -371,6 +420,7 @@ fn families(
     planet: &Planet,
     ask: &RegionAsk,
     fill: &RegionFill,
+    skin: bool,
     counters: &Counters,
 ) -> Vec<Family> {
     let source = FillSource {
@@ -378,11 +428,12 @@ fn families(
         fill,
         core: ask.region.coord.map(|c| c << ask.region.shift),
         side: 1 << ask.region.shift,
+        skin,
         counters,
     };
     ask.families
         .iter()
-        .map(|family| Family::make(&source, 1, family.parent, family.held))
+        .map(|family| Family::make(&source, ask.region.level + 1, family.parent, family.held))
         .collect()
 }
 
@@ -390,7 +441,8 @@ fn families(
 fn box_of(ask: &RegionAsk, wider: bool) -> Box3 {
     let margin = i32::from(wider);
     Box3 {
-        level: 0,
+        // A level past the fill's is refused by name ([`NotPlain::Level`]).
+        level: u8::try_from(ask.region.level).unwrap_or(u8::MAX),
         first: ask.region.coord.map(|c| (c << ask.region.shift) - margin),
         bricks: (1 << ask.region.shift) + 2 * margin as u32,
     }
@@ -404,11 +456,31 @@ enum Message {
     Stop,
 }
 
+/// How a region is filled: whether the vines' skin is to be laid on it, and whether the fill
+/// is asked to class the layer beside it too; why not, if the fill cannot make it.
+fn check(planet: &Planet, ask: &RegionAsk, cpu_edges: bool) -> Result<(bool, bool), NotPlain> {
+    let skin = match planet.plain(box_of(ask, false)) {
+        Ok(()) => false,
+        Err(NotPlain::Vines) => true,
+        Err(why) => return Err(why),
+    };
+    // Only level 0 reads the classes of the layer (see [`FillSource`]). The skin changes no
+    // brick's class.
+    let wider = ask.region.level == 0
+        && !cpu_edges
+        && matches!(
+            planet.plain(box_of(ask, true)),
+            Ok(()) | Err(NotPlain::Vines)
+        );
+    Ok((skin, wider))
+}
+
 /// A region that the fill has answered, for a thread to build.
 struct Work {
     planet: Arc<Planet>,
     ask: RegionAsk,
     fill: RegionFill,
+    skin: bool,
     asked: Instant,
     filled: Instant,
 }
@@ -416,6 +488,8 @@ struct Work {
 #[derive(Debug)]
 struct Shared {
     wanted: AtomicUsize,
+    /// The levels the Planet fills, from 0; none before the start.
+    levels: AtomicUsize,
     /// The highest `wanted` has been, for the report.
     most_wanted: AtomicUsize,
     /// The regions that wait for a builder: a cancel takes its id out.
@@ -475,6 +549,7 @@ pub fn maker() -> (GpuMaker, Handle) {
     let (work, to_build) = mpsc::channel::<Work>();
     let shared = Arc::new(Shared {
         wanted: AtomicUsize::new(0),
+        levels: AtomicUsize::new(0),
         most_wanted: AtomicUsize::new(0),
         queued: Mutex::default(),
         builders: AtomicUsize::new(0),
@@ -533,6 +608,15 @@ fn queued(shared: &Shared) -> std::sync::MutexGuard<'_, HashSet<u64>> {
     shared.queued.lock().expect("no holder panics")
 }
 
+/// A region that the fill has been asked for.
+struct Flying {
+    ask: RegionAsk,
+    fill: Asked,
+    skin: bool,
+    asked: Instant,
+    since: Instant,
+}
+
 fn dispatch(
     inbox: &Receiver<Message>,
     work: &Sender<Work>,
@@ -540,7 +624,7 @@ fn dispatch(
     shared: &Shared,
 ) {
     let mut started: Option<(Arc<FillService>, Arc<Planet>)> = None;
-    let mut flying: HashMap<u64, (RegionAsk, Asked, Instant, Instant)> = HashMap::new();
+    let mut flying: HashMap<u64, Flying> = HashMap::new();
     let mut rate = Rate::default();
     let most = most_held(&machine::profile());
     loop {
@@ -559,15 +643,12 @@ fn dispatch(
                 let checking = Instant::now();
                 let cpu_edges = CPU_EDGES.load(Ordering::Relaxed);
                 let checked = machine::par_map(&batch, 1, machine::bulk_threads(), |ask| {
-                    planet.plain(box_of(ask, false)).map(|()| {
-                        // Whether the layer beside it may be the fill's.
-                        !cpu_edges && planet.plain(box_of(ask, true)).is_ok()
-                    })
+                    check(planet, ask, cpu_edges)
                 });
                 add(&shared.counters.plain_ns, checking);
-                for (ask, plain) in batch.into_iter().zip(checked) {
-                    let wider = match plain {
-                        Ok(wider) => wider,
+                for (ask, checked) in batch.into_iter().zip(checked) {
+                    let (skin, wider) = match checked {
+                        Ok(how) => how,
                         Err(why) => {
                             let at = REASONS.iter().position(|r| r.0 == why).expect("a reason");
                             shared.counters.refused[at].fetch_add(1, Ordering::Relaxed);
@@ -594,7 +675,16 @@ fn dispatch(
                         continue;
                     };
                     count.fetch_add(1, Ordering::Relaxed);
-                    flying.insert(ask.id, (ask, fill, asked, Instant::now()));
+                    let laid = u64::from(skin);
+                    shared.counters.skinned.fetch_add(laid, Ordering::Relaxed);
+                    let flies = Flying {
+                        ask,
+                        fill,
+                        skin,
+                        asked,
+                        since: Instant::now(),
+                    };
+                    flying.insert(flies.ask.id, flies);
                 }
             }
             Ok(Message::Cancel(ids)) => {
@@ -615,8 +705,8 @@ fn dispatch(
         };
         let mut lost = false;
         let mut ready = Vec::new();
-        for (&id, (_, fill, ..)) in &mut flying {
-            match fill.poll() {
+        for (&id, flies) in &mut flying {
+            match flies.fill.poll() {
                 Next::Ready(fill) => ready.push((id, Some(fill))),
                 Next::NotYet => {}
                 Next::Done => ready.push((id, None)),
@@ -656,7 +746,7 @@ fn dispatch(
         // The order of the asks, which is the order of urgency.
         ready.sort_unstable_by_key(|&(id, _)| id);
         for (id, fill) in ready {
-            let Some((ask, _, asked, filling)) = flying.remove(&id) else {
+            let Some(flies) = flying.remove(&id) else {
                 continue;
             };
             // A fill that ends without the region: the CPU makes it.
@@ -664,14 +754,15 @@ fn dispatch(
                 let _ = done.send(RegionDone { id, families: None });
                 continue;
             };
-            add(&shared.counters.gpu_wait_ns, filling);
+            add(&shared.counters.gpu_wait_ns, flies.since);
             queued(shared).insert(id);
             // With no builder left, the maker says that it is gone.
             let _ = work.send(Work {
                 planet: planet.clone(),
-                ask,
+                ask: flies.ask,
                 fill,
-                asked,
+                skin: flies.skin,
+                asked: flies.asked,
                 filled: Instant::now(),
             });
         }
@@ -690,7 +781,13 @@ fn build(work: &Mutex<Receiver<Work>>, done: &Sender<RegionDone>, shared: &Share
         let making = Instant::now();
         // A region that panics here is the CPU's, and the thread goes on.
         let Ok(made) = catch_unwind(AssertUnwindSafe(|| {
-            families(&next.planet, &next.ask, &next.fill, &shared.counters)
+            families(
+                &next.planet,
+                &next.ask,
+                &next.fill,
+                next.skin,
+                &shared.counters,
+            )
         })) else {
             let _ = done.send(RegionDone {
                 id: next.ask.id,
@@ -716,7 +813,7 @@ impl RegionMaker for GpuMaker {
     }
 
     fn takes(&self, level: usize) -> bool {
-        level == 0
+        level < self.shared.levels.load(Ordering::Relaxed)
     }
 
     fn ask(&mut self, batch: Vec<RegionAsk>) {
@@ -763,6 +860,9 @@ impl Handle {
         }
         let fallback = service.stats().fallback;
         let fallen = fallback.is_some();
+        // Before it wants any region: which levels it takes.
+        let levels = (0..).take_while(|&level| planet.fills(level)).count();
+        self.shared.levels.store(levels, Ordering::Relaxed);
         // The last hold of this thread: once the state says how it went, a stop frees the fill.
         let _ = self.messages.send(Message::Start(service, planet));
         // A few until the rate is known; none without a GPU.
@@ -871,9 +971,11 @@ impl Handle {
         let batch_ms = |total: f64| total / stats.gpu_regions.max(1) as f64;
         vec![
             format!(
-                "LOAD {place}: gpu regions: most at once {}, accepted {}, answered {}, families {}; refused: {}",
+                "LOAD {place}: gpu regions: most at once {}, accepted {} ({} with the vines' skin), \
+                 answered {}, families {}; refused: {}",
                 self.shared.most_wanted.load(Ordering::Relaxed),
                 get(&c.accepted),
+                get(&c.skinned),
                 get(&c.answered),
                 get(&c.families),
                 refused.join(", ")
@@ -881,8 +983,8 @@ impl Handle {
             format!(
                 "LOAD {place}: gpu regions ms a region: plain check {:.3}, waiting for the GPU \
                  {:.2}, GPU time {:.3}, submit to back {:.3}, waiting for a thread {:.2}, edge answers \
-                 {:.3}, trees and plants {:.2}, making families (with those two) {:.2}, asked to \
-                 answered {:.2}",
+                 {:.3}, the vines' skin {:.3}, trees and plants {:.2}, making families (with those \
+                 three) {:.2}, asked to answered {:.2}",
                 get(&c.plain_ns) as f64
                     / 1e6
                     / (get(&c.accepted) + c.refused.iter().map(get).sum::<u64>()).max(1) as f64,
@@ -891,6 +993,7 @@ impl Handle {
                 batch_ms(stats.readback_ms),
                 ms(&c.queue_ns),
                 ms(&c.edge_ns),
+                ms(&c.skin_ns),
                 ms(&c.dress_ns),
                 ms(&c.make_ns),
                 ms(&c.total_ns),
