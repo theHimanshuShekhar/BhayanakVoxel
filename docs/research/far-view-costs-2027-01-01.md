@@ -2,7 +2,8 @@
 
 Part of map #785. Throwaway work: the code exists to answer one question.
 
-**Status: not measured yet.** The code is written. No result is in this page.
+**Status: measured on 2027-01-01.** Result: the skin does not get a trial, and coarser far
+voxels save about two thirds of the making time. See [Results](#results).
 
 ## The question
 
@@ -171,11 +172,8 @@ Read them against the gate like this:
 - **Level 0 counts look right.** In an early test run, the Meadow made 231 level 0 bricks per
   square metre. The [benchmark history](../perf/bench-history.md) records about 180 for the
   20 m ring round the Spawn, also a Meadow.
-- **Whole totals are not checked.** The test runs gave several times more bricks than the
-  whole fills recorded in the [resource audit](../perf/resource-audit.md). Those fills were
-  made at other dates, places and settings, so they do not settle it either way. Check one
-  place against a real full fill before you use the counts on their own. Shares and savings
-  depend on this less than counts do.
+- **Whole totals have one rough check,** against a real whole fill at Spawn (see Results). Shares
+  and savings depend on this less than counts do.
 
 ## What it cannot tell
 
@@ -190,82 +188,153 @@ Read them against the gate like this:
 
 ## Results
 
-### The share a skin would remove, as g and g_max
+Measured on the dev box on 2027-01-01, 06:59 to 07:22 IST, on commit `a6ef8d57` (main with the
+coast air fix, #800), 24 threads. Normal plants took 20 rounds, low-end plants 25 rounds, both
+with `--patch 4`. The raw data and the script that makes the first two tables are in
+[far-view-costs-data](far-view-costs-data/).
 
-| Place | Plants | 0.8 | 1 | 2 | 3 |
-| --- | --- | --- | --- | --- | --- |
-| grove | normal | not measured yet | | | |
-| grove | low-end | not measured yet | | | |
-| forest | normal | not measured yet | | | |
-| forest | low-end | not measured yet | | | |
-| open | normal | not measured yet | | | |
-| open | low-end | not measured yet | | | |
-| coast | normal | not measured yet | | | |
-| coast | low-end | not measured yet | | | |
+### The answer
+
+**The skin does not get a trial.** The user set the test on 2027-01-01: the skin must save at
+least half of the making time in at least 3 of 4 places, with full plants, compared with the
+improved voxels, and with the GPU making plain ground. "Improved voxels" means bias 2 or 3 past
+100 m (`0.8/2`, `0.8/3`).
+
+| Place, normal plants, 0.8/2 | Processor makes all ground | GPU makes level 0 | GPU makes plain ground at all levels |
+| --- | --- | --- | --- |
+| grove | 50% (at most 57%) | 54% (at most 61%) | 0% (at most 19%) |
+| forest | 33% (at most 37%) | 34% (at most 39%) | 0% (at most 8%) |
+| open | 47% (at most 51%) | 48% (at most 52%) | 0% (at most 8%) |
+| coast | 33% (at most 37%) | 36% (at most 40%) | 0% (at most 7%) |
+
+- **"At most"** here also counts the questions about other families' bricks (`beside`) as saved,
+  so it is up to 2 points higher than g_max in the next table.
+- **The last column is the test.** ADR 0010 makes the GPU the default maker of ground. On
+  2027-01-01 it makes level 0 only, so the coarser levels are a plan, not a measurement.
+- **The result does not hang on that plan.** In the first two columns, forest and coast stay under
+  one half even with their error added, so at most 2 of 4 places can pass.
+- **It does hang on the coarser far view.** At today's setting (0.8) and with the GPU at level 0
+  only, all four places are at about one half or more.
+- **Low-end plants on the processor alone would probably pass** (table below; the coast is
+  close, 53 +- 7%). The
+  test uses full plants, and the default ground maker of low-end PCs is still open (ADR 0010).
+
+### The share a skin would remove when the processor makes all ground: g +- error (g_max)
+
+| Place | Plants | 0.8 | 1 | 2 | 3 | 0.8/2 | 0.8/3 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| grove | normal | 71 +- 5% (76%) | 65 +- 5% (70%) | 58 +- 11% (65%) | 57 +- 16% (66%) | 50 +- 11% (56%) | 38 +- 18% (44%) |
+| grove | low-end | 83 +- 3% (87%) | 79 +- 3% (83%) | 71 +- 9% (75%) | 72 +- 15% (77%) | 58 +- 12% (61%) | 42 +- 21% (44%) |
+| forest | normal | 51 +- 9% (55%) | 45 +- 11% (49%) | 35 +- 9% (40%) | 30 +- 4% (35%) | 32 +- 8% (36%) | 24 +- 5% (27%) |
+| forest | low-end | 72 +- 6% (78%) | 70 +- 7% (76%) | 66 +- 9% (71%) | 60 +- 12% (68%) | 57 +- 12% (61%) | 39 +- 18% (44%) |
+| open | normal | 64 +- 6% (68%) | 59 +- 8% (63%) | 48 +- 16% (52%) | 50 +- 10% (57%) | 47 +- 16% (51%) | 46 +- 11% (52%) |
+| open | low-end | 86 +- 3% (89%) | 86 +- 3% (88%) | 83 +- 8% (86%) | 84 +- 8% (88%) | 79 +- 10% (81%) | 72 +- 14% (75%) |
+| coast | normal | 57 +- 10% (60%) | 51 +- 13% (53%) | 36 +- 14% (39%) | 26 +- 10% (30%) | 33 +- 12% (36%) | 21 +- 8% (23%) |
+| coast | low-end | 73 +- 3% (74%) | 69 +- 4% (71%) | 61 +- 7% (63%) | 60 +- 10% (62%) | 53 +- 7% (53%) | 37 +- 17% (38%) |
 
 ### Bricks and time at setting 0.8
 
-| Place | Plants | Made | Kept | CPU s | Past 100 m |
+| Place | Plants | Made, million | Kept, million | CPU s | Past 100 m |
 | --- | --- | --- | --- | --- | --- |
-| grove | normal | not measured yet | | | |
-| grove | low-end | not measured yet | | | |
-| forest | normal | not measured yet | | | |
-| forest | low-end | not measured yet | | | |
-| open | normal | not measured yet | | | |
-| open | low-end | not measured yet | | | |
-| coast | normal | not measured yet | | | |
-| coast | low-end | not measured yet | | | |
+| grove | normal | 124.4 | 26.0 | 41,144 | 94% |
+| grove | low-end | 119.5 | 24.3 | 34,046 | 93% |
+| forest | normal | 53.8 | 20.0 | 23,764 | 96% |
+| forest | low-end | 50.7 | 17.6 | 15,054 | 95% |
+| open | normal | 34.8 | 13.5 | 40,288 | 98% |
+| open | low-end | 32.1 | 11.7 | 28,662 | 98% |
+| coast | normal | 21.7 | 11.0 | 5,786 | 91% |
+| coast | low-end | 19.5 | 8.8 | 4,340 | 90% |
+
+**Check against a real fill.** A whole fill at Spawn, also a Meadow, made about 39.4 million
+bricks (4.92 million jobs of 8) and 11.2 million arrived (#564). The place `open` gives 34.8 and 13.5
+million. The code and the exact place differ, so this is a rough check. It supports the totals.
 
 ### CPU time saved against setting 0.8
 
 | Place | Plants | 1 | 2 | 3 | 0.8/2 | 0.8/3 |
 | --- | --- | --- | --- | --- | --- | --- |
-| grove | normal | not measured yet | | | | |
-| forest | normal | not measured yet | | | | |
-| open | normal | not measured yet | | | | |
-| coast | normal | not measured yet | | | | |
+| grove | normal | 35% | 80% | 90% | 77% | 85% |
+| grove | low-end | 39% | 85% | 93% | 81% | 87% |
+| forest | normal | 31% | 76% | 89% | 74% | 86% |
+| forest | low-end | 37% | 83% | 93% | 81% | 89% |
+| open | normal | 27% | 71% | 86% | 70% | 84% |
+| open | low-end | 31% | 81% | 90% | 80% | 89% |
+| coast | normal | 27% | 64% | 76% | 61% | 70% |
+| coast | low-end | 31% | 77% | 88% | 73% | 81% |
 
-### Bricks saved by bias 2 past 100 m, with today's detail inside (0.8/2)
+### Bricks saved with today's detail inside 100 m
 
-| Place | Plants | Made saved | Kept saved |
-| --- | --- | --- | --- |
-| grove | normal | not measured yet | |
-| forest | normal | not measured yet | |
-| open | normal | not measured yet | |
-| coast | normal | not measured yet | |
-
-### Per level, setting 0.8, normal plants
-
-| Level | Voxel | Made | Kept | CPU s | Share past 100 m |
+| Place | Plants | Made saved, 0.8/2 | Kept saved, 0.8/2 | Made saved, 0.8/3 | Kept saved, 0.8/3 |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 5 cm | not measured yet | | | |
-| 1 | 10 cm | not measured yet | | | |
-| 2 | 20 cm | not measured yet | | | |
-| 3 | 40 cm | not measured yet | | | |
-| 4 | 80 cm | not measured yet | | | |
-| 5 | 1.6 m | not measured yet | | | |
-| 6 | 3.2 m | not measured yet | | | |
-| 7 | 6.4 m | not measured yet | | | |
-| 8 | 12.8 m | not measured yet | | | |
-| 9 | 25.6 m | not measured yet | | | |
-| 10 | 51.2 m | not measured yet | | | |
-| 11 | 102.4 m | not measured yet | | | |
-| 12 | 204.8 m | not measured yet | | | |
+| grove | normal | 55% | 64% | 58% | 71% |
+| grove | low-end | 56% | 67% | 59% | 73% |
+| forest | normal | 65% | 73% | 70% | 83% |
+| forest | low-end | 66% | 77% | 71% | 84% |
+| open | normal | 62% | 72% | 67% | 80% |
+| open | low-end | 65% | 74% | 69% | 81% |
+| coast | normal | 67% | 71% | 73% | 79% |
+| coast | low-end | 69% | 73% | 74% | 80% |
 
-### CPU time past 100 m by kind, setting 0.8
+### Per level, open land, setting 0.8, normal plants
+
+| Level | Voxel | Made, million | Kept, million | CPU s | Share past 100 m |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 5 cm | 12.50 | 1.78 | 779 | 37% |
+| 1 | 10 cm | 6.18 | 1.81 | 1,263 | 81% |
+| 2 | 20 cm | 3.34 | 1.56 | 1,339 | 97% |
+| 3 | 40 cm | 2.64 | 1.63 | 3,186 | 100% |
+| 4 | 80 cm | 2.86 | 2.06 | 9,401 | 100% |
+| 5 | 1.6 m | 2.36 | 1.83 | 7,987 | 100% |
+| 6 | 3.2 m | 2.40 | 1.75 | 6,728 | 100% |
+| 7 | 6.4 m | 1.78 | 0.79 | 5,595 | 100% |
+| 8 | 12.8 m | 0.61 | 0.21 | 3,879 | 100% |
+| 9 | 25.6 m | 0.11 | 0.05 | 106 | 100% |
+| 10 | 51.2 m | 0.04 | 0.02 | 15 | 100% |
+| 11 | 102.4 m | 0.02 | 0.01 | 7 | 100% |
+| 12 | 204.8 m | 0.01 | 0.00 | 4 | 100% |
+
+### CPU time past 100 m by kind, setting 0.8, normal plants
 
 | Kind | grove | forest | open | coast |
 | --- | --- | --- | --- | --- |
-| ground | not measured yet | | | |
-| proof | not measured yet | | | |
-| search | not measured yet | | | |
-| wet_ground | not measured yet | | | |
-| carved_ground | not measured yet | | | |
-| plants | not measured yet | | | |
-| formations | not measured yet | | | |
-| water | not measured yet | | | |
-| replant | not measured yet | | | |
-| rest | not measured yet | | | |
+| ground | 72% | 49% | 63% | 56% |
+| proof | 4% | 4% | 2% | 6% |
+| search | 1% | 1% | 1% | 1% |
+| wet_ground | 2% | 2% | 2% | 0% |
+| carved_ground | 0% | 0% | 0% | 0% |
+| plants | 18% | 42% | 31% | 33% |
+| formations | 1% | 1% | 1% | 1% |
+| water | 0% | 0% | 0% | 1% |
+| beside | 1% | 1% | 0% | 2% |
+| rest | 0% | 0% | 0% | 0% |
+| replant | 2% | 1% | 1% | 1% |
+
+### CPU time past 100 m by kind, setting 0.8/2, normal plants
+
+| Kind | grove | forest | open | coast |
+| --- | --- | --- | --- | --- |
+| ground | 65% | 36% | 49% | 39% |
+| proof | 4% | 3% | 1% | 4% |
+| search | 2% | 1% | 1% | 1% |
+| wet_ground | 2% | 2% | 1% | 0% |
+| carved_ground | 1% | 0% | 0% | 0% |
+| plants | 21% | 56% | 45% | 53% |
+| formations | 1% | 0% | 0% | 0% |
+| water | 0% | 0% | 0% | 0% |
+| beside | 1% | 1% | 0% | 1% |
+| rest | 0% | 0% | 0% | 0% |
+| replant | 4% | 2% | 2% | 2% |
+
+### What else the numbers say
+
+- **Coarser far voxels save most of the time by themselves.** Bias 2 past 100 m saves 61% to 77%
+  with normal plants and keeps the view inside 100 m as it is.
+- **Plants are the next cost.** At 0.8/2 they are the largest kind past 100 m in the forest and at
+  the coast. Once the GPU makes ground they are almost all that is left.
+- **Patch size matters a little.** With `--patch 1` every g at 0.8/2 and normal plants is 4 to 8
+  points lower. A larger patch was not tried. It could raise g again, but not in the GPU column,
+  where nothing certain is left to save.
+
 
 ## Special rules of the far view
 
