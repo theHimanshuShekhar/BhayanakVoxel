@@ -150,7 +150,9 @@ impl BrickSource for Given<'_> {
     }
 
     fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
-        if level == 0 && let Some(index) = self.index(coord) {
+        if level == 0
+            && let Some(index) = self.index(coord)
+        {
             let brick = &self.terrain[index];
             return brick.solid_mask().iter().all(|&w| w == u64::MAX);
         }
@@ -191,6 +193,9 @@ struct Tally {
     plain_seconds: f64,
     /// Of the plain families, what the processor still does when the terrain is handed over.
     left_seconds: f64,
+    /// Of every family, plain or not, what the processor still does with the terrain handed over.
+    /// A rough figure for a refused region, whose terrain the fill does not have right.
+    any_left_seconds: f64,
     refused: BTreeMap<String, (f64, f64)>,
     /// Families that hold ground, and the plain ones of them.
     ground: f64,
@@ -206,6 +211,7 @@ impl Tally {
         self.plain_families += other.plain_families * weight;
         self.plain_seconds += other.plain_seconds * weight;
         self.left_seconds += other.left_seconds * weight;
+        self.any_left_seconds += other.any_left_seconds * weight;
         self.ground += other.ground * weight;
         self.plain_ground += other.plain_ground * weight;
         self.samples += other.samples;
@@ -281,39 +287,32 @@ fn family(planets: &Planets, level: usize, coord: BrickCoord, parity: bool, out:
         began.elapsed().as_secs_f64()
     };
     // Which goes first takes turns, as the Plants' places are kept for the whole process.
-    let (cpu, ground, left) = match plain {
-        Ok(()) if parity => {
-            let left = time_left();
-            let (cpu, ground) = time_cpu();
-            (cpu, ground, Some(left))
-        }
-        Ok(()) => {
-            let (cpu, ground) = time_cpu();
-            (cpu, ground, Some(time_left()))
-        }
-        Err(_) => {
-            let (cpu, ground) = time_cpu();
-            (cpu, ground, None)
-        }
+    let (cpu, ground, left) = if parity {
+        let left = time_left();
+        let (cpu, ground) = time_cpu();
+        (cpu, ground, left)
+    } else {
+        let (cpu, ground) = time_cpu();
+        (cpu, ground, time_left())
     };
     out.samples += 1;
     out.families += 1.0;
     out.seconds += cpu;
+    out.any_left_seconds += left;
     out.ground += f64::from(ground);
-    match (plain, left) {
-        (Ok(()), Some(left)) => {
+    match plain {
+        Ok(()) => {
             out.plain_samples += 1;
             out.plain_families += 1.0;
             out.plain_seconds += cpu;
             out.left_seconds += left;
             out.plain_ground += f64::from(ground);
         }
-        (Err(why), _) => {
+        Err(why) => {
             let held = out.refused.entry(format!("{why:?}")).or_default();
             held.0 += 1.0;
             held.1 += cpu;
         }
-        _ => unreachable!(),
     }
 }
 
@@ -461,7 +460,10 @@ fn main() {
     let first = planet(map);
     first.groves();
     let cameras = cameras(&first);
-    println!("{} plants; {threads} threads", if low { "low-end" } else { "normal" });
+    println!(
+        "{} plants; {threads} threads",
+        if low { "low-end" } else { "normal" }
+    );
     for camera in cameras
         .iter()
         .filter(|c| only.as_deref().is_none_or(|name| name == c.name))
@@ -524,8 +526,10 @@ fn report(place: &str, rounds: u64, levels: &[Tally]) {
         all.add(level, 1.0 / rounds as f64);
     }
     println!("\n## {place} ({rounds} rounds)\n");
-    println!("| level | families sampled (plain) | plain regions | plain, of families holding ground | share of all time | of the level's time in plain regions | of the level's time the GPU could save | top refusals (share of regions) |");
-    println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    println!(
+        "| level | families sampled (plain) | plain regions | plain, of families holding ground | share of all time | of the level's time in plain regions | of the level's time the GPU could save | if every region were plain (rough) | top refusals (share of regions) |"
+    );
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     let reasons = |t: &Tally| {
         let mut why: Vec<(&String, &(f64, f64))> = t.refused.iter().collect();
         why.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
@@ -543,7 +547,7 @@ fn report(place: &str, rounds: u64, levels: &[Tally]) {
     };
     let line = |name: String, t: &Tally, of_all: f64| {
         println!(
-            "| {name} | {} ({}) | {:.0}% | {:.0}% | {:.1}% | {:.0}% | {:.0}% | {} |",
+            "| {name} | {} ({}) | {:.0}% | {:.0}% | {:.1}% | {:.0}% | {:.0}% | {:.0}% | {} |",
             t.samples,
             t.plain_samples,
             percent(t.plain_families, t.families),
@@ -551,6 +555,7 @@ fn report(place: &str, rounds: u64, levels: &[Tally]) {
             of_all,
             percent(t.plain_seconds, t.seconds),
             percent(t.plain_seconds - t.left_seconds, t.seconds),
+            percent(t.seconds - t.any_left_seconds, t.seconds),
             reasons(t)
         );
     };
