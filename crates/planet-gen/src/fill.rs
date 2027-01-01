@@ -617,6 +617,22 @@ fn columns_under<'a>(
     (&held[..count[0] * count[1]], first, count)
 }
 
+/// Whether `holds` for a column that a Voxel of the brick at `place` can take: `true` too for a
+/// brick with too many columns round it to tell.
+pub(crate) fn any_column(
+    place: &Place,
+    ground: &impl Ground,
+    holds: impl Fn(&Column) -> bool,
+) -> bool {
+    let (low, wide) = span(place);
+    if wide.iter().any(|&w| w > PATCH) {
+        return true;
+    }
+    let mut held = [Column::default(); PATCH_COLUMNS * PATCH_COLUMNS];
+    let (columns, ..) = columns_under(place, ground, low, wide, &mut held);
+    columns.iter().any(holds)
+}
+
 /// The one Material of every Voxel of the brick at `place`, all of it in the ground, for any
 /// ground from `lowest` to `highest`, if the columns round it can tell. For a brick whose ground
 /// is not the fill's own, such as one by a river. `None` says nothing about the brick.

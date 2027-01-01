@@ -1615,6 +1615,8 @@ struct App {
     /// that was started for it, if the GPU does.
     ground: loader::gpu_maker::Decision,
     gpu_maker: Option<loader::gpu_maker::Handle>,
+    /// The maker's device, made while the loading screen is up.
+    gpu_device: Option<loader::gpu_maker::Ahead<render::SideDevice>>,
     gui: Option<Gui>,
     /// The seed and radius of the Planet this launch is on, and the in-game chooser for another
     /// (#397).
@@ -1850,6 +1852,7 @@ impl App {
             settings_path,
             ground,
             gpu_maker: None,
+            gpu_device: None,
             gui: None,
             planet,
             planet_panel: PlanetPanel::of(planet),
@@ -1969,6 +1972,14 @@ impl App {
         let Some(receiver) = &self.loading else {
             return Ok(());
         };
+        // Behind the loading screen, where a held-up frame does no harm (#562).
+        if self.ground.gpu
+            && self.gpu_device.is_none()
+            && let Some(renderer) = &self.renderer
+        {
+            let make = renderer.side_device_maker();
+            self.gpu_device = Some(loader::gpu_maker::made_ahead(make));
+        }
         match receiver.try_recv() {
             Ok(Ok(mut loaded)) => {
                 self.loading = None;
@@ -2064,7 +2075,11 @@ impl App {
                 if let (Some((planet, maker)), Some(renderer)) =
                     (loaded.gpu_regions.take(), &self.renderer)
                 {
-                    maker.start_in_background(renderer.side_device_maker(), planet);
+                    // Made already, unless the Planet was ready before it could be asked for.
+                    let device = self.gpu_device.take().unwrap_or_else(|| {
+                        loader::gpu_maker::made_ahead(renderer.side_device_maker())
+                    });
+                    maker.start_in_background(move || device.wait(), planet);
                     self.gpu_maker = Some(maker);
                 }
                 self.save = loaded.save.take();
@@ -2243,6 +2258,7 @@ impl App {
         // all of one making.
         self.world = None;
         self.stop_gpu_maker();
+        self.gpu_device = None;
         self.ground = loader::gpu_maker::decision(self.settings.ground.choice());
         let gpu = self.ground.gpu;
         self.flying = None;

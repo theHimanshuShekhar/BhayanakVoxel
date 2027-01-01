@@ -447,3 +447,192 @@ fn idle_workers_take_back_what_the_maker_holds_so_that_a_maker_that_never_answer
     // The maker was told of each, so that it does not go on making them.
     assert_eq!(seen.lock().unwrap().cancelled.len(), 16 - workers);
 }
+
+/// Cells of the Guard that wait, with the Guard on all the workers it may have, are no work for an
+/// idle worker: it takes back what the maker holds (#562).
+#[test]
+fn cells_of_the_guard_that_cannot_start_do_not_keep_an_idle_worker_from_taking_back() {
+    let workers = 4;
+    let mut loader = Loader::new(Arc::new(Hills), [0.0; 3], bands(), workers);
+    loader.set_region_jobs(true);
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    loader.set_maker(Box::new(Fake {
+        manners: Manners {
+            held: true,
+            ..Manners::default()
+        },
+        wanted: 1000,
+        waiting: VecDeque::new(),
+        polls: 0,
+        seen: Arc::clone(&seen),
+    }));
+    // As if all but one of the workers were on cells, for the whole test.
+    loader.shared.guarding.store(workers - 1, Atomic::Relaxed);
+    loader.request_guard(11, 13, [BrickCoord([0, 0, 0])]);
+    request(&mut loader, &keys());
+    loader.sync([0.0; 3], bands());
+
+    let (mut came, mut stale) = (Came::new(), BTreeSet::new());
+    let began = Instant::now();
+    while loader.pending() > loader.guard_pending() {
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{} never came",
+            loader.pending() - loader.guard_pending()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        loader.sync([0.0; 3], bands());
+        take(&mut loader, &mut came, &mut stale);
+    }
+    assert!(came == expected(), "the ground differs");
+    assert_eq!(loader.region_counts().taken_back, 16 - workers as u64);
+    assert_eq!(loader.guard_pending(), 1, "the cell still waits");
+}
+
+/// A maker that is faster than the frame thread has something ready at every take, so what is taken
+/// in goes by urgency, whoever made it (#562): the near ground first, whether the workers or the
+/// maker made it.
+#[test]
+fn what_is_taken_in_is_the_most_urgent_whoever_made_it() {
+    let bands = Bands::with_d0(4096.0);
+    let block = |from: i32| -> Vec<Key> {
+        (from..from + 8)
+            .flat_map(|x| {
+                (-4..4).flat_map(move |y| (-4..4).map(move |z| (3, BrickCoord([x, y, z]))))
+            })
+            .collect()
+    };
+    let (near, far) = (block(-4), block(36));
+    for near_by_workers in [true, false] {
+        let (workers, makers) = if near_by_workers {
+            (&near, &far)
+        } else {
+            (&far, &near)
+        };
+        let mut loader = Loader::stepped(Arc::new(Hills), [0.0; 3], bands);
+        loader.set_region_jobs(true);
+        loader.request(&BrickStore::new(), workers.iter().copied(), [0.0; 3]);
+        loader.sync([0.0; 3], bands);
+        assert_eq!(loader.step(workers.len()), workers.len());
+        loader.set_maker(Box::new(Fake {
+            manners: Manners::default(),
+            wanted: 1000,
+            waiting: VecDeque::new(),
+            polls: 0,
+            seen: Arc::new(Mutex::new(Seen::default())),
+        }));
+        loader.request(&BrickStore::new(), makers.iter().copied(), [0.0; 3]);
+        loader.sync([0.0; 3], bands);
+
+        let arrivals = loader.receive(128);
+        let of_near = arrivals
+            .iter()
+            .filter(|arrival| matches!(arrival, Arrival::Children { key, .. } if key.1.0[0] < 4))
+            .count();
+        assert_eq!(arrivals.len(), 128);
+        // Every eighth may be of the one that has waited longest.
+        assert!(
+            of_near >= 112,
+            "{of_near} of 128 are near, workers near: {near_by_workers}"
+        );
+    }
+}
+
+/// The most urgent first; every eighth take is of the one that has waited longest.
+#[test]
+fn the_most_urgent_is_taken_first_and_the_oldest_is_not_left_for_ever() {
+    let mut made = made::Made::default();
+    let sent = |ticket, urgency, ahead| Sent {
+        ticket,
+        epoch: 0,
+        arrival: Arrival::Dropped((3, BrickCoord([0, 0, 0]))),
+        stamps: None,
+        urgency,
+        ahead,
+    };
+    // One that is not urgent at all, then many that are, each newer than the last.
+    made.push(sent(0, u64::MAX, true));
+    for ticket in 1..=20 {
+        made.push(sent(ticket, 100 - ticket, false));
+    }
+    assert_eq!(made.outside(), 20);
+    let taken: Vec<u64> = (0..8).map(|_| made.pop().unwrap().ticket).collect();
+    assert_eq!(taken, [20, 19, 18, 17, 16, 15, 14, 0]);
+    assert_eq!(made.outside(), 13);
+}
+
+#[test]
+fn what_may_wait_of_an_outside_maker_has_a_floor_and_a_ceiling() {
+    let low = machine::Profile::LOW_END;
+    let big = machine::Profile {
+        memory: 1 << 40,
+        ..low
+    };
+    let none = machine::Profile { memory: 0, ..low };
+    assert_eq!(made::most_outside(&none), MAX_AHEAD);
+    assert_eq!(made::most_outside(&low), MAX_AHEAD);
+    assert_eq!(made::most_outside(&big), 8 * MAX_AHEAD);
+}
+
+/// A maker is asked for its answers only as fast as they are taken in: what the frame thread has not
+/// got to stays counted as the maker's, so that it is asked for no more (#562).
+#[test]
+fn what_a_maker_has_answered_and_is_not_taken_in_is_bounded() {
+    let (mut loader, seen) = with_maker(Manners::default(), 1000);
+    // Less than the machine's allowance, so that 512 families pass it.
+    let most = 128;
+    loader.outside.as_mut().expect("it has a maker").most = most;
+    let keys: Vec<Key> = keys()
+        .into_iter()
+        .filter(|&(level, _)| level == 3)
+        .collect();
+    request(&mut loader, &keys);
+    loader.sync([0.0; 3], bands());
+    let first = loader.receive(1).len();
+    assert_eq!(first, 1);
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.answered < seen.asked.len(), "{}", seen.answered);
+    }
+    // One region's families (64 here) past the limit at most.
+    assert!(
+        loader.made.outside() < most + 64,
+        "{} wait",
+        loader.made.outside()
+    );
+    let (came, stale) = finish(&mut loader);
+    assert!(stale.is_empty());
+    assert_eq!(came.len() + first, keys.len());
+}
+
+/// What holds an outside maker's builders back: its answers that are not taken in are still
+/// regions it has, so it is given no more, however long the loader stays full (#562).
+#[test]
+fn a_maker_whose_families_are_not_taken_in_is_asked_for_no_more() {
+    let wanted = 2;
+    let (mut loader, seen) = with_maker(Manners::default(), wanted);
+    loader.outside.as_mut().expect("it has a maker").most = 64;
+    let keys: Vec<Key> = keys()
+        .into_iter()
+        .filter(|&(level, _)| level == 3)
+        .collect();
+    request(&mut loader, &keys);
+    let turn = |loader: &mut Loader| {
+        loader.sync([0.0; 3], bands());
+        assert!(loader.receive(0).is_empty());
+        let seen = seen.lock().unwrap();
+        (seen.asked.len(), seen.answered)
+    };
+    for _ in 0..4 {
+        turn(&mut loader);
+    }
+    let settled = turn(&mut loader);
+    for _ in 0..20 {
+        assert_eq!(turn(&mut loader), settled);
+    }
+    let (asked, answered) = settled;
+    assert_eq!(asked - answered, wanted, "only what it wants to hold");
+    let (came, stale) = finish(&mut loader);
+    assert!(stale.is_empty());
+    assert_eq!(came.len(), keys.len());
+}
