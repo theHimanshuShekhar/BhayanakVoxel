@@ -27,6 +27,7 @@ use super::tour::{Row, Tone, contact_sheet};
 use crate::bench::realtime::{GenHooks, build_full};
 use crate::bench::write_png;
 use crate::day::DayClock;
+use crate::loader::gpu_maker::Handle as Maker;
 use crate::world::World;
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -44,6 +45,9 @@ struct Run {
     gpu: Offscreen,
     camera: Camera,
     frames: u64,
+    /// The GPU maker of ground, if the GPU makes it here, told of each frame as the window tells
+    /// it (#562).
+    maker: Option<Maker>,
 }
 
 impl Run {
@@ -57,6 +61,10 @@ impl Run {
         self.gpu.take_hardware_updates();
         self.frames += 1;
         std::thread::sleep(FRAME.saturating_sub(began.elapsed()));
+        if let Some(maker) = &self.maker {
+            let gpu_ms = self.gpu.timings().total().average();
+            maker.frame(began.elapsed().as_secs_f64() * 1e3, gpu_ms, false);
+        }
         Ok(())
     }
 
@@ -150,13 +158,14 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     gpu.set_denoise(render::Denoise::Full);
     gpu.set_sharpening(render::SHARPENING);
     gpu.pin_gi_rays_to_machine();
-    let built = build_full(&GenHooks::default())?;
+    let mut built = build_full(&GenHooks::default())?;
     // The player has control when `load` returns: the loader is running from here on.
     let control = Instant::now();
     let mut camera = built.setup.spawn;
     camera.turn(0.0, -camera.pitch);
     gpu.set_scene(built.world.scene())?;
     gpu.set_planet_radius(f64::from(crate::tool_planet().radius));
+    built.start_maker(&gpu);
     let world = built.world;
     world.set_scene_paging(gpu.scene_paging());
     // The sky of a new Planet's first frame, as the window makes it, or of `--cold-hour`.
@@ -176,6 +185,7 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
         gpu,
         camera,
         frames: 0,
+        maker: built.maker,
     };
 
     let mut stats = String::new();
@@ -266,6 +276,12 @@ pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {
     write_png(&path, &sheet)?;
     std::fs::write(out.join("stats.txt"), &stats)?;
     eprint!("{stats}");
+    let maker = run.maker.take();
+    // The World first, as the game does: its loader holds the maker.
+    drop(run);
+    if let Some(maker) = maker {
+        maker.stop();
+    }
     Ok(path)
 }
 

@@ -278,6 +278,14 @@ impl Offscreen {
         (&self.device, &self.queue)
     }
 
+    /// [`crate::Renderer::side_device_maker`], for a run with no window: the bench takes the same
+    /// path to the fill of ground as the game (#562).
+    pub fn side_device_maker(
+        &self,
+    ) -> impl FnOnce() -> std::result::Result<crate::SideDevice, String> + Send + 'static {
+        crate::side_device_maker(self.adapter.clone())
+    }
+
     /// A new device and queue on the same adapter as the ones that draw, for work beside the frames
     /// (the fill service, #562): it takes none of the renderer's locks.
     pub fn side_device(&self) -> Result<(wgpu::Device, wgpu::Queue)> {

@@ -113,8 +113,9 @@ const SHARD: usize = 32 * 1024;
 /// every time.
 const REST_AFTER_SORT: u32 = 3;
 
-/// `--region-jobs`: ground is asked for, made and handed over by region (#768). Off until it is
-/// at least as fast as a job for each family.
+/// `--region-jobs`: ground is asked for, made and handed over by region (#768). Without the flag
+/// a loader works by region only where the GPU makes ground (`main::load_with_save`): on the
+/// processor alone it is not yet at least as fast as a job for each family.
 static REGION_JOBS: AtomicBool = AtomicBool::new(false);
 
 /// Takes `--region-jobs` out of `args`, for the loaders this process makes from now on.
@@ -211,7 +212,7 @@ pub fn guard_share(workers: usize) -> usize {
 
 /// With a single worker (three cores or fewer) the Guard has no share while there is other work, so
 /// it is given a cell after this many of the queue's families, not to wait for a fill that takes
-/// minutes. A region's job (#768) is made whole first.
+/// minutes. What a worker took of a region's job (#768) is made first.
 const GUARD_EVERY: usize = 16;
 
 /// Whether a worker may take a cell of the Guard now, with `workers` threads, `guarding` of them on
@@ -295,7 +296,8 @@ pub fn plan_guard(
 /// The families of one region that one job of the queue makes (#768).
 #[derive(Clone)]
 struct Batch {
-    /// Nearest first. Never empty.
+    /// Nearest first when the job is made; a split takes the most urgent of them for where the
+    /// camera is then ([`split_after`]). Never empty.
     parts: Vec<Part>,
     /// An outside maker would not make it: only the CPU takes it.
     cpu_only: bool,
@@ -440,7 +442,7 @@ impl Job {
 }
 
 /// The job of a region, from the jobs for its families, at least one: ordered as the most urgent
-/// of them, and they are made in their order.
+/// of them, and made in their order unless the job is split ([`split_after`]).
 fn region_job(mut jobs: Vec<Job>) -> Job {
     jobs.sort_by(|a, b| b.cmp(a));
     let parts = jobs
@@ -822,6 +824,10 @@ struct Pass {
 struct State {
     queue: Queue,
     camera: [f64; 3],
+    /// The camera that [`Loader::sync`] last brought; none before the first.
+    synced_camera: Option<[f64; 3]>,
+    /// When it last brought one a short way from the one before (see [`State::moving`]).
+    moved_at: Option<Instant>,
     bands: Bands,
     reach: Reach,
     /// The camera that the queue was last ordered for.
@@ -848,6 +854,17 @@ struct State {
     /// The most jobs the queue has held at once, with those in the outbox about to join it.
     peak_queue: usize,
 }
+
+impl State {
+    /// Whether the camera has been on its way lately ([`MOVING_FOR`]); a jump ends that.
+    fn moving(&self) -> bool {
+        self.moved_at.is_some_and(|at| at.elapsed() < MOVING_FOR)
+    }
+}
+
+/// How long after the camera last moved it still counts as moving (#562): longer than from one
+/// [`Loader::sync`] to the next, many of which bring the same camera.
+const MOVING_FOR: Duration = Duration::from_millis(500);
 
 /// How much memory a loader's queue and tables take now, in bytes and counts. The queue is the
 /// biggest part: a [`Job`] is `job_bytes`, and `queue_peak_jobs` jobs were queued at the most.
@@ -900,6 +917,8 @@ struct Shared {
     trimmed: Mutex<Option<Instant>>,
     /// What an outside maker of regions has, for an idle worker to take back ([`outside`]).
     lent: outside::Book,
+    /// Whether an outside maker makes some of the ground ([`Loader::set_maker`]), until it is lost.
+    has_maker: AtomicBool,
     /// The Edit epoch (#144): how many times the loader has been told of Edits
     /// ([`Loader::edited`]). A job carries the epoch it was generated under, the one read before
     /// its generator ran.
@@ -1263,7 +1282,8 @@ impl Loader {
     /// Does up to `most` jobs of the queue on the calling thread, the nearest first, as a worker
     /// would, and stops when the queue has none that it may take (it is empty, or the workers are
     /// [`MAX_AHEAD`] ahead of what has been taken in). Returns how many it did, a region's job
-    /// counting as its families: that job is made whole, so this may pass `most` by part of one.
+    /// counting as its families: what is taken of it ([`families_a_take`]) is made whole, so this
+    /// may pass `most` by part of that.
     /// Only a stepped loader is stepped; one with threads has no work to do here.
     pub fn step(&mut self, most: usize) -> usize {
         let Some(arrivals) = self.stepper.as_ref() else {
@@ -1309,6 +1329,8 @@ impl Loader {
                 camera,
                 bands,
                 reach: Reach::NONE,
+                synced_camera: None,
+                moved_at: None,
                 ordered_for: camera,
                 view: None,
                 ordered_view: None,
@@ -1336,6 +1358,7 @@ impl Loader {
             guarding: AtomicUsize::new(0),
             trimmed: Mutex::new(None),
             lent: outside::Book::default(),
+            has_maker: AtomicBool::new(false),
         });
         let (sender, arrivals) = mpsc::channel();
         (shared, sender, arrivals)
@@ -1388,6 +1411,7 @@ impl Loader {
     pub fn set_maker(&mut self, maker: Box<dyn RegionMaker>) {
         assert!(self.region_jobs.is_some(), "a maker is asked by region");
         self.outside = Some(Outside::new(maker, Arc::clone(&self.shared.lent)));
+        self.shared.has_maker.store(true, Atomic::Relaxed);
     }
 
     /// Whether ground is asked for, made and handed over by region (`--region-jobs`): the scene
@@ -1776,6 +1800,17 @@ impl Loader {
             Err(TryLockError::WouldBlock) => return,
             Err(TryLockError::Poisoned(_)) => panic!("a ring loader thread panicked"),
         };
+        // A move within the near ground's reach is the camera on its way. A longer one is a jump,
+        // after which nothing is at hand yet, as at a load.
+        if let Some(was) = state.synced_camera.replace(camera) {
+            let step = (0..3)
+                .map(|a| (camera[a] - was[a]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if step > 0.0 {
+                state.moved_at = near(bands, step).then(Instant::now);
+            }
+        }
         state.camera = camera;
         state.view = self.view;
         // What the classes are made of changed: the queue is put in order again for it.
@@ -1878,11 +1913,16 @@ impl Loader {
             let Some(mut job) = state.queue.pop() else {
                 break;
             };
-            // A family's key is its parent's, one level above the bricks.
-            if job.region.as_ref().is_none_or(|region| {
-                region.cpu_only
-                    || (region.parts.first()).is_some_and(|p| !outside.maker.takes(p.key.0 - 1))
-            }) {
+            // While the camera moves the near ground is the processor's (#562): the maker answers
+            // a region only when its batch is through the GPU and built, and a fast flight had
+            // coarse ground under the camera. A family's key is its parent's, one level above the
+            // bricks.
+            if (job.near && state.moving())
+                || job.region.as_ref().is_none_or(|region| {
+                    region.cpu_only
+                        || (region.parts.first()).is_some_and(|p| !outside.maker.takes(p.key.0 - 1))
+                })
+            {
                 passed_over.push(job);
                 continue;
             }
@@ -1933,6 +1973,7 @@ impl Loader {
         if collected.lost {
             self.counts.lost += 1;
             self.outside = None;
+            self.shared.has_maker.store(false, Atomic::Relaxed);
             eprintln!("loader: the outside maker of ground is gone; the CPU makes all of it");
         }
     }
@@ -2184,43 +2225,48 @@ fn reordered(mut jobs: Vec<Job>, from: Viewpoint) -> BinaryHeap<Job> {
 /// Sets what orders `job` for `from`, whose reach as the classes are made of it is `at`: for a
 /// region's job, that of the most urgent of its families.
 fn place(job: &mut Job, from: &Viewpoint, at: Placed) {
-    let Viewpoint {
-        camera,
-        view,
-        bands,
-        ..
-    } = *from;
-    let one = |job: &mut Job, (level, coord): Key| {
-        job.distance = brick_distance(camera, level, coord);
-        job.too_coarse = too_coarse(bands, level, job.distance);
-        // One that nothing wants now keeps the class it had: a worker drops it.
-        job.class = at.class(bands, level, coord).unwrap_or(job.class);
-        job.near = near(bands, job.distance);
-        job.outside = !job.near && out_of_view(view, camera, level, coord);
-    };
     let Some(batch) = &job.region else {
         let key = order_key(job);
-        one(job, key);
+        rank(job, key, from, at);
         return;
     };
     let lead = batch
         .parts
         .iter()
-        .map(|part| {
-            let mut family = Job {
-                key: part.key,
-                region: None,
-                ..*job
-            };
-            one(&mut family, part.key);
-            family
-        })
+        .map(|&part| family_job(job, part, from, at))
         .max()
         .expect("a region's job has a family");
     *job = Job {
         region: job.region.take(),
         ..lead
     };
+}
+
+/// Sets what orders `job` to that of the brick `(level, coord)` for `from`.
+fn rank(job: &mut Job, (level, coord): Key, from: &Viewpoint, at: Placed) {
+    let Viewpoint {
+        camera,
+        view,
+        bands,
+        ..
+    } = *from;
+    job.distance = brick_distance(camera, level, coord);
+    job.too_coarse = too_coarse(bands, level, job.distance);
+    // One that nothing wants now keeps the class it had: a worker drops it.
+    job.class = at.class(bands, level, coord).unwrap_or(job.class);
+    job.near = near(bands, job.distance);
+    job.outside = !job.near && out_of_view(view, camera, level, coord);
+}
+
+/// The family `part` of the region's job `job` as a job of its own, ranked for `from`.
+fn family_job(job: &Job, part: Part, from: &Viewpoint, at: Placed) -> Job {
+    let mut family = Job {
+        key: part.key,
+        region: None,
+        ..*job
+    };
+    rank(&mut family, part.key, from, at);
+    family
 }
 
 /// What a worker finds when it looks at the queue.
@@ -2398,7 +2444,9 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
             // A region's job takes no more than there is room for. Only this thread adds to
             // `ahead` while it holds the lock, so the room is at least what it reads.
             let room = MAX_AHEAD.saturating_sub(shared.ahead.load(Atomic::Relaxed));
-            split_after(&mut state, &mut job, room.max(1));
+            let kept_near = job.near && state.moving() && shared.has_maker.load(Atomic::Relaxed);
+            let most = families_a_take(kept_near, shared.workers);
+            split_after(&mut state, &mut job, most.min(room).max(1));
             let families = job.families();
             // By families, as `GUARD_EVERY` counts them.
             state.since_guard += families;
@@ -2417,6 +2465,22 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
     }
 }
 
+/// The most families of a region's job that one of `workers` takes at a time (#562). It makes them
+/// one after another, and all that it takes count against [`MAX_AHEAD`] at once.
+///
+/// **One of the near ground that is kept from an outside maker** (`kept_near`), so that every
+/// worker that is free makes it, as with a job for each family, and not one family after another by
+/// a single one. Else a worker's share of [`MAX_AHEAD`], so that some workers with whole regions
+/// cannot fill it with ground not yet made while the rest stand idle. Up to eight workers that
+/// share is a whole region of 64 families.
+fn families_a_take(kept_near: bool, workers: usize) -> usize {
+    if kept_near {
+        1
+    } else {
+        (MAX_AHEAD / workers.max(1)).max(1)
+    }
+}
+
 /// Takes out of `job`, taken from the queue, the families that have been given up on: false if
 /// none is left.
 fn keep_wanted(state: &mut State, job: &mut Job) -> bool {
@@ -2431,7 +2495,8 @@ fn keep_wanted(state: &mut State, job: &mut Job) -> bool {
     })
 }
 
-/// Leaves `job`, a job of a coarse region, with its first family, and queues the rest again.
+/// Leaves `job`, a job of a coarse region, with its most urgent family, and queues the rest
+/// again.
 fn split_coarse(state: &mut State, job: &mut Job) {
     let coarse = job
         .region
@@ -2442,32 +2507,57 @@ fn split_coarse(state: &mut State, job: &mut Job) {
     }
 }
 
-/// Leaves `job` with its first `keep` families, at least one, and queues the rest of a region's
-/// job again.
+/// Leaves `job` with its `keep` most urgent families, at least one, the most urgent first, and
+/// queues the rest of a region's job again, in the order they had. Urgent as the queue ranks jobs,
+/// for where the camera is now: the job is ranked by its most urgent family, which may be anywhere
+/// in a list that was made for where the camera was.
 fn split_after(state: &mut State, job: &mut Job, keep: usize) {
-    let Some(batch) = &mut job.region else {
+    let Some(batch) = &job.region else {
         return;
     };
     if batch.parts.len() <= keep {
         return;
     }
-    let parts = batch.parts.split_off(keep);
-    let cpu_only = batch.cpu_only;
-    let mut rest = Job {
-        region: Some(Box::new(Batch {
-            parts,
-            cpu_only,
-            rest: true,
-        })),
-        ..*job
-    };
     let from = Viewpoint {
         camera: state.camera,
         view: state.view,
         bands: state.bands,
         reach: state.reach,
     };
-    place(&mut rest, &from, from.reach.from(from.camera));
+    let at = from.reach.from(from.camera);
+    let ranked: Vec<Job> = (batch.parts.iter())
+        .map(|&part| family_job(job, part, &from, at))
+        .collect();
+    // Only what is taken is put in order, so that with one family taken nothing is sorted under
+    // the lock. The keys of a job differ, so the order is total and the choice is not chance.
+    let mut order: Vec<usize> = (0..ranked.len()).collect();
+    let most_urgent_first = |&a: &usize, &b: &usize| ranked[b].cmp(&ranked[a]);
+    order.select_nth_unstable_by(keep, most_urgent_first);
+    let (taken, left) = order.split_at_mut(keep);
+    taken.sort_unstable_by(most_urgent_first);
+    let lead = (left.iter().map(|&i| &ranked[i]).max())
+        .expect("more than are taken")
+        .clone();
+    let kept: Vec<Part> = taken.iter().map(|&i| batch.parts[i]).collect();
+    let mut is_taken = vec![false; ranked.len()];
+    for &i in taken.iter() {
+        is_taken[i] = true;
+    }
+    let Some(batch) = &mut job.region else {
+        return;
+    };
+    let mut parts = std::mem::replace(&mut batch.parts, kept);
+    let mut taken_in_turn = is_taken.into_iter();
+    parts.retain(|_| taken_in_turn.next() == Some(false));
+    let cpu_only = batch.cpu_only;
+    let rest = Job {
+        region: Some(Box::new(Batch {
+            parts,
+            cpu_only,
+            rest: true,
+        })),
+        ..lead
+    };
     state.queue.extend([rest]);
 }
 
@@ -2700,6 +2790,8 @@ mod tests {
             camera: [0.0; 3],
             bands: Bands::with_d0(64.0),
             reach: Reach::NONE,
+            synced_camera: None,
+            moved_at: None,
             ordered_for: [0.0; 3],
             view: None,
             ordered_view: None,

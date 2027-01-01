@@ -636,3 +636,81 @@ fn a_maker_whose_families_are_not_taken_in_is_asked_for_no_more() {
     assert!(stale.is_empty());
     assert_eq!(came.len(), keys.len());
 }
+
+/// While the camera moves, the near ground is the processor's, a family at a time, and is not
+/// asked of the maker (#562). Else a worker takes no more of a region than its share of [`MAX_AHEAD`], on a machine with few
+/// workers and with many.
+#[test]
+fn a_moving_camera_s_near_ground_is_the_processor_s_a_family_at_a_time() {
+    for workers in [1, 3, 8, 31, 1024] {
+        assert_eq!(families_a_take(true, workers), 1);
+    }
+    assert!(families_a_take(false, 1) >= 64);
+    assert_eq!(families_a_take(false, 8), 64, "a whole region");
+    assert_eq!(families_a_take(false, 32), MAX_AHEAD / 32);
+    assert_eq!(families_a_take(false, 2 * MAX_AHEAD), 1);
+
+    let camera = [0.01, 0.0, 0.0];
+    let near_camera = |(level, coord): Key| near(bands(), brick_distance(camera, level, coord));
+    assert!(keys().into_iter().any(near_camera), "some are near");
+    let (mut loader, seen) = with_maker(Manners::default(), usize::MAX);
+    // The camera moves from one sync to the next.
+    loader.sync([0.0; 3], bands());
+    request(&mut loader, &keys());
+    loader.sync(camera, bands());
+    for ask in &seen.lock().unwrap().asked {
+        for family in &ask.families {
+            let key = (ask.region.level + 1, family.parent);
+            assert!(!near_camera(key), "{key:?} was asked of the maker");
+        }
+    }
+    assert_eq!(loader.step(1), 1);
+    assert_eq!(loader.ahead(), 1);
+    // A jump is not a move: the maker may have the near ground of where it lands.
+    let mut jumped = by_region();
+    jumped.sync([0.0; 3], bands());
+    jumped.sync([1e6, 0.0, 0.0], bands());
+    assert!(!jumped.shared.lock().moving());
+    let (came, stale) = finish(&mut loader);
+    assert!(stale.is_empty());
+    assert_eq!(came, expected());
+}
+
+/// A region's job is ranked by its most urgent family, and a split takes that family, wherever it
+/// is in the list (#562).
+#[test]
+fn a_split_region_job_gives_the_worker_its_most_urgent_family() {
+    let region: Vec<Key> = (keys().into_iter())
+        .filter(|&(level, coord)| level == 3 && coord.0.iter().all(|&a| a >= 0))
+        .collect();
+    assert_eq!(region.len(), 64, "one region");
+    let camera = [0.01, 0.0, 0.0];
+    let (mut loader, _) = with_maker(Manners::default(), usize::MAX);
+    loader.sync([0.0; 3], bands());
+    request(&mut loader, &region);
+    loader.sync(camera, bands());
+    let asked = Instant::now();
+    let urgent = *(region.iter())
+        .max_by_key(|&&key| loader.urgency(key, camera, asked))
+        .expect("it has families");
+    {
+        let mut state = loader.shared.lock();
+        assert!(state.moving());
+        let mut job = state.queue.pop().expect("the near region is the CPU's");
+        let parts = &mut job.region.as_mut().expect("a region's job").parts;
+        assert_eq!(parts.len(), 64);
+        let at = parts.iter().position(|part| part.key == urgent);
+        let last = parts.remove(at.expect("it is of the region"));
+        parts.push(last);
+        state.queue.extend([job]);
+    }
+    assert_eq!(loader.step(1), 1);
+    let came = loader.receive(usize::MAX);
+    assert!(
+        matches!(&came[..], [Arrival::Children { key, .. }] if *key == urgent),
+        "not {urgent:?}"
+    );
+    // A jump ends the move: nothing is at hand where it lands.
+    loader.sync([1e6, 0.0, 0.0], bands());
+    assert!(!loader.shared.lock().moving());
+}
