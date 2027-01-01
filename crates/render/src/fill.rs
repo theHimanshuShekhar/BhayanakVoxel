@@ -657,6 +657,10 @@ enum Message {
     /// Panic at the next region.
     #[cfg(test)]
     Break,
+    /// The worker waits until the other end is dropped, so that a test can queue messages that
+    /// it then takes in one go.
+    #[cfg(test)]
+    Hold(Receiver<()>),
     Stop,
 }
 
@@ -1177,6 +1181,10 @@ impl<'m> Worker<'m> {
             }
             #[cfg(test)]
             Message::Break => self.breaks.set(true),
+            #[cfg(test)]
+            Message::Hold(released) => {
+                let _ = released.recv();
+            }
             Message::Stop => return false,
         }
         true

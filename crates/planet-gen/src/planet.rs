@@ -1653,10 +1653,10 @@ impl Planet {
         brick
     }
 
-    /// What grows on the terrain of a brick of level 0: its Plants, ground cover and crystals,
-    /// written into `brick`. For the trial of #562, where the terrain is the GPU fill's.
-    pub fn dress(&self, coord: BrickCoord, brick: &mut Brick) {
-        self.dress_over(0, coord, None, f64::INFINITY, brick);
+    /// What grows on the terrain of a brick of mip `level`: its Plants, ground cover and
+    /// crystals, written into `brick`. For where the terrain is the GPU fill's (#562).
+    pub fn dress(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
+        self.dress_over(level, coord, None, f64::INFINITY, brick);
     }
 
     /// [`Planet::dress`] at any level, with the bounds on the ground if they are known and the
@@ -2690,8 +2690,13 @@ impl Planet {
     /// holds for every brick that is a brick or so under the ground and not near a cave, which
     /// is nearly all of the crust. So does a brick wholly in the sea, above the ground and below
     /// sea level, which is all water.
+    /// At level 0, near the ground, the ground that the fill reads decides most bricks instead, at
+    /// about a tenth of the cost (#562).
     pub fn solid_below(&self, level: usize, coord: BrickCoord) -> bool {
-        self.solid_below_with(level, coord, true)
+        let told = (level == 0 && !self.shape.inside_interior(level, coord))
+            .then(|| self.filled_solid_below(coord))
+            .flatten();
+        told.unwrap_or_else(|| self.solid_below_with(level, coord, true))
     }
 
     /// [`Planet::solid_below`], with or without the caves: without, it is what the ground alone
@@ -5806,11 +5811,16 @@ pub(crate) mod tests {
                         along(direction, planet.sea_radius() + surface + over).brick(),
                         level,
                     );
-                    let solid = planet.solid_below(level, coord);
+                    // The bounds' own answer: the fill's ground may tell more at level 0, never less.
+                    let solid = planet.solid_below_with(level, coord, true);
                     assert_eq!(
                         solid,
                         solid_below_by_the_bounds(planet, level, coord),
                         "solid, level {level} {coord:?}"
+                    );
+                    assert!(
+                        !solid || planet.solid_below(level, coord),
+                        "told less, level {level} {coord:?}"
                     );
                     let air = planet.air_below(level, coord);
                     assert_eq!(
