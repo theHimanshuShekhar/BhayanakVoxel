@@ -11,11 +11,13 @@
 //     far darker than the painted ground past them, with a hard edge between.
 // So there, ground and grass are lit as the ground under them: by the cosine on its smooth normal,
 // with a ray that first rises over the ground's own steps, then turns to the sun, and passes
-// through the blades near its start. It comes in as the Voxels get small on screen, so near cubes
-// and grass keep their shading.
+// through the blades near its start. It comes in with distance, as level-0 Voxels get small on
+// screen, so near cubes and grass keep their shading. The level that happens to be drawn does not
+// change the share: else a block drawn too coarse while the world loads would keep dark faces beside
+// finer blocks that are lit, with an edge that follows the blocks.
 
-// How many output pixels a Voxel of the hit's level covers: none of this at `FAR_SUN_NONE` or
-// more, all of it at `FAR_SUN_FULL` or fewer.
+// How many output pixels a level-0 Voxel covers at the hit's distance: none of this at
+// `FAR_SUN_NONE` or more, all of it at `FAR_SUN_FULL` or fewer.
 const FAR_SUN_NONE = 6.0;
 const FAR_SUN_FULL = 2.0;
 // How high over the centre of the hit's Voxel the ray rises before it turns to the sun, in Voxels
@@ -38,9 +40,10 @@ fn camera_distance(ray: Ray, landed: Hit) -> f32 {
 }
 
 // How much of the smooth ground's light `hit`, `distance` level-0 Voxels from the camera, takes in
-// place of its own Voxels': 0 where a Voxel is large on screen, 1 where it is small. It is also 0
-// for a material that is not smooth, for water and for tree leaves (which have rules of their
-// own). `frame.jitter.z` is the height of the presented picture, as `noise_fade` reads it.
+// place of its own Voxels': 0 where a level-0 Voxel is large on screen, 1 where it is small, at
+// any level of the hit. It is also 0 for a material that is not smooth, for water and for tree
+// leaves (which have rules of their own). `frame.jitter.z` is the height of the presented picture,
+// as `noise_fade` reads it.
 fn far_share_at(hit: Hit, distance: f32) -> f32 {
     // How many output pixels something one level-0 Voxel large covers one Voxel away.
     let scale = 1.0 / pixel_angle(u32(frame.jitter.z));
@@ -48,7 +51,7 @@ fn far_share_at(hit: Hit, distance: f32) -> f32 {
         || (transmission(hit.material) > 0.0 && !is_ground_cover(hit.material)) {
         return 0.0;
     }
-    let pixels = f32(1u << hit.level) * scale / max(distance, 1e-6);
+    let pixels = scale / max(distance, 1e-6);
     return 1.0 - smoothstep(FAR_SUN_FULL, FAR_SUN_NONE, pixels);
 }
 

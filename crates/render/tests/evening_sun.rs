@@ -1,8 +1,8 @@
-//! Ground turned from a low sun only by its cube faces (`sun.wgsl`, ADR 0005, #806): lit where the
-//! Voxels are small on screen, and nothing else changes. The sun's weight of each pixel is read back
+//! Ground turned from a low sun only by its cube faces (`sun.wgsl`, ADR 0005, #806): lit where
+//! level-0 Voxels are small on screen, and nothing else changes. The sun's weight of each pixel is read back
 //! and compared with the faces the CPU twin finds. These run on lavapipe in CI.
 
-use brick_store::{BrickStore, Material, VoxelCoord};
+use brick_store::{Brick, BrickCoord, BrickStore, Material, VoxelCoord};
 use flip_rs::{RgbImage, ldr_flip};
 use materials::MaterialTable;
 use render::reference::{Hit, Ray, trace};
@@ -117,6 +117,89 @@ fn a_near_riser_keeps_its_shaded_side() {
         lit * 2 > treads.len(),
         "{lit} of {} near treads are lit",
         treads.len()
+    );
+}
+
+/// The 1 in 4 slope twice, side by side across it: for z 0..64 it can be drawn at level 0, and for
+/// z 64..128 it is held only at level 3, as ground that is still loading is. Each has the same steps
+/// in Voxels of its own level: 4 long and 1 high.
+fn slope_half_too_coarse() -> Scene {
+    // Whether the cell at (`x`, `y`), in Voxels of its level, is ground.
+    let ground = |x: i32, y: i32| y <= x.div_euclid(4);
+    let mut store = BrickStore::new();
+    for x in 0..256 {
+        for z in 0..64 {
+            for y in -8..=x / 4 {
+                store.set(VoxelCoord([x, y, z]), Some(STONE));
+            }
+        }
+    }
+    store.build_lod(3);
+    // Level-3 bricks, 64 Voxels a side, with no bricks under them.
+    for bx in 0..4 {
+        for by in -1..=0 {
+            let mut brick = Brick::AIR;
+            for x in 0..8_u8 {
+                for y in 0..8_u8 {
+                    for z in 0..8_u8 {
+                        if ground(bx * 8 + i32::from(x), by * 8 + i32::from(y)) {
+                            brick.set([x, y, z], Some(STONE));
+                        }
+                    }
+                }
+            }
+            store.insert_at(3, BrickCoord([bx, by, 1]), brick);
+        }
+    }
+    // A `d0` past everything, so each brick is split wherever the store has the bricks under it.
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 1024,
+    };
+    Scene::rings(
+        &store,
+        [-64.0, 56.0, 64.0],
+        render::lod::Bands::with_d0(1024.0),
+        bound,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_block_drawn_too_coarse_is_lit_like_the_ground_beside_it() {
+    let scene = slope_half_too_coarse();
+    // A low eye, so that about half the pixels are risers.
+    let camera = Camera::looking_at([-64.0, 56.0, 64.0], [96.0, 28.0, 64.0]);
+    let pixels = weights(&scene, &camera, 256);
+    // From 100 to 230 Voxels off a level-0 Voxel covers less than 2 pixels and a level-3 one more
+    // than 6. Not the 16 Voxels each side of the seam.
+    let mean = |level: u32, across: std::ops::Range<i32>| -> f64 {
+        let half: Vec<f32> = pixels
+            .iter()
+            .filter_map(|(w, hit)| {
+                hit.filter(|h| {
+                    (100.0..=230.0).contains(&h.t)
+                        && h.voxel[0] >= 32
+                        && across.contains(&h.voxel[2])
+                })
+                .map(|h| {
+                    assert_eq!(h.level, level, "at {:?}", h.voxel);
+                    *w
+                })
+            })
+            .collect();
+        assert!(half.len() > 1000, "level {level}: {} pixels", half.len());
+        half.iter().map(|&w| f64::from(w)).sum::<f64>() / half.len() as f64
+    };
+    let (fine, coarse) = (mean(0, 0..48), mean(3, 80..128));
+    println!("sun: level 0 {fine:.3}, level 3 {coarse:.3}");
+    // The steps are the same shape at both levels, so the normals and the share of risers are the
+    // same too. What may differ is where the ends of the range cut the four coarse steps in it:
+    // within a fifth. With the share taken from the hit's level, the coarse half has no sun on its
+    // risers, so it falls far short of that.
+    assert!(
+        (0.8..=1.2).contains(&(coarse / fine)),
+        "sun: level 0 {fine:.3}, level 3 {coarse:.3}"
     );
 }
 
