@@ -23,25 +23,29 @@ coarser setting past 100 m saves while the view inside 100 m stays as it is toda
 
 ## How to run it
 
-Build first. Then run both plant depths in one timing slot, through the far-view wrapper:
+Build first. Then run everything in one timing slot, through the far-view wrapper. The first
+two runs give the results (`--patch 4`, 600 s each). The last two are a short check with
+`--patch 1`, to show how much warm caches matter (see "How far to trust the numbers").
 
 ```sh
 ~/.cache/farview/farview-run cargo build --release -p client --example far_cost
 ~/.cache/farview/farview-run --timing bash -c '
-  cargo run --release -q -p client --example far_cost -- --plants normal &&
-  cargo run --release -q -p client --example far_cost -- --plants low'
+  cargo run --release -q -p client --example far_cost -- --plants normal --patch 4 &&
+  cargo run --release -q -p client --example far_cost -- --plants low --patch 4 &&
+  cargo run --release -q -p client --example far_cost -- --plants normal --max-seconds 120 --out far-cost-normal-p1.csv &&
+  cargo run --release -q -p client --example far_cost -- --plants low --max-seconds 120 --out far-cost-low-p1.csv'
 ```
 
 | | Expected | Basis |
 | --- | --- | --- |
-| Time | about 20 to 21 minutes for both | each depth samples for 600 s, plus about 5 s to load the map |
-| Peak memory | under 3 GB | 2.3 GB (normal) and 2.1 GB (low-end) in one-minute runs on 10 threads |
+| Time | about 25 minutes for all four runs | 600 + 600 + 120 + 120 s of sampling, plus a few seconds each to load the map |
+| Peak memory | under 4 GB | 2.9 GB in a 150 s run with `--patch 4` and 24 threads (normal plants); memory may grow a little in a longer run |
 
 Add `--quick` for a run of about a minute that shows that it works. The other options are
 listed at the top of [`far_cost.rs`](../../bins/client/examples/far_cost.rs).
 
 Each run prints one table at the end and writes a CSV file with every level of every setting
-(`far-cost-normal.csv`, `far-cost-low.csv`). The CSV is rewritten after each round, so a run
+(`far-cost-normal.csv`, `far-cost-low.csv` unless `--out` names another). The CSV is rewritten after each round, so a run
 that is stopped keeps its last whole round.
 
 The two plant depths are two runs. The generator keeps the places of Plants in caches that
@@ -159,9 +163,11 @@ Read them against the gate like this:
   round there is none. It covers the choice of columns only, not the other points on this
   list. A few very costly bricks can make it wide, for example at level 8 in the grove (about
   33 ms a brick, #644).
-- **Cold caches.** The game makes neighbouring bricks one after another, so later ones find
-  work already done. A lone column does not. This raises the seconds and may shift the shares.
-  Compare a run with `--patch 4` to see by how much.
+- **Cold caches change the answer.** The game makes neighbouring bricks one after another, so
+  later ones find work already done. A lone column (`--patch 1`) does not. In short test runs,
+  `--patch 4` gave a higher g than `--patch 1`, in some places by more than the error and
+  across the one half line. So read the gate from the `--patch 4` runs. If g still rises
+  between the two patch sizes, try a larger one before you decide a close case.
 - **Level 0 counts look right.** In an early test run, the Meadow made 231 level 0 bricks per
   square metre. The [benchmark history](../perf/bench-history.md) records about 180 for the
   20 m ring round the Spawn, also a Meadow.
