@@ -173,7 +173,7 @@ fn add_piece(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, a: f32, b: f3
         sun = sun_transmittance(rt, mu_s_t);
     }
     let phase = m.rayleigh * rayleigh_phase(nu) + m.mie * mie_phase(nu, atmo.mie_absorption.w)
-        + m.low * mie_phase(nu, atmo.low_haze.w);
+        + m.low * mie_phase(nu, atmo.low_haze_absorption.w);
     let e = ATMO_PI * atmo.sun_light.xyz;
     let source = e * (sun * phase + multiscatter_light(h, mu_s_t) * m.scattering);
     var out: Integral;
@@ -387,7 +387,7 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
 // the low layer, inside it and after it. A piece that does not drop through the layer is one part
 // of `AERIAL_STEPS_PER_SLICE` steps.
 fn aerial_parts(r: f32, mu: f32, a: f32, b: f32) -> array<vec3<f32>, 3> {
-    let height = atmo.low_haze.z;
+    let height = atmo.low_haze_scattering.w;
     let layer = sphere_roots(r, mu, atmo.radii.x + LOW_LAYER_HEIGHTS * height);
     let into = clamp(layer.x, a, b);
     let out_of = clamp(layer.y, into, b);

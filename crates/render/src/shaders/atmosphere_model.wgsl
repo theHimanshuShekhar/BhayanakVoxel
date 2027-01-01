@@ -42,9 +42,10 @@ struct Atmo {
     // (rgb) and how much of it there is, 0 (day) to 1 (night) (w), then at the zenith (rgb).
     night_horizon: vec4<f32>,
     night_zenith: vec4<f32>,
-    // The low haze (#792): scattering and absorption per metre at the ground (the same for all
-    // colours), its scale height in metres, then its phase function's asymmetry g.
-    low_haze: vec4<f32>,
+    // The low haze (#792): scattering per metre at the ground (rgb) and its scale height in metres
+    // (w), then absorption per metre (rgb) and its phase function's asymmetry g (w).
+    low_haze_scattering: vec4<f32>,
+    low_haze_absorption: vec4<f32>,
 }
 
 // The tables' sizes. Keep in step with atmosphere.rs.
@@ -151,15 +152,15 @@ struct Medium {
 fn medium_at(h: f32) -> Medium {
     let dens_r = exp(-h / atmo.rayleigh.w);
     let dens_m = exp(-h / atmo.mie_scattering.w);
-    let dens_l = exp(-h / atmo.low_haze.z);
+    let dens_l = exp(-h / atmo.low_haze_scattering.w);
     let dens_o = max(1.0 - abs(h - atmo.ozone.w) / atmo.sun_dir.w, 0.0);
     var m: Medium;
     m.rayleigh = atmo.rayleigh.xyz * dens_r;
     m.mie = atmo.mie_scattering.xyz * dens_m;
-    m.low = vec3<f32>(atmo.low_haze.x * dens_l);
+    m.low = atmo.low_haze_scattering.xyz * dens_l;
     m.scattering = m.rayleigh + m.mie + m.low;
     m.extinction = m.scattering + atmo.mie_absorption.xyz * dens_m + atmo.ozone.xyz * dens_o
-        + vec3<f32>(atmo.low_haze.y * dens_l);
+        + atmo.low_haze_absorption.xyz * dens_l;
     return m;
 }
 

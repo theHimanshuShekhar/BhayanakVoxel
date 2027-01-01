@@ -713,8 +713,8 @@ fn the_air_takes_the_contrast_of_a_distant_wall_and_leaves_the_same_light_in_bot
                 * (air.rayleigh[c]
                     + air.mie_scattering[c]
                     + air.mie_absorption[c]
-                    + air.low_haze_scattering
-                    + air.low_haze_absorption)
+                    + air.low_haze_scattering[c]
+                    + air.low_haze_absorption[c])
         })
         .sum();
     let [with, without] =

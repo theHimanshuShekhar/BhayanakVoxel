@@ -438,7 +438,7 @@ impl Model {
         let rayleigh = air.rayleigh.map(|c| f64::from(c) * dens_r);
         let mie = air.mie_scattering.map(|c| f64::from(c) * dens_m);
         let dens_l = (-h / f64::from(air.low_haze_height)).exp();
-        let low = [f64::from(air.low_haze_scattering) * dens_l; 3];
+        let low = air.low_haze_scattering.map(|c| f64::from(c) * dens_l);
         (rayleigh, mie, low, air.extinction(h))
     }
 
@@ -648,6 +648,45 @@ mod tests {
         assert_eq!(light_precision(Some(SUNLIT_FACE_EV100)), 1.0);
         let night = light_precision(Some(NIGHT_LIMIT_EV100));
         assert_eq!(night, pre_exposure_scale(PRE_EXPOSURE_MAX_STOPS));
+    }
+
+    /// The clear day's low haze veils far ground and leaves the sky as it was (#792): at noon,
+    /// with a low sun and at golden hour, towards the sun, across it and away from it.
+    #[test]
+    fn the_low_haze_leaves_the_clear_sky_as_it_was() {
+        let air = Atmosphere::PHYSICAL;
+        let with = Model::new(air);
+        let without = Model::new(Atmosphere {
+            low_haze_scattering: [0.0; 3],
+            low_haze_absorption: [0.0; 3],
+            ..air
+        });
+        let r = with.bottom + 150.0;
+        let y = |c: V| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for sun in [60f64, 24.0, 6.0] {
+            for (up, azimuth) in [
+                (90f64, 0f64),
+                (30.0, 90.0),
+                (3.0, 0.0),
+                (3.0, 90.0),
+                (3.0, 180.0),
+            ] {
+                let (mu, mu_s) = (up.to_radians().sin(), sun.to_radians().sin());
+                let across = ((1.0 - mu * mu) * (1.0 - mu_s * mu_s)).max(0.0).sqrt();
+                let nu = mu * mu_s + across * azimuth.to_radians().cos();
+                let now = with.radiance(r, mu, mu_s, nu);
+                let was = without.radiance(r, mu, mu_s, nu);
+                let at = format!("sun {sun}, {up} up, azimuth {azimuth}");
+                let brightness = y(now) / y(was);
+                let allowed = if up > 45.0 { 0.05 } else { 0.10 };
+                assert!((brightness - 1.0).abs() < allowed, "{at}: {brightness}");
+                // No shift towards pink or lilac, or any other colour.
+                for c in [0, 2] {
+                    let colour = (now[c] / now[1]) / (was[c] / was[1]);
+                    assert!((colour - 1.0).abs() < 0.03, "{at}, colour {c}: {colour}");
+                }
+            }
+        }
     }
 
     fn clear_day_ev100(elevation_degrees: f32) -> f32 {
