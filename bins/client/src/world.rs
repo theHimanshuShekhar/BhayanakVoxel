@@ -735,6 +735,13 @@ impl World {
         }
     }
 
+    /// [`World::measure_near`] of the ground in view alone (`Stats::view_pass`, #562).
+    pub fn measure_view(&self, metres: Option<u16>) {
+        if let Some(worker) = &self.worker {
+            worker.measure_view(metres);
+        }
+    }
+
     /// Has the scene thread count the holes it finds in [`crate::scene_worker::Done::holes_found`] (at a look it is asked
     /// for, [`World::look_now`], and every few seconds): the scene thread counts none until it is
     /// told to, so that a world that asks for none pays for none.
