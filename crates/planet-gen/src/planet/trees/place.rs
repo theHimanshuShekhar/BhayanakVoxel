@@ -1412,11 +1412,20 @@ impl Planet {
         reaches
     }
 
+    /// Whether a clump of ground cover has its shapes at `level` (#790): past [`COVER_MAX_LEVEL`]
+    /// only bushes and shrubs have, and at [`BUSH_MAX_LEVEL`] half of them, by their seed. So
+    /// those of a level are among those of the level below it, on every machine.
+    pub(super) fn keeps_cover(tree: &Tree, level: usize) -> bool {
+        level <= COVER_MAX_LEVEL
+            || (matches!(tree.kind, Kind::Bush | Kind::Shrub)
+                && (level < BUSH_MAX_LEVEL || tree.seed.count_ones().is_multiple_of(2)))
+    }
+
     /// The last level with the shapes of a `layer`'s Plants on this Planet.
     pub(super) fn layer_levels(&self, layer: Layer) -> usize {
         match layer {
             Layer::Trees | Layer::Giants => self.plant_levels,
-            Layer::Undergrowth => COVER_MAX_LEVEL,
+            Layer::Undergrowth => BUSH_MAX_LEVEL,
             Layer::Middle => self.plant_levels.min(MIDDLE_MAX_LEVEL),
         }
     }
@@ -1612,6 +1621,7 @@ impl Planet {
             .flat_map(|cube| cube.iter())
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
+            .filter(|t| layer != Layer::Undergrowth || Self::keeps_cover(t, level))
             .collect();
         // The country after the Plants: it is a range of the warped map over a box tens of metres
         // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
@@ -1764,9 +1774,9 @@ impl Planet {
     }
 
     /// Whether the Voxel `size` wide sampled at `point` is ground cover's (#273): a clump has it
-    /// and no tree does (the cover is made after the trees, in the air they leave). `false` above
-    /// [`COVER_MAX_LEVEL`], which has no cover: the test of a stand-in that is too coarse to have a
-    /// bush reads it.
+    /// and no tree does (the cover is made after the trees, in the air they leave). Above
+    /// [`COVER_MAX_LEVEL`] only a bush or a shrub has any, and above [`BUSH_MAX_LEVEL`] there is
+    /// none: the test of a stand-in that is too coarse to have a bush reads it.
     pub fn cover_at(&self, point: [f64; 3], size: f64) -> bool {
         self.plant_in(Layer::Giants, point, size).is_none()
             && self.plant_in(Layer::Trees, point, size).is_none()
@@ -1795,6 +1805,7 @@ impl Planet {
             .iter()
             .flat_map(|cube| cube.iter())
             .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
+            .filter(|t| layer != Layer::Undergrowth || Self::keeps_cover(t, level))
             .collect();
         firm_or_first(trees.iter().filter_map(|t| {
             t.material_with(point, size, &|above| {
