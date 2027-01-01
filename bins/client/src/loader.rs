@@ -17,14 +17,14 @@
 //! is of the class of what wants it ([`render::lod::Class`]): the bricks the bands split first,
 //! then the margin, then prefetch.
 //!
-//! **Three steps in a class** (#587). First the near bubble (a share of the bands' first levels,
+//! **Steps in a class** (#587, #562). First the near bubble (a share of the bands' first levels,
 //! about 25 m at rest: the ground at the camera's feet), nearest first (#459, #544). Then what is
-//! in the view cone within [`NEAR_VIEW`] (200 m), ground and trees, nearest first. Then all the
-//! rest: bricks drawn more than [`COARSE_FIRST_OVER`] whole levels too coarse against the bands at
-//! their distance come coarsest first (#430), and all others nearest first (#544), so that the
-//! whole world is roughly there before it is finished outward from the player. A steady walk or
-//! flight keeps the nearest first order it had, because its drawn bricks are all about one level
-//! too coarse. A step only orders the work: a brick stays drawn until its children come, and a
+//! in the view cone within [`NEAR_VIEW`] (200 m), ground and trees, nearest first. Then the ground
+//! behind within [`AROUND`] (50 m), nearest first. Then all the rest: bricks drawn more than
+//! [`COARSE_FIRST_OVER`] whole levels too coarse against the bands at their distance come coarsest
+//! first (#430), and all others nearest first (#544), so that the whole world is roughly there
+//! before it is finished outward from the player. A steady walk or flight keeps the nearest first
+//! order it had, because its drawn bricks are all about one level too coarse. A step only orders the work: a brick stays drawn until its children come, and a
 //! brick over a brick of a step is of that step or an earlier one, so there is no hole and no
 //! fine brick without its coarse cover.
 //!
