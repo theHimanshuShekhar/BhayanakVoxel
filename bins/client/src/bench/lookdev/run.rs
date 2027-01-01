@@ -84,7 +84,8 @@ fn day_times(fit: &SkyFit) -> [(&'static str, f64); 5] {
     ]
 }
 
-const USAGE: &str = "usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--shot NAME]...\n  \
+const USAGE: &str = "the light test set (#828): client lookdev --out RUN --test-set [--small] [--only NAME,NAME] [--label L] [--frames N] [--shots FILE] [--clips FILE]  (2560x1440, 256 spp, --d0-shift 2)\n\
+usage: client lookdev --out DIR [--size WxH] [--spp N] [--compare DIR] [--atmosphere] [--day [--date N] [--latitude DEG]] [--shot NAME]...\n  \
 --day (#203): instead of the combinations, the world clock's sky at dawn, the golden hour, noon, dusk and night\n  \
 (Reference and settled Primary) at day 3 (late spring) and the Spawn of the Planet it runs on (the client's own, 36.3 degrees south), where the sun at\n  \
 the golden hour is today's hero light B, or at --date N (0 to 15 from the Spawn hemisphere's spring equinox) and\n  \
@@ -236,6 +237,8 @@ pub struct Options {
     pub gi_reach: Option<render::GiReach>,
     /// Shots at given coordinates (#364): `--at`, `--at-brick`, `--shots`: drawn in place of the rest.
     pub at: super::at::Request,
+    /// The light test set (#828): `--test-set`, in place of everything else.
+    pub test_set: super::testset::Request,
     /// Test-only: divide `d0` by 2^this many levels, so every level is drawn that many levels
     /// coarser (look-dev's view of the coarse fill, #433).
     pub d0_shift: u32,
@@ -269,18 +272,21 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         specular_tier: None,
         gi_reach: None,
         at: super::at::Request::default(),
+        test_set: super::testset::Request::default(),
         d0_shift: 0,
         cold: Vec::new(),
         cold_hour: None,
     };
-    let (mut have_out, mut size, mut spp) = (false, None, None);
+    let (mut have_out, mut size, mut spp, mut have_d0) = (false, None, None, false);
     let (mut have_date, mut have_latitude) = (false, false);
     // `--weather REGIME` and what refines it, put together after the loop.
     let (mut regime, mut cover, mut wind, mut weather_time) = (None, None, None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |what: &str| args.next().ok_or(format!("{arg} needs {what}\n{USAGE}"));
-        if options.at.flag(&arg, &mut |what| value(what))? {
+        if options.at.flag(&arg, &mut |what| value(what))?
+            || options.test_set.flag(&arg, &mut |what| value(what))?
+        {
             continue;
         }
         match arg.as_str() {
@@ -429,6 +435,7 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
                 render::set_process_gi_rays(Some(render::GiRays::new(rays)));
             }
             "--d0-shift" => {
+                have_d0 = true;
                 options.d0_shift = value("levels")?
                     .parse::<u32>()
                     .ok()
@@ -504,6 +511,26 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
             "--cold is a capture of its own: only with --out, --size and --cold-hour\n{USAGE}"
         ));
     }
+    if !options.test_set.on && options.test_set.is_refined() {
+        return Err(format!(
+            "--small, --label, --frames and --clips are the test set's: they need --test-set\n{USAGE}"
+        ));
+    }
+    if options.test_set.on {
+        let other = options.tour
+            || options.clouds
+            || options.atmosphere
+            || options.day
+            || options.gi
+            || options.compare.is_some()
+            || !options.cold.is_empty()
+            || !options.at.shots.is_empty();
+        if other {
+            return Err(format!(
+                "--test-set draws its own lists: only with --shots for another still list\n{USAGE}"
+            ));
+        }
+    }
     if options.cold_hour.is_some() && options.cold.is_empty() {
         return Err(format!("--cold-hour needs --cold\n{USAGE}"));
     }
@@ -533,6 +560,14 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
         options.spp = 1;
         options.descent_frames = 3;
     }
+    if options.test_set.on {
+        if !options.short {
+            (options.size, options.spp) = (super::testset::SIZE, super::testset::SPP);
+        }
+        if !have_d0 {
+            options.d0_shift = super::testset::D0_SHIFT;
+        }
+    }
     options.size = size.unwrap_or(options.size);
     options.spp = spp.unwrap_or(options.spp);
     if options.size.0 == 0 || options.size.1 == 0 || options.spp == 0 {
@@ -548,7 +583,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             if let Some(reach) = options.gi_reach {
                 render::set_process_gi_reach(Some(reach));
             }
-            match if !options.cold.is_empty() {
+            match if options.test_set.on {
+                super::testset::run(&options)
+            } else if !options.cold.is_empty() {
                 super::cold::run(&options)
             } else if options.clouds {
                 super::cloud_pairs::run(&options).map(|()| options.out.join("index.html"))
@@ -1736,6 +1773,46 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_test_set_has_its_own_defaults_and_its_flags_need_it() {
+        let o = parse(args(&["--out", "d", "--test-set"])).unwrap();
+        assert!(o.test_set.on);
+        assert_eq!((o.size, o.spp, o.d0_shift), ((2560, 1440), 256, 2));
+        let o = parse(args(&[
+            "--out",
+            "d",
+            "--test-set",
+            "--small",
+            "--label",
+            "today",
+            "--frames",
+            "30",
+            "--size",
+            "320x180",
+            "--d0-shift",
+            "0",
+        ]))
+        .unwrap();
+        assert_eq!((o.size, o.d0_shift), ((320, 180), 0));
+        for alone in [
+            &["--small"][..],
+            &["--label", "x"],
+            &["--frames", "3"],
+            &["--clips", "f.toml"],
+        ] {
+            let mut list = args(&["--out", "d"]);
+            list.extend(args(alone));
+            assert!(parse(list).is_err(), "{alone:?}");
+        }
+        for other in ["--tour", "--day", "--gi", "--clouds"] {
+            assert!(
+                parse(args(&["--out", "d", "--test-set", other])).is_err(),
+                "{other}"
+            );
+        }
+        assert!(parse(args(&["--out", "d", "--test-set", "--frames", "0"])).is_err());
     }
 
     #[test]

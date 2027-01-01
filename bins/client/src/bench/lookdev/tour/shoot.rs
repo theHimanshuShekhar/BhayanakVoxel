@@ -154,7 +154,7 @@ pub struct Stamps {
 }
 
 /// [`build`], with `put` stamped into the store.
-fn build_stamped(
+pub fn build_stamped(
     planet: &Planet,
     world: &World,
     found: &Found,
@@ -243,8 +243,24 @@ pub fn camera_of(position: [f64; 3], target: [f64; 3]) -> render::Camera {
     CameraPath::new(vec![key, key]).radial().camera_at(0, 1)
 }
 
+/// The settings that every kept picture of the game is drawn with.
+pub fn dress(gpu: &mut Offscreen, settings: &Settings) {
+    gpu.set_flat_ambient(false);
+    gpu.set_denoise(render::Denoise::Full);
+    gpu.set_sharpening(render::SHARPENING);
+    // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
+    gpu.pin_cloud_tier_to_machine();
+    gpu.pin_gi_rays_to_machine();
+    // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
+    gpu.set_weather(settings.weather);
+    gpu.set_water_time(settings.water_time);
+    gpu.set_water_wind(settings.water_wind);
+    gpu.pin_water_tier(settings.water_tier);
+    gpu.pin_specular_tier(settings.specular_tier);
+}
+
 /// The GPU with the scene of a place, set up as the game draws it.
-fn set_up(
+pub fn set_up(
     planet: &Planet,
     world: &World,
     found: &Found,
@@ -263,24 +279,13 @@ fn set_up(
     // The Reference at the output size, as the window's is (ADR 0005): an upscaled Primary is
     // scored against it pixel for pixel. At scale 1 the two sizes are the same.
     let mut gpu = Offscreen::with_full_reference(Resolution::scaled((w, h), scale), scene)?;
-    gpu.set_flat_ambient(false);
-    gpu.set_denoise(render::Denoise::Full);
-    gpu.set_sharpening(render::SHARPENING);
+    dress(&mut gpu, settings);
     gpu.set_planet_radius(planet.sea_radius());
-    // Kept pictures are of the machine's ceiling, not of what the controller made of this run's timings (#337).
-    gpu.pin_cloud_tier_to_machine();
-    gpu.pin_gi_rays_to_machine();
-    // The Primary image is under the Weather the flags say (#335): the clear sky unless asked.
-    gpu.set_weather(settings.weather);
     gpu.set_falls(&brick_store::nearest_fall_feet(
         position,
         planet.map().mist_falls(),
         &machine::profile(),
     ));
-    gpu.set_water_time(settings.water_time);
-    gpu.set_water_wind(settings.water_wind);
-    gpu.pin_water_tier(settings.water_tier);
-    gpu.pin_specular_tier(settings.specular_tier);
     gpu.set_look(look(found));
     gpu.set_stages(stages(found));
     let camera = camera_of(position, target);

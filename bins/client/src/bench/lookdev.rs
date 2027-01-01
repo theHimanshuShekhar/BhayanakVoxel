@@ -33,11 +33,13 @@ mod finder;
 #[cfg_attr(not(test), allow(dead_code))]
 mod province_shots;
 mod run;
+mod scenes;
 // The record of which generator and Planet the places are for is read by the tests that say when
 // they have moved, and by nothing else.
 #[cfg_attr(not(test), allow(dead_code))]
 mod shots;
 mod stamps;
+mod testset;
 pub(crate) mod tour;
 
 pub use run::main;

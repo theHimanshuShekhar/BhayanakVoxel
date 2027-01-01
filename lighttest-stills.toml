@@ -1,0 +1,174 @@
+# The 20 stills of the light test set, as agreed on #819. Each is drawn beside its Reference and
+# scored:
+#
+#   client lookdev --out RUN --test-set
+#
+# `small = true` marks the 8 pictures of the small set (`--small`). The kept views stand where
+# lookdev-close.toml has them. Its places were looked at with generator 35; check them again when
+# GENERATOR_VERSION moves (it is 43 here).
+
+# Ground cover: the meadow at the Spawn.
+[[shot]]
+name = "ground-cover-noon"
+title = "Meadow ground cover, noon"
+spawn = true
+at = { height = 2 }
+look = { bearing = 90, pitch = -35 }
+sun = 60
+
+[[shot]]
+name = "ground-cover-golden"
+title = "Meadow ground cover, golden hour"
+small = true
+spawn = true
+at = { height = 2 }
+look = { bearing = 90, pitch = -35 }
+sun = 8
+
+# Side faces of blocks in shade on open ground.
+[[shot]]
+name = "blocks-noon"
+title = "Blocks on the meadow, faces in shade, noon"
+spawn = true
+at = { height = 2 }
+look = { bearing = 0, pitch = -25 }
+sun = 60
+cubes = [
+  { material = "marble", at = [3.0, -1.1] },
+  { material = "steel", at = [3.0, 0.0] },
+  { material = "clear glass", at = [3.0, 1.1] },
+]
+
+[[shot]]
+name = "blocks-golden"
+title = "Blocks on the meadow, faces in shade, golden hour"
+spawn = true
+at = { height = 2 }
+look = { bearing = 0, pitch = -25 }
+sun = 8
+cubes = [
+  { material = "marble", at = [3.0, -1.1] },
+  { material = "steel", at = [3.0, 0.0] },
+  { material = "clear glass", at = [3.0, 1.1] },
+]
+
+# Place to be replaced: the new rock face waits for GPU-made ground.
+[[shot]]
+name = "rock-face-noon"
+title = "Rock face, noon"
+small = true
+at = { lat = 38.11377, lon = 53.37856, height = 2 }
+look = { bearing = 90, pitch = 0 }
+sun = 60
+
+# Place to be replaced: the new rock face waits for GPU-made ground.
+[[shot]]
+name = "rock-face-golden"
+title = "Rock face, golden hour"
+at = { lat = 38.11377, lon = 53.37856, height = 2 }
+look = { bearing = 90, pitch = 0 }
+sun = 8
+
+# Place to be replaced: the new distant snow waits for GPU-made ground.
+[[shot]]
+name = "distant-snow-night"
+title = "Distant snow under a full Moon, night"
+at = { lat = 38.11377, lon = 53.37856, height = 2 }
+look = { bearing = 300, pitch = 0 }
+time = 0.0
+
+# The forest.
+[[shot]]
+name = "forest-half-shade-noon"
+title = "Forest floor half in shade, noon"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -45 }
+sun = 60
+
+[[shot]]
+name = "forest-half-shade-golden"
+title = "Forest floor half in shade, golden hour"
+small = true
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -45 }
+sun = 8
+
+[[shot]]
+name = "trunk-and-leaves-noon"
+title = "Trunk and leaves, noon"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -8 }
+sun = 60
+
+[[shot]]
+name = "trunk-and-leaves-golden"
+title = "Trunk and leaves, golden hour"
+at = { tour = "forest floor" }
+look = { bearing = 0, pitch = -8 }
+sun = 8
+
+[[shot]]
+name = "forest-deep-shade-noon"
+title = "Deep shade in the forest, noon"
+small = true
+at = { tour = "forest floor" }
+look = { bearing = 180, pitch = -8 }
+sun = 60
+
+[[shot]]
+name = "forest-deep-shade-golden"
+title = "Deep shade in the forest, golden hour"
+at = { tour = "forest floor" }
+look = { bearing = 180, pitch = -8 }
+sun = 8
+
+# A cave lit from its mouth by day.
+[[shot]]
+name = "cave-mouth-noon"
+title = "Cave seen from its mouth, noon"
+small = true
+tunnel = true
+sun = 60
+cave = true
+
+# Many small emitters.
+[[shot]]
+name = "crystal-cave-noon"
+title = "Crystal cave, noon"
+at = { tour = "crystal cave" }
+look = { tour = "crystal cave" }
+time = 0.5
+
+# Scenes built by code (bins/client/src/bench/lookdev/scenes.rs).
+[[shot]]
+name = "room-noon"
+title = "Room with a window and four lamps, noon"
+scene = "window-room"
+time = 0.5
+
+[[shot]]
+name = "room-night"
+title = "Room with a window and four lamps, night"
+small = true
+scene = "window-room"
+time = 0.0
+
+[[shot]]
+name = "red-wall-noon"
+title = "Red wall beside a white wall in the sun, noon"
+small = true
+scene = "red-wall"
+time = 0.5
+
+[[shot]]
+name = "leak-rooms-noon"
+title = "Lit room above a dark room with a thin floor, noon"
+scene = "leak-rooms"
+time = 0.5
+
+[[shot]]
+name = "lamp-hall-night"
+title = "Hall with 300 lamps, night"
+small = true
+scene = "lamp-hall"
+time = 0.0

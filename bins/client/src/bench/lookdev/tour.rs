@@ -1229,7 +1229,9 @@ pub use sheet::{Row, Tone, contact_sheet};
 #[cfg(test)]
 pub use shoot::build;
 /// The place of a shot, built and ready to draw: see [`shoot::place`].
-pub use shoot::{Builds, Settings, Stamps, camera_of, draw, look, place};
+pub use shoot::{
+    Builds, Settings, Stamps, build_stamped, camera_of, draw, dress, look, place, set_up,
+};
 
 /// Runs `client lookdev --tour`.
 pub fn run(options: &Options) -> Result<PathBuf, Box<dyn Error>> {

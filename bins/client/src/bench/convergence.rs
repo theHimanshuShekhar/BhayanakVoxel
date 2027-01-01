@@ -38,6 +38,7 @@ mod shadows;
 mod still;
 mod views;
 
+pub(crate) use gi::{mean_luminance, settled_at};
 pub use views::patch_store;
 pub use views::room as emissive_room;
 

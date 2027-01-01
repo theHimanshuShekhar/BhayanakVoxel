@@ -202,6 +202,19 @@ A terrain or generator PR that moves the Spawn or the land around it reads the s
 
 `client flythrough PATH.toml` (a scripted camera, in the window or as offline PNG frames) and `client lookdev --at LAT,LON` / `--shots FILE` (look-dev shots by coordinates) are #364's tooling for the showcase video and for a look at any place. Nothing in them gates or is measured. How to record, the script's format and the commands for the 4090 are in `docs/showcase.md`.
 
+## The light test set
+
+`client lookdev --out RUN --test-set` (#828) draws the stills and clips agreed on #819, with scores, so that a later path tracer and denoiser can be compared with today's. It is test tooling: nothing in it gates, and it does not change what the game draws.
+
+- **The whole set:** `cargo run --release -p client -- lookdev --out RUN --test-set --label today`. The 20 stills are in `lighttest-stills.toml` and the 9 clips in `lighttest-clips.toml`. The scenes built by code are in `bins/client/src/bench/lookdev/scenes.rs`.
+- **The small set** (8 stills, clips 1, 2, 4 and 7): add `--small`.
+- **Some of it:** `--only room-night,dig-a-wall`. Runs into the same `RUN` add to it, if the commit and size are the same.
+- **A quick check:** `--size 640x360 --frames 30 --spp 16`. A clip is then drawn in 30 frames, its keys and events with it.
+- **Defaults:** 2560x1440, 256 samples a pixel for a Reference (four times that in a cave), `--d0-shift 2` (the levels of detail of the close shots; the game's own is 0).
+- **What it writes:** `RUN/run.json`; `RUN/stills/<name>/` with `primary.png`, `reference.png` and `scores.json`; `RUN/clips/<name>/` with `clip.mp4`, `frames/`, `reference/` (five moments) and `scores.json`. The mp4 needs `ffmpeg` on PATH; without it only the frames are written.
+- **Scores:** lower is better. A clip has flicker, FLIP against the Reference at five moments, and settle time in milliseconds after a dig, a lamp or a clock jump. GPU times are only meaningful on a machine with nothing else running.
+- **A moving block** changes Voxels as it crosses, because the renderer draws no moving body.
+
 ## The look-dev tour
 
 `client lookdev --tour --out DIR` (#288) is the yardstick of the terrain build (`docs/terrain.md`, "The look-dev tour"). It is not a `client bench` mode: nothing in it gates, and nothing but its own time is measured. Every ticket that changes generation posts its sheet from the 4090.
