@@ -27,7 +27,7 @@
 | 11.3° | gi | 1.09 (1.09–1.09) | 3.02 (3.02–3.03) | +1.94 |
 | 11.3° | water | 0.56 (0.55–0.56) | 0.60 (0.60–0.60) | +0.04 |
 
-### View 1: forest edge, near the ground
+### View 1: sand and lake, from high up (asked for as the tour's "forest edge")
 
 | Sun height | Pass | A, before (ms) | B, with fix (ms) | Fix adds (ms) |
 |---|---|---|---|---|

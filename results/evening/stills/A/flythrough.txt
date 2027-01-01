@@ -1,0 +1,11 @@
+GPU: NVIDIA GeForce RTX 4090 (DiscreteGpu)
+flythrough results/evening/flight.toml: 3 keys, 2.0 s, 3 frames of 3 at 2560x1440 (traced at 50%), 1 fps, 32 settle frames
+holes: looked for at every frame
+at the start of the flight: streaming NOT caught up after 240.0 s
+frame 0 (t 0.00 s): STREAMING DID NOT CATCH UP in 240 s: the camera is 0.0 m ahead of the scene, 1040465 bricks wait for others, 1079648 are queued, 261209 soft misses
+frame 1 (t 1.00 s): STREAMING DID NOT CATCH UP in 240 s: the camera is 0.0 m ahead of the scene, 1040465 bricks wait for others, 1055490 are queued, 262960 soft misses
+frame 2 (t 2.00 s): STREAMING DID NOT CATCH UP in 240 s: the camera is 0.0 m ahead of the scene, 1357376 bricks wait for others, 1365535 are queued, 122290 soft misses
+3 frames in 1038 s; the longest wait for the streaming was 240.0 s; 3 frames drawn before it caught up, 0 with holes, 0 with the camera in the ground
+unsettled frames: [0, 1, 2]
+frames with holes (and how many): []
+frames with the camera in the ground (and how many m): []
