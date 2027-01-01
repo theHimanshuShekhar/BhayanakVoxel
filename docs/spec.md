@@ -411,5 +411,5 @@ Of the Vertical slice; the first two items are M7 and M8's, and Waystones, boats
 - **Every lighting feature is in scope**, and glass complicates denoising. Mitigated by splitting M1a from M1b and comparing against the reference path tracer.
 - **`planet-gen` is the heaviest CPU workload**: dense vegetation, rivers and fantasy features. Mitigated by throughput targets in CI.
 - **"Bigger" Debris limits and ocean simulation near players** stress the server. Mitigated by graceful degradation and per-Milestone budgets.
-- **Bit-identical generation is a hard requirement.** Mitigated by the determinism matrix plus runtime hash checks.
+- **Bit-identical generation is a hard requirement** inside one version of the game: the same seed makes the same world on any hardware and operating system. Versions may differ from each other (2027-01-01, ADR 0010). Mitigated by the determinism matrix plus runtime hash checks.
 - **The dev is a beginner and agents work blind on visuals.** Mitigated by goldens, the reference mode, per-pass timers and benchmark gates.
