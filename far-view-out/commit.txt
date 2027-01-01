@@ -1,0 +1,1 @@
+14afaf16 proto: the far Voxel size first, in a session of one hour (#785)
