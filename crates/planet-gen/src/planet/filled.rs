@@ -330,16 +330,36 @@ impl Planet {
         if brick.is_air() {
             return;
         }
-        let (region, plan) = self.fill_plan(level as u8, coord);
-        if matches!(plan.kind, Kind::Plain | Kind::Cave) {
+        let (kind, ground) = self.region_plan(level as u8, coord);
+        if !matches!(kind, Kind::Skin | Kind::SkinCave) {
             return;
         }
-        let face = fill::face(level as u8, coord);
-        let ground = *plan.bounds[face].get_or_init(|| self.region_ground(region, face));
         let samples = Samples::new(level, coord);
         if skin_can_reach(self.alts(&samples), ground, samples.size) {
             self.paint_skin(level, coord, brick);
         }
+    }
+
+    /// The highest ground of the region of the brick at `coord` of mip `level`, in Voxels from
+    /// the centre, as [`Planet::filled_terrain`] gives it with the brick: infinite where the fill
+    /// does not make the brick.
+    pub(super) fn filled_top(&self, level: usize, coord: BrickCoord) -> f64 {
+        if !self.fills(level) {
+            return f64::INFINITY;
+        }
+        match self.region_plan(level as u8, coord) {
+            (Kind::Other, _) => f64::INFINITY,
+            (_, (_, most)) => self.shape.sea + f64::from(most) / 256.0,
+        }
+    }
+
+    /// What the fill does for the region of the brick, and the altitudes of the lowest and the
+    /// highest ground over the region, in 1/256 Voxel.
+    fn region_plan(&self, level: u8, coord: BrickCoord) -> (Kind, (i32, i32)) {
+        let (region, plan) = self.fill_plan(level, coord);
+        let face = fill::face(level, coord);
+        let bounds = *plan.bounds[face].get_or_init(|| self.region_ground(region, face));
+        (plan.kind, bounds)
     }
 
     /// The altitudes of the Voxels of `samples`, the lowest and the highest, in 1/256 Voxel, with
