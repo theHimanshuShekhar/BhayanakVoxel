@@ -5,7 +5,7 @@ The pictures, clips and GPU times for the far-view decisions come from **two ses
 | Session | Runs | Planned | Stops by itself at |
 | --- | --- | --- | --- |
 | 1 | forest, grove: the far Voxel size against today's | 58 min | 60 min |
-| 2 | all others: more places, brick variants, the high view | 56 min | 65 min |
+| 2 | more places, the canopy bricks, the high view | 37 min | 55 min |
 
 **All times here are guesses until the first session has run.**
 
@@ -25,11 +25,11 @@ powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs forest,
 2. `-DryRun` prints the plan. It starts nothing.
 3. The last line is session 1. Stop the live wallpaper and lock the clocks first, as for a bench.
 
-Session 2, later, after `proto/far-view-materials` is merged into this branch (fetch, check out and
+Session 2, later, on the branch `proto/far-view-session-2` (fetch, check out and
 build again first):
 
 ```
-powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs mountains,coast,forest-mix,forest-canopy,grove-canopy,coast-mix,mountains-mix,high -SessionMinutes 58 -HardMinutes 65
+powershell -ExecutionPolicy Bypass -File scripts\far-view-4090.ps1 -Runs mountains,coast,forest-canopy,coast-canopy,high -SessionMinutes 45 -HardMinutes 55
 ```
 
 Run the same line again to go on. A setting that was drawn in full is not drawn again.
@@ -153,11 +153,12 @@ The high view has a flight only.
 
 | Run | Bricks | Settings |
 | --- | --- | --- |
-| forest-mix, coast-mix, mountains-mix | `mix` | two-2: base, fade |
-| forest-canopy, grove-canopy | `canopy` | two-3 and two-2: base |
+| mountains-mix, coast-mix | `mix` | two-2: base, fade |
+| forest-canopy, coast-canopy | `canopy` | two-3 and two-2: base |
 
-The `mix` and `canopy` runs need the code from `proto/far-view-materials`. Each needs its own load. Until
-that code is merged, the script leaves them out and says so.
+The `mix` and `canopy` runs need this branch (`proto/far-view-session-2`). Each needs its own load.
+The mixes are last because their proof pictures showed next to no gain, and a river lost its water.
+The grove has no canopy run: the sea is behind it, so no far forest is in the picture.
 
 ## Time budget
 
@@ -169,12 +170,10 @@ This is what `far-view plan` prints.
 | 1 | grove | 28 min | 58 min |
 | 2 | mountains | 9 min | 9 min |
 | 2 | coast | 9 min | 19 min |
-| 2 | forest-mix | 6 min | 25 min |
-| 2 | forest-canopy | 6 min | 31 min |
-| 2 | grove-canopy | 6 min | 37 min |
-| 2 | coast-mix | 6 min | 43 min |
-| 2 | mountains-mix | 6 min | 49 min |
-| 2 | high | 7 min | 56 min |
+| 2 | forest-canopy | 6 min | 25 min |
+| 2 | coast-canopy | 6 min | 31 min |
+| 2 | high | 7 min | 37 min |
+| only if wanted | mountains-mix, coast-mix | 6 min each | |
 
 The far Voxel size comes first because other work waits for that decision. Only forest and grove go
 on to today's full detail, which is the slowest part. What does not fit is left out from the end.

@@ -234,12 +234,12 @@ pub fn queue() -> Vec<Plan> {
         plan("grove", "grove", "", grove),
         plan("mountains", "mountains", "", place_steps(HAZES, false, 1.0)),
         plan("coast", "coast", "", place_steps(HAZES, false, 1.0)),
-        mix("forest-mix", "forest"),
         canopy("forest-canopy", "forest"),
-        canopy("grove-canopy", "grove"),
-        mix("coast-mix", "coast"),
-        mix("mountains-mix", "mountains"),
+        canopy("coast-canopy", "coast"),
         plan("high", "high", "", place_steps(HAZES, false, 0.5)),
+        // Last: the proof pictures of the mixes showed next to no gain (2027-01-01).
+        mix("mountains-mix", "mountains"),
+        mix("coast-mix", "coast"),
     ]
 }
 
