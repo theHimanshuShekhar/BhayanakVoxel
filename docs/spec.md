@@ -56,7 +56,13 @@ Every Milestone is **done** only when all of the following hold:
       - fixes to today's land: [#655](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/655), [#627](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/627), [#649](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/649), [#571](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/571), [#333](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/333), [#334](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/334), [#419](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/419), and the leftover trees and ground cover ([#436](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/436), [#437](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/437), [#595](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/595), [#629](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/629));
       - then the underground with ores: [#298](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/298), [#300](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/300), [#285](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/285);
       - then new places: [#299](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/299), [#301](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/301), [#303](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/303), [#207](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/207), [#304](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/304).
-   6. **Polish,** after the light redesign because both change the same code: glass, reflections and sway ([#677](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/677) to [#681](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/681)) with the leftovers [#594](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/594), [#641](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/641), [#650](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/650) and [#589](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/589). The light redesign already took over #680 and parts of #641.
+   6. **Physics and flowing water.** They count as part of the world (2027-01-01).
+      - First the throwaway prototype ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172)). It needs only the CPU, so it can start at once. It shows whether both work at 5 cm, and the dev decides from its report.
+      - Then **Debris** (M3, [#695](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/695)): what is cut loose falls and breaks, and a felled tree comes down.
+      - Then **flowing water,** with lava and sand (M4, [#696](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/696)).
+
+      Both are built for one player, on the server that already runs inside the game. Sending them to other players, and the checks with a second player, come with multiplayer. Doors and hatches stay with gameplay, because they need Pieces.
+   7. **Polish,** after the light redesign because both change the same code: glass, reflections and sway ([#677](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/677) to [#681](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/681)) with the leftovers [#594](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/594), [#641](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/641), [#650](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/650) and [#589](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/589). The light redesign already took over #680 and parts of #641.
 
    Two other lanes run beside it:
    - **Loading, only what the world needs:** the new loading order near the player, ground made on the GPU ([#562](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/562)), and the loading design ([#563](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/563)) with only the trials it cannot be decided without.
@@ -67,9 +73,9 @@ Every Milestone is **done** only when all of the following hold:
 5. **Gameplay,** in this order:
    1. **A small trial with two computers:** they connect to one Save, walk and dig. It looks for design faults before Pieces and undo are built.
    2. **Creative building:** avatar [#59](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/59), Edit HUD [#151](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/151), the prototype that reads a Piece back from its Voxels ([#183](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/183)) and Pieces ([#171](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/171)), then digging feel ([#662](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/662)), placing feel ([#663](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/663)), undo ([#664](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/664)), area tools ([#665](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/665)), copy, Paste and Blueprints ([#666](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/666)), and the Piece catalogue ([#682](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/682)). **Sound** runs beside it (M1b-3: [#674](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/674), [#675](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/675), [#676](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/676), then rain and thunder [#348](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/348)).
-   3. **Multiplayer** (M2, [#693](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/693)). It starts with one decision: how flight speed follows the server's machine ([#360](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/360)).
+   3. **Multiplayer** (M2, [#693](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/693)). It starts with one decision: how flight speed follows the server's machine ([#360](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/360)). It also sends Debris and flowing water to every player.
    4. **The rest of the Solar system's first version** (M8, [#694](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/694)): Rockets, crews, the other kinds of Planet and the trials not yet run.
-   5. **Debris** (M3, [#695](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/695)), then **flowing water** (M4, [#696](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/696)), then **moving Pieces** (M6, [#697](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/697)).
+   5. **Moving Pieces** (M6, [#697](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/697)): doors and hatches.
    6. **Survival** (M7, [#698](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/698)): Tools, crafting, creatures and animals, and building, fuelling and damaging Rockets.
 
 - **The list in step 1 is closed.** A new idea for the world becomes a ticket for later, and joins step 1 only if the dev says so.
@@ -190,7 +196,7 @@ Its world block runs inside M1a's order, after the lighting and before gameplay 
 - **Undo** of a player's own last ~32 Edits (#138, ADR 0010). It needs the server's brick snapshots, so it comes after saves.
 - The **Piece catalogue** grows to 50 or more as data: walls, slabs, stairs, posts, fences, roofs, window and door frames, lamps (ADR 0011). It comes after #171 and is #682.
 
-During M1b a throwaway **Debris and Fluids prototype** at 5 cm (CPU only, on the real brick store) measures active Voxels per millisecond, so that M3 and M4 are known to be feasible as specified, or re-specified, before M2 shapes the server.
+A throwaway **Debris and Fluids prototype** at 5 cm ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172); CPU only, on the real brick store) measures active Voxels per millisecond, so that M3 and M4 are known to be feasible as specified, or re-specified, before they are built.
 
 **M1b-2: Light transport**
 - Glossy reflections, glass (one layer, #136) and transparency, transparent water, and volumetric fog with god rays. *Water's showcase look comes first, in M1b-1 ([`docs/water.md`](water.md), ADR 0014, 2026-12-10): a mirror reflection and a shallow see-through without refraction. What stays here for water is refraction, transparent shadows, the view from under the water, and the sea opened to the depth light reaches.* *The Weather's ground fog and mist are built in the cloud pass, not here ([`docs/clouds.md`](clouds.md), #325); whether any other volumetric fog or god rays stay in M1b-2 is not decided.*
@@ -248,6 +254,8 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 
 ### M3: Debris
 
+**When** (2027-01-01): with the home Planet's world and visuals, before M2. Snapshot replication, "consistent across clients" and the second player in the playtest wait for M2. The time limits are recorded and are met in step 2 of *Order of the work*.
+
 **Scope**
 - The connectivity flood fill (1M-Voxel budget).
 - rapier3d with parry3d `Voxels` and temporary terrain colliders.
@@ -266,6 +274,8 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 **Playtest checklist:** undercut an overhang and watch it fall and fracture, ride a falling slab, watch rubble merge and dig into it, and do the same with a second player watching.
 
 ### M4: Fluids
+
+**When** (2027-01-01): after M3, with the home Planet's world and visuals, before M2. Delta replication and M2's network gates wait for M2, and the sound of water waits for [#675](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/675). The time limits are recorded and are met in step 2 of *Order of the work*.
 
 **Scope**
 - The cellular automaton: fill levels for water and lava, granular sand, 26-direction down.
@@ -301,7 +311,7 @@ It is built last, with the final optimisation pass (#230), and not between M4 an
 
 ## After the Vertical slice
 
-Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. Except for M8 ([`solar.md`](solar.md)) they are not designed. They are built in the order of *Order of the work*, not in the order of their numbers: M8's first places come before all gameplay, the rest of its first version comes after M2 and before M3, and M6 comes before M7. **The design spike** ([#398](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/398)), run with Opus beside the Solar system's first places, writes their ADRs and a roadmap of build tickets before M2 locks its formats (the wire codec, #182, and the core Save, #62, no longer wait for it: Saves are disposable until 1.0, 2026-12-30, ADR 0010): the entity model and its renderer path for moving, animated things, the server for 100 or more players, boats and rockets, Waystones, Guilds and Claims, creatures and dangerous nights, the goal chain, and the player features of M7 (Graves and Homes, Exposure, Ruins).
+Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. Except for M8 ([`solar.md`](solar.md)) they are not designed. They are built in the order of *Order of the work*, not in the order of their numbers: M8's first places come before all gameplay, the rest of its first version comes after M2 and before M6, and M6 comes before M7. M3 and M4 come before M2. **The design spike** ([#398](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/398)), run with Opus beside the Solar system's first places, writes their ADRs and a roadmap of build tickets before M2 locks its formats (the wire codec, #182, and the core Save, #62, no longer wait for it: Saves are disposable until 1.0, 2026-12-30, ADR 0010): the entity model and its renderer path for moving, animated things, the server for 100 or more players, boats and rockets, Waystones, Guilds and Claims, creatures and dangerous nights, the goal chain, and the player features of M7 (Graves and Homes, Exposure, Ruins).
 
 - **M6: Moving Pieces.** Doors and hatches, on Debris's moving bodies.
 - **M7: Survival and Tools.** Gathering, an inventory, health. A Tool is what a character holds; it owns the Brushes its holder can dig with, and replaces free Brush choice in Survival. Creative keeps free Brushes and Materials. Decided with the owner on 2026-11-28:
