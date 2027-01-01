@@ -17,16 +17,18 @@
 //! is of the class of what wants it ([`render::lod::Class`]): the bricks the bands split first,
 //! then the margin, then prefetch.
 //!
-//! **Three steps in a class** (#587). First the near bubble (a share of the bands' first levels,
-//! about 25 m at rest: the ground at the camera's feet), nearest first (#459, #544). Then what is
-//! in the view cone within [`NEAR_VIEW`] (200 m), ground and trees, nearest first. Then all the
-//! rest: bricks drawn more than [`COARSE_FIRST_OVER`] whole levels too coarse against the bands at
-//! their distance come coarsest first (#430), and all others nearest first (#544), so that the
-//! whole world is roughly there before it is finished outward from the player. A steady walk or
-//! flight keeps the nearest first order it had, because its drawn bricks are all about one level
-//! too coarse. A step only orders the work: a brick stays drawn until its children come, and a
-//! brick over a brick of a step is of that step or an earlier one, so there is no hole and no
-//! fine brick without its coarse cover.
+//! **Steps in a class** (#587, #562, see [`step`]). First the near bubble (a share of the bands'
+//! first levels, about 25 m at rest: the ground at the camera's feet), nearest first (#459, #544).
+//! Then what is in the view cone within [`NEAR_VIEW`] (200 m), ground and trees, nearest first.
+//! Then what is in the view cone and drawn more than [`COARSE_FIRST_OVER`] whole levels too coarse
+//! against the bands at its distance, coarsest first (#430). Then the ground behind within
+//! [`AROUND`] (50 m), the rest of the view within [`VIEW_WIDE`] (400 m) and the ground behind
+//! within [`AROUND_WIDE`] (100 m), each nearest first. Then all the rest: the bricks too coarse out
+//! of view, coarsest first, and all others nearest first (#544), so that the whole world is roughly
+//! there before it is finished outward from the player. A steady walk or flight keeps the nearest
+//! first order it had, because its drawn bricks are all about one level too coarse. A step only orders
+//! the work: a brick stays drawn until its children come, so there is no hole and no fine brick
+//! without its coarse cover.
 //!
 //! **What the player looks at first** (#544, ADR 0004). The view cone is about the way the player
 //! looks ([`Loader::look`], [`out_of_view`]). It makes the middle step, and in the last step, among
@@ -425,15 +427,15 @@ impl Job {
     }
 
     /// Its place in the queue's order as one number, less being sooner, for an outside maker: as
-    /// [`Job::cmp`] orders ground, by the class, the near bubble, the middle step ([`seen_near`]),
-    /// how far too coarse ([`coarse_rank`]), the view cone and the distance.
+    /// [`Job::cmp`] orders ground, by the class, the near bubble, the [`step`], how far too coarse
+    /// ([`coarse_rank`]), the view cone and the distance.
     fn urgency_number(&self) -> u64 {
         ((Class::Drawn as u64 - self.class as u64) << 62)
             | (u64::from(!self.near) << 61)
-            | (u64::from(!seen_near(self)) << 60)
-            | (u64::from(u8::MAX - coarse_rank(self)) << 52)
-            | (u64::from(self.outside) << 51)
-            | (self.distance as u64).min((1 << 51) - 1)
+            | (u64::from(SOONEST_STEP - step(self)) << 58)
+            | (u64::from(u8::MAX - coarse_rank(self)) << 50)
+            | (u64::from(self.outside) << 49)
+            | (self.distance as u64).min((1 << 49) - 1)
     }
 }
 
@@ -477,7 +479,11 @@ impl PartialOrd for Job {
 /// and is refined first, coarsest first (#430); one within it is ordered nearest first, so that the
 /// ground a few hundred metres out does not wait for the whole far ring to come within a level.
 /// A count of band levels, not a distance, so it follows the speed and the machine's profile.
-pub const COARSE_FIRST_OVER: u8 = 2;
+///
+/// Four (#562), it was two. What is two to four levels too coarse far out is no longer a huge block
+/// on the screen, and there is so much of it on the 4090 PC that the ground behind the player and
+/// the view past 200 m waited minutes for it (`docs/research/region-jobs-slow-562.md`).
+pub const COARSE_FIRST_OVER: u8 = 4;
 
 /// How far out what the player looks at is made sharp before all else but the near bubble (#587):
 /// 200 m in view. The step is nearest first, so the 100 m the user wants first still comes first.
@@ -495,14 +501,57 @@ fn seen_near(job: &Job) -> bool {
     !job.near && !job.outside && job.distance < NEAR_VIEW
 }
 
-/// The levels by which `job` is coarser than [`COARSE_FIRST_OVER`] allows: what orders it
-/// coarsest first. None for a brick in the near bubble or of the middle step ([`seen_near`]),
-/// which are by distance alone (#459, #587).
-fn coarse_rank(job: &Job) -> u8 {
+/// How near the camera, all round, ground is made before anything farther than [`NEAR_VIEW`] or
+/// ahead and coarser (#562): 50 m, the ground that fills the frame when the player turns. A brick
+/// behind the camera and outside the near bubble would else wait for every brick in the view cone,
+/// anywhere on the Planet: about 1,200 bricks within 50 m stood coarse all through the fill. A
+/// distance of the game, as [`NEAR_VIEW`] is.
+const AROUND: f64 = 50.0 * VOXELS_PER_METRE;
+
+/// Whether `job` is of the step after [`seen_near`]: out of the view cone (so outside the near
+/// bubble) and within [`AROUND`]. Without a view (a stepped loader) no job is.
+fn close_behind(job: &Job) -> bool {
+    job.outside && job.distance < AROUND
+}
+
+/// How far out the view is filled, nearest first, before the ground behind out to
+/// [`AROUND_WIDE`] (#562): 400 m.
+const VIEW_WIDE: f64 = 400.0 * VOXELS_PER_METRE;
+
+/// How near the camera, all round, ground is made before the rest (#562): 100 m, so that nothing
+/// this near behind the camera waits for the far field.
+const AROUND_WIDE: f64 = 100.0 * VOXELS_PER_METRE;
+
+/// The [`step`] of the near bubble's jobs and of the middle step ([`seen_near`]).
+const SOONEST_STEP: u8 = 5;
+
+/// The step of a class that `job` is of, a greater one sooner (#562). In the near bubble, and then
+/// [`seen_near`] ([`SOONEST_STEP`]). Then, in the view cone, what is drawn more than
+/// [`COARSE_FIRST_OVER`] levels too coarse, at any distance (4): it shows as huge blocks. Then what
+/// is [`close_behind`] (3), the view within [`VIEW_WIDE`] (2), the ground behind within
+/// [`AROUND_WIDE`] (1), and the rest (0). Without a view (a stepped loader) everything counts as in
+/// view, and the steps order as the coarse rank and the distance do.
+fn step(job: &Job) -> u8 {
     if job.near || seen_near(job) {
-        0
+        SOONEST_STEP
+    } else if !job.outside && job.too_coarse > COARSE_FIRST_OVER {
+        4
+    } else if close_behind(job) {
+        3
+    } else if !job.outside && job.distance < VIEW_WIDE {
+        2
     } else {
-        job.too_coarse.saturating_sub(COARSE_FIRST_OVER)
+        u8::from(job.outside && job.distance < AROUND_WIDE)
+    }
+}
+
+/// The levels by which `job` is coarser than [`COARSE_FIRST_OVER`] allows: what orders it
+/// coarsest first, in the view cone ([`step`] 4) and among the rest (0). The other steps are by
+/// distance alone (#459, #587, #562).
+fn coarse_rank(job: &Job) -> u8 {
+    match step(job) {
+        0 | 4 => job.too_coarse.saturating_sub(COARSE_FIRST_OVER),
+        _ => 0,
     }
 }
 
@@ -516,9 +565,9 @@ fn plant_waits(job: &Job) -> bool {
     job.plant && (job.near || coarse_rank(job) > 0)
 }
 
-/// The most urgent class, in it the near bubble, then the middle step ([`seen_near`]), then the
-/// highest [`coarse_rank`], then in the view cone, then the nearest, is greatest, for the max-heap
-/// that [`BinaryHeap`] is (#430, #459, #544, #587). A Plant pass
+/// The most urgent class, in it the near bubble, then the soonest [`step`], then the highest
+/// [`coarse_rank`], then in the view cone, then the nearest,
+/// is greatest, for the max-heap that [`BinaryHeap`] is (#430, #459, #544, #587). A Plant pass
 /// (#431) that [`plant_waits`] comes after the ground jobs beside it whatever their distance, and
 /// any other after the ground at its own distance.
 impl Ord for Job {
@@ -526,7 +575,7 @@ impl Ord for Job {
         self.class
             .cmp(&other.class)
             .then_with(|| self.near.cmp(&other.near))
-            .then_with(|| seen_near(self).cmp(&seen_near(other)))
+            .then_with(|| step(self).cmp(&step(other)))
             .then_with(|| coarse_rank(self).cmp(&coarse_rank(other)))
             .then_with(|| other.outside.cmp(&self.outside))
             .then_with(|| plant_waits(other).cmp(&plant_waits(self)))
@@ -613,7 +662,12 @@ const VIEW_TURN: f64 = 15.0;
 
 /// Whether the whole of the brick at `level` and `coord` (of the sphere about it) is outside the
 /// view cone from `camera` along `view`, a unit vector. Without a view nothing is.
-fn out_of_view(view: Option<[f64; 3]>, camera: [f64; 3], level: usize, coord: BrickCoord) -> bool {
+pub(crate) fn out_of_view(
+    view: Option<[f64; 3]>,
+    camera: [f64; 3],
+    level: usize,
+    coord: BrickCoord,
+) -> bool {
     let Some(view) = view else {
         return false;
     };
@@ -2695,7 +2749,16 @@ mod tests {
         for class in [Class::Prefetch, Class::Margin, Class::Drawn] {
             for (near, outside) in [(true, false), (false, false), (false, true)] {
                 for too_coarse in [0, COARSE_FIRST_OVER, 3, 8, u8::MAX] {
-                    for distance in [0.0, 100.0, NEAR_VIEW - 1.0, NEAR_VIEW, 1e7] {
+                    for distance in [
+                        0.0,
+                        100.0,
+                        AROUND,
+                        AROUND_WIDE,
+                        NEAR_VIEW - 1.0,
+                        NEAR_VIEW,
+                        VIEW_WIDE,
+                        1e7,
+                    ] {
                         jobs.push(Job {
                             class,
                             near,
@@ -2793,19 +2856,19 @@ mod tests {
     }
 
     #[test]
-    fn a_far_brick_more_than_two_levels_too_coarse_does_not_wait_behind_the_level_two_band() {
+    fn a_far_brick_past_the_limit_too_coarse_does_not_wait_behind_the_level_two_band() {
         // The low end's bands (bias 1.95): `floor(2)` is 105 m, `floor(3)` 211 m. A level-3 brick
-        // at 205 m (past NEAR_VIEW) is 1 level too coarse, in the level-2 band; a level-9 brick of
-        // the far ring at 2 km is 3 levels too coarse, and comes before it. Ground in the near
+        // at 205 m (past NEAR_VIEW) is 1 level too coarse, in the level-2 band; a level-11 brick of
+        // the far ring at 2 km is 5 levels too coarse, and comes before it. Ground in the near
         // bubble (10 m) comes before both (#459).
         let bands = Bands::standard(1.95);
         let ground = job_for(bands, Class::Drawn, 1, 10.0 * 20.0, 1);
         let middle = job_for(bands, Class::Drawn, 3, 205.0 * 20.0, 2);
-        let far = job_for(bands, Class::Drawn, 9, 2_000.0 * 20.0, 3);
+        let far = job_for(bands, Class::Drawn, 11, 2_000.0 * 20.0, 3);
         assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 0);
         assert_eq!(bands.level_at(middle.distance, LEVELS - 1), 2);
         assert_eq!(middle.too_coarse, 1);
-        assert_eq!(far.too_coarse, 3);
+        assert_eq!(far.too_coarse, COARSE_FIRST_OVER + 1);
         assert!(ground.near && !middle.near && !far.near);
         let mut queue = BinaryHeap::from([middle, far, ground]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
@@ -2815,21 +2878,21 @@ mod tests {
     }
 
     #[test]
-    fn ground_within_two_levels_of_its_band_comes_nearest_first_outside_the_bubble() {
+    fn ground_within_the_limit_of_its_band_comes_nearest_first_outside_the_bubble() {
         // With the real bands, 300 m is level 2's and 2 km level 5's. A level-3 brick at 300 m
-        // (1 level too coarse) comes before a level-7 brick at 2 km (2 too coarse), so the middle
-        // distance does not wait for the far ring to come within a level (#544); a level-8 brick
-        // at 2 km (3 too coarse) is still refined first.
+        // (1 level too coarse) comes before a level-9 brick at 2 km (4 too coarse), so the middle
+        // distance does not wait for the far ring to come within a level (#544); a level-10 brick
+        // at 2 km (5 too coarse) is still refined first.
         let bands = Bands::standard(1.0);
         let middle = job_for(bands, Class::Drawn, 3, 300.0 * 20.0, 1);
-        let two = job_for(bands, Class::Drawn, 7, 2_000.0 * 20.0, 2);
-        let three = job_for(bands, Class::Drawn, 8, 2_000.0 * 20.0, 3);
+        let within = job_for(bands, Class::Drawn, 9, 2_000.0 * 20.0, 2);
+        let over = job_for(bands, Class::Drawn, 10, 2_000.0 * 20.0, 3);
         assert_eq!(
-            (middle.too_coarse, two.too_coarse, three.too_coarse),
-            (1, 2, 3)
+            (middle.too_coarse, within.too_coarse, over.too_coarse),
+            (1, COARSE_FIRST_OVER, COARSE_FIRST_OVER + 1)
         );
-        assert!(!middle.near && !two.near && !three.near);
-        let mut queue = BinaryHeap::from([two, middle, three]);
+        assert!(!middle.near && !within.near && !over.near);
+        let mut queue = BinaryHeap::from([within, middle, over]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
             .collect();
@@ -2899,7 +2962,7 @@ mod tests {
 
     #[test]
     fn ground_between_100_and_200_m_does_not_wait_for_the_far_field() {
-        // #551: a brick 150 m out is at most two levels too coarse, so it came after every brick
+        // #551: a brick 150 m out is only a few levels too coarse, so it came after every brick
         // and tree pass anywhere that was more than that.
         let bands = Bands::standard(1.0);
         let near = job_for(bands, Class::Drawn, 1, 90.0 * 20.0, 1);
@@ -2909,13 +2972,156 @@ mod tests {
             plant: true,
             ..job_for(bands, Class::Drawn, 9, 1_000.0 * 20.0, 4)
         };
-        assert_eq!(ring.too_coarse, COARSE_FIRST_OVER);
+        assert!(ring.too_coarse <= COARSE_FIRST_OVER);
         assert!(far.too_coarse > trees.too_coarse && trees.too_coarse > COARSE_FIRST_OVER);
         let mut queue = BinaryHeap::from([trees, far, ring, near]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
             .collect();
         assert_eq!(order, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn ground_close_behind_waits_only_for_the_view_to_200_m_and_what_is_far_too_coarse_in_it() {
+        // The camera looks along +x. A brick 40 m behind it was made after every brick in the
+        // view cone anywhere: it stood coarse for as long as the world was filling (#562).
+        let bands = Bands::standard(1.0);
+        let at = |level: usize, metres: f64, x: u64| {
+            // The brick of `level` whose middle is `metres` along x, known by `x` in `ticket`.
+            let size = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+            let coord = (metres * VOXELS_PER_METRE / size).floor() as i32;
+            Job {
+                key: (level, BrickCoord([coord, 0, 0])),
+                ticket: x,
+                ..job(0.0, 0)
+            }
+        };
+        let jobs = vec![
+            at(5, 900.0, 8),     // ahead, past VIEW_WIDE, about at its level
+            at(11, -3_000.0, 7), // behind, far too coarse
+            at(1, -80.0, 6),     // behind, not close
+            at(3, 300.0, 5),     // ahead, past NEAR_VIEW, about at its level
+            at(1, -40.0, 4),     // close behind
+            at(11, 3_000.0, 3),  // ahead, far too coarse
+            at(3, 150.0, 2),     // ahead, within NEAR_VIEW
+            at(1, 10.0, 1),      // in the near bubble
+        ];
+        let mut queue = reordered(
+            jobs,
+            Viewpoint {
+                camera: [0.0; 3],
+                view: Some([1.0, 0.0, 0.0]),
+                bands,
+                reach: Reach::NONE,
+            },
+        );
+        let order: Vec<u64> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.ticket)
+            .collect();
+        assert_eq!(order, [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_walking_camera_does_not_keep_the_ground_close_behind_waiting() {
+        // What is far too coarse in view goes ahead of the ground close behind. That is the
+        // backlog of the fill: walking on asks for bricks that are at most one level too coarse
+        // (`walking_asks_for_nothing_far_too_coarse` holds that), which go after it, however
+        // fast they come. Here two come for each job taken.
+        let bands = Bands::standard(1.0);
+        let at = |level: usize, metres: f64, ticket: u64, z: i32| {
+            let size = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+            let coord = (metres * VOXELS_PER_METRE / size).floor() as i32;
+            Job {
+                key: (level, BrickCoord([coord, 0, z])),
+                ticket,
+                ..job(0.0, 0)
+            }
+        };
+        const BACKLOG: u64 = 30;
+        const BEHIND: u64 = 10;
+        // The backlog, 3 km and more ahead, and the ground 30 m to 48 m behind.
+        let mut jobs: Vec<Job> = (0..BACKLOG)
+            .map(|i| at(11, 3_000.0 + 820.0 * (i / 6) as f64, i, (i % 6) as i32 - 3))
+            .collect();
+        jobs.extend((0..BEHIND).map(|i| at(1, -30.0 - 2.0 * i as f64, 100 + i, 0)));
+        let mut queue = BinaryHeap::from(jobs);
+        let (mut taken, mut behind) = (0, 0);
+        while behind < BEHIND {
+            // 6 m/s, a job taken every 10 ms.
+            let camera = 0.06 * taken as f64;
+            for i in 0..2 {
+                // A level 3 brick in view at 450 m, where level 3 is about what is wanted.
+                let z = (taken * 2 + i) as i32 % 64 - 32;
+                queue.push(at(3, camera + 450.0, 1_000 + taken * 2 + i, z));
+            }
+            queue = reordered(
+                queue.into_vec(),
+                Viewpoint {
+                    camera: [camera * VOXELS_PER_METRE, 0.0, 0.0],
+                    view: Some([1.0, 0.0, 0.0]),
+                    bands,
+                    reach: Reach::NONE,
+                },
+            );
+            let job = queue.pop().expect("the queue has jobs");
+            behind += u64::from((100..1_000).contains(&job.ticket));
+            taken += 1;
+            assert!(
+                taken <= BACKLOG + BEHIND,
+                "{behind} of {BEHIND} behind taken"
+            );
+        }
+    }
+
+    #[test]
+    fn turning_and_stepping_back_do_not_keep_the_far_ground_waiting() {
+        // Only ground within 50 m goes ahead of the far ground because it is close behind, and
+        // that is a set made once: however often the camera turns, a far brick waits for no more
+        // jobs than there are near ones.
+        let bands = Bands::standard(1.0);
+        let at = |level: usize, metres: f64, ticket: u64| {
+            let size = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+            let coord = (metres * VOXELS_PER_METRE / size).floor() as i32;
+            Job {
+                key: (level, BrickCoord([coord, 0, 0])),
+                ticket,
+                ..job(0.0, 0)
+            }
+        };
+        // Ten near bricks ahead and ten behind, and one far brick each way.
+        let near = 20;
+        let mut jobs: Vec<Job> = (0..near)
+            .map(|i| {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                at(1, side * (5.0 + 2.0 * i as f64), i as u64)
+            })
+            .collect();
+        jobs.push(at(11, 3_000.0, 100));
+        jobs.push(at(11, -3_000.0, 101));
+        let mut turns = 0;
+        let mut first_far = None;
+        let mut queue = BinaryHeap::from(jobs);
+        while !queue.is_empty() {
+            let way = if turns % 2 == 0 { 1.0 } else { -1.0 };
+            queue = reordered(
+                queue.into_vec(),
+                Viewpoint {
+                    camera: [way * VOXELS_PER_METRE, 0.0, 0.0],
+                    view: Some([way, 0.0, 0.0]),
+                    bands,
+                    reach: Reach::NONE,
+                },
+            );
+            let taken = queue.pop().expect("the queue has jobs");
+            if taken.ticket >= 100 {
+                first_far.get_or_insert(turns);
+            }
+            turns += 1;
+        }
+        assert!(
+            first_far.is_some_and(|jobs_before| jobs_before <= near),
+            "{first_far:?} jobs before the first far brick"
+        );
     }
 
     #[test]
@@ -3767,18 +3973,18 @@ mod tests {
 
     #[test]
     fn what_is_looked_at_comes_first_but_after_the_near_bubble_and_the_coarse_ground() {
-        let bands = bands();
+        let bands = Bands::standard(1.0);
         let camera = [4.0; 3];
-        // The near bubble ends 32 Voxels out, and levels 1 and 2 are wanted within 256.
+        // The near bubble ends 26 m out.
         let jobs = [
             // Behind, in the near bubble.
             (1, BrickCoord([-2, 0, 0])),
-            // Behind, far too coarse: level 9 is drawn 200 m out, where about level 6 is wanted.
+            // Behind, far too coarse: level 9 is drawn 205 m out, where about level 1 is wanted.
             (9, BrickCoord([-2, 0, 0])),
-            // Behind, at about its level, 220 m out (past NEAR_VIEW).
-            (6, BrickCoord([-9, 0, 0])),
+            // Behind, at about its level, 211 m out (past NEAR_VIEW).
+            (4, BrickCoord([-34, 0, 0])),
             // Ahead and farther, at about its level.
-            (6, BrickCoord([12, 0, 0])),
+            (4, BrickCoord([48, 0, 0])),
         ];
         let order = |view| {
             let jobs = jobs
@@ -3802,7 +4008,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(order(None), [0, 1, 2, 3]);
-        assert_eq!(order(Some(looking(0.0))), [0, 1, 3, 2]);
+        // Far too coarse but behind, past 100 m: it waits for the view to 400 m (#562).
+        assert_eq!(order(Some(looking(0.0))), [0, 3, 1, 2]);
         assert_eq!(order(Some(looking(180.0))), [0, 1, 2, 3]);
     }
 
@@ -3849,10 +4056,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // The bubble, though behind; then the ground and trees in view within 200 m, nearest
-        // first; then the rest, the far too coarse first.
+        // first; then what is far too coarse in view; then the rest of the view, and the ground
+        // behind within 100 m.
         assert_eq!(order(looking(0.0)), [0, 3, 2, 4, 5, 6, 1]);
-        // Turned round, the middle step is behind, and the rest is as it was, view first.
-        assert_eq!(order(looking(180.0)), [0, 1, 5, 3, 2, 4, 6]);
+        // Turned round: what is in view now, the trees close behind, the ground behind within
+        // 100 m, and then what is farther, the far too coarse first.
+        assert_eq!(order(looking(180.0)), [0, 1, 3, 2, 5, 4, 6]);
     }
 
     #[test]
@@ -4284,12 +4493,12 @@ mod tests {
     #[test]
     fn a_plant_job_ranks_after_the_ground_jobs_of_its_class_and_levels_too_coarse() {
         let ground = Job {
-            too_coarse: 4,
+            too_coarse: COARSE_FIRST_OVER + 2,
             ..job(10_000.0, 0)
         };
         // 250 m against 500 m: both past NEAR_VIEW.
         let plant = Job {
-            too_coarse: 4,
+            too_coarse: COARSE_FIRST_OVER + 2,
             plant: true,
             distance: 5_000.0,
             key: (2, BrickCoord([1, 0, 0])),

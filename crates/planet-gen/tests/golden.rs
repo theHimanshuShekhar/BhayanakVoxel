@@ -57,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 44);
+    assert_eq!(GENERATOR_VERSION, 46);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -163,6 +163,7 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
 /// Bricks of the places that [`places`] finds, by name: (name, hash). What each holds is checked
 /// as it is found (#512).
 /// Generator 42's new read of the ice (#562) moved the glacier's.
+/// The fill making the sea (#562, generator 45) moved the polar sea surface.
 #[rustfmt::skip]
 const PLACE_GOLDEN: &[(&str, u64)] = &[
     ("spawn surface", 0x92e2811cc2e0ee34),
@@ -191,7 +192,7 @@ const PLACE_GOLDEN: &[(&str, u64)] = &[
     ("deep ocean middle", 0xb812ab782d86a725),
     ("deep ocean floor", 0x70bb4875d508449a),
     ("shallow coast", 0x4985610184332ead),
-    ("polar sea surface", 0x25cc8bc81555c715),
+    ("polar sea surface", 0x0d8feef8c9828cd5),
     ("river", 0xf34cfb18b57d7db5),
     ("lake", 0xc33386037b24d3a1),
     ("cave mouth", 0x3c30267afa744736),
@@ -318,6 +319,8 @@ fn golden_region_hash() {
 /// ice Material (#392, generator 21): on the ground merged with #394's standing Formations, the
 /// polar sea's levels 4 and 8 and the Cold steppe's level 20 brick (whose box spans the polar sea's
 /// surface bricks) moved; level 0 and the rest did not.
+/// The fill making the sea (#562, generator 45) moved level 4 of the polar sea surface: the top
+/// coarse Voxel of a freezing sea is ice.
 #[rustfmt::skip]
 const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
     // The core's edge at levels 2, 3 and 11: inside (core), across it (mixed) and outside (deep
@@ -337,7 +340,7 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
 #[rustfmt::skip]
 const COARSE_PLACE_GOLDEN: &[(&str, usize, Kind, u64)] = &[
     ("spawn surface", 2, Mixed, 0x5820e2b8351e3545),
-    ("spawn surface", 4, Mixed, 0x7a77d8e923b2cab9),
+    ("spawn surface", 4, Mixed, 0x12b39630faf24c8d),
     ("spawn surface", 6, Mixed, 0x0edffd3001723ed5),
     ("spawn surface", 9, Mixed, 0x82bd226e6f7af842),
     ("spawn surface", 12, Mixed, 0x06d7ba8327c081e7),
@@ -361,7 +364,7 @@ const COARSE_PLACE_GOLDEN: &[(&str, usize, Kind, u64)] = &[
     ("ocean shallow floor", 20, Mixed, 0x1046f9337e4b25d8),
     ("ocean shallow floor", 24, Air, 0x6ab05ef9aa8b9b25),
     ("polar sea surface", 2, Mixed, 0x5629943d8f9faea5),
-    ("polar sea surface", 4, Mixed, 0xe610e86fd51acfcd),
+    ("polar sea surface", 4, Mixed, 0xd47761ea92e19991),
     ("polar sea surface", 6, Mixed, 0xce567653db558245),
     ("polar sea surface", 9, Mixed, 0xf0d63cb6df67c085),
     ("polar sea surface", 12, Mixed, 0xc71b43976025e64b),
@@ -504,11 +507,11 @@ const CRYSTAL_BRICKS: &[(usize, usize, usize, u64)] = &[
     (2, 0, 221, 0x531fed3e529b0b99),
     (2, 1, 39, 0x9e6f778b07414eb3),
     (2, 2, 9, 0xb3523e2f611cdf20),
-    (2, 3, 1, 0x47f7cd885fab9778),
+    (2, 3, 1, 0x5c1b27f0d04de47d),
     (3, 0, 290, 0x3318e72dfa874f0d),
     (3, 1, 102, 0x8a47134a34b956ef),
     (3, 2, 14, 0xd02f506669e7dc94),
-    (3, 3, 4, 0x6e9adf195cda953e),
+    (3, 3, 4, 0x85470980ca4f5637),
 ];
 
 /// The level 0 brick a quarter of the way along the longest cluster of the box `k`.
@@ -831,28 +834,28 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [179813, -166828, -52221], 106, 0xfe58ff4dab6591d1),
-    (2, [44953, -41707, -13056], 23, 0x01322f0e14ae0023),
+    (2, [44953, -41707, -13056], 23, 0xdd7dd1711c7487ab),
     (4, [11238, -10427, -3264], 75, 0x66aa8edace3d4162),
-    (7, [1404, -1304, -408], 210, 0x0be10fe70a95ee65),
+    (7, [1404, -1304, -408], 210, 0x07802605385504f7),
     (0, [-134863, -193520, -85023], 18, 0xc2483094cfd517a9),
     (2, [-33718, -48384, -21258], 39, 0x9738f3753f7becf2),
-    (4, [-8430, -12096, -5315], 21, 0xb33f5fbec45eea72),
-    (7, [-1054, -1512, -665], 130, 0xb006b61b1181fbc0),
+    (4, [-8430, -12096, -5315], 21, 0xe506f2489954a8bc),
+    (7, [-1054, -1512, -665], 130, 0xcdea0af24d666c66),
     (0, [-131452, 204703, -59334], 44, 0x94a27891855b9b24),
     (2, [-32864, 51177, -14834], 31, 0x5dd0259cc166009c),
     (4, [-8217, 12794, -3709], 3, 0x6c9aba078bf5074b),
-    (7, [-1028, 1599, -464], 19, 0xf83a499bda5e3cb9),
+    (7, [-1028, 1599, -464], 19, 0x5dc08ea323ae66bc),
     (0, [167823, -35770, -184772], 464, 0x4a6ddc2784e3770b),
-    (2, [41955, -8943, -46193], 179, 0xe4c2ea2d4033a290),
-    (4, [10488, -2236, -11549], 67, 0xaab2486b86a305f2),
-    (7, [1311, -280, -1444], 75, 0xf7c5b6feee3fc155),
+    (2, [41955, -8943, -46193], 179, 0xd29545f957f3942c),
+    (4, [10488, -2236, -11549], 67, 0x45c5f675d1528efd),
+    (7, [1311, -280, -1444], 75, 0x0176dc37d4e5ed5c),
     (0, [212339, -1002, -132686], 161, 0xc96f594ac5a4262b),
-    (2, [53084, -251, -33172], 107, 0xec9fdfb2e736c277),
-    (4, [13271, -63, -8293], 105, 0x7e1fa2cbde5c3d1b),
-    (7, [1658, -8, -1037], 68, 0x29e4c4a42fffb558),
+    (2, [53084, -251, -33172], 107, 0x4fe9a4367dcdf43c),
+    (4, [13271, -63, -8293], 105, 0x3020e08a2f0b01dd),
+    (7, [1658, -8, -1037], 68, 0x343112159aeac944),
     (0, [-199178, 52013, 142510], 18, 0x18d9d1115e5ee397),
     (2, [-49796, 13003, 35628], 1, 0x94cc3cd245d3699f),
-    (4, [-12450, 3251, 8907], 64, 0x4d25c7d192740714),
+    (4, [-12450, 3251, 8907], 64, 0xf01c22dcc6384a3d),
     (7, [-1557, 406, 1113], 73, 0xa4b4c9c19154ce79),
 ];
 
@@ -1047,19 +1050,19 @@ fn is_cover(material: Option<brick_store::Material>) -> bool {
 const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (0, [179711, -166885, -52092], 43, 0x8eec0ddd415ba30c),
     (1, [89855, -83443, -26046], 12, 0x500fcd148355db7b),
-    (2, [44927, -41722, -13023], 12, 0x3e22eb306b9dd283),
+    (2, [44927, -41722, -13023], 12, 0xb40d4d651e26b10d),
     (0, [-134790, -193404, -85183], 84, 0x64da71431aca6b7c),
     (1, [-67395, -96702, -42592], 22, 0x4c10f0de71b3ad7b),
     (2, [-33698, -48351, -21296], 6, 0x9d6236e8ced5639f),
     (0, [-131598, 204580, -59295], 28, 0x06581bd820cbcfd6),
     (1, [-65799, 102290, -29648], 10, 0x3273b356a72d56b2),
-    (2, [-32900, 51145, -14824], 2, 0x65d9bfee77e71e49),
+    (2, [-32900, 51145, -14824], 2, 0x7e61071cba5acf43),
     (0, [167750, -35958, -184761], 41, 0x34b2b0d67ffa1150),
     (1, [83875, -17979, -92381], 9, 0x8f76c72b1fa3e294),
-    (2, [41937, -8990, -46191], 4, 0x11898069724aaff5),
+    (2, [41937, -8990, -46191], 4, 0x6a63498633fc4426),
     (0, [212340, -1182, -132635], 57, 0x342455f381a948b8),
     (1, [106170, -591, -66318], 17, 0x1d80e2114d9915b7),
-    (2, [53085, -296, -33159], 0, 0x8aaab0dd02710095),
+    (2, [53085, -296, -33159], 0, 0x6c724c22cee75c61),
     (0, [-199221, 51957, 142460], 86, 0xe1fc3d863d2e157c),
     (1, [-99611, 25978, 71230], 20, 0xadbc1ecec1b0af2b),
     (2, [-49806, 12989, 35615], 1, 0xdde0e5c0c0b162fa),
@@ -1068,7 +1071,7 @@ const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
     (2, [-43308, -36807, 26319], 2, 0xae13abb005a569a3),
     (0, [203561, 116712, 86417], 73, 0x56af5019acf0049b),
     (1, [101780, 58356, 43208], 21, 0x27eb25dcb0694c1a),
-    (2, [50890, 29178, 21604], 0, 0x21d48a1906180b91),
+    (2, [50890, 29178, 21604], 0, 0xbc5cc2340a1a19c3),
 ];
 
 #[test]

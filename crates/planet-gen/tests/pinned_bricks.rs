@@ -153,6 +153,7 @@ fn coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones() {
 /// of the sea and levels 9 to 13 of the river.
 /// Generator 43's ground from height tiles (#562) moved levels 7 to 11 of the spawn and levels 7
 /// to 12 of the sea and the river.
+/// The fill making the sea (#562, generator 45) moved levels 7 and 8 of the sea and the river.
 const PINNED: [(&str, [u64; 7]); 3] = [
     (
         "spawn",
@@ -169,8 +170,8 @@ const PINNED: [(&str, [u64; 7]); 3] = [
     (
         "sea",
         [
-            15552436354760921189,
-            2038889234945679117,
+            10550310302295222076,
+            16378585076523470510,
             9816719239831846270,
             15546973582638351384,
             17695847851005671101,
@@ -181,8 +182,8 @@ const PINNED: [(&str, [u64; 7]); 3] = [
     (
         "river",
         [
-            17201678495751046716,
-            13858185300248639974,
+            17655787663651986122,
+            14951519935087218432,
             5099613680554094091,
             15546973582638351384,
             17695847851005671101,
@@ -240,7 +241,7 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// `solid_below` asking the fill's ground (#562, generator 43 still) moved level 0 of the ridged site
 /// and the plain: it tells more bricks solid below. No Voxel changed.
 /// The tiles' own ground (#808), joined with that, moved those two again. No Voxel changed.
-/// Bushes, shrubs, the grass tint and leaf trunks far out (#790, generator 44) moved levels 6 and 8.
+/// The fill making the sea (#562, generator 45) moved level 8 of the river.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
@@ -248,7 +249,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             18058071190949158305,
             6512950888913798096,
-            2146435317230878590,
+            16957761431218691021,
             714969392880018955,
         ],
     ),
@@ -258,8 +259,8 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             1879648250891472983,
             5690749572235836290,
-            16916532718272406495,
-            8160086650922522734,
+            10993984835359575318,
+            1134542381188858585,
         ],
     ),
     (
@@ -268,8 +269,8 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             4189504924832536683,
             12529313873617805273,
-            11725999975651897583,
-            11786094655834823553,
+            16076969450765794124,
+            7969478336732216569,
         ],
     ),
 ];
@@ -547,16 +548,17 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// other answer changed.
 /// Level-0 bricks a little under plain ground, proven solid from the tiles' own ground (#808),
 /// joined with that, moved level 0 again. No Voxel and no other answer changed.
-/// Bushes, shrubs, the grass tint and leaf trunks far out (#790, generator 44) moved levels 2 to 7.
+/// The fill making the sea (#562, generator 45) moved level 0: a plain region may now hold sea, so
+/// 12 more full bricks are proven solid. No Voxel changed.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    16974991569308456034,
+    15666278363729821468,
     11109154142702702270,
-    10339753876634435345,
-    17051297414270614934,
-    2267465306052258185,
-    5038875055666272663,
-    14607272096243596194,
-    1592464929031647455,
+    17504516210660682883,
+    2429080859997365529,
+    4214013372068443087,
+    17006122843849847462,
+    7059895560262037458,
+    6654428053981213640,
     1226315906094216441,
     9515018291458818843,
     7035493770232768148,

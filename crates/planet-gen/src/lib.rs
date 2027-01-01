@@ -166,10 +166,18 @@ pub use strata::{MOST_STRENGTH, STEP_REACH_M, most_shift_m};
 /// points, so it differs from 42 by a few Voxels. Plain ground is made by the whole-number fill,
 /// as the GPU makes it, and the rest takes the fill's height, Materials and rule for coarse Voxels.
 ///
-/// 44 takes bushes, shrubs and the grass's tint on the ground on to levels 3 and 4 (half of the
+/// 44 belongs to another change.
+///
+/// 45 lets the fill make the sea (#562): a region that reaches the sea is plain ground, so its
+/// floor is read as the fill reads it, from columns every fourth tile point and heights blended
+/// between tile points, which moves the shore by a few Voxels. The sea's ice is at least one Voxel
+/// of its level thick, and a warm sea's reefs take the fill's noise, blended between columns, so
+/// a patch's edge can move.
+///
+/// 46 takes bushes, shrubs and the grass's tint on the ground on to levels 3 and 4 (half of the
 /// bushes at level 4), and gives the far Voxels that a thin trunk does not fill at its true width
 /// its tree's leaves (#790). Level 0 and level 1 do not change.
-pub const GENERATOR_VERSION: u32 = 44;
+pub const GENERATOR_VERSION: u32 = 46;
 
 /// Mean radius of the test Planet in Voxels: 75 m at 5 cm Voxels, so 150 m across.
 pub const PLANET_RADIUS: i32 = 1500;

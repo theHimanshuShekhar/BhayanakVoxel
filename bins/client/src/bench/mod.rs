@@ -232,6 +232,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
                 may_fall_back: args.rt.may_fall_back(),
                 hooks: realtime::GenHooks::default(),
             },
+            args.load_look,
         )?;
         return Ok(0);
     }

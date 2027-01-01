@@ -221,6 +221,7 @@ impl Tree {
 pub(in crate::planet) mod tests {
     use super::super::LAND_MIN;
     use super::*;
+    use crate::planet::plain::Region;
     use crate::planet::tests::planet;
     use std::sync::OnceLock;
 
@@ -338,6 +339,40 @@ pub(in crate::planet) mod tests {
         } else {
             planet().coarse_brick(level, coord)
         }
+    }
+
+    /// Mangroves stand their roots in the water that the fill made, as in any water (#562).
+    #[test]
+    fn mangrove_roots_stand_in_filled_water() {
+        let planet = planet();
+        let (mut wading, mut filled, mut rooted) = (0, 0, 0);
+        for &up in shores() {
+            for tree in grown_in(planet, up) {
+                if tree.kind != Kind::Mangrove || distance(tree.anchor) >= planet.shape.sea {
+                    continue;
+                }
+                wading += 1;
+                let home = tree.anchor.map(|c| (c / 8.0).floor() as i32);
+                for i in 0..27 {
+                    let step = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+                    let coord = BrickCoord(std::array::from_fn(|a| home[a] + step[a]));
+                    if planet.plain(Region::holding(0, coord)).is_err() {
+                        continue;
+                    }
+                    filled += 1;
+                    let mut brick = planet.terrain(0, coord);
+                    planet.dress(0, coord, &mut brick);
+                    rooted += usize::from((0..512u32).any(|at| {
+                        let local = [at & 7, at >> 3 & 7, at >> 6].map(|c| c as u8);
+                        brick.get(local) == Some(MANGROVE_ROOT_MATERIAL)
+                    }));
+                }
+            }
+        }
+        assert!(
+            rooted > 0,
+            "no root in {filled} filled bricks at {wading} mangroves in the sea"
+        );
     }
 
     #[test]
