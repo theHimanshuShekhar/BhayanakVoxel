@@ -25,7 +25,7 @@ const MEADOW: i32 = 1200;
 /// A built scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(super) enum Kind {
+pub enum Kind {
     /// A room with a window in its left wall and four lamps.
     WindowRoom,
     /// A red wall beside a white wall, both in the sun.
@@ -58,7 +58,7 @@ impl Kind {
             Kind::RedWall => ([-1.6, 1.6, 5.2], [0.7, 1.0, 0.4]),
             Kind::LeakRooms => ([1.4, 1.5, 1.8], [-1.4, 0.8, -1.0]),
             Kind::LampHall => ([0.0, 1.6, -1.0], [0.0, 1.5, -20.0]),
-            Kind::DarkCave => ([2.2, 1.5, 2.0], [-0.4, 0.4, -0.6]),
+            Kind::DarkCave => ([1.8, 1.4, 1.7], [-0.4, 0.4, -0.6]),
             Kind::SplitRoom => ([-3.3, 1.5, 1.4], [0.0, 1.1, -0.1]),
         }
     }
@@ -109,7 +109,7 @@ impl Builder {
     /// them.
     fn fill(&mut self, x: [i32; 2], y: [i32; 2], z: [i32; 2], voxel: Option<&str>) {
         let voxel = voxel.map(material);
-        let size = BRICK_SIZE as i32;
+        let size = BRICK_SIZE;
         let box_: [[i32; 2]; 3] = std::array::from_fn(|a| {
             let [low, high] = [x, y, z][a];
             [low + ORIGIN[a], high + ORIGIN[a]]

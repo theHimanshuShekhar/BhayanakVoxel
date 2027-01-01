@@ -148,20 +148,13 @@ fn shot_of(view: &View, lat: f64, lon: f64, bearing: f64, elevation: f64) -> Sho
             from: view.altitude.then(|| "sea".to_string()),
             ..Spot::default()
         },
-        time: None,
-        moon: None,
-        moon_bearing: None,
-        lamps: Vec::new(),
-        night: at::Night::default(),
         look: Spot {
             bearing: Some(bearing),
             pitch: Some(view.case.pitch_deg),
             ..Spot::default()
         },
         sun: Some(elevation),
-        cubes: Vec::new(),
-        tunnel: false,
-        spawn: false,
+        ..Shot::default()
     }
 }
 

@@ -70,7 +70,7 @@ scene = "dark-cave"
 time = 0.0
 frames = 300
 keys = [
-  { frame = 0, eye = [2.2, 1.5, 2.0], yaw = -45.0, pitch = -16.7 },
+  { frame = 0, eye = [1.8, 1.4, 1.7], yaw = -43.7, pitch = -17.4 },
 ]
 events = [
   { kind = "place", frame = 60, at = [0.0, -0.02, -0.3], radius = 2, material = "warm light", label = "place" },

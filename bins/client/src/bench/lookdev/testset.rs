@@ -1,4 +1,4 @@
-//! The light test set (#828): the stills and clips that the owner agreed on #819, drawn the same way
+//! The light test set (#828): the stills and clips agreed on #819, drawn the same way
 //! every time, with scores, so that a later path tracer and denoiser can be compared with today's.
 //!
 //! `client lookdev --out RUN --test-set` writes:

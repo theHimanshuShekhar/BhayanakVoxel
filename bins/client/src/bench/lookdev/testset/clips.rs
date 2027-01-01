@@ -9,6 +9,7 @@
 //! its GPU times. The second replays it and draws the Reference at five moments, so that the
 //! Reference leaves the clip's own histories as they were.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::time::Duration;
@@ -479,9 +480,9 @@ impl Block {
             }
         }
         for &at in next {
-            if !self.0.contains_key(&at) {
+            if let Entry::Vacant(held) = self.0.entry(at) {
                 let before = store.brick_at(0, at.brick()).get(at.local());
-                self.0.insert(at, before);
+                held.insert(before);
                 set(store, at, Some(material));
             }
         }
@@ -493,8 +494,8 @@ impl Block {
 enum Ground {
     /// Everything loaded at the start.
     Fixed {
-        store: BrickStore,
-        scene: render::Scene,
+        store: Box<BrickStore>,
+        scene: Box<render::Scene>,
     },
     /// The client's world: its Edit path, and with `stream` its stepped loader.
     Live {
@@ -545,8 +546,8 @@ impl Stage {
                 }
             } else {
                 Ground::Fixed {
-                    store: built.store,
-                    scene,
+                    store: Box::new(built.store),
+                    scene: Box::new(scene),
                 }
             };
             return Ok(Self {
@@ -638,7 +639,10 @@ impl Stage {
                 stream: true,
             }
         } else {
-            Ground::Fixed { store, scene }
+            Ground::Fixed {
+                store: Box::new(store),
+                scene: Box::new(scene),
+            }
         };
         Ok(Self {
             ground,
@@ -714,7 +718,7 @@ impl Stage {
             let at = drawn_frame(event.frame(), part.frames, frames);
             match event {
                 Event::Dig { at: p, radius, .. } if n == at => {
-                    let material = scenes::material("stone");
+                    let material = scenes::material("rock");
                     self.edit(camera, *p, EditMode::Dig, *radius, material)?;
                 }
                 Event::Place {
@@ -860,6 +864,11 @@ struct Measured {
     adapter: String,
 }
 
+/// What is done with each frame: its stage, camera, number in the clip and image (on the measured
+/// pass). False stops the clip.
+type Seen<'a> =
+    dyn FnMut(&mut Stage, &Camera, u32, Option<Image>) -> Result<bool, Box<dyn Error>> + 'a;
+
 /// Draws the clip once. Each frame is given to `seen` with its stage, camera and number in the
 /// clip, until `seen` says to stop.
 fn play(
@@ -869,7 +878,7 @@ fn play(
     clip: &Clip,
     frames: &[u32],
     measured: Option<&mut Measured>,
-    seen: &mut dyn FnMut(&mut Stage, &Camera, u32, Option<Image>) -> Result<bool, Box<dyn Error>>,
+    seen: &mut Seen<'_>,
 ) -> Result<(), Box<dyn Error>> {
     let mut measured = measured;
     let mut start = 0;
@@ -1185,7 +1194,7 @@ mod tests {
 
     #[test]
     fn a_moving_box_leaves_what_was_there() {
-        let stone = scenes::material("stone");
+        let stone = scenes::material("rock");
         let wood = scenes::material("planks");
         let mut store = BrickStore::new();
         store.set(VoxelCoord([1, 0, 0]), Some(stone));
