@@ -1,0 +1,15 @@
+# PROTOTYPE for #172 (Debris and felling). Throwaway: not for main.
+[package]
+name = "debris-trial"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+brick-store.workspace = true
+machine.workspace = true
+planet-gen.workspace = true
+sim.workspace = true
+net.workspace = true
+rapier3d = "0.36.1"
+

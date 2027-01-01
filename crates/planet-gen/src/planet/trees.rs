@@ -153,6 +153,9 @@ mod palm;
 mod place;
 #[cfg(test)]
 mod porosity;
+mod proto;
+#[allow(unused_imports)]
+pub use proto::{ProtoLimb, ProtoTree};
 mod seagrass;
 mod shape;
 mod sites;
