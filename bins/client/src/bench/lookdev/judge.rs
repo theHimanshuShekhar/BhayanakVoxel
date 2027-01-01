@@ -739,16 +739,21 @@ fn build(options: &Options) -> Result<Built, String> {
     // One file a piece: a clip's files are far larger than a still's, and each thread holds one.
     let copied = machine::par_map(&copies, 1, machine::bulk_threads(), copy);
 
-    let mut sizes: Vec<Option<[u32; 2]>> = vec![None; planned.len()];
+    // The first picture of each item: every other one of it must be of its size.
+    let mut sizes: Vec<Option<([u32; 2], &Path)>> = vec![None; planned.len()];
     for (job, done) in copies.iter().zip(copied) {
         let done = done?;
         let item = &mut planned[job.item];
         item.hidden.reference_differs |= done.differs;
         let Some(size) = done.size else { continue };
-        if *sizes[job.item].get_or_insert(size) != size {
+        let (first, from) = *sizes[job.item].get_or_insert((size, &job.from));
+        if first != size {
             return Err(format!(
-                "{:?}: its pictures are of different sizes ({} is {}x{})",
+                "{:?}: its pictures are of different sizes: {} is {}x{} and {} is {}x{}",
                 item.hidden.name,
+                from.display(),
+                first[0],
+                first[1],
                 job.from.display(),
                 size[0],
                 size[1]
@@ -758,7 +763,7 @@ fn build(options: &Options) -> Result<Built, String> {
 
     let (mut items, mut hidden) = (Vec::new(), Vec::new());
     for (mut item, size) in planned.into_iter().zip(sizes) {
-        [item.shown.width, item.shown.height] = size.expect("every item has a picture");
+        [item.shown.width, item.shown.height] = size.expect("every item has a picture").0;
         items.push(item.shown);
         hidden.push(item.hidden);
     }
