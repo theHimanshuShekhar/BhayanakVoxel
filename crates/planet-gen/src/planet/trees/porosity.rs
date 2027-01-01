@@ -13,6 +13,10 @@ use super::tests::{box_of, scan};
 use super::*;
 use crate::planet::tests::planet;
 
+/// The trees of a kind measured one by one. Single crowns differ much (0% to 36% of sky among
+/// the Spruces of one box), so a few of them say little about the kind (#562).
+const MEASURED: usize = 48;
+
 /// The kinds, each with the band of the share of the upward rays that reach the sky through one
 /// crown of it.
 const CROWNS: [(Kind, (f64, f64)); 10] = [
@@ -64,15 +68,15 @@ fn crown_sky(tree: &Tree) -> (usize, usize) {
     (sky, rays)
 }
 
-/// The share of sky through single crowns of `kind`: of each of twelve trees of the scan box
+/// The share of sky through single crowns of `kind`: of each of [`MEASURED`] trees of the scan box
 /// `index`, spread over their sizes, smallest first, with its height in metres.
 fn single_crowns(kind: Kind, index: usize) -> Vec<(f64, f64)> {
     let (low, high) = scan().boxes[index];
     let mut trees = plain_trees(kind, low, high);
     assert!(!trees.is_empty(), "no {kind:?} in box {index}");
     trees.sort_by(|a, b| a.bound.total_cmp(&b.bound));
-    let picks: Vec<&Tree> = (0..12)
-        .map(|i| &trees[(trees.len() * (i + 1) / 13).min(trees.len() - 1)])
+    let picks: Vec<&Tree> = (0..MEASURED)
+        .map(|i| &trees[(trees.len() * (i + 1) / (MEASURED + 1)).min(trees.len() - 1)])
         .collect();
     let counts = machine::par_map(&picks, 1, machine::threads(), |t| crown_sky(t));
     picks

@@ -149,17 +149,19 @@ fn coarse_bricks_near_the_ground_the_sea_and_a_river_are_the_pinned_ones() {
 /// The Glaciers (#418, generator 37) moved them.
 /// Generator 38's train (#435) moved the spawn's level 13.
 /// The falls (#370, generator 41) moved levels 9 and 10 of the sea and the river.
-/// Generator 42's new read of the ice (#562) moved levels 12 and 13 of the spawn and
-/// levels 10 to 13 of the sea and the river.
+/// Generator 42's new read of the ice (#562) moved levels 12 and 13 of the spawn, levels 10 to 13
+/// of the sea and levels 9 to 13 of the river.
+/// Generator 43's ground from height tiles (#562) moved levels 7 to 11 of the spawn and levels 7
+/// to 12 of the sea and the river.
 const PINNED: [(&str, [u64; 7]); 3] = [
     (
         "spawn",
         [
-            8421823231518601964,
-            18138976958149638159,
-            4650805401919205995,
-            1583862222669384582,
-            17285950963000726545,
+            16783801289801608074,
+            9659620577341179725,
+            12681526260173704136,
+            5704793715242706147,
+            9952984263703460809,
             16738657033385950464,
             9688441914391762161,
         ],
@@ -167,24 +169,24 @@ const PINNED: [(&str, [u64; 7]); 3] = [
     (
         "sea",
         [
-            17135638252553173664,
-            6181860144374484905,
-            10243071321890415340,
-            1834320143518549020,
-            15476275693283390566,
-            8988022213120327109,
+            15552436354760921189,
+            2038889234945679117,
+            9816719239831846270,
+            15546973582638351384,
+            17695847851005671101,
+            5396007555348610776,
             7372428228487862977,
         ],
     ),
     (
         "river",
         [
-            16150365819000403118,
-            249136180478232747,
-            11841495623443722407,
-            1834320143518549020,
-            15476275693283390566,
-            8988022213120327109,
+            17201678495751046716,
+            13858185300248639974,
+            5099613680554094091,
+            15546973582638351384,
+            17695847851005671101,
+            5396007555348610776,
             7372428228487862977,
         ],
     ),
@@ -233,35 +235,41 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// river sites, and the plain's Plants, number and levels 6 and 8.
 /// A bed at least a Voxel under its water (#621, generator 40) moved level 0 of the river.
 /// The falls (#370, generator 41) moved the river site's Plants, not their number or its bricks.
+/// Generator 43's ground from height tiles (#562) moved all three sites' Plants and levels 0, 6 and
+/// 8, and the numbers at the ridged site and the plain.
+/// `solid_below` asking the fill's ground (#562, generator 43 still) moved level 0 of the ridged site
+/// and the plain: it tells more bricks solid below. No Voxel changed.
+/// The tiles' own ground (#808), joined with that, moved those two again. No Voxel changed.
+/// Bushes, shrubs, the grass tint and leaf trunks far out (#790, generator 44) moved levels 6 and 8.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
-        113,
+        120,
         [
-            12706672594228827075,
-            6016340178402533617,
-            4313969445920405885,
-            9985898356015400000,
+            18058071190949158305,
+            6512950888913798096,
+            2146435317230878590,
+            714969392880018955,
         ],
     ),
     (
         "river",
         72,
         [
-            6803127547718712029,
-            9415406876088227926,
-            7427679499950234076,
-            6683370570275225717,
+            1879648250891472983,
+            5690749572235836290,
+            16916532718272406495,
+            8160086650922522734,
         ],
     ),
     (
         "plain",
-        149,
+        148,
         [
-            11610571192441216730,
-            11058634799635055559,
-            1166527148834828807,
-            4173543353849738372,
+            4189504924832536683,
+            12529313873617805273,
+            11725999975651897583,
+            11786094655834823553,
         ],
     ),
 ];
@@ -301,12 +309,13 @@ fn the_coarsest_bricks_are_the_pinned_ones() {
 /// The falls (#370, generator 41) moved the ridged site's level 10.
 /// Generator 42's new read of the ice (#562) moved levels 10 to 14 of the ridged site and
 /// levels 12 to 14 of the river and the sea.
+/// Generator 43's ground from height tiles (#562) moved levels 10 and 11 of all five sites.
 const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
     (
         "ridged",
         [
-            13509836926910789438,
-            11578410512064729474,
+            11229134496456646441,
+            16633299838626957679,
             8666812817421687373,
             11414905038497982405,
             5818039989431563457,
@@ -318,8 +327,8 @@ const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
     (
         "river",
         [
-            9489600637214518700,
-            9802910445513331090,
+            12702859573191915622,
+            6273884838898893638,
             14008186130483774075,
             11414905038497982405,
             5818039989431563457,
@@ -331,8 +340,8 @@ const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
     (
         "lake",
         [
-            2227723911414625727,
-            3933695009681848832,
+            32659923228680515,
+            8362779691081421034,
             10935625868714525941,
             12553086425829699158,
             3955848173814939404,
@@ -344,8 +353,8 @@ const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
     (
         "sea",
         [
-            9489600637214518700,
-            9802910445513331090,
+            12702859573191915622,
+            6273884838898893638,
             14008186130483774075,
             11414905038497982405,
             5818039989431563457,
@@ -357,8 +366,8 @@ const PINNED_COARSEST: [(&str, [u64; 8]); 5] = [
     (
         "corner",
         [
-            8548540431932655478,
-            9506118645948448281,
+            3471102668097879745,
+            6488299036926551027,
             16463577294171693369,
             12052890909676666782,
             15824601172538130020,
@@ -532,19 +541,26 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// Generator 42's new read of the ice (#562) moved levels 5 to 13.
 /// `air_below` asking the Formations' shapes (#562, generator 42 still) moved levels 0 to 6 and 8:
 /// the hash of a brick also has what it says. No Voxel and no other answer changed.
+/// Generator 43's ground from height tiles (#562) moved levels 0 to 11.
+/// `air_below` of #800, joined with generator 43's ground, moved levels 0 to 6 and 8.
+/// `solid_below` asking the fill's ground (#562, generator 43 still) moved level 0. No Voxel and no
+/// other answer changed.
+/// Level-0 bricks a little under plain ground, proven solid from the tiles' own ground (#808),
+/// joined with that, moved level 0 again. No Voxel and no other answer changed.
+/// Bushes, shrubs, the grass tint and leaf trunks far out (#790, generator 44) moved levels 2 to 7.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    17005882280785323953,
-    14204752385394911183,
-    1617070236017298475,
-    5820261304426080476,
-    17563762243651786282,
-    12988220857027689378,
-    4798030831647653048,
-    1988199999732602662,
-    6649804133122341058,
-    13509469093971225235,
-    14877413003737529832,
-    6955993531951049028,
+    16974991569308456034,
+    11109154142702702270,
+    10339753876634435345,
+    17051297414270614934,
+    2267465306052258185,
+    5038875055666272663,
+    14607272096243596194,
+    1592464929031647455,
+    1226315906094216441,
+    9515018291458818843,
+    7035493770232768148,
+    5792630362976758051,
     1189432108090537534,
     3263972705780348862,
 ];

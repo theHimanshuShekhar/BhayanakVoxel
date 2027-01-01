@@ -41,6 +41,10 @@
 //! bands, the margins, the lead and the loader all use the scaled rule). The two compose by
 //! multiplication: a level's floor is `d0 · 2^-depth · 2^level`, nearer still by a coarsening's
 //! factor, so where both apply the coarser wins at every level, and the bands stay in order.
+//!
+//! **The far view** ([`Bands::coarser_past`]) may use a larger bias far out, and larger Voxels
+//! there. Nearer than a start distance the bands do not change. Past it the Voxel's size on screen
+//! grows with the distance, until it reaches the larger bias.
 
 use brick_store::{BrickCoord, VOXELS_PER_METRE};
 
@@ -103,9 +107,17 @@ pub struct Bands {
     /// step of following the camera, the room reserved) does not change with the speed.
     scale: f64,
     coarsening: Option<Coarsening>,
-    /// A two-part bias: a coarser one past a distance (see [`Bands::coarser_past`]). A throwaway of
-    /// the far-view session (#786).
-    past: Option<(f64, f64)>,
+    far: Option<FarRule>,
+}
+
+/// A larger bias for the far view (see [`Bands::coarser_past`]): past `from` Voxels, the bias
+/// grows with the distance to `factor` times the rest's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FarRule {
+    from: f64,
+    factor: f64,
+    /// #790 cost prototype: the sudden rule from before step 1.
+    at_once: bool,
 }
 
 /// The farthest bands drawn coarser, to fit the memory budget: the levels from `from` up use a bias
@@ -127,7 +139,7 @@ impl Bands {
             d0: focal / bias,
             scale: 1.0,
             coarsening: None,
-            past: None,
+            far: None,
         }
     }
 
@@ -144,21 +156,28 @@ impl Bands {
             d0,
             scale: 1.0,
             coarsening: None,
-            past: None,
+            far: None,
         }
     }
 
-    /// These bands as they are up to `from` Voxels from the camera, and past it those of a bias
-    /// `factor` times larger (1 or more; 1 is none): a level that would start past `from` starts
-    /// `factor` times nearer, but no nearer than `from`. The starts stay in order, so each distance
-    /// is owned by exactly one level, with no hole and no overlap where the two rules meet. Some
-    /// levels may own no distance at all. The speed's factor and the memory cap's coarsening are
-    /// applied first.
+    /// These bands up to `from` Voxels from the camera, and past it a bias that grows with the
+    /// distance, up to `factor` times larger (1 or more; 1 changes nothing). A level that started
+    /// at `n` past `from` now starts at `sqrt(from · n)`, but no nearer than `n / factor`. So
+    /// the far view skips no level: each band ends at least `sqrt(2)` times as far out as it
+    /// starts.
+    ///
+    /// The speed's factor and this one do not multiply: the coarser of the two wins. The memory
+    /// cap's factor ([`Bands::coarsened`]) does apply to this rule too, so that each step of the
+    /// cap still leaves fewer bricks.
     pub fn coarser_past(self, from: f64, factor: f64) -> Self {
         assert!(from >= 0.0 && from.is_finite(), "from is {from}");
         assert!(factor >= 1.0 && factor.is_finite(), "factor is {factor}");
         Self {
-            past: (factor > 1.0).then_some((from, factor)),
+            far: (factor > 1.0).then_some(FarRule {
+                from,
+                factor,
+                at_once: false,
+            }),
             ..self
         }
     }
@@ -225,7 +244,8 @@ impl Bands {
     }
 
     /// The distance at which `level` starts: 0 for level 0, else `2^level · d0` (nearer by the
-    /// factor of a [`Coarsening`] for the levels it reaches).
+    /// factor of a [`Coarsening`] for the levels it reaches, and of the far view's rule past its
+    /// distance).
     #[inline]
     pub fn floor(&self, level: usize) -> f64 {
         if level == 0 {
@@ -233,17 +253,43 @@ impl Bands {
         }
         let base = self.d0 * (1u64 << level) as f64;
         let scale = self.scale_at(level);
-        let floor = match self.coarsening {
+        let near = match self.coarsening {
             // The coarser of the two wins: the speed's factor and the memory cap's do not multiply
             // (a camera fast enough to be drawn coarser already has the fewer bricks the cap is
             // after, and both at once was 4 times fewer than either asked for).
             Some(c) if level >= c.from && scale * c.factor > 1.0 => base / c.factor,
             _ => base * scale,
         };
-        match self.past {
-            Some((from, factor)) if floor > from => (floor / factor).max(from),
-            _ => floor,
+        let Some(far) = self.far else {
+            return near;
+        };
+        let cap = match self.coarsening {
+            Some(c) if level >= c.from => c.factor,
+            _ => 1.0,
+        };
+        // Where the level starts at rest under the memory cap, which the ramp is measured on.
+        let n = base / cap;
+        if n <= far.from {
+            return near;
         }
+        // The lesser of the two floors is the coarser of the two rules, so speed and the far view
+        // do not multiply.
+        let ramp = if far.at_once {
+            far.from
+        } else {
+            (far.from * n).sqrt()
+        };
+        near.min(ramp.max(n / far.factor))
+    }
+
+    /// #790 cost prototype only: the rule from before step 1. Every level that would start past
+    /// `from` starts `factor` times nearer, but no nearer than `from`.
+    pub fn coarser_past_at_once(self, from: f64, factor: f64) -> Self {
+        let mut bands = self.coarser_past(from, factor);
+        if let Some(far) = bands.far.as_mut() {
+            far.at_once = true;
+        }
+        bands
     }
 
     /// How many bricks the levels below [`WEIGHTED_LEVELS`] hold over flat ground, in units of `d0`
@@ -1193,27 +1239,62 @@ mod tests {
     }
 
     #[test]
-    fn a_two_part_bias_is_the_near_rule_up_to_the_meeting_point_and_the_far_rule_past_it() {
-        let from = 2000.0;
+    fn past_the_start_the_voxel_grows_with_the_distance_up_to_the_far_bias() {
+        let from = 10_000.0;
         for (near, far) in [(0.8, 2.0), (0.8, 3.0), (1.0, 2.0), (1.0, 1.0)] {
             let (fine, coarse) = (Bands::standard(near), Bands::standard(far));
             let both = fine.coarser_past(from, far / near);
-            let top = LEVELS - 1;
-            let mut last = 0;
-            for step in 0..200_000 {
-                let distance = f64::from(step) * 7.0 + 0.5;
-                let level = both.level_at(distance, top);
-                let wanted = if distance < from {
-                    fine.level_at(distance, top)
+            for level in 0..=LEVELS {
+                let (n, got) = (fine.floor(level), both.floor(level));
+                let want = if n <= from || far == near {
+                    n
                 } else {
-                    coarse.level_at(distance, top)
+                    (from * n).sqrt().max(coarse.floor(level))
                 };
-                assert_eq!(level, wanted, "bias {near}/{far} at {distance}");
-                assert!(level >= last);
-                last = level;
+                assert!((got - want).abs() < 1e-6, "{near}/{far}, level {level}");
+                // The output pixels a Voxel of this level covers where the level starts.
+                let bias = near * n / got.max(1.0);
+                assert!(bias <= far + 1e-9, "{near}/{far}, level {level}");
+                if got > from && bias < far - 1e-9 {
+                    let grown = near * got / from;
+                    assert!((bias - grown).abs() < 1e-9, "{near}/{far}, level {level}");
+                }
             }
+            for step in 0..from as u32 {
+                let distance = f64::from(step) + 0.5;
+                let top = LEVELS - 1;
+                assert_eq!(both.level_at(distance, top), fine.level_at(distance, top));
+            }
+        }
+    }
+
+    #[test]
+    fn the_far_rule_leaves_every_level_a_distance_of_its_own() {
+        let from = 10_000.0;
+        for hundredths in 80..200 {
+            let near = f64::from(hundredths) / 100.0;
+            let bands = Bands::standard(near).coarser_past(from, 2.0 / near);
             for level in 0..LEVELS {
-                assert!(both.floor(level) <= both.floor(level + 1));
+                let (start, end) = (bands.floor(level), bands.floor(level + 1));
+                assert!(
+                    end > start && end >= start * 2f64.sqrt() * (1.0 - 1e-9),
+                    "bias {near}, level {level}: {start} to {end}"
+                );
+                let middle = (start + end) / 2.0;
+                assert_eq!(bands.level_at(middle, LEVELS), level, "bias {near}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_far_rule_and_the_speed_do_not_multiply_and_the_coarser_wins() {
+        let near = Bands::standard(0.8);
+        let both = near.coarser_past(10_000.0, 2.5);
+        for depth in [0.0, 0.5, 1.0, 1.5, 2.0, 3.0] {
+            let (fast, fast_both) = (near.speed_scaled(depth), both.speed_scaled(depth));
+            for level in 0..=LEVELS {
+                let want = fast.floor(level).min(both.floor(level));
+                assert_eq!(fast_both.floor(level), want, "depth {depth}, level {level}");
             }
         }
     }

@@ -666,7 +666,11 @@ impl Planet {
     /// The material of the ground or the caves at `point`, a Voxel `size` Voxels wide, without a
     /// cluster: what the terrain says. `None` for air.
     pub(super) fn terrain_sized(&self, point: [f64; 3], size: f64) -> Option<Material> {
-        let ground = self.ground_at(point, size, &mut detail::Cache::default());
+        // A Voxel of plain ground is the fill's (#777), as in the bricks.
+        let ground = match self.filled_voxel(point, size) {
+            Some(filled) => filled.map(Material),
+            None => self.ground_at(point, size, &mut detail::Cache::default()),
+        };
         if ground.is_none() {
             return ground;
         }

@@ -75,7 +75,9 @@ use crate::vines;
 use crate::world_map::warp::noise_range;
 use crate::world_map::{Blend, GroundSet, VOXELS_PER_POINT, keeps_own_place};
 
+use super::filled::FillVoxel;
 use super::{DEEP_ROCK, Planet, SNOW, STRATA_DEPTH};
+use crate::fill;
 use crate::world_map::voxels;
 
 /// What the ground is made of, topmost first, as (depth at which the layer ends in Voxels,
@@ -117,8 +119,40 @@ fn surface_end(row: &biomes::Biome) -> f64 {
     f64::from(row.strata[0].0)
 }
 
+/// Whether the skin of vines (#530) covers the bare rock at `depth` Voxels below the ground, in
+/// a Biome with `vines` on its steep rock: only near the face of steep ground (`steep`, a rise
+/// over a run), above the sea (`height`), in patches. The ground's face is `depth` straight down
+/// times the steepness from the Voxels seen on it. `point` is the middle of the Voxel, `size`
+/// wide.
+pub(super) fn skinned(
+    planet: &Planet,
+    vines: f64,
+    depth: f64,
+    height: f64,
+    steep: f64,
+    point: [f64; 3],
+    size: f64,
+) -> bool {
+    vines > 0.0
+        && height > VINES_ABOVE
+        && steep >= VINES_STEEP
+        && depth < (VINE_SKIN * steep.min(5.0)).max(size)
+        && vines::covered(
+            planet.map.seed(),
+            point,
+            planet.sea_radius(),
+            size,
+            vines * VINES_SHARE,
+        )
+}
+
+/// The Voxels below the ground that the skin never reaches past, for Voxels `size` wide.
+pub(super) fn skin_reach(size: f64) -> f64 {
+    (VINE_SKIN * 5.0).max(size)
+}
+
 /// Where the subsoil of a row ends.
-fn subsoil_end(row: &biomes::Biome) -> f64 {
+pub(super) fn subsoil_end(row: &biomes::Biome) -> f64 {
     f64::from(row.strata[1].0)
 }
 
@@ -533,8 +567,6 @@ impl<'a> Column<'a> {
         over >= (noise - 0.5) * 2.0 * turf.ragged
     }
 
-    /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
-    /// that the mixing noise picks of the blend there.
     /// The column as the fill (#562) reads it: [`crate::fill::Column::flags`] and `turf_from`.
     pub(super) fn fill_words(&mut self) -> (u32, i32) {
         let rocky = self.rocky();
@@ -561,6 +593,8 @@ impl<'a> Column<'a> {
         )
     }
 
+    /// The Biome of the column's own place, which its ground has below [`frayed_depth`]: the one
+    /// that the mixing noise picks of the blend there.
     pub(super) fn own_biome(&mut self) -> BiomeId {
         if let Some(id) = self.own {
             return id;
@@ -663,6 +697,49 @@ impl<'a> Column<'a> {
         self.rocky() && depth < subsoil_end(biomes::table().get(self.own_biome()))
     }
 
+    /// The Material of the ground of the fill's Voxel `voxel`, under ground `height` (in the
+    /// fill's whole numbers, over the Voxel's altitude): [`fill::material`], with what plain
+    /// ground never has laid over it: a water's bank, the vines on a cliff and a reef.
+    pub(super) fn material_filled(
+        &mut self,
+        rows: &[i32],
+        beds: &[i32],
+        voxel: &FillVoxel,
+        height: i32,
+    ) -> Material {
+        let level = (self.size as u32).trailing_zeros();
+        let seen = fill::seen_depth(level, height - voxel.alt);
+        let cut = fill::FRAYED_DEPTH.max(1 << level) * 256;
+        let column = voxel.column;
+        if seen < fill::STRATA_DEPTH * 256 {
+            let rocky = column.flags >> 16 & fill::ROCKY != 0;
+            let shift = if !rocky && seen < cut { 8 } else { 0 };
+            let row = biomes::table().get(BiomeId((column.flags >> shift & 255) as u8));
+            let depth = f64::from(seen) / 256.0;
+            if self.bank && depth < rivers::BANK_DEPTH {
+                return row.bank;
+            }
+            if rocky && depth < subsoil_end(row) {
+                if self.vined(row.vines, depth) {
+                    return vines::CLIFF_VINE;
+                }
+            } else if self.reefed(row, depth) {
+                return REEF;
+            }
+        }
+        let material = fill::material(rows, beds, column, height, seen, voxel.alt, cut);
+        Material(material)
+    }
+
+    /// Whether a warm sea's reef covers the floor at `depth`, in the Biome of `row`.
+    fn reefed(&mut self, row: &biomes::Biome, depth: f64) -> bool {
+        row.reef_depth > 0
+            && depth < surface_end(row)
+            && self.height < 0.0
+            && self.height > -f64::from(row.reef_depth)
+            && self.patches() < REEF_SHARE
+    }
+
     fn material_with(&mut self, depth: f64, ground: bool) -> Material {
         if depth >= f64::from(STRATA_DEPTH) {
             return DEEP_ROCK;
@@ -693,12 +770,7 @@ impl<'a> Column<'a> {
         {
             return SNOW;
         }
-        if row.reef_depth > 0
-            && depth < surface_end(row)
-            && self.height < 0.0
-            && self.height > -f64::from(row.reef_depth)
-            && self.patches() < REEF_SHARE
-        {
+        if self.reefed(row, depth) {
             return REEF;
         }
         if let Some(turf) = row.turf
@@ -717,23 +789,17 @@ impl<'a> Column<'a> {
         at_depth(&row.strata, depth)
     }
 
-    /// Whether the skin of vines (#530) covers the bare rock at `depth`, in a Biome with `vines`
-    /// on its steep rock: only near the face of steep ground, above the sea, in patches. The
-    /// ground's face is `depth` straight down times the steepness from the Voxels seen on it.
+    /// [`skinned`] for this column's Voxel at `depth`.
     fn vined(&mut self, vines: f64, depth: f64) -> bool {
-        if vines <= 0.0 || self.height <= VINES_ABOVE {
-            return false;
-        }
-        let steep = self.blend.slope * self.steepening;
-        steep >= VINES_STEEP
-            && depth < (VINE_SKIN * steep.min(5.0)).max(self.size)
-            && vines::covered(
-                self.planet.map.seed(),
-                self.point,
-                self.planet.sea_radius(),
-                self.size,
-                vines * VINES_SHARE,
-            )
+        skinned(
+            self.planet,
+            vines,
+            depth,
+            self.height,
+            self.blend.slope * self.steepening,
+            self.point,
+            self.size,
+        )
     }
 
     /// The Material of the beds' layers at `depth` Voxels below the ground (#418), if this

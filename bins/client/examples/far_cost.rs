@@ -49,6 +49,8 @@ use render::lod::{Bands, Horizon, Reach, brick_distance};
 const SEED: u64 = 0xB4A7_A9AC;
 /// The highest parent level: its children are level 12, the last below the Guard's levels.
 const TOP: usize = 13;
+/// #790: where step 1's far view starts. The same as the client's `FAR_FROM`.
+const STEP_1_FROM: f64 = 500.0 * VOXELS_PER_METRE;
 /// What "past 100 m" is: the whole parent brick is further than this from the camera, as the bands
 /// measure it.
 const PAST: f64 = 100.0 * VOXELS_PER_METRE;
@@ -57,15 +59,12 @@ const HEADROOM: f64 = 150.0 * VOXELS_PER_METRE;
 
 /// (name, bias within 100 m, bias past it). The first is today's on the 4090 and draws the most:
 /// every other setting's bricks are among its bricks.
-const SETTINGS: [(&str, f64, f64); 7] = [
+const SETTINGS: [(&str, f64, f64); 3] = [
     ("0.8", 0.8, 0.8),
-    ("1", 1.0, 1.0),
-    ("2", 2.0, 2.0),
-    // A low-end machine runs coarser than the others (`bias_for` in the client).
-    ("3", 3.0, 3.0),
+    // #790: the production rule from 500 m, with the ramp.
+    ("step-1", 0.8, 2.0),
+    // 2 pixels past 100 m at once, as #787 measured it.
     ("0.8/2", 0.8, 2.0),
-    ("1/2", 1.0, 2.0),
-    ("0.8/3", 0.8, 3.0),
 ];
 
 /// The kinds of time: the [`Part`]s, and the ground that the Plant pass of a two-pass level works
@@ -250,8 +249,13 @@ struct Camera {
     at: [f64; 3],
 }
 
-fn bands(near: f64, far: f64) -> Bands {
-    Bands::standard(near).coarser_past(PAST, (far / near).max(1.0))
+fn bands(name: &str, near: f64, far: f64) -> Bands {
+    let factor = (far / near).max(1.0);
+    if name == "step-1" {
+        Bands::standard(near).coarser_past(STEP_1_FROM, factor)
+    } else {
+        Bands::standard(near).coarser_past_at_once(PAST, factor)
+    }
 }
 
 fn length(v: [f64; 3]) -> f64 {
@@ -399,7 +403,7 @@ fn column(
     let memo = Memoized::with_slots(Own::new(source), 4096);
     let sea = planet.sea_radius();
     let width = f64::from(8u32 << level);
-    let settings = SETTINGS.map(|(_, near, far)| bands(near, far));
+    let settings = SETTINGS.map(|(name, near, far)| bands(name, near, far));
     let widest = settings[0];
     let horizon = Horizon::new(sea);
     let reach = Reach {

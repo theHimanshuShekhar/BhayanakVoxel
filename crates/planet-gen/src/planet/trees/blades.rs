@@ -16,14 +16,16 @@
 //!
 //! **The levels.** 0: the blade, [`SHORTEST`] to [`BLADE_REACH`] Voxels high by a clumping field
 //! and the hash, the top Voxel the tip's Material or a flower's, leaning by a Voxel in half of
-//! them. 1: the same blade in Voxels twice as wide, so half as many. 2: no geometry; the ground's
-//! surface Voxel under the column takes the top Voxel's Material. Above 2 the ground keeps its own.
+//! them. 1: the same blade in Voxels twice as wide, so half as many. 2 to [`BUSH_MAX_LEVEL`]: no
+//! geometry; the ground's surface Voxel under the column takes the top Voxel's Material, so that
+//! the grass's tint goes as far as the bushes (#790). Above that the ground keeps its own.
 //!
 //! The floats are `+ - * /`, `sqrt` and comparisons only (ADR 0003).
 
 use brick_store::{Material, VoxelMask};
 
 use super::super::crystals::{dot, unit};
+use super::super::tiles;
 use super::super::*;
 use super::blade_columns::{Columns, Eval, Key, TILE, Tile};
 use super::mangrove::lowest_floor;
@@ -136,14 +138,25 @@ fn clump(seed: u64, face: i32, i: i32, j: i32) -> f64 {
 }
 
 impl Planet {
+    /// Whether the brick at `coord` of mip `level` is wholly over the blades' tips on ground that is
+    /// at `top` at most, in Voxels from the centre.
+    pub(in crate::planet) fn over_blades(level: usize, coord: BrickCoord, top: f64) -> bool {
+        if level > BUSH_MAX_LEVEL || top.is_infinite() {
+            return false;
+        }
+        let samples = Samples::new(level, coord);
+        // The tiles' margin, over which the bounds that the blades are made with are taken.
+        samples.radii().0 > top + tiles::MARGIN + BLADE_REACH + 2.0 * samples.size + SLACK
+    }
+
     /// Whether this Planet grows blades at all.
     pub(in crate::planet) fn blades_on(&self) -> bool {
         self.plants && self.blades && self.cover_density > 0.0
     }
 
     /// Makes the blades of `brick`, the brick at `coord` of mip `level`: air only at levels 0 and
-    /// 1, and at level 2 the Material of the ground's surface Voxels. Does nothing above
-    /// [`COVER_MAX_LEVEL`].
+    /// 1, and from level 2 the Material of the ground's surface Voxels. Does nothing above
+    /// [`BUSH_MAX_LEVEL`].
     pub(in crate::planet) fn grow_blades(
         &self,
         level: usize,
@@ -163,10 +176,10 @@ impl Planet {
         open: Option<&OpenGround>,
         brick: &mut Brick,
     ) {
-        if !self.blades_on() || level > COVER_MAX_LEVEL {
+        if !self.blades_on() || level > BUSH_MAX_LEVEL {
             return;
         }
-        // Blades fill air, and only paint exposed ground at level 2, which a brick of one Material
+        // Blades fill air, and only paint exposed ground from level 2, which a brick of one Material
         // has where air is beside it: a brick with no air takes nothing below level 2.
         if level < COVER_MAX_LEVEL && brick.solid_mask() == [u64::MAX; 8] {
             return;
@@ -212,7 +225,7 @@ impl Planet {
         point: [f64; 3],
         now: Option<Material>,
     ) -> Option<Material> {
-        if !self.blades_on() || level > COVER_MAX_LEVEL {
+        if !self.blades_on() || level > BUSH_MAX_LEVEL {
             return now;
         }
         let size = f64::from(1u32 << level);
@@ -332,7 +345,7 @@ impl Planet {
                 surface: eval.surface,
             };
             let drawn = marks.len();
-            let paint = (level == COVER_MAX_LEVEL).then_some(0.5);
+            let paint = (level >= COVER_MAX_LEVEL).then_some(0.5);
             draw(&blade, level, paint, first, n, &mut marks);
             if marks.len() == drawn {
                 return;
@@ -791,7 +804,7 @@ mod tests {
             };
             let foot = up.map(|u| u * (blade.ground - 1.0));
             if carvers.is_empty() || !planet.carved(foot, (w - 1.0) / 2.0, &carvers, &mut None) {
-                let paint = (level == COVER_MAX_LEVEL).then_some(0.5);
+                let paint = (level >= COVER_MAX_LEVEL).then_some(0.5);
                 draw(&blade, level, paint, first, 8, &mut marks);
             }
         });
@@ -1014,18 +1027,44 @@ mod tests {
                 "{is:?}"
             );
         }
-        assert!(changed(&full, COVER_MAX_LEVEL + 1).is_empty());
+        assert!(changed(&full, BUSH_MAX_LEVEL + 1).is_empty());
         // And a blade stands at about half as many Voxels at level 1: in all, far fewer.
         let zero = changed(&full, 0).len() as f64 / bricks(0).len() as f64;
         let coarse = one.len() as f64 / bricks(1).len() as f64;
         assert!(coarse < 3.0 * zero, "{coarse} a brick against {zero}");
     }
 
+    /// At levels 3 and 4 the ground has the grass's tint (#790), and the two ways to make it give
+    /// the same bytes: the brick, whose plain ground is the whole-number fill with the Plants over
+    /// it, and the Voxel that is asked alone.
+    #[test]
+    fn a_tinted_brick_of_levels_3_and_4_is_the_voxels_asked_one_by_one() {
+        let planet = planet().clone().with_cover_density(1.0);
+        for level in COVER_MAX_LEVEL + 1..=BUSH_MAX_LEVEL {
+            let mut tinted = 0;
+            for coord in bricks(level) {
+                let brick = planet.coarse_brick(level, coord);
+                let samples = Samples::new(level, coord);
+                for at in 0..512 {
+                    let local = [at % 8, at / 8 % 8, at / 64].map(|c| c as u8);
+                    let (point, made) = (samples.at(local), brick.get(local));
+                    assert_eq!(
+                        made,
+                        planet.material_sized(point, samples.size),
+                        "level {level} {coord:?} at {point:?}"
+                    );
+                    tinted += usize::from(made.is_some_and(blade_material));
+                }
+            }
+            assert!(tinted > 30, "level {level}: {tinted}");
+        }
+    }
+
     #[test]
     fn the_point_and_the_brick_agree_and_a_thin_planet_keeps_a_share_of_the_blades() {
         let full = planet().clone().with_cover_density(1.0);
         let thin = planet().clone().with_cover_density(FLOOR);
-        for level in 0..=COVER_MAX_LEVEL {
+        for level in 0..=BUSH_MAX_LEVEL {
             for &coord in bricks(level).iter().step_by(5) {
                 let samples = Samples::new(level, coord);
                 let (bare, with) = grown(&full, level, coord);
@@ -1050,7 +1089,7 @@ mod tests {
     fn a_brick_with_blades_is_never_called_air_nor_is_a_brick_over_it() {
         let full = planet().clone().with_cover_density(1.0);
         let mut with_blades = 0;
-        for level in 0..=COVER_MAX_LEVEL {
+        for level in 0..=BUSH_MAX_LEVEL {
             for coord in bricks(level) {
                 let (bare, with) = grown(&full, level, coord);
                 if with == bare {
@@ -1074,7 +1113,7 @@ mod tests {
     #[test]
     fn the_blades_are_the_same_at_1_4_and_all_threads() {
         let full = planet().clone().with_cover_density(1.0);
-        let coords: Vec<(usize, BrickCoord)> = (0..=COVER_MAX_LEVEL)
+        let coords: Vec<(usize, BrickCoord)> = (0..=BUSH_MAX_LEVEL)
             .flat_map(|level| bricks(level).into_iter().map(move |c| (level, c)))
             .collect();
         let made = |threads: usize| {
@@ -1138,7 +1177,7 @@ mod tests {
         let thin = planet().clone().with_cover_density(FLOOR);
         let edges = edges();
         assert!(!edges.is_empty(), "no grass on a face's edge");
-        let mut coords: Vec<(usize, BrickCoord)> = (0..=COVER_MAX_LEVEL)
+        let mut coords: Vec<(usize, BrickCoord)> = (0..=BUSH_MAX_LEVEL)
             .flat_map(|level| bricks(level).into_iter().map(move |c| (level, c)))
             .collect();
         for &up in places().iter().map(|(_, up)| up).take(2).chain(&edges) {

@@ -2963,6 +2963,10 @@ struct Session<'a> {
     /// the longest any frame was at it, in ms (#577): taking it in, and writing it to the GPU.
     slow_takes: u64,
     longest_take_ms: f64,
+    /// The load measure's frames: how many, and their sums of the wait for the GPU and of the
+    /// GPU time of the draw's own passes, in ms. The wait has the fill's work in it, the passes
+    /// do not.
+    draws: (u64, f64, f64),
     /// The seconds after control at which how coarse the ground near the camera is gets said
     /// (#544); the cold start stops after the last.
     series: Vec<f64>,
@@ -3056,6 +3060,7 @@ impl<'a> Session<'a> {
             nearest_s: None,
             slow_takes: 0,
             longest_take_ms: 0.0,
+            draws: (0, 0.0, 0.0),
             series: Vec::new(),
             scene_used_peak_bytes: 0,
             scene_used_peak_in: String::new(),
@@ -3087,6 +3092,8 @@ impl<'a> Session<'a> {
             .last_ended
             .map_or(Duration::ZERO, |ended| began - ended);
         let edit_before = self.world.edit_taken();
+        // Only the load measure prints its slow publishes, so only it reads the thread's times.
+        let thread_before = self.near_stop.and_then(|_| thread_times());
         let update = if lead {
             self.world.recentre(camera.position)?
         } else {
@@ -3101,10 +3108,44 @@ impl<'a> Session<'a> {
             .gpu
             .frame(camera, self.world.scene(), update.as_ref())?;
         let time = began.elapsed();
+        if self.near_stop.is_some() {
+            self.draws.0 += 1;
+            self.draws.1 += gpu.wait.as_secs_f64() * 1e3;
+            self.draws.2 += gpu.passes.and_then(|p| p.total_ms).unwrap_or(0.0);
+        }
         if update.is_some() {
             let take = followed + gpu.write + gpu.flush + gpu.hardware;
             self.slow_takes += u64::from(take > SLOW_TAKE);
             self.longest_take_ms = self.longest_take_ms.max(take.as_secs_f64() * 1e3);
+            if take > SLOW_TAKE && self.near_stop.is_some() {
+                let ms = |d: Duration| d.as_secs_f64() * 1e3;
+                let (kind, upload_bytes, _) = uploaded(self.world.scene(), update.as_ref());
+                // On the CPU, and ready to run but without one: what is left of the take is
+                // the thread asleep, at a lock or in the driver.
+                let thread = thread_before.zip(thread_times()).map_or_else(
+                    String::new,
+                    |((ran, queued), (ran_after, queued_after))| {
+                        format!(
+                            "; thread on a CPU {:.1} ms, waiting for one {:.1} ms (whole frame)",
+                            ran_after.saturating_sub(ran) as f64 / 1e6,
+                            queued_after.saturating_sub(queued) as f64 / 1e6,
+                        )
+                    },
+                );
+                println!(
+                    "LOAD slow publish: {:.1} ms = recentre {:.1} + writes {:.1} + flush {:.1} + \
+                     hardware {:.1}; {} writes, {} {} bytes, grow {:.1} ms{thread}",
+                    ms(take),
+                    ms(followed),
+                    ms(gpu.write),
+                    ms(gpu.flush),
+                    ms(gpu.hardware),
+                    gpu.writes,
+                    kind,
+                    upload_bytes,
+                    ms(gpu.grow),
+                );
+            }
         }
         let lock_wait = self.look_at_memory();
         if self.quick.is_some() && self.guard_seen.is_none() && self.world.guard_complete() {
@@ -4276,6 +4317,14 @@ const LOAD_NEAREST_M: u16 = 20;
 /// long (#577).
 const SLOW_TAKE: Duration = Duration::from_millis(4);
 
+/// The calling thread's time on a CPU and its time ready to run but waiting for one, in
+/// nanoseconds, where the OS says (Linux).
+fn thread_times() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut fields = text.split_ascii_whitespace();
+    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+}
+
 /// How many of [`NEAR_RADII_M`] the load measure waits for: 25, 50 and 100 m.
 const LOAD_NEAR_RADII: usize = 3;
 
@@ -4305,11 +4354,12 @@ pub fn load_near(
     } = built;
     let mut offscreen = Offscreen::with_backend(resolution, world.scene(), asked.backend)?;
     if let Some((planet, handle)) = &gpu_regions {
-        let (device, queue) = offscreen.device_and_queue();
+        // A device of its own: its submits and writes hold back none of the frame's (#562).
+        let (device, queue) = offscreen.side_device()?;
         let planet = Arc::new(planet.clone());
         let service = render::fill::FillService::new(
-            device,
-            queue,
+            &device,
+            &queue,
             planet.clone(),
             &machine::profile(),
             crate::loader::gpu_maker::SIDE,
@@ -4412,6 +4462,12 @@ pub fn load_near(
         a_brick(t.pack_select_ms),
         a_brick(t.pack_arrive_ms - t.pack_select_ms)
     );
+    let (draws, waited, passes) = session.draws;
+    println!(
+        "LOAD {place}: frames {draws}, each waited {:.0} ms for the GPU, its own passes {:.0} ms",
+        waited / draws.max(1) as f64,
+        passes / draws.max(1) as f64,
+    );
     println!(
         "LOAD {place}: frame-thread publishes over {} ms: {}, longest {:.1} ms",
         SLOW_TAKE.as_millis(),
@@ -4422,11 +4478,12 @@ pub fn load_near(
     let cpu_ns = crate::loader::CPU_MAKE_NS.load(std::sync::atomic::Ordering::Relaxed);
     println!(
         "LOAD {place}: CPU workers' families of level 0: {cpu_families}, {:.1} µs each \
-         ({:.2} worker-s); regions made outside {}, refused {}",
+         ({:.2} worker-s); regions made outside {}, refused {}, taken back by idle workers {}",
         cpu_ns as f64 / 1e3 / cpu_families.max(1) as f64,
         cpu_ns as f64 / 1e9,
         loader.regions.made_outside,
-        loader.regions.refused
+        loader.regions.refused,
+        loader.regions.taken_back
     );
     if let Some((_, handle)) = &gpu_regions {
         for line in handle.report(place) {

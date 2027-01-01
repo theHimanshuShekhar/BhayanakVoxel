@@ -82,7 +82,7 @@ impl HeightMaker<'_> {
 
     /// The ridged corner vectors the pass makes for the tile `key`, which this maker holds.
     pub fn corners_of(&self, key: TileKey) -> u32 {
-        (ridge::boxes(&self.params, &self.checked(key))
+        (ridge::boxes(&self.prepared.params, &self.checked(key))
             .into_iter()
             .flatten())
         .map(|(_, [x, y, z])| (x * y * z) as u32)
@@ -90,13 +90,13 @@ impl HeightMaker<'_> {
     }
 
     pub fn numbers(&self) -> Numbers {
-        let params = &self.params;
+        let params = &self.prepared.params;
         Numbers {
             log2_size: self.map.size().trailing_zeros(),
             arc: params.arc,
             sea_128: params.sea_128,
-            cell_shift: self.strata.cell_shift(),
-            detail_salts: self.salts,
+            cell_shift: self.strata().cell_shift(),
+            detail_salts: self.prepared.salts,
             warp_salts: params.warp_salts,
             warp_amplitudes: params.warp_amplitudes,
             ridge_amplitudes: params.ridge_amplitudes,
@@ -105,13 +105,13 @@ impl HeightMaker<'_> {
             radius_256: params.radius_256,
             radius_half: params.radius_half,
             limits: params.limits,
-            stretch: self.stretch,
+            stretch: self.prepared.stretch,
         }
     }
 
     /// The strata's beds, the same for every batch.
     pub fn beds(&self) -> &[i32] {
-        &self.beds
+        &self.prepared.beds
     }
 
     pub fn glaciers(&self) -> Glaciers {
@@ -205,14 +205,14 @@ impl HeightMaker<'_> {
         let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
         for i in steps(0) {
             for j in steps(1) {
-                let fine = point::point_of(&self.params, &tile, i, j).fine;
+                let fine = point::point_of(&self.prepared.params, &tile, i, j).fine;
                 for a in 0..3 {
                     low[a] = low[a].min(fine[a]);
                     high[a] = high[a].max(fine[a]);
                 }
             }
         }
-        let params = &self.params;
+        let params = &self.prepared.params;
         // Octaves of cells finer than two points are off.
         let finest = 2_i64 << key.level;
         let warp: i64 = [65_536, 16_384, 8192, 4096, 1024]
@@ -249,7 +249,9 @@ impl HeightMaker<'_> {
     pub fn batch(&self, keys: &[TileKey], threads: usize) -> Batch {
         let tiles: Vec<point::Tile> = keys.iter().map(|&k| self.checked(k)).collect();
         let cells = self.cells(&tiles, threads).words;
-        let found = machine::par_map(&tiles, 16, threads, |tile| ridge::boxes(&self.params, tile));
+        let found = machine::par_map(&tiles, 16, threads, |tile| {
+            ridge::boxes(&self.prepared.params, tile)
+        });
         let mut corners = 0_u32;
         let mut boxes = Vec::with_capacity(tiles.len() * RIDGE_OCTAVES);
         for (tile, octaves) in tiles.iter().zip(found) {
