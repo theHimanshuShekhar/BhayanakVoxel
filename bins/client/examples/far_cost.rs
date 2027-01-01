@@ -521,9 +521,7 @@ fn report(
         rounds.len(),
         rounds.len() * columns
     ));
-    table(format!(
-        "place   setting       made       kept    cpu_s  made_saved  cpu_saved   past      g    +-   g_max"
-    ));
+    table("place   setting       made       kept    cpu_s  made_saved  cpu_saved   past      g    +-   g_max".to_string());
     for (place, camera) in cameras.iter().enumerate() {
         let place_name = camera.name;
         let mut today = Tally::default();
