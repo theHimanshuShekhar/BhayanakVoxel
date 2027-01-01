@@ -3,7 +3,7 @@
 This spec is for M8. It gathers what was decided in the talks of the Solar system map ([#602](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/602)) between 2026-12-27 and 2026-12-30. It changes only by PR.
 
 - **How firm it is:** the decisions are made. The numbers are starting points, and the trials below may change them. Nothing here is built. The trials are filed, and the build has one outline ticket ([#694](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/694)), which is split up after them.
-- **When:** the build comes right after multiplayer (M2) and before Debris (M3). See "Order after the showcase" in [`spec.md`](spec.md).
+- **When:** the build comes right after multiplayer (M2) and before Debris (M3). See "Order of the work" in [`spec.md`](spec.md).
 - **Vocabulary:** [`CONTEXT.md`](../CONTEXT.md). Solar system, Planet, Moon, Save, World clock, Rocket, Weather, Exposure, Pack and Home are defined there.
 - **Architecture decisions:** ADR 0003 (clients generate terrain, bit for bit), ADR 0010 (Saves), ADR 0015 (radii) and ADR 0017 (real light and a Grade). "ADRs to write or amend" below lists what M8 changes in them.
 - **Detail behind each part:** the ticket named in its heading. Research: [`solar-planet-kinds`](research/solar-planet-kinds.md), [`solar-life`](research/solar-life.md), [`solar-space-rendering`](research/solar-space-rendering.md), [`solar-flight`](research/solar-flight.md) and [`solar-one-planet-audit`](research/solar-one-planet-audit.md) (#614 to #618).
