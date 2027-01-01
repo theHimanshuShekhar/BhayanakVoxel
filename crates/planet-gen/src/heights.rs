@@ -228,6 +228,15 @@ pub(crate) struct Scratch {
     block: ice::IceBlock,
     quad: map::Quad,
     ridge: Option<ridge::Ridge>,
+    corners: ridge::Corners,
+}
+
+#[cfg(test)]
+impl Scratch {
+    /// How many ridge corner vectors this one has worked out.
+    pub(crate) fn corners_made(&self) -> usize {
+        self.corners.made
+    }
 }
 
 /// Makes the tile heights of one Planet.
@@ -418,6 +427,7 @@ impl<'a> HeightMaker<'a> {
             block,
             quad,
             ridge,
+            corners,
         } = scratch;
         let mut angles: [[Option<(bool, u32, u32)>; TILE]; 2] = [[None; TILE]; 2];
         let points: Vec<point::Point> = steps
@@ -455,7 +465,7 @@ impl<'a> HeightMaker<'a> {
             let ridged = if ridge_share > 0 {
                 ridge
                     .get_or_insert_with(|| {
-                        ridge::Ridge::new(&self.texels, params, tile.level, low, high)
+                        ridge::Ridge::new(&self.texels, params, tile.level, low, high, corners)
                     })
                     .height(params, p.at)
             } else {
