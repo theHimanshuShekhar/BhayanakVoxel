@@ -495,11 +495,24 @@ fn seen_near(job: &Job) -> bool {
     !job.near && !job.outside && job.distance < NEAR_VIEW
 }
 
+/// How near the camera, all round, ground is made before anything farther than [`NEAR_VIEW`] or
+/// ahead and coarser (#562): 50 m, the ground that fills the frame when the player turns. A brick
+/// behind the camera and outside the near bubble would else wait for every brick in the view cone,
+/// anywhere on the Planet: about 1,200 bricks within 50 m stood coarse all through the fill. A
+/// distance of the game, as [`NEAR_VIEW`] is.
+const AROUND: f64 = 50.0 * VOXELS_PER_METRE;
+
+/// Whether `job` is of the step after [`seen_near`]: out of the view cone (so outside the near
+/// bubble) and within [`AROUND`]. Without a view (a stepped loader) no job is.
+fn close_behind(job: &Job) -> bool {
+    job.outside && job.distance < AROUND
+}
+
 /// The levels by which `job` is coarser than [`COARSE_FIRST_OVER`] allows: what orders it
-/// coarsest first. None for a brick in the near bubble or of the middle step ([`seen_near`]),
-/// which are by distance alone (#459, #587).
+/// coarsest first. None for a brick in the near bubble, of the middle step ([`seen_near`]) or
+/// [`close_behind`], which are by distance alone (#459, #587, #562).
 fn coarse_rank(job: &Job) -> u8 {
-    if job.near || seen_near(job) {
+    if job.near || seen_near(job) || close_behind(job) {
         0
     } else {
         job.too_coarse.saturating_sub(COARSE_FIRST_OVER)
@@ -516,9 +529,9 @@ fn plant_waits(job: &Job) -> bool {
     job.plant && (job.near || coarse_rank(job) > 0)
 }
 
-/// The most urgent class, in it the near bubble, then the middle step ([`seen_near`]), then the
-/// highest [`coarse_rank`], then in the view cone, then the nearest, is greatest, for the max-heap
-/// that [`BinaryHeap`] is (#430, #459, #544, #587). A Plant pass
+/// The most urgent class, in it the near bubble, then the middle step ([`seen_near`]), then what
+/// is [`close_behind`], then the highest [`coarse_rank`], then in the view cone, then the nearest,
+/// is greatest, for the max-heap that [`BinaryHeap`] is (#430, #459, #544, #587). A Plant pass
 /// (#431) that [`plant_waits`] comes after the ground jobs beside it whatever their distance, and
 /// any other after the ground at its own distance.
 impl Ord for Job {
@@ -527,6 +540,7 @@ impl Ord for Job {
             .cmp(&other.class)
             .then_with(|| self.near.cmp(&other.near))
             .then_with(|| seen_near(self).cmp(&seen_near(other)))
+            .then_with(|| close_behind(self).cmp(&close_behind(other)))
             .then_with(|| coarse_rank(self).cmp(&coarse_rank(other)))
             .then_with(|| other.outside.cmp(&self.outside))
             .then_with(|| plant_waits(other).cmp(&plant_waits(self)))
@@ -2910,6 +2924,44 @@ mod tests {
             .map(|j| j.key.1.0[0])
             .collect();
         assert_eq!(order, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn ground_close_behind_the_camera_does_not_wait_for_the_far_field() {
+        // The camera looks along +x. A brick 40 m behind it was made after every brick in the
+        // view cone anywhere: it stood coarse for as long as the world was filling (#562).
+        let bands = Bands::standard(1.0);
+        let at = |level: usize, metres: f64, x: i32| {
+            // The brick of `level` whose middle is `metres` along x, known by `x` in `ticket`.
+            let size = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
+            let coord = (metres * VOXELS_PER_METRE / size).floor() as i32;
+            Job {
+                key: (level, BrickCoord([coord, 0, 0])),
+                ticket: x as u64,
+                ..job(0.0, 0)
+            }
+        };
+        let jobs = vec![
+            at(9, 3_000.0, 4), // far ahead and very coarse
+            at(3, 300.0, 5),   // ahead, past NEAR_VIEW
+            at(1, -40.0, 3),   // close behind
+            at(3, 150.0, 2),   // ahead, within NEAR_VIEW
+            at(1, 10.0, 1),    // in the near bubble
+            at(1, -80.0, 6),   // behind, not close
+        ];
+        let mut queue = reordered(
+            jobs,
+            Viewpoint {
+                camera: [0.0; 3],
+                view: Some([1.0, 0.0, 0.0]),
+                bands,
+                reach: Reach::NONE,
+            },
+        );
+        let order: Vec<u64> = std::iter::from_fn(|| queue.pop())
+            .map(|j| j.ticket)
+            .collect();
+        assert_eq!(order, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
