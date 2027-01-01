@@ -479,7 +479,11 @@ impl PartialOrd for Job {
 /// and is refined first, coarsest first (#430); one within it is ordered nearest first, so that the
 /// ground a few hundred metres out does not wait for the whole far ring to come within a level.
 /// A count of band levels, not a distance, so it follows the speed and the machine's profile.
-pub const COARSE_FIRST_OVER: u8 = 2;
+///
+/// Four (#562), it was two. What is two to four levels too coarse far out is no longer a huge block
+/// on the screen, and there is so much of it on the 4090 PC that the ground behind the player and
+/// the view past 200 m waited minutes for it (`docs/research/region-jobs-slow-562.md`).
+pub const COARSE_FIRST_OVER: u8 = 4;
 
 /// How far out what the player looks at is made sharp before all else but the near bubble (#587):
 /// 200 m in view. The step is nearest first, so the 100 m the user wants first still comes first.
@@ -2851,19 +2855,19 @@ mod tests {
     }
 
     #[test]
-    fn a_far_brick_more_than_two_levels_too_coarse_does_not_wait_behind_the_level_two_band() {
+    fn a_far_brick_past_the_limit_too_coarse_does_not_wait_behind_the_level_two_band() {
         // The low end's bands (bias 1.95): `floor(2)` is 105 m, `floor(3)` 211 m. A level-3 brick
-        // at 205 m (past NEAR_VIEW) is 1 level too coarse, in the level-2 band; a level-9 brick of
-        // the far ring at 2 km is 3 levels too coarse, and comes before it. Ground in the near
+        // at 205 m (past NEAR_VIEW) is 1 level too coarse, in the level-2 band; a level-11 brick of
+        // the far ring at 2 km is 5 levels too coarse, and comes before it. Ground in the near
         // bubble (10 m) comes before both (#459).
         let bands = Bands::standard(1.95);
         let ground = job_for(bands, Class::Drawn, 1, 10.0 * 20.0, 1);
         let middle = job_for(bands, Class::Drawn, 3, 205.0 * 20.0, 2);
-        let far = job_for(bands, Class::Drawn, 9, 2_000.0 * 20.0, 3);
+        let far = job_for(bands, Class::Drawn, 11, 2_000.0 * 20.0, 3);
         assert_eq!(bands.level_at(ground.distance, LEVELS - 1), 0);
         assert_eq!(bands.level_at(middle.distance, LEVELS - 1), 2);
         assert_eq!(middle.too_coarse, 1);
-        assert_eq!(far.too_coarse, 3);
+        assert_eq!(far.too_coarse, COARSE_FIRST_OVER + 1);
         assert!(ground.near && !middle.near && !far.near);
         let mut queue = BinaryHeap::from([middle, far, ground]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
@@ -2873,21 +2877,21 @@ mod tests {
     }
 
     #[test]
-    fn ground_within_two_levels_of_its_band_comes_nearest_first_outside_the_bubble() {
+    fn ground_within_the_limit_of_its_band_comes_nearest_first_outside_the_bubble() {
         // With the real bands, 300 m is level 2's and 2 km level 5's. A level-3 brick at 300 m
-        // (1 level too coarse) comes before a level-7 brick at 2 km (2 too coarse), so the middle
-        // distance does not wait for the far ring to come within a level (#544); a level-8 brick
-        // at 2 km (3 too coarse) is still refined first.
+        // (1 level too coarse) comes before a level-9 brick at 2 km (4 too coarse), so the middle
+        // distance does not wait for the far ring to come within a level (#544); a level-10 brick
+        // at 2 km (5 too coarse) is still refined first.
         let bands = Bands::standard(1.0);
         let middle = job_for(bands, Class::Drawn, 3, 300.0 * 20.0, 1);
-        let two = job_for(bands, Class::Drawn, 7, 2_000.0 * 20.0, 2);
-        let three = job_for(bands, Class::Drawn, 8, 2_000.0 * 20.0, 3);
+        let within = job_for(bands, Class::Drawn, 9, 2_000.0 * 20.0, 2);
+        let over = job_for(bands, Class::Drawn, 10, 2_000.0 * 20.0, 3);
         assert_eq!(
-            (middle.too_coarse, two.too_coarse, three.too_coarse),
-            (1, 2, 3)
+            (middle.too_coarse, within.too_coarse, over.too_coarse),
+            (1, COARSE_FIRST_OVER, COARSE_FIRST_OVER + 1)
         );
-        assert!(!middle.near && !two.near && !three.near);
-        let mut queue = BinaryHeap::from([two, middle, three]);
+        assert!(!middle.near && !within.near && !over.near);
+        let mut queue = BinaryHeap::from([within, middle, over]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
             .map(|j| j.key.1.0[0])
             .collect();
@@ -2962,7 +2966,7 @@ mod tests {
             plant: true,
             ..job_for(bands, Class::Drawn, 9, 1_000.0 * 20.0, 4)
         };
-        assert_eq!(ring.too_coarse, COARSE_FIRST_OVER);
+        assert!(ring.too_coarse <= COARSE_FIRST_OVER);
         assert!(far.too_coarse > trees.too_coarse && trees.too_coarse > COARSE_FIRST_OVER);
         let mut queue = BinaryHeap::from([trees, far, ring, near]);
         let order: Vec<i32> = std::iter::from_fn(|| queue.pop())
@@ -2987,14 +2991,14 @@ mod tests {
             }
         };
         let jobs = vec![
-            at(5, 900.0, 8),    // ahead, past VIEW_WIDE, about at its level
-            at(9, -3_000.0, 7), // behind, far too coarse
-            at(1, -80.0, 6),    // behind, not close
-            at(3, 300.0, 5),    // ahead, past NEAR_VIEW, about at its level
-            at(1, -40.0, 4),    // close behind
-            at(9, 3_000.0, 3),  // ahead, far too coarse
-            at(3, 150.0, 2),    // ahead, within NEAR_VIEW
-            at(1, 10.0, 1),     // in the near bubble
+            at(5, 900.0, 8),     // ahead, past VIEW_WIDE, about at its level
+            at(11, -3_000.0, 7), // behind, far too coarse
+            at(1, -80.0, 6),     // behind, not close
+            at(3, 300.0, 5),     // ahead, past NEAR_VIEW, about at its level
+            at(1, -40.0, 4),     // close behind
+            at(11, 3_000.0, 3),  // ahead, far too coarse
+            at(3, 150.0, 2),     // ahead, within NEAR_VIEW
+            at(1, 10.0, 1),      // in the near bubble
         ];
         let mut queue = reordered(
             jobs,
@@ -3029,9 +3033,9 @@ mod tests {
         };
         const BACKLOG: u64 = 30;
         const BEHIND: u64 = 10;
-        // The backlog, 3 km ahead, and the ground 30 m to 48 m behind.
+        // The backlog, 3 km and more ahead, and the ground 30 m to 48 m behind.
         let mut jobs: Vec<Job> = (0..BACKLOG)
-            .map(|i| at(9, 3_000.0, i, i as i32 - 15))
+            .map(|i| at(11, 3_000.0 + 820.0 * (i / 6) as f64, i, (i % 6) as i32 - 3))
             .collect();
         jobs.extend((0..BEHIND).map(|i| at(1, -30.0 - 2.0 * i as f64, 100 + i, 0)));
         let mut queue = BinaryHeap::from(jobs);
@@ -3086,8 +3090,8 @@ mod tests {
                 at(1, side * (5.0 + 2.0 * i as f64), i as u64)
             })
             .collect();
-        jobs.push(at(9, 3_000.0, 100));
-        jobs.push(at(9, -3_000.0, 101));
+        jobs.push(at(11, 3_000.0, 100));
+        jobs.push(at(11, -3_000.0, 101));
         let mut turns = 0;
         let mut first_far = None;
         let mut queue = BinaryHeap::from(jobs);
@@ -3963,18 +3967,18 @@ mod tests {
 
     #[test]
     fn what_is_looked_at_comes_first_but_after_the_near_bubble_and_the_coarse_ground() {
-        let bands = bands();
+        let bands = Bands::standard(1.0);
         let camera = [4.0; 3];
-        // The near bubble ends 32 Voxels out, and levels 1 and 2 are wanted within 256.
+        // The near bubble ends 26 m out.
         let jobs = [
             // Behind, in the near bubble.
             (1, BrickCoord([-2, 0, 0])),
-            // Behind, far too coarse: level 9 is drawn 200 m out, where about level 6 is wanted.
+            // Behind, far too coarse: level 9 is drawn 205 m out, where about level 1 is wanted.
             (9, BrickCoord([-2, 0, 0])),
-            // Behind, at about its level, 220 m out (past NEAR_VIEW).
-            (6, BrickCoord([-9, 0, 0])),
+            // Behind, at about its level, 211 m out (past NEAR_VIEW).
+            (4, BrickCoord([-34, 0, 0])),
             // Ahead and farther, at about its level.
-            (6, BrickCoord([12, 0, 0])),
+            (4, BrickCoord([48, 0, 0])),
         ];
         let order = |view| {
             let jobs = jobs
