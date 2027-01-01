@@ -155,7 +155,7 @@ The high view has a flight only.
 | --- | --- | --- |
 | mountains-mix, coast-mix | `mix` | two-2: base, fade |
 | forest-canopy, coast-canopy | `canopy` | two-3 and two-2: base |
-| forest-cover | `cover` | two-2: base |
+| forest-cover | `cover,trunk-leaf` | two-2: base |
 
 The `mix`, `canopy` and `cover` runs need this branch (`proto/far-view-session-2`). Each needs its own load.
 The mixes are last because their proof pictures showed next to no gain, and a river lost its water.
