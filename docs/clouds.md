@@ -19,7 +19,7 @@ The Planet gets a sky that changes: soft, lit Clouds you can fly through, rain, 
 - **The cost** (#324). About 8% of the frame, adaptive, between a floor (quarter resolution, one octave, no cache) and a ceiling (up to full resolution, three octaves, the full cache, cascades). The cloud passes took 0.15–0.29 ms at quarter resolution on the 4090 in the spike.
 - **The sun** (#329). One time of day for the whole Planet, but the sun's path is tilted by the latitude of the point under the camera, at every height, and the date (owner, 2026-12-04, on #326).
 - **The ground** (#325). Streaks and flakes near the camera, shafts in the cloud pass far away, lightning, a deterministic wetness field, snow cover and autumn colour as shading, and one Weather wind for the clouds and the Plants.
-- **The build** (#331). Slices 1, 2 and 3a are built. The rest (#341 to #347) starts when the first of the three lanes is free ([`spec.md`](spec.md), "Order of the work"). The Sound of Weather (#348) comes with sound, after #674, #675 and #676.
+- **The build** (#331). Slices 1, 2 and 3a are built. The rest (#341 to #347) belongs to the home Planet's world and visuals, and may start beside the far view and the light where it does not touch the same code ([`spec.md`](spec.md), "Order of the work"). The Sound of Weather (#348) comes with sound, after #674, #675 and #676.
 
 ## What a Cloud and Weather are
 
@@ -489,7 +489,7 @@ This wayfinder map writes what Weather sounds like. The engine has no audio stac
 
 ## The build slices (#331)
 
-Slices 1, 2 and 3a are built. The rest starts when the first of the three lanes (loading, saves, the first optimisation pass) is free: [`spec.md`](spec.md), "Order of the work" (2026-12-30). It replaces the order that #331 gave.
+Slices 1, 2 and 3a are built. The rest belongs to the home Planet's world and visuals: [`spec.md`](spec.md), "Order of the work" (2027-01-01). It replaces the order that #331 gave.
 
 Visible clouds come first. #331 gave six slices. The review of this record (2026-12-04) split the big ones into tickets of a reviewable size, which keep the slice's number. Each merges on green CI and its own checks; the labelled ones also take their own 4090 run, and besides those the usual group run happens once per 3–4 merged tickets (`docs/agents/benchmarking.md`; the run at the end was dropped by the owner on 2026-12-11).
 
