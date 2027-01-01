@@ -9,6 +9,18 @@ use render::{Offscreen, Scene};
 use super::super::{Arrival, Bands, BrickStore, Loader};
 use super::*;
 
+/// [`families`] of the whole ask, with no stop said.
+fn all_families(
+    planet: &Planet,
+    ask: &RegionAsk,
+    fill: &RegionFill,
+    skin: bool,
+    counters: &Counters,
+) -> Vec<Family> {
+    let stop = AtomicBool::new(false);
+    families(planet, ask, fill, skin, counters, &stop).expect("no stop")
+}
+
 /// Points of the sea's surface east of the Spawn that have sea under them.
 fn sea_points(planet: &Planet) -> impl Iterator<Item = [f64; 3]> {
     let sea = planet.sea_radius();
@@ -119,8 +131,8 @@ fn the_gpu_and_the_cpu_fill_give_the_same_families_and_no_false_answer() {
                 cpu_fill(&planet, box3, machine::threads())
             };
             assert!(from_gpu == from_cpu, "the fills differ: {box3:?}");
-            let made = families(&planet, ask, &from_gpu, false, &counters);
-            let again = families(&planet, ask, &from_cpu, false, &counters);
+            let made = all_families(&planet, ask, &from_gpu, false, &counters);
+            let again = all_families(&planet, ask, &from_cpu, false, &counters);
             assert!(
                 format!("{made:?}") == format!("{again:?}"),
                 "the families differ: {box3:?}"
@@ -247,8 +259,7 @@ fn asks_of_both_kinds(
             };
             let kind = usize::from(skin);
             let holds = || {
-                // Level 8 has no skin to look for.
-                if skin && ask.region.level < 8 {
+                if skin {
                     skin_in(&families_by_the_processor(source, &ask)) > 0
                 } else {
                     cpu_fill(planet, box_of(&ask, false), machine::threads()).mixed() > 0
@@ -388,8 +399,9 @@ fn the_maker_gives_the_processors_families_at_every_level_it_takes() {
     let counters = Counters::default();
     let source = PlanetSource::new((*planet).clone());
     let places = steep_vined(&planet);
-    let levels = (0..).take_while(|&level| planet.fills(level)).count();
-    for level in 0..levels {
+    let filled_levels = (0..).take_while(|&level| planet.fills(level)).count();
+    assert!(filled_levels >= LEVELS_TAKEN, "{filled_levels}");
+    for level in 0..LEVELS_TAKEN {
         let [bare, skinned] = asks_of_both_kinds(&planet, &source, &places, level);
         let mut work = Vec::new();
         for (ask, skin) in [(bare, false), (skinned, true)] {
@@ -447,7 +459,7 @@ fn the_maker_gives_the_processors_families_at_every_level_it_takes() {
         let mut painted = 0;
         for threads in [1, 4, machine::threads()] {
             let made = machine::par_map(&work, 1, threads, |(ask, fill, skin, _)| {
-                families(&planet, ask, fill, *skin, &counters)
+                all_families(&planet, ask, fill, *skin, &counters)
             });
             for (made, (ask, _, skin, truth)) in made.iter().zip(&work) {
                 let said = format!("level {level}, skin {skin}, {:?}", ask.region.coord);
@@ -466,16 +478,14 @@ fn the_maker_gives_the_processors_families_at_every_level_it_takes() {
             "level {level}: {} regions, {painted} Voxels of skin",
             work.len()
         );
-        // Above level 5 the test Planet may lack a kind of region, and level 8 has no skin.
-        if level <= 5 {
-            assert_eq!(
-                of_both_kinds, 2,
-                "level {level}: a kind of region is missing"
-            );
-            assert!(painted > 0, "level {level}: no skin compared");
-        }
+        assert_eq!(
+            of_both_kinds, 2,
+            "level {level}: a kind of region is missing"
+        );
+        assert!(painted > 0, "level {level}: no skin compared");
     }
-    assert!(!maker.takes(levels));
+    // The levels from there up are the processor's, though the fill could make them.
+    assert!(!maker.takes(LEVELS_TAKEN));
     let shared = handle.shared.clone();
     handle.stop();
     assert_gone(&shared);
@@ -526,7 +536,7 @@ fn a_builder_panic_is_answered_and_no_builder_at_all_is_gone() {
         wanted: AtomicUsize::new(0),
         levels: AtomicUsize::new(0),
         most_wanted: AtomicUsize::new(0),
-        queued: Mutex::default(),
+        waiting: Waiting::default(),
         builders: AtomicUsize::new(0),
         counters: Counters::default(),
         service: Mutex::default(),
@@ -535,25 +545,15 @@ fn a_builder_panic_is_answered_and_no_builder_at_all_is_gone() {
         stopping: Default::default(),
     });
     let (done, answers) = mpsc::channel();
-    let (work, to_build) = mpsc::channel::<Work>();
     let (messages, _inbox) = mpsc::channel();
     let mut gpu = GpuMaker {
         messages,
         done: answers,
         shared: shared.clone(),
     };
-    spawn_builder(Arc::new(Mutex::new(to_build)), done.clone(), shared.clone());
+    spawn_builder(done.clone(), shared.clone());
     let send = |ask: &RegionAsk, fill: &RegionFill| {
-        queued(&shared).insert(ask.id);
-        let sent = work.send(Work {
-            planet: planet.clone(),
-            ask: ask.clone(),
-            fill: fill.clone(),
-            skin: false,
-            asked: Instant::now(),
-            filled: Instant::now(),
-        });
-        sent.expect("a builder");
+        shared.waiting.add(work_of(&planet, ask, fill));
     };
     let mut answer = || {
         let until = Instant::now() + Duration::from_secs(60);
@@ -571,33 +571,144 @@ fn a_builder_panic_is_answered_and_no_builder_at_all_is_gone() {
         matches!(&refused, MakerPoll::Done(d) if d.id == 7 && d.families.is_none()),
         "{refused:?}"
     );
-    // A cancelled one is not built, and leaves nothing behind.
-    let cancelled = RegionAsk {
-        id: 9,
-        ..good.clone()
-    };
-    queued(&shared).insert(9);
-    queued(&shared).remove(&9);
-    work.send(Work {
-        planet: planet.clone(),
-        ask: cancelled,
-        fill: fill.clone(),
-        skin: false,
-        asked: Instant::now(),
-        filled: Instant::now(),
-    })
-    .expect("a builder");
+    // One taken back before it waits is not built.
+    assert!(shared.waiting.withdraw(9));
+    send(
+        &RegionAsk {
+            id: 9,
+            ..good.clone()
+        },
+        &fill,
+    );
     send(&good, &fill);
     let made = answer();
     assert!(
         matches!(&made, MakerPoll::Done(d) if d.id == 8 && d.families.is_some()),
         "{made:?}"
     );
-    assert!(queued(&shared).is_empty());
+    assert!(shared.waiting.lock().waiting.is_empty());
+    assert!(shared.waiting.lock().begun.is_empty());
     // The builder ends; the test still holds a sender of answers.
-    drop(work);
+    shared.waiting.close();
     assert!(matches!(answer(), MakerPoll::Gone));
     drop(done);
+}
+
+/// A region that waits for a builder, as the dispatch thread gives it one.
+fn work_of(planet: &Arc<Planet>, ask: &RegionAsk, fill: &RegionFill) -> Work {
+    Work {
+        planet: planet.clone(),
+        ask: ask.clone(),
+        fill: fill.clone(),
+        skin: false,
+        asked: Instant::now(),
+        filled: Instant::now(),
+    }
+}
+
+/// A plain region of coarse level `level` at the Spawn, with its fill.
+fn coarse(planet: &Planet, level: usize) -> (RegionAsk, RegionFill) {
+    let spawn = planet.spawn();
+    let at = spawn.map(|c| (c / f64::from(64u32 << level)).floor() as i32);
+    (0..125)
+        .find_map(|step| {
+            let offset = [step % 5 - 2, step / 5 % 5 - 2, step / 25 - 2];
+            let coord: [i32; 3] = std::array::from_fn(|a| at[a] + offset[a]);
+            let ask = RegionAsk {
+                id: 0,
+                region: Region {
+                    level,
+                    coord,
+                    shift: 3,
+                },
+                epoch: 0,
+                urgency: 0,
+                families: (0..64)
+                    .map(|i| FamilyAsk {
+                        parent: BrickCoord(std::array::from_fn(|a| {
+                            coord[a] * 4 + [i % 4, i / 4 % 4, i / 16][a]
+                        })),
+                        held: 0,
+                    })
+                    .collect(),
+            };
+            let box3 = box_of(&ask, false);
+            planet.plain(box3).ok()?;
+            let fill = cpu_fill(planet, box3, machine::threads());
+            (fill.mixed() > 0).then_some((ask, fill))
+        })
+        .expect("a plain coarse region by the Spawn")
+}
+
+/// The builders take the most urgent region that waits, not the one that came first, and a worker
+/// gets back none that a builder has taken up.
+#[test]
+fn builders_take_the_most_urgent_region_and_a_region_they_have_is_not_given_back() {
+    let planet = Arc::new(Planet::new(WorldMap::for_tests(crate::SEED)));
+    let (ask, fill) = coarse(&planet, 2);
+    let waiting = Waiting::default();
+    for (id, urgency) in [(0, 30), (1, 10), (2, 20), (3, 10), (4, 40)] {
+        let ask = RegionAsk {
+            id,
+            urgency,
+            ..ask.clone()
+        };
+        waiting.add(work_of(&planet, &ask, &fill));
+    }
+    let next = || waiting.next().map(|work| work.ask.id);
+    assert_eq!(next(), Some(1));
+    assert!(!waiting.withdraw(1), "a builder has it");
+    assert!(waiting.withdraw(4), "it still waits");
+    assert_eq!([next(), next(), next()], [Some(3), Some(2), Some(0)]);
+    waiting.close();
+    assert_eq!(next(), None);
+}
+
+/// A stop waits for no more than the family that each builder has in hand, and every region it
+/// overtakes is answered, as one the processor makes. By count, not by time.
+#[test]
+fn a_stop_makes_at_most_the_family_in_hand_and_gives_every_region_back() {
+    let planet = Arc::new(Planet::new(WorldMap::for_tests(crate::SEED)));
+    let (ask, fill) = coarse(&planet, 2);
+    let (mut maker, handle) = maker();
+    let shared = handle.shared.clone();
+    let builders = shared.builders.load(Ordering::Acquire);
+    let regions = 8 * builders as u64;
+    for id in 0..regions {
+        let ask = RegionAsk { id, ..ask.clone() };
+        shared.waiting.add(work_of(&planet, &ask, &fill));
+    }
+    let made = || shared.counters.families.load(Ordering::Relaxed);
+    let began = Instant::now();
+    while made() == 0 {
+        assert!(began.elapsed() < Duration::from_secs(60), "none made");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // What [`Handle::stop`] says first, said here so that the count is of what comes after it.
+    shared.stopping.store(true, Ordering::Release);
+    let before = made();
+    handle.stop();
+    let after = made();
+    assert!(
+        after - before <= builders as u64,
+        "{builders} builders made {} families after the stop",
+        after - before
+    );
+    assert_gone(&shared);
+    let mut answered = std::collections::BTreeMap::new();
+    loop {
+        match maker.poll() {
+            MakerPoll::Done(done) => {
+                let whole = done.families.map(|families| families.len());
+                assert!(whole.is_none_or(|n| n == ask.families.len()), "{whole:?}");
+                assert!(answered.insert(done.id, whole).is_none(), "answered twice");
+            }
+            MakerPoll::Gone => break,
+            MakerPoll::NotYet => panic!("a stopped maker is gone"),
+        }
+    }
+    assert_eq!(answered.len() as u64, regions, "a region was lost");
+    assert!(answered.values().any(Option::is_none), "the stop came late");
 }
 
 #[test]
@@ -722,7 +833,7 @@ fn the_panel_says_what_is_in_use_and_why() {
     );
     assert_eq!(
         said(on(Why::Setting), Some(MakerState::Running)),
-        "GPU, 3,120 regions; processor, 1,000,410 (sea, water, caves and far ground)"
+        "GPU, 3,120 regions; processor, 1,000,410 (sea, water, caves and the farthest ground)"
     );
     let lost = RegionCounts { lost: 1, ..counts };
     assert_eq!(

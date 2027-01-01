@@ -1,12 +1,14 @@
 //! The GPU brick fill (#562) behind the loader's region jobs (#768). Where it is wanted
-//! ([`wanted`]) it makes the regions of bricks, of every level that [`Planet::fills`], that are
-//! plain ([`Planet::plain`]) or that only the vines' skin keeps from being plain: there a builder
-//! lays the skin on the fill's bricks ([`Planet::lay_skin`]). It refuses the rest, which the CPU
-//! makes.
+//! ([`wanted`]) it makes the regions of bricks, of the levels below [`LEVELS_TAKEN`] that
+//! [`Planet::fills`], that are plain ([`Planet::plain`]) or that only the vines' skin keeps from
+//! being plain: there a builder lays the skin on the fill's bricks ([`Planet::lay_skin`]). It
+//! refuses the rest, which the CPU makes.
 //!
-//! No call of the maker blocks: it sends and receives on channels. One thread checks and asks
-//! the fill, and a few build the families from what comes back. They read the fill's classes where
-//! the CPU would ask the generator whether a brick is air or solid ([`FillSource`]).
+//! No call of the maker waits for a region: it sends and receives on channels, and holds the lock
+//! of the waiting regions only to change them. One thread checks and asks the fill, and a few
+//! build the families from what comes back, the most urgent region first. They read the fill's
+//! classes where the CPU would ask the generator whether a brick is air or solid
+//! ([`FillSource`]).
 //!
 //! Above level 0 the generator is asked which bricks are solid or air all the way down, as on
 //! the CPU: the fill's classes are those of its own level only. At level 0 the bricks that touch
@@ -14,17 +16,17 @@
 //! classes them ([`render::fill::FillService::ask_edged`]); with `--gpu-edges cpu`, or where the
 //! layer is not plain, the CPU is asked about each one that a family needs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brick_store::{
     Brick, BrickCoord, BrickSource, Family, MakerPoll, RegionAsk, RegionDone, RegionMaker,
-    WaterEntry,
+    WaterEntry, Withdraw,
 };
 use planet_gen::planet::Planet;
 use planet_gen::planet::plain::{NotPlain, Region as Box3};
@@ -186,7 +188,7 @@ pub fn status(decision: Decision, maker: Option<&MakerState>, counts: RegionCoun
             "Processor: the GPU stopped working".to_string()
         }
         Some(MakerState::Running) => format!(
-            "GPU, {} regions; processor, {} (sea, water, caves and far ground){said}",
+            "GPU, {} regions; processor, {} (sea, water, caves and the farthest ground){said}",
             count(counts.made_outside),
             count(counts.made_here),
         ),
@@ -202,6 +204,10 @@ const REASONS: [(NotPlain, &str); 7] = [
     (NotPlain::Vines, "vines"),
     (NotPlain::Level, "level"),
 ];
+
+/// The maker takes the levels of ground below this one (#562). From level 6 up the GPU saves
+/// almost nothing, and one region holds a builder for 0.3 to 0.8 s: the processor makes them.
+const LEVELS_TAKEN: usize = 6;
 
 /// The maker holds what the GPU finishes in this long, at the rate measured: a region it is given
 /// does not wait much longer than this, however slow the GPU is.
@@ -425,14 +431,16 @@ impl BrickSource for FillSource<'_> {
     }
 }
 
-/// The families asked for of one region, from `fill`.
+/// The families asked for of one region, from `fill`; `None` once `stop` is said, which is looked
+/// at before each family, so that a stop waits for no more than the one in hand.
 fn families(
     planet: &Planet,
     ask: &RegionAsk,
     fill: &RegionFill,
     skin: bool,
     counters: &Counters,
-) -> Vec<Family> {
+    stop: &AtomicBool,
+) -> Option<Vec<Family>> {
     let source = FillSource {
         planet,
         fill,
@@ -443,7 +451,14 @@ fn families(
     };
     ask.families
         .iter()
-        .map(|family| Family::make(&source, ask.region.level + 1, family.parent, family.held))
+        .map(|family| {
+            if stop.load(Ordering::Acquire) {
+                return None;
+            }
+            let made = Family::make(&source, ask.region.level + 1, family.parent, family.held);
+            counters.families.fetch_add(1, Ordering::Relaxed);
+            Some(made)
+        })
         .collect()
 }
 
@@ -486,6 +501,7 @@ fn check(planet: &Planet, ask: &RegionAsk, cpu_edges: bool) -> Result<(bool, boo
 }
 
 /// A region that the fill has answered, for a thread to build.
+#[derive(Debug)]
 struct Work {
     planet: Arc<Planet>,
     ask: RegionAsk,
@@ -495,6 +511,79 @@ struct Work {
     filled: Instant,
 }
 
+/// The regions that wait for a builder, and what is known of those that no longer wait.
+#[derive(Debug, Default)]
+struct Queue {
+    /// By urgency, then by id, which is the order of the asks: a builder takes the first.
+    waiting: BTreeMap<(u64, u64), Work>,
+    /// The asks that a builder has taken up and the loader has not had the answer to: they are
+    /// not given back.
+    begun: HashSet<u64>,
+    /// Asks given back before they came to wait: they are not to.
+    withdrawn: HashSet<u64>,
+    /// No more regions come: a builder that finds none ends.
+    closed: bool,
+}
+
+/// The [`Queue`], and the builders that wait at it.
+#[derive(Debug, Default)]
+struct Waiting {
+    queue: Mutex<Queue>,
+    more: Condvar,
+}
+
+impl Waiting {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().expect("no holder panics")
+    }
+
+    fn add(&self, work: Work) {
+        let mut queue = self.lock();
+        let id = work.ask.id;
+        if !queue.withdrawn.remove(&id) {
+            queue.waiting.insert((work.ask.urgency, id), work);
+            self.more.notify_one();
+        }
+    }
+
+    /// The most urgent region that waits, once there is one; `None` if none will come.
+    fn next(&self) -> Option<Work> {
+        let mut queue = self.lock();
+        loop {
+            if let Some((_, work)) = queue.waiting.pop_first() {
+                queue.begun.insert(work.ask.id);
+                return Some(work);
+            }
+            if queue.closed {
+                return None;
+            }
+            queue = self.more.wait(queue).expect("no holder panics");
+        }
+    }
+
+    /// Takes the ask `id` out, and keeps it out, unless a builder has taken it up.
+    fn withdraw(&self, id: u64) -> bool {
+        let mut queue = self.lock();
+        if queue.begun.contains(&id) {
+            return false;
+        }
+        queue.withdrawn.insert(id);
+        queue.waiting.retain(|&(_, waits), _| waits != id);
+        true
+    }
+
+    /// The asks `ids` wait no longer.
+    fn remove(&self, ids: &[u64]) {
+        let mut queue = self.lock();
+        queue.waiting.retain(|&(_, id), _| !ids.contains(&id));
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.more.notify_all();
+    }
+}
+
 #[derive(Debug)]
 struct Shared {
     wanted: AtomicUsize,
@@ -502,8 +591,8 @@ struct Shared {
     levels: AtomicUsize,
     /// The highest `wanted` has been, for the report.
     most_wanted: AtomicUsize,
-    /// The regions that wait for a builder: a cancel takes its id out.
-    queued: Mutex<HashSet<u64>>,
+    /// The regions that wait for a builder.
+    waiting: Waiting,
     /// The threads that build families and are alive: with none, the maker is gone.
     builders: AtomicUsize,
     counters: Counters,
@@ -512,7 +601,8 @@ struct Shared {
     /// The maker's threads, for [`Handle::stop`] to wait for. Not the one that sets the GPU up:
     /// a driver may take long, or for ever, and the caller of `stop` is the frame thread.
     threads: Mutex<Vec<JoinHandle<()>>>,
-    /// Said by [`Handle::stop`] to a setup that is still going.
+    /// Said by [`Handle::stop`] to a setup that is still going, and to the builders, which then
+    /// make no more.
     stopping: AtomicBool,
 }
 
@@ -556,12 +646,11 @@ pub struct Handle {
 pub fn maker() -> (GpuMaker, Handle) {
     let (messages, inbox) = mpsc::channel();
     let (done, answers) = mpsc::channel();
-    let (work, to_build) = mpsc::channel::<Work>();
     let shared = Arc::new(Shared {
         wanted: AtomicUsize::new(0),
         levels: AtomicUsize::new(0),
         most_wanted: AtomicUsize::new(0),
-        queued: Mutex::default(),
+        waiting: Waiting::default(),
         builders: AtomicUsize::new(0),
         counters: Counters::default(),
         service: Mutex::default(),
@@ -569,14 +658,13 @@ pub fn maker() -> (GpuMaker, Handle) {
         threads: Mutex::default(),
         stopping: AtomicBool::new(false),
     });
-    let to_build = Arc::new(Mutex::new(to_build));
     for _ in 0..machine::bulk_threads() {
-        spawn_builder(to_build.clone(), done.clone(), shared.clone());
+        spawn_builder(done.clone(), shared.clone());
     }
     let of_dispatch = shared.clone();
     let thread = std::thread::Builder::new()
         .name("gpu regions".to_string())
-        .spawn(move || dispatch(&inbox, &work, &done, &of_dispatch))
+        .spawn(move || dispatch(&inbox, &done, &of_dispatch))
         .expect("a thread");
     shared.keep(thread);
     let handle = Handle {
@@ -600,7 +688,7 @@ impl Drop for Alive {
     }
 }
 
-fn spawn_builder(work: Arc<Mutex<Receiver<Work>>>, done: Sender<RegionDone>, shared: Arc<Shared>) {
+fn spawn_builder(done: Sender<RegionDone>, shared: Arc<Shared>) {
     shared.builders.fetch_add(1, Ordering::Release);
     let alive = Alive(shared.clone());
     let thread = std::thread::Builder::new()
@@ -608,14 +696,19 @@ fn spawn_builder(work: Arc<Mutex<Receiver<Work>>>, done: Sender<RegionDone>, sha
         .spawn(move || {
             // As the loader's workers, so that the maker takes no CPU from a frame.
             crate::priority::lower_current_thread();
-            build(&work, &done, &alive.0);
+            build(&done, &alive.0);
         })
         .expect("a thread");
     shared.keep(thread);
 }
 
-fn queued(shared: &Shared) -> std::sync::MutexGuard<'_, HashSet<u64>> {
-    shared.queued.lock().expect("no holder panics")
+/// Closes the queue however the dispatch thread ends, so that the builders end.
+struct Closing<'a>(&'a Waiting);
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 /// A region that the fill has been asked for.
@@ -627,12 +720,8 @@ struct Flying {
     since: Instant,
 }
 
-fn dispatch(
-    inbox: &Receiver<Message>,
-    work: &Sender<Work>,
-    done: &Sender<RegionDone>,
-    shared: &Shared,
-) {
+fn dispatch(inbox: &Receiver<Message>, done: &Sender<RegionDone>, shared: &Shared) {
+    let _closing = Closing(&shared.waiting);
     let mut started: Option<(Arc<FillService>, Arc<Planet>)> = None;
     let mut flying: HashMap<u64, Flying> = HashMap::new();
     let mut rate = Rate::default();
@@ -699,10 +788,12 @@ fn dispatch(
             }
             Ok(Message::Cancel(ids)) => {
                 // Dropping the ask stops the fill.
-                for id in ids {
-                    flying.remove(&id);
-                    queued(shared).remove(&id);
+                let mut queue = shared.waiting.lock();
+                for id in &ids {
+                    flying.remove(id);
+                    queue.withdrawn.remove(id);
                 }
+                queue.waiting.retain(|&(_, id), _| !ids.contains(&id));
             }
             // Nobody waits for what is in flight: dropping the asks stops the fill.
             Ok(Message::Stop) => return,
@@ -725,7 +816,7 @@ fn dispatch(
         }
         if lost {
             *shared.state() = MakerState::Stopped("its GPU part ended".to_string());
-            // Ending the thread drops `done`'s last senders once the builders end: `Gone`.
+            // Ending the thread closes the queue: once the builders end, `Gone`.
             return;
         }
         let finished = ready.iter().filter(|(_, fill)| fill.is_some()).count();
@@ -765,9 +856,8 @@ fn dispatch(
                 continue;
             };
             add(&shared.counters.gpu_wait_ns, flies.since);
-            queued(shared).insert(id);
             // With no builder left, the maker says that it is gone.
-            let _ = work.send(Work {
+            shared.waiting.add(Work {
                 planet: planet.clone(),
                 ask: flies.ask,
                 fill,
@@ -779,24 +869,19 @@ fn dispatch(
     }
 }
 
-fn build(work: &Mutex<Receiver<Work>>, done: &Sender<RegionDone>, shared: &Shared) {
-    loop {
-        // The lock is held while waiting: only one thread can be handed the next one anyway.
-        let next = work.lock().expect("no builder panics").recv();
-        let Ok(next) = next else { return };
-        if !queued(shared).remove(&next.ask.id) {
-            continue;
-        }
+fn build(done: &Sender<RegionDone>, shared: &Shared) {
+    while let Some(next) = shared.waiting.next() {
         add(&shared.counters.queue_ns, next.filled);
         let making = Instant::now();
-        // A region that panics here is the CPU's, and the thread goes on.
-        let Ok(made) = catch_unwind(AssertUnwindSafe(|| {
+        // A region that panics here, or that a stop overtakes, is the CPU's; the thread goes on.
+        let Ok(Some(made)) = catch_unwind(AssertUnwindSafe(|| {
             families(
                 &next.planet,
                 &next.ask,
                 &next.fill,
                 next.skin,
                 &shared.counters,
+                &shared.stopping,
             )
         })) else {
             let _ = done.send(RegionDone {
@@ -806,8 +891,6 @@ fn build(work: &Mutex<Receiver<Work>>, done: &Sender<RegionDone>, shared: &Share
             continue;
         };
         add(&shared.counters.make_ns, making);
-        let count = made.len() as u64;
-        shared.counters.families.fetch_add(count, Ordering::Relaxed);
         shared.counters.answered.fetch_add(1, Ordering::Relaxed);
         add(&shared.counters.total_ns, next.asked);
         let _ = done.send(RegionDone {
@@ -831,17 +914,22 @@ impl RegionMaker for GpuMaker {
     }
 
     fn cancel(&mut self, ids: &[u64]) {
-        let mut waiting = queued(&self.shared);
-        for id in ids {
-            waiting.remove(id);
-        }
-        drop(waiting);
+        self.shared.waiting.remove(ids);
         let _ = self.messages.send(Message::Cancel(ids.to_vec()));
+    }
+
+    /// A worker gets back any ask but one that a builder has taken up.
+    fn withdraw(&self) -> Option<Withdraw> {
+        let shared = self.shared.clone();
+        Some(Arc::new(move |id| shared.waiting.withdraw(id)))
     }
 
     fn poll(&mut self) -> MakerPoll {
         match self.done.try_recv() {
-            Ok(done) => MakerPoll::Done(done),
+            Ok(done) => {
+                self.shared.waiting.lock().begun.remove(&done.id);
+                MakerPoll::Done(done)
+            }
             Err(TryRecvError::Empty) if self.shared.builders.load(Ordering::Acquire) == 0 => {
                 MakerPoll::Gone
             }
@@ -871,7 +959,9 @@ impl Handle {
         let fallback = service.stats().fallback;
         let fallen = fallback.is_some();
         // Before it wants any region: which levels it takes.
-        let levels = (0..).take_while(|&level| planet.fills(level)).count();
+        let levels = (0..LEVELS_TAKEN)
+            .take_while(|&level| planet.fills(level))
+            .count();
         self.shared.levels.store(levels, Ordering::Relaxed);
         // The last hold of this thread: once the state says how it went, a stop frees the fill.
         let _ = self.messages.send(Message::Start(service, planet));
@@ -945,8 +1035,9 @@ impl Handle {
         }
     }
 
-    /// Ends the maker: waits for its threads and frees the fill's device. For a run that goes on,
-    /// or ends, after the loader that held the maker is gone. A setup that is still going is not
+    /// Ends the maker: waits for its threads and frees the fill's device. The builders finish the
+    /// family in hand and make no more: a loader that still holds the maker gets
+    /// [`MakerPoll::Gone`], and the processor makes the rest. A setup that is still going is not
     /// waited for: its thread frees what it made when the driver lets it go.
     pub fn stop(self) {
         self.shared.stopping.store(true, Ordering::Release);

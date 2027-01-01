@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use brick_store::{MakerPoll, RegionAsk, RegionMaker};
+use brick_store::{MakerPoll, RegionAsk, RegionMaker, Withdraw};
 
 use super::{Arrival, Job, Sent, Stamps};
 use std::time::Instant;
@@ -15,6 +15,8 @@ pub(super) struct Given {
     pub job: Job,
     /// The Edit epoch it was asked at.
     epoch: u64,
+    /// The urgency it was asked with: less is sooner.
+    urgency: u64,
     given: Instant,
 }
 
@@ -27,13 +29,23 @@ pub(super) struct Lent {
     given: BTreeMap<u64, Given>,
     /// Asks a worker took back, which the maker has yet to be told of.
     taken_back: Vec<u64>,
+    /// How the maker is asked for one back; `None` if any may be taken.
+    withdraw: Option<Withdraw>,
 }
 
 impl Lent {
-    /// For a worker that has nothing to do: the region given last, which the maker is furthest
-    /// from, as a job that only the CPU takes. The maker's answer to it is ignored.
+    /// For a worker that has nothing to do: the least urgent region that the maker has not begun,
+    /// which is the one it is furthest from, as a job that only the CPU takes. The maker's answer
+    /// to it is ignored.
     pub fn take_back(&mut self) -> Option<Job> {
-        let (id, given) = self.given.pop_last()?;
+        let mut order: Vec<(u64, u64)> = (self.given.iter())
+            .map(|(&id, given)| (given.urgency, id))
+            .collect();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        let withdraw = self.withdraw.as_ref();
+        let id = (order.into_iter().map(|(_, id)| id))
+            .find(|&id| withdraw.is_none_or(|withdraw| withdraw(id)))?;
+        let given = self.given.remove(&id)?;
         self.taken_back.push(id);
         let mut job = given.job;
         job.only_the_cpu();
@@ -68,7 +80,10 @@ pub(super) struct Collected {
 
 impl Outside {
     pub fn new(maker: Box<dyn RegionMaker>, book: Book) -> Self {
-        *lock(&book) = Lent::default();
+        *lock(&book) = Lent {
+            withdraw: maker.withdraw(),
+            ..Lent::default()
+        };
         Self {
             maker,
             book,
@@ -88,9 +103,15 @@ impl Outside {
         self.next_id += 1;
         let ask = job.ask(id, shift, epoch, urgency);
         let given = Instant::now();
-        lock(&self.book)
-            .given
-            .insert(id, Given { job, epoch, given });
+        lock(&self.book).given.insert(
+            id,
+            Given {
+                job,
+                epoch,
+                urgency,
+                given,
+            },
+        );
         ask
     }
 
@@ -131,6 +152,7 @@ impl Outside {
                         mut job,
                         epoch,
                         given,
+                        ..
                     }) = given
                     else {
                         continue;

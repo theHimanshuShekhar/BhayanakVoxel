@@ -1,14 +1,18 @@
 //! The GPU and the processor make one ground (#562, ADR 0003): with each maker alone, with both,
-//! and with regions that idle workers take back, at 1, 4 and all threads; and no hole where their
-//! regions meet.
+//! with regions that idle workers take back, and with a GPU that stops in the middle, at 1, 4 and
+//! all threads, at level 0 and at a coarse level; and no hole where their regions meet. Each is a
+//! test of its own, so that they run side by side.
 //!
 //! The places are borders: a region that the maker takes, next to one that it refuses, which the
 //! processor makes by its own rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use brick_store::{BrickCoord, BrickSource, FamilyAsk, MakerPoll, Region, RegionAsk, RegionMaker};
+use brick_store::{
+    BrickCoord, BrickSource, FamilyAsk, MakerPoll, Region, RegionAsk, RegionMaker, Withdraw,
+};
 use planet_gen::planet::{Planet, PlanetSource};
 use planet_gen::world_map::WorldMap;
 use render::fill::{cpu_fill, cpu_fill_edged};
@@ -32,10 +36,12 @@ struct Chosen {
 }
 
 const SHIFT: u32 = 3;
+/// The coarse level looked at besides level 0.
+const COARSE: usize = 2;
 
-fn region_ask(coord: [i32; 3]) -> RegionAsk {
+fn region_ask(level: usize, coord: [i32; 3]) -> RegionAsk {
     let region = Region {
-        level: 0,
+        level,
         coord,
         shift: SHIFT,
     };
@@ -107,28 +113,37 @@ fn directions(planet: &Planet) -> Vec<[f64; 3]> {
 
 /// Whether the maker takes this region, as [`check`] says: whether with the vines' skin, and
 /// whether with the layer beside it.
-fn taken(planet: &Planet, coord: [i32; 3]) -> Result<(bool, bool), NotPlain> {
-    check(planet, &region_ask(coord), false)
+fn taken(planet: &Planet, level: usize, coord: [i32; 3]) -> Result<(bool, bool), NotPlain> {
+    check(planet, &region_ask(level, coord), false)
+}
+
+/// The region of `level` that holds the point `at`, in Voxels of level 0.
+fn region_at(level: usize, at: [f64; 3]) -> [i32; 3] {
+    at.map(|c| (c / f64::from(64u32 << level)).floor() as i32)
 }
 
 /// The regions at the ground of a direction that are on a border of the two makers: each plain one
 /// with a refused face neighbour, that neighbour, and why it is refused. `edged` says whether the
 /// fill also classes the layer beside the plain one.
-fn borders_at(planet: &Planet, at: [f64; 3]) -> Vec<([i32; 3], [i32; 3], NotPlain, bool)> {
-    let home = at.map(|c| (c / 64.0).floor() as i32);
+fn borders_at(
+    planet: &Planet,
+    level: usize,
+    at: [f64; 3],
+) -> Vec<([i32; 3], [i32; 3], NotPlain, bool)> {
+    let home = region_at(level, at);
     let mut found = Vec::new();
     for step in 0..5 * 5 * 5 {
         let offset = [step % 5 - 2, step / 5 % 5 - 2, step / 25 - 2];
         let coord: [i32; 3] = std::array::from_fn(|a| home[a] + offset[a]);
-        let ask = region_ask(coord);
-        let Ok((_, edged)) = taken(planet, coord) else {
+        let ask = region_ask(level, coord);
+        let Ok((_, edged)) = taken(planet, level, coord) else {
             continue;
         };
         let refused: Vec<_> = (0..6)
             .filter_map(|face: usize| {
                 let mut next = coord;
                 next[face / 2] += if face.is_multiple_of(2) { -1 } else { 1 };
-                let why = taken(planet, next).err()?;
+                let why = taken(planet, level, next).err()?;
                 Some((next, why))
             })
             .collect();
@@ -152,14 +167,14 @@ const TRIES: usize = 60;
 
 /// The ground of a direction, and the reasons to refuse a region right by it, if there is a plain
 /// one right by it too: deep in a river's band, say, there is no border to look at.
-fn near(planet: &Planet, up: [f64; 3]) -> Option<([f64; 3], BTreeSet<String>)> {
+fn near(planet: &Planet, level: usize, up: [f64; 3]) -> Option<([f64; 3], BTreeSet<String>)> {
     let camera = ground(planet, up)?;
-    let home = camera.map(|c| (c / 64.0).floor() as i32);
+    let home = region_at(level, camera);
     let asked: Vec<_> = (0..27)
         .map(|step| {
             let offset = [step % 3 - 1, step / 3 % 3 - 1, step / 9 - 1];
             let coord = std::array::from_fn(|a| home[a] + offset[a]);
-            taken(planet, coord)
+            taken(planet, level, coord)
         })
         .collect();
     asked.iter().any(Result::is_ok).then(|| {
@@ -169,9 +184,9 @@ fn near(planet: &Planet, up: [f64; 3]) -> Option<([f64; 3], BTreeSet<String>)> {
 }
 
 /// Places with borders, up to `most` for each reason to refuse and for each kind of edge.
-fn places(planet: &Planet, most: usize) -> (Vec<Place>, BTreeMap<String, usize>) {
+fn places(planet: &Planet, level: usize, most: usize) -> (Vec<Place>, BTreeMap<String, usize>) {
     let ups = directions(planet);
-    let looked = machine::par_map(&ups, 16, machine::threads(), |&up| near(planet, up));
+    let looked = machine::par_map(&ups, 16, machine::threads(), |&up| near(planet, level, up));
     let mut of_kind: BTreeMap<String, usize> = BTreeMap::new();
     let mut tries: BTreeMap<String, usize> = BTreeMap::new();
     let mut places = Vec::new();
@@ -191,7 +206,7 @@ fn places(planet: &Planet, most: usize) -> (Vec<Place>, BTreeMap<String, usize>)
             *tries.entry(why.clone()).or_insert(0) += 1;
         }
         let mut regions: BTreeMap<[i32; 3], bool> = BTreeMap::new();
-        for (plain, refused, why, edged) in borders_at(planet, camera) {
+        for (plain, refused, why, edged) in borders_at(planet, level, camera) {
             let kind = format!("{why:?}, layer {}", if edged { "GPU" } else { "CPU" });
             let n = of_kind.entry(kind).or_insert(0);
             if *n >= most {
@@ -218,8 +233,8 @@ fn places(planet: &Planet, most: usize) -> (Vec<Place>, BTreeMap<String, usize>)
 /// What a family reads as: the content of each child, and the water entries.
 type Reads = BTreeMap<BrickCoord, ([u64; 8], Vec<(BrickCoord, WaterEntry)>)>;
 
-/// The processor's ground, brick by brick, at the children asked of and beside them.
-fn truth(planet: &Planet, places: &[Place]) -> HashMap<BrickCoord, Brick> {
+/// The processor's ground of `level`, brick by brick, at the children asked of and beside them.
+fn truth(planet: &Planet, level: usize, places: &[Place]) -> HashMap<BrickCoord, Brick> {
     let mut coords: Vec<BrickCoord> = Vec::new();
     for region in places.iter().flat_map(|p| &p.regions) {
         let first = region.coord.map(|c| (c << SHIFT) - 1);
@@ -235,15 +250,20 @@ fn truth(planet: &Planet, places: &[Place]) -> HashMap<BrickCoord, Brick> {
     coords.sort_unstable();
     coords.dedup();
     let source = PlanetSource::new(planet.clone());
-    let bricks = machine::par_map(&coords, 1, machine::threads(), |&c| source.brick(0, c));
+    let bricks = machine::par_map(&coords, 1, machine::threads(), |&c| source.brick(level, c));
     coords.into_iter().zip(bricks).collect()
 }
 
-/// A maker every other one of whose answers is late, so that one load has regions that it makes
-/// and regions that idle workers take back from it.
+/// A maker that gives no region back before it has made one, so that one load has regions of both
+/// makers however slow the GPU is. With `late`, every other one of its answers is also held back
+/// for longer than the workers take to run out of work, and it gives back any region: so idle
+/// workers take some however fast the GPU is.
 #[derive(Debug)]
 struct Late {
     maker: GpuMaker,
+    late: bool,
+    /// Whether the loader has had a region from it.
+    made: Arc<AtomicBool>,
     answers: usize,
     held: VecDeque<(Instant, RegionDone)>,
 }
@@ -265,12 +285,21 @@ impl RegionMaker for Late {
         self.maker.cancel(ids);
     }
 
+    fn withdraw(&self) -> Option<Withdraw> {
+        let withdraw = self.maker.withdraw()?;
+        let (made, late) = (self.made.clone(), self.late);
+        Some(Arc::new(move |id| {
+            // A late maker also gives back what it has begun; its answer is then ignored.
+            made.load(Ordering::Relaxed) && (withdraw(id) || late)
+        }))
+    }
+
     fn poll(&mut self) -> MakerPoll {
         loop {
             match self.maker.poll() {
                 MakerPoll::Done(done) => {
                     self.answers += 1;
-                    let late = 300 * u64::from(self.answers.is_multiple_of(2));
+                    let late = 5000 * u64::from(self.late && self.answers.is_multiple_of(2));
                     let due = Instant::now() + Duration::from_millis(late);
                     self.held.push_back((due, done));
                 }
@@ -279,10 +308,14 @@ impl RegionMaker for Late {
             }
         }
         let now = Instant::now();
-        match self.held.iter().position(|(due, _)| *due <= now) {
-            Some(due) => MakerPoll::Done(self.held.remove(due).expect("found").1),
-            None => MakerPoll::NotYet,
+        let Some(due) = self.held.iter().position(|(due, _)| *due <= now) else {
+            return MakerPoll::NotYet;
+        };
+        let done = self.held.remove(due).expect("found").1;
+        if done.families.is_some() {
+            self.made.store(true, Ordering::Relaxed);
         }
+        MakerPoll::Done(done)
     }
 }
 
@@ -294,6 +327,9 @@ enum By {
     Both,
     /// Both, with answers so late that workers take regions back.
     TakenBack,
+    /// The GPU, which is stopped once it has regions; the processor makes what it has not
+    /// answered and all that is left.
+    Stopped,
 }
 
 struct Loaded {
@@ -302,35 +338,76 @@ struct Loaded {
     counts: RegionCounts,
 }
 
-/// Loads every place with one loader, and checks each family against `truth` as it comes: a held
-/// brick has the processor's Voxels; one left out is air, or is said to be solid and is full with
-/// full bricks on all six sides, whoever makes those.
-fn load(
-    planet: &Planet,
-    gpu: &Offscreen,
-    places: &[Place],
-    truth: &HashMap<BrickCoord, Brick>,
-    by: By,
-) -> Loaded {
+/// The places with borders at one level, and the processor's ground there.
+struct Borders {
+    level: usize,
+    planet: Planet,
+    gpu: Offscreen,
+    places: Vec<Place>,
+    truth: HashMap<BrickCoord, Brick>,
+}
+
+fn borders(level: usize) -> Borders {
+    let planet = Planet::new(WorldMap::for_tests(crate::SEED));
+    let gpu = Offscreen::new(64, 36, &Scene::default()).expect("a GPU");
+    let (places, kinds) = places(&planet, level, 2);
+    println!("level {level}, borders: {kinds:?}, {} places", places.len());
+    // Regions with the vines' skin, which the maker's builders lay.
+    let skinned = (places.iter().flat_map(|p| &p.regions))
+        .filter(|r| taken(&planet, level, r.coord).is_ok_and(|(skin, _)| skin))
+        .count();
+    println!("{skinned} regions with the vines' skin");
+    assert!(skinned > 0, "no region with the vines' skin: {kinds:?}");
+    // A border of each way that the processor's own rule differs from the maker's.
+    for reason in ["Water", "Cave"] {
+        assert!(
+            kinds.keys().any(|k| k.starts_with(reason)),
+            "no border with {reason}: {kinds:?}"
+        );
+    }
+    let truth = truth(&planet, level, &places);
+    Borders {
+        level,
+        planet,
+        gpu,
+        places,
+        truth,
+    }
+}
+
+/// Loads every place with one loader, and checks each family against the processor's ground as it
+/// comes: a held brick has the processor's Voxels and water; one left out is air, or is said to be
+/// solid and is full with full bricks on all six sides, whoever makes those.
+fn load(borders: &Borders, by: By) -> Loaded {
+    let Borders {
+        level,
+        planet,
+        gpu,
+        places,
+        truth,
+    } = borders;
+    let level = *level;
     let source = Arc::new(PlanetSource::new(planet.clone()));
     let bands = Bands::with_d0(4096.0);
     let camera = places[0].camera;
     // The workers take one job each before the maker is offered any, and a place has only a few
     // regions: with few workers, both make some of every place, on a machine of any size.
     let mut loader = match by {
-        By::Gpu => Loader::stepped(source, camera, bands),
-        By::Both => Loader::new(source, camera, bands, 2),
-        _ => Loader::new(source, camera, bands, machine::loader_workers()),
+        By::Gpu | By::Stopped => Loader::stepped(source.clone(), camera, bands),
+        By::Both => Loader::new(source.clone(), camera, bands, 2),
+        _ => Loader::new(source.clone(), camera, bands, machine::loader_workers()),
     };
     loader.set_region_jobs(true);
-    let handle = (by != By::Processor).then(|| {
+    let mut handle = (by != By::Processor).then(|| {
         let (maker, handle) = maker();
         let device = gpu.side_device().expect("a second device");
         handle.start_in_background(move || Ok(device), planet.clone());
         assert_eq!(settled(&handle), MakerState::Running);
-        if by == By::TakenBack {
+        if matches!(by, By::Both | By::TakenBack) {
             loader.set_maker(Box::new(Late {
                 maker,
+                late: by == By::TakenBack,
+                made: Arc::default(),
                 answers: 0,
                 held: VecDeque::new(),
             }));
@@ -346,13 +423,22 @@ fn load(
             .regions
             .iter()
             .filter(|r| by != By::Gpu || r.plain)
-            .flat_map(|r| region_ask(r.coord).families)
-            .map(|f| (1, f.parent))
+            .flat_map(|r| region_ask(level, r.coord).families)
+            .map(|f| (level + 1, f.parent))
             // A family of two places comes once.
             .filter(|(_, parent)| !reads.contains_key(parent))
             .collect();
         loader.sync(place.camera, bands);
         loader.request(&BrickStore::new(), keys.iter().copied(), place.camera);
+        if by == By::Stopped
+            && let Some(handle) = handle.take()
+        {
+            // The maker has the regions from here on, and its stop leaves none of them out.
+            loader.sync(place.camera, bands);
+            let shared = handle.shared.clone();
+            handle.stop();
+            assert_gone(&shared);
+        }
         let began = Instant::now();
         while loader.pending() > 0 {
             assert!(
@@ -361,10 +447,13 @@ fn load(
                 loader.pending()
             );
             loader.sync(place.camera, bands);
+            if by == By::Stopped {
+                loader.step(32);
+            }
             std::thread::sleep(Duration::from_millis(1));
             for arrival in loader.receive(usize::MAX) {
                 let Arrival::Children {
-                    key: (level, parent),
+                    key: (above, parent),
                     bricks,
                     water,
                     plants,
@@ -373,9 +462,13 @@ fn load(
                 else {
                     panic!("{by:?}: only children were asked for");
                 };
-                assert_eq!(level, 1);
+                assert_eq!(above, level + 1);
                 assert!(plants.is_empty());
                 held += bricks.len();
+                let wet: Vec<(BrickCoord, WaterEntry)> = (bricks.iter())
+                    .filter_map(|(c, ..)| Some((*c, source.water(level, *c, &truth[c])?)))
+                    .collect();
+                assert_eq!(water, wet, "{by:?}: other water under {parent:?}");
                 let contents = std::array::from_fn(|i| {
                     let child = parent.children()[i];
                     let real = &truth[&child];
@@ -432,68 +525,113 @@ fn same(one: &Reads, other: &Reads, what: &str) {
     }
 }
 
-#[test]
-fn the_gpu_and_the_processor_make_one_ground_at_1_4_and_all_threads() {
-    let planet = Planet::new(WorldMap::for_tests(crate::SEED));
-    let gpu = Offscreen::new(64, 36, &Scene::default()).expect("a GPU");
-    let (places, kinds) = places(&planet, 2);
-    println!("borders: {kinds:?}, {} places", places.len());
-    // Regions with the vines' skin, which the maker's builders lay.
-    let skinned = (places.iter().flat_map(|p| &p.regions))
-        .filter(|r| taken(&planet, r.coord).is_ok_and(|(skin, _)| skin))
-        .count();
-    println!("{skinned} regions with the vines' skin");
-    assert!(skinned > 0, "no region with the vines' skin: {kinds:?}");
-    // A border of each way that the processor's own rule differs from the maker's.
-    for reason in ["Water", "Cave"] {
-        assert!(
-            kinds.keys().any(|k| k.starts_with(reason)),
-            "no border with {reason}: {kinds:?}"
-        );
-    }
-    let truth = truth(&planet, &places);
-    let all = machine::threads();
-    let mut first: Option<Reads> = None;
-    for threads in machine::thread_counts([1, 4, all]) {
-        machine::with_cores(threads, || {
-            let processor = load(&planet, &gpu, &places, &truth, By::Processor);
-            assert_eq!(processor.counts.made_outside, 0);
-            let one = first.get_or_insert_with(|| processor.reads.clone());
-            assert!(
-                processor.reads == *one,
-                "{threads} threads: the processor alone differs"
-            );
-            for by in [By::Gpu, By::Both] {
-                let loaded = load(&planet, &gpu, &places, &truth, by);
-                assert!(loaded.counts.made_outside > 0, "{by:?}: the GPU made none");
-                if by == By::Gpu {
-                    assert_eq!(loaded.counts.made_here, 0, "{:?}", loaded.counts);
-                } else {
-                    assert!(loaded.counts.made_here > 0, "{:?}", loaded.counts);
-                    assert_eq!(loaded.reads.len(), one.len());
-                }
-                same(one, &loaded.reads, &format!("{by:?} at {threads} threads"));
-                println!(
-                    "{threads} threads, {by:?}: {} families, {} bricks held (processor {}), {:?}",
-                    loaded.reads.len(),
-                    loaded.held,
-                    processor.held,
-                    loaded.counts
-                );
+/// The processor alone, the GPU alone and both make the ground of `level` on `threads` threads.
+fn one_ground(level: usize, threads: usize) {
+    let borders = borders(level);
+    machine::with_cores(threads, || {
+        let processor = load(&borders, By::Processor);
+        assert_eq!(processor.counts.made_outside, 0);
+        for by in [By::Gpu, By::Both] {
+            let loaded = load(&borders, by);
+            assert!(loaded.counts.made_outside > 0, "{by:?}: the GPU made none");
+            if by == By::Gpu {
+                assert_eq!(loaded.counts.made_here, 0, "{:?}", loaded.counts);
+            } else {
+                assert!(loaded.counts.made_here > 0, "{:?}", loaded.counts);
+                assert_eq!(loaded.reads.len(), processor.reads.len());
             }
-        });
-    }
-    // Workers take back what a late maker holds: both make regions of one load.
+            same(&processor.reads, &loaded.reads, &format!("{by:?}"));
+            println!(
+                "level {level}, {threads} threads, {by:?}: {} families, {} bricks held \
+                 (processor {}), {:?}",
+                loaded.reads.len(),
+                loaded.held,
+                processor.held,
+                loaded.counts
+            );
+        }
+    });
+}
+
+/// Workers take back what a late maker holds: both make regions of one load.
+fn taken_back(level: usize) {
+    let borders = borders(level);
     machine::with_cores(4, || {
-        let loaded = load(&planet, &gpu, &places, &truth, By::TakenBack);
+        let processor = load(&borders, By::Processor);
+        let loaded = load(&borders, By::TakenBack);
         let counts = loaded.counts;
         assert!(counts.taken_back > 0, "none was taken back: {counts:?}");
         assert!(counts.made_outside > 0, "the GPU made none: {counts:?}");
-        let one = first.as_ref().expect("the processor's");
-        assert_eq!(loaded.reads.len(), one.len());
-        same(one, &loaded.reads, "taken back");
-        println!("taken back: {counts:?}");
+        assert_eq!(loaded.reads.len(), processor.reads.len());
+        same(&processor.reads, &loaded.reads, "taken back");
+        println!("level {level}, taken back: {counts:?}");
     });
+}
+
+/// The GPU stops with regions in hand, as when the player changes the setting: the processor makes
+/// them, and there is no hole.
+fn stopped(level: usize) {
+    let borders = borders(level);
+    machine::with_cores(4, || {
+        let processor = load(&borders, By::Processor);
+        let loaded = load(&borders, By::Stopped);
+        let counts = loaded.counts;
+        assert_eq!(counts.lost, 1, "{counts:?}");
+        assert!(counts.made_here > 0, "{counts:?}");
+        assert_eq!(loaded.reads.len(), processor.reads.len());
+        same(&processor.reads, &loaded.reads, "stopped");
+        println!("level {level}, stopped: {counts:?}");
+    });
+}
+
+#[test]
+fn level_0_is_one_ground_on_1_thread() {
+    one_ground(0, 1);
+}
+
+#[test]
+fn level_0_is_one_ground_on_4_threads() {
+    one_ground(0, 4);
+}
+
+#[test]
+fn level_0_is_one_ground_on_all_threads() {
+    one_ground(0, machine::threads());
+}
+
+#[test]
+fn level_0_is_one_ground_when_workers_take_regions_back() {
+    taken_back(0);
+}
+
+#[test]
+fn level_0_is_one_ground_when_the_gpu_stops() {
+    stopped(0);
+}
+
+#[test]
+fn a_coarse_level_is_one_ground_on_1_thread() {
+    one_ground(COARSE, 1);
+}
+
+#[test]
+fn a_coarse_level_is_one_ground_on_4_threads() {
+    one_ground(COARSE, 4);
+}
+
+#[test]
+fn a_coarse_level_is_one_ground_on_all_threads() {
+    one_ground(COARSE, machine::threads());
+}
+
+#[test]
+fn a_coarse_level_is_one_ground_when_workers_take_regions_back() {
+    taken_back(COARSE);
+}
+
+#[test]
+fn a_coarse_level_is_one_ground_when_the_gpu_stops() {
+    stopped(COARSE);
 }
 
 /// Where the fill says that a brick beside its region is solid, the processor's brick there, made
@@ -501,14 +639,14 @@ fn the_gpu_and_the_processor_make_one_ground_at_1_4_and_all_threads() {
 #[test]
 fn the_layer_the_fill_calls_solid_is_solid_as_the_neighbouring_region_is_made() {
     let planet = Planet::new(WorldMap::for_tests(crate::SEED));
-    let (places, kinds) = places(&planet, 40);
+    let (places, kinds) = places(&planet, 0, 40);
     let source = PlanetSource::new(planet.clone());
     let mut bricks: BTreeMap<BrickCoord, (bool, u64)> = BTreeMap::new();
     let mut regions = 0;
     for region in places.iter().flat_map(|p| &p.regions).filter(|r| r.plain) {
-        let ask = region_ask(region.coord);
+        let ask = region_ask(0, region.coord);
         let wider = box_of(&ask, true);
-        if !taken(&planet, region.coord).is_ok_and(|(_, edged)| edged) {
+        if !taken(&planet, 0, region.coord).is_ok_and(|(_, edged)| edged) {
             continue;
         }
         regions += 1;
