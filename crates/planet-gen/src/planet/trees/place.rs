@@ -21,8 +21,10 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
-    /// How often this thread has read a box of cubes from a layer's cache, for the tests.
+    /// How often this thread has read a box of cubes from a layer's cache, and asked the country
+    /// whether a layer may reach a box, for the tests.
     pub(super) static BOX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static COUNTRY_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The block, along an axis, that holds the cube `c`.
@@ -1395,6 +1397,8 @@ impl Planet {
             Layer::Trees | Layer::Middle | Layer::Undergrowth => reach.up,
         };
         let (wide_low, wide_high) = (low.map(|c| c - wide), high.map(|c| c + wide));
+        #[cfg(test)]
+        COUNTRY_ASKS.set(COUNTRY_ASKS.get() + 1);
         self.country(layer, &Self::box_points(wide_low, wide_high), size)
     }
 
@@ -1631,17 +1635,32 @@ impl Planet {
             .filter(|t| t.reaches(reach_low, reach_high, size))
             .filter(|t| layer != Layer::Trees || self.draws_far(t.seed, level))
             .collect();
-        // The country after the Plants: it is a range of the warped map over a box tens of metres
-        // high, dearer than the look-up of kept cubes, and only a brick that a Plant reaches has a
-        // use for it.
-        if near.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+        if near.is_empty() {
             return;
         }
-        Self::put_plants(&near, &samples, brick);
+        let claims = Self::plant_claims(&near, &samples, brick);
+        // The country last: it is a range of the warped map over a box tens of metres high,
+        // dearer than the claims, and only a brick that a Plant changes has a use for it. In a
+        // forest most bricks that a Plant's bound reaches have no Voxel of it.
+        if claims.is_empty() || !self.layer_may_reach(layer, low, high, size) {
+            return;
+        }
+        brick.fill_masks(&claims);
     }
 
     /// Makes plant of the air Voxels of `brick`, sampled by `samples`, that one of `near` has.
+    #[cfg(test)]
     pub(super) fn put_plants(near: &[&Tree], samples: &Samples, brick: &mut Brick) {
+        brick.fill_masks(&Self::plant_claims(near, samples, brick));
+    }
+
+    /// What `near` makes of the air Voxels of `brick`, sampled by `samples`: a mask of each
+    /// Material.
+    fn plant_claims(
+        near: &[&Tree],
+        samples: &Samples,
+        brick: &Brick,
+    ) -> Vec<(Material, VoxelMask)> {
         // A small Plant that an earlier layer put here gives way to what a character cannot walk
         // through: else a machine that left it out would have something here that others lack.
         let mut occupied = brick.solid_mask();
@@ -1654,7 +1673,7 @@ impl Planet {
                 small[at / 64] |= bit;
             }
         }
-        brick.fill_masks(&claim_plants(near, samples, occupied, small, false));
+        claim_plants(near, samples, occupied, small, false)
     }
 }
 

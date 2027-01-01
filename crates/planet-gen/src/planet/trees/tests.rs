@@ -1,5 +1,5 @@
 use super::habit::Shaping;
-use super::place::{BOX_READS, Stand};
+use super::place::{BOX_READS, COUNTRY_ASKS, Stand};
 use super::porosity::unharmed_trees;
 use super::*;
 use crate::planet::levers::Levers;
@@ -574,6 +574,36 @@ fn neighbouring_bricks_read_their_cubes_once() {
         assert_eq!(sites(&kept), sites(&fresh));
         assert_eq!(sites(&read), sites(&fresh));
     }
+}
+
+#[test]
+fn the_country_is_asked_only_of_a_brick_that_a_plant_changes() {
+    let planet = planet();
+    let (mut changed, mut unchanged, mut asked) = (0, 0, 0);
+    for site in scan().sites.iter().step_by(400) {
+        let up = unit(site.anchor).unwrap();
+        for height in 0..24 {
+            let coord = brick_of(plus(site.anchor, up, f64::from(height) * M), 0);
+            let terrain = planet.terrain(0, coord);
+            let mut made = terrain.clone();
+            let before = COUNTRY_ASKS.get();
+            planet.plant_layer(Layer::Trees, 0, coord, &mut made);
+            asked += COUNTRY_ASKS.get() - before;
+            if made == terrain {
+                unchanged += 1;
+            } else {
+                changed += 1;
+            }
+        }
+    }
+    assert!(
+        changed > 50 && unchanged > 50,
+        "{changed} changed, {unchanged} not"
+    );
+    assert!(
+        asked <= changed,
+        "{asked} asks for {changed} changed bricks"
+    );
 }
 
 fn a_plant_only_fills_air() {
