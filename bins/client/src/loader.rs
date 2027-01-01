@@ -426,14 +426,16 @@ impl Job {
 
     /// Its place in the queue's order as one number, less being sooner, for an outside maker: as
     /// [`Job::cmp`] orders ground, by the class, the near bubble, the middle step ([`seen_near`]),
-    /// how far too coarse ([`coarse_rank`]), the view cone and the distance.
+    /// what is [`close_behind`], how far too coarse ([`coarse_rank`]), the view cone and the
+    /// distance.
     fn urgency_number(&self) -> u64 {
         ((Class::Drawn as u64 - self.class as u64) << 62)
             | (u64::from(!self.near) << 61)
             | (u64::from(!seen_near(self)) << 60)
-            | (u64::from(u8::MAX - coarse_rank(self)) << 52)
-            | (u64::from(self.outside) << 51)
-            | (self.distance as u64).min((1 << 51) - 1)
+            | (u64::from(!close_behind(self)) << 59)
+            | (u64::from(u8::MAX - coarse_rank(self)) << 51)
+            | (u64::from(self.outside) << 50)
+            | (self.distance as u64).min((1 << 50) - 1)
     }
 }
 
@@ -2708,7 +2710,7 @@ mod tests {
         for class in [Class::Prefetch, Class::Margin, Class::Drawn] {
             for (near, outside) in [(true, false), (false, false), (false, true)] {
                 for too_coarse in [0, COARSE_FIRST_OVER, 3, 8, u8::MAX] {
-                    for distance in [0.0, 100.0, NEAR_VIEW - 1.0, NEAR_VIEW, 1e7] {
+                    for distance in [0.0, 100.0, AROUND, NEAR_VIEW - 1.0, NEAR_VIEW, 1e7] {
                         jobs.push(Job {
                             class,
                             near,
@@ -3948,8 +3950,9 @@ mod tests {
         // The bubble, though behind; then the ground and trees in view within 200 m, nearest
         // first; then the rest, the far too coarse first.
         assert_eq!(order(looking(0.0)), [0, 3, 2, 4, 5, 6, 1]);
-        // Turned round, the middle step is behind, and the rest is as it was, view first.
-        assert_eq!(order(looking(180.0)), [0, 1, 5, 3, 2, 4, 6]);
+        // Turned round, the middle step is behind, and the rest is as it was, view first, but for
+        // the trees within 50 m, which are close behind now.
+        assert_eq!(order(looking(180.0)), [0, 1, 3, 5, 2, 4, 6]);
     }
 
     #[test]
