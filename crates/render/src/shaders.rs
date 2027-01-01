@@ -175,7 +175,9 @@ pub fn llvmpipe<'a>(source: &'a str, entry_point: &str) -> Cow<'a, str> {
     let name = format!("fn {entry_point}(");
     assert_eq!(source.matches(&name).count(), 1, "{entry_point}");
     let at = source.find(&name).expect("the kernel");
-    let body = at + source[at..].find("{\n").expect("the kernel's body") + 2;
+    // The body starts on the line after its brace; a Windows checkout ends lines with CRLF.
+    let brace = at + source[at..].find('{').expect("the kernel's body");
+    let body = brace + source[brace..].find('\n').expect("the kernel's body") + 1;
     // Never true: the cache has `CACHE_SLOTS` slots. The read of its length is what counts.
     const TOUCH: &str = "    if arrayLength(&gi_cache) == 0u { return; }\n";
     Cow::Owned(format!("{}{TOUCH}{}", &source[..body], &source[body..]))
@@ -273,11 +275,16 @@ mod tests {
 
     #[test]
     fn llvmpipes_kernels_that_read_the_cache_touch_it_first_and_stay_valid() {
-        for entry in entry_points(SHADE) {
-            let patched = llvmpipe(SHADE, &entry);
-            let touched = CACHE_KERNELS.contains(&entry.as_str());
-            assert_eq!(matches!(patched, Cow::Owned(_)), touched, "{entry}");
-            entry_points(&patched);
+        // A Windows checkout can have the shaders with CRLF line ends.
+        let lf = SHADE.replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        for source in [&lf, &crlf] {
+            for entry in entry_points(source) {
+                let patched = llvmpipe(source, &entry);
+                let touched = CACHE_KERNELS.contains(&entry.as_str());
+                assert_eq!(matches!(patched, Cow::Owned(_)), touched, "{entry}");
+                entry_points(&patched);
+            }
         }
     }
 

@@ -383,8 +383,9 @@ struct FrameUniform {
     water_tier: [u32; 4],
     /// How far Primary's bounce rays look, in Voxels (see [`GiReach`]), then three unused.
     gi_reach: [f32; 4],
-    /// The specular tier: 1 if Primary traces the mirror ray of very smooth surfaces, then three
-    /// unused.
+    /// The specular tier: 1 if Primary traces the mirror ray of very smooth surfaces; then the
+    /// far looks of the throwaway (#791, #792, [`crate::far_look`]): 1 if the Materials' colour
+    /// noise fades with distance, the strength of the low haze (0 to 3), then one unused.
     specular: [f32; 4],
     /// Pre-exposure ([`camera_exposure::pre_exposure_stops`]): what light is multiplied by when
     /// it is stored in a half-float image, what a read is multiplied by to be light again, the
@@ -4551,6 +4552,7 @@ impl Tracer {
             0,
             bytemuck::bytes_of(&camera.uniform()),
         );
+        let far_look = crate::far_look::get();
         let frame = FrameUniform {
             sun: key.light.uniform(),
             params: [sample_index, self.seed, self.debug_view.index(), batch],
@@ -4650,8 +4652,8 @@ impl Tracer {
             ],
             specular: [
                 f32::from(u8::from(self.specular_tier().mirror_rays)),
-                0.0,
-                0.0,
+                f32::from(u8::from(far_look.noise_fade)),
+                f32::from(far_look.haze),
                 0.0,
             ],
             pre_exposure: {

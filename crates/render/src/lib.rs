@@ -17,7 +17,6 @@
 //! [`overlay`] draws those times, with the render settings, as an egui panel. [`DebugView`]s show
 //! one input of the shading at a time.
 
-pub mod far_look;
 pub mod accumulation;
 pub mod atmosphere;
 pub mod batch;
@@ -35,6 +34,7 @@ mod debug_view;
 pub mod denoise;
 pub mod emitters;
 mod fallback;
+pub mod far_look;
 pub mod fill;
 mod gi;
 mod gpu_materials;
@@ -78,7 +78,8 @@ pub use gi::{GiRays, GiReach, set_process_gi_rays, set_process_gi_reach};
 pub use hw::{HwPhases, HwUpdate};
 pub use look::Look;
 pub use offscreen::{
-    BACKEND_VARIABLE, DrawTimes, FrameDrawn, GpuInfo, GpuPasses, Image, Offscreen, UpdateTimes,
+    BACKEND_VARIABLE, DrawTimes, FrameDrawn, GBuffer, GpuInfo, GpuPasses, Image, Offscreen,
+    UpdateTimes,
 };
 pub use paging::ScenePaging;
 pub use post::{NormalBias, Stages};

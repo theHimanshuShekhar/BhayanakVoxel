@@ -335,7 +335,7 @@ fn shade(ray: Ray, hit: Hit, colour: vec3<f32>, sun: f32, gi: vec3<f32>, uv: vec
         light = mix(light, mirror, water.fresnel);
     }
     // lighting: Sky and atmosphere
-    return hazed(light, hit.t, uv, ray.dir);
+    return low_haze(hazed(light, hit.t, uv, ray.dir), hit.t, ray.dir);
 }
 
 // The shading normal that the glossy lobe uses: the smooth normal where the normals pass made one,
@@ -714,5 +714,6 @@ fn traced_reflection(start: Ray, hit: Hit, skip_stairs: bool, uv: vec2<f32>, pix
     // Finite and what a half float holds, as the denoiser's samples are.
     light = select(vec3<f32>(0.0), min(light, vec3<f32>(60000.0)), light == light);
     // lighting: Sky and atmosphere
-    return vec4<f32>(hazed(light, skipped + landed.t, uv, mirror.dir), 1.0);
+    let far = skipped + landed.t;
+    return vec4<f32>(low_haze(hazed(light, far, uv, mirror.dir), far, mirror.dir), 1.0);
 }

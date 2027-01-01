@@ -131,15 +131,15 @@ pub fn frame_name(n: u32) -> String {
 
 /// What the streaming did for a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Streamed {
-    took: Duration,
+pub(super) struct Streamed {
+    pub(super) took: Duration,
     settled: bool,
     lag_voxels: f64,
     pending: usize,
     waiting: usize,
     soft_misses: usize,
     /// Nothing in view is coarser than the bands ask, and no Plant pass in view is pending (#786).
-    view_full: bool,
+    pub(super) view_full: bool,
     /// The same all round: nothing waits, nothing is queued, nothing is coarser than asked (#786).
     all_full: bool,
 }
@@ -167,7 +167,7 @@ fn follow(
 /// real-time bench's (`realtime.rs`, the catch-up after a flight): the scene is at the camera, no brick
 /// waits for the ones under it, and the soft misses, **counted now** for this camera and not as of
 /// the scene thread's last publish, are none.
-fn stream_to(
+pub(super) fn stream_to(
     world: &mut World,
     gpu: &mut Offscreen,
     position: V3,
@@ -606,7 +606,7 @@ fn fly(
 
 /// One frame, settled: the sky, the Weather and the water at the pose's time, a fresh history, and
 /// `render.settle` frames of a still camera.
-fn draw(
+pub(super) fn draw(
     gpu: &mut Offscreen,
     camera: &Camera,
     pose: &super::flight::Pose,
