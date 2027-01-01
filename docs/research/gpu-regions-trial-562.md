@@ -1,5 +1,7 @@
 # How much sooner does ground arrive when the GPU makes plain ground? (#562)
 
+**Update, 1 January 2027:** this work is now being merged into main, off by default, and the game window is connected: the player can choose GPU ground there. The text below is the trial as it was measured.
+
 A trial for timing only. Do not merge it. Measured on 31 December 2026.
 
 ## Main result

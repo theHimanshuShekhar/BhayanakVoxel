@@ -476,6 +476,8 @@ impl Tiles {
                     size,
                     &mut cache.strata,
                 );
+                // The rivers kept from the last point would move this one in its last digits.
+                cache.forget_near();
                 let shaped = match cache.near_rc(map, point, size) {
                     Some(near) => {
                         near.shape_cached(point, elevation, relief, size, &mut cache.warp)
