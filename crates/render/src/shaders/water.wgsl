@@ -154,7 +154,7 @@ fn water_lighting_normal(hit: Hit) -> vec3<f32> {
         // at the sun than the sky does takes the sun on its slope, so a low sun tints it instead of
         // leaving it dark. Never less light than the still plane's.
         if ((water_style(hit).word >> 24u) & WATER_ENTRY_FALL) != 0u {
-            let slope = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level);
+            let slope = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level, 1.0);
             // lighting: Sun and shadows
             let sun = normalize(frame.sun.xyz);
             if dot(slope, up) < WATER_FALL_STEEP && dot(slope, sun) > dot(up, sun) {
@@ -328,7 +328,7 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle, pixel: f32) -> WaterSurf
         let dist_m = hit.t / WATER_VOXELS_PER_M;
         var slope = hit.normal;
         if (((word >> 24u) & WATER_ENTRY_FALL) != 0u) {
-            slope = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level);
+            slope = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level, 1.0);
         }
         let fall = water_fall_streak(hit.voxel, offset, up, slope, word, time, dist_m);
         curtain = fall.face > 0.5;
@@ -355,7 +355,7 @@ fn water_surface(ray: Ray, hit: Hit, style: WaterStyle, pixel: f32) -> WaterSurf
         // large, and a low camera looks up at them): the same white water as the curtain, not the
         // dark mirror of what lies under it. Without this a fall was a ladder of dark bars.
         let offset = clamp(hit.position - vec3<f32>(hit.voxel - ray.cell), vec3<f32>(0.0), vec3<f32>(1.0));
-        let smooth_face = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level);
+        let smooth_face = smooth_normal(hit.voxel >> vec3<u32>(hit.level), hit.normal, hit.level, 1.0);
         // The curtain's outward side: the level part of the surface's normal, or of the way back to
         // the camera where the surface is nearly level.
         var outward = smooth_face - up * dot(smooth_face, up);

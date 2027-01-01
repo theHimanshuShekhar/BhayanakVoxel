@@ -95,7 +95,14 @@ fn normals(@builtin(global_invocation_id) id: vec3<u32>) {
     let hit = load_hit(id.xy);
     var normal = vec4<f32>(0.0);
     if hit.hit {
-        normal = vec4<f32>(water_lighting_normal(hit), 1.0);
+        // Far ground takes the normal of the ground under its grass (sun.wgsl, #806).
+        var drawn: vec3<f32>;
+        if is_water(hit.material) {
+            drawn = water_lighting_normal(hit);
+        } else {
+            drawn = far_normal(hit, far_share_at(hit, hit.t));
+        }
+        normal = vec4<f32>(drawn, 1.0);
     }
     textureStore(shading_normals_out, id.xy, normal);
 }
@@ -165,6 +172,9 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
         let rays = max(frame.light.w, 1u);
         var through = 0.0;
         var lit = 0.0;
+        // Far ground and grass take the smooth surface's sun (sun.wgsl, #806): their share of it.
+        // lighting: Sun and shadows
+        let part = far_sun_share(ray, hit);
         for (var k = 0u; (leaf || select(diffuse > 0.0, centre > -reach, per_sample)) && k < rays; k++) {
             // lighting: Sun and shadows
             let to_sun = sample_cone(frame.sun.xyz, frame.sun.w, sun_sample(id.xy, frame.light.x * rays + k));
@@ -175,6 +185,8 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
             var shoot = false;
             var lobe = 0.0;
             var water_shadow = false;
+            // The share that a ray that sees the sun counts by in `through`.
+            var counts = 1.0;
             if leaf {
                 // lighting: Leaf translucency
                 lobe = leaf_lobe(normal, hit.normal, to_sun, true);
@@ -189,6 +201,12 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
                 shoot = true;
                 lobe = max(facing, 0.0);
             }
+            if part > 0.0 {
+                // A face that the rules above give nothing comes in by its share alone.
+                counts = select(part, 1.0, shoot);
+                lobe = mix(select(0.0, lobe, shoot), max(facing, 0.0), part);
+                shoot = shoot || lobe > 0.0;
+            }
             if shoot {
                 // lighting: Sun and shadows
                 // lighting: Leaf translucency
@@ -196,11 +214,11 @@ fn shadows(@builtin(global_invocation_id) id: vec3<u32>) {
                 if water_shadow {
                     vis = occluded_past_stairs(water_sun_ray(ray, hit, to_sun), hit, 3.4e38, frame.gi.w);
                 } else {
-                    vis = occluded(leave(ray, hit, to_sun), 3.4e38, frame.gi.w);
+                    vis = sun_seen(ray, hit, to_sun, normal, part, 3.4e38, frame.gi.w);
                 }
                 if vis > 0.0 {
                     lit += lobe * vis;
-                    through += vis;
+                    through += counts * vis;
                 }
             }
         }

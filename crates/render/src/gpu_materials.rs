@@ -22,6 +22,18 @@ use materials::{Category, MaterialTable};
 /// `vec4<f32>`s per Material record.
 pub const RECORD_VEC4S: usize = 4;
 
+/// The third number of a Material's fourth `vec4`: 1, 2 for one that stands in water, 3 for one
+/// of the ground cover (grass, flowers and the like).
+fn defined_as(id: u16, waterlogged: bool) -> f32 {
+    if waterlogged {
+        2.0
+    } else if planet_gen::planet::COVER_MATERIALS.contains(&Material(id)) {
+        3.0
+    } else {
+        1.0
+    }
+}
+
 /// The records for `table`: `max id + 1` of them, or one empty one if it defines nothing.
 pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
     let records = table.defs().last().map_or(1, |d| usize::from(d.id) + 1);
@@ -41,9 +53,9 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
             [
                 d.transparency,
                 d.ior,
-                // Defined, and 2 for a Material that stands in water (`is_waterlogged` in
-                // water.wgsl).
-                if d.waterlogged { 2.0 } else { 1.0 },
+                // Defined, 2 for a Material that stands in water (`is_waterlogged` in
+                // water.wgsl) and 3 for one of the ground cover (`is_ground_cover` in sun.wgsl).
+                defined_as(d.id, d.waterlogged),
                 // Only Natural Materials (the ground, rock, crystals) are shaded smooth. Built
                 // ones keep their face normals (a wall is flat, its edges are meant to be hard),
                 // and so do Lights (the lamps; lava is Natural). A Piece that a player places is
@@ -143,7 +155,14 @@ mod tests {
         let table = MaterialTable::built_in();
         let packed = pack(table);
         for d in table.defs() {
-            let want = if d.waterlogged { 2.0 } else { 1.0 };
+            let cover = planet_gen::planet::COVER_MATERIALS.contains(&Material(d.id));
+            let want = if d.waterlogged {
+                2.0
+            } else if cover {
+                3.0
+            } else {
+                1.0
+            };
             assert_eq!(record(&packed, d.id)[3][2], want, "{}", d.name);
         }
         let seagrass = table.by_name("seagrass").unwrap();

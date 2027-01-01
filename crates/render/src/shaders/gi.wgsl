@@ -149,17 +149,32 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     // a leaf uses the diffuse transmission lobe's side for this sampled direction.
     // lighting: Leaf translucency
     // lighting: Sun and shadows
-    let lobe = select(
+    var lobe = select(
         max(dot(hit.normal, sun_dir), 0.0),
         leaf_lobe(hit.normal, hit.normal, to_sun, true),
         leaf,
     );
-    // The opaque path also requires the sampled direction to be in front of the face, as before.
-    if lobe <= 0.0 || (!leaf && dot(hit.normal, to_sun) <= 0.0) {
+    // The opaque path also requires the sampled direction to be in front of the face.
+    let turned = dot(hit.normal, to_sun) <= 0.0;
+    if !leaf && turned {
+        lobe = 0.0;
+    }
+    var lift = hit.normal;
+    // Far ground and grass take the smooth surface's sun (sun.wgsl, #806). A landing's smooth
+    // normal is found only for a face turned from the sun and for grass.
+    // lighting: Sun and shadows
+    let part = far_sun_share(ray, hit);
+    if part > 0.0 {
+        if turned || is_ground_cover(hit.material) {
+            lift = far_normal(hit, part);
+            lobe = mix(lobe, max(dot(lift, to_sun), 0.0), part);
+        }
+    }
+    if lobe <= 0.0 {
         return vec3<f32>(0.0);
     }
     // lighting: Leaf translucency
-    let vis = occluded(leave(ray, hit, to_sun), GI_SUN_REACH, frame.gi.w);
+    let vis = sun_seen(ray, hit, to_sun, lift, part, GI_SUN_REACH, frame.gi.w);
     if vis > 0.0 {
         // The clouds over the landing take their share of the sun, as they do at the pixels.
         // lighting: Clouds
@@ -189,7 +204,7 @@ fn gi_emitted(ray: Ray, landed: Hit, voxel: vec3<i32>, normal: vec3<f32>, face: 
 // How far `landed`, the hit of `ray`, is from the camera, in voxels: what its cell's size is
 // chosen by.
 fn gi_distance(ray: Ray, landed: Hit) -> f32 {
-    return length(vec3<f32>(ray.cell - camera.cell.xyz) + landed.position - camera.origin.xyz);
+    return camera_distance(ray, landed);
 }
 
 // The most surfaces past the first landing that `gi_walk` goes over, and the number of them it

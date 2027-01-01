@@ -656,12 +656,26 @@ impl Session<'_> {
         for &look in step.looks {
             set_look(look);
             let (noon, low) = (self.noon, self.low);
-            for (light, pose) in [("low", low), ("noon", noon)] {
-                let image = self.still(&pose, &pose.camera());
-                write_png(&dir.join(format!("{}-{light}.png", look.name)), &image)?;
+            // Throwaway (#806): each still with the far sun rule off and on, from one load.
+            let mut eve = low;
+            eve.time_of_day = 0.72;
+            for (light, pose) in [("low", low), ("eve", eve), ("noon", noon)] {
+                for (rule, off) in [("off", true), ("on", false)] {
+                    use std::sync::atomic::Ordering::SeqCst;
+                    render::FAR_SUN_OFF.store(off, SeqCst);
+                    render::DROP_LIGHT.store(true, SeqCst);
+                    let image = self.still(&pose, &pose.camera());
+                    write_png(&dir.join(format!("{}-{light}-{rule}.png", look.name)), &image)?;
+                    let sun = DaySky::on(
+                        &self.fit,
+                        pose.time_of_day,
+                        self.date,
+                        latitude_degrees(pose.camera().position),
+                    )
+                    .sun_elevation_degrees();
+                    eprintln!("{}-{light}-{rule}: sun {sun:.1} degrees up", look.name);
+                }
             }
-            // The noon still was drawn last: the measures carry on from it.
-            self.measure(step.setting, look, full, fill_s)?;
         }
         if self.args.clips {
             for &look in step.clips {

@@ -83,6 +83,10 @@ pub use offscreen::{
 };
 pub use paging::ScenePaging;
 pub use post::{NormalBias, Stages};
+/// Throwaway (#806): draws without the far sun rule.
+pub static FAR_SUN_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Throwaway (#806): drops the Radiance cache at the next frame.
+pub static DROP_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub use profiler::Profiler;
 pub use scene::{
     Lengths, PatchCopy, Rebuild, RingPatch, RingsFull, Room, Scene, SceneMemory, SceneUpdate,
