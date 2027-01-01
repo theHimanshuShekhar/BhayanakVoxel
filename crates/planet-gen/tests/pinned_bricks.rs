@@ -242,6 +242,7 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// and the plain: it tells more bricks solid below. No Voxel changed.
 /// The tiles' own ground (#808), joined with that, moved those two again. No Voxel changed.
 /// The fill making the sea (#562, generator 45) moved level 8 of the river.
+/// Bushes, shrubs, the grass tint and leaf trunks far out (#790, generator 46) moved levels 6 and 8.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
@@ -249,7 +250,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             18058071190949158305,
             6512950888913798096,
-            16957761431218691021,
+            2146435317230878590,
             714969392880018955,
         ],
     ),
@@ -259,7 +260,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             1879648250891472983,
             5690749572235836290,
-            10993984835359575318,
+            16916532718272406495,
             1134542381188858585,
         ],
     ),
@@ -269,8 +270,8 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         [
             4189504924832536683,
             12529313873617805273,
-            16076969450765794124,
-            7969478336732216569,
+            11725999975651897583,
+            11786094655834823553,
         ],
     ),
 ];
@@ -550,15 +551,16 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// joined with that, moved level 0 again. No Voxel and no other answer changed.
 /// The fill making the sea (#562, generator 45) moved level 0: a plain region may now hold sea, so
 /// 12 more full bricks are proven solid. No Voxel changed.
+/// Bushes, shrubs, the grass tint and leaf trunks far out (#790, generator 46) moved levels 2 to 7.
 const PINNED_EVERYWHERE: [u64; 14] = [
     15666278363729821468,
     11109154142702702270,
-    17504516210660682883,
-    2429080859997365529,
-    4214013372068443087,
-    17006122843849847462,
-    7059895560262037458,
-    6654428053981213640,
+    10339753876634435345,
+    17051297414270614934,
+    2267465306052258185,
+    5038875055666272663,
+    14607272096243596194,
+    1592464929031647455,
     1226315906094216441,
     9515018291458818843,
     7035493770232768148,
