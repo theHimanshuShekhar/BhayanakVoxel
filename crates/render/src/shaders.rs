@@ -238,13 +238,14 @@ pub fn paged(source: &str, page_shift: u32, pages: u32) -> String {
 /// and a bind group 2 made by `hw::HwScene`.
 pub fn hardware(source: &str, any_hit_shadows: bool) -> String {
     const WALK: &str = "fn trace_within(ray: Ray, reach_t: f32) -> Hit {";
-    const OCCLUDED: &str = "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {";
+    const OCCLUDED: &str =
+        "fn occluded(ray: Ray, reach_t: f32, grass: f32, max_depth: u32) -> f32 {";
     assert_eq!(source.matches(WALK).count(), 1, "trace.wgsl's trace_within");
     assert_eq!(source.matches(OCCLUDED).count(), 1, "trace.wgsl's occluded");
     let occluded = if any_hit_shadows {
-        "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 { return occluded_any_hit(ray, reach_t, max_depth); }"
+        "fn occluded(ray: Ray, reach_t: f32, grass: f32, max_depth: u32) -> f32 { return occluded_any_hit(ray, reach_t, grass, max_depth); }"
     } else {
-        "fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 { return occluded_compute(ray, reach_t, max_depth); }"
+        "fn occluded(ray: Ray, reach_t: f32, grass: f32, max_depth: u32) -> f32 { return occluded_compute(ray, reach_t, grass, max_depth); }"
     };
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{occluded}\n",
@@ -255,7 +256,7 @@ pub fn hardware(source: &str, any_hit_shadows: bool) -> String {
             )
             .replace(
                 OCCLUDED,
-                "fn occluded_compute(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {"
+                "fn occluded_compute(ray: Ray, reach_t: f32, grass: f32, max_depth: u32) -> f32 {"
             ),
         TRACE_HW
     )
@@ -1311,7 +1312,7 @@ mod tests {
             );
             let hw = hardware(source, any_hit);
             assert_eq!(
-                hw.contains("return occluded_any_hit(ray, reach_t, max_depth);"),
+                hw.contains("return occluded_any_hit(ray, reach_t, grass, max_depth);"),
                 any_hit,
                 "{name}"
             );

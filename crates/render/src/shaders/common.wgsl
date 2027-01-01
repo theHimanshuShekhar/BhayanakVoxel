@@ -235,21 +235,6 @@ const SMOOTH_WEIGHTS = array<f32, 13>(
     0.167677249, 0.129922608, 0.100668900, 0.078002031, 0.060438894, 0.046830317,
 );
 
-// Whether `material` is of the ground cover: grass, flowers and the like (`gpu_materials.rs`).
-fn is_ground_cover(material: u32) -> bool {
-    let at = material * RECORD_VEC4S;
-    return at + 3u < arrayLength(&materials) && materials[at + 3u].z == 3.0;
-}
-
-// planet-gen's grass blades and the like are Voxel shapes below this level. From it on they are
-// paint on the ground's own Voxels (`COVER_MAX_LEVEL`), and solid ground like any other.
-const BLADE_LEVELS = 2u;
-
-// Whether a Voxel of `material` at `level` is of such a shape.
-fn is_blade(material: u32, level: u32) -> bool {
-    return level < BLADE_LEVELS && is_ground_cover(material);
-}
-
 // The surface's normal at the Voxel `voxel` of `level`, which a ray entered through the face with
 // unit normal `face`: the direction away from the solid Voxels round the empty one in front of
 // that face, each weighted by how near it is (a Gaussian of 1.4 Voxels), kept to the face's side

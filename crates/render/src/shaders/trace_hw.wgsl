@@ -147,7 +147,7 @@ fn trace_within(ray: Ray, reach_t: f32) -> Hit {
 // and the cap counts level-0 Voxels, so the two backends agree. Stopping at the first foliage hit
 // matters: the any-hit query never commits an intersection, so it would otherwise walk every
 // candidate box left along the whole ray before handing the same ray to `trace_through`.
-fn occluded_any_hit(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
+fn occluded_any_hit(ray: Ray, reach_t: f32, grass: f32, max_depth: u32) -> f32 {
     let w = hw_walk(ray);
     let origin = vec3<f32>(ray.cell - hw_anchor.xyz) + ray.origin;
     var rq: ray_query;
@@ -163,7 +163,8 @@ fn occluded_any_hit(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
         }
         let h = hw_candidate(ray, w, c, reach_t);
         if h.hit && h.t < reach_t {
-            if transmission(h.material) <= 0.0 {
+            // A blade that `trace_through` may pass (`grass`) is left to it to judge.
+            if transmission(h.material) <= 0.0 && !(h.t < grass && is_blade(h.material, h.level)) {
                 return 0.0;
             }
             foliage = true;
@@ -173,6 +174,6 @@ fn occluded_any_hit(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
     if !foliage {
         return 1.0;
     }
-    let through = trace_through(ray, reach_t, max_depth);
+    let through = trace_through(ray, reach_t, grass, max_depth);
     return select(through.transmittance, 0.0, through.hit.hit);
 }

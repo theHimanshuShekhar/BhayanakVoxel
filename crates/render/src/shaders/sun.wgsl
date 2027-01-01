@@ -29,8 +29,6 @@ const FAR_SUN_OVER_GRASS = 9.0;
 // The least cosine of the sun to the ground that the length of that stretch is worked out with, so
 // that it has an end.
 const FAR_SUN_GRAZING = 0.1;
-// The most blade Voxels that a ray passes through in it.
-const FAR_SUN_GRASS_STEPS = 32u;
 // The most Voxels under a blade Voxel at which its ground is looked for.
 const FAR_SUN_BLADE_DEPTH = 8;
 
@@ -115,50 +113,36 @@ fn far_sun_rise(ray: Ray, hit: Hit, normal: vec3<f32>) -> f32 {
     return max(FAR_SUN_LIFT * size - over, 0.0);
 }
 
-// As `occluded`, but the blades in the first `grass` of the ray are not in its way: the ground that
-// it stands for has none.
-fn seen_past_grass(ray: Ray, reach_t: f32, grass: f32, max_depth: u32) -> f32 {
-    var leg = ray;
-    var used = 0.0;
-    let near = min(grass, reach_t);
-    for (var k = 0u; k < FAR_SUN_GRASS_STEPS && used < near; k++) {
-        let found = trace_within(leg, near - used);
-        if found.hit && !is_blade(found.material, found.level) {
-            break;
-        }
-        var advance = near - used;
-        if found.hit {
-            advance = hit_exit_t(leg, found) + TRANSMISSION_NUDGE;
-        }
-        used += advance;
-        leg = advance_ray(leg, advance);
-    }
-    // lighting: Sun and shadows
-    return occluded(leg, max(reach_t - used, 0.0), max_depth);
-}
-
 // The share of the light from `to_sun` that reaches the face of `hit`, as `occluded` has it. With
 // `part` 0 the ray leaves the face toward the sun. Else it first rises along the smooth normal
 // `normal` and turns to the sun there, and passes through the blades near its start. The rise is
 // traced too, so a thin roof or an overhang over the ground is not passed through.
+//
+// The rise and the way to the sun are two turns of one loop, so that the shader has one copy of the
+// shadow walk: each copy is long to compile.
 fn sun_seen(ray: Ray, hit: Hit, to_sun: vec3<f32>, normal: vec3<f32>, part: f32, reach_t: f32, max_depth: u32) -> f32 {
-    var leg = leave(ray, hit, to_sun);
-    var seen = 1.0;
+    var rise = 0.0;
     var grass = 0.0;
     if part > 0.0 {
-        let rise = part * far_sun_rise(ray, hit, normal);
-        if rise > 0.0 {
-            leg.dir = normal;
-            // lighting: Sun and shadows
-            seen = seen_past_grass(leg, rise, rise, max_depth);
-            leg = advance_ray(leg, rise);
-            leg.dir = to_sun;
-        }
+        rise = part * far_sun_rise(ray, hit, normal);
         grass = part * FAR_SUN_OVER_GRASS / max(dot(normal, to_sun), FAR_SUN_GRAZING);
     }
-    if seen > 0.0 {
+    var leg = leave(ray, hit, to_sun);
+    var rising = rise > 0.0;
+    if rising {
+        leg.dir = normal;
+    }
+    var seen = 1.0;
+    loop {
+        // The blades along the whole rise are passed.
         // lighting: Sun and shadows
-        seen *= seen_past_grass(leg, reach_t, grass, max_depth);
+        seen *= occluded(leg, select(reach_t, rise, rising), select(grass, rise, rising), max_depth);
+        if !rising || seen <= 0.0 {
+            break;
+        }
+        rising = false;
+        leg = advance_ray(leg, rise);
+        leg.dir = to_sun;
     }
     return seen;
 }

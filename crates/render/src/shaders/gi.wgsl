@@ -121,7 +121,7 @@ fn gi_emitters(ray: Ray, hit: Hit, normal: vec3<f32>, u: vec4<f32>) -> vec3<f32>
     }
     let shadow = leave(ray, hit, lamp.dir);
     // lighting: Leaf translucency
-    let seen = trace_through(shadow, 3.4e38, frame.gi.w);
+    let seen = trace_through(shadow, 3.4e38, 0.0, frame.gi.w);
     if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
         // A bounce ray goes above the face only, stops at foliage and reaches no further than
         // Primary's rays do.

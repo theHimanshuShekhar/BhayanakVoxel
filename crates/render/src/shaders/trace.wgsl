@@ -523,6 +523,25 @@ fn transmission(material: u32) -> f32 {
     return clamp(materials[at + 2u].w, 0.0, 1.0);
 }
 
+// Whether `material` is of the ground cover: grass, flowers and the like (`gpu_materials.rs`).
+fn is_ground_cover(material: u32) -> bool {
+    let at = material * RECORD_VEC4S;
+    return at + 3u < arrayLength(&materials) && materials[at + 3u].z == 3.0;
+}
+
+// planet-gen's grass blades and the like are Voxel shapes below this level. From it on they are
+// paint on the ground's own Voxels (`COVER_MAX_LEVEL`), and solid ground like any other.
+const BLADE_LEVELS = 2u;
+
+// Whether a Voxel of `material` at `level` is of such a shape.
+fn is_blade(material: u32, level: u32) -> bool {
+    return level < BLADE_LEVELS && is_ground_cover(material);
+}
+
+// The most blade Voxels that a shadow ray passes as if they were not there (`grass`,
+// [`trace_through`]).
+const PASSED_BLADES_MOST = 32u;
+
 // How far a shadow ray that passes through a foliage Voxel steps past its exit face, in Voxels.
 const TRANSMISSION_NUDGE = 1e-3;
 
@@ -580,12 +599,19 @@ struct Through {
 // share^(2^L)), up to `max_depth` level-0 Voxels; an opaque Voxel, or foliage that would pass the
 // bound, stops it. Both backends use this walk (`trace_within` is the hardware one on ray-query
 // adapters), so both views agree exactly.
-fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
+//
+// The blades that the ray meets before it has gone `grass` Voxels are not in its way at all, until
+// it meets something else: the smooth ground that far ground's sun ray stands for has none
+// (sun.wgsl, #806). It is 0 for every other ray.
+fn trace_through(ray: Ray, reach_t: f32, grass: f32, max_depth: u32) -> Through {
     var r = ray;
     var remaining = reach_t;
     var trans = 1.0;
     var passed = 0u;
     var moved = 0.0;
+    var blades = 0u;
+    // Whether only blades have been in the way so far.
+    var skipping = true;
     loop {
         let found = trace_within(r, remaining);
         if !found.hit {
@@ -595,10 +621,22 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
             out.crossed = passed;
             return out;
         }
-        let share = transmission(found.material);
-        // A level-L Voxel is 2^L level-0 Voxels across: it loses the share of each, and the depth
-        // cap counts level-0 Voxels, so far foliage does not get lighter at the coarse levels.
-        let voxels = 1u << found.level;
+        if skipping {
+            skipping = blades < PASSED_BLADES_MOST && moved + found.t < grass
+                && is_blade(found.material, found.level);
+        }
+        // A blade that is skipped takes no light, and does not count toward the depth.
+        var share = 1.0;
+        var voxels = 0u;
+        if skipping {
+            blades++;
+        } else {
+            share = transmission(found.material);
+            // A level-L Voxel is 2^L level-0 Voxels across: it loses the share of each, and the
+            // depth cap counts level-0 Voxels, so far foliage does not get lighter at the coarse
+            // levels.
+            voxels = 1u << found.level;
+        }
         if share <= 0.0 || passed + voxels > max_depth {
             // The first opaque hit: the transmittance is what got through the foliage before it
             // (for an emitter that the hit is), while `occluded` treats any hit as blocked. Return
@@ -637,9 +675,9 @@ fn trace_through(ray: Ray, reach_t: f32, max_depth: u32) -> Through {
 // Whether anything solid is in the ray's way within `reach_t`, and the share of the light that gets
 // through foliage on the way (#402): 1 clear, 0 blocked, a foliage Material's share per Voxel
 // crossed up to `max_depth`. The hardware backend answers the same question with ray queries
-// (`occluded_any_hit` in trace_hw.wgsl).
-fn occluded(ray: Ray, reach_t: f32, max_depth: u32) -> f32 {
-    let through = trace_through(ray, reach_t, max_depth);
+// (`occluded_any_hit` in trace_hw.wgsl). `grass` is [`trace_through`]'s.
+fn occluded(ray: Ray, reach_t: f32, grass: f32, max_depth: u32) -> f32 {
+    let through = trace_through(ray, reach_t, grass, max_depth);
     return select(through.transmittance, 0.0, through.hit.hit);
 }
 

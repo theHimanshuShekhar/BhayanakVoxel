@@ -522,7 +522,7 @@ fn radiance(
                 if toward > 0.0 {
                     let shadow = leave(ray, hit, lamp.dir);
                     // lighting: Leaf translucency
-                    let seen = trace_through(shadow, 3.4e38, frame.gi.w);
+                    let seen = trace_through(shadow, 3.4e38, 0.0, frame.gi.w);
                     if seen.hit.hit && hit_in_box(shadow, seen.hit, emitter_box(lamp.box)) {
                         // A path that crossed foliage is found by this sample alone (bounce rays do
                         // not pass through foliage); otherwise balance against the bounce sampling.

@@ -281,7 +281,7 @@ fn mist_sunlit(middle: vec3<f32>, side: vec3<f32>, other: vec3<f32>, across: f32
         // lighting: Sun and shadows
         ray.dir = normalize(frame.sun.xyz);
         // lighting: Sun and shadows
-        let through = trace_through(ray, 3.4e38, frame.gi.w);
+        let through = trace_through(ray, 3.4e38, 0.0, frame.gi.w);
         if through.hit.hit && through.hit.t < MIST_IN_ROCK {
             continue;
         }

@@ -54,7 +54,7 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
                 d.transparency,
                 d.ior,
                 // Defined, 2 for a Material that stands in water (`is_waterlogged` in
-                // water.wgsl) and 3 for one of the ground cover (`is_ground_cover` in sun.wgsl).
+                // water.wgsl) and 3 for one of the ground cover (`is_ground_cover` in trace.wgsl).
                 defined_as(d.id, d.waterlogged),
                 // Only Natural Materials (the ground, rock, crystals) are shaded smooth. Built
                 // ones keep their face normals (a wall is flat, its edges are meant to be hard),
