@@ -1654,12 +1654,9 @@ impl Planet {
     }
 
     /// What grows on the terrain of a brick of mip `level`: its Plants, ground cover and
-    /// crystals, written into `brick`. For where the terrain is the GPU fill's (#562): with the
-    /// highest ground of the region, as for the processor's brick, so that no work is spent on
-    /// grass far over the ground.
+    /// crystals, written into `brick`. For where the terrain is the GPU fill's (#562).
     pub fn dress(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
-        let top = self.filled_top(level, coord);
-        self.dress_over(level, coord, None, top, brick);
+        self.dress_over(level, coord, None, f64::INFINITY, brick);
     }
 
     /// [`Planet::dress`] at any level, with the bounds on the ground if they are known and the
