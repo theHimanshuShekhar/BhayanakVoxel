@@ -571,7 +571,7 @@ mod tests {
     use super::*;
     use crate::biomes;
     use crate::planet::plain::tests::{Border, borders};
-    use crate::planet::split_ground_budget;
+    use crate::planet::{ICE, split_ground_budget};
     use crate::vines::CLIFF_VINE;
     use crate::world_map::{WORLD_MAP_SIZE, WorldMap};
 
@@ -846,6 +846,216 @@ mod tests {
             planted > 0 && clear > 0,
             "{planted} planted and {clear} clear bricks at {places} places"
         );
+    }
+
+    /// Whether the GPU maker takes the region: plain, or refused only for the vines, whose skin it
+    /// lays on the fill.
+    fn taken(planet: &Planet, region: Region) -> bool {
+        matches!(planet.plain(region), Ok(()) | Err(NotPlain::Vines))
+    }
+
+    /// A region of `level` that the GPU maker takes where `wanted` takes the sea's place: the one
+    /// that holds sea level there, or the ground there with `at_ground`. The first of the first 200
+    /// such directions whose brick there holds `with`, if one is asked for.
+    fn sea_region(
+        planet: &Planet,
+        level: u8,
+        at_ground: bool,
+        with: Option<Material>,
+        wanted: impl Fn(f64, &biomes::Biome) -> bool,
+    ) -> Option<(Region, BrickCoord)> {
+        let width = f64::from(8u32 << level);
+        directions()
+            .filter(|up| {
+                let at = up.map(|c| c * planet.shape.sea);
+                let biome = biomes::table().get(planet.biome_at(at, 1.0));
+                wanted(planet.ground_height(at), biome)
+            })
+            .take(200)
+            .map(|up| {
+                let coord = if at_ground {
+                    home(planet, up, level)
+                } else {
+                    BrickCoord(up.map(|c| (c * planet.shape.sea / width).floor() as i32))
+                };
+                (Region::holding(level, coord), coord)
+            })
+            .find(|&(region, coord)| {
+                taken(planet, region)
+                    && with.is_none_or(|material| {
+                        let brick = planet.terrain(usize::from(level), coord);
+                        (0..512u32).any(|n| {
+                            let local = [n & 7, n >> 3 & 7, n >> 6].map(|c| c as u8);
+                            brick.get(local) == Some(material)
+                        })
+                    })
+            })
+    }
+
+    /// The sea, its ice and its reefs are the same by every path at every level: `terrain` on 1, 4
+    /// and all threads, the fill's definition, and Voxel by Voxel. A region beside a refused
+    /// one is compared on both sides of the face too.
+    #[test]
+    fn the_sea_is_the_same_by_every_path_at_every_level() {
+        let mut planet = Planet::new(WorldMap::generate(1, WORLD_MAP_SIZE));
+        let most = split_ground_budget(machine::TILE_CACHE_CEILING).1;
+        let mut faces = 0;
+        for level in 0..=8u8 {
+            let reef = |h: f64, b: &biomes::Biome| h < -10.0 && h > -f64::from(b.reef_depth) + 10.0;
+            let found = [
+                (
+                    "open",
+                    sea_region(&planet, level, false, None, |h, _| {
+                        (-160.0..-20.0).contains(&h)
+                    }),
+                ),
+                (
+                    "floor",
+                    sea_region(&planet, level, true, None, |h, _| {
+                        (-160.0..-20.0).contains(&h)
+                    }),
+                ),
+                (
+                    "shore",
+                    sea_region(&planet, level, false, None, |h, _| h.abs() < 4.0),
+                ),
+                (
+                    "ice",
+                    sea_region(&planet, level, false, None, |h, b| b.sea_ice && h < -10.0),
+                ),
+                (
+                    "reef",
+                    sea_region(&planet, level, true, Some(Material(fill::REEF)), reef),
+                ),
+            ];
+            // The 27 bricks round each place, in its region.
+            let mut bricks = BTreeSet::new();
+            let mut beside = BTreeSet::new();
+            for (name, found) in found {
+                let Some((region, coord)) = found else {
+                    println!("level {level}: the maker takes no {name} region");
+                    continue;
+                };
+                for c in region.coords() {
+                    if (0..3).all(|a| (c.0[a] - coord.0[a]).abs() <= 1) {
+                        bricks.insert(c.0);
+                    }
+                }
+                // Both sides of a face to a refused region, if this one has such a neighbour.
+                let face = (0..6).find_map(|face| {
+                    let (axis, up) = (face / 2, face % 2 == 1);
+                    let mut other = region;
+                    other.first[axis] += if up { 8 } else { -8 };
+                    let why = planet.plain(other).err()?;
+                    (why != NotPlain::Vines).then_some((axis, up, why))
+                });
+                if let Some((axis, up, why)) = face {
+                    faces += 1;
+                    println!("level {level}: {name} lies beside a region refused for {why:?}");
+                    let edge = region.first[axis] + if up { 7 } else { 0 };
+                    for c in region.coords().filter(|c| c.0[axis] == edge) {
+                        let mut over = c;
+                        over.0[axis] += if up { 1 } else { -1 };
+                        // A quarter of the face is enough to find a seam.
+                        if (c.0[(axis + 1) % 3] + c.0[(axis + 2) % 3]) % 4 == 0 {
+                            beside.extend([c.0, over.0]);
+                        }
+                    }
+                }
+            }
+            bricks.extend(beside);
+            let at: Vec<(u8, BrickCoord)> =
+                bricks.into_iter().map(|c| (level, BrickCoord(c))).collect();
+            let made = |planet: &Planet, threads: usize| {
+                machine::par_map(&at, 1, threads, |&(level, coord)| {
+                    planet.terrain(usize::from(level), coord)
+                })
+            };
+            planet
+                .filled
+                .off
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let slow = made(&planet, machine::threads());
+            let fill = defined(&planet, &at);
+            for (threads, budget) in [(1, most), (4, 0), (machine::threads(), most)] {
+                // Nothing kept from the run before.
+                planet.filled = Arc::new(Caches::new(budget));
+                for (i, brick) in made(&planet, threads).iter().enumerate() {
+                    let coord = at[i].1;
+                    if brick != &slow[i] {
+                        let mut pairs: BTreeMap<(u16, u16), u32> = BTreeMap::new();
+                        for n in 0..512u32 {
+                            let local = [n & 7, n >> 3 & 7, n >> 6].map(|c| c as u8);
+                            let [a, b] = [&slow[i], brick].map(|b| b.get(local).map_or(0, |m| m.0));
+                            if a != b {
+                                *pairs.entry((a, b)).or_default() += 1;
+                            }
+                        }
+                        let why = planet.plain(Region::holding(level, coord));
+                        panic!(
+                            "level {level} {coord:?} on {threads} threads, plain {why:?}: \
+                             (Voxel by Voxel, fill path) {pairs:?}, the fill's definition is \
+                             Voxel by Voxel: {}",
+                            fill[i] == slow[i]
+                        );
+                    }
+                }
+            }
+            let (mut water, mut ice, mut reefs, mut clear) = (0, 0, 0, 0);
+            let sea = planet.shape.sea;
+            // The fill's altitude is blended from a brick's corners, 7 Voxels apart, so on the
+            // round sea it lies a little off the Voxel's own.
+            let slack = 3.0 * f64::from(7u32 << level).powi(2) / (8.0 * sea) + fill::ALT_ROUNDING;
+            for (i, &(_, coord)) in at.iter().enumerate() {
+                // The fill's definition holds for what the maker takes: a region refused for a
+                // river, ice or a Cave is not the fill's.
+                let region = Region::holding(level, coord);
+                if taken(&planet, region) {
+                    let mut made = fill[i].clone();
+                    if planet.plain(region).is_err() {
+                        planet.lay_skin(usize::from(level), coord, &mut made);
+                    }
+                    assert!(
+                        made == slow[i],
+                        "level {level} {coord:?}: the fill is not the Voxel-by-Voxel ground"
+                    );
+                }
+                if planet.clear_water(usize::from(level), coord) {
+                    assert_eq!(slow[i], Brick::solid(WATER), "level {level} {coord:?}");
+                    clear += 1;
+                }
+                let samples = Samples::new(usize::from(level), coord);
+                let open = taken(&planet, region);
+                for n in 0..512u32 {
+                    let local = [n & 7, n >> 3 & 7, n >> 6].map(|c| c as u8);
+                    // The sea is where sea level says, whatever the paths agree on.
+                    if open {
+                        let height = distance(samples.at(local)) - sea;
+                        match slow[i].get(local).map(|m| m.0) {
+                            None => assert!(height >= -slack, "air at {height} at {coord:?}"),
+                            Some(m) if m == WATER.0 || m == ICE.0 => {
+                                assert!(height < slack, "water at {height} at {coord:?}");
+                            }
+                            _ => {}
+                        }
+                    }
+                    match slow[i].get(local).map(|m| m.0) {
+                        Some(m) if m == WATER.0 => water += 1,
+                        Some(m) if m == ICE.0 => ice += 1,
+                        Some(m) if m == fill::REEF => reefs += 1,
+                        _ => {}
+                    }
+                }
+            }
+            println!(
+                "level {level}: {} bricks, {water} water, {ice} ice, {reefs} reef Voxels, {clear} clear",
+                at.len()
+            );
+            assert!(water > 0, "no water at level {level}");
+            assert!(ice > 0, "no sea ice at level {level}");
+            assert!(reefs > 0, "no reef at level {level}");
+        }
+        assert!(faces > 0, "no face to a refused region compared");
     }
 
     /// The first plain region of `level` found near one of `places`, out from it ring by ring

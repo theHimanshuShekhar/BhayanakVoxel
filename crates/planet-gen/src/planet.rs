@@ -512,15 +512,17 @@ impl GroundBounds {
         }
         let shallow = sea + self.low - radius - SLACK;
         let deep = sea + self.high - radius + SLACK;
+        // The fill takes each Voxel's column from the points round it, so the Biomes over the
+        // brick do not say what it is made of. Its altitude is in whole numbers and may lie a
+        // little under the Voxel's own: there the sea is the fill's to say.
+        let filled = planet.fills_size(size);
+        let rounding = if filled { fill::ALT_ROUNDING } else { 0.0 };
         if deep <= 0.0
-            && radius >= sea + self.water.max(0.0)
+            && radius >= sea + self.water.max(0.0) + rounding
             && !planet.added_at(&self.adds, point, size)
         {
             return None;
         }
-        // The fill takes each Voxel's column from the points round it, so the Biomes over the
-        // brick do not say what it is made of.
-        let filled = planet.fills_size(size);
         if filled && shallow >= f64::from(STRATA_DEPTH) {
             return Some(DEEP_ROCK);
         }

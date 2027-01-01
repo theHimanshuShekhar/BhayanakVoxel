@@ -340,6 +340,10 @@ fn mix7(from: i32, to: i32, t: i32) -> i32 {
     from + (d * i64::from(t)).div_euclid(7) as i32
 }
 
+/// The most, in Voxels, that [`voxel_at`]'s altitude lies under the Voxel's own: the corners are
+/// rounded to 1/256 and each of the three blends rounds down.
+pub(crate) const ALT_ROUNDING: f64 = 4.0 / 256.0;
+
 /// The place of Voxel `local` of the brick.
 pub(crate) fn voxel_at(place: &Place, local: [i32; 3]) -> [i32; 3] {
     std::array::from_fn(|k| {
