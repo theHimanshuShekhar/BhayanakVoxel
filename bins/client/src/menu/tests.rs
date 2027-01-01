@@ -165,10 +165,7 @@ fn the_menu_fonts_are_in_families_of_their_own_with_eguis_behind_them() {
             _ => egui::FontFamily::Proportional,
         };
         assert_eq!(family[1..], plain.families[&fallback], "{face:?}");
-        assert!(
-            ctx.fonts_mut(|f| f.has_glyphs(&id, "Aaé0123")),
-            "{face:?}"
-        );
+        assert!(ctx.fonts_mut(|f| f.has_glyphs(&id, "Aaé0123")), "{face:?}");
     }
     assert!(
         theme::LICENCES

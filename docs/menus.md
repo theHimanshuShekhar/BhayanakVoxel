@@ -24,7 +24,7 @@ Home and the Worlds list show pictures of the player's own Saves. They are still
 - **What is in a picture:** the player's view at the moment they leave. No menu, no hotbar, no Ghost, no crosshair, no debug panel.
 - **When it is taken:** when the player leaves a Save, by "Save and quit" or by closing the game. After a crash the older picture stays.
 - **How many:** the last three for each Save. Home fades between the three of the last Save played. The list shows the newest.
-- **Where they are kept:** on the player's own PC, outside the Save. They are the player's view, so they are not in Backups, not in exported files and not sent to other players.
+- **Where they are kept:** on the player's own PC, outside the Save, in `pictures/<save id>/` in the game's data folder. They are the player's view, so they are not in Backups, not in exported files and not sent to other players.
 - **Deleted Saves:** the pictures stay as long as the Save does, 30 days. A duplicate gets a copy. An imported Save, or one made from a Backup, has none until the player first leaves it.
 - **No picture:** before the first Save, and for a Save without one, the game shows a picture of a Planet from orbit that ships with it.
 - **Cost:** reading back and encoding the picture must not stop the frame. A picture is at most 1920 × 1080.

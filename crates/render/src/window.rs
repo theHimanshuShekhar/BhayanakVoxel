@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use crate::camera::Camera;
+use crate::capture::{Capture, Capturer, PICTURE_MAX};
 use crate::composite::Composite;
 use crate::cpu::RenderCpu;
 use crate::daylight::{DaySky, LocalFrame, Night};
@@ -106,6 +107,10 @@ pub struct Renderer {
     began: Instant,
     /// What the last frame drew.
     plan: Plan,
+    /// Makes the saved picture of what the window shows (see [`Renderer::capture`]).
+    capturer: Capturer,
+    /// Whether the images hold a frame of the Planet that is set, at the size they now are.
+    drawn: bool,
 }
 
 impl Renderer {
@@ -179,6 +184,7 @@ impl Renderer {
             &composite,
             Resolution::scaled((config.width, config.height), DEFAULT_SCALE),
         );
+        let capturer = Capturer::new(&device);
         Ok(Self {
             instance,
             make_surface,
@@ -216,6 +222,8 @@ impl Renderer {
             composite_group,
             began: Instant::now(),
             plan: Plan::Primary,
+            capturer,
+            drawn: false,
         })
     }
 
@@ -237,6 +245,7 @@ impl Renderer {
     pub fn set_scene(&mut self, scene: &Scene) -> Result<()> {
         self.switch_tracer(scene, self.tracer.backend())?;
         self.planet_built = true;
+        self.drawn = false;
         Ok(())
     }
 
@@ -309,6 +318,7 @@ impl Renderer {
         self.gui_stale = true;
         self.replacements += 1;
         self.composite = Composite::new(&device, self.config.format);
+        self.capturer = Capturer::new(&device);
         self.device = device;
         self.queue = queue;
         self.watch = watch;
@@ -734,6 +744,25 @@ impl Renderer {
         (self.target, self.composite_group) =
             Self::create_target(&self.device, &self.composite, resolution);
         self.tracer.reset_accumulation();
+        self.drawn = false;
+    }
+
+    /// The picture of what the window shows, without what egui painted over it, made to fit
+    /// [`PICTURE_MAX`] (#831). It records and submits one copy and waits for nothing: read the
+    /// [`Capture`] on another thread. `None` if no frame of this Planet has been drawn at this
+    /// size, or the device is lost.
+    pub fn capture(&mut self) -> Option<Capture> {
+        if !self.drawn || self.watch.lost().is_some() {
+            return None;
+        }
+        Some(self.capturer.capture(
+            &self.device,
+            &self.queue,
+            (self.target.image(), self.target.reference()),
+            self.plan.fade(),
+            (self.config.width, self.config.height),
+            PICTURE_MAX,
+        ))
     }
 
     /// Traces the view from `camera` and presents it: in reference mode, one more sample of the
@@ -814,6 +843,7 @@ impl Renderer {
         let (encoder, mut commands) = self.encode(camera, gui, &view);
         commands.push(encoder.finish());
         self.queue.submit(commands);
+        self.drawn = true;
         self.profiler.collect(&self.device, false);
         self.last_cpu.encode_ms = encoding.elapsed().as_secs_f64() * 1e3;
         let presenting = Instant::now();
@@ -864,6 +894,8 @@ impl Renderer {
             (width, height),
             4,
         );
+        // The view is traced, so a saved picture can be made of it.
+        self.drawn = true;
         self.profiler.collect(&self.device, false);
         for pixel in rgba.as_chunks_mut::<4>().0 {
             if swapped {

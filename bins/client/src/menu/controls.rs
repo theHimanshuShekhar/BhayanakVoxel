@@ -12,8 +12,8 @@ use std::ops::RangeInclusive;
 use egui::epaint::RectShape;
 use egui::{
     Align, Color32, CursorIcon, Event, EventFilter, FocusDirection, Id, Key, Layout, PointerButton,
-    Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, UiBuilder, Vec2, WidgetInfo,
-    pos2, vec2,
+    Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, UiBuilder, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 
 use super::motion::{self, Curve};
