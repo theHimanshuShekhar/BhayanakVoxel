@@ -1,11 +1,17 @@
 //! Throwaway (#562): what share of the far view's brick making the GPU saves, now that the maker
 //! takes every level and the regions with vines' skin, and what it still refuses. The sample is
-//! that of `far_cost` on `proto/far-view-costs` (#787), at the 4090's setting 0.8. Each family is
-//! timed twice: once made by the processor, and once with the fill's ground handed over for free.
+//! that of `far_cost` on `proto/far-view-costs` (#787), at the 4090's setting 0.8, in two steps.
+//!
+//! 1. Many cheap samples of the families the view needs, each with its weight and the kind of the
+//!    region of its loader job (64 families): taken, taken with vines' skin, or why refused.
+//! 2. For each level and kind, a fixed list of regions, picked by weight, is made twice: by the
+//!    processor, and with the fill's ground handed over for free. Caches that the whole process
+//!    shares are warmed first, so that neither path pays for the other.
+//!
 //! For a region with vines' skin, laying the skin is not free: it stays on the processor.
 //!
 //! `cargo run --release -p client --example gpu_coarse_count -- [--plants normal|low]
-//! [--seconds-a-place 60] [--threads N] [--place open|forest|grove|coast]`
+//! [--threads N] [--picks 12] [--columns 400] [--place spawn|grove|forest|meadow|jungle|coast]`
 
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
@@ -110,7 +116,7 @@ struct Given<'a> {
     source: &'a PlanetSource,
     /// The region's first brick and its bricks a side.
     first: [i32; 3],
-    /// The terrain of the family's bricks and of the ones round them.
+    /// The terrain of the region's bricks and of the ones round them.
     low: [i32; 3],
     terrain: &'a [Brick],
     /// Whether the region may have the vines' skin, which its builder lays.
@@ -121,8 +127,8 @@ impl Given<'_> {
     fn index(&self, coord: BrickCoord) -> Option<usize> {
         let at: [i32; 3] = std::array::from_fn(|a| coord.0[a] - self.low[a]);
         at.iter()
-            .all(|a| (0..4).contains(a))
-            .then(|| (at[0] + 4 * (at[1] + 4 * at[2])) as usize)
+            .all(|a| (0..10).contains(a))
+            .then(|| (at[0] + 10 * (at[1] + 10 * at[2])) as usize)
     }
 
     fn ground(&self, level: usize, coord: BrickCoord) -> Brick {
@@ -196,50 +202,6 @@ impl BrickSource for Given<'_> {
     }
 }
 
-/// Weighted sums of one level: seconds and families.
-#[derive(Clone, Default)]
-struct Tally {
-    families: f64,
-    seconds: f64,
-    plain_families: f64,
-    plain_seconds: f64,
-    /// Of the plain families, what the processor still does when the terrain is handed over.
-    left_seconds: f64,
-    /// Of every family, plain or not, what the processor still does with the terrain handed over.
-    /// A rough figure for a refused region, whose terrain the fill does not have right.
-    any_left_seconds: f64,
-    refused: BTreeMap<String, (f64, f64)>,
-    /// Of the taken families, those with vines' skin, as (families, seconds).
-    skinned: (f64, f64),
-    /// Families that hold ground, and the plain ones of them.
-    ground: f64,
-    plain_ground: f64,
-    samples: u64,
-    plain_samples: u64,
-}
-
-impl Tally {
-    fn add(&mut self, other: &Tally, weight: f64) {
-        self.families += other.families * weight;
-        self.seconds += other.seconds * weight;
-        self.plain_families += other.plain_families * weight;
-        self.plain_seconds += other.plain_seconds * weight;
-        self.left_seconds += other.left_seconds * weight;
-        self.any_left_seconds += other.any_left_seconds * weight;
-        self.ground += other.ground * weight;
-        self.plain_ground += other.plain_ground * weight;
-        self.samples += other.samples;
-        self.plain_samples += other.plain_samples;
-        self.skinned.0 += other.skinned.0 * weight;
-        self.skinned.1 += other.skinned.1 * weight;
-        for (why, (n, s)) in &other.refused {
-            let held = self.refused.entry(why.clone()).or_default();
-            held.0 += n * weight;
-            held.1 += s * weight;
-        }
-    }
-}
-
 struct Planets {
     /// Makes ground as the processor does.
     cpu: Planet,
@@ -251,8 +213,8 @@ struct Planets {
     left_source: PlanetSource,
 }
 
-/// Makes the family as the loader does, with the Plant pass; whether any brick of it is ground.
-fn make(source: &dyn BrickSource, level: usize, parent: BrickCoord) -> bool {
+/// Makes the family as the loader does, with the Plant pass.
+fn make(source: &dyn BrickSource, level: usize, parent: BrickCoord) {
     let family = Family::make(source, level, parent, 0);
     for &child in &family.plants {
         let brick = source.plant_brick(level - 1, child);
@@ -260,34 +222,59 @@ fn make(source: &dyn BrickSource, level: usize, parent: BrickCoord) -> bool {
             std::hint::black_box(source.solid_below(level - 1, child));
         }
     }
-    family.bricks.iter().any(|(_, b, _)| !b.is_air())
+    std::hint::black_box(family);
 }
 
-fn family(planets: &Planets, level: usize, coord: BrickCoord, parity: bool, out: &mut Tally) {
-    if planets.cpu_source.air_below(level, coord) {
-        return;
+/// The kind of a region: what the maker does with it.
+fn kind(planet: &Planet, region: Region) -> String {
+    match planet.plain(region) {
+        Ok(()) => "taken".to_string(),
+        // The maker's own rule: it takes a region that only vines refuse, and lays the skin.
+        Err(NotPlain::Vines) => "taken, vines' skin".to_string(),
+        Err(why) => format!("{why:?}"),
     }
-    let children = coord.children();
+}
+
+/// One family of the sample.
+struct Sample {
+    weight: f64,
+    region: [i32; 3],
+    kind: String,
+}
+
+/// The seconds a family of one region, by the processor and with the ground handed over.
+/// `known` is a source that no timing reads, so that both paths start with the same empty caches.
+fn time(
+    planets: &Planets,
+    known: &PlanetSource,
+    level: usize,
+    region: Region,
+    parity: bool,
+) -> Option<(f64, f64)> {
     let below = level - 1;
-    let region = Region::holding(below as u8, children[0]);
-    let mut plain = planets.giver.plain(region);
-    // The maker's own rule: it takes a region that only vines refuse, and lays the skin.
-    let skin = matches!(plain, Err(NotPlain::Vines));
-    if skin {
-        plain = Ok(());
-    }
+    let skin = matches!(planets.giver.plain(region), Err(NotPlain::Vines));
     assert!(planets.giver.fills(below), "level {below}");
-    let time_cpu = || {
-        let memo = Memoized::with_slots(planets.cpu_source.clone(), 1024);
+    let parents: Vec<BrickCoord> = (0..64)
+        .map(|i| [i % 4, i / 4 % 4, i / 16])
+        .map(|at| BrickCoord(std::array::from_fn(|a| region.first[a] / 2 + at[a])))
+        .filter(|&parent| !known.air_below(level, parent))
+        .collect();
+    if parents.is_empty() {
+        return None;
+    }
+    let made = |source: &dyn BrickSource| {
         let began = Instant::now();
-        let ground = make(&memo, level, coord);
-        (began.elapsed().as_secs_f64(), ground)
+        for &parent in &parents {
+            make(source, level, parent);
+        }
+        began.elapsed().as_secs_f64() / parents.len() as f64
     };
+    let low = region.first.map(|c| c - 1);
+    let time_cpu = || made(&Memoized::with_slots(planets.cpu_source.clone(), 1 << 14));
     let time_left = || {
-        let low = children[0].0.map(|c| c - 1);
-        let terrain: Vec<Brick> = (0..64)
+        let terrain: Vec<Brick> = (0..1000)
             .map(|i| {
-                let at = [i % 4, i / 4 % 4, i / 16];
+                let at = [i % 10, i / 10 % 10, i / 100];
                 let c = BrickCoord(std::array::from_fn(|a| low[a] + at[a]));
                 planets
                     .giver
@@ -303,53 +290,25 @@ fn family(planets: &Planets, level: usize, coord: BrickCoord, parity: bool, out:
             terrain: &terrain,
             skin,
         };
-        let memo = Memoized::with_slots(given, 1024);
-        let began = Instant::now();
-        make(&memo, level, coord);
-        began.elapsed().as_secs_f64()
+        made(&Memoized::with_slots(given, 1 << 14))
     };
-    // Which goes first takes turns, as the Plants' places are kept for the whole process.
-    let (cpu, ground, left) = if parity {
+    // Which goes first takes turns.
+    Some(if parity {
         let left = time_left();
-        let (cpu, ground) = time_cpu();
-        (cpu, ground, left)
+        (time_cpu(), left)
     } else {
-        let (cpu, ground) = time_cpu();
-        (cpu, ground, time_left())
-    };
-    if skin {
-        out.skinned.0 += 1.0;
-        out.skinned.1 += cpu;
-    }
-    out.samples += 1;
-    out.families += 1.0;
-    out.seconds += cpu;
-    out.any_left_seconds += left;
-    out.ground += f64::from(ground);
-    match plain {
-        Ok(()) => {
-            out.plain_samples += 1;
-            out.plain_families += 1.0;
-            out.plain_seconds += cpu;
-            out.left_seconds += left;
-            out.plain_ground += f64::from(ground);
-        }
-        Err(why) => {
-            let held = out.refused.entry(format!("{why:?}")).or_default();
-            held.0 += 1.0;
-            held.1 += cpu;
-        }
-    }
+        (time_cpu(), time_left())
+    })
 }
 
-/// Column `index` of the sample of `level` round `camera`, weighted so that the mean of the
-/// columns is the whole disc.
-fn column(planets: &Planets, camera: [f64; 3], level: usize, index: u64) -> Tally {
-    let mut out = Tally::default();
+/// The families of column `index` of the sample of `level` round `camera`, weighted so that the
+/// mean of the columns is the whole disc.
+fn column(planets: &Planets, camera: [f64; 3], level: usize, index: u64) -> Vec<Sample> {
+    let mut out = Vec::new();
     let planet = &planets.cpu;
     let source = &planets.cpu_source;
     let patch = 2;
-    let mut made = 0u64;
+    let mut families = Vec::new();
     let sea = planet.sea_radius();
     let width = f64::from(8u32 << level);
     let widest = Bands::standard(0.8);
@@ -422,15 +381,11 @@ fn column(planets: &Planets, camera: [f64; 3], level: usize, index: u64) -> Tall
             }
             let brick = BrickCoord(at);
             let distance = brick_distance(camera, level, brick);
-            if widest.split(level, distance, None) && seen.in_cap(level, brick, false) {
-                made += 1;
-                family(
-                    planets,
-                    level,
-                    brick,
-                    (made + index).is_multiple_of(2),
-                    &mut out,
-                );
+            if widest.split(level, distance, None)
+                && seen.in_cap(level, brick, false)
+                && !source.air_below(level, brick)
+            {
+                families.push(brick);
             }
         }
     }
@@ -439,14 +394,21 @@ fn column(planets: &Planets, camera: [f64; 3], level: usize, index: u64) -> Tall
     // columns the point stands for.
     let cap = TAU * (1.0 - widest_angle.cos());
     let weight = cap * r * r * d[axis].abs() / (width * width) / f64::from(patch * patch);
-    let mut weighted = Tally::default();
-    weighted.add(&out, weight);
-    weighted
+    for brick in families {
+        let region = Region::holding((level - 1) as u8, brick.children()[0]);
+        out.push(Sample {
+            weight,
+            region: region.first,
+            kind: kind(&planets.giver, region),
+        });
+    }
+    out
 }
 
 fn main() {
     let mut low = false;
-    let mut seconds = 60.0;
+    let mut picks = 12usize;
+    let mut columns = 400u64;
     let mut threads = machine::threads();
     let mut only = None;
     let mut args = std::env::args().skip(1);
@@ -454,7 +416,8 @@ fn main() {
         let value = args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
         match arg.as_str() {
             "--plants" => low = value == "low",
-            "--seconds-a-place" => seconds = value.parse().expect("seconds"),
+            "--picks" => picks = value.parse().expect("a number"),
+            "--columns" => columns = value.parse().expect("a number"),
             "--threads" => threads = value.parse().expect("a number"),
             "--place" => only = Some(value),
             _ => panic!("unknown argument {arg}"),
@@ -514,37 +477,75 @@ fn main() {
             planet.groves();
             planet
         };
-        let (cpu, left, giver) = (fresh(), fresh(), fresh());
-        let planets = Planets {
-            cpu_source: PlanetSource::new(cpu.clone()),
-            left_source: PlanetSource::new(left.clone()),
-            cpu,
-            left,
-            giver,
-        };
-        let began = Instant::now();
-        let mut levels = vec![Tally::default(); TOP];
-        let mut rounds = 0u64;
-        loop {
-            let round = Instant::now();
-            let items: Vec<usize> = (1..=TOP).collect();
-            let columns = (threads / TOP).max(1) * 2;
-            let items: Vec<(usize, u64)> = items
-                .into_iter()
-                .flat_map(|l| (0..columns as u64).map(move |i| (l, rounds * columns as u64 + i)))
-                .collect();
-            let made = machine::par_map(&items, 1, threads, |&(level, index)| {
-                column(&planets, camera.at, level, index)
-            });
-            for (&(level, _), one) in items.iter().zip(&made) {
-                levels[level - 1].add(one, 1.0 / columns as f64);
+        let trio = || {
+            let (cpu, left, giver) = (fresh(), fresh(), fresh());
+            Planets {
+                cpu_source: PlanetSource::new(cpu.clone()),
+                left_source: PlanetSource::new(left.clone()),
+                cpu,
+                left,
+                giver,
             }
-            rounds += 1;
-            if began.elapsed().as_secs_f64() + 0.5 * round.elapsed().as_secs_f64() > seconds {
-                break;
+        };
+        // One set to sample and to warm the caches that the process shares, one to time.
+        let (warm, planets) = (trio(), trio());
+        let items: Vec<(usize, u64)> = (1..=TOP)
+            .flat_map(|l| (0..columns).map(move |i| (l, i)))
+            .collect();
+        let made = machine::par_map(&items, 1, threads, |&(level, index)| {
+            column(&warm, camera.at, level, index)
+        });
+        let mut levels: Vec<Vec<Sample>> = (0..TOP).map(|_| Vec::new()).collect();
+        for (&(level, _), one) in items.iter().zip(made) {
+            levels[level - 1].extend(one);
+        }
+
+        // The regions to time: for each level and kind, `picks` by weight.
+        let mut chosen: Vec<(usize, String, [i32; 3])> = Vec::new();
+        for (level, samples) in levels.iter().enumerate() {
+            let mut kinds: BTreeMap<&str, Vec<&Sample>> = BTreeMap::new();
+            for sample in samples {
+                kinds.entry(&sample.kind).or_default().push(sample);
+            }
+            for (kind, of) in kinds {
+                let whole: f64 = of.iter().map(|s| s.weight).sum();
+                let (mut at, mut i) = (0.0, 0);
+                for sample in of {
+                    at += sample.weight;
+                    while i < picks && at >= whole * (i as f64 + 0.5) / picks as f64 {
+                        chosen.push((level + 1, kind.to_string(), sample.region));
+                        i += 1;
+                    }
+                }
             }
         }
-        report(camera.name, rounds, &levels);
+        // A region picked more than once is timed once.
+        let mut distinct: Vec<(usize, [i32; 3])> =
+            chosen.iter().map(|(l, _, r)| (*l, *r)).collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let region =
+            |level: usize, first: [i32; 3]| Region::holding((level - 1) as u8, BrickCoord(first));
+        machine::par_map(&distinct, 1, threads, |&(level, first)| {
+            time(&warm, &warm.cpu_source, level, region(level, first), true);
+        });
+        let order: Vec<(usize, (usize, [i32; 3]))> = distinct.iter().copied().enumerate().collect();
+        let timed = machine::par_map(&order, 1, threads, |&(i, (level, first))| {
+            let parity = i.is_multiple_of(2);
+            time(
+                &planets,
+                &warm.cpu_source,
+                level,
+                region(level, first),
+                parity,
+            )
+        });
+        let timed: BTreeMap<(usize, [i32; 3]), (f64, f64)> = distinct
+            .iter()
+            .zip(timed)
+            .filter_map(|(&key, t)| t.map(|t| (key, t)))
+            .collect();
+        report(camera.name, &levels, &chosen, &timed);
     }
 }
 
@@ -552,56 +553,99 @@ fn percent(part: f64, whole: f64) -> f64 {
     100.0 * part / whole.max(f64::MIN_POSITIVE)
 }
 
-fn report(place: &str, rounds: u64, levels: &[Tally]) {
-    let mut all = Tally::default();
-    for level in levels {
-        all.add(level, 1.0 / rounds as f64);
-    }
-    println!("\n## {place} ({rounds} rounds)\n");
+/// A level's figures of one kind of region: its share of the families, and the microseconds a
+/// family by the processor and with the ground handed over.
+struct Row {
+    share: f64,
+    families: f64,
+    cpu: f64,
+    left: f64,
+}
+
+fn report(
+    place: &str,
+    levels: &[Vec<Sample>],
+    chosen: &[(usize, String, [i32; 3])],
+    timed: &BTreeMap<(usize, [i32; 3]), (f64, f64)>,
+) {
+    let rows: Vec<BTreeMap<&str, Row>> = levels
+        .iter()
+        .enumerate()
+        .map(|(level, samples)| {
+            let whole: f64 = samples.iter().map(|s| s.weight).sum();
+            let mut rows: BTreeMap<&str, Row> = BTreeMap::new();
+            for sample in samples {
+                let row = rows.entry(&sample.kind).or_insert(Row {
+                    share: 0.0,
+                    families: 0.0,
+                    cpu: 0.0,
+                    left: 0.0,
+                });
+                row.families += sample.weight;
+                row.share += sample.weight / whole;
+            }
+            for (kind, row) in &mut rows {
+                let times: Vec<(f64, f64)> = chosen
+                    .iter()
+                    .filter(|(l, k, _)| *l == level + 1 && k == kind)
+                    .filter_map(|(l, _, r)| timed.get(&(*l, *r)).copied())
+                    .collect();
+                let n = times.len().max(1) as f64;
+                row.cpu = 1e6 * times.iter().map(|t| t.0).sum::<f64>() / n;
+                row.left = 1e6 * times.iter().map(|t| t.1).sum::<f64>() / n;
+            }
+            rows
+        })
+        .collect();
+    // The processor's time of one level, in family-microseconds.
+    let seconds =
+        |rows: &BTreeMap<&str, Row>| -> f64 { rows.values().map(|r| r.families * r.cpu).sum() };
+    let all: f64 = rows.iter().map(seconds).sum();
+    let taken = |kind: &str| kind.starts_with("taken");
+    println!("\n## {place}\n");
     println!(
-        "| level | families sampled (plain) | plain regions | plain, of families holding ground | share of all time | of the level's time in plain regions | of the level's time the GPU could save | if every region were taken (rough) | refusals (share of regions, of time) |"
+        "| level | samples | regions taken | of them with vines' skin | share of all time | of the level's time in taken regions (upper limit) | of the level's time the GPU saves | us a family, taken regions: processor / with GPU | refusals (share of regions, of time) |"
     );
     println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-    let reasons = |t: &Tally| {
-        let mut why: Vec<(&String, &(f64, f64))> = t.refused.iter().collect();
-        why.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
-        why.iter()
-            .map(|(why, (n, s))| {
+    let (mut upper, mut saved) = (0.0, 0.0);
+    for (level, of) in rows.iter().enumerate() {
+        let whole = seconds(of);
+        let sum = |f: &dyn Fn(&str, &Row) -> f64| of.iter().map(|(k, r)| f(k, r)).sum::<f64>();
+        let share = sum(&|k, r| if taken(k) { r.share } else { 0.0 });
+        let skin = sum(&|k, r| if k.contains("skin") { r.share } else { 0.0 });
+        let families = sum(&|k, r| if taken(k) { r.families } else { 0.0 });
+        let cpu = sum(&|k, r| if taken(k) { r.families * r.cpu } else { 0.0 });
+        let left = sum(&|k, r| if taken(k) { r.families * r.left } else { 0.0 });
+        upper += cpu;
+        saved += cpu - left;
+        let mut refused: Vec<(&&str, &Row)> = of.iter().filter(|(k, _)| !taken(k)).collect();
+        refused.sort_by(|a, b| b.1.share.total_cmp(&a.1.share));
+        let refused: Vec<String> = refused
+            .iter()
+            .map(|(why, r)| {
                 format!(
                     "{why} {:.0}% ({:.0}% of time)",
-                    percent(*n, t.families),
-                    percent(*s, t.seconds)
+                    100.0 * r.share,
+                    percent(r.families * r.cpu, whole)
                 )
             })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let line = |name: String, t: &Tally, of_all: f64| {
+            .collect();
         println!(
-            "| {name} | {} ({}) | {:.0}% | {:.0}% | {:.1}% | {:.0}% | {:.0}% | {:.0}% | {} |",
-            t.samples,
-            t.plain_samples,
-            percent(t.plain_families, t.families),
-            percent(t.plain_ground, t.ground),
-            of_all,
-            percent(t.plain_seconds, t.seconds),
-            percent(t.plain_seconds - t.left_seconds, t.seconds),
-            percent(t.seconds - t.any_left_seconds, t.seconds),
-            reasons(t)
-        );
-    };
-    for (level, t) in levels.iter().enumerate() {
-        let mut t2 = Tally::default();
-        t2.add(t, 1.0 / rounds as f64);
-        line(level.to_string(), &t2, percent(t2.seconds, all.seconds));
-    }
-    line("all".to_string(), &all, 100.0);
-    println!("\n### {place}: taken families with vines' skin (share of families, of time)\n");
-    for (level, t) in levels.iter().enumerate() {
-        println!(
-            "level {level}: {:.0}% of families, {:.0}% of time",
-            percent(t.skinned.0, t.families),
-            percent(t.skinned.1, t.seconds)
+            "| {level} | {} | {:.0}% | {:.0}% | {:.1}% | {:.0}% | {:.0}% | {:.0} / {:.0} | {} |",
+            levels[level].len(),
+            100.0 * share,
+            100.0 * skin,
+            percent(whole, all),
+            percent(cpu, whole),
+            percent(cpu - left, whole),
+            cpu / families.max(f64::MIN_POSITIVE),
+            left / families.max(f64::MIN_POSITIVE),
+            refused.join(", ")
         );
     }
+    println!(
+        "\nAll levels: {:.0}% of the time is in taken regions, and the GPU saves {:.0}% of it.",
+        percent(upper, all),
+        percent(saved, all)
+    );
 }
