@@ -96,9 +96,20 @@ const SNOW_EDGE: f64 = 3.0;
 
 /// The share of the sea floor in which a reef grows, where its Biome has one.
 const REEF_SHARE: f64 = 0.6;
-/// How much more of the reefs' noise than [`REEF_SHARE`] counts as near a reef, and how far under
-/// a reef's depth: the fill blends the noise and the height between its points.
-const REEF_RIM: f64 = 0.02;
+/// How much more of the reefs' noise than [`REEF_SHARE`] counts as near a reef: the most that the
+/// fill's blend of the noise under a plant can be below the noise that the plant reads, at level 0,
+/// where plants are decided.
+///
+/// The noise's gradient, its three parts added up without their signs, is at most 4.81 a cell of
+/// each octave (value noise from -1 to 1, smoothstep fades), so at most
+/// `0.8 * 4.81 * (0.65 / 256 + 0.35 / 64)` = 0.031 a lattice point of the greatest move along an
+/// axis. Along each axis, the plant's sample is up to 0.5 points from the floor Voxel (the plant
+/// anywhere in its column) and 0.5 more by rounding to a lattice point, and the four columns'
+/// samples are up to 0.5 from theirs by the same rounding: 1.5 points, 0.046. Blending the columns,
+/// 2 points apart, adds their curvature's 0.0023. Together 0.049.
+const REEF_RIM: f64 = 0.05;
+/// How far under a reef's depth counts as near a reef: the fill blends the height between its
+/// points.
 const REEF_RIM_DEPTH: f64 = 8.0;
 
 /// The share of the ground that shows its bedrock where the map's slope is `slope` (#383): 0 up
