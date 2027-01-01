@@ -10,6 +10,7 @@ use super::tests::planet;
 use super::trees::canopy::CANOPY_FROM;
 use super::trees::tests::texels_of;
 use super::*;
+use crate::world_map::{NO_LAKE, NO_RECEIVER};
 
 const PLAIN: FarBricks = FarBricks {
     mix: false,
@@ -86,7 +87,7 @@ fn the_far_looks_give_the_same_bricks_at_1_4_and_all_threads() {
     for far in [MIX, CANOPY, BOTH] {
         let planet = variant(far);
         for (name, up) in places() {
-            for level in [1, 4, 7, 8] {
+            for level in [1, 4, 7, 8, 10] {
                 let coords = around(&planet, up, level, 1);
                 let (min, max) = (coords[0], coords[coords.len() - 1]);
                 let hashes = |threads: usize| {
@@ -122,29 +123,95 @@ fn the_far_looks_leave_the_near_levels_as_they_were() {
     }
 }
 
-#[test]
-fn a_mix_is_of_two_ground_materials_or_of_ground_and_a_tint() {
-    let planet = variant(MIX);
-    let mut mixes = 0u64;
-    for (name, up) in places() {
-        for level in 0..=8 {
-            for coord in around(&planet, up, level, 1) {
-                for material in voxels(&brick_of(&planet, level, coord)) {
-                    let Some((a, b, _)) = mix::parts(material) else {
-                        continue;
-                    };
-                    mixes += 1;
-                    assert!(level >= mix::FROM_LEVEL, "{name}: a mix at level 0");
-                    let fits = |g, other| {
-                        mix::is_ground(g)
-                            && (mix::is_ground(other) || mix::TINTS.contains(&other.0))
-                    };
-                    assert!(fits(a, b) || fits(b, a), "{name} {level}: {a:?} with {b:?}");
+/// The middles of some river texels of the map, the same ones every run.
+fn rivers(count: usize) -> Vec<[f64; 3]> {
+    let map = planet().map();
+    let mut found = Vec::new();
+    for f in 0..6 {
+        for j in 0..map.size() {
+            for i in 0..map.size() {
+                let t = map.texel(f, i, j);
+                if t.lake == NO_LAKE && t.drainage >= 112 && t.receiver != NO_RECEIVER {
+                    found.push(map.texel_direction(f, i, j));
                 }
             }
         }
     }
-    assert!(mixes > 0, "no mix in any brick");
+    let step = (found.len() / count).max(1);
+    found.into_iter().step_by(step).take(count).collect()
+}
+
+/// The mixed Voxels of the bricks of `level` round `up`, as (all, of ground with ground, with a
+/// leaf, with water), each checked for what it is made of.
+fn mixes_round(planet: &Planet, up: [f64; 3], level: usize) -> [u64; 4] {
+    let mut found = [0; 4];
+    for coord in around(planet, up, level, 1) {
+        for material in voxels(&brick_of(planet, level, coord)) {
+            let Some((a, b, _)) = mix::parts(material) else {
+                continue;
+            };
+            assert!(level >= mix::FROM_LEVEL, "a mix at level 0");
+            assert!(mix::is_ground(a), "{level}: {a:?} with {b:?}");
+            assert!(
+                mix::is_ground(b) || mix::TINTS.contains(&b.0),
+                "{level}: {a:?} with {b:?}"
+            );
+            let kind = if mix::is_ground(b) {
+                1
+            } else if b == WATER {
+                3
+            } else {
+                2
+            };
+            found[0] += 1;
+            found[kind] += 1;
+        }
+    }
+    found
+}
+
+#[test]
+fn a_mix_is_of_two_ground_materials_or_of_ground_and_a_tint() {
+    let planet = variant(MIX);
+    let mut all = [0u64; 4];
+    // The trees' tint starts above the levels with Plants' shapes, so the levels go past them.
+    for (name, up) in places() {
+        for level in 0..=12 {
+            let found = mixes_round(&planet, up, level);
+            eprintln!("{name} level {level}: mixes [all, ground, leaf, water] {found:?}");
+            all = std::array::from_fn(|i| all[i] + found[i]);
+        }
+    }
+    for level in [5, 7, 9, 11] {
+        let mut found = [0; 4];
+        for up in rivers(12) {
+            let here = mixes_round(&planet, up, level);
+            found = std::array::from_fn(|i| found[i] + here[i]);
+        }
+        eprintln!("rivers level {level}: mixes [all, ground, leaf, water] {found:?}");
+        all = std::array::from_fn(|i| all[i] + found[i]);
+    }
+    // Sparse woods and biome borders, from places spread over the whole Planet.
+    let map = planet.map();
+    let spread: Vec<[f64; 3]> = (0..6)
+        .flat_map(|f| (0..16).map(move |k| (f, k)))
+        .map(|(f, k)| {
+            let at = |n: u32| n * map.size() / 4 + map.size() / 8;
+            map.texel_direction(f, at(k % 4), at(k / 4))
+        })
+        .collect();
+    for level in [6, 9, 10] {
+        let mut found = [0; 4];
+        for &up in &spread {
+            let here = mixes_round(&planet, up, level);
+            found = std::array::from_fn(|i| found[i] + here[i]);
+        }
+        eprintln!("spread level {level}: mixes [all, ground, leaf, water] {found:?}");
+        all = std::array::from_fn(|i| all[i] + found[i]);
+    }
+    assert!(all[1] > 0, "no mix of two grounds");
+    assert!(all[2] > 0, "no mix with leaves");
+    assert!(all[3] > 0, "no mix with water");
 }
 
 /// The linear colour of a Material, a mix's by its quarters.
