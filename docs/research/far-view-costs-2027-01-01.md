@@ -211,10 +211,16 @@ improved voxels, and with the GPU making plain ground. "Improved voxels" means b
   so it is up to 2 points higher than g_max in the next table.
 - **The last column is the test.** ADR 0010 makes the GPU the default maker of ground. On
   2027-01-01 it makes level 0 only, so the coarser levels are a plan, not a measurement.
+- **That plan is further away than it looked.** A later count on the same day
+  (`docs/research/gpu-coarse-levels-count-2027-01-01.md` on branch `feat/gpu-coarse-562`) found
+  that the GPU could take almost no ground past level 3 today: vines, sea, water and Glaciers
+  keep those regions on the processor. Levels 1 to 8 would save only 1% to 5% of the making
+  time. So read the last column as a far goal, and the first two columns as the near future.
 - **The result does not hang on that plan.** In the first two columns, forest and coast stay under
   one half even with their error added, so at most 2 of 4 places can pass.
 - **It does hang on the coarser far view.** At today's setting (0.8) and with the GPU at level 0
-  only, all four places are at about one half or more.
+  only, all four places are at about one half or more. So if the user does not approve coarser far
+  Voxels from the pictures, ask the skin question again.
 - **Low-end plants on the processor alone would probably pass** (table below; the coast is
   close, 53 +- 7%). The
   test uses full plants, and the default ground maker of low-end PCs is still open (ADR 0010).
