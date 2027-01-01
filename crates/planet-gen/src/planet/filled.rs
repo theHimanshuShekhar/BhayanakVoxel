@@ -248,8 +248,6 @@ impl Planet {
         (least, most)
     }
 
-    /// The terrain of the brick at `coord` of mip `level`, sampled at `samples`, if it is plain
-    /// ground, or plain ground that only a Cave may change.
     /// The least ground, in Voxels over the sea, under the Voxels of the level-0 brick at
     /// `coord`, from the very tile points the fill reads. So it needs no [`tiles::MARGIN`].
     /// `None` where the fill does not make that ground.
@@ -271,6 +269,8 @@ impl Planet {
         Some(f64::from(least.saturating_sub(2)) / 256.0)
     }
 
+    /// The terrain of the brick at `coord` of mip `level`, sampled at `samples`, if it is plain
+    /// ground, or plain ground that only a Cave may change.
     pub(super) fn filled_terrain(
         &self,
         level: usize,
