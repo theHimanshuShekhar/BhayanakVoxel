@@ -638,12 +638,16 @@ fn a_batch_that_takes_too_long_is_given_up() {
     let keys: Vec<TileKey> = keys(map);
     let (_, device, queue) = gpu();
     let mut pass = Pass::new(&device, &queue, &maker, all_pages(&maker)).expect("a pass");
-    pass.give_up = Duration::ZERO;
+    // A real GPU may finish before any limit the test sets, so this one never answers.
+    pass.hung = true;
+    pass.give_up = Duration::from_millis(20);
+    let began = std::time::Instant::now();
     let why = pass
         .run(&maker, &keys, &pages_of(&maker, &keys), machine::threads())
         .err()
         .expect("given up");
     assert!(why.contains("in time"), "{why}");
+    assert!(began.elapsed() > pass.give_up, "given up before its time");
 }
 
 /// A device whose buffers hold the pool and 31 tiles' heights but not a full batch of 32: the
