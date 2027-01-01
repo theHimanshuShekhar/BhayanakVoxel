@@ -79,7 +79,8 @@ function Get-Busy($ours = 0, [switch]$Gpu) {
     $game = Get-Process -ErrorAction SilentlyContinue |
         Where-Object { $_.Id -ne $ours } |
         Where-Object { $_.ProcessName -eq 'client' -or $_.Path -match '\\(steamapps\\common|Epic Games|XboxGames|Riot Games)\\' } |
-        Where-Object { $_.Path -notmatch 'wallpaper' } |
+        # The Riot launcher stays open in the tray: not a game (the games have their own folders).
+        Where-Object { $_.Path -notmatch 'wallpaper|\\Riot Games\\Riot Client\\' } |
         Select-Object -First 1
     if ($game) { return "a game or client is open ($($game.ProcessName))" }
     # Only asked while our own client is not drawing.
@@ -90,7 +91,7 @@ function Get-Busy($ours = 0, [switch]$Gpu) {
     return ''
 }
 
-if (-not (Test-Path $AgentDir)) { throw "no $AgentDir: give -AgentDir" }
+if (-not (Test-Path $AgentDir)) { throw "no ${AgentDir}: give -AgentDir" }
 $timing = Join-Path $AgentDir 'TIMING'
 if (Test-Path $timing) { throw 'bvx-agent\TIMING exists: another measurement is running. Nothing started.' }
 $busy = Get-Busy -Gpu
