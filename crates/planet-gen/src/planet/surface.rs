@@ -119,8 +119,40 @@ fn surface_end(row: &biomes::Biome) -> f64 {
     f64::from(row.strata[0].0)
 }
 
+/// Whether the skin of vines (#530) covers the bare rock at `depth` Voxels below the ground, in
+/// a Biome with `vines` on its steep rock: only near the face of steep ground (`steep`, a rise
+/// over a run), above the sea (`height`), in patches. The ground's face is `depth` straight down
+/// times the steepness from the Voxels seen on it. `point` is the middle of the Voxel, `size`
+/// wide.
+pub(super) fn skinned(
+    planet: &Planet,
+    vines: f64,
+    depth: f64,
+    height: f64,
+    steep: f64,
+    point: [f64; 3],
+    size: f64,
+) -> bool {
+    vines > 0.0
+        && height > VINES_ABOVE
+        && steep >= VINES_STEEP
+        && depth < (VINE_SKIN * steep.min(5.0)).max(size)
+        && vines::covered(
+            planet.map.seed(),
+            point,
+            planet.sea_radius(),
+            size,
+            vines * VINES_SHARE,
+        )
+}
+
+/// The Voxels below the ground that the skin never reaches past, for Voxels `size` wide.
+pub(super) fn skin_reach(size: f64) -> f64 {
+    (VINE_SKIN * 5.0).max(size)
+}
+
 /// Where the subsoil of a row ends.
-fn subsoil_end(row: &biomes::Biome) -> f64 {
+pub(super) fn subsoil_end(row: &biomes::Biome) -> f64 {
     f64::from(row.strata[1].0)
 }
 
@@ -757,23 +789,17 @@ impl<'a> Column<'a> {
         at_depth(&row.strata, depth)
     }
 
-    /// Whether the skin of vines (#530) covers the bare rock at `depth`, in a Biome with `vines`
-    /// on its steep rock: only near the face of steep ground, above the sea, in patches. The
-    /// ground's face is `depth` straight down times the steepness from the Voxels seen on it.
+    /// [`skinned`] for this column's Voxel at `depth`.
     fn vined(&mut self, vines: f64, depth: f64) -> bool {
-        if vines <= 0.0 || self.height <= VINES_ABOVE {
-            return false;
-        }
-        let steep = self.blend.slope * self.steepening;
-        steep >= VINES_STEEP
-            && depth < (VINE_SKIN * steep.min(5.0)).max(self.size)
-            && vines::covered(
-                self.planet.map.seed(),
-                self.point,
-                self.planet.sea_radius(),
-                self.size,
-                vines * VINES_SHARE,
-            )
+        skinned(
+            self.planet,
+            vines,
+            depth,
+            self.height,
+            self.blend.slope * self.steepening,
+            self.point,
+            self.size,
+        )
     }
 
     /// The Material of the beds' layers at `depth` Voxels below the ground (#418), if this
