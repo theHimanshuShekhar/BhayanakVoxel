@@ -578,6 +578,10 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, S
 
 /// Runs `client lookdev` with the arguments after `lookdev`.
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
+    let mut args = args.into_iter().peekable();
+    if args.next_if(|a| a == "judge").is_some() {
+        return super::judge::main(args);
+    }
     match parse(args) {
         Ok(options) => {
             if let Some(reach) = options.gi_reach {
