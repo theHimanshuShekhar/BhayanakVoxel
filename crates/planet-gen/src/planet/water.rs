@@ -30,7 +30,7 @@
 use brick_store::{Brick, BrickCoord, BrickView, FLOW_STEP, WaterEntry, is_wet};
 
 use super::{ICE_THICKNESS, Planet, SLACK, Samples, distance, radii_of_box};
-use crate::biomes;
+use crate::fill;
 use crate::rivers::{Near, WaterAt};
 use crate::world_map::NO_LAKE;
 use brick_store::BRICK_SIZE;
@@ -155,6 +155,8 @@ impl Planet {
         let high = low.map(|l| l + width);
         let (near, far) = radii_of_box(low, high);
         let sea = self.shape.sea;
+        // Room for the fill's altitude, which may lie a little off the Voxel's own.
+        let far = far + fill::ALT_ROUNDING;
         if far >= sea {
             return false;
         }
@@ -165,15 +167,7 @@ impl Planet {
         if sea + highest - near + SLACK > 0.0 {
             return false;
         }
-        far < sea - ICE_THICKNESS
-            || self
-                .map
-                .ground_over_sized(&corners, width)
-                .is_some_and(|set| {
-                    set.biomes()
-                        .iter()
-                        .all(|&id| !biomes::table().get(id).sea_ice)
-                })
+        far < sea - ICE_THICKNESS || self.no_sea_freezes_over(&corners, f64::from(1u32 << level))
     }
 
     /// Whether some part of the brick at `coord` of mip `level` is within the reach (the tier's D,

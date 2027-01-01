@@ -23,7 +23,7 @@ fn main() {
     let up = spawn.map(|c| c / length);
     let flat = (up[0] * up[0] + up[1] * up[1]).sqrt();
     let east = [-up[1] / flat, up[0] / flat, 0.0];
-    let (mut coast, mut forest) = (false, false);
+    let (mut coasts, mut wet, mut forest) = (0, false, false);
     for step in 4..8000 {
         let angle = f64::from(step) * 25.0 * VOXELS_PER_METRE / sea;
         let through: [f64; 3] = std::array::from_fn(|a| up[a] + east[a] * angle);
@@ -31,10 +31,11 @@ fn main() {
         let at = through.map(|c| c * sea / long);
         let height = planet.ground_height(at);
         let point: [f64; 3] = at.map(|c| c * (sea + height) / sea);
-        if !coast && height < 0.0 {
-            coast = true;
-            share(&planet, "coast", point);
+        if coasts < 4 && (height < 0.0) != wet {
+            coasts += 1;
+            share(&planet, &format!("coast {coasts}"), point);
         }
+        wet = height < 0.0;
         let name = &biomes::table().get(planet.biome_at(at, 1.0)).name;
         if !forest && height > 100.0 && name.to_lowercase().contains("forest") {
             forest = true;
