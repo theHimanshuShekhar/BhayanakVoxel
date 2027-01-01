@@ -573,6 +573,9 @@ impl Session<'_> {
         }
         let camera = self.noon.camera();
         let (full, _) = self.update(&camera, cap)?;
+        // The memory cap makes the bands coarser than the setting, and "view full" is judged
+        // against those: such a picture does not show the setting.
+        let full = full && self.world.stats().coarsening == 0;
         let fill_s = began.elapsed().as_secs_f64();
         eprintln!(
             "{} {name}: view {} after {fill_s:.0} s",
