@@ -559,11 +559,7 @@ impl Stage {
                 sky: None,
                 date: settings.date,
                 block: Block::default(),
-                spp: if kind.closed() {
-                    spp * scenes::CLOSED_SPP_FACTOR
-                } else {
-                    spp
-                },
+                spp: spp * kind.spp_factor(),
             });
         }
         let name = part.place.as_ref().ok_or("a part has a place")?;

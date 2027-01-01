@@ -155,7 +155,7 @@ time = 0.0
 
 [[shot]]
 name = "red-wall-noon"
-title = "Red wall beside a white wall in the sun, noon"
+title = "Red wall in the sun beside a white wall in the shade, noon"
 small = true
 scene = "red-wall"
 time = 0.5

@@ -22,19 +22,15 @@ pub(super) const LAMP: i32 = 4;
 /// Half the meadow's edge, in Voxels (60 m).
 const MEADOW: i32 = 1200;
 
-/// How many times the Reference's samples a closed scene takes ([`Kind::closed`]). Four times, as a
-/// cave, still left grain that outweighed the faults of the picture beside it.
-pub(super) const CLOSED_SPP_FACTOR: u32 = 16;
-
 /// A built scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// A room with a window in its left wall and four lamps.
     WindowRoom,
-    /// A red wall beside a white wall, both in the sun.
+    /// A red wall in the sun beside a white wall in the shade.
     RedWall,
-    /// A lit room above a dark room with a floor one Voxel thick, and steps in the shade.
+    /// A sunlit room above a dim closed room with a floor one Voxel thick, and steps in the shade.
     LeakRooms,
     /// A hall with 300 lamps.
     LampHall,
@@ -59,7 +55,7 @@ impl Kind {
     pub(super) fn view(self) -> ([f64; 3], [f64; 3]) {
         match self {
             Kind::WindowRoom => ([2.3, 1.6, 2.2], [-1.3, 1.1, -1.2]),
-            Kind::RedWall => ([-1.6, 1.6, 5.2], [0.7, 1.0, 0.4]),
+            Kind::RedWall => ([-1.0, 1.6, 4.4], [1.0, 1.0, 0.3]),
             Kind::LeakRooms => ([1.4, 1.5, 1.8], [-1.4, 0.8, -1.0]),
             Kind::LampHall => ([0.0, 1.6, -1.0], [0.0, 1.5, -20.0]),
             Kind::DarkCave => ([1.8, 1.4, 1.7], [-0.4, 0.4, -0.6]),
@@ -67,19 +63,21 @@ impl Kind {
         }
     }
 
-    /// Whether most light comes in by bounces or from small lamps. The Reference then needs
-    /// [`CLOSED_SPP_FACTOR`], or its own grain hides the differences.
-    pub(super) fn closed(self) -> bool {
-        self != Kind::RedWall
+    /// How many times the set's samples the Reference takes here. Where most light comes by bounces
+    /// or from small lamps, four times, as a cave, still left grain that outweighed the faults of
+    /// the picture beside it.
+    pub(super) fn spp_factor(self) -> u32 {
+        if self == Kind::RedWall { 4 } else { 16 }
     }
 
     /// The compass direction the noon sun is in, level, in scene axes: through the window of the
-    /// room, onto both walls, through the upper window of the leak rooms.
+    /// room, onto the red wall from just behind the white one, through the upper window of the leak
+    /// rooms.
     pub(super) fn sun_toward(self) -> [f64; 3] {
         match self {
             Kind::WindowRoom => [-1.0, 0.0, 0.25],
-            Kind::RedWall => [-0.7, 0.0, 0.7],
-            Kind::LeakRooms => [1.0, 0.0, -0.2],
+            Kind::RedWall => [-1.0, 0.0, -0.25],
+            Kind::LeakRooms => [-1.0, 0.0, 0.1],
             Kind::LampHall | Kind::DarkCave | Kind::SplitRoom => [-0.6, 0.0, 0.8],
         }
     }
@@ -234,30 +232,30 @@ fn window_room(b: &mut Builder) {
 }
 
 /// A white wall that faces the camera and a red wall at its right end that faces the white one's
-/// ground, on a paved yard.
+/// ground, on a yard of dark stone. The sun is on the red wall but not on the face of the white
+/// wall, where it would drown the red light that bounces there, as a pale yard would.
 fn red_wall(b: &mut Builder) {
-    b.solid([-70, 46], [-2, 0], [-6, 110], "concrete");
+    b.solid([-70, 46], [-2, 0], [-6, 110], "basalt");
     b.solid([-60, 40], [0, 50], [-6, 0], "white cloth");
     b.solid([40, 46], [0, 50], [-6, 80], "red cloth");
     b.solid([-60, 40], [50, 52], [-7, 1], "stone bricks");
     b.solid([39, 47], [50, 52], [1, 80], "stone bricks");
     // Something white in the corner, that the red has two faces to reach.
     b.solid([20, 32], [0, 12], [10, 22], "white cloth");
-    b.solid([-34, -24], [0, 10], [16, 26], "marble");
+    b.solid([-34, -24], [0, 10], [16, 26], "white cloth");
 }
 
 /// Two rooms of 5 × 2.4 × 4 m, one on the other, with a floor one Voxel thick between. The upper
-/// one has four lamps and a window to the sun. The lower one has steps in its far left corner and
-/// only a small gap behind the camera, in a wall the noon sun does not reach: so dim that light
-/// that leaks through the floor shows.
+/// one has four lamps and a window to the noon sun, whose patch lies on the thin floor above what
+/// the camera sees. The lower one is closed: its only light is one lamp low behind the camera, so
+/// that the steps in its far left corner and the block throw shadows that only bounces light.
+/// Sunlight is far brighter than that lamp, so that any of it that leaks through the floor shows.
 fn leak_rooms(b: &mut Builder) {
     b.solid([-54, 54], [0, 101], [-44, 44], "stone bricks");
     b.air([-50, 50], [0, 48], [-40, 40]);
     b.air([-50, 50], [49, 97], [-40, 40]);
     b.solid([-50, 50], [48, 49], [-40, 40], "planks");
     b.solid([-54, 54], [-2, 0], [-44, 44], "planks");
-    // The gap of the dark room.
-    b.air([-40, -32], [0, 20], [40, 44]);
     // Two steps, 25 cm each.
     b.solid([-50, -16], [0, 5], [-40, 12], "concrete");
     b.solid([-50, -30], [5, 10], [-40, -4], "concrete");
@@ -265,8 +263,10 @@ fn leak_rooms(b: &mut Builder) {
     for (x, z) in [(-50, -40), (46, -40), (-50, 36), (46, 36)] {
         b.lamp([x, 85, z]);
     }
-    // A window upstairs, that the upper room is also lit by.
-    b.air([50, 54], [62, 84], [-14, 14]);
+    // The lamp of the dim room, low behind the camera.
+    b.lamp([44, 8, 30]);
+    // The window upstairs.
+    b.air([-54, -50], [62, 84], [-14, 14]);
 }
 
 /// 12 × 4 × 30 m, pillars every 5 m, and 300 lamps: 150 under the ceiling and 75 on each side
@@ -365,7 +365,7 @@ mod tests {
         for (kind, lamps) in [
             (Kind::WindowRoom, 4),
             (Kind::RedWall, 0),
-            (Kind::LeakRooms, 4),
+            (Kind::LeakRooms, 5),
             (Kind::LampHall, 300),
             (Kind::DarkCave, 0),
             (Kind::SplitRoom, 4),
@@ -418,12 +418,16 @@ mod tests {
             assert!(voxel(&rooms.store, [x, 48, z]).is_some());
             assert_eq!(voxel(&rooms.store, [x, 49, z]), None);
         }
-        // The dark room is closed but for its gap.
-        assert_eq!(voxel(&rooms.store, [-36, 10, 42]), None);
-        assert!(voxel(&rooms.store, [-36, 20, 42]).is_some());
-        assert!(voxel(&rooms.store, [52, 10, 0]).is_some());
-        assert!(voxel(&rooms.store, [-52, 10, 0]).is_some());
-        assert!(voxel(&rooms.store, [0, 10, 42]).is_some());
+        // The dim room is closed on every side.
+        for v in [
+            [52, 10, 0],
+            [-52, 10, 0],
+            [0, 10, 42],
+            [0, 10, -42],
+            [-36, 10, 42],
+        ] {
+            assert!(voxel(&rooms.store, v).is_some(), "{v:?}");
+        }
         let cave = build(Kind::DarkCave);
         assert_eq!(voxel(&cave.store, [0, 20, 0]), None);
         for v in [[0, 80, 0], [90, 20, 0], [0, 20, 90], [0, -4, 0]] {
