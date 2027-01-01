@@ -237,13 +237,15 @@ fn plants_and_their_bricks_on_ridged_ground_a_river_and_a_plain_are_the_pinned_o
 /// The falls (#370, generator 41) moved the river site's Plants, not their number or its bricks.
 /// Generator 43's ground from height tiles (#562) moved all three sites' Plants and levels 0, 6 and
 /// 8, and the numbers at the ridged site and the plain.
+/// `solid_below` asking the fill's ground (#562, generator 43 still) moved level 0 of the ridged site
+/// and the plain: it tells more bricks solid below. No Voxel changed.
 const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
     (
         "ridged",
         120,
         [
             18058071190949158305,
-            7207128945132809945,
+            12747153097025713533,
             16957761431218691021,
             714969392880018955,
         ],
@@ -263,7 +265,7 @@ const PINNED_PLANTS: [(&str, usize, [u64; 4]); 3] = [
         148,
         [
             4189504924832536683,
-            18160249561651154169,
+            14782876422604206659,
             16076969450765794124,
             7969478336732216569,
         ],
@@ -539,8 +541,10 @@ fn every_level_is_the_pinned_one_at_any_thread_count_and_order() {
 /// the hash of a brick also has what it says. No Voxel and no other answer changed.
 /// Generator 43's ground from height tiles (#562) moved levels 0 to 11.
 /// `air_below` of #800, joined with generator 43's ground, moved levels 0 to 6 and 8.
+/// `solid_below` asking the fill's ground (#562, generator 43 still) moved level 0. No Voxel and no
+/// other answer changed.
 const PINNED_EVERYWHERE: [u64; 14] = [
-    1072899964291779060,
+    3930628619041477026,
     11109154142702702270,
     17504516210660682883,
     2429080859997365529,
