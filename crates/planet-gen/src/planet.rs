@@ -1659,6 +1659,12 @@ impl Planet {
         self.dress_over(0, coord, None, f64::INFINITY, brick);
     }
 
+    /// [`Planet::dress`] for a brick of mip `level`: what [`Planet::coarse_brick`] adds to the
+    /// terrain of the fill there.
+    pub fn dress_at(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
+        self.dress_over(level, coord, None, f64::INFINITY, brick);
+    }
+
     /// [`Planet::dress`] at any level, with the bounds on the ground if they are known and the
     /// highest ground of the brick's region (#777), which is infinite if it is not known.
     fn dress_over(
