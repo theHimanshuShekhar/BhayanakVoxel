@@ -19,6 +19,12 @@ thread_local! {
     pub(super) static SCRATCH: RefCell<detail::Cache> = RefCell::new(detail::Cache::default());
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has read a box of cubes from a layer's cache, for the tests.
+    pub(super) static BOX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The block, along an axis, that holds the cube `c`.
 pub(super) fn block_of(c: i32) -> i32 {
     c.div_euclid(BLOCK)
@@ -388,7 +394,7 @@ impl Planet {
         high: [f64; 3],
     ) -> Vec<Arc<Vec<Tree>>> {
         if layer == Layer::Giants {
-            return self.giants_in_box(low, high);
+            return self.plants_in_box_kept(layer, low, high, false);
         }
         self.plants_in_box_pruned(layer, Sites::of(layer), low, high, true, false)
     }
@@ -430,36 +436,51 @@ impl Planet {
         cubes
     }
 
-    /// [`Planet::plants_in_box`] for the giants (#528), with the last boxes of this thread kept:
-    /// neighbouring bricks ask the same cubes (a cube is 25.6 m), and where no giant grows, which is
-    /// most of the Planet, the answer is empty and costs one look here rather than one at the
-    /// cache for each of some hundred cubes. Only the cubes that have giants are returned.
-    fn giants_in_box(&self, low: [f64; 3], high: [f64; 3]) -> Vec<Arc<Vec<Tree>>> {
-        /// The boxes kept a thread, and the most cubes of a box worth keeping.
-        const KEPT: usize = 8;
+    /// [`Planet::plants_in_box_pruned`] in the layer's own cache, with the last boxes of this
+    /// thread kept: a Voxel is far smaller than a cube of sites, so neighbouring bricks ask the
+    /// same cubes, and reading them again takes a lock of the cache for every block and cube,
+    /// which the other threads want too. Where no Plant grows (most of the Planet for the giants,
+    /// #528) the answer is empty and costs one look here. The list depends on the cubes of the box
+    /// alone, so what is kept is what would be read. Only the cubes that have Plants are
+    /// returned. `far` is that of [`Planet::plants_in_box_pruned`].
+    fn plants_in_box_kept(
+        &self,
+        layer: Layer,
+        low: [f64; 3],
+        high: [f64; 3],
+        far: bool,
+    ) -> Vec<Arc<Vec<Tree>>> {
+        /// The boxes kept a thread, for the layers together: a brick asks each of them. A kept
+        /// box holds its Plants even if the cache drops them, so the count and the size of a box
+        /// worth keeping are small.
+        const KEPT: usize = 16;
         const KEPT_CUBES: i64 = 1000;
-        type Kept = (u64, [i32; 3], [i32; 3], Vec<Arc<Vec<Tree>>>);
+        type Key = (u64, [i32; 3], [i32; 3], bool);
+        type Kept = (Key, Vec<Arc<Vec<Tree>>>);
         thread_local! {
             static MEMO: RefCell<(Vec<Kept>, usize)> = const { RefCell::new((Vec::new(), 0)) };
         }
-        let cube = |c| cube_of(c, Layer::Giants.cell());
+        let cube = |c| cube_of(c, layer.cell());
         let (first, last) = (low.map(cube), high.map(cube));
-        let id = self.sites_id(Layer::Giants);
+        // The layer is in the id of its sites.
+        let key = (self.sites_id(layer), first, last, far);
         let found = MEMO.with_borrow(|(kept, _)| {
             kept.iter()
-                .find(|k| (k.0, k.1, k.2) == (id, first, last))
-                .map(|k| k.3.clone())
+                .find(|(k, _)| *k == key)
+                .map(|(_, cubes)| cubes.clone())
         });
         if let Some(found) = found {
             return found;
         }
-        let sites = Sites::of(Layer::Giants);
-        let mut cubes = self.plants_in_box_pruned(Layer::Giants, sites, low, high, true, false);
+        #[cfg(test)]
+        BOX_READS.set(BOX_READS.get() + 1);
+        let sites = Sites::of(layer);
+        let mut cubes = self.plants_in_box_pruned(layer, sites, low, high, true, far);
         cubes.retain(|c| !c.is_empty());
         let count: i64 = (0..3).map(|a| i64::from(last[a] - first[a] + 1)).product();
         if count <= KEPT_CUBES {
             MEMO.with_borrow_mut(|(kept, next)| {
-                let entry = (id, first, last, cubes.clone());
+                let entry = (key, cubes.clone());
                 if kept.len() < KEPT {
                     kept.push(entry);
                 } else {
@@ -1443,11 +1464,8 @@ impl Planet {
     ) -> Vec<Arc<Vec<Tree>>> {
         let size = f64::from(1u32 << level);
         let (lo, hi) = Self::plant_box(layer, low, high, size);
-        if layer == Layer::Giants {
-            return self.giants_in_box(lo, hi);
-        }
         let far = layer == Layer::Trees && level >= FAR_FROM;
-        self.plants_in_box_pruned(layer, Sites::of(layer), lo, hi, true, far)
+        self.plants_in_box_kept(layer, lo, hi, far)
     }
 
     /// The box of cubes that can hold the anchor of a Plant with a Voxel in the box from `low` to
@@ -1519,7 +1537,7 @@ impl Planet {
             .map(|a| (block_of(cube(hi[a])) - block_of(cube(lo[a])) + 1) as usize)
             .product();
         // The country is a range of the warped map over the box and the giants' reach, dearer than
-        // their kept cubes (see [`Planet::giants_in_box`]): of a narrow box it is asked for them
+        // their kept cubes (see [`Planet::plants_in_box_kept`]): of a narrow box it is asked for them
         // only once a giant reaches it. The answer is the same either way.
         let country_first = layer != Layer::Giants || blocks > PRUNE_FROM;
         if country_first && !self.layer_may_reach(layer, low, high, size) {

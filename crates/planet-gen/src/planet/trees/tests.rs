@@ -1,5 +1,5 @@
 use super::habit::Shaping;
-use super::place::Stand;
+use super::place::{BOX_READS, Stand};
 use super::porosity::unharmed_trees;
 use super::*;
 use crate::planet::levers::Levers;
@@ -536,6 +536,44 @@ fn a_brick_has_the_plants_it_has_when_its_country_is_asked_first() {
         plants > 500 && full > 100,
         "{plants} Voxels, {full} full bricks"
     );
+}
+
+#[test]
+fn neighbouring_bricks_read_their_cubes_once() {
+    let planet = planet();
+    let site = &scan().sites[0];
+    for layer in [Layer::Trees, Layer::Middle, Layer::Undergrowth] {
+        // The Voxels of a brick, and of one a sixty-fourth of a Voxel on, which asks the same
+        // cubes of sites.
+        let (level, w) = (0, 1.0);
+        let low = site.anchor;
+        let high = low.map(|c| c + 7.0 * w);
+        let asked = |by: f64| {
+            let (low, high) = (low.map(|c| c + by), high.map(|c| c + by));
+            let (lo, hi) = Planet::plant_box(layer, low, high, w);
+            let cube = |c| cube_of(c, layer.cell());
+            (low, high, (lo.map(cube), hi.map(cube)))
+        };
+        let (first, next) = (asked(0.0), asked(1.0 / 64.0));
+        assert_eq!(first.2, next.2, "the two ask the same cubes");
+        let read = planet.plants_reaching(layer, level, first.0, first.1);
+        let before = BOX_READS.get();
+        let kept = planet.plants_reaching(layer, level, next.0, next.1);
+        assert_eq!(BOX_READS.get(), before, "{layer:?}");
+        // And what is kept is what is read.
+        let (lo, hi) = Planet::plant_box(layer, next.0, next.1, w);
+        let fresh = planet.plants_in_box_pruned(layer, Sites::of(layer), lo, hi, true, false);
+        let sites = |cubes: &[Arc<Vec<Tree>>]| -> Vec<PlantSite> {
+            cubes
+                .iter()
+                .flat_map(|c| c.iter())
+                .map(Tree::site)
+                .collect()
+        };
+        assert!(!sites(&fresh).is_empty(), "{layer:?}");
+        assert_eq!(sites(&kept), sites(&fresh));
+        assert_eq!(sites(&read), sites(&fresh));
+    }
 }
 
 fn a_plant_only_fills_air() {
