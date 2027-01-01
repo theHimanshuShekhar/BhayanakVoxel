@@ -1,0 +1,33 @@
+card: NVIDIA GeForce RTX 4090, 24142 MiB of its own (counted as 24.0 GiB); read in 319.6ms
+machine: 16 threads, 23.4 GiB of memory to use, video memory 24.0 GiB, ray queries allowed; card: NVIDIA GeForce RTX 4090, 24142 MiB of its own (counted as 24.0 GiB); not pinned; starting LOD bias 0.8
+real time: making the world map (read from the cache if it is there)...
+world map read from the cache in 540.64ms
+Spawn: step 0 (every rule)
+real time: loading the Planet...
+Planet made (Formations' allowance, Spawn) in 371.58ms
+spawn ring (20 m): 1218393 bricks in 4.96s
+server store copied in 42.42ms
+LOD bias 0.8 (BHAYANAK_LOD_FAR_BIAS past 100 m: none)
+store's tables reserved in 129.81ms
+Guard (levels 13 to 17), the 16 cells that could be seen from the Spawn of its 88: 8499 bricks in 2.22s; the rest are made in the background
+asked for the children of 4649 bricks in 5.72ms; tables made roomy for the full bands: 6287 MiB, which is in memory in full once a few percent of each is used (hashing touches every page), and on Windows is committed now; and the scene's host buffers 1032 MiB, with a GPU copy of the same size
+selected and packed 1601 bricks in 845.7ms, 757.2ms of it the scene (per level [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1163, 282, 131, 24, 1], 12.7 MiB)
+planet ready after 8.8s
+the tour's searches took 10.7 s on 15 threads
+grove: sun 71 degrees up at noon, 24 degrees in the low-sun still
+grove: world made in 22 s; 6 settings to do
+  30 s: in view 2939 bricks coarse and 18 tree passes pending; all round 3242 coarse, 55531 queued; memory cap steps 0
+grove two-3: view full after 48 s
+grove two-2: view full after 16 s
+  30 s: in view 82508 bricks coarse and 0 tree passes pending; all round 87110 coarse, 855335 queued; memory cap steps 0
+  60 s: in view 52195 bricks coarse and 0 tree passes pending; all round 56797 coarse, 721917 queued; memory cap steps 0
+  90 s: in view 35237 bricks coarse and 0 tree passes pending; all round 39839 coarse, 573878 queued; memory cap steps 0
+  120 s: in view 2099 bricks coarse and 4 tree passes pending; all round 6701 coarse, 411416 queued; memory cap steps 0
+  150 s: in view 98 bricks coarse and 13 tree passes pending; all round 4700 coarse, 404409 queued; memory cap steps 0
+grove two-1: view full after 160 s
+  30 s: in view 62112 bricks coarse and 0 tree passes pending; all round 66792 coarse, 1064708 queued; memory cap steps 0
+  60 s: in view 34082 bricks coarse and 0 tree passes pending; all round 38762 coarse, 929348 queued; memory cap steps 0
+  90 s: in view 22970 bricks coarse and 0 tree passes pending; all round 27650 coarse, 800232 queued; memory cap steps 0
+grove today: view full after 121 s
+grove plain-3: view full after 2 s
+grove plain-2: view full after 2 s
