@@ -43,6 +43,8 @@ pub mod light_watch;
 pub mod lod;
 pub mod look;
 pub mod night;
+#[cfg(test)]
+mod noise_fade_tests;
 mod offscreen;
 pub mod overlay;
 pub mod paging;
