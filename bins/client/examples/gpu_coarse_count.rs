@@ -414,7 +414,7 @@ fn column(planets: &Planets, camera: [f64; 3], level: usize, index: u64) -> Tall
             let under = buried(at)
                 && (0..6).all(|face| {
                     let mut next = at;
-                    next[face / 2] += if face % 2 == 0 { -1 } else { 1 };
+                    next[face / 2] += if face.is_multiple_of(2) { -1 } else { 1 };
                     buried(next)
                 });
             if under {
@@ -424,7 +424,13 @@ fn column(planets: &Planets, camera: [f64; 3], level: usize, index: u64) -> Tall
             let distance = brick_distance(camera, level, brick);
             if widest.split(level, distance, None) && seen.in_cap(level, brick, false) {
                 made += 1;
-                family(planets, level, brick, (made + index) % 2 == 0, &mut out);
+                family(
+                    planets,
+                    level,
+                    brick,
+                    (made + index).is_multiple_of(2),
+                    &mut out,
+                );
             }
         }
     }
