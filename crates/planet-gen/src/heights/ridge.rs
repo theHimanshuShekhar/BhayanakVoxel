@@ -13,8 +13,11 @@ struct Octave {
     corners: Vec<[i16; 3]>,
 }
 
-/// The corner vectors one tile reads.
-pub(super) struct Ridge([Option<Octave>; 5]);
+/// The corner vectors that some points of one tile read.
+pub(super) struct Ridge {
+    level: u32,
+    octaves: [Option<Octave>; 5],
+}
 
 /// The box of cells about a tile: the first cell, and the corners along each axis.
 pub(super) type CellBox = ([i32; 3], [i32; 3]);
@@ -49,12 +52,22 @@ pub(super) fn boxes(params: &Params, tile: &Tile) -> [Option<CellBox>; 5] {
 }
 
 impl Ridge {
-    pub fn new(texels: &Texels<'_>, params: &Params, tile: &Tile) -> Ridge {
-        let level = tile.level;
-        let boxes = boxes(params, tile);
-        Ridge(std::array::from_fn(|k| {
-            let (first, dims) = boxes[k]?;
+    /// The corners for points of `level` within the lattice points from `low` to `high`.
+    pub fn new(
+        texels: &Texels<'_>,
+        params: &Params,
+        level: u32,
+        low: [i32; 3],
+        high: [i32; 3],
+    ) -> Ridge {
+        let octaves = std::array::from_fn(|k| {
             let cell = RIDGE_CELLS[k];
+            if params.ridge_amplitudes[k] == 0 || cell < (2 << level) {
+                return None;
+            }
+            let shift = cell.trailing_zeros();
+            let first: [i32; 3] = std::array::from_fn(|a| low[a] >> shift);
+            let dims: [i32; 3] = std::array::from_fn(|a| (high[a] >> shift) - first[a] + 2);
             let corners = (0..dims[0] * dims[1] * dims[2])
                 .map(|m| {
                     let local = [m % dims[0], m / dims[0] % dims[1], m / (dims[0] * dims[1])];
@@ -67,13 +80,28 @@ impl Ridge {
                 dims,
                 corners,
             })
-        }))
+        });
+        Ridge { level, octaves }
+    }
+
+    /// Whether these are the corners of `level`, for all points within `low` to `high`.
+    pub fn covers(&self, level: u32, low: [i32; 3], high: [i32; 3]) -> bool {
+        self.level == level
+            && self.octaves.iter().zip(RIDGE_CELLS).all(|(octave, cell)| {
+                let shift = cell.trailing_zeros();
+                octave.as_ref().is_none_or(|octave| {
+                    (0..3).all(|a| {
+                        octave.first[a] <= low[a] >> shift
+                            && (high[a] >> shift) + 1 < octave.first[a] + octave.dims[a]
+                    })
+                })
+            })
     }
 
     /// The layer's height at the lattice point `at` of the tile, in 1/256 Voxel.
     pub fn height(&self, params: &Params, at: [i32; 3]) -> i32 {
         let mut total = 0;
-        for (k, octave) in self.0.iter().enumerate() {
+        for (k, octave) in self.octaves.iter().enumerate() {
             let Some(octave) = octave else { continue };
             let cell = RIDGE_CELLS[k];
             let shift = cell.trailing_zeros();
@@ -81,7 +109,7 @@ impl Ridge {
             let local: [i32; 3] = std::array::from_fn(|a| (at[a] >> shift) - octave.first[a]);
             assert!(
                 (0..3).all(|a| local[a] >= 0 && local[a] + 1 < dims[a]),
-                "a point outside its tile's box"
+                "a point outside its box"
             );
             let base = local[0] + dims[0] * (local[1] + dims[1] * local[2]);
             let t = at.map(|p| (p & (cell - 1)) << (14 - shift));

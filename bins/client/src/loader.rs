@@ -207,15 +207,15 @@ pub fn guard_share(workers: usize) -> usize {
 }
 
 /// With a single worker (three cores or fewer) the Guard has no share while there is other work, so
-/// it is given a cell after this many of the queue's jobs, not to wait for a fill that takes
-/// minutes.
+/// it is given a cell after this many of the queue's families, not to wait for a fill that takes
+/// minutes. A region's job (#768) is made whole first.
 const GUARD_EVERY: usize = 16;
 
 /// Whether a worker may take a cell of the Guard now, with `workers` threads, `guarding` of them on
-/// cells, the queue's jobs `queue_empty` or not, and `since` jobs of the queue taken since the last
+/// cells, the queue's jobs `queue_empty` or not, and `since` families of the queue taken since the last
 /// cell (#220). With other work to do the Guard has [`GUARD_WORKERS`] of the workers and at most
 /// all but one, so that streaming is never left with none (a single worker has a cell in
-/// [`GUARD_EVERY`] jobs instead). With none, it has all but one too: a job that comes in does not
+/// [`GUARD_EVERY`] families instead). With none, it has all but one too: a job that comes in does not
 /// wait behind a cell on every worker, and a single worker has the lot.
 fn guard_may_start(workers: usize, guarding: usize, queue_empty: bool, since: usize) -> bool {
     let all_but_one = workers.saturating_sub(1);
@@ -296,6 +296,8 @@ struct Batch {
     parts: Vec<Part>,
     /// An outside maker would not make it: only the CPU takes it.
     cpu_only: bool,
+    /// Split off another job of the region ([`split_after`]), which counts it.
+    rest: bool,
 }
 
 /// One family of a [`Batch`]: what a job for one family has in [`Job`].
@@ -446,6 +448,7 @@ fn region_job(mut jobs: Vec<Job>) -> Job {
     lead.region = Some(Box::new(Batch {
         parts,
         cpu_only: false,
+        rest: false,
     }));
     lead
 }
@@ -781,7 +784,7 @@ struct State {
     shutdown: bool,
     /// The cells of the Guard that nothing has taken yet, the nearest first.
     guard: VecDeque<GuardJob>,
-    /// Jobs of the queue taken since the last cell of the Guard ([`GUARD_EVERY`]).
+    /// Families of the queue taken since the last cell of the Guard ([`GUARD_EVERY`]).
     since_guard: usize,
     /// The most jobs the queue has held at once, with those in the outbox about to join it.
     peak_queue: usize,
@@ -825,6 +828,8 @@ struct Shared {
     source: Arc<dyn BrickSource>,
     /// Bricks the workers have asked the generator for.
     generated: AtomicU64,
+    /// Region jobs the workers have made.
+    regions_made: AtomicU64,
     /// Jobs taken from the queue that the frame thread has not taken in (see [`MAX_AHEAD`]).
     ahead: AtomicUsize,
     /// Jobs a worker has taken and not yet sent the arrival of: the ones that are in flight.
@@ -834,6 +839,8 @@ struct Shared {
     guarding: AtomicUsize,
     /// When the source was last asked to trim its pages (see [`PAGES_TRIMMED_EVERY`]).
     trimmed: Mutex<Option<Instant>>,
+    /// What an outside maker of regions has, for an idle worker to take back ([`outside`]).
+    lent: outside::Book,
     /// The Edit epoch (#144): how many times the loader has been told of Edits
     /// ([`Loader::edited`]). A job carries the epoch it was generated under, the one read before
     /// its generator ran.
@@ -1113,6 +1120,10 @@ pub struct RegionCounts {
     pub refused: u64,
     /// Outside makers that were lost.
     pub lost: u64,
+    /// Regions that idle workers took back from an outside maker.
+    pub taken_back: u64,
+    /// Region jobs that the loader's own workers made.
+    pub made_here: u64,
 }
 
 /// Workers for `cores` cores: two fewer, so that the simulation and the frame thread always have
@@ -1168,8 +1179,9 @@ impl Loader {
 
     /// Does up to `most` jobs of the queue on the calling thread, the nearest first, as a worker
     /// would, and stops when the queue has none that it may take (it is empty, or the workers are
-    /// [`MAX_AHEAD`] ahead of what has been taken in). Returns how many it did. Only a stepped
-    /// loader is stepped; one with threads has no work to do here.
+    /// [`MAX_AHEAD`] ahead of what has been taken in). Returns how many it did, a region's job
+    /// counting as its families: that job is made whole, so this may pass `most` by part of one.
+    /// Only a stepped loader is stepped; one with threads has no work to do here.
     pub fn step(&mut self, most: usize) -> usize {
         let Some(arrivals) = self.stepper.as_ref() else {
             return 0;
@@ -1228,6 +1240,7 @@ impl Loader {
             wake: Condvar::new(),
             source,
             generated: AtomicU64::new(0),
+            regions_made: AtomicU64::new(0),
             ahead: AtomicUsize::new(0),
             epoch: AtomicU64::new(0),
             generating_ns: AtomicU64::new(0),
@@ -1235,6 +1248,7 @@ impl Loader {
             working: AtomicUsize::new(0),
             guarding: AtomicUsize::new(0),
             trimmed: Mutex::new(None),
+            lent: outside::Book::default(),
         });
         let (sender, arrivals) = mpsc::channel();
         (shared, sender, arrivals)
@@ -1278,7 +1292,6 @@ impl Loader {
     }
 
     /// Turns region jobs on or off (`--region-jobs`), before anything is asked for.
-    #[cfg(test)]
     pub fn set_region_jobs(&mut self, on: bool) {
         assert!(self.requested.is_empty(), "set before the first request");
         self.region_jobs = on.then_some(intake::JOB_REGION_SHIFT);
@@ -1287,7 +1300,7 @@ impl Loader {
     /// Has `maker` make what regions it can, beside the CPU. Only with region jobs on.
     pub fn set_maker(&mut self, maker: Box<dyn RegionMaker>) {
         assert!(self.region_jobs.is_some(), "a maker is asked by region");
-        self.outside = Some(Outside::new(maker));
+        self.outside = Some(Outside::new(maker, Arc::clone(&self.shared.lent)));
     }
 
     /// Whether ground is asked for, made and handed over by region (`--region-jobs`): the scene
@@ -1298,7 +1311,10 @@ impl Loader {
 
     /// What has been done by region since the start.
     pub fn region_counts(&self) -> RegionCounts {
-        self.counts
+        RegionCounts {
+            made_here: self.shared.regions_made.load(Atomic::Relaxed),
+            ..self.counts
+        }
     }
 
     /// Sets what the jobs are classed by besides the bands: the margins and where the camera is
@@ -1733,7 +1749,8 @@ impl Loader {
             }
         }
         drop(state);
-        if pushed || prune {
+        // Also for a batch alone: a worker with nothing else to do takes a region of it back.
+        if pushed || prune || !batch.is_empty() {
             self.shared.wake.notify_all();
         }
         if let Some(outside) = &mut self.outside
@@ -1752,6 +1769,22 @@ impl Loader {
             return batch;
         };
         let room = outside.room();
+        // The workers begin at once on the most urgent jobs, one each: the maker has what is
+        // behind those, so that a slow maker holds back nothing the CPU could start now. A
+        // stepped loader has no workers waiting.
+        let keep = if self.shared.stepped {
+            0
+        } else {
+            self.shared.workers
+        };
+        if room == 0 || state.queue.len() <= keep {
+            return batch;
+        }
+        let mut kept = Vec::with_capacity(keep);
+        while kept.len() < keep {
+            let Some(job) = state.queue.pop() else { break };
+            kept.push(job);
+        }
         let mut passed_over = Vec::new();
         let epoch = self.shared.epoch.load(Atomic::Acquire);
         while batch.len() < room && passed_over.len() < MOST_PASSED_OVER {
@@ -1787,6 +1820,7 @@ impl Loader {
             let urgency = job.urgency_number();
             batch.push(outside.give(job, shift, epoch, urgency));
         }
+        state.queue.extend(kept);
         state.queue.extend(passed_over);
         batch
     }
@@ -1800,6 +1834,7 @@ impl Loader {
         let collected = outside.collect(&mut self.ready);
         self.counts.made_outside += collected.made;
         self.counts.refused += collected.refused;
+        self.counts.taken_back += collected.taken_back;
         self.outbox.extend(collected.back);
         if collected.lost {
             self.counts.lost += 1;
@@ -2217,6 +2252,15 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
             sorted = true;
             continue;
         }
+        // No region waits for an outside maker while a worker has nothing else to do (#562).
+        if !shared.stepped
+            && state.queue.is_empty()
+            && state.guard.is_empty()
+            && shared.ahead.load(Atomic::Relaxed) < MAX_AHEAD
+        {
+            let taken = shared.lent.lock().expect("no holder panics").take_back();
+            state.queue.extend(taken);
+        }
         if state.queue.is_empty() && state.guard.is_empty() {
             // Whatever is left was for jobs that are gone.
             state.cancelled.clear();
@@ -2244,12 +2288,17 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
                 return Next::Idle(state);
             };
             let mut job = job;
-            state.since_guard += 1;
             if !keep_wanted(&mut state, &mut job) {
                 continue;
             }
             split_coarse(&mut state, &mut job);
+            // A region's job takes no more than there is room for. Only this thread adds to
+            // `ahead` while it holds the lock, so the room is at least what it reads.
+            let room = MAX_AHEAD.saturating_sub(shared.ahead.load(Atomic::Relaxed));
+            split_after(&mut state, &mut job, room.max(1));
             let families = job.families();
+            // By families, as `GUARD_EVERY` counts them.
+            state.since_guard += families;
             // In flight before ahead, so that no one who sees the job counted in
             // `ahead` can see it not in flight (see `Loader::in_flight`).
             shared.working.fetch_add(families, Atomic::AcqRel);
@@ -2281,17 +2330,32 @@ fn keep_wanted(state: &mut State, job: &mut Job) -> bool {
 
 /// Leaves `job`, a job of a coarse region, with its first family, and queues the rest again.
 fn split_coarse(state: &mut State, job: &mut Job) {
+    let coarse = job
+        .region
+        .as_ref()
+        .is_some_and(|batch| batch.parts[0].key.0 > SPLIT_FROM_LEVEL);
+    if coarse {
+        split_after(state, job, 1);
+    }
+}
+
+/// Leaves `job` with its first `keep` families, at least one, and queues the rest of a region's
+/// job again.
+fn split_after(state: &mut State, job: &mut Job, keep: usize) {
     let Some(batch) = &mut job.region else {
         return;
     };
-    let made_level = batch.parts[0].key.0 - 1;
-    if made_level < SPLIT_FROM_LEVEL || batch.parts.len() == 1 {
+    if batch.parts.len() <= keep {
         return;
     }
-    let parts = batch.parts.split_off(1);
+    let parts = batch.parts.split_off(keep);
     let cpu_only = batch.cpu_only;
     let mut rest = Job {
-        region: Some(Box::new(Batch { parts, cpu_only })),
+        region: Some(Box::new(Batch {
+            parts,
+            cpu_only,
+            rest: true,
+        })),
         ..*job
     };
     let from = Viewpoint {
@@ -2314,6 +2378,9 @@ fn make(
     bands: Bands,
     reach: Reach,
 ) -> bool {
+    if job.region.as_ref().is_some_and(|batch| !batch.rest) {
+        shared.regions_made.fetch_add(1, Atomic::Relaxed);
+    }
     (0..job.families()).all(|i| {
         let part = job.part(i);
         let started = Instant::now();
@@ -2892,13 +2959,53 @@ mod tests {
 
     /// A loader that rests between sorts as one with threads does, and has no threads.
     fn loader_without_its_threads(jobs: usize) -> Loader {
+        loader_of_jobs(jobs, false)
+    }
+
+    /// [`loader_without_its_threads`] that may ask by region (#768).
+    fn loader_of_jobs(jobs: usize, by_region: bool) -> Loader {
         let source = Arc::new(Counting::default());
         let (shared, _, arrivals) = Loader::parts(source, [0.0; 3], bands(), 2, false);
         let mut loader = Loader::with(shared, arrivals, Vec::new(), bands());
-        let keys = near_the_origin();
-        loader.request(&BrickStore::new(), keys.into_iter().take(jobs), [0.0; 3]);
+        loader.set_region_jobs(by_region);
+        loader.request(&BrickStore::new(), keys_of_jobs(jobs, by_region), [0.0; 3]);
         loader.sync([0.0; 3], bands());
         loader
+    }
+
+    /// The families in each of [`keys_of_jobs`]' jobs by region.
+    const A_REGION: usize = 2;
+
+    /// Keys near the origin that make `jobs` jobs: a key each, or by region [`A_REGION`] of each
+    /// of as many regions.
+    fn keys_of_jobs(jobs: usize, by_region: bool) -> Vec<Key> {
+        if !by_region {
+            return near_the_origin().into_iter().take(jobs).collect();
+        }
+        let mut regions = regions_of(near_the_origin());
+        regions.retain(|keys| keys.len() >= A_REGION);
+        assert!(regions.len() >= jobs, "{} regions", regions.len());
+        regions
+            .into_iter()
+            .take(jobs)
+            .flat_map(|keys| keys.into_iter().take(A_REGION))
+            .collect()
+    }
+
+    /// `keys` by the region whose job makes each, the regions in the order of their first key and
+    /// the keys of one in the order given.
+    fn regions_of(keys: Vec<Key>) -> Vec<Vec<Key>> {
+        let mut regions: Vec<Vec<Key>> = Vec::new();
+        let mut at = HashMap::new();
+        for (level, coord) in keys {
+            let region = Region::of_family(level, coord, intake::JOB_REGION_SHIFT + 1);
+            let i = *at.entry(region).or_insert_with(|| {
+                regions.push(Vec::new());
+                regions.len() - 1
+            });
+            regions[i].push((level, coord));
+        }
+        regions
     }
 
     #[test]
@@ -2994,101 +3101,117 @@ mod tests {
     /// out of it, while they run it: every job that was not given up on is run once.
     #[test]
     fn no_job_is_lost_or_run_twice_while_the_queue_is_put_in_order_and_pruned() {
-        let count = 3 * SHARD as i32;
-        let key = |x: i32| (1, BrickCoord([x % 256, 0, x / 256]));
-        let workers = 4;
-        let (shared, sender, arrivals) = Loader::parts(
-            Arc::new(Counting::default()),
-            [0.0; 3],
-            bands(),
-            workers,
-            false,
-        );
-        let mut loader = Loader::with(shared.clone(), arrivals, Vec::new(), bands());
-        loader.request(&BrickStore::new(), (0..count).map(key), [0.0; 3]);
-        loader.sync([0.0; 3], bands());
-        let asked = shared.lock().queue.len();
-        assert_eq!(asked, count as usize);
-        // Given up on before any worker: enough to have them pruned.
-        let given_up: HashSet<Key> = (0..count).step_by(3).map(key).collect();
-        loader.cancel(given_up.iter().copied());
-        loader.sync([0.0; 3], bands());
-        assert!(shared.lock().prune);
-        let mut run: HashMap<Key, u32> = HashMap::new();
-        /// Stops the workers when the test is over, or has failed: the scope waits for them.
-        struct Stop<'a>(&'a Shared);
-        impl Drop for Stop<'_> {
-            fn drop(&mut self) {
-                self.0.lock().shutdown = true;
-                self.0.wake.notify_all();
+        for by_region in [false, true] {
+            let a_job: i32 = if by_region { 3 } else { 1 };
+            let count = a_job * 3 * SHARD as i32;
+            let key = |x: i32| {
+                let coord = if by_region {
+                    // Three in each region, which is four of these bricks a side.
+                    [4 * (x / 3 % 256) + x % 3, 0, 4 * (x / 768)]
+                } else {
+                    [x % 256, 0, x / 256]
+                };
+                (1, BrickCoord(coord))
+            };
+            let workers = 4;
+            let (shared, sender, arrivals) = Loader::parts(
+                Arc::new(Counting::default()),
+                [0.0; 3],
+                bands(),
+                workers,
+                false,
+            );
+            let mut loader = Loader::with(shared.clone(), arrivals, Vec::new(), bands());
+            loader.set_region_jobs(by_region);
+            loader.request(&BrickStore::new(), (0..count).map(key), [0.0; 3]);
+            loader.sync([0.0; 3], bands());
+            let asked = shared.lock().queue.len();
+            // By region there are three families a job, so that no room for work is a whole number
+            // of jobs and some are split.
+            assert_eq!(asked, (count / a_job) as usize);
+            // Given up on before any worker: enough to have them pruned.
+            let given_up: HashSet<Key> = (0..count).step_by(3).map(key).collect();
+            loader.cancel(given_up.iter().copied());
+            loader.sync([0.0; 3], bands());
+            assert!(shared.lock().prune);
+            let mut run: HashMap<Key, u32> = HashMap::new();
+            /// Stops the workers when the test is over, or has failed: the scope waits for them.
+            struct Stop<'a>(&'a Shared);
+            impl Drop for Stop<'_> {
+                fn drop(&mut self) {
+                    self.0.lock().shutdown = true;
+                    self.0.wake.notify_all();
+                }
             }
-        }
-        std::thread::scope(|scope| {
-            let _stop = Stop(&shared);
-            for _ in 0..workers {
-                let (shared, sender) = (shared.clone(), sender.clone());
-                scope.spawn(move || work(&shared, &sender));
-            }
-            let began = Instant::now();
-            let mut frame = 0.0;
-            loop {
-                // Further than a sixteenth of d0 each frame, to and fro, so that the queue is
-                // stale all the time and no brick is left behind.
-                frame += 1.0;
-                let camera = [8.0 * f64::from(frame as u32 % 2), 0.0, 0.0];
-                loader.sync(camera, bands());
+            std::thread::scope(|scope| {
+                let _stop = Stop(&shared);
+                for _ in 0..workers {
+                    let (shared, sender) = (shared.clone(), sender.clone());
+                    scope.spawn(move || work(&shared, &sender));
+                }
+                let began = Instant::now();
+                let mut frame = 0.0;
+                loop {
+                    // Further than a sixteenth of d0 each frame, to and fro, so that the queue is
+                    // stale all the time and no brick is left behind.
+                    frame += 1.0;
+                    let camera = [8.0 * f64::from(frame as u32 % 2), 0.0, 0.0];
+                    loader.sync(camera, bands());
+                    for arrival in loader.receive(usize::MAX) {
+                        let key = match arrival {
+                            Arrival::Children { key, .. } | Arrival::Dropped(key) => key,
+                            _ => panic!("no Plant or Guard was asked for"),
+                        };
+                        *run.entry(key).or_default() += 1;
+                    }
+                    let state = shared.lock();
+                    if state.queue.is_empty() && state.pass.is_none() && loader.in_flight() == 0 {
+                        break;
+                    }
+                    drop(state);
+                    assert!(began.elapsed().as_secs() < 120, "the queue does not empty");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 for arrival in loader.receive(usize::MAX) {
-                    let key = match arrival {
-                        Arrival::Children { key, .. } | Arrival::Dropped(key) => key,
-                        _ => panic!("no Plant or Guard was asked for"),
-                    };
-                    *run.entry(key).or_default() += 1;
+                    if let Arrival::Children { key, .. } | Arrival::Dropped(key) = arrival {
+                        *run.entry(key).or_default() += 1;
+                    }
                 }
-                let state = shared.lock();
-                if state.queue.is_empty() && state.pass.is_none() && loader.in_flight() == 0 {
-                    break;
-                }
-                drop(state);
-                assert!(began.elapsed().as_secs() < 120, "the queue does not empty");
-                std::thread::sleep(Duration::from_millis(1));
+            });
+            for x in 0..count {
+                let key = key(x);
+                let expected = u32::from(!given_up.contains(&key));
+                assert_eq!(run.get(&key).copied().unwrap_or(0), expected, "{key:?}");
             }
-            for arrival in loader.receive(usize::MAX) {
-                if let Arrival::Children { key, .. } | Arrival::Dropped(key) = arrival {
-                    *run.entry(key).or_default() += 1;
-                }
-            }
-        });
-        for x in 0..count {
-            let key = key(x);
-            let expected = u32::from(!given_up.contains(&key));
-            assert_eq!(run.get(&key).copied().unwrap_or(0), expected, "{key:?}");
         }
     }
 
     #[test]
     fn a_camera_that_moves_every_frame_still_gets_jobs_run_and_no_sort_after_every_sort() {
-        let loader = loader_without_its_threads(32);
-        let shared = loader.shared.clone();
-        // Just sorted: however often the camera moves, the workers take jobs and do not sort.
-        shared.lock().rest_until = Some(Instant::now() + Duration::from_secs(3600));
-        for frame in 1..=8 {
-            let camera = [f64::from(frame) * 1000.0, 0.0, 0.0];
-            {
-                let mut state = shared.lock();
-                state.camera = camera;
-                state.stale = true;
+        for by_region in [false, true] {
+            let loader = loader_of_jobs(32, by_region);
+            let shared = loader.shared.clone();
+            // Just sorted: however often the camera moves, the workers take jobs and do not sort.
+            shared.lock().rest_until = Some(Instant::now() + Duration::from_secs(3600));
+            for frame in 1..=8 {
+                let camera = [f64::from(frame) * 1000.0, 0.0, 0.0];
+                {
+                    let mut state = shared.lock();
+                    state.camera = camera;
+                    state.stale = true;
+                }
+                assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+                assert_eq!(shared.lock().ordered_for, [0.0; 3], "no sort yet");
             }
+            // Rested: the next poll sorts for where the camera is now, takes a job, and rests again.
+            shared.lock().rest_until = Some(Instant::now());
+            let before = shared.lock().queue.len();
             assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
-            assert_eq!(shared.lock().ordered_for, [0.0; 3], "no sort yet");
+            let state = shared.lock();
+            assert_eq!(state.ordered_for, [8000.0, 0.0, 0.0]);
+            assert!(!state.stale && state.pass.is_none() && state.rest_until.is_some());
+            assert_eq!(state.queue.len(), before - 1, "the sort loses no job");
         }
-        // Rested: the next poll sorts for where the camera is now, takes a job, and rests again.
-        shared.lock().rest_until = Some(Instant::now());
-        let before = shared.lock().queue.len();
-        assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
-        let state = shared.lock();
-        assert_eq!(state.ordered_for, [8000.0, 0.0, 0.0]);
-        assert!(!state.stale && state.pass.is_none() && state.rest_until.is_some());
-        assert_eq!(state.queue.len(), before - 1, "the sort loses no job");
     }
 
     #[test]
@@ -3169,45 +3292,62 @@ mod tests {
 
     #[test]
     fn a_stepped_loader_makes_the_bricks_of_its_queue_in_the_queue_order_on_the_calling_thread() {
-        let source = Arc::new(Counting::default());
-        let mut loader = Loader::stepped(source.clone(), [0.0; 3], bands());
-        let mut keys = near_the_origin();
-        // The order the queue is documented to have: in the near bubble nearest first, outside it
-        // coarsest first down to `COARSE_FIRST_OVER` levels and nearest first from there, and the
-        // key for a tie.
-        keys.sort_by(|a, b| {
-            let order = |&(l, c): &Key| {
-                let d = brick_distance([0.0; 3], l, c);
-                let near = near(bands(), d);
-                let over = too_coarse(bands(), l, d).saturating_sub(COARSE_FIRST_OVER);
-                (near, if near { 0 } else { over }, d)
-            };
-            let (a_order, b_order) = (order(a), order(b));
-            b_order
-                .0
-                .cmp(&a_order.0)
-                .then_with(|| b_order.1.cmp(&a_order.1))
-                .then_with(|| a_order.2.total_cmp(&b_order.2))
-                .then_with(|| a.cmp(b))
-        });
-        loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
-        // Nothing is made until it is stepped: there are no threads to make it.
-        loader.sync([0.0; 3], bands());
-        assert_eq!(source.made.load(Atomic::Relaxed), 0);
-        assert_eq!(loader.step(100), 100);
-        assert_eq!(source.made.load(Atomic::Relaxed), 100 * 8);
-        let got: Vec<Key> = loader
-            .receive(1000)
-            .into_iter()
-            .map(|arrival| match arrival {
-                Arrival::Children { key, .. } => key,
-                Arrival::Dropped(key) => panic!("{key:?} was dropped"),
-                Arrival::Stale(_) => unreachable!("no Edit was made"),
-                Arrival::Guard { .. } => panic!("no Guard was asked for"),
-                Arrival::Plant { .. } => panic!("no Plant was asked for"),
-            })
-            .collect();
-        assert_eq!(got, keys[..100]);
+        for by_region in [false, true] {
+            let source = Arc::new(Counting::default());
+            let mut loader = Loader::stepped(source.clone(), [0.0; 3], bands());
+            loader.set_region_jobs(by_region);
+            let mut keys = near_the_origin();
+            // The order the queue is documented to have: in the near bubble nearest first, outside it
+            // coarsest first down to `COARSE_FIRST_OVER` levels and nearest first from there, and the
+            // key for a tie.
+            keys.sort_by(|a, b| {
+                let order = |&(l, c): &Key| {
+                    let d = brick_distance([0.0; 3], l, c);
+                    let near = near(bands(), d);
+                    let over = too_coarse(bands(), l, d).saturating_sub(COARSE_FIRST_OVER);
+                    (near, if near { 0 } else { over }, d)
+                };
+                let (a_order, b_order) = (order(a), order(b));
+                b_order
+                    .0
+                    .cmp(&a_order.0)
+                    .then_with(|| b_order.1.cmp(&a_order.1))
+                    .then_with(|| a_order.2.total_cmp(&b_order.2))
+                    .then_with(|| a.cmp(b))
+            });
+            loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
+            // Nothing is made until it is stepped: there are no threads to make it.
+            loader.sync([0.0; 3], bands());
+            assert_eq!(source.made.load(Atomic::Relaxed), 0);
+            // By region, a job makes the whole of the most urgent brick's region, in the same
+            // order, and a step ends with a job.
+            let mut made = 100;
+            if by_region {
+                let regions = regions_of(keys);
+                made = 0;
+                for region in &regions {
+                    if made >= 100 {
+                        break;
+                    }
+                    made += region.len();
+                }
+                keys = regions.concat();
+            }
+            assert_eq!(loader.step(100), made);
+            assert_eq!(source.made.load(Atomic::Relaxed), made * 8);
+            let got: Vec<Key> = loader
+                .receive(1000)
+                .into_iter()
+                .map(|arrival| match arrival {
+                    Arrival::Children { key, .. } => key,
+                    Arrival::Dropped(key) => panic!("{key:?} was dropped"),
+                    Arrival::Stale(_) => unreachable!("no Edit was made"),
+                    Arrival::Guard { .. } => panic!("no Guard was asked for"),
+                    Arrival::Plant { .. } => panic!("no Plant was asked for"),
+                })
+                .collect();
+            assert_eq!(got, keys[..made]);
+        }
     }
 
     fn cell(x: i32) -> BrickCoord {
@@ -3283,46 +3423,58 @@ mod tests {
 
     #[test]
     fn the_guard_gets_its_share_beside_the_queue_and_a_single_worker_a_cell_now_and_then() {
-        let keys = near_the_origin();
-        let loader_for = |workers: usize| {
-            let mut loader =
-                Loader::stepped_for(Arc::new(Counting::default()), [0.0; 3], bands(), workers);
-            loader.request(&BrickStore::new(), keys.iter().copied().take(40), [0.0; 3]);
-            loader.request_guard(11, 13, (0..4).map(cell));
-            loader.sync([0.0; 3], bands());
-            loader
-        };
-        // Three workers: the Guard has two. With them on cells, the next takes the queue's nearest.
-        let loader = loader_for(3);
-        let shared = loader.shared.clone();
-        shared.guarding.store(GUARD_WORKERS, Atomic::Relaxed);
-        assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
-        // Under its share, it is the Guard's.
-        shared.guarding.store(GUARD_WORKERS - 1, Atomic::Relaxed);
-        assert!(matches!(poll(&shared, shared.lock()), Next::Guard(job) if job.cell == cell(0)));
-        // With nothing else queued the Guard has all but one of the workers.
-        shared.lock().queue.clear();
-        shared.guarding.store(GUARD_WORKERS - 1, Atomic::Relaxed);
-        assert!(matches!(poll(&shared, shared.lock()), Next::Guard(job) if job.cell == cell(1)));
-        shared.guarding.store(GUARD_WORKERS, Atomic::Relaxed);
-        assert!(matches!(poll(&shared, shared.lock()), Next::Idle(_)));
-        // Two workers (four cores): one, whatever is asked, beside the queue.
-        let loader = loader_for(2);
-        let shared = loader.shared.clone();
-        shared.guarding.store(1, Atomic::Relaxed);
-        assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
-        // One worker: the queue's jobs, and a cell after GUARD_EVERY of them.
-        let loader = loader_for(1);
-        let shared = loader.shared.clone();
-        for _ in 0..GUARD_EVERY {
+        for by_region in [false, true] {
+            let keys = keys_of_jobs(40, by_region);
+            let a_job = if by_region { A_REGION } else { 1 };
+            let loader_for = |workers: usize| {
+                let mut loader =
+                    Loader::stepped_for(Arc::new(Counting::default()), [0.0; 3], bands(), workers);
+                loader.set_region_jobs(by_region);
+                loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
+                loader.request_guard(11, 13, (0..4).map(cell));
+                loader.sync([0.0; 3], bands());
+                loader
+            };
+            // Three workers: the Guard has two. With them on cells, the next takes the queue's nearest.
+            let loader = loader_for(3);
+            let shared = loader.shared.clone();
+            shared.guarding.store(GUARD_WORKERS, Atomic::Relaxed);
             assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+            // Under its share, it is the Guard's.
+            shared.guarding.store(GUARD_WORKERS - 1, Atomic::Relaxed);
+            assert!(
+                matches!(poll(&shared, shared.lock()), Next::Guard(job) if job.cell == cell(0))
+            );
+            // With nothing else queued the Guard has all but one of the workers.
+            shared.lock().queue.clear();
+            shared.guarding.store(GUARD_WORKERS - 1, Atomic::Relaxed);
+            assert!(
+                matches!(poll(&shared, shared.lock()), Next::Guard(job) if job.cell == cell(1))
+            );
+            shared.guarding.store(GUARD_WORKERS, Atomic::Relaxed);
+            assert!(matches!(poll(&shared, shared.lock()), Next::Idle(_)));
+            // Two workers (four cores): one, whatever is asked, beside the queue.
+            let loader = loader_for(2);
+            let shared = loader.shared.clone();
+            shared.guarding.store(1, Atomic::Relaxed);
+            assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+            // One worker: the queue's jobs, and a cell after GUARD_EVERY of their families.
+            let loader = loader_for(1);
+            let shared = loader.shared.clone();
+            for _ in 0..GUARD_EVERY.div_ceil(a_job) {
+                assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+            }
+            assert!(
+                matches!(poll(&shared, shared.lock()), Next::Guard(job) if job.cell == cell(0))
+            );
+            assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
+            // It does the lot of the cells when the queue is empty.
+            shared.lock().queue.clear();
+            shared.guarding.store(0, Atomic::Relaxed);
+            assert!(
+                matches!(poll(&shared, shared.lock()), Next::Guard(job) if job.cell == cell(1))
+            );
         }
-        assert!(matches!(poll(&shared, shared.lock()), Next::Guard(job) if job.cell == cell(0)));
-        assert!(matches!(poll(&shared, shared.lock()), Next::Job(..)));
-        // It does the lot of the cells when the queue is empty.
-        shared.lock().queue.clear();
-        shared.guarding.store(0, Atomic::Relaxed);
-        assert!(matches!(poll(&shared, shared.lock()), Next::Guard(job) if job.cell == cell(1)));
     }
 
     #[test]
@@ -3741,20 +3893,23 @@ mod tests {
 
     #[test]
     fn the_workers_go_no_further_ahead_than_what_the_frame_thread_has_taken_in() {
-        let source = Arc::new(Counting::default());
-        let mut loader = new_loader(source.clone());
-        let keys = near_the_origin();
-        assert!(keys.len() > 3 * MAX_AHEAD, "{}", keys.len());
-        loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
-        run_ahead(&mut loader, MAX_AHEAD);
-        assert_eq!(loader.ahead(), MAX_AHEAD);
-        assert_eq!(source.made.load(Atomic::Relaxed), MAX_AHEAD * 8);
-        // Taking some in lets the workers go on, by as many.
-        let taken = loader.receive(100).len();
-        assert_eq!(taken, 100);
-        run_ahead(&mut loader, MAX_AHEAD);
-        assert_eq!(loader.ahead(), MAX_AHEAD);
-        assert_eq!(source.made.load(Atomic::Relaxed), (MAX_AHEAD + 100) * 8);
+        for by_region in [false, true] {
+            let source = Arc::new(Counting::default());
+            let mut loader = new_loader(source.clone());
+            loader.set_region_jobs(by_region);
+            let keys = near_the_origin();
+            assert!(keys.len() > 3 * MAX_AHEAD, "{}", keys.len());
+            loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
+            run_ahead(&mut loader, MAX_AHEAD);
+            assert_eq!(loader.ahead(), MAX_AHEAD);
+            assert_eq!(source.made.load(Atomic::Relaxed), MAX_AHEAD * 8);
+            // Taking some in lets the workers go on, by as many.
+            let taken = loader.receive(100).len();
+            assert_eq!(taken, 100);
+            run_ahead(&mut loader, MAX_AHEAD);
+            assert_eq!(loader.ahead(), MAX_AHEAD);
+            assert_eq!(source.made.load(Atomic::Relaxed), (MAX_AHEAD + 100) * 8);
+        }
     }
 
     #[test]
@@ -3785,6 +3940,12 @@ mod tests {
             waited += 1;
             assert!(waited < 10_000, "never backed up: {}", loader.ahead());
         }
+        // The last jobs taken may still be in the making, on a busy machine.
+        while loader.in_flight() > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            waited += 1;
+            assert!(waited < 10_000, "a job never finished");
+        }
         // The workers waited with jobs queued, and what they waited is counted when they are
         // woken, which taking in does.
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -3804,36 +3965,39 @@ mod tests {
 
     #[test]
     fn a_brick_wanted_newly_and_near_is_not_queued_behind_the_far_ones_asked_for_before() {
-        let source = Arc::new(Counting::default());
-        let mut loader = new_loader(source.clone());
-        let mut keys = near_the_origin();
-        let newly = keys.remove(0);
-        loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
-        run_ahead(&mut loader, MAX_AHEAD);
-        // Now the nearest brick of all is wanted. It is behind what the workers took already, and
-        // nothing else.
-        loader.request(&BrickStore::new(), [newly], [0.0; 3]);
-        let mut seen = 0;
-        let mut steps = 0;
-        let at = 'found: loop {
-            loader.sync([0.0; 3], bands());
-            loader.step(16);
-            for arrival in loader.receive(16) {
-                if matches!(&arrival, Arrival::Children { key, .. } if *key == newly) {
-                    break 'found seen;
+        for by_region in [false, true] {
+            let source = Arc::new(Counting::default());
+            let mut loader = new_loader(source.clone());
+            loader.set_region_jobs(by_region);
+            let mut keys = near_the_origin();
+            let newly = keys.remove(0);
+            loader.request(&BrickStore::new(), keys.iter().copied(), [0.0; 3]);
+            run_ahead(&mut loader, MAX_AHEAD);
+            // Now the nearest brick of all is wanted. It is behind what the workers took already, and
+            // nothing else.
+            loader.request(&BrickStore::new(), [newly], [0.0; 3]);
+            let mut seen = 0;
+            let mut steps = 0;
+            let at = 'found: loop {
+                loader.sync([0.0; 3], bands());
+                loader.step(16);
+                for arrival in loader.receive(16) {
+                    if matches!(&arrival, Arrival::Children { key, .. } if *key == newly) {
+                        break 'found seen;
+                    }
+                    seen += 1;
                 }
-                seen += 1;
-            }
-            steps += 1;
-            assert!(steps < MOST_STEPS, "never came");
-        };
-        assert!(at < MAX_AHEAD + 32, "it was number {at}");
-        // The far ones are still queued: not everything was generated.
-        assert!(
-            source.made.load(Atomic::Relaxed) < keys.len() * 4,
-            "{}",
-            source.made.load(Atomic::Relaxed)
-        );
+                steps += 1;
+                assert!(steps < MOST_STEPS, "never came");
+            };
+            assert!(at < MAX_AHEAD + 32, "it was number {at}");
+            // The far ones are still queued: not everything was generated.
+            assert!(
+                source.made.load(Atomic::Relaxed) < keys.len() * 4,
+                "{}",
+                source.made.load(Atomic::Relaxed)
+            );
+        }
     }
 
     #[test]

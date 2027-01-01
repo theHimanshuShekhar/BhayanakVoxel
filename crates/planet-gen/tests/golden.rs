@@ -57,7 +57,7 @@ const GOLDEN: &[([i32; 3], Kind, u64)] = &[
 #[test]
 fn golden_generator_version() {
     // Changing this means the hashes below were regenerated on purpose.
-    assert_eq!(GENERATOR_VERSION, 42);
+    assert_eq!(GENERATOR_VERSION, 43);
 }
 
 /// The hash of the Biome table's parsed content (`BiomeTable::content_hash`, #293): every row,
@@ -165,39 +165,39 @@ const PLANET_GOLDEN: &[([i32; 3], Kind, u64)] = &[
 /// Generator 42's new read of the ice (#562) moved the glacier's.
 #[rustfmt::skip]
 const PLACE_GOLDEN: &[(&str, u64)] = &[
-    ("spawn surface", 0xab13bf630e202535),
-    ("Meadow surface", 0x3e77d14090c475a8),
+    ("spawn surface", 0x92e2811cc2e0ee34),
+    ("Meadow surface", 0xc4223596e1c3e855),
     ("Meadow ground", 0xe0e4f56507851525),
-    ("Temperate forest surface", 0x449655dcc940332e),
+    ("Temperate forest surface", 0x8ec905ecfe6dd8a9),
     ("Temperate forest ground", 0xb3c594f58463b525),
-    ("Desert dunes surface", 0xbb1b591f75620efe),
+    ("Desert dunes surface", 0xa9065b0fbcebfd97),
     ("Desert dunes ground", 0x0dc0fd820e036725),
-    ("Snowy plains surface", 0xe07ff2cb0cb0fcd3),
+    ("Snowy plains surface", 0x1d797da82d73298d),
     ("Snowy plains ground", 0xceeb28d52e1fe325),
-    ("Rocky mountains surface", 0xfed34c33aced4d97),
+    ("Rocky mountains surface", 0xf847a4da046eb513),
     ("Rocky mountains ground", 0x40312cd046acb525),
     ("Jungle surface", 0xacd93fca3d9367f5),
     ("Jungle ground", 0xe0e4f56507851525),
-    ("Savanna surface", 0xc3b145a88b81ee2d),
+    ("Savanna surface", 0x046dca2487479e76),
     ("Savanna ground", 0xb3c594f58463b525),
-    ("Wetlands surface", 0x027bbc01d831d8ef),
+    ("Wetlands surface", 0x82c06dceb6c54151),
     ("Wetlands ground", 0xdeb0ab5578eb6725),
-    ("Glacial peaks surface", 0xf9cdce66e75fc0e7),
+    ("Glacial peaks surface", 0x55c8778af4cbe5a5),
     ("Glacial peaks ground", 0x40312cd046acb525),
-    ("summit", 0x6e6401d936a55b40),
-    ("steep face", 0x26dafb468039d505),
-    ("ocean shallow floor", 0x9583315e41f7895d),
+    ("summit", 0x5391abfaed5451d2),
+    ("steep face", 0x2d3534a070469fe1),
+    ("ocean shallow floor", 0xae6701f337babf16),
     ("deep ocean surface", 0x101ac06aef1bf521),
     ("deep ocean middle", 0xb812ab782d86a725),
-    ("deep ocean floor", 0x0e6701cee2c19d70),
-    ("shallow coast", 0x68b51ca5fc5ef66d),
+    ("deep ocean floor", 0x70bb4875d508449a),
+    ("shallow coast", 0x4985610184332ead),
     ("polar sea surface", 0x25cc8bc81555c715),
-    ("river", 0x8187c223428ea421),
-    ("lake", 0x2dbfae0b985f6141),
-    ("cave mouth", 0xdb34270986cd3ca1),
+    ("river", 0xf34cfb18b57d7db5),
+    ("lake", 0xc33386037b24d3a1),
+    ("cave mouth", 0x3c30267afa744736),
     ("chamber", 0x6ab05ef9aa8b9b25),
     ("second chamber", 0x6ab05ef9aa8b9b25),
-    ("Biome border", 0x7873f010a7a44fec),
+    ("Biome border", 0xa67e5a78dcd159e8),
     ("glacier", 0x9b36eaf609e4d4e4),
 ];
 
@@ -232,7 +232,7 @@ fn golden_caves_hash() {
 /// Voxels around the Spawn that the region golden covers.
 const REGION_REACH: i32 = 80;
 /// The hash of the store that `region_around` makes there.
-const REGION_HASH: u64 = 0x92bb5a6e20a13966;
+const REGION_HASH: u64 = 0x47d7d0a870908464;
 
 fn planet() -> &'static Planet {
     static PLANET: OnceLock<Planet> = OnceLock::new();
@@ -241,9 +241,9 @@ fn planet() -> &'static Planet {
 
 /// The Spawn of this seed, to the bit (`f64::to_bits`): the same on every machine.
 const SPAWN_BITS: [u64; 3] = [
-    13911287628767968068,
-    13921720906367412943,
-    13922572063074326536,
+    13911287628574582293,
+    13921720906242627643,
+    13922572062930568254,
 ];
 
 #[test]
@@ -337,24 +337,24 @@ const COARSE_GOLDEN: &[(usize, [i32; 3], Kind, u64)] = &[
 #[rustfmt::skip]
 const COARSE_PLACE_GOLDEN: &[(&str, usize, Kind, u64)] = &[
     ("spawn surface", 2, Mixed, 0x5820e2b8351e3545),
-    ("spawn surface", 4, Mixed, 0xf03b1db35e8b7be1),
-    ("spawn surface", 6, Mixed, 0xc22d879f1edbe2c9),
+    ("spawn surface", 4, Mixed, 0x12b39630faf24c8d),
+    ("spawn surface", 6, Mixed, 0x0edffd3001723ed5),
     ("spawn surface", 9, Mixed, 0x82bd226e6f7af842),
     ("spawn surface", 12, Mixed, 0x06d7ba8327c081e7),
     ("spawn surface", 15, Mixed, 0x0837b22a17c701f1),
     ("spawn surface", 20, Mixed, 0xefce645930669918),
     ("spawn surface", 24, Air, 0x6ab05ef9aa8b9b25),
-    ("Meadow surface", 2, Mixed, 0xb8415875b5122d8b),
-    ("Meadow surface", 4, Mixed, 0xddc819016a8eea34),
-    ("Meadow surface", 6, Mixed, 0x5ef9c0b940f4c93a),
-    ("Meadow surface", 9, Mixed, 0x2567c64f7487d6cc),
+    ("Meadow surface", 2, Mixed, 0x2b11eab087bf673f),
+    ("Meadow surface", 4, Mixed, 0x7ef7c66618cc95e9),
+    ("Meadow surface", 6, Mixed, 0xdc6ef97281077d79),
+    ("Meadow surface", 9, Mixed, 0x325e2df49131ded9),
     ("Meadow surface", 12, Mixed, 0xd8284b181b5d4035),
     ("Meadow surface", 15, Mixed, 0x43bef21f93a31a66),
     ("Meadow surface", 20, Mixed, 0x9172ad77c53b1453),
     ("Meadow surface", 24, Air, 0x6ab05ef9aa8b9b25),
-    ("ocean shallow floor", 2, Mixed, 0xef55fcf1521d5e79),
-    ("ocean shallow floor", 4, Mixed, 0xd4867de42dde0afc),
-    ("ocean shallow floor", 6, Mixed, 0xeed6801ed0ec8a97),
+    ("ocean shallow floor", 2, Mixed, 0x12fce0c6be4511b0),
+    ("ocean shallow floor", 4, Mixed, 0xf6876bca55b7caf8),
+    ("ocean shallow floor", 6, Mixed, 0x357850fd3b024f61),
     ("ocean shallow floor", 9, Mixed, 0x09a787fd418832a2),
     ("ocean shallow floor", 12, Mixed, 0xbae271f68ad903ad),
     ("ocean shallow floor", 15, Mixed, 0x8c27f383ec4a1963),
@@ -368,18 +368,18 @@ const COARSE_PLACE_GOLDEN: &[(&str, usize, Kind, u64)] = &[
     ("polar sea surface", 15, Mixed, 0x9151b4f285c5667d),
     ("polar sea surface", 20, Mixed, 0xc93979f0b790760f),
     ("polar sea surface", 24, Air, 0x6ab05ef9aa8b9b25),
-    ("summit", 2, Mixed, 0xceed5906889a7cc9),
-    ("summit", 4, Mixed, 0xbef4b8c95d3d0317),
-    ("summit", 6, Mixed, 0x5b829a1574cdada3),
-    ("summit", 9, Mixed, 0xed9b82f0bcb3a891),
-    ("summit", 12, Mixed, 0x6bf29c1e75eeb7f7),
+    ("summit", 2, Mixed, 0x6ce7aaa04d287336),
+    ("summit", 4, Mixed, 0x79ec5770801813a3),
+    ("summit", 6, Mixed, 0x6faa014f0c0123f3),
+    ("summit", 9, Mixed, 0xf56f03494f31b9ae),
+    ("summit", 12, Mixed, 0xf4ea8fc03574a64b),
     ("summit", 15, Mixed, 0xfb2091560a6dfff3),
     ("summit", 20, Mixed, 0xf7bf37a5496d156c),
     ("summit", 24, Air, 0x6ab05ef9aa8b9b25),
     ("river", 3, Mixed, 0x7c4b4109c4b77bfc),
-    ("river", 6, Mixed, 0x3d2492091f0ca2d8),
-    ("lake", 3, Mixed, 0xcdb4c64d507ab536),
-    ("lake", 6, Mixed, 0x2ccfb826ae5c50e9),
+    ("river", 6, Mixed, 0x0cb7aee10cc428bf),
+    ("lake", 3, Mixed, 0x8c279e01e8c609ae),
+    ("lake", 6, Mixed, 0x88d82a76069e63c1),
 ];
 
 #[test]
@@ -453,8 +453,8 @@ const CRYSTAL_BOXES: [([f64; 3], [f64; 3]); 4] = [
 const CRYSTALS_GOLDEN: [(usize, u64); 4] = [
     (33, 0xeb66678162edf3cf),
     (9, 0x28871eaf46efc7e1),
-    (18, 0xb165ff4a42b106d4),
-    (26, 0x3b4d28af1382bee9),
+    (18, 0x10ea91b2a2eeace8),
+    (26, 0xdd248472799c11a7),
 ];
 
 #[test]
@@ -501,14 +501,14 @@ const CRYSTAL_BRICKS: &[(usize, usize, usize, u64)] = &[
     (1, 1, 5, 0xd69221f2d02f7968),
     (1, 2, 1, 0x627d6b4ad1c36308),
     (1, 3, 1, 0x0725c9586d8d062c),
-    (2, 0, 222, 0x7744a05bfd6c9d31),
-    (2, 1, 39, 0x1bbd16c51ce87d38),
-    (2, 2, 9, 0xbe12117aeeb3aae9),
-    (2, 3, 1, 0x1a281d79a37eb3d1),
-    (3, 0, 293, 0xd7a3fb2cdbdb60f7),
-    (3, 1, 103, 0x7539d86e803e0836),
+    (2, 0, 221, 0x531fed3e529b0b99),
+    (2, 1, 39, 0x9e6f778b07414eb3),
+    (2, 2, 9, 0xb3523e2f611cdf20),
+    (2, 3, 1, 0x5c1b27f0d04de47d),
+    (3, 0, 290, 0x3318e72dfa874f0d),
+    (3, 1, 102, 0x8a47134a34b956ef),
     (3, 2, 14, 0xd02f506669e7dc94),
-    (3, 3, 4, 0x713172284f7f628d),
+    (3, 3, 4, 0x85470980ca4f5637),
 ];
 
 /// The level 0 brick a quarter of the way along the longest cluster of the box `k`.
@@ -790,12 +790,12 @@ const PLANT_BOXES: [([f64; 3], [f64; 3]); 6] = [
 /// A bed at least a Voxel under its water (#621, generator 40) widens one waterside tree in each of
 /// the third and sixth boxes.
 const PLANTS_GOLDEN: [(usize, u64); 6] = [
-    (737, 0xa750df44887ff8be),
-    (804, 0x4a901e7742513cba),
-    (443, 0x80a8f8a198406ddd),
-    (463, 0x3028aa347fa1ad9b),
-    (800, 0x28993757194269de),
-    (784, 0xf25071de0cbea079),
+    (737, 0xf0e86a66ef47546a),
+    (804, 0x022eec0e60bb8b60),
+    (442, 0x74cc8562d1697126),
+    (464, 0x279b44c2d6238bfe),
+    (799, 0xc5d36e55211f3271),
+    (783, 0xc1cd9caaad97b37a),
 ];
 
 #[test]
@@ -830,30 +830,30 @@ fn is_plant(material: Option<brick_store::Material>) -> bool {
 /// (mip level, brick, how many of its Voxels are Plant Materials, hash).
 #[rustfmt::skip]
 const PLANT_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179813, -166828, -52221], 106, 0x130810f4edf96715),
-    (2, [44953, -41707, -13056], 23, 0x8e5d27ec60abbf25),
-    (4, [11238, -10427, -3264], 74, 0x101eef86321b16d3),
-    (7, [1404, -1304, -408], 209, 0xf6bf904e019ace1a),
+    (0, [179813, -166828, -52221], 106, 0xfe58ff4dab6591d1),
+    (2, [44953, -41707, -13056], 23, 0xdd7dd1711c7487ab),
+    (4, [11238, -10427, -3264], 75, 0x66aa8edace3d4162),
+    (7, [1404, -1304, -408], 210, 0x07802605385504f7),
     (0, [-134863, -193520, -85023], 18, 0xc2483094cfd517a9),
     (2, [-33718, -48384, -21258], 39, 0x9738f3753f7becf2),
     (4, [-8430, -12096, -5315], 21, 0xe506f2489954a8bc),
-    (7, [-1054, -1512, -665], 130, 0xd1b8fa390a474d52),
-    (0, [-131452, 204703, -59334], 43, 0x69004200e954f879),
-    (2, [-32864, 51177, -14834], 30, 0x33eef976d602cac3),
+    (7, [-1054, -1512, -665], 130, 0xcdea0af24d666c66),
+    (0, [-131452, 204703, -59334], 44, 0x94a27891855b9b24),
+    (2, [-32864, 51177, -14834], 31, 0x5dd0259cc166009c),
     (4, [-8217, 12794, -3709], 3, 0x6c9aba078bf5074b),
     (7, [-1028, 1599, -464], 19, 0x5dc08ea323ae66bc),
-    (0, [167823, -35770, -184772], 463, 0xedea58abc851e13c),
+    (0, [167823, -35770, -184772], 464, 0x4a6ddc2784e3770b),
     (2, [41955, -8943, -46193], 179, 0xd29545f957f3942c),
     (4, [10488, -2236, -11549], 67, 0x45c5f675d1528efd),
-    (7, [1311, -280, -1444], 75, 0xd0f7e371328238eb),
-    (0, [212339, -1002, -132686], 160, 0xfa5c64473a1a3482),
+    (7, [1311, -280, -1444], 75, 0x0176dc37d4e5ed5c),
+    (0, [212339, -1002, -132686], 161, 0xc96f594ac5a4262b),
     (2, [53084, -251, -33172], 107, 0x4fe9a4367dcdf43c),
     (4, [13271, -63, -8293], 105, 0x3020e08a2f0b01dd),
-    (7, [1658, -8, -1037], 68, 0x05cf58d0f0a27c50),
-    (0, [-199178, 52013, 142510], 18, 0x758ad1975204e6c2),
+    (7, [1658, -8, -1037], 68, 0x343112159aeac944),
+    (0, [-199178, 52013, 142510], 18, 0x18d9d1115e5ee397),
     (2, [-49796, 13003, 35628], 1, 0x94cc3cd245d3699f),
     (4, [-12450, 3251, 8907], 64, 0xf01c22dcc6384a3d),
-    (7, [-1557, 406, 1113], 73, 0x2efa1fc961b1e72c),
+    (7, [-1557, 406, 1113], 73, 0xa4b4c9c19154ce79),
 ];
 
 #[test]
@@ -1004,14 +1004,14 @@ const LUSH_BOX: ([f64; 3], [f64; 3]) = (
 /// again, and so were the bricks.
 /// The falls (#370, generator 41) moved the eighth hash, not its count.
 const COVER_GOLDEN: [(usize, u64); 8] = [
-    (2037, 0x6d6ce288268c2ddd),
-    (1495, 0x60ed2747fe7bfe54),
-    (1217, 0x2399f37f0fb75a4b),
-    (2851, 0xa61b3855de3138ac),
-    (2149, 0x67de5e594b528162),
-    (1986, 0xc57676543209998c),
-    (2245, 0x01525b2e87f09618),
-    (1427, 0x8d8115d8fc99a8df),
+    (2038, 0x49fb7f5fe8da024d),
+    (1495, 0x9e1e5af8be86e243),
+    (1218, 0x601d20fc66e36965),
+    (2854, 0x11c118c9d26b1f0f),
+    (2149, 0x95da1fd108c28c6d),
+    (1987, 0x8824e0cefc00173a),
+    (2244, 0x910f4a0ece632a83),
+    (1435, 0x349d1f15cf3341a6),
 ];
 
 #[test]
@@ -1045,30 +1045,30 @@ fn is_cover(material: Option<brick_store::Material>) -> bool {
 /// other trees stand by the water, so fewer clumps are under a crown (whose blades are halved).
 #[rustfmt::skip]
 const COVER_BRICKS: &[(usize, [i32; 3], usize, u64)] = &[
-    (0, [179711, -166885, -52092], 44, 0xffd71fede67b4040),
-    (1, [89855, -83443, -26046], 12, 0xbbb08b76841fbfb6),
-    (2, [44927, -41722, -13023], 12, 0x39c76956901a5f73),
-    (0, [-134790, -193404, -85183], 82, 0x2a587829aedb9162),
-    (1, [-67395, -96702, -42592], 21, 0x6ea8dede90f71060),
-    (2, [-33698, -48351, -21296], 6, 0xea2ed5e583eec409),
-    (0, [-131598, 204580, -59295], 28, 0x17cf6905321fd732),
-    (1, [-65799, 102290, -29648], 10, 0x763c821d0fa54b3a),
-    (2, [-32900, 51145, -14824], 2, 0x01a394a4190583f5),
-    (0, [167750, -35958, -184761], 41, 0xb65ef902572afae2),
-    (1, [83875, -17979, -92381], 9, 0xdc537afe133f8efa),
-    (2, [41937, -8990, -46191], 5, 0x22d90ed78d6050cf),
-    (0, [212340, -1182, -132635], 55, 0xbfde7ccc6442fa99),
-    (1, [106170, -591, -66318], 17, 0x4dc8fa9a5ca83dac),
-    (2, [53085, -296, -33159], 0, 0xdc06b4be7b00ad76),
-    (0, [-199221, 51957, 142460], 84, 0x12904578d793cb1a),
+    (0, [179711, -166885, -52092], 43, 0x8eec0ddd415ba30c),
+    (1, [89855, -83443, -26046], 12, 0x500fcd148355db7b),
+    (2, [44927, -41722, -13023], 12, 0xb40d4d651e26b10d),
+    (0, [-134790, -193404, -85183], 84, 0x64da71431aca6b7c),
+    (1, [-67395, -96702, -42592], 22, 0x4c10f0de71b3ad7b),
+    (2, [-33698, -48351, -21296], 6, 0x9d6236e8ced5639f),
+    (0, [-131598, 204580, -59295], 28, 0x06581bd820cbcfd6),
+    (1, [-65799, 102290, -29648], 10, 0x3273b356a72d56b2),
+    (2, [-32900, 51145, -14824], 2, 0x7e61071cba5acf43),
+    (0, [167750, -35958, -184761], 41, 0x34b2b0d67ffa1150),
+    (1, [83875, -17979, -92381], 9, 0x8f76c72b1fa3e294),
+    (2, [41937, -8990, -46191], 4, 0x6a63498633fc4426),
+    (0, [212340, -1182, -132635], 57, 0x342455f381a948b8),
+    (1, [106170, -591, -66318], 17, 0x1d80e2114d9915b7),
+    (2, [53085, -296, -33159], 0, 0x6c724c22cee75c61),
+    (0, [-199221, 51957, 142460], 86, 0xe1fc3d863d2e157c),
     (1, [-99611, 25978, 71230], 20, 0xadbc1ecec1b0af2b),
     (2, [-49806, 12989, 35615], 1, 0xdde0e5c0c0b162fa),
-    (0, [-173231, -147228, 105276], 101, 0x007b67a73e3bf1f7),
-    (1, [-86616, -73614, 52638], 40, 0x2309f383a361418b),
-    (2, [-43308, -36807, 26319], 2, 0xebe4479db06d2c8e),
-    (0, [203561, 116712, 86417], 81, 0x4865586caf6eee4e),
-    (1, [101780, 58356, 43208], 22, 0x5523ee0cc614c390),
-    (2, [50890, 29178, 21604], 0, 0x3170d5e72ce8b226),
+    (0, [-173231, -147228, 105276], 103, 0xfc97bc1cc1592a77),
+    (1, [-86616, -73614, 52638], 38, 0x28c98debb97ce4f9),
+    (2, [-43308, -36807, 26319], 2, 0xae13abb005a569a3),
+    (0, [203561, 116712, 86417], 73, 0x56af5019acf0049b),
+    (1, [101780, 58356, 43208], 21, 0x27eb25dcb0694c1a),
+    (2, [50890, 29178, 21604], 0, 0xbc5cc2340a1a19c3),
 ];
 
 #[test]

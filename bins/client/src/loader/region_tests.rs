@@ -402,3 +402,48 @@ fn a_region_job_handed_over_whole_is_taken_in_at_once_though_more_of_its_region_
     assert_eq!(intake.made_ready.whole, 1);
     assert_eq!(intake.made_ready.held, 0);
 }
+
+/// No region waits for the maker while a worker is idle (#562): one that never answers holds
+/// nothing back.
+#[test]
+fn idle_workers_take_back_what_the_maker_holds_so_that_a_maker_that_never_answers_delays_nothing() {
+    let expected = expected();
+    let workers = 4;
+    let mut loader = Loader::new(Arc::new(Hills), [0.0; 3], bands(), workers);
+    loader.set_region_jobs(true);
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    loader.set_maker(Box::new(Fake {
+        manners: Manners {
+            held: true,
+            ..Manners::default()
+        },
+        wanted: 1000,
+        waiting: VecDeque::new(),
+        polls: 0,
+        seen: Arc::clone(&seen),
+    }));
+    request(&mut loader, &keys());
+    loader.sync([0.0; 3], bands());
+    // A job stays for each worker, which begins at once; the maker has the rest.
+    assert_eq!(seen.lock().unwrap().asked.len(), 16 - workers);
+
+    let (mut came, mut stale) = (Came::new(), BTreeSet::new());
+    let began = Instant::now();
+    while loader.pending() > 0 {
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "{} never came",
+            loader.pending()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        loader.sync([0.0; 3], bands());
+        take(&mut loader, &mut came, &mut stale);
+    }
+    assert!(stale.is_empty());
+    assert!(came == expected, "the ground differs");
+    let counts = loader.region_counts();
+    assert_eq!(counts.made_outside, 0);
+    assert_eq!(counts.taken_back, 16 - workers as u64);
+    // The maker was told of each, so that it does not go on making them.
+    assert_eq!(seen.lock().unwrap().cancelled.len(), 16 - workers);
+}

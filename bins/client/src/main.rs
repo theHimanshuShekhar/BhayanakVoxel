@@ -50,12 +50,14 @@ use planet_gen::world_map::{WORLD_MAP_SIZE, WORLD_RADIUS, WorldMap};
 use render::cpu::{CpuBreakdown, Row};
 use render::daylight::{SkyFit, latitude_degrees};
 use render::lod::{self, Bands};
-use render::overlay::{self, Controls, DayControls, Hud, HudEvent, LodInfo, SceneMemory};
+use render::overlay::{
+    self, Controls, DayControls, GroundChoice, Hud, HudEvent, LodInfo, SceneMemory,
+};
 use render::scene::Bound;
 use render::tracer::View;
 use render::{Camera, Mode, Renderer, RingsFull, RtBackend, Scene, SceneUpdate};
 use seed::seed_from_text;
-use settings::{RayTracing, Settings};
+use settings::{GroundSetting, RayTracing, Settings};
 use sim::{
     DEFAULT_DAY_LENGTH_SECONDS, FixedTimestep, Predictor, ServerHandle, TICK_RATE_HZ, WorldClock,
 };
@@ -1043,11 +1045,14 @@ fn load(
     water: Option<render::WaterTier>,
     at: fn(&Planet) -> [f64; 3],
 ) -> Result<Loaded, RingsFull> {
-    load_with_save(map, reach, extra, water, None, at)
+    // Tools have no player's setting: the command line and the default decide.
+    let gpu = loader::gpu_maker::decision(GroundChoice::Automatic).gpu;
+    load_with_save(map, reach, extra, water, None, at, gpu)
 }
 
 /// [`load`] with the Save's diverged bricks and Journal replayed into both stores, before the
-/// scene is packed (#62).
+/// scene is packed (#62). With `gpu`, the loader gets the GPU maker of ground (#562), which the
+/// caller starts on a device of its own ([`Loaded::gpu_regions`]).
 fn load_with_save(
     map: WorldMap,
     reach: i32,
@@ -1055,6 +1060,7 @@ fn load_with_save(
     water: Option<render::WaterTier>,
     saved: Option<&save::LoadedSave>,
     at: fn(&Planet) -> [f64; 3],
+    gpu: bool,
 ) -> Result<Loaded, RingsFull> {
     let started = Instant::now();
     let Ground {
@@ -1117,8 +1123,10 @@ fn load_with_save(
         loader::workers_for(cores),
     );
     // The GPU maker of regions (#562's trial) wants nothing until it has a device.
-    let gpu_regions = loader::gpu_maker::wanted().then(|| {
+    let gpu_regions = gpu.then(|| {
         let (maker, handle) = loader::gpu_maker::maker();
+        // A maker is asked by region, so the choice of the GPU turns region jobs on too.
+        loader.set_region_jobs(true);
         loader.set_maker(Box::new(maker));
         (planet.clone(), handle)
     });
@@ -1304,7 +1312,7 @@ fn save_launch_for(
 
 #[cfg(test)]
 fn load_planet() -> Loaded {
-    load_planet_for(None, PlanetConfig::pinned(), None, None).expect("the Planet loads")
+    load_planet_for(None, PlanetConfig::pinned(), None, None, false).expect("the Planet loads")
 }
 
 /// Generates the Planet and packs it for the GPU. The world map takes about 25 seconds on eight
@@ -1312,11 +1320,13 @@ fn load_planet() -> Loaded {
 /// the window is already up. For `planet`, with a flythrough script's places to find on it
 /// (#364), an optional progress handle for the loading screen (#417), and the Save a game launch
 /// opens or creates (none for tools, tests and flythroughs, so they never touch a player's Save).
+/// `gpu` says that the GPU makes ground (`loader::gpu_maker::decision`).
 fn load_planet_for(
     script: Option<std::path::PathBuf>,
     planet: PlanetConfig,
     progress: Option<ProgressHandle>,
     save_launch: Option<SaveLaunch>,
+    gpu: bool,
 ) -> Result<Loaded, String> {
     eprintln!(
         "planet: seed {:#x}, radius {} km",
@@ -1354,8 +1364,16 @@ fn load_planet_for(
         }
         None => (None, None, None),
     };
-    let mut loaded = load_with_save(map, SPAWN_REACH, None, water, saved.as_ref(), Planet::spawn)
-        .expect("the ground around the spawn fits the rings' buffers");
+    let mut loaded = load_with_save(
+        map,
+        SPAWN_REACH,
+        None,
+        water,
+        saved.as_ref(),
+        Planet::spawn,
+        gpu,
+    )
+    .expect("the ground around the spawn fits the rings' buffers");
     loaded.save = save;
     loaded.restored = restored;
     // The flight's places are found here, on the loading thread, once the map is made: the tour's
@@ -1562,6 +1580,14 @@ fn loading_screen(ctx: &egui::Context, progress: &LoadProgress, planet: PlanetCo
         });
 }
 
+/// Whether a loading screen is up: while a Planet is waited for, at first and whenever another is
+/// loaded (a change of Planet, or of what makes the ground). Ground that still fills in after
+/// control is given is play. The screen is drawn by this, and the GPU maker is told it: the
+/// ground's GPU time is limited in play only (`render::share`).
+fn loading_screen_up<T>(loading: &Option<Receiver<T>>) -> bool {
+    loading.is_some()
+}
+
 struct App {
     window: Option<Arc<Window>>,
     /// The display's refresh rate that the clouds' budget is aimed at, as the window's monitor last said.
@@ -1571,6 +1597,10 @@ struct App {
     /// machine has a place for one. The overlay changes it, and it is saved at once.
     settings: Settings,
     settings_path: Option<std::path::PathBuf>,
+    /// What makes the ground of the Planet that is loaded, or loading (#562), and the GPU maker
+    /// that was started for it, if the GPU does.
+    ground: loader::gpu_maker::Decision,
+    gpu_maker: Option<loader::gpu_maker::Handle>,
     gui: Option<Gui>,
     /// The seed and radius of the Planet this launch is on, and the in-game chooser for another
     /// (#397).
@@ -1788,15 +1818,24 @@ impl App {
             save_launch_for(flight_run.is_some(), save::data_dir(), &settings.to_text());
         let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
         let progress = loading_progress.clone();
+        let ground = loader::gpu_maker::decision(settings.ground.choice());
         std::thread::spawn(move || {
             // The window may be gone before the Planet is ready; that is fine.
-            let _ = sender.send(load_planet_for(script, planet, Some(progress), save_launch));
+            let _ = sender.send(load_planet_for(
+                script,
+                planet,
+                Some(progress),
+                save_launch,
+                ground.gpu,
+            ));
         });
         Self {
             window: None,
             renderer: None,
             settings,
             settings_path,
+            ground,
+            gpu_maker: None,
             gui: None,
             planet,
             planet_panel: PlanetPanel::of(planet),
@@ -2004,6 +2043,16 @@ impl App {
                     ));
                 }
                 self.world = Some(world);
+                // The fill gets a device of its own, made and set up off the frame thread; the
+                // CPU makes all ground until it is ready, and for good if it cannot be (#562).
+                // No maker is running behind the loading screen (the processor makes the ring there), so
+                // nothing has to wind the fill down when the screen goes (`FillService::wind_down`).
+                if let (Some((planet, maker)), Some(renderer)) =
+                    (loaded.gpu_regions.take(), &self.renderer)
+                {
+                    maker.start_in_background(renderer.side_device_maker(), planet);
+                    self.gpu_maker = Some(maker);
+                }
                 self.save = loaded.save.take();
                 self.last_save_sync = Instant::now();
                 self.filling_since = Some(Instant::now());
@@ -2176,7 +2225,12 @@ impl App {
         self.close_save();
         self.planet = planet;
         self.planet_panel = PlanetPanel::of(planet);
+        // The loader goes with the World, and the GPU maker after it: the new Planet's ground is
+        // all of one making.
         self.world = None;
+        self.stop_gpu_maker();
+        self.ground = loader::gpu_maker::decision(self.settings.ground.choice());
+        let gpu = self.ground.gpu;
         self.flying = None;
         self.flight_run = None;
         self.finished = false;
@@ -2188,10 +2242,64 @@ impl App {
         let loading_progress: ProgressHandle = Arc::new(Mutex::new(LoadProgress::new()));
         let progress = loading_progress.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(load_planet_for(None, planet, Some(progress), save_launch));
+            let _ = sender.send(load_planet_for(
+                None,
+                planet,
+                Some(progress),
+                save_launch,
+                gpu,
+            ));
         });
         self.loading_progress = loading_progress;
         self.loading = Some(receiver);
+    }
+
+    /// Ends the GPU maker, once the World whose loader held it is gone.
+    fn stop_gpu_maker(&mut self) {
+        if let Some(maker) = self.gpu_maker.take() {
+            maker.stop();
+        }
+    }
+
+    /// Keeps the player's choice of what makes the ground (#562). Where that changes what the
+    /// loaded Planet uses, the Planet is loaded again from its Save, so that the ground round the
+    /// player is all of one making; the Edits, the place and the clock come from the Save. Where
+    /// there is no Save to load from, it takes effect at the next start.
+    fn set_ground(&mut self, choice: GroundChoice) {
+        self.settings.ground = GroundSetting::of(choice);
+        if let Some(path) = &self.settings_path
+            && let Err(e) = self.settings.save(path)
+        {
+            eprintln!("warning: cannot save {}: {e}", path.display());
+        }
+        let decision = loader::gpu_maker::decision(choice);
+        if decision.gpu == self.ground.gpu {
+            self.ground = decision;
+        } else if self.world.is_some() && self.save.is_some() {
+            eprintln!(
+                "ground: {} chosen, loading the Planet again from its Save",
+                choice.name()
+            );
+            self.start_planet(self.planet);
+        }
+    }
+
+    /// What the panel says makes the ground.
+    fn ground_in_use(&self) -> String {
+        let maker = self
+            .gpu_maker
+            .as_ref()
+            .map(loader::gpu_maker::Handle::state);
+        let counts = self
+            .world
+            .as_ref()
+            .and_then(World::loader)
+            .map_or_else(Default::default, |stats| stats.regions);
+        let mut said = loader::gpu_maker::status(self.ground, maker.as_ref(), counts);
+        if loader::gpu_maker::decision(self.settings.ground.choice()).gpu != self.ground.gpu {
+            said.push_str("; your new choice takes effect at the next start");
+        }
+        said
     }
 
     /// Takes in the server's answers to our Edits.
@@ -2620,6 +2728,7 @@ impl App {
     /// Lays out the overlay for this frame (the hotbar while Editing is on, the debug panel if it
     /// is shown) and applies what the user changed in it.
     fn run_overlay(&mut self) -> Option<egui::FullOutput> {
+        let ground_in_use = self.ground_in_use();
         let (Some(window), Some(renderer), Some(gui)) =
             (&self.window, &mut self.renderer, &mut self.gui)
         else {
@@ -2640,6 +2749,7 @@ impl App {
             stages: renderer.stages(),
             bias: self.bias,
             backend: renderer.rt().requested,
+            ground: self.settings.ground.choice(),
         };
         let mut controls = before;
         let rt_note = renderer.rt_note();
@@ -2664,6 +2774,9 @@ impl App {
             rt_unavailable: renderer.rt_unavailable(),
             rt_note: rt_note.as_deref(),
             gpu_errors: renderer.gpu_errors(),
+            ground_in_use: &ground_in_use,
+            gpu_ground_unavailable: (!loader::gpu_maker::GPU_CHOICE_READY)
+                .then_some(loader::gpu_maker::GPU_NOT_READY),
         };
         let input = gui.state.take_egui_input(window);
         let camera = &self.camera;
@@ -2682,7 +2795,7 @@ impl App {
         let mut events = Vec::new();
         let mut panel = self.planet_panel.clone();
         let current_planet = self.planet;
-        let loading = self.loading.is_some();
+        let loading = loading_screen_up(&self.loading);
         let progress = loading.then(|| {
             self.loading_progress
                 .lock()
@@ -2788,6 +2901,9 @@ impl App {
             && let Err(err) = self.set_ray_tracing(controls.backend)
         {
             self.error = Some(err);
+        }
+        if controls.ground != before.ground {
+            self.set_ground(controls.ground);
         }
         if panel.requested {
             panel.requested = false;
@@ -3156,6 +3272,13 @@ impl ApplicationHandler for App {
                 if self.world.is_some() {
                     self.scene_work.record(scene_started.elapsed());
                 }
+                if let Some(maker) = &self.gpu_maker {
+                    let gpu_ms = self
+                        .renderer
+                        .as_ref()
+                        .and_then(|renderer| renderer.timings().total().average());
+                    maker.frame(dt * 1e3, gpu_ms, loading_screen_up(&self.loading));
+                }
                 let ctx = self.gui.as_ref().map(|gui| gui.ctx.clone());
                 // A lost device draws nothing: end with the reason, not a frozen window (#271).
                 // One atomic load while it is not lost.
@@ -3221,6 +3344,7 @@ impl ApplicationHandler for App {
         // (#62). The World is still here so the walking player's feet are what is saved.
         self.close_save();
         self.world = None;
+        self.stop_gpu_maker();
         // Drop the renderer (and its surface) before the window it draws to.
         self.gui = None;
         self.renderer = None;
@@ -3317,6 +3441,21 @@ mod tests {
     use brick_store::VoxelCoord;
 
     use super::*;
+
+    /// The life of `App::loading` and `App::filling_since`: the first load, play while the ground
+    /// still fills in, and another load. It does not drive the window's event loop.
+    #[test]
+    fn the_loading_screen_is_up_while_a_planet_is_waited_for_and_not_while_the_ground_fills_in() {
+        let (_sender, receiver) = mpsc::channel::<()>();
+        let mut loading = Some(receiver);
+        assert!(loading_screen_up(&loading), "the first load");
+        // The Planet is handed over; its ground is not all made yet.
+        loading = None;
+        assert!(!loading_screen_up(&loading), "play");
+        let (_sender, receiver) = mpsc::channel::<()>();
+        loading = Some(receiver);
+        assert!(loading_screen_up(&loading), "loading again");
+    }
 
     /// A load-only driver for time to control (#480): the client's [`load`] on the pinned seed's
     /// full-size map, with the machine's profile (`BHAYANAK_PROFILE`), printing each step and

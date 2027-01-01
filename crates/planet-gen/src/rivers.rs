@@ -99,7 +99,7 @@ const LEDGE: f64 = 2.0;
 /// How far a bed that is under its water is under it at least, in Voxels. With less, Voxels of the
 /// bed whose centres are under the surface have air over them on the tilted grid, and the dry
 /// steps show through the water as a zigzag (#621).
-const BED_UNDER: f64 = 1.0;
+pub(crate) const BED_UNDER: f64 = 1.0;
 /// The most a junction's water surface may stand above the ground beside it, in metres (#334).
 const JUNCTION_WALL: f64 = 0.5;
 /// How thick a fall's curtain is above its face, in Voxels: one or two (`docs/water.md`,

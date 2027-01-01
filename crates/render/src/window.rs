@@ -315,6 +315,20 @@ impl Renderer {
         Ok(())
     }
 
+    /// What makes a device of its own on the renderer's adapter, for the fill of ground (#562),
+    /// to be called on a thread that may wait. It is an error where the adapter is no GPU.
+    pub fn side_device_maker(
+        &self,
+    ) -> impl FnOnce() -> std::result::Result<crate::SideDevice, String> + Send + 'static {
+        let adapter = self.adapter.clone();
+        move || {
+            if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+                return Err("there is no GPU, only a software one".to_string());
+            }
+            crate::side_device(&adapter).map_err(|e| e.to_string())
+        }
+    }
+
     /// Why the device was lost, if it was: the frame loop asks every frame (one atomic load until
     /// it is) and ends the client with the reason, since nothing can be drawn on a lost device.
     /// Before the Planet's first build a lost device is replaced instead ([`Renderer::set_scene`]).

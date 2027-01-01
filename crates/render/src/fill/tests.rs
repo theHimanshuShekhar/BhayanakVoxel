@@ -31,6 +31,7 @@ fn service(planet: &Arc<Planet>, memory: Memory) -> (FillService, wgpu::Device) 
 const MEMORY: Memory = Memory {
     budget: 256 << 20,
     broken: false,
+    slow: false,
 };
 
 /// The region of `side` bricks that holds the ground `(u, v)` of the way across `face`.
@@ -81,16 +82,15 @@ fn varied(planet: &Planet) -> Vec<Region> {
 }
 
 fn all_of(service: &FillService, regions: &[Region]) -> Vec<RegionFill> {
-    let mut got: Vec<RegionFill> = service.ask(regions).collect();
+    let mut got: Vec<RegionFill> = service.ask(regions).expect("regions").collect();
     assert_eq!(got.len(), regions.len(), "every region comes");
     got.sort_by_key(|f| regions.iter().position(|&r| r == f.region));
     got
 }
 
 fn assert_cpu_bytes(planet: &Planet, fills: &[RegionFill]) {
-    let maker = HeightMaker::new(planet.map());
     for fill in fills {
-        let want = cpu_fill(planet, &maker, fill.region, machine::bulk_threads());
+        let want = cpu_fill(planet, fill.region, machine::bulk_threads());
         for brick in 0..fill.len() {
             assert_eq!(
                 fill.filled(brick),
@@ -167,7 +167,7 @@ fn an_ask_says_not_yet_then_each_region_then_done() {
     let profile = machine::profile();
     let service = FillService::new(&device, &queue, planet.clone(), &profile, Side::Cpu);
     let region = ground_region(&planet, 0, 1, 0.5, 0.5, 2);
-    let mut asked = service.ask(&[region]);
+    let mut asked = service.ask(&[region]).expect("regions");
     let until = Instant::now() + Duration::from_secs(60);
     let fill = loop {
         match asked.poll() {
@@ -181,7 +181,7 @@ fn an_ask_says_not_yet_then_each_region_then_done() {
     };
     assert_eq!(fill.region, region);
     assert!(matches!(asked.poll(), Next::Done));
-    let mut gone = service.ask(&[region; 64]);
+    let mut gone = service.ask(&[region; 64]).expect("regions");
     drop(service);
     let mut got = 0;
     loop {
@@ -201,7 +201,7 @@ fn a_frame_gets_at_most_its_share_and_work_goes_on_without_frames() {
     let regions: Vec<Region> = (0..24)
         .map(|n| ground_region(&planet, 0, n % 6, 0.2 + 0.02 * n as f64, 0.3, 8))
         .collect();
-    let mut asked = service.ask(&regions);
+    let mut asked = service.ask(&regions).expect("regions");
     let mut got = 0;
     let until = Instant::now() + Duration::from_secs(60);
     while asked.left() > 0 {
@@ -215,33 +215,339 @@ fn a_frame_gets_at_most_its_share_and_work_goes_on_without_frames() {
     assert_eq!(got, regions.len());
     // Then none: the renderer has stopped.
     assert_eq!(all_of(&service, &regions).len(), regions.len());
+
+    // Frame by frame: what one sends is what its share holds, 1.6 ms of 16 with the GPU's time
+    // not known, which is 160 bricks here.
+    let maker = HeightMaker::new(planet.map());
+    let mut worker = stepped(&planet, &maker);
+    let (_wanted, fills) = ask(&mut worker, &regions[..4]);
+    let mut got = 0;
+    while got < 4 {
+        worker.pacer = pacer();
+        let before = lock(&worker.stats).bricks;
+        worker.share.frame(16.0, None, false);
+        send_all(&mut worker);
+        let sent = lock(&worker.stats).bricks - before;
+        assert!(sent <= 160, "{sent} bricks in a frame");
+        finish_all(&mut worker);
+        got += fills.try_iter().count();
+        assert!(Instant::now() < until + Duration::from_secs(60));
+    }
+    assert!(lock(&worker.stats).batches > 4);
+}
+
+/// A worker on this thread, stepped by the test.
+fn stepped<'m>(planet: &'m Planet, maker: &'m HeightMaker<'m>) -> Worker<'m> {
+    let (device, queue) = gpu();
+    let mut worker = Worker::new(planet, maker, 4096, Arc::default());
+    worker.settle(set_up(&device, &queue, planet, maker, MEMORY));
+    assert!(worker.gpu.is_some(), "{:?}", lock(&worker.stats));
+    worker
+}
+
+/// A measured pace of 0.01 ms a brick.
+fn pacer() -> Pacer {
+    Pacer {
+        brick_ms: 0.01,
+        largest: 4096,
+    }
+}
+
+fn ask(worker: &mut Worker<'_>, regions: &[Region]) -> (Arc<()>, Receiver<RegionFill>) {
+    let (to, fills) = mpsc::channel();
+    let wanted = Arc::new(());
+    let weak = Arc::downgrade(&wanted);
+    worker.take(Message::Ask(regions.to_vec(), false, to, weak));
+    (wanted, fills)
+}
+
+/// Sends every batch the worker may now.
+fn send_all(worker: &mut Worker<'_>) {
+    while let Some(allow) = worker.may_submit() {
+        worker.gpu_batch(allow);
+    }
+}
+
+/// Waits for every batch in flight, sending none.
+fn finish_all(worker: &mut Worker<'_>) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while worker.gpu.as_ref().expect("a GPU").in_flight() > 0 {
+        std::thread::sleep(Duration::from_micros(100));
+        worker.finish_batches();
+        assert!(Instant::now() < until);
+    }
+}
+
+/// While a part of a region is out, a refilled share sends only what it holds: no whole region
+/// of 512 bricks, but a small one behind it.
+#[test]
+fn a_part_in_flight_lets_no_batch_over_the_share_behind_it() {
+    let planet = planet(1);
+    let maker = HeightMaker::new(planet.map());
+    let mut worker = stepped(&planet, &maker);
+    let region = |face, side| ground_region(&planet, 0, face, 0.4, 0.6, side);
+    let regions = [region(0, 8), region(1, 4), region(2, 8)];
+    let (_wanted, fills) = ask(&mut worker, &regions);
+    worker.pacer = pacer();
+    // 4 ms a frame: 400 bricks.
+    worker.share.frame(16.0, Some(5.0), false);
+    send_all(&mut worker);
+    assert!(worker.split.as_ref().is_some_and(|split| split.flying));
+    // Frames pass with the part still out: nothing is collected.
+    for _ in 0..3 {
+        let before = lock(&worker.stats).bricks;
+        worker.share.frame(16.0, Some(5.0), false);
+        send_all(&mut worker);
+        let sent = lock(&worker.stats).bricks - before;
+        assert!(sent <= 400, "{sent} bricks in a frame");
+    }
+    let stats = lock(&worker.stats).clone();
+    assert!(stats.most_bricks <= 400, "{stats:?}");
+    // The first part, and the small region behind it: the work went on.
+    assert_eq!(stats.batches, 2, "{stats:?}");
+    assert_eq!(stats.bricks, 400 + 64, "{stats:?}");
+
+    let mut got = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    while got.len() < regions.len() {
+        worker.share.frame(16.0, Some(5.0), false);
+        send_all(&mut worker);
+        finish_all(&mut worker);
+        got.extend(fills.try_iter());
+        assert!(Instant::now() < until, "{:?}", lock(&worker.stats));
+    }
+    assert_cpu_bytes(&planet, &got);
+}
+
+/// The batches in flight when the loading screen goes are paid for by the frames after it.
+#[test]
+fn leaving_the_loading_screen_with_work_in_flight_takes_it_from_play() {
+    let planet = planet(1);
+    let maker = HeightMaker::new(planet.map());
+    let mut worker = stepped(&planet, &maker);
+    let regions: Vec<Region> = (0..64)
+        .map(|n| ground_region(&planet, 0, n % 6, 0.2 + 0.005 * n as f64, 0.5, 8))
+        .collect();
+    let (_wanted, fills) = ask(&mut worker, &regions);
+    // 40 ms a batch behind the screen: 4,000 bricks.
+    worker.pacer = pacer();
+    worker.share.frame(16.0, None, true);
+    send_all(&mut worker);
+    let out = worker.gpu.as_ref().expect("a GPU").in_flight();
+    assert!(out > 1, "{out} in flight");
+    // Winding down: no more, though work waits.
+    assert!(!worker.share.wind_down());
+    assert!(!worker.waiting.is_empty());
+    assert!(worker.may_submit().is_none());
+    // The screen goes: what is out is more than several frames' shares.
+    worker.share.frame(16.0, Some(5.0), false);
+    assert!(worker.may_submit().is_none());
+    finish_all(&mut worker);
+    assert!(worker.share.wind_down());
+
+    let mut got: Vec<RegionFill> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    while got.len() < regions.len() {
+        worker.share.frame(16.0, Some(5.0), false);
+        send_all(&mut worker);
+        finish_all(&mut worker);
+        got.extend(fills.try_iter());
+        assert!(Instant::now() < until, "{:?}", lock(&worker.stats));
+    }
+}
+
+/// A GPU without timestamp queries is timed by the clock, and serves all the same.
+#[test]
+fn a_gpu_without_timestamps_still_makes_the_bytes_of_the_cpu() {
+    let planet = planet(1);
+    let (_, device, queue) =
+        crate::request_gpu(crate::shared_instance(), None, false).expect("a GPU");
+    assert!(!device.features().contains(wgpu::Features::TIMESTAMP_QUERY));
+    let service = FillService::start(&device, &queue, planet.clone(), 4096, Ok(MEMORY));
+    service.wait_until_settled();
+    assert_eq!(service.stats().fallback, None);
+    let regions = varied(&planet);
+    // Behind a loading screen, then in play.
+    let mut fills = all_of(&service, &regions);
+    let mut asked = service.ask(&regions).expect("regions");
+    let until = Instant::now() + Duration::from_secs(60);
+    while asked.left() > 0 {
+        service.frame(16.0, false);
+        std::thread::sleep(Duration::from_millis(1));
+        while let Next::Ready(fill) = asked.poll() {
+            fills.push(fill);
+        }
+        assert!(Instant::now() < until, "{:?}", service.stats());
+    }
+    let stats = service.stats();
+    assert_eq!(stats.fallback, None);
+    assert_eq!(stats.gpu_regions as usize, 2 * regions.len(), "{stats:?}");
+    assert!(stats.gpu_ms > 0.0 && stats.gpu_ms.is_finite(), "{stats:?}");
+    assert_cpu_bytes(&planet, &fills);
+}
+
+/// Over many frames in play the GPU gets about their shares and not more.
+#[test]
+fn frames_in_play_take_no_more_than_their_shares() {
+    let planet = planet(1);
+    let (service, _device) = service(&planet, MEMORY);
+    let regions: Vec<Region> = (0..300)
+        .map(|n| ground_region(&planet, 0, n % 6, 0.1 + 0.0025 * n as f64, 0.4, 8))
+        .collect();
+    // A busy GPU: a tenth of the frame's 16 ms.
+    let (frames, share) = (60, 1.6);
+    service.frame_with_gpu(16.0, Some(16.0), false);
+    let mut asked = service.ask(&regions).expect("regions");
+    for _ in 0..frames {
+        service.frame_with_gpu(16.0, Some(16.0), false);
+        std::thread::sleep(Duration::from_millis(16));
+        while let Next::Ready(_) = asked.poll() {}
+    }
+    let stats = service.stats();
+    let budget = f64::from(frames) * share;
+    // Room for what was measured too low before it was paid back.
+    assert!(stats.gpu_ms <= 1.5 * budget, "{budget} ms: {stats:?}");
+    // And it is used, where the work did not run out.
+    assert!(
+        asked.left() == 0 || stats.gpu_ms >= 0.25 * budget,
+        "{budget} ms: {stats:?}"
+    );
+    // No one batch is far over a frame's share, at what a brick cost here.
+    let brick_ms = stats.gpu_ms / stats.bricks as f64;
+    let most = (4.0 * share / brick_ms).max(LEAST_PART as f64);
+    println!(
+        "largest batch {} bricks, {:.4} ms a brick, bound {most:.0}",
+        stats.most_bricks, brick_ms
+    );
+    assert!(stats.most_bricks as f64 <= most, "{most}: {stats:?}");
+}
+
+/// Lost while batches are out, parts of a region among them: every region still comes.
+#[test]
+fn a_device_lost_with_a_batch_in_flight_loses_no_region() {
+    let planet = planet(1);
+    for frame_ms in [None, Some(1.0)] {
+        let (service, device) = service(&planet, MEMORY);
+        let regions: Vec<Region> = (0..48)
+            .map(|n| ground_region(&planet, 0, n % 6, 0.2 + 0.01 * n as f64, 0.7, 8))
+            .collect();
+        let play = || {
+            if let Some(ms) = frame_ms {
+                service.frame(ms, false);
+            }
+        };
+        play();
+        let mut asked = service.ask(&regions).expect("regions");
+        let until = Instant::now() + Duration::from_secs(60);
+        while service.stats().batches == 0 {
+            play();
+            std::thread::sleep(Duration::from_micros(50));
+            assert!(Instant::now() < until, "{:?}", service.stats());
+        }
+        device.destroy();
+        let mut fills = Vec::new();
+        while asked.left() > 0 {
+            play();
+            match asked.poll() {
+                Next::Ready(fill) => fills.push(fill),
+                Next::NotYet => std::thread::sleep(Duration::from_millis(1)),
+                other => panic!("{other:?}"),
+            }
+            assert!(Instant::now() < until, "{:?}", service.stats());
+        }
+        assert!(service.stats().fallback.is_some(), "{:?}", service.stats());
+        assert_cpu_bytes(&planet, &fills);
+    }
+}
+
+#[test]
+fn a_region_sent_in_parts_has_the_same_bytes() {
+    let planet = planet(1);
+    let (service, _device) = service(&planet, MEMORY);
+    let regions: Vec<Region> = (0..6)
+        .map(|face| ground_region(&planet, 0, face, 0.45, 0.55, 8))
+        .collect();
+    // Frames of 1 ms in play: a share of a tenth of one, which holds no region of 512 bricks.
+    service.frame(1.0, false);
+    let mut asked = service.ask(&regions).expect("regions");
+    let mut fills = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    while asked.left() > 0 {
+        service.frame(1.0, false);
+        std::thread::sleep(Duration::from_micros(200));
+        while let Next::Ready(fill) = asked.poll() {
+            fills.push(fill);
+        }
+        assert!(Instant::now() < until, "{:?}", service.stats());
+    }
+    let stats = service.stats();
+    assert_eq!(stats.gpu_regions as usize, regions.len(), "{stats:?}");
+    assert!(stats.batches > 2 * regions.len() as u64, "{stats:?}");
+    assert_cpu_bytes(&planet, &fills);
 }
 
 #[test]
 fn the_memory_has_a_floor_and_a_ceiling() {
-    let profile = |video| machine::Profile {
-        video_memory: video,
+    let profile = |video_memory, memory| machine::Profile {
+        video_memory,
+        memory,
         ..machine::profile()
     };
-    assert_eq!(memory_budget(&profile(None)), MEMORY_FLOOR);
-    assert_eq!(memory_budget(&profile(Some(1 << 30))), MEMORY_FLOOR);
-    assert_eq!(memory_budget(&profile(Some(64 << 30))), MEMORY_CEILING);
+    // A card of its own, then a GPU that shares the PC's memory.
+    for (video, memory, want) in [
+        (Some(1 << 30), 64 << 30, MEMORY_FLOOR),
+        (Some(8 << 30), 8 << 30, 256 << 20),
+        (Some(64 << 30), 8 << 30, MEMORY_CEILING),
+        (None, 4 << 30, MEMORY_FLOOR),
+        (None, 16 << 30, 256 << 20),
+        (None, 128 << 30, MEMORY_CEILING),
+    ] {
+        assert_eq!(
+            memory_budget(&profile(video, memory)),
+            want,
+            "{video:?} {memory}"
+        );
+    }
     let device = wgpu::Limits {
         max_storage_buffer_binding_size: 2 << 30,
         max_buffer_size: 2 << 30,
         ..wgpu::Limits::default()
     };
-    let least = Limits::within(MEMORY_FLOOR, 6144, &device).expect("the floor is enough");
-    let most = Limits::within(MEMORY_CEILING, 6144, &device).expect("the ceiling is enough");
+    let ice = 4 << 20;
+    let within = |budget| Limits::within(budget, 6144, ice, &device);
+    let least = within(MEMORY_FLOOR).expect("the floor is enough");
+    let most = within(MEMORY_CEILING).expect("the ceiling is enough");
     for (limits, budget) in [(least, MEMORY_FLOOR), (most, MEMORY_CEILING)] {
         assert!(limits.in_flight >= 2 && limits.bricks >= 4096, "{limits:?}");
         let a_brick = pass::SLOT_BYTES_A_BRICK + pass::SHARED_BYTES_A_BRICK;
         let held = (limits.bricks * limits.in_flight) as u64 * a_brick
-            + limits.pages as u64 * PAGE_TEXELS as u64 * 4;
-        assert!(held <= budget, "{limits:?}");
+            + limits.pages as u64 * PAGE_TEXELS as u64 * 4
+            + limits.tiles as u64 * TILE_BYTES
+            + u64::from(limits.corners) * CORNER_BYTES
+            + ice;
+        assert!(held <= budget, "{held} of {limits:?}");
     }
     assert!(most.bricks > least.bricks || most.pages > least.pages);
-    assert_eq!(Limits::within(8 << 20, 6144, &device), None);
+    assert_eq!(within(8 << 20), None);
+}
+
+/// The buffers the service really has, after batches as full as they get, at the floor and above.
+#[test]
+fn the_buffers_stay_within_the_memory() {
+    let planet = planet(1);
+    for budget in [MEMORY_FLOOR, 256 << 20] {
+        let memory = Memory { budget, ..MEMORY };
+        let (service, _device) = service(&planet, memory);
+        let mut regions = varied(&planet);
+        regions.extend(
+            (0..96).map(|n| ground_region(&planet, 0, n % 6, 0.1 + 0.008 * n as f64, 0.6, 8)),
+        );
+        assert_eq!(all_of(&service, &regions).len(), regions.len());
+        let stats = service.stats();
+        assert_eq!(stats.fallback, None);
+        assert!(stats.gpu_bytes <= budget, "{stats:?}");
+        assert!(stats.gpu_bytes > budget / 4, "{stats:?}");
+    }
 }
 
 #[test]
@@ -251,7 +557,7 @@ fn a_dropped_ask_is_not_made() {
     let profile = machine::profile();
     let service = FillService::new(&device, &queue, planet.clone(), &profile, Side::Cpu);
     let region = ground_region(&planet, 0, 4, 0.5, 0.5, 2);
-    drop(service.ask(&[region; 64]));
+    drop(service.ask(&[region; 64]).expect("regions"));
     assert_eq!(all_of(&service, &[region]).len(), 1);
     // At most the one that was being made, and this one.
     let made = service.stats().cpu_regions;
@@ -266,18 +572,92 @@ fn an_edged_region_is_the_same_on_the_gpu_and_the_cpu_and_classes_its_shell() {
     let service = FillService::new(&device, &queue, planet.clone(), &profile, Side::Gpu);
     service.wait_until_settled();
     assert_eq!(service.stats().fallback, None);
-    let maker = HeightMaker::new(planet.map());
     let regions: Vec<Region> = (0..6)
         .map(|face| ground_region(&planet, 0, face, 0.5, 0.5, 10))
         .collect();
-    let made: Vec<RegionFill> = service.ask_edged(&regions).collect();
+    let made: Vec<RegionFill> = service.ask_edged(&regions).expect("regions").collect();
     assert_eq!(made.len(), regions.len());
     for fill in made {
-        let want = cpu_fill_edged(&planet, &maker, fill.region, machine::threads());
+        let want = cpu_fill_edged(&planet, fill.region, machine::threads());
         assert!(fill == want, "{:?}", fill.region);
-        let whole = cpu_fill(&planet, &maker, fill.region, machine::threads());
+        let whole = cpu_fill(&planet, fill.region, machine::threads());
         // The first brick inside the shell is as the whole fill has it.
         assert_eq!(fill.filled(111), whole.filled(111));
     }
     assert_eq!(service.stats().cpu_regions, 0);
+}
+
+/// A panic of the worker gives its reason, and the CPU serves from there on: what waited for the
+/// GPU still comes, and an ask whose region the CPU was making says it never will.
+#[test]
+fn a_panic_of_the_worker_is_a_reason_to_fall_back() {
+    let planet = planet(1);
+    let regions: Vec<Region> = (0..6)
+        .map(|face| ground_region(&planet, 0, face, 0.5, 0.5, 2))
+        .collect();
+    let (service, _device) = service(&planet, MEMORY);
+    assert_eq!(service.stats().fallback, None);
+    service.messages.send(Message::Break).expect("the worker");
+    assert_cpu_bytes(&planet, &all_of(&service, &regions));
+    let stats = service.stats();
+    let why = stats.fallback.expect("a reason");
+    assert!(why.contains("a test's panic"), "{why}");
+    assert_eq!(stats.cpu_regions, 6);
+
+    // Now on the CPU: the region being made is lost, and the service still serves.
+    service.messages.send(Message::Break).expect("the worker");
+    let mut lost = service.ask(&regions[..1]).expect("regions");
+    assert!(lost.next().is_none());
+    assert!(matches!(lost.poll(), Next::Gone));
+    assert_cpu_bytes(&planet, &all_of(&service, &regions));
+}
+
+#[test]
+fn quitting_during_the_setup_does_not_wait_for_it() {
+    let planet = planet(1);
+    let (device, queue) = gpu();
+    let slow = Memory {
+        slow: true,
+        ..MEMORY
+    };
+    let service = FillService::start(&device, &queue, planet.clone(), 64, Ok(slow));
+    let region = ground_region(&planet, 0, 0, 0.5, 0.5, 2);
+    // It serves from the CPU meanwhile.
+    assert_eq!(all_of(&service, &[region]).len(), 1);
+    let began = Instant::now();
+    drop(service);
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// The self-check's places show what they are there for.
+#[test]
+fn the_self_check_has_a_place_for_a_cube_edge_snow_and_colour_bands() {
+    let planet = planet(1);
+    let maker = HeightMaker::new(planet.map());
+    let threads = machine::threads();
+    let regions = checks::regions(&planet, &maker, threads);
+    assert_eq!(regions.len(), 5, "{regions:?}");
+    assert_eq!(regions, checks::regions(&planet, &maker, 1));
+    let fills: Vec<RegionFill> = regions
+        .iter()
+        .map(|&region| cpu_fill(&planet, region, threads))
+        .collect();
+    for fill in &fills {
+        assert!(fill.mixed() > 0, "{:?}", fill.region);
+    }
+    // The edge's region has bricks of two faces.
+    let faces: BTreeSet<u32> = regions[2]
+        .coords()
+        .map(|c| Place::new(planet.sea_radius(), regions[2].level, c).face)
+        .collect();
+    assert_eq!(faces.len(), 2, "{faces:?}");
+    let has = |fill: &RegionFill, material: u16| {
+        (0..fill.len()).any(|i| match fill.class(i) {
+            Class::Mixed(voxels) => voxels.contains(&material),
+            Class::Solid(solid) => solid == material,
+            Class::Air => false,
+        })
+    };
+    assert!(has(&fills[3], fill::SNOW), "no snow at {:?}", regions[3]);
 }

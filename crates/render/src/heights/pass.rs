@@ -4,6 +4,8 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::share::Patience;
+
 use planet_gen::heights::gpu::{Numbers, PAGE_TEXELS};
 use planet_gen::heights::{HeightMaker, NO_ICE, POINTS, TileHeights, TileKey};
 
@@ -16,7 +18,9 @@ pub(crate) const TILE_BYTES: u64 = POINTS as u64 * 8;
 pub(crate) const MOST_TILES: usize = 1023;
 /// The most ridged corner vectors of one batch.
 pub(crate) const MOST_CORNERS: u32 = 65535 * 64;
-/// A batch that is not back in this long is taken for a lost device.
+/// What a growing buffer is rounded up to.
+pub(crate) const GROW_STEP: u64 = 64 << 10;
+/// A batch that has been waited for this long is taken for a lost device ([`Patience`]).
 const GIVE_UP: Duration = Duration::from_secs(5);
 const NO_PAGE: u32 = u32::MAX;
 
@@ -99,7 +103,7 @@ impl Grow {
     fn at_least(&mut self, device: &wgpu::Device, bytes: u64) -> &wgpu::Buffer {
         if self.buffer.size() < bytes {
             // Little more than asked: the service's budget counts these.
-            let size = bytes.next_multiple_of(1 << 20);
+            let size = bytes.next_multiple_of(GROW_STEP);
             self.buffer = buffer(device, self.label, size, self.usage);
         }
         &self.buffer
@@ -166,13 +170,19 @@ pub(crate) struct Pass {
     out: Grow,
     corners: Grow,
     status: Grow,
-    /// Read back buffers no batch is using.
+    /// Read back buffers no batch is using: one is taken before one is made, so there are never
+    /// more than batches were in flight at once.
     spare: Vec<Grow>,
     timer: Option<Timer>,
     /// When the last batch was seen to be done.
     done_at: Instant,
+    /// How long the oldest batch in flight has been waited for.
+    patience: Patience,
     /// [`GIVE_UP`], which a test shortens.
     pub(crate) give_up: Duration,
+    /// A test's switch: no batch is ever seen to come back, as from a GPU that hangs.
+    #[cfg(test)]
+    pub(crate) hung: bool,
 }
 
 /// Runs `build` under the device's error scopes, which are this thread's, so that what it does
@@ -346,6 +356,9 @@ impl Pass {
             ),
             spare: Vec::new(),
             give_up: GIVE_UP,
+            #[cfg(test)]
+            hung: false,
+            patience: Patience::default(),
             done_at: Instant::now(),
             timer,
         }
@@ -420,14 +433,21 @@ impl Pass {
         self.device
             .poll(wgpu::PollType::Poll)
             .map_err(|e| format!("the device did not answer: {e}"))?;
-        match flight.done.try_recv() {
+        let read_back = flight.done.try_recv();
+        #[cfg(test)]
+        let read_back = if self.hung {
+            Err(mpsc::TryRecvError::Empty)
+        } else {
+            read_back
+        };
+        match read_back {
             Ok(result) => {
                 result.map_err(|e| format!("the heights could not be read back: {e}"))?;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 return Err("the read back was dropped".to_string());
             }
-            Err(mpsc::TryRecvError::Empty) if flight.submitted.elapsed() > self.give_up => {
+            Err(mpsc::TryRecvError::Empty) if self.patience.over(self.give_up) => {
                 return Err("the GPU did not finish in time".to_string());
             }
             Err(mpsc::TryRecvError::Empty) => return Ok(None),
@@ -455,6 +475,7 @@ impl Pass {
         // Without timestamps: since the batch before was done, if that is later.
         .unwrap_or_else(|| flight.submitted.max(self.done_at).elapsed().as_secs_f64() * 1000.0);
         self.done_at = Instant::now();
+        self.patience.start_again();
         let lacking: &[u8] = &bytes[out_bytes as usize..][..status_bytes as usize];
         let numbered: Vec<usize> = (0..count).collect();
         let tiles = machine::par_map(&numbered, 4, threads, |&n| {
