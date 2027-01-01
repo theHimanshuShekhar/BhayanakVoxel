@@ -1,11 +1,12 @@
 //! The loader's side of an outside maker of regions (#768, #562): what it has been asked for and
 //! has not answered. The CPU makes whatever such a maker refuses, leaves out or is lost with.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use brick_store::{MakerPoll, RegionAsk, RegionMaker, Withdraw};
 
+use super::made::{Made, most_outside};
 use super::{Arrival, Job, Sent, Stamps};
 use std::time::Instant;
 
@@ -63,6 +64,8 @@ pub(super) struct Outside {
     pub maker: Box<dyn RegionMaker>,
     book: Book,
     next_id: u64,
+    /// The most of its families that wait to be taken in ([`most_outside`]).
+    pub most: usize,
 }
 
 /// What [`Outside::collect`] found.
@@ -88,6 +91,7 @@ impl Outside {
             maker,
             book,
             next_id: 0,
+            most: most_outside(&machine::profile()),
         }
     }
 
@@ -134,16 +138,17 @@ impl Outside {
         true
     }
 
-    /// Takes the maker's answers: what it made goes to the end of `ready`, as the arrivals that
-    /// the CPU's workers would send.
-    pub fn collect(&mut self, ready: &mut VecDeque<Sent>) -> Collected {
+    /// Takes the maker's answers: what it made goes to `ready`, as the arrivals that the CPU's
+    /// workers would send. Once [`Outside::most`] wait there, the rest stays with the maker, which
+    /// holds its builders back and, having them as given, is asked for no more.
+    pub fn collect(&mut self, ready: &mut Made) -> Collected {
         let mut out = Collected::default();
         let taken_back = std::mem::take(&mut lock(&self.book).taken_back);
         if !taken_back.is_empty() {
             out.taken_back = taken_back.len() as u64;
             self.maker.cancel(&taken_back);
         }
-        loop {
+        while ready.outside() < self.most {
             match self.maker.poll() {
                 MakerPoll::Done(done) => {
                     // Cancelled, taken back or answered twice: not waited for.
@@ -151,8 +156,8 @@ impl Outside {
                     let Some(Given {
                         mut job,
                         epoch,
+                        urgency,
                         given,
-                        ..
                     }) = given
                     else {
                         continue;
@@ -178,7 +183,14 @@ impl Outside {
                             finished,
                         };
                         let arrival = Arrival::of(key, family);
-                        ready.push_back((ticket, epoch, arrival, Some(stamps)));
+                        ready.push(Sent {
+                            ticket,
+                            epoch,
+                            arrival,
+                            stamps: Some(stamps),
+                            urgency,
+                            ahead: false,
+                        });
                     }
                     // What it left out of its answer is the CPU's too.
                     if job.families() > 0 {

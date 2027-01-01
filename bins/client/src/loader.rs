@@ -81,6 +81,7 @@ use crate::intake;
 use outside::Outside;
 
 pub mod gpu_maker;
+mod made;
 mod outside;
 
 /// The families of bricks of level 0 that the CPU's workers made, and the ns they took in
@@ -1043,7 +1044,31 @@ type Parts = (Arc<Shared>, Sender<Sent>, Receiver<Sent>);
 /// What a worker sends: the job's ticket, the Edit epoch it was generated under, what it made, and
 /// when the job was asked for, taken from the queue and done, if it was one of the queue's (a cell
 /// of the Guard is not timed).
-type Sent = (u64, u64, Arrival, Option<Stamps>);
+struct Sent {
+    ticket: u64,
+    epoch: u64,
+    arrival: Arrival,
+    stamps: Option<Stamps>,
+    /// The job's place in the queue's order ([`Job::urgency_number`]), less being sooner; 0 for
+    /// what is no job of the queue.
+    urgency: u64,
+    /// Whether it counts in `ahead` until it is taken in: a worker's.
+    ahead: bool,
+}
+
+impl Sent {
+    /// A worker's bricks of a cell of the Guard, which are taken in before any ground.
+    fn guard(ticket: u64, epoch: u64, arrival: Arrival) -> Self {
+        Sent {
+            ticket,
+            epoch,
+            arrival,
+            stamps: None,
+            urgency: 0,
+            ahead: true,
+        }
+    }
+}
 
 /// A request for the children of a brick.
 #[derive(Clone, Copy)]
@@ -1098,8 +1123,8 @@ pub struct Loader {
     region_jobs: Option<u32>,
     /// A maker of regions besides the CPU, such as the GPU (#562).
     outside: Option<Outside>,
-    /// What an outside maker made and has not been taken in, as a worker's arrivals.
-    ready: VecDeque<Sent>,
+    /// What was made and has not been taken in: the workers' and an outside maker's.
+    made: made::Made,
     counts: RegionCounts,
     /// The bands and reach that jobs are classed by (the workers' are in their state).
     bands: Bands,
@@ -1204,7 +1229,11 @@ impl Loader {
                 Next::Guard(job) => {
                     let epoch = self.shared.epoch.load(Atomic::Acquire);
                     let arrival = guard_cell(&self.shared, job);
-                    complete(&self.shared, arrivals, job.ticket, epoch, arrival, None);
+                    complete(
+                        &self.shared,
+                        arrivals,
+                        Sent::guard(job.ticket, epoch, arrival),
+                    );
                 }
                 Next::Idle(_) | Next::Shutdown => break,
             }
@@ -1284,7 +1313,7 @@ impl Loader {
             next_ticket: 0,
             region_jobs: region_jobs_by_default().then_some(intake::JOB_REGION_SHIFT),
             outside: None,
-            ready: VecDeque::new(),
+            made: made::Made::default(),
             counts: RegionCounts::default(),
             bands,
             reach: Reach::NONE,
@@ -1813,7 +1842,14 @@ impl Loader {
                     let wanted = reach.class(bands, camera, level, coord).is_some();
                     if !wanted {
                         let dropped = Arrival::Dropped(part.key);
-                        self.ready.push_back((part.ticket, epoch, dropped, None));
+                        self.made.push(Sent {
+                            ticket: part.ticket,
+                            epoch,
+                            arrival: dropped,
+                            stamps: None,
+                            urgency: 0,
+                            ahead: false,
+                        });
                     }
                     wanted
                 });
@@ -1835,7 +1871,7 @@ impl Loader {
         let Some(outside) = &mut self.outside else {
             return;
         };
-        let collected = outside.collect(&mut self.ready);
+        let collected = outside.collect(&mut self.made);
         self.counts.made_outside += collected.made;
         self.counts.refused += collected.refused;
         self.counts.taken_back += collected.taken_back;
@@ -1853,24 +1889,19 @@ impl Loader {
     pub fn receive(&mut self, most: usize) -> Vec<Arrival> {
         self.assert_alive();
         self.collect();
+        loop {
+            match self.arrivals.try_recv() {
+                Ok(sent) => self.made.push(sent),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => panic!("the ring loader's threads are gone"),
+            }
+        }
         let mut out = Vec::new();
         let mut counted = 0;
         let mut taken = 0;
         while counted < most {
-            // An outside maker's first: it was not counted in `ahead`.
-            let sent = match self.ready.pop_front() {
-                Some(sent) => sent,
-                None => match self.arrivals.try_recv() {
-                    Ok(sent) => {
-                        taken += 1;
-                        sent
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        panic!("the ring loader's threads are gone")
-                    }
-                },
-            };
+            let Some(sent) = self.made.pop() else { break };
+            taken += usize::from(sent.ahead);
             counted += usize::from(self.take_in(sent, &mut out));
         }
         if taken > 0 {
@@ -1885,7 +1916,13 @@ impl Loader {
     /// Takes in one arrival, to the end of `out` if it still counts. Whether it counts against
     /// what may be taken in at once: a job that was dropped or thrown away does not.
     fn take_in(&mut self, sent: Sent, out: &mut Vec<Arrival>) -> bool {
-        let (ticket, epoch, arrival, stamps) = sent;
+        let Sent {
+            ticket,
+            epoch,
+            arrival,
+            stamps,
+            ..
+        } = sent;
         // A job that was dropped is not made: its near-zero `made` would pull the
         // means down, so only what was generated is in the latency (#251).
         if let Some(stamps) = stamps.filter(|_| !matches!(arrival, Arrival::Dropped(_))) {
@@ -2410,7 +2447,19 @@ fn make(
             started,
             finished,
         };
-        complete(shared, arrivals, part.ticket, epoch, arrival, Some(stamps))
+        let urgency = job.urgency_number();
+        complete(
+            shared,
+            arrivals,
+            Sent {
+                ticket: part.ticket,
+                epoch,
+                arrival,
+                stamps: Some(stamps),
+                urgency,
+                ahead: true,
+            },
+        )
     })
 }
 
@@ -2461,16 +2510,9 @@ fn generate(
 
 /// Sends the `arrival` of the job `ticket` and ends its time in flight. False if nobody is there
 /// to take it.
-fn complete(
-    shared: &Shared,
-    arrivals: &Sender<Sent>,
-    ticket: u64,
-    epoch: u64,
-    arrival: Arrival,
-    stamps: Option<Stamps>,
-) -> bool {
-    let guard = matches!(arrival, Arrival::Guard { .. });
-    let sent = arrivals.send((ticket, epoch, arrival, stamps));
+fn complete(shared: &Shared, arrivals: &Sender<Sent>, sent: Sent) -> bool {
+    let guard = matches!(sent.arrival, Arrival::Guard { .. });
+    let sent = arrivals.send(sent);
     trim_pages(shared);
     if guard {
         shared.guarding.fetch_sub(1, Atomic::Release);
@@ -2530,7 +2572,7 @@ fn work(shared: &Shared, arrivals: &Sender<Sent>) {
                         shared
                             .generating_ns
                             .fetch_add(nanos(began), Atomic::Relaxed);
-                        if !complete(shared, arrivals, job.ticket, epoch, arrival, None) {
+                        if !complete(shared, arrivals, Sent::guard(job.ticket, epoch, arrival)) {
                             return;
                         }
                         state = shared.lock();

@@ -640,9 +640,43 @@ fn the_most_the_maker_holds_grows_with_the_machine_between_its_floor_and_its_cei
 
 #[test]
 fn a_slow_gpu_is_given_little_and_a_fast_one_as_much_as_the_machine_allows() {
-    assert_eq!(held_for(0.1, 192), 1);
-    assert_eq!(held_for(100.0, 192), 20);
-    assert_eq!(held_for(10_000.0, 192), 192);
+    assert_eq!(held_for(0.1, None, 15, 192), 1);
+    assert_eq!(held_for(100.0, None, 15, 192), 20);
+    assert_eq!(held_for(10_000.0, None, 15, 192), 192);
+}
+
+#[test]
+fn builders_slower_than_the_gpu_bound_what_is_held() {
+    let ms = |ms| Some(Duration::from_millis(ms));
+    // 15 builders finish 75 regions of 40 ms in the horizon.
+    assert_eq!(held_for(10_000.0, ms(40), 15, 384), 75);
+    // The GPU is the slower one: as before.
+    assert_eq!(held_for(100.0, ms(40), 15, 384), 20);
+    assert_eq!(held_for(0.1, ms(40), 15, 384), 1);
+    // One each at least, and no more than the machine allows.
+    assert_eq!(held_for(10_000.0, ms(1000), 15, 384), 15);
+    assert_eq!(held_for(10_000.0, ms(1000), 3, 80), 3);
+    assert_eq!(held_for(1e6, Some(Duration::from_micros(1)), 15, 384), 384);
+}
+
+#[test]
+fn the_building_time_is_of_the_regions_built_lately() {
+    let mut building = Building::default();
+    let ms = |ms: u64| ms * 1_000_000;
+    assert_eq!(building.note(14, ms(560), 15), None);
+    assert_eq!(
+        building.note(20, ms(800), 15),
+        Some(Duration::from_millis(40))
+    );
+    // Not enough more yet; then 20 regions of 10 ms each.
+    assert_eq!(
+        building.note(25, ms(850), 15),
+        Some(Duration::from_millis(40))
+    );
+    assert_eq!(
+        building.note(40, ms(1000), 15),
+        Some(Duration::from_millis(25))
+    );
 }
 
 #[test]
