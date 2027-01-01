@@ -9,9 +9,11 @@ Where to look:
 - What a report field means: [`docs/perf/bench-report-reference.md`](../perf/bench-report-reference.md).
 - Past runs, per-PR results and superseded decisions: [`docs/perf/bench-history.md`](../perf/bench-history.md).
 
-## What blocks a merge until the showcase
+## What blocks a merge until the first optimisation pass ends
 
-**Visuals first, with guardrails** (owner, 2026-12-10). The look comes before perf until the visual showcase. The demo order is "Water and plants first".
+The visual showcase was dropped as a target on 2027-01-01: whatever is ready is merged as soon as it is done. Nothing waits for it any more, and older texts that say "after the showcase" mean "in its turn".
+
+**Visuals first, with guardrails** (owner, 2026-12-10). The look comes before perf until the first optimisation pass ([#661](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/661)) ends. The demo order is "Water and plants first".
 
 - **The hard floors block a merge**, and nothing else from the bench does:
   - holes (`holes` in `gates.over`, or a hole in a stepped run);
@@ -20,10 +22,10 @@ Where to look:
   - a graceful low end (`--profile low-end` streams, holds its memory and loads, and never fails, stalls or runs out of memory);
   - memory: the scene peak (`scene_used_peak_mib`) under 4 GiB on the 4090 and 512 MiB on the low-end profile (raised from 704 MiB on 2026-12-16: build the scope first, optimise after) on the real-time run (`memory` in `gates.over`);
   - the low-end process RAM: `whole_process_peak_mib` at most 5120 MiB on a low-end run (`process_ram` in `gates.over`, #439): the graceful low end / no-out-of-memory floor. Over 4608 MiB (4.5 GiB) warns beside the gate; a run where the system reports no peak is over; the sampled `resident_peak_mib` and the step in `resident_peak_in` are reported beside it;
-  - the look: Primary's settled FLIP at most 0.05 against the Reference's truth in every gating view (`primary-flip:VIEW` in `convergence.gi.gates.over`; owner, 2026-12-11): the five patch views (`golden`, `pit`, `room`, `water_shore`, `water_open`) and the sun-and-sky view `sun`. The three full-planet views and the motion score of #399 (run only with `--world-views`) are recorded, not gating, until the optimisation pass after the showcase (with the clouds in Reference view, #342).
+  - the look: Primary's settled FLIP at most 0.05 against the Reference's truth in every gating view (`primary-flip:VIEW` in `convergence.gi.gates.over`; owner, 2026-12-11): the five patch views (`golden`, `pit`, `room`, `water_shore`, `water_open`) and the sun-and-sky view `sun`. The three full-planet views and the motion score of #399 (run only with `--world-views`) are recorded, not gating, until the first optimisation pass (with the clouds in Reference view, #342).
 - **Perf is recorded, not gating:** frame time, frame-thread CPU, pass times, soft misses, settle time, the time to control, the clouds' limits and the generation cost. So are the spec's Milestone rule "a benchmark within budget" and M1a's acceptance budgets (owner, 2026-12-11). The run is still exit status 2 when one of these is over, so read `gates.over` for which. The numbers go in the PR comment and in `docs/perf/bench-history.md`.
 - **The 4090's real-time run** happens once per group of 3 to 4 merged tickets, plus a labelled PR's own run for its hard floors. A group run is the full run; a `needs-stream-bench` PR's own run is the **quick run** (#708, below), or the full run if the PR can change how much ground is kept in memory. The run at the end of a wave is dropped (owner, 2026-12-11).
-- **After the showcase:** two optimisation passes (2026-12-30, replacing the single one of 2026-12-11). The first ([#661](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/661)) runs right after the showcase and ends when every limit we already have is met, with no freezes, on the default profile, on `--profile low-end` and on the slowed-down 4090 (#400). The loading times are the loading lane's (#551). The final pass is #230, at the end of development.
+- **Two optimisation passes** (2026-12-30, replacing the single one of 2026-12-11). The first ([#661](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/661)) runs beside the loading and saves work and ends when every limit we already have is met, with no freezes, on the default profile, on `--profile low-end` and on the slowed-down 4090 (#400). The loading times are the loading lane's (#551). The final pass is #230, at the end of development.
 - **From the end of the first pass on, perf gates again** (2026-12-30). A change that breaks a speed or memory limit does not merge, unless the user allows an exception; the exception and its reason go in the PR.
   - It is checked **once per group of 3 to 4 merges** on the 4090, not for each PR. A group that breaks a limit is bisected and fixed before the next group starts.
   - **Each land change also gets a quick check of its loading cost** on the dev box: `gen_cost`, against the last merged land.
@@ -54,7 +56,7 @@ The 4090 is slow (the real-time run takes tens of minutes). The cadence (owner, 
 **A group run, in place of a run for each PR.** Once per group of 3 to 4 merged tickets, the orchestrator runs `client bench --streaming --real-time` (the full run) on the 4090 against `main`. It is not run for each PR.
 
 - If a group run breaks a hard floor, the orchestrator bisects it with the merged commits' CI artifacts (`bench-pr.sh` with `SHA=<commit>`, a script on the orchestrator's machine and not in the repo) and fixes forward before the next group starts.
-- ~~One optimisation pass per group, at the group boundary.~~ Superseded (owner, 2026-12-10): the passes are now the two in "What blocks a merge until the showcase", above.
+- ~~One optimisation pass per group, at the group boundary.~~ Superseded (owner, 2026-12-10): the passes are now the two in "What blocks a merge until the first optimisation pass ends", above.
 
 **The PR body** says which label applies and why, which passes or gates it expects to change, and **what the 4090 must report** for it: the report fields and the limits they are held to (for example "`passes[shadows]` mean at most 0.4 ms; `streaming_real_time.gates.over` empty; `convergence.shadows.first_frame.flip.flip_mean`"). A ticket's acceptance names the fields in the same way. Until the showcase it says which of them are hard floors and which are recorded. A PR that deliberately changes a budget in `bench-budgets.toml` says so and why.
 
@@ -68,7 +70,7 @@ The 4090 is slow (the real-time run takes tens of minutes). The cadence (owner, 
    - Run either once per invocation: `--runs` defaults to 3 inside the process (1 with `--quick`), and the report keeps each run with the least and the most of every number (`min`, `max`) and gates on the worst. A PR that changes the load or the loader also runs it with `--profile low-end` (below).
    - A PR whose acceptance asks for convergence curves: add `--truth-spp 8192` (ADR 0005's baseline, about 2.5 minutes for the phase).
 3. Post `report.json` in a PR comment with a screenshot or two, and the fields the PR body asked for.
-4. A broken hard floor blocks the merge (see "What blocks a merge until the showcase"). A pass or gate over its budget that is not a hard floor is recorded in the comment, and does not block. Remove the label once the report is in and no hard floor is broken; merge on green CI and review.
+4. A broken hard floor blocks the merge (see "What blocks a merge until the first optimisation pass ends"). A pass or gate over its budget that is not a hard floor is recorded in the comment, and does not block. Remove the label once the report is in and no hard floor is broken; merge on green CI and review.
 
 Run a release build (the artifact is). A debug build's CPU side distorts the frame times. Do not run a bench while the owner is gaming; the 4090 runs with both clocks locked and the live wallpaper stopped (`bench-pr.sh` does it).
 
