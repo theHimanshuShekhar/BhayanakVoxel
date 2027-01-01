@@ -628,7 +628,12 @@ const VIEW_TURN: f64 = 15.0;
 
 /// Whether the whole of the brick at `level` and `coord` (of the sphere about it) is outside the
 /// view cone from `camera` along `view`, a unit vector. Without a view nothing is.
-fn out_of_view(view: Option<[f64; 3]>, camera: [f64; 3], level: usize, coord: BrickCoord) -> bool {
+pub(crate) fn out_of_view(
+    view: Option<[f64; 3]>,
+    camera: [f64; 3],
+    level: usize,
+    coord: BrickCoord,
+) -> bool {
     let Some(view) = view else {
         return false;
     };

@@ -67,6 +67,12 @@ Options:
                    Planet loaded with the player at PLACE (spawn or coast), and frames until the
                    ground within 25, 50 and 100 m is at its level. Prints the times, the scene
                    thread's time and the bricks that arrived. Run one place at a time
+  --look           With --load-near, the player looks ahead, as in the game, so that the loader
+                   orders by the view. Also prints when the ground in view is complete, out to
+                   800 m. The run stops when the ground all round is complete too, or at twice
+                   the time the view took
+  --turn           With --look, the player turns round once the view is complete to 200 m, and
+                   the run prints how long the ground then in view takes, to 100 m
   --runs N         With --real-time, how many times to run the paths in this process
                    [default: 3; 1 with --quick]. The report gives each count's min and max
                    over the runs, and the gates use the worst
@@ -230,6 +236,9 @@ pub struct Args {
     pub runs: u32,
     /// `--load-near`: run the load measure at this place and nothing else (#577).
     pub load_near: Option<LoadPlace>,
+    /// `--look` and `--turn`: where the player of `--load-near` looks (#562). `None` gives the
+    /// loader no view, as the load measure always had it.
+    pub load_look: Option<LoadLook>,
     /// `--region-shift`, not in the help: the loading region's size, to time one against the
     /// other ([`crate::intake::set_region_shift`], #768).
     pub region_shift: Option<u32>,
@@ -293,6 +302,15 @@ pub struct Args {
     pub diag: Diag,
 }
 
+/// Where the player of `--load-near` looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadLook {
+    /// `--look`: ahead all through.
+    Ahead,
+    /// `--look --turn`: ahead, then round once the view is complete to 200 m.
+    ThenTurn,
+}
+
 /// Where `--load-near` puts the player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadPlace {
@@ -338,6 +356,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         real_time: false,
         runs: DEFAULT_RUNS,
         load_near: None,
+        load_look: None,
         region_shift: None,
         quick: false,
         flat_ambient: false,
@@ -367,6 +386,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         diag: Diag::default(),
     };
     let mut runs_given = false;
+    let (mut look, mut turn) = (false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |option: &str| args.next().ok_or(format!("{option} needs a value"));
@@ -379,6 +399,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             "--load-near" => {
                 parsed.load_near = Some(LoadPlace::parse(&value("--load-near")?)?);
             }
+            "--look" => look = true,
+            "--turn" => turn = true,
             "--region-shift" => {
                 parsed.region_shift = match value("--region-shift")?.as_str() {
                     "2" => Some(2),
@@ -449,6 +471,17 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             _ => return Err(format!("unexpected argument `{arg}`")),
         }
     }
+    if look && parsed.load_near.is_none() {
+        return Err("--look is for --load-near".into());
+    }
+    if turn && !look {
+        return Err("--turn is for --look".into());
+    }
+    parsed.load_look = look.then_some(if turn {
+        LoadLook::ThenTurn
+    } else {
+        LoadLook::Ahead
+    });
     if parsed.real_time && !parsed.streaming {
         return Err("--real-time is a mode of the streaming bench: it needs --streaming".into());
     }
@@ -696,6 +729,7 @@ mod tests {
                 real_time: false,
                 runs: 3,
                 load_near: None,
+                load_look: None,
                 region_shift: None,
                 quick: false,
                 flat_ambient: false,
@@ -882,6 +916,23 @@ mod tests {
             assert!(parse_all(bad).is_err(), "{bad:?}");
         }
         assert!(USAGE.contains("--load-near"), "the help says it");
+    }
+
+    #[test]
+    fn the_load_measure_can_look_ahead_and_turn_round() {
+        let load = ["--load-near", "spawn"];
+        assert_eq!(run(&load).load_look, None);
+        let looks = [&load[..], &["--look"]].concat();
+        assert_eq!(run(&looks).load_look, Some(LoadLook::Ahead));
+        let turns = [&load[..], &["--turn", "--look"]].concat();
+        assert_eq!(run(&turns).load_look, Some(LoadLook::ThenTurn));
+        for bad in [&["--look"][..], &["--load-near", "spawn", "--turn"]] {
+            assert!(parse_all(bad).is_err(), "{bad:?}");
+        }
+        assert!(
+            USAGE.contains("--look") && USAGE.contains("--turn"),
+            "the help"
+        );
     }
 
     #[test]

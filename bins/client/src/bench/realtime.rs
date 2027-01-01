@@ -64,7 +64,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sim::Predictor;
 
-use super::args::LoadPlace;
+use super::args::{LoadLook, LoadPlace};
 use super::budget::{EXIT_OVER_BUDGET, StreamingBudgets};
 use super::ground::GroundReport;
 #[cfg(test)]
@@ -2956,6 +2956,9 @@ struct Session<'a> {
     /// whether it ends as soon as they are all measured: a test's.
     wander: Option<Wander>,
     near_stop: Option<usize>,
+    /// `--load-near --look`: which way the camera looks is told to the loader, and this is what
+    /// has been seen of the ground in view (#562).
+    looking: Option<Looking>,
     /// The load measure's time to the near ground within [`LOAD_NEAREST_M`] (#768), which it
     /// waits for before the radii of [`NEAR_RADII_M`].
     nearest_s: Option<f64>,
@@ -3057,6 +3060,7 @@ impl<'a> Session<'a> {
             score_camera: false,
             wander: None,
             near_stop: None,
+            looking: None,
             nearest_s: None,
             slow_takes: 0,
             longest_take_ms: 0.0,
@@ -3085,6 +3089,9 @@ impl<'a> Session<'a> {
     /// One frame, paced to 60 a second: the camera is told (with its velocity measured, as the
     /// game's is, if `lead`), what the scene thread made is taken, copied to the GPU and drawn.
     fn frame(&mut self, camera: &Camera, lead: bool) -> Result<Frame, Box<dyn Error>> {
+        if self.looking.is_some() {
+            self.world.look(camera.forward());
+        }
         let camera_wait = std::mem::take(&mut self.camera_wait);
         let harness_wait = std::mem::take(&mut self.harness_wait);
         let began = Instant::now();
@@ -3495,6 +3502,8 @@ impl<'a> Session<'a> {
             NEAR_RADII_M[0]
         };
         self.world.measure_near(Some(first_radius));
+        // The view is asked about from the frame after the one that told the loader of it.
+        let mut ask_view = self.looking.is_some();
         while (self.quick.is_none() && !self.idle())
             || control.is_none()
             || (near_from.is_none() && self.wander.is_some())
@@ -3549,6 +3558,27 @@ impl<'a> Session<'a> {
                 self.world
                     .measure_near(NEAR_RADII_M.get(near_next).copied());
             }
+            if let Some(from) = near_from
+                && frame.at_camera
+                && let Some(looking) = &mut self.looking
+                && let Some(radius) = looking.radius()
+            {
+                if ask_view {
+                    self.world.measure_view(Some(radius));
+                    ask_view = false;
+                } else if self.world.stats().view_pass == Some((radius, true)) {
+                    let at = (setup.load + began.elapsed() - from).as_secs_f64();
+                    eprintln!("view {radius} m complete at {at:.1} s");
+                    if looking.complete(at) {
+                        camera.turn(std::f64::consts::PI, 0.0);
+                        self.world.look(camera.forward());
+                        self.world.measure_view(None);
+                        ask_view = true;
+                    } else {
+                        self.world.measure_view(looking.radius());
+                    }
+                }
+            }
             if let (Some(control), Some(&at)) = (control, self.series.get(series_next)) {
                 let after = (setup.load + began.elapsed()).saturating_sub(control);
                 if after.as_secs_f64() >= at
@@ -3571,7 +3601,16 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            if self.near_stop.is_some_and(|n| near_next >= n) && control.is_some() {
+            let all_round = self.near_stop.is_some_and(|n| near_next >= n);
+            let done = match (&mut self.looking, near_from) {
+                (Some(looking), Some(from)) => {
+                    let at = (setup.load + began.elapsed() - from).as_secs_f64();
+                    looking.stopped_s = at;
+                    looking.done(at, all_round)
+                }
+                _ => all_round,
+            };
+            if done && control.is_some() {
                 break;
             }
             if control.is_none() && level_0_under(self.world.scene(), &setup.spawn) {
@@ -3624,6 +3663,7 @@ impl<'a> Session<'a> {
         }
         self.world.measure_far_ring(None);
         self.world.measure_near(None);
+        self.world.measure_view(None);
         let control = control.expect("the loop ends with control");
         // A quick run stops at control, with the set part-loaded unless it was quick to make.
         let fill = (self.quick.is_none() || self.idle()).then(|| setup.load + began.elapsed());
@@ -4328,6 +4368,112 @@ fn thread_times() -> Option<(u64, u64)> {
 /// How many of [`NEAR_RADII_M`] the load measure waits for: 25, 50 and 100 m.
 const LOAD_NEAR_RADII: usize = 3;
 
+/// The radius in metres to which the view is complete when `--turn` turns the player round: what
+/// the loader makes sharp before the far ground (#587).
+const TURN_AT_M: u16 = 200;
+
+/// What `bench --load-near --look` has seen of the ground in view (#562), in seconds from the
+/// load's start but for what follows a turn.
+struct Looking {
+    turn: bool,
+    /// When the ground in view within each of [`NEAR_RADII_M`] was complete, before any turn.
+    view_s: [Option<f64>; NEAR_RADII_M.len()],
+    turned_s: Option<f64>,
+    /// How long after the turn the ground then in view took, to the load measure's radii.
+    after_s: [Option<f64>; LOAD_NEAR_RADII],
+    /// Which of [`NEAR_RADII_M`] is waited for.
+    next: usize,
+    stopped_s: f64,
+}
+
+impl Looking {
+    fn new(look: LoadLook) -> Self {
+        Looking {
+            turn: look == LoadLook::ThenTurn,
+            view_s: [None; NEAR_RADII_M.len()],
+            turned_s: None,
+            after_s: [None; LOAD_NEAR_RADII],
+            next: 0,
+            stopped_s: 0.0,
+        }
+    }
+
+    /// The radius in metres to which the view is waited for now, if any is left.
+    fn radius(&self) -> Option<u16> {
+        let radii = match self.turned_s {
+            Some(_) => LOAD_NEAR_RADII,
+            None => NEAR_RADII_M.len(),
+        };
+        NEAR_RADII_M[..radii].get(self.next).copied()
+    }
+
+    /// The view is complete to [`Looking::radius`] at `at`. True if the player turns round now.
+    fn complete(&mut self, at: f64) -> bool {
+        let turns = match self.turned_s {
+            Some(turned) => {
+                self.after_s[self.next] = Some(at - turned);
+                false
+            }
+            None => {
+                self.view_s[self.next] = Some(at);
+                self.turn && NEAR_RADII_M[self.next] == TURN_AT_M
+            }
+        };
+        self.next += 1;
+        if turns {
+            self.turned_s = Some(at);
+            self.next = 0;
+        }
+        turns
+    }
+
+    /// Whether the run has all it wants at `at`, `all_round` being whether the ground all round
+    /// is complete to the load measure's radii. Ground behind the player may never be, so a run
+    /// without a turn stops at twice the time the view took.
+    fn done(&self, at: f64, all_round: bool) -> bool {
+        if self.turn {
+            self.turned_s.is_some() && self.radius().is_none()
+        } else {
+            self.view_s[NEAR_RADII_M.len() - 1].is_some_and(|view| all_round || at >= 2.0 * view)
+        }
+    }
+
+    fn report(&self, place: &str) -> Vec<String> {
+        let times = |radii: &[u16], seconds: &[Option<f64>]| {
+            let at: Vec<String> = radii
+                .iter()
+                .zip(seconds)
+                .map(|(m, s)| match s {
+                    Some(s) => format!("{m} m {s:.2} s"),
+                    None => format!("{m} m not reached"),
+                })
+                .collect();
+            at.join(", ")
+        };
+        let before = NEAR_RADII_M
+            .iter()
+            .take_while(|&&m| !self.turn || m <= TURN_AT_M)
+            .count();
+        let mut lines = vec![format!(
+            "LOAD {place}: looking ahead, ground in view complete (from the load's start) {}; \
+             stopped at {:.1} s",
+            times(&NEAR_RADII_M[..before], &self.view_s),
+            self.stopped_s
+        )];
+        if self.turn {
+            lines.push(match self.turned_s {
+                Some(turned) => format!(
+                    "LOAD {place}: turned round at {turned:.2} s, ground then in view complete \
+                     (from the turn) {}",
+                    times(&NEAR_RADII_M[..LOAD_NEAR_RADII], &self.after_s)
+                ),
+                None => format!("LOAD {place}: did not turn round"),
+            });
+        }
+        lines
+    }
+}
+
 /// The load measure (`bench --load-near`, #577): the full-size Planet loaded with the player at
 /// `place`, and frames on the GPU until every drawn brick within 25, 50 and 100 m is at its band's
 /// level, at the game's own settings. It prints the times and the scene thread's, and gates
@@ -4337,6 +4483,7 @@ pub fn load_near(
     resolution: Resolution,
     limit_ms: f64,
     asked: Asked,
+    look: Option<LoadLook>,
 ) -> Result<(), Box<dyn Error>> {
     let at = match place {
         LoadPlace::Spawn => Planet::spawn,
@@ -4378,6 +4525,7 @@ pub fn load_near(
     let mut gpu = OffscreenGpu::new(&mut offscreen);
     let mut session = Session::new(world, &mut gpu, limit_ms);
     session.near_stop = Some(LOAD_NEAR_RADII);
+    session.looking = look.map(Looking::new);
     let began = Instant::now();
     let (cold, path) = session.cold_start(&setup, &script)?;
     let took = began.elapsed().as_secs_f64();
@@ -4397,6 +4545,9 @@ pub fn load_near(
         at_radius.join(", "),
         cold.load_s
     );
+    for line in session.looking.iter().flat_map(|l| l.report(place)) {
+        println!("{line}");
+    }
     let t = &path.scene_thread;
     println!(
         "LOAD {place}: scene thread pack_ms {:.0} (request {:.0}, receive {:.0}, hold {:.0}, take {:.0}, arrive {:.0} of which tree {:.0}, rest {:.0}), follow {:.0}, upload {:.0}",
@@ -6338,6 +6489,48 @@ mod tests {
         assert_eq!(run["cold_start"]["fill_s"], 200.0);
         assert_eq!(run["cold_start"]["guard_complete_s"], 20.0);
         assert_eq!(run["still_after_flight"]["catch_up"]["seconds"], 0.5);
+    }
+
+    #[test]
+    fn the_load_measure_that_looks_waits_for_the_view_then_for_what_is_behind() {
+        let mut looking = Looking::new(LoadLook::Ahead);
+        for (at, &m) in NEAR_RADII_M.iter().enumerate() {
+            assert_eq!(looking.radius(), Some(m));
+            assert!(
+                !looking.done(1e9, true),
+                "the view is not complete at {m} m"
+            );
+            assert!(!looking.complete(at as f64 + 10.0), "no turn was asked for");
+        }
+        assert_eq!(looking.radius(), None);
+        // The view took 15 s: what is behind is waited for until it comes, or for 30 s in all.
+        assert!(!looking.done(29.0, false));
+        assert!(looking.done(16.0, true));
+        assert!(looking.done(30.0, false));
+    }
+
+    #[test]
+    fn the_load_measure_that_turns_round_times_the_new_view_from_the_turn() {
+        let mut looking = Looking::new(LoadLook::ThenTurn);
+        let mut at = 10.0;
+        while looking.radius() != Some(TURN_AT_M) {
+            assert!(!looking.complete(at));
+            at += 1.0;
+        }
+        assert!(looking.complete(20.0), "the view to 200 m is complete");
+        for (seconds, &m) in [2.0, 3.0, 4.0].into_iter().zip(&NEAR_RADII_M) {
+            assert_eq!(looking.radius(), Some(m));
+            assert!(!looking.done(1e9, true));
+            assert!(!looking.complete(20.0 + seconds));
+        }
+        assert!(looking.done(24.0, false));
+        assert_eq!(looking.after_s, [Some(2.0), Some(3.0), Some(4.0)]);
+        let lines = looking.report("spawn").join("\n");
+        assert!(lines.contains("turned round at 20.00 s"), "{lines}");
+        assert!(
+            lines.contains("200 m 20.00 s") && !lines.contains("400 m"),
+            "{lines}"
+        );
     }
 
     #[test]

@@ -1146,6 +1146,18 @@ impl Selection {
     /// time, and the scan breaks at the first brick that fails it: a full pass happens only on the
     /// scan that confirms it.
     pub fn far_ring_within(&self, near: f64, far: f64, tolerance: usize) -> bool {
+        self.far_ring_within_where(near, far, tolerance, |_, _, _| true)
+    }
+
+    /// [`Selection::far_ring_within`] of only the bricks that `wanted` picks, given the camera
+    /// they are measured from: the bench asks it of the bricks in view (#562).
+    pub fn far_ring_within_where(
+        &self,
+        near: f64,
+        far: f64,
+        tolerance: usize,
+        wanted: impl Fn([f64; 3], usize, BrickCoord) -> bool,
+    ) -> bool {
         let (camera, bands, top) = (self.camera, self.bands, self.top);
         for &(level, coord) in &self.waiting {
             let distance = brick_distance(camera, level, coord);
@@ -1161,7 +1173,9 @@ impl Selection {
             if !self.placed.in_cap_at(level, coord, distance, false) {
                 continue;
             }
-            if level.saturating_sub(bands.level_at(distance, top)) > tolerance {
+            if level.saturating_sub(bands.level_at(distance, top)) > tolerance
+                && wanted(camera, level, coord)
+            {
                 return false;
             }
         }
@@ -2942,8 +2956,12 @@ mod tests {
                 }
                 sum.sqrt()
             };
-            for tolerance in [1, 2] {
+            let ahead = |coord: BrickCoord| coord.0[0] >= 0;
+            for (tolerance, half) in [(1, false), (2, false), (1, true), (2, true)] {
                 let direct = selection.waiting.iter().all(|&(level, coord)| {
+                    if half && !ahead(coord) {
+                        return true;
+                    }
                     let Some(node) = selection.nodes.get(&(level, coord)) else {
                         return true;
                     };
@@ -2961,10 +2979,16 @@ mod tests {
                         level.saturating_sub(selection.bands.level_at(distance, selection.top));
                     gap <= tolerance
                 });
+                let found = if half {
+                    selection.far_ring_within_where(ring.0, ring.1, tolerance, |_, _, coord| {
+                        ahead(coord)
+                    })
+                } else {
+                    selection.far_ring_within(ring.0, ring.1, tolerance)
+                };
                 assert_eq!(
-                    selection.far_ring_within(ring.0, ring.1, tolerance),
-                    direct,
-                    "tolerance {tolerance}, ring {ring:?}, camera {camera:?}"
+                    found, direct,
+                    "tolerance {tolerance}, half {half}, ring {ring:?}, camera {camera:?}"
                 );
             }
         }
