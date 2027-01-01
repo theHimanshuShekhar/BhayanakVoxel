@@ -264,8 +264,9 @@ impl Columns<'_> {
                 let at = middle.iter().map(|c| c * c).sum::<f64>().sqrt();
                 return Some((material, (at - ground) / METRE));
             }
-            // Half a Voxel, so that none that the radius crosses is stepped over far.
-            height -= size / 2.0;
+            // Finely, so that a Voxel that the radius only clips at a corner is not stepped over:
+            // a Voxel behind it may be buried, and hold what no view sees.
+            height -= size / 32.0;
         }
         None
     }
