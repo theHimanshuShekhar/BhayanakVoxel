@@ -159,10 +159,14 @@ fn the_menu_fonts_are_in_families_of_their_own_with_eguis_behind_them() {
             !plain.font_data.contains_key(&family[0]),
             "{face:?}: its own font first"
         );
-        assert!(family.len() > 1, "{face:?}: egui's behind it");
-        // Its own letters and figures, and an emoji that only egui's fonts have.
+        // Behind it, egui's own for the letters it does not have.
+        let fallback = match face {
+            theme::Face::Number => egui::FontFamily::Monospace,
+            _ => egui::FontFamily::Proportional,
+        };
+        assert_eq!(family[1..], plain.families[&fallback], "{face:?}");
         assert!(
-            ctx.fonts_mut(|f| f.has_glyphs(&id, "Aaé0123→🎤")),
+            ctx.fonts_mut(|f| f.has_glyphs(&id, "Aaé0123")),
             "{face:?}"
         );
     }
@@ -398,7 +402,10 @@ fn a_list_row_works_with_the_mouse_and_the_keyboard() {
         };
         chosen += i32::from(controls::list_row(ui, 0, &row).clicked());
     };
-    rig.pass(vec![], &mut ui);
+    // The row has arrived, so its ring is not faded.
+    for _ in 0..60 {
+        rig.pass(vec![], &mut ui);
+    }
     rig.click(pos2(200.0, 40.0), &mut ui);
     rig.key(Key::Escape, &mut ui);
     rig.key(Key::Tab, &mut ui);
@@ -624,7 +631,10 @@ fn the_test_page_stays_inside_windows_from_16_10_to_21_9() {
         let window = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
         for clipped in &output.shapes {
             shapes(&clipped.shape, &mut |shape| {
-                if let Shape::Text(text) = shape {
+                // An empty field draws a text with nothing in it, which is nowhere.
+                if let Shape::Text(text) = shape
+                    && !text.galley.job.text.is_empty()
+                {
                     let rect = text.visual_bounding_rect();
                     assert!(
                         window.expand(1.0).contains_rect(rect),

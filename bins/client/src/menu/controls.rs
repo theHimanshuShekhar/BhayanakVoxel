@@ -11,8 +11,8 @@ use std::ops::RangeInclusive;
 
 use egui::epaint::RectShape;
 use egui::{
-    Align, Color32, CursorIcon, Event, EventFilter, Id, Key, Layout, PointerButton, Pos2, Rect,
-    Response, Role, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, UiBuilder, Vec2, WidgetInfo,
+    Align, Color32, CursorIcon, Event, EventFilter, FocusDirection, Id, Key, Layout, PointerButton,
+    Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, UiBuilder, Vec2, WidgetInfo,
     pos2, vec2,
 };
 
@@ -924,5 +924,7 @@ pub fn keep_focus(ui: &Ui, first: &Response) {
     });
     if arrow && ui.memory(|m| m.focused().is_none()) {
         first.request_focus();
+        // The arrow is used up: egui would move the focus on by it at the end of the pass.
+        ui.memory_mut(|m| m.move_focus(FocusDirection::None));
     }
 }
