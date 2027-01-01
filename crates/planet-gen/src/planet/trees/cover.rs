@@ -27,13 +27,15 @@
 //! and a half away give the way the ground rises, and the tufts stand on that plane, with their
 //! bases 12 cm under it, so that a bump or a hollow of a few centimetres does not float one.
 //!
-//! **Levels (the scene's memory, #273).** The shapes are in levels 0 to [`COVER_MAX_LEVEL`] (2, 20 cm
-//! Voxels) only: above it a clump is under a Voxel and a brick over the ground would be a brick of
-//! air kept for a hand's height of grass. A part is there while it is at least 1/8 of a Voxel wide
-//! (and then half a Voxel in radius for the solid shapes; leaf ellipsoids keep their true size), so
-//! every clump's parts stay at the levels that show them.
-//! So the cover adds bricks only to the shell of air that is a few metres over the ground and
-//! within the finest rings of the loader's bands: `docs/perf/resource-audit.md`, "Ground cover".
+//! **Levels (the scene's memory, #273).** Every kind has its shapes in levels 0 to
+//! [`COVER_MAX_LEVEL`] (2, 20 cm Voxels): above it a tuft is under a Voxel and a brick over the
+//! ground would be a brick of air kept for a hand's height of grass. Bushes and shrubs go on to
+//! [`BUSH_MAX_LEVEL`] (4, 80 cm Voxels), half of them at that level, so that the ground's cover
+//! does not end in a line across the land (#790). A part is there while it is at least 1/8 of a
+//! Voxel wide (and then half a Voxel in radius for the solid shapes; leaf ellipsoids keep their
+//! true size), so every clump's parts stay at the levels that show them.
+//! So the cover adds bricks only to the shell of air that is a few metres over the ground:
+//! `docs/perf/resource-audit.md`, "Ground cover".
 //!
 //! **A thin machine** keeps a share of the clumps that a character walks through (all but bushes and
 //! shrubs, whose twigs are solid; [`crate::planet::levers`], lever 3, from 0.35): a candidate has a rank that is drawn at the same
@@ -525,7 +527,7 @@ mod tests {
         // The bound is where the Voxels are: no part of a clump is further, at any level.
         for tree in clumps().iter().step_by(5) {
             let gap = 2.0 * tree.bound + 8.0;
-            for level in 0..=COVER_MAX_LEVEL + 1 {
+            for level in 0..=BUSH_MAX_LEVEL + 1 {
                 let size = f64::from(1u32 << level);
                 let steps = (gap / (size * 2.0)).ceil() as i32;
                 for k in 0..steps.pow(3).min(60_000) {
@@ -556,7 +558,7 @@ mod tests {
 
     /// Cover fills air only, and only what no tree has: a brick with it is the same brick without,
     /// where that one has a Voxel. And each Voxel it adds is what asking every clump says
-    /// (`plant_at`), at levels 0 to 2.
+    /// (`plant_at`), at levels 0 to 4.
     #[test]
     fn the_bricks_have_the_voxels_that_asking_the_clumps_says_and_cover_only_fills_air() {
         // The clumps only: the blades of grass (#434) have their own test of this.
@@ -566,7 +568,7 @@ mod tests {
         // What the bushes and shrubs have: solid, so a Planet with no cover keeps them (#534).
         let mut solid = BTreeMap::new();
         for (_, site) in scan().sites.iter().step_by(23) {
-            for level in 0..=COVER_MAX_LEVEL {
+            for level in 0..=BUSH_MAX_LEVEL {
                 for coord in bricks_round(site, level) {
                     let with = generate(full, level, coord);
                     let without = generate(&bare, level, coord);
@@ -633,7 +635,7 @@ mod tests {
         let bare = full.clone().with_cover_density(0.0);
         let (mut with_cover, mut empty, mut ancestors) = (0, 0, 0);
         for (_, site) in scan().sites.iter().step_by(11) {
-            for level in 0..=COVER_MAX_LEVEL {
+            for level in 0..=BUSH_MAX_LEVEL {
                 for coord in bricks_round(site, level) {
                     let (with, without) =
                         (generate(full, level, coord), generate(&bare, level, coord));
@@ -651,7 +653,7 @@ mod tests {
                         );
                         // Nor is any brick above it, at any level up the pyramid: the loader
                         // skips a whole subtree on that answer, and the cover has no shapes above
-                        // `COVER_MAX_LEVEL`, where the bricks under a brick have it.
+                        // `BUSH_MAX_LEVEL`, where the bricks under a brick have it.
                         let mut above = coord;
                         for up in level + 1..=12 {
                             above = above.parent();
@@ -675,7 +677,7 @@ mod tests {
         // A brick high over the ground reaches no clump, and is air at once, at every level; the
         // trees' reach is the longer.
         for (_, site) in scan().sites.iter().step_by(37) {
-            for level in 0..=COVER_MAX_LEVEL {
+            for level in 0..=BUSH_MAX_LEVEL {
                 let point = plus(
                     site.anchor,
                     site.up,
@@ -691,10 +693,10 @@ mod tests {
         // No clump above the last level with shapes.
         let site = &scan().sites[0].1;
         let up = plus(site.anchor, site.up, M);
-        for size in [8.0, 16.0, 256.0] {
+        for size in [32.0, 64.0, 256.0] {
             assert_eq!(full.plant_in(Layer::Undergrowth, up, size), None);
         }
-        for level in COVER_MAX_LEVEL + 1..=COVER_MAX_LEVEL + 3 {
+        for level in BUSH_MAX_LEVEL + 1..=BUSH_MAX_LEVEL + 3 {
             let coord = brick_of(up, level);
             assert_eq!(
                 generate(full, level, coord).content_hash(),
@@ -727,10 +729,18 @@ mod tests {
         for threads in machine::thread_counts([4, machine::threads(), 3 * machine::threads()]) {
             assert_eq!(hashes(threads), alone, "{threads} threads");
         }
-        // Coarse bricks (levels 1 and 2) and the clumps' own hash, from fresh threads.
-        let coords: Vec<(usize, BrickCoord)> = (1..=COVER_MAX_LEVEL)
+        // Coarse bricks (levels 1 to 4, round the tuft and round a bush, which levels 3 and 4
+        // keep) and the clumps' own hash, from fresh threads.
+        let bush = scan()
+            .sites
+            .iter()
+            .find(|(n, s)| *n == "Meadow" && s.kind == Kind::Bush)
+            .unwrap()
+            .1;
+        let coords: Vec<(usize, BrickCoord)> = (1..=BUSH_MAX_LEVEL)
             .flat_map(|level| {
-                let c = brick_of(plus(site.anchor, site.up, 0.3 * M), level);
+                let of = if level <= COVER_MAX_LEVEL { site } else { bush };
+                let c = brick_of(plus(of.anchor, of.up, 0.3 * M), level);
                 [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, -1, 0)]
                     .map(|(x, y, z)| (level, BrickCoord([c.0[0] + x, c.0[1] + y, c.0[2] + z])))
             })
@@ -751,6 +761,61 @@ mod tests {
         for threads in machine::thread_counts([1, 4, machine::threads()]) {
             let hashes = machine::par_pieces(threads, threads, |_| planet().cover_hash(low, high));
             assert!(hashes.iter().all(|&h| h == first), "{threads} threads");
+        }
+    }
+
+    /// Past level 2 the cover is bushes and shrubs (#790), and half of them at level 4, so that
+    /// they thin out: no tuft, fern, flower or mushroom has a Voxel there.
+    #[test]
+    fn past_level_2_only_bushes_are_cover_and_half_of_them_at_level_4() {
+        let (mut bushes, mut at_4) = (0, 0);
+        for tree in clumps() {
+            let bush = matches!(tree.kind, Kind::Bush | Kind::Shrub);
+            for level in 0..=COVER_MAX_LEVEL {
+                assert!(Planet::keeps_cover(&tree, level), "{:?}", tree.kind);
+            }
+            assert_eq!(Planet::keeps_cover(&tree, 3), bush, "{:?}", tree.kind);
+            let last = Planet::keeps_cover(&tree, BUSH_MAX_LEVEL);
+            assert!(!last || bush, "level 4 is among level 3's: {:?}", tree.kind);
+            bushes += usize::from(bush);
+            at_4 += usize::from(last);
+        }
+        let share = at_4 as f64 / bushes as f64;
+        assert!(
+            bushes > 100 && (0.45..0.55).contains(&share),
+            "{share} of {bushes}"
+        );
+        // And in the bricks: the bushes' Voxels at every level to 4, the tufts' to 2.
+        let full = &planet().clone().without_blades();
+        for level in COVER_MAX_LEVEL..=BUSH_MAX_LEVEL {
+            let (mut tufts, mut cover) = (0, 0);
+            for (_, site) in scan().sites.iter().step_by(23) {
+                for coord in bricks_round(site, level) {
+                    let (brick, samples) =
+                        (generate(full, level, coord), Samples::new(level, coord));
+                    for z in 0..8u8 {
+                        for y in 0..8u8 {
+                            for x in 0..8u8 {
+                                let Some(m) = brick.get([x, y, z]) else {
+                                    continue;
+                                };
+                                tufts += usize::from(COVER_MATERIALS.contains(&m));
+                                let at = samples.at([x, y, z]);
+                                let size = samples.size;
+                                cover += usize::from(
+                                    full.plant_in(Layer::Undergrowth, at, size) == Some(m),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(cover > 30, "level {level}: {cover}");
+            if level == COVER_MAX_LEVEL {
+                assert!(tufts > 30, "level {level}: {tufts}");
+            } else {
+                assert_eq!(tufts, 0, "level {level}");
+            }
         }
     }
 
