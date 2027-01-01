@@ -307,7 +307,7 @@ fn radiance(
             if is_water(hit.material) {
                 normal = water_lighting_normal(hit);
             } else {
-                normal = far_normal(hit, far_sun_share(ray, hit));
+                normal = far_normal(hit, far_sun_share(ray, hit), true);
             }
         }
         // lighting: Per-Voxel colour variation
@@ -406,7 +406,7 @@ fn radiance(
         let part = far_sun_share(ray, hit);
         if part > 0.0 {
             if depth > 0u && (turned || is_ground_cover(hit.material)) {
-                smoothed = far_normal(hit, part);
+                smoothed = far_normal(hit, part, true);
             }
             sun_lobe = mix(lobe, max(dot(smoothed, to_sun), 0.0), part);
         }

@@ -76,10 +76,11 @@ fn ground_under(voxel: vec3<i32>, level: u32, up: vec3<i32>) -> vec3<i32> {
 // The normal of a hit that takes `part` of the smooth ground's light (`far_share_at`, which is 0
 // for a material that is not smooth): `shading_normal`, and where grass is shapes, the ground's
 // without the blades. The sun, the sky's light and ambient occlusion all take it. A blade has its
-// ground's, mixed with its own while it takes only a part.
+// ground's, mixed with its own while it takes only a part and `with_own` asks for it: the bounce
+// light does not, which saves it a normal per such landing.
 //
 // There is one `smooth_normal` call, with its arguments chosen first: each call is long to compile.
-fn far_normal(hit: Hit, part: f32) -> vec3<f32> {
+fn far_normal(hit: Hit, part: f32, with_own: bool) -> vec3<f32> {
     if frame.flags.x == 0u || !is_smooth(hit.material) {
         return hit.normal;
     }
@@ -106,7 +107,7 @@ fn far_normal(hit: Hit, part: f32) -> vec3<f32> {
         face = vec3<f32>(up);
     }
     // A blade that takes only a part takes a second turn, for its own normal.
-    let mixed = blade && part < 1.0;
+    let mixed = with_own && blade && part < 1.0;
     var ground = hit.normal;
     var normal = hit.normal;
     var turn = 0u;

@@ -166,7 +166,7 @@ fn gi_sun(ray: Ray, hit: Hit, u: vec2<f32>) -> vec3<f32> {
     let part = far_sun_share(ray, hit);
     if part > 0.0 {
         if turned || is_ground_cover(hit.material) {
-            lift = far_normal(hit, part);
+            lift = far_normal(hit, part, false);
             lobe = mix(lobe, max(dot(lift, to_sun), 0.0), part);
         }
     }
