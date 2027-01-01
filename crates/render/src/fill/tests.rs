@@ -64,10 +64,10 @@ fn ground_region(planet: &Planet, level: u8, face: usize, u: f64, v: f64, side: 
     at(f64::from(heights[0].ground[0]) / 256.0)
 }
 
-/// Regions on every face, levels 0 to 4 and coarser, inland and across the faces' edges.
+/// Regions on every face, levels 0 to 8, inland and across the faces' edges.
 fn varied(planet: &Planet) -> Vec<Region> {
     let mut regions = Vec::new();
-    for level in [0, 1, 2, 3, 4, 6, 8] {
+    for level in 0..=8u8 {
         for (face, u, v) in [
             (usize::from(level) % 6, 0.37, 0.61),
             ((usize::from(level) + 3) % 6, 0.72, 0.18),
