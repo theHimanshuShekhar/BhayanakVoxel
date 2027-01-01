@@ -744,6 +744,35 @@ impl RegionMaker for GpuMaker {
     }
 }
 
+/// What a thread of its own is making: see [`made_ahead`].
+pub struct Ahead<T>(Receiver<Result<T, String>>);
+
+/// Starts `make` on a thread of its own now, to be handed over when [`Ahead::wait`] asks. For the
+/// fill's device, which is made while the loading screen is up: making it holds up the frames that
+/// are being drawn (about 50 ms on the 4090, #562), and play must not start with that.
+pub fn made_ahead<T: Send + 'static>(
+    make: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Ahead<T> {
+    let (made, coming) = mpsc::channel();
+    // Not kept, so that a stop never waits for it.
+    std::thread::Builder::new()
+        .name("gpu device".to_string())
+        .spawn(move || {
+            // Nobody may be left to take it: then it is dropped here.
+            let _ = made.send(make());
+        })
+        .expect("a thread");
+    Ahead(coming)
+}
+
+impl<T> Ahead<T> {
+    /// Waits for what was made, or why there is none.
+    pub fn wait(self) -> Result<T, String> {
+        let gone = |_| Err("its setup failed".to_string());
+        self.0.recv().unwrap_or_else(gone)
+    }
+}
+
 impl Handle {
     /// Starts the fill on `service`, and waits until it has its GPU or has given it up.
     pub fn start(&self, service: FillService, planet: Arc<Planet>) {

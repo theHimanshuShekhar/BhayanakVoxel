@@ -559,3 +559,20 @@ fn the_report_gives_the_most_the_maker_wanted_to_hold_and_not_the_last() {
     drop(maker);
     handle.stop();
 }
+
+#[test]
+fn what_is_made_ahead_is_made_before_anyone_waits_for_it() {
+    let (began, seen) = mpsc::channel();
+    let ahead = made_ahead(move || {
+        began.send(()).expect("the test listens");
+        Ok(7)
+    });
+    seen.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("made with nobody waiting");
+    assert_eq!(ahead.wait(), Ok(7));
+
+    let none = made_ahead::<u8>(|| Err("no GPU".to_string()));
+    assert_eq!(none.wait(), Err("no GPU".to_string()));
+    let failed = made_ahead::<u8>(|| panic!("a driver's panic"));
+    assert_eq!(failed.wait(), Err("its setup failed".to_string()));
+}
