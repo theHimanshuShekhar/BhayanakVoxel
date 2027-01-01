@@ -26,9 +26,9 @@
 //! within [`AROUND_WIDE`] (100 m), each nearest first. Then all the rest: the bricks too coarse out
 //! of view, coarsest first, and all others nearest first (#544), so that the whole world is roughly
 //! there before it is finished outward from the player. A steady walk or flight keeps the nearest
-//! first order it had, because its drawn bricks are all about one level too coarse. A step only orders the work: a brick stays drawn until its children come, and a
-//! brick over a brick of a step is of that step or an earlier one, so there is no hole and no
-//! fine brick without its coarse cover.
+//! first order it had, because its drawn bricks are all about one level too coarse. A step only orders
+//! the work: a brick stays drawn until its children come, so there is no hole and no fine brick
+//! without its coarse cover.
 //!
 //! **What the player looks at first** (#544, ADR 0004). The view cone is about the way the player
 //! looks ([`Loader::look`], [`out_of_view`]). It makes the middle step, and in the last step, among

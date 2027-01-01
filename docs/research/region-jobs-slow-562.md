@@ -13,15 +13,17 @@ from counts taken with `bench --load-near`. Those counts could not show that:
 `--load-near` sets no view, so nothing there is out of view. `--look` sets one,
 and all numbers below use it.
 
-## The order now (order A)
+## The order now (order C)
 
 Within a class of job:
 
 1. the near bubble
-2. in view to 200 m
-3. out of view within 50 m
-4. more than 2 levels too coarse, coarsest first
-5. the rest, in view first, then by distance
+2. in view to 200 m, nearest first
+3. in view and more than 2 levels too coarse, coarsest first
+4. out of view within 50 m
+5. in view to 400 m, nearest first
+6. out of view within 100 m
+7. the rest: too coarse first, then in view, then by distance
 
 ## What was measured
 
@@ -29,9 +31,10 @@ Dev box, Spawn, GPU off, `bench --load-near spawn --look`, 6 GiB, two rounds
 (first / second), machine load 8 to 11. Seconds from the start of the load.
 
 - **main**: before the change.
+- **A**: near bubble; in view to 200 m; behind to 50 m; too coarse, coarsest
+  first; the rest.
 - **B**: as A, with "in view to 400 m" and "behind to 100 m" early.
-- **C**: near bubble; in view to 200 m; too coarse in view; behind to 50 m; in
-  view to 400 m; behind to 100 m; the rest.
+- **C**: the order above.
 
 | Complete                 | main      | A         | B         | C         |
 | ------------------------ | --------- | --------- | --------- | --------- |
@@ -64,13 +67,23 @@ view is complete to 25 / 50 / 100 m:
 The ground was made on the CPU. The 4090 PC has a larger near bubble (about
 26 m), so its numbers will differ.
 
-## Why A and not C
+## Why C
 
-C sharpens the far ground as soon as `main` does, and completes the view to
-400 m much sooner. But the ground behind the player to 50 m waits until 63 s,
-not the 48 s we expected. The likely reason: C's "too coarse" step goes on
-until nothing is more than 2 levels too coarse, long after every block is at 16
-pixels. A higher limit for that step might fix this. It is not built or measured.
+- Huge blocks past 100 m go as soon as on `main`, 10 s sooner than with A.
+- The view to 400 m is complete about 50 s sooner than on `main` or with A.
+- All ground within 100 m is made while the world fills. With A, only that
+  within 50 m is.
 
-C is on the branch `varc/near-before-far-562`. The bench cannot walk or fly, so
-C's tests move the camera instead.
+The price: the ground behind to 50 m is made at about 63 s, not 37 s, and the
+view to 800 m is complete 20 to 25 s later than on `main`. The first shows only
+when the player turns, and then that ground goes to the front of the queue: a
+turn 60 s after the start took at most 1 s longer to 50 m and 3 s longer to
+100 m than with A.
+
+The ground behind waits because step 3 goes on until nothing in view is more
+than 2 levels too coarse, long after every block is at 16 pixels. A higher limit
+for that step might make it sooner. That is not built or measured.
+
+The bench cannot walk or fly, so two tests move the camera instead:
+`a_walking_camera_does_not_keep_the_ground_close_behind_waiting` and
+`walking_asks_for_nothing_far_too_coarse`. Fast flight is not measured.
