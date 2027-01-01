@@ -1,0 +1,3 @@
+run,setting,look,full,fill_s,bricks,scene_mib,ram_peak_mib,cap_steps,gpu_primary_ms,gpu_frame_ms,shimmer_far,far_pixels,bricks_l0,bricks_l1,bricks_l2,bricks_l3,bricks_l4,bricks_l5,bricks_l6,bricks_l7,bricks_l8,bricks_l9,bricks_l10,bricks_l11,bricks_l12,bricks_l13,bricks_l14,bricks_l15,bricks_l16,bricks_l17
+forest-canopy,two-3,base,1,67.8,77308,1068.6,8637,0,0.571,3.923,0.2809,711948,1687,62,4804,9646,10290,10230,10172,9870,9280,8296,1477,660,374,191,99,57,64,49
+forest-canopy,two-2,base,1,97.3,170604,1068.6,9938,0,0.617,3.795,0.3386,711820,1687,66,18524,26835,23084,24180,24907,22076,19458,7176,1165,624,362,191,99,57,64,49

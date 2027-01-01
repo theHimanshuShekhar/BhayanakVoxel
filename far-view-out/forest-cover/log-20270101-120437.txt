@@ -1,0 +1,40 @@
+card: NVIDIA GeForce RTX 4090, 24142 MiB of its own (counted as 24.0 GiB); read in 223.7ms
+machine: 16 threads, 23.5 GiB of memory to use, video memory 24.0 GiB, ray queries allowed; card: NVIDIA GeForce RTX 4090, 24142 MiB of its own (counted as 24.0 GiB); not pinned; starting LOD bias 0.8
+real time: making the world map (read from the cache if it is there)...
+far bricks (BHAYANAK_FAR_BRICKS): mix false, canopy false, cover true, trunks Leaf
+world map read from the cache in 535.11ms
+Spawn: step 0 (every rule)
+real time: loading the Planet...
+Planet made (Formations' allowance, Spawn) in 377.58ms
+spawn ring (20 m): 1218393 bricks in 4.82s
+server store copied in 35.94ms
+LOD bias 0.8 (BHAYANAK_LOD_FAR_BIAS past 100 m: none)
+store's tables reserved in 129.17ms
+Guard (levels 13 to 17), the 16 cells that could be seen from the Spawn of its 88: 8499 bricks in 2.18s; the rest are made in the background
+asked for the children of 4649 bricks in 5.68ms; tables made roomy for the full bands: 6287 MiB, which is in memory in full once a few percent of each is used (hashing touches every page), and on Windows is committed now; and the scene's host buffers 1032 MiB, with a GPU copy of the same size
+selected and packed 1601 bricks in 839.9ms, 743.0ms of it the scene (per level [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1163, 282, 131, 24, 1], 12.7 MiB)
+planet ready after 8.4s
+the tour's searches took 11.5 s on 15 threads
+forest hills: 441 forest and 444 open nodes within 4 km at 45.4 N -173.5 E; from 20 km, 3500 m up
+forest hills: 441 forest and 444 open nodes within 4 km at 45.4 N -173.5 E; from 20 km, 3500 m up
+forest-cover: sun 66 degrees up at noon, 24 degrees in the low-sun still
+forest-cover: world made in 22 s; 1 settings to do
+  30 s: in view 3933 bricks coarse and 9 tree passes pending; all round 4437 coarse, 54156 queued; memory cap steps 0
+  60 s: in view 3202 bricks coarse and 22 tree passes pending; all round 3707 coarse, 69201 queued; memory cap steps 0
+  90 s: in view 2910 bricks coarse and 10 tree passes pending; all round 3422 coarse, 67360 queued; memory cap steps 0
+  120 s: in view 2766 bricks coarse and 34 tree passes pending; all round 3282 coarse, 65686 queued; memory cap steps 0
+  150 s: in view 2577 bricks coarse and 5 tree passes pending; all round 3096 coarse, 64337 queued; memory cap steps 0
+  180 s: in view 2416 bricks coarse and 22 tree passes pending; all round 2938 coarse, 63210 queued; memory cap steps 0
+  210 s: in view 1762 bricks coarse and 37 tree passes pending; all round 2286 coarse, 62193 queued; memory cap steps 0
+  240 s: in view 1685 bricks coarse and 25 tree passes pending; all round 2208 coarse, 64034 queued; memory cap steps 0
+  270 s: in view 1537 bricks coarse and 33 tree passes pending; all round 2063 coarse, 65687 queued; memory cap steps 0
+  300 s: in view 1415 bricks coarse and 30 tree passes pending; all round 1941 coarse, 65263 queued; memory cap steps 0
+  330 s: in view 1332 bricks coarse and 20 tree passes pending; all round 1859 coarse, 64950 queued; memory cap steps 0
+  360 s: in view 1249 bricks coarse and 28 tree passes pending; all round 1781 coarse, 64728 queued; memory cap steps 0
+  390 s: in view 1174 bricks coarse and 8 tree passes pending; all round 1706 coarse, 64557 queued; memory cap steps 0
+  420 s: in view 1099 bricks coarse and 12 tree passes pending; all round 1635 coarse, 64419 queued; memory cap steps 0
+  450 s: in view 977 bricks coarse and 31 tree passes pending; all round 1514 coarse, 64272 queued; memory cap steps 0
+  480 s: in view 858 bricks coarse and 38 tree passes pending; all round 1395 coarse, 64149 queued; memory cap steps 0
+  510 s: in view 776 bricks coarse and 20 tree passes pending; all round 1312 coarse, 64045 queued; memory cap steps 0
+  540 s: in view 542 bricks coarse and 16 tree passes pending; all round 1078 coarse, 64027 queued; memory cap steps 0
+forest-cover two-2: view full after 560 s

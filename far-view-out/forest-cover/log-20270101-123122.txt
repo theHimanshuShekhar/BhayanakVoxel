@@ -1,0 +1,3 @@
+card: NVIDIA GeForce RTX 4090, 24142 MiB of its own (counted as 24.0 GiB); read in 312.2ms
+machine: 16 threads, 23.5 GiB of memory to use, video memory 24.0 GiB, ray queries allowed; card: NVIDIA GeForce RTX 4090, 24142 MiB of its own (counted as 24.0 GiB); not pinned; starting LOD bias 0.8
+forest-cover: every setting is done

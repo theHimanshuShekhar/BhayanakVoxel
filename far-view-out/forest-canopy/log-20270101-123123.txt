@@ -1,0 +1,28 @@
+card: NVIDIA GeForce RTX 4090, 24142 MiB of its own (counted as 24.0 GiB); read in 221.8ms
+machine: 16 threads, 23.5 GiB of memory to use, video memory 24.0 GiB, ray queries allowed; card: NVIDIA GeForce RTX 4090, 24142 MiB of its own (counted as 24.0 GiB); not pinned; starting LOD bias 0.8
+real time: making the world map (read from the cache if it is there)...
+far bricks (BHAYANAK_FAR_BRICKS): mix false, canopy true, cover false, trunks Bark
+world map read from the cache in 579.20ms
+Spawn: step 0 (every rule)
+real time: loading the Planet...
+Planet made (Formations' allowance, Spawn) in 358.15ms
+spawn ring (20 m): 1218393 bricks in 4.76s
+server store copied in 35.09ms
+LOD bias 0.8 (BHAYANAK_LOD_FAR_BIAS past 100 m: none)
+store's tables reserved in 147.78ms
+Guard (levels 13 to 17), the 16 cells that could be seen from the Spawn of its 88: 8499 bricks in 2.24s; the rest are made in the background
+asked for the children of 4649 bricks in 5.79ms; tables made roomy for the full bands: 6287 MiB, which is in memory in full once a few percent of each is used (hashing touches every page), and on Windows is committed now; and the scene's host buffers 1032 MiB, with a GPU copy of the same size
+selected and packed 1601 bricks in 827.6ms, 738.6ms of it the scene (per level [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1163, 282, 131, 24, 1], 12.7 MiB)
+planet ready after 8.5s
+the tour's searches took 10.8 s on 15 threads
+forest hills: 441 forest and 444 open nodes within 4 km at 45.4 N -173.5 E; from 20 km, 3500 m up
+forest hills: 441 forest and 444 open nodes within 4 km at 45.4 N -173.5 E; from 20 km, 3500 m up
+forest-canopy: sun 66 degrees up at noon, 24 degrees in the low-sun still
+forest-canopy: world made in 22 s; 2 settings to do
+  30 s: in view 1978 bricks coarse and 0 tree passes pending; all round 2228 coarse, 31301 queued; memory cap steps 0
+  60 s: in view 946 bricks coarse and 0 tree passes pending; all round 1212 coarse, 32860 queued; memory cap steps 0
+forest-canopy two-3: view full after 68 s
+  30 s: in view 5011 bricks coarse and 0 tree passes pending; all round 5794 coarse, 75053 queued; memory cap steps 0
+  60 s: in view 1838 bricks coarse and 0 tree passes pending; all round 2621 coarse, 59336 queued; memory cap steps 0
+  90 s: in view 170 bricks coarse and 0 tree passes pending; all round 953 coarse, 55679 queued; memory cap steps 0
+forest-canopy two-2: view full after 97 s

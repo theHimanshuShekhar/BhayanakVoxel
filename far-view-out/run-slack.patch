@@ -1,0 +1,13 @@
+diff --git a/bins/client/src/showcase/farview.rs b/bins/client/src/showcase/farview.rs
+index 1890c78e..02e70639 100644
+--- a/bins/client/src/showcase/farview.rs
++++ b/bins/client/src/showcase/farview.rs
+@@ -52,7 +52,7 @@ const START_S: f64 = 60.0;
+ const LOOK_S: f64 = 15.0;
+ const CLIP_S: f64 = 30.0;
+ /// A run may take this many times its guessed time before its finer settings are cut.
+-const RUN_SLACK: f64 = 1.5;
++const RUN_SLACK: f64 = 3.0;
+ 
+ /// One band setting: the bias up to 100 m, and past it.
+ #[derive(Clone, Copy, Debug, PartialEq)]
