@@ -292,8 +292,9 @@ const DEFAULT_BIAS: f32 = 1.0;
 /// Voxel's size on screen grows with the distance, up to [`FAR_BIAS`].
 const FAR_FROM: f64 = 500.0 * VOXELS_PER_METRE;
 
-/// The far view's bias: the most output pixels one Voxel may cover past [`FAR_FROM`], on every PC (the
-/// owner's choice from pictures, #790). A near bias at or over it leaves the bands as they are.
+/// The far view's bias: the most output pixels one Voxel may cover past [`FAR_FROM`], on every PC
+/// (the owner's choice from pictures, #790). A near bias at or over it leaves the bands as they
+/// are.
 const FAR_BIAS: f64 = 2.0;
 
 /// The bands the client draws with at a near bias of `bias`.
