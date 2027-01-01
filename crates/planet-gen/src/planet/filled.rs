@@ -45,6 +45,15 @@ struct Heights {
     blocks: [(i32, i32); BLOCKS * BLOCKS],
 }
 
+/// Whether a brick with Voxels between the altitudes `brick` can have the skin, over ground
+/// between the altitudes `ground`: it is not all over the highest ground, nor all deeper under
+/// the lowest than the skin reaches. Altitudes in 1/256 Voxel; Voxels `size` wide.
+fn skin_can_reach(brick: (i64, i64), ground: (i32, i32), size: f64) -> bool {
+    let (bottom, top) = brick;
+    let (least, most) = ground;
+    i64::from(most) > bottom && i64::from(least) - top < (skin_reach(size) * 256.0) as i64
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Plain,
@@ -281,24 +290,19 @@ impl Planet {
         }
         let face = fill::face(level as u8, coord);
         let (least, most) = *plan.bounds[face].get_or_init(|| self.region_ground(region, face));
-        let (near, far) = samples.radii();
+        let (_, far) = samples.radii();
         let sea = self.shape.sea;
-        // The Voxels' altitudes in 1/256 Voxel, with room for the fill's rounding.
-        let bottom = ((near - sea) * 256.0).floor() as i64 - 2;
-        let top = ((far - sea) * 256.0).ceil() as i64 + 2;
+        let (bottom, top) = self.alts(samples);
         let mut brick = if bottom >= i64::from(most) {
             Brick::AIR
         } else if i64::from(least) - top >= i64::from(fill::deep_from(level as u32)) {
             Brick::solid(DEEP_ROCK)
         } else {
             let mut brick = self.fill_brick(level as u8, coord).brick();
-            // Not for a brick all too deep for the skin.
-            let deepest_skinned = (skin_reach(samples.size) * 256.0) as i64;
             if matches!(plan.kind, Kind::Skin | Kind::SkinCave)
-                && i64::from(most) - bottom > 0
-                && i64::from(least) - top < deepest_skinned
+                && skin_can_reach((bottom, top), (least, most), samples.size)
             {
-                self.lay_skin(level, coord, &mut brick);
+                self.paint_skin(level, coord, &mut brick);
             }
             brick
         };
@@ -319,9 +323,35 @@ impl Planet {
     /// Lays the skin of vines (#530) on the brick at `coord` of mip `level`, as the fill made it:
     /// with it, the fill's brick has the bytes of the Voxel-by-Voxel path, on ground that only the
     /// skin keeps from being plain ([`NotPlain::Vines`]). Call it before anything grows on the
-    /// brick. Where no column round the brick is bare rock of a Biome with vines, it costs a read
-    /// of those columns, so it may be called on any brick of plain ground.
+    /// brick. It may be called on any brick of plain ground: a brick over the ground or too deep
+    /// for the skin costs a look at its region, and one with no bare rock of a Biome with vines
+    /// round it a read of its columns.
     pub fn lay_skin(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
+        if brick.is_air() {
+            return;
+        }
+        let (region, plan) = self.fill_plan(level as u8, coord);
+        if matches!(plan.kind, Kind::Plain | Kind::Cave) {
+            return;
+        }
+        let face = fill::face(level as u8, coord);
+        let ground = *plan.bounds[face].get_or_init(|| self.region_ground(region, face));
+        let samples = Samples::new(level, coord);
+        if skin_can_reach(self.alts(&samples), ground, samples.size) {
+            self.paint_skin(level, coord, brick);
+        }
+    }
+
+    /// The altitudes of the Voxels of `samples`, the lowest and the highest, in 1/256 Voxel, with
+    /// room for the fill's rounding.
+    fn alts(&self, samples: &Samples) -> (i64, i64) {
+        let (near, far) = samples.radii();
+        let alt = |radius: f64| (radius - self.shape.sea) * 256.0;
+        (alt(near).floor() as i64 - 2, alt(far).ceil() as i64 + 2)
+    }
+
+    /// [`Planet::lay_skin`] for a brick that the skin can reach.
+    fn paint_skin(&self, level: usize, coord: BrickCoord, brick: &mut Brick) {
         if brick.is_air() {
             return;
         }
