@@ -18,6 +18,7 @@
 //! source that hands back its bricks and passes every other question to the CPU's source.
 
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use crate::brick::Brick;
 use crate::coord::BrickCoord;
@@ -126,6 +127,10 @@ pub struct RegionDone {
     pub families: Option<Vec<Family>>,
 }
 
+/// Asks a maker for one of its asks back, by id, from any thread: true if the maker had not begun
+/// to make it, and then it never does ([`RegionMaker::withdraw`]).
+pub type Withdraw = Arc<dyn Fn(u64) -> bool + Send + Sync>;
+
 /// What [`RegionMaker::poll`] found.
 #[derive(Debug)]
 pub enum MakerPoll {
@@ -153,8 +158,16 @@ pub trait RegionMaker: Debug + Send {
         true
     }
 
-    /// Takes a batch of regions, the most urgent first.
+    /// Takes a batch of regions, the most urgent first. A maker that works on them in turn takes
+    /// the one of the least [`RegionAsk::urgency`] next, of this batch and of earlier ones.
     fn ask(&mut self, batch: Vec<RegionAsk>);
+
+    /// How the loader asks for an ask back before a worker that has nothing else to do makes it
+    /// (#562), so that no worker makes what the maker is making. `None`: any ask may be taken
+    /// back.
+    fn withdraw(&self) -> Option<Withdraw> {
+        None
+    }
 
     /// The asks of these ids are no longer wanted. A maker may still answer them; the answer is
     /// ignored.
