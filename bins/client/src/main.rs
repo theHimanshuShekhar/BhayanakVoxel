@@ -291,26 +291,14 @@ const DEFAULT_BIAS: f32 = 1.0;
 /// near bias alone.
 const FAR_FROM: f64 = 100.0 * VOXELS_PER_METRE;
 
-/// The far view's bias: the output pixels one Voxel may cover past [`FAR_FROM`], on a normal PC and
-/// on the low end. The owner judges both from pictures (#790), so change them here. A near bias
-/// at or over the far one leaves the bands as they are.
+/// The far view's bias: the output pixels one Voxel may cover past [`FAR_FROM`], on every PC (the
+/// owner's choice from pictures, #790). A near bias at or over it leaves the bands as they are.
 const FAR_BIAS: f64 = 2.0;
-const LOW_END_FAR_BIAS: f64 = 3.0;
 
-/// The bands the client draws with at a near bias of `bias`, on this machine.
+/// The bands the client draws with at a near bias of `bias`.
 fn client_bands(bias: f32) -> Bands {
-    bands_for(bias, &machine::profile())
-}
-
-/// [`client_bands`] on the machine of `profile`.
-fn bands_for(bias: f32, profile: &machine::Profile) -> Bands {
-    let far = if profile.is_low_end() {
-        LOW_END_FAR_BIAS
-    } else {
-        FAR_BIAS
-    };
     let bias = f64::from(bias);
-    Bands::standard(bias).coarser_past(FAR_FROM, (far / bias).max(1.0))
+    Bands::standard(bias).coarser_past(FAR_FROM, (FAR_BIAS / bias).max(1.0))
 }
 
 /// What the client's process holds, in bytes, as a function of the LOD bias `b`:
@@ -3814,67 +3802,44 @@ mod tests {
         assert_eq!(fine_bias(low.memory, none), bias_for(low.memory));
     }
 
-    /// A PC that is not the low end, whatever machine runs the test.
-    const NORMAL_PC: machine::Profile = machine::Profile {
-        threads: 16,
-        memory: 32 * machine::GIB,
-        video_memory: Some(8 * machine::GIB),
-        ray_queries: true,
-    };
-
     /// Every near bias the client can start with, 0.8 to [`MOST_BIAS`] in steps of 0.05.
     fn near_biases() -> impl Iterator<Item = f32> {
         (16..=60).map(|n| n as f32 / 20.0)
     }
 
     #[test]
-    fn the_low_end_has_the_larger_far_voxels() {
-        for (profile, far) in [
-            (NORMAL_PC, FAR_BIAS),
-            (machine::Profile::LOW_END, LOW_END_FAR_BIAS),
-        ] {
-            let bands = bands_for(1.0, &profile);
-            let want = Bands::standard(1.0).coarser_past(FAR_FROM, far);
-            assert_eq!(bands, want, "{profile:?}");
-            // Far out, a level starts where the far bias says.
-            let floor = Bands::standard(far).floor(8);
-            assert!((bands.floor(8) - floor).abs() < 1e-6, "{profile:?}");
-            assert!(bands.weight() < Bands::standard(1.0).weight());
-        }
+    fn far_out_a_level_starts_where_the_far_bias_says() {
+        let bands = client_bands(1.0);
+        let floor = Bands::standard(FAR_BIAS).floor(8);
+        assert!((bands.floor(8) - floor).abs() < 1e-6);
+        assert!(bands.weight() < Bands::standard(1.0).weight());
     }
 
     #[test]
     fn the_far_view_leaves_the_first_100_m_as_they_were() {
         let top = RING_LEVELS - 1;
-        for profile in [NORMAL_PC, machine::Profile::LOW_END] {
-            for bias in near_biases() {
-                let (old, new) = (Bands::standard(f64::from(bias)), bands_for(bias, &profile));
-                for level in 0..=RING_LEVELS {
-                    if old.floor(level) < FAR_FROM {
-                        assert_eq!(new.floor(level), old.floor(level), "{bias}, {level}");
-                    } else {
-                        assert!(new.floor(level) >= FAR_FROM, "{bias}, {level}");
-                        assert!(new.floor(level) <= old.floor(level), "{bias}, {level}");
-                    }
+        for bias in near_biases() {
+            let (old, new) = (Bands::standard(f64::from(bias)), client_bands(bias));
+            for level in 0..=RING_LEVELS {
+                if old.floor(level) < FAR_FROM {
+                    assert_eq!(new.floor(level), old.floor(level), "{bias}, {level}");
+                } else {
+                    assert!(new.floor(level) >= FAR_FROM, "{bias}, {level}");
+                    assert!(new.floor(level) <= old.floor(level), "{bias}, {level}");
                 }
-                for step in 0..(FAR_FROM as u32) {
-                    let distance = f64::from(step) + 0.5;
-                    assert_eq!(new.level_at(distance, top), old.level_at(distance, top));
-                }
+            }
+            for step in 0..(FAR_FROM as u32) {
+                let distance = f64::from(step) + 0.5;
+                assert_eq!(new.level_at(distance, top), old.level_at(distance, top));
             }
         }
     }
 
     #[test]
     fn a_near_bias_at_or_over_the_far_one_changes_nothing() {
-        for (profile, far) in [
-            (NORMAL_PC, FAR_BIAS),
-            (machine::Profile::LOW_END, LOW_END_FAR_BIAS),
-        ] {
-            for bias in near_biases().filter(|&bias| f64::from(bias) >= far) {
-                let old = Bands::standard(f64::from(bias));
-                assert_eq!(bands_for(bias, &profile), old, "{bias}");
-            }
+        for bias in near_biases().filter(|&bias| f64::from(bias) >= FAR_BIAS) {
+            let old = Bands::standard(f64::from(bias));
+            assert_eq!(client_bands(bias), old, "{bias}");
         }
     }
 

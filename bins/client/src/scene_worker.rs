@@ -4074,7 +4074,7 @@ impl Engine {
 mod tests {
     use super::*;
 
-    /// The far view's bands (`bands_for` in `main.rs`) with the speed and the memory cap: the
+    /// The far view's bands (`client_bands` in `main.rs`) with the speed and the memory cap: the
     /// levels stay in order, nothing is finer than without the far view, and every step of the cap
     /// still wants fewer bricks, or the cap could not do its work.
     #[test]
