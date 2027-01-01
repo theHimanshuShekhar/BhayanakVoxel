@@ -1091,6 +1091,7 @@ impl Formations {
         high: [f64; 3],
         size: f64,
     ) -> bool {
+        let _part = crate::parts::whole(crate::parts::Part::Formations);
         let adds = self.entries.iter().enumerate().any(|(at, entry)| {
             let kind = entry.kind.as_ref();
             kind.effect() == Effect::Add
