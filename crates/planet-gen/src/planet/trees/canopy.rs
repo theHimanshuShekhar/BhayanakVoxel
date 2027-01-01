@@ -29,6 +29,12 @@ const CROWN_CACHE_MEMORY: (u64, u64) = (8 * machine::MIB, 128 * machine::MIB);
 /// The nominal bytes of a cube of sites in it: its slot and at most [`SLOTS`] domes.
 const CROWN_CUBE_BYTES: u64 = 384;
 
+/// A dome's radius as a share of its grown crown's. A crown has gaps and a dome has none, and a
+/// Voxel of 6.4 m or more is filled whole. At the full radius a forest of domes covered 0.17 more
+/// of the ground than its trees at level 6, at this share about 0.07 more (the single trees of
+/// level 7, which the canopy replaces, covered 0.10 more).
+const DOME_RADIUS: f64 = 0.55;
+
 /// One Plant as the canopy sees it. Lengths are in Voxels of level 0.
 #[derive(Clone, Copy)]
 pub(super) enum Crown {
@@ -51,6 +57,16 @@ pub(super) enum Crown {
         along: [f64; 3],
         wood: Material,
     },
+}
+
+/// Whether a Voxel's middle is in the crown of the dome that `under` answers, above its anchor:
+/// of the Voxels `size` wide round the one with its middle at `at`. The grid of a level is the
+/// same in all its bricks, so this is the same in whichever brick it is asked.
+fn has_middle(at: [f64; 3], size: f64, under: &impl Fn([f64; 3]) -> Option<(f64, f64)>) -> bool {
+    (0..27).any(|i| {
+        let step = [i % 3, i / 3 % 3, i / 9].map(|s| f64::from(s - 1) * size);
+        under(std::array::from_fn(|a| at[a] + step[a])).is_some_and(|(h, _)| h >= 0.0)
+    })
 }
 
 /// How far up the crown, from 0 at its foot to 1 at its top, the `outline` is still at least
@@ -102,8 +118,9 @@ impl Crown {
     }
 
     /// Claims for this Plant the Voxels of the brick that are its own: the Voxels of air under
-    /// its dome, and the one at the middle of its crown, so that no tree vanishes at a level
-    /// boundary. Where two have a Voxel, the higher top wins, and the first one on a tie.
+    /// its dome. A dome too small to have a Voxel's middle takes the Voxel at the middle of its
+    /// crown, so that no tree vanishes at a level boundary. Where two have a Voxel, the higher top
+    /// wins, and the first one on a tie.
     fn claim(
         &self,
         samples: &Samples,
@@ -154,27 +171,34 @@ impl Crown {
                     let last = ((centre[a] + around - samples.first[a]) / size).floor();
                     (first.max(0.0) as i32, last.clamp(-1.0, 7.0) as i32)
                 });
+                // How high over the anchor the dome is above a point, and how high the point is.
+                let under = |p: [f64; 3]| {
+                    let q = minus(p, anchor);
+                    let h = dot(q, up);
+                    let off2 = (dot(q, q) - h * h).max(0.0);
+                    (off2 <= radius * radius && h >= -skirt && h <= height)
+                        .then(|| foot + (height - foot) * reach_up(&outline, off2.sqrt() / radius))
+                        .filter(|&top| h <= top)
+                        .map(|top| (h, top))
+                };
                 for z in zs.0..=zs.1 {
                     for y in ys.0..=ys.1 {
                         for x in xs.0..=xs.1 {
-                            let q = minus(samples.at([x as u8, y as u8, z as u8]), anchor);
-                            let h = dot(q, up);
-                            let off2 = (dot(q, q) - h * h).max(0.0);
-                            if off2 > radius * radius || h < -skirt || h > height {
-                                continue;
-                            }
-                            let up_to = reach_up(&outline, off2.sqrt() / radius);
-                            let top = foot + (height - foot) * up_to;
-                            if h <= top {
+                            if let Some((h, top)) = under(samples.at([x as u8, y as u8, z as u8])) {
                                 let snow = snowy && h + size > top;
                                 take(x, y, z, base + top, if snow { SNOW } else { leaf });
                             }
                         }
                     }
                 }
+                // A dome that has a Voxel's middle shows without this, and one more forced Voxel
+                // of 6.4 m or wider for each tree would thicken the forest.
                 let heart = plus(anchor, up, 0.5 * (foot + height));
                 if let Some([x, y, z]) = holding(heart) {
-                    take(x, y, z, base + height, leaf);
+                    let middle = samples.at([x as u8, y as u8, z as u8]);
+                    if !has_middle(middle, size, &under) {
+                        take(x, y, z, base + height, leaf);
+                    }
                 }
             }
         }
@@ -293,7 +317,7 @@ impl Planet {
             up: site.spot.up,
             height: (grown.height * squash * VOXELS_PER_METRE).min(reach.up),
             foot: grown.foot * squash * VOXELS_PER_METRE,
-            radius: (grown.radius * share * VOXELS_PER_METRE).clamp(1.0, reach.side),
+            radius: (grown.radius * share * DOME_RADIUS * VOXELS_PER_METRE).clamp(1.0, reach.side),
             outline: form.outline.map(|o| o / widest),
             leaf,
             snowy: site.spot.snowy,

@@ -114,7 +114,7 @@ fn seen(made: &mut Made, up: [f64; 3], wide: f64, count: u32) -> Seen {
             let (x, y) = (off(i) * wide * M, off(j) * wide * M);
             let flat: [f64; 3] =
                 std::array::from_fn(|a| up[a] * planet.sea_radius() + ahead[a] * x + aside[a] * y);
-            let way = unit(flat);
+            let way = unit(flat).expect("a way up");
             let ground = planet.sea_radius() + planet.ground_height(way);
             seen.columns += 1;
             let mut metres = 60.0;
@@ -142,15 +142,27 @@ fn a_forest_keeps_its_cover_height_and_colour_across_the_line() {
     let planet = planet();
     let mut worst = [0.0f64; 3];
     let mut means = [0.0f64; 3];
-    for name in FORESTS {
-        let mut sums = [Seen::default(); 2];
+    let seen = machine::par_map(&FORESTS, 1, machine::threads(), |name| {
+        let mut sums = [Seen::default(); 3];
         for up in spots(name) {
-            for (sum, level) in sums.iter_mut().zip([CANOPY_FROM - 1, CANOPY_FROM]) {
+            for (sum, level) in sums
+                .iter_mut()
+                .zip([CANOPY_FROM - 1, CANOPY_FROM, MAX_LEVEL])
+            {
                 let mut made = Made::new(planet, level);
                 sum.add(&seen(&mut made, up, 320.0, 64));
             }
         }
-        let [single, canopy] = sums;
+        sums
+    });
+    for (name, sums) in FORESTS.into_iter().zip(seen) {
+        let [single, canopy, last] = sums;
+        eprintln!(
+            "{name}: level 8 cover {:.3}, height {:.1} m, colour {:.3?}",
+            last.cover(),
+            last.mean_height(),
+            last.mean_colour()
+        );
         let [a, b] = [single.mean_colour(), canopy.mean_colour()];
         let off = [
             canopy.cover() - single.cover(),
@@ -168,60 +180,81 @@ fn a_forest_keeps_its_cover_height_and_colour_across_the_line() {
             off[1],
             off[2],
         );
+        // Each forest by itself: cover, height in metres, and colour.
+        assert!(
+            off[0].abs() <= 0.17 && off[1].abs() <= 4.5 && off[2] <= 0.03,
+            "{name} changes at the line: {off:.3?}"
+        );
         worst = std::array::from_fn(|i| worst[i].max(off[i].abs()));
         means = std::array::from_fn(|i| means[i] + off[i] / FORESTS.len() as f64);
     }
     eprintln!("worst [cover, height m, colour]: {worst:.3?}; mean of the differences {means:.3?}");
+    // All together: what a view of many forests shows.
+    assert!(
+        means[0].abs() <= 0.09 && means[1].abs() <= 1.0 && means[2] <= 0.015,
+        "the forests change at the line: {means:.3?}"
+    );
 }
 
 #[test]
-fn no_tree_of_level_6_is_without_a_voxel_at_level_7() {
+fn no_living_tree_of_level_6_vanishes_at_a_canopy_level() {
     let planet = planet();
-    let mut totals = [0u32; 4];
-    for name in FORESTS {
-        let up = spots(name)[1];
-        let mut made = Made::new(planet, CANOPY_FROM);
-        let ground = planet.sea_radius() + planet.ground_height(up);
-        let middle = up.map(|c| c * ground);
-        let low = middle.map(|c| c - 60.0 * M);
-        let high = middle.map(|c| c + 60.0 * M);
-        let (mut living, mut missing, mut other, mut lost) = (0, 0, 0, 0);
-        for layer in [Layer::Giants, Layer::Trees] {
-            let cubes = planet.plants_in_box(layer, low, high);
-            for tree in cubes.iter().flat_map(|c| c.iter()) {
-                if layer == Layer::Trees && !planet.draws_far(tree.seed, CANOPY_FROM - 1) {
-                    continue;
-                }
-                // Anywhere on its axis: a Voxel that the level has, of a Plant or of ground.
-                let steps = (tree.height / (0.4 * M)).ceil().max(1.0) as u32;
-                let axis = (0..=steps).map(|i| {
-                    let up_to = tree.height * f64::from(i) / f64::from(steps);
-                    plus(tree.anchor, tree.frame[2], up_to)
-                });
-                let found: Vec<bool> = axis.filter_map(|p| made.at(p)).map(|v| v.1).collect();
-                if tree.dead {
-                    other += 1;
-                    lost += u32::from(found.is_empty());
-                } else {
-                    living += 1;
-                    missing += u32::from(!found.iter().any(|&plant| plant));
+    for level in CANOPY_FROM..=MAX_LEVEL {
+        let counts = machine::par_map(&FORESTS, 1, machine::threads(), |name| {
+            let up = spots(name)[1];
+            let mut made = Made::new(planet, level);
+            let ground = planet.sea_radius() + planet.ground_height(up);
+            let middle = up.map(|c| c * ground);
+            let low = middle.map(|c| c - 60.0 * M);
+            let high = middle.map(|c| c + 60.0 * M);
+            // [living, of them without a Plant Voxel, of them without any, dead, of them without
+            // any].
+            let mut counts = [0u32; 5];
+            for layer in [Layer::Giants, Layer::Trees] {
+                let cubes = planet.plants_in_box(layer, low, high);
+                for tree in cubes.iter().flat_map(|c| c.iter()) {
+                    if layer == Layer::Trees && !planet.draws_far(tree.seed, CANOPY_FROM - 1) {
+                        continue;
+                    }
+                    // Anywhere on its axis: a Voxel that the level has, of a Plant or of ground.
+                    let steps = (tree.height / (0.4 * M)).ceil().max(1.0) as u32;
+                    let axis = (0..=steps).map(|i| {
+                        let up_to = tree.height * f64::from(i) / f64::from(steps);
+                        plus(tree.anchor, tree.frame[2], up_to)
+                    });
+                    let found: Vec<bool> = axis.filter_map(|p| made.at(p)).map(|v| v.1).collect();
+                    let none = u32::from(found.is_empty());
+                    if tree.dead {
+                        counts[3] += 1;
+                        counts[4] += none;
+                    } else {
+                        counts[0] += 1;
+                        counts[1] += u32::from(!found.iter().any(|&plant| plant));
+                        counts[2] += none;
+                    }
                 }
             }
-        }
+            counts
+        });
+        let [living, unleafed, lost, dead, dead_lost] = counts
+            .iter()
+            .fold([0u32; 5], |sum, c| std::array::from_fn(|i| sum[i] + c[i]));
         eprintln!(
-            "{name}: {living} living trees, {missing} without a Plant Voxel; {other} dead, {lost} \
-             without any Voxel"
+            "level {level}: {living} living trees, {unleafed} without a Plant Voxel, {lost} \
+             without any; {dead} dead, {dead_lost} without any Voxel"
         );
-        totals = [
-            totals[0] + living,
-            totals[1] + missing,
-            totals[2] + other,
-            totals[3] + lost,
-        ];
+        assert!(living > 500, "too few trees to say");
+        assert_eq!(
+            (lost, dead_lost),
+            (0, 0),
+            "a tree vanishes at level {level}"
+        );
+        // A few have only ground on their axis: 0.3% at level 7, 1.1% at level 8.
+        assert!(
+            unleafed * 50 <= living,
+            "{unleafed} of {living} show no leaf"
+        );
     }
-    eprintln!("[living, missing, dead, lost]: {totals:?}");
-    assert!(totals[0] > 500, "too few trees to say");
-    assert_eq!(totals[3], 0, "a dead tree vanishes");
 }
 
 #[test]
