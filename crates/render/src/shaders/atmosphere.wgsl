@@ -59,8 +59,16 @@ const OPEN_SKY_SHARE = 0.25;
 const INDOOR_AIR_METRES = 100.0;
 // How much finer the steps are near the end of a ray that the air is thickest at than at the other
 // end: the k-th step ends at (exp(STEP_CURVE * k / steps) - 1) / (exp(STEP_CURVE) - 1) of the way.
-// The haze is a layer some tens of metres thick, which equal steps along a ray of 100 km miss.
+// The air is thickest in a low layer, which equal steps along a ray of 100 km sample badly.
 const STEP_CURVE = 10.0;
+// The low haze (#792) is thin next to a slice of the aerial perspective volume far from the camera:
+// seen from high up, a ray drops through all of it inside one or two slices. Where a slice's ray
+// changes height by more than this many scale heights inside the layer's lowest
+// `LOW_LAYER_HEIGHTS`, that part is cut into steps of half a scale height each, up to
+// `LOW_LAYER_MAX_STEPS`. Rays near the ground climb too slowly to get any.
+const LOW_LAYER_HEIGHTS = 5.0;
+const LOW_LAYER_MIN_DROP = 2.0;
+const LOW_LAYER_MAX_STEPS = 12u;
 
 // The k-th of `steps` pieces of the air t0..t1, near to far: [a, b]. The pieces grow by a constant
 // factor from the end that is at the lower altitude (`reverse` when that is the far end).
@@ -164,7 +172,8 @@ fn add_piece(state: Integral, r: f32, mu: f32, mu_s: f32, nu: f32, a: f32, b: f3
     if lit {
         sun = sun_transmittance(rt, mu_s_t);
     }
-    let phase = m.rayleigh * rayleigh_phase(nu) + m.mie * mie_phase(nu, atmo.mie_absorption.w);
+    let phase = m.rayleigh * rayleigh_phase(nu) + m.mie * mie_phase(nu, atmo.mie_absorption.w)
+        + m.low * mie_phase(nu, atmo.low_haze_absorption.w);
     let e = ATMO_PI * atmo.sun_light.xyz;
     let source = e * (sun * phase + multiscatter_light(h, mu_s_t) * m.scattering);
     var out: Integral;
@@ -356,7 +365,8 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
     var run = 0.0;
     for (var i = 0u; i < GROUND_SKY_W; i++) {
         run += stored_weight(i, j);
-        sky_cdf_out[GROUND_SKY_H + j * GROUND_SKY_W + i] = run / sum;
+        // A row ends at exactly 1: a GPU may divide a number by itself to just under 1.
+        sky_cdf_out[GROUND_SKY_H + j * GROUND_SKY_W + i] = select(run / sum, 1.0, i == GROUND_SKY_W - 1u);
     }
     workgroupBarrier();
     if j == 0u {
@@ -367,10 +377,34 @@ fn cdf_kernel(@builtin(local_invocation_id) lid: vec3<u32>) {
         var cumulative = 0.0;
         for (var row = 0u; row < GROUND_SKY_H; row++) {
             cumulative += row_sums[row];
-            sky_cdf_out[row] = cumulative / total;
+            sky_cdf_out[row] = select(cumulative / total, 1.0, row == GROUND_SKY_H - 1u);
         }
         sky_cdf_out[GROUND_SKY_H + GROUND_SKY_H * GROUND_SKY_W] = total;
     }
+}
+
+// The three parts of the piece [a, b] of the ray (r, mu), each as (from, to, steps): the air before
+// the low layer, inside it and after it. A piece that does not drop through the layer is one part
+// of `AERIAL_STEPS_PER_SLICE` steps.
+fn aerial_parts(r: f32, mu: f32, a: f32, b: f32) -> array<vec3<f32>, 3> {
+    let height = atmo.low_haze_scattering.w;
+    let layer = sphere_roots(r, mu, atmo.radii.x + LOW_LAYER_HEIGHTS * height);
+    let into = clamp(layer.x, a, b);
+    let out_of = clamp(layer.y, into, b);
+    // The ray's lowest point in the layer.
+    let low = clamp(-r * mu, into, out_of);
+    let h_low = altitude(radius_at(r, mu, low));
+    let drop = (altitude(radius_at(r, mu, into)) - h_low) + (altitude(radius_at(r, mu, out_of)) - h_low);
+    var parts: array<vec3<f32>, 3>;
+    if drop <= LOW_LAYER_MIN_DROP * height {
+        parts[0] = vec3<f32>(a, b, f32(AERIAL_STEPS_PER_SLICE));
+        return parts;
+    }
+    let steps = clamp(ceil(drop / (0.5 * height)), f32(AERIAL_STEPS_PER_SLICE), f32(LOW_LAYER_MAX_STEPS));
+    parts[0] = vec3<f32>(a, into, select(0.0, 2.0, into > a));
+    parts[1] = vec3<f32>(into, out_of, steps);
+    parts[2] = vec3<f32>(out_of, b, select(0.0, 2.0, b > out_of));
+    return parts;
 }
 
 // The aerial perspective volume (Hillaire 2020, section 5.3), one thread for each ray of the
@@ -415,13 +449,18 @@ fn aerial_kernel(@builtin(global_invocation_id) id: vec3<u32>) {
         let a = min(prev, length_in_air);
         let b = min(next, length_in_air);
         if b > a {
-            for (var s = 0u; s < AERIAL_STEPS_PER_SLICE; s++) {
-                let lo = a + (b - a) * f32(s) / f32(AERIAL_STEPS_PER_SLICE);
-                let hi = a + (b - a) * f32(s + 1u) / f32(AERIAL_STEPS_PER_SLICE);
-                let before = state.l - floor_light * state.t;
-                state = accumulate(state, r, mu, mu_s, nu, shadow, seg.x + lo, seg.x + hi);
-                let near = 1.0 - smoothstep(0.5 * INDOOR_AIR_METRES, INDOOR_AIR_METRES, seg.x + 0.5 * (lo + hi));
-                unlit += (state.l - floor_light * state.t - before) * (indoors * near);
+            var parts = aerial_parts(r, mu, seg.x + a, seg.x + b);
+            for (var p = 0u; p < 3u; p++) {
+                let part = parts[p];
+                let steps = u32(part.z);
+                for (var s = 0u; s < steps; s++) {
+                    let lo = part.x + (part.y - part.x) * f32(s) / part.z;
+                    let hi = part.x + (part.y - part.x) * f32(s + 1u) / part.z;
+                    let before = state.l - floor_light * state.t;
+                    state = accumulate(state, r, mu, mu_s, nu, shadow, lo, hi);
+                    let near = 1.0 - smoothstep(0.5 * INDOOR_AIR_METRES, INDOOR_AIR_METRES, 0.5 * (lo + hi));
+                    unlit += (state.l - floor_light * state.t - before) * (indoors * near);
+                }
             }
         }
         let added = state.l + floor_light * (vec3<f32>(1.0) - state.t) - unlit;
