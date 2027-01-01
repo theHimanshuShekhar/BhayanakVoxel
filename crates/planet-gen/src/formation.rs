@@ -1075,6 +1075,33 @@ impl Formations {
         found
     }
 
+    /// Whether an added shape, or a curtain of one, may have a Voxel in the box from `low` to
+    /// `high`, at level 0 or at any level whose Voxels are `size` across or narrower: what
+    /// [`crate::planet::Planet::air_below`] asks (#562). `false` leaves a brick unmade, so this
+    /// must never say it where there is one.
+    ///
+    /// Unlike [`Formations::adds_near`] no kind is left out by [`Kind::seen_at`]: a kind that is
+    /// lost at `size` still has Voxels in the finer bricks under the box. A margin of `size`
+    /// holds the thickening of the thin kinds at each of those levels ([`Shape::covers_sized`]).
+    /// The curtains (#530) hang from a shape, up to [`CURTAIN_MARGIN`] out of it.
+    pub(crate) fn comes_to(
+        &self,
+        map: &WorldMap,
+        low: [f64; 3],
+        high: [f64; 3],
+        size: f64,
+    ) -> bool {
+        let adds = self.entries.iter().enumerate().any(|(at, entry)| {
+            let kind = entry.kind.as_ref();
+            kind.effect() == Effect::Add
+                && entry
+                    .allowed
+                    .near_box(map, low, high, kind.reach_aside() + size)
+                && kind.near(self.context(map, at), low, high, size, &mut |_| true)
+        });
+        adds || self.hanging_near(map, low, high, &mut |_, shape| shape.vines() > 0.0)
+    }
+
     /// Calls `visit` for each cord of a curtain (#530) that may have a Voxel `size` wide in the
     /// box from `low` to `high`, of the shapes within [`CURTAIN_MARGIN`] of it, in the order of
     /// the kinds and their cubes.
