@@ -212,7 +212,7 @@ pub fn guard_share(workers: usize) -> usize {
 
 /// With a single worker (three cores or fewer) the Guard has no share while there is other work, so
 /// it is given a cell after this many of the queue's families, not to wait for a fill that takes
-/// minutes. What a worker took of a region's job (#768) is made first.
+/// minutes. A region's job (#768) is made whole first.
 const GUARD_EVERY: usize = 16;
 
 /// Whether a worker may take a cell of the Guard now, with `workers` threads, `guarding` of them on
@@ -823,10 +823,6 @@ struct Pass {
 struct State {
     queue: Queue,
     camera: [f64; 3],
-    /// The camera that [`Loader::sync`] last brought; none before the first.
-    synced_camera: Option<[f64; 3]>,
-    /// When it last brought one a short way from the one before (see [`State::moving`]).
-    moved_at: Option<Instant>,
     bands: Bands,
     reach: Reach,
     /// The camera that the queue was last ordered for.
@@ -853,17 +849,6 @@ struct State {
     /// The most jobs the queue has held at once, with those in the outbox about to join it.
     peak_queue: usize,
 }
-
-impl State {
-    /// Whether the camera has been on its way lately ([`MOVING_FOR`]); a jump is not.
-    fn moving(&self) -> bool {
-        self.moved_at.is_some_and(|at| at.elapsed() < MOVING_FOR)
-    }
-}
-
-/// How long after the camera last moved it still counts as moving (#562): longer than from one
-/// [`Loader::sync`] to the next, many of which bring the same camera.
-const MOVING_FOR: Duration = Duration::from_millis(500);
 
 /// How much memory a loader's queue and tables take now, in bytes and counts. The queue is the
 /// biggest part: a [`Job`] is `job_bytes`, and `queue_peak_jobs` jobs were queued at the most.
@@ -916,8 +901,6 @@ struct Shared {
     trimmed: Mutex<Option<Instant>>,
     /// What an outside maker of regions has, for an idle worker to take back ([`outside`]).
     lent: outside::Book,
-    /// Whether an outside maker makes some of the ground ([`Loader::set_maker`]), until it is lost.
-    has_maker: AtomicBool,
     /// The Edit epoch (#144): how many times the loader has been told of Edits
     /// ([`Loader::edited`]). A job carries the epoch it was generated under, the one read before
     /// its generator ran.
@@ -1281,8 +1264,7 @@ impl Loader {
     /// Does up to `most` jobs of the queue on the calling thread, the nearest first, as a worker
     /// would, and stops when the queue has none that it may take (it is empty, or the workers are
     /// [`MAX_AHEAD`] ahead of what has been taken in). Returns how many it did, a region's job
-    /// counting as its families: what is taken of it ([`families_a_take`]) is made whole, so this
-    /// may pass `most` by part of that.
+    /// counting as its families: that job is made whole, so this may pass `most` by part of one.
     /// Only a stepped loader is stepped; one with threads has no work to do here.
     pub fn step(&mut self, most: usize) -> usize {
         let Some(arrivals) = self.stepper.as_ref() else {
@@ -1328,8 +1310,6 @@ impl Loader {
                 camera,
                 bands,
                 reach: Reach::NONE,
-                synced_camera: None,
-                moved_at: None,
                 ordered_for: camera,
                 view: None,
                 ordered_view: None,
@@ -1357,7 +1337,6 @@ impl Loader {
             guarding: AtomicUsize::new(0),
             trimmed: Mutex::new(None),
             lent: outside::Book::default(),
-            has_maker: AtomicBool::new(false),
         });
         let (sender, arrivals) = mpsc::channel();
         (shared, sender, arrivals)
@@ -1410,7 +1389,6 @@ impl Loader {
     pub fn set_maker(&mut self, maker: Box<dyn RegionMaker>) {
         assert!(self.region_jobs.is_some(), "a maker is asked by region");
         self.outside = Some(Outside::new(maker, Arc::clone(&self.shared.lent)));
-        self.shared.has_maker.store(true, Atomic::Relaxed);
     }
 
     /// Whether ground is asked for, made and handed over by region (`--region-jobs`): the scene
@@ -1799,17 +1777,6 @@ impl Loader {
             Err(TryLockError::WouldBlock) => return,
             Err(TryLockError::Poisoned(_)) => panic!("a ring loader thread panicked"),
         };
-        // A move within the near ground's reach is the camera on its way. A longer one is a jump,
-        // after which nothing is at hand yet, as at a load.
-        if let Some(was) = state.synced_camera.replace(camera) {
-            let step = (0..3)
-                .map(|a| (camera[a] - was[a]).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            if step > 0.0 && near(bands, step) {
-                state.moved_at = Some(Instant::now());
-            }
-        }
         state.camera = camera;
         state.view = self.view;
         // What the classes are made of changed: the queue is put in order again for it.
@@ -1912,16 +1879,11 @@ impl Loader {
             let Some(mut job) = state.queue.pop() else {
                 break;
             };
-            // While the camera moves the near ground is the processor's (#562): the maker answers
-            // a region only when its batch is through the GPU and built, and a fast flight had
-            // coarse ground under the camera. A family's key is its parent's, one level above the
-            // bricks.
-            if (job.near && state.moving())
-                || job.region.as_ref().is_none_or(|region| {
-                    region.cpu_only
-                        || (region.parts.first()).is_some_and(|p| !outside.maker.takes(p.key.0 - 1))
-                })
-            {
+            // A family's key is its parent's, one level above the bricks.
+            if job.region.as_ref().is_none_or(|region| {
+                region.cpu_only
+                    || (region.parts.first()).is_some_and(|p| !outside.maker.takes(p.key.0 - 1))
+            }) {
                 passed_over.push(job);
                 continue;
             }
@@ -1972,7 +1934,6 @@ impl Loader {
         if collected.lost {
             self.counts.lost += 1;
             self.outside = None;
-            self.shared.has_maker.store(false, Atomic::Relaxed);
             eprintln!("loader: the outside maker of ground is gone; the CPU makes all of it");
         }
     }
@@ -2438,9 +2399,7 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
             // A region's job takes no more than there is room for. Only this thread adds to
             // `ahead` while it holds the lock, so the room is at least what it reads.
             let room = MAX_AHEAD.saturating_sub(shared.ahead.load(Atomic::Relaxed));
-            let kept_near = job.near && state.moving() && shared.has_maker.load(Atomic::Relaxed);
-            let most = families_a_take(kept_near, shared.workers);
-            split_after(&mut state, &mut job, most.min(room).max(1));
+            split_after(&mut state, &mut job, room.max(1));
             let families = job.families();
             // By families, as `GUARD_EVERY` counts them.
             state.since_guard += families;
@@ -2456,22 +2415,6 @@ fn poll<'a>(shared: &'a Shared, mut state: MutexGuard<'a, State>) -> Next<'a> {
             continue;
         }
         return Next::Idle(state);
-    }
-}
-
-/// The most families of a region's job that one of `workers` takes at a time (#562). It makes them
-/// one after another, and all that it takes count against [`MAX_AHEAD`] at once.
-///
-/// **One of the near ground that is kept from an outside maker** (`kept_near`), so that every
-/// worker that is free makes it, as with a job for each family, and not one family after another by
-/// a single one. Else a worker's share of [`MAX_AHEAD`], so that some workers with whole regions
-/// cannot fill it with ground not yet made while the rest stand idle. Up to eight workers that
-/// share is a whole region of 64 families.
-fn families_a_take(kept_near: bool, workers: usize) -> usize {
-    if kept_near {
-        1
-    } else {
-        (MAX_AHEAD / workers.max(1)).max(1)
     }
 }
 
@@ -2758,8 +2701,6 @@ mod tests {
             camera: [0.0; 3],
             bands: Bands::with_d0(64.0),
             reach: Reach::NONE,
-            synced_camera: None,
-            moved_at: None,
             ordered_for: [0.0; 3],
             view: None,
             ordered_view: None,
