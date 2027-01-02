@@ -557,6 +557,10 @@ pub fn group(ui: &mut Ui, title: &str, open: &mut bool, add: impl FnOnce(&mut Ui
         ui.data_mut(|d| d.insert_temp(height_id, full));
         let taken = Rect::from_min_size(top, vec2(room.width(), full * unfolded.min(1.0)));
         ui.advance_cursor_after_rect(taken);
+    } else {
+        // The body takes two of egui's numbered ids. Take them when there is no body too, or
+        // the groups below change ids, and lose their state, as this one opens and shuts.
+        ui.skip_ahead_auto_ids(2);
     }
     response
 }

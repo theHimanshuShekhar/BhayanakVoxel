@@ -10,7 +10,7 @@ use crate::daylight::{DaySky, LocalFrame, Night};
 use crate::debug_view::DebugView;
 use crate::fallback::{DeviceWatch, Gpu, StartOptions, start_tracer, switch};
 use crate::look::Look;
-use crate::offscreen::{Image, read_texture};
+use crate::offscreen::{Image, half_to_f32, read_texture};
 use crate::post::Stages;
 use crate::profiler::Profiler;
 use crate::scene::{Scene, SceneUpdate};
@@ -857,10 +857,9 @@ impl Renderer {
         gui: Option<(&egui::Context, egui::FullOutput)>,
     ) -> Option<Image> {
         let format = self.config.format;
-        let swapped = match format.remove_srgb_suffix() {
-            wgpu::TextureFormat::Bgra8Unorm => true,
-            wgpu::TextureFormat::Rgba8Unorm => false,
-            _ => return None,
+        let Some(texel) = Texel::of(format) else {
+            eprintln!("capture: no picture can be made of a surface in {format:?}");
+            return None;
         };
         let (width, height) = (self.config.width, self.config.height);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -880,23 +879,18 @@ impl Renderer {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (encoder, commands) = self.encode(camera, gui, &view);
         self.queue.submit(commands);
-        let mut rgba = read_texture(
+        let read = read_texture(
             &self.device,
             &self.queue,
             encoder,
             &texture,
             (width, height),
-            4,
+            texel.bytes(),
         );
         // The view is traced, so a saved picture can be made of it.
         self.drawn = true;
         self.profiler.collect(&self.device, false);
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            if swapped {
-                pixel.swap(0, 2);
-            }
-            pixel[3] = 255;
-        }
+        let rgba = texel.to_rgba8(read);
         Some(Image {
             width,
             height,
@@ -963,6 +957,56 @@ impl Renderer {
         }
         self.profiler.resolve(&mut encoder);
         (encoder, commands)
+    }
+}
+
+/// How a surface's format keeps a pixel, for [`Renderer::take_capture`].
+#[derive(Clone, Copy)]
+enum Texel {
+    Rgba8,
+    Bgra8,
+    /// What some Wayland compositors offer first. It holds display-encoded values too.
+    Rgba16Float,
+}
+
+impl Texel {
+    fn of(format: wgpu::TextureFormat) -> Option<Self> {
+        match format.remove_srgb_suffix() {
+            wgpu::TextureFormat::Rgba8Unorm => Some(Self::Rgba8),
+            wgpu::TextureFormat::Bgra8Unorm => Some(Self::Bgra8),
+            wgpu::TextureFormat::Rgba16Float => Some(Self::Rgba16Float),
+            _ => None,
+        }
+    }
+
+    fn bytes(self) -> u32 {
+        match self {
+            Self::Rgba8 | Self::Bgra8 => 4,
+            Self::Rgba16Float => 8,
+        }
+    }
+
+    /// `read` as opaque RGBA8.
+    fn to_rgba8(self, mut read: Vec<u8>) -> Vec<u8> {
+        if let Self::Rgba16Float = self {
+            let byte = |pair: &[u8]| {
+                let value = half_to_f32(u16::from_le_bytes([pair[0], pair[1]]));
+                (value.clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            read = read
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .flat_map(|p| [byte(&p[0..2]), byte(&p[2..4]), byte(&p[4..6]), 255])
+                .collect();
+        }
+        for pixel in read.as_chunks_mut::<4>().0 {
+            if let Self::Bgra8 = self {
+                pixel.swap(0, 2);
+            }
+            pixel[3] = 255;
+        }
+        read
     }
 }
 

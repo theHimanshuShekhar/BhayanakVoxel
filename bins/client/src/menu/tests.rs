@@ -384,6 +384,30 @@ fn a_folding_group_works_with_the_mouse_and_the_keyboard() {
     assert!(!open, "Enter shut it");
 }
 
+/// A group keeps its state under its heading's id, so shutting the group above must not change it.
+#[test]
+fn a_folding_group_keeps_its_id_when_the_group_above_it_shuts() {
+    let mut rig = Rig::new();
+    let mut open = [true, false];
+    let below = |rig: &mut Rig, open: &mut [bool; 2]| {
+        let mut id = None;
+        rig.pass(vec![], |ui| {
+            let [above, under] = open;
+            controls::group(ui, "Above", above, |ui| {
+                ui.label("within");
+            });
+            id = Some(controls::group(ui, "Below", under, |_| {}).id);
+        });
+        id
+    };
+    let before = below(&mut rig, &mut open);
+    open[0] = false;
+    for _ in 0..60 {
+        below(&mut rig, &mut open);
+    }
+    assert_eq!(below(&mut rig, &mut open), before);
+}
+
 #[test]
 fn a_list_row_works_with_the_mouse_and_the_keyboard() {
     let mut rig = Rig::new();

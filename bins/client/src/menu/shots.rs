@@ -24,6 +24,9 @@ const REST: u32 = 75;
 /// The same for a toast, whose pictures must all be taken before it leaves by itself.
 const TOAST_REST: u32 = 35;
 
+/// How many frames a picture that was asked for may stay away.
+const LOST_PICTURE: u32 = 60;
+
 /// The page's controls in the order Tab reaches them, and how far left of each its picture starts
 /// (its name stands there). `None` is one that looks like another.
 const CONTROLS: [Option<(&str, f32)>; 19] = [
@@ -102,6 +105,8 @@ pub struct Shots {
     reached: Vec<Id>,
     finding_toast: bool,
     pending: Option<Pending>,
+    /// Frames the pending picture has been asked for again.
+    asked_again: u32,
     rest: Option<Image>,
     strip: Vec<Image>,
     /// The F1 panel's part: the game's own overlay is drawn instead of the page.
@@ -130,6 +135,7 @@ impl Shots {
             reached: Vec::new(),
             finding_toast: false,
             pending: None,
+            asked_again: 0,
             rest: None,
             strip: Vec::new(),
             game: false,
@@ -206,6 +212,10 @@ impl Shots {
         };
         // A picture that has not come back yet is asked for again.
         if self.pending.is_some() {
+            self.asked_again += 1;
+            if self.asked_again > LOST_PICTURE {
+                return Err("the renderer gives no picture".to_string());
+            }
             order.capture = true;
             return Ok(order);
         }
@@ -284,6 +294,7 @@ impl Shots {
 
     /// Takes the picture that was asked for.
     pub fn captured(&mut self, image: Image) -> Result<(), String> {
+        self.asked_again = 0;
         match self.pending.take() {
             Some(Pending::Picture(name)) => self.save(name, &image),
             Some(Pending::Rest(name)) => {
