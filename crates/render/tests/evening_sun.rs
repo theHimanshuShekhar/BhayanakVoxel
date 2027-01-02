@@ -258,6 +258,52 @@ fn a_gentle_slope_at_a_low_sun_is_evenly_lit_from_step_to_step() {
 }
 
 #[test]
+fn dune_ripples_keep_their_light_and_shade() {
+    // Ripples of sand 16 Voxels long and 2 high. A sun at 45 degrees is over their steepest side,
+    // so none shades another: what differs along a ripple is the slope that faces the sun.
+    let sand = Material(MaterialTable::built_in().by_name("sand").unwrap().id);
+    let mut store = BrickStore::new();
+    for x in -32..320_i32 {
+        for z in -96..96 {
+            let phase = x.rem_euclid(16) as f32 / 16.0;
+            let top = (2.0 * (phase * std::f32::consts::TAU).sin()).round() as i32;
+            for y in top - 6..=top {
+                store.set(VoxelCoord([x, y, z]), Some(sand));
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let camera = Camera::looking_at([60.0, 230.0, 0.0], [140.0, -12.0, 0.0]);
+    const SIZE: u32 = 256;
+    let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
+    gpu.set_sun(sun(45.0));
+    gpu.set_sun_and_sky_only(true);
+    gpu.render_upscaled(&camera);
+    let signals = gpu.read_light_signals();
+    // The sun's weight summed, and the pixels, at each place along a ripple.
+    let mut places = [(0.0_f64, 0_u32); 16];
+    for i in 0..SIZE * SIZE {
+        let Some(hit) = trace(&scene, &pixel_ray(&camera, (i % SIZE, i / SIZE), SIZE)) else {
+            continue;
+        };
+        let (x, z) = (hit.voxel[0], hit.voxel[2]);
+        if hit.t < 190.0 || !(20..290).contains(&x) || !(-70..70).contains(&z) {
+            continue;
+        }
+        let place = &mut places[x.rem_euclid(16) as usize];
+        place.0 += f64::from(signals[i as usize][3]);
+        place.1 += 1;
+    }
+    assert!(places.iter().all(|p| p.1 > 50), "{places:?}");
+    let means = places.map(|(sum, count)| sum / f64::from(count));
+    let least = means.iter().copied().fold(f64::MAX, f64::min);
+    let most = means.iter().copied().fold(0.0, f64::max);
+    println!("sun along a ripple: {least:.3} to {most:.3}");
+    // 3.7 with the window normal, 1.6 with the fitted plane.
+    assert!(most / least >= 2.5, "{means:.3?}");
+}
+
+#[test]
 fn a_level_border_does_not_tilt_the_ground_away_from_the_sun() {
     // The gentle slope with deep ground, drawn finer near an eye high over it. The border between
     // the levels cuts through the ground: by it a column of the coarser level has ground under the

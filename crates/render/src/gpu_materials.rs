@@ -39,13 +39,19 @@ const LOOSE_GROUND: [&str; 11] = [
     "dry grass",
 ];
 
+/// The loose ground that lies in dunes. Their ripples are real relief a few Voxels long, which the
+/// fitted plane would iron flat (`takes_ground_plane` in sun.wgsl).
+const DUNE_SAND: [&str; 2] = ["sand", "red sand"];
+
 /// The third number of a Material's fourth `vec4`: 1, 2 for one that stands in water, 3 for one
-/// of the ground cover (grass, flowers and the like), 4 for loose ground.
+/// of the ground cover (grass, flowers and the like), 4 for loose ground, 5 for the loose ground of dunes.
 fn defined_as(id: u16, name: &str, waterlogged: bool) -> f32 {
     if waterlogged {
         2.0
     } else if planet_gen::planet::COVER_MATERIALS.contains(&Material(id)) {
         3.0
+    } else if DUNE_SAND.contains(&name) {
+        5.0
     } else if LOOSE_GROUND.contains(&name) {
         4.0
     } else {
@@ -74,7 +80,7 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
                 d.ior,
                 // Defined, 2 for a Material that stands in water (`is_waterlogged` in
                 // water.wgsl), 3 for one of the ground cover (`is_ground_cover` in trace.wgsl)
-                // and 4 for loose ground (`lies_as_ground` in sun.wgsl).
+                // and 4 or 5 for loose ground (`lies_as_ground` in sun.wgsl).
                 defined_as(d.id, &d.name, d.waterlogged),
                 // Only Natural Materials (the ground, rock, crystals) are shaded smooth. Built
                 // ones keep their face normals (a wall is flat, its edges are meant to be hard),
@@ -147,6 +153,8 @@ mod tests {
                 2.0
             } else if cover {
                 3.0
+            } else if DUNE_SAND.contains(&d.name.as_str()) {
+                5.0
             } else if LOOSE_GROUND.contains(&d.name.as_str()) {
                 4.0
             } else {

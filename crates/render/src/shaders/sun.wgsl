@@ -86,6 +86,12 @@ fn lies_as_ground(material: u32) -> bool {
     return material < AIR_MATERIAL && at + 3u < arrayLength(&materials) && materials[at + 3u].z >= 3.0;
 }
 
+// Whether a hit of `material` takes the fitted plane's normal: ground that lies as ground, but
+// not dune sand, whose ripples are real relief that the wide plane would iron flat.
+fn takes_ground_plane(material: u32) -> bool {
+    return lies_as_ground(material) && materials[material * RECORD_VEC4S + 3u].z < 5.0;
+}
+
 // Whether a Voxel of `material` at `level` is the ground's: it lies as ground and is no blade.
 fn is_ground(material: u32, level: u32) -> bool {
     return lies_as_ground(material) && !is_blade(material, level);
@@ -238,7 +244,7 @@ fn ground_about(voxel: vec3<i32>, level: u32) -> Ground {
 // The normal of a hit that takes `part` of the smooth ground's light (`far_share_at`, which is 0
 // for a material that is not smooth): `shading_normal`, turned with distance into the ground's
 // normal over a wide area, without the blades. The sun, the sky's light and ambient occlusion all
-// take it. Where no plane is fitted (rock, wood, a step of several Voxels, a level cut) it is
+// take it. Where no plane is fitted (dune sand, rock, wood, a step of several Voxels, a level cut) it is
 // `smooth_normal`'s with the blades left out, on the ground under a blade.
 //
 // There is one `smooth_normal` call, with its arguments chosen first: each call is long to compile.
@@ -252,7 +258,7 @@ fn far_normal(hit: Hit, part: f32) -> vec3<f32> {
     var ground: Ground;
     ground.fitted = false;
     if part > 0.0 {
-        if lies_as_ground(hit.material) {
+        if takes_ground_plane(hit.material) {
             ground = ground_about(voxel, hit.level);
         }
         if ground.fitted {
