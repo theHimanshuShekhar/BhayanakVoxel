@@ -26,6 +26,11 @@ pub(crate) struct Picture {
 pub(crate) struct Writing(JoinHandle<()>);
 
 impl Writing {
+    /// Whether the picture is on disk, or has been given up.
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
     /// Waits until the picture is on disk, or has been given up.
     pub fn finish(self) {
         if self.0.join().is_err() {

@@ -23,12 +23,9 @@ pub const SLIDE: f32 = 0.4;
 pub const TOAST_IN: f32 = 0.5;
 pub const TOAST_STAYS: f32 = 4.5;
 /// Blocks close over the screen and open again between the menu and a World (#832).
-#[allow(dead_code, reason = "the block wipe is #832")]
 pub const WIPE: f32 = 1.0;
 /// A saved picture stays, and fades to the next (#832). The fade stays with Reduce motion.
-#[allow(dead_code, reason = "the saved pictures are #832")]
 pub const PICTURE_STAYS: f32 = 9.0;
-#[allow(dead_code, reason = "the saved pictures are #832")]
 pub const PICTURE_FADE: f32 = 1.3;
 
 /// A movement curve.
