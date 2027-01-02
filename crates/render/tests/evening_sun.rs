@@ -10,6 +10,10 @@ use render::{Camera, Offscreen, Scene, Sun, camera};
 
 /// A natural Material, so shaded with smooth normals.
 const STONE: Material = Material(1);
+/// Grassy soil: loose ground, whose far normal is that of the slope it lies on.
+const SOIL: Material = Material(3);
+/// Wood, which makes trunks and not ground.
+const WOOD: Material = Material(19);
 /// The sun's elevation in these tests, in degrees: low, but over the slope's own angle.
 const LOW: f32 = 35.0;
 /// The camera's tangent of half its vertical field of view (70 degrees).
@@ -22,7 +26,7 @@ fn slope_store() -> BrickStore {
     for x in 0..128 {
         for z in -32..96 {
             for y in -4..=x / 4 {
-                store.set(VoxelCoord([x, y, z]), Some(STONE));
+                store.set(VoxelCoord([x, y, z]), Some(SOIL));
             }
         }
     }
@@ -130,7 +134,7 @@ fn slope_half_too_coarse() -> Scene {
     for x in 0..256 {
         for z in 0..64 {
             for y in -8..=x / 4 {
-                store.set(VoxelCoord([x, y, z]), Some(STONE));
+                store.set(VoxelCoord([x, y, z]), Some(SOIL));
             }
         }
     }
@@ -143,7 +147,7 @@ fn slope_half_too_coarse() -> Scene {
                 for y in 0..8_u8 {
                     for z in 0..8_u8 {
                         if ground(bx * 8 + i32::from(x), by * 8 + i32::from(y)) {
-                            brick.set([x, y, z], Some(STONE));
+                            brick.set([x, y, z], Some(SOIL));
                         }
                     }
                 }
@@ -210,7 +214,7 @@ fn gentle_store() -> BrickStore {
         for z in -96..96 {
             let top = (-x).div_euclid(12);
             for y in top - 4..=top {
-                store.set(VoxelCoord([x, y, z]), Some(STONE));
+                store.set(VoxelCoord([x, y, z]), Some(SOIL));
             }
         }
     }
@@ -251,6 +255,56 @@ fn a_gentle_slope_at_a_low_sun_is_evenly_lit_from_step_to_step() {
     let most = means.iter().copied().fold(0.0, f64::max);
     println!("sun along a step: {least:.3} to {most:.3}");
     assert!(least > 0.0 && most / least <= 1.2, "{means:.3?}");
+}
+
+#[test]
+fn trunks_on_the_ground_do_not_tilt_its_light() {
+    // A flat floor with a row of trunks, the sun high beyond them. Ground a little before the
+    // row has trunks in some of the columns that its normal is fitted to.
+    let mut store = BrickStore::new();
+    for x in -32..320_i32 {
+        for z in -96..96 {
+            for y in -4..1 {
+                store.set(VoxelCoord([x, y, z]), Some(SOIL));
+            }
+            if (150..152).contains(&x) {
+                for y in 1..9 {
+                    store.set(VoxelCoord([x, y, z]), Some(WOOD));
+                }
+            }
+        }
+    }
+    let scene = Scene::new(&store, None);
+    let camera = Camera::looking_at([60.0, 230.0, 0.0], [140.0, -12.0, 0.0]);
+    const SIZE: u32 = 256;
+    let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
+    gpu.set_sun(sun(66.0));
+    gpu.set_sun_and_sky_only(true);
+    gpu.render_upscaled(&camera);
+    let signals = gpu.read_light_signals();
+    // The sun's weight summed, and the pixels: on the open floor and before the trunks, outside
+    // their shadow, which is 4 Voxels long on the other side.
+    let (mut open, mut near) = ((0.0_f64, 0_u32), (0.0_f64, 0_u32));
+    for i in 0..SIZE * SIZE {
+        let Some(hit) = trace(&scene, &pixel_ray(&camera, (i % SIZE, i / SIZE), SIZE)) else {
+            continue;
+        };
+        let (x, y, z) = (hit.voxel[0], hit.voxel[1], hit.voxel[2]);
+        if hit.t < 190.0 || y != 0 || !(-70..70).contains(&z) {
+            continue;
+        }
+        let place = match x {
+            80..120 => &mut open,
+            138..147 => &mut near,
+            _ => continue,
+        };
+        place.0 += f64::from(signals[i as usize][3]);
+        place.1 += 1;
+    }
+    assert!(open.1 > 100 && near.1 > 100, "{open:?} {near:?}");
+    let (open, near) = (open.0 / f64::from(open.1), near.0 / f64::from(near.1));
+    println!("sun on the floor: open {open:.3}, before the trunks {near:.3}");
+    assert!((near / open - 1.0).abs() < 0.03, "open {open}, near {near}");
 }
 
 /// A floor (top at y = 1) with a wall 5 Voxels thick and, beside it, one 1 Voxel thick, both 24

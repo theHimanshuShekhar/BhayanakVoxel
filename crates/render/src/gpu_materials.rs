@@ -22,13 +22,32 @@ use materials::{Category, MaterialTable};
 /// `vec4<f32>`s per Material record.
 pub const RECORD_VEC4S: usize = 4;
 
+/// The Materials of loose ground, which lies on the ground's own slope (`lies_as_ground` in
+/// sun.wgsl). Rock and wood are not among them: they also make boulders, cliffs and trunks, whose
+/// faces have directions of their own.
+const LOOSE_GROUND: [&str; 11] = [
+    "soil",
+    "grassy soil",
+    "clay",
+    "gravel",
+    "sand",
+    "red sand",
+    "snow",
+    "mud",
+    "peat",
+    "podzol",
+    "dry grass",
+];
+
 /// The third number of a Material's fourth `vec4`: 1, 2 for one that stands in water, 3 for one
-/// of the ground cover (grass, flowers and the like).
-fn defined_as(id: u16, waterlogged: bool) -> f32 {
+/// of the ground cover (grass, flowers and the like), 4 for loose ground.
+fn defined_as(id: u16, name: &str, waterlogged: bool) -> f32 {
     if waterlogged {
         2.0
     } else if planet_gen::planet::COVER_MATERIALS.contains(&Material(id)) {
         3.0
+    } else if LOOSE_GROUND.contains(&name) {
+        4.0
     } else {
         1.0
     }
@@ -54,8 +73,9 @@ pub fn pack(table: &MaterialTable) -> Vec<[f32; 4]> {
                 d.transparency,
                 d.ior,
                 // Defined, 2 for a Material that stands in water (`is_waterlogged` in
-                // water.wgsl) and 3 for one of the ground cover (`is_ground_cover` in trace.wgsl).
-                defined_as(d.id, d.waterlogged),
+                // water.wgsl), 3 for one of the ground cover (`is_ground_cover` in trace.wgsl)
+                // and 4 for loose ground (`lies_as_ground` in sun.wgsl).
+                defined_as(d.id, &d.name, d.waterlogged),
                 // Only Natural Materials (the ground, rock, crystals) are shaded smooth. Built
                 // ones keep their face normals (a wall is flat, its edges are meant to be hard),
                 // and so do Lights (the lamps; lava is Natural). A Piece that a player places is
@@ -127,6 +147,8 @@ mod tests {
                 2.0
             } else if cover {
                 3.0
+            } else if LOOSE_GROUND.contains(&d.name.as_str()) {
+                4.0
             } else {
                 1.0
             };
@@ -134,6 +156,10 @@ mod tests {
         }
         let seagrass = table.by_name("seagrass").unwrap();
         assert_eq!(record(&packed, seagrass.id)[3][2], 2.0);
+        for name in LOOSE_GROUND {
+            let d = table.by_name(name).unwrap();
+            assert!(record(&packed, d.id)[3][2] >= 3.0, "{name}");
+        }
     }
 
     #[test]

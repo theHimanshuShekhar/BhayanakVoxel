@@ -19,7 +19,9 @@
 // The normal is not `smooth_normal`'s. Its window of 5 Voxels is flat between two steps of a
 // gentle slope and tilted at each step, and at a low sun the cosine on it swings by half and more:
 // wavy dark and light lines along the slope. A plane fitted to the ground's height in columns some
-// Voxels apart has no such lines, and reads less.
+// Voxels apart has no such lines, and reads less. Only loose ground and grass take the plane
+// (`lies_as_ground`): rock and wood also make boulders and trunks, which it would turn from the
+// sun, so they keep `smooth_normal`'s.
 
 // How many output pixels a level-0 Voxel covers at the hit's distance: none of this at
 // `FAR_SUN_NONE` or more, all of it at `FAR_SUN_FULL` or fewer.
@@ -77,10 +79,16 @@ fn far_sun_share(ray: Ray, hit: Hit) -> f32 {
     return far_share_at(hit, camera_distance(ray, hit));
 }
 
-// Whether a Voxel of `material` at `level` is ground: solid, and no blade and no leaf.
+// Whether a Voxel of `material` lies on the ground's own slope: loose ground, or the cover that
+// grows or is painted on it (`gpu_materials.rs`).
+fn lies_as_ground(material: u32) -> bool {
+    let at = material * RECORD_VEC4S;
+    return material < AIR_MATERIAL && at + 3u < arrayLength(&materials) && materials[at + 3u].z >= 3.0;
+}
+
+// Whether a Voxel of `material` at `level` is the ground's: it lies as ground and is no blade.
 fn is_ground(material: u32, level: u32) -> bool {
-    return material < AIR_MATERIAL && !is_blade(material, level)
-        && (is_ground_cover(material) || transmission(material) == 0.0);
+    return lies_as_ground(material) && !is_blade(material, level);
 }
 
 // How many steps along the unit step `up` from `at` the top Voxel of the ground is (negative:
@@ -200,7 +208,7 @@ fn ground_about(voxel: vec3<i32>, level: u32) -> Ground {
 // The normal of a hit that takes `part` of the smooth ground's light (`far_share_at`, which is 0
 // for a material that is not smooth): `shading_normal`, turned with distance into the ground's
 // normal over a wide area, without the blades. The sun, the sky's light and ambient occlusion all
-// take it. Where no plane can be fitted (the side of a wall or a rock, a level cut) it is
+// take it. Where no plane is fitted (rock, wood, a step of several Voxels, a level cut) it is
 // `smooth_normal`'s with the blades left out, on the ground under a blade.
 //
 // There is one `smooth_normal` call, with its arguments chosen first: each call is long to compile.
@@ -214,7 +222,9 @@ fn far_normal(hit: Hit, part: f32) -> vec3<f32> {
     var ground: Ground;
     ground.fitted = false;
     if part > 0.0 {
-        ground = ground_about(voxel, hit.level);
+        if lies_as_ground(hit.material) {
+            ground = ground_about(voxel, hit.level);
+        }
         if ground.fitted {
             if part >= 1.0 {
                 return ground.normal;
