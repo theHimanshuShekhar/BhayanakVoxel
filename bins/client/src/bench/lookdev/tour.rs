@@ -40,6 +40,8 @@ use super::run::Options;
 
 mod aim;
 mod forests;
+#[cfg(test)]
+mod probe806;
 pub(crate) mod sheet;
 mod shoot;
 #[cfg(test)]

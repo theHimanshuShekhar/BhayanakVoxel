@@ -999,6 +999,18 @@ impl Planet {
                 .offset
     }
 
+    /// Throwaway probe (#806): the ground's height above the sea at `point` with the detail of a
+    /// brick sampled `size` Voxels apart.
+    #[doc(hidden)]
+    pub fn probe806_ground(&self, point: [f64; 3], size: f64, cache: &mut PictureGround) -> f64 {
+        let cache = &mut cache.0;
+        let fields = self.map.fields_at_sized(point, size, &mut cache.warp);
+        fields.elevation
+            + self
+                .relief_at(point, distance(point), fields, size, cache)
+                .offset
+    }
+
     /// Picture-only: the ground's height and the river's or lake's water above the sea at `point`
     /// (negative infinity where there is none), in Voxels, as the Voxels of a level 0 brick have
     /// them (but for caves, Formations and Plants).
