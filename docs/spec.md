@@ -264,11 +264,13 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 - **Cutting a tree loose** is a job spread over ticks (trial of 2027-01-02, CPU only: [`debris-trees-trial-695.md`](research/debris-trees-trial-695.md)). A redwood of 25M Voxels started to fall 1.8 s after the cut with 7 workers and 7.6 s with one. The slowest tick on the main thread was 4.4 ms, and the slowest physics step 2.9 ms.
   - The tree stands until the job ends. One tick then takes it out of the ground and adds the falling body.
   - The tree is found from the seed. The search may pass through places above the cut that a neighbouring Plant took, but the body takes only the tree's own Voxels.
-  - An Edit to the falling tree waits for the job and then goes to the body. In the job's first one or two ticks every Edit waits, because the tree is not known yet. Any other Edit happens at once.
+  - **Edits on a falling tree** (decided 2027-01-02): an Edit made before the fall starts goes with the tree. Once the tree moves, it cannot be edited until it has landed and is ground again, like all Debris (#18). In the job's first one or two ticks every Edit waits, because the tree is not known yet. Edits elsewhere happen at once.
   - Changed ground bricks move into the store through a queue, never all in one tick. Limits and threads come from the `machine` crate.
-  - **Still open:** who gets a Voxel that two trees claim (about 1%). Not tested: drawing, the network, collision with the real Voxel ground, two fellings at once, and a slower machine.
+  - **Voxels that two trees claim** (about 1%) go to the falling tree. A check then drops any pieces of the neighbour that are left hanging; if it does not fit in the 8 ms step, it is spread over several. This is a default (2027-01-02) and may change.
+  - Not tested: drawing, the network, collision with the real Voxel ground, two fellings at once, and a slower machine.
 - Fracture by hardness. A felled tree is the exception: its body is marked as one that does not fracture, so it stays whole when it lands.
 - Merging back after ~3 s at rest.
+- **Saving** (2027-01-02, ADR 0010): a Save keeps each falling piece with its place and speed, and the fall goes on when the World opens again.
 - One client-only particle system: dust and Voxel-sized rubble, never replicated (#138).
 - Players are pushed by and can ride Debris.
 - TLAS instances for Debris: each body keeps an **object-local 8³ brick grid** anchored at its origin and traced as **one instanced BLAS**, never resampled into the Planet's grid (#136). The ~1,000 live-Debris cap stays.

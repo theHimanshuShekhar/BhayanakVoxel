@@ -1,6 +1,6 @@
 # An Edit journal for durability, and undo by restored bricks
 
-Status: accepted, 2026-11-10 (the plan review, #165). Amended 2026-12-27, 2026-12-30 and 2027-01-01, below; the one of 2026-12-30 puts off Kept ground and migrations until 1.0.
+Status: accepted, 2026-11-10 (the plan review, #165). Amended 2026-12-27, 2026-12-30, 2027-01-01 and 2027-01-02, below; the one of 2026-12-30 puts off Kept ground and migrations until 1.0.
 
 Decided in the plan review of 2026-11-10. Both parts amend ADR 0003, which stands otherwise: clients generate terrain and the server replicates Edit operations.
 
@@ -102,3 +102,13 @@ Options we did not take:
 - **Copy today's methods to the GPU exactly:** every river stays where it is, but it is the most work, and some methods may not suit a GPU.
 - **Drop costly small details:** faster still, but a poorer world.
 - **Merge first and show pictures later:** a rejected change could already have other work built on it.
+
+## Amended 2027-01-02: falling pieces are saved
+
+Decided with the user on 2027-01-02, for Debris (#695).
+
+**The fall goes on.** The Save keeps each falling piece with its Voxels, its place and its speed. When the World opens again, the piece falls on from there. Where no player is near, it is paused like everything else (the rule of 2026-12-27) and carries on when one returns.
+
+- A piece is stored **in the same transaction as the ground it was cut from**, so that nothing is ever in both places or in neither.
+- **After a crash** the fall may start again from the cut, and the piece may land somewhere else.
+- **A giant makes the Save larger until it has landed,** by up to about 30 million Voxels. Neither that size nor the time to save and close with a giant in the air is measured yet; #860 measures both.
