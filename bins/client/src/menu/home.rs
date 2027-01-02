@@ -348,6 +348,9 @@ impl Home {
                 let mut focused = false;
                 for (place, world) in worlds.iter().enumerate() {
                     let detail = match &world.problem {
+                        Some(save::SaveError::Busy(_)) => {
+                            "Busy: the disk has not finished with it yet".into()
+                        }
                         Some(problem) => problem.to_string(),
                         None => format!(
                             "{} km · played {}",

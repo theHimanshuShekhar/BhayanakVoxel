@@ -14,5 +14,5 @@ pub use pictures::{PICTURES_KEPT, keep_picture, pictures_of};
 pub use schema::{BodyRecord, ClockRecord, DivergedBrick, JournalRecord, Meta, SCHEMA_VERSION};
 pub use writer::{
     JOURNAL_FLUSH, OpenedSave, Save, SaveError, SaveOpen, SaveSummary, create, create_new,
-    find_or_create, list, open,
+    find_or_create, is_busy, list, open,
 };

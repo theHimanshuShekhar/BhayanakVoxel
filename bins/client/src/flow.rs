@@ -404,6 +404,12 @@ impl App {
 
     /// Reads Home's Worlds and pictures again, once no picture is still being written.
     fn refresh_home(&mut self) {
+        // A World listed as busy is read again once its old writer has ended (#856).
+        if self.menus.home.worlds.iter().any(|world| {
+            matches!(world.problem, Some(save::SaveError::Busy(_))) && !save::is_busy(&world.dir)
+        }) {
+            self.menus.stale = true;
+        }
         if !self.menus.stale
             || self
                 .writing_picture
@@ -417,11 +423,15 @@ impl App {
             self.menus.home.message = Some("There is no folder for Worlds on this machine.".into());
             return;
         };
-        match save::list(&root) {
-            Ok(worlds) => self.menus.home.worlds = worlds,
-            Err(error) => {
-                self.menus.home.worlds = Vec::new();
-                self.menus.home.message = Some(format!("Cannot read the Worlds: {error}"));
+        // While a Save waits to be written, its writer may be closing the database, which a read
+        // would wait for. Home shows no Worlds then, and reads them after (#856).
+        if self.menus.unsaved.is_none() {
+            match save::list(&root) {
+                Ok(worlds) => self.menus.home.worlds = worlds,
+                Err(error) => {
+                    self.menus.home.worlds = Vec::new();
+                    self.menus.home.message = Some(format!("Cannot read the Worlds: {error}"));
+                }
             }
         }
         let pictures = self

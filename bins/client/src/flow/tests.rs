@@ -387,6 +387,64 @@ fn a_change_of_planet_whose_save_cannot_be_written_goes_home_and_keeps_it() {
     assert_eq!(on_disk(&dir).last_seq, 1);
 }
 
+#[test]
+fn a_world_whose_old_writer_has_not_ended_is_busy_until_it_has_and_can_then_be_opened() {
+    let root = data_root("busy");
+    let planet = PlanetConfig::pinned();
+    let bodies = [save::BodyRecord {
+        body: net::BodyId::HOME,
+        kind: "planet".into(),
+        numbers: String::new(),
+        radius: planet.radius,
+        map_size: 1,
+    }];
+    let meta = |id: &str| save::Meta::new(id, "Slow", planet.seed, "");
+    let mut save = save::create_new(&root, meta, &bodies).expect("a Save");
+    let dir = save.database().parent().expect("its folder").to_path_buf();
+    // A disk that does not take the close, which writes the players and the clock.
+    let lock = Connection::open(save.database()).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    save.set_close_wait(Duration::from_millis(100));
+    assert!(save.finish().is_err(), "the disk is held");
+
+    // While the Save waits to be written, Home does not read the Worlds.
+    let mut app = at_home(&root);
+    app.menus.unsaved = Some(Unsaved {
+        save,
+        why: "slow".into(),
+    });
+    app.step_menus(0.016);
+    assert!(app.menus.home.worlds.is_empty());
+
+    // The player gives the changes up: the World is there, busy, and cannot be chosen.
+    assert!(!app.choose(Choice::Discard, true));
+    app.step_menus(0.016);
+    let listed = &app.menus.home.worlds;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Slow");
+    assert!(
+        matches!(listed[0].problem, Some(save::SaveError::Busy(_))),
+        "{:?}",
+        listed[0].problem
+    );
+    assert!(app.menus.home.last().is_none(), "no Continue");
+
+    // The disk answers. The frames of Home alone bring the World back.
+    drop(lock);
+    let began = Instant::now();
+    while app.menus.home.last().is_none() {
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "still busy: {:?}",
+            app.menus.home.worlds
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        app.step_menus(0.016);
+    }
+    assert_eq!(app.menus.home.last().map(|world| &world.dir), Some(&dir));
+    assert!(save::open(&dir).is_ok());
+}
+
 /// Plays until the server has answered every Edit, and so has handed each to the Save's writer.
 fn answered(app: &mut App) {
     let began = Instant::now();

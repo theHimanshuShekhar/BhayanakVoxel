@@ -45,7 +45,8 @@ pub enum SaveError {
     },
     Corrupt(String),
     Write(String),
-    /// A writer that was told to give up has not ended yet, so its Save is not opened again.
+    /// A writer that no [`Save`] holds any more has not ended yet, so its Save is not opened
+    /// again, and [`list`] does not read it.
     Busy(PathBuf),
 }
 
@@ -397,12 +398,43 @@ const CLOSE_WAIT: Duration = Duration::from_secs(30);
 /// How long [`open`] waits for a writer that was left behind to end.
 const LEFT_BEHIND_WAIT: Duration = Duration::from_secs(2);
 
-/// The writer threads that no [`Save`] holds any more but that have not ended, each with its
-/// database: those of a discarded Save, and of one dropped while its close failed.
-static LEFT_BEHIND: Mutex<Vec<(PathBuf, JoinHandle<()>)>> = Mutex::new(Vec::new());
+/// What [`list`] says of a Save whose database it must not read.
+#[derive(Clone)]
+struct Listed {
+    name: String,
+    seed: u64,
+    radius: i32,
+}
 
-fn left_behind() -> MutexGuard<'static, Vec<(PathBuf, JoinHandle<()>)>> {
+/// A writer thread that no [`Save`] holds any more but that has not ended: that of a discarded
+/// Save, or of one dropped while its close failed.
+struct LeftBehind {
+    /// Its database.
+    path: PathBuf,
+    listed: Listed,
+    thread: JoinHandle<()>,
+}
+
+static LEFT_BEHIND: Mutex<Vec<LeftBehind>> = Mutex::new(Vec::new());
+
+fn left_behind() -> MutexGuard<'static, Vec<LeftBehind>> {
     LEFT_BEHIND.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The Save of the database at `path`, while a writer that was left behind still has it. Those
+/// that have ended are forgotten here. Nothing is read from the disk.
+fn left_behind_at(path: &Path) -> Option<Listed> {
+    let mut left = left_behind();
+    left.retain(|writer| !writer.thread.is_finished());
+    left.iter()
+        .find(|writer| writer.path == path)
+        .map(|writer| writer.listed.clone())
+}
+
+/// Whether a writer that was left behind still has the Save in `dir`: [`list`] says
+/// [`SaveError::Busy`] of it, and [`open`] does not open it. Cheap enough to ask every frame.
+pub fn is_busy(dir: &Path) -> bool {
+    left_behind_at(&database_path(dir)).is_some()
 }
 
 /// Waits until no writer that was left behind has the database at `path`. One that is still there
@@ -410,12 +442,8 @@ fn left_behind() -> MutexGuard<'static, Vec<(PathBuf, JoinHandle<()>)>> {
 fn wait_for_the_writers_left_behind(path: &Path) -> Result<(), SaveError> {
     let began = Instant::now();
     loop {
-        {
-            let mut left = left_behind();
-            left.retain(|(_, thread)| !thread.is_finished());
-            if !left.iter().any(|(of, _)| of == path) {
-                return Ok(());
-            }
+        if left_behind_at(path).is_none() {
+            return Ok(());
         }
         if began.elapsed() >= LEFT_BEHIND_WAIT {
             return Err(SaveError::Busy(path.to_path_buf()));
@@ -454,6 +482,8 @@ pub struct Save {
     errors: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
     path: PathBuf,
+    /// For the list, if the writer is left behind.
+    listed: Listed,
     flags: Arc<Flags>,
     close_wait: Duration,
 }
@@ -462,6 +492,7 @@ impl Save {
     fn start(
         conn: Connection,
         path: PathBuf,
+        listed: Listed,
         players: BTreeMap<u8, PlayerRecord>,
         clocks: BTreeMap<BodyId, (f64, f64)>,
     ) -> Self {
@@ -482,6 +513,7 @@ impl Save {
             errors,
             thread: Some(thread),
             path,
+            listed,
             flags,
             close_wait: CLOSE_WAIT,
         }
@@ -610,8 +642,17 @@ impl Save {
         let (reply, _) = mpsc::channel();
         let _ = self.send(SaveCommand::Shutdown(reply));
         if let Some(thread) = self.thread.take() {
-            left_behind().push((self.path.clone(), thread));
+            self.leave_behind(thread);
         }
+    }
+
+    /// Records a writer that has not ended, so that nothing reads or opens its Save till then.
+    fn leave_behind(&self, thread: JoinHandle<()>) {
+        left_behind().push(LeftBehind {
+            path: self.path.clone(),
+            listed: self.listed.clone(),
+            thread,
+        });
     }
 
     /// For tests: how long [`Save::finish`] waits for the writer.
@@ -638,7 +679,7 @@ impl Drop for Save {
             && let Some(thread) = self.thread.take()
         {
             // It writes once more when its channel closes: nothing else opens the Save till then.
-            left_behind().push((self.path.clone(), thread));
+            self.leave_behind(thread);
         }
     }
 }
@@ -696,6 +737,14 @@ fn create_database(
     Ok(conn)
 }
 
+/// The home body's radius in Voxels, 0 without one.
+fn home_radius(bodies: &[BodyRecord]) -> i32 {
+    bodies
+        .iter()
+        .find(|body| body.body == BodyId::HOME)
+        .map_or(0, |body| body.radius)
+}
+
 /// Creates a new Save in `dir` with `meta` and `bodies`; refuses to overwrite an existing one.
 pub fn create(dir: &Path, meta: &Meta, bodies: &[BodyRecord]) -> Result<Save, SaveError> {
     let path = database_path(dir);
@@ -704,7 +753,15 @@ pub fn create(dir: &Path, meta: &Meta, bodies: &[BodyRecord]) -> Result<Save, Sa
     }
     fs::create_dir_all(dir).map_err(|e| io_error("cannot make the Save folder", e))?;
     match create_database(&path, meta, bodies) {
-        Ok(conn) => Ok(Save::start(conn, path, BTreeMap::new(), BTreeMap::new())),
+        Ok(conn) => {
+            let listed = Listed {
+                name: meta.name.clone(),
+                seed: meta.seed,
+                radius: home_radius(bodies),
+            };
+            let (players, clocks) = (BTreeMap::new(), BTreeMap::new());
+            Ok(Save::start(conn, path, listed, players, clocks))
+        }
         Err(error) => {
             let _ = fs::remove_file(&path);
             let _ = fs::remove_file(path.with_extension("db-wal"));
@@ -771,6 +828,11 @@ pub fn open(dir: &Path) -> Result<OpenedSave, SaveError> {
         .find(|clock| clock.body == BodyId::HOME)
         .or_else(|| clocks.first())
         .cloned();
+    let listed = Listed {
+        name: raw.meta.name.clone(),
+        seed: raw.meta.seed,
+        radius: home_radius(&bodies),
+    };
     let loaded = LoadedSave {
         meta: raw.meta,
         bodies,
@@ -786,7 +848,7 @@ pub fn open(dir: &Path) -> Result<OpenedSave, SaveError> {
         .into_iter()
         .map(|clock| (clock.body, (clock.seconds, clock.day_length)))
         .collect();
-    let save = Save::start(conn, path, player_map, clock_map);
+    let save = Save::start(conn, path, listed, player_map, clock_map);
     Ok(OpenedSave { save, loaded })
 }
 
@@ -886,6 +948,9 @@ pub struct SaveSummary {
 
 /// Every Save under `data_root`, the one played last first. A Save that cannot be read or is of
 /// another version is listed with its [`SaveSummary::problem`]; nothing is written to it.
+///
+/// This waits for no writer that was left behind: the database of one is not opened at all, and
+/// the Save is listed with [`SaveError::Busy`] until [`is_busy`] says it has ended.
 pub fn list(data_root: &Path) -> Result<Vec<SaveSummary>, SaveError> {
     let mut summaries: Vec<SaveSummary> = save_dirs(data_root)?.into_iter().map(summary).collect();
     summaries.sort_by(|a, b| b.played.cmp(&a.played).then_with(|| a.id.cmp(&b.id)));
@@ -917,6 +982,15 @@ fn summary(dir: PathBuf) -> SaveSummary {
         played,
         problem: None,
     };
+    // An old writer that closes locks the file: a read would wait for it, on the frame thread,
+    // and then call a healthy Save damaged (#856).
+    if let Some(listed) = left_behind_at(&path) {
+        summary.name = listed.name;
+        summary.seed = listed.seed;
+        summary.radius = listed.radius;
+        summary.problem = Some(SaveError::Busy(path));
+        return summary;
+    }
     let read = read_meta_raw(&path).and_then(|raw| {
         summary.name = raw.meta.name.clone();
         summary.seed = raw.meta.seed;
