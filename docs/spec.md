@@ -32,8 +32,8 @@ BhayanakVoxel is a hobby / tech-demo voxel game. Its **Planets** are fully voxel
 | Player | Walk, run, crouch, jump, swim, stamina-limited climbing, and fly up to 50 m/s. The capsule sweeps against Voxels, with the same code on client and server. Over-shoulder third person. Zoom by scroll or a cinematic key. A voxel humanoid avatar. | [Choose character controller, camera & Zoom control](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/16) |
 | Network | **Clients generate terrain; the server replicates only ~24 B Edit operations Planet-wide.** The server is authoritative at 60 Hz. The transport is **iroh if its prototype passes, otherwise renet** (decided 2026-11-11, ADR 0003 as amended); the `net` crate hides it behind the message protocol. Every message has one binary format, the **wire codec** (`net::codec`, which documents the layout; [#182](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/182)): little-endian, fixed-width, decoded without panics or allocation. It carries a **protocol version**, and any change to the bytes takes a new one: each end of a connection says its version first and refuses another, and each Journal entry is written with it. An Edit names its body (the home Planet, the one there is today). Join and brick-hash checks. Single-player runs the real server in-process over a loopback that carries the same bytes, and can delay, lose and reorder them from a seed for tests. | [ADR 0003](https://github.com/theHimanshuShekhar/bhayanakvoxel/blob/main/docs/adr/0003-client-generated-terrain-edit-ops.md), [Choose network architecture](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/11) |
 | Persistence | One SQLite `world.db` per world. Every accepted Edit is appended to a journal as it is applied; a checkpoint of the diverged bricks every ~1 min lets the journal be truncated. Backups about an hour, a day and a week old. **Until 1.0 Saves are disposable:** an update that changes the land or the save schema moves them to "Deleted worlds" for 30 days. From 1.0 on they last: the generated land within about 16 m of every Edit is stored too (Kept ground), with migrations and a Backup before every generator change (ADR 0010, amended 2026-12-27 and 2026-12-30). A ~2 GB client cache. | [Choose save format & world persistence](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/17) |
-| Debris | Connectivity flood fill. rapier3d with parry3d `Voxels` colliders, simulated on the server. Fracture by hardness. Debris merges back after ~3 s at rest. ≤ ~1,000 live pieces, each ≤ 500 m³. Each body keeps an object-local 8³ brick grid and is traced as one instanced BLAS (amended by #136). | [Choose Debris detection & physics](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/18) |
-| Fluids | A server-side cellular automaton (fill levels, granular sand) with 26-direction radial down. Rivers and the ocean simulate near players. 20 Hz, ≤ 2M active Voxels, ≤ 4 ms. Rivers have spring and sink cells, and placed water is finite (amended by #136). | [Choose Fluid simulation model](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/19) |
+| Debris | 5 cm Voxels. A connectivity search by whole bricks; a felled tree is found from the generator. rapier3d on the server with **simple collision shapes** (boxes for small pieces, a coarse shape for trees), not parry3d `Voxels`. Fracture by hardness, except felled trees. Debris merges back after ~3 s at rest. ≤ ~1,000 live pieces, each ≤ 500 m³ (4M Voxels); a felled tree ≤ about 30M Voxels (2027-01-02, #172). Each body keeps an object-local 8³ brick grid and is traced as one instanced BLAS (amended by #136). | [Choose Debris detection & physics](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/18) |
+| Fluids | Simulated on the server, with 26-direction radial down. **Water in 10 cm cells, written back as 5 cm Voxels; sand in 5 cm Voxels** (2027-01-02, #172). The method for water is chosen by a trial with pressure or momentum. Rivers and the ocean simulate near players. 20 Hz, about 50,000 active water cells, ≤ 4 ms. Rivers have spring and sink cells, and placed water is finite (amended by #136). | [Choose Fluid simulation model](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/19) |
 | Dev loop | A PR per ticket; the orchestrating agent merges on green CI and review (while CI is off: on our own test runs, [`agents/ci.md`](agents/ci.md)), and the dev playtests. The public repo runs fmt/clippy and the tests in cargo-nextest shards (#263), a Linux+Windows determinism hash matrix, lavapipe golden images, and a Windows `.exe` artifact. A `needs-benchmark` label triggers `client bench` on the 4090 (run by the agent over SSH), `needs-stream-bench` the full-size real-time streaming run. Until the home Planet is optimised, no PR waits for the 4090: it runs after the merge, once per group, and speed, memory and FLIP are recorded. Low-end runs are paused (2027-01-01; what blocks is in [`agents/benchmarking.md`](agents/benchmarking.md)). The real-time run is also made once per group of 3 to 4 merged tickets (owner, 2026-11-28; `docs/agents/benchmarking.md`). The streaming bench gates frame time, frame-thread CPU time, holes and soft misses on the full-size Planet (see M1a). | [Choose build, test & playtest loop](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/13) |
 
 ## Milestones
@@ -57,7 +57,7 @@ Every Milestone is **done** only when all of the following hold:
       - then the underground with ores: [#298](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/298), [#300](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/300), [#285](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/285);
       - then new places: [#299](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/299), [#301](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/301), [#303](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/303), [#207](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/207), [#304](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/304).
    6. **Physics and flowing water.** They count as part of the world (2027-01-01).
-      - First the throwaway prototype ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172)). It needs only the CPU, so it can start at once. It shows whether both work at 5 cm, and the dev decides from its report.
+      - The throwaway prototype ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172)) is done, and its results changed M3 and M4 (2027-01-02). Two short trials follow, on the CPU only: cutting loose a giant tree, before Debris, and water with pressure, before flowing water.
       - Then **Debris** (M3, [#695](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/695)): what is cut loose falls and breaks, and a felled tree comes down.
       - Then **flowing water,** with lava and sand (M4, [#696](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/696)).
 
@@ -196,7 +196,7 @@ Its world block runs inside M1a's order, after the lighting and before gameplay 
 - **Undo** of a player's own last ~32 Edits (#138, ADR 0010). It needs the server's brick snapshots, so it comes after saves.
 - The **Piece catalogue** grows to 50 or more as data: walls, slabs, stairs, posts, fences, roofs, window and door frames, lamps (ADR 0011). It comes after #171 and is #682.
 
-A throwaway **Debris and Fluids prototype** at 5 cm ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172); CPU only, on the real brick store) measures active Voxels per millisecond, so that M3 and M4 are known to be feasible as specified, or re-specified, before they are built.
+A throwaway **Debris and Fluids prototype** at 5 cm ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172); CPU only, on the real brick store) measured whether M3 and M4 are feasible. They were not as specified, so both are re-specified below (2027-01-02). Reports: [`debris-trial-172.md`](research/debris-trial-172.md) and [`fluids-trial-172.md`](research/fluids-trial-172.md).
 
 **M1b-2: Light transport**
 - Glossy reflections, glass (one layer, #136) and transparency, transparent water, and volumetric fog with god rays. *Water's showcase look comes first, in M1b-1 ([`docs/water.md`](water.md), ADR 0014, 2026-12-10): a mirror reflection and a shallow see-through without refraction. What stays here for water is refraction, transparent shadows, the view from under the water, and the sea opened to the depth light reaches.* *The Weather's ground fog and mist are built in the cloud pass, not here ([`docs/clouds.md`](clouds.md), #325); whether any other volumetric fog or god rays stay in M1b-2 is not decided.*
@@ -257,9 +257,12 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 **When** (2027-01-01): with the home Planet's world and visuals, before M2. Snapshot replication, "consistent across clients" and the second player in the playtest wait for M2. The time limits are recorded and are met in step 2 of *Order of the work*.
 
 **Scope**
-- The connectivity flood fill (1M-Voxel budget).
-- rapier3d with parry3d `Voxels` and temporary terrain colliders.
-- Fracture by hardness. A felled tree is the exception: it falls as one piece and stays whole when it lands (M7, *Felling a tree*).
+- **Voxels stay 5 cm** (2027-01-02, #172). A coarser grid closes thin cuts and removes leaves.
+- **Finding what is loose:** a connectivity search by whole bricks. It goes down first and stops at the ground, so a thing that still holds is usually proved held in under 3 ms. Its budget is the same number as the largest body, 500 m³ or 4M Voxels. The old 1M budget could never find a body between the two.
+- **Felled trees** have their own way to be found and their own limit, about 30M Voxels, so that every tree falls as one piece, the giant redwood (25M) too. See *Felling a tree* in M7.
+- **Collision shapes:** rapier3d with one box or a few for a small piece, and a coarse shape for a tree. 5 cm `Voxels` colliders are too slow: one oak took 47 ms a step. Mass comes from the 5 cm Voxels, not from the shape. A tree may sink slightly into the ground or float a little above it. The terrain's own collider is open too.
+- **Trial before the build:** the cost of cutting loose a tree of 25 to 30M Voxels, whether it can be spread over ticks without a stall, and a tree shape under 8 ms a step that looks acceptable. None of this is shown yet.
+- Fracture by hardness. A felled tree is the exception: its body is marked as one that does not fracture, so it stays whole when it lands.
 - Merging back after ~3 s at rest.
 - One client-only particle system: dust and Voxel-sized rubble, never replicated (#138).
 - Players are pushed by and can ride Debris.
@@ -268,6 +271,7 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 
 **Acceptance**
 - With **1,000 live Debris** the server step stays ≤ ~8 ms and client BLAS/TLAS updates stay within 1 ms.
+- Felling the largest tree causes no stall, and its step stays within the same ~8 ms.
 - Over budget, the oldest and farthest Debris merge early.
 - Debris state is consistent across clients.
 
@@ -278,19 +282,24 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 **When** (2027-01-01): after M3, with the home Planet's world and visuals, before M2. Delta replication and M2's network gates wait for M2, and the sound of water waits for [#675](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/675). The time limits are recorded and are met in step 2 of *Order of the work*.
 
 **Scope**
-- The cellular automaton: fill levels for water and lava, granular sand, 26-direction down.
+- **Water and lava in 10 cm cells** with fill levels, written back as 5 cm Voxels (2027-01-02, #172). 2M active Voxels at 5 cm took 22 to 190 ms a step. Down is one of 26 directions.
+- **Granular sand in 5 cm Voxels.** It behaved well and comes to rest at 33° to 46°.
+- **The flow method is open.** In the prototype's cellular automaton nothing pushes from above, so a breached pond drained about 100 times too slowly at any budget. A short trial of a method with pressure or momentum comes before the build and decides it.
+- **Thin walls:** 10 cm water leaks through walls only 5 cm thick unless an extra rule for each cell face stops it. The same trial tests such a rule.
+- **Rivers:** the generated river section that was tested is flat and does not flow by itself. Whether rivers get a set flow or stay still is decided after the trial.
 - Rivers and the ocean surface simulate near players (~500 m), sleeping elsewhere; the ocean is an infinite source.
 - Interactions: lava + water → rock, sand sinking, currents, and Debris buoyancy and pushing.
 - Path-traced water and lava surfaces. *The look of water's surface (flow, waves, falls, see-through, reflections) comes earlier, in M1b-1 (`docs/water.md`); M4's is the simulated surface.*
 - **Spring and sink cells**: world-map river heads are infinite sources and river mouths drain into the ocean. Placed water is always finite.
 - Water never flows into a brick that is not simulated: at the edge of the active set such bricks act as walls, and the cell is woken later, never dropped.
-- Fluid debug views (active, asleep, source and sink, flow direction), and, as design guidance, parallel per-brick steps with a small serial merge for transfers between bricks.
+- Fluid debug views (active, asleep, source and sink, flow direction), and, as design guidance, parallel per-brick steps. Compare 8-colour bricks with a serial merge for transfers between bricks: colouring was faster in heavy churn and about equal in a breach (#172).
 - The client particle system adds spray and foam (#138).
-- A measured spike for **momentum** ("flux memory") in the CA, against the ≤ 4 ms budget, adopted only if 20 Hz water looks wrong without it.
 - Delta replication.
 
 **Acceptance**
-- 20 Hz CA, ≤ 2M active Voxels, ≤ ~4 ms per tick, and deltas ≤ 20 Hz.
+- 20 Hz, about 50,000 active water cells of 10 cm in ≤ ~4 ms per tick, and deltas ≤ 20 Hz. The trial may change the count.
+- A breached pond empties at a believable speed, and no water is lost.
+- The same start gives the same end at 1, 4 and all threads.
 - Over budget, the farthest regions sleep first.
 - M2 network and perf gates still hold.
 
@@ -338,7 +347,7 @@ Decided 2026-11-11, and widened to PlanetSmith's scope on 2026-12-15. Except for
     - **A Blueprint in Survival** is never pasted: it shows as the player's own Ghost, kept in their player data, which they fill with crafted Pieces at the usual cost. The Ghost marks the Voxels still missing; any Piece that fills them counts.
     - **Creative's building helpers** are two tickets after saves (#62), uploads (#163) and Pieces (#171), the area tools ([#665](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/665)) and then copy, Paste and Blueprints with files ([#666](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/666)): a box or plane of Pieces, fill, hollow and outline with one Material, masked replace, mirror (the plane in the build's own frame), copy and Paste, and Blueprints. A Paste uploads its Clipboard or Blueprint once as a blob named by its hash; the Paste Edit names the blob, a position and a 90° turn, and the server applies it at the Edit rate and replicates it like a snapshot. Helpers queue Edits at the Edit rate with the Ghost showing progress; a server setting can raise it for Creative players up to the tick budget. Blueprints are kept per player on the server under a quota sized from its free disk, with a floor, and export and import as files.
     - **Structural integrity** is not specified yet: only Debris connectivity (M3).
-  - **Felling a tree** (decided 2026-12-23, [#275](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/275)): cut through the trunk with an axe and everything above the cut comes down as one piece. It stays whole when it lands, a trunk with its branches, and is then chopped up for wood like any other Voxels. Some leaves may break off on impact. The fall comes with Debris (M3), the axe with Tools. How the tree's Voxels are found is not decided: the prototype ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172)) compares the connectivity flood fill with the generator working them out again from the seed. Either way the Planet remembers no Plants (ADR 0011).
+  - **Felling a tree** (decided 2026-12-23, [#275](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/275)): cut through the trunk with an axe and everything above the cut comes down as one piece. It stays whole when it lands, a trunk with its branches, and is then chopped up for wood like any other Voxels. Some leaves may break off on impact. The fall comes with Debris (M3), the axe with Tools. **How the tree is found** (2027-01-02, [#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172)): the generator works out again from the seed which Voxels are that tree's. Of those, the ones still there are searched from the cut, which shows that the trunk is cut through and drops loose bits. A plain flood fill felled only 36 of 100 trees: a cut tree can stay held by a neighbour's crown or by sloping ground. Every tree falls, up to about 30M Voxels; that a giant can do so without a stall is tested before it is built. The Planet still remembers no Plants (ADR 0011).
   - **Breaking behaviour** (walls coming down, placed items breaking) is decided later. It works from the Voxels alone: Materials and connectivity, with unsupported parts falling as Debris (M3). The Planet keeps forgetting Pieces and Plants (ADR 0011).
   - **Creatures** (2026-12-15): wildlife and hostile creatures, and dangerous nights. They need an entity model, which does not exist yet; the design spike makes it. The other Planets' animals come with them ([`solar.md`](solar.md), "Life").
   - **An authored chain of goals** gates the rocket and the other Planets (2026-12-15). The spike writes it.
@@ -403,10 +412,9 @@ Of the Vertical slice; the first two items are M7 and M8's, and Waystones, boats
 ## Known risks
 
 - **Snapping a Piece to a build whose Voxels do not remember being Pieces** (ADR 0011). The Piece ticket must show it working on a build picked up again after a reload.
-- **Debris and Fluids at 5 cm are unproven.** The M1b prototype measures them.
+- **Giant trees and large water are unproven** (#172). No collision shape for a tree is shown within 8 ms a step, and no flow method is shown that drains a pond at a believable speed. A trial for each comes before the build.
 - **Generation is 7–8× short of strict full detail at 50 m/s at 5 cm** (about 150 K generated bricks/s against 1.1–1.3 M). Mitigated by speed-scaled LOD (ADR 0009), the Guard, and the streaming bench's soft-miss gate.
 - **Terrain below the world map's ~240 m texels has no precomputed erosion** (ADR 0008). Mitigated by the look-dev prototype and a landscape golden; rivers need a new design in M1b-1.
-- **Voxel-count budgets for Debris and Fluids cover an eighth of the volume at 5 cm** (ADR 0007). M3 and M4 re-tune them.
 - **wgpu's ray queries are experimental.** Mitigated by pinning wgpu and keeping the compute `trace()` fallback.
 - **Every lighting feature is in scope**, and glass complicates denoising. Mitigated by splitting M1a from M1b and comparing against the reference path tracer.
 - **`planet-gen` is the heaviest CPU workload**: dense vegetation, rivers and fantasy features. Mitigated by throughput targets in CI.
