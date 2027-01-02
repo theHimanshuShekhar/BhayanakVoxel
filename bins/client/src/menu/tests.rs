@@ -791,6 +791,17 @@ fn the_keys_reach_every_line_of_home_and_come_back() {
 }
 
 #[test]
+fn a_new_world_is_filled_in_and_three_key_presses_make_it() {
+    let (mut rig, mut home) = home_up(Vec::new());
+    let keys = [Key::ArrowDown, Key::Enter, Key::Enter];
+    let Some(Choice::Create { name, seed, .. }) = home_keys(&mut rig, &mut home, &keys) else {
+        panic!("no World was asked for");
+    };
+    assert!(!name.is_empty());
+    assert_eq!(seed, "7", "the fresh seed");
+}
+
+#[test]
 fn a_click_chooses_a_line_of_home() {
     let (mut rig, mut home) = home_up(Vec::new());
     // The first line of the rail, as drawn for 1280×720.

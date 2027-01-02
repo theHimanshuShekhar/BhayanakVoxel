@@ -395,16 +395,19 @@ impl Home {
         Self::page(ui, "New World", |ui| {
             let s = theme::unit(ui.ctx());
             label(ui, "Name", theme::QUIET);
-            let field = controls::field(ui, name, DEFAULT_NAME);
+            let name_field = controls::field(ui, name, DEFAULT_NAME);
             if first {
-                field.request_focus();
+                name_field.request_focus();
             }
             if let Some((at, _)) = name.char_indices().nth(NAME_CHARS) {
                 name.truncate(at);
             }
             ui.add_space(theme::space::GAP * s);
             label(ui, "Seed (a number or any text)", theme::QUIET);
-            controls::number_field(ui, seed, "a number or any text");
+            let seed_field = controls::number_field(ui, seed, "a number or any text");
+            // Enter in either field makes the World: both are filled in already.
+            create = (name_field.lost_focus() || seed_field.lost_focus())
+                && ui.input(|i| i.key_pressed(Key::Enter));
             if controls::small_button(ui, "Reroll", Kind::Plain).clicked() {
                 *seed = view.fresh_seed.to_string();
             }
@@ -415,7 +418,7 @@ impl Home {
             ui.add_space(theme::space::PAD * s);
             ui.horizontal(|ui| {
                 back = controls::button(ui, "Back", Kind::Plain).clicked();
-                create = controls::button(ui, "Create World", Kind::Primary).clicked();
+                create |= controls::button(ui, "Create World", Kind::Primary).clicked();
             });
         });
         keep_a_focus(ui);
