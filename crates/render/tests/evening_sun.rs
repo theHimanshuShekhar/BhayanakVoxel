@@ -258,6 +258,63 @@ fn a_gentle_slope_at_a_low_sun_is_evenly_lit_from_step_to_step() {
 }
 
 #[test]
+fn a_level_border_does_not_tilt_the_ground_away_from_the_sun() {
+    // The gentle slope with deep ground, drawn finer near an eye high over it. The border between
+    // the levels cuts through the ground: by it a column of the coarser level has ground under the
+    // surface, while the surface itself is held only at the finer one.
+    let mut store = BrickStore::new();
+    for x in -32..320_i32 {
+        for z in -96..96 {
+            let top = (-x).div_euclid(12);
+            for y in top - 40..=top {
+                store.set(VoxelCoord([x, y, z]), Some(SOIL));
+            }
+        }
+    }
+    store.build_lod(1);
+    let bound = render::scene::Bound {
+        centre: [0, 0, 0],
+        radius: 1024,
+    };
+    // Level 1 starts at twice this `d0` from the eye, in the middle of the view.
+    let eye = [60.0, 230.0, 0.0];
+    let scene = Scene::rings(&store, eye, render::lod::Bands::with_d0(125.0), bound).unwrap();
+    let camera = Camera::looking_at(eye, [140.0, -12.0, 0.0]);
+    const SIZE: u32 = 256;
+    let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
+    gpu.set_sun(sun(11.0));
+    gpu.set_sun_and_sky_only(true);
+    gpu.render_upscaled(&camera);
+    let signals = gpu.read_light_signals();
+    let mut far: Vec<f32> = Vec::new();
+    let mut levels = [0_u32; 2];
+    for i in 0..SIZE * SIZE {
+        let Some(hit) = trace(&scene, &pixel_ray(&camera, (i % SIZE, i / SIZE), SIZE)) else {
+            continue;
+        };
+        let (x, z) = (hit.voxel[0], hit.voxel[2]);
+        if hit.t < 190.0 || !(20..290).contains(&x) || !(-70..70).contains(&z) {
+            continue;
+        }
+        levels[hit.level as usize] += 1;
+        far.push(signals[i as usize][3]);
+    }
+    assert!(levels.iter().all(|&n| n > 2000), "{levels:?}");
+    far.sort_by(f32::total_cmp);
+    let median = far[far.len() / 2];
+    let dim = far.iter().filter(|&&w| w < 0.7 * median).count();
+    println!(
+        "levels {levels:?}: median sun {median:.3}, {dim} of {} pixels dim",
+        far.len()
+    );
+    assert!(
+        median > 0.0 && dim * 100 <= far.len(),
+        "{dim} of {} pixels are dim",
+        far.len()
+    );
+}
+
+#[test]
 fn trunks_on_the_ground_do_not_tilt_its_light() {
     // A flat floor with a row of trunks, the sun high beyond them. Ground a little before the
     // row has trunks in some of the columns that its normal is fitted to.

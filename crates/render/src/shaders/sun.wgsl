@@ -91,19 +91,49 @@ fn is_ground(material: u32, level: u32) -> bool {
     return lies_as_ground(material) && !is_blade(material, level);
 }
 
+// Whether the place of the Voxel `voxel` of `level`, in a brick that the level does not list, is
+// solid as a level next to it draws it. By a level border the ground over a column of this level
+// may be held only there, and what the column has under it is not its top.
+fn solid_beside(voxel: vec3<i32>, level: u32) -> bool {
+    var centre = voxel << vec3<u32>(level);
+    if level > 0u {
+        centre += vec3<i32>(1) << vec3<u32>(level - 1u);
+    }
+    var cache = new_brick_cache();
+    for (var l = max(level, 1u) - 1u; l <= min(level + 1u, scene.level_count - 1u); l++) {
+        if l != level && level_can_hold(l, centre) {
+            cache_at_level(&cache, l);
+            if material_at(centre >> vec3<u32>(l), &cache) < AIR_MATERIAL {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // How many steps along the unit step `up` from `at` the top Voxel of the ground is (negative:
 // below), looked for up to `reach` steps away; NO_TOP if it is further. Only bricks of the cache's
-// level are read: past a level cut there is no top, and blades there are not taken for ground.
+// level are read for the ground: past a level cut there is no top (`solid_beside`), and blades
+// there are not taken for ground.
 fn column_top(at: vec3<i32>, up: vec3<i32>, level: u32, reach: i32, cache: ptr<function, BrickCache>) -> i32 {
     var k = 0;
     var step = 0;
+    var before = NO_MATERIAL;
     for (var i = 0; i <= reach; i++) {
-        let ground = is_ground(material_at(at + up * k, cache), level);
+        let material = material_at(at + up * k, cache);
+        let ground = is_ground(material, level);
         if i == 0 {
             step = select(-1, 1, ground);
         } else if ground != (step > 0) {
-            return k - max(step, 0);
+            let top = k - max(step, 0);
+            // The Voxel over the top is this one going up, the one before going down.
+            if select(before, material, step > 0) == NO_MATERIAL
+                && solid_beside(at + up * (top + 1), level) {
+                return NO_TOP;
+            }
+            return top;
         }
+        before = material;
         k += step;
     }
     return NO_TOP;
