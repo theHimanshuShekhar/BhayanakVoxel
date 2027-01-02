@@ -65,7 +65,7 @@ pub(in crate::planet) struct Mark {
     pub(super) at: usize,
     pub(super) material: Material,
     /// `None` for a blade, which fills air; `Some` to take the place of that Material only, the
-    /// ground's surface (level 2), or the water and the bed of the seagrass (#531).
+    /// ground's surface (levels 2 to 4), or the water and the bed of the seagrass (#531).
     pub(super) on: Option<Material>,
 }
 

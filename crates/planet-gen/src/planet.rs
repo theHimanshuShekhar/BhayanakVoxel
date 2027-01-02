@@ -796,7 +796,7 @@ impl Planet {
 
     /// This Planet without the blades of grass (#434), with its ground cover and every other
     /// Plant: for the tests that hold the coarse levels to a downsample of level 0, which the
-    /// blades' own forms (half as tall a count at level 1, paint at level 2) are not.
+    /// blades' own forms (half as tall a count at level 1, paint from level 2) are not.
     pub fn without_blades(mut self) -> Planet {
         self.blades = false;
         self
