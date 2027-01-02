@@ -382,6 +382,8 @@ pub struct Save {
     commands: Sender<SaveCommand>,
     errors: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
+    /// The writer thread panicked: what it held is gone, and no close of this Save succeeds.
+    broken: bool,
     path: PathBuf,
 }
 
@@ -403,6 +405,7 @@ impl Save {
             commands,
             errors,
             thread: Some(thread),
+            broken: false,
             path,
         }
     }
@@ -458,27 +461,46 @@ impl Save {
         }
     }
 
-    /// Checkpoints the writer thread's metadata and closes it: called once, on shutdown.
+    /// Writes what the writer still holds (the Journal, the players, the clocks) and closes it.
+    ///
+    /// When this returns an error nothing has been thrown away: the writer keeps running with
+    /// what it holds, and another call tries again (#832). Calling it after it has succeeded does
+    /// nothing.
     pub fn finish(&mut self) -> Result<(), SaveError> {
         let Some(thread) = self.thread.take() else {
-            return Ok(());
+            return if self.broken {
+                Err(SaveError::Write("the Save writer panicked".into()))
+            } else {
+                Ok(())
+            };
         };
         let (reply, answer) = mpsc::channel();
-        let sent = self.send(SaveCommand::Shutdown(reply));
-        let result = match sent {
-            Err(error) => Err(error),
+        let closed = match self.send(SaveCommand::Shutdown(reply)) {
+            // The writer has ended by itself: after an earlier close that answered too late, or
+            // because it panicked, which the join below tells apart.
+            Err(_) => true,
             Ok(()) => match answer.recv_timeout(Duration::from_secs(30)) {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(SaveError::Write(error)),
-                Err(_) => Err(SaveError::Write(
-                    "the Save writer did not answer shutdown".into(),
-                )),
+                Ok(Ok(())) => true,
+                Ok(Err(error)) => {
+                    self.thread = Some(thread);
+                    return Err(SaveError::Write(error));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.thread = Some(thread);
+                    return Err(SaveError::Write(
+                        "the Save writer did not answer shutdown".into(),
+                    ));
+                }
+                Err(RecvTimeoutError::Disconnected) => false,
             },
         };
-        let joined = thread
-            .join()
-            .map_err(|_| SaveError::Write("the Save writer panicked".into()));
-        result.and(joined)
+        match thread.join() {
+            Ok(()) if closed => Ok(()),
+            _ => {
+                self.broken = true;
+                Err(SaveError::Write("the Save writer panicked".into()))
+            }
+        }
     }
 
     /// Takes the latest write error reported by the writer thread, if one happened since the
@@ -662,21 +684,7 @@ pub fn find_or_create(
     make_meta: impl FnOnce(&str) -> Meta,
     bodies: &[BodyRecord],
 ) -> Result<SaveOpen, SaveError> {
-    let root = saves_root(data_root);
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    match fs::read_dir(&root) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|e| io_error("cannot read a Save folder entry", e))?;
-                let dir = entry.path();
-                if database_path(&dir).is_file() {
-                    dirs.push(dir);
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error("cannot read the Saves folder", error)),
-    }
+    let mut dirs = save_dirs(data_root)?;
     dirs.sort();
     for dir in dirs {
         let path = database_path(&dir);
@@ -693,16 +701,99 @@ pub fn find_or_create(
             loaded: Some(opened.loaded),
         });
     }
+    let save = create_new(data_root, make_meta, bodies)?;
+    Ok(SaveOpen { save, loaded: None })
+}
+
+/// Creates a Save of its own under `data_root/saves`, with a fresh fixed Save id, even when one of
+/// the same seed and radius is there already: "New World" on the menu.
+pub fn create_new(
+    data_root: &Path,
+    make_meta: impl FnOnce(&str) -> Meta,
+    bodies: &[BodyRecord],
+) -> Result<Save, SaveError> {
     let id = loop {
         let id = new_save_id();
         if !save_dir(data_root, &id).exists() {
             break id;
         }
     };
-    let meta = make_meta(&id);
-    let dir = save_dir(data_root, &id);
-    let save = create(&dir, &meta, bodies)?;
-    Ok(SaveOpen { save, loaded: None })
+    create(&save_dir(data_root, &id), &make_meta(&id), bodies)
+}
+
+/// Every folder under `data_root/saves` that holds a Save database.
+fn save_dirs(data_root: &Path) -> Result<Vec<PathBuf>, SaveError> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    match fs::read_dir(saves_root(data_root)) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| io_error("cannot read a Save folder entry", e))?;
+                let dir = entry.path();
+                if database_path(&dir).is_file() {
+                    dirs.push(dir);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("cannot read the Saves folder", error)),
+    }
+    Ok(dirs)
+}
+
+/// What a list of Saves shows about one of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveSummary {
+    /// The Save's folder, for [`open`].
+    pub dir: PathBuf,
+    /// The fixed Save id, which also names its pictures ([`crate::pictures_of`]).
+    pub id: String,
+    pub name: String,
+    pub seed: u64,
+    /// The home body's radius in Voxels; 0 when it cannot be read.
+    pub radius: i32,
+    /// When the database was last written: the last time it was played.
+    pub played: Option<SystemTime>,
+    /// Why this build cannot open it, when it cannot.
+    pub problem: Option<SaveError>,
+}
+
+/// Every Save under `data_root`, the one played last first. A Save that cannot be read or is of
+/// another version is listed with its [`SaveSummary::problem`]; nothing is written to it.
+pub fn list(data_root: &Path) -> Result<Vec<SaveSummary>, SaveError> {
+    let mut summaries: Vec<SaveSummary> = save_dirs(data_root)?.into_iter().map(summary).collect();
+    summaries.sort_by(|a, b| b.played.cmp(&a.played).then_with(|| a.id.cmp(&b.id)));
+    Ok(summaries)
+}
+
+fn summary(dir: PathBuf) -> SaveSummary {
+    let path = database_path(&dir);
+    // Read before the database is opened, which may fold a left-over log into it.
+    let played = [path.clone(), path.with_extension("db-wal")]
+        .iter()
+        .filter_map(|file| fs::metadata(file).and_then(|data| data.modified()).ok())
+        .max();
+    let id = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut summary = SaveSummary {
+        name: id.clone(),
+        id,
+        dir,
+        seed: 0,
+        radius: 0,
+        played,
+        problem: None,
+    };
+    let read = read_meta_raw(&path).and_then(|raw| {
+        summary.name = raw.meta.name.clone();
+        summary.seed = raw.meta.seed;
+        summary.radius = body_radius_ro(&path, BodyId::HOME)?
+            .ok_or_else(|| SaveError::Corrupt("the Save has no home body".into()))?;
+        check_versions(&raw)
+    });
+    summary.problem = read.err();
+    summary
 }
 
 fn new_save_id() -> String {
@@ -943,8 +1034,13 @@ fn writer_loop(
                     if let Err(error) = &result {
                         report(&errors, format!("shutdown checkpoint failed: {error}"));
                     }
+                    let closed = result.is_ok();
                     let _ = reply.send(result);
-                    break;
+                    if closed {
+                        break;
+                    }
+                    // Nothing is thrown away: try again in a while, or when asked again.
+                    flush_deadline = (!journal.is_empty()).then(|| Instant::now() + JOURNAL_FLUSH);
                 }
             },
             Err(RecvTimeoutError::Timeout) => {
