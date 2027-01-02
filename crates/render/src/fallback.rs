@@ -794,6 +794,41 @@ mod tests {
         assert!(watch.lost().is_none());
     }
 
+    /// The tracer makes its pipelines side by side (#806), so a shader that does not compile may
+    /// fail on a thread that has none of the guard's error scopes. The device's handler takes the
+    /// error then, and the guard still says that the build failed.
+    #[test]
+    fn a_shader_that_fails_on_another_thread_fails_the_guarded_build() {
+        if machine::threads() < 2 {
+            return; // The pipelines are made one at a time there.
+        }
+        let (_, device, ..) =
+            crate::request_gpu_for(shared_instance(), None, false, RtBackend::Compute, false)
+                .unwrap();
+        let watch = DeviceWatch::install(&device);
+        let caller = std::thread::current().id();
+        let arrived = std::sync::atomic::AtomicUsize::new(0);
+        let built = guarded(&device, &watch, true, || {
+            machine::par_map(&[(); 2], 1, 2, |()| {
+                // Each piece waits for the other, so that two threads run them.
+                arrived.fetch_add(1, Ordering::SeqCst);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while arrived.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < until {
+                    std::thread::yield_now();
+                }
+                if std::thread::current().id() != caller {
+                    let _ = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("injected"),
+                        source: wgpu::ShaderSource::Wgsl("this is not wgsl".into()),
+                    });
+                }
+            });
+            Ok(())
+        });
+        assert!(built.unwrap_err().contains("alidation"));
+        assert_eq!(watch.error_count(), 1, "no scope took it: the handler did");
+    }
+
     // ---- The Planet's first build, and the rebuilds after it ----
 
     /// The rebuild of a tracer with `injected` put into a hardware target's build, as
