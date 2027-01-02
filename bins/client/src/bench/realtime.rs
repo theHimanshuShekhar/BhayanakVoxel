@@ -4216,17 +4216,15 @@ impl<'a> Session<'a> {
         self.between(&spawn, cap, "the cold start")?;
         let loader_pending_at_first_path = self.world.loader().map_or(0, |l| l.pending);
         paths.push(self.path("flight at 2 m", script.flight, flight(0.0, course.ahead))?);
-        // Throwaway: print this path and stop (never merged).
-        if let Some(low) = paths.last() {
-            println!("{}", serde_json::to_string(low)?);
-            std::process::exit(0);
-        }
         self.between(&spawn, cap, "the flight at 2 m")?;
         paths.push(self.path(
             "flight at 50 m",
             script.flight,
             flight(HIGH_METRES * VOXELS_PER_METRE, course.right),
         )?);
+        // Throwaway: print both flights and stop (never merged).
+        println!("{}", serde_json::to_string(&paths)?);
+        std::process::exit(0);
         self.between(&spawn, cap, "the flight at 50 m")?;
         paths.push(
             self.path("vertical take-off", script.take_off, |_, t| Camera {
