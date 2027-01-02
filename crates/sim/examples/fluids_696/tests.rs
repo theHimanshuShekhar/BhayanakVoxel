@@ -1,7 +1,7 @@
 //! Small checks with known answers.
 
 use crate::flow::largest_group;
-use crate::scenes::{ALIGNED, TILTED, Wall, arms, half_box, through, u_pipe};
+use crate::scenes::{ALIGNED, TILTED, Wall, arms, channel, dam_river, half_box, through, u_pipe};
 use crate::{Method, Opts};
 
 fn opts(threads: usize) -> Opts {
@@ -40,7 +40,11 @@ fn a_box_comes_to_rest_and_sleeps_level_and_tilted() {
         assert!(w.grid.asleep());
         assert_eq!(w.error(), 0);
         // Resting water is not squeezed: under 1 part in 100 is held over full.
-        assert!(w.grid.hidden() < w.grid.volume() / 100, "{}", w.grid.hidden());
+        assert!(
+            w.grid.hidden() < w.grid.volume() / 100,
+            "{}",
+            w.grid.hidden()
+        );
     }
 }
 
@@ -107,4 +111,20 @@ fn the_same_water_at_1_and_4_threads() {
         w.hash()
     };
     assert_eq!(run(1), run(4));
+}
+
+#[test]
+fn a_dam_in_a_set_flow_does_not_squeeze_water() {
+    let mut w = channel(&opts(2), true);
+    dam_river(&mut w);
+    for _ in 0..60 {
+        w.tick();
+        for &id in w.grid.sorted() {
+            for i in 0..512 {
+                let (m, cap) = (w.grid.mass(id, i), w.grid.capacity(id, i));
+                assert!(m <= cap + cap / 2, "{m} in a cell of {cap}");
+            }
+        }
+        assert_eq!(w.error(), 0);
+    }
 }

@@ -286,7 +286,10 @@ pub fn pond(opts: &Opts) {
         if tick % 20 == 0 {
             let out = m3(start.saturating_sub(w.units_where(in_pond)));
             if [200, 600, 1200, 2400].contains(&tick) {
-                println!("  out after {now:.0} s: {out:.1} m3 (weir {:.0} m3)", weir_out(now));
+                println!(
+                    "  out after {now:.0} s: {out:.1} m3 (weir {:.0} m3)",
+                    weir_out(now)
+                );
             }
             if out >= 0.9 * drainable && most.is_none() {
                 most = Some(now);
@@ -331,8 +334,10 @@ pub fn dam(opts: &Opts) {
         let mut marks = vec![2.0, 4.0, 8.0, 12.0];
         let mut out = String::new();
         let mut front: f64 = 0.0;
+        let mut last = 0;
         for tick in 1..=opts.steps.unwrap_or(600) {
             let t = w.tick();
+            last = t.sim.active;
             sum.add(&t);
             front = front.max(t.front_x);
             while marks.first().is_some_and(|&m| front >= m) {
@@ -341,7 +346,7 @@ pub fn dam(opts: &Opts) {
             }
         }
         println!(
-            "dam {name} {}: front{out} farthest {front:.2} m; {}; {}",
+            "dam {name} {}: front{out} farthest {front:.2} m; awake at the end {last}; {}; {}",
             opts.name(),
             sum.line(),
             balance(&w)
@@ -539,7 +544,14 @@ pub enum Wall {
 /// Water on one side of a wall `thick` Voxels thick, starting `at` Voxels along, with a slit of
 /// `slit` Voxels at `slit_at` in it. Returns the water Voxels that got to the far side, and the
 /// Voxels no cell could hold.
-pub fn through(opts: &Opts, kind: Wall, at: f64, thick: i32, slit: i32, slit_at: i32) -> (u64, u64) {
+pub fn through(
+    opts: &Opts,
+    kind: Wall,
+    at: f64,
+    thick: i32,
+    slit: i32,
+    slit_at: i32,
+) -> (u64, u64) {
     let across = move |x: f64, y: f64| {
         let d = match kind {
             Wall::Diagonal => (x + y) * std::f64::consts::FRAC_1_SQRT_2,
@@ -559,7 +571,11 @@ pub fn through(opts: &Opts, kind: Wall, at: f64, thick: i32, slit: i32, slit_at:
             (d < 0.0 && h < 0.6).then_some(WATER)
         }
     });
-    let up = if kind == Wall::Tilted { TILTED } else { ALIGNED };
+    let up = if kind == Wall::Tilted {
+        TILTED
+    } else {
+        ALIGNED
+    };
     let mut w = made(opts, up, [[-1.6, -1.0, -0.6], [1.6, 1.0, 1.4]], rule);
     w.load_box([-1.4, -0.8, -0.4], [1.4, 0.8, 1.0]);
     w.grid.wake_all();
@@ -648,12 +664,24 @@ fn river<'a>(planet: &'a Planet, opts: &Opts, set_flow: bool) -> World<'a> {
         Box::new(|_, old| old),
     );
     w.load_box([-15.0, -14.0, -3.5], [15.0, 14.0, 1.0]);
+    ends(&mut w, 14.2, set_flow);
+    w
+}
+
+/// Holds the water at both ends of a river (past `at` metres up and down): with a set flow the
+/// upper end is a spring and the lower a mouth, without both are endless.
+fn ends(w: &mut World, at: f64, set_flow: bool) {
     let mut holds = Vec::new();
     for (end, hold) in [
         (false, if set_flow { Hold::Add } else { Hold::Both }),
         (true, if set_flow { Hold::Drain } else { Hold::Both }),
     ] {
-        let cells = w.cells_where(|[x, _, _]| if end { x > 14.2 } else { x < -14.2 });
+        let mut cells = w.cells_where(|[x, _, _]| if end { x > at } else { x < -at });
+        // An endless end holds only its full cells. The half-full cells of the surface follow the
+        // ground's Voxel steps unevenly: held, they would pour into each other for ever.
+        if !set_flow {
+            cells.retain(|&(id, i, m)| m == w.grid.capacity(id, i));
+        }
         holds.extend(cells.into_iter().map(|(id, i, m)| (id, i, m, hold)));
     }
     w.holds = holds;
@@ -661,6 +689,22 @@ fn river<'a>(planet: &'a Planet, opts: &Opts, set_flow: bool) -> World<'a> {
         let ex = w.frame.ex;
         w.grid.set_flow(FLOW, ex);
     }
+}
+
+/// A small river with walls, 8 m long, 1 m wide and 0.6 m deep, on the tilted ground.
+/// Used by the tests only.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn channel<'a>(opts: &Opts, set_flow: bool) -> World<'a> {
+    let rule: Rule = Box::new(|[x, y, h], _| {
+        if x.abs() >= 4.0 || y.abs() >= 0.5 || h < -0.6 {
+            Some(SOLID)
+        } else {
+            (h < 0.0).then_some(WATER)
+        }
+    });
+    let mut w = made(opts, TILTED, [[-4.3, -0.8, -0.9], [4.3, 0.8, 1.0]], rule);
+    w.load_box([-4.1, -0.6, -0.7], [4.1, 0.6, 0.8]);
+    ends(&mut w, 3.6, set_flow);
     w
 }
 
@@ -678,7 +722,7 @@ fn river_level(w: &World, from: f64, to: f64) -> (f64, usize) {
     (top.values().sum::<f64>() / n.max(1) as f64, n)
 }
 
-fn dam_river(w: &mut World) {
+pub fn dam_river(w: &mut World) {
     w.edit(&|[x, _, h], old| {
         if (0.0..0.2).contains(&x) && h < 0.8 {
             Some(old.filter(|&m| m != WATER).unwrap_or(SOLID))
@@ -699,18 +743,28 @@ fn breach_river(w: &mut World) {
     w.sink = Some(Box::new(|[_, y, _]| y > 13.0));
 }
 
-pub fn rivers(opts: &Opts) {
+/// `kind` is `set` or `still` and `case` one of the three; anything else runs them all.
+pub fn rivers(opts: &Opts, kind_wanted: &str, case_wanted: &str) {
     let planet = planet();
     let cases: &[bool] = if opts.method == Method::Old {
         &[false]
     } else {
         &[true, false]
     };
+    let all = ["alone", "dammed", "breached"];
     for &set_flow in cases {
-        for case in ["alone", "dammed", "breached"] {
+        if (kind_wanted == "set" && !set_flow) || (kind_wanted == "still" && set_flow) {
+            continue;
+        }
+        for case in all {
+            if all.contains(&case_wanted) && case != case_wanted {
+                continue;
+            }
             let mut w = river(&planet, opts, set_flow);
             let kind = if set_flow { "set flow" } else { "still" };
             let held = w.grid.volume();
+            // The water in a metre of river below the spring: its cross-section.
+            let section = m3(w.units_where(|[x, _, _]| (-14.0..-13.0).contains(&x)));
             let before = (river_level(&w, -4.0, -1.0), river_level(&w, 1.0, 4.0));
             match case {
                 "dammed" => dam_river(&mut w),
@@ -719,17 +773,18 @@ pub fn rivers(opts: &Opts) {
             }
             let mut sum = Sum::default();
             let mut slept = None;
-            // 10 s: a river that wakes is far over budget, so longer runs take hours.
-            for tick in 1..=opts.steps.unwrap_or(200) {
+            // A minute, or until it is at rest.
+            for tick in 1..=opts.steps.unwrap_or(1200) {
                 let t = w.tick();
                 sum.add(&t);
-                if tick % 20 == 0 {
+                if tick == 1 || (tick <= 200 && tick % 20 == 0) || tick % 100 == 0 {
                     println!(
-                        "  {} s: active {} hidden {:.3} m3, sim {:.1} ms",
-                        tick / 20,
+                        "  {kind}, {case}, {:.2} s: awake {}, hidden {:.3} m3, added {:.1} m3, drained {:.1} m3",
+                        f64::from(tick) / 20.0,
                         t.sim.active,
                         m3(w.grid.hidden()),
-                        ms(t.sim.total)
+                        m3(w.added),
+                        m3(w.drained),
                     );
                 }
                 if w.grid.asleep() {
@@ -760,6 +815,14 @@ pub fn rivers(opts: &Opts) {
                 m3(w.drained),
                 balance(&w)
             );
+            if set_flow {
+                let asked = f64::from(FLOW) * section * f64::from(sum.ticks) / 20.0;
+                println!(
+                    "    spring: {section:.2} m2 at {FLOW} m/s asks for {asked:.1} m3 in this time; {:.1} m3 went in, {:.1} m3 was refused",
+                    m3(w.added),
+                    (asked - m3(w.added)).max(0.0),
+                );
+            }
         }
     }
 }
@@ -797,7 +860,10 @@ fn big<'a>(opts: &Opts, what: &str, cells: u32) -> World<'a> {
     let mut w = made(
         opts,
         TILTED,
-        [[-hx - 0.6, -hy - 0.6, -0.6], [hx + 0.6, hy + 0.6, high + 0.6]],
+        [
+            [-hx - 0.6, -hy - 0.6, -0.6],
+            [hx + 0.6, hy + 0.6, high + 0.6],
+        ],
         rule,
     );
     w.load_box([-hx - 0.2, -hy - 0.2, -0.2], [hx + 0.2, hy + 0.2, high]);
@@ -821,6 +887,7 @@ pub fn bench(what: &str, opts: &Opts, cells: u32) {
     let (warm, ticks) = if what == "falling" { (1, 6) } else { (10, 30) };
     let mut rows: [Vec<f64>; 3] = Default::default();
     let (mut active, mut peak, mut faces) = (0, 0, 0.0);
+    let mut work = [0u64; 5];
     let load = load_now();
     for _ in 0..3 {
         let mut w = big(opts, what, cells);
@@ -828,11 +895,14 @@ pub fn bench(what: &str, opts: &Opts, cells: u32) {
             w.tick();
         }
         let mut sum = Sum::default();
+        let before = w.grid.work();
         for _ in 0..ticks {
             let t = w.tick();
             sum.add(&t);
         }
         active = sum.active / u64::from(sum.ticks);
+        let after = w.grid.work();
+        work = std::array::from_fn(|i| (after[i] - before[i]) / u64::from(sum.ticks));
         peak = sum.peak;
         rows[0].push(sum.per_tick(sum.sim));
         rows[1].push(sum.per_tick(sum.write));
@@ -844,12 +914,17 @@ pub fn bench(what: &str, opts: &Opts, cells: u32) {
     }
     let [sim, write, serial] = rows;
     println!(
-        "bench {what} {cells} {} threads {}: active {active} (peak {peak}); sim ms/tick {}; write-back ms/tick {}; serial % {}; face rule {faces:.0} us a brick; load before {load}",
+        "bench {what} {cells} {} threads {}: active {active} (peak {peak}); sim ms/tick {}; write-back ms/tick {}; serial % {}; face rule {faces:.0} us a brick; load before {load}; per tick: cells visited flux {} mass {} speed {}, heads {}, outflow sums {}",
         opts.name(),
         opts.threads,
         middle(sim),
         middle(write),
         middle(serial),
+        work[0],
+        work[1],
+        work[2],
+        work[3],
+        work[4],
     );
 }
 

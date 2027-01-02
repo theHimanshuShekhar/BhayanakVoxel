@@ -52,19 +52,19 @@ pub trait Water {
     /// A river's set flow, in metres a second along a unit vector in grid axes.
     fn set_flow(&mut self, _speed: f64, _dir: [f64; 3]) {}
     fn rebuild_faces(&mut self) {}
-
     fn volume(&self) -> u64 {
         self.sorted()
             .iter()
-            .map(|&id| {
-                (0..512)
-                    .map(|i| self.mass(id, i) as u64)
-                    .sum::<u64>()
-            })
+            .map(|&id| (0..512).map(|i| self.mass(id, i) as u64).sum::<u64>())
             .sum()
     }
 
     /// Water held above what cells can hold: it does not show as Voxels.
+    /// Cells visited by the flux, mass and speed passes, heads and outflow sums worked out,
+    /// since the grid was made.
+    fn work(&self) -> [u64; 5] {
+        [0; 5]
+    }
     fn hidden(&self) -> u64 {
         self.sorted()
             .iter()
@@ -86,11 +86,7 @@ pub fn cell_of(i: usize) -> [i32; 3] {
 pub fn height_order(up: [f64; 3]) -> [[i32; 3]; 8] {
     let mut order: [[i32; 3]; 8] =
         std::array::from_fn(|i| [(i & 1) as i32, (i >> 1 & 1) as i32, (i >> 2 & 1) as i32]);
-    let h = |o: &[i32; 3]| {
-        (0..3)
-            .map(|a| (f64::from(o[a]) + 0.5) * up[a])
-            .sum::<f64>()
-    };
+    let h = |o: &[i32; 3]| (0..3).map(|a| (f64::from(o[a]) + 0.5) * up[a]).sum::<f64>();
     order.sort_by(|a, b| h(a).total_cmp(&h(b)).then(a.cmp(b)));
     order
 }
