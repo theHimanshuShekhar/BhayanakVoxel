@@ -766,6 +766,114 @@ fn a_failed_close_keeps_the_edits_and_a_second_close_writes_them() {
     assert_eq!(loaded.clock.unwrap().seconds, 42.0);
 }
 
+/// Holds the database's write lock, so that the writer waits as on a disk that does not answer.
+fn hold_the_disk(database: &Path) -> Connection {
+    let lock = Connection::open(database).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    lock
+}
+
+/// A Save with one Edit that its writer has not written yet.
+fn with_an_unwritten_edit(dir: &Path) -> Save {
+    let save = save::create(dir, &test_meta("slow"), &test_bodies()).unwrap();
+    let op = EditOp::dig_sphere(VoxelCoord([1, 2, 3]), 2);
+    save.sender()
+        .send(sim::persist::SaveCommand::Append {
+            body: BodyId::HOME,
+            global_seq: 1,
+            bytes: net::encode_journal_entry(1, &op).to_vec(),
+        })
+        .unwrap();
+    save.set_clock(BodyId::HOME, 42.0, 1200.0).unwrap();
+    save
+}
+
+/// A close that took too long and succeeded afterwards is not a failure when it is asked again
+/// (#832).
+#[test]
+fn a_close_that_timed_out_and_then_went_through_succeeds_when_tried_again() {
+    let dir = scratch("slow-close").join("save");
+    let mut save = with_an_unwritten_edit(&dir);
+    let lock = hold_the_disk(save.database());
+    save.set_close_wait(Duration::from_millis(200));
+    assert!(save.finish().is_err(), "the disk is held");
+    save.set_close_wait(Duration::from_secs(30));
+    let freed = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(lock);
+    });
+    // Asked while the first close is still at it.
+    save.finish().unwrap();
+    save.finish().unwrap();
+    freed.join().unwrap();
+    assert_eq!(save::open(&dir).unwrap().loaded.journal.len(), 1);
+}
+
+/// A discarded Save writes nothing that was queued or half done, and is not opened again while its
+/// writer is still there (#832).
+#[test]
+fn a_discarded_save_writes_nothing_and_is_not_opened_while_its_writer_is_stuck() {
+    let dir = scratch("discard").join("save");
+    let mut save = with_an_unwritten_edit(&dir);
+    let lock = hold_the_disk(save.database());
+    save.set_close_wait(Duration::from_millis(100));
+    // One close in the writer's hands and another queued behind it.
+    assert!(save.finish().is_err());
+    assert!(save.finish().is_err());
+    let began = Instant::now();
+    save.discard();
+    assert!(began.elapsed() < Duration::from_secs(1), "discard waited");
+    assert!(
+        matches!(save::open(&dir), Err(SaveError::Busy(_))),
+        "the old writer still has the database"
+    );
+    // The disk answers, late: what the writer was writing is rolled back.
+    drop(lock);
+    let loaded = save::open(&dir).unwrap().loaded;
+    assert!(loaded.journal.is_empty());
+    assert_eq!(loaded.clock, None);
+    assert_eq!(loaded.last_seq, 0);
+}
+
+/// New World makes Saves of one seed and radius: the Planet's control takes the one played last.
+#[test]
+fn of_two_saves_of_a_planet_the_one_played_last_is_found() {
+    let root = scratch("newest");
+    let radius = test_bodies()[0].radius;
+    let mut databases: Vec<PathBuf> = (0..2)
+        .map(|_| {
+            let mut save = save::create_new(
+                &root,
+                |id| Meta::new(id, "Twin", 7, "settings"),
+                &test_bodies(),
+            )
+            .unwrap();
+            save.finish().unwrap();
+            save.database().to_path_buf()
+        })
+        .collect();
+    databases.sort();
+    // The one that sorts first by folder was played longer ago.
+    for (database, seconds) in databases.iter().zip([1000, 2000]) {
+        fs::File::options()
+            .write(true)
+            .open(database)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let found = save::find_or_create(
+        &root,
+        7,
+        radius,
+        |id| Meta::new(id, "Third", 7, "settings"),
+        &test_bodies(),
+    )
+    .unwrap();
+    assert!(found.loaded.is_some());
+    assert_eq!(found.save.database(), databases[1]);
+}
+
 #[test]
 fn a_new_world_is_a_save_of_its_own_and_the_list_puts_the_last_played_first() {
     let root = scratch("list");
