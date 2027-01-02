@@ -1917,7 +1917,7 @@ impl Loader {
             // a region only when its batch is through the GPU and built, and a fast flight had
             // coarse ground under the camera. A family's key is its parent's, one level above the
             // bricks.
-            if (job.near && state.moving())
+            if state.moving()
                 || job.region.as_ref().is_none_or(|region| {
                     region.cpu_only
                         || (region.parts.first()).is_some_and(|p| !outside.maker.takes(p.key.0 - 1))
