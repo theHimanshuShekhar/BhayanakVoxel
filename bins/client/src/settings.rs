@@ -10,6 +10,9 @@
 //!
 //! **Reduce motion** (#830): the menus move nothing. Off by default.
 //!
+//! **Debug window** (#867): the debug panel in play, which F1 shows and hides. On by default; off,
+//! play shows only an fps counter.
+//!
 //! It is one small TOML file, `settings.toml`, in the platform's per-user config directory:
 //! `%LOCALAPPDATA%\BhayanakVoxel\` on Windows (not the roaming `%APPDATA%`: the setting depends on
 //! this machine's GPU, so it must not follow the player to another one), `$XDG_CONFIG_HOME/BhayanakVoxel/` or
@@ -145,7 +148,7 @@ impl GroundSetting {
 }
 
 /// What is kept between launches.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     pub ray_tracing: RayTracing,
@@ -153,6 +156,22 @@ pub struct Settings {
     pub ground: GroundSetting,
     /// The menus arrive, slide and grow at once instead of moving.
     pub reduce_motion: bool,
+    /// The debug panel is up in play.
+    pub debug_window: bool,
+}
+
+// Written out, not derived: the debug window is on by default, and `serde(default)` takes a key
+// that is left out from here.
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            ray_tracing: RayTracing::default(),
+            cloud_quality: CloudSetting::default(),
+            ground: GroundSetting::default(),
+            reduce_motion: false,
+            debug_window: true,
+        }
+    }
 }
 
 impl Settings {
@@ -175,11 +194,14 @@ impl Settings {
              # default), \"gpu\" or \"processor\".\n\
              ground = \"{}\"\n\
              # reduce_motion: true to stop the menus' movement.\n\
-             reduce_motion = {}\n",
+             reduce_motion = {}\n\
+             # debug_window: false to hide the debug panel in play (F1), with only fps shown.\n\
+             debug_window = {}\n",
             self.ray_tracing.name(),
             self.cloud_quality.quality().name(),
             self.ground.name(),
             self.reduce_motion,
+            self.debug_window,
         )
     }
 
@@ -298,6 +320,7 @@ mod tests {
             cloud_quality: CloudSetting::High,
             ground: GroundSetting::Processor,
             reduce_motion: true,
+            debug_window: false,
         };
         compute.save(&path).unwrap();
         // The next launch reads it, and the backend it asks the renderer for is compute.

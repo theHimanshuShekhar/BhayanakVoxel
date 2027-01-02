@@ -1517,7 +1517,8 @@ pub(crate) fn world_map() -> (WorldMap, Duration) {
 }
 
 /// The overlay's egui state. The hotbar is always shown, so it runs every frame; F1 only hides
-/// the debug panel.
+/// the debug panel. In play `Settings::debug_window` says whether that panel is up; `visible` says
+/// it for a flythrough and the menus' test page.
 struct Gui {
     ctx: egui::Context,
     state: egui_winit::State,
@@ -1574,6 +1575,24 @@ impl PlanetPanel {
         }
         Ok(PlanetConfig::from_km(seed, km))
     }
+}
+
+/// The fps counter of play while the debug window is off (#867). It is only painted, so it takes
+/// no input, and it has a dark backing so that it reads over bright and dark ground. `wall_ms` is
+/// the frame time that the debug window's fps comes from.
+fn fps_counter(ctx: &egui::Context, wall_ms: Option<f64>) {
+    let text = wall_ms.filter(|&ms| ms > 0.0).map_or_else(
+        || "fps: n/a".to_string(),
+        |ms| format!("fps: {:.0}", 1e3 / ms),
+    );
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("fps counter"));
+    let painter = ctx.layer_painter(layer);
+    let text = painter.layout_no_wrap(text, egui::FontId::monospace(14.0), egui::Color32::WHITE);
+    let pad = egui::vec2(6.0, 3.0);
+    let at = ctx.content_rect().min + egui::vec2(8.0, 8.0);
+    let backing = egui::Rect::from_min_size(at, text.size() + pad * 2.0);
+    painter.rect_filled(backing, 4.0, egui::Color32::from_black_alpha(170));
+    painter.galley(at + pad, text, egui::Color32::WHITE);
 }
 
 /// Draws the loading screen while a new save's world map is built and its bricks are packed
@@ -2807,6 +2826,7 @@ impl App {
     /// is shown) and applies what the user changed in it.
     fn run_overlay(&mut self) -> Option<egui::FullOutput> {
         let ground_in_use = self.ground_in_use();
+        let play = self.is_play();
         let (Some(window), Some(renderer), Some(gui)) =
             (&self.window, &mut self.renderer, &mut self.gui)
         else {
@@ -2896,6 +2916,9 @@ impl App {
         let can_leave = self.flight_run.is_none() && self.menu_test.is_none();
         let menus = &mut self.menus;
         let mut choice = None;
+        let kept_debug_window = self.settings.debug_window;
+        // Read here, after the menus' pictures have had their say on `visible`.
+        let debug_window = if play { kept_debug_window } else { gui.visible };
         let loading = loading_screen_up(&self.loading);
         let progress = loading.then(|| {
             self.loading_progress
@@ -2914,12 +2937,15 @@ impl App {
                 }
                 menu_test.show(ctx);
             } else if screen == Screen::Home {
-                choice = Self::draw_menus(menus, ctx, false);
+                choice = Self::draw_menus(menus, ctx, false, kept_debug_window);
             } else if let Some(progress) = &progress {
                 loading_screen(ctx, progress, current_planet);
-                choice = Self::draw_menus(menus, ctx, can_leave);
+                choice = Self::draw_menus(menus, ctx, can_leave, kept_debug_window);
             } else {
-                if gui.visible {
+                if play && !debug_window {
+                    fps_counter(ctx, info.timings.wall().average());
+                }
+                if debug_window {
                     overlay::show(ctx, &info, &mut controls);
                     egui::Window::new("Planet")
                         .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
@@ -2972,7 +2998,7 @@ impl App {
                         palette: palette.as_deref_mut(),
                     },
                 );
-                choice = Self::draw_menus(menus, ctx, false);
+                choice = Self::draw_menus(menus, ctx, false, kept_debug_window);
             }
         });
         let laid_out = laying_out.elapsed();
@@ -3152,12 +3178,7 @@ impl App {
     ) {
         if action == Action::ToggleOverlay {
             if pressed && !repeat {
-                if let Some(flying) = &mut self.flying {
-                    // A flythrough's UI is all of it or none (the hotbar too).
-                    flying.hide_ui = !flying.hide_ui;
-                } else if let Some(gui) = &mut self.gui {
-                    gui.visible = !gui.visible;
-                }
+                self.toggle_overlay();
             }
         } else if self.menu_test.is_some() {
             // The keys are the test page's.

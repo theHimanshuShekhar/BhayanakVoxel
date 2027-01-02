@@ -706,6 +706,7 @@ fn home_view<'a>(unsaved: Option<&'a str>) -> View<'a> {
     View {
         now: std::time::SystemTime::UNIX_EPOCH,
         reduce_motion: false,
+        debug_window: true,
         picture: None,
         fresh_seed: 7,
         unsaved,
