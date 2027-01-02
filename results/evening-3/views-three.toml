@@ -1,0 +1,28 @@
+# 0: forest hills, 80 m up. 1: the tour's "forest edge" (sand and lake from high up).
+# 2: near the ground in grass inside the forest. 3: near the ground in a meadow beside a grove.
+[flight]
+fps = 1
+size = [2560, 1440]
+scale = 0.5
+weather = "cumulus"
+clearance = 0
+
+[[key]]
+at = { lat = 46.66750684349906, lon = -174.34368160413266, height = 80 }
+look = { lat = 45.35265512365107, lon = -173.54844622963827, height = 10 }
+time = 0.5
+cover = 0.0
+
+[[key]]
+at = { lat = 45.35265512365107, lon = -173.54844622963827, height = 1.8 }
+look = { bearing = 320, pitch = -6 }
+time = 0.5
+cover = 0.0
+duration = 1
+
+[[key]]
+at = { lat = 46.66750684349906, lon = -174.34368160413266, height = 1.8 }
+look = { bearing = 90, pitch = -6 }
+time = 0.5
+cover = 0.0
+duration = 1
