@@ -29,6 +29,7 @@ mod cloud_pairs;
 mod cold;
 #[cfg(test)]
 mod finder;
+mod judge;
 // As `shots`: its generator record is read by the tests.
 #[cfg_attr(not(test), allow(dead_code))]
 mod province_shots;
