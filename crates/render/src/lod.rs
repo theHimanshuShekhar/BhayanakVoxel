@@ -1111,6 +1111,41 @@ pub fn brick_top(level: usize, coord: BrickCoord) -> f64 {
 /// brick at `coord` of mip `level`: 0 if the camera is inside it.
 #[inline]
 pub fn brick_distance(camera: [f64; 3], level: usize, coord: BrickCoord) -> f64 {
+    let distance = box_distance(camera, level, coord);
+    let Some(view) = IN_PICTURE.get() else {
+        return distance;
+    };
+    let away = view.too_far(level, coord) || (distance > view.near && !view.holds(level, coord));
+    let distance = if away {
+        distance * OUT_OF_PICTURE
+    } else {
+        distance
+    };
+    // Both keep a child from counting as nearer than its parent.
+    distance.max(view.floor)
+}
+
+/// Throwaway (#790): whether the brick is one the picture is judged by: in the picture and with a
+/// part of it from [`InPicture::judged_from`] of the camera, and not past [`InPicture::limit`].
+/// All are without a picture.
+pub fn judged(camera: [f64; 3], level: usize, coord: BrickCoord) -> bool {
+    IN_PICTURE.get().is_none_or(|view| {
+        let near = box_distance(camera, level, coord);
+        let diagonal = (8u64 << level) as f64 * 3f64.sqrt();
+        view.holds(level, coord)
+            && !view.too_far(level, coord)
+            && near + diagonal >= view.judged_from
+    })
+}
+
+/// Throwaway (#790): whether the brick is outside the picture, if there is one.
+pub fn outside_picture(level: usize, coord: BrickCoord) -> bool {
+    IN_PICTURE
+        .get()
+        .is_some_and(|view| !view.holds(level, coord))
+}
+
+fn box_distance(camera: [f64; 3], level: usize, coord: BrickCoord) -> f64 {
     let size = (8u64 << level) as f64;
     let mut sum = 0.0;
     for (&at, &b) in camera.iter().zip(&coord.0) {
@@ -1118,13 +1153,7 @@ pub fn brick_distance(camera: [f64; 3], level: usize, coord: BrickCoord) -> f64 
         let outside = (low - at).max(at - (low + size)).max(0.0);
         sum += outside * outside;
     }
-    let distance = sum.sqrt();
-    match IN_PICTURE.get() {
-        Some(view) if distance > view.near && !view.holds(level, coord) => {
-            distance * OUT_OF_PICTURE
-        }
-        _ => distance,
-    }
+    sum.sqrt()
 }
 
 /// Throwaway (#785): how many times farther a brick outside the picture counts as: three levels
@@ -1150,6 +1179,15 @@ pub struct InPicture {
     pub tan_v: f64,
     /// Voxels from the camera that are kept whole all round.
     pub near: f64,
+    /// Throwaway (#790): nothing counts as nearer than this, in Voxels: ground that no crop shows
+    /// is not loaded fine.
+    pub floor: f64,
+    /// Throwaway (#790): from where the picture is judged, in Voxels ([`judged`]).
+    pub judged_from: f64,
+    /// Throwaway (#790): farther than this from the apex, in Voxels, counts as outside the
+    /// picture. From the apex, not the camera: a distance that jumps as the camera moves would
+    /// make the selection's saved slack stale.
+    pub limit: f64,
 }
 
 static IN_PICTURE: std::sync::OnceLock<InPicture> = std::sync::OnceLock::new();
@@ -1161,6 +1199,11 @@ pub fn keep_in_picture(view: InPicture) {
 }
 
 impl InPicture {
+    #[inline]
+    fn too_far(&self, level: usize, coord: BrickCoord) -> bool {
+        box_distance(self.apex, level, coord) > self.limit
+    }
+
     /// Whether any part of the sphere about the brick is inside the four planes.
     #[inline]
     pub fn holds(&self, level: usize, coord: BrickCoord) -> bool {
@@ -1189,6 +1232,9 @@ mod tests {
             tan_h: 0.6,
             tan_v: 1.0,
             near: 0.0,
+            floor: 0.0,
+            judged_from: 0.0,
+            limit: f64::MAX,
         };
         assert!(view.holds(0, BrickCoord([0, 0, -100])));
         assert!(view.holds(0, BrickCoord([55, 0, -100])));

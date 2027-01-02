@@ -17,8 +17,8 @@
 param(
     [string]$Out = '',
     [string]$AgentDir = (Join-Path $env:USERPROFILE 'bvx-agent'),
-    [double]$SessionMinutes = 510,
-    [double]$HardMinutes = 540,
+    [double]$SessionMinutes = 570,
+    [double]$HardMinutes = 600,
     [string[]]$Runs = @(),
     [string[]]$Settings = @(),
     [int]$Width = 0,
@@ -27,6 +27,9 @@ param(
     [int]$Minutes = 30,
     [switch]$Quick,
     [switch]$NoClips,
+    [switch]$ClipsOnly,
+    [switch]$AtHill,
+    [int]$FillCap = 0,
     [switch]$BuildOnly,
     [switch]$SkipBuild,
     [switch]$DryRun
@@ -159,6 +162,9 @@ try {
         if ($Settings) { $arguments += '--settings', ($Settings -join ',') }
         if ($Quick) { $arguments += '--quick' }
         if ($NoClips) { $arguments += '--no-clips' }
+        if ($ClipsOnly) { $arguments += '--clips-only' }
+        if ($AtHill) { $arguments += '--at-hill' }
+        if ($FillCap -gt 0) { $arguments += '--fill-cap', "$FillCap" }
 
         Write-Host "== $($run.Id) at $([int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $startS) / 60)) min (log: $log)"
         $process = Start-Process -FilePath $client -ArgumentList $arguments -WorkingDirectory $root `

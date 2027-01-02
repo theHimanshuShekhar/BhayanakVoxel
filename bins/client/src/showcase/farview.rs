@@ -10,7 +10,7 @@
 //! **Step 1 (#790).** The runs `<view>-today` and `<view>-step1` compare today's ground with the far
 //! Voxels from 500 m, on the whole 2560 x 1440 frame. They differ in the bricks too (far bushes and
 //! leaf trunks), which a process reads once, so each is a run of its own. Both keep their pictures
-//! in the view's folder, side by side. The forest runs also fly at a hill ([`Approach`]).
+//! in the view's folder, side by side. The forest and mountains runs also fly at a hill ([`Approach`]).
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -38,8 +38,8 @@ use crate::world::World;
 
 /// Planned end of a session, and its hard end, in seconds from its start. Long enough that no
 /// step-1 run is cut when each takes [`RUN_SLACK`] times its guess.
-pub const PLANNED_S: f64 = 510.0 * 60.0;
-pub const HARD_S: f64 = 540.0 * 60.0;
+pub const PLANNED_S: f64 = 570.0 * 60.0;
+pub const HARD_S: f64 = 600.0 * 60.0;
 
 /// The columns of the strip of an old run, of the 2560 that the whole frame has.
 pub const WIDTH: u32 = 960;
@@ -272,14 +272,14 @@ fn step_1_runs() -> Vec<Plan> {
             "mountains",
             "step1-mountains",
             900.0,
-            None,
+            Some(600.0),
         ),
         far(
             "mountains-step1",
             "mountains",
             "step1-mountains",
             500.0,
-            None,
+            Some(450.0),
         ),
         today("grove-today", "grove", "step1-grove", 700.0, None),
         far("grove-step1", "grove", "step1-grove", 450.0, None),
@@ -372,7 +372,7 @@ fn run_end(now: f64, plan: &Plan, soft_end: f64) -> f64 {
 
 const USAGE: &str = "usage: client far-view plan\n       \
     client far-view run --run ID --shots DIR --out DIR --soft-end UNIX --hard-end UNIX\n           \
-    [--width N] [--settings a,b] [--coarser N] [--no-clips] [--quick]\n       \
+    [--width N] [--settings a,b] [--coarser N] [--no-clips] [--clips-only] [--at-hill] [--fill-cap S] [--quick]\n       \
     client far-view index --out DIR";
 
 #[derive(Debug)]
@@ -387,6 +387,13 @@ struct Args {
     /// Only these settings, if not empty (for a proof run on a small machine).
     settings: Vec<String>,
     clips: bool,
+    /// The approach clip alone, with no stills first: only what it shows is loaded.
+    clips_only: bool,
+    /// The still camera over a hill ([`Approach`]) instead of the place's own, with coarse ground
+    /// nearer and farther than what is compared, and a short clip from it.
+    at_hill: bool,
+    /// The most seconds to wait for the view of a still.
+    fill_cap: Option<f64>,
     /// Every bias times this (for a proof run).
     coarser: f32,
     /// Few clip, timing and shimmer frames (for a proof run).
@@ -410,6 +417,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         width: None,
         settings: Vec::new(),
         clips: true,
+        clips_only: false,
+        at_hill: false,
+        fill_cap: None,
         coarser: 1.0,
         quick: false,
     };
@@ -425,6 +435,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--width" => parsed.width = Some(value()?.parse().map_err(|e| format!("{e}"))?),
             "--settings" => parsed.settings = value()?.split(',').map(str::to_string).collect(),
             "--no-clips" => parsed.clips = false,
+            "--clips-only" => parsed.clips_only = true,
+            "--at-hill" => parsed.at_hill = true,
+            "--fill-cap" => parsed.fill_cap = Some(value()?.parse().map_err(|e| format!("{e}"))?),
             "--coarser" => parsed.coarser = value()?.parse().map_err(|e| format!("{e}"))?,
             "--quick" => parsed.quick = true,
             other => return Err(format!("unknown option {other}")),
@@ -519,8 +532,17 @@ fn picture(camera: &Camera, width: u32) -> InPicture {
         tan_h,
         tan_v,
         near: NEAR_M * VOXELS_PER_METRE,
+        floor: 0.0,
+        judged_from: 0.0,
+        limit: f64::MAX,
     }
 }
+
+/// [`Args::at_hill`]: what is compared is from 400 m out. The limit lies past all that is seen: nearer, it draws flat blocks on the horizon. Nearer than 350 m, where the looks
+/// are the same, nothing is loaded finer than at 350 m.
+const HILL_FLOOR_M: f64 = 350.0;
+const HILL_JUDGED_FROM_M: f64 = 400.0;
+const HILL_LIMIT_M: f64 = 12_000.0;
 
 /// The tangents of the half angles of the strip, `margin` degrees past its edges. The strip keeps
 /// the frame's vertical field of view and pixel size, so its half width in tangents is the frame's
@@ -546,7 +568,49 @@ const HILL_FROM_M: f64 = 1150.0;
 /// The least height over the ground on the way, in metres: over the trees.
 const CLEARANCE_M: f64 = 40.0;
 
-/// A straight flight at the ground in the middle of the place's still picture. It comes from the
+/// How an [`Approach`] goes.
+#[derive(Clone, Copy, Debug)]
+struct Way {
+    /// Metres from the camera to the hill at the start, and the least height over it.
+    from_m: f64,
+    least_climb_m: f64,
+    walk_s: f64,
+    walk_mps: f64,
+    flight_s: f64,
+    flight_mps: f64,
+}
+
+impl Way {
+    /// The metres flown after `t` seconds.
+    fn flown_m(&self, t: f64) -> f64 {
+        self.walk_mps * t.min(self.walk_s) + self.flight_mps * (t - self.walk_s).max(0.0)
+    }
+
+    fn seconds(&self) -> f64 {
+        self.walk_s + self.flight_s
+    }
+}
+
+const LONG_WAY: Way = Way {
+    from_m: HILL_FROM_M,
+    least_climb_m: 100.0,
+    walk_s: WALK_S,
+    walk_mps: WALK_MPS,
+    flight_s: FLIGHT_S,
+    flight_mps: FLIGHT_MPS,
+};
+
+/// From 220 m over a hill 930 m ahead, 150 m forward in 10 s: ground crosses the 500 m line.
+const SHORT_WAY: Way = Way {
+    from_m: 930.0,
+    least_climb_m: 220.0,
+    walk_s: 0.0,
+    walk_mps: 0.0,
+    flight_s: 10.0,
+    flight_mps: 15.0,
+};
+
+/// A straight flight at the ground in the middle of the place's still picture, or the first below it. It comes from the
 /// Planet's ground alone, so that every setting and brick variant flies the same path.
 #[derive(Clone, Copy, Debug)]
 struct Approach {
@@ -557,17 +621,18 @@ struct Approach {
     /// in metres.
     above_hill_m: f64,
     lowest_m: f64,
-}
-
-/// The metres flown after `t` seconds.
-fn flown_m(t: f64) -> f64 {
-    WALK_MPS * t.min(WALK_S) + FLIGHT_MPS * (t - WALK_S).max(0.0)
+    way: Way,
 }
 
 impl Approach {
     /// `position` and `forward` are the still camera's; `over_ground` gives the metres that a
     /// position is over the ground.
-    fn new(position: V3, forward: V3, over_ground: &dyn Fn(V3) -> f64) -> Result<Self, String> {
+    fn new(
+        position: V3,
+        forward: V3,
+        over_ground: &dyn Fn(V3) -> f64,
+        way: Way,
+    ) -> Result<Self, String> {
         let v = VOXELS_PER_METRE;
         let add = |a: V3, b: V3, k: f64| -> V3 { std::array::from_fn(|i| a[i] + b[i] * k) };
         let dot = |a: V3, b: V3| a.iter().zip(&b).map(|(a, b)| a * b).sum::<f64>();
@@ -575,17 +640,27 @@ impl Approach {
             let n = dot(a, a).sqrt();
             a.map(|c| c / n)
         };
-        let hill = (1..=5_000)
-            .map(|n| add(position, forward, f64::from(n) * 2.0 * v))
-            .find(|&p| over_ground(p) <= 0.0)
-            .ok_or("no ground in the middle of the picture within 10 km")?;
+        // Looking level or up over a valley there is no ground there: then a degree lower each
+        // try.
+        let down = unit(position);
+        let hill = (0..=30)
+            .find_map(|degrees| {
+                let ray = match degrees {
+                    0 => forward,
+                    _ => unit(add(forward, down, -f64::from(degrees).to_radians().tan())),
+                };
+                (1..=5_000)
+                    .map(|n| add(position, ray, f64::from(n) * 2.0 * v))
+                    .find(|&p| over_ground(p) <= 0.0)
+            })
+            .ok_or("no ground ahead within 10 km")?;
         let up = unit(hill);
         let back = add(position, hill, -1.0);
         let level = unit(add(back, up, -dot(back, up)));
-        let travel = flown_m(WALK_S + FLIGHT_S);
+        let travel = way.flown_m(way.seconds());
         // Climb until the way is clear and the hill is in sight all along it.
-        for climb in (10..=60).map(|n| f64::from(n) * 10.0) {
-            let along = (HILL_FROM_M * HILL_FROM_M - climb * climb).sqrt();
+        for climb in (0..=50).map(|n| way.least_climb_m + f64::from(n) * 10.0) {
+            let along = (way.from_m * way.from_m - climb * climb).sqrt();
             let start = add(add(hill, level, along * v), up, climb * v);
             let forward = unit(add(hill, start, -1.0));
             let at = |m: f64| over_ground(add(start, forward, m * v));
@@ -593,7 +668,7 @@ impl Approach {
                 .step_by(2)
                 .map(|m| at(f64::from(m)))
                 .fold(f64::MAX, f64::min);
-            let seen = (travel as u32..(HILL_FROM_M - 20.0) as u32)
+            let seen = (travel as u32..(way.from_m - 20.0) as u32)
                 .step_by(2)
                 .all(|m| at(f64::from(m)) > 0.0);
             if lowest_m >= CLEARANCE_M && seen {
@@ -602,15 +677,16 @@ impl Approach {
                     forward,
                     above_hill_m: climb,
                     lowest_m,
+                    way,
                 });
             }
         }
-        Err("no clear way at the hill from under 600 m over it".into())
+        Err("no clear way at the hill from under 500 m over the least height".into())
     }
 
     /// The still camera's pose moved to where the flight is after `t` seconds.
     fn pose(&self, still: Pose, t: f64) -> Pose {
-        let m = flown_m(t) * VOXELS_PER_METRE;
+        let m = self.way.flown_m(t) * VOXELS_PER_METRE;
         Pose {
             position: std::array::from_fn(|a| self.start[a] + self.forward[a] * m),
             forward: self.forward,
@@ -716,16 +792,18 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     let ground: &dyn Fn(V3) -> f64 = &ground;
     let noon = flight.pose_at(0.0, Some(ground));
     let low = flight.pose_at(flight.duration(), Some(ground));
-    let approach = if plan.approach && args.clips && todo.steps.iter().any(|s| !s.clips.is_empty())
-    {
+    let clips = args.clips && todo.steps.iter().any(|s| !s.clips.is_empty());
+    let approach = if args.at_hill || (plan.approach && clips) {
         let over_ground = |p: V3| places.over_ground(p);
         let camera = noon.camera();
-        let approach = Approach::new(noon.position, camera.forward(), &over_ground)?;
+        let way = if args.at_hill { SHORT_WAY } else { LONG_WAY };
+        let approach = Approach::new(noon.position, camera.forward(), &over_ground, way)?;
         eprintln!(
-            "{}: clip flies at a hill from {HILL_FROM_M:.0} m to {:.0} m of it, {:.0} m over it at \
-             the start, at least {:.0} m over the ground",
+            "{}: clip flies at a hill from {:.0} m to {:.0} m of it, {:.0} m over it at the start, \
+             at least {:.0} m over the ground",
             plan.id,
-            HILL_FROM_M - flown_m(WALK_S + FLIGHT_S),
+            way.from_m,
+            way.from_m - way.flown_m(way.seconds()),
             approach.above_hill_m,
             approach.lowest_m
         );
@@ -733,8 +811,33 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     } else {
         None
     };
+    // Over the hill: both stills from where the clip starts.
+    let (noon, low) = match approach {
+        Some(path) if args.at_hill => {
+            let over = path.pose(noon, 0.0);
+            let low = Pose {
+                time_of_day: low.time_of_day,
+                ..over
+            };
+            (over, low)
+        }
+        _ => (noon, low),
+    };
+    // The clip's later cameras look the same way from farther on: what they see is within what
+    // its first one sees.
+    let kept = match (args.clips_only, approach) {
+        (false, _) => noon,
+        (true, Some(path)) => path.pose(noon, 0.0),
+        (true, None) => return Err(format!("run {} has no clip to fly at a hill", plan.id).into()),
+    };
     // Before the first change of bands, which builds the scene again with it.
-    render::lod::keep_in_picture(picture(&noon.camera(), width));
+    let mut in_picture = picture(&kept.camera(), width);
+    if args.at_hill {
+        in_picture.floor = HILL_FLOOR_M * VOXELS_PER_METRE;
+        in_picture.judged_from = HILL_JUDGED_FROM_M * VOXELS_PER_METRE;
+        in_picture.limit = HILL_LIMIT_M * VOXELS_PER_METRE;
+    }
+    render::lod::keep_in_picture(in_picture);
     world.set_bands(todo.steps[0].setting.bands(args.coarser))?;
 
     let mut gpu =
@@ -796,6 +899,7 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
         // The wait is cut at the run's end, and in any case early enough to take the pictures
         // before the session's hard end.
         let cap = (end.min(args.hard_end - step.shots_s()) - unix_now()).max(30.0);
+        let cap = args.fill_cap.map_or(cap, |c| cap.min(c));
         // By when the waits of an approach clip are to be over.
         let left = (end.min(args.hard_end - 60.0) - unix_now()).max(30.0);
         let clips_end = Instant::now() + Duration::from_secs_f64(left);
@@ -854,6 +958,22 @@ impl Session<'_> {
         {
             self.gpu.update_scene(self.world.scene(), &update)?;
         }
+        if self.args.clips_only {
+            let dir = self.dir.join(name);
+            std::fs::create_dir_all(&dir)?;
+            let mut whole = true;
+            for &look in step.clips {
+                set_look(look);
+                if let Some(path) = self.approach {
+                    whole &= self.fly(&dir, look, path, clips_end)?;
+                }
+            }
+            set_look(BASE);
+            if whole {
+                std::fs::write(dir.join("done.txt"), "clip\n")?;
+            }
+            return Ok(whole);
+        }
         let camera = self.noon.camera();
         let (full, _) = self.update(&camera, cap)?;
         // The memory cap makes the bands coarser than the setting, and "view full" is judged
@@ -861,9 +981,12 @@ impl Session<'_> {
         let full = full && self.world.stats().coarsening == 0;
         let fill_s = began.elapsed().as_secs_f64();
         eprintln!(
-            "{} {name}: view {} after {fill_s:.0} s",
+            "{} {name}: view {} after {fill_s:.0} s; coarse bricks it is judged by: {}, tree \
+             passes pending: {}",
             self.plan.id,
-            if full { "full" } else { "NOT FULL" }
+            if full { "full" } else { "NOT FULL" },
+            self.world.stats().view_misses,
+            self.world.stats().view_plants
         );
         let dir = self.dir.join(if full {
             name.to_string()
@@ -984,7 +1107,7 @@ impl Session<'_> {
         let name = format!("{}-approach", look.name);
         let to = dir.join(&name);
         std::fs::create_dir_all(&to)?;
-        let seconds = WALK_S + FLIGHT_S;
+        let seconds = path.way.seconds();
         // A proof run takes a few frames, spread over the whole way.
         let frames = if self.args.quick {
             6
@@ -999,7 +1122,13 @@ impl Session<'_> {
         };
         let began = Instant::now();
         let first = path.pose(self.noon, 0.0);
-        self.update(&first.camera(), wait())?;
+        let (full, _) = self.update(&first.camera(), wait())?;
+        eprintln!(
+            "{}: clip's first view {} after {:.0} s",
+            self.plan.id,
+            if full { "full" } else { "NOT FULL" },
+            began.elapsed().as_secs_f64()
+        );
         self.still(&first, &first.camera());
         let mut not_full = 0;
         for n in 0..frames {
@@ -1334,7 +1463,10 @@ mod tests {
             assert_eq!(today.steps[0].setting, TODAY);
             assert_eq!(far.steps[0].setting, STEP_1);
             assert_eq!(today.steps[0].clips, far.steps[0].clips);
-            assert_eq!(!today.steps[0].clips.is_empty(), today.place == "forest");
+            assert_eq!(
+                !today.steps[0].clips.is_empty(),
+                matches!(today.place, "forest" | "mountains")
+            );
         }
         assert!(old_runs().iter().all(|p| p.width == WIDTH && !p.approach));
     }
@@ -1357,7 +1489,7 @@ mod tests {
         let over = move |p: V3| (p.iter().map(|c| c * c).sum::<f64>().sqrt() - radius) / v;
         let position = [0.0, radius + 100.0 * v, 0.0];
         let (sin, cos) = 0.05f64.sin_cos();
-        let path = Approach::new(position, [0.0, -sin, -cos], &over).unwrap();
+        let path = Approach::new(position, [0.0, -sin, -cos], &over, LONG_WAY).unwrap();
         let still = Pose {
             position,
             forward: [0.0, 0.0, -1.0],
@@ -1370,14 +1502,18 @@ mod tests {
                 .map(|(a, b)| (a - b) * (a - b))
                 .sum::<f64>()
         };
-        let (start, end) = (path.pose(still, 0.0), path.pose(still, WALK_S + FLIGHT_S));
+        let (start, end) = (path.pose(still, 0.0), path.pose(still, LONG_WAY.seconds()));
         assert!((away(end.position, start.position).sqrt() / v - 700.5).abs() < 0.1);
         // The hill is where the flight's line meets the ground.
         let hill: V3 = std::array::from_fn(|a| path.start[a] + path.forward[a] * HILL_FROM_M * v);
         assert!(over(hill).abs() < 0.5, "{}", over(hill));
         assert!(path.lowest_m >= CLEARANCE_M && over(end.position) >= CLEARANCE_M);
         assert_eq!(start.forward, end.forward);
-        assert!(Approach::new(position, [0.0, 0.0, -1.0], &over).is_err());
+        assert!(Approach::new(position, [0.0, 1.0, 0.0], &over, LONG_WAY).is_err());
+        let short = Approach::new(position, [0.0, -sin, -cos], &over, SHORT_WAY).unwrap();
+        let moved = away(short.pose(still, 10.0).position, short.start).sqrt() / v;
+        assert!((moved - 150.0).abs() < 0.1, "{moved}");
+        assert!(short.above_hill_m >= 220.0, "{}", short.above_hill_m);
     }
 
     #[test]

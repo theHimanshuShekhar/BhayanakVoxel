@@ -614,6 +614,10 @@ const VIEW_TURN: f64 = 15.0;
 /// Whether the whole of the brick at `level` and `coord` (of the sphere about it) is outside the
 /// view cone from `camera` along `view`, a unit vector. Without a view nothing is.
 fn out_of_view(view: Option<[f64; 3]>, camera: [f64; 3], level: usize, coord: BrickCoord) -> bool {
+    // Throwaway (#790): the far-view pictures load what their picture shows first.
+    if render::lod::outside_picture(level, coord) {
+        return true;
+    }
     let Some(view) = view else {
         return false;
     };
@@ -2010,7 +2014,7 @@ impl Loader {
     /// Whether the brick at `level` and `coord` is in the view cone from `camera` (all are
     /// without a view). A throwaway of the far-view session (#786).
     pub fn in_view(&self, camera: [f64; 3], level: usize, coord: BrickCoord) -> bool {
-        !out_of_view(self.view, camera, level, coord)
+        !out_of_view(self.view, camera, level, coord) && render::lod::judged(camera, level, coord)
     }
 
     /// The Plant passes asked for and not received that are in the view cone from `camera`
