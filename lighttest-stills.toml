@@ -4,8 +4,8 @@
 #   client lookdev --out RUN --test-set
 #
 # `small = true` marks the 8 pictures of the small set (`--small`). The kept views stand where
-# lookdev-close.toml has them. Its places were looked at with generator 35; check them again when
-# GENERATOR_VERSION moves (it is 43 here).
+# lookdev-close.toml has them, except the rock face and the distant snow, which were chosen on
+# generator 45. Check the places again when GENERATOR_VERSION moves.
 
 # Ground cover: the meadow at the Spawn.
 [[shot]]
@@ -52,30 +52,30 @@ cubes = [
   { material = "clear glass", at = [3.0, 1.1] },
 ]
 
-# Place to be replaced: the new rock face waits for GPU-made ground.
+# A rock face with overhangs and vines, in rolling lowland.
 [[shot]]
 name = "rock-face-noon"
 title = "Rock face, noon"
 small = true
-at = { lat = 38.11377, lon = 53.37856, height = 2 }
-look = { bearing = 90, pitch = 0 }
+at = { lat = 8.39809, lon = -94.64872, height = 2 }
+look = { bearing = 285, pitch = 31 }
 sun = 60
 
-# Place to be replaced: the new rock face waits for GPU-made ground.
 [[shot]]
 name = "rock-face-golden"
 title = "Rock face, golden hour"
-at = { lat = 38.11377, lon = 53.37856, height = 2 }
-look = { bearing = 90, pitch = 0 }
+at = { lat = 8.39809, lon = -94.64872, height = 2 }
+look = { bearing = 285, pitch = 31 }
 sun = 8
 
-# Place to be replaced: the new distant snow waits for GPU-made ground.
+# A snow slope under a coastal summit 8 km off, lit by the Moon from behind the right shoulder.
 [[shot]]
 name = "distant-snow-night"
 title = "Distant snow under a full Moon, night"
-at = { lat = 38.11377, lon = 53.37856, height = 2 }
-look = { bearing = 300, pitch = 0 }
+at = { lat = -34.89586, lon = 175.92759, height = 2 }
+look = { bearing = 277, pitch = 11 }
 time = 0.0
+moon_bearing = 140
 
 # The forest.
 [[shot]]
