@@ -28,6 +28,10 @@ use crate::menu::wipe::Wipe;
 /// How long a write that failed in a World stays on the screen after the last time it failed.
 const WARNING_STAYS: Duration = Duration::from_secs(5);
 
+/// Said over a World whose Save writer has panicked (#865).
+const WRITER_STOPPED: &str = "Your changes are no longer saved: saving stopped because of a \
+    fault. Leave this World and open it again to go on. The newest changes will be lost.";
+
 /// Which screen the game is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
@@ -65,6 +69,16 @@ pub(crate) enum Go {
     Home,
 }
 
+/// What Home says after a World whose server thread panicked (#865). `saved`: the World has a
+/// Save, and it closed with nothing left to write.
+pub(crate) fn server_stopped(saved: bool) -> String {
+    let mut said = String::from("Your World was closed: its server stopped because of a fault.");
+    if saved {
+        said.push_str(" Your changes up to the fault are saved.");
+    }
+    said
+}
+
 /// A Save that could not be written, kept until it is, or until the player gives it up.
 pub(crate) struct Unsaved {
     pub save: save::Save,
@@ -90,6 +104,8 @@ pub(crate) struct Menus {
     pub warning: Option<(String, Instant)>,
     /// The World has no Save at all, for want of a folder to keep it in.
     pub not_kept: bool,
+    /// The World's Save writer has panicked: nothing more of it is written.
+    pub writer_stopped: bool,
 }
 
 impl Menus {
@@ -108,17 +124,21 @@ impl Menus {
             world_dir: None,
             warning: None,
             not_kept: false,
+            writer_stopped: false,
         }
     }
 
     /// What is wrong with the saving of the World, said over it: for as long as the World has no
-    /// Save, and for a while after a write that failed.
+    /// Save or its writer is gone, and for a while after a write that failed.
     pub fn world_warning(&self) -> Option<String> {
         if self.not_kept {
             return Some(
                 "This World is not being saved: there is no folder for Worlds on this machine."
                     .into(),
             );
+        }
+        if self.writer_stopped {
+            return Some(WRITER_STOPPED.into());
         }
         self.warning
             .as_ref()
@@ -296,6 +316,7 @@ impl App {
         self.menus.world_dir = None;
         self.menus.warning = None;
         self.menus.not_kept = false;
+        self.menus.writer_stopped = false;
         self.menus.panel = false;
     }
 
@@ -352,6 +373,22 @@ impl App {
         // The World is closed all but for the write: Home says so.
         self.go_home();
         false
+    }
+
+    /// An error that the World cannot go on from. A server that has stopped (its thread
+    /// panicked, #865) closes the World in order and goes Home, which says so
+    /// ([`App::close_save`]); any other error ends the game. Whether the game is to end.
+    pub(crate) fn play_failed(&mut self, error: Box<dyn Error>) -> bool {
+        if self.is_play()
+            && error.downcast_ref::<crate::world::Stopped>()
+                == Some(&crate::world::Stopped::Disconnected)
+        {
+            eprintln!("{error}");
+            self.go_home();
+            return false;
+        }
+        self.error = Some(error);
+        true
     }
 
     /// An error while a World loads: a game started at Home goes back there and says it.
@@ -560,6 +597,12 @@ impl App {
                         picture: menus.backdrop.newest(),
                         fresh_seed: fresh_seed(),
                         unsaved: menus.unsaved.as_ref().map(|unsaved| unsaved.why.as_str()),
+                        // A writer that panicked took what it held with it: trying again could
+                        // only fail the same way (#865).
+                        can_retry: menus
+                            .unsaved
+                            .as_ref()
+                            .is_some_and(|unsaved| !unsaved.save.writer_panicked()),
                     };
                     choice = menus.home.show(ui, &view);
                 });

@@ -150,7 +150,7 @@ fn two_clients_and_the_server_have_identical_bricks_after_overlapping_runs_of_ed
     }
 
     // Stopping joins the thread, after which every message it will ever send is in a channel.
-    let server = server.stop();
+    let server = server.stop().expect("the server thread");
     take_in(&mut first, &first_end, &mut made);
     take_in(&mut second, &second_end, &mut unused);
 

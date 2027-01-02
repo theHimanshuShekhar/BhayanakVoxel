@@ -710,6 +710,7 @@ fn home_view<'a>(unsaved: Option<&'a str>) -> View<'a> {
         picture: None,
         fresh_seed: 7,
         unsaved,
+        can_retry: true,
     }
 }
 

@@ -387,6 +387,120 @@ fn a_change_of_planet_whose_save_cannot_be_written_goes_home_and_keeps_it() {
     assert_eq!(on_disk(&dir).last_seq, 1);
 }
 
+/// Plays until the server has answered every Edit, and so has handed each to the Save's writer.
+fn answered(app: &mut App) {
+    let began = Instant::now();
+    while app.world.as_ref().expect("a World").pending_edits() > 0 {
+        assert!(began.elapsed() < Duration::from_secs(60), "no answer");
+        frame(app);
+    }
+}
+
+/// The game is at Home, says that the server stopped, and the Edit is in the Save (#865).
+fn assert_closed_after_a_server_panic(app: &App, dir: &Path) {
+    assert!(app.world.is_none() && app.server.is_none() && app.save.is_none());
+    assert!(app.error.is_none() && app.menus.unsaved.is_none());
+    assert_eq!(
+        app.menus.home.message,
+        Some(server_stopped(true)),
+        "Home says what happened"
+    );
+    let saved = on_disk(dir);
+    assert_eq!(saved.last_seq, 1);
+    assert!(!saved.bricks.is_empty() || !saved.journal.is_empty());
+}
+
+#[test]
+fn a_server_thread_that_panics_in_play_goes_home_and_keeps_the_edits() {
+    let root = data_root("server-panic");
+    let mut app = at_home(&root);
+    app.enter(PlanetConfig::pinned(), new_world("Server"));
+    wait_for_the_world(&mut app);
+    let dir = the_world_dir(&app);
+    stand(&mut app);
+    dig(&mut app);
+    answered(&mut app);
+    app.server.as_ref().expect("a server").panic_thread();
+    // The next poll hears of it, and the game goes on.
+    let error = app.poll_server().expect_err("the server is gone");
+    assert!(!app.play_failed(error), "the game does not end");
+    assert_eq!(app.menus.screen, Screen::Home);
+    assert_closed_after_a_server_panic(&app, &dir);
+}
+
+#[test]
+fn leaving_a_world_whose_server_thread_panicked_does_not_panic() {
+    let root = data_root("server-panic-close");
+    let mut app = at_home(&root);
+    app.enter(PlanetConfig::pinned(), new_world("Closing"));
+    wait_for_the_world(&mut app);
+    let dir = the_world_dir(&app);
+    stand(&mut app);
+    dig(&mut app);
+    answered(&mut app);
+    app.server.as_ref().expect("a server").panic_thread();
+    // Closed before any poll has heard of it.
+    assert!(app.close_requested());
+    assert!(app.poll_loading().and_then(|()| app.poll_server()).is_ok());
+    assert_closed_after_a_server_panic(&app, &dir);
+}
+
+#[test]
+fn a_save_writer_that_panics_is_warned_of_in_play_and_not_tried_again() {
+    let root = data_root("writer-panic");
+    let mut app = at_home(&root);
+    app.enter(PlanetConfig::pinned(), new_world("Writer"));
+    wait_for_the_world(&mut app);
+    let dir = the_world_dir(&app);
+    stand(&mut app);
+    dig(&mut app);
+    answered(&mut app);
+    let save = app.save.as_ref().expect("a Save");
+    save.flush().expect("the Journal is written");
+    save.panic_writer();
+    assert_eq!(app.menus.world_warning(), None);
+    // As the window's loop does, which looks once a second.
+    std::thread::sleep(Duration::from_millis(1100));
+    app.sync_save(false);
+    let warning = app.menus.world_warning().expect("a warning in play");
+    assert!(warning.contains("no longer saved"), "{warning}");
+    // It stays, and the game goes on.
+    frame(&mut app);
+    app.sync_save(true);
+    app.step_menus(60.0);
+    assert_eq!(app.menus.world_warning(), Some(warning));
+
+    app.go_home();
+    assert!(app.menus.unsaved.is_some(), "the World was not saved");
+    assert_eq!(app.menus.world_warning(), None);
+    // Trying again is not offered: the one button that Enter can press gives the World up.
+    let ctx = egui::Context::default();
+    menu::theme::install_fonts(&ctx);
+    for _ in 0..3 {
+        menu_frame(&mut app, &ctx, vec![]);
+    }
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(
+        menu_frame(&mut app, &ctx, vec![enter]),
+        Some(Choice::Discard)
+    );
+    // Closing the window does not take the choice away from the player, and does not panic.
+    assert!(!app.close_requested());
+    assert!(app.menus.unsaved.is_some());
+    assert!(!app.choose(Choice::Discard, true));
+    assert!(app.menus.unsaved.is_none());
+    assert!(app.close_requested());
+    let saved = on_disk(&dir);
+    assert_eq!(saved.last_seq, 1);
+    assert_eq!(saved.journal.len(), 1);
+}
+
 #[test]
 fn the_game_does_not_end_while_a_save_is_being_made() {
     let mut loads = Loads::default();

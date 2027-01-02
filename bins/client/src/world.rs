@@ -641,6 +641,12 @@ impl World {
         self.edits_made
     }
 
+    /// Edits that the server has not answered yet.
+    #[cfg(test)]
+    pub fn pending_edits(&self) -> usize {
+        self.predictor.pending()
+    }
+
     /// Whether the scene thread has packed the newest Edit made ([`World::edit`]) and this world has
     /// taken it in: the scene that is drawn shows it. Not the same as the wait for it being over,
     /// which a timeout also ends. False before any Edit.

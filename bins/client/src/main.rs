@@ -2188,7 +2188,7 @@ impl App {
             return;
         }
         self.last_save_sync = now;
-        let (nanos, error) = {
+        let (nanos, error, writer_stopped) = {
             let Some(save) = self.save.as_ref() else {
                 return;
             };
@@ -2203,7 +2203,7 @@ impl App {
                 clock.day_length_seconds(),
             );
             let nanos = started.elapsed().as_nanos() as u64;
-            (nanos, save.take_error())
+            (nanos, save.take_error(), save.writer_panicked())
         };
         self.save_costs.sync_calls += 1;
         self.save_costs.sync_nanos += nanos;
@@ -2211,6 +2211,11 @@ impl App {
         if let Some(error) = error {
             eprintln!("Save: {error}");
             self.menus.warning = Some((error, Instant::now()));
+        }
+        // A writer that panicked reports nothing itself, and nothing else would say it (#865).
+        if writer_stopped && !self.menus.writer_stopped {
+            eprintln!("Save: the Save writer stopped; changes are no longer saved");
+            self.menus.writer_stopped = true;
         }
     }
 
@@ -2258,11 +2263,18 @@ impl App {
     }
 
     /// Stops the server, checkpoints the Save and closes its writer, reporting the measured costs
-    /// (#62). A Save that cannot be written is kept in [`Menus::unsaved`] (#832).
+    /// (#62). A Save that cannot be written is kept in [`Menus::unsaved`] (#832). A server
+    /// thread that panicked does not keep the Save from being closed, and Home says what happened
+    /// (#865).
     fn close_save(&mut self) {
         self.sync_save(true);
-        if let Some(handle) = self.server.take() {
-            let mut server = handle.stop();
+        let handle = self.server.take();
+        let had_server = handle.is_some();
+        let stopped = handle.and_then(ServerHandle::stop);
+        let server_panicked = had_server && stopped.is_none();
+        // With no server there is no checkpoint, and none is needed: every Edit that the server
+        // took went to the writer for the Journal as it was applied.
+        if let Some(mut server) = stopped {
             let costs = server.save_costs().clone();
             server.checkpoint_now();
             let avg = |total: u64, count: u64| {
@@ -2284,6 +2296,7 @@ impl App {
                 costs.checkpoint_handoff_max_nanos as f64 / 1000.0,
             );
         }
+        let had_save = self.save.is_some();
         if let Some(mut save) = self.save.take() {
             let closed = save.finish();
             if let Some(error) = save.take_error() {
@@ -2296,6 +2309,10 @@ impl App {
                     save,
                 });
             }
+        }
+        if server_panicked {
+            let saved = had_save && self.menus.unsaved.is_none();
+            self.menus.home.message = Some(flow::server_stopped(saved));
         }
         let costs = &self.save_costs;
         let avg = |total: u64, count: u64| {
@@ -3214,8 +3231,9 @@ impl App {
                 }
                 // Switches between walking and the debug noclip camera.
                 Action::ToggleNoclip if !repeat => {
-                    if let Err(err) = self.toggle_noclip() {
-                        self.error = Some(err);
+                    if let Err(err) = self.toggle_noclip()
+                        && self.play_failed(err)
+                    {
                         event_loop.exit();
                     }
                 }
@@ -3357,8 +3375,9 @@ impl ApplicationHandler for App {
                             } else if self.editor.editing {
                                 if self.editor.tool.mode == EditMode::Dig {
                                     self.digging = true;
-                                } else if let Err(err) = self.edit() {
-                                    self.error = Some(err);
+                                } else if let Err(err) = self.edit()
+                                    && self.play_failed(err)
+                                {
                                     event_loop.exit();
                                 }
                             }
@@ -3400,8 +3419,9 @@ impl ApplicationHandler for App {
                 if self.flying.is_some() {
                     self.fly_the_script(dt);
                 } else if self.walking {
-                    if let Err(err) = self.walk(dt) {
-                        self.error = Some(err);
+                    if let Err(err) = self.walk(dt)
+                        && self.play_failed(err)
+                    {
                         event_loop.exit();
                     }
                 } else {
@@ -3419,8 +3439,8 @@ impl ApplicationHandler for App {
                 let span = self.cpu.start();
                 if self.flying.is_none()
                     && let Err(err) = self.dig_step(dt)
+                    && self.play_failed(err)
                 {
-                    self.error = Some(err);
                     event_loop.exit();
                 }
                 self.cpu.finish(Row::Dig, span, 0.0);
@@ -3462,8 +3482,9 @@ impl ApplicationHandler for App {
                 let recentred = self.recentre();
                 self.cpu.finish(Row::Recentre, span, 0.0);
                 let span = self.cpu.start();
-                if let Err(err) = recentred.and_then(|()| self.stream()) {
-                    self.error = Some(err);
+                if let Err(err) = recentred.and_then(|()| self.stream())
+                    && self.play_failed(err)
+                {
                     event_loop.exit();
                 }
                 self.cpu.finish(Row::Stream, span, 0.0);
@@ -3524,8 +3545,9 @@ impl ApplicationHandler for App {
         if self.finished {
             event_loop.exit();
         }
-        if let Err(err) = self.poll_loading().and_then(|()| self.poll_server()) {
-            self.error = Some(err);
+        if let Err(err) = self.poll_loading().and_then(|()| self.poll_server())
+            && self.play_failed(err)
+        {
             event_loop.exit();
         }
         self.sync_save(false);

@@ -69,6 +69,8 @@ pub struct View<'a> {
     pub fresh_seed: u64,
     /// Why the last World could not be saved, while it is not.
     pub unsaved: Option<&'a str>,
+    /// Whether trying again can save it: not once its writer has panicked.
+    pub can_retry: bool,
 }
 
 /// Home's state between frames.
@@ -109,7 +111,7 @@ impl Home {
     pub fn show(&mut self, ui: &mut Ui, view: &View<'_>) -> Option<Choice> {
         shade(ui);
         if let Some(why) = view.unsaved {
-            return unsaved(ui, why);
+            return unsaved(ui, why, view.can_retry);
         }
         // Esc goes back. Read before the controls, so that a text field cannot keep it.
         if self.page != Page::Rail && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
@@ -562,28 +564,43 @@ fn middle(ui: &mut Ui, key: &str, size: egui::Vec2, add: impl FnOnce(&mut Ui)) {
     controls::panel(&mut child, rect, key, add);
 }
 
-/// The Save that could not be written: nothing is lost while this is up.
-fn unsaved(ui: &mut Ui, why: &str) -> Option<Choice> {
+/// The Save that could not be written. While it can be tried again, nothing is lost while this
+/// is up; a writer that panicked cannot be, and only giving up is offered (#865).
+fn unsaved(ui: &mut Ui, why: &str, can_retry: bool) -> Option<Choice> {
     let mut choice = None;
     middle(ui, "unsaved", vec2(520.0, 300.0), |ui| {
-        label(ui, "Your World is not saved yet.", theme::DANGER);
+        let (title, what_now) = if can_retry {
+            (
+                "Your World is not saved yet.",
+                "Nothing is lost while the game is open. Free some room, or fix what is wrong, \
+                 and try again.",
+            )
+        } else {
+            (
+                "Your World is not saved.",
+                "Saving cannot be started again, so the newest changes are lost. What was saved \
+                 before is still there.",
+            )
+        };
+        label(ui, title, theme::DANGER);
         label(ui, why, theme::TEXT);
-        label(
-            ui,
-            "Nothing is lost while the game is open. Free some room, or fix what is wrong, \
-             and try again.",
-            theme::QUIET,
-        );
+        label(ui, what_now, theme::QUIET);
         let s = theme::unit(ui.ctx());
         ui.add_space(theme::space::PAD * s);
-        let retry = controls::button(ui, "Try again", Kind::Primary);
-        if ui.memory(|m| m.focused().is_none()) {
-            retry.request_focus();
+        if can_retry {
+            let retry = controls::button(ui, "Try again", Kind::Primary);
+            if ui.memory(|m| m.focused().is_none()) {
+                retry.request_focus();
+            }
+            if retry.clicked() {
+                choice = Some(Choice::Retry);
+            }
         }
-        if retry.clicked() {
-            choice = Some(Choice::Retry);
+        let discard = controls::button(ui, "Lose the changes that are not saved", Kind::Danger);
+        if !can_retry && ui.memory(|m| m.focused().is_none()) {
+            discard.request_focus();
         }
-        if controls::button(ui, "Lose the changes that are not saved", Kind::Danger).clicked() {
+        if discard.clicked() {
             choice = Some(Choice::Discard);
         }
     });

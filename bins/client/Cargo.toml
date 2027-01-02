@@ -29,6 +29,9 @@ flip-rs = "=0.1.2"
 [dev-dependencies]
 # The tests of moving between Home and a World make a Save's writes fail, as a full disk would.
 rusqlite = "0.41.0"
+# And they make the server and the Save writer panic (#865): the hooks are in test builds only.
+save = { workspace = true, features = ["test-hooks"] }
+sim = { workspace = true, features = ["test-hooks"] }
 
 # The loader's worker threads run at the lowest priority (src/priority.rs), which the standard
 # library cannot ask for. Both crates are in the build already, through winit.

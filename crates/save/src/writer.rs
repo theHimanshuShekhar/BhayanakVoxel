@@ -424,17 +424,37 @@ fn wait_for_the_writers_left_behind(path: &Path) -> Result<(), SaveError> {
     }
 }
 
+/// What a [`Save`] and its writer thread tell each other besides commands.
+#[derive(Default)]
+struct Flags {
+    /// Set by [`Save::discard`]: the writer commits nothing from then on, and ends.
+    given_up: AtomicBool,
+    /// Set by the writer thread as it panics: what it held is gone.
+    panicked: AtomicBool,
+    /// Set by [`Save::panic_writer`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    panic_asked: AtomicBool,
+}
+
+/// Held by the writer thread, to say so when a panic ends it.
+struct NotePanic(Arc<Flags>);
+
+impl Drop for NotePanic {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.panicked.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 /// A Save's writer thread handle: send it commands (or give a clone to the server), and query the
 /// last write error. All disk work happens on the writer thread.
 pub struct Save {
     commands: Sender<SaveCommand>,
     errors: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
-    /// The writer thread panicked: what it held is gone, and no close of this Save succeeds.
-    broken: bool,
     path: PathBuf,
-    /// Set by [`Save::discard`]: the writer commits nothing from then on, and ends.
-    given_up: Arc<AtomicBool>,
+    flags: Arc<Flags>,
     close_wait: Duration,
 }
 
@@ -448,28 +468,21 @@ impl Save {
         let (commands, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(None));
         let thread_errors = Arc::clone(&errors);
-        let given_up = Arc::new(AtomicBool::new(false));
-        let thread_given_up = Arc::clone(&given_up);
+        let flags = Arc::new(Flags::default());
+        let thread_flags = Arc::clone(&flags);
         let thread = thread::Builder::new()
             .name("save-writer".into())
             .spawn(move || {
-                writer_loop(
-                    conn,
-                    receiver,
-                    thread_errors,
-                    players,
-                    clocks,
-                    &thread_given_up,
-                );
+                let note = NotePanic(thread_flags);
+                writer_loop(conn, receiver, thread_errors, players, clocks, &note.0);
             })
             .expect("cannot start the Save writer thread");
         Self {
             commands,
             errors,
             thread: Some(thread),
-            broken: false,
             path,
-            given_up,
+            flags,
             close_wait: CLOSE_WAIT,
         }
     }
@@ -528,11 +541,12 @@ impl Save {
     /// Writes what the writer still holds (the Journal, the players, the clocks) and closes it.
     ///
     /// When this returns an error nothing has been thrown away: the writer keeps running with
-    /// what it holds, and another call tries again (#832). Calling it after it has succeeded does
-    /// nothing.
+    /// what it holds, and another call tries again (#832). The exception is a writer that
+    /// panicked ([`Save::writer_panicked`]), whose every later call is an error too. Calling it
+    /// after it has succeeded does nothing.
     pub fn finish(&mut self) -> Result<(), SaveError> {
         let Some(thread) = self.thread.take() else {
-            return if self.broken {
+            return if self.writer_panicked() {
                 Err(SaveError::Write("the Save writer panicked".into()))
             } else {
                 Ok(())
@@ -558,12 +572,31 @@ impl Save {
             }
         }
         // The writer only ends, short of a panic, once all that it held is written.
-        match thread.join() {
-            Ok(()) => Ok(()),
-            Err(_) => {
-                self.broken = true;
-                Err(SaveError::Write("the Save writer panicked".into()))
-            }
+        thread
+            .join()
+            .map_err(|_| SaveError::Write("the Save writer panicked".into()))
+    }
+
+    /// Whether the writer thread ended in a panic. Nothing more of this Save is written, and no
+    /// [`Save::finish`] succeeds; what was committed before stays (#865).
+    pub fn writer_panicked(&self) -> bool {
+        self.flags.panicked.load(Ordering::SeqCst)
+    }
+
+    /// For tests: makes the writer thread panic, as a fault of its own would, and waits until it
+    /// has ended. What it had not written is lost with it.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn panic_writer(&self) {
+        self.flags.panic_asked.store(true, Ordering::SeqCst);
+        // Wakes a writer that waits for commands.
+        let (reply, _) = mpsc::channel();
+        let _ = self.send(SaveCommand::Flush(reply));
+        while self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -572,7 +605,7 @@ impl Save {
     /// unless it is already being committed. [`open`] does not open this Save again until the
     /// writer has ended.
     pub fn discard(mut self) {
-        self.given_up.store(true, Ordering::SeqCst);
+        self.flags.given_up.store(true, Ordering::SeqCst);
         // Wakes a writer that waits for commands.
         let (reply, _) = mpsc::channel();
         let _ = self.send(SaveCommand::Shutdown(reply));
@@ -1089,8 +1122,9 @@ fn writer_loop(
     errors: Arc<Mutex<Option<String>>>,
     mut players: BTreeMap<u8, PlayerRecord>,
     mut clocks: BTreeMap<BodyId, (f64, f64)>,
-    given_up: &AtomicBool,
+    flags: &Flags,
 ) {
+    let given_up = &flags.given_up;
     let mut journal: Vec<(u64, BodyId, Vec<u8>)> = Vec::new();
     let mut flush_deadline: Option<Instant> = None;
     let idle = Duration::from_secs(3600);
@@ -1099,6 +1133,11 @@ fn writer_loop(
             deadline.saturating_duration_since(Instant::now())
         });
         let received = receiver.recv_timeout(timeout);
+        #[cfg(any(test, feature = "test-hooks"))]
+        assert!(
+            !flags.panic_asked.load(Ordering::SeqCst),
+            "a test's panic of the Save writer"
+        );
         // Looked at before each command, so that nothing queued behind a discard is written.
         if given_up.load(Ordering::SeqCst) {
             break;
@@ -1181,5 +1220,55 @@ fn writer_loop(
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brick_store::VoxelCoord;
+    use net::EditOp;
+
+    use super::*;
+
+    #[test]
+    fn a_writer_that_panicked_is_said_to_have_and_what_it_wrote_stays() {
+        let dir =
+            std::env::temp_dir().join(format!("bhayanak-save-writer-panic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let meta = Meta {
+            save_id: "panic".into(),
+            name: "Panic".into(),
+            seed: 1,
+            generator_version: planet_gen::GENERATOR_VERSION,
+            protocol_version: net::PROTOCOL_VERSION,
+            settings: String::new(),
+        };
+        let mut save = create(&dir, &meta, &[]).expect("a Save");
+        let op = EditOp::dig_sphere(VoxelCoord([0, 0, 0]), 1);
+        save.sender()
+            .send(SaveCommand::Append {
+                body: op.body,
+                global_seq: 1,
+                bytes: net::encode_journal_entry(1, &op).to_vec(),
+            })
+            .expect("the writer");
+        save.flush().expect("the Journal is written");
+        assert!(!save.writer_panicked());
+
+        save.panic_writer();
+        assert!(save.writer_panicked());
+        // Every close says the same, and none says that it is written.
+        assert!(save.finish().is_err());
+        assert!(save.finish().is_err());
+        assert!(save.writer_panicked());
+        drop(save);
+
+        let mut opened = open(&dir).expect("the Save opens again");
+        assert_eq!(opened.loaded.journal.len(), 1);
+        assert_eq!(opened.loaded.last_seq, 1);
+        assert!(!opened.save.writer_panicked());
+        opened.save.finish().expect("and closes");
+        assert!(!opened.save.writer_panicked());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

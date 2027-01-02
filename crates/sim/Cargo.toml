@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# `ServerHandle::panic_thread`, for the tests of other crates (#865). Only dev-dependencies turn
+# it on.
+test-hooks = []
+
 [dependencies]
 brick-store.workspace = true
 # The bricks an Edit reads that the store does not hold are made on the machine's threads.

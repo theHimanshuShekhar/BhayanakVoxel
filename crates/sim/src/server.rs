@@ -779,6 +779,9 @@ pub struct ServerHandle {
     ticks: Arc<AtomicU64>,
     checkpoint: Arc<AtomicBool>,
     thread: Option<JoinHandle<Server>>,
+    /// Set by [`ServerHandle::panic_thread`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    panic_asked: Arc<AtomicBool>,
 }
 
 impl ServerHandle {
@@ -792,11 +795,27 @@ impl ServerHandle {
         self.checkpoint.store(true, Ordering::SeqCst);
     }
 
-    /// Stops the thread and returns the server as it ended.
-    pub fn stop(mut self) -> Server {
+    /// Stops the thread and returns the server as it ended, or `None` if the thread panicked:
+    /// the server is then gone, and the Edits that it took are in its Save's Journal only
+    /// (#865). The panic itself has been printed by then.
+    pub fn stop(mut self) -> Option<Server> {
         self.stop.store(true, Ordering::SeqCst);
         let thread = self.thread.take().expect("only stop takes the thread");
-        thread.join().expect("the server thread panicked")
+        thread.join().ok()
+    }
+
+    /// For tests: makes the server thread panic, as a fault of its own would, and waits until it
+    /// has ended.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn panic_thread(&self) {
+        self.panic_asked.store(true, Ordering::SeqCst);
+        while self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -817,12 +836,16 @@ pub fn spawn(
     let stop = Arc::new(AtomicBool::new(false));
     let ticks = Arc::new(AtomicU64::new(0));
     let checkpoint = Arc::new(AtomicBool::new(false));
+    #[cfg(any(test, feature = "test-hooks"))]
+    let panic_asked = Arc::new(AtomicBool::new(false));
     let thread = {
         let (stop, ticks, checkpoint) = (
             Arc::clone(&stop),
             Arc::clone(&ticks),
             Arc::clone(&checkpoint),
         );
+        #[cfg(any(test, feature = "test-hooks"))]
+        let panic_asked = Arc::clone(&panic_asked);
         std::thread::spawn(move || {
             let mut server = make_server();
             let mut clock =
@@ -830,6 +853,11 @@ pub fn spawn(
             let mut last = Instant::now();
             while !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(clock.until_next_tick());
+                #[cfg(any(test, feature = "test-hooks"))]
+                assert!(
+                    !panic_asked.load(Ordering::SeqCst),
+                    "a test's panic of the server thread"
+                );
                 let now = Instant::now();
                 for _ in 0..clock.advance(now - last) {
                     if checkpoint.swap(false, Ordering::SeqCst) {
@@ -852,6 +880,8 @@ pub fn spawn(
         ticks,
         checkpoint,
         thread: Some(thread),
+        #[cfg(any(test, feature = "test-hooks"))]
+        panic_asked,
     }
 }
 
@@ -915,7 +945,7 @@ mod tests {
         client.send(dig(0, [3, 3, 3], 2)).unwrap();
         handle.stop.store(true, Ordering::SeqCst);
         go.send(()).unwrap();
-        let server = handle.stop();
+        let server = handle.stop().expect("the server thread");
         assert_eq!(server.store().get(VoxelCoord([3, 3, 3])), None);
     }
 
@@ -1081,8 +1111,18 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-        let server = handle.stop();
+        let server = handle.stop().expect("the server thread");
         assert_eq!(server.store().get(VoxelCoord([3, 3, 3])), None);
+    }
+
+    #[test]
+    fn a_server_thread_that_panicked_is_stopped_without_a_panic() {
+        let (handle, client) = a_server_thread_that_has_answered();
+        handle.panic_thread();
+        assert!(handle.stop().is_none());
+        // Its ends of the channels went with it, which is how a client hears of it.
+        received(&client);
+        assert!(matches!(client.try_recv(), Err(TryRecvError::Disconnected)));
     }
 
     /// The thread's rate on the machine's clock, which a loaded machine misses: it does not gate
