@@ -18,6 +18,7 @@ mod convergence;
 mod crystals;
 mod daycycle;
 mod edits;
+mod gpu_ground;
 mod ground;
 #[cfg(test)]
 mod landscape;

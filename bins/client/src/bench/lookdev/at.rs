@@ -428,6 +428,7 @@ pub fn draw_shots(options: &Options) -> Result<(PathBuf, Vec<String>), Box<dyn E
                         &Settings::of(options),
                         &shot.stamps(),
                         render::upscale::DEFAULT_SCALE,
+                        None,
                     )?;
                     let cameras = walk(found.camera.resolve(&world), found.target.resolve(&world));
                     let spp = if found.cave {

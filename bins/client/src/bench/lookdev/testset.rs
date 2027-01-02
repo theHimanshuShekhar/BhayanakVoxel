@@ -31,6 +31,7 @@ use super::run::{CAVE_SPP_FACTOR, Options};
 use super::scenes;
 use super::tour::{self, Builds, Found, Settings, World};
 use crate::bench::caves;
+use crate::bench::gpu_ground::GpuGround;
 use crate::showcase::places::PlanetPlaces;
 
 /// The stills and clips of #819, as this build ships them.
@@ -128,6 +129,8 @@ pub(super) struct Land {
     pub planet: &'static Planet,
     pub world: World<'static>,
     pub guard_first: usize,
+    /// The GPU's maker of ground, where the game would have the ground made there (#846).
+    pub ground: Option<GpuGround>,
 }
 
 #[derive(Default)]
@@ -137,7 +140,7 @@ pub(super) struct Lands {
 }
 
 impl Lands {
-    pub fn land(&mut self, short: bool) -> &Land {
+    pub fn land(&mut self, short: bool) -> &mut Land {
         self.land.get_or_insert_with(|| {
             let (planet, guard_first) = if short {
                 let map = WorldMap::with_radius(crate::SEED, TEST_MAP_SIZE, TEST_RADIUS);
@@ -156,6 +159,7 @@ impl Lands {
                 planet,
                 world,
                 guard_first,
+                ground: GpuGround::start(planet),
             }
         })
     }
@@ -266,6 +270,7 @@ fn still(
             &settings,
             &shot.stamps(),
             render::upscale::DEFAULT_SCALE,
+            land.ground.as_mut(),
         )?;
         let spp = if found.cave || shot.cave {
             options.spp * CAVE_SPP_FACTOR

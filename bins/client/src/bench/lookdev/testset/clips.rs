@@ -607,6 +607,7 @@ impl Stage {
             land.guard_first,
             &settings,
             &shot.stamps(),
+            land.ground.as_mut(),
         )?;
         let placed = tour::set_up(
             planet,

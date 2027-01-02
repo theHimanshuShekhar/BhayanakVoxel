@@ -23,6 +23,7 @@ use super::sheet::{Row, Tone, contact_sheet};
 use super::world::{World, norm};
 use super::{Found, Report, Sun, find};
 use crate::bench::caves;
+use crate::bench::gpu_ground::GpuGround;
 use crate::bench::lookdev::run::{
     CAVE_SPP_FACTOR, Options, ring, settle_frames, sky_frame, still_settled, sun_at,
 };
@@ -142,6 +143,7 @@ pub fn build(
         guard_first,
         settings,
         &Stamps::default(),
+        None,
     )
 }
 
@@ -153,7 +155,8 @@ pub struct Stamps {
     pub cubes: Vec<stamps::Cube>,
 }
 
-/// [`build`], with `put` stamped into the store.
+/// [`build`], with `put` stamped into the store and the ground made by `ground`, the GPU, where
+/// one is given ([`caves::fill_with`]).
 pub fn build_stamped(
     planet: &Planet,
     world: &World,
@@ -161,6 +164,7 @@ pub fn build_stamped(
     guard_first: usize,
     settings: &Settings,
     put: &Stamps,
+    ground: Option<&mut GpuGround>,
 ) -> Result<(brick_store::BrickStore, render::Scene), Box<dyn Error>> {
     let size = settings.size;
     let d0 =
@@ -174,7 +178,7 @@ pub fn build_stamped(
         stamps::cubes(&mut store, from, to, &put.cubes)?;
     }
     let mut scene = crate::planet_scene(&store, site, Bands::with_d0(d0), planet.max_radius())?;
-    caves::fill(&mut scene, &mut store, site)?;
+    caves::fill_with(&mut scene, &mut store, site, ground)?;
     Ok((store, scene))
 }
 
@@ -188,7 +192,7 @@ pub fn place(
     settings: &Settings,
 ) -> Result<Placed, Box<dyn Error>> {
     let none = Stamps::default();
-    let (store, scene) = build_stamped(planet, world, found, guard_first, settings, &none)?;
+    let (store, scene) = build_stamped(planet, world, found, guard_first, settings, &none, None)?;
     set_up(planet, world, found, settings, 1.0, &store, &scene)
 }
 
@@ -219,6 +223,7 @@ impl Builds {
         settings: &Settings,
         put: &Stamps,
         scale: f32,
+        ground: Option<&mut GpuGround>,
     ) -> Result<Placed, Box<dyn Error>> {
         let key = BuildKey {
             site: found.site.resolve(world),
@@ -229,7 +234,8 @@ impl Builds {
         if !matches!(&self.last, Some((last, ..)) if *last == key) {
             // Let the old one go first: two places at once are a lot of memory.
             self.last = None;
-            let (store, scene) = build_stamped(planet, world, found, guard_first, settings, put)?;
+            let (store, scene) =
+                build_stamped(planet, world, found, guard_first, settings, put, ground)?;
             self.last = Some((key, store, scene));
         }
         let (_, store, scene) = self.last.as_ref().ok_or("a place was built")?;
@@ -352,6 +358,7 @@ pub fn draw(
         &Settings::of(options),
         put,
         1.0,
+        None,
     )?;
     eprintln!(
         "    place ready in {:.0} s; {}",
