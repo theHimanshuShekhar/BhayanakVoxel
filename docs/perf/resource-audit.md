@@ -798,6 +798,61 @@ walk and 120 s cap (against 37.2 s), the cold fill 648 s (against 142 s).** The 
 move and pack: the sparse index) with the cost of a Plant brick (the lattice on the surface, below) and the air bricks
 above a forest (follow-up 1).
 
+### The far canopy: a dome for each living tree at levels 7 and 8 (#793, generator 47, 2027-01-02)
+
+Measured on daedalus (AMD Ryzen 7 5700G), one thread, release build. The base is generator 46 with
+`main` (`00eb2613` and `c8dc0c2a`). Levels 7 and 8 have no GPU path: all of this is work for the
+CPU, on the loader's threads. Levels 0 to 6 do not change.
+
+**A brick with Plants.** `plant_level_cost --runs 1 --half 2 --levels 7..8 --biomes "Temperate
+forest,Jungle"`: 125 bricks for each Biome and level, three rounds. Each figure is the middle one of
+the three rounds, in ms a brick: the mean, then the 99th percentile in brackets.
+
+| Biome, level | bricks that the Plants change, base → new | base | new | new without the crown cache (mean) |
+|---|---|---|---|---|
+| Temperate forest 7 | 59 → 62 | 13.2 (75) | 9.4 (36) | 18.7 |
+| Temperate forest 8 | 47 → 47 | 27.5 (321) | 31.5 (166) | 49.3 |
+| Jungle 7 | 41 → 42 | 4.8 (35) | 3.0 (34) | 5.6 |
+| Jungle 8 | 38 → 39 | 10.9 (85) | 9.0 (56) | 17.5 |
+
+- The whole of level 7 costs 31% less than before (2.25 s → 1.55 s for the 250 bricks). The whole of
+  level 8 costs 5% more (4.80 s → 5.06 s).
+- The middle brick (median) is dearer: 2.3 → 4.8 ms and 5.2 → 12.6 ms in the temperate forest.
+  The dearest bricks are cheaper.
+- **The crown cache is kept**: it saves 36 to 50% of the mean (the line was 10%). Its size comes from
+  the machine's memory, from 8 to 128 MiB.
+
+**Asking whether a Plant may be in a box** (`plant_reach`, which `air_below` asks; levels above 8 ask
+at level 8 with their wider box). A temporary probe asked 288 boxes of levels 7 to 12, for giants and
+trees: forest ground, the air 2 and 4 boxes above it, desert dunes and snowy plains. The answers were
+the same on the base and on both builds. Total of the middle of three rounds, in ms:
+
+| | base | dome search as first written | dome search that remembers empty cubes (kept) |
+|---|---|---|---|
+| all boxes | 12 165 | 19 825 | 16 715 |
+| giants, no dome (the largest part: level 12) | 3 350 | 6 057 | 4 088 |
+
+A box with no dome asked for the sites of its cubes twice: once for the domes, then again for the
+grown trees. The dome search now marks a cube with **no site at all** as empty, as the grown search
+does, so the second search skips it. A test holds this to the crowns of every cube
+(`a_cube_remembered_as_empty_has_no_site_and_the_answer_is_that_of_every_cube`). A cube with sites
+and no dome is not marked. Not done: leaving out the sort of the blocks (it was not measured to cost
+anything that matters beside the sites).
+
+**What is still not cheap (follow-up):**
+
+| boxes of trees with a Plant in some of them | base | new |
+|---|---|---|
+| level 8 | 477 ms | 818 ms |
+| level 9 | 506 ms | 937 ms |
+| level 11 | 1 353 ms | 2 260 ms |
+| level 12 | 3 992 ms | 5 286 ms |
+
+(20 boxes at level 8, 16 at each of the others.) The dome search reads the blocks of a box in order
+from one corner, and it is slower to meet a dome than the grown search is to meet a tree. Reading the
+blocks nearest the ground first, or asking the grown trees first where the far forest is whole, are
+ways to try. The second changes which question may answer `true`, so it needs its own proof.
+
 ### The loader on the low-end profile (4 threads, 5 GiB): what the Plants cost it, and the cut
 
 The 4090's `--profile low-end --streaming --real-time` run on 8be43bf took 3 202 s and 3 286 s a pass
