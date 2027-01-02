@@ -57,7 +57,7 @@ Every Milestone is **done** only when all of the following hold:
       - then the underground with ores: [#298](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/298), [#300](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/300), [#285](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/285);
       - then new places: [#299](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/299), [#301](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/301), [#303](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/303), [#207](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/207), [#304](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/304).
    6. **Physics and flowing water.** They count as part of the world (2027-01-01).
-      - The throwaway prototype ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172)) is done, and its results changed M3 and M4 (2027-01-02). Two short trials follow, on the CPU only: cutting loose a giant tree, before Debris, and water with pressure, before flowing water.
+      - The throwaway prototype ([#172](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/172)) is done, and its results changed M3 and M4 (2027-01-02). Two short trials follow, on the CPU only. Cutting loose a giant tree, before Debris, is done and it worked ([report](research/debris-trees-trial-695.md)). Water with pressure, before flowing water, is still running.
       - Then **Debris** (M3, [#695](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/695)): what is cut loose falls and breaks, and a felled tree comes down.
       - Then **flowing water,** with lava and sand (M4, [#696](https://github.com/theHimanshuShekhar/bhayanakvoxel/issues/696)).
 
@@ -260,8 +260,13 @@ A headless bot soak against the in-process server runs from M1a on (tick time an
 - **Voxels stay 5 cm** (2027-01-02, #172). A coarser grid closes thin cuts and removes leaves.
 - **Finding what is loose:** a connectivity search by whole bricks. It goes down first and stops at the ground, so a thing that still holds is usually proved held in under 3 ms. Its budget is the same number as the largest body, 500 m³ or 4M Voxels. The old 1M budget could never find a body between the two.
 - **Felled trees** have their own way to be found and their own limit, about 30M Voxels, so that every tree falls as one piece, the giant redwood (25M) too. See *Felling a tree* in M7.
-- **Collision shapes:** rapier3d with one box or a few for a small piece, and a coarse shape for a tree. 5 cm `Voxels` colliders are too slow: one oak took 47 ms a step. Mass comes from the 5 cm Voxels, not from the shape. A tree may sink slightly into the ground or float a little above it. The terrain's own collider is open too.
-- **Trial before the build:** the cost of cutting loose a tree of 25 to 30M Voxels, whether it can be spread over ticks without a stall, and a tree shape under 8 ms a step that looks acceptable. None of this is shown yet.
+- **Collision shapes:** rapier3d with one box or a few for a small piece, and a coarse shape for a tree: a capsule (a rod with round ends) for every limb, the thin ones too, plus 2 to 4 convex pieces round the foot of the trunk. 5 cm `Voxels` colliders are too slow: one oak took 47 ms a step. Mass comes from the 5 cm Voxels, not from the shape. A tree may sink slightly into the ground or float a little above it. The terrain's own collider is open too.
+- **Cutting a tree loose** is a job spread over ticks (trial of 2027-01-02, CPU only: [`debris-trees-trial-695.md`](research/debris-trees-trial-695.md)). A redwood of 25M Voxels started to fall 1.8 s after the cut with 7 workers and 7.6 s with one. The slowest tick on the main thread was 4.4 ms, and the slowest physics step 2.9 ms.
+  - The tree stands until the job ends. One tick then takes it out of the ground and adds the falling body.
+  - The tree is found from the seed. The search may pass through places above the cut that a neighbouring Plant took, but the body takes only the tree's own Voxels.
+  - An Edit to the falling tree waits for the job and then goes to the body. In the job's first one or two ticks every Edit waits, because the tree is not known yet. Any other Edit happens at once.
+  - Changed ground bricks move into the store through a queue, never all in one tick. Limits and threads come from the `machine` crate.
+  - **Still open:** who gets a Voxel that two trees claim (about 1%). Not tested: drawing, the network, collision with the real Voxel ground, two fellings at once, and a slower machine.
 - Fracture by hardness. A felled tree is the exception: its body is marked as one that does not fracture, so it stays whole when it lands.
 - Merging back after ~3 s at rest.
 - One client-only particle system: dust and Voxel-sized rubble, never replicated (#138).
