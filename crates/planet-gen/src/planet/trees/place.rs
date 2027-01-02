@@ -132,6 +132,12 @@ pub(super) struct Site {
 }
 
 impl Site {
+    /// The seed that the Plant of this site has ([`Tree::new`]'s), which the share of the far
+    /// forest that is drawn goes by (`Planet::draws_far`).
+    pub(super) fn seed(&self) -> u64 {
+        self.dice.seed ^ crate::hash(self.dice.seed, self.dice.cube)
+    }
+
     /// The candidate's dice, as before its first draw.
     pub(super) fn dice_from_start(&self) -> Dice {
         Dice {
@@ -182,6 +188,42 @@ impl Site {
             form.about_radius(age, size),
         )
     }
+}
+
+/// The Material of the leaves of a Plant of `kind` where the moisture is `moisture`, and the
+/// draw of a clump's colour, by the first draws of its dice. [`Planet::grow`] takes them for the
+/// Plant, and the far canopy (#793) for its dome.
+pub(super) fn leaf_of(kind: Kind, moisture: f64, dice: &mut Dice) -> (Option<Material>, f64) {
+    // Leaves are yellower in a dry Climate: a draw against how dry the place is.
+    let dry = ((0.65 - moisture) / 0.35).clamp(0.0, 1.0);
+    let yellow = dice.next() < dry;
+    let flower = if kind.layer() == Layer::Undergrowth {
+        dice.next()
+    } else {
+        0.0
+    };
+    let leaf = kind.leaf().map(|m| {
+        let shades = kind.leaf_shades();
+        // One shade a tree, and one a bush or shrub (#434): theirs is the clump's colour draw,
+        // so that no other draw moves and they keep their shapes.
+        let draw = match kind {
+            Kind::Bush | Kind::Shrub => Some(flower),
+            _ if kind.layer() != Layer::Undergrowth && !shades.is_empty() => Some(dice.next()),
+            _ => None,
+        };
+        let yellows = kind.form().is_some_and(|f| f.yellows);
+        let shade = draw.map_or(m, |draw| {
+            shades[((draw * shades.len() as f64) as usize).min(shades.len() - 1)]
+        });
+        if (kind == Kind::Bush || yellows) && yellow {
+            DRY_LEAVES
+        } else if kind == Kind::Shrub && yellow {
+            SAVANNA_LEAVES
+        } else {
+            shade
+        }
+    });
+    (leaf, flower)
 }
 
 /// The ground under a direction and the Biome of its column.
@@ -1276,35 +1318,7 @@ impl Planet {
             mut dice,
         } = site;
         let (spot, dice) = (&spot, &mut dice);
-        // Leaves are yellower in a dry Climate: a draw against how dry the place is.
-        let dry = ((0.65 - spot.moisture) / 0.35).clamp(0.0, 1.0);
-        let yellow = dice.next() < dry;
-        let flower = if kind.layer() == Layer::Undergrowth {
-            dice.next()
-        } else {
-            0.0
-        };
-        let leaf = kind.leaf().map(|m| {
-            let shades = kind.leaf_shades();
-            // One shade a tree, and one a bush or shrub (#434): theirs is the clump's colour draw,
-            // so that no other draw moves and they keep their shapes.
-            let draw = match kind {
-                Kind::Bush | Kind::Shrub => Some(flower),
-                _ if kind.layer() != Layer::Undergrowth && !shades.is_empty() => Some(dice.next()),
-                _ => None,
-            };
-            let yellows = kind.form().is_some_and(|f| f.yellows);
-            let shade = draw.map_or(m, |draw| {
-                shades[((draw * shades.len() as f64) as usize).min(shades.len() - 1)]
-            });
-            if (kind == Kind::Bush || yellows) && yellow {
-                DRY_LEAVES
-            } else if kind == Kind::Shrub && yellow {
-                SAVANNA_LEAVES
-            } else {
-                shade
-            }
-        });
+        let (leaf, flower) = leaf_of(kind, spot.moisture, dice);
         // The colour of a clump of flowers and the caps of a clump of mushrooms are one draw.
         let leaf = leaf.or(match kind {
             Kind::Flowers => Some(cover::flower_of(flower)),
@@ -1543,6 +1557,16 @@ impl Planet {
             return 0.0;
         }
         let size = f64::from(1u32 << level);
+        // A canopy level writes its domes, which the second pass must be told of. Where none
+        // reaches, the grown trees are asked all the same: [`Planet::air_below`] answers for the
+        // finer levels under the box, whose trees reach farther than their domes, and at a
+        // thinner far forest some of them have no dome at all.
+        if self.canopy_at(level)
+            && matches!(layer, Layer::Trees | Layer::Giants)
+            && self.canopy_reaches(layer, level, low, high)
+        {
+            return layer.reach().up;
+        }
         let (near_low, near_high) = (low.map(|c| c - size), high.map(|c| c + size));
         let (lo, hi) = Self::plant_box(layer, low, high, size);
         let cube = |c| cube_of(c, layer.cell());

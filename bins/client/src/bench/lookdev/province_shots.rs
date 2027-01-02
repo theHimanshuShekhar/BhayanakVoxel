@@ -4,7 +4,7 @@
 use super::{Key, Shot};
 
 /// The `GENERATOR_VERSION` the places were found on.
-pub const PROVINCES_RECORDED_FOR: u32 = 46;
+pub const PROVINCES_RECORDED_FOR: u32 = 47;
 
 /// In the order of `ProvinceKind::ALL`.
 pub const PROVINCE_SHOTS: [Shot; 8] = [

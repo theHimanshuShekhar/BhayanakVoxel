@@ -137,7 +137,7 @@ pub(super) struct Form {
     /// The share of the height that the crown takes.
     share: (f64, f64),
     /// The crown's radius as a share of its widest, at 0, 1/4, 1/2, 3/4 and all of its depth.
-    outline: [f64; 5],
+    pub(super) outline: [f64; 5],
     /// Leafy: the height, as a share of the crown's depth, to which the one trunk goes on.
     leader: f64,
     /// Primary limbs (leafy) or branches in a whorl (whorled).
@@ -997,6 +997,31 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// The size and shape that a tree of `f` grows to, shaped by `shaping`, by the draws that `dice`
+/// gives: what [`Builder::species`] builds, and what the far canopy (#793) reads without building
+/// it.
+pub(super) fn grown_of(f: &Form, dice: &mut Dice, shaping: &Shaping, stand: Stand) -> Grown {
+    let spire = stand == Stand::Spire;
+    let (age, size, elder) = age_and_size(dice, spire, stand == Stand::Old);
+    let crowd = shaping.mean_crowd();
+    let mut g = if stand == Stand::Under {
+        // The draw of its size places it between the lowest and the tallest.
+        let t = (size - SIZE_VARY.0) / (SIZE_VARY.1 - SIZE_VARY.0);
+        Grown::under(f, t.clamp(0.0, 1.0))
+    } else {
+        Grown::of(f, age, crowd, size, spire, shaping.stunt, elder)
+    };
+    // A mat at the tree line is a dense cushion: its clusters are larger, as they overlap
+    // once it is pressed flat.
+    if shaping.bend.squash < 1.0 {
+        g.clump = (g.clump.0 * MAT_CLUMP, g.clump.1 * MAT_CLUMP);
+        // It crawls: its crown starts at the ground and spreads over it.
+        g.foot *= MAT_FOOT;
+        g.radius *= MAT_SPREAD;
+    }
+    g
+}
+
 /// The thickest a giant's trunk is (#528), in metres: its roots' flare, up to a quarter wider, stays
 /// within [`GIANT_DOWN_REACH`].
 const GIANT_TRUNK_RADIUS: f64 = 4.5;
@@ -1146,24 +1171,8 @@ impl Builder<'_> {
     pub(super) fn species(&mut self, f: &Form, shaping: &Shaping, stand: Stand, leaf: Material) {
         let reach = f.kind.layer().reach();
         (self.side_cap, self.up_cap) = (reach.side / M, reach.up / M);
-        let spire = stand == Stand::Spire;
-        let (age, size, elder) = age_and_size(self.dice, spire, stand == Stand::Old);
+        let g = grown_of(f, self.dice, shaping, stand);
         let crowd = shaping.mean_crowd();
-        let mut g = if stand == Stand::Under {
-            // The draw of its size places it between the lowest and the tallest.
-            let t = (size - SIZE_VARY.0) / (SIZE_VARY.1 - SIZE_VARY.0);
-            Grown::under(f, t.clamp(0.0, 1.0))
-        } else {
-            Grown::of(f, age, crowd, size, spire, shaping.stunt, elder)
-        };
-        // A mat at the tree line is a dense cushion: its clusters are larger, as they overlap
-        // once it is pressed flat.
-        if shaping.bend.squash < 1.0 {
-            g.clump = (g.clump.0 * MAT_CLUMP, g.clump.1 * MAT_CLUMP);
-            // It crawls: its crown starts at the ground and spreads over it.
-            g.foot *= MAT_FOOT;
-            g.radius *= MAT_SPREAD;
-        }
         let mut widest = shaping.reach.iter().fold(0.0, |a: f64, &b| a.max(b));
         // A swept tree's long lee side is held in branch by branch ([`Bend::room`]).
         if shaping.blown != [0.0; 2] {

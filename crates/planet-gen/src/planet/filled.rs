@@ -136,6 +136,10 @@ pub(super) struct FillVoxel {
     pub(super) column: Column,
 }
 
+/// How far over the sea a single Voxel is still the fill's, in Voxels (210 km): far above any
+/// ground, and half of what the fill's altitudes hold, which are i32s of 1/256 Voxel (419 km).
+const FILL_CEILING: f64 = 4_194_304.0;
+
 /// A height in Voxels over the sea in the fill's whole numbers, 1/256 Voxel.
 pub(super) fn fill_fixed(height: f64) -> i32 {
     (height * 256.0).round() as i32
@@ -517,8 +521,12 @@ impl Planet {
         })
     }
 
-    /// The level and the Voxel of its grid whose middle `point` is, if the fill makes the level.
+    /// The level and the Voxel of its grid whose middle `point` is, if the fill makes the level
+    /// and its whole numbers hold the point's altitude ([`FILL_CEILING`]).
     fn fill_grid(&self, point: [f64; 3], size: f64) -> Option<(u8, [i32; 3])> {
+        if distance(point) > self.shape.sea + FILL_CEILING {
+            return None;
+        }
         let level = (size as u32).trailing_zeros();
         if !self.fills(level as usize) || size != f64::from(1u32 << level) {
             return None;
@@ -632,7 +640,7 @@ mod tests {
 
     use brick_store::{
         BrickStore, BrickView, KELP_BLADE_MATERIAL, KELP_MATERIAL, KELP_WATER_MATERIAL, Material,
-        SEAGRASS_MATERIAL, children_with_solid,
+        SEAGRASS_MATERIAL, VoxelCoord, children_with_solid,
     };
 
     use super::*;
@@ -673,6 +681,28 @@ mod tests {
             assert!(tiles + regions <= fill, "{tiles} + {regions} in {fill}");
             // At the floor there is still room for the tiles of the ground near by.
             assert!(caches.tiles.room() >= 1000, "{}", caches.tiles.room());
+        }
+    }
+
+    /// A Voxel far over the sea is air at any height, also where its altitude does not fit in the
+    /// fill's whole numbers any more (419 km up it was once rock).
+    #[test]
+    fn a_voxel_is_air_however_far_it_is_over_the_ground() {
+        let planet = Planet::new(WorldMap::for_tests(1));
+        let ways = [
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.3, 0.5, -0.8],
+            [-0.6, 0.6, 0.5],
+        ];
+        // 100, 209, 210, 400, 420, 800 and 2,000 km.
+        for km in [100.0, 209.0, 210.0, 400.0, 420.0, 800.0, 2000.0] {
+            for way in ways {
+                let length = distance(way);
+                let out = planet.shape.sea + km * 20_000.0;
+                let at = VoxelCoord(way.map(|c| (c / length * out).round() as i32));
+                assert_eq!(planet.voxel(at), None, "{km} km over the sea, {way:?}");
+            }
         }
     }
 

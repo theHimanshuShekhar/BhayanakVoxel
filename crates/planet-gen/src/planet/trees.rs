@@ -24,10 +24,11 @@
 //! leaning tunnels run up through the whole crown (see [`holes`]). At levels 3 to 5 a cluster is
 //! solid and drawn smaller, between the size that keeps its leaf volume and the one that keeps
 //! the sky it hides. Above that the crown is level-aware (R3): one flattened leaf mass per
-//! primary limb at levels 6 and 7, and one crown envelope at level 8, sized from the clusters'
-//! bounding boxes and volumes; one coarse mass at levels 6 to 7 and the envelope at level 8 also
-//! claim the coarse Voxel holding their centre, so every tree keeps at least one Voxel at every
-//! level 0 to 8.
+//! primary limb at level 6, sized from the clusters' bounding boxes and volumes; the coarse mass
+//! also claims the coarse Voxel holding its centre, so every tree keeps at least one Voxel at
+//! every level 0 to 6. **From level 7 on a living tree is not grown** (#793, [`canopy`]): it is a
+//! dome of one shared canopy, with its site, height, width and leaf colour, and it too keeps at
+//! least one Voxel at levels 7 and 8.
 //!
 //! **Species (#522, #524,** `species`, `docs/plants/kinds.md`**).** The Biomes' rows name the
 //! species. A species is a row of numbers, a
@@ -126,6 +127,9 @@ mod bark;
 mod blade_columns;
 mod blades;
 mod build;
+pub(in crate::planet) mod canopy;
+#[cfg(test)]
+mod canopy_tests;
 #[cfg(test)]
 mod connected;
 mod cover;
@@ -369,8 +373,8 @@ pub const LEAF_MATERIALS: [Material; 47] = [
 /// a Voxel across (a tree of 12 to 20 m is one to one and a half Voxels across at level 8 and
 /// under a Voxel at level 9, and a part of it shows down to 1/8 of a Voxel, 1.6 m). Level 9 has
 /// them for 6 times the cost a brick and a catch-up that is 85% longer; both are in
-/// `docs/perf/resource-audit.md`, "The Plants (#205)". Above this the canopy is a tint
-/// ([`Planet::canopy_tint`]).
+/// `docs/perf/resource-audit.md`, "The Plants (#205)". At levels 7 and 8 the trees are drawn as
+/// a canopy (#793, [`canopy`]). Above this the forest is a tint ([`Planet::canopy_tint`]).
 pub const MAX_LEVEL: usize = 8;
 
 /// The first far level whose brick box is wide enough to read the coarse cache (see

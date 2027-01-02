@@ -1691,8 +1691,13 @@ impl Planet {
         if level <= PLANT_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             // The giants (#528) first, so that they have the air that the other trees' crowns
             // would take.
-            self.plant_layer(trees::Layer::Giants, level, coord, brick);
-            self.plant_trees(level, coord, brick);
+            // The farthest levels with trees draw them as one canopy (#793).
+            if self.canopy_at(level) {
+                self.grow_canopy(level, coord, brick);
+            } else {
+                self.plant_layer(trees::Layer::Giants, level, coord, brick);
+                self.plant_trees(level, coord, brick);
+            }
         }
         if level <= MIDDLE_MAX_LEVEL && (brick.is_air() || !brick.is_uniform()) {
             self.plant_layer(trees::Layer::Middle, level, coord, brick);
