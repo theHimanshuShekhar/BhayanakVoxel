@@ -1,6 +1,6 @@
 //! The far canopy's tests (#793): the line between levels 6 and 7.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use materials::MaterialTable;
 
@@ -42,7 +42,7 @@ fn colour(material: Material) -> [f64; 3] {
 struct Made<'a> {
     planet: &'a Planet,
     level: usize,
-    bricks: HashMap<[i32; 3], (Brick, Brick)>,
+    bricks: BTreeMap<[i32; 3], (Brick, Brick)>,
 }
 
 impl<'a> Made<'a> {
@@ -50,7 +50,7 @@ impl<'a> Made<'a> {
         Made {
             planet,
             level,
-            bricks: HashMap::new(),
+            bricks: BTreeMap::new(),
         }
     }
 
