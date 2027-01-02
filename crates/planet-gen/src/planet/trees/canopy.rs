@@ -88,7 +88,7 @@ fn reach_up(outline: &[f64; 5], share: f64) -> f64 {
 
 impl Crown {
     /// Whether the sphere round the Plant, a Voxel of `size` wider, touches the box.
-    fn reaches(&self, low: [f64; 3], high: [f64; 3], size: f64) -> bool {
+    pub(super) fn reaches(&self, low: [f64; 3], high: [f64; 3], size: f64) -> bool {
         let (centre, radius) = self.bound();
         let gap: [f64; 3] =
             std::array::from_fn(|a| (low[a] - centre[a]).max(centre[a] - high[a]).max(0.0));
@@ -262,7 +262,12 @@ impl Planet {
     }
 
     /// Adds to `found` what the canopy shows of the Plant of `site`.
-    fn crown(&self, site: Site, cache: &mut crate::detail::Cache, found: &mut Vec<Crown>) {
+    pub(super) fn crown(
+        &self,
+        site: Site,
+        cache: &mut crate::detail::Cache,
+        found: &mut Vec<Crown>,
+    ) {
         let living = site.kind.form().filter(|_| site.kind.leaf().is_some());
         let Some(form) = living.filter(|_| self.fate(&site).is_none()) else {
             let tree = self.grow(site, cache);
@@ -327,13 +332,15 @@ impl Planet {
     }
 
     /// The crowns of the cube `cube` of sites of a `layer`, that are drawn at the canopy levels.
-    fn crowns_of(&self, layer: Layer, id: u64, cube: [i32; 3]) -> Arc<[Crown]> {
+    /// `bare` is set if the cube is found here to have no site at all.
+    fn crowns_of(&self, layer: Layer, id: u64, cube: [i32; 3], bare: &mut bool) -> Arc<[Crown]> {
         static CROWNS: OnceLock<CrownCache> = OnceLock::new();
         let cache = CROWNS.get_or_init(|| CrownCache::new(&machine::profile()));
         let make = || {
             SCRATCH.with(|scratch| {
                 let detail = &mut *scratch.borrow_mut();
                 let sites = self.plant_sites_in(layer, cube, detail);
+                *bare = sites.is_empty();
                 // The trees of the cubes round this one will ask for these.
                 if layer == Layer::Trees && !sites.is_empty() {
                     keep_neighbours(self.sites_id(layer), cube, self.neighbours_in(&sites));
@@ -388,12 +395,10 @@ impl Planet {
         self.mark_blocks(layer, first.map(block_of), last.map(block_of), &mut blocks);
         blocks.sort_unstable_by_key(|b| (b[2], b[1], b[0]));
         for at in blocks {
-            let state = self.block_state(layer, sites, sites_id, at);
-            if state.dirty {
-                sites.keep_block(state.block);
-            }
+            let mut state = self.block_state(layer, sites, sites_id, at);
             let mut open = !state.block.empty;
-            while open != 0 {
+            let mut flow = ControlFlow::Continue(());
+            while open != 0 && flow.is_continue() {
                 let i = open.trailing_zeros() as i32;
                 open &= open - 1;
                 let cube = [
@@ -404,11 +409,22 @@ impl Planet {
                 if (0..3).any(|a| cube[a] < first[a] || cube[a] > last[a]) {
                     continue;
                 }
-                let crowns = self.crowns_of(layer, id, cube);
-                for crown in crowns.iter().filter(|c| c.reaches(low, high, size)) {
-                    take(crown)?;
+                let mut bare = false;
+                let crowns = self.crowns_of(layer, id, cube, &mut bare);
+                // A cube with no site has no Plant, grown or dome: no search after this one,
+                // for either, need ask it again. A cube with sites and no dome is not marked.
+                if bare {
+                    state.block.known |= 1 << i;
+                    state.block.empty |= 1 << i;
+                    state.dirty = true;
                 }
+                let mut reached = crowns.iter().filter(|c| c.reaches(low, high, size));
+                flow = reached.try_for_each(&mut take);
             }
+            if state.dirty {
+                sites.keep_block(state.block);
+            }
+            flow?;
         }
         ControlFlow::Continue(())
     }

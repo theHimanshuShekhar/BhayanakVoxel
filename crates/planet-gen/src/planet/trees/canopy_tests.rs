@@ -406,3 +406,72 @@ fn brick_at(point: [f64; 3], level: usize) -> BrickCoord {
     let width = f64::from(BRICK_SIZE) * f64::from(1u32 << level);
     BrickCoord(point.map(|c| (c / width).floor() as i32))
 }
+
+/// The search for a crown remembers the cubes that it finds with no site, which the searches
+/// after it skip. That changes nothing: a cube remembered as empty has no site, and the answer
+/// is that of the crowns of every cube, read with nothing remembered.
+#[test]
+fn a_cube_remembered_as_empty_has_no_site_and_the_answer_is_that_of_every_cube() {
+    let planet = planet();
+    let level = CANOPY_FROM;
+    let size = f64::from(1u32 << level);
+    let width = f64::from(BRICK_SIZE) * size;
+    let mut cache = crate::detail::Cache::default();
+    let (mut by_sites, mut with, mut without) = (0, 0, 0);
+    for (biome, lift) in [
+        ("Temperate forest", 0),
+        ("Temperate forest", 4),
+        ("Desert dunes", 0),
+        ("Snowy plains", 0),
+    ] {
+        let up = spots(biome)[1];
+        let radius = planet.sea_radius() + planet.ground_height(up);
+        let mut coord = brick_at(up.map(|c| c * radius), level).0;
+        let axis = (0..3)
+            .max_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs()))
+            .unwrap();
+        coord[axis] += if up[axis] > 0.0 { lift } else { -lift };
+        let low = coord.map(|c| f64::from(c) * width);
+        let high = low.map(|l| l + width);
+        for layer in [Layer::Giants, Layer::Trees] {
+            let answer = planet.canopy_reaches(layer, level, low, high);
+            let (lo, hi) = Planet::plant_box(layer, low, high, size);
+            let first = lo.map(|c| cube_of(c, layer.cell()));
+            let last = hi.map(|c| cube_of(c, layer.cell()));
+            let mut crowns = Vec::new();
+            for z in first[2]..=last[2] {
+                for y in first[1]..=last[1] {
+                    for x in first[0]..=last[0] {
+                        let cube = [x, y, z];
+                        let sites = planet.plant_sites_in(layer, cube, &mut cache);
+                        let at = cube.map(block_of);
+                        let block = Sites::of(layer).block(planet.sites_id(layer), at);
+                        let bit = 1u64 << bit_of(cube);
+                        if block.is_some_and(|b| b.empty & bit != 0) {
+                            assert!(sites.is_empty(), "{biome} {layer:?}: {cube:?} has sites");
+                            by_sites += usize::from(planet.empty_cubes(layer, at) & bit == 0);
+                        }
+                        for site in sites {
+                            if layer != Layer::Trees || planet.draws_far(site.seed(), level) {
+                                planet.crown(site, &mut cache, &mut crowns);
+                            }
+                        }
+                    }
+                }
+            }
+            let every = planet.layer_may_reach(layer, low, high, size)
+                && crowns.iter().any(|c| c.reaches(low, high, size));
+            assert_eq!(answer, every, "{biome} lift {lift} {layer:?}");
+            if answer {
+                with += 1;
+            } else {
+                without += 1;
+            }
+        }
+    }
+    assert!(by_sites > 0, "no cube was remembered for having no site");
+    assert!(
+        with > 0 && without > 0,
+        "{with} with a dome, {without} without"
+    );
+}
