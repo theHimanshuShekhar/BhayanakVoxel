@@ -98,6 +98,8 @@ use crate::world_map::{
 use crate::{Corners, distance, par_bricks};
 use surface::{Column, Cover, Mixer};
 pub use surface::{REEF, SNOWLINE};
+// PROTOTYPE for #695: lets the trial crate name the type that `proto_tree` returns.
+pub use trees::ProtoTree;
 pub use trees::{
     BAND as RIPARIAN_BAND, BARK, BARK_MATERIALS, BLADE_REACH, BLUE_FLOWERS, BRIGHT_GRASS,
     BROWN_CAP, CACTUS, COARSE_CACHE_MEMORY, CONIFER_NEEDLES, COVER_DENSITY, COVER_DOWN_REACH,

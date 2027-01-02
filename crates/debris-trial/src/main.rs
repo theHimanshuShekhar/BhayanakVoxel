@@ -1,22 +1,35 @@
 //! PROTOTYPE (issue #172): is Debris at 5 cm Voxels feasible? CPU only, throwaway.
 //!
 //! `debris-trial <trees|tree|held|sample|terrain|coarse|collide|many> [lone|forest|giant]`
+//!
+//! The #695 trial (see `run-695.sh`): `job <tree> [workers]`, `shapes <tree> [variant]`, `ten`,
+//! `held695 [count]`, `generator <tree> [old]`, `field <tree>`.
 
 mod coarse;
+mod fall;
+mod fast;
 mod graph;
 mod grid;
+mod held695;
+mod job;
 mod phys;
+mod picture;
 mod scene;
 mod search;
+mod shapes;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests695;
 mod timing;
+mod trial695;
 
 use brick_store::{BrickCoord, Material};
 use grid::*;
 use planet_gen::planet::Planet;
 use scene::*;
 use search::*;
+use std::sync::Arc;
 use timing::thrice;
 
 const BUDGET: u64 = 1_000_000;
@@ -36,6 +49,29 @@ fn main() {
         "coarse" => coarser(&planet, which),
         "collide" => collide(&planet, which),
         "many" => many(&planet),
+        "job" => trial695::run_job(
+            Arc::new(planet),
+            which,
+            args.get(2)
+                .map_or(machine::threads().saturating_sub(1).max(1), |n| {
+                    n.parse().expect("workers")
+                }),
+        ),
+        "shapes" => trial695::run_shapes(
+            Arc::new(planet),
+            which,
+            args.get(2).map(String::as_str),
+            std::path::Path::new("target/debris_695"),
+        ),
+        "ten" => trial695::run_ten(Arc::new(planet)),
+        "held695" => held695::run(
+            &planet,
+            args.get(1).map_or(100, |n| n.parse().expect("count")),
+        ),
+        "generator" => {
+            trial695::run_generator(&planet, which, args.get(2).is_some_and(|a| a == "old"))
+        }
+        "field" => trial695::run_field(&planet, which),
         _ => panic!("unknown command"),
     }
 }

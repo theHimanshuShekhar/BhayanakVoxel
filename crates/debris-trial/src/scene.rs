@@ -60,6 +60,11 @@ pub fn pick(planet: &Planet, which: &str) -> (bool, PlantSite) {
     if which == "giant" {
         return (true, largest_giant(planet));
     }
+    // A row of the held-tree table (`held695`).
+    if let Some(row) = which.strip_prefix("held:") {
+        let row: usize = row.parse().expect("a row");
+        return (false, crate::held695::trees(planet, 100)[row]);
+    }
     let all = around_spawn(planet);
     let inner: Vec<_> = all
         .iter()

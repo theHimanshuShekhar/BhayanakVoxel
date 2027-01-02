@@ -477,6 +477,7 @@ dependencies = [
  "machine",
  "net",
  "planet-gen",
+ "png",
  "rapier3d",
  "sim",
 ]
