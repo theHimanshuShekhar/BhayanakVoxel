@@ -830,7 +830,7 @@ the same on the base and on both builds. Total of the middle of three rounds, in
 | | base | dome search as first written | dome search that remembers empty cubes (kept) |
 |---|---|---|---|
 | all boxes | 12 165 | 19 825 | 16 715 |
-| giants, no dome (the largest part: level 12) | 3 350 | 6 057 | 4 088 |
+| of these, the giants at level 12, none with a dome | 3 350 | 6 057 | 4 088 |
 
 A box with no dome asked for the sites of its cubes twice: once for the domes, then again for the
 grown trees. The dome search now marks a cube with **no site at all** as empty, as the grown search
@@ -845,6 +845,7 @@ anything that matters beside the sites).
 |---|---|---|
 | level 8 | 477 ms | 818 ms |
 | level 9 | 506 ms | 937 ms |
+| level 10 | 415 ms | 887 ms |
 | level 11 | 1 353 ms | 2 260 ms |
 | level 12 | 3 992 ms | 5 286 ms |
 
