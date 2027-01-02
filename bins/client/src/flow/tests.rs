@@ -52,6 +52,9 @@ fn frame(app: &mut App) {
     std::thread::sleep(Duration::from_millis(16));
     app.walk(1.0 / 60.0).expect("walk");
     app.poll_server().expect("the server");
+    // As the window's frames do. With no renderer this only brings the ground near into the
+    // scene, which is what an Edit aims at.
+    app.recentre().expect("the ground near");
 }
 
 /// Plays until the character has landed and stands still.
@@ -81,10 +84,23 @@ fn stand(app: &mut App) {
 /// Digs the ground under the character.
 fn dig(app: &mut App) {
     app.camera.turn(0.0, -std::f64::consts::PI);
+    // The character can stand on ground that the scene does not draw finely yet.
+    let began = Instant::now();
+    let nothing = |app: &App| {
+        let world = app.world.as_ref().expect("a World");
+        world.aim(&app.camera, &app.editor.tool).is_none()
+    };
+    while nothing(app) {
+        assert!(
+            began.elapsed() < Duration::from_secs(300),
+            "nothing to dig at under the character"
+        );
+        frame(app);
+    }
     let made = |app: &App| app.world.as_ref().map(World::edits_made);
     let before = made(app);
     app.edit().expect("the Edit");
-    assert_eq!(made(app), before.map(|n| n + 1), "nothing to dig at");
+    assert_eq!(made(app), before.map(|n| n + 1), "the Dig was refused");
 }
 
 /// What is on disk in the Save at `dir`.
