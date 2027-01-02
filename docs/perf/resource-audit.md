@@ -1318,6 +1318,36 @@ default), it saves 5% to 24% of the processor's brick-making time at six places.
 - The maker lays the vines' skin on the processor, from its own ground tiles. Those tiles are
   made on the graphics card too, so this work is done twice.
 
+## GPU ground: graphics memory (#562)
+
+The fill service runs on a device of its own and may take a thirty-second of the card, between
+96 and 512 MiB (`Profile::fill_memory_budget`). The scene's budget now leaves room for it. It does
+so with the GPU ground off too (the default), since the player can turn it on in the settings:
+until then, the scene's budget is smaller by half the fill service's share than it could be.
+
+The sums below are the model's, not a measurement, in MiB, on a PC with more than 4 threads:
+driver share + other buffers (the 2026-12-16 figures) + what the scene reserves (1.6 times its
+budget: paging keeps a fifth spare, and the allocator reserves twice what is in use) + the fill
+service. "Left" is what the card has over.
+
+| Card, tracer | Scene budget | Other, driver | Scene reserved | Fill | Left | Left before |
+|---|---|---|---|---|---|---|
+| 4 GiB, hardware | 778 | 2412 | 1245 | 128 | 311 | 209 |
+| 4 GiB, compute | 1178 | 1612 | 1885 | 128 | 471 | 369 |
+| 6 GiB, hardware | 1514 | 2924 | 2422 | 192 | 606 | 452 |
+| 6 GiB, compute | 1914 | 2124 | 3062 | 192 | 766 | 612 |
+| 8 GiB, hardware | 2506 | 2924 | 4010 | 256 | 1002 | 798 |
+| 8 GiB, compute | 2906 | 2124 | 4650 | 256 | 1162 | 958 |
+
+Not done, for a later pass:
+
+- The other buffers are one figure for each tracer. It is not split by screen size, and much has
+  been added since it was measured. Measure it again on a small card, at 1080p and 1440p.
+- A built-in GPU does not report its memory, so its scene budget is the full 4 GiB, and it shares
+  the memory with the processor. The store's budget is what holds its scene down.
+- `update_scene` has no out-of-memory guard. A scene buffer that the card cannot make gives a
+  broken picture with warnings, and a submit that runs out loses the device, which ends the game.
+
 ## Rules this file keeps
 
 - Every budget derived from the machine has a floor (the low end degrades and never fails) and a

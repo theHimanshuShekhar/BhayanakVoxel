@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use machine::{FILL_MEMORY_CEILING as MEMORY_CEILING, FILL_MEMORY_FLOOR as MEMORY_FLOOR};
 use planet_gen::biomes;
 use planet_gen::fill::{Filled, ICE, REEF, WATER};
 use planet_gen::world_map::{TEST_MAP_SIZE, TEST_RADIUS, WorldMap};

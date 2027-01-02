@@ -325,6 +325,25 @@ const LEAD: [f64; AHEAD] = [1.0, 2.0];
 /// Slower than this, in Voxels a second (1 m/s), the camera is standing and there is no lead.
 const LEAD_FROM_SPEED: f64 = VOXELS_PER_METRE;
 
+/// The most units the store holds with no look by eviction. A look begins half way into the
+/// overflow, so that the store that grows while the units are looked at and taken stays within the
+/// limit; after a look that could not get it under its budget, not before `retry_from`
+/// ([`EVICT_RETRY`]).
+///
+/// `retry_from` can be over the limit, and only a look says that the store is over its limit with
+/// everything wanted, which is what takes the next step of [`COARSENING`]. So while there is a step
+/// to take that no look has called for yet (`may_find_the_cap`), the next look is not later than
+/// the limit: else a store that stopped growing between the two stayed over its limit for good.
+fn evicts_past(budget: brick_store::Budget, retry_from: usize, may_find_the_cap: bool) -> usize {
+    let halfway = budget.bricks + (budget.limit() - budget.bricks) / 2;
+    let retry_from = if may_find_the_cap {
+        retry_from.min(budget.limit())
+    } else {
+        retry_from
+    };
+    halfway.max(retry_from)
+}
+
 /// `bands` at `step` of [`COARSENING`] (0 is as they are).
 fn coarsened(bands: Bands, step: usize) -> Bands {
     match step.checked_sub(1).and_then(|i| COARSENING.get(i)) {
@@ -3572,10 +3591,8 @@ impl Engine {
             let Some(budget) = store.budget() else {
                 return false;
             };
-            // It begins half way into the overflow, so that the store that grows while the units are
-            // looked at and taken stays within the limit.
-            let begins = budget.bricks + (budget.limit() - budget.bricks) / 2;
-            if store.streamed_len() <= begins.max(self.evict_from) {
+            let may_find_the_cap = !self.over_the_cap && self.coarsening < COARSENING.len();
+            if store.streamed_len() <= evicts_past(budget, self.evict_from, may_find_the_cap) {
                 return false;
             }
             self.evicting = Some(Evicting::Listing {
@@ -4185,6 +4202,23 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retry_of_eviction_past_the_limit_does_not_hide_that_the_store_is_over_it() {
+        let budget = brick_store::Budget {
+            bricks: 1_000_000,
+            overflow: 0.02,
+        };
+        // Half way into the overflow, with nothing to retry.
+        assert_eq!(evicts_past(budget, 0, true), 1_010_000);
+        assert_eq!(evicts_past(budget, 0, false), 1_010_000);
+        // A look left 1 018 000 units, all wanted: the next is a quarter of the overflow later,
+        // which is over the limit of 1 020 000.
+        assert_eq!(evicts_past(budget, 1_023_000, true), budget.limit());
+        // Once a look has called for the step, or with no step left, it is not asked again.
+        assert_eq!(evicts_past(budget, 1_023_000, false), 1_023_000);
+        assert_eq!(evicts_past(budget, 1_014_000, true), 1_014_000);
+    }
 
     #[test]
     fn the_blockiness_of_a_ring_is_its_largest_voxel_and_its_95th_percentile() {

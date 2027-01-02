@@ -88,18 +88,60 @@ fn the_scene_budget_takes_the_cards_video_memory_with_a_floor_and_a_ceiling() {
     assert_eq!(with(Some(2 * GIB), false).scene_budget(), SCENE_FLOOR);
     assert_eq!(with(Some(0), true).scene_budget(), SCENE_FLOOR);
     // A 4 GB card: VRAM less 512 MiB driver share and 1.9 GiB hardware buffers, halved.
+    // The fill service's 128 MiB on such a card comes off too (#562).
     assert_eq!(
         with(Some(4 * GIB), true).scene_budget(),
-        (4 * GIB - 512 * MIB - 1900 * MIB) / 2
+        (4 * GIB - 512 * MIB - 1900 * MIB - 128 * MIB) / 2
     );
     assert_eq!(
         with(Some(4 * GIB), false).scene_budget(),
-        (4 * GIB - 512 * MIB - 1100 * MIB) / 2
+        (4 * GIB - 512 * MIB - 1100 * MIB - 128 * MIB) / 2
+    );
+    // 6 and 8 GiB cards: 1 GiB for the driver, and 192 and 256 MiB for the fill service.
+    assert_eq!(
+        with(Some(6 * GIB), true).scene_budget(),
+        (6 * GIB - GIB - 1900 * MIB - 192 * MIB) / 2
+    );
+    assert_eq!(
+        with(Some(8 * GIB), true).scene_budget(),
+        (8 * GIB - GIB - 1900 * MIB - 256 * MIB) / 2
     );
     // A big card hits the ceiling, and an unknown one is the tier's budget.
     assert_eq!(with(Some(24 * GIB), true).scene_budget(), SCENE_CEILING);
     assert_eq!(with(Some(64 * GIB), false).scene_budget(), SCENE_CEILING);
     assert_eq!(with(None, true).scene_budget(), SCENE_CEILING);
+}
+
+#[test]
+fn the_fill_memory_budget_has_a_floor_and_a_ceiling() {
+    let with = |video_memory: Option<u64>, memory: u64| Profile {
+        memory,
+        video_memory,
+        ..big()
+    };
+    assert_eq!(FILL_MEMORY_FLOOR, 96 * MIB);
+    assert_eq!(FILL_MEMORY_CEILING, 512 * MIB);
+    // A thirty-second of the card.
+    assert_eq!(
+        with(Some(GIB), 64 * GIB).fill_memory_budget(),
+        FILL_MEMORY_FLOOR
+    );
+    assert_eq!(
+        with(Some(4 * GIB), 64 * GIB).fill_memory_budget(),
+        128 * MIB
+    );
+    assert_eq!(with(Some(8 * GIB), 8 * GIB).fill_memory_budget(), 256 * MIB);
+    assert_eq!(
+        with(Some(64 * GIB), 8 * GIB).fill_memory_budget(),
+        FILL_MEMORY_CEILING
+    );
+    // Not known: a sixty-fourth of the free memory.
+    assert_eq!(with(None, 4 * GIB).fill_memory_budget(), FILL_MEMORY_FLOOR);
+    assert_eq!(with(None, 16 * GIB).fill_memory_budget(), 256 * MIB);
+    assert_eq!(
+        with(None, 128 * GIB).fill_memory_budget(),
+        FILL_MEMORY_CEILING
+    );
 }
 
 #[test]

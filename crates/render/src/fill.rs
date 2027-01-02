@@ -48,13 +48,6 @@ const LEAST_PART: usize = 64;
 /// How long the worker waits for a message while batches are in flight.
 const NAP: Duration = Duration::from_micros(100);
 
-/// The least and the most GPU memory the service holds.
-const MEMORY_FLOOR: u64 = 96 << 20;
-const MEMORY_CEILING: u64 = 512 << 20;
-/// The part of the video memory it takes between them.
-const MEMORY_SHARE: u64 = 32;
-/// The part of the PC's memory, where the GPU shares it: 16 GB give 256 MiB.
-const SHARED_MEMORY_SHARE: u64 = 64;
 /// What the height pass holds besides its pages, tiles, ridged corners and ice: strata cells,
 /// the batch's numbers and the World's.
 const HEIGHTS_REST: u64 = 8 << 20;
@@ -79,15 +72,10 @@ const GPU_LEVELS: u8 = 16;
 /// The most bricks along a region's side.
 const MOST_SIDE: u32 = 32;
 
-/// The GPU memory the service may hold on the machine of `profile`: a part of the video memory,
-/// or for a GPU that shares the PC's memory (an integrated one, or one not known) of that.
+/// The GPU memory the service may hold on the machine of `profile`
+/// ([`machine::Profile::fill_memory_budget`], which the scene's budget leaves room for).
 pub fn memory_budget(profile: &machine::Profile) -> u64 {
-    profile
-        .video_memory
-        .map_or(profile.memory / SHARED_MEMORY_SHARE, |video| {
-            video / MEMORY_SHARE
-        })
-        .clamp(MEMORY_FLOOR, MEMORY_CEILING)
+    profile.fill_memory_budget()
 }
 
 /// The tiles whose columns are kept, by the machine's memory.
