@@ -156,9 +156,10 @@ def clip(out, results, view):
     folder = out / f"step1-{view}"
     frames = []
     for side, _ in SIDES:
-        clip_folder = folder / side / "base-approach"
+        side_folder = still_folder(folder, side)
+        clip_folder = side_folder / "base-approach"
         if not clip_folder.is_dir():
-            clip_folder = folder / side / "base-approach-NOT-FULL"
+            clip_folder = side_folder / "base-approach-NOT-FULL"
             print(f"{view} {side}: NOT every frame was fully loaded")
         frames.append(clip_folder)
     count = min(len(list(f.glob("*.png"))) for f in frames)

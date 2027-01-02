@@ -30,6 +30,7 @@ param(
     [switch]$ClipsOnly,
     [switch]$AtHill,
     [int]$FillCap = 0,
+    [int]$LimitKm = 0,
     [switch]$BuildOnly,
     [switch]$SkipBuild,
     [switch]$DryRun
@@ -165,6 +166,7 @@ try {
         if ($ClipsOnly) { $arguments += '--clips-only' }
         if ($AtHill) { $arguments += '--at-hill' }
         if ($FillCap -gt 0) { $arguments += '--fill-cap', "$FillCap" }
+        if ($LimitKm -gt 0) { $arguments += '--limit-km', "$LimitKm" }
 
         Write-Host "== $($run.Id) at $([int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $startS) / 60)) min (log: $log)"
         $process = Start-Process -FilePath $client -ArgumentList $arguments -WorkingDirectory $root `

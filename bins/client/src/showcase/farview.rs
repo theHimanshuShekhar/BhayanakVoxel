@@ -394,6 +394,8 @@ struct Args {
     at_hill: bool,
     /// The most seconds to wait for the view of a still.
     fill_cap: Option<f64>,
+    /// With `--at-hill`: how far the limit is, in place of [`HILL_LIMIT_M`].
+    limit_km: Option<f64>,
     /// Every bias times this (for a proof run).
     coarser: f32,
     /// Few clip, timing and shimmer frames (for a proof run).
@@ -420,6 +422,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         clips_only: false,
         at_hill: false,
         fill_cap: None,
+        limit_km: None,
         coarser: 1.0,
         quick: false,
     };
@@ -438,6 +441,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--clips-only" => parsed.clips_only = true,
             "--at-hill" => parsed.at_hill = true,
             "--fill-cap" => parsed.fill_cap = Some(value()?.parse().map_err(|e| format!("{e}"))?),
+            "--limit-km" => parsed.limit_km = Some(value()?.parse().map_err(|e| format!("{e}"))?),
             "--coarser" => parsed.coarser = value()?.parse().map_err(|e| format!("{e}"))?,
             "--quick" => parsed.quick = true,
             other => return Err(format!("unknown option {other}")),
@@ -835,7 +839,8 @@ fn run(args: &Args) -> Result<u8, Box<dyn Error>> {
     if args.at_hill {
         in_picture.floor = HILL_FLOOR_M * VOXELS_PER_METRE;
         in_picture.judged_from = HILL_JUDGED_FROM_M * VOXELS_PER_METRE;
-        in_picture.limit = HILL_LIMIT_M * VOXELS_PER_METRE;
+        let limit_m = args.limit_km.map_or(HILL_LIMIT_M, |km| km * 1000.0);
+        in_picture.limit = limit_m * VOXELS_PER_METRE;
     }
     render::lod::keep_in_picture(in_picture);
     world.set_bands(todo.steps[0].setting.bands(args.coarser))?;
