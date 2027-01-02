@@ -87,8 +87,15 @@ fn the_job_is_the_same_with_1_2_and_4_workers_and_mass_is_the_voxels_sum() {
     for workers in [1, 2, 4] {
         let mut s = setup(&PLANET, "forest", workers, true);
         let (body, counts) = felled(&mut s);
-        let got = (body_hash(&body), ground_hash(&s, &body), body.sums);
-        assert_eq!(*first.get_or_insert(got), got, "{workers} workers");
+        // 343 limbs and 4 pieces round the butt, as the shape runs make it.
+        assert_eq!(body.parts.len(), 347, "{workers} workers");
+        let shape = format!("{:?}", body.parts);
+        let got = (body_hash(&body), ground_hash(&s, &body), body.sums, shape);
+        assert_eq!(
+            *first.get_or_insert_with(|| got.clone()),
+            got,
+            "{workers} workers"
+        );
         assert_eq!(recount(&s, &body), body.sums);
         assert_eq!((body.sums.wood + body.sums.leaf) as u64, counts.loose);
         let per = 1.0 / (M * M * M);

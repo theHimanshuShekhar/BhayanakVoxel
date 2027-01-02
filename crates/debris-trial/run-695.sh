@@ -12,10 +12,11 @@ cd "$(dirname "$0")/../.." || exit 1
 if [ -z "${BHAYANAK_CACHE_DIR:-}" ] && [ -d target/trial-cache ]; then
 	export BHAYANAK_CACHE_DIR="$PWD/target/trial-cache"
 fi
-out=target/debris_695.txt
+out=target/debris_695${JOBS:+_job}.txt
 note=target/debris_695/note.txt
 bin=target/release/debris-trial
 mkdir -p target/debris_695
+# JOBS=1 runs part 1 only, into target/debris_695_job.txt.
 # BUILT=1 skips the build, for a caller that has built already and now holds the lock for itself.
 [ -n "${BUILT:-}" ] || cargo build --release -p debris-trial -j 2 || exit 1
 
@@ -56,6 +57,8 @@ for which in lone forest; do
 	run 120 job "$which"
 	run 120 job "$which" 1
 done
+
+[ -z "${JOBS:-}" ] || { echo "done $(date +%T), load $(load)" | tee -a "$out"; exit 0; }
 
 # 2. Which collision shape?
 run 600 shapes giant

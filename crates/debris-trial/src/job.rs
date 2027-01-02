@@ -11,9 +11,9 @@
 use crate::fast::{self, BRICKS, Near};
 use crate::graph::Graph;
 use crate::grid::*;
-use crate::scene::{CUT_AT, CUT_THICK, voxel};
+use crate::scene::{CUT_AT, CUT_THICK, M, voxel};
 use crate::search::Rules;
-use crate::shapes::{self, Part, Sums};
+use crate::shapes::{self, Field, Part, Sums};
 use brick_store::{Brick, BrickCoord, BrickStore, Material, VoxelCoord, VoxelMask};
 use planet_gen::planet::{Planet, ProtoTree};
 use std::collections::HashSet;
@@ -135,6 +135,7 @@ struct Staged {
     order: Vec<[i32; 3]>,
     body: FastMap<[i32; 3], Brick>,
     sums: Sums,
+    butt: Vec<Part>,
 }
 
 enum Task {
@@ -203,7 +204,7 @@ fn work(planet: &Planet, spec: Spec, task: Task) -> Reply {
             Reply::Claimed(piece, out)
         }
         Task::Link(claimed) => Reply::Linked(link(spec, claimed)),
-        Task::Shapes(tree) => Reply::Shapes(shapes::limbs(&tree, &frame, 2.0, false)),
+        Task::Shapes(tree) => Reply::Shapes(shapes::limbs(&tree, &frame, 0.0, false)),
         Task::Build(piece, items) => {
             let origin = shapes::origin(&frame);
             let out = items
@@ -244,6 +245,7 @@ fn work(planet: &Planet, spec: Spec, task: Task) -> Reply {
                 order: Vec::new(),
                 body: FastMap::default(),
                 sums: Sums::default(),
+                butt: Vec::new(),
             };
             for b in built.into_iter().flatten() {
                 s.sums.join(&b.sums);
@@ -254,9 +256,35 @@ fn work(planet: &Planet, spec: Spec, task: Task) -> Reply {
                 s.ground.insert(b.coord, b.ground);
                 s.gone.insert(b.coord, b.gone);
             }
+            s.butt = butt(planet, &frame, spec, &s);
             Reply::Assembled(Box::new(s))
         }
     }
+}
+
+/// The convex pieces round the butt, from the body's own wood there. The bricks are read in
+/// piece order, so the pieces are the same at any number of workers.
+fn butt(planet: &Planet, frame: &Frame, spec: Spec, s: &Staged) -> Vec<Part> {
+    let wide = ((spec.radius - 3.0) / M).max(0.1) as f32;
+    let low = ((CUT_AT + CUT_THICK) / M) as f32;
+    // Further than a brick's middle is from any of its Voxels.
+    let reach = (7.0 / M) as f32;
+    let mut wood = Vec::new();
+    for c in &s.order {
+        let Some(brick) = s.body.get(c) else { continue };
+        let middle = shapes::to_local(frame, c.map(|v| f64::from(v) * 8.0 + 4.0));
+        if middle.y > low + wide.max(0.5) + reach || middle.x.hypot(middle.z) > wide + 0.1 + reach {
+            continue;
+        }
+        for i in 0..512 {
+            let local = [i as u8 & 7, (i >> 3) as u8 & 7, (i >> 6) as u8];
+            if brick.get(local).is_some_and(|m| !is_leaf(m)) {
+                wood.push(voxel(*c, i));
+            }
+        }
+    }
+    let field = Field::new(planet, frame, wide + 1.0, 0.25, 1);
+    shapes::butt(&wood, frame, wide, Some(&field))
 }
 
 /// Which of the tree's Voxels hang together with the cut. The flood also goes through places of
@@ -624,6 +652,7 @@ impl Job {
             sums: s.sums,
             parts: self.parts.take().expect("shapes"),
         };
+        body.parts.append(&mut s.butt);
         let origin = shapes::origin(&Frame::new(self.spec.anchor));
         for (v, material) in std::mem::take(&mut self.waiting) {
             let c = v.map(|c| c.div_euclid(8));
