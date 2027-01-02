@@ -42,10 +42,13 @@ const FAR_SUN_SIDE = 2;
 // The columns that the ground's plane is fitted to: one each side of the hit at each of these
 // offsets across the planet's up, in Voxels of the hit's level. The first three run mostly one way,
 // the others the other way. Off the axes, so that a staircase does not meet them all in one phase.
-const GROUND_PAIRS = array<vec2<i32>, 6>(
+const GROUND_COLUMNS = array<vec2<i32>, 6>(
     vec2<i32>(3, 1), vec2<i32>(7, -2), vec2<i32>(12, 1),
     vec2<i32>(-1, 3), vec2<i32>(2, 7), vec2<i32>(-1, 12),
 );
+// The least spread of the columns each way (the sum of their squared distances from their middle,
+// in Voxels) that a plane is fitted to.
+const GROUND_SPREAD = 8.0;
 // What `column_top` returns where it finds no top.
 const NO_TOP = 0x7fffffff;
 
@@ -109,7 +112,7 @@ struct Ground {
 }
 
 // The ground about the Voxel `voxel` of `level`: a plane fitted by least squares to the height of
-// the ground in columns round it (`GROUND_PAIRS`).
+// the ground in columns round it (`GROUND_COLUMNS`).
 fn ground_about(voxel: vec3<i32>, level: u32) -> Ground {
     // The Planet's ground is drawn as columns along the axis nearest its up. The blades and the
     // far ground are seen only so near the camera that its up is theirs.
@@ -131,30 +134,28 @@ fn ground_about(voxel: vec3<i32>, level: u32) -> Ground {
     ground.up[axis] = select(-1, 1, toward[axis] > 0.0);
     var cache = new_brick_cache();
     cache_at_level(&cache, level);
-    // The sums of the fit, and which of the two ways has a pair.
+    // The sums of the fit of `height = c + ha a + hb b` over the columns that have a top: their
+    // count, their places and heights (a, b, height), and the products. The hit's own column is
+    // the first, at 0.
+    var count = 1.0;
+    var sum = vec3<f32>(0.0);
     var aa = 0.0;
     var ab = 0.0;
     var bb = 0.0;
     var ah = 0.0;
     var bh = 0.0;
-    var ways = vec2<bool>(false);
-    var first = NO_TOP;
-    // Turn 0 is the hit's own column; then two turns a pair.
+    // Turn 0 is the hit's own column; then one each side of it for each offset.
     for (var n = 0u; n < 13u; n++) {
         var offset = vec2<i32>(0);
-        var pair = 0u;
-        var side = 1;
         if n > 0u {
-            pair = (n - 1u) / 2u;
-            side = select(-1, 1, (n & 1u) == 1u);
-            offset = GROUND_PAIRS[pair];
+            offset = GROUND_COLUMNS[(n - 1u) / 2u] * select(-1, 1, (n & 1u) == 1u);
         }
         // Where the column's top is if the ground lies level, which the search starts from.
         let level_rise = i32(round(-(toward[u] * f32(offset.x) + toward[v] * f32(offset.y))
             / max(size[axis], 0.5)));
-        var at = ground.under + ground.up * (side * level_rise);
-        at[u] += side * offset.x;
-        at[v] += side * offset.y;
+        var at = ground.under + ground.up * level_rise;
+        at[u] += offset.x;
+        at[v] += offset.y;
         var reach = FAR_SUN_BLADE_DEPTH;
         if n > 0u {
             reach = max(abs(offset.x), abs(offset.y)) + 3;
@@ -165,24 +166,29 @@ fn ground_about(voxel: vec3<i32>, level: u32) -> Ground {
                 return ground;
             }
             ground.under = voxel + ground.up * top;
-        } else if side > 0 {
-            first = top;
-        } else if first != NO_TOP && top != NO_TOP {
-            let a = f32(offset.x);
-            let b = f32(offset.y);
-            let rise = f32(level_rise) + 0.5 * f32(first - top);
-            aa += a * a;
-            ab += a * b;
-            bb += b * b;
-            ah += a * rise;
-            bh += b * rise;
-            ways[pair / 3u] = true;
+        } else if top != NO_TOP {
+            let p = vec3<f32>(vec2<f32>(offset), f32(level_rise + top));
+            count += 1.0;
+            sum += p;
+            aa += p.x * p.x;
+            ab += p.x * p.y;
+            bb += p.y * p.y;
+            ah += p.x * p.z;
+            bh += p.y * p.z;
         }
     }
-    if !all(ways) {
+    // About the columns' own middle, so that those on one side only do not lean the plane.
+    let mean = sum / count;
+    aa -= sum.x * mean.x;
+    ab -= sum.x * mean.y;
+    bb -= sum.y * mean.y;
+    ah -= sum.x * mean.z;
+    bh -= sum.y * mean.z;
+    let det = aa * bb - ab * ab;
+    // Columns too near each other, or all in a line, give no plane.
+    if aa < GROUND_SPREAD || bb < GROUND_SPREAD || det < 0.1 * aa * bb {
         return ground;
     }
-    let det = aa * bb - ab * ab;
     var normal = vec3<f32>(ground.up);
     normal[u] = -(ah * bb - bh * ab) / det;
     normal[v] = -(bh * aa - ah * ab) / det;

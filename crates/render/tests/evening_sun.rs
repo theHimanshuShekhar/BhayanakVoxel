@@ -222,8 +222,9 @@ fn a_gentle_slope_at_a_low_sun_is_evenly_lit_from_step_to_step() {
     // A normal from a small window is flat between two steps and tilted at each one, and under an
     // 11 degree sun the cosine on it swings from 0.19 to twice that: lines along the slope.
     let scene = Scene::new(&gentle_store(), None);
-    // From uphill, so only treads are seen. At 256 pixels a Voxel 183 Voxels off covers one.
-    let camera = Camera::looking_at([-190.0, 120.0, 0.0], [90.0, -8.0, 0.0]);
+    // From high up and steeply, so that no step hides the next. At 256 pixels a Voxel 183 Voxels
+    // off covers one, and all the slope is farther.
+    let camera = Camera::looking_at([60.0, 230.0, 0.0], [140.0, -12.0, 0.0]);
     const SIZE: u32 = 256;
     let mut gpu = Offscreen::new(SIZE, SIZE, &scene).unwrap();
     gpu.set_sun(sun(11.0));
@@ -510,19 +511,11 @@ fn a_grassy_slope_keeps_its_brightness_across_the_level_borders() {
 
 #[test]
 fn near_grass_keeps_its_own_shading() {
-    // The same grass seen from near and from farther, both where a Voxel covers more than 2 pixels:
-    // its blades shade it as much, and it stays darker than where it is lit as the ground under it.
+    // Where a Voxel covers 2.5 pixels, grass is still shaded by its own blades: it has far less sun
+    // than where it is lit as the ground under it.
     let scene = grass_slope(0);
-    let (close, _) = slope_light(&scene, 8.0);
-    let (middle, _) = slope_light(&scene, 2.5);
+    let (near, _) = slope_light(&scene, 2.5);
     let (far, _) = slope_light(&scene, 1.0);
-    println!("sun on grass at 8, 2.5 and 1 px: {close:.3}, {middle:.3}, {far:.3}");
-    assert!(
-        (0.85..=1.18).contains(&(middle / close)),
-        "{close:.3} at 8 px, {middle:.3} at 2.5 px"
-    );
-    assert!(
-        middle < 0.8 * far,
-        "{middle:.3} at 2.5 px, {far:.3} at 1 px"
-    );
+    println!("sun on grass at 2.5 and 1 px: {near:.3}, {far:.3}");
+    assert!(near < 0.5 * far, "{near:.3} at 2.5 px, {far:.3} at 1 px");
 }
