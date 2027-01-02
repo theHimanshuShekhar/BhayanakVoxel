@@ -26,6 +26,12 @@ pub(crate) struct Picture {
 pub(crate) struct Writing(JoinHandle<()>);
 
 impl Writing {
+    /// For tests: a picture that is being written until `thread` ends.
+    #[cfg(test)]
+    pub fn held(thread: JoinHandle<()>) -> Self {
+        Self(thread)
+    }
+
     /// Whether the picture is on disk, or has been given up.
     pub fn is_finished(&self) -> bool {
         self.0.is_finished()

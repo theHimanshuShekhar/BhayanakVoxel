@@ -462,6 +462,9 @@ struct Flags {
     /// Set by [`Save::panic_writer`].
     #[cfg(any(test, feature = "test-hooks"))]
     panic_asked: AtomicBool,
+    /// Set by [`Save::hold_writer_end`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    end_held: Mutex<Option<Receiver<()>>>,
 }
 
 /// Held by the writer thread, to say so when a panic ends it.
@@ -506,6 +509,13 @@ impl Save {
             .spawn(move || {
                 let note = NotePanic(thread_flags);
                 writer_loop(conn, receiver, thread_errors, players, clocks, &note.0);
+                #[cfg(any(test, feature = "test-hooks"))]
+                {
+                    let held = note.0.end_held.lock().ok().and_then(|mut held| held.take());
+                    if let Some(released) = held {
+                        let _ = released.recv();
+                    }
+                }
             })
             .expect("cannot start the Save writer thread");
         Self {
@@ -630,6 +640,20 @@ impl Save {
         {
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// For tests: the writer thread, once its work is done, does not end until the sender that
+    /// this returns is used or dropped. Till then a Save that is discarded stays busy. A
+    /// [`Save::finish`] that succeeds waits for the end too.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn hold_writer_end(&self) -> Sender<()> {
+        let (release, released) = mpsc::channel();
+        *self
+            .flags
+            .end_held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(released);
+        release
     }
 
     /// Gives up what the writer still holds: it commits nothing from now on, whatever is queued,
@@ -877,11 +901,16 @@ pub fn find_or_create(
     dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     for (_, dir) in dirs {
         let path = database_path(&dir);
-        let raw = read_meta_raw(&path)?;
-        if raw.meta.seed != seed {
-            continue;
-        }
-        if body_radius_ro(&path, BodyId::HOME)? != Some(radius) {
+        // A writer that was left behind may have the file locked: its database is not read, and
+        // the record says which Planet it is (#856). If it is this one, `open` waits for the
+        // writer and then says that the Save is busy: no second Save of it is made.
+        if let Some(listed) = left_behind_at(&path) {
+            if listed.seed != seed || listed.radius != radius {
+                continue;
+            }
+        } else if read_meta_raw(&path)?.meta.seed != seed
+            || body_radius_ro(&path, BodyId::HOME)? != Some(radius)
+        {
             continue;
         }
         let opened = open(&dir)?;
@@ -1344,5 +1373,82 @@ mod tests {
         opened.save.finish().expect("and closes");
         assert!(!opened.save.writer_panicked());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A Save whose old writer has not ended is not read: the list says that it is busy, with what
+    /// was recorded of it, and says that it is well once the writer has ended (#856). The writer
+    /// here is a thread that ends when the test says so.
+    #[test]
+    fn a_save_whose_old_writer_has_not_ended_is_listed_as_busy_until_it_has() {
+        let root =
+            std::env::temp_dir().join(format!("bhayanak-save-writer-busy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = save_dir(&root, "slow");
+        let meta = |id: &str| Meta::new(id, "Slow", 7, "");
+        let bodies = [BodyRecord {
+            body: BodyId::HOME,
+            kind: "planet".into(),
+            numbers: String::new(),
+            radius: 1000,
+            map_size: 4096,
+        }];
+        let mut save = create(&dir, &meta("slow"), &bodies).expect("a Save");
+        assert!(!is_busy(&dir), "a Save that is held is not busy");
+        save.finish().expect("it closes");
+        assert!(!is_busy(&dir));
+        let (release, released) = mpsc::channel::<()>();
+        save.leave_behind(thread::spawn(move || {
+            let _ = released.recv();
+        }));
+        assert!(is_busy(&dir));
+
+        // What is in the database now differs from what was recorded, so what follows tells
+        // which of the two was read.
+        let other = Connection::open(database_path(&dir)).unwrap();
+        other
+            .execute(
+                "UPDATE meta SET name = 'Changed', seed = ?1",
+                params![8u64.to_le_bytes().to_vec()],
+            )
+            .unwrap();
+        drop(other);
+        let listed = list(&root).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(
+            matches!(listed[0].problem, Some(SaveError::Busy(_))),
+            "{:?}",
+            listed[0].problem
+        );
+        assert_eq!(listed[0].name, "Slow");
+        assert_eq!((listed[0].seed, listed[0].radius), (7, 1000));
+
+        // Its own Planet: busy, and no second Save of it is made.
+        let never = |_: &str| -> Meta { unreachable!("a Save was made beside a busy one") };
+        assert!(matches!(
+            find_or_create(&root, 7, 1000, never, &bodies),
+            Err(SaveError::Busy(_))
+        ));
+        assert_eq!(list(&root).unwrap().len(), 1);
+        // Another Planet: the busy Save is passed over, whatever its database says.
+        let mut made = find_or_create(&root, 8, 1000, |id| Meta::new(id, "Other", 8, ""), &bodies)
+            .expect("a Save of the other Planet");
+        assert!(made.loaded.is_none());
+        made.save.finish().expect("it closes");
+
+        release.send(()).expect("the writer waits");
+        let began = Instant::now();
+        while is_busy(&dir) {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "the writer never ended"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        let listed = list(&root).unwrap();
+        let slow = listed.iter().find(|one| one.dir == dir).expect("the Save");
+        assert_eq!(slow.problem, None);
+        assert_eq!((slow.name.as_str(), slow.seed), ("Changed", 8));
+        assert!(open(&dir).unwrap().loaded.journal.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 }

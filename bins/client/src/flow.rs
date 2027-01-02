@@ -92,6 +92,8 @@ pub(crate) struct Menus {
     backdrop: Backdrop,
     /// Home's Worlds and pictures are to be read again.
     stale: bool,
+    /// Home's pictures are to be read again, once none is still being written.
+    backdrop_stale: bool,
     wipe: Wipe<Go>,
     /// The panel that Esc opens in a World.
     pub panel: bool,
@@ -117,6 +119,7 @@ impl Menus {
             home,
             backdrop: Backdrop::default(),
             stale: screen == Screen::Home,
+            backdrop_stale: false,
             wipe: Wipe::default(),
             panel: false,
             unsaved: None,
@@ -207,6 +210,16 @@ impl Loads {
     /// Tells the thread that is loading, if any, to give up. Does not wait for it.
     pub fn give_up(&self) {
         self.current.cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a thread that was told to give up has ended. Says so once.
+    pub fn given_up_ended(&mut self) -> bool {
+        let ended = self.current.cancel.load(Ordering::SeqCst)
+            && self.thread.as_ref().is_some_and(JoinHandle::is_finished);
+        if ended {
+            self.thread = None;
+        }
+        ended
     }
 
     /// Before the game ends: gives up, and waits until no Save is being made.
@@ -402,15 +415,24 @@ impl App {
         Ok(())
     }
 
-    /// Reads Home's Worlds and pictures again, once no picture is still being written.
+    /// Reads Home's Worlds again if they may have changed, and its pictures once none is still
+    /// being written.
     fn refresh_home(&mut self) {
         // A World listed as busy is read again once its old writer has ended (#856).
-        if self.menus.home.worlds.iter().any(|world| {
+        let freed = self.menus.home.worlds.iter().any(|world| {
             matches!(world.problem, Some(save::SaveError::Busy(_))) && !save::is_busy(&world.dir)
-        }) {
-            self.menus.stale = true;
+        });
+        // A loading that was given up makes or closes its Save on its own thread. A read in the
+        // middle of that can call the Save damaged, so read once more when it has ended (#856).
+        let ended = self.loads.given_up_ended();
+        if self.menus.stale || freed || ended {
+            let before = self.menus.home.last().map(|world| world.dir.clone());
+            self.read_worlds();
+            self.menus.backdrop_stale |= std::mem::take(&mut self.menus.stale)
+                || before.as_ref() != self.menus.home.last().map(|world| &world.dir);
         }
-        if !self.menus.stale
+        // Only the pictures wait for the one that is being written: the list must not (#856).
+        if !self.menus.backdrop_stale
             || self
                 .writing_picture
                 .as_ref()
@@ -418,32 +440,40 @@ impl App {
         {
             return;
         }
-        self.menus.stale = false;
-        let Some(root) = self.menus.data_root.clone() else {
-            self.menus.home.message = Some("There is no folder for Worlds on this machine.".into());
+        self.menus.backdrop_stale = false;
+        let Some(root) = &self.menus.data_root else {
             return;
         };
-        // While a Save waits to be written, its writer may be closing the database, which a read
-        // would wait for. Home shows no Worlds then, and reads them after (#856).
-        if self.menus.unsaved.is_none() {
-            match save::list(&root) {
-                Ok(worlds) => self.menus.home.worlds = worlds,
-                Err(error) => {
-                    self.menus.home.worlds = Vec::new();
-                    self.menus.home.message = Some(format!("Cannot read the Worlds: {error}"));
-                }
-            }
-        }
         let pictures = self
             .menus
             .home
             .last()
-            .map_or_else(Vec::new, |world| save::pictures_of(&root, &world.id));
+            .map_or_else(Vec::new, |world| save::pictures_of(root, &world.id));
         let most = self
             .gui
             .as_ref()
             .map_or(2048, |gui| gui.ctx.input(|i| i.max_texture_side));
         self.menus.backdrop = Backdrop::load(pictures, most);
+    }
+
+    /// Reads Home's list of Worlds.
+    fn read_worlds(&mut self) {
+        let Some(root) = &self.menus.data_root else {
+            self.menus.home.message = Some("There is no folder for Worlds on this machine.".into());
+            return;
+        };
+        // While a Save waits to be written, its writer may be closing the database, which a read
+        // would wait for. Home shows no Worlds then, and reads them after (#856).
+        if self.menus.unsaved.is_some() {
+            return;
+        }
+        match save::list(root) {
+            Ok(worlds) => self.menus.home.worlds = worlds,
+            Err(error) => {
+                self.menus.home.worlds = Vec::new();
+                self.menus.home.message = Some(format!("Cannot read the Worlds: {error}"));
+            }
+        }
     }
 
     /// Does what the player chose. Whether the game is to end.

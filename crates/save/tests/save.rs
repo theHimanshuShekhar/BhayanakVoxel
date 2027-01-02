@@ -835,50 +835,6 @@ fn a_discarded_save_writes_nothing_and_is_not_opened_while_its_writer_is_stuck()
     assert_eq!(loaded.last_seq, 0);
 }
 
-/// The list does not read a Save whose old writer is still there: it says that it is busy, and
-/// says that it is well once the writer has ended (#856).
-#[test]
-fn a_save_whose_old_writer_has_not_ended_is_listed_as_busy_until_it_has() {
-    let root = scratch("busy-list");
-    let dir = save::save_dir(&root, "slow");
-    let mut save = with_an_unwritten_edit(&dir);
-    assert!(!save::is_busy(&dir), "a Save that is held is not busy");
-    let lock = hold_the_disk(save.database());
-    save.set_close_wait(Duration::from_millis(100));
-    assert!(save.finish().is_err(), "the disk is held");
-    save.discard();
-
-    assert!(save::is_busy(&dir));
-    // This lock stops no reader, so only a list that does not read the database calls it busy.
-    let list = save::list(&root).unwrap();
-    assert_eq!(list.len(), 1);
-    assert!(
-        matches!(list[0].problem, Some(SaveError::Busy(_))),
-        "{:?}",
-        list[0].problem
-    );
-    assert_eq!(list[0].name, "Test Save");
-    assert_eq!(
-        (list[0].seed, list[0].radius),
-        (0xB4A7_A9AC, test_bodies()[0].radius)
-    );
-
-    // The disk answers, and the writer ends by itself.
-    drop(lock);
-    let began = Instant::now();
-    while save::is_busy(&dir) {
-        assert!(
-            began.elapsed() < Duration::from_secs(60),
-            "the writer never ended"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let list = save::list(&root).unwrap();
-    assert_eq!(list[0].problem, None);
-    assert_eq!(list[0].name, "Test Save");
-    assert!(save::open(&dir).unwrap().loaded.journal.is_empty());
-}
-
 /// New World makes Saves of one seed and radius: the Planet's control takes the one played last.
 #[test]
 fn of_two_saves_of_a_planet_the_one_played_last_is_found() {

@@ -401,6 +401,8 @@ fn a_world_whose_old_writer_has_not_ended_is_busy_until_it_has_and_can_then_be_o
     let meta = |id: &str| save::Meta::new(id, "Slow", planet.seed, "");
     let mut save = save::create_new(&root, meta, &bodies).expect("a Save");
     let dir = save.database().parent().expect("its folder").to_path_buf();
+    // The writer does not end until the test says so, however fast the disk is.
+    let release = save.hold_writer_end();
     // A disk that does not take the close, which writes the players and the clock.
     let lock = Connection::open(save.database()).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -416,9 +418,19 @@ fn a_world_whose_old_writer_has_not_ended_is_busy_until_it_has_and_can_then_be_o
     app.step_menus(0.016);
     assert!(app.menus.home.worlds.is_empty());
 
+    // A picture is still being written: only the pictures wait for it, not the list.
+    let (written, being_written) = mpsc::channel::<()>();
+    app.writing_picture = Some(crate::pictures::Writing::held(std::thread::spawn(
+        move || {
+            let _ = being_written.recv();
+        },
+    )));
+
     // The player gives the changes up: the World is there, busy, and cannot be chosen.
     assert!(!app.choose(Choice::Discard, true));
-    app.step_menus(0.016);
+    for _ in 0..3 {
+        app.step_menus(0.016);
+    }
     let listed = &app.menus.home.worlds;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "Slow");
@@ -429,8 +441,10 @@ fn a_world_whose_old_writer_has_not_ended_is_busy_until_it_has_and_can_then_be_o
     );
     assert!(app.menus.home.last().is_none(), "no Continue");
 
-    // The disk answers. The frames of Home alone bring the World back.
+    // The disk answers and the writer ends. The frames of Home alone bring the World back.
+    drop(written);
     drop(lock);
+    drop(release);
     let began = Instant::now();
     while app.menus.home.last().is_none() {
         assert!(
@@ -443,6 +457,41 @@ fn a_world_whose_old_writer_has_not_ended_is_busy_until_it_has_and_can_then_be_o
     }
     assert_eq!(app.menus.home.last().map(|world| &world.dir), Some(&dir));
     assert!(save::open(&dir).is_ok());
+}
+
+/// A loading that is given up makes or closes its Save on its own thread, and Home may read the
+/// Worlds in the middle of that: it reads them once more when the thread has ended (#856).
+#[test]
+fn home_reads_the_worlds_again_when_a_given_up_loading_has_ended() {
+    let root = data_root("given-up-ends");
+    let mut app = at_home(&root);
+    let (started, has_started) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    let _result = app.loads.start(move |stop| {
+        started.send(()).unwrap();
+        may_go_on.recv().unwrap();
+        stop.check()
+    });
+    has_started.recv().unwrap();
+    app.loads.give_up();
+    app.step_menus(0.016);
+
+    // Stands for the Save that the thread had in its hands.
+    let meta = |id: &str| save::Meta::new(id, "Late", 7, "");
+    save::create_new(&root, meta, &[])
+        .expect("a Save")
+        .finish()
+        .expect("it closes");
+    app.step_menus(0.016);
+    assert!(app.menus.home.worlds.is_empty(), "not read at every frame");
+
+    go_on.send(()).unwrap();
+    let began = Instant::now();
+    while app.menus.home.worlds.is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(60), "not read again");
+        std::thread::sleep(Duration::from_millis(1));
+        app.step_menus(0.016);
+    }
 }
 
 /// Plays until the server has answered every Edit, and so has handed each to the Save's writer.
