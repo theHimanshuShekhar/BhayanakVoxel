@@ -711,10 +711,9 @@ fn a_stop_makes_at_most_the_family_in_hand_and_gives_every_region_back() {
     assert!(answered.values().any(Option::is_none), "the stop came late");
 }
 
-/// A machine with no GPU that can do it is not in this rule: the maker finds that out
-/// (`without_a_gpu_for_it_the_maker_says_why_and_asks_for_nothing`).
+/// Until a fast low flight is as sharp with it as without it (see [`default_for`]).
 #[test]
-fn the_gpu_makes_the_ground_by_default_on_every_machine_but_a_low_end_one() {
+fn the_processor_makes_the_ground_by_default_and_the_gpu_is_the_players_to_choose() {
     use GroundChoice::{Automatic, Gpu, Processor};
     let machine = |threads, gib, video_gib: Option<u64>| machine::Profile {
         threads,
@@ -722,32 +721,25 @@ fn the_gpu_makes_the_ground_by_default_on_every_machine_but_a_low_end_one() {
         video_memory: video_gib.map(|gib| gib * machine::GIB),
         ray_queries: true,
     };
-    let big = machine(64, 128, Some(24));
-    // The class of a PC with a GPU built into its processor, and the least that is not low end.
-    let dev_box = machine(12, 16, None);
-    let least = machine(machine::Profile::LOW_END.threads + 1, 8, Some(4));
-    let low_end = [machine::Profile::LOW_END, machine(2, 4, None)];
-    let of = |switch, setting, profile: &machine::Profile| {
-        let said = decide(switch, setting, GPU_CHOICE_READY, default_for(profile));
-        (said.gpu, said.why)
-    };
-    for profile in [big, dev_box, least] {
-        assert_eq!(of(None, Automatic, &profile), (true, Why::Default));
-        // The player and the command line still have the last word.
-        assert_eq!(of(None, Processor, &profile), (false, Why::Setting));
+    let machines = [
+        machine(64, 128, Some(24)),
+        machine(12, 16, None),
+        machine::Profile::LOW_END,
+        machine(2, 4, None),
+    ];
+    for profile in &machines {
+        let of = |switch, setting| {
+            let said = decide(switch, setting, GPU_CHOICE_READY, default_for(profile));
+            (said.gpu, said.why)
+        };
+        assert_eq!(of(None, Automatic), (false, Why::Default));
+        // The player and the command line have the last word.
+        assert_eq!(of(None, Gpu), (true, Why::Setting));
+        assert_eq!(of(None, Processor), (false, Why::Setting));
         for setting in GroundChoice::ALL {
-            let off = of(Some(false), setting, &profile);
-            assert_eq!(off, (false, Why::CommandLine));
+            assert_eq!(of(Some(true), setting), (true, Why::CommandLine));
+            assert_eq!(of(Some(false), setting), (false, Why::CommandLine));
         }
-    }
-    for profile in low_end {
-        assert_eq!(of(None, Automatic, &profile), (false, Why::Default));
-        // Not the default there, but theirs to choose.
-        assert_eq!(of(None, Gpu, &profile), (true, Why::Setting));
-        assert_eq!(
-            of(Some(true), Automatic, &profile),
-            (true, Why::CommandLine)
-        );
     }
 }
 
